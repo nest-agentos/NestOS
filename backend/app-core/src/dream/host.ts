@@ -46,6 +46,7 @@ interface Options {
     projects: ProjectService; remote: ProjectRemoteMountService; commands: ICommandBus; calls: IndependentCallService;
     authorizeOwner(owner: string): Promise<void>; hostKind: string; hotLoadTokenLimit?: number;
     readCommits?(source: DreamChangeSource): Promise<ChangeSnapshot>;
+    listGitRepositories?(projectId: string, connectionId: string): Promise<Array<{path: string; name: string}>>;
 }
 interface Entry {twin: DigitalTwinService; fs: IFileSystem; disposeView(): Promise<void>}
 type DreamBatchResult = {sourceId: string; operationId: string; status: 'settled' | 'failed'; code?: string};
@@ -612,6 +613,14 @@ export class DreamHost {
         return {items: page.items.filter(item => !/^(dream-schedule-|twin-(analysis|collection)-)/.test(item.id))
             .map(item => ({id: item.id, title: item.title})), scanned: page.items.length, ...(page.nextCursor ? {nextCursor: page.nextCursor} : {})};
     }
+    async gitRepositories(owner: string, project: string, connection: string): Promise<Array<{path: string; name: string}>> {
+        await this.options.authorizeOwner(owner);
+        if (!connection || connection === 'dream-local') throw new Error('DREAM_GIT_UNAVAILABLE');
+        await this.sourceAuthorization.authorizeDreamSource(project, connection, 'fileRead');
+        if (!this.options.listGitRepositories) return [{path: '/', name: '/ (root)'}];
+        return this.options.listGitRepositories(project, connection);
+    }
+
     async remoteSessionProfiles(owner: string, project: string, connection: string) {
         return this.remoteCatalogRead(project, 'profiles', async () => {
         await this.options.authorizeOwner(owner);
@@ -1109,13 +1118,19 @@ export class DreamHost {
         const config = await this.configs.read(owner, dream), watermark = await this.evidence.watermark(owner, dream, sourceId);
         if (!config?.config.enabled || config.revision !== revision || !watermark) throw new Error('DREAM_CONFIG_CONFLICT');
         const file = config.config.files.find(item => item.id === sourceId);
+        const change = config.config.changes?.find(item => item.id === sourceId);
+        const session = config.config.sessions?.find(item => item.id === sourceId);
         const tombstone = config.config.tombstones?.find(item => item.id === sourceId);
         if (tombstone?.state === 'forgotten') throw new Error('DREAM_AUTHORIZATION_DENIED');
         const current = file ? await this.sourceAuthorization.authorizeDreamSource(file.projectId, file.connectionId, file.capability)
+            : change ? await this.authorizeChange(change)
+            : session ? await this.authorizeSessionSource(session)
             : tombstone?.state === 'detached' ? await this.sourceAuthorization.authorizeDreamSource(tombstone.projectId, tombstone.connectionId, 'fileRead')
             : await this.adoptionBinding({ownerProjectId: owner, dreamId: dream, sourceId, configRevision: revision,
                 authority: watermark.authority, adoptionPlanRevision: 'consolidation'});
         if (file && (file.projectId !== watermark.projectId || file.connectionId !== watermark.connectionId)
+            || change && (change.projectId !== watermark.projectId || change.connectionId !== watermark.connectionId)
+            || session && (session.projectId !== watermark.projectId || session.connectionId !== watermark.connectionId)
             || tombstone && (tombstone.projectId !== watermark.projectId || tombstone.connectionId !== watermark.connectionId)
             || !sameSourceIdentity(current, watermark.authority)) throw new Error('DREAM_AUTHORIZATION_CHANGED');
         await this.evidence.checkConfig(owner, dream, revision);
@@ -1244,18 +1259,30 @@ export class DreamHost {
     }
     private async runSummary(input: ConfiguredDreamRequest, entry: Entry, config: import('./config-store').DreamConfigRecord,
         selected: import('./config-store').DreamDecisionSourceConfig | import('./config-store').DreamTaskSourceConfig | import('./config-store').DreamSessionSourceConfig | import('./config-store').DreamChangeSourceConfig) {
-        if (!config.config.enabled) throw new Error('DREAM_SOURCE_NOT_CONFIGURED');
-        const file = selected && config.config.files.find(item => item.id === selected.scannerSourceId);
-        if (!selected || !file) throw new Error('DREAM_SOURCE_NOT_CONFIGURED');
-        const oldPlan = (await entry.twin.dreamScanEvidence(input.operationId, file.planId, file.twinSourceId)).plan;
-        if (!oldPlan || oldPlan.revision !== file.planRevision || !oldPlan.data.executor || !oldPlan.data.maxOutputTokens || !oldPlan.data.runTokenLimit)
-            throw new Error('DREAM_SCAN_PLAN_CHANGED');
+        if (!config.config.enabled || !selected) throw new Error('DREAM_SOURCE_NOT_CONFIGURED');
+        let executor: TwinScannerExecutor;
+        let maxOutputTokens = 2048;
+        let runTokenLimit = 16000;
+        if (selected.scannerSourceId) {
+            const file = config.config.files.find(item => item.id === selected.scannerSourceId);
+            if (!file) throw new Error('DREAM_SOURCE_NOT_CONFIGURED');
+            const oldPlan = (await entry.twin.dreamScanEvidence(input.operationId, file.planId, file.twinSourceId)).plan;
+            if (!oldPlan || oldPlan.revision !== file.planRevision || !oldPlan.data.executor || !oldPlan.data.maxOutputTokens || !oldPlan.data.runTokenLimit)
+                throw new Error('DREAM_SCAN_PLAN_CHANGED');
+            executor = oldPlan.data.executor;
+            maxOutputTokens = oldPlan.data.maxOutputTokens;
+            runTokenLimit = oldPlan.data.runTokenLimit;
+        } else {
+            const target = config.config.consolidation?.target ?? (await this.scannerTargets(input.ownerProjectId, input.dreamId))[0]?.target;
+            if (!target) throw new Error('DREAM_SOURCE_NOT_CONFIGURED');
+            executor = {target};
+        }
         const authorize = () => 'recordId' in selected ? this.authorizeDecision(selected) : 'itemId' in selected ? this.authorizeTask(selected) : 'directory' in selected ? this.authorizeChange(selected) : this.authorizeSessionSource(selected);
         await authorize();
         const ids = adoptionScannerIds(input.ownerProjectId, input.dreamId, input.sourceId);
         const plan = await entry.twin.ensureBoundScanner({sourceId: ids.twinSourceId, planId: ids.planId,
-            spec: {kind: 'managed-artifact', target: selected.id, label: ''}, executor: oldPlan.data.executor,
-            name: 'Dream', kinds: ['fact'], maxOutputTokens: oldPlan.data.maxOutputTokens, runTokenLimit: oldPlan.data.runTokenLimit});
+            spec: {kind: 'managed-artifact', target: selected.id, label: ''}, executor,
+            name: 'Dream', kinds: ['fact'], maxOutputTokens, runTokenLimit});
         const sourcePort = 'recordId' in selected ? this.decisionPort(selected) : 'itemId' in selected ? this.taskPort(selected) : 'directory' in selected ? this.changePort(selected) : this.sessionPort(selected);
         const port = {...sourcePort, target: (source: import('@nestos/dream').DreamSource) => {
             if (source.id !== selected.id) throw new Error('DREAM_SOURCE_BINDING_CHANGED'); return selected.id;

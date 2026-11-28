@@ -71,15 +71,18 @@ it('allows configuring Git (with start date), multi-select Sessions (with start 
         list: async () => ({items: [{id: 'dream', name: 'Fresh Dream', enabled: true, revision: 1}], primaryId: 'dream', scanned: 1, truncated: false}),
         openView: async () => ({config, history: {items: [], scanned: 0}, targets: [], models: [], scheduleStatus: null}),
         memorySessions: async () => ({items: [{id: 's1', title: 'Design Chat'}, {id: 's2', title: 'Debug Chat'}], scanned: 2}),
+        gitRepositories: async () => [{path: '/', name: '/ (root)'}, {path: '/libraries/dream', name: '/libraries/dream'}],
         configureChangeSources, configureSessionSources,
     } as unknown as DreamService;
     const projects = {
         list: async () => [{project: {id: 'owner'}, name: 'Local'}, {project: {id: 'remote', source: {kind: 'remote'}}, name: 'Remote'}],
         remoteMounts: {list: (id: string) => id === 'remote' ? [{at: '/', protocol: 'cells', connectionId: 'conn-1'}] : []},
     } as unknown as ProjectService;
-    const page = new DreamPage(service, projects, vi.fn(), vi.fn(), vi.fn(), {project: {id: 'owner'}, name: 'Local'} as never);
+    const page = new DreamPage(service, projects, vi.fn(), vi.fn(), vi.fn());
     try {
         await page.mount(document.body);
+        find('Fresh Dream')!.click();
+        await vi.waitFor(() => expect(document.querySelector('[data-dream-source-group="git"]')).not.toBeNull());
         const gitGroup = document.querySelector<HTMLElement>('[data-dream-source-group="git"]')!;
         const sessionGroup = document.querySelector<HTMLElement>('[data-dream-source-group="session"]')!;
         const projectGroup = document.querySelector<HTMLElement>('[data-dream-source-group="project"]')!;
@@ -87,11 +90,26 @@ it('allows configuring Git (with start date), multi-select Sessions (with start 
         expect(sessionGroup).toBeTruthy();
         expect(projectGroup).toBeTruthy();
 
+        // Multi-select Git repositories (no exclude input, prominent primary button, optional start date)
+        const gitProject = gitGroup.querySelector<HTMLSelectElement>('select')!;
+        gitProject.value = 'remote'; gitProject.dispatchEvent(new Event('change'));
+        find(t('dream.sources.loadRepos'))!.click();
+        await vi.waitFor(() => expect(gitGroup.querySelectorAll('input[type="checkbox"]').length).toBe(2));
+        gitGroup.querySelectorAll<HTMLInputElement>('input[type="checkbox"]').forEach(box => {box.checked = true;});
+        const addGitBtn = find(t('dream.sources.addGit'))!;
+        expect(addGitBtn.classList.contains('dream__button--primary')).toBe(true);
+        addGitBtn.click();
+        await vi.waitFor(() => expect(configureChangeSources).toHaveBeenCalledWith('owner', 'dream', expect.any(String), 1, [
+            expect.objectContaining({projectId: 'remote', directory: '/', exclude: [], commits: true}),
+            expect.objectContaining({projectId: 'remote', directory: '/libraries/dream', exclude: [], commits: true}),
+        ]));
+
         // Multi-select sessions with start date (without any file source!)
+        await vi.waitFor(() => expect(find(t('dream.loadSessions'))).toBeTruthy());
         find(t('dream.loadSessions'))!.click();
-        await vi.waitFor(() => expect(sessionGroup.querySelectorAll('input[type="checkbox"]').length).toBe(2));
-        sessionGroup.querySelectorAll<HTMLInputElement>('input[type="checkbox"]').forEach(box => {box.checked = true;});
-        const sessionDate = sessionGroup.querySelector<HTMLInputElement>('input[type="date"]')!;
+        await vi.waitFor(() => expect(document.querySelectorAll('[data-dream-source-group="session"] input[type="checkbox"]').length).toBe(2));
+        document.querySelectorAll<HTMLInputElement>('[data-dream-source-group="session"] input[type="checkbox"]').forEach(box => {box.checked = true;});
+        const sessionDate = document.querySelector<HTMLInputElement>('[data-dream-source-group="session"] input[type="date"]')!;
         sessionDate.value = '2026-11-01';
         find(t('dream.addSessionSource'))!.click();
         await vi.waitFor(() => expect(configureSessionSources).toHaveBeenCalledWith('owner', 'dream', expect.any(String), 1, [

@@ -9,6 +9,45 @@ export interface DreamGitReadOptions {
     includeBody?: boolean;
 }
 
+export interface DreamGitRepository {path: string; name: string}
+
+export async function listDreamGitRepositories(remote: ProjectRemoteMountService, provider: RemoteFileSourceProvider,
+    projectId: string, connectionId: string): Promise<DreamGitRepository[]> {
+    const started = Date.now(), operationId = `${projectId}:${connectionId}`;
+    let stage = 'binding';
+    try {
+        const process = await acquireReadOnlyGit(remote, provider, {projectId, connectionId});
+        try {
+            stage = 'discover';
+            const {stdout, code} = await process.nativeShell.exec('sh', [
+                '-c',
+                'find . -maxdepth 3 \\( -name .git -type d -o -name .git -type f \\) 2>/dev/null | head -n 64',
+            ], {cwd: '/workspace', timeoutMs: 5000});
+            const repos: DreamGitRepository[] = [];
+            const seen = new Set<string>();
+            if (code === 0 && stdout.trim()) {
+                for (const raw of stdout.split('\n')) {
+                    const trimmed = raw.trim();
+                    if (!trimmed) continue;
+                    const normalized = trimmed.replace(/^\.\//, '').replace(/\/?\.git$/, '');
+                    const repoPath = normalized ? '/' + normalized : '/';
+                    if (seen.has(repoPath)) continue;
+                    seen.add(repoPath);
+                    repos.push({path: repoPath, name: repoPath === '/' ? '/ (root)' : repoPath});
+                }
+            }
+            if (!repos.length) repos.push({path: '/', name: '/ (root)'});
+            repos.sort((a, b) => a.path === '/' ? -1 : b.path === '/' ? 1 : a.path.localeCompare(b.path));
+            log.info('dream.git.repos', {operationId, stage, result: 'success', count: repos.length, durationMs: Date.now() - started});
+            return repos;
+        } finally {await process.release();}
+    } catch (error) {
+        const code = error instanceof Error && /^DREAM_GIT_[A-Z_]+$/.test(error.message) ? error.message : 'DREAM_GIT_READ_FAILED';
+        log.warn('dream.git.repos', {operationId, stage, result: 'failure', code, durationMs: Date.now() - started});
+        throw new Error(code);
+    }
+}
+
 export async function readDreamGitHistory(remote: ProjectRemoteMountService, provider: RemoteFileSourceProvider,
     source: DreamChangeSource, options?: DreamGitReadOptions): Promise<ChangeSnapshot> {
     const started = Date.now(), operationId = source.id;
@@ -17,11 +56,18 @@ export async function readDreamGitHistory(remote: ProjectRemoteMountService, pro
         const process = await acquireReadOnlyGit(remote, provider, source);
         try {
             stage = 'history';
-            const rangeArgs = gitLogArguments(source, options);
-            let result = await process.nativeShell.exec('git', rangeArgs, {cwd: '/workspace', timeoutMs: 5000});
+            const repoCwd = source.directory === '/' ? '/workspace' : '/workspace' + source.directory;
+            const nestedCheck = source.directory !== '/'
+                ? await process.nativeShell.exec('git', ['-C', repoCwd, 'rev-parse', '--show-toplevel'], {cwd: '/workspace', timeoutMs: 3000}).catch(() => ({code: 1, stdout: '', stderr: ''}))
+                : {code: 1, stdout: '', stderr: ''};
+            const isNestedRepo = nestedCheck.code === 0 && nestedCheck.stdout.trim() === repoCwd;
+            const execCwd = isNestedRepo ? repoCwd : '/workspace';
+            const effectiveSource = isNestedRepo ? {...source, directory: '/'} : source;
+            const rangeArgs = gitLogArguments(effectiveSource, options);
+            let result = await process.nativeShell.exec('git', rangeArgs, {cwd: execCwd, timeoutMs: 5000});
             if (result.code !== 0 && options?.sinceCommit) {
                 log.warn('dream.git.rebaseFallback', {operationId, stage, result: 'fallback', code: 'DREAM_GIT_REBASE_BASELINE', durationMs: Date.now() - started});
-                result = await process.nativeShell.exec('git', gitLogArguments(source, {...options, sinceCommit: undefined}), {cwd: '/workspace', timeoutMs: 5000});
+                result = await process.nativeShell.exec('git', gitLogArguments(effectiveSource, {...options, sinceCommit: undefined}), {cwd: execCwd, timeoutMs: 5000});
             }
             if (result.code !== 0) throw new Error('DREAM_GIT_LOG_FAILED');
             const snapshot = commitSnapshot(result.stdout, source.maxEntries, !!options?.includeBody);
@@ -36,7 +82,7 @@ export async function readDreamGitHistory(remote: ProjectRemoteMountService, pro
 }
 
 async function acquireReadOnlyGit(remote: ProjectRemoteMountService, provider: RemoteFileSourceProvider,
-    source: DreamChangeSource): Promise<RemoteProcessHandle> {
+    source: Pick<DreamChangeSource, 'projectId' | 'connectionId'>): Promise<RemoteProcessHandle> {
     const root = remote.list(source.projectId).find(mount => mount.at === '/');
     if (!root?.serverProjectId || root.connectionId !== source.connectionId || !provider.projects || !provider.projectProcess)
         throw new Error('DREAM_GIT_UNAVAILABLE');

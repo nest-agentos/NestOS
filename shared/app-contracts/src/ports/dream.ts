@@ -117,6 +117,7 @@ export interface DreamService {
     memorySessions(owner: string, cursor?: string): Promise<{items: Array<{id: string; title: string}>; scanned: number; nextCursor?: string}>;
     remoteSessionProfiles(owner: string, project: string, connection: string): Promise<Array<{id: string; name: string}>>;
     remoteSessionCandidates(owner: string, project: string, connection: string, profile: string, cursor?: string): Promise<{items: Array<{id: string; title: string}>; returned: number; nextCursor?: string}>;
+    gitRepositories?(owner: string, project: string, connection: string): Promise<Array<{path: string; name: string}>>;
     sessionMemoryBinding(owner: string, session: string, dream?: string): Promise<{revision: number; available: boolean; sameDream: boolean; disabled: boolean} | null>;
     bindSessionMemory(owner: string, dream: string, session: string, runId: string, sourceIds: string[], operationId: string, expectedRevision: number | null, append?: boolean): Promise<{revision: number}>;
     unbindSessionMemory(owner: string, session: string, operationId: string, expectedRevision: number): Promise<{revision: number}>;

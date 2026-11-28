@@ -62,7 +62,7 @@ import {FlowLibraryCommand} from '@nestos/app-contracts';
 import {recoverFlowSchedulers} from './flow-scheduler-recovery';
 import {bindTwinWorkspaces} from '../digital-twin/workspaces';
 import {PublishedScannerExecutor} from '../digital-twin/scanner-executor';
-import {readDreamGitHistory} from '../dream/git-history';
+import {listDreamGitRepositories, readDreamGitHistory} from '../dream/git-history';
 import {DreamHost} from '../dream/host';
 import {DreamScheduleManager} from '../dream/schedule-manager';
 import {DreamOutbox} from '../dream/outbox';
@@ -646,7 +646,10 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
             dreamHost = new DreamHost({fs: systemFS, repository: sessionRepository, kernel: kernelCore, models: agentService, projects,
                 remote: dreamRemote, commands: commandBus, calls: independentCalls, hostKind: options.ownerKind ?? 'tauri', hotLoadTokenLimit: options.dreamHotLoadTokenLimit,
                 authorizeOwner: authorizeDreamOwner,
-                ...(dreamProvider ? {readCommits: source => readDreamGitHistory(dreamRemote, dreamProvider, source)} : {})});
+                ...(dreamProvider ? {
+                    readCommits: source => readDreamGitHistory(dreamRemote, dreamProvider, source),
+                    listGitRepositories: (projectId, connectionId) => listDreamGitRepositories(dreamRemote, dreamProvider, projectId, connectionId),
+                } : {})});
             kernelCore.registerProgram(dreamScheduleProgram); kernelCore.registerProgram(dreamRoundProgram);
             kernelCore.registerEffect(dreamScheduleEffect(dreamHost, dreamHost.configs.markSchedule.bind(dreamHost.configs),
                 (request, context) => authorizeScheduledRound(request, context, {fs: systemFS, kernel: kernelCore, authorizeOwner: authorizeDreamOwner})));
