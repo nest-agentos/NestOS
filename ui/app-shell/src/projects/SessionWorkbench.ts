@@ -2074,16 +2074,27 @@ export class SessionWorkbench implements WorkspaceController {
             if (command.kind === 'delete' ? result.deletedSessionIds?.includes(route.nativeSessionId) : route.nativeSessionId === target.nativeSessionId)
                 await this.tabs.close(tab.id, false);
         }
-        await this.browser?.invalidateNavigation(); await this.sidebarUI?.refresh();
+    }
+    private async refreshAfterRemoteBatch(): Promise<void> {
+        await this.browser?.invalidateNavigation();
+        await this.sidebarUI?.refresh();
         await Promise.all(this.tabs.values().map(tab => refreshDirectoryList(tab.panel)));
     }
     private async removeRemoteSessions(items: NonNullable<ReturnType<typeof remoteRemovalItems>>): Promise<void> {
         const removed = new Set<string>(), committed = new Map<string, Awaited<ReturnType<ApplicationBackend['manageRemoteSession']>>>();
-        await confirmRemoteRemoval(items, this.dialogs.signal, (item, command) => this.applyRemoteSessionCommand(item, command, removed, committed));
+        try {
+            await confirmRemoteRemoval(items, this.dialogs.signal, (item, command) => this.applyRemoteSessionCommand(item, command, removed, committed));
+        } finally {
+            if (committed.size > 0) await this.refreshAfterRemoteBatch();
+        }
     }
     private async archiveRemoteSessions(items: NonNullable<ReturnType<typeof remoteRemovalItems>>): Promise<void> {
         const removed = new Set<string>(), committed = new Map<string, Awaited<ReturnType<ApplicationBackend['manageRemoteSession']>>>();
-        await confirmRemoteArchive(items, this.dialogs.signal, (item, command) => this.applyRemoteSessionCommand(item, command, removed, committed));
+        try {
+            await confirmRemoteArchive(items, this.dialogs.signal, (item, command) => this.applyRemoteSessionCommand(item, command, removed, committed));
+        } finally {
+            if (committed.size > 0) await this.refreshAfterRemoteBatch();
+        }
     }
     private async removeSession(id: string): Promise<void> {
         await this.lifecycle.deleteSession(id);

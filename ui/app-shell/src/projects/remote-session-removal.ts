@@ -31,6 +31,28 @@ export function remoteRemovalItems(items: readonly {id: string; metadata: {custo
     return result.length ? result : undefined;
 }
 
+const BATCH_CONCURRENCY = 4;
+
+async function runBounded<T>(items: readonly T[], concurrency: number, signal: AbortSignal,
+    worker: (item: T) => Promise<void>): Promise<void> {
+    let cursor = 0;
+    let firstError: unknown;
+    const runners = Array.from({length: Math.min(concurrency, items.length)}, async () => {
+        while (!signal.aborted && firstError === undefined) {
+            const index = cursor++;
+            if (index >= items.length) break;
+            try {
+                await worker(items[index]);
+            } catch (error) {
+                if (firstError === undefined) firstError = error;
+                break;
+            }
+        }
+    });
+    await Promise.all(runners);
+    if (firstError !== undefined) throw firstError;
+}
+
 /** Never replace deletion with archiving without the user's explicit confirmation. */
 export async function confirmRemoteRemoval(items: readonly RemoteRemovalItem[], signal: AbortSignal,
     apply: (item: RemoteRemovalItem, command: {kind: 'delete' | 'archive'}) => Promise<void>): Promise<void> {
@@ -44,11 +66,11 @@ export async function confirmRemoteRemoval(items: readonly RemoteRemovalItem[], 
     await showNameDialog(t(archive ? 'harness.archive' : 'harness.delete'), '', signal, async () => {
         const started = Date.now();
         try {
-            for (const item of items) {
-                if (signal.aborted) return;
-                if (completed.has(item.id)) continue;
-                await apply(item, {kind: archive ? 'archive' : 'delete'}); completed.add(item.id);
-            }
+            const pending = items.filter(item => !completed.has(item.id));
+            await runBounded(pending, BATCH_CONCURRENCY, signal, async item => {
+                await apply(item, {kind: archive ? 'archive' : 'delete'});
+                completed.add(item.id);
+            });
             log.info('remote.sessions.remove', {operationId, stage: archive ? 'archive' : 'delete', result: 'success', count: completed.size, durationMs: Date.now() - started});
         } catch (error) {
             log.warn('remote.sessions.remove', {operationId, stage: archive ? 'archive' : 'delete', result: 'failure', completed: completed.size,
@@ -70,11 +92,11 @@ export async function confirmRemoteArchive(items: readonly RemoteRemovalItem[], 
     await showNameDialog(t('harness.archive'), '', signal, async () => {
         const started = Date.now();
         try {
-            for (const item of items) {
-                if (signal.aborted) return;
-                if (completed.has(item.id)) continue;
-                await apply(item, {kind: 'archive'}); completed.add(item.id);
-            }
+            const pending = items.filter(item => !completed.has(item.id));
+            await runBounded(pending, BATCH_CONCURRENCY, signal, async item => {
+                await apply(item, {kind: 'archive'});
+                completed.add(item.id);
+            });
             log.info('remote.sessions.archive', {operationId, stage: 'archive', result: 'success', count: completed.size, durationMs: Date.now() - started});
         } catch (error) {
             log.warn('remote.sessions.archive', {operationId, stage: 'archive', result: 'failure', completed: completed.size,
