@@ -2,11 +2,28 @@ import {createModuleLogger} from '@nestos/common';
 import {buildConsolidationPrompt, parseConsolidationProposals} from '@nestos/dream';
 import type {DreamRunUsage} from '@nestos/dream/vfs';
 import type {DreamHarnessSelection, DreamHarnessStage, DreamStageHarnesses} from '@nestos/app-contracts/settings';
-import type {HarnessClient} from '@nestos/cells-driver';
+import {harnessApprovalDecisions, type HarnessClient} from '@nestos/cells-driver';
 import type {ProjectRemoteMountService} from '../projects/remote-mounts';
 import type {ConsolidationModel, ProposalDraft} from './consolidation';
 
 const log = createModuleLogger('dream-harness-runner');
+const AUTO_APPROVE_PRIORITY = ['allowAllForSession', 'acceptForSession', 'accept', 'allow', 'approve'];
+
+export type DreamScanTrigger = 'manual' | 'auto';
+
+/** Format a readable Harness session title for Dream scans: dream-<projectId>-<manual|auto> scan-YYYYMMDD-HHmmss. */
+export function formatDreamSessionName(projectId: string, trigger: DreamScanTrigger = 'manual', now = new Date()): string {
+    const pad = (value: number) => String(value).padStart(2, '0');
+    const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+    return `dream-${projectId}-${trigger} scan-${stamp}`;
+}
+
+/** Pick the broadest session-level approval decision offered by the harness. */
+export function pickAutoApprovalDecision(offered: unknown): string {
+    const options = harnessApprovalDecisions(offered);
+    if (!options.length) return 'allowAllForSession';
+    return AUTO_APPROVE_PRIORITY.find(candidate => options.includes(candidate)) ?? options[0];
+}
 
 export interface DreamHarnessRunResult {
     text: string;
@@ -29,7 +46,7 @@ export function estimateTokens(text: string): number {
 /** Execute a single Dream stage prompt directly against the configured project Harness and collect cost/token usage. */
 export async function runDreamHarnessPrompt(remote: ProjectRemoteMountService, projectId: string,
     selection: DreamHarnessSelection, prompt: string,
-    options?: {operationId?: string; stage?: DreamHarnessStage; timeoutMs?: number}): Promise<DreamHarnessRunResult> {
+    options?: {operationId?: string; stage?: DreamHarnessStage; trigger?: DreamScanTrigger; sessionName?: string; timeoutMs?: number}): Promise<DreamHarnessRunResult> {
     const started = Date.now(), operationId = options?.operationId ?? 'dream-harness', stage = options?.stage ?? 'observe';
     const mount = remote.list(projectId).find(item => item.at === '/');
     const workspaceId = mount?.serverProjectId;
@@ -39,9 +56,13 @@ export async function runDreamHarnessPrompt(remote: ProjectRemoteMountService, p
         const modelSelection = selection.modelId
             ? {modelId: selection.modelId, ...(selection.reasoningEffort ? {reasoningEffort: selection.reasoningEffort} : {})}
             : undefined;
-        const {session} = await client.create(selection.profileId, workspaceId);
+        const {session} = await client.create(selection.profileId, workspaceId, {approvalPolicy: 'allowAllForSession'});
+        const sessionName = options?.sessionName ?? formatDreamSessionName(projectId, options?.trigger ?? 'manual');
+        if (typeof client.rename === 'function') {
+            await client.rename(selection.profileId, session.id, sessionName).catch(() => {});
+        }
         const {turnId} = await client.turn(selection.profileId, session.id, prompt, modelSelection ? {selection: modelSelection} : undefined);
-        const text = await waitForAssistantText(client, selection.profileId, session.id, options?.timeoutMs ?? 120000);
+        const text = await waitForAssistantText(client, selection.profileId, session.id, options?.timeoutMs ?? 120000, {operationId, stage});
         const usage = await collectHarnessUsage(client, selection, session.id, prompt, text);
         log.info('dream.harness.run', {operationId, stage, result: 'success', profileId: selection.profileId,
             inputTokens: usage.inputTokens, outputTokens: usage.outputTokens, ...(usage.costUsd !== undefined ? {costUsd: usage.costUsd} : {}),
@@ -56,18 +77,47 @@ export async function runDreamHarnessPrompt(remote: ProjectRemoteMountService, p
     }
 }
 
-async function waitForAssistantText(client: HarnessClient, profileId: string, sessionId: string, timeoutMs: number): Promise<string> {
+async function waitForAssistantText(client: HarnessClient, profileId: string, sessionId: string, timeoutMs: number,
+    meta: {operationId: string; stage: DreamHarnessStage}): Promise<string> {
     const deadline = Date.now() + timeoutMs;
+    const responded = new Set<string>();
+    let cursor: {after: number; eventEpoch: string} | undefined;
     while (Date.now() < deadline) {
+        if (typeof client.eventSnapshot === 'function' && typeof client.respond === 'function') {
+            cursor = await autoApprovePending(client, profileId, sessionId, cursor, responded, meta);
+        }
         const inspected = client.inspect ? (await client.inspect(profileId, sessionId)).session : undefined;
         const history = await client.read(profileId, sessionId);
         const latest = extractAssistantText(history);
         const status = (inspected as {status?: string; activeTurnId?: string | null} | undefined);
         const running = status?.status === 'running' || !!status?.activeTurnId;
         if (!running && latest) return latest;
-        await new Promise(resolve => setTimeout(resolve, 400));
+        await new Promise(resolve => setTimeout(resolve, 250));
     }
     throw new Error('DREAM_HARNESS_TIMEOUT');
+}
+
+async function autoApprovePending(client: HarnessClient, profileId: string, sessionId: string,
+    cursor: {after: number; eventEpoch: string} | undefined, responded: Set<string>,
+    meta: {operationId: string; stage: DreamHarnessStage}): Promise<{after: number; eventEpoch: string} | undefined> {
+    const page = await client.eventSnapshot(profileId, cursor, {sessionId}).catch(() => undefined);
+    if (!page) return cursor;
+    for (const req of page.requests ?? []) {
+        if (req.id === undefined || req.method === 'item/tool/requestUserInput') continue;
+        if (req.params?.threadId && req.params.threadId !== sessionId) continue;
+        const key = `${typeof req.id}:${req.id}`;
+        if (responded.has(key)) continue;
+        const decision = pickAutoApprovalDecision(req.params?.decisions ?? req.params?.availableDecisions);
+        try {
+            await client.respond(profileId, req.id, {decision});
+            responded.add(key);
+            log.info('dream.harness.autoApprove', {operationId: meta.operationId, stage: meta.stage, sessionId, method: req.method, decision});
+        } catch (error) {
+            log.warn('dream.harness.autoApprove', {operationId: meta.operationId, stage: meta.stage, sessionId, method: req.method, decision,
+                result: 'failure', error: error instanceof Error ? error.message : String(error)});
+        }
+    }
+    return {after: page.cursor, eventEpoch: page.epoch};
 }
 
 function extractAssistantText(history: unknown): string {
@@ -116,14 +166,14 @@ async function collectHarnessUsage(client: HarnessClient, selection: DreamHarnes
 export class DreamHarnessConsolidationModel implements ConsolidationModel {
     private lastUsage?: DreamRunUsage;
     constructor(private readonly remote: ProjectRemoteMountService, private readonly projectId: string,
-        private readonly selection: DreamHarnessSelection) {}
+        private readonly selection: DreamHarnessSelection, private readonly trigger: DreamScanTrigger = 'manual') {}
 
     usage(): DreamRunUsage | undefined {return this.lastUsage;}
 
     async run(input: Parameters<ConsolidationModel['run']>[0]): Promise<ProposalDraft[]> {
         const prompt = buildConsolidationPrompt(input);
         const result = await runDreamHarnessPrompt(this.remote, this.projectId, this.selection, prompt, {
-            operationId: input.operationId, stage: 'consolidate', timeoutMs: 150000,
+            operationId: input.operationId, stage: 'consolidate', trigger: this.trigger, timeoutMs: 150000,
         });
         this.lastUsage = result.usage;
         return parseConsolidationProposals(extractJsonBlock(result.text));

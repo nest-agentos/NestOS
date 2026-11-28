@@ -2,7 +2,7 @@ import {describe, expect, it, vi} from 'vitest';
 import {createVFS, MemoryBackend} from '@nestos/vfs-core';
 import {dreamHarnessDefaults, validateDreamHarnessSelection, validateDreamStageHarnesses} from '../src/dream/harness-defaults';
 import {DreamConfigStore} from '../src/dream/config-store';
-import {estimateTokens, extractJsonBlock, runDreamHarnessPrompt} from '../src/dream/harness-runner';
+import {estimateTokens, extractJsonBlock, formatDreamSessionName, pickAutoApprovalDecision, runDreamHarnessPrompt} from '../src/dream/harness-runner';
 import type {ProjectRemoteMountService} from '../src/projects/remote-mounts';
 
 describe('Dream two-stage harness defaults and per-Dream harness config', () => {
@@ -87,6 +87,49 @@ describe('Dream two-stage harness defaults and per-Dream harness config', () => 
             inputTokens: 1200, outputTokens: 300, cacheReadTokens: 100, reasoningTokens: 50,
             costUsd: 0.015, profileId: 'agy', modelId: 'neon',
         });
+        expect(close).toHaveBeenCalledOnce();
+    });
+
+    it('auto-approves harness tool requests with allowAllForSession during Dream runs', async () => {
+        expect(pickAutoApprovalDecision(['accept', 'decline', 'cancel', 'allowAllForSession'])).toBe('allowAllForSession');
+        expect(pickAutoApprovalDecision(['accept', 'acceptForSession', 'decline'])).toBe('acceptForSession');
+        expect(pickAutoApprovalDecision(['accept', 'decline'])).toBe('accept');
+        expect(formatDreamSessionName('cx1', 'manual', new Date(2026, 10, 29, 1, 19, 12))).toBe('dream-cx1-manual scan-20261129-011912');
+        expect(formatDreamSessionName('cx1', 'auto', new Date(2026, 10, 29, 23, 30, 0))).toBe('dream-cx1-auto scan-20261129-233000');
+
+        let approved = false;
+        const respond = vi.fn(async () => {approved = true;});
+        const rename = vi.fn(async () => ({session: {id: 'hs-2'}}));
+        const close = vi.fn(async () => {});
+        const client = {
+            create: vi.fn(async () => ({session: {id: 'hs-2'}})),
+            rename,
+            turn: vi.fn(async () => ({turnId: 'turn-2'})),
+            eventSnapshot: vi.fn(async () => ({
+                epoch: 'ep-1', cursor: 1, gap: false, events: [],
+                requests: approved ? [] : [{
+                    id: 'req-1',
+                    method: 'item/commandExecution/requestApproval',
+                    params: {threadId: 'hs-2', toolName: 'Bash', availableDecisions: ['accept', 'decline', 'cancel', 'allowAllForSession']},
+                }],
+            })),
+            respond,
+            inspect: vi.fn(async () => ({session: {id: 'hs-2', status: approved ? 'idle' : 'running', activeTurnId: approved ? null : 'turn-2'}})),
+            read: vi.fn(async () => ({items: approved ? [{role: 'assistant', text: '{"observations":[]}'}] : []})),
+            close,
+        };
+        const remote = {
+            list: () => [{at: '/', serverProjectId: 'ws-1', connectionId: 'c1'}],
+            projectHarness: vi.fn(async () => client),
+        } as unknown as ProjectRemoteMountService;
+
+        const result = await runDreamHarnessPrompt(remote, 'cx1', {profileId: 'claude'}, 'observe prompt', {stage: 'observe', trigger: 'auto'});
+        expect(client.create).toHaveBeenCalledWith('claude', 'ws-1', {approvalPolicy: 'allowAllForSession'});
+        expect(rename).toHaveBeenCalledOnce();
+        expect(rename).toHaveBeenCalledWith('claude', 'hs-2', expect.stringMatching(/^dream-cx1-auto scan-\d{8}-\d{6}$/));
+        expect(respond).toHaveBeenCalledOnce();
+        expect(respond).toHaveBeenCalledWith('claude', 'req-1', {decision: 'allowAllForSession'});
+        expect(result.text).toBe('{"observations":[]}');
         expect(close).toHaveBeenCalledOnce();
     });
 });

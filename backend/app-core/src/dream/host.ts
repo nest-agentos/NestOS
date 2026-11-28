@@ -7,7 +7,7 @@ import type {DreamDecisionAdoptionRequest, ProjectService} from '@nestos/app-con
 import type {TwinScannerExecutor} from '@nestos/app-contracts';
 import {analyzeSourceRemoval, buildObservePrompt, parseObservations, sameAuthority, scanSources, searchMemoryTopics, type DreamSourceTombstone} from '@nestos/dream';
 import type {DreamHarnessSelection, DreamHarnessStage} from '@nestos/app-contracts/settings';
-import {DreamHarnessConsolidationModel, extractJsonBlock, resolveDreamHarness, runDreamHarnessPrompt} from './harness-runner';
+import {DreamHarnessConsolidationModel, extractJsonBlock, resolveDreamHarness, runDreamHarnessPrompt, type DreamScanTrigger} from './harness-runner';
 import type {ProjectRemoteMountService} from '../projects/remote-mounts';
 import {createNativeDigitalTwin} from '../digital-twin/native-service';
 import {PublishedScannerExecutor} from '../digital-twin/scanner-executor';
@@ -1064,20 +1064,20 @@ export class DreamHost {
         const consolidateHarness = await resolveDreamHarness(config.config.harness, this.options.readHarnessDefault, 'consolidate');
         if (config.config.consolidation || consolidateHarness) await this.consolidateRun(input, config, consolidateHarness);
     }
-    private async scanConfigured(input: ConfiguredDreamRequest, expectedRevision?: number): Promise<void> {
+    private async scanConfigured(input: ConfiguredDreamRequest, expectedRevision?: number, trigger: DreamScanTrigger = 'manual'): Promise<void> {
         const key = JSON.stringify([input.ownerProjectId, input.dreamId, input.sourceId]);
         const previous = this.activeSourceScans.get(key);
-        const scan = (previous?.catch(() => undefined) ?? Promise.resolve()).then(() => this.scanSource(input, expectedRevision));
+        const scan = (previous?.catch(() => undefined) ?? Promise.resolve()).then(() => this.scanSource(input, expectedRevision, trigger));
         this.activeSourceScans.set(key, scan);
         try {await scan;}
         finally {if (this.activeSourceScans.get(key) === scan) this.activeSourceScans.delete(key);}
     }
-    private async scanSource(input: ConfiguredDreamRequest, expectedRevision?: number): Promise<void> {
+    private async scanSource(input: ConfiguredDreamRequest, expectedRevision?: number, trigger: DreamScanTrigger = 'manual'): Promise<void> {
         const entry = await this.open(input.ownerProjectId, input.dreamId);
         const config = await this.configs.read(input.ownerProjectId, input.dreamId);
         if (expectedRevision !== undefined && config?.revision !== expectedRevision) throw new Error('DREAM_CONFIG_CONFLICT');
         const selected = config?.config.decisions?.find(source => source.id === input.sourceId) ?? config?.config.tasks?.find(source => source.id === input.sourceId) ?? config?.config.sessions?.find(source => source.id === input.sourceId) ?? config?.config.changes?.find(source => source.id === input.sourceId);
-        if (selected && config) await this.runSummary(input, entry, config, selected);
+        if (selected && config) await this.runSummary(input, entry, config, selected, trigger);
         else if (config?.config.adoptions?.some(source => source.id === input.sourceId)) await this.runAdoption(input, entry, config);
         else await runConfiguredDreamFile(input, {configs: this.configs, evidence: this.evidence, registry: this.registry,
             twin: entry.twin, kernel: this.options.kernel, remote: this.sourceAuthorization,
@@ -1266,7 +1266,8 @@ export class DreamHost {
             scopes => this.authorizeConsolidationScopes(owner, dream, config.revision, scopes));
     }
     private async runSummary(input: ConfiguredDreamRequest, entry: Entry, config: import('./config-store').DreamConfigRecord,
-        selected: import('./config-store').DreamDecisionSourceConfig | import('./config-store').DreamTaskSourceConfig | import('./config-store').DreamSessionSourceConfig | import('./config-store').DreamChangeSourceConfig) {
+        selected: import('./config-store').DreamDecisionSourceConfig | import('./config-store').DreamTaskSourceConfig | import('./config-store').DreamSessionSourceConfig | import('./config-store').DreamChangeSourceConfig,
+        trigger: DreamScanTrigger = 'manual') {
         if (!config.config.enabled || !selected) throw new Error('DREAM_SOURCE_NOT_CONFIGURED');
         let executor: TwinScannerExecutor;
         let maxOutputTokens = 2048;
@@ -1283,7 +1284,7 @@ export class DreamHost {
         } else {
             const observeHarness = await resolveDreamHarness(config.config.harness, this.options.readHarnessDefault, 'observe');
             if (observeHarness) {
-                return this.runObserveWithHarness(input, config, selected, observeHarness);
+                return this.runObserveWithHarness(input, config, selected, observeHarness, trigger);
             }
             const target = config.config.consolidation?.target ?? (await this.scannerTargets(input.ownerProjectId, input.dreamId))[0]?.target;
             if (!target) throw new Error('DREAM_SOURCE_NOT_CONFIGURED');
@@ -1321,7 +1322,7 @@ export class DreamHost {
     }
     private async runObserveWithHarness(input: ConfiguredDreamRequest, config: import('./config-store').DreamConfigRecord,
         selected: import('./config-store').DreamDecisionSourceConfig | import('./config-store').DreamTaskSourceConfig | import('./config-store').DreamSessionSourceConfig | import('./config-store').DreamChangeSourceConfig,
-        harness: DreamHarnessSelection): Promise<void> {
+        harness: DreamHarnessSelection, trigger: DreamScanTrigger = 'manual'): Promise<void> {
         const sourcePort = 'recordId' in selected ? this.decisionPort(selected) : 'itemId' in selected ? this.taskPort(selected) : 'directory' in selected ? this.changePort(selected) : this.sessionPort(selected);
         const watermark = await this.evidence.watermark(input.ownerProjectId, input.dreamId, input.sourceId);
         const base = {id: selected.id, projectId: selected.projectId, connectionId: selected.connectionId, cursor: watermark?.cursor ?? null};
@@ -1349,7 +1350,7 @@ export class DreamHost {
             }, first.evidence.startCursor, first.evidence.endCursor, input.operationId);
             const observeKind = sourceType === 'git' ? 'git-commits' : sourceType === 'session' ? 'session-rounds' : 'files-diff';
             const prompt = buildObservePrompt({kind: observeKind, projectName: config.config.name, material, focus: config.config.consolidation?.focus});
-            const reply = await runDreamHarnessPrompt(this.options.remote, selected.projectId, harness, prompt, {operationId: input.operationId, stage: 'observe'});
+            const reply = await runDreamHarnessPrompt(this.options.remote, selected.projectId, harness, prompt, {operationId: input.operationId, stage: 'observe', trigger});
             const observations = parseObservations(extractJsonBlock(reply.text), material);
             const findings = observations.map((obs, index) => ({
                 id: 'obs-' + sha256HexSync(JSON.stringify([input.operationId, index, obs.content])).slice(0, 24),
@@ -1415,7 +1416,7 @@ export class DreamHost {
             return port.authorize(source);
         });
     }
-    async runAll(owner: string, dream: string, operationId: string, configRevision: number, sourceIds?: string[]) {
+    async runAll(owner: string, dream: string, operationId: string, configRevision: number, sourceIds?: string[], trigger: DreamScanTrigger = 'manual') {
         const started = Date.now();
         if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(operationId)) throw new Error('DREAM_INVALID_OPERATION');
         await this.options.authorizeOwner(owner);
@@ -1427,7 +1428,7 @@ export class DreamHost {
         await this.configs.reserveBatch(owner, dream, operationId, configRevision, sourceIds === undefined ? undefined : selected);
         const gaps = current.config.consolidation ? await this.retryBatchGaps(owner, dream, operationId, current, selected) : [];
         const results: DreamBatchResult[] = [];
-        for (const sourceId of selected) results.push(await this.runBatchSource(owner, dream, operationId, configRevision, sourceId));
+        for (const sourceId of selected) results.push(await this.runBatchSource(owner, dream, operationId, configRevision, sourceId, trigger));
         if (current.config.consolidation) await this.consolidateBatch(owner, dream, operationId, current, [...gaps, ...results]);
         await this.options.authorizeOwner(owner); await this.evidence.checkConfig(owner, dream, configRevision);
         log.info('dream.scan.batch', {operationId, stage: 'complete', result: 'success', count: results.length,
@@ -1642,11 +1643,11 @@ export class DreamHost {
         }
         return result;
     }
-    private async runBatchSource(owner: string, dream: string, batch: string, revision: number, sourceId: string) {
+    private async runBatchSource(owner: string, dream: string, batch: string, revision: number, sourceId: string, trigger: DreamScanTrigger = 'manual') {
         const operationId = 'batch-' + sha256HexSync(JSON.stringify([owner, dream, batch, revision, sourceId]));
         try {
             const input = {ownerProjectId: owner, dreamId: dream, sourceId, operationId};
-            await this.scanConfigured(input, revision);
+            await this.scanConfigured(input, revision, trigger);
             return {sourceId, operationId, status: 'settled' as const};
         } catch (error) {
             await this.options.authorizeOwner(owner);

@@ -16,6 +16,6 @@ export function dreamScheduleEffect(host: Pick<DreamHost, 'runAll'>, mark: (owne
                 throw new Error('DREAM_SCHEDULE_INVALID');
             await authorize(request, context);
             await mark(request.owner, request.dream, request.configRevision, request.nextAt);
-            return host.runAll(request.owner, request.dream, request.operationId, request.configRevision);
+            return host.runAll(request.owner, request.dream, request.operationId, request.configRevision, undefined, 'auto');
         }};
 }
