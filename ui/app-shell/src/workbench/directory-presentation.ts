@@ -1,4 +1,4 @@
-import { t, getLocale, ACTION_ICONS, FILE_BROWSER_ICONS, FILE_ICONS, VFS_TOOLBAR_ICONS, fileTypeIcon, createModuleLogger, randomUUID } from '@nestos/common';
+import { t, getLocale, ACTION_ICONS, FILE_BROWSER_ICONS, FILE_ICONS, PROJECT_ACTION_ICONS, VFS_TOOLBAR_ICONS, fileTypeIcon, createModuleLogger, randomUUID } from '@nestos/common';
 import type { DirectoryPresentationOptions } from '@nestos/vfs-ui';
 
 /** Translate and classify business resources without adding application dependencies to vfs-ui. */
@@ -15,6 +15,7 @@ export function directoryBulkIcon(id: string): string | undefined {
     if (id === 'export') return VFS_TOOLBAR_ICONS.export;
     if (id === 'move') return FILE_BROWSER_ICONS.move;
     if (id === 'delete') return FILE_BROWSER_ICONS.delete;
+    if (id === 'archive') return PROJECT_ACTION_ICONS.archive;
     return undefined;
 }
 

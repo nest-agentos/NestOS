@@ -8,7 +8,7 @@ import {conversationLifetime} from './conversation-lifetime';
 import {beginNavigationTiming} from '../navigation/navigation-timing';
 import {parseProjectAction, type ProjectActionRoute} from './project-action-route';
 import type {ChatEditorFactory as EditorFactory, ChatEditorOptions as EditorOptions} from '@nestos/llm-ui-adapter/contracts';
-import {confirmRemoteRemoval, remoteRemovalItems, remoteRemovalTarget} from './remote-session-removal';
+import {confirmRemoteArchive, confirmRemoteRemoval, remoteRemovalItems, remoteRemovalTarget} from './remote-session-removal';
 import { PROJECT_ACTION_ICONS } from '@nestos/common';
 import {projectFileSource, type ConversationOpenTrace, type WorkspaceOpenOptions} from '@nestos/app-contracts';
 import {showProjectSettings} from './project-settings';
@@ -544,7 +544,8 @@ export class SessionWorkbench implements WorkspaceController {
                     if (items.some(item => !item.id.startsWith('/'))) return [];
                     const remote = remoteRemovalItems(items);
                     if (remote) return [...defaults.filter(entry => !('id' in entry) || !['bulk-delete', 'bulk-move', 'bulk-copy', 'bulk-edit-tags'].includes(entry.id)),
-                        {id: 'bulk-delete', label: t('harness.delete'), onClick: () => this.removeRemoteSessions(remote)}];
+                        {id: 'bulk-delete', label: t('harness.delete'), onClick: () => this.removeRemoteSessions(remote)},
+                        ...(remote.every(item => !item.target.archived) ? [{id: 'bulk-archive', label: t('harness.bulkArchive'), onClick: () => this.archiveRemoteSessions(remote)}] : [])];
                     return items.some(item => item.metadata.custom.remoteProject)
                         ? defaults.filter(entry => !('id' in entry) || !['bulk-delete', 'bulk-move', 'bulk-copy'].includes(entry.id)) : defaults;
                 },
@@ -2028,32 +2029,46 @@ export class SessionWorkbench implements WorkspaceController {
         parent.append(button); return button;
     }
     private remoteDirectoryBulkActions(): NonNullable<import('../workbench/directory-list').DirectoryListOptions['bulkActions']> {
-        return [{id: 'delete', label: t('harness.delete'), allows: ids => !!ids.length && ids.every(id => !!remoteRemovalTarget(id)), run: async ids => {
+        const resolveItems = async (ids: string[]) => {
             const nodes = await Promise.all(ids.map(id => this.navigationFiles!.driver.getNode(id)));
             if (nodes.some(node => !node)) throw new Error(t('harness.removalUnavailable'));
             const items = remoteRemovalItems(nodes.map(node => ({id: node!.path, metadata: {custom: node!.metadata ?? {}}})));
             if (!items) throw new Error(t('harness.removalUnavailable'));
-            await this.removeRemoteSessions(items);
-        }}];
+            return items;
+        };
+        return [
+            {id: 'delete', label: t('harness.delete'), allows: ids => !!ids.length && ids.every(id => !!remoteRemovalTarget(id)),
+                run: async ids => this.removeRemoteSessions(await resolveItems(ids))},
+            {id: 'archive', label: t('harness.bulkArchive'),
+                allows: ids => !!ids.length && ids.every(id => { const target = remoteRemovalTarget(id); return !!target && !target.archived; }),
+                run: async ids => this.archiveRemoteSessions(await resolveItems(ids))},
+        ];
+    }
+    private async applyRemoteSessionCommand(item: NonNullable<ReturnType<typeof remoteRemovalItems>>[number],
+        command: {kind: 'delete' | 'archive'}, removed: Set<string>,
+        committed: Map<string, Awaited<ReturnType<ApplicationBackend['manageRemoteSession']>>>): Promise<void> {
+        const target = item.target, key = `${target.folder}/${target.profileId}/${target.nativeSessionId}`;
+        if (removed.has(key) && !committed.has(item.id)) return;
+        const result = committed.get(item.id) ?? await this.backend.manageRemoteSession(target.folder, target.profileId!, target.nativeSessionId!, command,
+            {signal: this.dialogs.signal, timeoutMs: 30_000});
+        committed.set(item.id, result);
+        for (const id of result.deletedSessionIds ?? []) removed.add(`${target.folder}/${target.profileId}/${id}`);
+        for (const tab of this.tabs.values()) {
+            const route = resolveBrowserTarget(tab.id);
+            if (route.kind !== 'remote' || route.folder !== target.folder || route.profileId !== target.profileId || !route.nativeSessionId) continue;
+            if (command.kind === 'delete' ? result.deletedSessionIds?.includes(route.nativeSessionId) : route.nativeSessionId === target.nativeSessionId)
+                await this.tabs.close(tab.id, false);
+        }
+        await this.browser?.invalidateNavigation(); await this.sidebarUI?.refresh();
+        await Promise.all(this.tabs.values().map(tab => refreshDirectoryList(tab.panel)));
     }
     private async removeRemoteSessions(items: NonNullable<ReturnType<typeof remoteRemovalItems>>): Promise<void> {
         const removed = new Set<string>(), committed = new Map<string, Awaited<ReturnType<ApplicationBackend['manageRemoteSession']>>>();
-        await confirmRemoteRemoval(items, this.dialogs.signal, async (item, command) => {
-            const target = item.target, key = `${target.folder}/${target.profileId}/${target.nativeSessionId}`;
-            if (removed.has(key) && !committed.has(item.id)) return;
-            const result = committed.get(item.id) ?? await this.backend.manageRemoteSession(target.folder, target.profileId!, target.nativeSessionId!, command,
-                {signal: this.dialogs.signal, timeoutMs: 30_000});
-            committed.set(item.id, result);
-            for (const id of result.deletedSessionIds ?? []) removed.add(`${target.folder}/${target.profileId}/${id}`);
-            for (const tab of this.tabs.values()) {
-                const route = resolveBrowserTarget(tab.id);
-                if (route.kind !== 'remote' || route.folder !== target.folder || route.profileId !== target.profileId || !route.nativeSessionId) continue;
-                if (command.kind === 'delete' ? result.deletedSessionIds?.includes(route.nativeSessionId) : route.nativeSessionId === target.nativeSessionId)
-                    await this.tabs.close(tab.id, false);
-            }
-            await this.browser?.invalidateNavigation(); await this.sidebarUI?.refresh();
-            await Promise.all(this.tabs.values().map(tab => refreshDirectoryList(tab.panel)));
-        });
+        await confirmRemoteRemoval(items, this.dialogs.signal, (item, command) => this.applyRemoteSessionCommand(item, command, removed, committed));
+    }
+    private async archiveRemoteSessions(items: NonNullable<ReturnType<typeof remoteRemovalItems>>): Promise<void> {
+        const removed = new Set<string>(), committed = new Map<string, Awaited<ReturnType<ApplicationBackend['manageRemoteSession']>>>();
+        await confirmRemoteArchive(items, this.dialogs.signal, (item, command) => this.applyRemoteSessionCommand(item, command, removed, committed));
     }
     private async removeSession(id: string): Promise<void> {
         await this.lifecycle.deleteSession(id);

@@ -57,3 +57,29 @@ export async function confirmRemoteRemoval(items: readonly RemoteRemovalItem[], 
         }
     }, detail, {hideName: true, confirmLabel: t(archive ? 'harness.archive' : 'harness.delete')});
 }
+
+/** Archive selected remote sessions explicitly after verifying every item supports archiving. */
+export async function confirmRemoteArchive(items: readonly RemoteRemovalItem[], signal: AbortSignal,
+    apply: (item: RemoteRemovalItem, command: {kind: 'archive'}) => Promise<void>): Promise<void> {
+    if (!items.length || signal.aborted) return;
+    if (!items.every(item => !item.target.archived && item.capability?.archive && !item.capability.archiveDisabled))
+        throw new Error(t('harness.removalUnavailable'));
+    const detail = document.createElement('p');
+    detail.textContent = t('harness.bulkArchivePrompt', {count: String(items.length)});
+    const operationId = randomUUID(), completed = new Set<string>();
+    await showNameDialog(t('harness.archive'), '', signal, async () => {
+        const started = Date.now();
+        try {
+            for (const item of items) {
+                if (signal.aborted) return;
+                if (completed.has(item.id)) continue;
+                await apply(item, {kind: 'archive'}); completed.add(item.id);
+            }
+            log.info('remote.sessions.archive', {operationId, stage: 'archive', result: 'success', count: completed.size, durationMs: Date.now() - started});
+        } catch (error) {
+            log.warn('remote.sessions.archive', {operationId, stage: 'archive', result: 'failure', completed: completed.size,
+                code: removalErrorCode(error), durationMs: Date.now() - started});
+            throw error;
+        }
+    }, detail, {hideName: true, confirmLabel: t('harness.archive')});
+}
