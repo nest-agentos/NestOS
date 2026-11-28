@@ -543,9 +543,15 @@ export class SessionWorkbench implements WorkspaceController {
                 bulkItems: (items, defaults) => {
                     if (items.some(item => !item.id.startsWith('/'))) return [];
                     const remote = remoteRemovalItems(items);
-                    if (remote) return [...defaults.filter(entry => !('id' in entry) || !['bulk-delete', 'bulk-move', 'bulk-copy', 'bulk-edit-tags'].includes(entry.id)),
-                        {id: 'bulk-delete', label: t('harness.delete'), onClick: () => this.removeRemoteSessions(remote)},
-                        ...(remote.every(item => !item.target.archived) ? [{id: 'bulk-archive', label: t('harness.bulkArchive'), onClick: () => this.archiveRemoteSessions(remote)}] : [])];
+                    if (remote) {
+                        const canArchive = remote.every(item => !item.target.archived && !!item.capability?.archive && !item.capability.archiveDisabled);
+                        const canDelete = remote.every(item => !!item.capability?.delete) || canArchive;
+                        return [
+                            ...defaults.filter(entry => !('id' in entry) || !['bulk-delete', 'bulk-move', 'bulk-copy', 'bulk-edit-tags'].includes(entry.id)),
+                            ...(canDelete ? [{id: 'bulk-delete', label: t('harness.delete'), onClick: () => this.removeRemoteSessions(remote)}] : []),
+                            ...(canArchive ? [{id: 'bulk-archive', label: t('harness.bulkArchive'), onClick: () => this.archiveRemoteSessions(remote)}] : []),
+                        ];
+                    }
                     return items.some(item => item.metadata.custom.remoteProject)
                         ? defaults.filter(entry => !('id' in entry) || !['bulk-delete', 'bulk-move', 'bulk-copy'].includes(entry.id)) : defaults;
                 },
@@ -2036,11 +2042,19 @@ export class SessionWorkbench implements WorkspaceController {
             if (!items) throw new Error(t('harness.removalUnavailable'));
             return items;
         };
+        const capabilityOf = (id: string) => this.sidebarUI?.getNode(id)?.metadata?.custom?.nativeManagement as {delete?: boolean; archive?: boolean; archiveDisabled?: boolean} | undefined;
+        const canArchiveIds = (ids: string[]) => !!ids.length && ids.every(id => {
+            const target = remoteRemovalTarget(id);
+            if (!target || target.archived) return false;
+            const cap = capabilityOf(id);
+            return !!cap?.archive && !cap.archiveDisabled;
+        });
+        const canDeleteIds = (ids: string[]) => !!ids.length && ids.every(id => !!remoteRemovalTarget(id))
+            && (ids.every(id => !!capabilityOf(id)?.delete) || canArchiveIds(ids));
         return [
-            {id: 'delete', label: t('harness.delete'), allows: ids => !!ids.length && ids.every(id => !!remoteRemovalTarget(id)),
+            {id: 'delete', label: t('harness.delete'), allows: canDeleteIds,
                 run: async ids => this.removeRemoteSessions(await resolveItems(ids))},
-            {id: 'archive', label: t('harness.bulkArchive'),
-                allows: ids => !!ids.length && ids.every(id => { const target = remoteRemovalTarget(id); return !!target && !target.archived; }),
+            {id: 'archive', label: t('harness.bulkArchive'), allows: canArchiveIds,
                 run: async ids => this.archiveRemoteSessions(await resolveItems(ids))},
         ];
     }

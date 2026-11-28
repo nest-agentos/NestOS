@@ -129,7 +129,7 @@ export class RemoteSessionProjection {
     private management(profile: HarnessProfile, root: ProjectRemoteMount, session: HarnessSession, archived = false) {
         const caps = profile.capabilities;
         if (!(profile.projectCapabilities?.sessionControl ?? root.access === 'rw') || !caps.rename && !caps.archive && !caps.unarchive && !caps.delete) return;
-        return {delete: !!caps.delete && (archived && session.status === 'notLoaded' || !!session.owned && session.status === 'idle'), rename: !!caps.rename, archive: !archived && !!caps.archive, archiveDisabled: !harnessArchiveAllowed(session), unarchive: archived && !!caps.unarchive};
+        return {delete: !!caps.delete && !session.activeTurnId && (session.status === 'notLoaded' || session.status === 'idle' || session.status === null), rename: !!caps.rename, archive: !archived && !!caps.archive, archiveDisabled: !harnessArchiveAllowed(session), unarchive: archived && !!caps.unarchive};
     }
     private favorite(projectId: string, root: ProjectRemoteMount, profileId: string, sessionId: string): boolean {
         return !!root.serverId && !!root.connectionId && !!root.serverProjectId && !!this.projects?.favorites.has(projectId,
