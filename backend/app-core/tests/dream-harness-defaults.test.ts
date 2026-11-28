@@ -72,7 +72,13 @@ describe('Dream two-stage harness defaults and per-Dream harness config', () => 
             create: vi.fn(async () => ({session: {id: 'hs-1'}})),
             turn: vi.fn(async () => ({turnId: 'turn-1'})),
             inspect: vi.fn(async () => ({session: {id: 'hs-1', status: 'idle', activeTurnId: null}})),
-            read: vi.fn(async () => ({items: [{role: 'assistant', text: '{"observations":[]}'}]})),
+            read: vi.fn(async () => ({
+                session: {id: 'hs-1', status: 'idle', activeTurnId: null},
+                turns: [{id: 'turn-1', items: [
+                    {id: 'r-1', type: 'reasoning', text: 'thinking...'},
+                    {id: 'm-1', type: 'agentMessage', text: '{"observations":[]}'},
+                ]}],
+            })),
             usage: vi.fn(async () => ({totals: {inputTokens: 1200, outputTokens: 300, cacheReadTokens: 100, cacheWriteTokens: 0, reasoningTokens: 50}})),
             metrics: vi.fn(async () => ({cost: {amountUsd: 0.015, kind: 'native-estimate'}})),
             close,

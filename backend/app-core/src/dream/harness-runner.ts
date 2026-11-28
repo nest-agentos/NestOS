@@ -2,7 +2,7 @@ import {createModuleLogger} from '@nestos/common';
 import {buildConsolidationPrompt, parseConsolidationProposals} from '@nestos/dream';
 import type {DreamRunUsage} from '@nestos/dream/vfs';
 import type {DreamHarnessSelection, DreamHarnessStage, DreamStageHarnesses} from '@nestos/app-contracts/settings';
-import {harnessApprovalDecisions, type HarnessClient} from '@nestos/cells-driver';
+import {harnessApprovalDecisions, historyMessages, type HarnessClient, type HarnessHistory} from '@nestos/cells-driver';
 import type {ProjectRemoteMountService} from '../projects/remote-mounts';
 import type {ConsolidationModel, ProposalDraft} from './consolidation';
 
@@ -89,9 +89,13 @@ async function waitForAssistantText(client: HarnessClient, profileId: string, se
         const inspected = client.inspect ? (await client.inspect(profileId, sessionId)).session : undefined;
         const history = await client.read(profileId, sessionId);
         const latest = extractAssistantText(history);
-        const status = (inspected as {status?: string; activeTurnId?: string | null} | undefined);
-        const running = status?.status === 'running' || !!status?.activeTurnId;
+        const sessionState = (inspected ?? (history as {session?: unknown})?.session) as {status?: string | null; activeTurnId?: string | null; lastTurnResult?: string} | undefined;
+        const running = sessionState?.status === 'active' || sessionState?.status === 'running' || !!sessionState?.activeTurnId;
         if (!running && latest) return latest;
+        if (!running && (sessionState?.lastTurnResult === 'failed' || sessionState?.lastTurnResult === 'cancelled')) {
+            log.warn('dream.harness.turnFailed', {operationId: meta.operationId, stage: meta.stage, sessionId, lastTurnResult: sessionState.lastTurnResult});
+            throw new Error('DREAM_HARNESS_EXECUTION_FAILED');
+        }
         await new Promise(resolve => setTimeout(resolve, 250));
     }
     throw new Error('DREAM_HARNESS_TIMEOUT');
@@ -120,7 +124,16 @@ async function autoApprovePending(client: HarnessClient, profileId: string, sess
     return {after: page.cursor, eventEpoch: page.epoch};
 }
 
-function extractAssistantText(history: unknown): string {
+export function extractAssistantText(history: unknown): string {
+    if (history && typeof history === 'object' && Array.isArray((history as HarnessHistory).turns)) {
+        const messages = historyMessages(history as HarnessHistory);
+        for (let i = messages.length - 1; i >= 0; i--) {
+            const msg = messages[i];
+            if (msg.role === 'assistant' && !msg.contentPartKinds?.includes('assistant.reasoning') && msg.text.trim()) {
+                return msg.text.trim();
+            }
+        }
+    }
     const items = (history as {items?: Array<{role?: string; kind?: string; text?: string; content?: string}>})?.items ?? [];
     for (let i = items.length - 1; i >= 0; i--) {
         const item = items[i];
