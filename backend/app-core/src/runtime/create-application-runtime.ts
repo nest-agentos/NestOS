@@ -764,6 +764,7 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
             wake: () => wakeKanban()});
         cleanupFns.push(() => developmentMessages.dispose());
         const executionResource=remoteConnections?kanbanSessionResource(projects,nativeSessionResource(kernelCore,projects,remoteConnections)):undefined;
+        const deferKanbanInitialScan = policy.workers === 'after-ready';
         const kanban:import('@nestos/kanban').KanbanModuleHandle = await createPersonalKanban(systemFS, events, diagnostics, sessionRepository,createSessionActivityReader(kernelCore), independentCalls ? {
             prepareTarget:developmentBindings?kanbanHarnessTarget(developmentBindings):undefined,
             boardSettings:harnessPolicy&&harnessDefaults?{...harnessPolicy,catalog:harnessDefaults.forBoard}:undefined,
@@ -848,7 +849,7 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
             ensureReady: initializeProjects,
             prepareSession: async id => {await prepareChildExecution(id); return recovery.acquireLater(id);},
             catalog: () => commandBus.execute('session.targets.list'),
-        } : undefined).catch(async error => {
+        } : undefined, {deferInitialScan: deferKanbanInitialScan}).catch(async error => {
             try {await reportKanbanHealth(events,error);} catch { /* Preserve the initialization failure. */ }
             throw error;
         });
@@ -926,7 +927,7 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
                 if (!results || signal.aborted) return;
                 const failures = results.filter(result => result.status === 'rejected');
                 if (failures.length) throw new AggregateError(failures.map(result => result.reason), 'KANBAN_SCAN_FAILED');
-            }}, initialScan: kanbanIntegrations.length > 0 || !!developmentBindings || hasDreamSchedules || hasDreamOutbox || !!dreamRecompute, subscribeTick: tick => {
+            }}, initialScan: deferKanbanInitialScan || kanbanIntegrations.length > 0 || !!developmentBindings || hasDreamSchedules || hasDreamOutbox || !!dreamRecompute, subscribeTick: tick => {
                 wakeKanban = tick;
                 const timer = setInterval(tick, 30_000); return () => {wakeKanban = () => {}; clearInterval(timer);};
             }, subscribeChanges: tick => {
