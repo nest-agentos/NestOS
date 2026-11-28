@@ -576,7 +576,7 @@ export class SessionWorkbench implements WorkspaceController {
                                     await this.sidebarUI?.refresh();
                                     if (command.kind === 'delete') {
                                         for (const tab of this.tabs.values()) {
-                                            if (tab.id.startsWith('@agent/')) continue;
+                                            if (!tab.id.startsWith('/')) continue;
                                             const route = resolveBrowserTarget(tab.id);
                                             if (route.kind === 'remote' && route.folder === target.folder && route.profileId === target.profileId
                                                 && route.nativeSessionId && deletedSessionIds.includes(route.nativeSessionId)) await this.tabs.close(tab.id, false);
@@ -1339,7 +1339,7 @@ export class SessionWorkbench implements WorkspaceController {
                             if (nativeId === target.nativeSessionId) throw new Error(t('branch.deleteCurrentHint'));
                             const result = await this.backend.manageRemoteSession(target.folder, target.profileId!, nativeId, {kind: 'delete', preserveSessionId: target.nativeSessionId}, {signal: this.dialogs.signal, timeoutMs: 30_000});
                             for (const tab of this.tabs.values()) {
-                                if (tab.id.startsWith('@agent/')) continue;
+                                if (!tab.id.startsWith('/')) continue;
                                 const route = resolveBrowserTarget(tab.id);
                                 if (route.kind === 'remote' && route.folder === target.folder && route.profileId === target.profileId
                                     && route.nativeSessionId && result.deletedSessionIds.includes(route.nativeSessionId)) await this.tabs.close(tab.id, false);
@@ -2068,6 +2068,7 @@ export class SessionWorkbench implements WorkspaceController {
         committed.set(item.id, result);
         for (const id of result.deletedSessionIds ?? []) removed.add(`${target.folder}/${target.profileId}/${id}`);
         for (const tab of this.tabs.values()) {
+            if (!tab.id.startsWith('/')) continue;
             const route = resolveBrowserTarget(tab.id);
             if (route.kind !== 'remote' || route.folder !== target.folder || route.profileId !== target.profileId || !route.nativeSessionId) continue;
             if (command.kind === 'delete' ? result.deletedSessionIds?.includes(route.nativeSessionId) : route.nativeSessionId === target.nativeSessionId)
