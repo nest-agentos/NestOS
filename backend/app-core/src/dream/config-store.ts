@@ -2,6 +2,7 @@ import {FSError, type IFileSystem} from '@nestos/vfs-core';
 import {createModuleLogger, randomUUID, sha256HexSync} from '@nestos/common';
 import type {DreamProjectFile} from './project-file-source';
 import {validateChangeScope, type DreamChangeSource} from './change-source';
+import {validateKanbanBoardSource, type DreamKanbanBoardSource} from './kanban-board-source';
 import type {KanbanRecurrence} from '@nestos/kanban/contracts';
 import {nextRecurrence, validateRecurrence} from '@nestos/kanban/integration';
 import {isTargetRef, type TargetRef} from '@nestos/llm-flow/contracts';
@@ -16,7 +17,12 @@ export interface DreamDecisionSourceConfig {id: string; projectId: string; conne
 export interface DreamTaskSourceConfig {id: string; projectId: string; connectionId: string; boardId: string; itemId: string; scannerSourceId?: string}
 export interface DreamSessionSourceConfig {id: string; projectId: string; connectionId: string; sessionId: string; title?: string; profileId?: string; maxRounds: number; since?: number; scannerSourceId?: string}
 export type DreamChangeSourceConfig = DreamChangeSource;
-export interface DreamConfig {name: string; enabled: boolean; files: DreamFileConfig[]; adoptions?: DreamAdoptionSourceConfig[]; decisions?: DreamDecisionSourceConfig[]; tasks?: DreamTaskSourceConfig[]; sessions?: DreamSessionSourceConfig[]; changes?: DreamChangeSourceConfig[]; tombstones?: DreamSourceTombstone[]; schedule?: KanbanRecurrence; consolidation?: {target: TargetRef; focus?: string; hotLoadTokens?: number; crossProject?: boolean}; harness?: DreamStageHarnesses}
+export type DreamKanbanBoardSourceConfig = DreamKanbanBoardSource;
+export interface DreamPeriodSummaryConfig {
+    weekly?: {enabled: boolean; weekday: number};
+    monthly?: {enabled: boolean; monthDay: number};
+}
+export interface DreamConfig {name: string; enabled: boolean; files: DreamFileConfig[]; adoptions?: DreamAdoptionSourceConfig[]; decisions?: DreamDecisionSourceConfig[]; tasks?: DreamTaskSourceConfig[]; kanbanBoards?: DreamKanbanBoardSourceConfig[]; sessions?: DreamSessionSourceConfig[]; changes?: DreamChangeSourceConfig[]; tombstones?: DreamSourceTombstone[]; schedule?: KanbanRecurrence; periodSummaries?: DreamPeriodSummaryConfig; consolidation?: {target: TargetRef; focus?: string; hotLoadTokens?: number; crossProject?: boolean}; harness?: DreamStageHarnesses}
 export interface DreamConfigRecord {revision: number; config: DreamConfig}
 const validId = (value: unknown): value is string => typeof value === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(value);
 const log = createModuleLogger('dream-config');
@@ -98,7 +104,7 @@ export class DreamConfigStore {
         return decode(await this.fs.meta.seq!.getEntry(path, `revision:${revision}`));
     }
     async save(owner: string, dream: string, operationId: string, expectedRevision: number | null, config: DreamConfig,
-        authorize: {owner(): Promise<void>; source(source: DreamFileConfig): Promise<void>; adoption?(source: DreamAdoptionSourceConfig): Promise<void>; decision?(source: DreamDecisionSourceConfig): Promise<void>; task?(source: DreamTaskSourceConfig): Promise<void>; session?(source: DreamSessionSourceConfig): Promise<void>; change?(source: DreamChangeSourceConfig): Promise<void>}): Promise<DreamConfigRecord> {
+        authorize: {owner(): Promise<void>; source(source: DreamFileConfig): Promise<void>; adoption?(source: DreamAdoptionSourceConfig): Promise<void>; decision?(source: DreamDecisionSourceConfig): Promise<void>; task?(source: DreamTaskSourceConfig): Promise<void>; kanbanBoard?(source: DreamKanbanBoardSourceConfig): Promise<void>; session?(source: DreamSessionSourceConfig): Promise<void>; change?(source: DreamChangeSourceConfig): Promise<void>}): Promise<DreamConfigRecord> {
         const started = Date.now(); let stage = 'validate';
         try {
             if (!validId(operationId)) throw new Error('DREAM_INVALID_OPERATION');
@@ -118,6 +124,10 @@ export class DreamConfigStore {
             if (JSON.stringify(previous?.config.tasks ?? []) !== JSON.stringify(frozen.tasks ?? [])) {
                 if (frozen.tasks?.length && !authorize.task) throw new Error('DREAM_CONFIG_AUTHORIZATION_FAILED');
                 for (const source of frozen.tasks ?? []) await authorize.task!({...source});
+            }
+            if (JSON.stringify(previous?.config.kanbanBoards ?? []) !== JSON.stringify(frozen.kanbanBoards ?? [])) {
+                if (frozen.kanbanBoards?.length && !authorize.kanbanBoard) throw new Error('DREAM_CONFIG_AUTHORIZATION_FAILED');
+                for (const source of frozen.kanbanBoards ?? []) await authorize.kanbanBoard!({...source});
             }
             if (JSON.stringify(previous?.config.sessions ?? []) !== JSON.stringify(frozen.sessions ?? [])) {
                 if (frozen.sessions?.length && !authorize.session) throw new Error('DREAM_CONFIG_AUTHORIZATION_FAILED');
@@ -310,7 +320,7 @@ function normalize(config: DreamConfig): DreamConfig {
     }
     let changes: DreamChangeSourceConfig[] | undefined;
     if (config.changes !== undefined) {
-        if (!Array.isArray(config.changes) || config.changes.length + ids.size > 32) throw new Error('DREAM_CONFIG_INVALID');
+        if (!Array.isArray(config.changes) || config.changes.length + ids.size > 128) throw new Error('DREAM_CONFIG_INVALID');
         const targets = new Set<string>();
         changes = config.changes.map(source => {
             if (!source || ![source.id, source.projectId, source.connectionId].every(validId)
@@ -327,6 +337,45 @@ function normalize(config: DreamConfig): DreamConfig {
                 ...(source.extensions?.length ? {extensions: [...source.extensions]} : {}),
                 ...(source.since !== undefined ? {since: source.since} : {})};
         });
+    }
+    let kanbanBoards: DreamKanbanBoardSourceConfig[] | undefined;
+    if (config.kanbanBoards !== undefined) {
+        if (!Array.isArray(config.kanbanBoards) || config.kanbanBoards.length + ids.size > 128) throw new Error('DREAM_CONFIG_INVALID');
+        const targets = new Set<string>();
+        kanbanBoards = config.kanbanBoards.map(source => {
+            validateKanbanBoardSource(source);
+            if (ids.has(source.id)) throw new Error('DREAM_CONFIG_INVALID');
+            const target = JSON.stringify([source.projectId, source.boardId]);
+            if (targets.has(target)) throw new Error('DREAM_CONFIG_INVALID');
+            targets.add(target); ids.add(source.id);
+            return {
+                id: source.id, projectId: source.projectId, connectionId: source.connectionId, boardId: source.boardId,
+                ...(source.boardTitle?.trim() ? {boardTitle: source.boardTitle.trim()} : {}),
+                includeDecisions: source.includeDecisions !== false,
+                includeCoordination: source.includeCoordination !== false,
+                includeExecution: source.includeExecution !== false,
+                includeComments: source.includeComments !== false,
+                ...(source.since !== undefined ? {since: source.since} : {}),
+                ...(source.maxEntries !== undefined ? {maxEntries: source.maxEntries} : {}),
+            };
+        });
+    }
+    let periodSummaries: DreamPeriodSummaryConfig | undefined;
+    if (config.periodSummaries !== undefined) {
+        if (!config.periodSummaries || typeof config.periodSummaries !== 'object') throw new Error('DREAM_CONFIG_INVALID');
+        const raw = config.periodSummaries;
+        const normalized: DreamPeriodSummaryConfig = {};
+        if (raw.weekly !== undefined) {
+            if (typeof raw.weekly.enabled !== 'boolean' || !Number.isSafeInteger(raw.weekly.weekday) || raw.weekly.weekday < 0 || raw.weekly.weekday > 6)
+                throw new Error('DREAM_SCHEDULE_INVALID');
+            normalized.weekly = {enabled: raw.weekly.enabled, weekday: raw.weekly.weekday};
+        }
+        if (raw.monthly !== undefined) {
+            if (typeof raw.monthly.enabled !== 'boolean' || !Number.isSafeInteger(raw.monthly.monthDay) || raw.monthly.monthDay < 1 || raw.monthly.monthDay > 31)
+                throw new Error('DREAM_MONTH_DAY_INVALID');
+            normalized.monthly = {enabled: raw.monthly.enabled, monthDay: raw.monthly.monthDay};
+        }
+        if (normalized.weekly || normalized.monthly) periodSummaries = normalized;
     }
     let schedule: KanbanRecurrence | undefined;
     if (config.schedule !== undefined) {
@@ -367,7 +416,7 @@ function normalize(config: DreamConfig): DreamConfig {
     if (config.harness !== undefined) {
         harness = validateDreamStageHarnesses(config.harness);
     }
-    return {name: config.name.trim(), enabled: config.enabled, files, ...(adoptions ? {adoptions} : {}), ...(decisions ? {decisions} : {}), ...(tasks ? {tasks} : {}), ...(sessions ? {sessions} : {}), ...(changes ? {changes} : {}), ...(tombstones ? {tombstones} : {}), ...(schedule ? {schedule} : {}), ...(consolidation ? {consolidation} : {}), ...(harness ? {harness} : {})};
+    return {name: config.name.trim(), enabled: config.enabled, files, ...(adoptions ? {adoptions} : {}), ...(decisions ? {decisions} : {}), ...(tasks ? {tasks} : {}), ...(kanbanBoards ? {kanbanBoards} : {}), ...(sessions ? {sessions} : {}), ...(changes ? {changes} : {}), ...(tombstones ? {tombstones} : {}), ...(schedule ? {schedule} : {}), ...(periodSummaries ? {periodSummaries} : {}), ...(consolidation ? {consolidation} : {}), ...(harness ? {harness} : {})};
 }
 export function validateDreamConfig(config: DreamConfig): DreamConfig {return normalize(config);}
 function decode(raw: string | null): DreamConfigRecord | null {

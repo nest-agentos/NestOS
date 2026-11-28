@@ -8,6 +8,20 @@ export interface DreamFileConfiguration {
 export interface DreamAdoptionSourceConfiguration {id: string; boardId: string; itemId: string}
 export interface DreamDecisionSourceConfiguration {id: string; projectId: string; connectionId: string; boardId: string; recordId: string; scannerSourceId?: string}
 export interface DreamTaskSourceConfiguration {id: string; projectId: string; connectionId: string; boardId: string; itemId: string; scannerSourceId?: string}
+export interface DreamKanbanBoardSourceConfiguration {
+    id: string; projectId: string; connectionId: string; boardId: string; boardTitle?: string;
+    includeDecisions?: boolean; includeCoordination?: boolean; includeExecution?: boolean; includeComments?: boolean;
+    since?: number; maxEntries?: number;
+}
+export interface DreamPeriodSummaryConfiguration {
+    weekly?: {enabled: boolean; weekday: number};
+    monthly?: {enabled: boolean; monthDay: number};
+}
+export interface DreamPeriodSummaryRecord {
+    id: string; period: 'weekly' | 'monthly'; periodKey: string; fromAt: number; toAt: number; createdAt: number;
+    summary: string; highlights: string[]; openQuestions: string[]; cleanupRecommendations: string[];
+    usage?: DreamRunUsage;
+}
 export interface DreamSessionSourceConfiguration {id: string; projectId: string; connectionId: string; sessionId: string; title?: string; profileId?: string; maxRounds: number; since?: number; scannerSourceId?: string}
 export interface DreamChangeSourceConfiguration {id: string; projectId: string; connectionId: string; directory: string; exclude: string[]; maxEntries: number; scannerSourceId?: string; commits?: true; extensions?: string[]; since?: number}
 export interface DreamSourceTombstone {
@@ -20,7 +34,7 @@ export interface DreamSourceRemovalPreview {
 export interface DreamMemoryPage {
     version: string | null; items: DreamMemoryTopic[]; total: number; filteredCount: number; nextOffset?: number;
 }
-export interface DreamConfiguration {name: string; enabled: boolean; files: DreamFileConfiguration[]; adoptions?: DreamAdoptionSourceConfiguration[]; decisions?: DreamDecisionSourceConfiguration[]; tasks?: DreamTaskSourceConfiguration[]; sessions?: DreamSessionSourceConfiguration[]; changes?: DreamChangeSourceConfiguration[]; tombstones?: DreamSourceTombstone[]; schedule?: import('@nestos/kanban/contracts').KanbanRecurrence; consolidation?: {target: import('@nestos/llm-flow/contracts').TargetRef; focus?: string; hotLoadTokens?: number; crossProject?: boolean}; harness?: import('../settings').DreamStageHarnesses}
+export interface DreamConfiguration {name: string; enabled: boolean; files: DreamFileConfiguration[]; adoptions?: DreamAdoptionSourceConfiguration[]; decisions?: DreamDecisionSourceConfiguration[]; tasks?: DreamTaskSourceConfiguration[]; kanbanBoards?: DreamKanbanBoardSourceConfiguration[]; sessions?: DreamSessionSourceConfiguration[]; changes?: DreamChangeSourceConfiguration[]; tombstones?: DreamSourceTombstone[]; schedule?: import('@nestos/kanban/contracts').KanbanRecurrence; periodSummaries?: DreamPeriodSummaryConfiguration; consolidation?: {target: import('@nestos/llm-flow/contracts').TargetRef; focus?: string; hotLoadTokens?: number; crossProject?: boolean}; harness?: import('../settings').DreamStageHarnesses}
 export interface DreamConfigurationRecord {revision: number; config: DreamConfiguration}
 export interface DreamFileSelection {
     projectId: string; connectionId: string; path: string; executor: TwinScannerExecutor;
@@ -81,6 +95,10 @@ export interface DreamService {
     configureAdoptionSources(owner: string, dream: string, operationId: string, expectedRevision: number, adoptions: DreamAdoptionSourceConfiguration[]): Promise<DreamConfigurationRecord>;
     configureDecisionSources(owner: string, dream: string, operationId: string, expectedRevision: number, decisions: DreamDecisionSourceConfiguration[]): Promise<DreamConfigurationRecord>;
     configureTaskSources(owner: string, dream: string, operationId: string, expectedRevision: number, tasks: DreamTaskSourceConfiguration[]): Promise<DreamConfigurationRecord>;
+    configureKanbanBoardSources?(owner: string, dream: string, operationId: string, expectedRevision: number, boards: DreamKanbanBoardSourceConfiguration[]): Promise<DreamConfigurationRecord>;
+    configurePeriodSummaries?(owner: string, dream: string, operationId: string, expectedRevision: number, periodSummaries: DreamPeriodSummaryConfiguration | null): Promise<DreamConfigurationRecord>;
+    listPeriodSummaries?(owner: string, dream: string): Promise<DreamPeriodSummaryRecord[]>;
+    runPeriodSummary?(owner: string, dream: string, operationId: string, period: 'weekly' | 'monthly'): Promise<DreamPeriodSummaryRecord>;
     configureSessionSources(owner: string, dream: string, operationId: string, expectedRevision: number, sessions: DreamSessionSourceConfiguration[]): Promise<DreamConfigurationRecord>;
     configureChangeSources(owner: string, dream: string, operationId: string, expectedRevision: number, changes: DreamChangeSourceConfiguration[]): Promise<DreamConfigurationRecord>;
     configureConsolidation(owner: string, dream: string, operationId: string, expectedRevision: number, consolidation: DreamConfiguration['consolidation'] | null): Promise<DreamConfigurationRecord>;

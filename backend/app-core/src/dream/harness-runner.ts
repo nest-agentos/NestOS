@@ -11,11 +11,11 @@ const AUTO_APPROVE_PRIORITY = ['allowAllForSession', 'acceptForSession', 'accept
 
 export type DreamScanTrigger = 'manual' | 'auto';
 
-/** Format a readable Harness session title for Dream scans: dream-<projectId>-<manual|auto> scan-YYYYMMDD-HHmmss. */
-export function formatDreamSessionName(projectId: string, trigger: DreamScanTrigger = 'manual', now = new Date()): string {
+/** Format a readable Harness session title for Dream runs: dream-<projectId>-<manual|auto> <label>-YYYYMMDD-HHmmss. */
+export function formatDreamSessionName(projectId: string, trigger: DreamScanTrigger = 'manual', now = new Date(), label = 'scan'): string {
     const pad = (value: number) => String(value).padStart(2, '0');
     const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
-    return `dream-${projectId}-${trigger} scan-${stamp}`;
+    return `dream-${projectId}-${trigger} ${label}-${stamp}`;
 }
 
 /** Pick the broadest session-level approval decision offered by the harness. */

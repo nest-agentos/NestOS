@@ -35,8 +35,10 @@ import {adoptionScannerIds, adoptionTwinScanPort, configuredAdoptionSource, read
 import {runDreamTwinFileScan} from './twin-scan';
 import {decisionSourcePort} from './decision-source';
 import {taskSourcePort} from './task-source';
+import {kanbanBoardSourcePort} from './kanban-board-source';
 import {sessionSourcePort} from './session-source';
 import {changeSourcePort, type ChangeSnapshot, type DreamChangeSource} from './change-source';
+import {computePeriodWindow, dueSummaryPeriods, executeDreamPeriodSummary} from './period-summary';
 import type {KanbanAutomationJournal} from '@nestos/kanban/integration';
 import type {KanbanService} from '@nestos/kanban/contracts';
 import {isKanbanRecurringRunBoard} from '@nestos/kanban/contracts';
@@ -298,6 +300,43 @@ export class DreamHost {
             owner: () => this.options.authorizeOwner(owner), source: async () => {}, task: async source => {await this.authorizeTask(source);},
         });
     }
+    async configureKanbanBoardSources(owner: string, dream: string, operationId: string, expectedRevision: number,
+        kanbanBoards: import('./config-store').DreamKanbanBoardSourceConfig[]) {
+        await this.options.authorizeOwner(owner);
+        const base = await this.configs.readRevision(owner, dream, expectedRevision);
+        if (!base) throw new Error('DREAM_CONFIG_CONFLICT');
+        return this.configs.save(owner, dream, operationId, expectedRevision, {...base.config, kanbanBoards}, {
+            owner: () => this.options.authorizeOwner(owner), source: async () => {},
+            kanbanBoard: async source => {await this.authorizeKanbanBoard(source);},
+        });
+    }
+    async configurePeriodSummaries(owner: string, dream: string, operationId: string, expectedRevision: number,
+        periodSummaries: DreamConfig['periodSummaries'] | null) {
+        await this.options.authorizeOwner(owner);
+        const base = await this.configs.readRevision(owner, dream, expectedRevision);
+        if (!base) throw new Error('DREAM_CONFIG_CONFLICT');
+        const next: DreamConfig = {...base.config};
+        if (periodSummaries === null) delete next.periodSummaries; else next.periodSummaries = periodSummaries;
+        return this.configs.save(owner, dream, operationId, expectedRevision, next, {
+            owner: () => this.options.authorizeOwner(owner), source: async () => {},
+        });
+    }
+    async listPeriodSummaries(owner: string, dream: string) {
+        await this.options.authorizeOwner(owner);
+        return this.evidence.listPeriodSummaries(owner, dream);
+    }
+    async runPeriodSummary(owner: string, dream: string, operationId: string, period: 'weekly' | 'monthly', trigger: DreamScanTrigger = 'manual') {
+        if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(operationId)) throw new Error('DREAM_INVALID_OPERATION');
+        await this.options.authorizeOwner(owner);
+        const config = await this.configs.read(owner, dream);
+        if (!config?.config.enabled) throw new Error('DREAM_SOURCE_NOT_CONFIGURED');
+        return executeDreamPeriodSummary({
+            owner, dream, operationId, period, trigger, config,
+            evidence: this.evidence, remote: this.options.remote,
+            readRun: runOpId => this.readRun(owner, dream, runOpId),
+            readHarnessDefault: this.options.readHarnessDefault,
+        });
+    }
     async configureSessionSources(owner: string, dream: string, operationId: string, expectedRevision: number,
         sessions: import('./config-store').DreamSessionSourceConfig[]) {
         await this.options.authorizeOwner(owner);
@@ -396,6 +435,16 @@ export class DreamHost {
         const authority = await this.sourceAuthorization.authorizeDreamSource(source.projectId, source.connectionId, 'sessionRead');
         await this.assertSessionOwner(source.projectId, source.sessionId);
         return authority;
+    }
+    private kanbanBoardPort(source: import('./config-store').DreamKanbanBoardSourceConfig) {
+        if (!this.kanban) throw new Error('DREAM_KANBAN_UNAVAILABLE');
+        return kanbanBoardSourcePort(source, this.kanban.service, value => this.sourceAuthorization.authorizeDreamSource(value.projectId, value.connectionId, 'fileRead'));
+    }
+    private async authorizeKanbanBoard(source: import('./config-store').DreamKanbanBoardSourceConfig) {
+        if (!this.kanban) throw new Error('DREAM_KANBAN_UNAVAILABLE');
+        const board = await this.kanban.service.read(source.boardId);
+        if (!board || board.deletedAt) throw new Error('DREAM_KANBAN_SOURCE_INVALID');
+        return this.sourceAuthorization.authorizeDreamSource(source.projectId, source.connectionId, 'fileRead');
     }
     private taskPort(source: import('./config-store').DreamTaskSourceConfig) {
         if (!this.kanban) throw new Error('DREAM_KANBAN_UNAVAILABLE');
@@ -967,14 +1016,16 @@ export class DreamHost {
         const change = cfg.changes?.find(item => item.id === sourceId);
         const session = cfg.sessions?.find(item => item.id === sourceId);
         const task = cfg.tasks?.find(item => item.id === sourceId);
+        const kanbanBoard = cfg.kanbanBoards?.find(item => item.id === sourceId);
         const decision = cfg.decisions?.find(item => item.id === sourceId);
         const adoption = cfg.adoptions?.find(item => item.id === sourceId);
-        if (!existingTombstone && !file && !change && !session && !task && !decision && !adoption) throw new Error('DREAM_SOURCE_NOT_CONFIGURED');
+        if (!existingTombstone && !file && !change && !session && !task && !kanbanBoard && !decision && !adoption) throw new Error('DREAM_SOURCE_NOT_CONFIGURED');
         const nextTombstone: DreamSourceTombstone = existingTombstone
             ? {...existingTombstone, state: mode === 'forget' ? 'forgotten' : existingTombstone.state, removedAt: Date.now()}
             : file ? {id: file.id, kind: 'files', projectId: file.projectId, connectionId: file.connectionId, label: file.path, state: mode === 'forget' ? 'forgotten' : 'detached', removedAt: Date.now()}
             : change ? {id: change.id, kind: change.commits ? 'git' : 'files', projectId: change.projectId, connectionId: change.connectionId, label: change.directory, state: mode === 'forget' ? 'forgotten' : 'detached', removedAt: Date.now()}
             : session ? {id: session.id, kind: 'session', projectId: session.projectId, connectionId: session.connectionId, label: session.sessionId, state: mode === 'forget' ? 'forgotten' : 'detached', removedAt: Date.now()}
+            : kanbanBoard ? {id: kanbanBoard.id, kind: 'legacy', projectId: kanbanBoard.projectId, connectionId: kanbanBoard.connectionId, label: kanbanBoard.boardTitle ?? kanbanBoard.boardId, state: mode === 'forget' ? 'forgotten' : 'detached', removedAt: Date.now()}
             : task ? {id: task.id, kind: 'legacy', projectId: task.projectId, connectionId: task.connectionId, label: task.itemId, state: mode === 'forget' ? 'forgotten' : 'detached', removedAt: Date.now()}
             : decision ? {id: decision.id, kind: 'legacy', projectId: decision.projectId, connectionId: decision.connectionId, label: decision.recordId, state: mode === 'forget' ? 'forgotten' : 'detached', removedAt: Date.now()}
             : {id: adoption!.id, kind: 'legacy', projectId: owner, connectionId: 'dream-local', label: adoption!.itemId, state: mode === 'forget' ? 'forgotten' : 'detached', removedAt: Date.now()};
@@ -985,6 +1036,7 @@ export class DreamHost {
             ...(cfg.changes ? {changes: cfg.changes.filter(item => item.id !== sourceId)} : {}),
             ...(cfg.sessions ? {sessions: cfg.sessions.filter(item => item.id !== sourceId)} : {}),
             ...(cfg.tasks ? {tasks: cfg.tasks.filter(item => item.id !== sourceId)} : {}),
+            ...(cfg.kanbanBoards ? {kanbanBoards: cfg.kanbanBoards.filter(item => item.id !== sourceId)} : {}),
             ...(cfg.decisions ? {decisions: cfg.decisions.filter(item => item.id !== sourceId)} : {}),
             ...(cfg.adoptions ? {adoptions: cfg.adoptions.filter(item => item.id !== sourceId)} : {}),
             tombstones,
@@ -995,6 +1047,7 @@ export class DreamHost {
             adoption: async () => {},
             decision: async () => {},
             task: async () => {},
+            kanbanBoard: async () => {},
             session: async () => {},
             change: async () => {},
         });
@@ -1076,7 +1129,7 @@ export class DreamHost {
         const entry = await this.open(input.ownerProjectId, input.dreamId);
         const config = await this.configs.read(input.ownerProjectId, input.dreamId);
         if (expectedRevision !== undefined && config?.revision !== expectedRevision) throw new Error('DREAM_CONFIG_CONFLICT');
-        const selected = config?.config.decisions?.find(source => source.id === input.sourceId) ?? config?.config.tasks?.find(source => source.id === input.sourceId) ?? config?.config.sessions?.find(source => source.id === input.sourceId) ?? config?.config.changes?.find(source => source.id === input.sourceId);
+        const selected = config?.config.decisions?.find(source => source.id === input.sourceId) ?? config?.config.tasks?.find(source => source.id === input.sourceId) ?? config?.config.kanbanBoards?.find(source => source.id === input.sourceId) ?? config?.config.sessions?.find(source => source.id === input.sourceId) ?? config?.config.changes?.find(source => source.id === input.sourceId);
         if (selected && config) await this.runSummary(input, entry, config, selected, trigger);
         else if (config?.config.adoptions?.some(source => source.id === input.sourceId)) await this.runAdoption(input, entry, config);
         else await runConfiguredDreamFile(input, {configs: this.configs, evidence: this.evidence, registry: this.registry,
@@ -1266,14 +1319,15 @@ export class DreamHost {
             scopes => this.authorizeConsolidationScopes(owner, dream, config.revision, scopes));
     }
     private async runSummary(input: ConfiguredDreamRequest, entry: Entry, config: import('./config-store').DreamConfigRecord,
-        selected: import('./config-store').DreamDecisionSourceConfig | import('./config-store').DreamTaskSourceConfig | import('./config-store').DreamSessionSourceConfig | import('./config-store').DreamChangeSourceConfig,
+        selected: import('./config-store').DreamDecisionSourceConfig | import('./config-store').DreamTaskSourceConfig | import('./config-store').DreamKanbanBoardSourceConfig | import('./config-store').DreamSessionSourceConfig | import('./config-store').DreamChangeSourceConfig,
         trigger: DreamScanTrigger = 'manual') {
         if (!config.config.enabled || !selected) throw new Error('DREAM_SOURCE_NOT_CONFIGURED');
         let executor: TwinScannerExecutor;
         let maxOutputTokens = 2048;
         let runTokenLimit = 16000;
-        if (selected.scannerSourceId) {
-            const file = config.config.files.find(item => item.id === selected.scannerSourceId);
+        const scannerSourceId = 'scannerSourceId' in selected ? selected.scannerSourceId : undefined;
+        if (scannerSourceId) {
+            const file = config.config.files.find(item => item.id === scannerSourceId);
             if (!file) throw new Error('DREAM_SOURCE_NOT_CONFIGURED');
             const oldPlan = (await entry.twin.dreamScanEvidence(input.operationId, file.planId, file.twinSourceId)).plan;
             if (!oldPlan || oldPlan.revision !== file.planRevision || !oldPlan.data.executor || !oldPlan.data.maxOutputTokens || !oldPlan.data.runTokenLimit)
@@ -1290,13 +1344,13 @@ export class DreamHost {
             if (!target) throw new Error('DREAM_SOURCE_NOT_CONFIGURED');
             executor = {target};
         }
-        const authorize = () => 'recordId' in selected ? this.authorizeDecision(selected) : 'itemId' in selected ? this.authorizeTask(selected) : 'directory' in selected ? this.authorizeChange(selected) : this.authorizeSessionSource(selected);
+        const authorize = () => 'recordId' in selected ? this.authorizeDecision(selected) : 'itemId' in selected ? this.authorizeTask(selected) : 'boardId' in selected ? this.authorizeKanbanBoard(selected) : 'directory' in selected ? this.authorizeChange(selected) : this.authorizeSessionSource(selected);
         await authorize();
         const ids = adoptionScannerIds(input.ownerProjectId, input.dreamId, input.sourceId);
         const plan = await entry.twin.ensureBoundScanner({sourceId: ids.twinSourceId, planId: ids.planId,
             spec: {kind: 'managed-artifact', target: selected.id, label: ''}, executor,
             name: 'Dream', kinds: ['fact'], maxOutputTokens, runTokenLimit});
-        const sourcePort = 'recordId' in selected ? this.decisionPort(selected) : 'itemId' in selected ? this.taskPort(selected) : 'directory' in selected ? this.changePort(selected) : this.sessionPort(selected);
+        const sourcePort = 'recordId' in selected ? this.decisionPort(selected) : 'itemId' in selected ? this.taskPort(selected) : 'boardId' in selected ? this.kanbanBoardPort(selected) : 'directory' in selected ? this.changePort(selected) : this.sessionPort(selected);
         const port = {...sourcePort, target: (source: import('@nestos/dream').DreamSource) => {
             if (source.id !== selected.id) throw new Error('DREAM_SOURCE_BINDING_CHANGED'); return selected.id;
         }};
@@ -1321,9 +1375,9 @@ export class DreamHost {
                 sourceId: input.sourceId, configRevision: config.revision, authority: proof, adoptionPlanRevision: plan.planRevision, ...(retryPlan ? {retryPlan} : {})}));
     }
     private async runObserveWithHarness(input: ConfiguredDreamRequest, config: import('./config-store').DreamConfigRecord,
-        selected: import('./config-store').DreamDecisionSourceConfig | import('./config-store').DreamTaskSourceConfig | import('./config-store').DreamSessionSourceConfig | import('./config-store').DreamChangeSourceConfig,
+        selected: import('./config-store').DreamDecisionSourceConfig | import('./config-store').DreamTaskSourceConfig | import('./config-store').DreamKanbanBoardSourceConfig | import('./config-store').DreamSessionSourceConfig | import('./config-store').DreamChangeSourceConfig,
         harness: DreamHarnessSelection, trigger: DreamScanTrigger = 'manual'): Promise<void> {
-        const sourcePort = 'recordId' in selected ? this.decisionPort(selected) : 'itemId' in selected ? this.taskPort(selected) : 'directory' in selected ? this.changePort(selected) : this.sessionPort(selected);
+        const sourcePort = 'recordId' in selected ? this.decisionPort(selected) : 'itemId' in selected ? this.taskPort(selected) : 'boardId' in selected ? this.kanbanBoardPort(selected) : 'directory' in selected ? this.changePort(selected) : this.sessionPort(selected);
         const watermark = await this.evidence.watermark(input.ownerProjectId, input.dreamId, input.sourceId);
         const base = {id: selected.id, projectId: selected.projectId, connectionId: selected.connectionId, cursor: watermark?.cursor ?? null};
         const requestHash = sha256HexSync(JSON.stringify([input.ownerProjectId, input.dreamId, input.sourceId, config.revision, harness]));
@@ -1348,7 +1402,7 @@ export class DreamHost {
                 granularity: sourceType, snapshot: material, sourceVersion: first.evidence.version,
                 startCursor: first.evidence.startCursor, endCursor: first.evidence.endCursor, scanned: first.evidence.scanned,
             }, first.evidence.startCursor, first.evidence.endCursor, input.operationId);
-            const observeKind = sourceType === 'git' ? 'git-commits' : sourceType === 'session' ? 'session-rounds' : 'files-diff';
+            const observeKind = sourceType === 'git' ? 'git-commits' : sourceType === 'session' ? 'session-rounds' : 'boardId' in selected ? 'kanban-activity' : 'files-diff';
             const prompt = buildObservePrompt({kind: observeKind, projectName: config.config.name, material, focus: config.config.consolidation?.focus});
             const reply = await runDreamHarnessPrompt(this.options.remote, selected.projectId, harness, prompt, {operationId: input.operationId, stage: 'observe', trigger});
             const observations = parseObservations(extractJsonBlock(reply.text), material);
@@ -1422,14 +1476,29 @@ export class DreamHost {
         await this.options.authorizeOwner(owner);
         const current = await this.configs.read(owner, dream);
         if (!current || current.revision !== configRevision || !current.config.enabled) throw new Error('DREAM_CONFIG_CONFLICT');
-        const {files, adoptions, decisions, tasks, sessions, changes} = current.config;
-        const available = [...files, ...adoptions ?? [], ...decisions ?? [], ...tasks ?? [], ...sessions ?? [], ...changes ?? []].map(source => source.id);
+        const {files, adoptions, decisions, tasks, kanbanBoards, sessions, changes} = current.config;
+        const available = [...files, ...adoptions ?? [], ...decisions ?? [], ...tasks ?? [], ...kanbanBoards ?? [], ...sessions ?? [], ...changes ?? []].map(source => source.id);
         const selected = this.batchSources(available, operationId, started, sourceIds);
         await this.configs.reserveBatch(owner, dream, operationId, configRevision, sourceIds === undefined ? undefined : selected);
         const gaps = current.config.consolidation ? await this.retryBatchGaps(owner, dream, operationId, current, selected) : [];
         const results: DreamBatchResult[] = [];
         for (const sourceId of selected) results.push(await this.runBatchSource(owner, dream, operationId, configRevision, sourceId, trigger));
         if (current.config.consolidation) await this.consolidateBatch(owner, dream, operationId, current, [...gaps, ...results]);
+        if (trigger === 'auto' && current.config.periodSummaries) {
+            const now = new Date();
+            const due = dueSummaryPeriods(current.config.periodSummaries, now, current.config.schedule?.timeZone);
+            if (due.length) {
+                const existing = await this.evidence.listPeriodSummaries(owner, dream, 24).catch(() => []);
+                for (const period of due) {
+                    const {periodKey} = computePeriodWindow(period, now, current.config.schedule?.timeZone);
+                    if (existing.some(item => item.period === period && item.periodKey === periodKey)) continue;
+                    const summaryOpId = `ps-${period}-${sha256HexSync(JSON.stringify([owner, dream, period, periodKey])).slice(0, 16)}`;
+                    await this.runPeriodSummary(owner, dream, summaryOpId, period, 'auto').catch(error => {
+                        log.warn('dream.periodSummary.auto', {operationId: summaryOpId, period, periodKey, result: 'failure', error: error instanceof Error ? error.message : String(error)});
+                    });
+                }
+            }
+        }
         await this.options.authorizeOwner(owner); await this.evidence.checkConfig(owner, dream, configRevision);
         log.info('dream.scan.batch', {operationId, stage: 'complete', result: 'success', count: results.length,
             failed: results.filter(item => item.status === 'failed').length, durationMs: Date.now() - started});
@@ -1635,7 +1704,7 @@ export class DreamHost {
     }
 
     private async recomputeSources(owner: string, dream: string, config: DreamConfig): Promise<Array<{id: string; projectId: string}>> {
-        const result: Array<{id: string; projectId: string}> = [...config.files, ...config.decisions ?? [], ...config.tasks ?? [],
+        const result: Array<{id: string; projectId: string}> = [...config.files, ...config.decisions ?? [], ...config.tasks ?? [], ...config.kanbanBoards ?? [],
             ...config.sessions ?? [], ...config.changes ?? []].map(source => ({id: source.id, projectId: source.projectId}));
         for (const source of config.adoptions ?? []) {
             const watermark = await this.evidence.watermark(owner, dream, source.id);
