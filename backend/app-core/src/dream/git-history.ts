@@ -53,13 +53,15 @@ async function acquireReadOnlyGit(remote: ProjectRemoteMountService, provider: R
         mounts: [{alias: project.alias, path: project.path, at: '/workspace', access: 'ro'}]});
 }
 
-export function gitLogArguments(source: Pick<DreamChangeSource, 'directory' | 'exclude' | 'maxEntries'>, options?: DreamGitReadOptions): string[] {
+export function gitLogArguments(source: Pick<DreamChangeSource, 'directory' | 'exclude' | 'maxEntries' | 'since'>, options?: DreamGitReadOptions): string[] {
     const includes = source.directory === '/' ? [] : [':(top,literal)' + source.directory.slice(1)];
     const excludes = source.exclude.map(path => ':(top,exclude,literal)' + path.slice(1));
     const rev = options?.sinceCommit && /^[a-f0-9]{40}([a-f0-9]{24})?$/.test(options.sinceCommit) ? `${options.sinceCommit}..HEAD` : 'HEAD';
     const format = options?.includeBody ? '--format=%H%x00%ct%x00%s%x00%b' : '--format=%H%x00%ct%x00%s';
+    const sinceArg = source.since !== undefined && Number.isSafeInteger(source.since) && source.since >= 0
+        ? [`--since=@${Math.floor(source.since / 1000)}`] : [];
     return ['--no-pager', '-c', 'log.showSignature=false', 'log', '-z', format,
-        '--no-show-signature', '--no-ext-diff', '--no-textconv', '-n', String(source.maxEntries), rev, '--', ...includes, ...excludes];
+        '--no-show-signature', '--no-ext-diff', '--no-textconv', ...sinceArg, '-n', String(source.maxEntries), rev, '--', ...includes, ...excludes];
 }
 
 function commitSnapshot(stdout: string, limit: number, includeBody = false): ChangeSnapshot {

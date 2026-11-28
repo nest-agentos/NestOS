@@ -12,9 +12,9 @@ import {validateDreamStageHarnesses} from './harness-defaults';
 
 export interface DreamFileConfig extends DreamProjectFile {planId: string; planRevision: string; twinSourceId: string}
 export interface DreamAdoptionSourceConfig {id: string; boardId: string; itemId: string}
-export interface DreamDecisionSourceConfig {id: string; projectId: string; connectionId: string; boardId: string; recordId: string; scannerSourceId: string}
-export interface DreamTaskSourceConfig {id: string; projectId: string; connectionId: string; boardId: string; itemId: string; scannerSourceId: string}
-export interface DreamSessionSourceConfig {id: string; projectId: string; connectionId: string; sessionId: string; profileId?: string; maxRounds: number; scannerSourceId: string}
+export interface DreamDecisionSourceConfig {id: string; projectId: string; connectionId: string; boardId: string; recordId: string; scannerSourceId?: string}
+export interface DreamTaskSourceConfig {id: string; projectId: string; connectionId: string; boardId: string; itemId: string; scannerSourceId?: string}
+export interface DreamSessionSourceConfig {id: string; projectId: string; connectionId: string; sessionId: string; title?: string; profileId?: string; maxRounds: number; since?: number; scannerSourceId?: string}
 export type DreamChangeSourceConfig = DreamChangeSource;
 export interface DreamConfig {name: string; enabled: boolean; files: DreamFileConfig[]; adoptions?: DreamAdoptionSourceConfig[]; decisions?: DreamDecisionSourceConfig[]; tasks?: DreamTaskSourceConfig[]; sessions?: DreamSessionSourceConfig[]; changes?: DreamChangeSourceConfig[]; tombstones?: DreamSourceTombstone[]; schedule?: KanbanRecurrence; consolidation?: {target: TargetRef; focus?: string; hotLoadTokens?: number; crossProject?: boolean}; harness?: DreamStageHarnesses}
 export interface DreamConfigRecord {revision: number; config: DreamConfig}
@@ -188,7 +188,7 @@ export class DreamConfigStore {
             for (const source of frozen.sessions ?? []) {
                 if (current?.config.files.some(file => file.id === source.id) || await tx.getEntry(path, `adoption-binding:${JSON.stringify(source.id)}`)
                     || await tx.getEntry(path, `decision-binding:${JSON.stringify(source.id)}`) || await tx.getEntry(path, `task-binding:${JSON.stringify(source.id)}`)) throw new Error('DREAM_SOURCE_BINDING_CHANGED');
-                const bindingKey = `session-binding:${JSON.stringify(source.id)}`, binding = JSON.stringify([source.projectId, source.connectionId, source.sessionId, source.maxRounds, ...(source.profileId ? [source.profileId] : [])]);
+                const bindingKey = `session-binding:${JSON.stringify(source.id)}`, binding = JSON.stringify([source.projectId, source.connectionId, source.sessionId, source.maxRounds, ...(source.profileId ? [source.profileId] : []), ...(source.since !== undefined ? [source.since] : [])]);
                 const previous = await tx.getEntry(path, bindingKey);
                 if (previous && previous !== binding) throw new Error('DREAM_SOURCE_BINDING_CHANGED');
                 if (!previous) await tx.setEntry(path, bindingKey, binding);
@@ -200,7 +200,7 @@ export class DreamConfigStore {
                     || await tx.getEntry(path, `decision-binding:${JSON.stringify(source.id)}`) || await tx.getEntry(path, `task-binding:${JSON.stringify(source.id)}`)
                     || await tx.getEntry(path, `session-binding:${JSON.stringify(source.id)}`)) throw new Error('DREAM_SOURCE_BINDING_CHANGED');
                 const key = `change-binding:${JSON.stringify(source.id)}`, binding = JSON.stringify([source.projectId, source.connectionId, source.directory, source.exclude, source.maxEntries,
-                    ...(source.commits || source.extensions?.length ? [source.commits ?? false, source.extensions ?? []] : [])]);
+                    ...(source.commits || source.extensions?.length ? [source.commits ?? false, source.extensions ?? []] : []), ...(source.since !== undefined ? [source.since] : [])]);
                 const prior = await tx.getEntry(path, key);
                 if (prior && prior !== binding) throw new Error('DREAM_SOURCE_BINDING_CHANGED');
                 if (!prior) await tx.setEntry(path, key, binding);
@@ -264,12 +264,13 @@ function normalize(config: DreamConfig): DreamConfig {
         if (!Array.isArray(config.decisions) || config.decisions.length + files.length + (adoptions?.length ?? 0) > 32) throw new Error('DREAM_CONFIG_INVALID');
         const targets = new Set<string>();
         decisions = config.decisions.map(source => {
-            if (!source || ![source.id, source.projectId, source.connectionId, source.boardId, source.recordId, source.scannerSourceId].every(validId)
-                || ids.has(source.id) || !files.some(file => file.id === source.scannerSourceId)) throw new Error('DREAM_CONFIG_INVALID');
+            if (!source || ![source.id, source.projectId, source.connectionId, source.boardId, source.recordId].every(validId)
+                || (source.scannerSourceId !== undefined && (!validId(source.scannerSourceId) || !files.some(file => file.id === source.scannerSourceId)))
+                || ids.has(source.id)) throw new Error('DREAM_CONFIG_INVALID');
             const target = JSON.stringify([source.boardId, source.recordId]);
             if (targets.has(target)) throw new Error('DREAM_CONFIG_INVALID');
             ids.add(source.id); targets.add(target);
-            return {id: source.id, projectId: source.projectId, connectionId: source.connectionId, boardId: source.boardId, recordId: source.recordId, scannerSourceId: source.scannerSourceId};
+            return {id: source.id, projectId: source.projectId, connectionId: source.connectionId, boardId: source.boardId, recordId: source.recordId, ...(source.scannerSourceId ? {scannerSourceId: source.scannerSourceId} : {})};
         });
     }
     let tasks: DreamTaskSourceConfig[] | undefined;
@@ -277,12 +278,13 @@ function normalize(config: DreamConfig): DreamConfig {
         if (!Array.isArray(config.tasks) || config.tasks.length + files.length + (adoptions?.length ?? 0) + (decisions?.length ?? 0) > 32) throw new Error('DREAM_CONFIG_INVALID');
         const targets = new Set<string>();
         tasks = config.tasks.map(source => {
-            if (!source || ![source.id, source.projectId, source.connectionId, source.boardId, source.itemId, source.scannerSourceId].every(validId)
-                || ids.has(source.id) || !files.some(file => file.id === source.scannerSourceId)) throw new Error('DREAM_CONFIG_INVALID');
+            if (!source || ![source.id, source.projectId, source.connectionId, source.boardId, source.itemId].every(validId)
+                || (source.scannerSourceId !== undefined && (!validId(source.scannerSourceId) || !files.some(file => file.id === source.scannerSourceId)))
+                || ids.has(source.id)) throw new Error('DREAM_CONFIG_INVALID');
             const target = JSON.stringify([source.boardId, source.itemId]);
             if (targets.has(target)) throw new Error('DREAM_CONFIG_INVALID');
             ids.add(source.id); targets.add(target);
-            return {id: source.id, projectId: source.projectId, connectionId: source.connectionId, boardId: source.boardId, itemId: source.itemId, scannerSourceId: source.scannerSourceId};
+            return {id: source.id, projectId: source.projectId, connectionId: source.connectionId, boardId: source.boardId, itemId: source.itemId, ...(source.scannerSourceId ? {scannerSourceId: source.scannerSourceId} : {})};
         });
     }
     let sessions: DreamSessionSourceConfig[] | undefined;
@@ -290,13 +292,20 @@ function normalize(config: DreamConfig): DreamConfig {
         if (!Array.isArray(config.sessions) || config.sessions.length + files.length + (adoptions?.length ?? 0) + (decisions?.length ?? 0) + (tasks?.length ?? 0) > 32) throw new Error('DREAM_CONFIG_INVALID');
         const targets = new Set<string>();
         sessions = config.sessions.map(source => {
-            if (!source || ![source.id, source.projectId, source.connectionId, source.sessionId, source.scannerSourceId].every(validId)
+            if (!source || ![source.id, source.projectId, source.connectionId, source.sessionId].every(validId)
+                || (source.scannerSourceId !== undefined && (!validId(source.scannerSourceId) || !files.some(file => file.id === source.scannerSourceId)))
                 || (source.connectionId === 'dream-local' ? source.profileId !== undefined : !validId(source.profileId))
+                || (source.since !== undefined && (!Number.isSafeInteger(source.since) || source.since < 0))
+                || (source.title !== undefined && (typeof source.title !== 'string' || source.title.length > 300))
                 || !Number.isSafeInteger(source.maxRounds) || source.maxRounds < 1 || source.maxRounds > 20
-                || ids.has(source.id) || !files.some(file => file.id === source.scannerSourceId)) throw new Error('DREAM_CONFIG_INVALID');
+                || ids.has(source.id)) throw new Error('DREAM_CONFIG_INVALID');
             const target = JSON.stringify([source.projectId, source.profileId ?? null, source.sessionId]); if (targets.has(target)) throw new Error('DREAM_CONFIG_INVALID');
             ids.add(source.id); targets.add(target);
-            return {id: source.id, projectId: source.projectId, connectionId: source.connectionId, sessionId: source.sessionId, ...(source.profileId ? {profileId: source.profileId} : {}), maxRounds: source.maxRounds, scannerSourceId: source.scannerSourceId};
+            return {id: source.id, projectId: source.projectId, connectionId: source.connectionId, sessionId: source.sessionId,
+                ...(source.title?.trim() ? {title: source.title.trim()} : {}),
+                ...(source.profileId ? {profileId: source.profileId} : {}),
+                ...(source.since !== undefined ? {since: source.since} : {}),
+                maxRounds: source.maxRounds, ...(source.scannerSourceId ? {scannerSourceId: source.scannerSourceId} : {})};
         });
     }
     let changes: DreamChangeSourceConfig[] | undefined;
@@ -304,15 +313,19 @@ function normalize(config: DreamConfig): DreamConfig {
         if (!Array.isArray(config.changes) || config.changes.length + ids.size > 32) throw new Error('DREAM_CONFIG_INVALID');
         const targets = new Set<string>();
         changes = config.changes.map(source => {
-            if (!source || ![source.id, source.projectId, source.connectionId, source.scannerSourceId].every(validId)
-                || ids.has(source.id) || !files.some(file => file.id === source.scannerSourceId)) throw new Error('DREAM_CONFIG_INVALID');
+            if (!source || ![source.id, source.projectId, source.connectionId].every(validId)
+                || (source.scannerSourceId !== undefined && (!validId(source.scannerSourceId) || !files.some(file => file.id === source.scannerSourceId)))
+                || ids.has(source.id)) throw new Error('DREAM_CONFIG_INVALID');
             validateChangeScope(source);
             const target = JSON.stringify([source.projectId, source.directory, !!source.commits]);
             if (targets.has(target)) throw new Error('DREAM_CONFIG_INVALID');
             targets.add(target); ids.add(source.id);
-            return {id: source.id, projectId: source.projectId, connectionId: source.connectionId, scannerSourceId: source.scannerSourceId,
+            return {id: source.id, projectId: source.projectId, connectionId: source.connectionId,
+                ...(source.scannerSourceId ? {scannerSourceId: source.scannerSourceId} : {}),
                 directory: source.directory, exclude: [...source.exclude], maxEntries: source.maxEntries,
-                ...(source.commits ? {commits: true as const} : {}), ...(source.extensions?.length ? {extensions: [...source.extensions]} : {})};
+                ...(source.commits ? {commits: true as const} : {}),
+                ...(source.extensions?.length ? {extensions: [...source.extensions]} : {}),
+                ...(source.since !== undefined ? {since: source.since} : {})};
         });
     }
     let schedule: KanbanRecurrence | undefined;

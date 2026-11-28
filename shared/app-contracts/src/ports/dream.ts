@@ -6,10 +6,10 @@ export interface DreamFileConfiguration {
     planId: string; planRevision: string; twinSourceId: string;
 }
 export interface DreamAdoptionSourceConfiguration {id: string; boardId: string; itemId: string}
-export interface DreamDecisionSourceConfiguration {id: string; projectId: string; connectionId: string; boardId: string; recordId: string; scannerSourceId: string}
-export interface DreamTaskSourceConfiguration {id: string; projectId: string; connectionId: string; boardId: string; itemId: string; scannerSourceId: string}
-export interface DreamSessionSourceConfiguration {id: string; projectId: string; connectionId: string; sessionId: string; profileId?: string; maxRounds: number; scannerSourceId: string}
-export interface DreamChangeSourceConfiguration {id: string; projectId: string; connectionId: string; directory: string; exclude: string[]; maxEntries: number; scannerSourceId: string; commits?: true; extensions?: string[]}
+export interface DreamDecisionSourceConfiguration {id: string; projectId: string; connectionId: string; boardId: string; recordId: string; scannerSourceId?: string}
+export interface DreamTaskSourceConfiguration {id: string; projectId: string; connectionId: string; boardId: string; itemId: string; scannerSourceId?: string}
+export interface DreamSessionSourceConfiguration {id: string; projectId: string; connectionId: string; sessionId: string; title?: string; profileId?: string; maxRounds: number; since?: number; scannerSourceId?: string}
+export interface DreamChangeSourceConfiguration {id: string; projectId: string; connectionId: string; directory: string; exclude: string[]; maxEntries: number; scannerSourceId?: string; commits?: true; extensions?: string[]; since?: number}
 export interface DreamSourceTombstone {
     id: string; kind: 'files' | 'git' | 'session' | 'legacy'; projectId: string; connectionId: string;
     label: string; state: 'detached' | 'forgotten'; removedAt: number;

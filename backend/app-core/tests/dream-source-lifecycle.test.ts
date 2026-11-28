@@ -31,10 +31,10 @@ describe('Dream source diff, git incremental history, and forget lifecycle', () 
     });
 
     it('reads git commit body and falls back to baseline when sinceCommit is unreachable after rebase', async () => {
-        const source = {id: 'commits', projectId: 'remote', connectionId: 'conn', directory: '/', exclude: [], maxEntries: 5, scannerSourceId: 's1'};
+        const source = {id: 'commits', projectId: 'remote', connectionId: 'conn', directory: '/', exclude: [], maxEntries: 5, since: 1760000000000};
         const oldCommit = '1'.repeat(40), headCommit = '2'.repeat(40);
         expect(gitLogArguments(source, {sinceCommit: oldCommit, includeBody: true}))
-            .toEqual(expect.arrayContaining(['--format=%H%x00%ct%x00%s%x00%b', `${oldCommit}..HEAD`]));
+            .toEqual(expect.arrayContaining(['--format=%H%x00%ct%x00%s%x00%b', '--since=@1760000000', `${oldCommit}..HEAD`]));
         const exec = vi.fn()
             .mockResolvedValueOnce({code: 128, stdout: '', stderr: 'bad revision'})
             .mockResolvedValueOnce({code: 0, stdout: [headCommit, '1760000100', 'Fix auth', 'Detailed reason', ''].join('\0'), stderr: ''});

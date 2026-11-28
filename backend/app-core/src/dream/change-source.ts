@@ -4,9 +4,9 @@ import type {ProjectService} from '@nestos/app-contracts/services';
 import type {DreamSource, SourceAuthority, SourcePort} from '@nestos/dream';
 import {documentPath, nodeVersion} from '../digital-twin/project-catalog';
 
-export interface ChangeScope {directory: string; exclude: string[]; maxEntries: number; commits?: true; extensions?: string[]}
+export interface ChangeScope {directory: string; exclude: string[]; maxEntries: number; commits?: true; extensions?: string[]; since?: number}
 export interface ChangeSnapshot {text: string; hash: string; scanned: number; directories: number}
-export interface DreamChangeSource extends ChangeScope {id: string; projectId: string; connectionId: string; scannerSourceId: string}
+export interface DreamChangeSource extends ChangeScope {id: string; projectId: string; connectionId: string; scannerSourceId?: string}
 const log = createModuleLogger('dream-change-source');
 
 export function changeSourcePort(source: DreamChangeSource, projects: ProjectService,
@@ -24,7 +24,7 @@ export function changeSourcePort(source: DreamChangeSource, projects: ProjectSer
             const project = await projects.get(frozen.projectId);
             const snapshot = frozen.commits ? await readCommitSnapshot(frozen, readCommits) : await readProjectChanges(projects, project.path, frozen);
             const identity = JSON.stringify([project.project.id, project.project.directory, project.project.source,
-                frozen.directory, frozen.exclude, frozen.maxEntries, ...(frozen.commits || frozen.extensions?.length ? [frozen.commits ?? false, frozen.extensions ?? []] : [])]);
+                frozen.directory, frozen.exclude, frozen.maxEntries, ...(frozen.commits || frozen.extensions?.length ? [frozen.commits ?? false, frozen.extensions ?? []] : []), ...(frozen.since !== undefined ? [frozen.since] : [])]);
             const version = JSON.stringify([identity, snapshot.hash]), cursor = sha256HexSync(version);
             log.info('dream.change.source', {operationId: frozen.id, stage: 'snapshot', result: 'success',
                 scanned: snapshot.scanned, directories: snapshot.directories, durationMs: Date.now() - started});
@@ -55,6 +55,7 @@ export function validateChangeScope(scope: ChangeScope): void {
     if (!scope || !valid(scope.directory) || !Array.isArray(scope.exclude) || scope.exclude.length > 32
         || !Number.isSafeInteger(scope.maxEntries) || scope.maxEntries < 1 || scope.maxEntries > 128
         || (scope.commits !== undefined && scope.commits !== true)
+        || (scope.since !== undefined && (!Number.isSafeInteger(scope.since) || scope.since < 0))
         || (scope.extensions !== undefined && (scope.commits || !Array.isArray(scope.extensions) || scope.extensions.length > 24
             || scope.extensions.some(value => typeof value !== 'string' || !/^[a-z0-9]{1,12}$/.test(value))))
         || scope.exclude.some(path => !valid(path) || path === scope.directory

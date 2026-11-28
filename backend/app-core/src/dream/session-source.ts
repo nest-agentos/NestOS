@@ -3,7 +3,7 @@ import type {DreamSource, SourceAuthority, SourcePort} from '@nestos/dream';
 import type {NestosTwinSourceReader} from '../digital-twin/source-reader';
 import {TWIN_MANAGED_SOURCE_MAX_BYTES} from '../digital-twin/chunking';
 
-export interface DreamSessionSource {id: string; projectId: string; connectionId: string; sessionId: string; profileId?: string; maxRounds: number}
+export interface DreamSessionSource {id: string; projectId: string; connectionId: string; sessionId: string; title?: string; profileId?: string; maxRounds: number; since?: number}
 const log = createModuleLogger('dream-session-source');
 
 /** The host verifies project membership and grant on each authorization. */

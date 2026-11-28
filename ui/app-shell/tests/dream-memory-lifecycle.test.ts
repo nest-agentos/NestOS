@@ -62,3 +62,41 @@ it('renders active memory first with provenance names, previews source removal (
         await vi.waitFor(() => expect(rollbackConsolidation).toHaveBeenCalledWith('owner', 'dream', expect.any(String), 'c1', 'v2'));
     } finally {page.destroy();}
 });
+
+it('allows configuring Git (with start date), multi-select Sessions (with start date), and Project folders without any file source', async () => {
+    const config = {revision: 1, config: {name: 'Fresh Dream', enabled: true, files: []}};
+    const configureChangeSources = vi.fn(async () => ({...config, revision: 2}));
+    const configureSessionSources = vi.fn(async () => ({...config, revision: 2}));
+    const service = {
+        list: async () => ({items: [{id: 'dream', name: 'Fresh Dream', enabled: true, revision: 1}], primaryId: 'dream', scanned: 1, truncated: false}),
+        openView: async () => ({config, history: {items: [], scanned: 0}, targets: [], models: [], scheduleStatus: null}),
+        memorySessions: async () => ({items: [{id: 's1', title: 'Design Chat'}, {id: 's2', title: 'Debug Chat'}], scanned: 2}),
+        configureChangeSources, configureSessionSources,
+    } as unknown as DreamService;
+    const projects = {
+        list: async () => [{project: {id: 'owner'}, name: 'Local'}, {project: {id: 'remote', source: {kind: 'remote'}}, name: 'Remote'}],
+        remoteMounts: {list: (id: string) => id === 'remote' ? [{at: '/', protocol: 'cells', connectionId: 'conn-1'}] : []},
+    } as unknown as ProjectService;
+    const page = new DreamPage(service, projects, vi.fn(), vi.fn(), vi.fn(), {project: {id: 'owner'}, name: 'Local'} as never);
+    try {
+        await page.mount(document.body);
+        const gitGroup = document.querySelector<HTMLElement>('[data-dream-source-group="git"]')!;
+        const sessionGroup = document.querySelector<HTMLElement>('[data-dream-source-group="session"]')!;
+        const projectGroup = document.querySelector<HTMLElement>('[data-dream-source-group="project"]')!;
+        expect(gitGroup).toBeTruthy();
+        expect(sessionGroup).toBeTruthy();
+        expect(projectGroup).toBeTruthy();
+
+        // Multi-select sessions with start date (without any file source!)
+        find(t('dream.loadSessions'))!.click();
+        await vi.waitFor(() => expect(sessionGroup.querySelectorAll('input[type="checkbox"]').length).toBe(2));
+        sessionGroup.querySelectorAll<HTMLInputElement>('input[type="checkbox"]').forEach(box => {box.checked = true;});
+        const sessionDate = sessionGroup.querySelector<HTMLInputElement>('input[type="date"]')!;
+        sessionDate.value = '2026-11-01';
+        find(t('dream.addSessionSource'))!.click();
+        await vi.waitFor(() => expect(configureSessionSources).toHaveBeenCalledWith('owner', 'dream', expect.any(String), 1, [
+            expect.objectContaining({sessionId: 's1', title: 'Design Chat', since: Date.parse('2026-11-01T00:00:00.000Z')}),
+            expect.objectContaining({sessionId: 's2', title: 'Debug Chat', since: Date.parse('2026-11-01T00:00:00.000Z')}),
+        ]));
+    } finally {page.destroy();}
+});
