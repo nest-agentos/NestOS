@@ -10,7 +10,17 @@ export interface DreamDecisionSourceConfiguration {id: string; projectId: string
 export interface DreamTaskSourceConfiguration {id: string; projectId: string; connectionId: string; boardId: string; itemId: string; scannerSourceId: string}
 export interface DreamSessionSourceConfiguration {id: string; projectId: string; connectionId: string; sessionId: string; profileId?: string; maxRounds: number; scannerSourceId: string}
 export interface DreamChangeSourceConfiguration {id: string; projectId: string; connectionId: string; directory: string; exclude: string[]; maxEntries: number; scannerSourceId: string; commits?: true; extensions?: string[]}
-export interface DreamConfiguration {name: string; enabled: boolean; files: DreamFileConfiguration[]; adoptions?: DreamAdoptionSourceConfiguration[]; decisions?: DreamDecisionSourceConfiguration[]; tasks?: DreamTaskSourceConfiguration[]; sessions?: DreamSessionSourceConfiguration[]; changes?: DreamChangeSourceConfiguration[]; schedule?: import('@nestos/kanban/contracts').KanbanRecurrence; consolidation?: {target: import('@nestos/llm-flow/contracts').TargetRef; focus?: string; hotLoadTokens?: number; crossProject?: boolean}}
+export interface DreamSourceTombstone {
+    id: string; kind: 'files' | 'git' | 'session' | 'legacy'; projectId: string; connectionId: string;
+    label: string; state: 'detached' | 'forgotten'; removedAt: number;
+}
+export interface DreamSourceRemovalPreview {
+    sourceId: string; retireTopicCount: number; rewriteTopicCount: number; observationCount: number; snapshotBytes: number;
+}
+export interface DreamMemoryPage {
+    version: string | null; items: DreamMemoryTopic[]; total: number; filteredCount: number; nextOffset?: number;
+}
+export interface DreamConfiguration {name: string; enabled: boolean; files: DreamFileConfiguration[]; adoptions?: DreamAdoptionSourceConfiguration[]; decisions?: DreamDecisionSourceConfiguration[]; tasks?: DreamTaskSourceConfiguration[]; sessions?: DreamSessionSourceConfiguration[]; changes?: DreamChangeSourceConfiguration[]; tombstones?: DreamSourceTombstone[]; schedule?: import('@nestos/kanban/contracts').KanbanRecurrence; consolidation?: {target: import('@nestos/llm-flow/contracts').TargetRef; focus?: string; hotLoadTokens?: number; crossProject?: boolean}; harness?: import('../settings').DreamStageHarnesses}
 export interface DreamConfigurationRecord {revision: number; config: DreamConfiguration}
 export interface DreamFileSelection {
     projectId: string; connectionId: string; path: string; executor: TwinScannerExecutor;
@@ -32,7 +42,7 @@ export interface DreamProposalView {
     changes: Array<{id: string; content: string | null; kind?: 'constraint' | 'topic'; priority?: number; title?: string | null}>; evidenceIds: string[];
     resolution?: {action: 'choose'; evidenceId: string} | {action: 'rewrite'} | {action: 'reject'};
 }
-export interface DreamMemoryTopic {id: string; content: string; kind?: 'constraint' | 'topic'; priority?: number; updatedAt?: number; title?: string}
+export interface DreamMemoryTopic {id: string; content: string; kind?: 'constraint' | 'topic'; priority?: number; updatedAt?: number; title?: string; sources?: string[]; observations?: string[]}
 export type DreamReview = {action: 'correct'; content: string; kind: 'fact' | 'inference'} | {action: 'dispute' | 'disable' | 'restore'};
 export interface DreamAdoptionRequest {
     ownerProjectId: string; dreamId: string; runId: string; suggestionId: string; operationId: string;
@@ -70,6 +80,7 @@ export interface DreamService {
     configureSessionSources(owner: string, dream: string, operationId: string, expectedRevision: number, sessions: DreamSessionSourceConfiguration[]): Promise<DreamConfigurationRecord>;
     configureChangeSources(owner: string, dream: string, operationId: string, expectedRevision: number, changes: DreamChangeSourceConfiguration[]): Promise<DreamConfigurationRecord>;
     configureConsolidation(owner: string, dream: string, operationId: string, expectedRevision: number, consolidation: DreamConfiguration['consolidation'] | null): Promise<DreamConfigurationRecord>;
+    configureHarness?(owner: string, dream: string, operationId: string, expectedRevision: number, harness: import('../settings').DreamStageHarnesses | null): Promise<DreamConfigurationRecord>;
     pendingConsolidation(owner: string, dream: string, scope: string, after?: string): Promise<{items: DreamProposalView[]; scanned: number; nextCursor?: string}>;
     readProposalEvidence(owner: string, dream: string, proposalId: string, evidenceId: string): Promise<{id: string; sourceId: string; locator: string; fingerprint: string; granularity: string; snapshot: string}>;
     activeConsolidation(owner: string, dream: string): Promise<{version: string; parentVersion: string | null; requiredScopes: string[]; topics: DreamMemoryTopic[]} | null>;
@@ -109,6 +120,10 @@ export interface DreamService {
     sessionMemoryBinding(owner: string, session: string, dream?: string): Promise<{revision: number; available: boolean; sameDream: boolean; disabled: boolean} | null>;
     bindSessionMemory(owner: string, dream: string, session: string, runId: string, sourceIds: string[], operationId: string, expectedRevision: number | null, append?: boolean): Promise<{revision: number}>;
     unbindSessionMemory(owner: string, session: string, operationId: string, expectedRevision: number): Promise<{revision: number}>;
+    readMemory?(owner: string, dream: string, options?: {query?: string; kind?: 'constraint' | 'topic'; limit?: number; offset?: number}): Promise<DreamMemoryPage>;
+    previewSourceRemoval?(owner: string, dream: string, sourceId: string): Promise<DreamSourceRemovalPreview>;
+    removeSource?(owner: string, dream: string, operationId: string, expectedRevision: number, sourceId: string, mode: 'keep' | 'forget'): Promise<{config: DreamConfigurationRecord; retiredCount: number; rewriteCount: number; purgedSnapshots: number}>;
+    consolidationTargets?(owner: string, dream: string): Promise<RootCallTarget[]>;
     run(input: {ownerProjectId: string; dreamId: string; sourceId: string; operationId: string}): Promise<void>;
     runAll(owner: string, dream: string, operationId: string, configRevision: number, sourceIds?: string[]): Promise<{configRevision: number;
         results: Array<{sourceId: string; operationId: string; status: 'settled' | 'failed'; code?: string}>}>;

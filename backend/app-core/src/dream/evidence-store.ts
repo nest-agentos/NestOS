@@ -3,7 +3,7 @@ import {createModuleLogger, sha256HexSync} from '@nestos/common';
 import {buildMemoryTopics, ConsolidationStore, DreamEvidenceStore as VfsDreamEvidenceStore, MemoryCommitStore, ProposalStore,
     type CapturedEvidence, type MemoryCandidate, type MemoryProposal, type ProposalChoice, type ProposalResolution} from '@nestos/dream/vfs';
 import type {DreamAdoptionRecord, DreamAdoptionRequest, DreamDecisionAdoptionRequest} from '@nestos/app-contracts/services';
-import type {SourceAuthority} from '@nestos/dream';
+import {applySourceForgetToTopics, type SourceAuthority} from '@nestos/dream';
 import {DreamConsolidationService, type ConsolidationAuthorization, type ConsolidationModel} from './consolidation';
 import {DREAM_OUTBOX_INDEX, dreamOutboxKey} from './outbox-index';
 export {DREAM_OUTBOX_INDEX, dreamOutboxKey} from './outbox-index';
@@ -129,6 +129,51 @@ export class DreamEvidenceStore extends VfsDreamEvidenceStore {
         const path = this.path(owner, dream);
         if (!await this.fs.driver.exists(path)) return null;
         return new MemoryCommitStore(operation => this.fs.meta.seq!.transaction!(operation), path).active(authorize);
+    }
+
+    async activeMemoryTopics(owner: string, dream: string, authorizeScope: (scope: string) => Promise<boolean>) {
+        const path = this.path(owner, dream);
+        if (!await this.fs.driver.exists(path)) return null;
+        return new MemoryCommitStore(operation => this.fs.meta.seq!.transaction!(operation), path).activeTopics(authorizeScope);
+    }
+
+    async sourceSnapshotStats(owner: string, dream: string, sourceId: string): Promise<{count: number; bytes: number}> {
+        const path = this.path(owner, dream);
+        if (!await this.fs.driver.exists(path)) return {count: 0, bytes: 0};
+        return this.attempts(owner, dream).sourceSnapshotStats(sourceId);
+    }
+
+    async purgeSourceSnapshots(owner: string, dream: string, sourceId: string): Promise<{purgedCount: number; purgedBytes: number}> {
+        const path = this.path(owner, dream);
+        if (!await this.fs.driver.exists(path)) return {purgedCount: 0, purgedBytes: 0};
+        return this.attempts(owner, dream).purgeSourceSnapshots(sourceId);
+    }
+
+    async retireSourceMemory(owner: string, dream: string, operationId: string, sourceId: string, configRevision: number,
+        authorize: (scopes: readonly string[]) => Promise<void>): Promise<{retiredCount: number; rewriteCount: number}> {
+        const path = this.path(owner, dream);
+        if (!await this.fs.driver.exists(path)) return {retiredCount: 0, rewriteCount: 0};
+        const memory = new MemoryCommitStore(operation => this.fs.meta.seq!.transaction!(operation), path);
+        const active = await memory.activeTopics(async () => true);
+        if (!active) return {retiredCount: 0, rewriteCount: 0};
+        const {nextTopics, retiredIds, affectedMultiSourceIds} = applySourceForgetToTopics(active.topics, sourceId, Date.now(), active.requiredScopes);
+        if (!retiredIds.length && !affectedMultiSourceIds.length) return {retiredCount: 0, rewriteCount: 0};
+        const remainingScopes = [...new Set(nextTopics.flatMap(topic => topic.sources ?? active.requiredScopes).filter(scope => scope !== sourceId))].sort();
+        const requiredScopes = remainingScopes.length ? remainingScopes : active.requiredScopes;
+        const candidate: MemoryCandidate = {
+            version: 'version-' + sha256HexSync(JSON.stringify([owner, dream, 'forget', sourceId, operationId])),
+            parentVersion: active.version,
+            requiredScopes,
+            topics: nextTopics,
+        };
+        try {await this.fs.driver.createFile({parentPath: '/var/lib/dream', name: 'outbox-index.seq', type: 'seqfile', recursive: true});}
+        catch (error) {if (!(error instanceof FSError) || error.code !== 'EEXIST') throw error;}
+        await memory.stage(candidate);
+        await memory.commit(`forget-${operationId}`, candidate.version, active.version, async (tx, scopes) => {
+            await authorize(scopes);
+            await this.assertConfigRevision(tx, owner, dream, configRevision);
+        });
+        return {retiredCount: retiredIds.length, rewriteCount: affectedMultiSourceIds.length};
     }
 
     async rollbackMemory(owner: string, dream: string, operationId: string, targetCommitId: string, expectedVersion: string,

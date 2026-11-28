@@ -6,7 +6,7 @@ import type {Kernel, TaskCallResult} from '@nestos/durable-kernel';
 import type {TargetRef, DagRunSpec} from '@nestos/llm-flow/contracts';
 import {scannerOutput} from '../digital-twin/scanner-executor';
 import type {ConsolidationModel, ProposalDraft} from './consolidation';
-import {buildConsolidationPrompt} from '@nestos/dream';
+import {buildConsolidationPrompt, parseConsolidationProposals} from '@nestos/dream';
 
 interface Options {
     fs: IFileSystem; path: string; target: TargetRef; repository: Pick<SessionRepository, 'ensureSession'>;
@@ -97,9 +97,5 @@ function assertPlan(value: unknown): void {
 }
 
 function parseOutput(output: unknown): ProposalDraft[] {
-    let value: unknown;
-    try {value = typeof output === 'string' ? JSON.parse(output) : output;} catch {throw new Error('DREAM_CONSOLIDATION_OUTPUT_INVALID');}
-    const proposals = (value as {proposals?: unknown})?.proposals;
-    if (!Array.isArray(proposals) || proposals.length > 32) throw new Error('DREAM_CONSOLIDATION_OUTPUT_INVALID');
-    return proposals as ProposalDraft[];
+    return parseConsolidationProposals(output);
 }

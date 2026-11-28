@@ -4,17 +4,27 @@ import type {ChangeSnapshot, DreamChangeSource} from './change-source';
 
 const log = createModuleLogger('dream-git-history');
 
+export interface DreamGitReadOptions {
+    sinceCommit?: string;
+    includeBody?: boolean;
+}
+
 export async function readDreamGitHistory(remote: ProjectRemoteMountService, provider: RemoteFileSourceProvider,
-    source: DreamChangeSource): Promise<ChangeSnapshot> {
+    source: DreamChangeSource, options?: DreamGitReadOptions): Promise<ChangeSnapshot> {
     const started = Date.now(), operationId = source.id;
     let stage = 'binding';
     try {
         const process = await acquireReadOnlyGit(remote, provider, source);
         try {
             stage = 'history';
-            const {stdout, code} = await process.nativeShell.exec('git', gitLogArguments(source), {cwd: '/workspace', timeoutMs: 5000});
-            if (code !== 0) throw new Error('DREAM_GIT_LOG_FAILED');
-            const snapshot = commitSnapshot(stdout, source.maxEntries);
+            const rangeArgs = gitLogArguments(source, options);
+            let result = await process.nativeShell.exec('git', rangeArgs, {cwd: '/workspace', timeoutMs: 5000});
+            if (result.code !== 0 && options?.sinceCommit) {
+                log.warn('dream.git.rebaseFallback', {operationId, stage, result: 'fallback', code: 'DREAM_GIT_REBASE_BASELINE', durationMs: Date.now() - started});
+                result = await process.nativeShell.exec('git', gitLogArguments(source, {...options, sinceCommit: undefined}), {cwd: '/workspace', timeoutMs: 5000});
+            }
+            if (result.code !== 0) throw new Error('DREAM_GIT_LOG_FAILED');
+            const snapshot = commitSnapshot(result.stdout, source.maxEntries, !!options?.includeBody);
             log.info('dream.git.read', {operationId, stage, result: 'success', count: snapshot.scanned, durationMs: Date.now() - started});
             return snapshot;
         } finally {await process.release();}
@@ -43,23 +53,27 @@ async function acquireReadOnlyGit(remote: ProjectRemoteMountService, provider: R
         mounts: [{alias: project.alias, path: project.path, at: '/workspace', access: 'ro'}]});
 }
 
-export function gitLogArguments(source: Pick<DreamChangeSource, 'directory' | 'exclude' | 'maxEntries'>): string[] {
+export function gitLogArguments(source: Pick<DreamChangeSource, 'directory' | 'exclude' | 'maxEntries'>, options?: DreamGitReadOptions): string[] {
     const includes = source.directory === '/' ? [] : [':(top,literal)' + source.directory.slice(1)];
     const excludes = source.exclude.map(path => ':(top,exclude,literal)' + path.slice(1));
-    return ['--no-pager', '-c', 'log.showSignature=false', 'log', '-z', '--format=%H%x00%ct%x00%s',
-        '--no-show-signature', '--no-ext-diff', '--no-textconv', '-n', String(source.maxEntries), 'HEAD', '--', ...includes, ...excludes];
+    const rev = options?.sinceCommit && /^[a-f0-9]{40}([a-f0-9]{24})?$/.test(options.sinceCommit) ? `${options.sinceCommit}..HEAD` : 'HEAD';
+    const format = options?.includeBody ? '--format=%H%x00%ct%x00%s%x00%b' : '--format=%H%x00%ct%x00%s';
+    return ['--no-pager', '-c', 'log.showSignature=false', 'log', '-z', format,
+        '--no-show-signature', '--no-ext-diff', '--no-textconv', '-n', String(source.maxEntries), rev, '--', ...includes, ...excludes];
 }
 
-function commitSnapshot(stdout: string, limit: number): ChangeSnapshot {
+function commitSnapshot(stdout: string, limit: number, includeBody = false): ChangeSnapshot {
     if (new TextEncoder().encode(stdout).length > 32768) throw new Error('DREAM_GIT_LIMIT');
     const fields = stdout ? stdout.split('\0') : [];
     if (fields.at(-1) === '') fields.pop();
-    if (fields.length % 3 !== 0 || fields.length / 3 > limit) throw new Error('DREAM_GIT_RESULT_INVALID');
+    const stride = includeBody ? 4 : 3;
+    if (fields.length % stride !== 0 || fields.length / stride > limit) throw new Error('DREAM_GIT_RESULT_INVALID');
     const commits = [];
-    for (let index = 0; index < fields.length; index += 3) {
-        const [commit, timestamp, subject] = fields.slice(index, index + 3);
+    for (let index = 0; index < fields.length; index += stride) {
+        const [commit, timestamp, subject, rawBody] = fields.slice(index, index + stride);
         if (!/^[a-f0-9]{40}([a-f0-9]{24})?$/.test(commit) || !/^\d{1,12}$/.test(timestamp)) throw new Error('DREAM_GIT_RESULT_INVALID');
-        commits.push({commit, time: Number(timestamp), subject});
+        const body = includeBody && rawBody?.trim() ? rawBody.trim().slice(0, 2000) : undefined;
+        commits.push({commit, time: Number(timestamp), subject, ...(body ? {body} : {})});
     }
     const text = JSON.stringify(commits);
     if (new TextEncoder().encode(text).length > 32768) throw new Error('DREAM_GIT_LIMIT');

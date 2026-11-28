@@ -66,6 +66,34 @@ export interface SaveKanbanHarnessDefaults extends KanbanHarnessDefaults { opera
 export interface KanbanHarnessDefaultsView extends KanbanHarnessDefaults {
     catalog: import('@nestos/kanban/contracts').KanbanBoardSettingsCatalog;
 }
+export type DreamHarnessStage = 'observe' | 'consolidate';
+export interface DreamHarnessSelection {
+    profileId: string;
+    modelId?: string;
+    reasoningEffort?: string;
+}
+export interface DreamStageHarnesses {
+    observe?: DreamHarnessSelection;
+    consolidate?: DreamHarnessSelection;
+}
+export interface DreamHarnessProfileChoice { value: string; label: string }
+export interface DreamHarnessModel {
+    id: string;
+    label: string;
+    reasoningEfforts: Array<{ id: string; label: string }>;
+}
+export interface DreamHarnessDefaults {
+    revision: number;
+    harness?: DreamStageHarnesses;
+}
+export interface SaveDreamHarnessDefaults {
+    operationId: string;
+    revision: number;
+    harness: DreamStageHarnesses | null;
+}
+export interface DreamHarnessDefaultsView extends DreamHarnessDefaults {
+    profiles: DreamHarnessProfileChoice[];
+}
 export interface SnapshotPort { estimate?(): Promise<StorageUsage | null>; listLocalSnapshots(): Promise<LocalSnapshot[]>; createSnapshot(): Promise<void>; restoreSnapshot(name: string): Promise<void>; deleteSnapshot(name: string): Promise<void>; factoryReset(): Promise<void> }
 export interface SettingsPort {
     estimateStorage(): Promise<StorageUsage | null>;

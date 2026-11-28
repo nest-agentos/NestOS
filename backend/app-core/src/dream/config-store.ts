@@ -6,6 +6,9 @@ import type {KanbanRecurrence} from '@nestos/kanban/contracts';
 import {nextRecurrence, validateRecurrence} from '@nestos/kanban/integration';
 import {isTargetRef, type TargetRef} from '@nestos/llm-flow/contracts';
 import {DREAM_OUTBOX_INDEX, dreamOutboxKey} from './outbox-index';
+import type {DreamSourceTombstone} from '@nestos/dream';
+import type {DreamStageHarnesses} from '@nestos/app-contracts/settings';
+import {validateDreamStageHarnesses} from './harness-defaults';
 
 export interface DreamFileConfig extends DreamProjectFile {planId: string; planRevision: string; twinSourceId: string}
 export interface DreamAdoptionSourceConfig {id: string; boardId: string; itemId: string}
@@ -13,7 +16,7 @@ export interface DreamDecisionSourceConfig {id: string; projectId: string; conne
 export interface DreamTaskSourceConfig {id: string; projectId: string; connectionId: string; boardId: string; itemId: string; scannerSourceId: string}
 export interface DreamSessionSourceConfig {id: string; projectId: string; connectionId: string; sessionId: string; profileId?: string; maxRounds: number; scannerSourceId: string}
 export type DreamChangeSourceConfig = DreamChangeSource;
-export interface DreamConfig {name: string; enabled: boolean; files: DreamFileConfig[]; adoptions?: DreamAdoptionSourceConfig[]; decisions?: DreamDecisionSourceConfig[]; tasks?: DreamTaskSourceConfig[]; sessions?: DreamSessionSourceConfig[]; changes?: DreamChangeSourceConfig[]; schedule?: KanbanRecurrence; consolidation?: {target: TargetRef; focus?: string; hotLoadTokens?: number; crossProject?: boolean}}
+export interface DreamConfig {name: string; enabled: boolean; files: DreamFileConfig[]; adoptions?: DreamAdoptionSourceConfig[]; decisions?: DreamDecisionSourceConfig[]; tasks?: DreamTaskSourceConfig[]; sessions?: DreamSessionSourceConfig[]; changes?: DreamChangeSourceConfig[]; tombstones?: DreamSourceTombstone[]; schedule?: KanbanRecurrence; consolidation?: {target: TargetRef; focus?: string; hotLoadTokens?: number; crossProject?: boolean}; harness?: DreamStageHarnesses}
 export interface DreamConfigRecord {revision: number; config: DreamConfig}
 const validId = (value: unknown): value is string => typeof value === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(value);
 const log = createModuleLogger('dream-config');
@@ -331,7 +334,27 @@ function normalize(config: DreamConfig): DreamConfig {
             throw new Error('DREAM_CONFIG_INVALID');
         consolidation = structuredClone(config.consolidation);
     }
-    return {name: config.name.trim(), enabled: config.enabled, files, ...(adoptions ? {adoptions} : {}), ...(decisions ? {decisions} : {}), ...(tasks ? {tasks} : {}), ...(sessions ? {sessions} : {}), ...(changes ? {changes} : {}), ...(schedule ? {schedule} : {}), ...(consolidation ? {consolidation} : {})};
+    let tombstones: DreamSourceTombstone[] | undefined;
+    if (config.tombstones !== undefined) {
+        if (!Array.isArray(config.tombstones) || config.tombstones.length > 128) throw new Error('DREAM_CONFIG_INVALID');
+        const seen = new Set<string>();
+        tombstones = config.tombstones.map(item => {
+            if (!item || ![item.id, item.projectId, item.connectionId].every(validId)
+                || ids.has(item.id) || seen.has(item.id)
+                || !['files', 'git', 'session', 'legacy'].includes(item.kind)
+                || !['detached', 'forgotten'].includes(item.state)
+                || typeof item.label !== 'string' || !item.label.trim() || item.label.length > 500
+                || !Number.isSafeInteger(item.removedAt) || item.removedAt < 0) throw new Error('DREAM_CONFIG_INVALID');
+            seen.add(item.id);
+            return {id: item.id, kind: item.kind, projectId: item.projectId, connectionId: item.connectionId,
+                label: item.label.trim(), state: item.state, removedAt: item.removedAt};
+        });
+    }
+    let harness: DreamStageHarnesses | undefined;
+    if (config.harness !== undefined) {
+        harness = validateDreamStageHarnesses(config.harness);
+    }
+    return {name: config.name.trim(), enabled: config.enabled, files, ...(adoptions ? {adoptions} : {}), ...(decisions ? {decisions} : {}), ...(tasks ? {tasks} : {}), ...(sessions ? {sessions} : {}), ...(changes ? {changes} : {}), ...(tombstones ? {tombstones} : {}), ...(schedule ? {schedule} : {}), ...(consolidation ? {consolidation} : {}), ...(harness ? {harness} : {})};
 }
 export function validateDreamConfig(config: DreamConfig): DreamConfig {return normalize(config);}
 function decode(raw: string | null): DreamConfigRecord | null {

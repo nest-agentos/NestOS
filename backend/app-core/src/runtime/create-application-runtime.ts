@@ -10,6 +10,7 @@ import {developmentCompletedResult} from '../presets/kanban-completed-result';
 import {kanbanHarnessTarget} from '../presets/kanban-harness-target';
 import {kanbanHarnessSettings} from '../presets/kanban-harness-settings';
 import {kanbanHarnessDefaults} from '../kanban/harness-defaults';
+import {dreamHarnessDefaults} from '../dream/harness-defaults';
 import {NativeSessionRecovery} from '../projects/session-recovery';
 import {createTaskRecovery} from '../kanban/task-recovery';
 import {managedServiceDeployment,serviceDeploymentView} from '../presets/managed-service-deployment';
@@ -178,6 +179,7 @@ export interface ApplicationRuntime {
     dream?: DreamHost;
     kanban?: import('@nestos/kanban/contracts').KanbanClient;
     kanbanHarnessDefaults?:ReturnType<typeof kanbanHarnessDefaults>['api'];
+    dreamHarnessDefaults?:ReturnType<typeof dreamHarnessDefaults>['api'];
     vfs: import('@nestos/vfs-core').IVFSManager;
     llmDriver: LLMDeviceDriver;
     agentService: VFSAgentService;
@@ -705,6 +707,7 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
         cleanupFns.push(cleanupStep('developmentOperations.close', () => developmentOperations.close()));
         const harnessPolicy=remoteConnections?kanbanHarnessSettings(remoteConnections):undefined;
         const harnessDefaults=harnessPolicy?kanbanHarnessDefaults(systemFS,harnessPolicy):undefined;
+        const dreamHarness=dreamHarnessDefaults(systemFS,harnessPolicy);
         const developmentBindings = remoteConnections && options.remoteSourceProvider ? {fs: systemFS, agents: agentService, readHarnessDefault:harnessDefaults?.preferred,
             connections: executionConnections, remote: remoteConnections, provider: options.remoteSourceProvider, projects} : undefined;
         const decisionModules=approvalModules.map(({decide,...module})=>module);
@@ -938,7 +941,7 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
         diagnostics.record({module: 'application', operation: 'application.runtime', stage: 'ready', result: 'success', level: 'info'});
         return { sessionRecovery, events, diagnostics, serviceControl:options.serviceControl,vfs, llmDriver, agentService, configuration, sessionRepository, flowEngine, sessionFiles, directoryMounts, projects, executionConnections, toolConnections: options.toolConnections,
             flowInstallations: installations, toolPackages: installations.toolPackages, kernel, sessionManager, commandBus, independentCalls, runCatalog, quiesce, dispose, startBackground, prepareSession: async id => { await initializeProjects(); return recovery.acquireLater(id); },
-            projectSync, digitalTwin, dream: dreamHost, kanban, kanbanHarnessDefaults:harnessDefaults?.api, createView: createConversationView, openConversation: id => conversationContexts.open(id), conversationObservation: conversationContexts };
+            projectSync, digitalTwin, dream: dreamHost, kanban, kanbanHarnessDefaults:harnessDefaults?.api, dreamHarnessDefaults:dreamHarness.api, createView: createConversationView, openConversation: id => conversationContexts.open(id), conversationObservation: conversationContexts };
     } catch (error) {
         await startup.close();
         for (const close of [...cleanupFns].reverse().concat([...sourceCleanupFns].reverse())) {

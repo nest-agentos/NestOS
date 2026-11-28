@@ -1,3 +1,4 @@
+import {t} from '@nestos/common';
 import { TerminalSettingsEditor } from '../editors/TerminalSettingsEditor';
 import { CellsSettingsEditor } from '../editors/CellsSettingsEditor';
 import type { InitialFilesPort } from '../editors/initial-files';
@@ -53,6 +54,7 @@ export interface SettingsFactoryOptions {
     mediaProbeExamples?: MediaProbeExamples;
     ocr?: import('@nestos/app-contracts/services').OcrControls;
     modelDefaultsSection?: MountSettingsSection;
+    dreamDefaultsSection?: MountSettingsSection;
     settingsService: SettingsService;
     agentService: IAgentManagementService;
     connectionService: IConnectionService;
@@ -63,7 +65,7 @@ export interface SettingsFactoryOptions {
     requestDelete?: import('@nestos/ui-common-adapter').EditorHostContext['requestDelete'];
 }
 export const createSettingsFactory = ({ settingsService, agentService, connectionService, llmUiEditors,
-    connectBrowser, restoreFlows, initialFiles, requestDelete, ocr, mediaProbeExamples, diagnostics, serverTerminals, cells, modelDefaultsSection }: SettingsFactoryOptions): EditorFactory => {
+    connectBrowser, restoreFlows, initialFiles, requestDelete, ocr, mediaProbeExamples, diagnostics, serverTerminals, cells, modelDefaultsSection, dreamDefaultsSection }: SettingsFactoryOptions): EditorFactory => {
     return async (container: HTMLElement, options: EditorOptions) => {
         if (requestDelete) options = { ...options, hostContext: { toggleSidebar: () => {}, navigate: async () => {}, ...options.hostContext, requestDelete } };
         const nodeId = resolveSettingsSlug(editorResourceId(options) || '');
@@ -76,8 +78,8 @@ export const createSettingsFactory = ({ settingsService, agentService, connectio
             case 'cells': editor = new CellsSettingsEditor(container, cells, options); break;
             case 'terminal': editor = new TerminalSettingsEditor(container, serverTerminals, options); break;
             case 'model-defaults': {
-                if (!modelDefaultsSection) { editor = new editors!.ModelDefaultsEditor(container, connectionService, options, ocr); break; }
-                return mountModelDefaults(container, editors!, connectionService, options, modelDefaultsSection, ocr);
+                if (!modelDefaultsSection && !dreamDefaultsSection) { editor = new editors!.ModelDefaultsEditor(container, connectionService, options, ocr); break; }
+                return mountModelDefaults(container, editors!, connectionService, options, modelDefaultsSection, dreamDefaultsSection, ocr);
             }
             case 'storage':     editor = new StorageSettingsEditor(container, settingsService, options); break;
             case 'tags':        editor = new TagSettingsEditor(container, settingsService, options); break;
@@ -107,8 +109,9 @@ export const createSettingsFactory = ({ settingsService, agentService, connectio
 };
 
 async function mountModelDefaults(container: HTMLElement, editors: LLMUIEditors, service: IConnectionService, options: EditorOptions,
-    mountSection: NonNullable<SettingsFactoryOptions['modelDefaultsSection']>, ocr: SettingsFactoryOptions['ocr']): Promise<IEditor> {
-    const tabs=modelDefaultsTabs(container,mountSection);
+    mountSection: SettingsFactoryOptions['modelDefaultsSection'], dreamSection: SettingsFactoryOptions['dreamDefaultsSection'], ocr: SettingsFactoryOptions['ocr']): Promise<IEditor> {
+    const extraTabs = dreamSection ? [{label: t('modelDefaults.dreamTab'), mount: dreamSection}] : [];
+    const tabs = modelDefaultsTabs(container, mountSection, extraTabs);
     const hadSettingsClass = container.classList.contains('settings-root');
     container.classList.add('settings-root', 'model-defaults-host');
     const editor = new editors.ModelDefaultsEditor(tabs.models, service, options, ocr);

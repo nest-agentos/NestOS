@@ -191,6 +191,12 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
                 readKanbanHarnessModels: backend.readKanbanHarnessModels?.bind(backend),
                 saveKanbanHarnessDefaults: request => backend.saveKanbanHarnessDefaults!(request),
             }) : undefined,
+        dreamDefaultsSection: backend.readDreamHarnessDefaults && backend.saveDreamHarnessDefaults ? async container =>
+            (await import('./dream/model-defaults-section')).mountDreamHarnessSettings(container, {
+                readDreamHarnessDefaults: () => backend.readDreamHarnessDefaults!(),
+                readDreamHarnessModels: backend.readDreamHarnessModels?.bind(backend),
+                saveDreamHarnessDefaults: request => backend.saveDreamHarnessDefaults!(request),
+            }) : undefined,
         ocr,
         agentService, connectionService: llmDriver, llmUiEditors: options.ui.llmUiEditors,
         excludedPages: toolboxId ? ['cells', 'providers', 'connections', 'mcp-servers', 'system-prompts'] : [],
@@ -509,7 +515,11 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
                 projectDream: services.dream && {service: services.dream,
                     openSession: id => handleNavigationRequest({target: 'chat', resourceId: id, options: {newTab: true}}, true),
                     openTask: (board, item) => handleNavigationRequest({target: 'kanban', resourceId: kanbanEntityPath(board, item, 'task')}, true),
-                    openDecision: (board, record) => handleNavigationRequest({target: 'kanban', resourceId: kanbanEntityPath(board, record, 'decision')}, true)},
+                    openDecision: (board, record) => handleNavigationRequest({target: 'kanban', resourceId: kanbanEntityPath(board, record, 'decision')}, true),
+                    ...(backend.readDreamHarnessDefaults ? {harness: {
+                        readDefaults: () => backend.readDreamHarnessDefaults!(),
+                        readModels: backend.readDreamHarnessModels?.bind(backend),
+                    }} : {})},
                 openProjectDecisions:services.kanban?id=>handleNavigationRequest({target:'kanban',resourceId:projectDecisionsPath(id)}):undefined,
                 executorUsage, agentFactory,
                 fileFactory: defaultEditorFactory, createFlowContextMenu: options.ui.createFlowContextMenu,

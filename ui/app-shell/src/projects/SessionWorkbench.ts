@@ -159,7 +159,8 @@ export interface SessionWorkbenchOptions {
     onUnavailableResource?(path:string):Promise<boolean>;
     projectDream?: {service: import('@nestos/app-contracts/services').DreamService;
         openSession(id: string): Promise<void>; openTask(board: string, item: string): Promise<void>;
-        openDecision(board: string, record: string): Promise<void>};
+        openDecision(board: string, record: string): Promise<void>;
+        harness?: import('@nestos/dream-ui').DreamHarnessPort};
     openProjectDecisions?(projectId:string):Promise<void>;
     createLoopFromSession?(source:KanbanDecisionSourceSession):Promise<void>;
     initialResource?: string;
@@ -2379,7 +2380,7 @@ export class SessionWorkbench implements WorkspaceController {
             if (tab.value) await this.restoreEditor(tab.value);
             else {
                 const {DreamPage} = await load.read(() => import('../dream/page'));
-                const page = new DreamPage(dream.service, projects, dream.openSession, dream.openTask, dream.openDecision, owner);
+                const page = new DreamPage(dream.service, projects, dream.openSession, dream.openTask, dream.openDecision, owner, dream.harness);
                 this.active = id; this.previewCleanup = () => page.destroy();
                 this.tabs.context(id, owner.displayName ?? owner.name);
                 this.tabs.location(id, owner.path);

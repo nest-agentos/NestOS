@@ -23,6 +23,7 @@ export interface LocalApplicationServices {
     dream?: import('./dream').DreamService;
     kanban?: import('@nestos/kanban/contracts').KanbanClient;
     kanbanHarnessDefaults?: Required<Pick<import('./application-client').ApplicationBackend,'readKanbanHarnessDefaults'|'readKanbanHarnessModels'|'saveKanbanHarnessDefaults'>>;
+    dreamHarnessDefaults?: Required<Pick<import('./application-client').ApplicationBackend,'readDreamHarnessDefaults'|'readDreamHarnessModels'|'saveDreamHarnessDefaults'>>;
     vfs: IVFSManager;
     llmDriver: IConnectionService & { init(): Promise<void> };
     agentService: ApplicationAgentPort;

@@ -5,7 +5,7 @@ import type {SessionRepository, IndependentCallService} from '@nestos/llm-sessio
 import {SessionCommand, type ICommandBus, type RootTargetCatalog} from '@nestos/llm-session/contracts';
 import type {DreamDecisionAdoptionRequest, ProjectService} from '@nestos/app-contracts/services';
 import type {TwinScannerExecutor} from '@nestos/app-contracts';
-import {sameAuthority, scanSources} from '@nestos/dream';
+import {analyzeSourceRemoval, sameAuthority, scanSources, searchMemoryTopics, type DreamSourceTombstone} from '@nestos/dream';
 import type {ProjectRemoteMountService} from '../projects/remote-mounts';
 import {createNativeDigitalTwin} from '../digital-twin/native-service';
 import {PublishedScannerExecutor} from '../digital-twin/scanner-executor';
@@ -313,6 +313,18 @@ export class DreamHost {
         });
     }
 
+    async configureHarness(owner: string, dream: string, operationId: string, expectedRevision: number,
+        harness: DreamConfig['harness'] | null) {
+        await this.options.authorizeOwner(owner);
+        const base = await this.configs.readRevision(owner, dream, expectedRevision);
+        if (!base) throw new Error('DREAM_CONFIG_CONFLICT');
+        const next: DreamConfig = {...base.config};
+        if (harness === null) delete next.harness; else next.harness = harness;
+        return this.configs.save(owner, dream, operationId, expectedRevision, next, {
+            owner: () => this.options.authorizeOwner(owner),
+            source: async () => {},
+        });
+    }
     async configureConsolidation(owner: string, dream: string, operationId: string, expectedRevision: number,
         consolidation: DreamConfig['consolidation'] | null) {
         const started = Date.now(); let stage = 'authorize';
@@ -898,6 +910,96 @@ export class DreamHost {
             return {config, activation: 'pending' as const, code};
         }
     }
+    async consolidationTargets(owner: string, dream: string) {
+        const targets = await this.scannerTargets(owner, dream);
+        return targets.filter(item => item.target.kind === 'flow');
+    }
+
+    async readMemory(owner: string, dream: string, options?: {query?: string; kind?: 'constraint' | 'topic'; limit?: number; offset?: number}) {
+        await this.options.authorizeOwner(owner);
+        const config = await this.configs.read(owner, dream);
+        if (!config) throw new Error('DREAM_SOURCE_NOT_CONFIGURED');
+        const active = await this.evidence.activeMemoryTopics(owner, dream, async scope => {
+            try {await this.authorizeConsolidationSource(owner, dream, config.revision, scope); return true;}
+            catch {return false;}
+        });
+        await this.evidence.checkConfig(owner, dream, config.revision);
+        await this.options.authorizeOwner(owner);
+        if (!active) return {version: null, items: [], total: 0, filteredCount: 0};
+        const page = searchMemoryTopics(active.topics, options?.query ?? '', {
+            kind: options?.kind, limit: options?.limit, offset: options?.offset,
+        });
+        return {version: active.version, items: page.items, total: page.total, filteredCount: active.filteredCount,
+            ...(page.nextOffset !== undefined ? {nextOffset: page.nextOffset} : {})};
+    }
+
+    async previewSourceRemoval(owner: string, dream: string, sourceId: string) {
+        await this.options.authorizeOwner(owner);
+        const config = await this.configs.read(owner, dream);
+        if (!config) throw new Error('DREAM_SOURCE_NOT_CONFIGURED');
+        const active = await this.evidence.activeMemoryTopics(owner, dream, async () => true);
+        const impact = active ? analyzeSourceRemoval(active.topics, sourceId, active.requiredScopes) : {retireIds: [], rewriteIds: [], untouchedIds: []};
+        const stats = await this.evidence.sourceSnapshotStats(owner, dream, sourceId);
+        return {sourceId, retireTopicCount: impact.retireIds.length, rewriteTopicCount: impact.rewriteIds.length,
+            observationCount: stats.count, snapshotBytes: stats.bytes};
+    }
+
+    async removeSource(owner: string, dream: string, operationId: string, expectedRevision: number, sourceId: string, mode: 'keep' | 'forget') {
+        if (mode !== 'keep' && mode !== 'forget') throw new Error('DREAM_CONFIG_INVALID');
+        await this.options.authorizeOwner(owner);
+        const base = await this.configs.readRevision(owner, dream, expectedRevision);
+        if (!base) throw new Error('DREAM_CONFIG_CONFLICT');
+        const cfg = base.config;
+        const existingTombstone = cfg.tombstones?.find(item => item.id === sourceId);
+        const file = cfg.files.find(item => item.id === sourceId);
+        const change = cfg.changes?.find(item => item.id === sourceId);
+        const session = cfg.sessions?.find(item => item.id === sourceId);
+        const task = cfg.tasks?.find(item => item.id === sourceId);
+        const decision = cfg.decisions?.find(item => item.id === sourceId);
+        const adoption = cfg.adoptions?.find(item => item.id === sourceId);
+        if (!existingTombstone && !file && !change && !session && !task && !decision && !adoption) throw new Error('DREAM_SOURCE_NOT_CONFIGURED');
+        const nextTombstone: DreamSourceTombstone = existingTombstone
+            ? {...existingTombstone, state: mode === 'forget' ? 'forgotten' : existingTombstone.state, removedAt: Date.now()}
+            : file ? {id: file.id, kind: 'files', projectId: file.projectId, connectionId: file.connectionId, label: file.path, state: mode === 'forget' ? 'forgotten' : 'detached', removedAt: Date.now()}
+            : change ? {id: change.id, kind: change.commits ? 'git' : 'files', projectId: change.projectId, connectionId: change.connectionId, label: change.directory, state: mode === 'forget' ? 'forgotten' : 'detached', removedAt: Date.now()}
+            : session ? {id: session.id, kind: 'session', projectId: session.projectId, connectionId: session.connectionId, label: session.sessionId, state: mode === 'forget' ? 'forgotten' : 'detached', removedAt: Date.now()}
+            : task ? {id: task.id, kind: 'legacy', projectId: task.projectId, connectionId: task.connectionId, label: task.itemId, state: mode === 'forget' ? 'forgotten' : 'detached', removedAt: Date.now()}
+            : decision ? {id: decision.id, kind: 'legacy', projectId: decision.projectId, connectionId: decision.connectionId, label: decision.recordId, state: mode === 'forget' ? 'forgotten' : 'detached', removedAt: Date.now()}
+            : {id: adoption!.id, kind: 'legacy', projectId: owner, connectionId: 'dream-local', label: adoption!.itemId, state: mode === 'forget' ? 'forgotten' : 'detached', removedAt: Date.now()};
+        const tombstones = [...(cfg.tombstones ?? []).filter(item => item.id !== sourceId), nextTombstone];
+        const nextConfig: DreamConfig = {
+            ...cfg,
+            files: cfg.files.filter(item => item.id !== sourceId),
+            ...(cfg.changes ? {changes: cfg.changes.filter(item => item.id !== sourceId)} : {}),
+            ...(cfg.sessions ? {sessions: cfg.sessions.filter(item => item.id !== sourceId)} : {}),
+            ...(cfg.tasks ? {tasks: cfg.tasks.filter(item => item.id !== sourceId)} : {}),
+            ...(cfg.decisions ? {decisions: cfg.decisions.filter(item => item.id !== sourceId)} : {}),
+            ...(cfg.adoptions ? {adoptions: cfg.adoptions.filter(item => item.id !== sourceId)} : {}),
+            tombstones,
+        };
+        const saved = await this.configs.save(owner, dream, operationId, expectedRevision, nextConfig, {
+            owner: () => this.options.authorizeOwner(owner),
+            source: async () => {},
+            adoption: async () => {},
+            decision: async () => {},
+            task: async () => {},
+            session: async () => {},
+            change: async () => {},
+        });
+        let retiredCount = 0, rewriteCount = 0, purgedSnapshots = 0;
+        if (mode === 'forget') {
+            const purged = await this.evidence.purgeSourceSnapshots(owner, dream, sourceId);
+            purgedSnapshots = purged.purgedCount;
+            const retired = await this.evidence.retireSourceMemory(owner, dream, operationId, sourceId, saved.revision, async () => {
+                await this.options.authorizeOwner(owner);
+            });
+            retiredCount = retired.retiredCount;
+            rewriteCount = retired.rewriteCount;
+        }
+        log.info('dream.source.remove', {operationId, stage: mode, result: 'success', retiredCount, rewriteCount, purgedSnapshots});
+        return {config: saved, retiredCount, rewriteCount, purgedSnapshots};
+    }
+
     async removeFile(owner: string, dream: string, operationId: string, expectedRevision: number, sourceId: string) {
         await this.options.authorizeOwner(owner);
         const base = await this.configs.readRevision(owner, dream, expectedRevision);
@@ -1007,10 +1109,14 @@ export class DreamHost {
         const config = await this.configs.read(owner, dream), watermark = await this.evidence.watermark(owner, dream, sourceId);
         if (!config?.config.enabled || config.revision !== revision || !watermark) throw new Error('DREAM_CONFIG_CONFLICT');
         const file = config.config.files.find(item => item.id === sourceId);
+        const tombstone = config.config.tombstones?.find(item => item.id === sourceId);
+        if (tombstone?.state === 'forgotten') throw new Error('DREAM_AUTHORIZATION_DENIED');
         const current = file ? await this.sourceAuthorization.authorizeDreamSource(file.projectId, file.connectionId, file.capability)
+            : tombstone?.state === 'detached' ? await this.sourceAuthorization.authorizeDreamSource(tombstone.projectId, tombstone.connectionId, 'fileRead')
             : await this.adoptionBinding({ownerProjectId: owner, dreamId: dream, sourceId, configRevision: revision,
                 authority: watermark.authority, adoptionPlanRevision: 'consolidation'});
         if (file && (file.projectId !== watermark.projectId || file.connectionId !== watermark.connectionId)
+            || tombstone && (tombstone.projectId !== watermark.projectId || tombstone.connectionId !== watermark.connectionId)
             || !sameSourceIdentity(current, watermark.authority)) throw new Error('DREAM_AUTHORIZATION_CHANGED');
         await this.evidence.checkConfig(owner, dream, revision);
         await this.options.authorizeOwner(owner);

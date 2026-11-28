@@ -84,6 +84,9 @@ export interface ApplicationBackend {
     readKanbanHarnessDefaults?(): Promise<import('../settings').KanbanHarnessDefaultsView>;
     readKanbanHarnessModels?(profileId:string): Promise<import('@nestos/kanban/contracts').KanbanHarnessModel[]>;
     saveKanbanHarnessDefaults?(request: import('../settings').SaveKanbanHarnessDefaults): Promise<import('../settings').KanbanHarnessDefaults>;
+    readDreamHarnessDefaults?(): Promise<import('../settings').DreamHarnessDefaultsView>;
+    readDreamHarnessModels?(profileId: string): Promise<import('../settings').DreamHarnessModel[]>;
+    saveDreamHarnessDefaults?(request: import('../settings').SaveDreamHarnessDefaults): Promise<import('../settings').DreamHarnessDefaults>;
     ocr(): Promise<OcrService>;
     initialFiles(): Promise<NestosInitialFiles>;
     projectSessions(): Promise<ProjectSessions>;

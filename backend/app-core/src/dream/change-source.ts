@@ -113,3 +113,29 @@ function excluded(path: string, exclude: string[]): boolean {
     return path.split('/').some(part => part.startsWith('.') || part === 'node_modules')
         || exclude.some(item => path === item || path.startsWith(item + '/'));
 }
+
+interface SnapshotRow {path: string; hash: string; text: string}
+
+/** Compute an incremental diff between two directory snapshots, omitting unchanged files. */
+export function computeSnapshotDiff(previousText: string | null, currentText: string): {
+    changed: boolean; diffText: string; changedFiles: number; removedFiles: number;
+} {
+    const current = JSON.parse(currentText) as SnapshotRow[];
+    if (!previousText) {
+        return {changed: current.length > 0, diffText: currentText, changedFiles: current.length, removedFiles: 0};
+    }
+    const previous = new Map((JSON.parse(previousText) as SnapshotRow[]).map(row => [row.path, row]));
+    const currentPaths = new Set<string>();
+    const diff: Array<{path: string; status: 'added' | 'modified' | 'removed'; text?: string}> = [];
+    let changedFiles = 0, removedFiles = 0;
+    for (const row of current) {
+        currentPaths.add(row.path);
+        const old = previous.get(row.path);
+        if (!old) {diff.push({path: row.path, status: 'added', text: row.text}); changedFiles++;}
+        else if (old.hash !== row.hash) {diff.push({path: row.path, status: 'modified', text: row.text}); changedFiles++;}
+    }
+    for (const path of previous.keys()) {
+        if (!currentPaths.has(path)) {diff.push({path, status: 'removed'}); removedFiles++;}
+    }
+    return {changed: diff.length > 0, diffText: JSON.stringify(diff), changedFiles, removedFiles};
+}
