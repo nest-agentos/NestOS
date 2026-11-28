@@ -1527,6 +1527,7 @@ export const zhCN = {
     'dream.sources.loadRepos': '刷新仓库列表',
     'dream.sources.loadingRepos': '正在查找项目内 Git 仓库…',
     'dream.sources.reposFound': '已发现 {count} 个仓库，勾选后点击下方添加：',
+    'dream.sources.noReposFound': '未在项目内发现 Git 仓库。',
     'dream.sources.gitLocalHint': '当前项目为本地项目，Git 历史扫描仅支持已挂载的远程项目。',
     'dream.sources.addGit': '+ 添加 Git 来源',
     'dream.sources.addProject': '添加项目目录/文件',

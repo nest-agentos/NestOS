@@ -22,8 +22,8 @@ export async function listDreamGitRepositories(remote: ProjectRemoteMountService
             stage = 'discover';
             const {stdout, code} = await process.nativeShell.exec('sh', [
                 '-c',
-                'find . -maxdepth 3 \\( -name .git -type d -o -name .git -type f \\) 2>/dev/null | head -n 64',
-            ], {cwd: '/workspace', timeoutMs: 5000});
+                'find . -maxdepth 5 \\( -name node_modules -o -name target -o -name dist -o -name .venv -o -name .git \\) -prune -print 2>/dev/null | grep -E "(^|/)\\.git$" | head -n 128',
+            ], {cwd: '/workspace', timeoutMs: 8000});
             const repos: DreamGitRepository[] = [];
             const seen = new Set<string>();
             if (code === 0 && stdout.trim()) {
@@ -37,7 +37,6 @@ export async function listDreamGitRepositories(remote: ProjectRemoteMountService
                     repos.push({path: repoPath, name: repoPath === '/' ? '/ (root)' : repoPath});
                 }
             }
-            if (!repos.length) repos.push({path: '/', name: '/ (root)'});
             repos.sort((a, b) => a.path === '/' ? -1 : b.path === '/' ? 1 : a.path.localeCompare(b.path));
             log.info('dream.git.repos', {operationId, stage, result: 'success', count: repos.length, durationMs: Date.now() - started});
             return repos;
@@ -59,9 +58,9 @@ export async function readDreamGitHistory(remote: ProjectRemoteMountService, pro
             stage = 'history';
             const repoCwd = source.directory === '/' ? '/workspace' : '/workspace' + source.directory;
             const nestedCheck = source.directory !== '/'
-                ? await process.nativeShell.exec('git', ['-C', repoCwd, 'rev-parse', '--show-toplevel'], {cwd: '/workspace', timeoutMs: 3000}).catch(() => ({code: 1, stdout: '', stderr: ''}))
-                : {code: 1, stdout: '', stderr: ''};
-            const isNestedRepo = nestedCheck.code === 0 && nestedCheck.stdout.trim() === repoCwd;
+                ? await process.nativeShell.exec('git', ['rev-parse', '--show-prefix'], {cwd: repoCwd, timeoutMs: 3000}).catch(() => ({code: 1, stdout: 'non-empty', stderr: ''}))
+                : {code: 1, stdout: 'non-empty', stderr: ''};
+            const isNestedRepo = nestedCheck.code === 0 && nestedCheck.stdout.trim() === '';
             const execCwd = isNestedRepo ? repoCwd : '/workspace';
             const effectiveSource = isNestedRepo ? {...source, directory: '/'} : source;
             if (options?.chronological) {
@@ -90,19 +89,38 @@ export async function readDreamGitHistory(remote: ProjectRemoteMountService, pro
 async function acquireReadOnlyGit(remote: ProjectRemoteMountService, provider: RemoteFileSourceProvider,
     source: Pick<DreamChangeSource, 'projectId' | 'connectionId'>): Promise<RemoteProcessHandle> {
     const root = remote.list(source.projectId).find(mount => mount.at === '/');
-    if (!root?.serverProjectId || root.connectionId !== source.connectionId || !provider.projects || !provider.projectProcess)
+    if (!root?.serverProjectId || root.connectionId !== source.connectionId || !provider.projects || !provider.projectProcess) {
+        log.warn('dream.git.unavailable', {projectId: source.projectId, connectionId: source.connectionId, reason: 'missing_project_binding', hasRoot: !!root, hasServerProject: !!root?.serverProjectId});
         throw new Error('DREAM_GIT_UNAVAILABLE');
+    }
     const connection = await remote.resolveConnection(source.connectionId, {timeoutMs: 5000});
     const client = provider.projects(connection);
     const project = await client.read(root.serverProjectId, {timeoutMs: 5000}).finally(() => client.close());
     const caps = await remote.executionCapabilities(source.connectionId, {timeoutMs: 5000});
     if (project.id !== root.serverProjectId || project.revision !== root.serverProjectRevision || caps.serverId !== root.serverId)
         throw new Error('DREAM_GIT_BINDING_CHANGED');
-    if (project.mounts.length || !caps.serverId || !caps.process.exec || !caps.processEpoch || caps.pathModel !== 'virtual-root'
-        || caps.executionModel !== 'sandbox' || caps.workspaceConsistency !== 'isolated' || caps.readOnlyEnforcement !== 'kernel-enforced')
+    const isSandboxReadOnly = caps.pathModel === 'virtual-root'
+        && caps.executionModel === 'sandbox'
+        && caps.workspaceConsistency === 'isolated'
+        && caps.readOnlyEnforcement === 'kernel-enforced';
+    const isNativeCooperative = caps.pathModel === 'host-mapped'
+        && caps.executionModel === 'trusted-cooperative-host'
+        && caps.workspaceConsistency === 'cooperative'
+        && caps.readOnlyEnforcement === 'none';
+    if (!caps.serverId || !caps.process.exec || !caps.processEpoch || (!isSandboxReadOnly && !isNativeCooperative)) {
+        log.warn('dream.git.unavailable', {
+            projectId: source.projectId, connectionId: source.connectionId, reason: 'unsupported_capabilities',
+            executionModel: caps.executionModel, workspaceConsistency: caps.workspaceConsistency,
+            readOnlyEnforcement: caps.readOnlyEnforcement, pathModel: caps.pathModel,
+            hasExec: !!caps.process.exec, hasEpoch: !!caps.processEpoch,
+        });
         throw new Error('DREAM_GIT_UNAVAILABLE');
-    return provider.projectProcess(connection, project, {serverId: caps.serverId, epoch: caps.processEpoch, cwd: '/workspace',
-        mounts: [{alias: project.alias, path: project.path, at: '/workspace', access: 'ro'}]});
+    }
+    const mounts = [
+        {alias: project.alias, path: project.path, at: '/workspace', access: 'ro' as const},
+        ...project.mounts.map(mount => ({...mount, access: 'ro' as const})),
+    ];
+    return provider.projectProcess(connection, project, {serverId: caps.serverId, epoch: caps.processEpoch, cwd: '/workspace', mounts});
 }
 
 async function readChronologicalBatch(process: RemoteProcessHandle, cwd: string,

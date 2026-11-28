@@ -1526,6 +1526,7 @@ export const en: LocaleStrings = {
     'dream.sources.loadRepos': 'Refresh repositories',
     'dream.sources.loadingRepos': 'Discovering Git repositories in project…',
     'dream.sources.reposFound': 'Found {count} repositories. Select and add below:',
+    'dream.sources.noReposFound': 'No Git repositories found in this project.',
     'dream.sources.gitLocalHint': 'Local projects do not support isolated Git history scanning; select a remote project.',
     'dream.sources.addGit': '+ Add Git source',
     'dream.sources.addProject': 'Add project folder / file',
