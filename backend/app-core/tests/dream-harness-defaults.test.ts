@@ -1,7 +1,9 @@
-import {describe, expect, it} from 'vitest';
+import {describe, expect, it, vi} from 'vitest';
 import {createVFS, MemoryBackend} from '@nestos/vfs-core';
 import {dreamHarnessDefaults, validateDreamHarnessSelection, validateDreamStageHarnesses} from '../src/dream/harness-defaults';
 import {DreamConfigStore} from '../src/dream/config-store';
+import {estimateTokens, extractJsonBlock, runDreamHarnessPrompt} from '../src/dream/harness-runner';
+import type {ProjectRemoteMountService} from '../src/projects/remote-mounts';
 
 describe('Dream two-stage harness defaults and per-Dream harness config', () => {
     it('persists global observe & consolidate harness, model and reasoning effort with idempotent replay and revision fencing', async () => {
@@ -60,5 +62,31 @@ describe('Dream two-stage harness defaults and per-Dream harness config', () => 
                 consolidate: {profileId: 'agy', modelId: 'neon', reasoningEffort: 'high'},
             });
         } finally {await manager.dispose();}
+    });
+
+    it('executes Dream prompt via HarnessClient and records native cost + tokens (or estimates fallback)', async () => {
+        expect(extractJsonBlock('```json\n{"proposals":[]}\n```')).toBe('{"proposals":[]}');
+        expect(estimateTokens('hello world')).toBeGreaterThan(0);
+        const close = vi.fn(async () => {});
+        const client = {
+            create: vi.fn(async () => ({session: {id: 'hs-1'}})),
+            turn: vi.fn(async () => ({turnId: 'turn-1'})),
+            inspect: vi.fn(async () => ({session: {id: 'hs-1', status: 'idle', activeTurnId: null}})),
+            read: vi.fn(async () => ({items: [{role: 'assistant', text: '{"observations":[]}'}]})),
+            usage: vi.fn(async () => ({totals: {inputTokens: 1200, outputTokens: 300, cacheReadTokens: 100, cacheWriteTokens: 0, reasoningTokens: 50}})),
+            metrics: vi.fn(async () => ({cost: {amountUsd: 0.015, kind: 'native-estimate'}})),
+            close,
+        };
+        const remote = {
+            list: () => [{at: '/', serverProjectId: 'ws-1', connectionId: 'c1'}],
+            projectHarness: vi.fn(async () => client),
+        } as unknown as ProjectRemoteMountService;
+        const result = await runDreamHarnessPrompt(remote, 'proj-1', {profileId: 'agy', modelId: 'neon', reasoningEffort: 'high'}, 'prompt text', {stage: 'observe'});
+        expect(result.text).toBe('{"observations":[]}');
+        expect(result.usage).toEqual({
+            inputTokens: 1200, outputTokens: 300, cacheReadTokens: 100, reasoningTokens: 50,
+            costUsd: 0.015, profileId: 'agy', modelId: 'neon',
+        });
+        expect(close).toHaveBeenCalledOnce();
     });
 });

@@ -50,6 +50,44 @@ describe('Dream source diff, git incremental history, and forget lifecycle', () 
         expect(exec).toHaveBeenCalledTimes(2);
     });
 
+    it('catches up git commits chronologically in batches using the last commit hash as cursor', async () => {
+        const source = {id: 'commits', projectId: 'remote', connectionId: 'conn', directory: '/', exclude: [], maxEntries: 2, commits: true as const, since: 1760000000000};
+        const c1 = 'a'.repeat(40), c2 = 'b'.repeat(40), c3 = 'c'.repeat(40);
+        const exec = vi.fn()
+            // Batch 1: rev-list returns 3 commits in chronological order, maxEntries=2 -> reads c1, c2
+            .mockResolvedValueOnce({code: 0, stdout: `${c1}\n${c2}\n${c3}\n`, stderr: ''})
+            .mockResolvedValueOnce({code: 0, stdout: [c1, '1760000001', 'First', 'body1', c2, '1760000002', 'Second', 'body2', ''].join('\0'), stderr: ''})
+            // Batch 2: rev-list c2..HEAD returns c3 -> reads c3
+            .mockResolvedValueOnce({code: 0, stdout: `${c3}\n`, stderr: ''})
+            .mockResolvedValueOnce({code: 0, stdout: [c3, '1760000003', 'Third', 'body3', ''].join('\0'), stderr: ''})
+            // Batch 3: rev-list c3..HEAD returns empty -> caught up
+            .mockResolvedValueOnce({code: 0, stdout: '', stderr: ''});
+        const release = vi.fn(async () => {}), close = vi.fn(async () => {});
+        const project = {id: 'sp', revision: 1, alias: 'repo', path: 'p', access: 'rw', mounts: []};
+        const caps = {serverId: 'n', processEpoch: 'e', pathModel: 'virtual-root', process: {exec: true},
+            executionModel: 'sandbox', workspaceConsistency: 'isolated', readOnlyEnforcement: 'kernel-enforced'};
+        const remote = {list: () => [{at: '/', connectionId: 'conn', serverProjectId: 'sp', serverProjectRevision: 1, serverId: 'n'}],
+            resolveConnection: async () => ({}), executionCapabilities: async () => caps} as unknown as ProjectRemoteMountService;
+        const provider = {projects: () => ({read: async () => project, close}), projectProcess: async () => ({nativeShell: {exec}, release})} as unknown as RemoteFileSourceProvider;
+
+        const batch1 = await readDreamGitHistory(remote, provider, source, {chronological: true, includeBody: true});
+        expect(batch1.scanned).toBe(2);
+        expect(batch1.cursor).toBe(c2);
+        expect(batch1.hasMore).toBe(true);
+        expect(JSON.parse(batch1.text).map((c: {commit: string}) => c.commit)).toEqual([c1, c2]);
+
+        const batch2 = await readDreamGitHistory(remote, provider, source, {chronological: true, includeBody: true, sinceCommit: batch1.cursor!});
+        expect(batch2.scanned).toBe(1);
+        expect(batch2.cursor).toBe(c3);
+        expect(batch2.hasMore).toBe(false);
+        expect(JSON.parse(batch2.text).map((c: {commit: string}) => c.commit)).toEqual([c3]);
+
+        const batch3 = await readDreamGitHistory(remote, provider, source, {chronological: true, includeBody: true, sinceCommit: batch2.cursor!});
+        expect(batch3.scanned).toBe(0);
+        expect(batch3.cursor).toBe(c3);
+        expect(batch3.hasMore).toBe(false);
+    });
+
     it('persists tombstones and retires single-source topics on forget while keeping unrelated topics', async () => {
         const {manager} = await createVFS({rootBackend: new MemoryBackend()});
         try {

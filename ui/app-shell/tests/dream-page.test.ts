@@ -452,6 +452,6 @@ it('selects a remote Dream owner, defaults to daily scanning and keeps the sched
         expect(configureSchedule.mock.calls[0][2]).toBe(configureSchedule.mock.calls[1][2]);
         expect(configureSchedule.mock.calls[0][4]).toEqual(configureSchedule.mock.calls[1][4]);
         expect(configureSchedule.mock.calls[0][0]).toBe('remote');
-        expect(configureSchedule.mock.calls[0][4]).toMatchObject({cadence: {kind: 'calendar', hour: 18, minute: 0, weekdays: [0, 1, 2, 3, 4, 5, 6]}});
+        expect(configureSchedule.mock.calls[0][4]).toMatchObject({cadence: {kind: 'calendar', hour: 23, minute: 30, weekdays: [0, 1, 2, 3, 4, 5, 6]}});
     } finally {page.destroy();}
 });

@@ -5,7 +5,9 @@ import type {SessionRepository, IndependentCallService} from '@nestos/llm-sessio
 import {SessionCommand, type ICommandBus, type RootTargetCatalog} from '@nestos/llm-session/contracts';
 import type {DreamDecisionAdoptionRequest, ProjectService} from '@nestos/app-contracts/services';
 import type {TwinScannerExecutor} from '@nestos/app-contracts';
-import {analyzeSourceRemoval, sameAuthority, scanSources, searchMemoryTopics, type DreamSourceTombstone} from '@nestos/dream';
+import {analyzeSourceRemoval, buildObservePrompt, parseObservations, sameAuthority, scanSources, searchMemoryTopics, type DreamSourceTombstone} from '@nestos/dream';
+import type {DreamHarnessSelection, DreamHarnessStage} from '@nestos/app-contracts/settings';
+import {DreamHarnessConsolidationModel, extractJsonBlock, resolveDreamHarness, runDreamHarnessPrompt} from './harness-runner';
 import type {ProjectRemoteMountService} from '../projects/remote-mounts';
 import {createNativeDigitalTwin} from '../digital-twin/native-service';
 import {PublishedScannerExecutor} from '../digital-twin/scanner-executor';
@@ -45,8 +47,9 @@ interface Options {
         getConnections(): Promise<Array<{id: string; name: string; enabled: boolean}>>};
     projects: ProjectService; remote: ProjectRemoteMountService; commands: ICommandBus; calls: IndependentCallService;
     authorizeOwner(owner: string): Promise<void>; hostKind: string; hotLoadTokenLimit?: number;
-    readCommits?(source: DreamChangeSource): Promise<ChangeSnapshot>;
+    readCommits?(source: DreamChangeSource, cursor?: string | null): Promise<ChangeSnapshot>;
     listGitRepositories?(projectId: string, connectionId: string): Promise<Array<{path: string; name: string}>>;
+    readHarnessDefault?(stage: DreamHarnessStage): Promise<DreamHarnessSelection | undefined>;
 }
 interface Entry {twin: DigitalTwinService; fs: IFileSystem; disposeView(): Promise<void>}
 type DreamBatchResult = {sourceId: string; operationId: string; status: 'settled' | 'failed'; code?: string};
@@ -1057,7 +1060,9 @@ export class DreamHost {
     async run(input: ConfiguredDreamRequest): Promise<void> {
         await this.scanConfigured(input);
         const config = await this.configs.read(input.ownerProjectId, input.dreamId);
-        if (config?.config.consolidation) await this.consolidateRun(input, config);
+        if (!config) return;
+        const consolidateHarness = await resolveDreamHarness(config.config.harness, this.options.readHarnessDefault, 'consolidate');
+        if (config.config.consolidation || consolidateHarness) await this.consolidateRun(input, config, consolidateHarness);
     }
     private async scanConfigured(input: ConfiguredDreamRequest, expectedRevision?: number): Promise<void> {
         const key = JSON.stringify([input.ownerProjectId, input.dreamId, input.sourceId]);
@@ -1079,7 +1084,8 @@ export class DreamHost {
             reader: new NestosTwinSourceReader(entry.fs, this.options.repository, this.options.projects), authorizeOwner: this.options.authorizeOwner});
     }
 
-    private async consolidateRun(input: ConfiguredDreamRequest, config: import('./config-store').DreamConfigRecord): Promise<void> {
+    private async consolidateRun(input: ConfiguredDreamRequest, config: import('./config-store').DreamConfigRecord,
+        consolidateHarness?: DreamHarnessSelection): Promise<void> {
         const {ownerProjectId: owner, dreamId: dream, sourceId} = input;
         const evidence = await this.evidence.readCapturedOperation(owner, dream, input.operationId, async captured => {
             if (captured.sourceId !== sourceId) throw new Error('DREAM_SOURCE_BINDING_CHANGED');
@@ -1090,10 +1096,12 @@ export class DreamHost {
         const watermark = await this.evidence.watermark(owner, dream, sourceId);
         if (!watermark) throw new Error('DREAM_SOURCE_NOT_CONFIGURED');
         const authorize = (scopes: readonly string[]) => this.authorizeConsolidationScopes(owner, dream, config.revision, scopes);
-        const model = new PublishedConsolidationModel({fs: this.options.fs, path: this.evidence.consolidationPath(owner, dream),
-            target: config.config.consolidation!.target, repository: this.options.repository, calls: this.options.calls, kernel: this.options.kernel,
-            authorize, bindSession: (sessionId, scopes) => this.registry.bind(sessionId, {ownerProjectId: owner, dreamId: dream,
-                sourceId, configRevision: config.revision, authority: watermark.authority, consolidationScopes: [...scopes]})});
+        const model = consolidateHarness
+            ? new DreamHarnessConsolidationModel(this.options.remote, evidence.projectId, consolidateHarness)
+            : new PublishedConsolidationModel({fs: this.options.fs, path: this.evidence.consolidationPath(owner, dream),
+                target: config.config.consolidation!.target, repository: this.options.repository, calls: this.options.calls, kernel: this.options.kernel,
+                authorize, bindSession: (sessionId, scopes) => this.registry.bind(sessionId, {ownerProjectId: owner, dreamId: dream,
+                    sourceId, configRevision: config.revision, authority: watermark.authority, consolidationScopes: [...scopes]})});
         const service = this.evidence.consolidation(owner, dream, model, {evidence: captured => {
             if (captured.sourceId !== sourceId) throw new Error('DREAM_SOURCE_BINDING_CHANGED');
             return this.authorizeConsolidationSource(owner, dream, config.revision, sourceId);
@@ -1103,7 +1111,7 @@ export class DreamHost {
         const permittedScopes = [...new Set([sourceId, ...sources.filter(source => source.projectId === evidence.projectId).map(source => source.id)])].sort();
         await service.run({operationId: 'consolidate-' + sha256HexSync(JSON.stringify([owner, dream, input.operationId, config.revision])),
             captureOperationId: input.operationId, scope: evidence.projectId, scopes: [sourceId], permittedScopes,
-            ...(config.config.consolidation!.focus !== undefined ? {focus: config.config.consolidation!.focus} : {})});
+            ...(config.config.consolidation?.focus !== undefined ? {focus: config.config.consolidation.focus} : {})});
     }
 
     private async authorizeConsolidationScopes(owner: string, dream: string, revision: number, scopes: readonly string[]): Promise<void> {
@@ -1273,6 +1281,10 @@ export class DreamHost {
             maxOutputTokens = oldPlan.data.maxOutputTokens;
             runTokenLimit = oldPlan.data.runTokenLimit;
         } else {
+            const observeHarness = await resolveDreamHarness(config.config.harness, this.options.readHarnessDefault, 'observe');
+            if (observeHarness) {
+                return this.runObserveWithHarness(input, config, selected, observeHarness);
+            }
             const target = config.config.consolidation?.target ?? (await this.scannerTargets(input.ownerProjectId, input.dreamId))[0]?.target;
             if (!target) throw new Error('DREAM_SOURCE_NOT_CONFIGURED');
             executor = {target};
@@ -1307,6 +1319,55 @@ export class DreamHost {
             (runId, proof, retryPlan) => this.registry.bindRun(runId, {ownerProjectId: input.ownerProjectId, dreamId: input.dreamId,
                 sourceId: input.sourceId, configRevision: config.revision, authority: proof, adoptionPlanRevision: plan.planRevision, ...(retryPlan ? {retryPlan} : {})}));
     }
+    private async runObserveWithHarness(input: ConfiguredDreamRequest, config: import('./config-store').DreamConfigRecord,
+        selected: import('./config-store').DreamDecisionSourceConfig | import('./config-store').DreamTaskSourceConfig | import('./config-store').DreamSessionSourceConfig | import('./config-store').DreamChangeSourceConfig,
+        harness: DreamHarnessSelection): Promise<void> {
+        const sourcePort = 'recordId' in selected ? this.decisionPort(selected) : 'itemId' in selected ? this.taskPort(selected) : 'directory' in selected ? this.changePort(selected) : this.sessionPort(selected);
+        const watermark = await this.evidence.watermark(input.ownerProjectId, input.dreamId, input.sourceId);
+        const base = {id: selected.id, projectId: selected.projectId, connectionId: selected.connectionId, cursor: watermark?.cursor ?? null};
+        const requestHash = sha256HexSync(JSON.stringify([input.ownerProjectId, input.dreamId, input.sourceId, config.revision, harness]));
+        await this.evidence.prepare(input.ownerProjectId, input.dreamId, input.operationId, requestHash, input.sourceId);
+        try {
+            const results = await scanSources([base], 1, sourcePort);
+            const first = results[0];
+            if (!first || first.status !== 'ok') {
+                await this.evidence.fail(input.ownerProjectId, input.dreamId, input.operationId, first && 'code' in first ? `DREAM_${first.code}` : 'DREAM_SCAN_FAILED');
+                throw new Error(first && 'code' in first ? `DREAM_${first.code}` : 'DREAM_SCAN_FAILED');
+            }
+            if (!first.items.length) {
+                await this.evidence.settle(input.ownerProjectId, input.dreamId, input.operationId, results, [], undefined, requestHash, config.revision);
+                return;
+            }
+            const material = first.items.join('\n\n');
+            const sourceType = 'directory' in selected ? (selected.commits ? 'git' : 'change') : 'sessionId' in selected ? 'session' : 'other';
+            await this.evidence.captureEvidence(input.ownerProjectId, input.dreamId, {
+                id: 'ev-' + sha256HexSync(JSON.stringify([input.operationId, selected.id])),
+                projectId: selected.projectId, sourceType, sourceId: selected.id, connectionId: selected.connectionId,
+                authority: first.evidence.authority, fingerprint: sha256HexSync(material), locator: selected.id,
+                granularity: sourceType, snapshot: material, sourceVersion: first.evidence.version,
+                startCursor: first.evidence.startCursor, endCursor: first.evidence.endCursor, scanned: first.evidence.scanned,
+            }, first.evidence.startCursor, first.evidence.endCursor, input.operationId);
+            const observeKind = sourceType === 'git' ? 'git-commits' : sourceType === 'session' ? 'session-rounds' : 'files-diff';
+            const prompt = buildObservePrompt({kind: observeKind, projectName: config.config.name, material, focus: config.config.consolidation?.focus});
+            const reply = await runDreamHarnessPrompt(this.options.remote, selected.projectId, harness, prompt, {operationId: input.operationId, stage: 'observe'});
+            const observations = parseObservations(extractJsonBlock(reply.text), material);
+            const findings = observations.map((obs, index) => ({
+                id: 'obs-' + sha256HexSync(JSON.stringify([input.operationId, index, obs.content])).slice(0, 24),
+                sourceId: selected.id,
+                kind: (obs.kind === 'suggestion' ? 'suggestion' : obs.kind === 'open_question' ? 'inference' : 'fact') as 'fact' | 'inference' | 'suggestion',
+                content: obs.content, quote: obs.quote,
+                ...(obs.eventTime ? {eventTime: obs.eventTime} : {}),
+                recordedAt: Date.now(),
+            }));
+            const execution = {scanRunId: 'harness-' + input.operationId.slice(0, 32), sessionId: reply.sessionId, taskId: reply.turnId || 'turn-1'};
+            await this.evidence.settle(input.ownerProjectId, input.dreamId, input.operationId, results, findings, execution, requestHash, config.revision, reply.usage);
+        } catch (error) {
+            const code = error instanceof Error && /^DREAM_[A-Z_]+$/.test(error.message) ? error.message : 'DREAM_SCAN_FAILED';
+            await this.evidence.fail(input.ownerProjectId, input.dreamId, input.operationId, code).catch(() => {});
+            throw error;
+        }
+    }
+
     private async runAdoption(input: ConfiguredDreamRequest, entry: Entry, config: import('./config-store').DreamConfigRecord) {
         if (!config.config.enabled) throw new Error('DREAM_SOURCE_NOT_CONFIGURED');
         const selected = config.config.adoptions?.find(source => source.id === input.sourceId);

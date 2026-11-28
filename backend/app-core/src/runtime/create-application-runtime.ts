@@ -412,6 +412,7 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
         let mayCollectContext = (_id: string): boolean => false;
         let digitalTwin: DigitalTwinService | undefined;
         let dreamHost: DreamHost | undefined;
+        let readDreamHarnessDefault: ((stage: import('@nestos/app-contracts/settings').DreamHarnessStage) => Promise<import('@nestos/app-contracts/settings').DreamHarnessSelection | undefined>) | undefined;
         let dreamSchedules: DreamScheduleManager | undefined;
         let dreamOutbox: DreamOutbox | undefined;
         let dreamRecompute: DreamRecompute | undefined;
@@ -647,9 +648,12 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
                 remote: dreamRemote, commands: commandBus, calls: independentCalls, hostKind: options.ownerKind ?? 'tauri', hotLoadTokenLimit: options.dreamHotLoadTokenLimit,
                 authorizeOwner: authorizeDreamOwner,
                 ...(dreamProvider ? {
-                    readCommits: source => readDreamGitHistory(dreamRemote, dreamProvider, source),
+                    readCommits: (source, cursor) => readDreamGitHistory(dreamRemote, dreamProvider, source, {
+                        chronological: true, includeBody: true, ...(cursor ? {sinceCommit: cursor} : {}),
+                    }),
                     listGitRepositories: (projectId, connectionId) => listDreamGitRepositories(dreamRemote, dreamProvider, projectId, connectionId),
-                } : {})});
+                } : {}),
+                readHarnessDefault: stage => readDreamHarnessDefault?.(stage) ?? Promise.resolve(undefined)});
             kernelCore.registerProgram(dreamScheduleProgram); kernelCore.registerProgram(dreamRoundProgram);
             kernelCore.registerEffect(dreamScheduleEffect(dreamHost, dreamHost.configs.markSchedule.bind(dreamHost.configs),
                 (request, context) => authorizeScheduledRound(request, context, {fs: systemFS, kernel: kernelCore, authorizeOwner: authorizeDreamOwner})));
@@ -711,6 +715,7 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
         const harnessPolicy=remoteConnections?kanbanHarnessSettings(remoteConnections):undefined;
         const harnessDefaults=harnessPolicy?kanbanHarnessDefaults(systemFS,harnessPolicy):undefined;
         const dreamHarness=dreamHarnessDefaults(systemFS,harnessPolicy);
+        readDreamHarnessDefault = stage => dreamHarness.read(stage);
         const developmentBindings = remoteConnections && options.remoteSourceProvider ? {fs: systemFS, agents: agentService, readHarnessDefault:harnessDefaults?.preferred,
             connections: executionConnections, remote: remoteConnections, provider: options.remoteSourceProvider, projects} : undefined;
         const decisionModules=approvalModules.map(({decide,...module})=>module);

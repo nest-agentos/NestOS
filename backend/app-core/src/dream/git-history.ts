@@ -7,6 +7,7 @@ const log = createModuleLogger('dream-git-history');
 export interface DreamGitReadOptions {
     sinceCommit?: string;
     includeBody?: boolean;
+    chronological?: boolean;
 }
 
 export interface DreamGitRepository {path: string; name: string}
@@ -63,6 +64,11 @@ export async function readDreamGitHistory(remote: ProjectRemoteMountService, pro
             const isNestedRepo = nestedCheck.code === 0 && nestedCheck.stdout.trim() === repoCwd;
             const execCwd = isNestedRepo ? repoCwd : '/workspace';
             const effectiveSource = isNestedRepo ? {...source, directory: '/'} : source;
+            if (options?.chronological) {
+                const snapshot = await readChronologicalBatch(process, execCwd, effectiveSource, options, operationId, started);
+                log.info('dream.git.read', {operationId, stage, result: 'success', count: snapshot.scanned, hasMore: !!snapshot.hasMore, durationMs: Date.now() - started});
+                return snapshot;
+            }
             const rangeArgs = gitLogArguments(effectiveSource, options);
             let result = await process.nativeShell.exec('git', rangeArgs, {cwd: execCwd, timeoutMs: 5000});
             if (result.code !== 0 && options?.sinceCommit) {
@@ -97,6 +103,42 @@ async function acquireReadOnlyGit(remote: ProjectRemoteMountService, provider: R
         throw new Error('DREAM_GIT_UNAVAILABLE');
     return provider.projectProcess(connection, project, {serverId: caps.serverId, epoch: caps.processEpoch, cwd: '/workspace',
         mounts: [{alias: project.alias, path: project.path, at: '/workspace', access: 'ro'}]});
+}
+
+async function readChronologicalBatch(process: RemoteProcessHandle, cwd: string,
+    source: DreamChangeSource, options: DreamGitReadOptions, operationId: string, started: number): Promise<ChangeSnapshot> {
+    const validCommit = options.sinceCommit && /^[a-f0-9]{40}([a-f0-9]{24})?$/.test(options.sinceCommit) ? options.sinceCommit : undefined;
+    let revList = await process.nativeShell.exec('git', gitRevListArguments(source, validCommit), {cwd, timeoutMs: 5000});
+    let activeCursor = validCommit;
+    if (revList.code !== 0 && validCommit) {
+        log.warn('dream.git.rebaseFallback', {operationId, stage: 'history', result: 'fallback', code: 'DREAM_GIT_REBASE_BASELINE', durationMs: Date.now() - started});
+        activeCursor = undefined;
+        revList = await process.nativeShell.exec('git', gitRevListArguments(source, undefined), {cwd, timeoutMs: 5000});
+    }
+    if (revList.code !== 0) throw new Error('DREAM_GIT_LOG_FAILED');
+    const allHashes = revList.stdout.split('\n').map(line => line.trim()).filter(line => /^[a-f0-9]{40}([a-f0-9]{24})?$/.test(line));
+    if (!allHashes.length) {
+        return {text: '[]', hash: sha256HexSync('[]'), scanned: 0, directories: 0, cursor: activeCursor ?? null, hasMore: false};
+    }
+    const batch = allHashes.slice(0, source.maxEntries);
+    const hasMore = allHashes.length > batch.length;
+    const format = options.includeBody ? '--format=%H%x00%ct%x00%s%x00%b' : '--format=%H%x00%ct%x00%s';
+    const detail = await process.nativeShell.exec('git', [
+        '--no-pager', '-c', 'log.showSignature=false', 'log', '-z', '--no-walk=unsorted', format,
+        '--no-show-signature', '--no-ext-diff', '--no-textconv', ...batch,
+    ], {cwd, timeoutMs: 5000});
+    if (detail.code !== 0) throw new Error('DREAM_GIT_LOG_FAILED');
+    const snapshot = commitSnapshot(detail.stdout, source.maxEntries, !!options.includeBody);
+    return {...snapshot, cursor: batch[batch.length - 1], hasMore};
+}
+
+export function gitRevListArguments(source: Pick<DreamChangeSource, 'directory' | 'exclude' | 'since'>, sinceCommit?: string): string[] {
+    const includes = source.directory === '/' ? [] : [':(top,literal)' + source.directory.slice(1)];
+    const excludes = source.exclude.map(path => ':(top,exclude,literal)' + path.slice(1));
+    const rev = sinceCommit ? `${sinceCommit}..HEAD` : 'HEAD';
+    const sinceArg = !sinceCommit && source.since !== undefined && Number.isSafeInteger(source.since) && source.since >= 0
+        ? [`--since=@${Math.floor(source.since / 1000)}`] : [];
+    return ['--no-pager', 'rev-list', '--reverse', ...sinceArg, rev, '--', ...includes, ...excludes];
 }
 
 export function gitLogArguments(source: Pick<DreamChangeSource, 'directory' | 'exclude' | 'maxEntries' | 'since'>, options?: DreamGitReadOptions): string[] {

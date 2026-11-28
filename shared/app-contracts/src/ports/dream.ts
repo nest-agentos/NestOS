@@ -61,13 +61,17 @@ export interface DreamRunView {
     findings: DreamFindingView[];
     execution?: {scanRunId: string; sessionId: string; taskId: string; additionalTasks?: Array<{sessionId: string; taskId: string}>};
 }
+export interface DreamRunUsage {
+    inputTokens: number; outputTokens: number; cacheReadTokens?: number; cacheWriteTokens?: number; reasoningTokens?: number;
+    costUsd?: number; estimated?: boolean; profileId?: string; modelId?: string;
+}
 export interface DreamService {
     list(owner: string): Promise<{items: Array<{id: string; name: string; enabled: boolean; revision: number}>; primaryId?: string; scanned: number; truncated: boolean}>;
     selectPrimary(owner: string, dream: string): Promise<void>;
     create(owner: string, dream: string, operationId: string, name: string): Promise<DreamConfigurationRecord>;
     readConfig(owner: string, dream: string): Promise<DreamConfigurationRecord | null>;
     readRun(owner: string, dream: string, operationId: string): Promise<DreamRunView | null>;
-    history(owner: string, dream: string, before?: number): Promise<{items: Array<{operationId: string; startedAt: number; state: 'prepared' | 'failed' | 'settled'; sourceId?: string; code?: string; settledAt?: number; unchanged?: boolean}>; scanned: number; nextCursor?: number}>;
+    history(owner: string, dream: string, before?: number): Promise<{items: Array<{operationId: string; startedAt: number; state: 'prepared' | 'failed' | 'settled'; sourceId?: string; code?: string; settledAt?: number; unchanged?: boolean; usage?: DreamRunUsage}>; scanned: number; nextCursor?: number}>;
     scannerTargets(owner: string, dream: string): Promise<RootCallTarget[]>;
     openView(owner: string, dream: string): Promise<{config: DreamConfigurationRecord;
         history: Awaited<ReturnType<DreamService['history']>>; targets: RootCallTarget[]; models: Array<{id: string; name: string}>;

@@ -32,7 +32,7 @@ it('renders active memory first with provenance names, previews source removal (
     const rollbackConsolidation = vi.fn(async () => ({commitId: 'c-rb', version: 'v3', requiredScopes: ['src-file']}));
     const service = {
         list: async () => ({items: [{id: 'dream', name: 'Project Dream', enabled: true, revision: 2}], primaryId: 'dream', scanned: 1, truncated: false}),
-        openView: async () => ({config, history: {items: [], scanned: 0}, targets: [{name: 'Flow', target}], models: [{id: 'm1', name: 'Model'}], scheduleStatus: null}),
+        openView: async () => ({config, history: {items: [{operationId: 'op-cost', startedAt: Date.now(), state: 'settled', settledAt: Date.now(), usage: {inputTokens: 4200, outputTokens: 800, costUsd: 0.03}}], scanned: 1}, targets: [{name: 'Flow', target}], models: [{id: 'm1', name: 'Model'}], scheduleStatus: null}),
         readMemory, previewSourceRemoval, removeSource, rollbackConsolidation,
         listDownstream: async () => ({items: [{commitId: 'c1', version: 'v1', requiredScopes: ['src-file'], changes: [{id: 'c1', action: 'add', content: 'Prior rule', evidenceIds: ['e1']}]}], scanned: 1}),
         readCommittedVersion: async () => ({event: {commitId: 'c1', version: 'v1', requiredScopes: ['src-file']}, candidate: {version: 'v1', parentVersion: null, requiredScopes: ['src-file'], topics: [{id: 'c1', content: 'Prior rule'}]}}),
@@ -45,6 +45,8 @@ it('renders active memory first with provenance names, previews source removal (
         expect(document.body.textContent).toContain('Owner: /README.md');
         expect(document.body.textContent).toContain('/legacy');
         expect(document.body.textContent).toContain(t('dream.memoryFiltered', {count: 1}));
+        expect(document.body.textContent).toContain('$0.03');
+        expect(document.body.textContent).toContain('↑4.2k ↓800');
 
         // Preview & forget source
         find(t('dream.remove'))!.click();
