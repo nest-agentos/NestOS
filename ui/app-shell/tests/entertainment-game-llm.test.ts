@@ -37,3 +37,49 @@ describe('entertainment model adapter', () => {
         expect(methods.createSessionDraft).not.toHaveBeenCalled();
     });
 });
+
+it('uses the selected connection and model without including the choice in the prompt', async () => {
+    const {backend, methods} = modelBackend('{"move":"h2e2"}');
+    methods.listTextModels.mockResolvedValue([{id: 'alternate', name: 'Alternate', available: true, default: false,
+        model: 'main', models: [{id: 'second', name: 'Second'}]}]);
+    const llm = gameLlm(backend, 'Chinese Chess');
+    expect(await llm.targets!()).toContainEqual({id: 'alternate', modelId: 'second', label: 'Alternate · Second', kind: 'model'});
+    await expect(llm.generateJson({...request, target: {id: 'alternate', modelId: 'second'}}, new AbortController().signal))
+        .resolves.toEqual({ok: true, value: {move: 'h2e2'}});
+    const dispatched = methods.generateText.mock.calls[0][0];
+    expect(dispatched).toMatchObject({connectionId: 'alternate', modelId: 'second'});
+    expect(JSON.parse(dispatched.source)).not.toHaveProperty('target');
+    await expect(llm.generateJson({...request, target: {id: 'alternate', modelId: 'stale'}}, new AbortController().signal))
+        .resolves.toEqual({ok: false, code: 'unconfigured'});
+    expect(methods.generateText).toHaveBeenCalledTimes(1);
+});
+
+it('uses the authorized Cells conversation without creating a text generation draft', async () => {
+    const {backend, methods} = modelBackend('');
+    const send = vi.fn().mockResolvedValue({pending: false, requests: [], submittedTurnId: 'turn',
+        observation: {execution: 'idle', lastResult: 'completed'},
+        messages: [{role: 'assistant', turnId: 'old', text: '{"move":"a0a1"}'},
+            {role: 'assistant', turnId: 'turn', text: '{"move":"h2e2"}'}]});
+    const close = vi.fn().mockResolvedValue(undefined);
+    const projectConversation = vi.fn().mockResolvedValue({send, close});
+    const harness = {
+        projects: {remoteMounts: {list: () => [
+            {at: '/', access: 'rw', connectionId: 'node', serverProjectId: 'registered'},
+        ], projectConversation}},
+        agentService: {getHarnessConnections: async () => [
+            {id: 'cell', name: 'Cells', projectId: 'project', profileId: 'profile', nodeConnectionId: 'node'},
+            {id: 'other-node', nodeConnectionId: 'revoked'},
+        ]},
+    } as unknown as NonNullable<Parameters<typeof gameLlm>[2]>;
+    const llm = gameLlm(backend, 'Chinese Chess', harness);
+    expect((await llm.targets!()).filter(target => target.kind === 'harness')).toEqual([{id: 'harness:cell', label: 'Cells', kind: 'harness'}]);
+    await expect(llm.generateJson({...request, target: {id: 'harness:cell'}}, new AbortController().signal))
+        .resolves.toEqual({ok: true, value: {move: 'h2e2'}});
+    expect(projectConversation).toHaveBeenCalledWith('project', 'profile', undefined, expect.anything(), false, undefined, 'Chinese Chess');
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenCalledWith(expect.stringContaining('Which move?'), [], undefined, request.operationId);
+    expect(methods.createSessionDraft).not.toHaveBeenCalled();
+    send.mockResolvedValue({pending: false, requests: [{kind: 'approval'}], submittedTurnId: 'turn', observation: {execution: 'waiting-approval'}});
+    await expect(llm.generateJson({...request, target: {id: 'harness:cell'}}, new AbortController().signal))
+        .resolves.toEqual({ok: false, code: 'interaction-required'});
+});

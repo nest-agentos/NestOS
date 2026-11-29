@@ -3,16 +3,18 @@ import {GAME_PLUGIN_API_VERSION, GamePluginRegistry} from '@nestos/entertainment
 import type {ApplicationBackend} from '@nestos/app-contracts/services';
 import type {VirtualView} from '../browser/editor-connector';
 import type {ListNavigationLink} from '@nestos/vfs-ui';
+import type {GameHarness} from './game-harness';
+import {openGameStorage} from './game-storage';
 
 const log = createModuleLogger('entertainment');
 const resource = (id: string) => 'games/' + id;
 export const isGameResource = (path: string) => /^games\/[a-z0-9-]+$/.test(path);
 
-export function entertainmentGames(backend: ApplicationBackend, slug: string, navigate: (path: string) => Promise<void>):
+export function entertainmentGames(backend: ApplicationBackend, slug: string, navigate: (path: string) => Promise<void>, harness?: GameHarness):
     {navigationLinks: ListNavigationLink[]; virtualViews: VirtualView[]} {
     const registry = new GamePluginRegistry([{
         manifest: {id: 'xiangqi', version: '0.1.0', apiVersion: GAME_PLUGIN_API_VERSION,
-            menu: {label: t('application.xiangqi')}, usesLlm: true},
+            menu: {label: t('application.xiangqi')}, usesLlm: true, savesGame: true},
         async load() {
             const [module] = await Promise.all([import('@nestos/cchess'), import('@nestos/cchess/style.css')]);
             return module.game;
@@ -23,28 +25,30 @@ export function entertainmentGames(backend: ApplicationBackend, slug: string, na
         const link: ListNavigationLink = {href: '#/' + slug + '/' + path, label: manifest.menu.label,
             icon: ACTION_ICONS.entertainmentView, open: () => navigate(path)};
         const view: VirtualView = {id: path, title: link.label, icon: ACTION_ICONS.entertainmentView, preview: false,
-            mount: (container, signal) => mountGame(registry, manifest.id, backend, container, signal)};
+            mount: (container, signal) => mountGame(registry, manifest.id, backend, container, signal, harness)};
         return {link, view};
     });
     return {navigationLinks: entries.map(entry => entry.link), virtualViews: entries.map(entry => entry.view)};
 }
 
-async function mountGame(registry: GamePluginRegistry, id: string, backend: ApplicationBackend, root: HTMLElement, signal: AbortSignal) {
+async function mountGame(registry: GamePluginRegistry, id: string, backend: ApplicationBackend, root: HTMLElement, signal: AbortSignal, harness?: GameHarness) {
     const operationId = randomUUID(), started = performance.now();
     let stage = 'load';
     try {
-        const {gameLlm} = await import('./game-llm');
         const registration = registry.get(id)!;
-        const game = await registration.load();
+        const [{gameLlm}, game, storage] = await Promise.all([import('./game-llm'), registration.load(),
+            registration.manifest.savesGame ? openGameStorage(backend, id, signal) : undefined]);
         signal.throwIfAborted(); stage = 'mount';
-        const view = game.mount({root, signal, locale: getLocale(), llm: registration.manifest.usesLlm
-            ? {available: true, port: gameLlm(backend, registration.manifest.menu.label)} : undefined});
+        const view = game.mount({root, signal, storage, locale: getLocale(), llm: registration.manifest.usesLlm
+            ? {available: true, port: gameLlm(backend, registration.manifest.menu.label, harness)} : undefined});
         log.info('game.open', {operationId, stage, result: 'success', durationMs: Math.round(performance.now() - started)});
         return view;
     } catch (error) {
-        const code = signal.aborted ? 'GAME_OPEN_CANCELLED' : stage === 'load' ? 'GAME_LOAD_FAILED' : 'GAME_MOUNT_FAILED';
+        const unreadable = (error as {code?: string})?.code === 'GAME_SAVE_READ_FAILED';
+        const code = signal.aborted ? 'GAME_OPEN_CANCELLED' : unreadable ? 'GAME_SAVE_READ_FAILED' : stage === 'load' ? 'GAME_LOAD_FAILED' : 'GAME_MOUNT_FAILED';
         log.warn('game.open', {operationId, stage, code, result: 'failure', durationMs: Math.round(performance.now() - started)});
         if (signal.aborted) throw error;
-        throw Object.assign(new Error(t(stage === 'load' ? 'application.gameLoadFailed' : 'application.gameMountFailed')), {code});
+        throw Object.assign(new Error(t(unreadable ? 'application.gameSaveReadFailed'
+            : stage === 'load' ? 'application.gameLoadFailed' : 'application.gameMountFailed')), {code});
     }
 }

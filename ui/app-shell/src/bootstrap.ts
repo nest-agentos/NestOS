@@ -595,7 +595,7 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
             uiState.port(elementId), uiState.workbenchPort(elementId),
         ]);
         const games = wsConfig.slug === 'entertainment'
-            ? entertainmentGames(backend, wsConfig.slug, resourceId => handleNavigationRequest({target: wsConfig.slug, resourceId}))
+            ? entertainmentGames(backend, wsConfig.slug, resourceId => handleNavigationRequest({target: wsConfig.slug, resourceId}), services)
             : undefined;
         const manager = new Workbench({
             virtualViews: games?.virtualViews,

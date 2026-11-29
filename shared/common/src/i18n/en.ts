@@ -2665,6 +2665,7 @@ export const en: LocaleStrings = {
     "application.xiangqi": "Chinese Chess",
     "application.gameLoadFailed": "Could not load the game module. Try again.",
     "application.gameMountFailed": "Could not start the game. Try again.",
+    "application.gameSaveReadFailed": "Could not read the saved game. Check the connection and try again.",
     "application.workspaceFailed": "Workspace failed to load",
     "application.retry": "Retry",
     "application.loadMore": "Load more",

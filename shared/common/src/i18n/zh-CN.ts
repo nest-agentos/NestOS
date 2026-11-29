@@ -2666,6 +2666,7 @@ export const zhCN = {
     "application.xiangqi": "中国象棋",
     "application.gameLoadFailed": "游戏模块加载失败，请重试。",
     "application.gameMountFailed": "游戏启动失败，请重试。",
+    "application.gameSaveReadFailed": "无法读取棋局存档，网络恢复后请重试。",
     "application.workspaceFailed": "工作区加载失败",
     "application.retry": "重试",
     "application.loadMore": "加载更多",

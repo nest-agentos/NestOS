@@ -5,6 +5,7 @@ export interface FileRecovery { base: string; text: string; savedAt?: number; re
 let recoveryOwner = '';
 /** Hosts set a stable authenticated scope before opening editors. */
 export function setFileRecoveryOwner(owner: string): void {recoveryOwner = owner;}
+export function getFileRecoveryOwner(): string {return recoveryOwner;}
 const maxRefreshBackupBytes = 512 * 1024;
 export const canPreserveRefreshBackup = (text: string): boolean => text.length < maxRefreshBackupBytes && new TextEncoder().encode(text).byteLength < maxRefreshBackupBytes;
 
