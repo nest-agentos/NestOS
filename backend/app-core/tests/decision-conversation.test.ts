@@ -22,6 +22,24 @@ it('keeps a remote multi-project proposal outside the board until real user conf
  f.read.mockResolvedValue({messages:[{id:'user-2',role:'user',text:'确认决策'}]});await f.request('decision.confirm',{proposalDigest:proposal.proposalDigest});
  expect(await f.service.record('b','outline')).toMatchObject({status:'confirmed'});expect(f.runRecord).toHaveBeenCalledWith('b',expect.objectContaining({recordId:'outline',operationId:'decision-run-conversation'}));
 });
+it('renames the original decision session with its confirmed reference and primary project, reusing the rename intent on retry',async()=>{
+ const f=await fixture(),rename=vi.fn().mockRejectedValueOnce(Object.assign(new Error('Connection lost'),{code:'HTTP_CONNECTION_LOST'})).mockResolvedValue(undefined);
+ const close=vi.fn(async()=>{});f.conversation.binding.epoch='e1';
+ f.options.remote.projectHarness=vi.fn(async()=>({rename,close}));
+ f.options.projects.get.mockResolvedValue({name:'carrier',displayName:'主项目',project:{source:{kind:'remote'}}});
+ const proposal=await f.request('decision.propose',{id:'outline',title:'计划',content:'Requirements',rationale:'Acceptance',projectIds:['one','two']}) as any;
+ expect(rename).not.toHaveBeenCalled();
+ f.read.mockResolvedValue({messages:[{id:'confirm',role:'user',text:'确认决策'}]});
+ const params={proposalDigest:proposal.proposalDigest};
+ await expect(f.request('decision.confirm',params)).resolves.toMatchObject({state:'confirmed'});
+ expect(f.options.log).toHaveBeenCalledWith(expect.objectContaining({stage:'decision.harness.confirmed-title',result:'failure',code:'HTTP_CONNECTION_LOST'}));
+ await f.request('decision.confirm',params);
+ await f.request('decision.confirm',params);
+ expect(rename).toHaveBeenCalledTimes(2);
+ expect(rename).toHaveBeenCalledWith('codex','native','KBD-1-1 [主项目] 计划',{requestId:expect.any(String),epoch:'e1'});
+ expect(rename.mock.calls[1]).toEqual(rename.mock.calls[0]);
+ expect(close).toHaveBeenCalledTimes(2);
+});
 it('discovers and invokes diagnostics through the native request route using the bound project',async()=>{
  const f=await fixture(),{serviceDiagnosticsPlugins}=await import('../src/kanban/service-diagnostics-plugin');
  const {resolveKanbanPluginRequest}=await import('../src/kanban/session-request-plugins');

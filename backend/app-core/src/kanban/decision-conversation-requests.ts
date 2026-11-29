@@ -7,7 +7,8 @@ import {conversationIssuesKey,conversationIssueView,type ConversationIssueState}
 import {readDecisionUserMessages,requireUserConfirmation} from './decision-conversation-confirmation';
 import {cancelDecisionConversation,conversationCancellationState} from './decision-conversation-cancellation';
 import {conversationPolicy} from './conversation-policy';
-import {kanbanVerificationOptions,type KanbanRecordInput,type KanbanCommand} from '@nestos/kanban/contracts';
+import {kanbanVerificationOptions,type KanbanBoard,type KanbanRecordInput,type KanbanCommand} from '@nestos/kanban/contracts';
+import {renameConfirmedDecisionConversation} from './decision-conversation-transport';
 import {journalCommand} from '@nestos/kanban/integration';
 import {channelDigest,type ChannelRequest} from '../run/channel-protocol';
 import type {DecisionConversationOptions,DecisionConversation} from './decision-conversation-ports';
@@ -42,7 +43,7 @@ export async function resolveDecisionRequest(options:DecisionConversationOptions
     const reports=conversationIssueView(await options.journal.get<ConversationIssueState>(conversationIssuesKey(conversation.id)));
     requireValue(!reports.pendingReports.length||request.method==='decision.cancel-edit','DECISION_SESSION_BLOCKED');
     if(request.method==='decision.propose')return propose(options,conversation,request);
-    if(request.method==='decision.confirm')return confirm(options,conversation,request,link);
+    if(request.method==='decision.confirm')return confirm(options,conversation,request,board,link);
     requireValue(link,'DECISION_PROPOSAL_REQUIRED');
     if(request.method==='decision.begin-edit'||request.method==='decision.apply-edit'||request.method==='decision.cancel-edit')return reviseTasks(options,conversation,request,link);
     if(request.method==='decision.open-coordination')return openCoordination(options,conversation,request,link);
@@ -81,7 +82,7 @@ async function propose(options:DecisionConversationOptions,conversation:Decision
     await options.journal.update<Proposal>(proposalKey(conversation.id),old=>{requireValue(!old||old.record.id===value.id,'DECISION_ID_IMMUTABLE');return old?.proposalDigest===proposal.proposalDigest?old:{...proposal,...(basisMessageId?{basisMessageId}:{}),lastActivityAt:Date.now()};});
     return {state:'draft',...proposal,...(modules.length?{modules}:{}),confirmation:(await conversationPolicy(options.fs)).confirmDecision};
 }
-async function confirm(options:DecisionConversationOptions,conversation:DecisionConversation,request:ChannelRequest,previous?:Link) {
+async function confirm(options:DecisionConversationOptions,conversation:DecisionConversation,request:ChannelRequest,board:KanbanBoard,previous?:Link) {
     const proposal=await options.journal.get<Proposal>(proposalKey(conversation.id)),digest=previous?.proposalDigest??proposal?.proposalDigest;
     requireValue(digest,'DECISION_PROPOSAL_REQUIRED');requireValue(request.params.proposalDigest===digest,'DECISION_PROPOSAL_CHANGED');
     await requireUserConfirmation(options,conversation,request,(await conversationPolicy(options.fs)).confirmDecision,undefined,previous?undefined:proposal?.basisMessageId);
@@ -98,7 +99,10 @@ async function confirm(options:DecisionConversationOptions,conversation:Decision
     const recordId=link.recordId;
     const run=await confirmRecordExecution(options.service,options.journal,{boardId:conversation.boardId,recordId,runKey:'decision-run-request:'+conversation.id,runOperationId:'decision-run-'+conversation.id,
         active:()=>options.active?.()!==false,commit:value=>command(options,conversation,request,value),
-        confirmed:async()=>{await options.journal.update<Link>(linkKey(conversation.id),old=>({...old!,state:'confirmed'}));},run:frozen=>{requireValue(client.runRecord,'RECORD_EXECUTION_UNAVAILABLE');return client.runRecord(conversation.boardId,frozen);}});
+        confirmed:async()=>{
+            await options.journal.update<Link>(linkKey(conversation.id),old=>({...old!,state:'confirmed'}));
+            await renameConfirmedDecisionConversation(options,conversation,board,recordId);
+        },run:frozen=>{requireValue(client.runRecord,'RECORD_EXECUTION_UNAVAILABLE');return client.runRecord(conversation.boardId,frozen);}});
     return {recordId,state:'confirmed',...(run?{execution:run}:{executionMode:proposal?.record.manualStart||conversation.manualStart?'manual':'recurring'})};
 }
 async function reviseTasks(options:DecisionConversationOptions,conversation:DecisionConversation,request:ChannelRequest,link:Link) {

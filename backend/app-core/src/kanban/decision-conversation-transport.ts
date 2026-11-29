@@ -12,7 +12,7 @@ import type {DecisionConversationOptions,DecisionConversationBinding,DecisionCon
 import {resolveKanbanConfiguration} from '../presets/kanban-configuration-files';
 import {requireValue} from './validation';
 import {REMOTE_PROJECT_REFERENCE,validateRemoteReferences} from './resource-catalog';
-import {kanbanReference,type KanbanDecisionSourceSession,type KanbanExternalReference} from '@nestos/kanban/contracts';
+import {kanbanReference,type KanbanBoard,type KanbanDecisionSourceSession,type KanbanExternalReference} from '@nestos/kanban/contracts';
 import {diagnosticFailure} from '../diagnostics/failure';
 import {decisionProjectScope,requireDecisionProjectContext} from './decision-project-scope';
 
@@ -106,6 +106,35 @@ async function openHarness(options:DecisionConversationOptions,projectId:string,
         throw error;
     }
 }
+
+interface DecisionTitleIntent {requestId:string;title:string;done?:true}
+
+export async function renameConfirmedDecisionConversation(options:DecisionConversationOptions,value:DecisionConversation,board:KanbanBoard,recordId:string):Promise<void> {
+    const {binding,sessionId}=value;
+    const started=Date.now(),key='decision-confirmed-title:'+value.id,stage='decision.harness.confirmed-title';
+    let operationId=value.id;
+    try {
+        let intent=await options.journal.get<DecisionTitleIntent>(key);
+        if(intent?.done)return;
+        requireValue(sessionId,'DECISION_SESSION_REQUIRED');
+        if(!intent){
+            const [record,project]=await Promise.all([options.service.record(board.id,recordId),options.projects.get(binding.projectId)]);
+            const title=`${kanbanReference(board,record)} [${project.displayName??project.name}] ${record.title}`;
+            intent=await options.journal.update<DecisionTitleIntent>(key,old=>old??{requestId:randomUUID(),title:Array.from(title).slice(0,120).join('')});
+        }
+        operationId=intent.requestId;
+        const client=await options.remote.projectHarness(binding.projectId,{requireRegistered:true});
+        try {
+            requireValue(client.rename,'DECISION_SESSION_RENAME_UNSUPPORTED');
+            await client.rename(binding.profileId,sessionId,intent.title,{requestId:operationId,epoch:binding.epoch});
+            await options.journal.update<DecisionTitleIntent>(key,()=>({...intent!,done:true}));
+        }finally{await client.close();}
+        options.log({operationId,boardId:board.id,stage,result:'success',durationMs:Date.now()-started});
+    }catch(error){
+        options.log({operationId,boardId:board.id,stage,result:'failure',code:diagnosticFailure(error).code,durationMs:Date.now()-started});
+    }
+}
+
 export async function resumeDecisionConversation(options:DecisionConversationOptions,value:DecisionConversation,requestId:string):Promise<void> {
     const conversation=await options.remote.projectConversation(value.binding.projectId,value.binding.profileId,value.sessionId);
     try{requireValue(conversation.enqueue,'NATIVE_QUEUE_UNSUPPORTED');await conversation.enqueue(conversationInstruction((await conversationPolicy(options.fs)).resumeDecision,requestId),[],value.binding.selection,'reply-'+requestId,'next-turn');}
