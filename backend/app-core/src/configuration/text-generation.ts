@@ -68,14 +68,18 @@ function generationError(error: unknown, raw: unknown): string {
 }
 
 /** Availability is checked again at generation time; UI choices are not authorization. */
-export async function listTextModels(agents: IConnectionReader): ReturnType<ApplicationBackend['listTextModels']> {
+export async function listTextModels(agents: IConnectionReader,
+    options?: Parameters<ApplicationBackend['listTextModels']>[0]): ReturnType<ApplicationBackend['listTextModels']> {
+    const configured = options?.configuredConnectionsOnly === true;
     const [connections, selected] = await Promise.all([agents.getConnections(), agents.getDefaultConnection('chat')]);
-    return connections.map(connection => {
+    return connections.flatMap(connection => {
         const provider = agents.getProvider(connection.providerId);
         const model = provider && resolveChatModelForTier(connection, provider, 'standard');
-        const models = provider?.models.filter(item => (item.category ?? 'chat') === 'chat').map(item => ({id:item.id, name:item.name || item.id})) ?? [];
+        if (configured && (!model || model.capabilitiesKnown === false || connection.enabled === false || provider?.enabled === false
+            || !hasConnectionCredentials(connection) || !connection.hasApiKey)) return [];
+        const models = configured && model ? [{id: model.id, name: model.name || model.id}] : provider?.models.filter(item => (item.category ?? 'chat') === 'chat').map(item => ({id:item.id, name:item.name || item.id})) ?? [];
         const reason = connection.enabled === false ? 'TEXT_CONNECTION_DISABLED' : !hasConnectionCredentials(connection) ? 'TEXT_CREDENTIALS_MISSING'
             : !provider || provider.enabled === false || !models.length ? 'TEXT_MODEL_UNAVAILABLE' : undefined;
-        return {id: connection.id, name: connection.name, model: model?.id, models, available: !reason, reason, default: connection.id === selected?.id};
+        return [{id: connection.id, name: connection.name, model: model?.id, models, available: !reason, reason, default: connection.id === selected?.id}];
     });
 }

@@ -149,7 +149,7 @@ export function bindApplicationBackend(services: LocalApplicationServices, optio
         setPinnedWindow: change => setPinnedWindow(vfs, change),
         settings: sources => settingsService(services, sources, options, scope),
         studyPromptPresets: async () => structuredClone(studyPrompts),
-        listTextModels: () => listTextModels(agentService),
+        listTextModels: options => listTextModels(agentService, options),
         generateText: async request => (await textGeneration).generateText(request),
         cancelTextGeneration: async id => (await textGeneration).cancelTextGeneration(id),
         ocr: async () => new OcrService(await vfs.openFileSystem('/etc'), agentService, kernel.llmService, options.configurationReadonly),

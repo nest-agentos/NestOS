@@ -279,6 +279,7 @@ export const PROJECT_ACTION_ICONS = {
 
 /** Quiet outline controls for conversation content and its composer. */
 export const CHAT_ICONS = {
+    microphone: toolboxIcon('<rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 11v1a7 7 0 0 0 14 0v-1M12 19v3m-3 0h6"/>'),
     enqueue: toolboxIcon('<path d="M4 5h10M4 11h10M4 17h6M19 10v10m-4-4 4 4 4-4"/>'),
     camera: toolboxIcon('<path d="M3 7h4l2-3h6l2 3h4v14H3Z"/><circle cx="12" cy="13" r="4"/>'),
     copy: toolboxIcon('<rect x="8" y="8" width="12" height="13" rx="2"/><path d="M16 8V3H3v13h5"/>'),

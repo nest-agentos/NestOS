@@ -1,6 +1,7 @@
 import {SessionCommand, type SessionInstructionQueue} from '@nestos/llm-session/contracts';
 import {afterEach, expect, it, vi} from 'vitest';
 import {textRuntime, response} from './helpers/text-runtime';
+import {listTextModels} from '../src/configuration/text-generation';
 const cleanup: Array<()=>Promise<void>>=[];
 afterEach(async()=>{for(const close of cleanup.splice(0).reverse())await close();vi.restoreAllMocks();});
 async function fixture(){const f=await textRuntime();cleanup.push(f.close);return f;}
@@ -56,3 +57,21 @@ it('joins cancellation before releasing the application view',async()=>{
  const pending=view.backend.generateText(input),result=expect(pending).rejects.toMatchObject({code:'TEXT_CANCELLED'});
  await vi.waitFor(()=>expect(fetch).toHaveBeenCalledOnce(),{timeout:10000});await view.close();await result;
 },20000);
+
+it('lists configured text connections with keys and their selected model only', async () => {
+    const connection = {name: 'Configured', providerId: 'provider', model: 'chat', enabled: true, hasApiKey: true};
+    const connections = [
+        {...connection, id: 'ready'}, {...connection, id: 'no-key', hasApiKey: false, credentialsReady: true},
+        {...connection, id: 'disabled', enabled: false}, {...connection, id: 'no-chat', model: 'audio'},
+        {...connection, id: 'unready', credentialsReady: false}, {...connection, id: 'disabled-provider', providerId: 'disabled'},
+    ];
+    const provider = {enabled: true, models: [{id: 'chat', name: 'Chat'}, {id: 'alternate'}, {id: 'audio', category: 'audio'}]};
+    const agents = {
+        getConnections: async () => connections, getDefaultConnection: async () => connections[1],
+        getProvider: (id: string) => ({...provider, enabled: id !== 'disabled'}),
+    } as unknown as Parameters<typeof listTextModels>[0];
+    await expect(listTextModels(agents, {configuredConnectionsOnly: true})).resolves.toEqual([
+        {id: 'ready', name: 'Configured', model: 'chat', models: [{id: 'chat', name: 'Chat'}], available: true, default: false},
+    ]);
+    expect((await listTextModels(agents))[0].models.map(model => model.id)).toEqual(['chat', 'alternate']);
+});

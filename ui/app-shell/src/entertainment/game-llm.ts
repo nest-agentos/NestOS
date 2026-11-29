@@ -67,16 +67,13 @@ function parseJson(content: string): GameJson | undefined {
 
 async function listTargets(backend: ApplicationBackend, harness?: GameHarness): Promise<GameLlmTarget[]> {
     const operationId = randomUUID(), started = performance.now();
-    const [models, connections] = await Promise.allSettled([backend.listTextModels(), harnessConnections(harness)]);
+    const [models, connections] = await Promise.allSettled([backend.listTextModels({configuredConnectionsOnly: true}), harnessConnections(harness)]);
     const fields = {operationId, stage: 'targets', durationMs: Math.round(performance.now() - started)};
     if (models.status === 'rejected') log.warn('game.connections', {...fields, result: 'failure', code: 'GAME_MODEL_LIST_FAILED'});
     if (connections.status === 'rejected') log.warn('game.connections', {...fields, result: 'failure', code: 'GAME_HARNESS_LIST_FAILED'});
     if (models.status === 'rejected' && connections.status === 'rejected') throw models.reason;
-    const direct: GameLlmTarget[] = models.status === 'fulfilled' ? models.value.filter(entry => entry.available).flatMap(entry => [
-        {id: entry.id, label: entry.name, kind: 'model' as const},
-        ...(entry.models ?? []).filter(model => model.id !== entry.model)
-            .map(model => ({id: entry.id, modelId: model.id, label: entry.name + ' · ' + model.name, kind: 'model' as const})),
-    ]) : [];
+    const direct: GameLlmTarget[] = models.status === 'fulfilled' ? models.value.filter(entry => entry.available)
+        .map(entry => ({id: entry.id, label: entry.name, kind: 'model', ...(entry.default && {default: true})})) : [];
     const alternates: GameLlmTarget[] = connections.status === 'fulfilled' ? connections.value.map(connection =>
         ({id: harnessPrefix + connection.id, label: connection.name, kind: 'harness'})) : [];
     log.debug('game.connections', {...fields, result: 'success', count: direct.length + alternates.length});
@@ -85,12 +82,12 @@ async function listTargets(backend: ApplicationBackend, harness?: GameHarness): 
 
 async function modelGameResult(backend: ApplicationBackend, title: string, operationId: string, target: GameLlmSelection | undefined,
     prompt: string, source: string, signal: AbortSignal, dispatched: () => void): Promise<string> {
-    const model = (await backend.listTextModels()).find(model => model.available && (target ? model.id === target.id : model.default));
-    if (!model || target?.modelId && !model.models.some(entry => entry.id === target.modelId))
+    const model = (await backend.listTextModels({configuredConnectionsOnly: true})).find(model => model.available && (target ? model.id === target.id : model.default));
+    if (!model)
         throw Object.assign(new Error('Model selection unavailable'), {code: 'GAME_TARGET_UNAVAILABLE'});
     signal.throwIfAborted();
     await backend.createSessionDraft({sessionId: operationId, title, inputText: ''});
     signal.throwIfAborted(); dispatched();
     return sessionGenerationResult(backend, {sessionId: operationId, operationId, prompt, source,
-        previousDraft: '', connectionId: model.id, ...(target?.modelId ? {modelId: target.modelId} : {})}, signal, () => {});
+        previousDraft: '', connectionId: model.id}, signal, () => {});
 }

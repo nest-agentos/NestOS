@@ -1,4 +1,4 @@
-import {ACTION_ICONS, createModuleLogger, getLocale, randomUUID, t} from '@nestos/common';
+import {ACTION_ICONS, CHAT_ICONS, createModuleLogger, getLocale, randomUUID, t} from '@nestos/common';
 import {GAME_PLUGIN_API_VERSION, GamePluginRegistry} from '@nestos/entertainment-ui';
 import type {ApplicationBackend} from '@nestos/app-contracts/services';
 import type {VirtualView} from '../browser/editor-connector';
@@ -39,7 +39,7 @@ async function mountGame(registry: GamePluginRegistry, id: string, backend: Appl
         const [{gameLlm}, game, storage] = await Promise.all([import('./game-llm'), registration.load(),
             registration.manifest.savesGame ? openGameStorage(backend, id, signal) : undefined]);
         signal.throwIfAborted(); stage = 'mount';
-        const view = game.mount({root, signal, storage, locale: getLocale(), llm: registration.manifest.usesLlm
+        const view = game.mount({root, signal, storage, icons: {microphone: CHAT_ICONS.microphone}, locale: getLocale(), llm: registration.manifest.usesLlm
             ? {available: true, port: gameLlm(backend, registration.manifest.menu.label, harness)} : undefined});
         log.info('game.open', {operationId, stage, result: 'success', durationMs: Math.round(performance.now() - started)});
         return view;

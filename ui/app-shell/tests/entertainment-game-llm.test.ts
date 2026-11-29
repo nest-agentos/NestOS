@@ -38,19 +38,24 @@ describe('entertainment model adapter', () => {
     });
 });
 
-it('uses the selected connection and model without including the choice in the prompt', async () => {
+it('exposes one entry per usable connection and dispatches with the configured model', async () => {
     const {backend, methods} = modelBackend('{"move":"h2e2"}');
-    methods.listTextModels.mockResolvedValue([{id: 'alternate', name: 'Alternate', available: true, default: false,
-        model: 'main', models: [{id: 'second', name: 'Second'}]}]);
+    methods.listTextModels.mockResolvedValue([
+        {id: 'alternate', name: 'Alternate', available: true, default: true,
+            model: 'main', models: [{id: 'main', name: 'Main'}, {id: 'second', name: 'Second'}]},
+        {id: 'unavailable', name: 'Unavailable', available: false, default: false},
+    ]);
     const llm = gameLlm(backend, 'Chinese Chess');
-    expect(await llm.targets!()).toContainEqual({id: 'alternate', modelId: 'second', label: 'Alternate · Second', kind: 'model'});
+    expect(await llm.targets!()).toEqual([{id: 'alternate', label: 'Alternate', kind: 'model', default: true}]);
     await expect(llm.generateJson({...request, target: {id: 'alternate', modelId: 'second'}}, new AbortController().signal))
         .resolves.toEqual({ok: true, value: {move: 'h2e2'}});
     const dispatched = methods.generateText.mock.calls[0][0];
-    expect(dispatched).toMatchObject({connectionId: 'alternate', modelId: 'second'});
+    expect(dispatched).toMatchObject({connectionId: 'alternate'});
+    expect(dispatched).not.toHaveProperty('modelId');
     expect(JSON.parse(dispatched.source)).not.toHaveProperty('target');
-    await expect(llm.generateJson({...request, target: {id: 'alternate', modelId: 'stale'}}, new AbortController().signal))
+    await expect(llm.generateJson({...request, target: {id: 'unavailable'}}, new AbortController().signal))
         .resolves.toEqual({ok: false, code: 'unconfigured'});
+    expect(methods.listTextModels.mock.calls).toEqual(Array.from({length: 3}, () => [{configuredConnectionsOnly: true}]));
     expect(methods.generateText).toHaveBeenCalledTimes(1);
 });
 
