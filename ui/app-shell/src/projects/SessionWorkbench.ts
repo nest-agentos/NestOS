@@ -2832,6 +2832,11 @@ export class SessionWorkbench implements WorkspaceController {
         }
         return id;
     }
+    firstSidebarResource(): string | undefined {
+        if (!this.resourceNavigationVisible || this.openIntent) return;
+        return this.sidebarUI?.getFirstNavigationResource(node => node.type === 'directory'
+            && (!this.projects || typeof node.metadata.custom.projectId === 'string'));
+    }
     getActiveResourceId(): string | null {
         return this.active && this.activeBranch !== undefined ? sessionRoute(this.active, this.activeBranch) : this.active;
     }

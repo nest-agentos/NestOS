@@ -319,6 +319,11 @@ export class Workbench {
         this.vfsUI.setNodeAttention(nodeId, waiting ? t('project.waitingInput') : undefined);
     }
 
+    public firstSidebarResource(): string | undefined {
+        if (this.vfsUI.getSnapshot().activeId) return;
+        return this.vfsUI.getFirstNavigationResource();
+    }
+
     /** @deprecated This is a file path, not a durable Session ID. */
 
     public getActiveFilePath(): string | null {

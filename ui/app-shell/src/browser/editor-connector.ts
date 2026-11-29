@@ -90,6 +90,7 @@ export function connectEditorLifecycle(vfs: VFSUIShell, engine: IFileSystem, con
     if (sidebarContainer) sidebar = new WorkbenchSidebar(sidebarContainer, tabs.opened, workbenchState, navigationLabel, tabs.windowManagement);
     function syncMountedView(): void {
         if (!options.virtualViews?.length) return;
+        vfs.setActiveNavigationResource?.(tabs.current?.value?.node.id ?? null);
         for (const tab of tabs.values()) tab.value?.mounted?.setVisible(visible && tab === tabs.current);
     }
     async function flush(editor?: IEditor): Promise<void> {

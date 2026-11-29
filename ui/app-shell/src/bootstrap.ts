@@ -50,7 +50,7 @@ import { SESSION_BROWSER_SCOPE } from './persistence/documents';
 import { VfsUIPersistence } from './persistence/vfs-ui-state-store';
 import { VfsJsonStore } from './persistence/vfs-json-store';
 import { setupHitlVfsBridge } from './workspaces/hitl-bridge';
-import { createWorkspaceModule, restoreWorkspaceResource, type WorkspaceHandle } from './workspaces/module';
+import { createWorkspaceModule, initialWorkspaceResource, restoreWorkspaceResource, type WorkspaceHandle } from './workspaces/module';
 import { workspaceRoot, type WorkspaceController, type WorkspaceCreation } from '@nestos/app-contracts';
 import { parseWorkspaceHash, resolveLegacyProjectResource } from './navigation/workspace-route';
 import type { VFSNodeUI } from '@nestos/vfs-ui';
@@ -342,14 +342,14 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
     windows.query = options.recovery?.openedQuery ?? '';
     let navigationRevision = 0, closed = false;
     // Deduplicate concurrent loads: if the same workspace is loading, reuse the promise.
-    const pendingLoads = new Map<string, Promise<WorkspaceController | undefined>>();
+    const pendingLoads = new Map<string, Promise<WorkspaceHandle | undefined>>();
 
     const doLoadWorkspace = async (
         wsConfig: WorkspaceConfig,
         own: (cleanup: Cleanup) => void,
         initialResource?: string,
         openingTrace?: import('@nestos/app-contracts').ConversationOpenTrace,
-    ): Promise<WorkspaceController | undefined> => {
+    ): Promise<WorkspaceHandle | undefined> => {
         const { elementId } = wsConfig;
         const windowBinding = {registry: windows, id: elementId, isActive: () => visibleWorkspaceId === elementId,
             navigate: (id: string) => handleNavigationRequest({target: wsConfig.slug, resourceId: id}),
@@ -639,6 +639,7 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
             setVisible: visible => manager.setVisible?.(visible),
             expandNavigation: () => manager.expandNavigation(),
             ...(manager.setNavigationVisible ? {setNavigationVisible: (visible: boolean) => manager.setNavigationVisible(visible)} : {}),
+            firstSidebarResource: () => manager.firstSidebarResource(),
             openResource: id => manager.openFile(id), createResource: options => manager.createAndOpenFile(options),
             getActiveResourceId: () => manager.getActiveFilePath(),
         };
@@ -663,7 +664,7 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
     };
 
     /** Keep workspace creation independent of resource navigation; only the latest route may open content. */
-    const loadWorkspace = (wsConfig: WorkspaceConfig, initialResource?: string, navigation?: import('@nestos/app-contracts').ConversationOpenTrace): Promise<WorkspaceController | undefined> => {
+    const loadWorkspace = (wsConfig: WorkspaceConfig, initialResource?: string, navigation?: import('@nestos/app-contracts').ConversationOpenTrace): Promise<WorkspaceHandle | undefined> => {
         const { elementId } = wsConfig;
         if (pendingLoads.has(elementId)) return pendingLoads.get(elementId)!;
         if (managerCache.has(elementId)) return Promise.resolve(managerCache.get(elementId));
@@ -717,6 +718,8 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
         if (!closed && !replayingHistory && routingRevision === undefined && visibleWorkspaceId === id) updateHistory(id, resource, mode);
     };
 
+    const initialPresentation = options.recovery?.presentation
+        ?? (window.matchMedia?.(MOBILE_NAVIGATION_QUERY)?.matches ? history.state as ({workspaceId: string} & PagePresentation) | null : undefined);
     const performNavigation = async (workspaceId: string, resourceId?: string, sourceSlug?: string, historyReplay?: symbol, openOptions?: import('@nestos/app-contracts').WorkspaceOpenOptions, failOnError = false, openSource?: import('@nestos/app-contracts').ConversationOpenSource): Promise<void> => {
         if (replayingHistory !== historyReplay) replayingHistory = undefined;
         const revision = ++navigationRevision;
@@ -770,10 +773,16 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
             const navigation = {operationId:completeNavigation.operationId, source:openSource??(historyReplay?'history-restore' as const:'navigation' as const)};
             const mgr = wsConfig ? await loadWorkspace(wsConfig, resourceId, navigation) : undefined;
             if (closed || revision !== navigationRevision) return;
+            if (mgr && revision === 1) {
+                const mobile = window.matchMedia?.(MOBILE_NAVIGATION_QUERY)?.matches;
+                const keepList = mobile === true && initialPresentation?.workspaceId === workspaceId && initialPresentation.mobileView === 'list';
+                resourceId = initialWorkspaceResource(mgr, resourceId, keepList);
+            }
             if (mgr && resourceId) {
                 stage = 'resource';
                 const wasAlreadyOpen = mgr.getActiveResourceId() === resourceId;
-                await restoreWorkspaceResource(mgr, resourceId, isNativeConversationRoute(resourceId)?{...openOptions,navigation}:openOptions);
+                if (revision === 1 && mgr.openInitialResource) await mgr.openInitialResource(resourceId);
+                else await restoreWorkspaceResource(mgr, resourceId, isNativeConversationRoute(resourceId)?{...openOptions,navigation}:openOptions);
                 if (closed || revision !== navigationRevision) return;
                 // A retained editor needs the anchor forwarded explicitly.
                 if (wasAlreadyOpen) {
@@ -981,7 +990,7 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
     }));
     if (options.recovery) managerCache.get(initWs)?.assertRecovery?.();
     if (initialRevision === navigationRevision) {
-        const presentation = options.recovery?.presentation;
+        const presentation = initialPresentation;
         if (presentation?.workspaceId === initWs) {
             if (presentation.mobileView === 'list') await managerCache.get(initWs)?.restoreNavigationScope?.(presentation.navigationScope ?? '/');
             const layout = document.getElementById(initWs)?.querySelector<HTMLElement>('.mm-layout');

@@ -14,7 +14,7 @@ const kanbanSession = vi.hoisted(() => ({open: undefined as ((id: string) => Pro
 const visibility = vi.hoisted(() => vi.fn());
 const invalidateEvents = vi.hoisted(() => vi.fn());
 const lifecycle = vi.hoisted(() => ({ start: vi.fn(async () => {}), open: vi.fn(async (_id: string) => {}),
-    destroy: vi.fn(async () => {}), expand: vi.fn(), active: null as string | null, scope: '/', restoreScope: vi.fn(async (_scope: string) => {}), before: undefined as (() => void) | undefined, configure: vi.fn(), selection: undefined as ((id: string) => void) | undefined }));
+    destroy: vi.fn(async () => {}), first: vi.fn<() => string | undefined>(), expand: vi.fn(), active: null as string | null, scope: '/', restoreScope: vi.fn(async (_scope: string) => {}), before: undefined as (() => void) | undefined, configure: vi.fn(), selection: undefined as ((id: string) => void) | undefined }));
 
 vi.mock('../src/ThemeService', () => ({
     themeService: { init: vi.fn(async () => {}), destroy: vi.fn(), setMode: vi.fn(async () => {}) },
@@ -47,6 +47,7 @@ vi.mock('../src/core/Workbench', () => ({
         openFile = lifecycle.open;
         createAndOpenFile = vi.fn(async () => 'new-id');
         getActiveFilePath = () => lifecycle.active;
+        firstSidebarResource = lifecycle.first;
         setNodeWaitingInput = vi.fn();
     },
 }));
@@ -106,7 +107,7 @@ function makeRuntime(): ApplicationRuntime {
 afterEach(() => {
     document.body.innerHTML = '';
     history.replaceState(null, '', '/');
-    lifecycle.active = null; lifecycle.scope = '/'; lifecycle.restoreScope.mockReset().mockImplementation(async scope => {lifecycle.scope = scope;});
+    lifecycle.active = null; lifecycle.first.mockReset(); lifecycle.scope = '/'; lifecycle.restoreScope.mockReset().mockImplementation(async scope => {lifecycle.scope = scope;});
     lifecycle.expand.mockClear();
     vi.restoreAllMocks(); lifecycle.start.mockReset().mockResolvedValue(); lifecycle.open.mockReset().mockResolvedValue(); lifecycle.destroy.mockReset().mockResolvedValue();
 });
@@ -557,4 +558,27 @@ it('opens a Kanban Session in a new NestOS tab and retains the source workspace'
         expect(document.getElementById(workspace.elementId)?.textContent).toContain('Retained kanban');
         expect(kanbanSession.destroy).not.toHaveBeenCalled();
     } finally {await app.destroy();}
+});
+
+
+it.each([
+    {label: 'a bare route', hash: '#/settings', active: null, mobile: false, open: '/first.md'},
+    {label: 'a resource route', hash: '#/settings/%2Fsecond.md', active: null, mobile: false, open: '/second.md'},
+    {label: 'a retained view', hash: '#/settings', active: '/retained.md', mobile: false, open: undefined},
+    {label: 'an explicit mobile list', hash: '#/settings', active: null, mobile: true, open: undefined},
+])('selects a default only when starting with $label', async ({hash, active, mobile, open}) => {
+    document.body.innerHTML = '<div id="settings-workspace"></div>';
+    history.replaceState(mobile ? {workspaceId: workspace.elementId, mobileView: 'list', nestosPage: 0} : null, '', hash);
+    vi.stubGlobal('matchMedia', vi.fn(() => ({matches: mobile, addEventListener: vi.fn(), removeEventListener: vi.fn()})));
+    lifecycle.active = active;
+    lifecycle.first.mockReturnValue('/first.md');
+    lifecycle.open.mockImplementation(async id => {lifecycle.active = id;});
+    const push = vi.spyOn(history, 'pushState');
+    const app = await initTestApp({services: makeRuntime(), workspaces: [workspace], ui: testUI()});
+    try {
+        expect(lifecycle.open.mock.calls).toEqual(open ? [[open]] : []);
+        expect(lifecycle.first.mock.calls).toHaveLength(hash === '#/settings' && !active && !mobile ? 1 : 0);
+        expect(push).not.toHaveBeenCalled();
+        expect(history.state.resourceId).toBe(open ?? active);
+    } finally {await app.destroy(); vi.unstubAllGlobals();}
 });

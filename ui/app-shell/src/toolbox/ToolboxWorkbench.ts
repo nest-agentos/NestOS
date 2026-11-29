@@ -454,6 +454,10 @@ export class ToolboxWorkbench implements WorkspaceController {
         if (!this.closed && pending && this.options.resources.flowInstallations)
             await showFlowDependencies(this.options.resources.flowInstallations, pending.flowId, this.abort.signal, () => this.openResource('/tools'));
     }
+    firstSidebarResource(): string | undefined {
+        if (this.ui.getSnapshot().activeId) return;
+        return this.ui.getFirstNavigationResource(node => node.type === 'file', true);
+    }
     getActiveResourceId(): string | null { return this.ui?.getActiveSession()?.id ?? null; }
     async destroy(): Promise<void> {
         this.closed = true; clearTimeout(this.timer); this.abort.abort();
