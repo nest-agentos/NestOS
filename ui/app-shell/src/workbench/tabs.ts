@@ -82,6 +82,7 @@ export class WorkbenchTabs<T> {
     private activation = 0;
     private readonly closing = new Map<string, Promise<void>>();
     private readonly abort = new AbortController();
+    private readonly mobileViewport = window.matchMedia?.(MOBILE_NAVIGATION_QUERY);
     private readonly compactViews = new Map<ReturnType<typeof compactNavigation>, HTMLElement | undefined>();
     private openedDialog?: HTMLDialogElement;
     private closeOpenedDialog?: () => void;
@@ -120,6 +121,9 @@ export class WorkbenchTabs<T> {
             const empty = this.get(slot.id) ?? this.create(slot.id, slot.title, false);
             this.activate(empty.id);
         }
+        this.mobileViewport?.addEventListener?.('change', () => {
+            if (this.mobileViewport?.matches) this.setMaximized(false);
+        }, {signal: this.abort.signal});
         container.addEventListener('keydown', event => this.keydown(event), { signal: this.abort.signal });
         if (windows) this.unregisterWindows = windows.registry.register(windows.id, {items: () => this.windowItems(),
             describe: () => this.describeOpened(), reopen: () => this.reopen()}, () => this.renderShared());
@@ -150,7 +154,7 @@ export class WorkbenchTabs<T> {
         return {title: tab?.title ?? '', context: tab?.context, dirty: tab?.dirty, pinned: tab?.pinned};
     }
     mountCompactNavigation(container: HTMLElement, context: string, back: () => void, label?: HTMLElement): () => void {
-        const view = compactNavigation(container, context, back, origin => this.showOpened(origin), this.navigationActions(), this.restoreButton(true));
+        const view = compactNavigation(container, context, back, origin => this.showOpened(origin), this.navigationActions());
         const anchor = document.createComment('draft title'), media = label && typeof window.matchMedia === 'function' ? window.matchMedia(MOBILE_NAVIGATION_QUERY) : undefined;
         label?.before(anchor);
         const update = () => {
@@ -707,21 +711,24 @@ export class WorkbenchTabs<T> {
         return decorateButton(this.button(label, () => this.setMaximized(true), 'workbench-tabs__maximize'),
             FILE_BROWSER_ICONS.maximize, label, true);
     }
-    private restoreButton(compact = false): HTMLButtonElement {
+    private restoreButton(): HTMLButtonElement {
         const button = navigationButton({icon: FILE_BROWSER_ICONS.restore, label: t('workbench.restore'), run: () => this.restoreMaximized()});
         button.classList.add('workbench-tabs__restore');
-        if (compact) button.classList.add('workbench-tabs__restore--compact');
         return button;
     }
     private setMaximized(maximized: boolean): void {
+        if (maximized && this.mobileViewport?.matches) return;
         if (maximized === (this.container.dataset.maximized === 'true')) return;
         const started = performance.now();
-        if (maximized) this.container.dataset.maximized = 'true';
-        else delete this.container.dataset.maximized;
-        this.bar.hidden = maximized;
         if (maximized) {
+            this.container.dataset.maximized = 'true';
+            this.bar.remove();
             const buttons = this.container.querySelectorAll<HTMLButtonElement>('.workbench-tabs__restore');
             [...buttons].find(button => button.offsetParent !== null)?.focus();
+        } else {
+            delete this.container.dataset.maximized;
+            this.body.before(this.bar);
+            this.tabViewport.reveal();
         }
         navigationLog.debug('window.maximize', {operationId: randomUUID(), stage: maximized ? 'enter' : 'restore',
             result: 'success', durationMs: Math.round(performance.now() - started)});

@@ -54,6 +54,23 @@ it('maximizes the selected window from another workspace after activating it', a
         expect(chat.container.dataset.maximized).toBeUndefined();
     } finally { await chat.tabs.destroy(); await toolbox.tabs.destroy(); }
 });
+it('leaves full screen at mobile width and rejects reentry', async () => {
+    const viewport = Object.assign(new EventTarget(), {matches: false});
+    vi.stubGlobal('matchMedia', () => viewport);
+    const {chat, toolbox} = fixture();
+    try {
+        await chat.tabs.open('/draft', 'Draft', false);
+        const maximize = chat.container.querySelector<HTMLButtonElement>('.workbench-tabs__maximize')!;
+        maximize.click();
+        expect(chat.container.querySelector('[role="tablist"]')).toBeNull();
+        viewport.matches = true;
+        viewport.dispatchEvent(new Event('change'));
+        expect(chat.container.dataset.maximized).toBeUndefined();
+        expect(chat.container.querySelector('[role="tablist"]')).not.toBeNull();
+        maximize.click();
+        expect(chat.container.dataset.maximized).toBeUndefined();
+    } finally { await chat.tabs.destroy(); await toolbox.tabs.destroy(); }
+});
 it('retains a failed window when closing selected windows across workspaces', async () => {
     const {registry, chat, toolbox} = fixture();
     const a = await chat.tabs.open('a', 'Draft', false); await toolbox.tabs.open('b', 'Configuration', false);

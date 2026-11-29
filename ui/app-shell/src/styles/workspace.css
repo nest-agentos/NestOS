@@ -323,7 +323,6 @@
     z-index: 110;
     background: var(--mm-bg-color, #fff);
 }
-.workbench-tabs > .workbench-tabs__bar[hidden],
 .workbench-tabs:not([data-maximized="true"]) .workbench-tabs__restore { display: none; }
 .workbench-tabs[data-maximized="true"] > .workbench-tabs__navigation {
     display: flex;
@@ -331,13 +330,13 @@
     min-width: 0;
     border-bottom: 1px solid var(--mm-border-color, #e5e7eb);
 }
-.workbench-tabs[data-maximized="true"]:has(.workbench-tabs__panel:not([hidden]) .workbench-tabs__restore:not(.workbench-tabs__restore--compact)) > .workbench-tabs__navigation {
+.workbench-tabs[data-maximized="true"]:has(.workbench-tabs__panel:not([hidden]) .workbench-tabs__restore) > .workbench-tabs__navigation {
     display: none;
 }
 @media (max-width: 768px) {
-    .workbench-tabs[data-maximized="true"]:has(.workbench-tabs__panel:not([hidden]) .workbench-tabs__restore--compact) > .workbench-tabs__navigation {
-        display: none;
-    }
+    .workbench-tabs .workbench-tabs__maximize,
+    .workbench-tabs .workbench-tabs__restore,
+    .workbench-opened-sheet .workbench-tabs__opened-row > .workbench-tabs__opened-maximize { display: none; }
 }
 .workbench-tabs__bar { flex: 0 0 auto; display: flex; align-items: stretch; min-height: 40px; max-width: 100%; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: thin; border-bottom: 1px solid var(--mm-border-color, #e5e7eb); background: var(--mm-sidebar-bg, #f9f9f9); }
 .workbench-tabs .workbench-tabs__sidebar-toggle { position: sticky; left: 0; z-index: 2; flex: 0 0 40px; width: 40px; min-height: 40px; padding: 8px; border: 0; border-radius: 0; background: var(--mm-sidebar-bg, #f9f9f9); color: inherit; cursor: pointer; }

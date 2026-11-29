@@ -89,9 +89,11 @@ it('hides the tab bar in full screen and restores from the title bar, Escape or 
         await tabs.open('/second', 'Second', false);
         const panel = tabs.current!.panel;
         const titleBar = document.createElement('header'); panel.append(titleBar);
-        tabs.mountTitleBar(titleBar);
+        const menu = document.createElement('details');
+        tabs.mountTitleBar(titleBar, {menu});
         const restore = titleBar.querySelector<HTMLButtonElement>('.workbench-tabs__restore')!;
         expect(restore.previousElementSibling?.getAttribute('data-window-navigation')).toBe('parent');
+        expect(restore.parentElement?.nextElementSibling).toBe(menu);
         const bar = container.querySelector<HTMLElement>('.workbench-tabs__bar')!;
         const draft = document.createElement('textarea');
         draft.value = 'Unsaved'; panel.append(draft);
@@ -101,10 +103,10 @@ it('hides the tab bar in full screen and restores from the title bar, Escape or 
         expect(button.nextElementSibling?.classList.contains('workbench-tabs__close')).toBe(true);
         button.click();
         expect(container.dataset.maximized).toBe('true');
-        expect(bar.hidden).toBe(true);
+        expect(container.querySelector('.workbench-tabs__bar')).toBeNull();
         restore.click();
         expect(container.dataset.maximized).toBeUndefined();
-        expect(bar.hidden).toBe(false);
+        expect(container.querySelector('.workbench-tabs__bar')).toBe(bar);
         button.click();
         draft.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}));
         expect(container.dataset.maximized).toBeUndefined();
