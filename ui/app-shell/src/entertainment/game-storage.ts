@@ -1,5 +1,5 @@
 import type {ApplicationBackend} from '@nestos/app-contracts/services';
-import type {GameJson, GameSavePort} from '@nestos/entertainment-ui';
+import type {GameJson, GameSaveArchive, GameSavePort} from '@nestos/entertainment-ui';
 import {createModuleLogger, randomUUID} from '@nestos/common';
 import {getFileRecoveryOwner} from '../persistence/file-recovery-store';
 
@@ -35,7 +35,7 @@ export async function openGameStorage(backend: ApplicationBackend, id: string, s
         return attempt;
     };
     window.addEventListener('online', () => {void enqueue().catch(() => {});}, {signal});
-    return {initial, write: state => {
+    return {initial, archive: gameArchive(backend, id), write: state => {
         lastTime = Math.max(Date.now(), (local()?.time ?? 0) + 1, lastTime + 1);
         pending = {time: lastTime, state};
         saveBackup(key, pending);
@@ -68,4 +68,16 @@ async function write(backend: ApplicationBackend, name: string, value: Saved): P
             durationMs: Math.round(performance.now() - started)});
         throw error;
     }
+}
+
+function gameArchive(backend: ApplicationBackend, gameId: string): GameSaveArchive | undefined {
+    const {listGameSaves, readGameSave, writeGameSave} = backend;
+    if (!listGameSaves || !readGameSave || !writeGameSave) return;
+    const request = (folder: readonly string[]) => ({gameId, folder: [...folder], operationId: randomUUID()});
+    return {
+        list: (folder, page) => backend.listGameSaves!({...request(folder), page}),
+        load: (folder, name) => backend.readGameSave!({...request(folder), name}),
+        save: (folder, name, value) => backend.writeGameSave!({...request(folder), name, kind: 'file', value}),
+        createDirectory: (folder, name) => backend.writeGameSave!({...request(folder), name, kind: 'directory'}),
+    };
 }

@@ -39,3 +39,5 @@ export type {AgentProjectScope} from './ports/agent-project-scope';
 export type * from './ports/conversation-workbench';
 
 export type * from './ports/startup-read';
+
+export type * from './ports/game-archive';

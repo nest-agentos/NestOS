@@ -1,3 +1,4 @@
+import {listGameSaves, readGameSave, writeGameSave} from './game-archive';
 import {readStartup} from './startup-read';
 import {projectDiagnosticAccess} from './project-diagnostic-access';
 import {agentProjectScopes} from '../configuration/agent-project-scope';
@@ -143,6 +144,9 @@ export function bindApplicationBackend(services: LocalApplicationServices, optio
             if (options.configurationReadonly) throw new FSError('EACCES', 'Configuration is read-only');
             return agentProjectScopes(vfs, projects).save(id, value);
         },
+        listGameSaves: request => listGameSaves(vfs, request),
+        readGameSave: request => readGameSave(vfs, request),
+        writeGameSave: request => writeGameSave(vfs, request),
         readUiDocuments: names => readUiDocuments(vfs, names),
         writeUiDocuments: documents => writeUiDocuments(vfs, documents),
         listPinnedWindows: () => listPinnedWindows(vfs),

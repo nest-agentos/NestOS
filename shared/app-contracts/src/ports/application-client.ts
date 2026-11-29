@@ -76,6 +76,9 @@ export interface ApplicationBackend {
     openProjectDraft?(path: string): Promise<ProjectDraftOpening>;
     readAgentProjectScopes(ids: string[]): Promise<Record<string, import('./agent-project-scope').AgentProjectScope>>;
     saveAgentProjectScope(id: string, scope: import('./agent-project-scope').AgentProjectScope): Promise<void>;
+    listGameSaves?(request: import('./game-archive').GameArchiveListRequest): Promise<import('./game-archive').GameArchivePage>;
+    readGameSave?(request: import('./game-archive').GameArchiveReadRequest): Promise<unknown>;
+    writeGameSave?(request: import('./game-archive').GameArchiveWriteRequest): Promise<void>;
     readUiDocuments(names: string[]): Promise<Record<string, unknown>>;
     writeUiDocuments(documents: Record<string, unknown>): Promise<void>;
     listPinnedWindows?(): Promise<import('./pinned-windows').PinnedWindow[]>;
