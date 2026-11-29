@@ -5,16 +5,19 @@ import type { ProjectService } from '@nestos/app-contracts/services';
 
 /** Browse one page at a time; a new navigation supersedes every older response. */
 export function remoteDirectoryPicker(projects: ProjectService, parent: HTMLElement,
-    connection: HTMLSelectElement, path: HTMLInputElement, signal: AbortSignal) {
+    connection: HTMLSelectElement, path: HTMLInputElement, signal: AbortSignal,
+    onPathChange?: (value: string) => void) {
     const panel = document.createElement('div'); panel.className = 'remote-directory';
-    const status = document.createElement('p'); status.setAttribute('role', 'status');
-    const list = document.createElement('div'); list.className = 'remote-directory__list';
+    const header = document.createElement('div'); header.className = 'remote-directory__header';
     const actions = document.createElement('div'); actions.className = 'remote-directory__actions';
-    panel.append(actions, status, list); parent.append(panel);
+    const status = document.createElement('p'); status.className = 'remote-directory__status'; status.setAttribute('role', 'status');
+    const list = document.createElement('div'); list.className = 'remote-directory__list';
+    header.append(actions, status); panel.append(header, list); parent.append(panel);
     let pending: AbortController | undefined;
-    const button = (parent: HTMLElement, label: string, run: () => void) => {
+    const setPath = (value: string) => { path.value = value; onPathChange?.(value); };
+    const button = (container: HTMLElement, label: string, run: () => void) => {
         const item = document.createElement('button'); item.type = 'button'; item.textContent = label;
-        item.onclick = run; parent.append(item); return item;
+        item.onclick = run; container.append(item); return item;
     };
     const load = async (directory: string, cursor?: string, cached?: { paths: string[]; nextCursor: string | null }) => {
         pending?.abort(); const current = pending = new AbortController();
@@ -27,18 +30,18 @@ export function remoteDirectoryPicker(projects: ProjectService, parent: HTMLElem
             if (requestSignal.aborted) return;
             path.setCustomValidity('');
             status.textContent = page.paths.length ? target : t('remote.directoryEmpty');
-            for (const child of page.paths) button(list, child, () => { path.value = child; void load(child); });
+            for (const child of page.paths) button(list, child, () => { setPath(child); void load(child); });
             if (page.nextCursor) button(list, t('remote.directoryMore'), () => { void load(target, page.nextCursor!); });
         } catch (error) { if (!requestSignal.aborted) { status.textContent = remoteConnectionError(error); path.setCustomValidity(status.textContent); } }
     };
     const root = remoteIconButton('root', 'remote.directoryRoot'); root.onclick = () => { void load('/'); };
-    const up = remoteIconButton('up', 'remote.directoryUp'); up.onclick = () => { path.value = path.value.replace(/\/[^/]+\/?$/, '') || '/'; void load(path.value); };
+    const up = remoteIconButton('up', 'remote.directoryUp'); up.onclick = () => { setPath(path.value.replace(/\/[^/]+\/?$/, '') || '/'); void load(path.value); };
     const browse = remoteIconButton('browse', 'remote.directoryBrowse'); browse.onclick = () => { void load(path.value || '/'); };
     actions.append(root, up, browse);
-    path.addEventListener('input', () => { pending?.abort(); list.replaceChildren(); status.textContent = ''; });
+    path.addEventListener('input', () => { pending?.abort(); list.replaceChildren(); status.textContent = ''; onPathChange?.(path.value); }, { signal });
     return {
-        reset: (page?: { paths: string[]; nextCursor: string | null }) => { path.value = ''; void load('/', undefined, page); },
-        clear: () => { pending?.abort(); path.value = ''; path.setCustomValidity(''); list.replaceChildren(); status.textContent = ''; },
+        reset: (page?: { paths: string[]; nextCursor: string | null }) => { setPath(''); void load('/', undefined, page); },
+        clear: () => { pending?.abort(); setPath(''); path.setCustomValidity(''); list.replaceChildren(); status.textContent = ''; },
         cancel: () => { pending?.abort(); path.setCustomValidity(''); },
     };
 }

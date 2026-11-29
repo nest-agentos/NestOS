@@ -1,47 +1,132 @@
 // @vitest-environment jsdom
-import {afterEach,beforeEach,expect,it,vi} from 'vitest';
-import {FSError} from '@nestos/vfs-core';
-import type {ProjectService} from '@nestos/app-contracts/services';
-import {showProjectDialog} from '../src/files/project-dialog';
-beforeEach(()=>{
-    HTMLDialogElement.prototype.showModal=function(){this.open=true;};
-    HTMLDialogElement.prototype.close=function(){this.open=false;};
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { t } from '@nestos/common';
+import type { ProjectService } from '@nestos/app-contracts/services';
+import { showProjectDialog } from '../src/files/project-dialog';
+import { deriveAsciiProjectId, deriveProjectNameFromPath } from '../src/files/project-create-helpers';
+
+beforeEach(() => {
+    HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+    HTMLDialogElement.prototype.close = function () { this.open = false; };
 });
-afterEach(()=>{document.body.replaceChildren();vi.restoreAllMocks();});
-function setup(pending:Promise<any[]>) {
-    const navigationFolders=vi.fn(()=>pending),navigation=vi.fn(),forFolder=vi.fn(),create=vi.fn(async()=>({path:'/New'}));
-    const projects={navigationFolders,forFolder,canSelectDirectory:false,sessions:{navigation},create} as unknown as ProjectService;
-    const controller=new AbortController(),created=vi.fn(async()=>{});
-    const closed=showProjectDialog(projects,null,controller.signal,created);
-    return {navigationFolders,navigation,forFolder,create,controller,created,closed};
-}
-function submit(){document.querySelector<HTMLFormElement>('dialog form')!.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}));}
-function cancel(){document.querySelector<HTMLDialogElement>('dialog')!.dispatchEvent(new Event('cancel',{cancelable:true}));}
-it('shows immediately while loading one folder query, without reading sessions or probing every folder',async()=>{
-    let resolve!:(folders:any[])=>void;const f=setup(new Promise(value=>{resolve=value;}));
-    expect(document.querySelector('dialog[open]')).not.toBeNull();expect(document.body.textContent).toContain('正在加载项目分组');
-    expect(f.navigationFolders).toHaveBeenCalledOnce();expect(f.navigation).not.toHaveBeenCalled();expect(f.forFolder).not.toHaveBeenCalled();
-    submit();await vi.waitFor(()=>expect(document.querySelector('[role=alert]')!.textContent).toContain('正在加载'));expect(f.create).not.toHaveBeenCalled();
-    resolve([{path:'/Group',name:'Group'}, {path:'/Group/Project',name:'Project',project:{id:'demo'}},
-        {path:'/Group/Project/@sessions',name:'@sessions'}, {path:'/Group/Project/docs',name:'docs'}]);
-    await vi.waitFor(()=>expect(document.querySelector('select')!.disabled).toBe(false));
-    expect([...document.querySelectorAll('select option')].map(option=>(option as HTMLOptionElement).value)).toEqual(['','/Group']);
-    document.querySelector<HTMLInputElement>('form > label input')!.value='New';submit();await f.closed;
-    expect(f.create).toHaveBeenCalledWith('New',null,undefined,undefined);expect(f.created).toHaveBeenCalledWith('/New');
+afterEach(() => { document.body.replaceChildren(); vi.restoreAllMocks(); });
+
+function submit() { document.querySelector<HTMLFormElement>('dialog form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); }
+function cancel() { document.querySelector<HTMLDialogElement>('dialog')!.dispatchEvent(new Event('cancel', { cancelable: true })); }
+
+it('opens local project creation immediately without loading project groups', async () => {
+    const navigationFolders = vi.fn(), create = vi.fn(async () => ({ path: '/MyApp' }));
+    const projects = { navigationFolders, canSelectDirectory: false, create } as unknown as ProjectService;
+    const controller = new AbortController(), created = vi.fn(async () => {});
+    const closed = showProjectDialog(projects, null, controller.signal, created);
+
+    expect(document.querySelector('dialog[open]')).not.toBeNull();
+    expect(navigationFolders).not.toHaveBeenCalled();
+    expect(document.querySelector('select')).toBeNull();
+
+    const nameInput = document.querySelector<HTMLInputElement>('input[name="projectName"]')!;
+    nameInput.value = 'My App';
+    nameInput.dispatchEvent(new Event('input'));
+    expect(document.querySelector('.project-create__id-summary')!.textContent).toBe(t('project.idAutoPreview', { id: 'my-app' }));
+
+    submit();
+    await closed;
+    expect(create).toHaveBeenCalledWith('My App', null, undefined, undefined);
+    expect(created).toHaveBeenCalledWith('/MyApp');
 });
-it('explains folder loading errors and retries without losing the entered name',async()=>{
-    const f=setup(Promise.reject(new FSError('ETIMEDOUT','private server response')));
-    await vi.waitFor(()=>expect(document.body.textContent).toContain('ETIMEDOUT'));
-    expect(document.body.textContent).not.toContain('private server response');
-    const input=document.querySelector<HTMLInputElement>('form > label input')!;input.value='Kept draft';
-    f.navigationFolders.mockResolvedValueOnce([]);
-    const retry=[...document.querySelectorAll('button')].find(button=>button.textContent==='重新加载分组')!;retry.click();
-    await vi.waitFor(()=>expect(document.querySelector('select')!.disabled).toBe(false));expect(input.value).toBe('Kept draft');
-    expect(f.navigationFolders).toHaveBeenCalledTimes(2);cancel();await f.closed;expect(f.create).not.toHaveBeenCalled();
+
+it('prioritizes local/remote switch, auto-fills name from remote path, and preserves manual edits', async () => {
+    const browseDirectories = vi.fn(async (_id: string, dir: string) => ({
+        paths: dir === '/' ? ['/docs/nestos-web', '/docs/api-server'] : [],
+        nextCursor: null,
+    }));
+    const createRemote = vi.fn(async () => ({ path: '/nestos-web' }));
+    const projects = {
+        canSelectDirectory: false,
+        create: vi.fn(),
+        createRemote,
+        remoteMounts: {
+            connections: () => [{ id: 'srv-1', name: 'Dev Server', projects: true }],
+            browseDirectories,
+        },
+    } as unknown as ProjectService;
+    const controller = new AbortController(), created = vi.fn(async () => {});
+    const closed = showProjectDialog(projects, null, controller.signal, created);
+
+    const form = document.querySelector<HTMLFormElement>('dialog form')!;
+    expect(form.firstElementChild?.classList.contains('project-create__type')).toBe(true);
+    const remoteBtn = form.querySelector<HTMLButtonElement>('button[data-project-type="remote"]')!;
+    remoteBtn.click();
+
+    await vi.waitFor(() => expect(form.textContent).toContain('/docs/nestos-web'));
+    const dirBtn = Array.from(form.querySelectorAll<HTMLButtonElement>('.remote-directory__list button'))
+        .find(button => button.textContent === '/docs/nestos-web')!;
+    dirBtn.click();
+
+    const nameInput = form.querySelector<HTMLInputElement>('input[name="projectName"]')!;
+    expect(nameInput.value).toBe('nestos-web');
+    expect(form.querySelector('.project-create__id-summary')!.textContent).toBe(t('project.idAutoPreview', { id: 'nestos-web' }));
+
+    // Manual edit should not be overwritten by later path edits.
+    nameInput.value = 'Custom Web';
+    nameInput.dispatchEvent(new Event('input'));
+    const pathInput = form.querySelector<HTMLInputElement>(`input[aria-label="${t('remote.projectPath')}"]`)!;
+    pathInput.value = '/docs/api-server';
+    pathInput.dispatchEvent(new Event('input'));
+    expect(nameInput.value).toBe('Custom Web');
+
+    submit();
+    await closed;
+    expect(createRemote).toHaveBeenCalledWith('Custom Web', null, 'srv-1', '/docs/api-server', 'ro',
+        expect.objectContaining({ createDirectory: false, projectId: undefined }));
+    expect(created).toHaveBeenCalledWith('/nestos-web');
 });
-it('ignores late folder results after closing the dialog',async()=>{
-    let resolve!:(folders:any[])=>void;const f=setup(new Promise(value=>{resolve=value;}));
-    const select=document.querySelector('select')!;cancel();await f.closed;resolve([{path:'/Late'}]);
-    await Promise.resolve();await Promise.resolve();expect(document.querySelector('dialog')).toBeNull();expect(select.options).toHaveLength(1);
-    expect(f.create).not.toHaveBeenCalled();
+
+it('suggests optional custom ID for non-ASCII names and submits custom ID when provided', async () => {
+    const create = vi.fn(async () => ({ path: '/知识库' }));
+    const projects = { canSelectDirectory: false, create } as unknown as ProjectService;
+    const closed = showProjectDialog(projects, null, new AbortController().signal, vi.fn(async () => {}));
+
+    const nameInput = document.querySelector<HTMLInputElement>('input[name="projectName"]')!;
+    nameInput.value = '知识库';
+    nameInput.dispatchEvent(new Event('input'));
+    expect(document.querySelector('.project-create__id-summary')!.textContent).toBe(t('project.idSuggestCustom'));
+
+    const idInput = document.querySelector<HTMLInputElement>('input[name="projectId"]')!;
+    idInput.value = 'knowledge-base';
+    idInput.dispatchEvent(new Event('input'));
+    expect(document.querySelector('.project-create__id-summary')!.textContent).toBe(t('project.idCustomPreview', { id: 'knowledge-base' }));
+
+    submit();
+    await closed;
+    expect(create).toHaveBeenCalledWith('知识库', null, undefined, 'knowledge-base');
+});
+
+it('auto-fills name when picking a local directory and keeps draft on submit failure', async () => {
+    const create = vi.fn().mockRejectedValueOnce(new Error('Project already exists'));
+    const chooseDirectory = vi.fn(async () => '/home/user/workspace/demo-app');
+    const projects = { canSelectDirectory: true, chooseDirectory, create } as unknown as ProjectService;
+    const closed = showProjectDialog(projects, null, new AbortController().signal, vi.fn(async () => {}));
+
+    document.querySelector<HTMLButtonElement>('.project-create__directory-button')!.click();
+    const nameInput = document.querySelector<HTMLInputElement>('input[name="projectName"]')!;
+    await vi.waitFor(() => expect(nameInput.value).toBe('demo-app'));
+
+    submit();
+    await vi.waitFor(() => expect(document.querySelector('[role="alert"]')!.textContent).toContain('Project already exists'));
+    expect(nameInput.value).toBe('demo-app');
+    cancel();
+    await closed;
+});
+
+it('derives path names and ASCII project IDs accurately', () => {
+    expect(deriveProjectNameFromPath('/docs/project-a/')).toBe('project-a');
+    expect(deriveProjectNameFromPath('host:/home/li/my_repo')).toBe('my_repo');
+    expect(deriveProjectNameFromPath('/')).toBe('');
+
+    expect(deriveAsciiProjectId('NestOS Web 2')).toBe('nestos-web-2');
+    expect(deriveAsciiProjectId('x1')).toBe('x1');
+    expect(deriveAsciiProjectId('知识库')).toBeNull();
+    expect(deriveAsciiProjectId('知识库 v2')).toBeNull();
+    expect(deriveAsciiProjectId('550e8400-e29b-41d4-a716-446655440000')).toBeNull();
 });

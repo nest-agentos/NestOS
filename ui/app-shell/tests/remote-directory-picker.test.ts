@@ -13,17 +13,20 @@ it('ignores stale directory responses after switching connections or closing', a
     const parent = document.createElement('div'), path = document.createElement('input'), connection = document.createElement('select');
     connection.append(new Option('One', 'one'), new Option('Two', 'two'));
     const controller = new AbortController();
-    const picker = remoteDirectoryPicker(projects, parent, connection, path, controller.signal);
+    const onPathChange = vi.fn();
+    const picker = remoteDirectoryPicker(projects, parent, connection, path, controller.signal, onPathChange);
     picker.reset(); connection.value = 'two'; picker.reset();
     await vi.waitFor(() => expect(parent.textContent).toContain('/second'));
     finish({ paths: ['/stale'], nextCursor: null }); await Promise.resolve();
     expect(parent.textContent).not.toContain('/stale');
     Array.from(parent.querySelectorAll('button')).find(item => item.textContent === '/second')!.click();
-    expect(path.value).toBe('/second'); controller.abort();
+    expect(path.value).toBe('/second');
+    expect(onPathChange).toHaveBeenLastCalledWith('/second');
+    controller.abort();
     expect(browse.mock.calls.at(-1)![3].signal.aborted).toBe(true);
 });
 
-it('disables unreachable connections and restores their selection after a successful recheck', async () => {
+it('disables unreachable connections, auto-selects the sole online server, and restores others after recheck', async () => {
     let online = false;
     const browse = vi.fn(async (id: string) => {
         if (id === 'down' && !online) throw { code: 'EIO', operation: 'connect' };
@@ -32,14 +35,14 @@ it('disables unreachable connections and restores their selection after a succes
     const projects = { remoteMounts: { connections: () => [{ id: 'down', name: 'Offline' }, { id: 'up', name: 'Online' }], browseDirectories: browse } } as unknown as ProjectService;
     const parent = document.createElement('div'), controller = new AbortController();
     const fields = remoteProjectFields(projects, parent, document.createElement('div'), controller.signal);
-    const type = parent.querySelector('select')!; type.value = 'remote'; type.dispatchEvent(new Event('change'));
+    parent.querySelector<HTMLButtonElement>('button[data-project-type="remote"]')!.click();
     expect(fields.connection.disabled).toBe(true);
     await vi.waitFor(() => expect(fields.connection.disabled).toBe(false));
     const down = fields.connection.querySelector<HTMLOptionElement>('[value="down"]')!;
     expect(down.disabled).toBe(true);
     expect(down.textContent).toContain(t('remote.state.offline'));
     expect(parent.textContent).toContain(t('remote.error.network'));
-    fields.connection.value = 'up'; fields.connection.dispatchEvent(new Event('change'));
+    expect(fields.connection.value).toBe('up');
     await vi.waitFor(() => expect(parent.textContent).toContain('/docs'));
     expect(browse).toHaveBeenCalledTimes(2);
     online = true;

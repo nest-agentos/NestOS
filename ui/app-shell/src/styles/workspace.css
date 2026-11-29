@@ -245,17 +245,40 @@
 .session-family__information dt, .session-family__metadata small { color: var(--text-secondary, #64748b); font-size: 11px; line-height: 1.5; }
 .session-family__information dd { margin: 0 0 6px; font-size: 12px; font-variant-numeric: tabular-nums; }
 .session-family__metadata-status { margin: 8px 0 0; font-size: 12px; overflow-wrap: anywhere; color: var(--error-color, #dc2626); }
-.remote-directory { margin: 12px 0; padding: 12px; border: 1px solid var(--mm-border-color, #cbd5e1); border-radius: 8px; }
+.remote-directory { margin: -8px 0 14px; padding: 10px; border: 1px solid var(--mm-border-color, #cbd5e1); border-radius: 8px; }
+.remote-directory__header { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .remote-directory__actions { display: flex; gap: 6px; flex-wrap: wrap; }
-.remote-directory__list { display: flex; flex-direction: column; gap: 4px; max-height: 180px; overflow-y: auto; }
+.remote-directory__status { margin: 0; font-size: 12px; color: var(--text-secondary, #64748b); min-width: 0; overflow-wrap: anywhere; flex: 1; }
+.remote-directory__status:empty { display: none; }
+.remote-directory__list { display: flex; flex-direction: column; gap: 4px; max-height: 160px; overflow-y: auto; margin-top: 8px; }
+.remote-directory__list:empty { display: none; }
 .remote-directory__list button { text-align: left; }
 .project-dialog input[type="checkbox"] { width: 18px; min-height: 18px; align-self: flex-start; }
 .project-dialog .project-diagnostic-settings__source { flex-direction: row; align-items: center; }
 .project-dialog button:disabled { opacity: .5; cursor: default; }
 .remote-connection__controls { display: flex; gap: 8px; align-items: center; }
 .remote-connection__controls select { flex: 1; min-width: 0; }
+.remote-connection__status { margin: -8px 0 12px; font-size: 12px; color: var(--text-secondary, #64748b); white-space: pre-line; }
+.remote-connection__status:empty { display: none; }
 .project-dialog .remote-directory__icon-button { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 40px; width: 40px; height: 40px; padding: 0; }
 .project-dialog .remote-directory__icon-button:hover:not(:disabled) { background: var(--vfs-active-bg, #eef2ff); }
+.project-create-dialog { width: min(460px, calc(100vw - 32px)); }
+.project-create-dialog [role="alert"]:empty { display: none; }
+.project-create__type { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 4px; margin-bottom: 16px; border: 1px solid var(--mm-border-color, #cbd5e1); border-radius: 10px; background: var(--mm-hover-bg, #f8fafc); }
+.project-create__type-button { border: 0; border-radius: 7px; min-height: 36px; padding: 6px 12px; background: transparent; color: var(--text-secondary, #64748b); font-weight: 500; }
+.project-create__type-button[aria-pressed="true"] { background: var(--mm-bg-color, #fff); color: var(--text-primary, #0f172a); box-shadow: 0 1px 2px rgba(15, 23, 42, .08); }
+.project-create__remote[hidden], .project-create__local[hidden], .project-create__local:empty { display: none; }
+.project-create__connection { display: flex; flex-direction: column; }
+.project-create__options { display: flex; flex-wrap: wrap; gap: 8px 16px; margin: 0 0 16px; }
+.project-dialog .project-create__checkbox { display: inline-flex; flex-direction: row; align-items: center; gap: 8px; margin: 0; font-size: 13px; cursor: pointer; }
+.project-dialog .project-create__checkbox input[type="checkbox"] { align-self: center; margin: 0; flex: 0 0 auto; }
+.project-create__directory-button { width: 100%; text-align: left; }
+.project-create__directory-error { display: block; margin: -10px 0 12px; color: var(--error-color, #b91c1c); }
+.project-create__directory-error:empty { display: none; }
+.project-create__id { margin: 0 0 16px; padding: 10px 12px; border: 1px solid var(--mm-border-color, #e2e8f0); border-radius: 8px; }
+.project-create__id-summary { cursor: pointer; font-size: 13px; color: var(--text-secondary, #64748b); user-select: none; }
+.project-create__id[open] > .project-create__id-summary { margin-bottom: 10px; color: var(--text-primary, #0f172a); }
+.project-create__id label { margin-bottom: 6px; }
 .project-file-preview { display: flex; flex-direction: column; min-height: 0; height: 100%; padding: 20px; box-sizing: border-box; gap: 12px; }
 .project-file-preview h2 { margin: 0; font-size: 16px; overflow-wrap: anywhere; }
 .project-file-preview p { margin: 0; color: var(--text-secondary, #64748b); font-size: 13px; line-height: 1.6; }
