@@ -1232,7 +1232,7 @@ HTTP 侧栏中的远程会话状态按项目共享只读元数据快照，客户
 
 软件报告打包遇到不支持的类型时保留具体相对路径与类型，并继续拒绝跟随符号链接。宿主交付失败由软件插件维护稳定代次与问题关联；源码与报告移交均核验成功后，才正式关闭对应宿主问题和解除阻塞。历史失败继续保留；后续再次失败分配新的问题身份，不复活已经解决的问题。
 
-2026-11-16 的 HTML 预览阻塞恢复沿用原任务、原生会话和 operationId，经过结构化错误解决、来源交付、合并、构建、受管替换、验收与清理完整闭环。恢复过程同时发现并修复了回放窗口导致的活动 turn 丢失、RPC 关闭竞态、构建依赖目录软链接越界及清理插件路由提示歧义；部署、真实 HTTPS 页面调用数和清理回执见[验收记录](./fixtures/kanban-html-recovery-20261116.json)。插件路由缺少 `pluginId` 明确报告 `CHANNEL_PLUGIN_ID_REQUIRED`，与授权上下文内无此插件的 `CHANNEL_PLUGIN_UNAVAILABLE` 区分；清理提示只提供当前阶段所需的 `delivery` / `cleanup.complete` 调用格式，不扩充常驻 MCP 工具清单。
+2026-11-16 的 HTML 预览阻塞恢复沿用原任务、原生会话和 operationId，经过结构化错误解决、来源交付、合并、构建、受管替换、验收与清理完整闭环。恢复过程同时发现并修复了回放窗口导致的活动 turn 丢失、RPC 关闭竞态、构建依赖目录软链接越界及清理插件路由提示歧义；部署、真实 HTTPS 页面调用数和清理回执见[历史验收记录](./fixtures/kanban-html-recovery-20261116.json)。其中的服务 ID 为原操作记录值。插件路由缺少 `pluginId` 明确报告 `CHANNEL_PLUGIN_ID_REQUIRED`，与授权上下文内无此插件的 `CHANNEL_PLUGIN_UNAVAILABLE` 区分；清理提示只提供当前阶段所需的 `delivery` / `cleanup.complete` 调用格式，不扩充常驻 MCP 工具清单。
 
 ### 延后验证
 

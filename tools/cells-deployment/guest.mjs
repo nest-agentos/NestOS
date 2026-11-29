@@ -31,10 +31,11 @@ export async function command(file, args, timeout = 15000, input, maxBuffer = 26
 
 const quote = value => "'" + value.replaceAll("'", "'\\''") + "'";
 
-export async function ready(options) {
-    const value = JSON.parse(await command('sudo', ['-n', options.server, 'service', 'status', options.vm]));
-    if (value.service !== options.id || value.vm !== options.vm || value.rootDisk?.retained !== true)
-        throw fail('SERVICE_BINDING_MISMATCH');
+export async function ready(options, run = command) {
+    const value = JSON.parse(await run('sudo', ['-n', options.server, 'service', 'status', options.vm]));
+    const packageId = options.packageId ?? options.id;
+    if (value.service !== packageId || value.vm !== options.vm || value.rootDisk?.retained !== true)
+        throw Object.assign(fail('SERVICE_BINDING_MISMATCH'), {expectedPackageId: packageId, actualPackageId: value.service});
     return value.state === 'ready';
 }
 

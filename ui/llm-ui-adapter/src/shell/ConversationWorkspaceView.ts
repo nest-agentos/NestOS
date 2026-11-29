@@ -19,7 +19,7 @@ import { mountConversationSource } from './conversation-source';
 import {bindWorkspaceInput, type WorkspaceHandoff} from './drafts/workspace-handoff';
 
 interface Actions {
-    refreshMetrics?(): Promise<ConversationSnapshot>;
+    refreshMetrics?: import('../contracts').ConversationControls['refreshMetrics'];
     commandOutputs?: Pick<import('../contracts').ConversationControls, 'readCommandOutput' | 'loadCommandOutput'>;
     instructionQueue?: boolean;
     flushDraft?(): Promise<void>;

@@ -52,6 +52,7 @@ export class SessionRenderer {
     private editorMap = new Map<string, MDxController>();
     private editorMounts = new Map<string, HTMLElement>();
     private readonly renderedSessions = new Map<string, HTMLElement>();
+    private welcome?: Element;
     private lastExecutionRoot: HTMLElement | null = null;
     private timers = new TimerManager();
     private snapshotContent = new Map<string, string>();
@@ -83,8 +84,10 @@ export class SessionRenderer {
             if (element.parentElement !== this.container || element.nextSibling !== before) this.container.insertBefore(element, before);
             previous.set(head, element);
         }
-        if (this.timeline.size) this.container.querySelector('.llm-ui-welcome')?.remove();
+        if (this.timeline.size) this.removeWelcome();
     }
+
+    private removeWelcome(): void {this.welcome?.remove(); this.welcome = undefined;}
 
     getWindowOutline(): readonly OutlineItem[] {return this.windowOutline.items();}
 
@@ -157,7 +160,7 @@ export class SessionRenderer {
             console.warn(`[SessionRenderer] Duplicate session: ${group.id}`);
             return;
         }
-        this.container.querySelector('.llm-ui-welcome')?.remove();
+        this.removeWelcome();
 
         const wrapper = document.createElement('div');
         wrapper.className = `llm-ui-session llm-ui-session--${group.role}`;
@@ -273,8 +276,9 @@ export class SessionRenderer {
 
     private attachArtifactMenu(target: HTMLElement): void {
         const slot = target.querySelector<HTMLElement>('[data-history-artifacts]');
+        if (!slot) return;
         const footer = target.querySelector<HTMLElement>(':scope > .llm-ui-node > .llm-ui-message-footer');
-        if (!slot || !footer) return;
+        if (!footer) return;
         let menu = footer.querySelector<HTMLElement>('.llm-ui-message-more__items');
         if (!menu) {
             footer.querySelector('.llm-ui-actions')?.insertAdjacentHTML('beforeend', NodeTemplates.renderMoreMenu());
@@ -519,6 +523,7 @@ export class SessionRenderer {
     renderWelcome(): void {
         this.clear();
         this.container.innerHTML = LayoutTemplates.renderWelcome();
+        this.welcome = this.container.firstElementChild ?? undefined;
         this.placeInvocations();
     }
 
@@ -557,6 +562,7 @@ export class SessionRenderer {
         this.flowWindows.clear();
         this.snapshotContent.clear();
         this.renderedSessions.clear();
+        this.welcome = undefined;
         this.lastExecutionRoot = null;
         this.container.innerHTML = '';
     }

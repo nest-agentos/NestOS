@@ -8,6 +8,26 @@ import { createSessionChatBinding } from './session';
 
 vi.mock('@nestos/llm-ui', async () => ({...(await vi.importActual<typeof import('@nestos/llm-ui')>('@nestos/llm-ui')), createChatView: vi.fn()}));
 
+it('opens the latest complete turns and prepends older history without dropping the visible window', async () => {
+    const host = fixture();
+    const turn = (id: string): SessionGroup[] => (['user', 'assistant'] as const).map(role => ({
+        id: id + role, role, roundId: id, timestamp: 1,
+    }));
+    let groups = ['a', 'b', 'c', 'd'].flatMap(turn);
+    host.options.session.getSessions = () => groups;
+    const binding = createSessionChatBinding({...host.options, historyPageSize: 3});
+    const ids = () => binding.source.getSnapshot().messages.map(message => message.id);
+    expect(ids()).toEqual(['cuser', 'cassistant', 'duser', 'dassistant']);
+    expect(binding.source.getSnapshot().hasEarlier).toBe(true);
+    groups = [...groups, ...turn('e')]; host.listeners.forEach(listener => listener());
+    expect(ids()).toHaveLength(6);
+    expect(ids()[0]).toBe('cuser');
+    await binding.actions.loadEarlier!({signal: new AbortController().signal});
+    expect(ids()[0]).toBe('auser');
+    expect(binding.source.getSnapshot().hasEarlier).toBe(false);
+    binding.dispose();
+});
+
 function fixture(input?: OperationRecord['input']) {
     let committed = false, groups: SessionGroup[] = [];
     let queue: SessionInstructionQueue | undefined;

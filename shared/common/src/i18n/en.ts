@@ -3128,7 +3128,7 @@ export const en: LocaleStrings = {
     'workbench.noAgents': 'No matching agents',
     'workbench.startWithAgent': 'Start a conversation with {name}',
     'workbench.agentDetails': 'View details and projects for {name}',
-    'workbench.maximize': 'Maximize',
+    'workbench.maximize': 'Show full screen',
     'workbench.restore': 'Restore',
     'workbench.resizeSections': 'Resize sidebar sections',
     'workbench.resizeSidebar': 'Resize sidebar',

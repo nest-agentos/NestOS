@@ -207,8 +207,8 @@ it('reads native metrics through RPC while a turn submission is suspended withou
         const sending = peer.send('Original input', [], undefined, 'send');
         await vi.waitFor(() => expect(harness.turn).toHaveBeenCalledOnce());
         await peer.saveDraft('Newer draft');
-        expect(await peer.refreshMetrics!()).toMatchObject({metrics, draft: 'Newer draft', pending: true});
-        expect(harness.metrics).toHaveBeenCalledWith('native', 's', expect.objectContaining({requestId: expect.any(String)}));
+        expect(await peer.refreshMetrics!({fresh: true})).toMatchObject({metrics, draft: 'Newer draft', pending: true});
+        expect(harness.metrics).toHaveBeenCalledWith('native', 's', expect.objectContaining({fresh: true, requestId: expect.any(String)}));
         finish({turnId: 'turn'}); await sending;
         expect(peer.snapshot().draft).toBe('Newer draft');
     } finally {await controls.close(); await client.close(); await server.close();}

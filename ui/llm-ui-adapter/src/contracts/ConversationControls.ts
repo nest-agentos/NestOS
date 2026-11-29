@@ -102,7 +102,7 @@ export interface ConversationSnapshot {
 }
 export interface ConversationComposerDraft {revision: string; data: string; acceptedOperationIds: readonly string[]}
 export interface ConversationControls {
-    refreshMetrics?(): Promise<ConversationSnapshot>;
+    refreshMetrics?(options?: {readonly fresh?: boolean}): Promise<ConversationSnapshot>;
     readCommandOutput?(commandId: string, options?: {offset?: number; limit?: number}): Promise<ConversationCommandOutputPage>;
     loadCommandOutput?(commandId: string, options?: {maxBytes?: number}): Promise<ArrayBuffer>;
     reconcileQuery?(operationId: string): Promise<ConversationSnapshot>;

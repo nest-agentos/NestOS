@@ -7,7 +7,7 @@ import path from 'node:path';
 import {createServiceControl} from './index.mjs';
 import {packageArtifact,digest,save} from './artifact.mjs';
 import {build, deploymentConfiguration, parseRedeployArgs, readConfiguration, redeploy, sameDirectory, sameExecutablePath, targetsFor, vmConfigurationSource} from './redeploy.mjs';
-import {command, serviceStorage, waitForManagedRestart} from './guest.mjs';
+import {command, ready, serviceStorage, waitForManagedRestart} from './guest.mjs';
 async function fixture(t){
  const root=await mkdtemp(path.join(tmpdir(),'cells-delivery-'));t.after(()=>rm(root,{recursive:true,force:true}));
  await mkdir(root+'/tools/cells/target/release',{recursive:true});await writeFile(root+'/tools/cells/target/release/cells','candidate');
@@ -90,9 +90,9 @@ test('redeploy defaults to both targets and builds a shared artifact once', asyn
  let builds=0;
  const report=await redeploy(root,targetsFor(),{controlFor,build:async()=>{builds++;return f.value;}});
  assert.equal(builds,1);
- assert.deepEqual(calls,['cells-x1','local']);
+ assert.deepEqual(calls,['cell-x1','local']);
  assert.deepEqual(report.targets.map(row=>row.state),['succeeded','succeeded']);
- assert.equal(await readFile(root+'/cells-x1/previous-'+report.operationId,'utf8'),'original');
+ assert.equal(await readFile(root+'/cell-x1/previous-'+report.operationId,'utf8'),'original');
  await assert.rejects(readFile(root+'/local/previous-'+report.operationId),{code:'ENOENT'});
 });
 
@@ -144,7 +144,7 @@ test('continues the second target when the first is unchanged', async t => {
  const report=await redeploy(f.options.root,targetsFor(),{build:async()=>f.value,controlFor:async (_root,target)=>({
   describe:async()=>({version:'old'}),verifyArtifact:async()=>{},
   submit:async()=>{order.push(target);},
-  inspect:async()=>({state:'succeeded',changed:target!=='cells-x1'}),
+  inspect:async()=>({state:'succeeded',changed:target!=='cell-x1'}),
  })});
  assert.deepEqual(order,targetsFor());
  assert.deepEqual(report.targets.map(row=>row.state),['unchanged','succeeded']);
@@ -251,30 +251,30 @@ test('accepts a private target config and rejects symlinks or readable copies', 
 
 
 test('uses the existing Firecracker service manifest as the VM configuration source', async t => {
- const f=await fixture(t), directory=f.options.root+'/service-sources', parent=directory+'/cells-x1';
+ const f=await fixture(t), directory=f.options.root+'/service-sources', parent=directory+'/cell-x1';
  await mkdir(parent,{recursive:true});
  await writeFile(parent+'/service.toml',[
-  'id = "cells-x1"', '[[files]]', 'source = "old.toml"', 'target = "config.toml"',
+  'id = "cell-x1"', '[[files]]', 'source = "old.toml"', 'target = "config.toml"',
   '[[files]]', 'source = "guest.toml"', 'target = "cells.toml"',
  ].join('\n'));
  await chmod(parent+'/service.toml',0o644);
  await writeFile(parent+'/guest.toml','private VM configuration',{mode:0o600});
- const resolved=await vmConfigurationSource('cells-x1',undefined,directory);
+ const resolved=await vmConfigurationSource('cell-x1',undefined,directory);
  assert.equal(resolved,parent+'/guest.toml');
  assert.equal((await readConfiguration(resolved)).toString(),'private VM configuration');
- assert.equal(await vmConfigurationSource('cells-x1','/private/override.toml',directory),'/private/override.toml');
+ assert.equal(await vmConfigurationSource('cell-x1','/private/override.toml',directory),'/private/override.toml');
 });
 
 test('rejects a mismatched manifest and configuration sources that escape or are ambiguous', async t => {
- const f=await fixture(t), directory=f.options.root+'/service-sources', parent=directory+'/cells-x1';
+ const f=await fixture(t), directory=f.options.root+'/service-sources', parent=directory+'/cell-x1';
  await mkdir(parent,{recursive:true});
- const resolve=()=>vmConfigurationSource('cells-x1',undefined,directory);
+ const resolve=()=>vmConfigurationSource('cell-x1',undefined,directory);
  await assert.rejects(resolve(),{code:'CELLS_CONFIG_MANIFEST_UNAVAILABLE'});
  await writeFile(parent+'/service.toml','id="other"');
  await assert.rejects(resolve(),{code:'CELLS_CONFIG_MANIFEST_INVALID'});
- await writeFile(parent+'/service.toml','id="cells-x1"\n[[files]]\nsource="../local.toml"\ntarget="cells.toml"');
+ await writeFile(parent+'/service.toml','id="cell-x1"\n[[files]]\nsource="../local.toml"\ntarget="cells.toml"');
  await assert.rejects(resolve(),{code:'CELLS_CONFIG_SOURCE_INVALID'});
- await writeFile(parent+'/service.toml','id="cells-x1"\n[[files]]\nsource="guest.toml"\ntarget="cells.toml"\n[[files]]\nsource="other.toml"\ntarget="cells.toml"');
+ await writeFile(parent+'/service.toml','id="cell-x1"\n[[files]]\nsource="guest.toml"\ntarget="cells.toml"\n[[files]]\nsource="other.toml"\ntarget="cells.toml"');
  await assert.rejects(resolve(),{code:'CELLS_CONFIG_MANIFEST_SOURCE_AMBIGUOUS'});
 });
 
@@ -284,12 +284,12 @@ test('redeploys with the installed guest configuration when the default manifest
  const config=Buffer.from('existing guest configuration');
  const read=async()=>config, submitted=[];
  const controlFor=async()=>({
-  options:{id:'cells-x1'}, describe:async()=>({version:'old'}),
+  options:{id:'cell-x1'}, describe:async()=>({version:'old'}),
   installedConfiguration:read, verifyArtifact:async()=>{},
   submit:async(request,bytes)=>submitted.push({request,bytes}),
   inspect:async()=>({state:'succeeded'}),
  });
- const report=await redeploy(root,['cells-x1'],{
+ const report=await redeploy(root,['cell-x1'],{
   build:async()=>f.value,controlFor,validateConfig:async(_binary,bytes)=>assert.deepEqual(bytes,config),
   deploymentConfiguration:control=>deploymentConfiguration(control,id=>vmConfigurationSource(id,undefined,sourceDir)),
  });
@@ -302,9 +302,9 @@ test('redeploys with the installed guest configuration when the default manifest
 
 test('does not fall back if an explicit VM config or readable manifest is invalid', async t => {
  const f=await fixture(t), root=f.options.root, sourceDir=root+'/service-sources';
- const parent=sourceDir+'/cells-x1';
+ const parent=sourceDir+'/cell-x1';
  await mkdir(parent,{recursive:true});
- const control={options:{id:'cells-x1',configSource:parent+'/missing.toml'},installedConfiguration:async()=>assert.fail('unexpected guest fallback')};
+ const control={options:{id:'cell-x1',configSource:parent+'/missing.toml'},installedConfiguration:async()=>assert.fail('unexpected guest fallback')};
  await assert.rejects(deploymentConfiguration(control),{code:'CELLS_CONFIG_SOURCE_UNAVAILABLE'});
  delete control.options.configSource;
  await writeFile(parent+'/service.toml','not valid TOML');
@@ -386,13 +386,14 @@ test('scopes build source cleanliness to tools/cells instead of unrelated worksp
 });
 
 test('parses redeploy arguments including --config-only in either position', () => {
- assert.deepEqual(parseRedeployArgs([]), {targets: ['cells-x1', 'local'], configOnly: false});
+ assert.deepEqual(parseRedeployArgs([]), {targets: ['cell-x1', 'local'], configOnly: false});
  assert.deepEqual(parseRedeployArgs(['local']), {targets: ['local'], configOnly: false});
- assert.deepEqual(parseRedeployArgs(['--config-only']), {targets: ['cells-x1', 'local'], configOnly: true});
+ assert.deepEqual(parseRedeployArgs(['--config-only']), {targets: ['cell-x1', 'local'], configOnly: true});
  assert.deepEqual(parseRedeployArgs(['local', '--config-only']), {targets: ['local'], configOnly: true});
- assert.deepEqual(parseRedeployArgs(['--config-only', 'cells-x1']), {targets: ['cells-x1'], configOnly: true});
+ assert.deepEqual(parseRedeployArgs(['--config-only', 'cell-x1']), {targets: ['cell-x1'], configOnly: true});
+ assert.throws(() => parseRedeployArgs(['--config-only', 'unknown-target']), {code: 'CELLS_REDEPLOY_TARGET_INVALID'});
  assert.throws(() => parseRedeployArgs(['--config-only', '--config-only']), {code: 'CELLS_REDEPLOY_ARGUMENTS_INVALID'});
- assert.throws(() => parseRedeployArgs(['local', 'cells-x1']), {code: 'CELLS_REDEPLOY_ARGUMENTS_INVALID'});
+ assert.throws(() => parseRedeployArgs(['local', 'cell-x1']), {code: 'CELLS_REDEPLOY_ARGUMENTS_INVALID'});
  assert.throws(() => parseRedeployArgs(['--unknown']), {code: 'CELLS_REDEPLOY_ARGUMENTS_INVALID'});
 });
 
@@ -522,4 +523,40 @@ test('skips cells compilation when tools/cells is unchanged and rebuilds when su
  const fourth = await build(workspace, compile, {cache: true});
  assert.equal(compiles, 2);
  assert.notEqual(fourth.value.sha256, first.value.sha256);
+});
+
+test('keeps the logical target while verifying the explicitly rebound Firecracker package', async () => {
+ const options={id:'delivery-target',vm:'cell-x1',packageId:'cell-x1',server:'/server'};
+ const status={vm:'cell-x1',service:'cell-x1',state:'ready',rootDisk:{retained:true}};
+ const run=async(file,args)=>{
+  assert.equal(file,'sudo');
+  assert.deepEqual(args,['-n','/server','service','status','cell-x1']);
+  return JSON.stringify(status);
+ };
+ assert.equal(await ready(options,run),true);
+ await assert.rejects(ready({...options,packageId:undefined},run),{
+  code:'SERVICE_BINDING_MISMATCH',expectedPackageId:'delivery-target',actualPackageId:'cell-x1',
+ });
+ status.rootDisk.retained=false;
+ await assert.rejects(ready(options,run),{code:'SERVICE_BINDING_MISMATCH'});
+ const cfg=Buffer.from('guest configuration');
+ const control={options:{...options,id:'cell-x1'},installedConfiguration:async()=>cfg};
+ const config=await deploymentConfiguration(control,async id=>{
+  assert.equal(id,'cell-x1');throw Object.assign(Error(),{code:'CELLS_CONFIG_MANIFEST_UNAVAILABLE'});
+ });
+ assert.equal(config.kind,'vm-installed');
+});
+
+test('reconciles a pending legacy receipt through the canonical target without allowing legacy submissions',async t=>{
+ const f=await fixture(t);await f.verify();
+ f.ports.command=async()=>{throw Object.assign(Error(),{code:'SERVICE_COMMAND_TIMEOUT'});};
+ await f.control.submit(f.request);
+ const canonical=await createServiceControl({...f.options,id:'cell-x1',receiptServiceIds:[f.options.id]},f.ports);
+ await assert.rejects(canonical.submit(f.request),{code:'SERVICE_REQUEST_INVALID'});
+ await assert.rejects(canonical.reconcilePending('new-request'),{code:'SERVICE_OPERATION_PENDING'});
+ f.setHash(f.value.value.sha256);
+ await canonical.reconcilePending('new-request');
+ assert.equal((await canonical.inspectOperation(f.request.operationId)).state,'succeeded');
+ assert.equal((await f.control.inspect(f.request)).state,'succeeded');
+ await assert.rejects(canonical.submit({...f.request,serviceId:'cell-x1'}),{code:'SERVICE_REQUEST_CHANGED'});
 });

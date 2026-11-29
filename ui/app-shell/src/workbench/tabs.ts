@@ -228,7 +228,9 @@ export class WorkbenchTabs<T> {
             this.openedDrawer.content.querySelectorAll('[data-opened-pin]').forEach(row => row.remove());
             placeholder.replaceWith(this.opened); dialog.remove(); this.openedDialog = undefined; this.closeOpenedDialog = undefined;
             const fallback = this.current?.panel.querySelector<HTMLButtonElement>('.workbench-window-list');
-            (origin?.isConnected && !origin.closest('[hidden]') ? origin : fallback)?.focus();
+            if (!document.activeElement?.closest('.workbench-tabs[data-maximized="true"]')) {
+                (origin?.isConnected && !origin.closest('[hidden]') ? origin : fallback)?.focus();
+            }
         };
         this.closeOpenedDialog = () => {dialog.close(); release();};
         releaseNavigation = this.mountOpenedNavigation(footer, this.closeOpenedDialog);
@@ -259,8 +261,8 @@ export class WorkbenchTabs<T> {
             } catch (error) { console.warn('[WorkbenchTabs] Reading window location failed', error); }
         })).then(() => {}).finally(() => { this.describing = undefined; });
     }
-    private async activateOpened(id: string): Promise<void> {
-        await this.requestActivate(id);
+    private async activateOpened(id: string, alreadyActive = false): Promise<void> {
+        if (!alreadyActive) await this.requestActivate(id);
         document.querySelectorAll<HTMLDialogElement>('.workbench-opened-sheet[open]').forEach(dialog => dialog.close());
     }
     get content(): HTMLElement { return this.current?.panel ?? this.emptyPanel; }
@@ -365,6 +367,7 @@ export class WorkbenchTabs<T> {
         this.container.dataset.workbenchActivation = String(++this.activation);
         const tab = this.get(id);
         if (tab) tab.accessedAt = Date.now();
+        if (this.currentId !== id) this.setMaximized(false);
         this.currentId = id; this.emptyPanel.hidden = true;
         for (const tab of this.values()) tab.panel.hidden = tab.id !== id;
         this.render(); this.tabViewport.reveal();
@@ -510,6 +513,7 @@ export class WorkbenchTabs<T> {
         this.selected.delete(tab.id);
         if (record && !tab.preview && !this.isEmpty(tab)) { this.closed.push({ id: tab.id, title: tab.title }); this.windows?.registry.noteClosed(this.windows.id); }
         if (this.currentId === tab.id) {
+            this.setMaximized(false);
             this.currentId = undefined; this.emptyPanel.hidden = false;
             if (record) await this.activateAfterClose();
         }
@@ -535,6 +539,7 @@ export class WorkbenchTabs<T> {
         if (!this.disposing) { this.actions.changed?.(); this.windows?.registry.changed(); }
     }
     private renderShared(): void {
+        if (this.windows && !this.windows.isActive()) this.setMaximized(false);
         this.syncPins();
         this.syncViewState();
         this.standalone.update(this.current?.title ?? '', this.windowCount(), this.current?.context, this.current?.navigationLabel, this.canGoUp());
@@ -620,6 +625,7 @@ export class WorkbenchTabs<T> {
         return this.displayed().map(tab => ({id: this.windowId(tab), resource: tab.id, workspace: this.windows?.id, title: tab.title, scope: this.actions.navigation,
             ...readWindowTimes(tab), context: tab.context, location: tab.location, pinned: tab.pinned, dirty: tab.dirty, failed: tab.failed,
             selected: this.selected.has(tab.id), active: this.isCurrent(tab.id), activate: () => this.requestActivate(tab.id), header: () => this.tabHeader(tab), row: () => this.openedRow(tab),
+            maximize: this.isEmpty(tab) ? undefined : () => this.maximizeOpened(tab.id),
             select: selected => { if (selected) this.selected.add(tab.id); else this.selected.delete(tab.id); },
             close: () => this.close(tab.id)}));
     }
@@ -645,7 +651,12 @@ export class WorkbenchTabs<T> {
         this.openedLabel(label, window);
         const pin = this.button(t('workbench.unpin'), () => this.run(registry.setPin(window, false) ?? Promise.resolve()), 'workbench-tabs__opened-pin');
         decorateButton(pin, FILE_ICONS.pin, t('workbench.unpin'), true); pin.setAttribute('aria-pressed', 'true');
-        row.append(label, pin);
+        row.append(label, pin, this.openedMaximizeButton(async () => {
+            await registry.openPin(window);
+            const opened = registry.items().find(item => item.active && item.workspace === window.workspace && item.resource === window.resource);
+            if (opened?.maximize) await opened.maximize();
+            else this.closeOpenedDialog?.();
+        }));
         return row;
     }
     private sharedOpenedToolbar(): HTMLElement {
@@ -677,13 +688,38 @@ export class WorkbenchTabs<T> {
             status.textContent = tab.statusIcon; status.title = tab.statusTooltip ?? ''; status.setAttribute('aria-label', status.title); header.append(status);
         }
         if (tab.context) header.append(this.contextLabel(tab.context));
-        header.append(label, state, this.button(t(tab.pinned ? 'workbench.unpin' : 'workbench.pin'), () => this.pin(tab.id), 'workbench-tabs__pin'),
-            this.button(t('workbench.close'), () => this.run(this.close(tab.id)), 'workbench-tabs__close'));
-        decorateButton(header.querySelector<HTMLButtonElement>('.workbench-tabs__close')!, FILE_BROWSER_ICONS.close, t('workbench.close'), true);
-        const pin = header.querySelector<HTMLButtonElement>('.workbench-tabs__pin')!;
-        decorateButton(pin, FILE_ICONS.pin, t(tab.pinned ? 'workbench.unpin' : 'workbench.pin'), true); pin.setAttribute('aria-pressed', String(tab.pinned));
+        const pinLabel = t(tab.pinned ? 'workbench.unpin' : 'workbench.pin');
+        const pin = decorateButton(this.button(pinLabel, () => this.pin(tab.id), 'workbench-tabs__pin'), FILE_ICONS.pin, pinLabel, true);
+        pin.setAttribute('aria-pressed', String(tab.pinned));
+        header.append(label, state, pin);
+        if (this.isCurrent(tab.id) && !this.isEmpty(tab)) header.append(this.maximizeButton());
+        const closeLabel = t('workbench.close');
+        header.append(decorateButton(this.button(closeLabel, () => this.run(this.close(tab.id)), 'workbench-tabs__close'),
+            FILE_BROWSER_ICONS.close, closeLabel, true));
         if (tab.preview) header.append(decorateButton(this.button(t('workbench.keep'), () => this.keep(tab.id), 'workbench-tabs__keep'), FILE_BROWSER_ICONS.keep, t('workbench.keep'), true));
         return header;
+    }
+    private maximizeButton(): HTMLButtonElement {
+        const button = this.button('', () => this.setMaximized(this.container.dataset.maximized !== 'true'), 'workbench-tabs__maximize');
+        this.updateMaximizeButton(button, this.container.dataset.maximized === 'true');
+        return button;
+    }
+    private updateMaximizeButton(button: HTMLButtonElement, maximized: boolean): void {
+        decorateButton(button, maximized ? FILE_BROWSER_ICONS.restore : FILE_BROWSER_ICONS.maximize,
+            t(maximized ? 'workbench.restore' : 'workbench.maximize'), true);
+    }
+    private setMaximized(maximized: boolean): void {
+        if (maximized === (this.container.dataset.maximized === 'true')) return;
+        const started = performance.now();
+        if (maximized) this.container.dataset.maximized = 'true';
+        else delete this.container.dataset.maximized;
+        const button = this.bar.querySelector<HTMLButtonElement>('.workbench-tabs__maximize');
+        if (button) {
+            this.updateMaximizeButton(button, maximized);
+            if (maximized) button.focus();
+        }
+        navigationLog.debug('window.maximize', {operationId: randomUUID(), stage: maximized ? 'enter' : 'restore',
+            result: 'success', durationMs: Math.round(performance.now() - started)});
     }
     private openedRow(tab: WorkbenchTab<T>): HTMLElement {
         const row = document.createElement('div'); row.className = 'workbench-tabs__opened-row'; row.dataset.openedId = this.windowId(tab); row.dataset.resource = tab.id;
@@ -698,7 +734,29 @@ export class WorkbenchTabs<T> {
         const pin = decorateButton(this.button(t(tab.pinned ? 'workbench.unpin' : 'workbench.pin'), () => this.pin(tab.id)), FILE_ICONS.pin, t(tab.pinned ? 'workbench.unpin' : 'workbench.pin'), true);
         pin.className = 'workbench-tabs__opened-pin'; pin.setAttribute('aria-pressed', String(tab.pinned));
         row.append(checkbox);
-        row.append(label, pin, decorateButton(this.button(t('workbench.close'), () => this.run(this.close(tab.id))), FILE_BROWSER_ICONS.close, t('workbench.close'), true)); return row;
+        row.append(label, pin);
+        if (!this.isEmpty(tab)) row.append(this.openedMaximizeButton(() => this.maximizeOpened(tab.id)));
+        row.append(decorateButton(this.button(t('workbench.close'), () => this.run(this.close(tab.id))), FILE_BROWSER_ICONS.close, t('workbench.close'), true));
+        return row;
+    }
+    private openedMaximizeButton(action: () => Promise<void>): HTMLButtonElement {
+        const label = t('workbench.maximize');
+        return decorateButton(this.button(label, () => this.run(this.runOpenedMaximize(action)), 'workbench-tabs__opened-maximize'),
+            FILE_BROWSER_ICONS.maximize, label, true);
+    }
+    private async runOpenedMaximize(action: () => Promise<void>): Promise<void> {
+        const operationId = randomUUID(), started = performance.now();
+        try { await action(); }
+        catch (error) {
+            navigationLog.warn('window.maximize', {operationId, stage: 'activate', result: 'failure',
+                code: String((error as {code?: string})?.code ?? 'WINDOW_NAVIGATION_FAILED'), durationMs: Math.round(performance.now() - started)});
+            throw error;
+        }
+    }
+    private async maximizeOpened(id: string): Promise<void> {
+        await this.activateOpened(id, this.isCurrent(id));
+        if (this.disposing || !this.isCurrent(id)) return;
+        this.setMaximized(true);
     }
     private openedLabel(label: HTMLButtonElement, tab: Pick<PinnedWindow, 'title' | 'scope' | 'context' | 'location'> & WindowTimes): void {
         const text = label.lastElementChild!; text.className = 'workbench-tabs__opened-text';
@@ -757,6 +815,10 @@ export class WorkbenchTabs<T> {
         await this.requestActivate(tab.id); this.keep(tab.id);
     }
     private keydown(event: KeyboardEvent): void {
+        if (event.key === 'Escape' && !event.defaultPrevented && this.container.dataset.maximized === 'true') {
+            this.setMaximized(false);
+            return;
+        }
         if (!(event.ctrlKey || event.metaKey)) return;
         if (event.key === 'Tab') {
             event.preventDefault();
@@ -772,7 +834,7 @@ export class WorkbenchTabs<T> {
         this.sidebarObserver?.disconnect(); this.barWindows.destroy();
         this.closeOpenedDialog?.();
         this.unregisterWindows?.(); this.unregisterWindows = undefined;
-        this.disposing = true; this.tabViewport.destroy();
+        this.disposing = true; this.setMaximized(false); this.tabViewport.destroy();
         for (const tab of this.values()) await this.close(tab.id, false);
         for (const view of this.windowButtons) view.destroy(); this.windowButtons.clear(); this.windowSubscribers.clear();
         for (const view of this.navigationViews) view.destroy(); this.navigationViews.clear();

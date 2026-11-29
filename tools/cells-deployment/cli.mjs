@@ -1,10 +1,8 @@
 #!/usr/bin/env node
 import {fileURLToPath} from 'node:url';
-import {readFile} from 'node:fs/promises';
-import {homedir} from 'node:os';
 import {createServiceControl} from './index.mjs';
 import {fail} from './artifact.mjs';
-import {build, finishedTarget, parseRedeployArgs, redeploy, redeployStatus, targetsFor} from './redeploy.mjs';
+import {build, finishedTarget, parseRedeployArgs, redeploy, redeployStatus, targetsFor, registeredOptions} from './redeploy.mjs';
 const root=fileURLToPath(new URL('../..',import.meta.url));
 try{
  const [verb, ...rest] = process.argv.slice(2);
@@ -21,9 +19,8 @@ try{
   console.log(JSON.stringify(report));
   if (!report.targets.every(finishedTarget)) process.exitCode = 1;
  } else if(verb==='describe'){
-  const entries=JSON.parse(await readFile(homedir()+'/.config/nestos/service-modules.json','utf8')),selected=entries.find(entry=>entry.id===process.argv[3]);
-  if(!selected)throw fail('SERVICE_TARGET_UNAVAILABLE');
-  console.log(JSON.stringify(await(await createServiceControl(selected.options)).describe()));
+  if(rest.length!==1)throw fail('CELLS_REDEPLOY_ARGUMENTS_INVALID');
+  console.log(JSON.stringify(await(await createServiceControl(await registeredOptions(rest[0]))).describe()));
  }else{
  if(process.argv[2]!=='build')throw fail('CELLS_BUILD_COMMAND_REQUIRED');
  const result=await build(root);

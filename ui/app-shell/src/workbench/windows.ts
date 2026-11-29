@@ -8,6 +8,7 @@ export interface WorkbenchWindow extends WindowTimes {
     id: string; resource?: string; workspace?: string; title: string; scope?: string; context?: string; location?: string;
     active: boolean;
     activate(): Promise<void>;
+    maximize?(): Promise<void>;
     pinned: boolean; dirty: boolean; failed: boolean; selected: boolean;
     header(): HTMLElement; row(): HTMLElement;
     select(selected: boolean): void;

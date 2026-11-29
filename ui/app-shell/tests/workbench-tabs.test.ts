@@ -82,6 +82,34 @@ function tabsFixture() {
     const tabs = new WorkbenchTabs(container, { activate: async id => { tabs.activate(id); }, dispose, empty, error });
     return { tabs, container, dispose, empty, error };
 }
+it('maximizes the current tab in place and restores on toggle, Escape or tab change', async () => {
+    const {tabs, container} = tabsFixture();
+    try {
+        await tabs.open('first', 'First', false);
+        await tabs.open('second', 'Second', false);
+        const panel = tabs.current!.panel;
+        const draft = document.createElement('textarea');
+        draft.value = 'Unsaved'; panel.append(draft);
+        const maximize = () => container.querySelector<HTMLButtonElement>('.workbench-tabs__maximize')!;
+        const button = maximize(), initialLabel = button.getAttribute('aria-label');
+        expect(button.previousElementSibling?.classList.contains('workbench-tabs__pin')).toBe(true);
+        expect(button.nextElementSibling?.classList.contains('workbench-tabs__close')).toBe(true);
+        button.click();
+        expect(container.dataset.maximized).toBe('true');
+        expect(button.getAttribute('aria-label')).not.toBe(initialLabel);
+        button.click();
+        expect(container.dataset.maximized).toBeUndefined();
+        button.click();
+        draft.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}));
+        expect(container.dataset.maximized).toBeUndefined();
+        expect(tabs.current!.panel.querySelector('textarea')).toBe(draft);
+        expect(draft.value).toBe('Unsaved');
+        button.click();
+        tabs.activate('first');
+        expect(container.dataset.maximized).toBeUndefined();
+    } finally { await tabs.destroy(); }
+});
+
 it('keeps project context separate from resource names and rename persistence', async () => {
     const f = tabsFixture();
     await f.tabs.open('/note.md', 'note.md', false); f.tabs.context('/note.md', 'Personal');

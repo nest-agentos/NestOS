@@ -70,7 +70,9 @@ export async function createNativeChatBinding(options: NativeChatBindingOptions)
         if (closed) return;
         native = state;
         const catalog = commands(state);
-        source.publish({ composerIndicators: nativeComposerIndicators(state), title: state.title, selectors: capabilities.selectors(), error: nativeResultNotice(state) ?? nativeQueueNotice(state) ?? nativeCatalogNotice(state) ?? preparedNotice,
+        source.publish({ composerIndicators: nativeComposerIndicators(state),
+            canRefreshComposerIndicators: !!state.sessionId && !!state.supportsMetrics && !!options.controls.refreshMetrics && !state.disconnected,
+            title: state.title, selectors: capabilities.selectors(), error: nativeResultNotice(state) ?? nativeQueueNotice(state) ?? nativeCatalogNotice(state) ?? preparedNotice,
             commands: state.supportsSlashCommands || options.commandProviders?.length ? catalog : undefined,
             operationReceipts: nativeReceipts(state, options.operations, options.conversationId),
             operationMessages: [...(nativeQueueMessages(state, options.operations, options.conversationId) ?? []), ...nativeSteeringPreviews(state, options.operations, options.conversationId)],
@@ -150,6 +152,7 @@ export async function createNativeChatBinding(options: NativeChatBindingOptions)
         }, false);
     };
     const actions: ConversationActions = {
+        refreshComposerIndicators: () => metrics.refresh(),
         async send(input, context) {
             if (!valid(context.viewId)) return { status: 'rejected', operationId: context.operationId, code: 'STALE_VIEW', message: 'Observation binding expired' };
             if (input.input) return reject(context, 'UNSUPPORTED_INPUT', 'Native message input has no declared structured argument binding');

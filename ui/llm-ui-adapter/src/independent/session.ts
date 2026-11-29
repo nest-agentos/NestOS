@@ -14,19 +14,20 @@ import {InvocationOperations} from '../flows/invocation-operations';
 import {ControlOperations} from '../flows/control-operations';
 import type {ImageEditingHost} from './image-editing';
 import { type ConversationActions, type MessagePart,
-    type OperationContext, type OperationLedger, type OperationReceipt, type SelectorView, type ComposerCommand, type CommandSubmission } from '@nestos/llm-ui';
+    type OperationContext, type OperationLedger, type OperationReceipt, type OperationRecord, type SelectorView, type ComposerCommand, type CommandSubmission } from '@nestos/llm-ui';
 import {getOperationCallInput, type ComposerInputContract, type ChatSubmission} from '@nestos/llm-ui';
 import { createAgentSendIntent, type SessionSubmission } from '@nestos/llm-flow/contracts';
 import {isTargetRef, type FlowCallSource} from '@nestos/llm-flow/contracts';
 import {SessionCallTargets} from './session-targets';
 import { SessionCommand, type ExecutionNode, type ICommandBus, type SubmissionRequest,
-    type SessionGroup, type SessionViewPort } from '@nestos/llm-session/contracts';
+    type SessionGroup, type SessionViewPort, type SessionSnapshot } from '@nestos/llm-session/contracts';
 import { ChatProjection } from './projection';
 
 const independentLog = createModuleLogger('independent-chat-admission');
 
 export interface SessionChatBindingOptions {
     readonly history?: Pick<ConversationActions, 'edit' | 'retry'>;
+    readonly historyPageSize?: number;
     readonly prepareSend?: ConversationActions['prepareSend'];
     readonly resolveSubmission?: (operationId: string) => SessionSubmission | undefined;
     readonly openOutputs?: (taskId: string) => void | Promise<void>;
@@ -61,7 +62,7 @@ export interface SessionChatBindingOptions {
     readonly independentCalls?: boolean;
     readonly openChild?: (sessionId: string) => void | Promise<void>;
     /** Current host-observed branch when the Session snapshot omits its loaded view. */
-    readonly branch?: () => string | undefined;
+    readonly branch?: (snapshot?: SessionSnapshot) => string | undefined;
     readonly subscribeInput?: (listener: () => void) => () => void;
     readonly composerCommands?: {
         getSnapshot(): readonly ComposerCommand[];
@@ -95,13 +96,25 @@ class SessionChatBinding {
     private execution?: SessionExecution;
     private admissionTimer?: ReturnType<typeof setTimeout>;
     private readonly targets?: SessionCallTargets;
+    private historyLimit: number;
+    private historySize = 0;
     constructor(private readonly options: SessionChatBindingOptions) {
         this.sessionId = options.session.id;
         this.branch = this.currentBranch();
         this.operations = this.createLedger(options.operations);
+        this.historyLimit = options.historyPageSize ?? Infinity;
         if (options.targetSelection) this.targets = new SessionCallTargets(options.commands, () => {options.onTargetsChanged?.(this.targets!.getSnapshot()); this.publish();}, options.autoSelectFirstTarget !== false, options.filterAgents, options.initialTargets);
         this.source = new ChatProjection(this.sessionId, options.onError, this.targets ? () => this.refreshTargets() : undefined);
         this.actions = {...options.history, send: (input, context) => this.send(input, context), reconcile: id => this.reconcile(id) };
+        if (options.historyPageSize) {
+            this.actions.loadEarlier = async ({signal}) => {
+                signal.throwIfAborted();
+                if (this.current() && this.active) {this.historyLimit += options.historyPageSize!; this.publish();}
+            };
+            this.actions.loadHistoryForPrint = () => {
+                if (this.current() && this.active) {this.historyLimit = Infinity; this.publish();}
+            };
+        }
         if (options.prepareSend) this.actions.prepareSend = options.prepareSend;
         if (options.kernel) {
             this.execution = new SessionExecution(options.kernel, this.sessionId, () => options.session.getSessions(),
@@ -151,41 +164,71 @@ class SessionChatBinding {
             return ledger.register({...record, input: captured});
         }};
     }
-    private currentBranch(): string | undefined {return this.options.branch?.() ?? this.options.session.getSnapshot?.().view?.manifest.currentBranch;}
-    private current(): boolean {
+    private currentBranch(snapshot = this.options.session.getSnapshot?.()): string | undefined {
+        return this.options.branch?.(snapshot) ?? snapshot?.view?.manifest.currentBranch;
+    }
+    private current(snapshot?: SessionSnapshot): boolean {
         return !this.closed && this.options.session.id === this.sessionId
-            && this.currentBranch() === this.branch;
+            && this.currentBranch(snapshot) === this.branch;
     }
     private publish(): void {
-        if (!this.current()) {
+        if (this.closed) return;
+        const snapshot = this.options.session.getSnapshot?.();
+        if (!this.current(snapshot)) {
             this.presentation?.setActive(false);
             if (!this.closed) this.source.publish({...this.source.getSnapshot(), allowed: [], interactions: [],
                 error: {code: 'STALE_VIEW', message: t('callable.submission.unavailable')}});
             return;
         }
-        this.observeQueue(this.options.session.getSnapshot?.().instructionQueue);
-        const groups = this.options.session.getSessions();
-        const projected = groups.flatMap(group => splitUserMessages(group, projectGroup(group, this.operations, this.confirmed, this.sessionId, !!this.options.openOutputs)));
-        const messages = (this.presentation?.merge(projected, groups) ?? projected).map(message => ({...message,
-            allowed: this.options.history && !this.options.readOnly && groups.some(group => group.id === message.id || `${group.id}:input:${(group.inputMessages?.length ?? 1) - 1}` === message.id) ? [
-                ...(message.role === 'user' && !groups.find(group => group.id === message.id || `${group.id}:input:${(group.inputMessages?.length ?? 1) - 1}` === message.id)?.callInput?.admitted && this.options.history.edit ? ['edit' as const] : []),
-                ...(this.options.history.retry ? ['retry' as const] : []),
-            ] : []}));
-        this.source.publish({ title: this.options.session.getSnapshot?.().view?.manifest.title ?? this.options.title ?? '',
+        this.observeQueue(snapshot?.instructionQueue);
+        const records = this.operations.getSnapshot();
+        const {messages, hasEarlier, earlierSubmissions} = this.projectHistory(snapshot?.sessions ?? this.options.session.getSessions(), records);
+        const running = this.execution?.running || this.options.session.isGenerating();
+        this.source.publish({ title: snapshot?.view?.manifest.title ?? this.options.title ?? '',
             messages, interactions: this.execution?.interactions ?? [], selectors: this.selectors(), commands: this.options.composerCommands?.getSnapshot(),
             inputContract: this.options.inputContract?.(), loading: false,
             ...(this.targets ? {callTargets: this.targets.getSnapshot()} : {}),
-            operationReceipts: this.operations.getSnapshot().filter(record => record.conversationId === this.sessionId && record.kind === 'send'
+            operationReceipts: records.filter(record => record.conversationId === this.sessionId && record.kind === 'send'
                 && this.queued.has(record.context.operationId)).map(record => ({status: 'accepted', operationId: record.context.operationId})),
+            operationMessages: earlierSubmissions.map(record => ({operationId: record.context.operationId, message: null})),
             executionRef: this.execution?.executionRef,
-            submissionMode: this.execution?.running || this.options.session.isGenerating() ? 'queue' : 'send',
-            execution: this.options.session.getSnapshot?.().instructionQueue?.items[0]?.observation?.code ? 'unknown' : this.execution?.waiting ? 'waiting-input' : this.execution?.running || this.options.session.isGenerating() ? 'running' : 'idle', connection: 'online', hasEarlier: false,
+            submissionMode: running ? 'queue' : 'send',
+            execution: snapshot?.instructionQueue?.items[0]?.observation?.code ? 'unknown' : this.execution?.waiting ? 'waiting-input' : running ? 'running' : 'idle', connection: 'online', hasEarlier,
             allowed: this.options.readOnly ? [] : ['send', ...(this.execution?.executionRef ? ['cancel' as const] : []),
                 ...(this.execution?.interactions.some(item => item.kind !== 'unsupported') ? ['respond' as const] : []), ...(this.options.composerCommands ? ['command' as const] : []),
                 ...(this.options.history?.edit ? ['edit' as const] : []), ...(this.options.history?.retry ? ['retry' as const] : [])] });
-        for (const message of messages) if (message.submissionId && !this.confirmed.has(message.submissionId) && !this.requestingReceipt.has(message.submissionId)) {
-            void this.check(message.submissionId).then(accepted => { if (accepted) this.publish(); }).catch(error => this.options.onError?.(error));
+        for (const id of [...messages.map(message => message.submissionId), ...earlierSubmissions.map(record => record.context.operationId)]) {
+            if (id && !this.confirmed.has(id) && !this.requestingReceipt.has(id))
+                void this.check(id).then(accepted => {if (accepted) this.publish();}).catch(error => this.options.onError?.(error));
         }
+    }
+    private projectHistory(groups: SessionGroup[], records: readonly OperationRecord[]) {
+        const start = this.historyStart(groups), earlier = groups.slice(0, start), visible = groups.slice(start);
+        const submissions = new Map(records.filter(record => record.conversationId === this.sessionId && (record.kind === 'send' || record.kind === 'command'))
+            .map(record => [`round-${record.context.operationId}-user`, record]));
+        const projected = visible.map(group => this.projectHistoryGroup(group, submissions.get(group.id)));
+        return {
+            messages: this.presentation?.merge(projected, visible, earlier) ?? projected.flat(),
+            hasEarlier: start > 0,
+            earlierSubmissions: earlier.flatMap(group => submissions.get(group.id) ?? []),
+        };
+    }
+    private historyStart(groups: SessionGroup[]): number {
+        if (this.historySize >= this.historyLimit) this.historyLimit += Math.max(0, groups.length - this.historySize);
+        this.historySize = groups.length;
+        let start = Math.max(0, groups.length - this.historyLimit);
+        const id = groups[start]?.roundId ?? groups[start]?.persistedNodeId;
+        while (start > 0 && id && (groups[start - 1].roundId ?? groups[start - 1].persistedNodeId) === id) start--;
+        this.historyLimit = Math.max(this.historyLimit, groups.length - start);
+        return start;
+    }
+    private projectHistoryGroup(group: SessionGroup, operation?: OperationRecord) {
+        const parts = splitUserMessages(group, projectGroup(group, operation, this.confirmed, !!this.options.openOutputs));
+        const editable = !!this.options.history && !this.options.readOnly;
+        return parts.map((message, index) => ({...message, allowed: editable && index === parts.length - 1 ? [
+            ...(message.role === 'user' && !group.callInput?.admitted && this.options.history?.edit ? ['edit' as const] : []),
+            ...(this.options.history?.retry ? ['retry' as const] : []),
+        ] : []}));
     }
     private observeQueue(queue?: import('@nestos/llm-session/contracts').SessionInstructionQueue): void {
         if (queue?.sessionId !== this.sessionId) return;
@@ -439,9 +482,7 @@ function splitUserMessages(group: SessionGroup, message: import('@nestos/llm-ui'
 function rejected(context: OperationContext, code: string, message: string): OperationReceipt {
     return { status: 'rejected', operationId: context.operationId, code, message };
 }
-function projectGroup(group: SessionGroup, ledger: OperationLedger, confirmed: ReadonlySet<string>, sessionId: string, outputs = false) {
-    const operation = ledger.getSnapshot().find(record => (record.kind === 'send' || record.kind === 'command') && record.conversationId === sessionId
-        && group.id === `round-${record.context.operationId}-user`);
+function projectGroup(group: SessionGroup, operation: OperationRecord | undefined, confirmed: ReadonlySet<string>, outputs: boolean) {
     const parts: MessagePart[] = group.role === 'user' ? [{ id: 'body', kind: 'markdown', text: group.content ?? '' }]
         : projectNode(group.executionRoot);
     const input = group.role === 'user' ? group.callInput?.admitted?.parameters ?? getOperationCallInput(operation)?.values : undefined;

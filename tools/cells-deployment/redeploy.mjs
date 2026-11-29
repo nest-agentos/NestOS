@@ -8,10 +8,11 @@ import {checkedGeneration, command, installedConfig, installedExecutable, readCo
 import {artifact, digest, fail, packageArtifact, validId} from './artifact.mjs';
 
 const localUnit = 'nestos-cells-local.service';
+const vmTarget = 'cell-x1';
 
 export function targetsFor(target = 'all') {
-    if (target === 'all') return ['cells-x1', 'local'];
-    if (target === 'cells-x1' || target === 'local') return [target];
+    if (target === 'all') return [vmTarget, 'local'];
+    if (target === vmTarget || target === 'local') return [target];
     throw fail('CELLS_REDEPLOY_TARGET_INVALID');
 }
 
@@ -101,7 +102,7 @@ export async function sameExecutablePath(running, expected) {
             || await sameDirectory(path.dirname(executable), path.dirname(expected)));
 }
 
-async function vmOptions() {
+export async function registeredOptions(target = vmTarget) {
     const config = path.join(homedir(), '.config/nestos/service-modules.json');
     let raw = process.env.NESTOS_SERVICE_MODULES;
     if (!raw) {
@@ -112,15 +113,15 @@ async function vmOptions() {
     try { entries = JSON.parse(raw); }
     catch { throw fail('SERVICE_MODULE_CONFIGURATION_INVALID'); }
     if (!Array.isArray(entries)) throw fail('SERVICE_MODULE_CONFIGURATION_INVALID');
-    const matches = entries.filter(entry => entry?.id === 'cells-x1');
+    const matches = entries.filter(entry => entry?.id === target);
     if (!matches.length) throw fail('SERVICE_TARGET_UNAVAILABLE');
     if (matches.length > 1) throw fail('SERVICE_MODULE_DUPLICATE_TARGET');
     return matches[0].options;
 }
 
 async function vmControl(root) {
-    const options = await vmOptions();
-    if (options?.id !== 'cells-x1' || !validId(options.vm) || typeof options.root !== 'string' || !path.isAbsolute(options.root))
+    const options = await registeredOptions();
+    if (options?.id !== vmTarget || !validId(options.vm) || typeof options.root !== 'string' || !path.isAbsolute(options.root))
         throw fail('SERVICE_BINDING_MISMATCH');
     if (!await sameDirectory(options.root, root)) throw fail('SERVICE_SOURCE_ROOT_MISMATCH');
     if (options.executable !== installedExecutable) throw fail('CELLS_INSTALL_GUEST_BINDING_MISMATCH');
@@ -174,7 +175,7 @@ except (TypeError, ValueError):
 
 export async function vmConfigurationSource(id, source, directory = serviceSources) {
     if (source !== undefined) return source;
-    if (id !== 'cells-x1') throw fail('CELLS_CONFIG_SOURCE_REQUIRED');
+    if (!validId(id)) throw fail('CELLS_CONFIG_SOURCE_REQUIRED');
     const parent = path.join(directory, id);
     const manifest = await readConfiguration(path.join(parent, 'service.toml'), {privateFile: false})
         .catch(error => {
@@ -205,11 +206,11 @@ function configurationAsset(files) {
 }
 
 export async function deploymentConfiguration(control, resolveSource = vmConfigurationSource) {
-    const {id, configSource} = control.options;
+    const {id, configSource, packageId = id} = control.options;
     let source = configSource;
     let kind = id === 'local' ? 'local-file' : 'vm-file';
-    if (id === 'cells-x1' && source === undefined) {
-        try {source = await resolveSource(id);}
+    if (id === vmTarget && source === undefined) {
+        try {source = await resolveSource(packageId);}
         catch (error) {
             if (error.code !== 'CELLS_CONFIG_MANIFEST_UNAVAILABLE') throw error;
             const bytes = await control.installedConfiguration();
@@ -288,8 +289,8 @@ async function checkConfigurations(plans, binary, validate, operationId, require
 async function preflight(root, targets, operations, operationId) {
     return Promise.all(targets.map(async target => {
         const started = Date.now();
-        const log = (result, code, configurationSource) => console.info(JSON.stringify({operation: 'cells.redeploy',
-            operationId, target, stage: 'preflight', result, code, configurationSource, durationMs: Date.now() - started}));
+        const log = (result, code, configurationSource, binding) => console.info(JSON.stringify({operation: 'cells.redeploy',
+            operationId, target, stage: 'preflight', result, code, configurationSource, ...binding, durationMs: Date.now() - started}));
         try {
             const control = await operations.controlFor(root, target);
             await control.reconcilePending?.(operationId);
@@ -299,7 +300,10 @@ async function preflight(root, targets, operations, operationId) {
             return {target, control, expectedVersion: current.version, config};
         } catch (error) {
             const code = error.code ?? 'SERVICE_PREFLIGHT_FAILED';
-            log('failure', code);
+            const binding = code==='SERVICE_BINDING_MISMATCH'
+                ? {expectedPackageId:error.expectedPackageId,actualPackageId:validId(error.actualPackageId)?error.actualPackageId:undefined}
+                : undefined;
+            log('failure', code, undefined, binding);
             return {target, code};
         }
     }));

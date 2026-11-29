@@ -37,6 +37,23 @@ it('shares windows, selection and multi-term search while preserving independent
     await registry.closeSelected(); expect(chat.tabs.get('/same')).toBeUndefined(); expect(toolbox.tabs.get('/same')).toBe(b);
     await chat.tabs.destroy(); await toolbox.tabs.destroy(); expect(registry.items()).toHaveLength(0);
 });
+it('maximizes the selected window from another workspace after activating it', async () => {
+    const {chat, toolbox} = fixture();
+    try {
+        await chat.tabs.open('/draft', 'Draft', false);
+        await toolbox.tabs.open('/settings', 'Settings', false);
+        const fullscreen = chat.tabs.opened.querySelector<HTMLButtonElement>('[data-resource="/settings"] .workbench-tabs__opened-maximize')!;
+        expect(fullscreen.previousElementSibling?.classList.contains('workbench-tabs__opened-pin')).toBe(true);
+        toolbox.navigate.mockRejectedValueOnce(new Error('Unavailable'));
+        fullscreen.click();
+        await vi.waitFor(() => expect(toolbox.error).toHaveBeenCalledWith(expect.objectContaining({message: 'Unavailable'})));
+        expect(toolbox.container.dataset.maximized).toBeUndefined();
+        chat.tabs.opened.querySelector<HTMLButtonElement>('[data-resource="/settings"] .workbench-tabs__opened-maximize')!.click();
+        await vi.waitFor(() => expect(toolbox.container.dataset.maximized).toBe('true'));
+        expect(toolbox.navigate).toHaveBeenCalledWith('/settings');
+        expect(chat.container.dataset.maximized).toBeUndefined();
+    } finally { await chat.tabs.destroy(); await toolbox.tabs.destroy(); }
+});
 it('retains a failed window when closing selected windows across workspaces', async () => {
     const {registry, chat, toolbox} = fixture();
     const a = await chat.tabs.open('a', 'Draft', false); await toolbox.tabs.open('b', 'Configuration', false);

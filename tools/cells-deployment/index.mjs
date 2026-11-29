@@ -5,7 +5,9 @@ import {artifact,json,save,fail,validId,digest} from './artifact.mjs';
 import {command,ready,runningHash,runningProcess,guestStorage,installedExecutable,readConfiguration} from './guest.mjs';
 /** External business plugin: its private options grant access to exactly one managed VM. */
 export async function createServiceControl(options,ports){
- if(!validId(options.id)||!validId(options.vm)||['root','executable','identity','stateDirectory','server'].some(key=>typeof options[key]!=='string'||!path.isAbsolute(options[key])))throw fail('CELLS_CONTROLLER_CONFIGURATION_INVALID');
+ if(!validId(options.id)||!validId(options.vm)||options.packageId!==undefined&&!validId(options.packageId)||['root','executable','identity','stateDirectory','server'].some(key=>typeof options[key]!=='string'||!path.isAbsolute(options[key])))throw fail('CELLS_CONTROLLER_CONFIGURATION_INVALID');
+ if(options.receiptServiceIds!==undefined&&(!Array.isArray(options.receiptServiceIds)||!options.receiptServiceIds.every(validId)))
+  throw fail('CELLS_CONTROLLER_CONFIGURATION_INVALID');
  ports??={command,ready,hash:runningHash,process:runningProcess,...(options.executable===installedExecutable?guestStorage(options):{})};
  await mkdir(options.stateDirectory,{recursive:true,mode:0o700});return new CellsDeployment(options,ports);
 }
@@ -13,8 +15,9 @@ class CellsDeployment {
  constructor(options,ports){this.options=options;this.ports=ports;}
  async read(file){try{return await json(path.join(this.options.stateDirectory,file));}catch(error){if(error.code==='ENOENT')return;throw error;}}
  write(file,value){return save(path.join(this.options.stateDirectory,file),value);}
- check(request){
-  if(request.serviceId!==this.options.id||!validId(request.operationId)||!validId(request.targetVersion)||!validId(request.expectedVersion))throw fail('SERVICE_REQUEST_INVALID');
+ check(request,historical=false){
+  const accepted=request.serviceId===this.options.id||historical&&this.options.receiptServiceIds?.includes(request.serviceId);
+  if(!accepted||!validId(request.operationId)||!validId(request.targetVersion)||!validId(request.expectedVersion))throw fail('SERVICE_REQUEST_INVALID');
   if(request.configOnly&&(request.project||request.targetVersion!==request.expectedVersion||!request.configSha256||!request.expectedConfigSha256))throw fail('SERVICE_REQUEST_INVALID');
   if((request.configSha256!==undefined||request.expectedConfigSha256!==undefined)&&
    ![request.configSha256,request.expectedConfigSha256].every(value=>typeof value==='string'&&/^[a-f0-9]{64}$/.test(value)))throw fail('CELLS_CONFIG_DIGEST_INVALID');
@@ -56,7 +59,7 @@ class CellsDeployment {
   }catch(error){log(request,'artifact.verify','failure',error.code??'SERVICE_ARTIFACT_INVALID',started);throw error;}
  }
  async observe(request){
-  this.check(request);const row=await this.read('operation-'+request.operationId+'.json');
+  this.check(request,true);const row=await this.read('operation-'+request.operationId+'.json');
   if(!row)return {state:'running'};
   if(!sameRequest(row.request,request))throw fail('SERVICE_REQUEST_CHANGED');
   request=row.request;
@@ -113,7 +116,7 @@ class CellsDeployment {
   const started=Date.now(),pendingOperationId=pending.operationId;
   const row=validId(pendingOperationId)?await this.read('operation-'+pendingOperationId+'.json'):undefined;
   if(row&&row.request?.operationId===pendingOperationId){
-   this.check(row.request);
+   this.check(row.request,true);
    const receipt=await this.observe(row.request);
    if(receipt.state==='succeeded'||receipt.state==='failed'){
     if(row.state!=='running')await this.write('pending.json',null);

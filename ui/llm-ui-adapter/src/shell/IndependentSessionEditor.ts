@@ -154,12 +154,12 @@ export class IndependentSessionEditor extends BaseSettingsEditor<LLMEditorOption
         const history = this.historyActions = this.createHistory(store, () => binding);
         const configurationGeneration = this.configurationGeneration;
         const binding = createSessionChatBinding({session: this.config.sessionManager, commands: this.config.commandBus!, kernel: this.config.kernel,
-            history: history.actions, title: this.config.title, operations, initialTargets: presentation?.targets,
+            history: history.actions, historyPageSize: 24, title: this.config.title, operations, initialTargets: presentation?.targets,
             initialCalls: presentation?.independentCalls, initialQueue: presentation?.instructionQueue,
             composerCommands: {subscribe: listener => inputCommands.subscribe(listener), getSnapshot: () => inputCommands.getSnapshot(), execute: (input, context) => inputCommands.execute(input, context),
                 reconcile: async operationId => {const record = operations.getSnapshot().find(item => item.context.operationId === operationId); return record?.status === 'accepted' ? {status: 'accepted', operationId} : {status: 'unknown', operationId, message: t('chat.submission.unconfirmed')};}}, filterAgents: this.config.filterExecutors, targetSelection: true, autoSelectFirstTarget: false, structuredInputDialog: true,
             onTargetsChanged: catalog => {if (this.binding === binding && !this.closed && this.active) refreshDraftTarget(this.view, catalog);}, independentCalls: !this.config.readOnly, instructionQueue: true, contextSelection: true,
-            get readOnly() {return !!owner.config.readOnly;}, branch: () => this.config.sessionManager.getSnapshot?.().view?.manifest.currentBranch ?? store.branch,
+            get readOnly() {return !!owner.config.readOnly;}, branch: snapshot => snapshot?.view?.manifest.currentBranch ?? store.branch,
             subscribeInput: listener => {this.inputListeners.add(listener); return () => {this.inputListeners.delete(listener);};},
             selectors: () => this.selectors(), executionOverrides: (input, draft) => this.overrides(input, draft),
             resolveSubmission: id => this.submissions.get(id),

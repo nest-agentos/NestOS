@@ -14,11 +14,11 @@ const scenarios = [
     ['starts the inactive service, then starts the stopped VM', unitStatus('loaded', 'inactive'),
         [{id: 'cell-x1', state: 'stopped'}], [status, start, list, [server, ['start', 'cell-x1'], true]]],
     ['uses the existing service binding for a stopped managed VM', unitStatus('loaded', 'active'),
-        [{id: 'cell-x1', state: 'stopped', service: 'cells-x1'}], [status, list, [server, ['service', 'start', 'cell-x1'], true]]],
-    ['does not use a service package ID as a VM ID', unitStatus('loaded', 'active'),
-        [{id: 'cells-x1', state: 'stopped'}], [status, list]],
+        [{id: 'cell-x1', state: 'stopped', service: 'cell-x1'}], [status, list, [server, ['service', 'start', 'cell-x1'], true]]],
+    ['skips a different VM even when its service package matches the target ID', unitStatus('loaded', 'active'),
+        [{id: 'other-vm', state: 'stopped', service: 'cell-x1'}], [status, list]],
     ...['vmm-running', 'starting', 'stopping'].map(state => [`does not start a VM in state ${state}`,
-        unitStatus('loaded', 'active'), [{id: 'cell-x1', state, service: 'cells-x1'}], [status, list]]),
+        unitStatus('loaded', 'active'), [{id: 'cell-x1', state, service: 'cell-x1'}], [status, list]]),
 ];
 
 for (const [name, unitOutput, vms, expected] of scenarios) {

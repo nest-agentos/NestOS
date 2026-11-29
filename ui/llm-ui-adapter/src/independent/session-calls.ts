@@ -36,25 +36,27 @@ export class SessionCallPresentation {
                 return () => {this.calls.delete(id); if (!this.closed) changed();};
             }});
     }
-    merge(messages: readonly ChatMessage[], groups: readonly SessionGroup[]): ChatMessage[] {
+    merge(messages: readonly ChatMessage[][], groups: readonly SessionGroup[], earlier: readonly SessionGroup[]): ChatMessage[] {
         const buckets = new Map<number, MountedCall[]>(), anchors = new Map<string, number>();
-        groups.forEach((group, index) => {
-            for (const key of [group.roundId, group.persistedNodeId, group.id.replace(/^round-(.*)-(assistant|user)$/, '$1')])
-                if (key) anchors.set(key, index);
-        });
+        groups.forEach((group, index) => {for (const key of groupAnchors(group)) anchors.set(key, index);});
+        const hidden = new Set(earlier.flatMap(groupAnchors));
         for (const entry of [...this.calls.values()].sort((a, b) => a.call.createdAt - b.call.createdAt
             || a.call.receipt.operationId.localeCompare(b.call.receipt.operationId))) {
             const head = entry.call.head;
-            const index = head === null ? -1 : anchors.get(head) ?? messages.length - 1;
+            const index = head === null ? -1 : anchors.get(head) ?? (hidden.has(head) ? -1 : messages.length - 1);
             const items = buckets.get(index) ?? []; items.push(entry); buckets.set(index, items);
         }
         const result = (buckets.get(-1) ?? []).map(message);
-        messages.forEach((item, index) => {result.push(item, ...(buckets.get(index) ?? []).map(message));});
+        messages.forEach((items, index) => {result.push(...items, ...(buckets.get(index) ?? []).map(message));});
         return result;
     }
     refresh(): Promise<void> {return this.panel.refresh();}
     setActive(active: boolean): void {this.panel.setVisible(active);}
     destroy(): void {if (this.closed) return; this.closed = true; this.panel.destroy(); this.calls.clear(); this.notices.remove();}
+}
+function groupAnchors(group: SessionGroup): string[] {
+    return [group.roundId, group.persistedNodeId, group.id.replace(/^round-(.*)-(assistant|user)$/, '$1')]
+        .filter((key): key is string => !!key);
 }
 function message(entry: MountedCall): ChatMessage {
     const id = entry.call.receipt.operationId;

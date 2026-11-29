@@ -14,7 +14,7 @@ export class ConversationInformation {
     private snapshot?: ConversationSnapshot;
     private status = '';
     private tooltip = '';
-    constructor(parent: HTMLElement, private readonly readMetrics?: () => Promise<ConversationSnapshot>) {
+    constructor(parent: HTMLElement, private readonly readMetrics?: (options?: {readonly fresh?: boolean}) => Promise<ConversationSnapshot>) {
         this.button.type = 'button'; this.button.className = 'llm-chat__menu-action';
         this.button.innerHTML = ACTION_ICONS.info; this.button.title = t('project.sessionInfo');
         const label = document.createElement('span'); label.textContent = this.button.title; this.button.append(label);
@@ -58,7 +58,7 @@ export class ConversationInformation {
             <button type="button" data-action="refresh-native-metrics" aria-label="${escapeHTML(t('harness.metricsRefresh'))}" title="${escapeHTML(t('harness.metricsRefresh'))}">${ACTION_ICONS.refreshView}</button>
             <dl class="remote-conversation-info__times" data-session-info-metrics></dl>
             <p class="remote-conversation-info__help">${escapeHTML(t('harness.metricsHelp'))}</p></section></div>`;
-        dialog.querySelector<HTMLButtonElement>('[data-action=refresh-native-metrics]')!.onclick = () => {void this.loadMetrics(dialog);};
+        dialog.querySelector<HTMLButtonElement>('[data-action=refresh-native-metrics]')!.onclick = () => {void this.loadMetrics(dialog, true);};
         dialog.querySelector('button')!.onclick = () => dialog.close();
         dialog.addEventListener('click', event => {if (event.target === dialog) dialog.close();});
         dialog.addEventListener('close', () => {
@@ -67,11 +67,11 @@ export class ConversationInformation {
         }, {once: true});
         document.body.append(dialog); this.refresh(); dialog.showModal(); void this.loadMetrics(dialog);
     }
-    private async loadMetrics(dialog: HTMLDialogElement): Promise<void> {
+    private async loadMetrics(dialog: HTMLDialogElement, fresh = false): Promise<void> {
         const button = dialog.querySelector<HTMLButtonElement>('[data-action=refresh-native-metrics]')!;
         if (!this.readMetrics || !this.snapshot?.supportsMetrics || button.disabled) return;
         button.disabled = true;
-        try {const state = await this.readMetrics(); if (this.dialog === dialog) this.setSnapshot(state);}
+        try {const state = await (fresh ? this.readMetrics({fresh: true}) : this.readMetrics()); if (this.dialog === dialog) this.setSnapshot(state);}
         catch (error) {
             if (this.dialog !== dialog || !this.snapshot) return;
             const code = (error as {code?: string})?.code;

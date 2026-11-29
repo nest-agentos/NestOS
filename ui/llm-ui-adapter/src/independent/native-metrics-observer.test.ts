@@ -5,6 +5,23 @@ import {nativeComposerIndicators} from './native-composer-indicators';
 
 const base: ConversationSnapshot = {sessionId: 's', title: '', messages: [], requests: [], pending: false, gap: false, disconnected: false,
     canSend: true, canInterrupt: false, canRespond: false, supportsMetrics: true};
+it('queues and coalesces explicit refresh behind an automatic observation', async () => {
+    let finish!: (state: ConversationSnapshot) => void;
+    const read = vi.fn(() => new Promise<ConversationSnapshot>(resolve => {finish = resolve;})), changed = vi.fn();
+    const observer = new NativeMetricsObserver({refreshMetrics: read} as never, changed);
+    observer.observe(base);
+    const requested = observer.refresh();
+    expect(observer.refresh()).toBe(requested);
+    expect(read).toHaveBeenCalledOnce();
+    finish(base);
+    await vi.waitFor(() => expect(read).toHaveBeenLastCalledWith({fresh: true}));
+    observer.setActive(false);
+    finish(base);
+    await requested;
+    expect(changed).toHaveBeenCalledOnce();
+    observer.dispose();
+});
+
 it('refreshes only at native turn boundaries, coalesces notifications and suspends hidden views', async () => {
     const read = vi.fn(async () => base), changed = vi.fn();
     const observer = new NativeMetricsObserver({read: vi.fn(), refreshMetrics: read} as never, changed);

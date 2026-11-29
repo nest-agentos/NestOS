@@ -214,10 +214,10 @@ Node 宿主通过部署环境变量 `NESTOS_KANBAN_MODULE_PERMISSIONS` 读取规
 
 诊断只在具有 httpd 控制器的管理员运行时提供。实际调用重新核对该会话绑定的项目及管理员登记的 httpd 项目授权。httpd 只返回可确认属于管理员且匹配项目的结构化记录；本机 Cells 只读取固定 systemd 单元里、与绑定节点身份吻合的进程日志。每条只返回时间、操作、阶段、结果、错误码和耗时，缺少可验证归属的记录不进入结果。Harness 文件系统无需挂载宿主日志目录，查询不改变版本、任务或会话状态。验证和发布仍走受管交付流程。
 
-项目可在 _nestos/etc/deployment.json 选择 httpd（当前受管 HTTP 服务的稳定别名）或管理员注册的服务 ID，例如 cells-x1。管理员在 ~/.config/nestos/service-projects.json（0600）或 NESTOS_SERVICE_PROJECTS 声明允许的项目与服务对应关系。记录由 serviceId、serverId、serverProjectId、principalId、alias 和 root 组成。宿主取已挂载根授权，并向 Cells 核对同一项目 ID 的导出别名与目录。改节点、项目、授权主体、根目录或服务后，旧构建需要重做；已提交的操作继续按原操作 ID 核对回执。
+项目可在 _nestos/etc/deployment.json 选择 httpd（当前受管 HTTP 服务的稳定别名）或管理员注册的服务 ID，例如 `cell-x1`。管理员在 ~/.config/nestos/service-projects.json（0600）或 NESTOS_SERVICE_PROJECTS 声明允许的项目与服务对应关系。记录由 serviceId、serverId、serverProjectId、principalId、alias 和 root 组成。宿主取已挂载根授权，并向 Cells 核对同一项目 ID 的导出别名与目录。改节点、项目、授权主体、根目录或服务后，旧构建需要重做；已提交的操作继续按原操作 ID 核对回执。
 
-仓库标识、Git 历史和项目声明可帮助发现升级候选。同一 Git 提交可出现在多个克隆中，操作准入还要核对管理员绑定。受管构建使用控制器提供的命令，在冻结的集成提交产生候选和清单摘要；宿主从自身制品库核对清单摘要及 Git commit。HTTP 托管构建要求干净源码。HTTP 使用 build --no-activate --receipt 构建，持久启动器执行版本切换，宿主重启后继续核对同一回执。Cells 项目绑定发布在注册目标上复用二进制与配置的校验、备份与进程核对。Cells 控制器从管理员 options.configSource 读取专用配置，未设置时使用目标现有配置。
+仓库标识、Git 历史和项目声明可帮助发现升级候选。同一 Git 提交可出现在多个克隆中，操作准入还要核对管理员绑定。受管构建使用控制器提供的命令，在冻结的集成提交产生候选和清单摘要；宿主从自身制品库核对清单摘要及 Git commit。HTTP 托管构建要求干净源码。HTTP 使用 build --no-activate --receipt 构建，持久启动器执行版本切换，宿主重启后继续核对同一回执。Cells 项目绑定发布在注册目标上复用二进制与配置的校验、备份与进程核对。Cells 控制器从管理员 options.configSource 读取专用配置，未设置时使用目标现有配置。 Kanban 的 `serviceId` 是稳定发布目标，例如 `cell-x1`。同一 VM 改绑 Firecracker 服务包后，在控制器的私有配置中更新 `options.packageId`。新配置使用正式 ID；已有回执按原 ID 核对。
 
 对 HTTP 自身升级，可在相同的管理员绑定中增加 `sourceCheckout`，填写宿主启动器使用的源码检出绝对路径。宿主启动时核对规范路径并记录匹配结果，操作时再次核对路径和 Cells 绑定。同一份 Git 历史在不同的检出目录不会通过路径核对。已有未设置该字段的显式授权绑定继续有效。
 
-宿主管理员可独立使用 `pnpm httpd:deploy` 和 `pnpm cells:redeploy [cells-x1|local]`。管理任务从看板发起构建时，若当前 HTTP 运行制品对应本次合入的确切提交，宿主核对制品清单、摘要及冻结范围后记入构建回执。随后从看板发起发布时，启动器核对目标仍为预期版本且健康，按本次操作 ID 持久记录成功，复用当前进程。目标不同则继续正常切换并等待回执。验收仍从目标读取真实运行版本。
+宿主管理员可独立使用 `pnpm httpd:deploy` 和 `pnpm cells:redeploy [cell-x1|local]`。管理任务从看板发起构建时，若当前 HTTP 运行制品对应本次合入的确切提交，宿主核对制品清单、摘要及冻结范围后记入构建回执。随后从看板发起发布时，启动器核对目标仍为预期版本且健康，按本次操作 ID 持久记录成功，复用当前进程。目标不同则继续正常切换并等待回执。验收仍从目标读取真实运行版本。
