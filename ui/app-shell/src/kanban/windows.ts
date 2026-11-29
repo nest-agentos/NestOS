@@ -56,7 +56,7 @@ export class KanbanWindowWorkbench {
         if(initial&&initial!=='/') {await Promise.all([this.startNavigation(),this.openResource(initial)]);return;}
         await this.startNavigation();
         const visible=this.boardSnapshots?.filter(board=>!isKanbanRecurringRunBoard(board));
-        const board=visible?.length===1?visible[0]:undefined;
+        const board=!mobileTaskDetails()&&visible?.length===1?visible[0]:undefined;
         await this.openResource(board?`/board/${encodeURIComponent(board.id)}/@decision`:'/');
     }
     async openResource(path: string, options?: WorkspaceOpenOptions): Promise<void> {

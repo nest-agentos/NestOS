@@ -718,8 +718,9 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
         if (!closed && !replayingHistory && routingRevision === undefined && visibleWorkspaceId === id) updateHistory(id, resource, mode);
     };
 
+    const initialMobile = window.matchMedia?.(MOBILE_NAVIGATION_QUERY)?.matches === true;
     const initialPresentation = options.recovery?.presentation
-        ?? (window.matchMedia?.(MOBILE_NAVIGATION_QUERY)?.matches ? history.state as ({workspaceId: string} & PagePresentation) | null : undefined);
+        ?? (initialMobile ? history.state as ({workspaceId: string} & PagePresentation) | null : undefined);
     const performNavigation = async (workspaceId: string, resourceId?: string, sourceSlug?: string, historyReplay?: symbol, openOptions?: import('@nestos/app-contracts').WorkspaceOpenOptions, failOnError = false, openSource?: import('@nestos/app-contracts').ConversationOpenSource): Promise<void> => {
         if (replayingHistory !== historyReplay) replayingHistory = undefined;
         const revision = ++navigationRevision;
@@ -773,11 +774,7 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
             const navigation = {operationId:completeNavigation.operationId, source:openSource??(historyReplay?'history-restore' as const:'navigation' as const)};
             const mgr = wsConfig ? await loadWorkspace(wsConfig, resourceId, navigation) : undefined;
             if (closed || revision !== navigationRevision) return;
-            if (mgr && revision === 1) {
-                const mobile = window.matchMedia?.(MOBILE_NAVIGATION_QUERY)?.matches;
-                const keepList = mobile === true && initialPresentation?.workspaceId === workspaceId && initialPresentation.mobileView === 'list';
-                resourceId = initialWorkspaceResource(mgr, resourceId, keepList);
-            }
+            if (mgr && revision === 1 && !initialMobile) resourceId = initialWorkspaceResource(mgr, resourceId);
             if (mgr && resourceId) {
                 stage = 'resource';
                 const wasAlreadyOpen = mgr.getActiveResourceId() === resourceId;
@@ -996,8 +993,13 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
             const layout = document.getElementById(initWs)?.querySelector<HTMLElement>('.mm-layout');
             if (layout && ['list', 'detail'].includes(presentation.mobileView ?? '')) layout.dataset.mobileView = presentation.mobileView;
         }
-        const initialResource = managerCache.get(initWs)?.getActiveResourceId() ?? null;
-        updateHistory(initWs, initialResource, 'replace');
+        const mobileList = initialMobile && !initialRoute.resource;
+        if (mobileList) {
+            const layout = document.getElementById(initWs)?.querySelector<HTMLElement>('.mm-layout');
+            if (layout) layout.dataset.mobileView = 'list';
+        }
+        const initialResource = mobileList ? null : managerCache.get(initWs)?.getActiveResourceId() ?? null;
+        updateHistory(initWs, initialResource, 'replace', mobileList ? 'list' : undefined);
     }
 
     // ── AppHandle ──────────────────────────────────────────────────────────────

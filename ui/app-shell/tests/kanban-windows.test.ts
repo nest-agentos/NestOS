@@ -377,3 +377,12 @@ it('keeps another board event from refreshing the current body and still reloads
  f.workbench.invalidateFromEvents({resourceId:'kanban:'+JSON.stringify(['test:personal','b',null])} as never);
  await vi.waitFor(()=>expect(f.queries).toHaveBeenCalledOnce());
 });
+
+it('keeps the mobile board catalog on startup when only one board exists', async () => {
+    vi.stubGlobal('matchMedia', vi.fn(() => ({matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn()})));
+    try {
+        const f = await fixture('');
+        expect(f.workbench.getActiveResourceId()).toBe('/');
+        expect(f.selected).not.toHaveBeenCalledWith('/board/b/@decision');
+    } finally {vi.unstubAllGlobals();}
+});

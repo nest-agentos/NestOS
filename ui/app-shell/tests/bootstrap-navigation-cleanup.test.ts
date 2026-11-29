@@ -565,10 +565,13 @@ it.each([
     {label: 'a bare route', hash: '#/settings', active: null, mobile: false, open: '/first.md'},
     {label: 'a resource route', hash: '#/settings/%2Fsecond.md', active: null, mobile: false, open: '/second.md'},
     {label: 'a retained view', hash: '#/settings', active: '/retained.md', mobile: false, open: undefined},
-    {label: 'an explicit mobile list', hash: '#/settings', active: null, mobile: true, open: undefined},
-])('selects a default only when starting with $label', async ({hash, active, mobile, open}) => {
+    {label: 'an explicit mobile list', hash: '#/settings', active: null, mobile: true, list: true, open: undefined},
+    {label: 'a fresh mobile route', hash: '#/settings', active: null, mobile: true, open: undefined},
+    {label: 'a mobile route with an internal overview', hash: '#/settings', active: '/overview', mobile: true, open: undefined},
+    {label: 'a mobile deep link', hash: '#/settings/%2Fsecond.md', active: null, mobile: true, open: '/second.md'},
+])('selects a default only when starting with $label', async ({hash, active, mobile, list, open}) => {
     document.body.innerHTML = '<div id="settings-workspace"></div>';
-    history.replaceState(mobile ? {workspaceId: workspace.elementId, mobileView: 'list', nestosPage: 0} : null, '', hash);
+    history.replaceState(list ? {workspaceId: workspace.elementId, mobileView: 'list', nestosPage: 0} : null, '', hash);
     vi.stubGlobal('matchMedia', vi.fn(() => ({matches: mobile, addEventListener: vi.fn(), removeEventListener: vi.fn()})));
     lifecycle.active = active;
     lifecycle.first.mockReturnValue('/first.md');
@@ -579,6 +582,10 @@ it.each([
         expect(lifecycle.open.mock.calls).toEqual(open ? [[open]] : []);
         expect(lifecycle.first.mock.calls).toHaveLength(hash === '#/settings' && !active && !mobile ? 1 : 0);
         expect(push).not.toHaveBeenCalled();
-        expect(history.state.resourceId).toBe(open ?? active);
+        expect(history.state.resourceId).toBe(mobile && !open ? null : open ?? active);
+        if (mobile && !open) {
+            expect(history.state.mobileView).toBe('list');
+            expect(document.querySelector<HTMLElement>('.mm-layout')?.dataset.mobileView).toBe('list');
+        }
     } finally {await app.destroy(); vi.unstubAllGlobals();}
 });

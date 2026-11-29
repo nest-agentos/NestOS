@@ -50,8 +50,7 @@ export function restoreWorkspaceResource(workspace: WorkspaceHandle, id: string,
 }
 
 /** A restored route takes precedence over workspace and list defaults. */
-export function initialWorkspaceResource(workspace: WorkspaceHandle, requested: string | undefined,
-    keepList: boolean): string | undefined {
-    if (requested || keepList || workspace.getActiveResourceId()) return requested;
+export function initialWorkspaceResource(workspace: WorkspaceHandle, requested: string | undefined): string | undefined {
+    if (requested || workspace.getActiveResourceId()) return requested;
     return workspace.firstSidebarResource?.();
 }
