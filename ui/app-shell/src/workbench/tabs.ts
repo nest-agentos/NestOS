@@ -11,7 +11,7 @@ import {openedButton} from './opened-button';
 import {compactNavigation} from './compact-navigation';
 import {mountContentTitleBar} from './content-titlebar';
 import type {ContentTitleBarParts} from '@nestos/ui-common-adapter';
-import {MOBILE_NAVIGATION_QUERY} from '@nestos/ui-common-adapter';
+import {MOBILE_NAVIGATION_QUERY, navigationButton} from '@nestos/ui-common-adapter';
 import { Drawer, formatDisplayLabel } from '@nestos/vfs-ui';
 import type {WindowManagementOptions} from '@nestos/vfs-ui';
 import type { WorkbenchWindowBinding, WorkbenchWindow } from './windows';
@@ -107,7 +107,7 @@ export class WorkbenchTabs<T> {
         this.navigation.className = 'workbench-tabs__navigation';
         this.standalone = compactNavigation(this.navigation, '', () => {
             navigateWorkspaceBack(container);
-        }, origin => this.showOpened(origin), this.navigationActions());
+        }, origin => this.showOpened(origin), this.navigationActions(), this.restoreButton());
         container.append(this.navigation, this.bar, this.body);
         this.observeSidebar();
         for (const tab of restored ?? []) {
@@ -150,7 +150,7 @@ export class WorkbenchTabs<T> {
         return {title: tab?.title ?? '', context: tab?.context, dirty: tab?.dirty, pinned: tab?.pinned};
     }
     mountCompactNavigation(container: HTMLElement, context: string, back: () => void, label?: HTMLElement): () => void {
-        const view = compactNavigation(container, context, back, origin => this.showOpened(origin), this.navigationActions());
+        const view = compactNavigation(container, context, back, origin => this.showOpened(origin), this.navigationActions(), this.restoreButton(true));
         const anchor = document.createComment('draft title'), media = label && typeof window.matchMedia === 'function' ? window.matchMedia(MOBILE_NAVIGATION_QUERY) : undefined;
         label?.before(anchor);
         const update = () => {
@@ -165,9 +165,12 @@ export class WorkbenchTabs<T> {
     mountWindowList(container: HTMLElement, withNavigation = true): () => void {
         const navigation = withNavigation ? windowNavigation(this.navigationActions()) : undefined;
         if (navigation) {this.navigationViews.add(navigation); navigation.update(this.canGoUp()); container.append(...navigation.buttons);}
+        const restore = navigation && this.restoreButton();
+        if (restore) container.append(restore);
         const view = openedButton(origin => this.showOpened(origin)); container.append(view.button);
-        this.windowButtons.add(view); view.update(this.windowCount());
-        return () => {this.windowButtons.delete(view); view.destroy(); if (navigation) {this.navigationViews.delete(navigation); navigation.destroy();}};
+        const buttonView = {...view, destroy: () => {view.destroy(); restore?.remove();}};
+        this.windowButtons.add(buttonView); view.update(this.windowCount());
+        return () => {this.windowButtons.delete(buttonView); buttonView.destroy(); if (navigation) {this.navigationViews.delete(navigation); navigation.destroy();}};
     }
     private canGoUp(): boolean {
         const tab = this.current;
@@ -700,26 +703,33 @@ export class WorkbenchTabs<T> {
         return header;
     }
     private maximizeButton(): HTMLButtonElement {
-        const button = this.button('', () => this.setMaximized(this.container.dataset.maximized !== 'true'), 'workbench-tabs__maximize');
-        this.updateMaximizeButton(button, this.container.dataset.maximized === 'true');
-        return button;
+        const label = t('workbench.maximize');
+        return decorateButton(this.button(label, () => this.setMaximized(true), 'workbench-tabs__maximize'),
+            FILE_BROWSER_ICONS.maximize, label, true);
     }
-    private updateMaximizeButton(button: HTMLButtonElement, maximized: boolean): void {
-        decorateButton(button, maximized ? FILE_BROWSER_ICONS.restore : FILE_BROWSER_ICONS.maximize,
-            t(maximized ? 'workbench.restore' : 'workbench.maximize'), true);
+    private restoreButton(compact = false): HTMLButtonElement {
+        const button = navigationButton({icon: FILE_BROWSER_ICONS.restore, label: t('workbench.restore'), run: () => this.restoreMaximized()});
+        button.classList.add('workbench-tabs__restore');
+        if (compact) button.classList.add('workbench-tabs__restore--compact');
+        return button;
     }
     private setMaximized(maximized: boolean): void {
         if (maximized === (this.container.dataset.maximized === 'true')) return;
         const started = performance.now();
         if (maximized) this.container.dataset.maximized = 'true';
         else delete this.container.dataset.maximized;
-        const button = this.bar.querySelector<HTMLButtonElement>('.workbench-tabs__maximize');
-        if (button) {
-            this.updateMaximizeButton(button, maximized);
-            if (maximized) button.focus();
+        this.bar.hidden = maximized;
+        if (maximized) {
+            const buttons = this.container.querySelectorAll<HTMLButtonElement>('.workbench-tabs__restore');
+            [...buttons].find(button => button.offsetParent !== null)?.focus();
         }
         navigationLog.debug('window.maximize', {operationId: randomUUID(), stage: maximized ? 'enter' : 'restore',
             result: 'success', durationMs: Math.round(performance.now() - started)});
+    }
+    private restoreMaximized(): void {
+        const restoreHadFocus = document.activeElement?.classList.contains('workbench-tabs__restore');
+        this.setMaximized(false);
+        if (restoreHadFocus) this.bar.querySelector<HTMLButtonElement>('.workbench-tabs__maximize')?.focus();
     }
     private openedRow(tab: WorkbenchTab<T>): HTMLElement {
         const row = document.createElement('div'); row.className = 'workbench-tabs__opened-row'; row.dataset.openedId = this.windowId(tab); row.dataset.resource = tab.id;
@@ -816,7 +826,7 @@ export class WorkbenchTabs<T> {
     }
     private keydown(event: KeyboardEvent): void {
         if (event.key === 'Escape' && !event.defaultPrevented && this.container.dataset.maximized === 'true') {
-            this.setMaximized(false);
+            this.restoreMaximized();
             return;
         }
         if (!(event.ctrlKey || event.metaKey)) return;

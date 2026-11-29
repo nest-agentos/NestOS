@@ -82,23 +82,29 @@ function tabsFixture() {
     const tabs = new WorkbenchTabs(container, { activate: async id => { tabs.activate(id); }, dispose, empty, error });
     return { tabs, container, dispose, empty, error };
 }
-it('maximizes the current tab in place and restores on toggle, Escape or tab change', async () => {
+it('hides the tab bar in full screen and restores from the title bar, Escape or tab change', async () => {
     const {tabs, container} = tabsFixture();
     try {
         await tabs.open('first', 'First', false);
-        await tabs.open('second', 'Second', false);
+        await tabs.open('/second', 'Second', false);
         const panel = tabs.current!.panel;
+        const titleBar = document.createElement('header'); panel.append(titleBar);
+        tabs.mountTitleBar(titleBar);
+        const restore = titleBar.querySelector<HTMLButtonElement>('.workbench-tabs__restore')!;
+        expect(restore.previousElementSibling?.getAttribute('data-window-navigation')).toBe('parent');
+        const bar = container.querySelector<HTMLElement>('.workbench-tabs__bar')!;
         const draft = document.createElement('textarea');
         draft.value = 'Unsaved'; panel.append(draft);
         const maximize = () => container.querySelector<HTMLButtonElement>('.workbench-tabs__maximize')!;
-        const button = maximize(), initialLabel = button.getAttribute('aria-label');
+        const button = maximize();
         expect(button.previousElementSibling?.classList.contains('workbench-tabs__pin')).toBe(true);
         expect(button.nextElementSibling?.classList.contains('workbench-tabs__close')).toBe(true);
         button.click();
         expect(container.dataset.maximized).toBe('true');
-        expect(button.getAttribute('aria-label')).not.toBe(initialLabel);
-        button.click();
+        expect(bar.hidden).toBe(true);
+        restore.click();
         expect(container.dataset.maximized).toBeUndefined();
+        expect(bar.hidden).toBe(false);
         button.click();
         draft.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}));
         expect(container.dataset.maximized).toBeUndefined();
