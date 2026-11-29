@@ -323,20 +323,23 @@ export async function createNativeChatView(container: HTMLElement, binding: Nati
 
 /** Preserve the native sequence while opting into adjacent activity grouping. */
 function nativeMessages(state: NativeSnapshot, operations: OperationLedger, conversationId: string): ChatMessage[] {
-    return state.messages.filter(message => !message.id.startsWith('steered:')).map(message => ({
+    return state.messages.filter(message => !message.id.startsWith('steered:')
+        && !(message.id.startsWith('submitted:') && firstNativePrompt(state, message.turnId))).map(message => ({
         ...nativeMessage(message, operations, state, conversationId), groupActivity: true,
     }));
 }
 
 function nativeMessage(message: NativeSnapshot['messages'][number], operations: OperationLedger, state: NativeSnapshot, conversationId: string): ChatMessage {
-    const firstUser = state.messages.find(item => item.role === 'user' && item.turnId === message.turnId);
-    const submission = firstUser?.id === message.id ? state.instructionQueue?.submissions?.find(item => item.kind !== 'steer' && item.turnId && item.turnId === message.turnId) : undefined;
-    const record = operations.getSnapshot().find(item => {
+    const role = nativeContextOnly(message) ? 'system' : message.role;
+    const turnPrompt = role === 'user' && !!message.turnId
+        && (message.id === `submitted:${message.turnId}` || firstNativePrompt(state, message.turnId)?.id === message.id);
+    const submissionId = turnPrompt ? nativeTurnSubmission(state, message.turnId!) : undefined;
+    const record = role === 'user' ? operations.getSnapshot().find(item => {
         if (item.conversationId !== conversationId || !nativeUserOperation(item)) return false;
-        return item.context.operationId === submission?.id || item.submissionRef === message.id
-            || firstUser?.id === message.id && !!item.submissionRef && item.submissionRef === message.turnId
+        return item.context.operationId === submissionId || item.submissionRef === message.id
+            || turnPrompt && item.submissionRef === message.turnId
             || item.observedUserMessageId === message.id;
-    });
+    }) : undefined;
     const content = message.contentParts ?? [message.text];
     const kinds = message.contentPartKinds?.length === content.length ? message.contentPartKinds : undefined;
     const parts: ChatMessage['parts'][number][] = message.role === 'tool' ? [{ id: message.id, kind: 'tool', name: message.name ?? '',
@@ -349,10 +352,28 @@ function nativeMessage(message: NativeSnapshot['messages'][number], operations: 
         });
     if (message.commandOutput) parts.push({id: `${message.id}-output`, kind: 'extension', type: 'native-command-output',
         data: JSON.parse(JSON.stringify(message.commandOutput)) as JsonValue});
-    return { id: message.id, revision: 0, role: message.role, state: messageState(message.status),
+    return { id: message.id, revision: 0, role, state: messageState(message.status),
         submissionId: record?.context.operationId, acceptance: /^(submitted|steered):/.test(message.id) ? 'optimistic' : 'confirmed',
-        timestamp: message.timestamp, timing: {submittedAt: message.role === 'user' ? record?.submittedAt ?? message.submittedAt ?? message.timestamp : undefined,
+        timestamp: message.timestamp, timing: {submittedAt: role === 'user' ? record?.submittedAt ?? message.submittedAt ?? message.timestamp : undefined,
             startedAt: message.startedAt, completedAt: message.completedAt, endedAt: message.endedAt, scope: 'message'}, parts };
+}
+
+function nativeTurnSubmission(state: NativeSnapshot, turnId: string): string | undefined {
+    const queued = state.instructionQueue?.submissions?.find(item => item.kind !== 'steer' && item.turnId === turnId);
+    const receipt = state.submission;
+    return queued?.id ?? (receipt?.status === 'accepted' && receipt.kind !== 'steer' && receipt.turnId === turnId ? receipt.id : undefined);
+}
+
+function nativeContextOnly(message: NativeSnapshot['messages'][number]): boolean {
+    if (message.role !== 'user') return false;
+    const kinds = message.contentPartKinds;
+    return !!kinds?.length && kinds.length === (message.contentParts?.length ?? 1) && kinds.every(kind => !!contextLabel(kind));
+}
+
+function firstNativePrompt(state: NativeSnapshot, turnId?: string) {
+    if (!turnId) return undefined;
+    return state.messages.find(message => message.turnId === turnId && message.role === 'user'
+        && !/^(submitted|steered):/.test(message.id) && !nativeContextOnly(message));
 }
 
 function nativeResultNotice(state: NativeSnapshot): {code: string; message: string} | undefined {
@@ -445,7 +466,7 @@ function nativeReceipts(state: NativeSnapshot, operations: OperationLedger, conv
         }
         if (!['send', 'command'].includes(record.kind) || !admitted.has(record.context.operationId)) return [];
         const submission = admitted.get(record.context.operationId)!;
-        const user = submission.kind !== 'steer' && !record.submissionRef?.startsWith('steered:') && submission.turnId && state.messages.find(message => message.role === 'user' && message.turnId === submission.turnId);
+        const user = submission.kind !== 'steer' && !record.submissionRef?.startsWith('steered:') ? firstNativePrompt(state, submission.turnId) : undefined;
         return [{status: 'accepted' as const, operationId: record.context.operationId, submissionRef: (submission.kind === 'steer' || state.submission?.id === submission.id && state.submission.kind === 'steer') ? `steered:${submission.id}` : record.submissionRef ?? submission.id,
             ...(user ? {observedUserMessageId: user.id} : {})}];
     });

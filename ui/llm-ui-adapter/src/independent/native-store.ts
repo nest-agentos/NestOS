@@ -1,7 +1,7 @@
 import type {ConversationComposerDraft, ConversationControls} from '../contracts';
 import {StoredChatImages} from './stored-chat-images';
 import type {ImageEditingHost} from './image-editing';
-import {createModuleLogger, randomUUID, t} from '@nestos/common';
+import {createModuleLogger, randomUUID, t, withTimeout} from '@nestos/common';
 import {createOperationLedger, mergeOperationRecords, type AttachmentRef, type ComposerDraft, type OperationRecord} from '@nestos/llm-ui';
 
 import {readDraftFiles} from '../services/DraftFilesCodec';
@@ -135,7 +135,7 @@ export class NativeChatStore {
         if (marker && next.operations.some(record => record.context.operationId === marker.id && ['accepted', 'rejected'].includes(record.status))) delete document.remoteSubmission;
         const data = JSON.stringify({...document, independentChat: next, chatImages: this.images.snapshot()}), id = randomUUID(), started = Date.now(),revision=this.state.revision;
         try {
-            this.state = await this.controls.saveComposerDraft!(data, revision, id);
+            this.state = await this.composerRpc(this.controls.saveComposerDraft!(data, revision, id));
             if (this.state.data !== data) throw Object.assign(new Error('Saved chat differs from the proposed state'), {code: 'ECONFLICT'});
         } catch (error) {
             const failure = error as {outcome?: string; code?: string; remoteCode?: string};
@@ -150,17 +150,24 @@ export class NativeChatStore {
     }
     private async reconcile(): Promise<void> {
         const pending = this.uncertain!;
-        let observed = await this.controls.readComposerDraft!();
+        let observed = await this.composerRpc(this.controls.readComposerDraft!());
         if(!observed.acceptedOperationIds.includes(pending.id)){
             if(observed.revision!==pending.revision){this.uncertain=undefined;this.suspended=true;
                 throw Object.assign(new Error(t('chatInput.remoteSaveConflict')),{code:'ECONFLICT'});}
             // Retry only the same conditional draft write; this never resends a harness message.
-            observed=await this.controls.saveComposerDraft!(pending.data,pending.revision,pending.id);
+            observed=await this.composerRpc(this.controls.saveComposerDraft!(pending.data,pending.revision,pending.id));
         }
         if(!observed.acceptedOperationIds.includes(pending.id))throw Object.assign(new Error(t('chatInput.remoteSaveUnknown')),{code:'SAVE_UNKNOWN'});
         this.uncertain = undefined;
         if(observed.data!==pending.data){this.suspended=true;throw Object.assign(new Error(t('chatInput.remoteSaveConflict')),{code:'ECONFLICT'});}
         this.state = observed;this.document=JSON.parse(pending.data);this.value=structuredClone(this.document.independentChat as StoredChat);this.savedDraft=JSON.stringify(this.value.draft);
+    }
+    private composerRpc<T>(work: Promise<T>): Promise<T> {
+        return withTimeout(work, 12_000, t('chatInput.remoteSaveUnknown')).catch(error => {
+            if (error instanceof Error && error.message === t('chatInput.remoteSaveUnknown'))
+                throw Object.assign(error, {code: 'COMPOSER_RPC_TIMEOUT'});
+            throw error;
+        });
     }
 }
 function report(operationId: string, stage: string, started: number, error?: unknown, bytes?: number): void {

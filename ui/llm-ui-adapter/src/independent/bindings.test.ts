@@ -20,14 +20,39 @@ it('folds native context only by explicit provenance and leaves actual prompts v
     ]});
     const binding = await createNativeChatBinding(host.options);
     const messages = binding.source.getSnapshot().messages;
+    expect(messages[0].role).toBe('system');
     expect(messages[0].parts).toEqual([
         expect.objectContaining({text: rules, disclosureLabel: expect.any(String), source: 'context'}),
         expect.objectContaining({text: '<environment_context>', disclosureLabel: expect.any(String), source: 'context'}),
     ]);
     for (const message of messages.slice(1)) {
+        expect(message.role).toBe('user');
         expect(message.parts[0]).not.toHaveProperty('disclosureLabel');
         expect(message.parts[0]).not.toHaveProperty('source');
     }
+    binding.dispose();
+});
+it('matches the submission receipt to the actual prompt after automatically injected context', async () => {
+    const host = fixture(), operations = createOperationLedger(), turnId = 'turn';
+    await operations.register({context: {operationId: 'original', viewId: 'old'}, conversationId: 'native',
+        kind: 'send', status: 'submitting', input: 'prompt'});
+    host.emit({submission: {id: 'original', status: 'accepted', turnId}, messages: [
+        {id: 'context', role: 'user', turnId, text: 'rules', contentPartKinds: ['agents_md.instructions']},
+        {id: 'submitted:turn', role: 'user', turnId, text: 'prompt'},
+        {id: 'prompt', role: 'user', turnId, text: 'prompt', contentPartKinds: ['user.text']},
+    ]});
+    const binding = await createNativeChatBinding({...host.options, operations});
+    const snapshot = binding.source.getSnapshot();
+    expect(snapshot.messages[0]).toMatchObject({id: 'context', role: 'system', submissionId: undefined});
+    expect(snapshot.messages.map(message => message.id)).toEqual(['context', 'prompt']);
+    expect(snapshot.messages[1].submissionId).toBe('original');
+    expect(snapshot.operationReceipts).toContainEqual({operationId: 'original', status: 'accepted',
+        submissionRef: 'original', observedUserMessageId: 'prompt'});
+    host.emit({messages: [{id: 'submitted:turn', role: 'user', turnId, text: 'prompt'}]});
+    expect(binding.source.getSnapshot().messages[0]).toMatchObject({submissionId: 'original', acceptance: 'optimistic'});
+    expect(binding.source.getSnapshot().operationReceipts).toContainEqual({
+        operationId: 'original', status: 'accepted', submissionRef: 'original',
+    });
     binding.dispose();
 });
 it('explicitly reloads external history instead of waiting for another process to emit local events', async () => {
