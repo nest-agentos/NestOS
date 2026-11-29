@@ -25,7 +25,8 @@ const log = createModuleLogger('dream-scan');
 /** A Twin event provides the stable execution identity; its committed task is verified before Dream settlement. */
 export async function runDreamTwinFileScan(input: Input, twin: Twin, port: DreamProjectFilePort, store: DreamEvidenceStore,
     kernel: Pick<Kernel, 'task'>, authorizeOwner: () => Promise<void>, registerRun?: (runId: string, authority: SourceAuthority,
-        retryPlan?: {sourceId: string; planId: string; revision: string}) => Promise<void>): Promise<void> {
+        retryPlan?: {sourceId: string; planId: string; revision: string}, sessionTitle?: string) => Promise<void>,
+    presentation?: {processedAt?: number; resolveSessionTitle?(): Promise<string>}): Promise<void> {
     input = structuredClone(input);
     const started = Date.now(); let stage = 'prepare', prepared = false;
     try {
@@ -34,12 +35,14 @@ export async function runDreamTwinFileScan(input: Input, twin: Twin, port: Dream
         if (port.target(input.source) !== input.target) throw new Error('DREAM_SOURCE_BINDING_CHANGED');
         const existing = await store.run(input.ownerProjectId, input.dreamId, input.operationId);
         if (existing) {if (existing.requestHash !== requestHash) throw new Error('DREAM_OPERATION_CONFLICT'); return;}
-        await store.prepare(input.ownerProjectId, input.dreamId, input.operationId, requestHash, input.source.id);
+        await store.prepare(input.ownerProjectId, input.dreamId, input.operationId, requestHash, input.source.id, presentation?.processedAt);
         prepared = true;
         const before = await twin.dreamScanEvidence(input.operationId, input.planId, input.twinSourceId); verifyPlan(before, input);
         if (input.configRevision !== undefined) await store.checkConfig(input.ownerProjectId, input.dreamId, input.configRevision);
         const saved = await store.readCapturedOperation(input.ownerProjectId, input.dreamId, input.operationId,
             captured => authorizeCaptured(input, captured, port));
+        const git = input.evidenceSourceType === 'git';
+        if (git && saved && !saved.settleCursorOnSuccess) throw new Error('DREAM_GIT_LEGACY_CURSOR_UNSCOPED');
         const result = saved ? capturedResult(input, saved) : await readScanSource(input.source, port);
         if (!result.items.length) {
             stage = 'settle';
@@ -54,7 +57,9 @@ export async function runDreamTwinFileScan(input: Input, twin: Twin, port: Dream
             ? new TextEncoder().encode(result.items[0]).length > TWIN_MANAGED_SOURCE_MAX_BYTES
             : result.items[0].length > TWIN_CHUNK_CHARACTERS)) throw new Error('DREAM_SOURCE_LIMIT');
         stage = 'capture';
-        if (!saved) await captureSource(input, result, store);
+        const sessionTitle = saved ? saved.sessionName : await presentation?.resolveSessionTitle?.();
+        if (!saved) await captureSource(input, result, store, sessionTitle);
+        if (git) await store.checkCapturedOperationCurrent(input.ownerProjectId, input.dreamId, input.operationId, input.source.id);
         stage = 'execute';
         await checkOwner(authorizeOwner);
         if (input.configRevision !== undefined) await store.checkConfig(input.ownerProjectId, input.dreamId, input.configRevision);
@@ -62,25 +67,25 @@ export async function runDreamTwinFileScan(input: Input, twin: Twin, port: Dream
         const eventId = sha256HexSync(JSON.stringify([input.ownerProjectId, input.dreamId, input.operationId]));
         const priorRun = saved ? await store.capturedRun(input.ownerProjectId, input.dreamId, input.operationId) : null;
         const attempt = saved ? await retryAttempt(input, twin, store) : {attempt: 0, runId: null};
-        if (saved && !priorRun && (await port.read({...input.source, cursor: null}, 1)).version !== result.evidence.version)
+        if (!git && saved && !priorRun && (await port.read({...input.source, cursor: null}, 1)).version !== result.evidence.version)
             throw new Error('DREAM_CAPTURED_EXECUTION_UNAVAILABLE');
-        const retry = attempt.attempt ? await retryPlan(input, twin, before, result.items[0], attempt.attempt) : null;
+        const retry = git || attempt.attempt ? await retryPlan(input, twin, before, result.items[0], attempt.attempt) : null;
         const executionInput = retry ? {...input, planId: retry.planId, planRevision: retry.revision, twinSourceId: retry.sourceId,
             target: retry.target, sourceKind: 'managed-artifact' as const} : input;
-        const runId = attempt.runId ?? (retry ? null : priorRun) ?? await twin.triggerScanPlan(executionInput.planId,
-            retry ? sha256HexSync(JSON.stringify([eventId, attempt.attempt])) : eventId,
-            registerRun ? id => registerRun(id, result.evidence.authority, retry ?? undefined) : undefined);
-        if (retry) await store.bindScanAttempt(input.ownerProjectId, input.dreamId, input.operationId, attempt.attempt, runId);
+        const runId = attempt.runId ?? (attempt.attempt ? null : priorRun) ?? await twin.triggerScanPlan(executionInput.planId,
+            attempt.attempt ? sha256HexSync(JSON.stringify([eventId, attempt.attempt])) : eventId,
+            registerRun ? id => registerRun(id, result.evidence.authority, retry ?? undefined, sessionTitle) : undefined);
+        if (attempt.attempt) await store.bindScanAttempt(input.ownerProjectId, input.dreamId, input.operationId, attempt.attempt, runId);
         else await store.bindCapturedRun(input.ownerProjectId, input.dreamId, input.operationId, runId);
-        if (registerRun) await registerRun(runId, result.evidence.authority, retry ?? undefined);
+        if (registerRun) await registerRun(runId, result.evidence.authority, retry ?? undefined, sessionTitle);
         await twin.waitScanRun(runId);
         stage = 'verify';
         const after = await twin.dreamScanEvidence(input.operationId, executionInput.planId, executionInput.twinSourceId, runId); verifyPlan(after, executionInput);
-        const jobs = verifyExecution(after, executionInput, runId, result.items[0].length, result.evidence.version, saved?.fingerprint);
+        const jobs = verifyExecution(after, executionInput, runId, result.items[0].length, result.evidence.version, git ? sha256HexSync(result.items[0]) : saved?.fingerprint);
         const outputs = await readJobOutputs(jobs, kernel, result.items[0]);
         const current = await authorize(port, input.source);
         if (!sameAuthority(result.evidence.authority, current)) throw new Error('DREAM_AUTHORIZATION_CHANGED');
-        if (!saved) {
+        if (!git && !saved) {
             const fresh = await port.read({...input.source, cursor: null}, 1);
             if (fresh.version !== result.evidence.version) throw new Error('DREAM_SOURCE_CHANGED');
         }
@@ -137,14 +142,16 @@ async function retryPlan(input: Input, twin: Twin, before: Snapshot, text: strin
     return {sourceId: plan.sourceId, planId: plan.planId, revision: plan.planRevision, target};
 }
 
-async function captureSource(input: Input, result: Extract<Awaited<ReturnType<typeof readScanSource>>, {status: 'ok'}>, store: DreamEvidenceStore): Promise<void> {
+async function captureSource(input: Input, result: Extract<Awaited<ReturnType<typeof readScanSource>>, {status: 'ok'}>, store: DreamEvidenceStore, sessionTitle?: string): Promise<void> {
     const evidence = result.evidence, snapshot = result.items[0], fingerprint = sha256HexSync(snapshot);
     await store.captureEvidence(input.ownerProjectId, input.dreamId, {
-        id: 'evidence-' + sha256HexSync(JSON.stringify([evidence.version, fingerprint])), projectId: evidence.projectId,
+        id: 'evidence-' + sha256HexSync(JSON.stringify([evidence.version, fingerprint, ...(input.evidenceSourceType === 'git' ? [input.operationId] : [])])), projectId: evidence.projectId,
         sourceType: input.evidenceSourceType ?? (input.sourceKind === 'managed-artifact' ? 'other' : 'file'),
         sourceId: evidence.sourceId, connectionId: evidence.connectionId, authority: evidence.authority,
         fingerprint, locator: input.target, granularity: input.sourceKind === 'managed-artifact' ? 'summary' : 'excerpt', snapshot,
         sourceVersion: evidence.version, startCursor: evidence.startCursor, endCursor: evidence.endCursor, scanned: evidence.scanned,
+        ...(input.evidenceSourceType === 'git' ? {settleCursorOnSuccess: true} : {}),
+        ...(sessionTitle ? {sessionName: sessionTitle} : {}),
     }, evidence.startCursor, evidence.endCursor, input.operationId);
 }
 

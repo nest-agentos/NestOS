@@ -16,6 +16,7 @@ export interface TwinScannerExecutionPort extends TwinExtractionPort {
 interface Options {
     kernel: Kernel; repository: SessionRepository;
     ready(): {commands: ICommandBus; calls: IndependentCallService};
+    sessionTitle?(job: TwinAnalysisJob): Promise<string | undefined>;
     exchanges?(job: TwinAnalysisJob): Promise<number>;
     bind(job: TwinAnalysisJob, sessionId: string): Promise<void>;
 }
@@ -78,9 +79,10 @@ export class PublishedScannerExecutor implements TwinScannerExecutionPort {
     private async prepare(job: TwinAnalysisJob, text: string, lifecycle?: TwinExtractionLifecycle) {
         const {repository, bind} = this.options, calls = this.options.ready().calls;
         const executor = job.executor!;
-        await repository.ensureSession(job.sessionId, 'Scanner execution');
+        const sessionTitle = await this.options.sessionTitle?.(job);
+        await repository.ensureSession(job.sessionId, sessionTitle ?? 'Scanner execution');
         if (lifecycle) requireActive(lifecycle.active);
-        const request: IndependentCallInput = {title: 'Scanner result', request: {
+        const request: IndependentCallInput = {title: sessionTitle ?? 'Scanner result', request: {
             expectedSessionId: job.sessionId, expectedBranch: 'main', expectedTarget: executor.target,
             target: {kind: executor.target.kind, id: executor.target.id, version: executor.target.version}, source: {kind: 'composer', text, attachments: [], values: executor.values ?? {}},
             submission: {id: 'scan', source: {kind: 'conversation', ownerId: job.sessionId, id: 'scan'}},

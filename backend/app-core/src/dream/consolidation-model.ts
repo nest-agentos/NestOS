@@ -11,6 +11,7 @@ import {buildConsolidationPrompt, parseConsolidationProposals} from '@nestos/dre
 interface Options {
     fs: IFileSystem; path: string; target: TargetRef; repository: Pick<SessionRepository, 'ensureSession'>;
     calls: Pick<IndependentCallService, 'prepareTaskCall' | 'submitPreparedTaskCall' | 'inspectTaskCallSubmission'>;
+    sessionName?: string;
     kernel: Pick<Kernel, 'attachTask'>;
     bindSession(sessionId: string, scopes: readonly string[]): Promise<void>;
     authorize(scopes: readonly string[]): Promise<void>;
@@ -26,11 +27,11 @@ export class PublishedConsolidationModel implements ConsolidationModel {
     async run(input: Parameters<ConsolidationModel['run']>[0]): Promise<ProposalDraft[]> {
         const started = Date.now();
         const text = buildConsolidationPrompt(input);
-        const sessionId = await this.session(input.operationId, sha256HexSync(JSON.stringify([this.options.target, text])));
-        const request = this.request(input.operationId, sessionId, text);
+        const {sessionId, title} = await this.session(input.operationId, sha256HexSync(JSON.stringify([this.options.target, text])));
+        const request = this.request(input.operationId, sessionId, title, text);
         await this.options.authorize(input.requiredScopes);
         await this.options.bindSession(sessionId, input.requiredScopes);
-        await this.options.repository.ensureSession(sessionId, 'Dream consolidation');
+        await this.options.repository.ensureSession(sessionId, title);
         log.info('dream.consolidation.model', {operationId: input.operationId, stage: 'admission', result: 'started', durationMs: Date.now() - started});
         let admission = await this.options.calls.inspectTaskCallSubmission(request);
         if (!admission) {
@@ -56,23 +57,24 @@ export class PublishedConsolidationModel implements ConsolidationModel {
         return parseOutput(scannerOutput(result.exit.output));
     }
 
-    private async session(operationId: string, fingerprint: string): Promise<string> {
+    private async session(operationId: string, fingerprint: string) {
         return this.options.fs.meta.seq!.transaction!(async tx => {
             const key = `consolidation-call:${JSON.stringify(operationId)}`, raw = await tx.getEntry(this.options.path, key);
             if (raw) {
-                const saved = JSON.parse(raw) as {fingerprint: string; sessionId: string};
+                const saved = JSON.parse(raw) as {fingerprint: string; sessionId: string; title?: string};
                 if (saved.fingerprint !== fingerprint || !saved.sessionId) throw new Error('DREAM_OPERATION_CONFLICT');
-                return saved.sessionId;
+                return {sessionId: saved.sessionId, title: saved.title ?? 'Dream consolidation'};
             }
             const sessionId = randomUUID();
-            await tx.setEntry(this.options.path, key, JSON.stringify({fingerprint, sessionId}));
-            return sessionId;
+            const title = this.options.sessionName ?? 'Dream consolidation';
+            await tx.setEntry(this.options.path, key, JSON.stringify({fingerprint, sessionId, title}));
+            return {sessionId, title};
         });
     }
 
-    private request(operationId: string, sessionId: string, text: string): IndependentCallInput {
+    private request(operationId: string, sessionId: string, title: string, text: string): IndependentCallInput {
         const target = this.options.target;
-        return {title: 'Dream consolidation', request: {expectedSessionId: sessionId, expectedBranch: 'main', expectedTarget: target,
+        return {title, request: {expectedSessionId: sessionId, expectedBranch: 'main', expectedTarget: target,
             target: {kind: target.kind, id: target.id, version: target.version}, source: {kind: 'composer', text, attachments: [], values: {}},
             submission: {id: operationId, source: {kind: 'conversation', ownerId: sessionId, id: operationId}}}};
     }

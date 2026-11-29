@@ -648,8 +648,8 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
                 remote: dreamRemote, commands: commandBus, calls: independentCalls, hostKind: options.ownerKind ?? 'tauri', hotLoadTokenLimit: options.dreamHotLoadTokenLimit,
                 authorizeOwner: authorizeDreamOwner,
                 ...(dreamProvider ? {
-                    readCommits: (source, cursor) => readDreamGitHistory(dreamRemote, dreamProvider, source, {
-                        chronological: true, includeBody: true, ...(cursor ? {sinceCommit: cursor} : {}),
+                    readCommits: (source, cursor, context) => readDreamGitHistory(dreamRemote, dreamProvider, source, {
+                        chronological: true, includeBody: true, cursor, ...context,
                     }),
                     listGitRepositories: (projectId, connectionId) => listDreamGitRepositories(dreamRemote, dreamProvider, projectId, connectionId),
                 } : {}),

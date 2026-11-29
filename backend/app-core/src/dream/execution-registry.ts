@@ -5,6 +5,7 @@ import type {SourceAuthority} from '@nestos/dream';
 export interface DreamExecutionBinding {
     ownerProjectId: string; dreamId: string; sourceId: string; configRevision: number; authority: SourceAuthority;
     adoptionPlanRevision?: string;
+    sessionTitle?: string;
     consolidationScopes?: string[];
     retryPlan?: {sourceId: string; planId: string; revision: string};
 }
@@ -61,6 +62,7 @@ export class DreamExecutionRegistry {
 function validate(binding: DreamExecutionBinding): DreamExecutionBinding {
     if (!binding || !validId(binding.ownerProjectId) || !validId(binding.dreamId) || !validId(binding.sourceId)
         || !Number.isSafeInteger(binding.configRevision) || binding.configRevision < 1 || !binding.authority
+        || binding.sessionTitle !== undefined && (typeof binding.sessionTitle !== 'string' || !binding.sessionTitle || binding.sessionTitle.length > 2048)
         || binding.adoptionPlanRevision !== undefined && (typeof binding.adoptionPlanRevision !== 'string' || !binding.adoptionPlanRevision || binding.adoptionPlanRevision.length > 256)
         || binding.retryPlan !== undefined && (!validId(binding.retryPlan.sourceId) || !validId(binding.retryPlan.planId)
             || typeof binding.retryPlan.revision !== 'string' || !binding.retryPlan.revision || binding.retryPlan.revision.length > 256)
@@ -74,6 +76,7 @@ function validate(binding: DreamExecutionBinding): DreamExecutionBinding {
     return {ownerProjectId: binding.ownerProjectId, dreamId: binding.dreamId, sourceId: binding.sourceId, configRevision: binding.configRevision,
         authority: {principalId: a.principalId, revision: a.revision, projectRevision: a.projectRevision, serverId: a.serverId, serverProjectId: a.serverProjectId},
         ...(binding.adoptionPlanRevision ? {adoptionPlanRevision: binding.adoptionPlanRevision} : {}),
+        ...(binding.sessionTitle ? {sessionTitle: binding.sessionTitle} : {}),
         ...(binding.retryPlan ? {retryPlan: {sourceId: binding.retryPlan.sourceId, planId: binding.retryPlan.planId, revision: binding.retryPlan.revision}} : {}),
         ...(binding.consolidationScopes ? {consolidationScopes: [...binding.consolidationScopes]} : {})};
 }

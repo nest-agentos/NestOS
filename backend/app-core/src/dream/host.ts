@@ -5,15 +5,16 @@ import type {SessionRepository, IndependentCallService} from '@nestos/llm-sessio
 import {SessionCommand, type ICommandBus, type RootTargetCatalog} from '@nestos/llm-session/contracts';
 import type {DreamDecisionAdoptionRequest, ProjectService} from '@nestos/app-contracts/services';
 import type {TwinScannerExecutor} from '@nestos/app-contracts';
-import {analyzeSourceRemoval, buildObservePrompt, parseObservations, sameAuthority, scanSources, searchMemoryTopics, type DreamSourceTombstone} from '@nestos/dream';
+import {analyzeSourceRemoval, buildObservePrompt, parseObservations, sameAuthority, scanSources, searchMemoryTopics, type DreamSourceTombstone, type DreamSource, type SourcePort, type SourceScanResult} from '@nestos/dream';
 import type {DreamHarnessSelection, DreamHarnessStage} from '@nestos/app-contracts/settings';
-import {DreamHarnessConsolidationModel, extractJsonBlock, resolveDreamHarness, runDreamHarnessPrompt, type DreamScanTrigger} from './harness-runner';
+import {DreamHarnessConsolidationModel, extractJsonBlock, formatDreamSessionName, resolveDreamHarness, runDreamHarnessPrompt, type DreamScanTrigger} from './harness-runner';
 import type {ProjectRemoteMountService} from '../projects/remote-mounts';
 import {createNativeDigitalTwin} from '../digital-twin/native-service';
 import {PublishedScannerExecutor} from '../digital-twin/scanner-executor';
 import {NestosTwinSourceReader} from '../digital-twin/source-reader';
 import type {DigitalTwinService} from '../digital-twin/service';
-import {DreamConfigStore, validateDreamConfig, type DreamConfig} from './config-store';
+import {DreamConfigStore, validateDreamConfig, type DreamConfig, type DreamConfigRecord, type DreamDecisionSourceConfig, type DreamTaskSourceConfig,
+    type DreamKanbanBoardSourceConfig, type DreamSessionSourceConfig, type DreamChangeSourceConfig} from './config-store';
 import {DreamEvidenceStore, type DreamReview} from './evidence-store';
 import {PublishedConsolidationModel} from './consolidation-model';
 import {DreamExecutionRegistry} from './execution-registry';
@@ -37,7 +38,7 @@ import {decisionSourcePort} from './decision-source';
 import {taskSourcePort} from './task-source';
 import {kanbanBoardSourcePort} from './kanban-board-source';
 import {sessionSourcePort} from './session-source';
-import {changeSourcePort, type ChangeSnapshot, type DreamChangeSource} from './change-source';
+import {changeSourcePort, type DreamGitReadContext, type DreamReadCommits, type DreamChangeSource} from './change-source';
 import {computePeriodWindow, dueSummaryPeriods, executeDreamPeriodSummary} from './period-summary';
 import type {KanbanAutomationJournal} from '@nestos/kanban/integration';
 import type {KanbanService} from '@nestos/kanban/contracts';
@@ -49,11 +50,24 @@ interface Options {
         getConnections(): Promise<Array<{id: string; name: string; enabled: boolean}>>};
     projects: ProjectService; remote: ProjectRemoteMountService; commands: ICommandBus; calls: IndependentCallService;
     authorizeOwner(owner: string): Promise<void>; hostKind: string; hotLoadTokenLimit?: number;
-    readCommits?(source: DreamChangeSource, cursor?: string | null): Promise<ChangeSnapshot>;
+    readCommits?: DreamReadCommits;
     listGitRepositories?(projectId: string, connectionId: string): Promise<Array<{path: string; name: string}>>;
     readHarnessDefault?(stage: DreamHarnessStage): Promise<DreamHarnessSelection | undefined>;
 }
 interface Entry {twin: DigitalTwinService; fs: IFileSystem; disposeView(): Promise<void>}
+type DreamSummarySource = DreamDecisionSourceConfig | DreamTaskSourceConfig | DreamKanbanBoardSourceConfig
+    | DreamSessionSourceConfig | DreamChangeSourceConfig;
+type ObservationSnapshot = Extract<SourceScanResult<string>, {status: 'ok'}>;
+interface ObservationRun {
+    input: ConfiguredDreamRequest;
+    config: DreamConfigRecord;
+    type: 'git' | 'change' | 'session' | 'other';
+    kind: Parameters<typeof buildObservePrompt>[0]['kind'];
+    source: DreamSource;
+    port: SourcePort<string>;
+    repository(): string | undefined;
+    requestHash: string;
+}
 type DreamBatchResult = {sourceId: string; operationId: string; status: 'settled' | 'failed'; code?: string};
 export interface DreamRecomputePlan {owner: string; dream: string; project: string; configRevision: number; activeVersion: string | null;
     sources: Array<{sourceId: string; operationId: string}>; id: string}
@@ -344,13 +358,14 @@ export class DreamHost {
         await this.options.authorizeOwner(owner);
         return this.evidence.deleteHistoryBatch(owner, dream, operationIds);
     }
-    async runPeriodSummary(owner: string, dream: string, operationId: string, period: 'weekly' | 'monthly', trigger: DreamScanTrigger = 'manual') {
+    async runPeriodSummary(owner: string, dream: string, operationId: string, period: 'weekly' | 'monthly', trigger: DreamScanTrigger = 'manual', processedAt?: number) {
         if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(operationId)) throw new Error('DREAM_INVALID_OPERATION');
         await this.options.authorizeOwner(owner);
         const config = await this.configs.read(owner, dream);
         if (!config?.config.enabled) throw new Error('DREAM_SOURCE_NOT_CONFIGURED');
         return executeDreamPeriodSummary({
-            owner, dream, operationId, period, trigger, config,
+            owner, dream, operationId, period, trigger, config, projectName: await this.dreamProjectName(owner),
+            ...(processedAt !== undefined ? {now: new Date(processedAt)} : {}),
             evidence: this.evidence, remote: this.options.remote,
             readRun: runOpId => this.readRun(owner, dream, runOpId),
             readHarnessDefault: this.options.readHarnessDefault,
@@ -423,8 +438,8 @@ export class DreamHost {
         if (this.options.remote.list(source.projectId).some(mount => mount.at !== '/')) throw new Error('DREAM_CHANGE_MOUNT_UNSUPPORTED');
         return this.sourceAuthorization.authorizeDreamSource(source.projectId, source.connectionId, 'fileRead');
     }
-    private changePort(source: import('./config-store').DreamChangeSourceConfig) {
-        return changeSourcePort(source, this.options.projects, value => this.authorizeChange(value), this.options.readCommits);
+    private changePort(source: import('./config-store').DreamChangeSourceConfig, context?: DreamGitReadContext) {
+        return changeSourcePort(source, this.options.projects, value => this.authorizeChange(value), this.options.readCommits, context);
     }
     private sessionPort(source: import('./config-store').DreamSessionSourceConfig) {
         const reader = new NestosTwinSourceReader(this.options.fs, this.options.repository, this.options.projects);
@@ -1206,9 +1221,14 @@ export class DreamHost {
         else if (config?.config.adoptions?.some(source => source.id === input.sourceId)) await this.runAdoption(input, entry, config);
         else await runConfiguredDreamFile(input, {configs: this.configs, evidence: this.evidence, registry: this.registry,
             twin: entry.twin, kernel: this.options.kernel, remote: this.sourceAuthorization,
+            observationTitle: (projectId, record) => this.observationSessionName(input, record, projectId, false),
             reader: new NestosTwinSourceReader(entry.fs, this.options.repository, this.options.projects), authorizeOwner: this.options.authorizeOwner});
     }
 
+    private async dreamProjectName(projectId: string): Promise<string> {
+        const project = await this.options.projects.get(projectId);
+        return project.displayName ?? project.name;
+    }
     private async consolidateRun(input: ConfiguredDreamRequest, config: import('./config-store').DreamConfigRecord,
         consolidateHarness?: DreamHarnessSelection): Promise<void> {
         const {ownerProjectId: owner, dreamId: dream, sourceId} = input;
@@ -1221,9 +1241,12 @@ export class DreamHost {
         const watermark = await this.evidence.watermark(owner, dream, sourceId);
         if (!watermark) throw new Error('DREAM_SOURCE_NOT_CONFIGURED');
         const authorize = (scopes: readonly string[]) => this.authorizeConsolidationScopes(owner, dream, config.revision, scopes);
+        const sessionName = formatDreamSessionName(await this.dreamProjectName(evidence.projectId), 'consolidate',
+            input.processedAt ?? await this.evidence.runProcessingAt(owner, dream, input.operationId) ?? Date.now(),
+            config.config.schedule?.timeZone);
         const model = consolidateHarness
-            ? new DreamHarnessConsolidationModel(this.options.remote, evidence.projectId, consolidateHarness)
-            : new PublishedConsolidationModel({fs: this.options.fs, path: this.evidence.consolidationPath(owner, dream),
+            ? new DreamHarnessConsolidationModel(this.options.remote, evidence.projectId, consolidateHarness, sessionName)
+            : new PublishedConsolidationModel({fs: this.options.fs, path: this.evidence.consolidationPath(owner, dream), sessionName,
                 target: config.config.consolidation!.target, repository: this.options.repository, calls: this.options.calls, kernel: this.options.kernel,
                 authorize, bindSession: (sessionId, scopes) => this.registry.bind(sessionId, {ownerProjectId: owner, dreamId: dream,
                     sourceId, configRevision: config.revision, authority: watermark.authority, consolidationScopes: [...scopes]})});
@@ -1394,7 +1417,7 @@ export class DreamHost {
             scopes => this.authorizeConsolidationScopes(owner, dream, config.revision, scopes));
     }
     private async runSummary(input: ConfiguredDreamRequest, entry: Entry, config: import('./config-store').DreamConfigRecord,
-        selected: import('./config-store').DreamDecisionSourceConfig | import('./config-store').DreamTaskSourceConfig | import('./config-store').DreamKanbanBoardSourceConfig | import('./config-store').DreamSessionSourceConfig | import('./config-store').DreamChangeSourceConfig,
+        selected: DreamSummarySource,
         trigger: DreamScanTrigger = 'manual') {
         if (!config.config.enabled || !selected) throw new Error('DREAM_SOURCE_NOT_CONFIGURED');
         let executor: TwinScannerExecutor;
@@ -1425,7 +1448,12 @@ export class DreamHost {
         const plan = await entry.twin.ensureBoundScanner({sourceId: ids.twinSourceId, planId: ids.planId,
             spec: {kind: 'managed-artifact', target: selected.id, label: ''}, executor,
             name: 'Dream', kinds: ['fact'], maxOutputTokens, runTokenLimit});
-        const sourcePort = 'recordId' in selected ? this.decisionPort(selected) : 'itemId' in selected ? this.taskPort(selected) : 'boardId' in selected ? this.kanbanBoardPort(selected) : 'directory' in selected ? this.changePort(selected) : this.sessionPort(selected);
+        const git = 'commits' in selected && selected.commits === true;
+        let repository: string | undefined;
+        const sourcePort = 'recordId' in selected ? this.decisionPort(selected) : 'itemId' in selected ? this.taskPort(selected)
+            : 'boardId' in selected ? this.kanbanBoardPort(selected) : 'directory' in selected
+                ? this.changePort(selected, {operationId: input.operationId, onRepository: name => {repository = name;}})
+                : this.sessionPort(selected);
         const port = {...sourcePort, target: (source: import('@nestos/dream').DreamSource) => {
             if (source.id !== selected.id) throw new Error('DREAM_SOURCE_BINDING_CHANGED'); return selected.id;
         }};
@@ -1439,63 +1467,157 @@ export class DreamHost {
                 || evidence.locator !== port.target(base)) throw new Error('DREAM_SOURCE_BINDING_CHANGED');
             return port.authorize(base);
         });
-        const latest = !previous && !captured ? await this.latestCapturedForSource(input, base, port) : null;
+        const latest = !git && !previous && !captured ? await this.latestCapturedForSource(input, base, port) : null;
         const source = {...base, cursor: outcome?.status === 'ok' ? outcome.evidence.startCursor
             : captured?.startCursor !== undefined ? captured.startCursor : latest?.endCursor !== undefined ? latest.endCursor : watermark?.cursor ?? null};
-        return runDreamTwinFileScan({...input, planId: plan.planId, planRevision: plan.planRevision, twinSourceId: plan.sourceId,
+        const {processedAt: _processedAt, ...scanRequest} = input;
+        return runDreamTwinFileScan({...scanRequest, planId: plan.planId, planRevision: plan.planRevision, twinSourceId: plan.sourceId,
             target: selected.id, sourceKind: 'managed-artifact', evidenceSourceType: 'directory' in selected ? (selected.commits ? 'git' : 'change') : 'sessionId' in selected ? 'session' : 'other',
             source, configRevision: config.revision}, entry.twin, port,
             this.evidence, this.options.kernel, () => this.options.authorizeOwner(input.ownerProjectId),
-            (runId, proof, retryPlan) => this.registry.bindRun(runId, {ownerProjectId: input.ownerProjectId, dreamId: input.dreamId,
-                sourceId: input.sourceId, configRevision: config.revision, authority: proof, adoptionPlanRevision: plan.planRevision, ...(retryPlan ? {retryPlan} : {})}));
+            (runId, proof, retryPlan, sessionTitle) => this.registry.bindRun(runId, {ownerProjectId: input.ownerProjectId, dreamId: input.dreamId,
+                sourceId: input.sourceId, configRevision: config.revision, authority: proof, adoptionPlanRevision: plan.planRevision,
+                ...(retryPlan ? {retryPlan} : {}), ...(sessionTitle ? {sessionTitle} : {})}),
+            {processedAt: input.processedAt, resolveSessionTitle: () => this.observationSessionName(input, config, selected.projectId, git, repository)});
+    }
+    private async observationSessionName(input: ConfiguredDreamRequest, config: import('./config-store').DreamConfigRecord,
+        projectId: string, git: boolean, repository?: string) {
+        const at = input.processedAt ?? await this.evidence.runProcessingAt(input.ownerProjectId, input.dreamId, input.operationId) ?? Date.now();
+        return formatDreamSessionName(await this.dreamProjectName(projectId), git ? 'gitlog' : 'observe', at,
+            config.config.schedule?.timeZone, git ? repository : undefined);
     }
     private async runObserveWithHarness(input: ConfiguredDreamRequest, config: import('./config-store').DreamConfigRecord,
-        selected: import('./config-store').DreamDecisionSourceConfig | import('./config-store').DreamTaskSourceConfig | import('./config-store').DreamKanbanBoardSourceConfig | import('./config-store').DreamSessionSourceConfig | import('./config-store').DreamChangeSourceConfig,
+        selected: DreamSummarySource,
         harness: DreamHarnessSelection, trigger: DreamScanTrigger = 'manual'): Promise<void> {
-        const sourcePort = 'recordId' in selected ? this.decisionPort(selected) : 'itemId' in selected ? this.taskPort(selected) : 'boardId' in selected ? this.kanbanBoardPort(selected) : 'directory' in selected ? this.changePort(selected) : this.sessionPort(selected);
+        const {ownerProjectId: owner, dreamId: dream, operationId} = input;
+        const requestHash = sha256HexSync(JSON.stringify([owner, dream, input.sourceId, config.revision, harness]));
+        const existing = await this.evidence.run(owner, dream, operationId);
+        if (existing) {
+            if (existing.requestHash !== requestHash) throw new Error('DREAM_OPERATION_CONFLICT');
+            return;
+        }
+        const run = await this.observationRun(input, config, selected, requestHash);
+        await this.evidence.prepare(owner, dream, operationId, requestHash, input.sourceId, input.processedAt);
+        await this.processObservation(run, harness, trigger);
+    }
+
+    private async observationRun(input: ConfiguredDreamRequest, config: DreamConfigRecord, selected: DreamSummarySource,
+        requestHash: string): Promise<ObservationRun> {
+        const git = 'commits' in selected && selected.commits === true;
+        let repository: string | undefined;
+        const port = 'recordId' in selected ? this.decisionPort(selected) : 'itemId' in selected ? this.taskPort(selected)
+            : 'boardId' in selected ? this.kanbanBoardPort(selected) : 'directory' in selected
+                ? this.changePort(selected, {operationId: input.operationId, onRepository: name => {repository = name;}})
+                : this.sessionPort(selected);
         const watermark = await this.evidence.watermark(input.ownerProjectId, input.dreamId, input.sourceId);
-        const base = {id: selected.id, projectId: selected.projectId, connectionId: selected.connectionId, cursor: watermark?.cursor ?? null};
-        const requestHash = sha256HexSync(JSON.stringify([input.ownerProjectId, input.dreamId, input.sourceId, config.revision, harness]));
-        await this.evidence.prepare(input.ownerProjectId, input.dreamId, input.operationId, requestHash, input.sourceId);
+        const source = {id: selected.id, projectId: selected.projectId, connectionId: selected.connectionId, cursor: watermark?.cursor ?? null};
+        const type = 'directory' in selected ? (git ? 'git' : 'change') : 'sessionId' in selected ? 'session' : 'other';
+        const kind = git ? 'git-commits' : type === 'session' ? 'session-rounds' : 'boardId' in selected ? 'kanban-activity' : 'files-diff';
+        return {input, config, type, kind, source, requestHash, repository: () => repository, port: {...port, authorize: async value => {
+            const authority = await port.authorize(value);
+            if (watermark && (watermark.projectId !== source.projectId || watermark.connectionId !== source.connectionId
+                || !sameAuthority(watermark.authority, authority))) throw new Error('DREAM_AUTHORIZATION_CHANGED');
+            return authority;
+        }}};
+    }
+
+    private async processObservation(run: ObservationRun, harness: DreamHarnessSelection, trigger: DreamScanTrigger): Promise<void> {
+        const started = Date.now(), {ownerProjectId: owner, dreamId: dream, operationId} = run.input;
+        let stage = 'snapshot';
         try {
-            const results = await scanSources([base], 1, sourcePort);
-            const first = results[0];
-            if (!first || first.status !== 'ok') {
-                await this.evidence.fail(input.ownerProjectId, input.dreamId, input.operationId, first && 'code' in first ? `DREAM_${first.code}` : 'DREAM_SCAN_FAILED');
-                throw new Error(first && 'code' in first ? `DREAM_${first.code}` : 'DREAM_SCAN_FAILED');
-            }
+            const saved = await this.restoreObservation(run);
+            const first = saved ? restoreGitObservation(saved) : await this.readObservationSource(run.source, run.port);
             if (!first.items.length) {
-                await this.evidence.settle(input.ownerProjectId, input.dreamId, input.operationId, results, [], undefined, requestHash, config.revision);
-                return;
+                await this.evidence.settle(owner, dream, operationId, [first], [], undefined, run.requestHash, run.config.revision);
+            } else {
+                stage = 'capture';
+                const material = first.items.join('\n\n'), git = run.type === 'git';
+                const title = saved?.sessionName ?? await this.observationSessionName(run.input, run.config, run.source.projectId, git, run.repository());
+                if (!saved) await this.captureObservation(run, first, material, title);
+                stage = 'execute';
+                const reply = await this.executeObservation(run, first, material, title, harness, trigger);
+                stage = 'settle';
+                await this.settleObservation(run, first, material, reply);
             }
-            const material = first.items.join('\n\n');
-            const sourceType = 'directory' in selected ? (selected.commits ? 'git' : 'change') : 'sessionId' in selected ? 'session' : 'other';
-            await this.evidence.captureEvidence(input.ownerProjectId, input.dreamId, {
-                id: 'ev-' + sha256HexSync(JSON.stringify([input.operationId, selected.id])),
-                projectId: selected.projectId, sourceType, sourceId: selected.id, connectionId: selected.connectionId,
-                authority: first.evidence.authority, fingerprint: sha256HexSync(material), locator: selected.id,
-                granularity: sourceType, snapshot: material, sourceVersion: first.evidence.version,
-                startCursor: first.evidence.startCursor, endCursor: first.evidence.endCursor, scanned: first.evidence.scanned,
-            }, first.evidence.startCursor, first.evidence.endCursor, input.operationId);
-            const observeKind = sourceType === 'git' ? 'git-commits' : sourceType === 'session' ? 'session-rounds' : 'boardId' in selected ? 'kanban-activity' : 'files-diff';
-            const prompt = buildObservePrompt({kind: observeKind, projectName: config.config.name, material, focus: config.config.consolidation?.focus});
-            const reply = await runDreamHarnessPrompt(this.options.remote, selected.projectId, harness, prompt, {operationId: input.operationId, stage: 'observe', trigger});
-            const observations = parseObservations(extractJsonBlock(reply.text), material);
-            const findings = observations.map((obs, index) => ({
-                id: 'obs-' + sha256HexSync(JSON.stringify([input.operationId, index, obs.content])).slice(0, 24),
-                sourceId: selected.id,
-                kind: (obs.kind === 'suggestion' ? 'suggestion' : obs.kind === 'open_question' ? 'inference' : 'fact') as 'fact' | 'inference' | 'suggestion',
-                content: obs.content, quote: obs.quote,
-                ...(obs.eventTime ? {eventTime: obs.eventTime} : {}),
-                recordedAt: Date.now(),
-            }));
-            const execution = {scanRunId: 'harness-' + input.operationId.slice(0, 32), sessionId: reply.sessionId, taskId: reply.turnId || 'turn-1'};
-            await this.evidence.settle(input.ownerProjectId, input.dreamId, input.operationId, results, findings, execution, requestHash, config.revision, reply.usage);
+            log.info('dream.observe', {operationId, stage, result: 'success', durationMs: Date.now() - started});
         } catch (error) {
             const code = error instanceof Error && /^DREAM_[A-Z_]+$/.test(error.message) ? error.message : 'DREAM_SCAN_FAILED';
-            await this.evidence.fail(input.ownerProjectId, input.dreamId, input.operationId, code).catch(() => {});
+            await this.evidence.fail(owner, dream, operationId, code).catch(() => {
+                log.warn('dream.observe', {operationId, stage: 'failure-record', result: 'failure',
+                    code: 'DREAM_HISTORY_WRITE_FAILED', durationMs: Date.now() - started});
+            });
+            log.warn('dream.observe', {operationId, stage, result: 'failure', code, durationMs: Date.now() - started});
+            throw new Error(code);
+        }
+    }
+
+    private async restoreObservation(run: ObservationRun) {
+        if (run.type !== 'git') return null;
+        const {ownerProjectId, dreamId, operationId} = run.input;
+        const {source, port} = run;
+        return this.evidence.readCapturedOperation(ownerProjectId, dreamId, operationId, async captured => {
+            if (!captured.settleCursorOnSuccess || captured.sourceId !== source.id || captured.projectId !== source.projectId
+                || captured.connectionId !== source.connectionId || captured.startCursor !== source.cursor)
+                throw new Error('DREAM_CAPTURE_CONFLICT');
+            return port.authorize(source);
+        });
+    }
+
+    private async captureObservation(run: ObservationRun, first: ObservationSnapshot, material: string, title: string) {
+        const {ownerProjectId, dreamId, operationId} = run.input;
+        const {id, projectId, connectionId} = run.source;
+        const {authority, startCursor, endCursor, version, scanned} = first.evidence;
+        await this.evidence.captureEvidence(ownerProjectId, dreamId, {
+            id: 'ev-' + sha256HexSync(JSON.stringify([operationId, id])), projectId, sourceType: run.type,
+            sourceId: id, connectionId, authority, fingerprint: sha256HexSync(material), locator: id,
+            granularity: run.type, snapshot: material, sourceVersion: version, startCursor, endCursor, scanned,
+            ...(run.type === 'git' ? {settleCursorOnSuccess: true, sessionName: title} : {}),
+        }, startCursor, endCursor, operationId);
+    }
+
+    private async executeObservation(run: ObservationRun, first: ObservationSnapshot, material: string, title: string,
+        harness: DreamHarnessSelection, trigger: DreamScanTrigger) {
+        const {ownerProjectId, dreamId, operationId, sourceId} = run.input, git = run.type === 'git';
+        const prompt = buildObservePrompt({kind: run.kind, projectName: run.config.config.name, material, focus: run.config.config.consolidation?.focus});
+        await this.evidence.checkConfig(ownerProjectId, dreamId, run.config.revision);
+        if (!sameAuthority(first.evidence.authority, await run.port.authorize(run.source))) throw new Error('DREAM_AUTHORIZATION_CHANGED');
+        if (git) await this.evidence.claimExternalDispatch(ownerProjectId, dreamId, operationId, sourceId);
+        try {
+            return await runDreamHarnessPrompt(this.options.remote, run.source.projectId, harness, prompt,
+                {operationId, stage: 'observe', trigger, sessionName: title});
+        } catch (error) {
+            if (git && error instanceof Error && error.message === 'DREAM_HARNESS_TURN_FAILED') {
+                try {await this.evidence.releaseExternalDispatch(ownerProjectId, dreamId, operationId);}
+                catch {throw new Error('DREAM_HARNESS_EXECUTION_UNKNOWN');}
+            }
             throw error;
         }
+    }
+
+    private async settleObservation(run: ObservationRun, first: ObservationSnapshot, material: string,
+        reply: Awaited<ReturnType<typeof runDreamHarnessPrompt>>) {
+        const {ownerProjectId, dreamId, operationId} = run.input;
+        const observations = parseObservations(extractJsonBlock(reply.text), material);
+        const findings = observations.map((obs, index) => ({
+            id: 'obs-' + sha256HexSync(JSON.stringify([operationId, index, obs.content])).slice(0, 24),
+            sourceId: run.source.id,
+            kind: (obs.kind === 'suggestion' ? 'suggestion' : obs.kind === 'open_question' ? 'inference' : 'fact') as 'fact' | 'inference' | 'suggestion',
+            content: obs.content, quote: obs.quote,
+            ...(obs.eventTime ? {eventTime: obs.eventTime} : {}),
+            recordedAt: Date.now(),
+        }));
+        const execution = {scanRunId: 'harness-' + operationId.slice(0, 32), sessionId: reply.sessionId, taskId: reply.turnId || 'turn-1'};
+        if (!sameAuthority(first.evidence.authority, await run.port.authorize(run.source))) throw new Error('DREAM_AUTHORIZATION_CHANGED');
+        await this.evidence.settle(ownerProjectId, dreamId, operationId, [first], findings, execution, run.requestHash, run.config.revision, reply.usage);
+    }
+
+    private async readObservationSource(base: DreamSource, port: SourcePort<string>) {
+        let readError: unknown;
+        const [first] = await scanSources([base], 1, {...port, read: async (...args) => {
+            try {return await port.read(...args);} catch (error) {readError = error; throw error;}
+        }});
+        if (first?.status !== 'ok') throw readError ?? new Error(first ? `DREAM_${first.code}` : 'DREAM_SCAN_FAILED');
+        return first;
     }
 
     private async runAdoption(input: ConfiguredDreamRequest, entry: Entry, config: import('./config-store').DreamConfigRecord) {
@@ -1529,11 +1651,14 @@ export class DreamHost {
         const latest = !previous && !captured ? await this.latestCapturedForSource(input, base, port) : null;
         const source = {...base, cursor: outcome?.status === 'ok' ? outcome.evidence.startCursor
             : captured?.startCursor !== undefined ? captured.startCursor : latest?.endCursor !== undefined ? latest.endCursor : watermark?.cursor ?? null};
-        return runDreamTwinFileScan({...input, planId: plan.planId, planRevision: plan.planRevision, twinSourceId: plan.sourceId,
+        const {processedAt: _processedAt, ...scanRequest} = input;
+        return runDreamTwinFileScan({...scanRequest, planId: plan.planId, planRevision: plan.planRevision, twinSourceId: plan.sourceId,
             target: input.sourceId, sourceKind: 'managed-artifact', source, configRevision: config.revision}, entry.twin, port,
             this.evidence, this.options.kernel, () => this.options.authorizeOwner(input.ownerProjectId),
-            (runId, proof, retryPlan) => this.registry.bindRun(runId, {ownerProjectId: input.ownerProjectId, dreamId: input.dreamId,
-                sourceId: input.sourceId, configRevision: config.revision, authority: proof, adoptionPlanRevision: plan.planRevision, ...(retryPlan ? {retryPlan} : {})}));
+            (runId, proof, retryPlan, sessionTitle) => this.registry.bindRun(runId, {ownerProjectId: input.ownerProjectId, dreamId: input.dreamId,
+                sourceId: input.sourceId, configRevision: config.revision, authority: proof, adoptionPlanRevision: plan.planRevision,
+                ...(retryPlan ? {retryPlan} : {}), ...(sessionTitle ? {sessionTitle} : {})}),
+            {processedAt: input.processedAt, resolveSessionTitle: () => this.observationSessionName(input, config, base.projectId, false)});
     }
     private async latestCapturedForSource(input: ConfiguredDreamRequest, source: import('@nestos/dream').DreamSource,
         port: import('./project-file-source').DreamProjectFilePort) {
@@ -1545,7 +1670,7 @@ export class DreamHost {
             return port.authorize(source);
         });
     }
-    async runAll(owner: string, dream: string, operationId: string, configRevision: number, sourceIds?: string[], trigger: DreamScanTrigger = 'manual') {
+    async runAll(owner: string, dream: string, operationId: string, configRevision: number, sourceIds?: string[], trigger: DreamScanTrigger = 'manual', processedAt?: number) {
         const started = Date.now();
         if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(operationId)) throw new Error('DREAM_INVALID_OPERATION');
         await this.options.authorizeOwner(owner);
@@ -1557,10 +1682,10 @@ export class DreamHost {
         await this.configs.reserveBatch(owner, dream, operationId, configRevision, sourceIds === undefined ? undefined : selected);
         const gaps = current.config.consolidation ? await this.retryBatchGaps(owner, dream, operationId, current, selected) : [];
         const results: DreamBatchResult[] = [];
-        for (const sourceId of selected) results.push(await this.runBatchSource(owner, dream, operationId, configRevision, sourceId, trigger));
+        for (const sourceId of selected) results.push(await this.runBatchSource(owner, dream, operationId, configRevision, sourceId, trigger, processedAt));
         if (current.config.consolidation) await this.consolidateBatch(owner, dream, operationId, current, [...gaps, ...results]);
         if (trigger === 'auto' && current.config.periodSummaries) {
-            const now = new Date();
+            const now = new Date(processedAt ?? Date.now());
             const due = dueSummaryPeriods(current.config.periodSummaries, now, current.config.schedule?.timeZone);
             if (due.length) {
                 const existing = await this.evidence.listPeriodSummaries(owner, dream, 24).catch(() => []);
@@ -1568,7 +1693,7 @@ export class DreamHost {
                     const {periodKey} = computePeriodWindow(period, now, current.config.schedule?.timeZone);
                     if (existing.some(item => item.period === period && item.periodKey === periodKey)) continue;
                     const summaryOpId = `ps-${period}-${sha256HexSync(JSON.stringify([owner, dream, period, periodKey])).slice(0, 16)}`;
-                    await this.runPeriodSummary(owner, dream, summaryOpId, period, 'auto').catch(error => {
+                    await this.runPeriodSummary(owner, dream, summaryOpId, period, 'auto', now.getTime()).catch(error => {
                         log.warn('dream.periodSummary.auto', {operationId: summaryOpId, period, periodKey, result: 'failure', error: error instanceof Error ? error.message : String(error)});
                     });
                 }
@@ -1695,7 +1820,10 @@ export class DreamHost {
             for (const participant of participants) await this.authorizeConsolidationSource(owner, dream, config.revision, participant);
             await this.authorizeConsolidationScopes(owner, dream, config.revision, scopes);
         };
-        const model = new PublishedConsolidationModel({fs: this.options.fs, path: this.evidence.consolidationPath(owner, dream),
+        const projectName = await this.dreamProjectName(participants.length ? owner : projects[0]);
+        const at = await this.evidence.runProcessingAt(owner, dream, captured[0].operationId) ?? Date.now();
+        const sessionName = formatDreamSessionName(projectName, 'consolidate', at, config.config.schedule?.timeZone);
+        const model = new PublishedConsolidationModel({fs: this.options.fs, path: this.evidence.consolidationPath(owner, dream), sessionName,
             target: config.config.consolidation!.target, repository: this.options.repository, calls: this.options.calls, kernel: this.options.kernel,
             authorize, bindSession: (sessionId, scopes) => this.registry.bind(sessionId, {ownerProjectId: owner, dreamId: dream,
                 sourceId, configRevision: config.revision, authority: watermark.authority, consolidationScopes: [...new Set([...scopes, ...participants])].sort()})});
@@ -1787,10 +1915,10 @@ export class DreamHost {
         }
         return result;
     }
-    private async runBatchSource(owner: string, dream: string, batch: string, revision: number, sourceId: string, trigger: DreamScanTrigger = 'manual') {
+    private async runBatchSource(owner: string, dream: string, batch: string, revision: number, sourceId: string, trigger: DreamScanTrigger = 'manual', processedAt?: number) {
         const operationId = 'batch-' + sha256HexSync(JSON.stringify([owner, dream, batch, revision, sourceId]));
         try {
-            const input = {ownerProjectId: owner, dreamId: dream, sourceId, operationId};
+            const input = {ownerProjectId: owner, dreamId: dream, sourceId, operationId, ...(processedAt !== undefined ? {processedAt} : {})};
             await this.scanConfigured(input, revision, trigger);
             return {sourceId, operationId, status: 'settled' as const};
         } catch (error) {
@@ -1854,6 +1982,7 @@ export class DreamHost {
                         remote: this.sourceAuthorization, authorizeOwner: this.options.authorizeOwner, authorizeAdoption: binding => this.adoptionBinding(binding)})});
             twin.setScannerExecution(new PublishedScannerExecutor({kernel: this.options.kernel, repository: this.options.repository,
                 ready: () => ({commands: this.options.commands, calls: this.options.calls}), exchanges: job => twin.scannerExchangeCount(job),
+                sessionTitle: async job => job.scanScope && (await this.registry.findRun(job.scanScope.runId))?.sessionTitle || undefined,
                 bind: (job, sessionId) => bindDreamExecutionFromRun(job, sessionId, {registry: this.registry, configs: this.configs,
                     remote: this.sourceAuthorization, twin, authorizeOwner: this.options.authorizeOwner, authorizeAdoption: binding => this.adoptionBinding(binding)})}));
             if (this.closed) {await twin.quiesce(); throw new Error('DREAM_HOST_CLOSED');}
@@ -1875,6 +2004,15 @@ function recomputeAccessDenied(error: unknown): boolean {
     return code === 'EACCES' || ['DREAM_AUTHORIZATION_CHANGED', 'DREAM_AUTHORIZATION_DENIED', 'DREAM_OWNER_AUTHORIZATION_FAILED',
         'DREAM_SOURCE_NOT_CONFIGURED', 'DREAM_SERVER_IDENTITY_CHANGED'].includes(message);
 }
+function restoreGitObservation(saved: import('@nestos/dream/vfs').CapturedEvidence) {
+    if (saved.startCursor === undefined || saved.endCursor === undefined || saved.sourceVersion === undefined
+        || saved.scanned === undefined || sha256HexSync(saved.snapshot) !== saved.fingerprint) throw new Error('DREAM_CAPTURE_INVALID');
+    return {status: 'ok' as const, items: [saved.snapshot], evidence: {
+        sourceId: saved.sourceId, projectId: saved.projectId, connectionId: saved.connectionId, authority: saved.authority,
+        startCursor: saved.startCursor, endCursor: saved.endCursor, version: saved.sourceVersion, scanned: saved.scanned,
+    }};
+}
+
 function sameSourceIdentity(current: import('@nestos/dream').SourceAuthority, captured: import('@nestos/dream').SourceAuthority): boolean {
     return sameAuthority(current, current) && sameAuthority(captured, captured) && current.principalId === captured.principalId
         && current.serverId === captured.serverId && current.serverProjectId === captured.serverProjectId;

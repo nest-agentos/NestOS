@@ -62,6 +62,7 @@ export function dueSummaryPeriods(config: DreamPeriodSummaryConfig | undefined, 
 
 export async function executeDreamPeriodSummary(input: {
     owner: string;
+    projectName?: string;
     dream: string;
     operationId: string;
     period: DreamSummaryPeriod;
@@ -109,7 +110,7 @@ export async function executeDreamPeriodSummary(input: {
         activeMemory,
         recentRuns,
     });
-    const sessionName = formatDreamSessionName(input.owner, input.trigger, now, input.period);
+    const sessionName = formatDreamSessionName(input.projectName ?? input.config.config.name, input.period, toAt, timeZone);
     const reply = await runDreamHarnessPrompt(input.remote, input.owner, harness, prompt, {
         operationId: input.operationId, stage: 'consolidate', trigger: input.trigger, sessionName, timeoutMs: 150000,
     });

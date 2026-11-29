@@ -251,3 +251,27 @@ reader from the host. NestOS continues using its existing project-scoped
 `config.seq` and `evidence.seq` paths and record keys. The host retains the
 Kanban adoption policy and receipts, project readers, scanner bindings,
 session integration and scheduling.
+
+## Git history and Dream session names
+
+A Git scan resolves the authorized repository and the checked-out full branch
+ref before reading commit metadata. Every history command uses the captured
+commit ID. A partial page keeps its original range and position until that
+range is complete, including commits reached through merges. The next scan
+checks reachability against the branch tip. Directory, exclusion and initial
+date filters are part of the source binding. Git counts the selected range
+before returning the bounded commit page.
+
+Evidence and the pending operation are recorded before execution. Only a
+successful settlement advances the branch position. Recovery checks the
+original capture and execution identity. A Harness turn with an unknown result
+keeps its reservation. A confirmed failed turn can retry the captured batch.
+A legacy bare commit ID cannot establish branch ownership. Verify its source
+history before setting up a new source and start date. A detached HEAD, changed
+binding, missing cursor commit or diverged history has its own error code.
+
+New Dream session titles use the readable project name, Dream type and
+processing date. A scheduled operation uses its durable scheduled date. Git
+titles include the repository name and its relative path when needed to
+distinguish repositories. Session-source filtering recognizes both the new
+and historical title formats.

@@ -1,3 +1,4 @@
+import {isDreamSessionName} from '../dream/session-name';
 import { FSError } from '@nestos/vfs-core';
 import type { HarnessClient, HarnessHistory } from '@nestos/cells-driver';
 import type { ProjectService, ProjectFolder } from '@nestos/app-contracts/services';
@@ -123,7 +124,7 @@ export async function readHarnessProfileWindow(
         const page = await client.list(profileId, {limit: 50}, {timeoutMs: 5000});
         const eligible = page.sessions
             .map(item => ({item, ts: item.updatedAt ?? item.createdAt ?? 0}))
-            .filter(({item, ts}) => ts > cutoff && !/^dream-|^twin-(analysis|collection)-/.test(item.title ?? '') && !/^twin-(analysis|collection)-/.test(item.id))
+            .filter(({item, ts}) => ts > cutoff && !isDreamSessionName(item.title ?? '') && !/^twin-(analysis|collection)-/.test(item.title ?? '') && !/^twin-(analysis|collection)-/.test(item.id))
             .sort((a, b) => a.ts - b.ts)
             .slice(-12);
         const nativeIdentity = JSON.stringify([projectId, profileId, '*', root.serverId, root.serverProjectId, maxRounds]);

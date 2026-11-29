@@ -1,3 +1,4 @@
+import {formatDreamSessionName} from './session-name';
 import {createModuleLogger} from '@nestos/common';
 import {buildConsolidationPrompt, parseConsolidationProposals} from '@nestos/dream';
 import type {DreamRunUsage} from '@nestos/dream/vfs';
@@ -11,12 +12,7 @@ const AUTO_APPROVE_PRIORITY = ['allowAllForSession', 'acceptForSession', 'accept
 
 export type DreamScanTrigger = 'manual' | 'auto';
 
-/** Format a readable Harness session title for Dream runs: dream-<projectId>-<manual|auto> <label>-YYYYMMDD-HHmmss. */
-export function formatDreamSessionName(projectId: string, trigger: DreamScanTrigger = 'manual', now = new Date(), label = 'scan'): string {
-    const pad = (value: number) => String(value).padStart(2, '0');
-    const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
-    return `dream-${projectId}-${trigger} ${label}-${stamp}`;
-}
+export {formatDreamSessionName} from './session-name';
 
 /** Pick the broadest session-level approval decision offered by the harness. */
 export function pickAutoApprovalDecision(offered: unknown): string {
@@ -57,9 +53,13 @@ export async function runDreamHarnessPrompt(remote: ProjectRemoteMountService, p
             ? {modelId: selection.modelId, ...(selection.reasoningEffort ? {reasoningEffort: selection.reasoningEffort} : {})}
             : undefined;
         const {session} = await client.create(selection.profileId, workspaceId, {approvalPolicy: 'allowAllForSession'});
-        const sessionName = options?.sessionName ?? formatDreamSessionName(projectId, options?.trigger ?? 'manual');
+        log.info('dream.harness.session', {operationId, stage, sessionId: session.id, result: 'success', durationMs: Date.now() - started});
+        const sessionName = options?.sessionName ?? formatDreamSessionName(projectId, stage, started);
         if (typeof client.rename === 'function') {
-            await client.rename(selection.profileId, session.id, sessionName).catch(() => {});
+            await client.rename(selection.profileId, session.id, sessionName).catch(() => {
+                log.warn('dream.harness.rename', {operationId, stage, sessionId: session.id, result: 'failure',
+                    code: 'DREAM_HARNESS_RENAME_FAILED', durationMs: Date.now() - started});
+            });
         }
         const {turnId} = await client.turn(selection.profileId, session.id, prompt, modelSelection ? {selection: modelSelection} : undefined);
         const text = await waitForAssistantText(client, selection.profileId, session.id, options?.timeoutMs ?? 120000, {operationId, stage});
@@ -91,11 +91,11 @@ async function waitForAssistantText(client: HarnessClient, profileId: string, se
         const latest = extractAssistantText(history);
         const sessionState = (inspected ?? (history as {session?: unknown})?.session) as {status?: string | null; activeTurnId?: string | null; lastTurnResult?: string} | undefined;
         const running = sessionState?.status === 'active' || sessionState?.status === 'running' || !!sessionState?.activeTurnId;
-        if (!running && latest) return latest;
         if (!running && (sessionState?.lastTurnResult === 'failed' || sessionState?.lastTurnResult === 'cancelled')) {
             log.warn('dream.harness.turnFailed', {operationId: meta.operationId, stage: meta.stage, sessionId, lastTurnResult: sessionState.lastTurnResult});
-            throw new Error('DREAM_HARNESS_EXECUTION_FAILED');
+            throw new Error('DREAM_HARNESS_TURN_FAILED');
         }
+        if (!running && latest) return latest;
         await new Promise(resolve => setTimeout(resolve, 250));
     }
     throw new Error('DREAM_HARNESS_TIMEOUT');
@@ -179,14 +179,14 @@ async function collectHarnessUsage(client: HarnessClient, selection: DreamHarnes
 export class DreamHarnessConsolidationModel implements ConsolidationModel {
     private lastUsage?: DreamRunUsage;
     constructor(private readonly remote: ProjectRemoteMountService, private readonly projectId: string,
-        private readonly selection: DreamHarnessSelection, private readonly trigger: DreamScanTrigger = 'manual') {}
+        private readonly selection: DreamHarnessSelection, private readonly sessionName: string) {}
 
     usage(): DreamRunUsage | undefined {return this.lastUsage;}
 
     async run(input: Parameters<ConsolidationModel['run']>[0]): Promise<ProposalDraft[]> {
         const prompt = buildConsolidationPrompt(input);
         const result = await runDreamHarnessPrompt(this.remote, this.projectId, this.selection, prompt, {
-            operationId: input.operationId, stage: 'consolidate', trigger: this.trigger, timeoutMs: 150000,
+            operationId: input.operationId, stage: 'consolidate', sessionName: this.sessionName, timeoutMs: 150000,
         });
         this.lastUsage = result.usage;
         return parseConsolidationProposals(extractJsonBlock(result.text));

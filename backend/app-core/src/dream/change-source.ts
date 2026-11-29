@@ -6,12 +6,14 @@ import {documentPath, nodeVersion} from '../digital-twin/project-catalog';
 
 export interface ChangeScope {directory: string; exclude: string[]; maxEntries: number; commits?: true; extensions?: string[]; since?: number}
 export interface ChangeSnapshot {text: string; hash: string; scanned: number; directories: number; cursor?: string | null; hasMore?: boolean}
+export interface DreamGitReadContext {operationId?: string; onRepository?: (name: string) => void}
+export type DreamReadCommits = (source: DreamChangeSource, cursor?: string | null, context?: DreamGitReadContext) => Promise<ChangeSnapshot>;
 export interface DreamChangeSource extends ChangeScope {id: string; projectId: string; connectionId: string; scannerSourceId?: string}
 const log = createModuleLogger('dream-change-source');
 
 export function changeSourcePort(source: DreamChangeSource, projects: ProjectService,
     authorize: (source: DreamChangeSource) => Promise<SourceAuthority>,
-    readCommits?: (source: DreamChangeSource, cursor?: string | null) => Promise<ChangeSnapshot>): SourcePort<string> {
+    readCommits?: DreamReadCommits, context?: DreamGitReadContext): SourcePort<string> {
     const frozen = structuredClone(source);
     const check = (input: DreamSource) => {
         if (input.id !== frozen.id || input.projectId !== frozen.projectId || input.connectionId !== frozen.connectionId)
@@ -22,17 +24,17 @@ export function changeSourcePort(source: DreamChangeSource, projects: ProjectSer
         try {
             check(input); if (!Number.isSafeInteger(limit) || limit < 1) throw new Error('DREAM_SOURCE_LIMIT');
             const project = await projects.get(frozen.projectId);
-            const snapshot = frozen.commits ? await readCommitSnapshot(frozen, readCommits, input.cursor) : await readProjectChanges(projects, project.path, frozen);
+            const snapshot = frozen.commits ? await readCommitSnapshot(frozen, readCommits, input.cursor, context) : await readProjectChanges(projects, project.path, frozen);
             const identity = JSON.stringify([project.project.id, project.project.directory, project.project.source,
                 frozen.directory, frozen.exclude, frozen.maxEntries, ...(frozen.commits || frozen.extensions?.length ? [frozen.commits ?? false, frozen.extensions ?? []] : []), ...(frozen.since !== undefined ? [frozen.since] : [])]);
-            const version = JSON.stringify([identity, snapshot.hash]);
+            const version = JSON.stringify([identity, snapshot.hash, ...(frozen.commits ? [sha256HexSync(snapshot.cursor ?? '')] : [])]);
             const cursor = frozen.commits && snapshot.cursor !== undefined ? snapshot.cursor : sha256HexSync(version);
-            log.info('dream.change.source', {operationId: frozen.id, stage: 'snapshot', result: 'success',
+            log.info('dream.change.source', {operationId: context?.operationId ?? frozen.id, stage: 'snapshot', result: 'success',
                 scanned: snapshot.scanned, directories: snapshot.directories, ...(snapshot.hasMore !== undefined ? {hasMore: snapshot.hasMore} : {}), durationMs: Date.now() - started});
             return {items: cursor === input.cursor || frozen.commits && !snapshot.scanned ? [] : [snapshot.text], cursor, version, scanned: 1};
         } catch (error) {
             const code = error instanceof Error && /^DREAM_[A-Z_]+$/.test(error.message) ? error.message : 'DREAM_CHANGE_READ_FAILED';
-            log.warn('dream.change.source', {operationId: frozen.id, stage: 'snapshot', result: 'failure', code, durationMs: Date.now() - started});
+            log.warn('dream.change.source', {operationId: context?.operationId ?? frozen.id, stage: 'snapshot', result: 'failure', code, durationMs: Date.now() - started});
             throw new Error(code);
         }
     }};
@@ -44,9 +46,9 @@ async function readProjectChanges(projects: ProjectService, path: string, scope:
     finally {await view.dispose();}
 }
 
-async function readCommitSnapshot(source: DreamChangeSource, read?: (source: DreamChangeSource, cursor?: string | null) => Promise<ChangeSnapshot>, cursor?: string | null) {
+async function readCommitSnapshot(source: DreamChangeSource, read?: DreamReadCommits, cursor?: string | null, context?: DreamGitReadContext) {
     if (!read) throw new Error('DREAM_GIT_UNAVAILABLE');
-    return read(source, cursor);
+    return read(source, cursor, context);
 }
 
 /** Paths are absolute within the already authorized project view. */

@@ -113,7 +113,7 @@ describe('Dream Kanban board activity source & weekly/monthly period summaries',
             expect(record.period).toBe('weekly');
             expect(record.highlights).toHaveLength(2);
             expect(record.cleanupRecommendations).toEqual(['Merge duplicate git-scan notes']);
-            expect(rename).toHaveBeenCalledWith('agy', 'hs-w1', 'dream-cx1-auto weekly-20261129-233000');
+            expect(rename).toHaveBeenCalledWith('agy', 'hs-w1', '梦境-CX1 Dream-weekly-2026-11-29');
 
             const listed = await evidence.listPeriodSummaries('cx1', 'main');
             expect(listed).toHaveLength(1);

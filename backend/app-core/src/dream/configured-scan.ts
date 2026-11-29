@@ -9,12 +9,13 @@ import {dreamProjectFilePort} from './project-file-source';
 import {runDreamTwinFileScan, type DreamTwinScanner} from './twin-scan';
 import type {DreamExecutionRegistry} from './execution-registry';
 
-export interface ConfiguredDreamRequest {ownerProjectId: string; dreamId: string; sourceId: string; operationId: string}
+export interface ConfiguredDreamRequest {ownerProjectId: string; dreamId: string; sourceId: string; operationId: string; processedAt?: number}
 interface Dependencies {
     configs: DreamConfigStore; evidence: DreamEvidenceStore; twin: DreamTwinScanner; kernel: Pick<Kernel, 'task'>;
     registry: DreamExecutionRegistry;
     remote: Pick<ProjectRemoteMountService, 'authorizeDreamSource'>; reader: Pick<TwinSourceReader, 'read'>;
     authorizeOwner(projectId: string): Promise<void>;
+    observationTitle?(projectId: string, config: import('./config-store').DreamConfigRecord): Promise<string>;
 }
 const log = createModuleLogger('dream-configured-scan');
 export async function runConfiguredDreamFile(input: ConfiguredDreamRequest, dependencies: Dependencies): Promise<void> {
@@ -62,7 +63,8 @@ async function executeConfigured(input: ConfiguredDreamRequest, dependencies: De
     await runDreamTwinFileScan({ownerProjectId: input.ownerProjectId, dreamId: input.dreamId, operationId: input.operationId,
         planId: file.planId, planRevision: file.planRevision, twinSourceId: file.twinSourceId, target: port.target(source),
         source, configRevision: record.revision}, dependencies.twin, port, dependencies.evidence, dependencies.kernel,
-        () => dependencies.authorizeOwner(input.ownerProjectId), (runId, authority, retryPlan) => dependencies.registry.bindRun(runId, {
+        () => dependencies.authorizeOwner(input.ownerProjectId), (runId, authority, retryPlan, sessionTitle) => dependencies.registry.bindRun(runId, {
             ownerProjectId: input.ownerProjectId, dreamId: input.dreamId, sourceId: file.id, configRevision: record.revision, authority,
-            ...(retryPlan ? {retryPlan} : {})}));
+            ...(retryPlan ? {retryPlan} : {}), ...(sessionTitle ? {sessionTitle} : {})}),
+        {processedAt: input.processedAt, resolveSessionTitle: dependencies.observationTitle ? () => dependencies.observationTitle!(file.projectId, record) : undefined});
 }

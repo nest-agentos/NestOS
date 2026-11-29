@@ -1,3 +1,4 @@
+import {isDreamSessionName} from '../src/dream/session-name';
 import {describe, expect, it, vi} from 'vitest';
 import {createVFS, MemoryBackend} from '@nestos/vfs-core';
 import {dreamHarnessDefaults, validateDreamHarnessSelection, validateDreamStageHarnesses} from '../src/dream/harness-defaults';
@@ -100,8 +101,10 @@ describe('Dream two-stage harness defaults and per-Dream harness config', () => 
         expect(pickAutoApprovalDecision(['accept', 'decline', 'cancel', 'allowAllForSession'])).toBe('allowAllForSession');
         expect(pickAutoApprovalDecision(['accept', 'acceptForSession', 'decline'])).toBe('acceptForSession');
         expect(pickAutoApprovalDecision(['accept', 'decline'])).toBe('accept');
-        expect(formatDreamSessionName('cx1', 'manual', new Date(2026, 10, 29, 1, 19, 12))).toBe('dream-cx1-manual scan-20261129-011912');
-        expect(formatDreamSessionName('cx1', 'auto', new Date(2026, 10, 29, 23, 30, 0))).toBe('dream-cx1-auto scan-20261129-233000');
+        expect(formatDreamSessionName('项目A', 'gitlog', Date.UTC(2026, 10, 29), 'UTC', 'repo-a')).toBe('梦境-项目A-gitlog-2026-11-29-repo-a');
+        expect(formatDreamSessionName('项目A', 'observe', Date.UTC(2026, 10, 29), 'UTC')).toBe('梦境-项目A-observe-2026-11-29');
+        expect(isDreamSessionName('dream-cx1-auto scan-20261129-233000')).toBe(true);
+        expect(isDreamSessionName('梦境-项目A-gitlog-2026-11-29-repo-a')).toBe(true);
 
         let approved = false;
         const respond = vi.fn(async () => {approved = true;});
@@ -132,7 +135,7 @@ describe('Dream two-stage harness defaults and per-Dream harness config', () => 
         const result = await runDreamHarnessPrompt(remote, 'cx1', {profileId: 'claude'}, 'observe prompt', {stage: 'observe', trigger: 'auto'});
         expect(client.create).toHaveBeenCalledWith('claude', 'ws-1', {approvalPolicy: 'allowAllForSession'});
         expect(rename).toHaveBeenCalledOnce();
-        expect(rename).toHaveBeenCalledWith('claude', 'hs-2', expect.stringMatching(/^dream-cx1-auto scan-\d{8}-\d{6}$/));
+        expect(rename).toHaveBeenCalledWith('claude', 'hs-2', expect.stringMatching(/^梦境-cx1-observe-\d{4}-\d{2}-\d{2}$/));
         expect(respond).toHaveBeenCalledOnce();
         expect(respond).toHaveBeenCalledWith('claude', 'req-1', {decision: 'allowAllForSession'});
         expect(result.text).toBe('{"observations":[]}');

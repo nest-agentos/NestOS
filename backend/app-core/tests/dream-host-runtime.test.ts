@@ -484,3 +484,70 @@ it('routes a Dream scanner through the host and restores its bound session after
         revokeChanges.mockRestore();
     } finally {vi.restoreAllMocks(); await runtime.dispose(); await closeBackend();}
 }, 60000);
+
+it('keeps a Git snapshot through Harness failure and uses the scheduled processing date in the session title', async () => {
+    const head = 'a'.repeat(40), next = 'b'.repeat(40);
+    let current = head, fail = true;
+    const exec = vi.fn(async (_command: string, args: string[]) => {
+        let stdout = '';
+        if (args[0] === 'symbolic-ref') stdout = 'refs/heads/topic/main';
+        else if (args[0] === 'rev-parse' && args.includes('--verify')) stdout = current;
+        else if (args.includes('--count')) stdout = '1';
+        else if (args.includes('rev-list')) stdout = args.some(arg => arg.endsWith(next)) ? next : head;
+        else if (args.includes('log')) stdout = [args.at(-1)!, '1795910400', 'Commit', 'Body', ''].join('\0');
+        return {code: 0, stdout, stderr: ''};
+    });
+    const remoteProvider = {
+        setCredential() {}, async dispose() {}, async open() {throw new Error('unexpected file open');},
+        projects: () => ({read: async () => ({id: 'server-project', revision: 1, path: 'repo-a', alias: 'workspace', mounts: []}), close: async () => {}}),
+        projectProcess: async () => ({nativeShell: {exec}, release: async () => {}}),
+    };
+    const runtime = await createApplicationRuntime({backend: new MemoryBackend(), ownerKind: 'cli', digitalTwinAutoStart: false,
+        remoteSourceProvider: remoteProvider as never});
+    const now = Date.now.bind(Date), clock = vi.spyOn(Date, 'now');
+    try {
+        const project = await runtime.projects.create('项目A');
+        const owner = project.project.id;
+        const remote = runtime.projects.remoteMounts as unknown as ProjectRemoteMountService;
+        vi.spyOn(remote, 'list').mockReturnValue([{at: '/', connectionId: 'conn', serverId: 'node', serverProjectId: 'server-project', serverProjectRevision: 1}] as never);
+        vi.spyOn(remote, 'resolveConnection').mockResolvedValue({} as never);
+        vi.spyOn(remote, 'executionCapabilities').mockResolvedValue({serverId: 'node', processEpoch: 'epoch', pathModel: 'virtual-root',
+            process: {exec: true}, executionModel: 'sandbox', workspaceConsistency: 'isolated', readOnlyEnforcement: 'kernel-enforced'} as never);
+        vi.spyOn(remote, 'authorizeDreamSource').mockResolvedValue({serverId: 'node', serverProjectId: 'server-project',
+            principalId: 'user', projectRevision: '1', revision: '1'});
+        const create = vi.fn(async () => ({session: {id: 'dream-native-session'}}));
+        const rename = vi.fn(async () => ({}));
+        vi.spyOn(remote, 'projectHarness').mockResolvedValue({create, rename,
+            turn: async () => ({turnId: 'turn'}), close: async () => {},
+            inspect: async () => ({session: {status: 'idle', lastTurnResult: fail ? 'failed' : 'succeeded'}}),
+            read: async () => ({items: fail ? [] : [{role: 'assistant', text: '{"observations":[]}'}]}),
+        } as never);
+        const dream = runtime.dream!;
+        await dream.create(owner, 'dream', 'create', 'Another name');
+        await dream.configureHarness(owner, 'dream', 'harness', 1, {observe: {profileId: 'codex'}});
+        const config = await dream.configureChangeSources(owner, 'dream', 'git-source', 2,
+            [{id: 'git', projectId: owner, connectionId: 'conn', directory: '/', exclude: [], maxEntries: 1, commits: true}]);
+        const offset = Date.UTC(2026, 10, 30, 12) - now();
+        clock.mockImplementation(() => now() + offset);
+        const scan = (id: string) => dream.runAll(owner, 'dream', id, config.revision, ['git'], 'auto', Date.UTC(2026, 10, 29, 12));
+        const failed = (await scan('batch')).results[0];
+        expect(failed).toMatchObject({status: 'failed', code: 'DREAM_HARNESS_TURN_FAILED'});
+        const history = await dream.history(owner, 'dream');
+        expect(new Date(history.items[0].startedAt).toISOString().slice(0, 10)).toBe('2026-11-30');
+        expect(await dream.evidence.watermark(owner, 'dream', 'git')).toBeNull();
+        expect(rename).toHaveBeenLastCalledWith('codex', 'dream-native-session', '梦境-项目A-gitlog-2026-11-29-repo-a');
+        current = next;
+        fail = false;
+        const calls = exec.mock.calls.length;
+        await dream.run({ownerProjectId: owner, dreamId: 'dream', sourceId: 'git', operationId: failed.operationId});
+        expect(exec.mock.calls).toHaveLength(calls);
+        expect(rename).toHaveBeenLastCalledWith('codex', 'dream-native-session', '梦境-项目A-gitlog-2026-11-29-repo-a');
+        expect((await dream.evidence.watermark(owner, 'dream', 'git'))?.cursor).toContain(head);
+        expect((await scan('batch')).results[0]).toMatchObject({status: 'settled'});
+        expect(create).toHaveBeenCalledTimes(2);
+        expect((await scan('next')).results[0]).toMatchObject({status: 'settled'});
+        expect((await dream.evidence.watermark(owner, 'dream', 'git'))?.cursor).toContain(next);
+        expect((await scan('unchanged')).results[0]).toMatchObject({status: 'settled'});
+        expect(create).toHaveBeenCalledTimes(3);
+    } finally {clock.mockRestore(); await runtime.dispose();}
+});
