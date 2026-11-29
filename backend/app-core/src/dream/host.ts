@@ -102,6 +102,17 @@ export class DreamHost {
             id: board.id, title: board.title, ...(board.scope.kind === 'project' ? {projectId: board.scope.projectId} : {}),
         }));
     }
+    async kanbanBoards(owner: string) {
+        await this.options.authorizeOwner(owner);
+        if (!this.kanban) throw new Error('DREAM_KANBAN_UNAVAILABLE');
+        const boards = await this.kanban.service.catalog();
+        await this.options.authorizeOwner(owner);
+        return boards.filter(board => !board.deletedAt && !board.lifecycle).map(board => ({
+            id: board.id, title: board.title,
+            ...(board.scope.kind === 'project' ? {projectId: board.scope.projectId} : {}),
+            ...(isKanbanRecurringRunBoard(board) ? {recurring: true} : {}),
+        }));
+    }
     async kanbanSourceCandidates(owner: string, project: string, connection: string, board: string, kind: 'task' | 'decision', cursor?: string, search?: string) {
         const started = Date.now(), operationId = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(board) ? board : 'invalid';
         try {
@@ -325,6 +336,14 @@ export class DreamHost {
         await this.options.authorizeOwner(owner);
         return this.evidence.listPeriodSummaries(owner, dream);
     }
+    async deleteHistory(owner: string, dream: string, operationId: string) {
+        await this.options.authorizeOwner(owner);
+        return this.evidence.deleteHistory(owner, dream, operationId);
+    }
+    async deleteHistoryBatch(owner: string, dream: string, operationIds: string[]) {
+        await this.options.authorizeOwner(owner);
+        return this.evidence.deleteHistoryBatch(owner, dream, operationIds);
+    }
     async runPeriodSummary(owner: string, dream: string, operationId: string, period: 'weekly' | 'monthly', trigger: DreamScanTrigger = 'manual') {
         if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(operationId)) throw new Error('DREAM_INVALID_OPERATION');
         await this.options.authorizeOwner(owner);
@@ -418,18 +437,29 @@ export class DreamHost {
             const authority = await this.sourceAuthorization.authorizeDreamSource(source.projectId, source.connectionId, 'sessionRead');
             const client = await this.options.remote.projectHarness(source.projectId, {timeoutMs: 5000});
             try {
-                if (!client.digest) throw new Error('DREAM_SESSION_DIGEST_UNAVAILABLE');
-                const digest = await client.digest(source.profileId, source.sessionId, {timeoutMs: 5000, metadataOnly: true});
-                if (typeof digest.session.createdAt !== 'number' || !digest.session.historyRevision) throw new Error('DREAM_SESSION_DIGEST_UNAVAILABLE');
-                if (digest.session.id !== source.sessionId || digest.session.activeTurnId
-                    || !['idle', 'notLoaded', null].includes(digest.session.status)) throw new Error('DREAM_SESSION_SCOPE_CHANGED');
-                log.info('dream.session.authorize', {operationId: source.id, stage: 'native-metadata', result: 'success', durationMs: Date.now() - started});
+                if (source.sessionId === '*') {
+                    const profiles = (await client.profiles({timeoutMs: 5000})).profiles;
+                    const allowed = profiles.some(item => item.id === source.profileId && item.projectRuntime && item.capabilities.sessionDigest);
+                    if (!allowed) throw new Error('DREAM_SESSION_DIGEST_UNAVAILABLE');
+                    log.info('dream.session.authorize', {operationId: source.id, stage: 'harness-profile', result: 'success', durationMs: Date.now() - started});
+                } else {
+                    if (!client.digest) throw new Error('DREAM_SESSION_DIGEST_UNAVAILABLE');
+                    const digest = await client.digest(source.profileId, source.sessionId, {timeoutMs: 5000, metadataOnly: true});
+                    if (typeof digest.session.createdAt !== 'number' || !digest.session.historyRevision) throw new Error('DREAM_SESSION_DIGEST_UNAVAILABLE');
+                    if (digest.session.id !== source.sessionId || digest.session.activeTurnId
+                        || !['idle', 'notLoaded', null].includes(digest.session.status)) throw new Error('DREAM_SESSION_SCOPE_CHANGED');
+                    log.info('dream.session.authorize', {operationId: source.id, stage: 'native-metadata', result: 'success', durationMs: Date.now() - started});
+                }
             } finally {await client.close();}
             if (!sameAuthority(authority, await this.sourceAuthorization.authorizeDreamSource(source.projectId, source.connectionId, 'sessionRead')))
                 throw new Error('DREAM_AUTHORIZATION_CHANGED');
             return authority;
         }
-        if (source.connectionId !== 'dream-local' || /^(twin-(analysis|collection)-|dream-schedule-)/.test(source.sessionId)
+        if (source.connectionId !== 'dream-local') throw new Error('DREAM_SESSION_SCOPE_CHANGED');
+        if (source.sessionId === '*') {
+            return this.sourceAuthorization.authorizeDreamSource(source.projectId, source.connectionId, 'sessionRead');
+        }
+        if (/^(twin-(analysis|collection)-|dream-schedule-)/.test(source.sessionId)
             || await this.registry.find(source.sessionId)) throw new Error('DREAM_SESSION_SCOPE_CHANGED');
         await this.assertSessionOwner(source.projectId, source.sessionId);
         const authority = await this.sourceAuthorization.authorizeDreamSource(source.projectId, source.connectionId, 'sessionRead');
@@ -442,8 +472,10 @@ export class DreamHost {
     }
     private async authorizeKanbanBoard(source: import('./config-store').DreamKanbanBoardSourceConfig) {
         if (!this.kanban) throw new Error('DREAM_KANBAN_UNAVAILABLE');
-        const board = await this.kanban.service.read(source.boardId);
-        if (!board || board.deletedAt) throw new Error('DREAM_KANBAN_SOURCE_INVALID');
+        if (source.boardId !== '*') {
+            const board = await this.kanban.service.read(source.boardId);
+            if (!board || board.deletedAt) throw new Error('DREAM_KANBAN_SOURCE_INVALID');
+        }
         return this.sourceAuthorization.authorizeDreamSource(source.projectId, source.connectionId, 'fileRead');
     }
     private taskPort(source: import('./config-store').DreamTaskSourceConfig) {
@@ -595,8 +627,8 @@ export class DreamHost {
         const config = await this.configs.read(owner, dream);
         if (!config) return null;
         const selected = config.config.files.map(file => ({id: file.id, projectId: file.projectId, connectionId: file.connectionId, cursor: null}));
-        const raw = config.config.adoptions?.length || config.config.decisions?.length || config.config.tasks?.length || config.config.sessions?.length || config.config.changes?.length ? await this.evidence.run(owner, dream, operationId) : null;
-        for (const outcome of raw?.outcomes ?? []) if (outcome.status === 'ok' && (config.config.adoptions?.some(item => item.id === outcome.evidence.sourceId) || config.config.decisions?.some(item => item.id === outcome.evidence.sourceId) || config.config.tasks?.some(item => item.id === outcome.evidence.sourceId) || config.config.sessions?.some(item => item.id === outcome.evidence.sourceId) || config.config.changes?.some(item => item.id === outcome.evidence.sourceId)))
+        const raw = config.config.adoptions?.length || config.config.decisions?.length || config.config.tasks?.length || config.config.kanbanBoards?.length || config.config.sessions?.length || config.config.changes?.length ? await this.evidence.run(owner, dream, operationId) : null;
+        for (const outcome of raw?.outcomes ?? []) if (outcome.status === 'ok' && (config.config.adoptions?.some(item => item.id === outcome.evidence.sourceId) || config.config.decisions?.some(item => item.id === outcome.evidence.sourceId) || config.config.tasks?.some(item => item.id === outcome.evidence.sourceId) || config.config.kanbanBoards?.some(item => item.id === outcome.evidence.sourceId) || config.config.sessions?.some(item => item.id === outcome.evidence.sourceId) || config.config.changes?.some(item => item.id === outcome.evidence.sourceId)))
             selected.push({id: outcome.evidence.sourceId, projectId: outcome.evidence.projectId, connectionId: outcome.evidence.connectionId, cursor: null});
         const result = await readAuthorizedDreamRun(this.evidence, owner, dream, operationId, selected, {authorize: async source => {
             const file = config.config.files.find(item => item.id === source.id);
@@ -610,6 +642,11 @@ export class DreamHost {
             if (session) {
                 if (session.projectId !== source.projectId || session.connectionId !== source.connectionId) throw new Error('DREAM_SOURCE_BINDING_CHANGED');
                 return this.authorizeSessionSource(session);
+            }
+            const kanbanBoard = config.config.kanbanBoards?.find(item => item.id === source.id);
+            if (kanbanBoard) {
+                if (kanbanBoard.projectId !== source.projectId || kanbanBoard.connectionId !== source.connectionId) throw new Error('DREAM_SOURCE_BINDING_CHANGED');
+                return this.authorizeKanbanBoard(kanbanBoard);
             }
             const task = config.config.tasks?.find(item => item.id === source.id);
             if (task) {
@@ -671,6 +708,41 @@ export class DreamHost {
         await this.sourceAuthorization.authorizeDreamSource(project, connection, 'fileRead');
         if (!this.options.listGitRepositories) return [{path: '/', name: '/ (root)'}];
         return this.options.listGitRepositories(project, connection);
+    }
+
+    async projectEntries(owner: string, project: string, connection: string, directory = '/'): Promise<Array<{path: string; name: string; type: 'directory' | 'file'}>> {
+        const started = Date.now(), operationId = `${project}:${directory}`;
+        let stage = 'authorize';
+        try {
+            const dir = typeof directory === 'string' && directory.trim() ? directory.trim() : '/';
+            if (!dir.startsWith('/') || dir.length > 1000 || /[\\\0]/.test(dir)
+                || (dir !== '/' && dir.split('/').slice(1).some(part => !part || part.startsWith('.'))))
+                throw new Error('DREAM_CHANGE_SCOPE_INVALID');
+            await this.options.authorizeOwner(owner);
+            await this.sourceAuthorization.authorizeDreamSource(project, connection, 'fileRead');
+            stage = 'read';
+            const proj = await this.options.projects.get(project);
+            const view = await this.options.projects.openFiles(proj.path);
+            try {
+                const node = await view.fs.driver.getNode(dir);
+                if (!node || node.type !== 'directory' || node.metadata?.isProtected || node.tags?.includes('private'))
+                    throw new Error('DREAM_CHANGE_SCOPE_UNAVAILABLE');
+                const children = await view.fs.driver.getChildren(dir);
+                const items = children
+                    .filter(child => (child.type === 'directory' || child.type === 'file')
+                        && child.name && !child.name.startsWith('.') && child.name !== 'node_modules'
+                        && !child.metadata?.isProtected && !child.tags?.includes('private'))
+                    .map(child => ({path: child.path, name: child.name, type: child.type as 'directory' | 'file'}))
+                    .sort((a, b) => (a.type === b.type ? a.name.localeCompare(b.name) : a.type === 'directory' ? -1 : 1))
+                    .slice(0, 500);
+                log.info('dream.project.entries', {operationId, stage, result: 'success', count: items.length, durationMs: Date.now() - started});
+                return items;
+            } finally {await view.dispose();}
+        } catch (error) {
+            const code = error instanceof Error && /^DREAM_[A-Z_]+$/.test(error.message) ? error.message : 'DREAM_CHANGE_READ_FAILED';
+            log.warn('dream.project.entries', {operationId, stage, result: 'failure', code, durationMs: Date.now() - started});
+            throw new Error(code);
+        }
     }
 
     async remoteSessionProfiles(owner: string, project: string, connection: string) {
@@ -1181,17 +1253,20 @@ export class DreamHost {
         const file = config.config.files.find(item => item.id === sourceId);
         const change = config.config.changes?.find(item => item.id === sourceId);
         const session = config.config.sessions?.find(item => item.id === sourceId);
+        const kanbanBoard = config.config.kanbanBoards?.find(item => item.id === sourceId);
         const tombstone = config.config.tombstones?.find(item => item.id === sourceId);
         if (tombstone?.state === 'forgotten') throw new Error('DREAM_AUTHORIZATION_DENIED');
         const current = file ? await this.sourceAuthorization.authorizeDreamSource(file.projectId, file.connectionId, file.capability)
             : change ? await this.authorizeChange(change)
             : session ? await this.authorizeSessionSource(session)
+            : kanbanBoard ? await this.authorizeKanbanBoard(kanbanBoard)
             : tombstone?.state === 'detached' ? await this.sourceAuthorization.authorizeDreamSource(tombstone.projectId, tombstone.connectionId, 'fileRead')
             : await this.adoptionBinding({ownerProjectId: owner, dreamId: dream, sourceId, configRevision: revision,
                 authority: watermark.authority, adoptionPlanRevision: 'consolidation'});
         if (file && (file.projectId !== watermark.projectId || file.connectionId !== watermark.connectionId)
             || change && (change.projectId !== watermark.projectId || change.connectionId !== watermark.connectionId)
             || session && (session.projectId !== watermark.projectId || session.connectionId !== watermark.connectionId)
+            || kanbanBoard && (kanbanBoard.projectId !== watermark.projectId || kanbanBoard.connectionId !== watermark.connectionId)
             || tombstone && (tombstone.projectId !== watermark.projectId || tombstone.connectionId !== watermark.connectionId)
             || !sameSourceIdentity(current, watermark.authority)) throw new Error('DREAM_AUTHORIZATION_CHANGED');
         await this.evidence.checkConfig(owner, dream, revision);

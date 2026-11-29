@@ -72,7 +72,7 @@ it('allows configuring Git (with start date), multi-select Sessions (with start 
     const service = {
         list: async () => ({items: [{id: 'dream', name: 'Fresh Dream', enabled: true, revision: 1}], primaryId: 'dream', scanned: 1, truncated: false}),
         openView: async () => ({config, history: {items: [], scanned: 0}, targets: [], models: [], scheduleStatus: null}),
-        memorySessions: async () => ({items: [{id: 's1', title: 'Design Chat'}, {id: 's2', title: 'Debug Chat'}], scanned: 2}),
+        remoteSessionProfiles: async () => [{id: 'codex', name: 'Codex'}, {id: 'claude', name: 'Claude'}],
         gitRepositories: async () => [{path: '/', name: '/ (root)'}, {path: '/libraries/dream', name: '/libraries/dream'}],
         configureChangeSources, configureSessionSources,
     } as unknown as DreamService;
@@ -106,17 +106,18 @@ it('allows configuring Git (with start date), multi-select Sessions (with start 
             expect.objectContaining({projectId: 'remote', directory: '/libraries/dream', exclude: [], commits: true}),
         ]));
 
-        // Multi-select sessions with start date (without any file source!)
-        await vi.waitFor(() => expect(find(t('dream.loadSessions'))).toBeTruthy());
-        find(t('dream.loadSessions'))!.click();
-        await vi.waitFor(() => expect(document.querySelectorAll('[data-dream-source-group="session"] input[type="checkbox"]').length).toBe(2));
-        document.querySelectorAll<HTMLInputElement>('[data-dream-source-group="session"] input[type="checkbox"]').forEach(box => {box.checked = true;});
-        const sessionDate = document.querySelector<HTMLInputElement>('[data-dream-source-group="session"] input[type="date"]')!;
+        // Multi-select Harnesses with start date (without any file source!)
+        await vi.waitFor(() => expect(document.querySelector('[data-dream-source-group="session"]')).toBeTruthy());
+        const currentSessionGroup = document.querySelector<HTMLElement>('[data-dream-source-group="session"]')!;
+        const sessionProject = currentSessionGroup.querySelector<HTMLSelectElement>('select')!;
+        sessionProject.value = 'remote'; sessionProject.dispatchEvent(new Event('change'));
+        await vi.waitFor(() => expect(currentSessionGroup.querySelectorAll('.dream__dropdown input[type="checkbox"]').length).toBe(2));
+        const sessionDate = currentSessionGroup.querySelector<HTMLInputElement>('input[type="date"]')!;
         sessionDate.value = '2026-11-01';
         find(t('dream.addSessionSource'))!.click();
         await vi.waitFor(() => expect(configureSessionSources).toHaveBeenCalledWith('owner', 'dream', expect.any(String), 1, [
-            expect.objectContaining({sessionId: 's1', title: 'Design Chat', since: Date.parse('2026-11-01T00:00:00.000Z')}),
-            expect.objectContaining({sessionId: 's2', title: 'Debug Chat', since: Date.parse('2026-11-01T00:00:00.000Z')}),
+            expect.objectContaining({projectId: 'remote', profileId: 'codex', sessionId: '*', title: 'Codex', since: Date.parse('2026-11-01T00:00:00.000Z')}),
+            expect.objectContaining({projectId: 'remote', profileId: 'claude', sessionId: '*', title: 'Claude', since: Date.parse('2026-11-01T00:00:00.000Z')}),
         ]));
     } finally {page.destroy();}
 });

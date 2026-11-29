@@ -75,10 +75,23 @@ export async function readChangeSnapshot(fs: IFileSystem, scope: ChangeScope): P
 
 async function collect(fs: IFileSystem, scope: ChangeScope): Promise<Omit<ChangeSnapshot, 'hash'>> {
     const parts = scope.directory.split('/').filter(Boolean);
-    for (let i = 0; i <= parts.length; i++) {
-        const node = await fs.driver.getNode('/' + parts.slice(0, i).join('/'));
-        if (!node || node.type !== 'directory' || privateNode(node)) throw new Error('DREAM_CHANGE_SCOPE_UNAVAILABLE');
+    for (let i = 0; i < parts.length; i++) {
+        const parent = await fs.driver.getNode('/' + parts.slice(0, i).join('/'));
+        if (!parent || parent.type !== 'directory' || privateNode(parent)) throw new Error('DREAM_CHANGE_SCOPE_UNAVAILABLE');
     }
+    const target = await fs.driver.getNode(scope.directory);
+    if (!target || privateNode(target)) throw new Error('DREAM_CHANGE_SCOPE_UNAVAILABLE');
+    if (target.type === 'file') {
+        if (target.size > 32768) throw new Error('DREAM_CHANGE_LIMIT');
+        const content = await fs.driver.readContent(target.path, {encoding: 'utf-8'});
+        const after = await fs.driver.getNode(target.path);
+        if (!after || nodeVersion(target) !== nodeVersion(after)) throw new Error('DREAM_CHANGE_SOURCE_CHANGED');
+        const rows = [{path: target.path, hash: sha256HexSync(content), text: content}];
+        const text = JSON.stringify(rows);
+        if (new TextEncoder().encode(text).length > 32768) throw new Error('DREAM_CHANGE_LIMIT');
+        return {text, scanned: 1, directories: 0};
+    }
+    if (target.type !== 'directory') throw new Error('DREAM_CHANGE_SCOPE_UNAVAILABLE');
     const queue = [scope.directory], rows: Array<{path: string; hash: string; text: string}> = [];
     let scanned = 0, directories = 0, bytes = 0;
     while (queue.length) {

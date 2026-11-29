@@ -302,7 +302,8 @@ function normalize(config: DreamConfig): DreamConfig {
         if (!Array.isArray(config.sessions) || config.sessions.length + files.length + (adoptions?.length ?? 0) + (decisions?.length ?? 0) + (tasks?.length ?? 0) > 32) throw new Error('DREAM_CONFIG_INVALID');
         const targets = new Set<string>();
         sessions = config.sessions.map(source => {
-            if (!source || ![source.id, source.projectId, source.connectionId, source.sessionId].every(validId)
+            if (!source || ![source.id, source.projectId, source.connectionId].every(validId)
+                || (source.sessionId !== '*' && !validId(source.sessionId))
                 || (source.scannerSourceId !== undefined && (!validId(source.scannerSourceId) || !files.some(file => file.id === source.scannerSourceId)))
                 || (source.connectionId === 'dream-local' ? source.profileId !== undefined : !validId(source.profileId))
                 || (source.since !== undefined && (!Number.isSafeInteger(source.since) || source.since < 0))

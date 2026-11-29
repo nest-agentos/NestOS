@@ -2,6 +2,7 @@ import {describe, expect, it, vi} from 'vitest';
 import {createVFS, MemoryBackend} from '@nestos/vfs-core';
 import type {KanbanItem, KanbanProjectRecord, KanbanService} from '@nestos/kanban/contracts';
 import {kanbanBoardSourcePort} from '../src/dream/kanban-board-source';
+import {readChangeSnapshot} from '../src/dream/change-source';
 import {computePeriodWindow, dueSummaryPeriods, executeDreamPeriodSummary} from '../src/dream/period-summary';
 import {DreamEvidenceStore} from '../src/dream/evidence-store';
 import type {ProjectRemoteMountService} from '../src/projects/remote-mounts';
@@ -117,6 +118,63 @@ describe('Dream Kanban board activity source & weekly/monthly period summaries',
             const listed = await evidence.listPeriodSummaries('cx1', 'main');
             expect(listed).toHaveLength(1);
             expect(listed[0].summary).toContain('two-stage harness');
+
+            // Verify history deletion hides deleted entry, is idempotent, and keeps other runs intact.
+            const hash = 'a'.repeat(64);
+            await evidence.prepare('cx1', 'main', 'run-keep', hash);
+            await evidence.prepare('cx1', 'main', 'run-drop', hash);
+            await evidence.fail('cx1', 'main', 'run-drop', 'DREAM_EXECUTION_FAILED');
+            expect((await evidence.history('cx1', 'main')).items.map(i => i.operationId)).toEqual(['run-drop', 'run-keep']);
+            expect(await evidence.deleteHistory('cx1', 'main', 'run-drop')).toEqual({deleted: true});
+            expect(await evidence.deleteHistory('cx1', 'main', 'run-drop')).toEqual({deleted: false});
+            expect((await evidence.history('cx1', 'main')).items.map(i => i.operationId)).toEqual(['run-keep']);
+
+            // Verify batch history deletion removes multiple runs atomically.
+            await evidence.prepare('cx1', 'main', 'run-b1', hash);
+            await evidence.prepare('cx1', 'main', 'run-b2', hash);
+            expect(await evidence.deleteHistoryBatch('cx1', 'main', ['run-b1', 'run-b2'])).toEqual({deleted: 2});
+            expect((await evidence.history('cx1', 'main')).items.map(i => i.operationId)).toEqual(['run-keep']);
+        } finally {await manager.dispose();}
+    });
+
+    it('aggregates all Kanban boards (including recurring run boards) when boardId is "*" and reads individual files via readChangeSnapshot', async () => {
+        const now = Date.UTC(2026, 10, 29, 10, 0, 0);
+        const recTask: KanbanItem = {
+            id: 'rec-task-1', title: 'Weekly health check', taskType: 'execution',
+            responsibility: 'Verify metrics', acceptance: 'Green',
+            status: 'completed', revision: 1, createdAt: now - 1000, readyAt: now - 1000, updatedAt: now - 500,
+            workUnits: 1, participants: [],
+        };
+        const service = {
+            catalog: vi.fn(async () => [
+                {id: 'board-a', title: 'Main', scope: {kind: 'project' as const, projectId: 'cx1'}},
+                {id: 'board-rec', title: 'Recurring Run', scope: {kind: 'collection' as const, namespace: 'recurring-run', id: 'r1'}},
+            ] as unknown as never[]),
+            records: vi.fn(async () => ({items: [], scanned: 0})),
+            record: vi.fn(async () => {throw new Error('none');}),
+            query: vi.fn(async (boardId: string) => ({items: boardId === 'board-rec' ? [recTask] : [], total: boardId === 'board-rec' ? 1 : 0})),
+            item: vi.fn(async () => ({item: recTask})),
+            events: vi.fn(async () => []),
+        };
+        const port = kanbanBoardSourcePort(
+            {id: 'kb-all', projectId: 'cx1', connectionId: 'conn-1', boardId: '*', since: now - 3600_000},
+            service,
+            async () => ({principalId: 'admin', revision: '1', projectRevision: '1', serverId: 's1', serverProjectId: 'cx1'}),
+        );
+        const read = await port.read({id: 'kb-all', projectId: 'cx1', connectionId: 'conn-1', cursor: null}, 1);
+        expect(read.items).toHaveLength(1);
+        const parsed = JSON.parse(read.items[0]);
+        expect(parsed.executionTasks).toHaveLength(1);
+        expect(parsed.executionTasks[0]).toMatchObject({id: 'rec-task-1', boardId: 'board-rec', boardTitle: 'Recurring Run'});
+
+        const {manager} = await createVFS({rootBackend: new MemoryBackend()});
+        try {
+            const fs = await manager.openFileSystem('/');
+            await fs.driver.createDirectory({parentPath: '/', name: 'docs'});
+            await fs.driver.createFile({parentPath: '/docs', name: 'note.md', content: '# Single file'});
+            const snap = await readChangeSnapshot(fs, {directory: '/docs/note.md', exclude: [], maxEntries: 64});
+            expect(snap.scanned).toBe(2);
+            expect(JSON.parse(snap.text)).toEqual([expect.objectContaining({path: '/docs/note.md', text: '# Single file'})]);
         } finally {await manager.dispose();}
     });
 });

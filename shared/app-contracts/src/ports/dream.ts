@@ -86,6 +86,8 @@ export interface DreamService {
     readConfig(owner: string, dream: string): Promise<DreamConfigurationRecord | null>;
     readRun(owner: string, dream: string, operationId: string): Promise<DreamRunView | null>;
     history(owner: string, dream: string, before?: number): Promise<{items: Array<{operationId: string; startedAt: number; state: 'prepared' | 'failed' | 'settled'; sourceId?: string; code?: string; settledAt?: number; unchanged?: boolean; usage?: DreamRunUsage}>; scanned: number; nextCursor?: number}>;
+    deleteHistory?(owner: string, dream: string, operationId: string): Promise<{deleted: boolean}>;
+    deleteHistoryBatch?(owner: string, dream: string, operationIds: string[]): Promise<{deleted: number}>;
     scannerTargets(owner: string, dream: string): Promise<RootCallTarget[]>;
     openView(owner: string, dream: string): Promise<{config: DreamConfigurationRecord;
         history: Awaited<ReturnType<DreamService['history']>>; targets: RootCallTarget[]; models: Array<{id: string; name: string}>;
@@ -134,12 +136,14 @@ export interface DreamService {
         phase?: import('@nestos/kanban/contracts').KanbanTaskProjection['phase']; completion?: import('@nestos/kanban/contracts').KanbanTaskProjection['completion']}>;
     readAdoptionResults(request: DreamAdoptionRequest, cursor: string | null, limit: number): Promise<{items: string[]; cursor: string; version: string; scanned: number}>;
     adoptionBoards(owner: string): Promise<Array<{id: string; title: string; projectId?: string}>>;
+    kanbanBoards?(owner: string): Promise<Array<{id: string; title: string; projectId?: string; recurring?: boolean}>>;
     kanbanSourceCandidates(owner: string, project: string, connection: string, board: string, kind: 'task' | 'decision', cursor?: string, search?: string): Promise<{items: Array<{id: string; title: string}>; returned: number; nextCursor?: string}>;
     adoptionTargets(owner: string, board: string, cursor?: string): Promise<{items: Array<{itemId: string; title: string; projectId: string}>; scanned: number; nextCursor?: string}>;
     memorySessions(owner: string, cursor?: string): Promise<{items: Array<{id: string; title: string}>; scanned: number; nextCursor?: string}>;
     remoteSessionProfiles(owner: string, project: string, connection: string): Promise<Array<{id: string; name: string}>>;
     remoteSessionCandidates(owner: string, project: string, connection: string, profile: string, cursor?: string): Promise<{items: Array<{id: string; title: string}>; returned: number; nextCursor?: string}>;
     gitRepositories?(owner: string, project: string, connection: string): Promise<Array<{path: string; name: string}>>;
+    projectEntries?(owner: string, project: string, connection: string, directory?: string): Promise<Array<{path: string; name: string; type: 'directory' | 'file'}>>;
     sessionMemoryBinding(owner: string, session: string, dream?: string): Promise<{revision: number; available: boolean; sameDream: boolean; disabled: boolean} | null>;
     bindSessionMemory(owner: string, dream: string, session: string, runId: string, sourceIds: string[], operationId: string, expectedRevision: number | null, append?: boolean): Promise<{revision: number}>;
     unbindSessionMemory(owner: string, session: string, operationId: string, expectedRevision: number): Promise<{revision: number}>;

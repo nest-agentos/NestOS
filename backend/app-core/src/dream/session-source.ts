@@ -7,7 +7,7 @@ export interface DreamSessionSource {id: string; projectId: string; connectionId
 const log = createModuleLogger('dream-session-source');
 
 /** The host verifies project membership and grant on each authorization. */
-export function sessionSourcePort(selected: DreamSessionSource, reader: Pick<NestosTwinSourceReader, 'readSessionWindow' | 'readHarnessWindow'>,
+export function sessionSourcePort(selected: DreamSessionSource, reader: Pick<NestosTwinSourceReader, 'readSessionWindow' | 'readHarnessWindow'> & Partial<Pick<NestosTwinSourceReader, 'readHarnessProfileWindow' | 'readLocalProjectSessionsWindow'>>,
     authorize: (source: DreamSessionSource) => Promise<SourceAuthority>): SourcePort<string> {
     const frozen = structuredClone(selected);
     const check = (source: DreamSource) => {
@@ -18,8 +18,13 @@ export function sessionSourcePort(selected: DreamSessionSource, reader: Pick<Nes
         const started = Date.now();
         try {
             check(source); if (!Number.isSafeInteger(limit) || limit < 1) throw new Error('DREAM_SOURCE_LIMIT');
-            const result = frozen.profileId ? await reader.readHarnessWindow(frozen.projectId, frozen.profileId, frozen.sessionId, frozen.maxRounds, source.cursor)
-                : await reader.readSessionWindow(frozen.sessionId, frozen.maxRounds);
+            const result = frozen.sessionId === '*'
+                ? (frozen.profileId
+                    ? await reader.readHarnessProfileWindow!(frozen.projectId, frozen.profileId, frozen.maxRounds, frozen.since, source.cursor)
+                    : await reader.readLocalProjectSessionsWindow!(frozen.projectId, frozen.maxRounds, frozen.since, source.cursor))
+                : (frozen.profileId
+                    ? await reader.readHarnessWindow(frozen.projectId, frozen.profileId, frozen.sessionId, frozen.maxRounds, source.cursor)
+                    : await reader.readSessionWindow(frozen.sessionId, frozen.maxRounds));
             const version = JSON.stringify([result.nativeIdentity, result.hash]), cursor = 'cursor' in result && typeof result.cursor === 'string' ? result.cursor : sha256HexSync(version);
             log.info('dream.session.source', {operationId: frozen.id, stage: 'window', result: 'success', maxRounds: frozen.maxRounds,
                 outputBytes: new TextEncoder().encode(result.text).length,

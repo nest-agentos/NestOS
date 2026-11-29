@@ -91,6 +91,78 @@ export async function readHarnessWindow(projects: ProjectService, target: string
             historyBytes: digest.scan.historyBytes, contextBytes: digest.scan.contextBytes};
     } finally {await client.close();}
 }
+
+function parseProfileWatermark(previousCursor?: string | null, since?: number): number {
+    if (previousCursor) {
+        const match = previousCursor.match(/^ts:(\d+):/);
+        if (match) {
+            const value = Number(match[1]);
+            if (Number.isSafeInteger(value) && value >= 0) return value;
+        }
+    }
+    if (since !== undefined && Number.isSafeInteger(since) && since >= 0) return since;
+    return 0;
+}
+
+/** Incrementally read recent idle sessions across an entire Harness profile. */
+export async function readHarnessProfileWindow(
+    projects: ProjectService,
+    projectId: string,
+    profileId: string,
+    maxRounds: number,
+    since?: number,
+    previousCursor?: string | null,
+): Promise<TwinSourceContent & {scannedRounds: number; hasOlder?: boolean; historyBytes: number; contextBytes: number; cursor: string}> {
+    if (!Number.isSafeInteger(maxRounds) || maxRounds < 1 || maxRounds > 20) throw new Error('TWIN_SOURCE_LIMIT');
+    const mounts = projects.remoteMounts, root = mounts?.list(projectId).find(mount => mount.at === '/');
+    const client = await mounts?.projectHarness(projectId, {timeoutMs: 5000});
+    if (!client) throw new Error('TWIN_SOURCE_SCOPE');
+    try {
+        if (!root?.connectionId || !root.serverId || !root.serverProjectId || !client.digest) throw new Error('TWIN_DIGEST_UNAVAILABLE');
+        const cutoff = parseProfileWatermark(previousCursor, since);
+        const page = await client.list(profileId, {limit: 50}, {timeoutMs: 5000});
+        const eligible = page.sessions
+            .map(item => ({item, ts: item.updatedAt ?? item.createdAt ?? 0}))
+            .filter(({item, ts}) => ts > cutoff && !/^dream-|^twin-(analysis|collection)-/.test(item.title ?? '') && !/^twin-(analysis|collection)-/.test(item.id))
+            .sort((a, b) => a.ts - b.ts)
+            .slice(-12);
+        const nativeIdentity = JSON.stringify([projectId, profileId, '*', root.serverId, root.serverProjectId, maxRounds]);
+        if (!eligible.length) {
+            const cursor = previousCursor ?? `ts:${cutoff}:empty`;
+            return {text: '', hash: '', nativeIdentity, cursor, scannedRounds: 0, historyBytes: 0, contextBytes: 0};
+        }
+        const collected: Array<{sessionId: string; title: string; updatedAt: number; messages: unknown[]}> = [];
+        let latestTs = cutoff, scannedRounds = 0, historyBytes = 0, contextBytes = 0, totalBytes = 0;
+        const encoder = new TextEncoder();
+        for (const {item: summary, ts} of eligible) {
+            const meta = await client.digest(profileId, summary.id, {timeoutMs: 5000, metadataOnly: true}).catch(() => null);
+            if (!meta || meta.session.activeTurnId || !['idle', 'notLoaded', null].includes(meta.session.status)) continue;
+            const digest = await client.digest(profileId, summary.id, {timeoutMs: 5000, expectedRevision: meta.revision}).catch(() => null);
+            if (!digest || !digest.scan || digest.omittedUnclassified) continue;
+            const turns = [...new Set(digest.messages.map(item => item.turnId).filter(Boolean))];
+            const selected = new Set(turns.slice(-maxRounds));
+            const messages = digest.messages.filter(item => selected.has(item.turnId));
+            if (!messages.length) continue;
+            const entry = {sessionId: summary.id, title: summary.title, updatedAt: ts, messages};
+            const entryBytes = encoder.encode(JSON.stringify(entry)).length;
+            if (totalBytes + entryBytes > TWIN_MANAGED_SOURCE_MAX_BYTES) break;
+            totalBytes += entryBytes;
+            collected.push(entry);
+            if (ts > latestTs) latestTs = ts;
+            scannedRounds += selected.size;
+            historyBytes += digest.scan.historyBytes;
+            contextBytes += digest.scan.contextBytes;
+        }
+        if (!collected.length) {
+            const cursor = previousCursor ?? `ts:${cutoff}:empty`;
+            return {text: '', hash: '', nativeIdentity, cursor, scannedRounds: 0, historyBytes: 0, contextBytes: 0};
+        }
+        const text = JSON.stringify({profileId, sessions: collected});
+        const hash = sha256HexSync(text);
+        const cursor = `ts:${latestTs}:${hash.slice(0, 16)}`;
+        return {text, hash, nativeIdentity, cursor, scannedRounds, hasOlder: page.sessions.length > eligible.length || !!page.nextCursor, historyBytes, contextBytes};
+    } finally {await client.close();}
+}
 function parseTarget(target: string): [string, string, string] {
     const value: unknown = JSON.parse(target);
     if (!Array.isArray(value) || value.length !== 3 || value.some(item => typeof item !== 'string' || !item)) throw new Error('TWIN_INVALID_SOURCE');

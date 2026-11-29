@@ -4,7 +4,7 @@ import { FSError, type IFileSystem } from '@nestos/vfs-core';
 import { RoundLog, type SessionRepository } from '@nestos/llm-session';
 import type { ProjectService } from '@nestos/app-contracts/services';
 import { TwinProjectCatalog, documentPath, nodeVersion } from './project-catalog';
-import { readHarness, readHarnessWindow, harnessTarget } from './harness-reader';
+import { readHarness, readHarnessWindow, readHarnessProfileWindow, harnessTarget } from './harness-reader';
 import type { TwinSourceContent, TwinSourceReader, TwinSourceSpec } from './domain';
 import {TWIN_MANAGED_SOURCE_MAX_BYTES} from './chunking';
 
@@ -72,6 +72,48 @@ export class NestosTwinSourceReader implements TwinSourceReader {
     async readHarnessWindow(projectId: string, profileId: string, sessionId: string, maxRounds: number, cursor?: string | null): Promise<TwinSourceContent & {scannedRounds: number; hasOlder?: boolean; historyBytes: number; contextBytes: number; cursor: string}> {
         if (!this.projects) throw new Error('TWIN_PROJECT_CATALOG_UNAVAILABLE');
         return readHarnessWindow(this.projects, harnessTarget(projectId, profileId, sessionId), maxRounds, cursor);
+    }
+
+    async readHarnessProfileWindow(projectId: string, profileId: string, maxRounds: number, since?: number, cursor?: string | null): Promise<TwinSourceContent & {scannedRounds: number; hasOlder?: boolean; historyBytes: number; contextBytes: number; cursor: string}> {
+        if (!this.projects) throw new Error('TWIN_PROJECT_CATALOG_UNAVAILABLE');
+        return readHarnessProfileWindow(this.projects, projectId, profileId, maxRounds, since, cursor);
+    }
+
+    async readLocalProjectSessionsWindow(projectId: string, maxRounds: number, since?: number, previousCursor?: string | null): Promise<TwinSourceContent & {scannedRounds: number; hasOlder: boolean; cursor: string}> {
+        if (!this.projects) throw new Error('TWIN_PROJECT_CATALOG_UNAVAILABLE');
+        if (!Number.isSafeInteger(maxRounds) || maxRounds < 1 || maxRounds > 20) throw new Error('TWIN_SOURCE_LIMIT');
+        const project = await this.projects.get(projectId);
+        const match = previousCursor?.match(/^ts:(\d+):/);
+        const cutoff = match ? Number(match[1]) : (since ?? 0);
+        const page = await this.sessionsRepository.listSummaryPage(project.path + '/@sessions', {limit: 50});
+        const eligible = page.items
+            .filter(item => !/^(dream-schedule-|twin-(analysis|collection)-)/.test(item.id) && item.updatedAt > cutoff)
+            .sort((a, b) => a.updatedAt - b.updatedAt)
+            .slice(-12);
+        const nativeIdentity = JSON.stringify([projectId, '*', maxRounds]);
+        if (!eligible.length) {
+            return {text: '', hash: '', nativeIdentity, cursor: previousCursor ?? `ts:${cutoff}:empty`, scannedRounds: 0, hasOlder: false};
+        }
+        const entries: string[] = [];
+        let latestTs = cutoff, scannedRounds = 0, bytes = 0;
+        const encoder = new TextEncoder();
+        for (const item of eligible) {
+            const win = await this.readSessionWindow(item.id, maxRounds).catch(() => null);
+            if (!win || !win.text) continue;
+            const entry = JSON.stringify({sessionId: item.id, title: item.title, updatedAt: item.updatedAt, rounds: win.text});
+            const len = encoder.encode(entry).length + 1;
+            if (bytes + len > 32768) break;
+            bytes += len;
+            entries.push(entry);
+            if (item.updatedAt > latestTs) latestTs = item.updatedAt;
+            scannedRounds += win.scannedRounds;
+        }
+        if (!entries.length) {
+            return {text: '', hash: '', nativeIdentity, cursor: previousCursor ?? `ts:${cutoff}:empty`, scannedRounds: 0, hasOlder: false};
+        }
+        const text = entries.join('\n');
+        const hash = sha256HexSync(text);
+        return {text, hash, nativeIdentity, cursor: `ts:${latestTs}:${hash.slice(0, 16)}`, scannedRounds, hasOlder: !!page.nextCursor};
     }
 
     async probe(spec: TwinSourceSpec): Promise<string> {

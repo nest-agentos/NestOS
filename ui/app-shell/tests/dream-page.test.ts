@@ -255,24 +255,22 @@ it('offers the original retry identity for a configured Session source', async (
     } finally {page.destroy();}
 });
 
-it('selects a local Session by title and configures its bounded window', async () => {
+it('configures local all-sessions source and retries scan with the same operation identity', async () => {
     const config = {revision: 1, config: {name: 'Dream', enabled: true, files: [{id: 'scanner', projectId: 'owner', path: '/scan.md'}], sessions: [] as Array<Record<string, unknown>>}};
     const configure = vi.fn(async (_owner: string, _dream: string, _op: string, _rev: number, sessions: Array<Record<string, unknown>>) => {
         config.config.sessions = sessions; config.revision++; return config;
     });
     const run = vi.fn().mockRejectedValueOnce(new Error('DREAM_AUTHORIZATION_UNAVAILABLE')).mockResolvedValue(undefined);
-    const memorySessions = vi.fn(async () => ({items: [{id: 'chosen', title: 'Research'}], scanned: 1}));
     const service = {list: async () => ({items: [{id: 'dream', name: 'Dream'}], scanned: 1, truncated: false}),
         openView: async () => ({config, targets: [], models: [], history: {items: [], scanned: 0}, scheduleStatus: null}),
-        memorySessions, configureSessionSources: configure, run} as unknown as DreamService;
+        configureSessionSources: configure, run} as unknown as DreamService;
     const projects = {list: async () => [{project: {id: 'owner'}, name: 'Owner'}], remoteMounts: {list: () => []}} as unknown as ProjectService;
     const page = new DreamPage(service, projects, vi.fn(), vi.fn(), vi.fn());
     try {
-        await page.mount(document.body); click('Dream'); await vi.waitFor(() => expect(find(t('dream.loadSessions'))).toBeTruthy());
-        click(t('dream.loadSessions')); await vi.waitFor(() => expect(document.body.textContent).toContain('Research'));
+        await page.mount(document.body); click('Dream'); await vi.waitFor(() => expect(find(t('dream.addSessionSource'))).toBeTruthy());
         click(t('dream.addSessionSource')); await vi.waitFor(() => expect(configure).toHaveBeenCalledOnce());
-        expect(configure.mock.calls[0][4][0]).toMatchObject({projectId: 'owner', connectionId: 'dream-local', sessionId: 'chosen', maxRounds: 10, scannerSourceId: 'scanner'});
-        const label = `Owner: ${t('dream.sourceSession')}`;
+        expect(configure.mock.calls[0][4][0]).toMatchObject({projectId: 'owner', connectionId: 'dream-local', sessionId: '*', maxRounds: 10, scannerSourceId: 'scanner'});
+        const label = `Owner: ${t('dream.sources.localAllSessions')} (${t('dream.sources.harnessAllSessions')})`;
         await vi.waitFor(() => expect([...document.querySelectorAll('div')].some(row => row.firstChild?.textContent === label)).toBe(true));
         const row = () => [...document.querySelectorAll('div')].find(element => element.firstChild?.textContent === label)!;
         row().querySelector<HTMLButtonElement>('button')!.click();
@@ -320,24 +318,27 @@ it.each(['task', 'decision'] as const)('selects a project-bound Kanban %s by tit
     } finally {page.destroy();}
 });
 
-it('selects an authorized remote Session by profile and title', async () => {
+it('multi-selects remote Harnesses without listing individual sessions', async () => {
     const config = {revision: 1, config: {name: 'Dream', enabled: true, files: [{id: 'scanner', projectId: 'owner', path: '/scan.md'}]}};
     const configure = vi.fn(async () => config);
     const service = {list: async () => ({items: [{id: 'dream', name: 'Dream'}], scanned: 1, truncated: false}),
         openView: async () => ({config, targets: [], models: [], history: {items: [], scanned: 0}, scheduleStatus: null}),
-        remoteSessionProfiles: async () => [{id: 'profile', name: 'Codex'}],
-        remoteSessionCandidates: async () => ({items: [{id: 'remote-session', title: 'Research'}], returned: 1}), configureSessionSources: configure} as unknown as DreamService;
+        remoteSessionProfiles: async () => [{id: 'codex', name: 'Codex'}, {id: 'claude', name: 'Claude'}],
+        configureSessionSources: configure} as unknown as DreamService;
     const projects = {list: async () => [{project: {id: 'owner'}, name: 'Owner'}, {project: {id: 'remote', source: {kind: 'remote'}}, name: 'Remote'}],
         remoteMounts: {list: (id: string) => id === 'remote' ? [{at: '/', connectionId: 'connection'}] : []}} as unknown as ProjectService;
     const page = new DreamPage(service, projects, vi.fn(), vi.fn(), vi.fn());
     try {
-        await page.mount(document.body); click('Dream'); await vi.waitFor(() => expect(find(t('dream.loadSessionProfiles'))).toBeTruthy());
-        const project = document.querySelector<HTMLSelectElement>(`[aria-label="${t('dream.sessionProject')}"]`)!;
+        await page.mount(document.body); click('Dream'); await vi.waitFor(() => expect(document.querySelector('[data-dream-source-group="session"]')).toBeTruthy());
+        const sessionGroup = document.querySelector<HTMLElement>('[data-dream-source-group="session"]')!;
+        const project = sessionGroup.querySelector<HTMLSelectElement>(`[aria-label="${t('dream.sessionProject')}"]`)!;
         project.value = 'remote'; project.dispatchEvent(new Event('change'));
-        click(t('dream.loadSessionProfiles')); await vi.waitFor(() => expect(document.body.textContent).toContain('Codex'));
-        click(t('dream.loadSessions')); await vi.waitFor(() => expect(document.body.textContent).toContain('Research'));
+        await vi.waitFor(() => expect(sessionGroup.querySelectorAll('.dream__dropdown input[type="checkbox"]').length).toBe(2));
         click(t('dream.addSessionSource')); await vi.waitFor(() => expect(configure).toHaveBeenCalledOnce());
-        expect(configure.mock.calls[0][4][0]).toMatchObject({projectId: 'remote', connectionId: 'connection', profileId: 'profile', sessionId: 'remote-session'});
+        expect(configure.mock.calls[0][4]).toEqual([
+            expect.objectContaining({projectId: 'remote', connectionId: 'connection', profileId: 'codex', sessionId: '*', title: 'Codex'}),
+            expect.objectContaining({projectId: 'remote', connectionId: 'connection', profileId: 'claude', sessionId: '*', title: 'Claude'}),
+        ]);
     } finally {page.destroy();}
 });
 
@@ -453,5 +454,154 @@ it('selects a remote Dream owner, defaults to daily scanning and keeps the sched
         expect(configureSchedule.mock.calls[0][4]).toEqual(configureSchedule.mock.calls[1][4]);
         expect(configureSchedule.mock.calls[0][0]).toBe('remote');
         expect(configureSchedule.mock.calls[0][4]).toMatchObject({cadence: {kind: 'calendar', hour: 23, minute: 30, weekdays: [0, 1, 2, 3, 4, 5, 6]}});
+    } finally {page.destroy();}
+});
+
+it('shows daily consolidation results inline, weekly/monthly summaries on calendar icons, and deletes history runs', async () => {
+    const now = Date.now();
+    const today = new Intl.DateTimeFormat('en-CA', {year: 'numeric', month: '2-digit', day: '2-digit'}).format(now);
+    const monthKey = today.slice(0, 7);
+    const [y, m, d] = today.split('-').map(Number);
+    const isoDate = new Date(Date.UTC(y, m - 1, d));
+    isoDate.setUTCDate(isoDate.getUTCDate() + 4 - (isoDate.getUTCDay() || 7));
+    const weekNum = Math.ceil((((isoDate.getTime() - Date.UTC(isoDate.getUTCFullYear(), 0, 1)) / 86400000) + 1) / 7);
+    const weekKey = `${isoDate.getUTCFullYear()}-W${String(weekNum).padStart(2, '0')}`;
+
+    const config = {revision: 1, config: {name: 'CX1 Dream', enabled: true, files: []}};
+    const deleteHistory = vi.fn(async () => ({deleted: true}));
+    const readRun = vi.fn(async () => ({
+        operationId: 'run-today',
+        sources: [],
+        findings: [{id: 'f1', sourceId: 's1', kind: 'fact' as const, content: 'Daily consolidated fact', revision: 0, state: 'active' as const, origin: 'source' as const}],
+    }));
+    const listPeriodSummaries = vi.fn(async () => [
+        {id: 'w1', period: 'weekly' as const, periodKey: weekKey, fromAt: now - 86400_000, toAt: now, createdAt: now, summary: 'Weekly summary text', highlights: ['Ship calendar'], openQuestions: [], cleanupRecommendations: []},
+        {id: 'm1', period: 'monthly' as const, periodKey: monthKey, fromAt: now - 86400_000, toAt: now, createdAt: now, summary: 'Monthly summary text', highlights: ['Monthly milestone'], openQuestions: [], cleanupRecommendations: []},
+    ]);
+    const service = {
+        list: async () => ({items: [{id: 'dream', name: 'CX1 Dream', enabled: true, revision: 1}], primaryId: 'dream', scanned: 1, truncated: false}),
+        openView: async () => ({
+            config,
+            history: {items: [{operationId: 'run-today', startedAt: now, state: 'settled' as const, settledAt: now}], scanned: 1},
+            targets: [], models: [], scheduleStatus: null,
+        }),
+        readRun,
+        deleteHistory,
+        listPeriodSummaries,
+    } as unknown as DreamService;
+    const project = {project: {id: 'cx1'}, name: 'CX1'};
+    const projects = {list: async () => [project]} as unknown as ProjectService;
+    const page = new DreamPage(service, projects, vi.fn(), vi.fn(), vi.fn(), project as never);
+    try {
+        await page.mount(document.body);
+        await vi.waitFor(() => expect(document.querySelector('.dream-history__grid')).toBeTruthy());
+
+        // Clicking today's cell expands the daily consolidation result inline inside the calendar agenda.
+        const todayBtn = document.querySelector<HTMLButtonElement>(`.dream-history__date[aria-label^="${today}"]`)!;
+        todayBtn.click();
+        await vi.waitFor(() => expect(readRun).toHaveBeenCalledWith('cx1', 'dream', 'run-today'));
+        const agenda = document.querySelector('.dream-history__agenda')!;
+        await vi.waitFor(() => expect(agenda.textContent).toContain('Daily consolidated fact'));
+
+        // Clicking the weekly summary icon after Sunday shows the weekly summary in the agenda.
+        await vi.waitFor(() => expect(document.querySelector(`.dream-history__period-btn[data-week-key="${weekKey}"][data-has-summary="true"]`)).toBeTruthy());
+        document.querySelector<HTMLButtonElement>(`.dream-history__period-btn[data-week-key="${weekKey}"]`)!.click();
+        expect(agenda.textContent).toContain('Weekly summary text');
+
+        // Clicking the monthly summary icon next to the month heading shows the monthly summary in the agenda.
+        const monthBtn = document.querySelector<HTMLButtonElement>(`.dream-history__header .dream-history__period-btn[data-has-summary="true"]`)!;
+        monthBtn.click();
+        expect(agenda.textContent).toContain('Monthly summary text');
+
+        // Back to today and delete the history entry.
+        todayBtn.click();
+        await vi.waitFor(() => expect(find(t('dream.deleteHistory'))).toBeTruthy());
+        click(t('dream.deleteHistory'));
+        await vi.waitFor(() => expect(deleteHistory).toHaveBeenCalledWith('cx1', 'dream', 'run-today'));
+        await vi.waitFor(() => expect(agenda.textContent).toContain(t('dream.historyEmpty')));
+    } finally {page.destroy();}
+});
+
+it('folds history logs by default, supports show-all + multi-select batch delete, project file browser, multi-board/all Kanban, and hides legacy other sources in workbench', async () => {
+    const now = Date.now();
+    const config = {revision: 1, config: {name: 'CX1 Dream', enabled: true, files: []}};
+    const deleteHistoryBatch = vi.fn(async () => ({deleted: 2}));
+    const configureChangeSources = vi.fn(async () => ({...config, revision: 2}));
+    const configureKanbanBoardSources = vi.fn(async () => ({...config, revision: 2}));
+    const historyPage2 = vi.fn(async () => ({
+        items: [{operationId: 'run-old', startedAt: now - 86400_000 * 3, state: 'settled' as const}],
+        scanned: 1,
+    }));
+    const projectEntries = vi.fn(async (_owner: string, _proj: string, _conn: string, dir = '/') => (
+        dir === '/'
+            ? [{path: '/docs', name: 'docs', type: 'directory' as const}, {path: '/README.md', name: 'README.md', type: 'file' as const}]
+            : [{path: '/docs/spec.md', name: 'spec.md', type: 'file' as const}, {path: '/docs/guide.md', name: 'guide.md', type: 'file' as const}]
+    ));
+    const kanbanBoards = vi.fn(async () => [
+        {id: 'board-main', title: 'Main Board'},
+        {id: 'board-rec', title: 'Daily Standup', recurring: true},
+    ]);
+    const service = {
+        list: async () => ({items: [{id: 'dream', name: 'CX1 Dream', enabled: true, revision: 1}], primaryId: 'dream', scanned: 1, truncated: false}),
+        openView: async () => ({
+            config,
+            history: {items: [{operationId: 'run-today', startedAt: now, state: 'settled' as const}], scanned: 1, nextCursor: 1},
+            targets: [], models: [], scheduleStatus: null,
+        }),
+        history: historyPage2,
+        deleteHistoryBatch,
+        projectEntries,
+        kanbanBoards,
+        configureChangeSources,
+        configureKanbanBoardSources,
+    } as unknown as DreamService;
+    const project = {project: {id: 'cx1'}, name: 'CX1'};
+    const projects = {list: async () => [project], remoteMounts: {list: () => []}} as unknown as ProjectService;
+    const page = new DreamPage(service, projects, vi.fn(), vi.fn(), vi.fn(), project as never);
+    try {
+        await page.mount(document.body);
+        await vi.waitFor(() => expect(document.querySelector('.dream-history__logs')).toBeTruthy());
+
+        // 1. Logs are folded by default; clicking "All logs" loads remaining pages, opens logs, and allows select-all + batch delete.
+        expect(document.querySelector<HTMLDetailsElement>('.dream-history__logs')!.open).toBe(false);
+        click(t('dream.historyShowAll'));
+        await vi.waitFor(() => expect(historyPage2).toHaveBeenCalledWith('cx1', 'dream', 1));
+        await vi.waitFor(() => expect(document.querySelectorAll('.dream-history__row')).toHaveLength(2));
+        expect(document.querySelector<HTMLDetailsElement>('.dream-history__logs')!.open).toBe(true);
+        const historySection = document.querySelector<HTMLElement>('[data-dream-section="history"]')!;
+        [...historySection.querySelectorAll('button')].find(btn => btn.textContent === t('dream.sources.selectAll'))!.click();
+        const batchDelBtn = [...historySection.querySelectorAll('button')].find(btn => btn.textContent === t('dream.historyDeleteSelected', {count: 2}))!;
+        batchDelBtn.click();
+        await vi.waitFor(() => expect(deleteHistoryBatch).toHaveBeenCalledWith('cx1', 'dream', ['run-today', 'run-old']));
+
+        // 4. Project file browser: navigate into /docs, use per-directory select-all, go back to /, also select /README.md, submit batch.
+        const projectGroup = document.querySelector<HTMLElement>('[data-dream-source-group="project"]')!;
+        await vi.waitFor(() => expect(projectGroup.querySelectorAll('.dream-browser__row')).toHaveLength(2));
+        const docsBtn = projectGroup.querySelector<HTMLButtonElement>('.dream-browser__dir-btn')!;
+        docsBtn.click();
+        await vi.waitFor(() => expect(projectGroup.textContent).toContain('spec.md'));
+        [...projectGroup.querySelectorAll('button')].find(btn => btn.textContent === t('dream.sources.browserDirSelectAll'))!.click();
+        [...projectGroup.querySelectorAll('button')].find(btn => btn.textContent === t('dream.sources.browserUp'))!.click();
+        await vi.waitFor(() => expect(projectGroup.textContent).toContain('README.md'));
+        projectGroup.querySelector<HTMLInputElement>('input[value="/README.md"]')!.click();
+        click(t('dream.sources.addProject'));
+        await vi.waitFor(() => expect(configureChangeSources).toHaveBeenCalledWith('cx1', 'dream', expect.any(String), 1, [
+            expect.objectContaining({directory: '/docs/spec.md'}),
+            expect.objectContaining({directory: '/docs/guide.md'}),
+            expect.objectContaining({directory: '/README.md'}),
+        ]));
+
+        // 5. Kanban: no raw dream.adoptionBoard key, defaults to All boards ('*') and also supports multi-select incl. recurring.
+        const kanbanGroup = document.querySelector<HTMLElement>('[data-dream-source-group="kanban"]')!;
+        expect(kanbanGroup.textContent).not.toContain('dream.adoptionBoard');
+        await vi.waitFor(() => expect(kanbanGroup.textContent).toContain('Daily Standup'));
+        expect(kanbanGroup.textContent).toContain(t('dream.sources.kanbanRecurring'));
+        click(t('dream.sources.addKanban'));
+        await vi.waitFor(() => expect(configureKanbanBoardSources).toHaveBeenCalledWith('cx1', 'dream', expect.any(String), 1, [
+            expect.objectContaining({boardId: '*'}),
+        ]));
+
+        // 6. Workbench mode hides legacy "Other Sources (Kanban / Legacy File)" form completely.
+        expect(document.querySelector('[data-dream-source-group="other"]')).toBeNull();
     } finally {page.destroy();}
 });

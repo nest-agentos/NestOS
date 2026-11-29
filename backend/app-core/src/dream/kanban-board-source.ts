@@ -82,7 +82,7 @@ function summarizeDecision(record: KanbanProjectRecord) {
 
 /** Validate a configured Kanban board activity source. */
 export function validateKanbanBoardSource(source: DreamKanbanBoardSource): void {
-    if (!source || !validId(source.id) || !validId(source.projectId) || !validId(source.connectionId) || !validId(source.boardId))
+    if (!source || !validId(source.id) || !validId(source.projectId) || !validId(source.connectionId) || (source.boardId !== '*' && !validId(source.boardId)))
         throw new Error('DREAM_KANBAN_SOURCE_INVALID');
     if (source.boardTitle !== undefined && (typeof source.boardTitle !== 'string' || source.boardTitle.length > 200))
         throw new Error('DREAM_KANBAN_SOURCE_INVALID');
@@ -95,7 +95,7 @@ export function validateKanbanBoardSource(source: DreamKanbanBoardSource): void 
 /** Incremental Kanban board reader covering decisions, coordination/execution tasks, work logs and comments. */
 export function kanbanBoardSourcePort(
     selected: DreamKanbanBoardSource,
-    service: Pick<KanbanService, 'query' | 'records' | 'record' | 'item' | 'events'>,
+    service: Pick<KanbanService, 'query' | 'records' | 'record' | 'item' | 'events'> & Partial<Pick<KanbanService, 'catalog'>>,
     authorize: (source: DreamKanbanBoardSource) => Promise<SourceAuthority>,
 ): SourcePort<string> {
     const frozen = structuredClone(selected);
@@ -118,75 +118,87 @@ export function kanbanBoardSourcePort(
                 const maxEntries = frozen.maxEntries ?? 64;
                 const cutoff = parseWatermarkTs(source.cursor, frozen.since);
 
-                const [recordPage, itemPage, eventRows] = await Promise.all([
-                    (includeDecisions || includeComments)
-                        ? service.records(frozen.boardId, {limit: Math.min(100, maxEntries * 2)})
-                        : Promise.resolve({items: []}),
-                    (includeCoordination || includeExecution)
-                        ? service.query(frozen.boardId, {view: 'all', excludeArchived: false, limit: Math.min(100, maxEntries * 2)})
-                        : Promise.resolve({items: []}),
-                    includeComments
-                        ? service.events(frozen.boardId, 0, 200).catch(() => [])
-                        : Promise.resolve([]),
-                ]);
+                const targetBoards: Array<{id: string; title?: string}> = frozen.boardId === '*'
+                    ? (await service.catalog!())
+                        .filter(board => !board.deletedAt && !board.lifecycle)
+                        .map(board => ({id: board.id, title: board.title}))
+                    : [{id: frozen.boardId, title: frozen.boardTitle}];
 
                 let latestTs = cutoff;
-                const decisions: Array<ReturnType<typeof summarizeDecision>> = [];
-                const comments: Array<{at: number; kind: 'message' | 'log'; itemId?: string; title?: string; text: string}> = [];
+                const decisions: Array<ReturnType<typeof summarizeDecision> & {boardId?: string; boardTitle?: string}> = [];
+                const coordinationTasks: Array<ReturnType<typeof summarizeTask> & {boardId?: string; boardTitle?: string}> = [];
+                const executionTasks: Array<ReturnType<typeof summarizeTask> & {boardId?: string; boardTitle?: string}> = [];
+                const comments: Array<{at: number; kind: 'message' | 'log'; boardId?: string; itemId?: string; title?: string; text: string}> = [];
+                const multiBoard = frozen.boardId === '*';
 
-                const relevantRecords = (recordPage.items ?? [])
-                    .filter(row => !row.deletedAt && row.updatedAt > cutoff)
-                    .sort((a, b) => a.updatedAt - b.updatedAt)
-                    .slice(-maxEntries);
-                for (const summary of relevantRecords) {
-                    const full = await service.record(frozen.boardId, summary.id).catch(() => undefined);
-                    if (!full || full.deletedAt) continue;
-                    if (full.updatedAt > latestTs) latestTs = full.updatedAt;
-                    if (full.kind === 'decision' && includeDecisions) {
-                        decisions.push(summarizeDecision(full));
-                    } else if (full.kind === 'log' && includeComments && full.content?.trim()) {
-                        comments.push({
-                            at: full.updatedAt,
-                            kind: 'log',
-                            ...(full.itemIds?.[0] ? {itemId: full.itemIds[0]} : {}),
-                            ...(full.title ? {title: clip(full.title, 160)} : {}),
-                            text: clip(full.content, 500)!,
-                        });
-                    }
-                }
+                for (const board of targetBoards) {
+                    const [recordPage, itemPage, eventRows] = await Promise.all([
+                        (includeDecisions || includeComments)
+                            ? service.records(board.id, {limit: Math.min(100, maxEntries * 2)})
+                            : Promise.resolve({items: []}),
+                        (includeCoordination || includeExecution)
+                            ? service.query(board.id, {view: 'all', excludeArchived: false, limit: Math.min(100, maxEntries * 2)})
+                            : Promise.resolve({items: []}),
+                        includeComments
+                            ? service.events(board.id, 0, 200).catch(() => [])
+                            : Promise.resolve([]),
+                    ]);
+                    const boardTag = multiBoard ? {boardId: board.id, ...(board.title ? {boardTitle: board.title} : {})} : {};
 
-                const coordinationTasks: Array<ReturnType<typeof summarizeTask>> = [];
-                const executionTasks: Array<ReturnType<typeof summarizeTask>> = [];
-                const relevantItems = (itemPage.items ?? [])
-                    .filter(row => !row.deletedAt && row.updatedAt > cutoff)
-                    .sort((a, b) => a.updatedAt - b.updatedAt)
-                    .slice(-maxEntries);
-                for (const summary of relevantItems) {
-                    const loaded = await service.item(frozen.boardId, summary.id).catch(() => undefined);
-                    const full = loaded?.item;
-                    if (!full || full.deletedAt) continue;
-                    const taskType = kanbanTaskType(full);
-                    if (taskType === 'coordination' && !includeCoordination) continue;
-                    if (taskType === 'execution' && !includeExecution) continue;
-                    if (full.updatedAt > latestTs) latestTs = full.updatedAt;
-                    const shaped = summarizeTask(full, includeComments);
-                    if (taskType === 'coordination') coordinationTasks.push(shaped);
-                    else executionTasks.push(shaped);
-                }
-
-                if (includeComments) {
-                    const messageEvents = eventRows
-                        .filter(ev => ev.kind === 'message' && ev.at > cutoff && typeof ev.data?.message === 'string' && ev.data.message.trim())
-                        .sort((a, b) => a.at - b.at)
+                    const relevantRecords = (recordPage.items ?? [])
+                        .filter(row => !row.deletedAt && row.updatedAt > cutoff)
+                        .sort((a, b) => a.updatedAt - b.updatedAt)
                         .slice(-maxEntries);
-                    for (const ev of messageEvents) {
-                        if (ev.at > latestTs) latestTs = ev.at;
-                        comments.push({
-                            at: ev.at,
-                            kind: 'message',
-                            ...(ev.itemId ? {itemId: ev.itemId} : {}),
-                            text: clip(ev.data.message, 500)!,
-                        });
+                    for (const summary of relevantRecords) {
+                        const full = await service.record(board.id, summary.id).catch(() => undefined);
+                        if (!full || full.deletedAt) continue;
+                        if (full.updatedAt > latestTs) latestTs = full.updatedAt;
+                        if (full.kind === 'decision' && includeDecisions) {
+                            decisions.push({...boardTag, ...summarizeDecision(full)});
+                        } else if (full.kind === 'log' && includeComments && full.content?.trim()) {
+                            comments.push({
+                                at: full.updatedAt,
+                                kind: 'log',
+                                ...(multiBoard ? {boardId: board.id} : {}),
+                                ...(full.itemIds?.[0] ? {itemId: full.itemIds[0]} : {}),
+                                ...(full.title ? {title: clip(full.title, 160)} : {}),
+                                text: clip(full.content, 500)!,
+                            });
+                        }
+                    }
+
+                    const relevantItems = (itemPage.items ?? [])
+                        .filter(row => !row.deletedAt && row.updatedAt > cutoff)
+                        .sort((a, b) => a.updatedAt - b.updatedAt)
+                        .slice(-maxEntries);
+                    for (const summary of relevantItems) {
+                        const loaded = await service.item(board.id, summary.id).catch(() => undefined);
+                        const full = loaded?.item;
+                        if (!full || full.deletedAt) continue;
+                        const taskType = kanbanTaskType(full);
+                        if (taskType === 'coordination' && !includeCoordination) continue;
+                        if (taskType === 'execution' && !includeExecution) continue;
+                        if (full.updatedAt > latestTs) latestTs = full.updatedAt;
+                        const shaped = {...boardTag, ...summarizeTask(full, includeComments)};
+                        if (taskType === 'coordination') coordinationTasks.push(shaped);
+                        else executionTasks.push(shaped);
+                    }
+
+                    if (includeComments) {
+                        const messageEvents = eventRows
+                            .filter(ev => ev.kind === 'message' && ev.at > cutoff && typeof ev.data?.message === 'string' && ev.data.message.trim())
+                            .sort((a, b) => a.at - b.at)
+                            .slice(-maxEntries);
+                        for (const ev of messageEvents) {
+                            if (ev.at > latestTs) latestTs = ev.at;
+                            comments.push({
+                                at: ev.at,
+                                kind: 'message',
+                                ...(multiBoard ? {boardId: board.id} : {}),
+                                ...(ev.itemId ? {itemId: ev.itemId} : {}),
+                                text: clip(ev.data.message, 500)!,
+                            });
+                        }
                     }
                 }
 
