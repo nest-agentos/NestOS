@@ -1448,6 +1448,7 @@ export const en: LocaleStrings = {
     'kanban.operationCleanupIntegrationHint': 'Check the current cleanup conditions. If commits are still missing, include them in the target branch before retrying cleanup. To keep a worktree, select Ignore this item and provide a reason.',
     'kanban.errors.WORKTREE_MODULE_INTEGRATION_UNKNOWN': 'Submodule integration cannot be verified. The worktree was retained.',
     'kanban.errors.WORKTREE_MODULE_TARGET_UNAVAILABLE': 'The submodule revision pinned by the target commit cannot be read. The worktree was retained.',
+    'kanban.errors.OPERATION_CLEANUP_NOT_RETRYABLE': 'This cleanup has no failed attempt to retry. Refresh the operation status.',
     'kanban.errors.WORKTREE_NOT_INTEGRATED': 'The target version does not contain all worktree commits. The worktree was retained.',
     'kanban.workResourceTitle': 'Initialization',
     'kanban.workResourceArchive': 'Archive',

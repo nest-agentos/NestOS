@@ -9,7 +9,7 @@ import {discoverOperationScopes} from './item-operation-discovery';
 import {scanRetiredScope} from './item-operation-retirement';
 import {invalidateReviewAnalysis,prepareAutomaticReanalysis} from '@nestos/kanban/integration';
 import {readOperationScopes,operationRequestOptions,scopedOperationOptions,scopedFinalizationStatus} from './item-operation-scopes';
-import {finishReviewCleanup,registerReviewCleanup,reviewCleanupKey,type ReviewCleanup} from '@nestos/kanban/integration';
+import {finishReviewCleanup,registerReviewCleanup,requestReviewCleanupRetry,reviewCleanupKey,type ReviewCleanup} from '@nestos/kanban/integration';
 import {cancellationKey,pendingCancellation,cancellationSupported,requestCancellation,scanCancellations,type ReviewCancellation} from '@nestos/kanban/integration';
 import {operationDependencies,operationGroup,affectedOperations,effectiveOperationWaivers,projectOperationSkips,skipItemOperations,applySkipIntent} from './item-operation-skips';
 import {automaticDelivery,automaticDeliveryStatus} from '@nestos/kanban/integration';
@@ -45,7 +45,7 @@ export function createItemOperations(input: ReviewOperationsOptions) {
             if(route?.finalized)return false;
             const scopes=route?.scopes;return (!scopes||scopes.length>0&&scopes.every(scope=>scope.completed))&&!!await scoped.automatic?.(board,item);
         }:undefined,
-        reanalysis:(board,item,id)=>queue(board,item,()=>prepareAutomaticReanalysis({...scoped,policy:developmentAnalysisPolicy},board,item,id)),
+        reanalysis:(board,item,id,observeApproval)=>queue(board,item,()=>prepareAutomaticReanalysis({...scoped,policy:developmentAnalysisPolicy},board,item,id,observeApproval)),
         settle:(board,item)=>settleDeliveryAcceptance(scoped,board,item),
         target:scoped.automaticTarget,plan:scoped.deliveryPlan,cleanup:(board,item,id)=>cleanupAfterSubmission(scoped,board,item,id),active:()=>!stopped,
         report:scoped.reportAutomatic,retryPrecondition:(board,item,action,code)=>recoverDeliveryPrecondition(scoped,board,item,action,code),
@@ -134,7 +134,7 @@ async function view(options: ReviewOperationsOptions, context: Context): Promise
     const operations=projected.map(entry=>{
         const cleanup=context.cleanup,merged=latest(context,'merge');
         if(entry.id==='merge'&&cleanup&&merged&&cleanup.runId===merged.id&&cleanup.state!=='succeeded')return {...entry,group:{...operationGroup(entry.id),label:t('kanban.operationCleanup')},label:t('kanban.operationCleanup'),state:cleanup.state==='failed'?'failed' as const:'running' as const,
-            code:cleanup.code,progress:cleanup.state==='running'?{stage:'running' as const,label:t(cleanup.reviewState==='pending'?'kanban.operationProgress.cleanupReview':'kanban.operationProgress.cleanup')}:undefined,runAction:'cleanup',runLabel:t('kanban.operationRetryCleanup'),confirmation:undefined,
+            code:cleanup.code,progress:cleanup.state==='running'?{stage:'running' as const,label:t(cleanup.reviewState==='pending'?'kanban.operationProgress.cleanupReview':'kanban.operationProgress.cleanup')}:undefined,runAction:'cleanup',runLabel:t('kanban.operationRetryCleanup'),confirmation:t('kanban.cleanupWorkResourceConfirm'),
             enabled:cleanup.state==='failed'&&!active,statusText:undefined,summary:cleanup.state==='failed'?t(cleanup.code==='WORKTREE_NOT_INTEGRATED'?'kanban.operationCleanupIntegrationHint':'kanban.operationCleanupRecoveryHint'):undefined,inspectWorkResources:cleanup.state==='failed',cancel:undefined,fields:undefined,skip:undefined};
         return {...entry,group:operationGroup(entry.id)};
     });
@@ -200,11 +200,7 @@ async function run(options: ReviewOperationsOptions, board: string, request: Kan
         await settleDeliveryAcceptance(options,board,request.itemId);
         return view(options,await load(options,board,request.itemId,false));
     }
-    if(request.action==='cleanup'){
-        requireValue(request.expectedRevision===revision(context),'OPERATION_STALE_REFRESH');
-        const merged=latest(context,'merge');requireValue(merged?.state==='succeeded'&&context.cleanup?.runId===merged.id&&!context.jobs.some(job=>job.phase!=='settled'),'OPERATION_PREREQUISITE_REQUIRED');
-        await finishReviewCleanup(options,board,request.itemId,merged.id,true);return view(options,await load(options,board,request.itemId,false));
-    }
+    if(request.action==='cleanup')return retryCleanup(options,context,request);
     if(request.cancel){
         const job=context.jobs.find(row=>row.id===request.cancel!.runId);requireValue(job,'OPERATION_SCOPE_MISMATCH');
         const saved=await options.journal.get<ReviewCancellation>(cancellationKey(job.id));requireValue(saved?.id===request.operationId||request.expectedRevision===revision(context),'OPERATION_STALE_REFRESH');
@@ -237,6 +233,17 @@ async function run(options: ReviewOperationsOptions, board: string, request: Kan
         return {...saved, revision: saved.revision + 1,invalidatedAnalysis:request.action==='analyze'?undefined:saved.invalidatedAnalysis,jobs: [...saved.jobs, job.id]};
     });
     await options.report?.(job); if(job.phase!=='settled'&&(!automatic||!(await options.service.read(board)).executionControl?.paused))await advanceReviewJob(options,job);if(request.action==='build')await followUp(options,board,request.itemId);await settleDeliveryAcceptance(options,board,request.itemId);return view(options,await load(options,board,request.itemId,false));
+}
+async function retryCleanup(options:ReviewOperationsOptions,context:Context,request:KanbanItemOperationRequest):Promise<KanbanItemOperations> {
+    const board=context.board.id,item=context.item.id;
+    requireValue(request.confirmed===true,'OPERATION_CONFIRMATION_REQUIRED');
+    const receipt=context.cleanup?.retryReceipts?.[request.operationId];
+    requireValue(receipt||request.expectedRevision===revision(context),'OPERATION_STALE_REFRESH');
+    const merged=latest(context,'merge');
+    requireValue(merged?.state==='succeeded'&&context.cleanup?.runId===merged.id&&!context.jobs.some(job=>job.phase!=='settled'),'OPERATION_PREREQUISITE_REQUIRED');
+    await requestReviewCleanupRetry(options,board,item,merged.id,request.operationId,sha256HexSync(JSON.stringify(request)));
+    if(!receipt)await finishReviewCleanup(options,board,item,merged.id);
+    return view(options,await load(options,board,item,false));
 }
 async function operationInput(options: ReviewOperationsOptions, context: Context, request: KanbanItemOperationRequest,origin:OperationOrigin): Promise<unknown> {
     if (request.action === 'deploy') {

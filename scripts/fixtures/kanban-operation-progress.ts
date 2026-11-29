@@ -58,7 +58,10 @@ async function run(){
  if(cleanup.querySelector('strong')?.textContent!=='清理工作树'||cleanup.querySelector('button')?.textContent!=='重试清理')throw Error('CLEANUP_ACTION_MISLABELED');
  await measure('warm.inspect-cleanup-conditions',()=>inspect()!.click(),()=>!!editor.querySelector('[data-work-resources][open] [data-work-resource=source]'));
  if(!editor.querySelector('[data-work-resource=source] [data-action=ignore-work-resource]')||!editor.textContent!.includes('libraries/example')||cleanups)throw Error('CLEANUP_DIAGNOSTIC_MISSING');
- await measure('warm.retry-cleanup-only',()=>cleanup.querySelector<HTMLButtonElement>('button')!.click(),()=>!inspect()&&cleanups===1
+ await measure('warm.retry-cleanup-only',()=>{
+  cleanup.querySelector<HTMLInputElement>('[name=confirmed]')!.checked=true;
+  cleanup.requestSubmit();
+ }, ()=>!inspect()&&cleanups===1
     &&!!editor.querySelector('[data-work-resource=source]')?.textContent?.includes('已清理'));
  if(starts!==1||switches!==1)throw Error('UNRELATED_OPERATION_REPLAYED');
  document.getElementById('result')!.textContent=JSON.stringify({result:'passed',environment:'Google Chrome headless; actual Kanban domain, SeqFile store, review service and DOM; no HTTP transport',dataset:{boards:1,tasks:1,operations:5,backgroundLoad:'none',buildSubmission:'suspended then admitted then unknown'},metrics});

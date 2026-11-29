@@ -528,7 +528,11 @@ it('retries failed post-merge cleanup without resending the merge or deleting Se
  expect(view.operations.find(row=>row.id==='merge')?.statusText).toBeUndefined();
  const submissions=f.published.start.mock.calls.length;
  await f.api.scan();expect(f.options.cleanup).toHaveBeenCalledOnce();
- view=await f.run('cleanup','retry-cleanup');expect(view.operations.find(row=>row.id==='merge')?.state).toBe('succeeded');
+ await expect(f.run('cleanup','retry-cleanup')).rejects.toMatchObject({code:'OPERATION_CONFIRMATION_REQUIRED'});
+ const retry={itemId:'task',action:'cleanup',operationId:'retry-cleanup',expectedRevision:view.revision,confirmed:true};
+ view=await f.api.runItemOperation('board',retry);
+ await f.api.runItemOperation('board',retry);
+ expect(view.operations.find(row=>row.id==='merge')?.state).toBe('succeeded');
  expect(f.options.cleanup).toHaveBeenCalledTimes(2);expect(f.published.start).toHaveBeenCalledTimes(submissions);
  expect(await f.journal.get(jobKey('analyze'))).toMatchObject({sessionId:'original'});
  await f.api.scan();expect(f.options.cleanup).toHaveBeenCalledTimes(2);expect(f.service.execute).toHaveBeenCalledOnce();

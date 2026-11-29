@@ -1449,6 +1449,7 @@ export const zhCN = {
     'kanban.operationCleanupIntegrationHint': '点「检查清理条件」核对当前状态。确认有遗漏的提交时，先补入目标分支，再点「重试清理」。如需保留工作树，点「忽略此项」并填写原因。',
     'kanban.errors.WORKTREE_MODULE_INTEGRATION_UNKNOWN': '无法核实子仓库提交是否已合入，已保留工作树。',
     'kanban.errors.WORKTREE_MODULE_TARGET_UNAVAILABLE': '无法读取目标提交锁定的子仓库版本，已保留工作树。',
+    'kanban.errors.OPERATION_CLEANUP_NOT_RETRYABLE': '当前清理没有待重试的失败。请刷新操作状态。',
     'kanban.errors.WORKTREE_NOT_INTEGRATED': '还有工作树提交未包含在目标版本中，已保留工作树。',
     'kanban.workResourceTitle': '初始化',
     'kanban.workResourceArchive': '归档',

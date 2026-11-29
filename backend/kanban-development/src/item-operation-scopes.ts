@@ -7,7 +7,7 @@ import {safeCode} from '@nestos/kanban/integration';
 import type {KanbanItemOperations,KanbanItemOperationRequest,KanbanItemOperationBinding} from '@nestos/kanban/contracts';
 import type {ReviewJob,ReviewSettings,ReviewOperationsOptions} from './item-operation-types';
 import {requireValue} from './validation';
-import {automaticDeliveryStatus} from '@nestos/kanban/integration';
+import {automaticDeliveryStatus,automaticDeliveryStatuses} from '@nestos/kanban/integration';
 
 export async function scopedOperationOptions(options:ReviewOperationsOptions,board:string,item:string,scopeId?:string):Promise<ReviewOperationsOptions> {
     if(!scopeId)return options;
@@ -44,8 +44,14 @@ export async function scopedFinalizationStatus(options:ReviewOperationsOptions,b
     const route=await options.scopes?.describe(board,item);
     if(!route?.scopes?.length)return cleanupReviewStatus(await options.journal.get<ReviewCleanup>(reviewCleanupKey(board,item)))
         ??automaticDeliveryStatus(options.journal,board,item,undefined,developmentDeliveryPolicy.steps);
-    const statuses=await Promise.all(route.scopes.map(async scope=>scope.completed?{state:'completed' as const,stage:'completed'}:
-        cleanupReviewStatus(await options.journal.get<ReviewCleanup>(reviewCleanupKey(board,item,scope.id)))??await automaticDeliveryStatus(options.journal,board,item,scope.id,developmentDeliveryPolicy.steps)??await manualDeliveryBlocker(options,board,item,scope.id)??{state:'running' as const,stage:scope.ready===false?'waiting-dependency':'analyze'}));
+    const pending=route.scopes.filter(scope=>!scope.completed);
+    const targets=pending.map(scope=>({boardId:board,itemId:item,scopeId:scope.id}));
+    const [cleanup,automatic]=await Promise.all([
+        options.journal.getMany<ReviewCleanup>(targets.map(target=>reviewCleanupKey(board,item,target.scopeId))),
+        automaticDeliveryStatuses(options.journal,targets,developmentDeliveryPolicy.steps),
+    ]);
+    const statuses=await Promise.all(pending.map(async(scope,index)=>cleanupReviewStatus(cleanup[index])??automatic[index]
+        ??await manualDeliveryBlocker(options,board,item,scope.id)??{state:'running' as const,stage:scope.ready===false?'waiting-dependency':'analyze'}));
     return statuses.find(row=>row.state==='blocked')??statuses.find(row=>row.state==='waiting-confirmation')
         ??statuses.find(row=>row.state==='running')??{state:'completed',stage:'completed'};
 }

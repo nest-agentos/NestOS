@@ -45,7 +45,7 @@ export interface ReviewAdapter {
     close?(): Promise<void>;
     readAnalysis(job: ReviewJob): Promise<unknown | undefined>;
 }
-export interface DeliveryPlan {ordering?:'configured';manualAfter?:string;steps:string[];acceptance:'source'|'runtime';acceptanceLabel?:string;acceptanceConfirmation?:string|null}
+export interface DeliveryPlan {ordering?:'configured';manualAfter?:string;manualActions?:string[];steps:string[];acceptance:'source'|'runtime';acceptanceLabel?:string;acceptanceConfirmation?:string|null}
 export interface ReviewOperationsOptions {
     uncancellableActions?:string[];
     scopeId?:string;
