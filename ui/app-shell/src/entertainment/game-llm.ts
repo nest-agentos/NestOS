@@ -15,20 +15,22 @@ const errorCodes: Partial<Record<string, Failure>> = {
 };
 
 export function gameLlm(backend: ApplicationBackend, title: string, harness?: GameHarness): GameLlmPort {
+    const ensuredSessions = new Set<string>();
     return {createOperationId: randomUUID, targets: () => listTargets(backend, harness), generateJson: async (request, callerSignal) => {
-        const {operationId, instructions, responseSchema, target, ...input} = request;
+        const {operationId, sessionId, instructions, responseSchema, target, ...input} = request;
+        const effectiveSessionId = sessionId && /^[a-zA-Z0-9_-]{1,128}$/.test(sessionId) ? sessionId : operationId;
         const started = performance.now(), timeout = AbortSignal.timeout(65_000);
         const signal = AbortSignal.any([callerSignal, timeout]);
         const useHarness = target?.id.startsWith(harnessPrefix);
         let stage = 'validate', submitted = false;
         const receipt = (result: GameLlmResult): GameLlmResult => {
-            const fields = {operationId, stage, result: result.ok ? 'success' : 'failure', durationMs: Math.round(performance.now() - started)};
+            const fields = {operationId, sessionId: effectiveSessionId, stage, result: result.ok ? 'success' : 'failure', durationMs: Math.round(performance.now() - started)};
             if (result.ok) log.info('game.generate', fields);
             else log.warn('game.generate', {...fields, code: result.code});
             return result;
         };
         const cancel = () => {if (submitted) void backend.cancelTextGeneration(operationId).catch(() => {
-            log.warn('game.generate', {operationId, stage: 'cancel', result: 'failure', code: 'GAME_CANCEL_FAILED',
+            log.warn('game.generate', {operationId, sessionId: effectiveSessionId, stage: 'cancel', result: 'failure', code: 'GAME_CANCEL_FAILED',
                 durationMs: Math.round(performance.now() - started)});
         });};
         signal.addEventListener('abort', cancel, {once: true});
@@ -43,7 +45,7 @@ export function gameLlm(backend: ApplicationBackend, title: string, harness?: Ga
             const content = useHarness
                 ? await harnessGameResult(harness, target!.id.slice(harnessPrefix.length), title,
                     prompt + '\nUse the supplied game context and answer directly without tools or project changes.\n' + source, operationId, signal)
-                : await modelGameResult(backend, title, operationId, target, prompt, source, signal, () => {
+                : await modelGameResult(backend, title, effectiveSessionId, ensuredSessions, operationId, target, prompt, source, signal, () => {
                     stage = 'provider'; submitted = true;
                 });
             signal.throwIfAborted();
@@ -52,6 +54,7 @@ export function gameLlm(backend: ApplicationBackend, title: string, harness?: Ga
             return receipt(value !== undefined && validate(value) ? {ok: true, value} : {ok: false, code: 'invalid-response'});
         } catch (error) {
             const code = (error as {code?: string})?.code;
+            if (code === 'ENOENT' || code === 'TEXT_SESSION_UNAVAILABLE') ensuredSessions.delete(effectiveSessionId);
             return receipt({ok: false, code: timeout.aborted ? 'timeout' : callerSignal.aborted ? 'cancelled'
                 : stage === 'validate' ? 'invalid-request' : (code && errorCodes[code]) || 'provider-failed'});
         } finally {signal.removeEventListener('abort', cancel);}
@@ -80,14 +83,18 @@ async function listTargets(backend: ApplicationBackend, harness?: GameHarness): 
     return [...direct, ...alternates];
 }
 
-async function modelGameResult(backend: ApplicationBackend, title: string, operationId: string, target: GameLlmSelection | undefined,
-    prompt: string, source: string, signal: AbortSignal, dispatched: () => void): Promise<string> {
+async function modelGameResult(backend: ApplicationBackend, title: string, sessionId: string, ensuredSessions: Set<string>,
+    operationId: string, target: GameLlmSelection | undefined, prompt: string, source: string, signal: AbortSignal,
+    dispatched: () => void): Promise<string> {
     const model = (await backend.listTextModels({configuredConnectionsOnly: true})).find(model => model.available && (target ? model.id === target.id : model.default));
     if (!model)
         throw Object.assign(new Error('Model selection unavailable'), {code: 'GAME_TARGET_UNAVAILABLE'});
     signal.throwIfAborted();
-    await backend.createSessionDraft({sessionId: operationId, title, inputText: ''});
+    if (!ensuredSessions.has(sessionId)) {
+        await backend.createSessionDraft({sessionId, title, inputText: ''});
+        ensuredSessions.add(sessionId);
+    }
     signal.throwIfAborted(); dispatched();
-    return sessionGenerationResult(backend, {sessionId: operationId, operationId, prompt, source,
+    return sessionGenerationResult(backend, {sessionId, operationId, prompt, source,
         previousDraft: '', connectionId: model.id}, signal, () => {});
 }
