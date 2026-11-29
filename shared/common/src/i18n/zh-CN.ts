@@ -2649,6 +2649,7 @@ export const zhCN = {
     "application.startTitle": "今天想做什么？",
     "application.startHelp": "选择功能后加载。历史标签仍会保留，点击后继续。",
     "application.workspaceLoading": "正在加载工作区…",
+    "application.entertainment": "娱乐",
     "application.workspaceFailed": "工作区加载失败",
     "application.retry": "重试",
     "application.loadMore": "加载更多",

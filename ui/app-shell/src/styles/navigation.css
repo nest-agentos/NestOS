@@ -126,12 +126,14 @@ body {
 
 .app-nav-btn i,
 .app-nav-btn [data-calendar-icon],
-.app-nav-btn [data-kanban-icon] {
+.app-nav-btn [data-kanban-icon],
+.app-nav-btn [data-entertainment-icon] {
     font-size: 19px;
 }
 
 .app-nav-btn [data-calendar-icon],
-.app-nav-btn [data-kanban-icon] {
+.app-nav-btn [data-kanban-icon],
+.app-nav-btn [data-entertainment-icon] {
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -142,7 +144,8 @@ body {
 }
 
 .app-nav-btn [data-calendar-icon] svg,
-.app-nav-btn [data-kanban-icon] svg {
+.app-nav-btn [data-kanban-icon] svg,
+.app-nav-btn [data-entertainment-icon] svg {
     width: 100%;
     height: 100%;
 }
@@ -272,7 +275,8 @@ body {
 
     .app-nav-btn i,
     .app-nav-btn [data-calendar-icon],
-    .app-nav-btn [data-kanban-icon] {
+    .app-nav-btn [data-kanban-icon],
+    .app-nav-btn [data-entertainment-icon] {
         font-size: 20px;
     }
 

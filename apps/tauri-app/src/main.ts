@@ -28,7 +28,7 @@ import { createFileSystemSource } from '@nestos/vfs-core';
  *  4. Wire tauri-only features: loading overlay, dynamic local mounts
  */
 
-import { initApp, installMobileNavigation, windowSessionLeaseToken, workspaceRoot, type AppUI } from '@nestos/app-shell';
+import { initApp, installMobileNavigation, windowSessionLeaseToken, workspaceRoot, WS_ENTERTAINMENT, type AppUI } from '@nestos/app-shell';
 import { createApplicationRuntime } from '@nestos/app-core';
 import { openLocalFSBackend } from '@nestos/vfsdriver-local';
 import { createFlowContextMenuConfig, createAIContextMenuConfig,
@@ -225,9 +225,9 @@ async function bootstrap(): Promise<void> {
         }
     };
 
-    // Collect module names that need their own backend (skip settings/home)
+    // Entertainment uses a directory view on the default backend and opens on first navigation.
     const workspaceNames = WORKSPACES
-        .filter(ws => ws.type !== 'settings' && ws.workspaceName !== 'home')
+        .filter(ws => ws.type !== 'settings' && ws.workspaceName !== 'home' && ws !== WS_ENTERTAINMENT)
         .map(ws => ws.workspaceName);
 
     console.log(`[Boot] 创建 ${workspaceNames.length + 2} 个文件系统后端 (${workspaceNames.concat('root', 'home').join(', ')})`);

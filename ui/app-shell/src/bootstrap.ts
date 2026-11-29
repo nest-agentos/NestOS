@@ -11,7 +11,7 @@ import {ShellApplicationEvents, workspaceConsumesEvent} from './lifecycle/applic
 import {studySources} from './browser/study-sources';
 import {studyGeneration} from './browser/study-generation';
 import {loadStudyPrompts} from './browser/study-prompts';
-import {beginNavigationTiming} from './navigation/navigation-timing';
+import {beginNavigationTiming, type NavigationStage} from './navigation/navigation-timing';
 import {withAssistantShortcut} from './navigation/assistant-actions';
 import {installAssistantMenu} from './navigation/assistant-menu';
 import {createEditorSwapFactory} from './browser/editor-swap';
@@ -124,6 +124,14 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
     if (options.startPage) { routeMap[START_PAGE_SLUG] = START_PAGE_ID; reverseRouteMap[START_PAGE_ID] = START_PAGE_SLUG; }
     document.querySelectorAll<HTMLElement>('[data-kanban-icon]').forEach(icon => {icon.innerHTML = ACTION_ICONS.kanbanView;});
     document.querySelectorAll<HTMLElement>('[data-calendar-icon]').forEach(icon => {icon.innerHTML = ACTION_ICONS.calendarView;});
+    document.querySelectorAll<HTMLElement>('[data-entertainment-icon]').forEach(icon => {
+        icon.innerHTML = ACTION_ICONS.entertainmentView;
+        const button = icon.parentElement!;
+        const label = translate('application.entertainment');
+        if (button.hasAttribute('title')) button.title = label;
+        button.setAttribute('aria-label', label);
+        if (icon.nextElementSibling) icon.nextElementSibling.textContent = label;
+    });
     const toolboxId = workspaces.find(ws => ws.type === 'toolbox')?.elementId;
     if (toolboxId) for (const slug of TOOLBOX_KINDS) routeMap[slug] = toolboxId;
 
@@ -718,7 +726,8 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
         if (closed || revision !== navigationRevision) return;
         routingRevision = revision;
         const completeNavigation = beginNavigationTiming(managerCache.has(workspaceId), diagnostic => backend.reportClientDiagnostic?.(diagnostic));
-        let navigationFailed = false;
+        let navigationFailure: {stage: NavigationStage; error: unknown} | undefined;
+        let stage: NavigationStage = 'catalogs';
         visibleWorkspaceId = workspaceId; windows.changed();
         for (const [id, workbench] of managerCache) {
             const visible = id === workspaceId && !document.hidden;
@@ -744,6 +753,7 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
                 await options.prepareCatalogs();
                 if (closed || revision !== navigationRevision) return;
             }
+            stage = 'workspace';
             if (sourceSlug === 'projects' && resourceId && workspaces.some(ws => ws.elementId === workspaceId && ws.type === 'chat')) {
                 try { resourceId = await resolveLegacyProjectResource(resourceId, services.projects); }
                 catch (error) {
@@ -758,6 +768,7 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
             const mgr = wsConfig ? await loadWorkspace(wsConfig, resourceId, navigation) : undefined;
             if (closed || revision !== navigationRevision) return;
             if (mgr && resourceId) {
+                stage = 'resource';
                 const wasAlreadyOpen = mgr.getActiveResourceId() === resourceId;
                 await restoreWorkspaceResource(mgr, resourceId, isNativeConversationRoute(resourceId)?{...openOptions,navigation}:openOptions);
                 if (closed || revision !== navigationRevision) return;
@@ -779,9 +790,8 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
             }
             options.onEditorReady?.();
         } catch (error) {
-            navigationFailed = true;
+            navigationFailure = {stage, error};
             if (!closed && revision === navigationRevision) {
-                console.error('[Shell] Workspace navigation failed', error);
                 workspaceStatus(container, error, () => { void performNavigation(workspaceId, resourceId, sourceSlug); });
                 if (failOnError) throw error;
             }
@@ -800,11 +810,11 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
                         console.error('[Navigation]', error);
                         workspaceStatus(sidebar, error, () => { void Promise.resolve().then(() => manager.setNavigationVisible!(true)).catch(console.error); });
                     });
-                }, !!resourceId && !navigationFailed && isProjectWorkspace(workspaceId));
+                }, !!resourceId && !navigationFailure && isProjectWorkspace(workspaceId));
                 navigationObservers.set(manager, stop);
                 cleanupFns.push(() => {stop(); navigationObservers.delete(manager);});
             }
-            completeNavigation(closed || revision !== navigationRevision ? 'superseded' : navigationFailed ? 'failure' : 'success');
+            completeNavigation(closed || revision !== navigationRevision ? 'superseded' : navigationFailure ? 'failure' : 'success', navigationFailure);
         }
         if (closed || revision !== navigationRevision) return;
         requestAnimationFrame(() => { if (!closed) services.startBackground?.(); });

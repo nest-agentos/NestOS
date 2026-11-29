@@ -15,6 +15,16 @@ it('reports only slow or failed navigation to the existing metadata diagnostic p
  beginNavigationTiming(false,report)('failure');expect(report).toHaveBeenLastCalledWith(expect.objectContaining({code:'NAVIGATION_FAILED'}));
  expect(()=>beginNavigationTiming(false,()=>{throw Error('PRIVATE_BODY');})('failure')).not.toThrow();
 });
+it('reports workspace VFS denial without including the error message or path', () => {
+    const report = vi.fn();
+    const complete = beginNavigationTiming(false, report);
+    const error = Object.assign(new Error('storage denied: /fixture-private-path'), {code: 'EACCES'});
+    complete('failure', {stage: 'workspace', error});
+    expect(report).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        operationId: complete.operationId, stage: 'workspace', result: 'failure', code: 'EACCES',
+    }));
+    expect(JSON.stringify(report.mock.calls)).not.toContain('fixture-private-path');
+});
 it('keeps overlapping navigation operations distinct and reports supersession without resource paths',()=>{
  const starts:any[]=[],ends:any[]=[];
  const start=(event:Event)=>starts.push((event as CustomEvent).detail),end=(event:Event)=>ends.push((event as CustomEvent).detail);

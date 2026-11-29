@@ -12,6 +12,7 @@
  *   ];
  */
 
+import { t } from '@nestos/common';
 import type { WorkspaceConfig } from '../types';
 
 export const WS_SETTINGS: WorkspaceConfig = {
@@ -191,6 +192,13 @@ export function createWsMount(id: string, label: string, files: import('@nestos/
 export const WS_TOOLBOX: WorkspaceConfig = {
     elementId: 'toolbox-workspace', workspaceName: 'toolbox', slug: 'toolbox', type: 'toolbox',
     title: 'Toolbox', supportedFileTypes: [], syncEnabled: false, readOnly: false, mentionAble: false, aiEnabled: false,
+};
+
+export const WS_ENTERTAINMENT: WorkspaceConfig = {
+    elementId: 'entertainment-workspace', workspaceName: 'entertainment', slug: 'entertainment', type: 'standard',
+    get title() { return t('application.entertainment'); },
+    supportedFileTypes: ['markdown'], syncEnabled: false, mentionAble: false, aiEnabled: false,
+    showFileExtensions: true,
 };
 
 /** User-owned personal context management. */
