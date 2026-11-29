@@ -22,7 +22,8 @@ import { fileDirectoryBreadcrumbs } from '../workbench/directory-breadcrumbs';
 
 export interface ConnectOptions<Node extends VFSNodeUI = VFSNodeUI> {
     directoryActions?: Array<{id: string; label: string; icon?: string; run(path: string): void | Promise<void>}>;
-    virtualViews?: Array<{ id: string; title: string; icon: string; preview?: boolean; create(container: HTMLElement): Promise<IEditor> }>;
+    virtualViews?: readonly VirtualView[];
+    navigationContent?: HTMLElement;
     resolveEditor?: (node: Node) => EditorFactory | null | undefined;
     onEditorCreated?: (editor: IEditor | null) => void;
     saveDebounceMs?: number;
@@ -40,6 +41,14 @@ export interface ConnectOptions<Node extends VFSNodeUI = VFSNodeUI> {
     onResourceActivated?(path: string | null): void;
     [key: string]: any;
 }
+interface MountedView {
+    setVisible(visible: boolean): void;
+    dispose(): void;
+}
+export type VirtualView = { id: string; title: string; icon: string; preview?: boolean } & (
+    { create(container: HTMLElement): Promise<IEditor> }
+    | { mount(container: HTMLElement, signal: AbortSignal): Promise<MountedView> }
+);
 const fileOpenLog = createModuleLogger('file-window');
 function logFileOpen(trace: {operationId: string; started: number}, stage: 'flush' | 'editor', failure?: {error: unknown}): void {
     const fields = {operationId: trace.operationId, stage, durationMs: Math.round(performance.now() - trace.started)};
@@ -51,7 +60,7 @@ function logFileOpen(trace: {operationId: string; started: number}, stage: 'flus
     fileOpenLog.warn('file.open', {...fields, result: 'failure', code: typeof code === 'string' && /^[A-Z][A-Z_0-9]{0,79}$/.test(code)
         ? code : stage === 'flush' ? 'FILE_SAVE_FAILED' : 'FILE_EDITOR_OPEN_FAILED'});
 }
-interface OpenView { node: VFSNodeUI; editor?: IEditor; lease?: EditorLease; cancel?: () => void }
+interface OpenView { node: VFSNodeUI; editor?: IEditor; mounted?: MountedView; lease?: EditorLease; cancel?: () => void }
 const replacePrefix = (path: string, old: string, next: string) => path === old || path.startsWith(old + '/') ? next + path.slice(old.length) : path;
 
 /** Each open file owns its editor and save coordinator independently of navigation. */
@@ -77,9 +86,14 @@ export function connectEditorLifecycle(vfs: VFSUIShell, engine: IFileSystem, con
         describe: async tab => ({ location: tab.id }),
         activate: async id => { if (id === '/') await openDirectory(id); else await openResource(id); }, dispose: disposeTab,
         empty: () => { placeholder(); onEditorCreated?.(null); options.onResourceActivated?.(null); }, error: report,
-        changed: () => sidebar?.save(tabs.snapshot()),
+        changed: () => {if (sidebar) {sidebar.save(tabs.snapshot()); syncMountedView();}},
     }, workbenchState?.load()?.tabs, windows);
     if (sidebarContainer) sidebar = new WorkbenchSidebar(sidebarContainer, tabs.opened, workbenchState, navigationLabel, tabs.windowManagement);
+    if (options.navigationContent) sidebar?.navigation.prepend(options.navigationContent);
+    function syncMountedView(): void {
+        if (!options.virtualViews?.length) return;
+        for (const tab of tabs.values()) tab.value?.mounted?.setVisible(visible && tab === tabs.current);
+    }
     async function flush(editor?: IEditor): Promise<void> {
         if (editor?.flushPendingSave) await editor.flushPendingSave();
         else if (editor?.isDirty?.()) throw new Error('Dirty editor does not support flushing');
@@ -90,6 +104,7 @@ export function connectEditorLifecycle(vfs: VFSUIShell, engine: IFileSystem, con
         if (!recovering) await flush(view.editor);
         view.lease ??= new EditorLease(view.editor, async () => { view.cancel?.(); });
         await view.lease.dispose(recovering);
+        view.mounted?.dispose();
     }
     function placeholder(): void { tabs.content.textContent = emptyMessage ?? t('workbench.selectFile'); }
     let selectionWork: Promise<void> = Promise.resolve();
@@ -160,7 +175,10 @@ export function connectEditorLifecycle(vfs: VFSUIShell, engine: IFileSystem, con
         if (item.icon) tabs.setIcon(tab.id, item.icon);
         const view: OpenView = { node: item };
         const virtual = options.virtualViews?.find(view => view.id === item.id);
-        if (virtual) view.editor = await virtual.create(tab.panel);
+        if (virtual) {
+            if ('mount' in virtual) view.mounted = await virtual.mount(tab.panel, load.signal);
+            else view.editor = await virtual.create(tab.panel);
+        }
         else if (item.type === 'directory') await directory(tab, item, load);
         else {
             const raw = await engine.driver.readContent(item.id, {encoding: 'binary', onRevision: value => {revisions.set(item.id, value);}});
@@ -179,16 +197,19 @@ export function connectEditorLifecycle(vfs: VFSUIShell, engine: IFileSystem, con
             }
             if (!loads.isCurrent(load) || closed) { await view.editor?.destroy(); return; }
         }
-        if (!loads.isCurrent(load) || closed) { await view.editor?.destroy(); return; }
-        load.check(); view.cancel = loads.detach(load); tab.value = view; bind(tab, view);
+        if (!loads.isCurrent(load) || closed) { view.mounted?.dispose(); await view.editor?.destroy(); return; }
+        load.check(); view.cancel = loads.detach(load); tab.value = view; bind(tab, view); syncMountedView();
     }
     let openingTail = Promise.resolve();
-    function select({item}: {item?: VFSNodeUI}): Promise<void> {
+    function select({item}: {item?: VFSNodeUI}, strict = false): Promise<void> {
         pendingItem = item;
         if (!visible || closed) return Promise.resolve();
         onBeforeNavigate?.();
         const load = loads.begin();
-        if (!defaultWindowId) return openItem(item, load).catch(report);
+        if (!defaultWindowId) {
+            const opening = openItem(item, load);
+            return strict ? opening : opening.catch(report);
+        }
         const work = openingTail.then(async () => {
             const finish = workbenchState?.begin?.();
             try {
@@ -294,7 +315,7 @@ export function connectEditorLifecycle(vfs: VFSUIShell, engine: IFileSystem, con
         const virtual = options.virtualViews?.find(view => view.id === path);
         if (virtual) {
             selectionWork = select({ item: { id: path, type: 'file', icon: virtual.icon, version: '1',
-                metadata: { title: virtual.title, path, parentPath: null, tags: [], createdAt: '', lastModified: '', custom: {} } } });
+                metadata: { title: virtual.title, path, parentPath: null, tags: [], createdAt: '', lastModified: '', custom: {} } } }, 'mount' in virtual);
             await selectionWork; return;
         }
         const node = await engine.driver.getNode(path);
@@ -308,7 +329,7 @@ export function connectEditorLifecycle(vfs: VFSUIShell, engine: IFileSystem, con
     }
     const refreshDirectory = async () => {if (!closed && visible && tabs.current) await refreshDirectoryList(tabs.current.panel);};
     return Object.assign(dispose, {refreshDirectory, assertRecovery: () => tabs.assertRecovery(), captureRecovery: () => tabs.captureRecovery(), restoreRecovery: (state: unknown) => tabs.restoreRecovery(state), suspendForRecovery: () => {recovering = true; tabs.suspendForRecovery();}, openDirectory, openResource, getActiveResourceId: () => tabs.current?.value?.node.id ?? null, async whenReady(): Promise<void> { await selectionWork; }, async setVisible(next: boolean): Promise<void> {
-        if (visible === next) return; visible = next;
+        if (visible === next) return; visible = next; syncMountedView();
         if (!next) { loads.cancel(); await Promise.all(tabs.values().map(tab => flush(tab.value?.editor))); }
         else if (pendingItem && (tabs.current?.id !== pendingItem.id || !tabs.current?.value)) await select({ item: pendingItem });
         else {await refreshDirectory(); await tabs.current?.value?.editor?.activate?.();}

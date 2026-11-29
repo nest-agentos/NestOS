@@ -96,3 +96,11 @@
 [submodule "libraries/dream-ui"]
 	path = libraries/dream-ui
 	url = git@github.com:nest-agentos/dream-ui.git
+[submodule "libraries/entertainment-ui"]
+	path = libraries/entertainment-ui
+	url = git@github.com:nest-agentos/entertainment-ui.git
+	branch = main
+[submodule "libraries/cchess"]
+	path = libraries/cchess
+	url = git@github.com:nest-agentos/cchess.git
+	branch = main

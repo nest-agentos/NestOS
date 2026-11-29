@@ -55,3 +55,4 @@ overrides:
   "@nestos/kanban-ui": "workspace:*"
   "@nestos/dream": "workspace:*"
   "@nestos/dream-ui": "workspace:*"
+  "@nestos/entertainment-ui": "workspace:*"

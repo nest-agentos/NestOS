@@ -33,7 +33,10 @@
     "@nestos/llm-ui-adapter": "workspace:*",
     "@nestos/mail": "workspace:*",
     "@nestos/kanban-ui": "workspace:*",
-    "@nestos/dream-ui": "workspace:*"
+    "@nestos/dream-ui": "workspace:*",
+    "@nestos/entertainment-ui": "workspace:*",
+    "@nestos/cchess": "workspace:*",
+    "ajv": "^8.18.0"
   },
   "peerDependencies": {
     "@nestos/app-settings": "workspace:*",

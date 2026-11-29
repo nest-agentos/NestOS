@@ -151,7 +151,9 @@ C4Component
 
 项目、笔记、私密、娱乐和普通文件工作区的完整目录内容页共用 `vfs-ui.createDirectoryList`，表格、工具栏、多选、面包屑与列宽调整的 DOM/CSS 归独立库。app-shell 的 workbench/directory-list 仅适配翻译、图标、业务类型、诊断和选择订阅；项目聚合读取、权限、路由、收藏及搜索服务由宿主注入。创建时间作为末列，支持排序，缺失或无效值显示“—”。
 
-娱乐工作区通过 `#/entertainment` 打开，根目录为 `/home/admin/entertainment`。Web、HTTP 和 Tauri 共用标准文件工作台，首次访问通过现有 VFS 目录视图准备根目录。HTTP 将该根加入应用工作区授权表，Tauri 使用默认文件系统后端。
+娱乐工作区通过 `#/entertainment` 打开，根目录为 `/home/admin/entertainment`。独立库 `@nestos/entertainment-ui` 提供工作区配置和导航呈现，app-shell 注入翻译与图标。Web、HTTP 和 Tauri 共用标准文件工作台，首次访问通过现有 VFS 目录视图准备根目录。HTTP 将该根加入应用工作区授权表，Tauri 使用默认文件系统后端。
+
+独立库提供游戏注册表、视图生命周期与可选 LLM 端口，见 [游戏插件规格 v1](../../libraries/entertainment-ui/plugin-spec.md)。侧栏通过静态清单生成游戏入口。中国象棋使用独立包 `@nestos/cchess`，由 `#/entertainment/games/xiangqi` 打开并按需加载，复用宿主文件工作台的窗口与返回操作。参谋仅在用户发问后，通过默认模型连接创建生成会话，返回结果经 JSON Schema 和棋规校验。
 
 
 ### 决策首屏与手机布局

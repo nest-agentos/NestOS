@@ -52,6 +52,8 @@ llm-session ──▶ llm-flow ──▶ llm-tasks ──▶ durable-kernel ─�
 | `@nestos/app-settings` | 设置 UI 与导航投影：SettingsEngine；技能文件系统、持久化、标签和维护用例归 app-core，Web 快照归宿主。 |
 | `@nestos/kanban` | 独立协调库，仅依赖 vfs-core：责任、计划 DAG、产物引用、派发意图、验收、SeqFile 原子事件与回执、条件事务存储、来源扫描、执行恢复；DOM 界面独立为 kanban-ui；Session/Flow/Kernel/notify 接入归 app-core，呈现和导航接线归 app-shell。 |
 | `@nestos/kanban-ui` | 独立 DOM 看板界面，仅消费 kanban/contracts、ui-common 和 mdxeditor（只读 Markdown 渲染）；宿主注入本地/远程客户端、文案、图标、窗口与导航。 |
+| `@nestos/entertainment-ui` | 娱乐工作区配置和导航呈现，由宿主注入文案、图标并接入标准 VFS 工作台。 |
+| `@nestos/cchess` | 独立中国象棋插件，提供规则、Worker 引擎、棋盘和推演，AI 参谋通过宿主模型端口工作。 |
 | `@nestos/app-contracts` | 共享应用 DTO、事件、设置端口、身份与纯变换；不加载后端执行或 UI 实现。 |
 | `@nestos/app-transport` | 平台中立的 HTTP/SSE 与能力 RPC，应用描述/selector 注入机制，不加载 Node 或 UI。 |
 | `@nestos/kanban-development` | 软件开发操作插件：构建、部署、验收、合并分析、合并及清理；向 Kanban 注册插件，接收已授权的 Session/Git/部署端口，不依赖 app-core 或 Kernel。 |

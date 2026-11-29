@@ -1,4 +1,5 @@
 import {LOOP_BOARD_PATH} from '@nestos/kanban-ui';
+import {renderEntertainmentNavigation} from '@nestos/entertainment-ui';
 import {openTaskDiscussion} from './kanban/task-discussion';
 import {KanbanWindowWorkbench} from './kanban/windows';
 import {folderBrowserPath, parseSessionRoute, resolveBrowserTarget} from '@nestos/app-contracts';
@@ -60,6 +61,7 @@ import { MenuItem } from '@nestos/ui-common-adapter';
 import { EditorFactory, MOBILE_NAVIGATION_QUERY } from '@nestos/ui-common-adapter';
 import { Workbench } from './core/Workbench';
 import { setupMobileWorkspaceView } from './navigation/mobile-workspace-view';
+import {entertainmentGames, isGameResource} from './entertainment/games';
 import { installMobileViewport } from './navigation/mobile-viewport';
 import { installMobileShellState } from './navigation/mobile-shell-state';
 
@@ -124,13 +126,9 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
     if (options.startPage) { routeMap[START_PAGE_SLUG] = START_PAGE_ID; reverseRouteMap[START_PAGE_ID] = START_PAGE_SLUG; }
     document.querySelectorAll<HTMLElement>('[data-kanban-icon]').forEach(icon => {icon.innerHTML = ACTION_ICONS.kanbanView;});
     document.querySelectorAll<HTMLElement>('[data-calendar-icon]').forEach(icon => {icon.innerHTML = ACTION_ICONS.calendarView;});
-    document.querySelectorAll<HTMLElement>('[data-entertainment-icon]').forEach(icon => {
-        icon.innerHTML = ACTION_ICONS.entertainmentView;
-        const button = icon.parentElement!;
-        const label = translate('application.entertainment');
-        if (button.hasAttribute('title')) button.title = label;
-        button.setAttribute('aria-label', label);
-        if (icon.nextElementSibling) icon.nextElementSibling.textContent = label;
+    renderEntertainmentNavigation(document, {
+        title: translate('application.entertainment'),
+        icon: ACTION_ICONS.entertainmentView,
     });
     const toolboxId = workspaces.find(ws => ws.type === 'toolbox')?.elementId;
     if (toolboxId) for (const slug of TOOLBOX_KINDS) routeMap[slug] = toolboxId;
@@ -596,7 +594,11 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
             navigation ? {...navigation.files, fs: withInitialDirectory(navigation.files.fs, navigation.directory)} : filesForWorkspace(wsConfig),
             uiState.port(elementId), uiState.workbenchPort(elementId),
         ]);
+        const games = wsConfig.slug === 'entertainment'
+            ? entertainmentGames(backend, wsConfig.slug, resourceId => handleNavigationRequest({target: wsConfig.slug, resourceId}))
+            : undefined;
         const manager = new Workbench({
+            ...games,
             sidebarContainer: sidebarEl,
             editorContainer: editorEl,
             files,
@@ -696,7 +698,8 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
     const updateHistory = (wsId: string, resourceId: string | null, mode: 'push' | 'replace', mobileView?: string): void => {
         if (closed) return;
         const slug = reverseRouteMap[wsId] ?? wsId;
-        const hash = resourceId ? `#/${slug}/${encodeURIComponent(resourceId)}` : `#/${slug}`;
+        const path = resourceId && slug === 'entertainment' && isGameResource(resourceId) ? resourceId : resourceId && encodeURIComponent(resourceId);
+        const hash = path ? `#/${slug}/${path}` : `#/${slug}`;
         const view = mobileView ?? (mode === 'replace' && visibleWorkspaceId === wsId
             ? document.getElementById(wsId)?.querySelector<HTMLElement>('.mm-layout')?.dataset.mobileView : resourceId ? 'detail' : 'list');
         writePageHistory(wsId, resourceId, hash, mode, view);

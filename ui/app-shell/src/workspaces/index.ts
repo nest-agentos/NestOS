@@ -13,6 +13,7 @@
  */
 
 import { t } from '@nestos/common';
+import { createEntertainmentWorkspace } from '@nestos/entertainment-ui';
 import type { WorkspaceConfig } from '../types';
 
 export const WS_SETTINGS: WorkspaceConfig = {
@@ -194,12 +195,7 @@ export const WS_TOOLBOX: WorkspaceConfig = {
     title: 'Toolbox', supportedFileTypes: [], syncEnabled: false, readOnly: false, mentionAble: false, aiEnabled: false,
 };
 
-export const WS_ENTERTAINMENT: WorkspaceConfig = {
-    elementId: 'entertainment-workspace', workspaceName: 'entertainment', slug: 'entertainment', type: 'standard',
-    get title() { return t('application.entertainment'); },
-    supportedFileTypes: ['markdown'], syncEnabled: false, mentionAble: false, aiEnabled: false,
-    showFileExtensions: true,
-};
+export const WS_ENTERTAINMENT: WorkspaceConfig = createEntertainmentWorkspace(() => t('application.entertainment'));
 
 /** User-owned personal context management. */
 export const WS_TWIN: WorkspaceConfig = {

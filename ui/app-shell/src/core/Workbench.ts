@@ -113,7 +113,8 @@ export class Workbench {
             this.enhancedEditorFactory,
             {
                 directoryActions: study ? [{id: 'study', label: t('editor.study'), icon: ACTION_ICONS.anki, run: () => this.openStudy()}] : [],
-                virtualViews: study ? [{ id: '@study', title: t('editor.study'), icon: ACTION_ICONS.anki, preview: false,
+                navigationContent: config.navigationContent,
+                virtualViews: [...(config.virtualViews ?? []), ...(study ? [{ id: '@study', title: t('editor.study'), icon: ACTION_ICONS.anki, preview: false,
                     create: async container => {
                         const writable = !config.uiOptions?.readOnly && !config.editorConfig?.readOnly && config.editorConfig?.canCreateEntries !== false;
                         const [module, prompts] = await Promise.all([import('@nestos/mdx-adapter'), writable ? config.studyGeneration?.loadPrompts?.() : undefined]);
@@ -121,7 +122,7 @@ export class Workbench {
                             creation: {generation: config.studyGeneration?.generation, prompts: {...prompts,...config.studyGeneration?.prompts}, sources: config.studyGeneration?.sources, recovery: config.studyGeneration?.recovery,
                                 label: t('editor.studyCreate'), documents: {save: draft => this.createStudyFile(draft)}},
                         } : {});
-                    } }] : [],
+                    } } satisfies import('../browser/editor-connector').VirtualView] : [])],
                 windows: config.windows, defaultWindowId: config.defaultWindowId,
                 navigationLabel: config.uiOptions?.title ?? t('project.files'),
                 onBeforeNavigate: config.onBeforeNavigate,

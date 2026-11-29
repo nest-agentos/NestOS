@@ -192,6 +192,8 @@ export interface AppHandle {
 // ── Workbench config ────────────────────────────────────────────────────
 
 export interface WorkbenchConfig {
+    virtualViews?: readonly import('./browser/editor-connector').VirtualView[];
+    navigationContent?: HTMLElement;
     studyGeneration?: StudyCreationOptions;
     deferNavigation?: boolean;
     chatFromFile?: import('@nestos/ui-common-adapter').EditorHostContext['chatFromFile'];
