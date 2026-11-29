@@ -113,7 +113,6 @@ export class Workbench {
             this.enhancedEditorFactory,
             {
                 directoryActions: study ? [{id: 'study', label: t('editor.study'), icon: ACTION_ICONS.anki, run: () => this.openStudy()}] : [],
-                navigationContent: config.navigationContent,
                 virtualViews: [...(config.virtualViews ?? []), ...(study ? [{ id: '@study', title: t('editor.study'), icon: ACTION_ICONS.anki, preview: false,
                     create: async container => {
                         const writable = !config.uiOptions?.readOnly && !config.editorConfig?.readOnly && config.editorConfig?.canCreateEntries !== false;

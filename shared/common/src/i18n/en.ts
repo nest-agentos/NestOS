@@ -2662,7 +2662,6 @@ export const en: LocaleStrings = {
     "application.startHelp": "Choose a workspace to load it. Saved tabs remain available when you need them.",
     "application.workspaceLoading": "Loading workspace…",
     "application.entertainment": "Entertainment",
-    "application.entertainmentGames": "Games",
     "application.xiangqi": "Chinese Chess",
     "application.gameLoadFailed": "Could not load the game module. Try again.",
     "application.gameMountFailed": "Could not start the game. Try again.",

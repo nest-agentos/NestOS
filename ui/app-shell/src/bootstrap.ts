@@ -598,7 +598,7 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
             ? entertainmentGames(backend, wsConfig.slug, resourceId => handleNavigationRequest({target: wsConfig.slug, resourceId}))
             : undefined;
         const manager = new Workbench({
-            ...games,
+            virtualViews: games?.virtualViews,
             sidebarContainer: sidebarEl,
             editorContainer: editorEl,
             files,
@@ -608,7 +608,7 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
             defaultWindowId: wsConfig.workspaceName === 'notes' ? 'notebook' : undefined,
             uiPersistence, workbenchState, windows: windowBinding,
             fileTypes,
-            uiOptions,
+            uiOptions: games ? {...uiOptions, navigationLinks: games.navigationLinks} : uiOptions,
             showFileExtensions,
             editorConfig: {
                 plugins:      plugins ?? [],

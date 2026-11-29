@@ -23,7 +23,6 @@ import { fileDirectoryBreadcrumbs } from '../workbench/directory-breadcrumbs';
 export interface ConnectOptions<Node extends VFSNodeUI = VFSNodeUI> {
     directoryActions?: Array<{id: string; label: string; icon?: string; run(path: string): void | Promise<void>}>;
     virtualViews?: readonly VirtualView[];
-    navigationContent?: HTMLElement;
     resolveEditor?: (node: Node) => EditorFactory | null | undefined;
     onEditorCreated?: (editor: IEditor | null) => void;
     saveDebounceMs?: number;
@@ -89,7 +88,6 @@ export function connectEditorLifecycle(vfs: VFSUIShell, engine: IFileSystem, con
         changed: () => {if (sidebar) {sidebar.save(tabs.snapshot()); syncMountedView();}},
     }, workbenchState?.load()?.tabs, windows);
     if (sidebarContainer) sidebar = new WorkbenchSidebar(sidebarContainer, tabs.opened, workbenchState, navigationLabel, tabs.windowManagement);
-    if (options.navigationContent) sidebar?.navigation.prepend(options.navigationContent);
     function syncMountedView(): void {
         if (!options.virtualViews?.length) return;
         for (const tab of tabs.values()) tab.value?.mounted?.setVisible(visible && tab === tabs.current);

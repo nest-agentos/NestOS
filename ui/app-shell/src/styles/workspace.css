@@ -42,25 +42,6 @@
     flex-direction: column;
 }
 
-.vfs-sidebar__navigation > .entertainment-game-menu {
-    flex: 0 0 auto;
-    padding: 8px 12px;
-    border-bottom: 1px solid var(--mm-border-color, #e5e7eb);
-}
-.entertainment-game-menu a {
-    display: flex;
-    align-items: center;
-    min-height: 36px;
-    padding: 0 8px;
-    border-radius: 6px;
-    color: inherit;
-    text-decoration: none;
-}
-.entertainment-game-menu a:hover, .entertainment-game-menu a:focus-visible {
-    color: var(--ui-nav-active-color);
-    background: var(--ui-nav-active-bg);
-}
-
 .mm-placeholder {
     display: flex;
     align-items: center;

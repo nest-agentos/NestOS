@@ -2,12 +2,14 @@ import {ACTION_ICONS, createModuleLogger, getLocale, randomUUID, t} from '@nesto
 import {GAME_PLUGIN_API_VERSION, GamePluginRegistry} from '@nestos/entertainment-ui';
 import type {ApplicationBackend} from '@nestos/app-contracts/services';
 import type {VirtualView} from '../browser/editor-connector';
+import type {ListNavigationLink} from '@nestos/vfs-ui';
 
 const log = createModuleLogger('entertainment');
 const resource = (id: string) => 'games/' + id;
 export const isGameResource = (path: string) => /^games\/[a-z0-9-]+$/.test(path);
 
-export function entertainmentGames(backend: ApplicationBackend, slug: string, navigate: (path: string) => Promise<void>) {
+export function entertainmentGames(backend: ApplicationBackend, slug: string, navigate: (path: string) => Promise<void>):
+    {navigationLinks: ListNavigationLink[]; virtualViews: VirtualView[]} {
     const registry = new GamePluginRegistry([{
         manifest: {id: 'xiangqi', version: '0.1.0', apiVersion: GAME_PLUGIN_API_VERSION,
             menu: {label: t('application.xiangqi')}, usesLlm: true},
@@ -16,26 +18,15 @@ export function entertainmentGames(backend: ApplicationBackend, slug: string, na
             return module.game;
         },
     }]);
-    const navigationContent = document.createElement('nav');
-    navigationContent.className = 'entertainment-game-menu';
-    navigationContent.setAttribute('aria-label', t('application.entertainmentGames'));
-    const virtualViews = registry.list().map((manifest): VirtualView => {
+    const entries = registry.list().map(manifest => {
         const path = resource(manifest.id);
-        navigationContent.append(gameLink(slug, path, manifest.menu.label, navigate));
-        return {id: path, title: manifest.menu.label, icon: ACTION_ICONS.entertainmentView, preview: false,
+        const link: ListNavigationLink = {href: '#/' + slug + '/' + path, label: manifest.menu.label,
+            icon: ACTION_ICONS.entertainmentView, open: () => navigate(path)};
+        const view: VirtualView = {id: path, title: link.label, icon: ACTION_ICONS.entertainmentView, preview: false,
             mount: (container, signal) => mountGame(registry, manifest.id, backend, container, signal)};
+        return {link, view};
     });
-    return {navigationContent, virtualViews};
-}
-
-function gameLink(slug: string, path: string, label: string, navigate: (path: string) => Promise<void>): HTMLAnchorElement {
-    const link = document.createElement('a');
-    link.href = '#/' + slug + '/' + path; link.textContent = label;
-    link.addEventListener('click', event => {
-        if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-        event.preventDefault(); void navigate(path);
-    });
-    return link;
+    return {navigationLinks: entries.map(entry => entry.link), virtualViews: entries.map(entry => entry.view)};
 }
 
 async function mountGame(registry: GamePluginRegistry, id: string, backend: ApplicationBackend, root: HTMLElement, signal: AbortSignal) {
