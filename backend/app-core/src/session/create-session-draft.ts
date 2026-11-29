@@ -12,19 +12,35 @@ export async function createSessionDraft(projects: ProjectService, repository: I
     if ((source?.projectFolder !== undefined || folder != null) && !owning)
         throw new FSError('ENOENT', 'Source project no longer exists');
     const project = owning ?? await projects.personal();
-    const folderPath = await projects.sessionFolder(project);
-    if (request.sessionId) return ensureDraft(repository, request, folderPath);
+    const baseFolder = await projects.sessionFolder(project);
+    const folderPath = await ensureSubfolder(repository, baseFolder, request.folderSegments);
+    if (request.sessionId) return ensureDraft(repository, request, baseFolder, folderPath);
     return repository.createSession(request.title, folderPath, null,
         { branchDrafts: { main: { inputText: request.inputText } } });
 }
 
-async function ensureDraft(repository: ISessionRepository, request: SessionDraftRequest, folder: string): Promise<string> {
+async function ensureSubfolder(repository: ISessionRepository, baseFolder: string, segments?: readonly string[]): Promise<string> {
+    if (!segments?.length) return baseFolder;
+    if (segments.length > 8) throw new FSError('EINVAL', 'Folder path too deep');
+    let current = baseFolder;
+    for (const raw of segments) {
+        const name = typeof raw === 'string' ? raw.trim() : '';
+        if (!name || name.length > 96 || name === '.' || name === '..' || /[\\/\0]/.test(name))
+            throw new FSError('EINVAL', 'Invalid folder segment');
+        current += '/' + name;
+        await repository.createFolder(current);
+    }
+    return current;
+}
+
+async function ensureDraft(repository: ISessionRepository, request: SessionDraftRequest, baseFolder: string, folder: string): Promise<string> {
     const id = request.sessionId!, branch = request.branchName ?? 'main', started = Date.now();
     if (!/^[a-zA-Z0-9_-]{1,128}$/.test(id) || !/^[a-zA-Z0-9_-]{1,128}$/.test(branch))
         throw new FSError('EINVAL', 'Invalid draft identity or branch name');
     await repository.ensureSession(id, request.title, 'web', folder, null);
     const manifest = await repository.getManifest(id);
-    if (manifest.folder !== folder) throw new FSError('ECONFLICT', 'Draft belongs to another project');
+    const sameProject = manifest.folder === folder || manifest.folder === baseFolder || manifest.folder?.startsWith(baseFolder + '/');
+    if (!sameProject) throw new FSError('ECONFLICT', 'Draft belongs to another project');
     if (Object.hasOwn(manifest.branches, branch)) return id;
     if (manifest.rootRoundId !== null) throw new FSError('ECONFLICT', 'Draft already contains history');
     await repository.updateManifest(id, {branches: {...manifest.branches, [branch]: null}, currentBranch: branch, currentHead: null,

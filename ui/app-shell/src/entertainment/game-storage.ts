@@ -6,7 +6,8 @@ import {getFileRecoveryOwner} from '../persistence/file-recovery-store';
 interface Saved {time: number; state: GameJson}
 const log = createModuleLogger('game-storage');
 
-export async function openGameStorage(backend: ApplicationBackend, id: string, signal: AbortSignal): Promise<GameSavePort> {
+export async function openGameStorage(backend: ApplicationBackend, id: string, signal: AbortSignal,
+    rootSegments?: readonly string[]): Promise<GameSavePort> {
     const name = `entertainment-game.${id}`, owner = getFileRecoveryOwner(), key = owner ? `nestos.${name}:${owner}` : undefined;
     const local = () => readBackup(key);
     let pending = local(), tail = Promise.resolve();
@@ -35,7 +36,7 @@ export async function openGameStorage(backend: ApplicationBackend, id: string, s
         return attempt;
     };
     window.addEventListener('online', () => {void enqueue().catch(() => {});}, {signal});
-    return {initial, archive: gameArchive(backend, id), write: state => {
+    return {initial, archive: gameArchive(backend, id, rootSegments), write: state => {
         lastTime = Math.max(Date.now(), (local()?.time ?? 0) + 1, lastTime + 1);
         pending = {time: lastTime, state};
         saveBackup(key, pending);
@@ -70,10 +71,12 @@ async function write(backend: ApplicationBackend, name: string, value: Saved): P
     }
 }
 
-function gameArchive(backend: ApplicationBackend, gameId: string): GameSaveArchive | undefined {
+function gameArchive(backend: ApplicationBackend, gameId: string, rootSegments?: readonly string[]): GameSaveArchive | undefined {
     const {listGameSaves, readGameSave, writeGameSave} = backend;
     if (!listGameSaves || !readGameSave || !writeGameSave) return;
-    const request = (folder: readonly string[]) => ({gameId, folder: [...folder], operationId: randomUUID()});
+    const request = (folder: readonly string[]) => ({
+        gameId, folder: [...folder], ...(rootSegments?.length ? {rootSegments: [...rootSegments]} : {}), operationId: randomUUID(),
+    });
     return {
         list: (folder, page) => backend.listGameSaves!({...request(folder), page}),
         load: (folder, name) => backend.readGameSave!({...request(folder), name}),

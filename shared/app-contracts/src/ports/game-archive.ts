@@ -1,6 +1,7 @@
 export interface GameArchiveFolderRequest {
     gameId: string;
     folder: string[];
+    rootSegments?: readonly string[];
     operationId: string;
 }
 

@@ -16,7 +16,8 @@ export async function generateInSession(services: LocalApplicationServices, requ
             expectedSessionId: request.sessionId, expectedBranch: 'main', target: {kind: 'agent', id: 'default'},
             source: {kind: 'composer', text: [`${t('textGeneration.instructions')}\n${request.prompt}\n\n${t('textGeneration.source')}\n${request.source}`, request.previousDraft && `${t('textGeneration.previousDraft')}\n${request.previousDraft}`].filter(Boolean).join('\n\n'), values: {}, attachments: []},
             submission: {id: request.operationId, source: {kind: 'text-generation', ownerId: request.sessionId, id: request.operationId}},
-            overrides: {connectionId, modelName, executionMode: 'chat', webSearchEnabled: false}, historyPolicy: 'none',
+            overrides: {connectionId, modelName, executionMode: 'chat', webSearchEnabled: false,
+                ...(request.thinkingEnabled !== undefined ? {thinkingEnabled: request.thinkingEnabled} : {})}, historyPolicy: 'none',
         });
         return await observe(services, request, signal, lease.commandBus);
     } finally {await lease.dispose();}

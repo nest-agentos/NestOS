@@ -1,13 +1,13 @@
 import {createModuleLogger} from '@nestos/common';
-import {FSError, type IVFSManager} from '@nestos/vfs-core';
+import {FSError, type IFileSystem} from '@nestos/vfs-core';
 import type {
-    GameArchiveEntry, GameArchiveFolderRequest, GameArchiveListRequest, GameArchivePage, GameArchiveReadRequest, GameArchiveWriteRequest,
+    GameArchiveEntry, GameArchiveFolderRequest, GameArchiveListRequest, GameArchivePage, GameArchiveReadRequest, GameArchiveWriteRequest, ProjectService,
 } from '@nestos/app-contracts/services';
 
 const log = createModuleLogger('game-archive');
 const pageSize = 12;
 const maxBytes = 512 * 1024;
-type Files = Awaited<ReturnType<IVFSManager['openFileSystem']>>['driver'];
+type Files = IFileSystem['driver'];
 
 function validName(name: unknown): name is string {
     return typeof name === 'string' && name.length <= 96 && !!name.trim() && name.trim() === name
@@ -17,20 +17,27 @@ function validName(name: unknown): name is string {
 function invalid(): never {throw new FSError('EINVAL', 'GAME_ARCHIVE_INVALID_NAME');}
 
 function path(request: GameArchiveFolderRequest): {root: string; folder: string} {
-    const {gameId, folder, operationId} = request ?? {};
+    const {gameId, folder, rootSegments, operationId} = request ?? {};
     if (typeof gameId !== 'string' || !/^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/.test(gameId) || gameId.length > 64
         || typeof operationId !== 'string' || !/^[a-zA-Z0-9-]{1,100}$/.test(operationId)
         || !Array.isArray(folder) || folder.length > 12 || !folder.every(validName)) invalid();
-    const root = '/ui/game-saves/' + gameId;
+    if (rootSegments !== undefined && (!Array.isArray(rootSegments) || !rootSegments.length || rootSegments.length > 6 || !rootSegments.every(validName))) invalid();
+    const root = rootSegments ? '/' + rootSegments.join('/') : '/game-saves/' + gameId;
     return {root, folder: [root, ...folder].join('/')};
 }
 
-export function listGameSaves(vfs: IVFSManager, request: GameArchiveListRequest): Promise<GameArchivePage> {
+async function withArchiveFiles<T>(projects: ProjectService, run: (driver: Files) => Promise<T>): Promise<T> {
+    const local = await projects.personal();
+    const opened = await projects.openFiles(local.path);
+    try {return await run(opened.fs.driver);}
+    finally {await opened.dispose();}
+}
+
+export function listGameSaves(projects: ProjectService, request: GameArchiveListRequest): Promise<GameArchivePage> {
     return trace(request, 'list', async stats => {
         const directory = path(request);
         if (!Number.isSafeInteger(request.page) || request.page < 1) invalid();
-        const {driver} = await vfs.openFileSystem('/etc');
-        const rows = await readChildren(driver, directory.folder, directory.root);
+        const rows = await withArchiveFiles(projects, driver => readChildren(driver, directory.folder, directory.root));
         stats.scanned = rows.length;
         const entries = rows.flatMap(({name, type, modifiedAt}): GameArchiveEntry[] =>
             validName(name) && (type === 'directory' || type === 'file' && name.endsWith('.json'))
@@ -49,19 +56,19 @@ async function readChildren(driver: Files, folder: string, root: string) {
     }
 }
 
-export function readGameSave(vfs: IVFSManager, request: GameArchiveReadRequest): Promise<unknown> {
+export function readGameSave(projects: ProjectService, request: GameArchiveReadRequest): Promise<unknown> {
     return trace(request, 'read', async stats => {
         const directory = path(request);
         if (!validName(request.name) || !request.name.endsWith('.json')) invalid();
-        const {driver} = await vfs.openFileSystem('/etc');
-        const file = await driver.readContent(directory.folder + '/' + request.name, {encoding: 'binary', length: maxBytes + 1});
+        const file = await withArchiveFiles(projects, driver =>
+            driver.readContent(directory.folder + '/' + request.name, {encoding: 'binary', length: maxBytes + 1}));
         stats.bytes = file.byteLength;
         if (file.byteLength > maxBytes) throw new FSError('EINVAL', 'GAME_ARCHIVE_SIZE');
         return JSON.parse(new TextDecoder().decode(file)) as unknown;
     });
 }
 
-export function writeGameSave(vfs: IVFSManager, request: GameArchiveWriteRequest): Promise<void> {
+export function writeGameSave(projects: ProjectService, request: GameArchiveWriteRequest): Promise<void> {
     return trace(request, request?.kind === 'directory' ? 'mkdir' : 'save', async stats => {
         const directory = path(request);
         if (!validName(request.name) || !['file', 'directory'].includes(request.kind)) invalid();
@@ -70,9 +77,8 @@ export function writeGameSave(vfs: IVFSManager, request: GameArchiveWriteRequest
         if (!validName(name) || name === '.json') invalid();
         const content = request.kind === 'file' ? serialize(request.value) : undefined;
         if (content) stats.bytes = content.byteLength;
-        const {driver} = await vfs.openFileSystem('/etc');
-        await driver.createFile({name, parentPath: directory.folder, type: request.kind,
-            recursive: directory.folder === directory.root, overwrite: false, content});
+        await withArchiveFiles(projects, driver => driver.createFile({name, parentPath: directory.folder, type: request.kind,
+            recursive: directory.folder === directory.root, overwrite: false, content}));
     });
 }
 

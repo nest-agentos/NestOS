@@ -75,3 +75,15 @@ it('lists configured text connections with keys and their selected model only', 
     ]);
     expect((await listTextModels(agents))[0].models.map(model => model.id)).toEqual(['chat', 'alternate']);
 });
+
+it('auto-creates nested session subfolders under the personal project when folderSegments are provided', async () => {
+    const {runtime, view} = await fixture();
+    const sessionId = 'nested-game-session';
+    await view.backend.createSessionDraft({sessionId, title: '娱乐-中国象棋-2026-11-29 20:58', inputText: '', folderSegments: ['娱乐', '中国象棋']});
+    const personal = await runtime.projects.personal();
+    const base = await runtime.projects.sessionFolder(personal);
+    expect((await runtime.sessionRepository.getManifest(sessionId)).folder).toBe(`${base}/娱乐/中国象棋`);
+    const folders = (await runtime.sessionRepository.listFolders()).map(folder => folder.path);
+    expect(folders).toContain(`${base}/娱乐`);
+    expect(folders).toContain(`${base}/娱乐/中国象棋`);
+}, 20000);

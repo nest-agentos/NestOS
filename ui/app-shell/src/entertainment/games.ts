@@ -36,12 +36,13 @@ async function mountGame(registry: GamePluginRegistry, id: string, backend: Appl
     let stage = 'load';
     try {
         const registration = registry.get(id)!;
+        const folderSegments = [t('application.entertainment'), registration.manifest.menu.label];
         const [{gameLlm}, game, storage] = await Promise.all([import('./game-llm'), registration.load(),
-            registration.manifest.savesGame ? openGameStorage(backend, id, signal) : undefined]);
+            registration.manifest.savesGame ? openGameStorage(backend, id, signal, folderSegments) : undefined]);
         signal.throwIfAborted(); stage = 'mount';
-        const gameTitle = `${t('application.entertainment')}-${registration.manifest.menu.label}`;
+        const gameTitle = folderSegments.join('-');
         const view = game.mount({root, signal, storage, icons: {microphone: CHAT_ICONS.microphone, settings: TOOLBOX_ICONS.settings, review: CHAT_ICONS.thinking}, locale: getLocale(), llm: registration.manifest.usesLlm
-            ? {available: true, port: gameLlm(backend, gameTitle, harness)} : undefined});
+            ? {available: true, port: gameLlm(backend, gameTitle, harness, folderSegments)} : undefined});
         log.info('game.open', {operationId, stage, result: 'success', durationMs: Math.round(performance.now() - started)});
         return view;
     } catch (error) {

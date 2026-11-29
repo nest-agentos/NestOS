@@ -14,10 +14,10 @@ const errorCodes: Partial<Record<string, Failure>> = {
     GAME_TARGET_UNAVAILABLE: 'unconfigured', GAME_HARNESS_INTERACTION: 'interaction-required', EACCES: 'denied',
 };
 
-export function gameLlm(backend: ApplicationBackend, title: string, harness?: GameHarness): GameLlmPort {
+export function gameLlm(backend: ApplicationBackend, title: string, harness?: GameHarness, folderSegments?: readonly string[]): GameLlmPort {
     const ensuredSessions = new Set<string>();
     return {createOperationId: randomUUID, targets: () => listTargets(backend, harness), generateJson: async (request, callerSignal) => {
-        const {operationId, sessionId, instructions, responseSchema, target, ...input} = request;
+        const {operationId, sessionId, thinking, instructions, responseSchema, target, ...input} = request;
         const effectiveSessionId = sessionId && /^[a-zA-Z0-9_-]{1,128}$/.test(sessionId) ? sessionId : operationId;
         const started = performance.now(), timeout = AbortSignal.timeout(65_000);
         const signal = AbortSignal.any([callerSignal, timeout]);
@@ -45,7 +45,7 @@ export function gameLlm(backend: ApplicationBackend, title: string, harness?: Ga
             const content = useHarness
                 ? await harnessGameResult(harness, target!.id.slice(harnessPrefix.length), title,
                     prompt + '\nUse the supplied game context and answer directly without tools or project changes.\n' + source, operationId, signal)
-                : await modelGameResult(backend, title, effectiveSessionId, ensuredSessions, operationId, target, prompt, source, signal, () => {
+                : await modelGameResult(backend, title, effectiveSessionId, ensuredSessions, operationId, target, prompt, source, thinking, folderSegments, signal, () => {
                     stage = 'provider'; submitted = true;
                 });
             signal.throwIfAborted();
@@ -84,19 +84,19 @@ async function listTargets(backend: ApplicationBackend, harness?: GameHarness): 
 }
 
 async function modelGameResult(backend: ApplicationBackend, title: string, sessionId: string, ensuredSessions: Set<string>,
-    operationId: string, target: GameLlmSelection | undefined, prompt: string, source: string, signal: AbortSignal,
-    dispatched: () => void): Promise<string> {
+    operationId: string, target: GameLlmSelection | undefined, prompt: string, source: string, thinking: boolean | undefined,
+    folderSegments: readonly string[] | undefined, signal: AbortSignal, dispatched: () => void): Promise<string> {
     const model = (await backend.listTextModels({configuredConnectionsOnly: true})).find(model => model.available && (target ? model.id === target.id : model.default));
     if (!model)
         throw Object.assign(new Error('Model selection unavailable'), {code: 'GAME_TARGET_UNAVAILABLE'});
     signal.throwIfAborted();
     if (!ensuredSessions.has(sessionId)) {
-        await backend.createSessionDraft({sessionId, title: sessionTitle(title), inputText: ''});
+        await backend.createSessionDraft({sessionId, title: sessionTitle(title), inputText: '', ...(folderSegments?.length ? {folderSegments} : {})});
         ensuredSessions.add(sessionId);
     }
     signal.throwIfAborted(); dispatched();
     return sessionGenerationResult(backend, {sessionId, operationId, prompt, source,
-        previousDraft: '', connectionId: model.id}, signal, () => {});
+        previousDraft: '', connectionId: model.id, ...(thinking !== undefined ? {thinkingEnabled: thinking} : {})}, signal, () => {});
 }
 
 function sessionTitle(title: string, now = new Date()): string {

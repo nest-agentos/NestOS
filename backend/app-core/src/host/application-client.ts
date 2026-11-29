@@ -144,9 +144,9 @@ export function bindApplicationBackend(services: LocalApplicationServices, optio
             if (options.configurationReadonly) throw new FSError('EACCES', 'Configuration is read-only');
             return agentProjectScopes(vfs, projects).save(id, value);
         },
-        listGameSaves: request => listGameSaves(vfs, request),
-        readGameSave: request => readGameSave(vfs, request),
-        writeGameSave: request => writeGameSave(vfs, request),
+        listGameSaves: request => listGameSaves(projects, request),
+        readGameSave: request => readGameSave(projects, request),
+        writeGameSave: request => writeGameSave(projects, request),
         readUiDocuments: names => readUiDocuments(vfs, names),
         writeUiDocuments: documents => writeUiDocuments(vfs, documents),
         listPinnedWindows: () => listPinnedWindows(vfs),
