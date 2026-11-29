@@ -91,10 +91,16 @@ async function modelGameResult(backend: ApplicationBackend, title: string, sessi
         throw Object.assign(new Error('Model selection unavailable'), {code: 'GAME_TARGET_UNAVAILABLE'});
     signal.throwIfAborted();
     if (!ensuredSessions.has(sessionId)) {
-        await backend.createSessionDraft({sessionId, title, inputText: ''});
+        await backend.createSessionDraft({sessionId, title: sessionTitle(title), inputText: ''});
         ensuredSessions.add(sessionId);
     }
     signal.throwIfAborted(); dispatched();
     return sessionGenerationResult(backend, {sessionId, operationId, prompt, source,
         previousDraft: '', connectionId: model.id}, signal, () => {});
+}
+
+function sessionTitle(title: string, now = new Date()): string {
+    const pad = (value: number) => String(value).padStart(2, '0');
+    const stamp = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}`;
+    return `${title}-${stamp}`;
 }

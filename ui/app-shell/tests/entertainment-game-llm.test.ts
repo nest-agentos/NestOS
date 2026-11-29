@@ -39,13 +39,17 @@ describe('entertainment model adapter', () => {
 
     it('reuses one personal session across multiple operations in the same match', async () => {
         const {backend, methods} = modelBackend('{"move":"h2e2"}');
-        const llm = gameLlm(backend, 'Chinese Chess');
+        const llm = gameLlm(backend, 'Entertainment-Chinese Chess');
         await expect(llm.generateJson({...request, sessionId: 'match-session-1', operationId: 'op-1'}, new AbortController().signal))
             .resolves.toEqual({ok: true, value: {move: 'h2e2'}});
         await expect(llm.generateJson({...request, sessionId: 'match-session-1', operationId: 'op-2'}, new AbortController().signal))
             .resolves.toEqual({ok: true, value: {move: 'h2e2'}});
         expect(methods.createSessionDraft).toHaveBeenCalledTimes(1);
-        expect(methods.createSessionDraft).toHaveBeenCalledWith({sessionId: 'match-session-1', title: 'Chinese Chess', inputText: ''});
+        expect(methods.createSessionDraft).toHaveBeenCalledWith({
+            sessionId: 'match-session-1',
+            title: expect.stringMatching(/^Entertainment-Chinese Chess-\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/),
+            inputText: '',
+        });
         expect(methods.generateText).toHaveBeenNthCalledWith(1, expect.objectContaining({sessionId: 'match-session-1', operationId: 'op-1'}));
         expect(methods.generateText).toHaveBeenNthCalledWith(2, expect.objectContaining({sessionId: 'match-session-1', operationId: 'op-2'}));
         expect(JSON.parse(methods.generateText.mock.calls[0][0].source)).not.toHaveProperty('sessionId');
