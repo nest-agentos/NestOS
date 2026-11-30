@@ -104,3 +104,7 @@
 	path = libraries/cchess
 	url = git@github.com:nest-agentos/cchess.git
 	branch = main
+[submodule "channel"]
+	path = channel
+	url = git@github.com:mushuanli/channel.git
+	branch = main
