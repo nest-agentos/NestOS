@@ -1,0 +1,62 @@
+import {createServer, type IncomingMessage, type ServerResponse} from 'node:http';
+import {close, listen} from './tls-fixture';
+
+export async function managedCellsFixture() {
+    const requests: Array<{path: string; project?: string; readonly?: string}> = [], created = new Set<string>();
+    const server = createServer((request, response) => {void reply(request, response, requests, created).catch(() => json(response, {code: 'EIO'}, 500));});
+    return {endpoint: 'http://127.0.0.1:' + await listen(server), requests, close: () => close(server)};
+}
+
+const authorization = {principalId: 'shared', anonymous: false, revision: 'a'.repeat(64)};
+const node = {version: 1, serverId: 'managed-node', fileProtocol: 'fs-agent-http-v1', api: {version: 1}, httpEndpoint: '/',
+    harness: true, projects: true, authorization};
+
+async function reply(request: IncomingMessage, response: ServerResponse, requests: Awaited<ReturnType<typeof managedCellsFixture>>['requests'], created: Set<string>) {
+    const url = new URL(request.url!, 'http://localhost'), path = url.pathname, project = request.headers['x-fsagent-project'] as string | undefined;
+    const readonly = request.headers['x-fsagent-project-readonly'] as string | undefined;
+    requests.push({path, project, readonly});
+    if (request.headers.authorization !== 'Bearer SHARED_CELLS_TOKEN') return json(response, {code: 'EACCES'}, 403);
+    if (path === '/v1/capabilities') return json(response, {node});
+    if (path === '/v1/api/projects/list') return json(response, {ok: true, value: {projects: ['alice-native', 'bob-native'].map(projectRecord)}});
+    if (path === '/v1/api/projects/read') {
+        const {projectId} = JSON.parse(await body(request));
+        if (!['alice-native', 'bob-native'].includes(projectId)) return json(response, {ok: false, error: {code: 'ENOENT'}});
+        return json(response, {ok: true, value: {node, project: projectRecord(projectId)}});
+    }
+    if (!project || request.headers['x-fsagent-project-revision'] !== '1') return json(response, {code: 'EACCES'}, 403);
+    if (path === '/v1/exports') return json(response, {version: 1, exports: [{alias: 'docs', access: 'rw', strongRevision: true, nameSemantics: 'source'}]});
+    if (path.endsWith('/stat')) {
+        const {paths} = JSON.parse(await body(request)) as {paths: string[]};
+        return json(response, {results: paths.map(value => ({stat: stat(value, project, created)}))});
+    }
+    if (path.endsWith('/mutate')) {
+        const input = JSON.parse(await body(request)) as {path: string};
+        if (readonly !== 'false' || !inside(input.path, project)) return json(response, {outcome: 'not-committed', code: 'EACCES'}, 403);
+        created.add(input.path.replace(/^\//, '')); return json(response, {outcome: 'committed'});
+    }
+    if (path.endsWith('/content') && inside(url.searchParams.get('path') ?? '', project)) return response.end(project + ' payload');
+    return json(response, {code: 'ENOENT'}, 404);
+}
+
+function projectRecord(id: string) {
+    return {id, name: id, alias: 'docs', path: id, access: 'rw', revision: 1, mounts: [], authorization,
+        capabilities: {fileRead: true, fileWrite: true, run: true, sessionRead: true, sessionControl: true}};
+}
+function inside(value: string, project: string) {
+    const normalized = value.replace(/^\//, '');
+    return normalized === project || normalized.startsWith(project + '/');
+}
+function stat(value: string, project: string, created: Set<string>) {
+    const normalized = value.replace(/^\//, '');
+    if (!normalized || normalized === project || created.has(normalized)) return {kind: 'directory'};
+    if (normalized === project + '/note.txt') return {kind: 'file'};
+    return null;
+}
+function json(response: ServerResponse, data: unknown, status = 200) {
+    response.writeHead(status, {'Content-Type': 'application/json'}); response.end(JSON.stringify(data));
+}
+async function body(request: IncomingMessage) {
+    const chunks: Buffer[] = [];
+    for await (const chunk of request) chunks.push(Buffer.from(chunk));
+    return Buffer.concat(chunks).toString();
+}

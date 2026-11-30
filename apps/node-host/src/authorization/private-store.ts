@@ -1,6 +1,7 @@
-import { mkdir, readdir, readFile, open, rename, unlink, lstat } from 'node:fs/promises';
+import { mkdir, readdir, readFile, lstat } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
+import {writePrivateJSON} from '../storage/private-json';
 
 export interface Registration {
     providerId: string; clientId: string; subject: string; email?: string;
@@ -19,7 +20,7 @@ export class PrivateAuthStore {
         try { this.hostId = JSON.parse(await this.readPrivate(host)).hostId; }
         catch (error) {
             if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw new Error('Invalid private OAuth host identity');
-            this.hostId = `urn:uuid:${randomUUID()}`; await atomicJSON(host, { hostId: this.hostId });
+            this.hostId = `urn:uuid:${randomUUID()}`; await writePrivateJSON(host, { hostId: this.hostId });
         }
         if (!/^urn:uuid:[a-f0-9-]{36}$/.test(this.hostId)) throw new Error('Invalid private OAuth host identity');
         for (const file of await readdir(this.directory)) {
@@ -33,7 +34,7 @@ export class PrivateAuthStore {
     }
     get(id: string): Registration | undefined { const record = this.records.get(id); return record && structuredClone(record); }
     async put(record: Registration): Promise<void> {
-        await atomicJSON(this.filename(record.providerId), record);
+        await writePrivateJSON(this.filename(record.providerId), record);
         this.records.set(record.providerId, structuredClone(record));
     }
     private filename(id: string): string { return path.join(this.directory, createHash('sha256').update(id).digest('hex') + '.json'); }
@@ -45,16 +46,4 @@ export class PrivateAuthStore {
             throw new Error('OAuth storage must be private and owned by the host user');
         }
     }
-}
-
-async function atomicJSON(file: string, value: unknown): Promise<void> {
-    const temporary = file + '.' + randomUUID() + '.tmp';
-    try {
-        const handle = await open(temporary, 'wx', 0o600);
-        try { await handle.writeFile(JSON.stringify(value) + '\n'); await handle.sync(); }
-        finally { await handle.close(); }
-        await rename(temporary, file);
-        const directory = await open(path.dirname(file), 'r');
-        try { await directory.sync(); } finally { await directory.close(); }
-    } finally { await unlink(temporary).catch(() => {}); }
 }

@@ -195,6 +195,7 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
     const settings = createSettingsAccess(backend, () => workspaces, {
         cells: services.projects.remoteMounts,
         channelSettingsPath: options.channelSettingsPath,
+        userPermissions: options.userPermissions,
         saveLanguage: locale => saveInterfaceLanguage(backend, locale),
         modelDefaultsSection: services.kanban?.boardSettings && backend.readKanbanHarnessDefaults && backend.saveKanbanHarnessDefaults ? async container =>
             (await import('./kanban/model-defaults-section')).mountKanbanHarnessSettings(container, services.kanban!, {
@@ -213,6 +214,10 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
         excludedPages: [
             ...(toolboxId ? ['cells', 'providers', 'connections', 'mcp-servers', 'system-prompts'] : []),
             ...(options.channelSettingsPath ? [] : ['channel']),
+            ...(options.userPermissions ? [] : ['user-permissions']),
+            ...(options.userPermissions?.modules ? [] : ['user-modules']),
+            ...(options.userPermissions?.personalModels ? [] : ['personal-models']),
+            ...(options.userPermissions?.modelBudgets ? [] : ['model-budgets']),
         ],
         connectBrowser: (browser, fs, container, factory) => connectEditorLifecycle(browser, fs, container, factory, { readOnly: true }),
         restoreFlows: options.ui.restoreFlowLibrary ? () => options.ui.restoreFlowLibrary!(commandBus) : undefined,

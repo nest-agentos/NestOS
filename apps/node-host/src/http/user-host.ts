@@ -9,6 +9,16 @@ import {acquireHostLock} from '../storage/host-lock';
 import {closeHostResources, namedCleanup, type HostCleanup} from '../runtime/host-runtime';
 import {createHttpServer, unavailableChannel} from './http-server';
 import {channelRoute, hasChannelState, loadChannelHost, type ChannelHost} from './channel';
+import {PERSONAL_MODELS_ENDPOINT, GLOBAL_MODEL_BUDGETS_ENDPOINT, USER_MODULE_PERMISSIONS_ENDPOINT} from '@nestos/app-contracts/user-permissions';
+import {UserModulePermissions} from '../storage/user-module-permissions';
+import {userModulesApi} from './user-modules-api';
+import type {CertificateAuth} from './certificates';
+import {GlobalModelBudgets} from '../storage/global-model-budgets';
+import {globalModelBudgetsApi} from './global-model-budgets-api';
+import {personalModelsApi} from './personal-models-api';
+import {ManagedCells} from './managed-cells';
+import {CellsIdentities} from './cells-identities';
+import {cellsIdentityApi} from './user-permissions-api';
 import type {HttpHostOptions} from './start-host';
 import {openUserApplication, privateDirectory, userAudit, userErrorCode, validateUserHostPaths} from './user-application';
 
@@ -18,7 +28,18 @@ export class UserApplications {
     private readonly users = new Map<string, Promise<UserApplication>>();
     private closed = false;
     private backgroundReady = false;
-    constructor(private readonly options: HttpHostOptions, private readonly audit: AuditPort, private readonly channelHost?: ChannelHost) {}
+    private readonly managedCells?: ManagedCells;
+    constructor(private readonly options: HttpHostOptions, private readonly audit: AuditPort, private readonly channelHost?: ChannelHost, identities?: CellsIdentities, private readonly budgets?: GlobalModelBudgets, private readonly modulePermissions?: UserModulePermissions) {
+        if (identities && options.certificates.users) this.managedCells = new ManagedCells(identities, options.certificates.users, async () => (await this.get('admin')).cells);
+    }
+    listCellsProjects(userId: string, serverId: string) {
+        if (!this.managedCells) throw new FSError('ECAPABILITY', 'Managed Cells access unavailable');
+        return this.managedCells.list(userId, serverId);
+    }
+    assignCellsProject(input: unknown, authorize: () => Promise<boolean>) {
+        if (!this.managedCells) throw new FSError('ECAPABILITY', 'Managed Cells access unavailable');
+        return this.managedCells.apply(input, async id => (await this.get(id)).projects, authorize);
+    }
     markReady(): void {
         if (this.closed || this.backgroundReady) return;
         this.backgroundReady = true;
@@ -26,17 +47,37 @@ export class UserApplications {
     }
     get(userId: string): Promise<UserApplication> {
         if (this.closed) return Promise.reject(new FSError('ECAPABILITY', 'User runtimes are stopping'));
+        if (this.modulePermissions?.active(userId) === false) return Promise.reject(new FSError('EACCES', 'NestOS account disabled'));
+        const stopping = this.stoppingUsers.get(userId);
+        if (stopping) return stopping.then(() => this.get(userId));
         let opening = this.users.get(userId);
         if (!opening) {
             if (this.users.size >= 100) return Promise.reject(new FSError('EBUSY', 'User runtime limit reached'));
-            opening = openUserApplication(this.options, userId, this.audit, this.channelHost).then(user => {
-                if (this.backgroundReady && !this.closed) user.startBackground();
+            opening = openUserApplication(this.options, userId, this.audit, this.channelHost, this.managedCells,
+                this.options.certificates.users && this.budgets?.forUser(userId, this.options.certificates.users, this.audit), this.modulePermissions?.forUser(userId)).then(user => {
+                if (this.backgroundReady && !this.closed && this.modulePermissions?.active(userId) !== false) user.startBackground();
                 return user;
             });
             this.users.set(userId, opening);
             void opening.catch(() => {if (this.users.get(userId) === opening) this.users.delete(userId);});
         }
         return opening;
+    }
+    private readonly stoppingUsers = new Map<string, Promise<void>>();
+    stopInactive(userId: string): Promise<void> {
+        const pending = this.stoppingUsers.get(userId);
+        if (pending) return pending;
+        const opening = this.users.get(userId);
+        if (!opening || this.modulePermissions?.active(userId) !== false) return Promise.resolve();
+        const stopping = opening.then(async user => {
+            user.application.endStreams();
+            try {await user.quiesce();} finally {await user.close();}
+        }).finally(() => {
+            if (this.users.get(userId) === opening) this.users.delete(userId);
+            this.stoppingUsers.delete(userId);
+        });
+        this.stoppingUsers.set(userId, stopping);
+        return stopping;
     }
     async handle(request: IncomingMessage, response: ServerResponse, authorize?: () => Promise<boolean>): Promise<void> {
         const userId = await this.options.certificates.identity?.(request.socket as TLSSocket);
@@ -49,6 +90,7 @@ export class UserApplications {
         if (channel && !this.channelHost) return unavailableChannel(request, response);
         const app = await this.get(userId);
         if (channel) {
+            this.modulePermissions?.forUser(userId).require('channel.use');
             await app.startChannel();
             await app.channel!.handle(request, response);
             return;
@@ -74,7 +116,8 @@ export class UserApplications {
 }
 
 export async function startUserHost(options: HttpHostOptions) {
-    if (!options.certificates.identity || !options.certificates.users) throw new Error('Multi-user hosting requires certificate-to-user enrollment');
+    const enrolledUsers = options.certificates.users;
+    if (!options.certificates.identity || !enrolledUsers) throw new Error('Multi-user hosting requires certificate-to-user enrollment');
     const cleanup: HostCleanup = [], audit = new AuditLog(options.auditFile), operationId = randomUUID(), started = Date.now();
     try {
         await audit.initialize(); cleanup.push(namedCleanup('audit.close', () => audit.close()));
@@ -82,12 +125,33 @@ export async function startUserHost(options: HttpHostOptions) {
         await privateDirectory(path.join(options.root, '_meta'));
         cleanup.push(namedCleanup('storage.host-lock.release', await acquireHostLock(path.join(options.root, '_meta'))));
         const channel = await loadChannelHost(options);
-        const users = new UserApplications(options, audit, channel); cleanup.push(namedCleanup('users.close', () => users.close()));
+        const permissionsDirectory = path.join(options.root, '_meta', 'user-permissions');
+        const identities = await CellsIdentities.open(permissionsDirectory);
+        const modules = await UserModulePermissions.open(permissionsDirectory, audit);
+        const effective = {...options, certificates: activeCertificates(options.certificates, modules)};
+        const budgets = await GlobalModelBudgets.open(permissionsDirectory);
+        cleanup.push(namedCleanup('model.ledger.close', budgets.close));
+        const users = new UserApplications(effective, audit, channel, identities, budgets, modules); cleanup.push(namedCleanup('users.close', () => users.close()));
         // Seed shared definitions via admin before listen; open other enrolled users lazily on demand.
-        const enrolled = await options.certificates.users();
+        const enrolled = await effective.certificates.users();
         if (!enrolled.includes('admin')) throw new FSError('EINVAL', 'Multi-user hosting requires an enrolled admin certificate');
         if (!options.signal?.aborted) await users.get('admin');
-        const server = createHttpServer({certificates: options.certificates, staticDir: options.staticDir, audit, application: users, multiUser: true,
+        const cellsPermissions = cellsIdentityApi(identities, audit, enrolledUsers,
+            async () => (await users.get('admin')).cells, {
+                assign: (input, authorize) => users.assignCellsProject(input, authorize),
+                list: (userId, serverId) => users.listCellsProjects(userId, serverId),
+            });
+        const modelPermissions = personalModelsApi(audit, async id => (await users.get(id)).models);
+        const modelBudgets = globalModelBudgetsApi(budgets, audit, enrolledUsers, async () => (await users.get('admin')).models);
+        const moduleApi = userModulesApi(modules, audit, enrolledUsers, id => users.stopInactive(id));
+        const userPermissions: import('./user-permissions-api').UserPermissionsApi = (request, ...args) => {
+            const endpoint = new URL(request.url ?? '/', 'https://localhost').pathname;
+            if (endpoint === USER_MODULE_PERMISSIONS_ENDPOINT) return moduleApi(request, ...args);
+            if (endpoint === PERSONAL_MODELS_ENDPOINT) return modelPermissions(request, ...args);
+            if (endpoint === GLOBAL_MODEL_BUDGETS_ENDPOINT) return modelBudgets(request, ...args);
+            return cellsPermissions(request, ...args);
+        };
+        const server = createHttpServer({userPermissions, certificates: effective.certificates, staticDir: options.staticDir, audit, application: users, multiUser: true,
             userAudit: id => userAudit(audit, id), build: {mode: options.logMode ?? 'standalone', version:process.env.NESTOS_HTTPD_VERSION,serviceId:process.env.NESTOS_HTTPD_SERVICE_ID}});
         let serverClosing: Promise<void> | undefined;
         const stopServer = () => serverClosing ??= (async () => {users.endStreams(); await stopUserServer(server);})();
@@ -108,6 +172,15 @@ export async function startUserHost(options: HttpHostOptions) {
         throw error;
     }
 }
+function activeCertificates(base: CertificateAuth, permissions: UserModulePermissions) {
+    const identity = async (socket: TLSSocket) => {
+        const id = await base.identity!(socket);
+        return id && permissions.active(id) ? id : undefined;
+    };
+    return {...base, identity, accepts: async (socket: TLSSocket) => Boolean(await identity(socket)),
+        users: async () => (await base.users!()).filter(id => permissions.active(id))};
+}
+
 async function restoreChannelUsers(users: UserApplications, options: HttpHostOptions, enrolled: string[], audit: AuditPort) {
     for (const userId of enrolled) {
         if (userId === 'admin' || options.signal?.aborted) continue;

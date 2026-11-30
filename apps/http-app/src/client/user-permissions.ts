@@ -1,0 +1,33 @@
+import {CELLS_IDENTITY_ENDPOINT, CELLS_PROJECT_ACCESS_ENDPOINT, PERSONAL_MODELS_ENDPOINT, GLOBAL_MODEL_BUDGETS_ENDPOINT, USER_MODULE_PERMISSIONS_ENDPOINT, type CellsIdentityManagement} from '@nestos/app-contracts/user-permissions';
+
+export function cellsIdentities(fetcher: typeof fetch): CellsIdentityManagement {
+    const request = async <T>(url: string, options?: RequestInit): Promise<T> => {
+        const response = await fetcher(url, {...options, redirect: 'error', cache: 'no-store'});
+        const body = await response.json();
+        if (!response.ok) throw Object.assign(new Error(body?.error?.message ?? 'Unable to access user permissions'), {code: body?.error?.code});
+        return body;
+    };
+    return {
+        modules: {
+            overview: (userId, signal) => request(USER_MODULE_PERMISSIONS_ENDPOINT + (userId ? '?' + new URLSearchParams({userId}) : ''), {signal}),
+            change: command => request(USER_MODULE_PERMISSIONS_ENDPOINT, post(command)),
+        },
+        modelBudgets: {
+            overview: (userId, signal) => request(GLOBAL_MODEL_BUDGETS_ENDPOINT + (userId ? '?' + new URLSearchParams({userId}) : ''), {signal}),
+            change: command => request(GLOBAL_MODEL_BUDGETS_ENDPOINT, post(command)),
+        },
+        personalModels: {
+            overview: signal => request(PERSONAL_MODELS_ENDPOINT, {signal}),
+            save: connection => request(PERSONAL_MODELS_ENDPOINT, post({action: 'save', connection})),
+            remove: id => request(PERSONAL_MODELS_ENDPOINT, post({action: 'remove', id})),
+        },
+        overview: signal => request(CELLS_IDENTITY_ENDPOINT, {signal}),
+        replace: change => request(CELLS_IDENTITY_ENDPOINT, post(change)),
+        listProjects: (userId, serverId, signal) => request(CELLS_PROJECT_ACCESS_ENDPOINT + '?' + new URLSearchParams({userId, serverId}), {signal}),
+        changeProject: change => request(CELLS_PROJECT_ACCESS_ENDPOINT, post(change)),
+    };
+}
+
+function post(body: object): RequestInit {
+    return {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)};
+}

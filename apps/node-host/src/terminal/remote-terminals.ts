@@ -1,3 +1,4 @@
+import type {UserModuleGate} from '../storage/user-module-permissions';
 import {randomUUID} from 'node:crypto';
 import {createModuleLogger} from '@nestos/common';
 import {FSError} from '@nestos/vfs-core';
@@ -17,7 +18,23 @@ export class NodeRemoteTerminals implements RemoteTerminals {
     private readonly lifetime = new AbortController();
     private readonly terminals = new Set<SshTerminal>();
     private connecting = 0;
-    constructor(private readonly store: SshStore, private readonly history?: TerminalStore) {}
+    private readonly stopPolicy?: () => void;
+    constructor(private readonly store: SshStore, private readonly history?: TerminalStore, private readonly policy?: UserModuleGate) {
+        this.stopPolicy = policy?.subscribe(() => {
+            if (policy.allows('ssh.view') && policy.allows('ssh.execute')) return;
+            for (const terminal of this.terminals) void terminal.dispose();
+        });
+    }
+    private requireOperation(operation: string): void {
+        if (operation === 'list') this.policy?.require('ssh.view');
+        else if (['save', 'delete', 'confirmHost', 'inspectHost'].includes(operation)) this.policy?.require('ssh.configure');
+        else this.requireTerminal();
+        if (operation === 'confirmHost' || operation === 'inspectHost') this.policy?.require('ssh.execute');
+    }
+    private requireTerminal(): void {
+        this.policy?.require('ssh.view');
+        this.policy?.require('ssh.execute');
+    }
 
     listConnections() { return this.run('list', 'storage', () => this.store.list()); }
     saveConnection(draft: SshConnectionDraft) { return this.run('save', 'storage', () => this.store.save(draft)); }
@@ -76,15 +93,21 @@ export class NodeRemoteTerminals implements RemoteTerminals {
             const match = (await tmuxSessions(link)).find(session => session.name === selected);
             if (!match) throw new SshError('SSH_TARGET_GONE');
             const channel = await attachTmux(link, match);
-            const windows = tmuxWindows(match.id, args => runRemoteTmux(link, args));
+            const windows = tmuxWindows(match.id, args => {this.requireTerminal(); return runRemoteTmux(link, args);});
             return this.retainTerminal(channel, link.close, operationId, 'ssh-tmux:' + id, windows);
         });
     }
 
     private async retainTerminal(channel: ClientChannel, close: () => void, operationId: string, scope: string, windows?: TmuxWindows) {
+        const source = this.history?.inputHistory(scope, this.lifetime.signal);
+        const history = source ? {
+            listInputs: () => {this.requireTerminal(); return source.listInputs();},
+            saveInput: (input: string) => {this.requireTerminal(); return source.saveInput(input);},
+        } : undefined;
         const terminal = new SshTerminal(channel, close, () => this.terminals.delete(terminal),
             (operation, durationMs, code) => this.log(operation, operationId, 'channel', durationMs, code),
-            this.history?.inputHistory(scope, this.lifetime.signal), windows);
+            history, windows, () => this.requireTerminal());
+        try {this.requireTerminal();} catch (error) {await terminal.dispose(); throw error;}
         if (this.lifetime.signal.aborted) { await terminal.dispose(); throw new SshError('SSH_VIEW_CLOSED'); }
         this.terminals.add(terminal);
         return {value: terminal, retained: true};
@@ -100,6 +123,7 @@ export class NodeRemoteTerminals implements RemoteTerminals {
                 const link = await this.run(operation, 'handshake', () => dial(connection, this.lifetime.signal, {privateKey, fingerprint}), operationId);
                 let retained = false;
                 try {
+                    this.requireTerminal();
                     const result = await action(link, connection, operationId);
                     retained = result.retained ?? false;
                     return result.value;
@@ -112,6 +136,7 @@ export class NodeRemoteTerminals implements RemoteTerminals {
         const started = Date.now();
         try {
             if (this.lifetime.signal.aborted) throw new SshError('SSH_VIEW_CLOSED');
+            this.requireOperation(operation);
             const value = await action();
             this.log(operation, operationId, stage, Date.now() - started);
             return value;
@@ -137,6 +162,7 @@ export class NodeRemoteTerminals implements RemoteTerminals {
     }
 
     async dispose(): Promise<void> {
+        this.stopPolicy?.();
         const terminals = [...this.terminals];
         const closing = terminals.map(terminal => terminal.dispose());
         this.lifetime.abort(new SshError('SSH_VIEW_CLOSED'));

@@ -22,6 +22,22 @@ export class ConnectionManager {
     private mutations: Promise<unknown> = Promise.resolve();
     private defaultOperationSequence = 0;
 
+    private personal = new Map<string, LLMConnection>();
+    private billingOwner?: string;
+
+    setPersonalConnections(ownerId: string, personal: LLMConnection[]): void {
+        this.billingOwner = ownerId;
+        this.personal = new Map(personal.map(connection => [connection.id, connection]));
+    }
+
+    isPersonal(conn: LLMConnection): boolean {return this.personal.get(conn.id) === conn;}
+    isGlobalConnection(id: string): boolean {return this._connections.some(conn => conn.id === id);}
+
+    private allConnections(): LLMConnection[] {
+        const globals = new Set(this._connections.map(connection => connection.id));
+        return [...this._connections, ...[...this.personal.values()].filter(connection => !globals.has(connection.id))];
+    }
+
     constructor(
         private readonly helpers: VFSHelpers,
         private readonly vfs: IVFSManager,
@@ -31,12 +47,13 @@ export class ConnectionManager {
         private readonly providerConnectionPolicy?: ProviderConnectionPolicy,
         private readonly credentialReadiness?: (providerId: string) => boolean | undefined,
         private readonly logger?: LLMLogSink,
+        private readonly canUseGlobal: (id: string) => boolean = () => true,
     ) {}
 
     // ─── Public read accessors ─────────────────────────────────────────────
 
     getConnections(): ConnectionMeta[] {
-        return this._connections.map(c => this.connToMeta(c));
+        return this.allConnections().map(c => this.connToMeta(c));
     }
 
     getConnection(id: string): ConnectionMeta | undefined {
@@ -113,7 +130,7 @@ export class ConnectionManager {
     }
 
     listConnections(): ConnectionMeta[] {
-        return this._connections.map(c => this.connToMeta(c));
+        return this.allConnections().map(c => this.connToMeta(c));
     }
 
     findConnection(id: string): ConnectionMeta | undefined {
@@ -128,7 +145,7 @@ export class ConnectionManager {
 
     /** All raw connections (used for device node creation) */
     getRawConnections(): LLMConnection[] {
-        return this._connections;
+        return this.allConnections();
     }
 
     // ─── Mutations ─────────────────────────────────────────────────────────
@@ -151,6 +168,7 @@ export class ConnectionManager {
     }
 
     private async saveConnectionNow(conn: LLMConnection, systemFS?: IFileSystem): Promise<void> {
+        if (this.personal.has(conn.id)) throw new TypeError('Use personal model connection settings');
         if (!isConnection(conn)) throw new TypeError('Invalid LLM connection');
         await this.writeToDisk(conn, systemFS);
         const idx = this._connections.findIndex(c => c.id === conn.id);
@@ -172,6 +190,7 @@ export class ConnectionManager {
     }
 
     private async deleteConnectionNow(id: string, systemFS?: IFileSystem): Promise<void> {
+        if (this.personal.has(id)) throw new TypeError('Use personal model connection settings');
         const started = performance.now(), operationId = ++this.defaultOperationSequence;
         let stage = 'defaults';
         try {
@@ -282,13 +301,18 @@ export class ConnectionManager {
     }
 
     private findConn(id: string): LLMConnection | undefined {
-        return this._connections.find(c => c.id === id);
+        return this._connections.find(c => c.id === id) ?? this.personal.get(id);
     }
 
     private connToMeta(conn: LLMConnection): ConnectionMeta {
         const provider = this.getProviderForConn(conn);
         const meta = toConnectionMeta(conn, provider, this.providerManager.getFullProviderMap().values());
-        return { ...meta, credentialsReady: this.credentialReadiness?.(conn.providerId) ?? (meta.hasApiKey || provider?.credentialMode === 'host' || conn.providerId === 'codex') };
+        const billing = this.billingOwner ? {billingScope: this.isPersonal(conn) ? 'personal' : 'global',
+            ...(this.isPersonal(conn) ? {ownerId: this.billingOwner} : {})} : undefined;
+        const ready = this.credentialReadiness?.(conn.providerId);
+        return {...meta, enabled: meta.enabled && (this.isPersonal(conn) || this.canUseGlobal(conn.id)), metadata: billing ? {...meta.metadata, ...billing} : meta.metadata,
+            hasApiKey: this.isPersonal(conn) ? ready === true : meta.hasApiKey,
+            credentialsReady: ready ?? (meta.hasApiKey || provider?.credentialMode === 'host' || conn.providerId === 'codex')};
     }
 
     private getProviderForConn(conn: LLMConnection) {

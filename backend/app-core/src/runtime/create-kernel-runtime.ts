@@ -26,6 +26,7 @@ export interface CreateKernelRuntimeOptions {
     harnessExecution?: KernelAdaptersRuntimeOptions['harnessExecution'];
     authorizeLlm?: KernelAdaptersRuntimeOptions['authorizeLlm'];
     authorizeMedia?: KernelAdaptersRuntimeOptions['authorizeMedia'];
+    authorizeProgram?: (kind: string) => void;
     authorizeTool?: KernelAdaptersRuntimeOptions['authorizeTool'];
     contextEngineOptions?: import('@nestos/llm-context').ContextEngineOptions;
     contextGc?: RuntimeContextGcOptions | false;
@@ -129,7 +130,9 @@ export async function createKernelRuntime(
         };
     }
     await kernel.use(adapters.plugin);
-    if (options.registerPrograms !== false) registerDurablePrograms(kernel, undefined, true);
+    if (options.registerPrograms !== false) registerDurablePrograms(options.authorizeProgram
+        ? {programs: kernel.programs, registerProgram: program => kernel.registerProgram(guardProgram(program, options.authorizeProgram!))}
+        : kernel, undefined, true);
     await kernel.initialize();
 
     const disposeAdapters = adapters.dispose.bind(adapters);
@@ -154,4 +157,11 @@ export async function createKernelRuntime(
         if (failures.length > 1) throw new AggregateError(failures, 'Kernel initialization cleanup failed');
         throw error;
     }
+}
+
+function guardProgram<S, I, O>(program: import('@nestos/durable-kernel').DurableTaskProgram<S, I, O>, authorize: (kind: string) => void) {
+    return {manifest: program.manifest, init: (input: I) => {authorize(program.manifest.kind); return program.init(input);},
+        reduce: (state: Readonly<S>, event: import('@nestos/durable-kernel').TaskInputEvent) => {
+            authorize(program.manifest.kind); return program.reduce(state, event);
+        }};
 }

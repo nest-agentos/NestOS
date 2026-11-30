@@ -6,3 +6,7 @@ export type { LlmManagementPresets, ProviderConnectionPolicy } from './contracts
 export type { MCPConnectionOptions, MCPStdioTransportFactory, MCPConfigurationExtension, MCPConfigurationExtensionContext } from './contracts/mcp-transport';
 export type { CodexAppServerTransport } from '@nestos/driver-llm/contracts';
 export type { ProviderAuthorizationHost } from './contracts/provider-authorization';
+
+export type {PersonalModelStorage, PersonalModelRecord, PersonalModelInput} from './device/personal-models';
+
+export type {GlobalModelAccess, GlobalModelRequest, GlobalModelTicket} from './device/global-model-access';

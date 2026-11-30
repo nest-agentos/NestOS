@@ -1,0 +1,38 @@
+.user-permissions__form {
+    display: grid;
+    justify-items: start;
+    gap: 12px;
+    margin-block: 16px;
+}
+.user-permissions__users {
+    display: grid;
+    gap: 8px;
+    width: min(100%, 640px);
+}
+.user-permissions__field {
+    display: grid;
+    align-items: center;
+    grid-template-columns: minmax(100px, 1fr) minmax(0, 2fr);
+    gap: 12px;
+    width: min(100%, 640px);
+}
+.user-permissions__field select {
+    min-width: 0;
+}
+
+.user-permissions__actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.model-budgets__totals {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+    gap: 12px;
+    padding-block: 12px;
+}
+.model-budgets__totals dd {
+    margin: 4px 0 0;
+    font-weight: 600;
+}

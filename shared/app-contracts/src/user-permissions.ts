@@ -1,0 +1,120 @@
+export const CELLS_IDENTITY_ENDPOINT = '/api/user-permissions/cells';
+export const CELLS_PROJECT_ACCESS_ENDPOINT = CELLS_IDENTITY_ENDPOINT + '/projects';
+export const PERSONAL_MODELS_ENDPOINT = '/api/user-permissions/models';
+export const GLOBAL_MODEL_BUDGETS_ENDPOINT = '/api/user-permissions/model-budgets';
+export const USER_PERMISSIONS_HEADER = 'X-NestOS-User-Permissions';
+
+export interface CellsIdentityAssignment {
+    userId: string;
+    connectionId: string;
+}
+export interface CellsIdentityChange {
+    serverId: string;
+    expectedRevision: number;
+    mode: 'shared' | 'individual';
+    users: CellsIdentityAssignment[];
+}
+export interface CellsIdentityNode extends Pick<CellsIdentityChange, 'serverId' | 'mode'> {
+    revision: number;
+    users: Array<Omit<CellsIdentityAssignment, 'connectionId'> & {connectionId?: string; principalId: string; authorizationRevision: string}>;
+}
+export interface CellsIdentityOverview {
+    account: {id: string; home: string; canConfigureCellsMounts: boolean};
+    nodes: CellsIdentityNode[];
+    users?: string[];
+    connections?: Array<{id: string; name: string; serverId: string; principalId: string}>;
+}
+export interface CellsProjectTarget {
+    userId: string;
+    projectId: string;
+}
+export type CellsProjectChange = CellsProjectTarget & (
+    {access: 'none'} | {access: 'ro' | 'rw'; serverId: string; serverProjectId: string}
+);
+export interface CellsProjectChoice {
+    id: string;
+    name: string;
+    access: 'ro' | 'rw';
+}
+export interface CellsProjectReceipt extends CellsProjectTarget {
+    name?: string;
+    access: CellsProjectChange['access'];
+}
+export interface CellsIdentityManagement {
+    personalModels?: PersonalModelsManagement;
+    modules?: UserModulesManagement;
+    modelBudgets?: ModelBudgetsManagement;
+    overview(signal?: AbortSignal): Promise<CellsIdentityOverview>;
+    replace(change: CellsIdentityChange): Promise<CellsIdentityNode>;
+    listProjects?(userId: string, serverId: string, signal?: AbortSignal): Promise<CellsProjectChoice[]>;
+    changeProject?(change: CellsProjectChange): Promise<CellsProjectReceipt>;
+}
+
+export interface PersonalModelConnection {
+    id: string;
+    name: string;
+    templateId: string;
+    model: string;
+    ready: boolean;
+}
+export interface PersonalModelInput {
+    id?: string;
+    name: string;
+    templateId: string;
+    model: string;
+    apiKey: string;
+}
+export interface PersonalModelOverview {
+    ownerId: string;
+    templates: Array<{id: string; name: string; models: Array<{id: string; name: string}>}>;
+    connections: PersonalModelConnection[];
+}
+export interface PersonalModelsManagement {
+    overview(signal?: AbortSignal): Promise<PersonalModelOverview>;
+    save(connection: PersonalModelInput): Promise<PersonalModelConnection>;
+    remove(id: string): Promise<{id: string}>;
+}
+
+export interface ModelBudgetPolicy {
+    userId: string;
+    revision: number;
+    allowedConnectionIds: string[] | null;
+    monthlyTokens: number | null;
+    period: string;
+    settled: number;
+    reserved: number;
+    unknown: number;
+    remaining: number | null;
+    unresolved?: Array<{requestId: string; period: string; reserved: number; connectionId: string; model: string}>;
+}
+export interface ModelBudgetOverview {
+    policy: ModelBudgetPolicy;
+    users?: string[];
+    connections?: Array<{id: string; name: string}>;
+}
+export type ModelBudgetCommand = {userId: string} & (
+    {action: 'save'; expectedRevision: number; allowedConnectionIds: string[] | null; monthlyTokens: number | null}
+    | {action: 'reconcile'; requestId: string; actualTokens: number}
+);
+export interface ModelBudgetsManagement {
+    overview(userId?: string, signal?: AbortSignal): Promise<ModelBudgetOverview>;
+    change(command: ModelBudgetCommand): Promise<ModelBudgetPolicy>;
+}
+
+export const USER_MODULE_PERMISSIONS_ENDPOINT = '/api/user-permissions/modules';
+export const USER_MODULE_ACTIONS = ['agents.execute', 'flows.execute', 'models.use', 'tools.use', 'dream.execute', 'channel.use', 'ssh.view', 'ssh.configure', 'ssh.execute'] as const;
+export type UserModuleAction = typeof USER_MODULE_ACTIONS[number];
+
+export interface UserModulePolicy {
+    userId: string;
+    revision: number;
+    active: boolean;
+    actions: Record<UserModuleAction, boolean>;
+    allowedToolIds: string[] | null;
+}
+export interface UserModuleOverview {policy: UserModulePolicy; users?: string[]}
+export interface UserModuleChange extends Omit<UserModulePolicy, 'revision'> {expectedRevision: number}
+export interface UserModulesManagement {
+    overview(userId?: string, signal?: AbortSignal): Promise<UserModuleOverview>;
+    change(command: UserModuleChange): Promise<UserModulePolicy>;
+}

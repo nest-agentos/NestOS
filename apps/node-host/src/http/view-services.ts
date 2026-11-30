@@ -1,3 +1,4 @@
+import type {UserModuleGate} from '../storage/user-module-permissions';
 import {NodeRemoteTerminals} from '../terminal/remote-terminals';
 import type {SshStore} from '../terminal/ssh-store';
 import {TerminalStore} from '../terminal/terminal-store';
@@ -14,11 +15,11 @@ import type { HostedApplicationClient } from '@nestos/app-contracts/services';
 export interface HostedView { root: HostedApplicationClient; prepare(peer: RpcPeer, domains?: ReadonlySet<ViewDomain>): Promise<void>; close(): Promise<void> }
 const ROOTS = ['/etc', '/home/admin', ...APPLICATION_WORKSPACES.map(name => `/home/admin/${name}`)];
 /** Each browser owns view resources and bindings; execution remains daemon-owned. */
-export async function createHostedView(runtime: ApplicationRuntime, configurationReadonly = false, terminalDirectory?: string, remoteStore?: SshStore, allowHostTerminals = !remoteStore): Promise<HostedView> {
+export async function createHostedView(runtime: ApplicationRuntime, configurationReadonly = false, terminalDirectory?: string, remoteStore?: SshStore, allowHostTerminals = !remoteStore, userId?: string, modules?: UserModuleGate): Promise<HostedView> {
     const view = await openApplicationView(runtime, { preload: true, configurationReadonly });
-    const client = restrictApplicationFiles(view, ROOTS, configurationReadonly);
+    const client = restrictApplicationFiles(view, ROOTS, configurationReadonly, userId);
     const terminals = !configurationReadonly && allowHostTerminals ? new NodeServerTerminals(terminalDirectory) : undefined;
-    const remoteTerminals = remoteStore ? new NodeRemoteTerminals(remoteStore, terminalDirectory ? new TerminalStore(terminalDirectory) : undefined) : undefined;
+    const remoteTerminals = remoteStore ? new NodeRemoteTerminals(remoteStore, terminalDirectory ? new TerminalStore(terminalDirectory) : undefined, modules) : undefined;
     try {
         const root: HostedApplicationClient = { ...client, backend: {...client.backend, serverTerminals: terminals, remoteTerminals}, services: { ...client.services, startBackground: undefined },
             flowLibrary: createNestosFlowLibrary(), fileTemplates: { agent: JSON.stringify(createNestosLlmPresets().agents, null, 2) } };

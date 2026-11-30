@@ -41,7 +41,7 @@ export class ProjectService {
     set remoteMounts(remote: ProjectRemoteMountService | undefined) {
         this.remote = remote;
         if (remote) remote.rootValidator = async (id, mount) => {
-            if (mount.access === 'rw' && (!mount.connectionId || !remote.connection(mount.connectionId).projects))
+            if (mount.access === 'rw' && !mount.managed && (!mount.connectionId || !remote.connection(mount.connectionId).projects))
                 throw new FSError('ECAPABILITY', 'Writable remote projects require the server project protocol');
             await this.assertIndependent(this.remoteCreationCandidates.get(id) ?? await this.get(id), [mount]);
         };
@@ -216,6 +216,8 @@ export class ProjectService {
         }
     }
     async removeProjectSource(project: ProjectFolder): Promise<void> {
+        if (this.remoteMounts?.list(project.project.id).some(mount => mount.managed))
+            this.remoteMounts.assertCellsConfiguration?.('cells.project.remove');
         if (project.project.id === (await this.personal()).project.id) throw new FSError('EACCES', t('project.personalProtected'));
         const next = await this.defaultProjects.remove(project.project.id, async () => {
             const stored = (await this.projectRepository.list()).find(item => item.id === project.project.id);
@@ -319,6 +321,7 @@ export class ProjectService {
         const work = this.localCreation.catch(() => {}).then(async () => {
             const remote = this.remoteMounts;
             if (!remote) throw new FSError('ECAPABILITY', 'Remote file systems unavailable');
+            remote.assertCellsConfiguration?.('cells.project.create');
             if (access==='rw' && !remote.connection(connectionId).projects) throw new FSError('ECAPABILITY','Writable remote projects require the server project protocol');
             const existing = await remote.findRemoteProject(connectionId, path);
             if (existing) {
@@ -326,7 +329,25 @@ export class ProjectService {
                 if (project) return this.ensureRemoteNavigation(project,parent);
                 await remote.forgetProject(existing);
             }
-            return this.createRemoteCandidate(name,parent,connectionId,path,access,options);
+            return this.createRemoteCandidate(name, parent, options?.projectId, id =>
+                remote.bindProject(id, connectionId, path, access, {...options, projectName: name.trim()}), connectionId);
+        });
+        this.localCreation = work; return work;
+    }
+    /** Host-only assignment, with the ordinary project identity and publication transaction. */
+    assignManagedCellsProject(projectId: string, name: string, mounts: import('./remote-mounts').ProjectRemoteMount[]): Promise<ProjectFolder> {
+        const work = this.localCreation.catch(() => {}).then(async () => {
+            const remote = this.remoteMounts;
+            if (!remote?.bindManagedProject || !remote.discardManagedProject) throw new FSError('ECAPABILITY', 'Managed Cells access unavailable');
+            const existing = (await this.list()).find(project => project.project.id === projectId);
+            const bind = (id: string) => remote.bindManagedProject!(id, mounts);
+            if (existing) {
+                if (!remote.list(projectId).some(mount => mount.at === '/'))
+                    throw new FSError('ECONFLICT', 'Project identifier is already in use');
+                await bind(projectId);
+                return this.ensureRemoteNavigation(existing, null);
+            }
+            return this.createRemoteCandidate(name, null, projectId, bind, undefined, id => remote.discardManagedProject!(id));
         });
         this.localCreation = work; return work;
     }
@@ -338,16 +359,16 @@ export class ProjectService {
         }
         return this.get(project.project.id);
     }
-    private async createRemoteCandidate(name: string, parent: string | null, connectionId: string, path: string,
-        access: 'ro' | 'rw', options?: OperationOptions & {createDirectory?: boolean; projectId?: string}): Promise<ProjectFolder> {
-        const remote=this.remoteMounts!, operationId=randomUUID(), started=Date.now(), log=createModuleLogger('project-creation');
-        const id=await this.projectRepository.candidateId(name,options?.projectId), projectPath=await this.remoteNavigationPath(name,parent,id);
+    private async createRemoteCandidate(name: string, parent: string | null, projectId: string | undefined,
+        bind: (id: string) => Promise<void>, connectionId?: string, discard?: (id: string) => Promise<void>): Promise<ProjectFolder> {
+        const operationId=randomUUID(), started=Date.now(), log=createModuleLogger('project-creation');
+        const id=await this.projectRepository.candidateId(name,projectId), projectPath=await this.remoteNavigationPath(name,parent,id);
         const candidate: ProjectFolder={path:projectPath,name:name.trim(),parentPath:parent,updatedAt:Date.now(),
             project:{id,directory:`project:${id}`,source:{kind:'remote'}}};
         let stage='remote-bind'; this.remoteCreationCandidates.set(id,candidate);
         log.info('project.remote.create',{operationId,projectId:id,connectionId,stage,result:'started',durationMs:0});
         try {
-            await remote.bindProject(id,connectionId,path,access,{...options,projectName:name.trim()});
+            await bind(id);
             stage='identity-commit';
             await this.projectRepository.commitRemoteCreation({version:1,id,name:name.trim(),createdAt:candidate.updatedAt,
                 ...(projectPath.split('/').pop()!==name.trim()?{navigationName:projectPath.split('/').pop()!}:{})});
@@ -359,13 +380,13 @@ export class ProjectService {
         } catch(error) {
             log.error('project.remote.create',{operationId,projectId:id,connectionId,stage,result:'failure',
                 code:error instanceof FSError?error.code:'PROJECT_CREATION_FAILED',durationMs:Date.now()-started});
-            return this.rollbackRemoteCandidate(id,error);
+            return this.rollbackRemoteCandidate(id, error, discard);
         } finally {this.remoteCreationCandidates.delete(id);}
     }
-    private async rollbackRemoteCandidate(id: string, error: unknown): Promise<never> {
+    private async rollbackRemoteCandidate(id: string, error: unknown, discard = (id: string) => this.remoteMounts!.forgetProject(id)): Promise<never> {
         try {
             const committed=(await this.projectRepository.list()).some(project=>project.id===id);
-            if (!committed && this.remoteMounts!.list(id).length) await this.remoteMounts!.forgetProject(id);
+            if (!committed && this.remoteMounts!.list(id).length) await discard(id);
         } catch(cleanup) {throw new AggregateError([error,cleanup],'Remote project creation requires recovery');}
         throw error;
     }

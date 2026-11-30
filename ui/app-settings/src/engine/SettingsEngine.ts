@@ -44,6 +44,10 @@ export const SETTINGS_PAGES: Record<string, { name: string, icon: string }> = {
     'log':         { get name() { return t('settings.pages.logs'); }, icon: '📋' },
     'about':       { get name() { return t('settings.pages.about'); }, icon: 'ℹ️' },
     'fs-explorer': { get name() { return t('settings.pages.explorer'); }, icon: '🗂️' },
+    'model-budgets': { get name() { return t('settings.pages.modelBudgets'); }, icon: ENTITY_ICONS.model },
+    'personal-models': { get name() { return t('settings.pages.personalModels'); }, icon: ENTITY_ICONS.model },
+    'user-modules': { get name() { return t('settings.pages.userModules'); }, icon: TOOLBOX_ICONS.connections },
+    'user-permissions': { get name() { return t('settings.pages.userPermissions'); }, icon: TOOLBOX_ICONS.connections },
     'channel': { get name() { return t('settings.pages.channel'); }, icon: TOOLBOX_ICONS.connections },
     'terminal': { get name() { return t('terminal.title'); }, icon: TOOLBOX_ICONS.terminal },
 };

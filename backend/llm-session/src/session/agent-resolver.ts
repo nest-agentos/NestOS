@@ -37,6 +37,7 @@ export interface AgentResolutionFailure {
 export interface AgentResolutionPolicy {
     /** Host admission runs against current policy, including frozen identities. */
     admitAgent?(agentId: string, sessionId: string): Promise<void>;
+    admitFlow?(flowId: string, sessionId: string): Promise<void>;
 
     /** Reject missing agents or provide a host-defined fallback. Default preserves the legacy fallback. */
     missingAgent?: 'reject' | ((agentId: string, failure: AgentResolutionFailure | null) => ExecutorConfig | Promise<ExecutorConfig>);
@@ -64,6 +65,9 @@ export class AgentResolver {
         await this.policy.admitAgent?.(agentId, sessionId);
     }
 
+    async assertFlowAdmission(flowId: string, sessionId: string): Promise<void> {
+        await this.policy.admitFlow?.(flowId, sessionId);
+    }
     async getMCPToolIds(ids: string[], sessionId: string): Promise<string[]> {
         if (!ids.length) return [];
         if (!this.resolveMCPProfiles) throw new Error('MCP profile resolution is unavailable');

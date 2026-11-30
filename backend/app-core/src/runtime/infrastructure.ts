@@ -8,6 +8,9 @@ import { type ILLMLogger } from '@nestos/driver-llm/contracts';
 export interface ApplicationInfrastructureOptions {
     backend: IStorageBackend;
     configurationReadonly?: boolean;
+    authorizeModelUse?: () => void;
+    personalModels?: import('@nestos/kernel-adapters/llm/core').PersonalModelStorage;
+    globalModelAccess?: import('@nestos/kernel-adapters/llm/core').GlobalModelAccess;
     costStorageRoot?: string;
     sharedLlmConfiguration?: boolean;
     llmInitialization?: 'before-ready' | 'background';
@@ -70,6 +73,9 @@ async function initializeDevices(options: ApplicationInfrastructureOptions, vfs:
     logStep(t('boot.llmDriver'));
     const llmDriver = new LLMDeviceDriver(vfs, {
         configurationReadonly: options.configurationReadonly,
+        personalModels: options.personalModels,
+        globalModelAccess: options.globalModelAccess,
+        authorizeModelUse: options.authorizeModelUse,
         configurationFileSystem: options.sharedLlmConfiguration ? createFileSystemView({viewId: 'llm-configuration', mounts: [{mountId: 'configuration',
             at: '/llm', fs: await vfs.openFileSystem('/etc/llm'), access: options.configurationReadonly ? 'ro' : 'rw'}]}) : undefined,
         costFileSystem: options.costStorageRoot ? await vfs.openFileSystem(options.costStorageRoot) : undefined,

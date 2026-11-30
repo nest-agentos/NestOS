@@ -1,5 +1,5 @@
 import {ConnectionDiagnostics,countConnectionRequest} from '../logging/connection-diagnostics';
-import {NATIVE_SESSION_RECOVERY_ENDPOINT} from '@nestos/app-contracts';
+import {CELLS_IDENTITY_ENDPOINT, CELLS_PROJECT_ACCESS_ENDPOINT, PERSONAL_MODELS_ENDPOINT, GLOBAL_MODEL_BUDGETS_ENDPOINT, USER_MODULE_PERMISSIONS_ENDPOINT, USER_PERMISSIONS_HEADER, NATIVE_SESSION_RECOVERY_ENDPOINT} from '@nestos/app-contracts';
 import {traceAuthenticatedUser,traceRequest} from '../logging/request-trace';
 import { createServer, type Server } from 'node:https';
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -14,9 +14,11 @@ import type { IncomingMessage as ApplicationRequest, ServerResponse as Applicati
 export interface HostedApi { handle(request: ApplicationRequest, response: ApplicationResponse, authorize?: () => Promise<boolean>): Promise<void> }
 import { json } from './http-response';
 import {channelRoute} from './channel';
+import type {UserPermissionsApi} from './user-permissions-api';
 
 export interface HttpServerOptions {
     multiUser?: boolean;
+    userPermissions?: UserPermissionsApi;
     userAudit?(userId: string): AuditPort;
     build?: { mode: string; version?: string;serviceId?:string };
     application?: HostedApi;
@@ -51,10 +53,10 @@ async function serve(request: IncomingMessage, response: ServerResponse, options
     }
     const pathname = new URL(request.url ?? '/', 'https://localhost').pathname;
     const channel = channelRoute(pathname);
-    const route = channel ? '/api/channel' : ['/api/identity', '/api/vfs', '/api/health', '/api/application', '/api/application/events', '/api/application/files', NATIVE_SESSION_RECOVERY_ENDPOINT, '/api/tool-connections/callback', '/api/tool-connections/result'].includes(pathname) ? pathname : pathname.startsWith('/api/') ? '/api/unknown' : '/ui';
+    const route = channel ? '/api/channel' : ['/api/identity', '/api/vfs', '/api/health', '/api/application', '/api/application/events', '/api/application/files', NATIVE_SESSION_RECOVERY_ENDPOINT, CELLS_IDENTITY_ENDPOINT, CELLS_PROJECT_ACCESS_ENDPOINT, PERSONAL_MODELS_ENDPOINT, GLOBAL_MODEL_BUDGETS_ENDPOINT, USER_MODULE_PERMISSIONS_ENDPOINT, '/api/tool-connections/callback', '/api/tool-connections/result'].includes(pathname) ? pathname : pathname.startsWith('/api/') ? '/api/unknown' : '/ui';
     const userId = auth.userId;
     if (userId && userId !== 'admin' && !options.multiUser) throw new FSError('EACCES', 'User mappings require multi-user hosting');
-    if ((pathname.startsWith('/api/application') || channel) && request.headers['x-nestos-user'] !== undefined
+    if ((pathname.startsWith('/api/application') || isUserPermissionsRoute(pathname) || channel) && request.headers['x-nestos-user'] !== undefined
         && request.headers['x-nestos-user'] !== (userId ?? 'admin'))
         throw new FSError('EACCES', 'Certificate user changed; reload this page');
     const audit = userId && options.userAudit ? options.userAudit(userId) : options.audit;
@@ -69,6 +71,11 @@ async function serve(request: IncomingMessage, response: ServerResponse, options
         json(response, 200, {userId: userId ?? 'admin'}); return;
     }
     if (request.method === 'POST' || pathname.startsWith('/api/application') || channel) validateOrigin(request);
+    if (isUserPermissionsRoute(pathname) && options.userPermissions && userId) {
+        const authorize = async () => await options.certificates.identity?.(request.socket as TLSSocket) === userId;
+        await traceAuthenticatedUser(userId, () => options.userPermissions!(request, response, userId, authorize));
+        return;
+    }
     if (channel) {
         if (!options.multiUser || !options.application) return unavailableChannel(request, response);
         await traceAuthenticatedUser(userId ?? 'admin', () => options.application!.handle(request, response));
@@ -76,6 +83,7 @@ async function serve(request: IncomingMessage, response: ServerResponse, options
     }
     if (['/api/application', '/api/application/events', '/api/application/files', NATIVE_SESSION_RECOVERY_ENDPOINT].includes(pathname)) {
         if (!options.application) throw new FSError('ECAPABILITY', 'Application hosting is disabled');
+        if (pathname === '/api/application' && options.userPermissions) response.setHeader(USER_PERMISSIONS_HEADER, 'cells');
         if(!options.multiUser&&pathname==='/api/application'&&request.method==='POST')response.setHeader('X-NestOS-Authenticated-User',userId??'admin');
         await traceAuthenticatedUser(userId??'admin',()=>options.application!.handle(request,response,
             ()=>options.certificates.accepts(request.socket as TLSSocket))); return;
@@ -109,4 +117,8 @@ async function authenticate(socket: TLSSocket, certificates: CertificateAuth): P
         const code = (error as {code?: unknown})?.code;
         return {accepted: false, code: typeof code === 'string' && /^[A-Z0-9_]{1,80}$/.test(code) ? code : 'CLIENT_POLICY_UNAVAILABLE'};
     }
+}
+
+function isUserPermissionsRoute(pathname: string): boolean {
+    return pathname === CELLS_IDENTITY_ENDPOINT || pathname === CELLS_PROJECT_ACCESS_ENDPOINT || pathname === PERSONAL_MODELS_ENDPOINT || pathname === GLOBAL_MODEL_BUDGETS_ENDPOINT || pathname === USER_MODULE_PERMISSIONS_ENDPOINT;
 }

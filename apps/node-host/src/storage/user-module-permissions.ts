@@ -1,0 +1,111 @@
+import {lstat, readFile} from 'node:fs/promises';
+import {randomUUID} from 'node:crypto';
+import path from 'node:path';
+import {z} from 'zod';
+import {FSError} from '@nestos/vfs-core';
+import {diagnosticContext} from '@nestos/common';
+import {USER_MODULE_ACTIONS, type UserModuleAction, type UserModulePolicy, type UserModuleChange} from '@nestos/app-contracts/user-permissions';
+import {writePrivateJSON} from './private-json';
+import type {AuditPort} from '../logging/audit-log';
+
+const userId = z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/);
+const revision = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
+const values = {userId, active: z.boolean(), actions: z.record(z.enum(USER_MODULE_ACTIONS), z.boolean()),
+    allowedToolIds: z.array(z.string().regex(/^[a-zA-Z0-9_.:/-]{1,160}$/)).max(500).nullable()};
+const policy = z.strictObject({...values, revision});
+export const userModuleChange = z.strictObject({...values, expectedRevision: revision});
+const catalog = z.strictObject({version: z.literal(1), users: z.array(policy).max(1000)});
+type Catalog = z.infer<typeof catalog>;
+
+export interface UserModuleGate {
+    allows(action: UserModuleAction, resourceId?: string): boolean;
+    require(action: UserModuleAction, resourceId?: string): void;
+    subscribe(listener: () => void): () => void;
+}
+
+export class UserModulePermissions {
+    private tail: Promise<unknown> = Promise.resolve();
+    private readonly listeners = new Map<string, Set<() => void>>();
+    private constructor(private readonly file: string, private state: Catalog, private readonly audit: AuditPort) {}
+
+    static async open(directory: string, audit: AuditPort) {
+        const file = path.join(directory, 'user-modules.json');
+        return new UserModulePermissions(file, await load(file), audit);
+    }
+    active(id: string): boolean {return this.record(id)?.active ?? true;}
+    read(id: string): UserModulePolicy {
+        return structuredClone(this.record(id) ?? {userId: id, revision: 0, active: true,
+            actions: Object.fromEntries(USER_MODULE_ACTIONS.map(action => [action, true])) as UserModulePolicy['actions'], allowedToolIds: null});
+    }
+
+    forUser(id: string): UserModuleGate {
+        const allows = (action: UserModuleAction, resourceId?: string) => this.allows(id, action, resourceId);
+        return {allows, require: (action, resourceId) => {
+            if (allows(action, resourceId)) return;
+            this.audit.write({...diagnosticContext(), event: 'module.access.denied', operation: action, userId: id, operationId: randomUUID(),
+                stage: 'authorize', result: 'failure', code: 'MODULE_ACCESS_DENIED', durationMs: 0});
+            throw Object.assign(new FSError('EACCES', 'NestOS module permission denied: ' + action), {remoteCode: 'MODULE_ACCESS_DENIED'});
+        }, subscribe: listener => this.subscribe(id, listener)};
+    }
+
+    save(input: UserModuleChange, authorize: () => Promise<boolean>) {
+        const write = this.tail.catch(() => {}).then(() => this.commit(input, authorize));
+        this.tail = write;
+        return write;
+    }
+    private async commit(input: UserModuleChange, authorize: () => Promise<boolean>) {
+        const {expectedRevision, ...next} = input, current = this.read(next.userId);
+        if (!next.active && next.userId === 'admin') throw new FSError('EACCES', 'The administrator account must remain active');
+        if (current.revision !== expectedRevision) throw new FSError('ECONFLICT', 'User permissions changed; reload before editing');
+        if (!await authorize()) throw new FSError('EACCES', 'Administrator enrollment changed; reload');
+        const updated = {...next, allowedToolIds: next.allowedToolIds && [...new Set(next.allowedToolIds)], revision: expectedRevision + 1};
+        const state = catalog.parse({version: 1, users: [...this.state.users.filter(row => row.userId !== next.userId), updated]});
+        try {await writePrivateJSON(this.file, state);}
+        catch (error) {
+            this.state = await load(this.file);
+            this.publish(next.userId);
+            throw new FSError('EIO', 'User permission persistence could not be confirmed', undefined, undefined, error instanceof Error ? error : undefined);
+        }
+        this.state = state;
+        this.publish(next.userId);
+        return structuredClone(updated);
+    }
+    private record(id: string) {return this.state.users.find(row => row.userId === id);}
+    private allows(id: string, action: UserModuleAction, resourceId?: string): boolean {
+        const stored = this.record(id);
+        if (!stored) return true;
+        return stored.active && stored.actions[action] && (action !== 'tools.use' || resourceId === undefined
+            || stored.allowedToolIds === null || stored.allowedToolIds.includes(resourceId));
+    }
+    private subscribe(id: string, listener: () => void) {
+        if (!this.listeners.has(id)) this.listeners.set(id, new Set());
+        this.listeners.get(id)!.add(listener);
+        return () => {
+            const listeners = this.listeners.get(id);
+            listeners?.delete(listener);
+            if (!listeners?.size) this.listeners.delete(id);
+        };
+    }
+    private publish(id: string) {
+        for (const listener of this.listeners.get(id) ?? []) {
+            try {listener();}
+            catch {this.audit.write({event: 'user.modules.refresh', operationId: randomUUID(), userId: id,
+                stage: 'publish', result: 'failure', code: 'USER_MODULE_VIEW_REFRESH_FAILED', durationMs: 0});}
+        }
+    }
+}
+async function load(file: string): Promise<Catalog> {
+    try {
+        const info = await lstat(file);
+        if (!info.isFile() || (process.platform !== 'win32' && ((info.mode & 0o077) !== 0 || info.uid !== process.getuid?.())))
+            throw new FSError('EACCES', 'User permissions storage must be private');
+        const value = catalog.safeParse(JSON.parse(await readFile(file, 'utf8')));
+        if (!value.success || new Set(value.data.users.map(row => row.userId)).size !== value.data.users.length)
+            throw new FSError('EINVAL', 'Invalid user permissions storage');
+        return value.data;
+    } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {version: 1, users: []};
+        if (error instanceof SyntaxError) throw new FSError('EINVAL', 'Invalid user permissions storage');
+        throw error;
+    }
+}

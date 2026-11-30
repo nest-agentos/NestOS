@@ -21,7 +21,9 @@ function publicUrl(value: string): string {
     try {const url = new URL(value); url.username = ''; url.password = ''; url.search = ''; url.hash = ''; return url.toString();}
     catch {return '';}
 }
-/** Raw shared LLM documents contain credentials; their public projections are exposed separately. */
+const privateConfigurationRoots = new Set(['llm', 'fs']);
+
+/** Use application services to access credential-bearing configuration. */
 export function privateConfigurationFiles(fs: IFileSystem): IFileSystem {
     const protect = <T extends object>(api: T): T => new Proxy(api, {get(target, key) {
         const value = Reflect.get(target, key, target);
@@ -30,7 +32,7 @@ export function privateConfigurationFiles(fs: IFileSystem): IFileSystem {
             if (containsConfigurationPath(args)) throw new FSError('EACCES', 'Shared configuration documents require administrator access');
             if (['transaction', 'walkTree', 'search'].includes(String(key))) throw new FSError('EACCES', 'Shared configuration traversal requires administrator access');
             const result = value.apply(target, args);
-            return key === 'getChildren' ? Promise.resolve(result).then(nodes => nodes.filter((node: {name: string}) => node.name !== 'llm')) : result;
+            return key === 'getChildren' ? Promise.resolve(result).then(nodes => nodes.filter((node: {name: string; path?: string}) => !containsConfigurationPath(node.path))) : result;
         };
     }});
     const driver = protect(fs.driver), meta = new Proxy(fs.meta, {get(target, key) {
@@ -49,7 +51,7 @@ export function privateConfigurationFiles(fs: IFileSystem): IFileSystem {
 function containsConfigurationPath(value: unknown): boolean {
     if (typeof value === 'string') {
         if (!value.startsWith('/')) return false;
-        const path = normalizeVirtualPath(value); return path === '/llm' || path.startsWith('/llm/');
+        return privateConfigurationRoots.has(normalizeVirtualPath(value).split('/')[1]);
     }
     if (Array.isArray(value)) return value.some(containsConfigurationPath);
     return !!value && typeof value === 'object' && Object.values(value).some(containsConfigurationPath);

@@ -78,7 +78,9 @@ function connectionOption(connection: ConnectionMeta, provider: Pick<LLMProvider
         const model = resolveChatModelForTier(connection, provider, tier);
         return [tier, model ? model.name || model.id : null];
     }));
-    return {id: connection.id, isDefault: connection.id === defaultId, name: connection.name, enabled: connection.enabled !== false && provider?.enabled !== false,
+    const billing = connection.metadata?.billingScope, billingScope = billing === 'personal' || billing === 'global' ? billing : undefined;
+    const name = billingScope ? `${connection.name} · ${t(`connection.billing.${billingScope}`)}` : connection.name;
+    return {id: connection.id, isDefault: connection.id === defaultId, name, billingScope, enabled: connection.enabled !== false && provider?.enabled !== false,
         provider: connection.providerId, providerName: provider?.name ?? connection.providerId,
         hasApiKey: connection.hasApiKey, credentialsReady: connection.credentialsReady,
         hasTiers: !!(tiers.standard || tiers.fast), tiers, resolvedTiers,

@@ -93,6 +93,7 @@ export interface ModelOption {
 
 /** 连接选项（用于 ChatInput 连接选择器，不含 apiKey） */
 export interface ConnectionOption {
+    billingScope?: 'global' | 'personal';
     reasoningByTier?: Partial<Record<ModelTier, import('@nestos/driver-llm/contracts').ReasoningCapabilities>>;
     /** Actual chat resolution for each tier; null preserves an explicitly invalid model across JSON. */
     resolvedTiers?: Partial<Record<ModelTier, string | null>>;

@@ -66,12 +66,13 @@ function openProjectCreateDialog(projects: ProjectService, parent: string | null
         };
         const local = document.createElement('div'); local.className = 'project-create__local';
         const directory = buildLocalDirectoryPicker(projects, local, path => applyDerivedName(path));
-        const remote = projects.remoteMounts ? remoteProjectFields(projects, form, local, signal, {
-            onPathChange: applyDerivedName,
-            onModeChange: isRemote => {
-                if (!isRemote && (!manualName || nameInput.value === autoFilledName)) { autoFilledName = ''; manualName = false; nameInput.value = ''; idSection.sync(); nameInput.focus(); }
-            },
-        }) : undefined;
+        const remote = projects.remoteMounts && !projects.remoteMounts.cellsConfigurationReadonly
+            ? remoteProjectFields(projects, form, local, signal, {
+                onPathChange: applyDerivedName,
+                onModeChange: isRemote => {
+                    if (!isRemote && (!manualName || nameInput.value === autoFilledName)) { autoFilledName = ''; manualName = false; nameInput.value = ''; idSection.sync(); nameInput.focus(); }
+                },
+            }) : undefined;
         form.append(nameField, local, idSection.element);
         const status = document.createElement('p'); status.setAttribute('role', 'alert');
         const actions = document.createElement('div'); actions.className = 'project-dialog__actions';

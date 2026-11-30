@@ -286,6 +286,7 @@ function createDagCommands(
         options.dagPlugins, createSessionHost(options.hostPorts).logger));
     const logger = createSessionHost(options.hostPorts).logger;
     const dag = new DagCommandService({
+        authorizeRun: options.agentResolution?.admitFlow,
         validateInputAssets: options.validateCallAssets,
         onControlDiagnostic: event => {
             if (event.outcome === 'error') logger.warn(event.operation, {...event});

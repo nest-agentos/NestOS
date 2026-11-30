@@ -1,3 +1,7 @@
+import {authorizeMedia, guardedCompletion, guardedStream, type GlobalModelAccess} from './global-model-access';
+import {FSError} from '@nestos/vfs-core';
+import {randomUUID} from '../../utils/random';
+import {PersonalModels, isPersonalModelId, type PersonalModelInput, type PersonalModelRecord, type PersonalModelStorage} from './personal-models';
 import { validateLLMIoctlArgument, isConnection, isStoredProvider, isMCPServer, isChatMessage } from './argument-validation';
 import { snapshotMCPConnectionOptions, type MCPConnectionOptions } from '../contracts/mcp-transport';
 import type { ProviderConnectionTestParams } from '@nestos/driver-llm/contracts';
@@ -19,7 +23,7 @@ import type { ProviderAuthorizationHost } from '../contracts/provider-authorizat
 //  7. 创建 /dev/llm/connection/<id>、/dev/llm/mcp/<id>、/dev/llm/skills/<id> 设备节点
 
 import type { ILLMManagementService, LLMSkill, InitialAgentDef } from '@nestos/kernel-adapters/contracts';
-import type { LLMConnection, LLMProvider, ConnectionMeta, MediaGenerationRequest, ChatCompletionChunk, ChatCompletionParams, ChatCompletionResponse, TokenUsage, ConnectionTestResult } from '@nestos/driver-llm/contracts';
+import type { LLMConnection, LLMProvider, ConnectionMeta, MediaGenerationRequest, ChatCompletionChunk, ChatCompletionParams, TokenUsage, ConnectionTestResult } from '@nestos/driver-llm/contracts';
 import type { ChatMessage } from '@nestos/llm-context';
 import type { MCPServer } from '@nestos/tools/mcp-contracts';
 import type { ToolDefinition } from '@nestos/tools/contracts';
@@ -96,6 +100,7 @@ interface LLMSessionState {
     readonly kind: 'llm';
     readonly driver: LLMDriver;
     readonly connection: LLMConnection;
+    readonly personalModel?: PersonalModelRecord;
     readonly completionDefaults: Record<string, unknown>;
     history: ChatMessage[];
     pendingStream: AsyncGenerator<ChatCompletionChunk> | null;
@@ -134,6 +139,9 @@ export interface IShellRunner {
 
 export interface LLMDeviceDriverOptions {
     configurationReadonly?: boolean;
+    personalModels?: PersonalModelStorage;
+    globalModelAccess?: GlobalModelAccess;
+    authorizeModelUse?: () => void;
     configurationFileSystem?: IFileSystem;
     costFileSystem?: IFileSystem;
     /** Diagnostics only; request bodies and credentials never enter this sink. */
@@ -183,6 +191,9 @@ export class LLMDeviceDriver implements IDeviceDriver, ILLMManagementService {
 
     private readonly configurationFileSystem?: IFileSystem;
     private readonly configurationReadonly: boolean;
+    private readonly personalModels?: PersonalModels;
+    private readonly globalModelAccess?: GlobalModelAccess;
+    private readonly authorizeModelUse?: () => void;
     private readonly costFileSystem?: IFileSystem;
     private engine!: import('@nestos/vfs-core').IFileSystem;
     private readonly shellRunner: IShellRunner | undefined;
@@ -213,7 +224,11 @@ export class LLMDeviceDriver implements IDeviceDriver, ILLMManagementService {
 
     constructor(private readonly vfs: IVFSManager, options?: LLMDeviceDriverOptions) {
         this.configurationFileSystem = options?.configurationFileSystem;
+        if (options?.personalModels) this.personalModels = new PersonalModels(options.personalModels, () => this.providerManager.globalProviders());
         this.configurationReadonly = options?.configurationReadonly ?? false;
+        this.globalModelAccess = options?.globalModelAccess;
+        this.authorizeModelUse = options?.authorizeModelUse;
+        if (this.globalModelAccess) this._eventUnsubs.push(this.globalModelAccess.subscribe(() => this.notify()));
         this.costFileSystem = options?.costFileSystem;
         this.logger = options?.logger;
         this.authorization = new ProviderAuthorization(options?.providerAuthorization, id => this.getFullProvider(id));
@@ -264,7 +279,9 @@ export class LLMDeviceDriver implements IDeviceDriver, ILLMManagementService {
         this.vfsHelpers = new VFSHelpers(this.engine);
         this.providerManager = new ProviderManager(this.engine, this.vfsHelpers, () => this.notify(), this.presets);
         this.connectionManager = new ConnectionManager(this.vfsHelpers, this.vfs, this.providerManager, () => this.notify(), this.presets, this.providerConnectionPolicy,
-            id => this.getFullProvider(id)?.implementation === 'chatgpt' ? this.authorization.state(id).status === 'authorized' : undefined, this.logger);
+            id => this.personalModels?.get(id) ? this.personalModels.ready(id)
+                : this.getFullProvider(id)?.implementation === 'chatgpt' ? this.authorization.state(id).status === 'authorized' : undefined, this.logger,
+            id => this.globalModelAccess?.canUse(id) ?? true);
         this.mcpManager = new MCPManager(this.vfsHelpers, this.vfs, () => this.notify(), this.mcpOptions);
         this.skillManager = new SkillManager(this.vfsHelpers, this.vfs, this.mcpManager, this.shellRunner, () => this.notify());
 
@@ -274,6 +291,7 @@ export class LLMDeviceDriver implements IDeviceDriver, ILLMManagementService {
             this.vfsHelpers.loadJsonFilesFromDir<LLMConnection>(CONNECTIONS_DIR, undefined, isConnection),
             this.vfsHelpers.loadJsonFilesFromDir<MCPServer>(MCP_DIR, undefined, isMCPServer),
             this.skillManager.loadAllSkills(),
+            this.personalModels?.initialize(),
         ]);
         _log('preloadDirs');
 
@@ -295,6 +313,7 @@ export class LLMDeviceDriver implements IDeviceDriver, ILLMManagementService {
         const updatedConns = this.configurationReadonly ? preConnections : await this.connectionManager.ensureDefaultsWith(preConnections);
         _log('ensureDefaults');
         this.connectionManager.setConnections(updatedConns);
+        if (this.personalModels) this.publishPersonalModels();
         await this.connectionManager.loadSettings();
         _log('reload');
 
@@ -442,6 +461,7 @@ export class LLMDeviceDriver implements IDeviceDriver, ILLMManagementService {
 
     async write(ctx: DeviceContext, content: FileContent): Promise<void> {
         const session = this.requireLLMSession(ctx);
+        this.assertModelUse(session);
         session.abortController?.abort();
         session.pendingStream = null;
 
@@ -460,11 +480,8 @@ export class LLMDeviceDriver implements IDeviceDriver, ILLMManagementService {
             params: session.completionDefaults,
         });
 
-        const rawStream = await session.driver.chat.create({
-            ...session.completionDefaults,
-            messages: session.history,
-            stream: true,
-            signal: abort.signal,
+        const rawStream = await this.openChatStream(session, {
+            ...session.completionDefaults, messages: session.history, stream: true, signal: abort.signal,
         });
         session.pendingStream = this.wrapAccumulate(session, rawStream);
     }
@@ -668,12 +685,22 @@ export class LLMDeviceDriver implements IDeviceDriver, ILLMManagementService {
     }
 
     private async chatIoctl(llmSession: LLMSessionState, command: string | number, arg?: unknown): Promise<unknown> {
+        if (command === LLM_IOCTL.CHAT || command === LLM_IOCTL.CHAT_SYNC || command === LLM_IOCTL.MEDIA_GENERATE) this.assertModelUse(llmSession);
         switch (command) {
-            case LLM_IOCTL.MEDIA_GENERATE: return llmSession.driver.generateMedia(arg as MediaGenerationRequest);
+            case LLM_IOCTL.MEDIA_GENERATE: {
+                const request = arg as MediaGenerationRequest;
+                await authorizeMedia(this.platformAccess(llmSession), llmSession.connection.id, request.model ?? llmSession.driver.currentModel ?? "");
+                this.assertModelUse(llmSession);
+                return llmSession.driver.generateMedia(request);
+            }
             case LLM_IOCTL.CHAT: return this.streamChat(llmSession, arg as ChatCompletionParams);
             case LLM_IOCTL.CHAT_SYNC: {
                 const params = arg as ChatCompletionParams;
-                return llmSession.driver.chat.create({ ...params, stream: false }) as Promise<ChatCompletionResponse>;
+                return guardedCompletion(this.platformAccess(llmSession), llmSession.connection.id, llmSession.driver.currentModel ?? '', params,
+                    effective => {
+                        this.assertModelUse(llmSession);
+                        return llmSession.driver.chat.create({...effective, stream: false});
+                    }, this.acceptsTokenLimit(llmSession));
             }
             case LLM_IOCTL.GET_HISTORY:
                 return llmSession.history.slice();
@@ -723,10 +750,23 @@ export class LLMDeviceDriver implements IDeviceDriver, ILLMManagementService {
             messages: params.messages,
             params: logParams as Record<string, unknown>,
         });
-        const rawStream = await llmSession.driver.chat.create({
-            ...params, stream: true, signal: abort.signal,
-        });
+        const rawStream = await this.openChatStream(llmSession, params, abort.signal);
         return this.wrapStreamOnly(rawStream, llmSession);
+    }
+
+    private openChatStream(session: LLMSessionState, params: ChatCompletionParams, signal = params.signal) {
+        return guardedStream(this.platformAccess(session), session.connection.id, session.driver.currentModel ?? '', params,
+            effective => {
+                this.assertModelUse(session);
+                return session.driver.chat.create({...effective, stream: true, signal});
+            }, signal, this.acceptsTokenLimit(session));
+    }
+    private acceptsTokenLimit(session: LLMSessionState): boolean {
+        const provider = this.providerManager.getFullProvider(session.connection.providerId);
+        return !!provider && provider.id !== 'codex' && provider.implementation !== 'chatgpt' && provider.credentialMode !== 'host';
+    }
+    private platformAccess(session: LLMSessionState) {
+        return session.personalModel ? undefined : this.globalModelAccess;
     }
 
     // ─── IConnectionService ───────────────────────────────────────────────────
@@ -758,6 +798,50 @@ export class LLMDeviceDriver implements IDeviceDriver, ILLMManagementService {
         return this.connectionManager.setModelDefault(operation, id);
     }
 
+    async personalModelOverview() {
+        await this.ensureReady();
+        return this.requirePersonalModels().overview();
+    }
+    async savePersonalModel(input: PersonalModelInput) {
+        await this.ensureReady();
+        const id = input.id ?? 'personal-' + randomUUID();
+        if (this.connectionManager.isGlobalConnection(id) || this.providerManager.globalProviders().has(id))
+            throw new FSError('ECONFLICT', 'Model connection ID is already in use');
+        return this.requirePersonalModels().save(id, input, async () => {
+            await this.createDeviceNodes();
+            await this.vfs.createDeviceNode('llm', '/dev/llm/connection/' + id, {resourceType: 'connection', resourceId: id});
+        }, () => {this.publishPersonalModels(); this.notify();});
+    }
+    async removePersonalModel(id: string) {
+        await this.ensureReady();
+        await this.requirePersonalModels().remove(id, () => {this.publishPersonalModels(); this.notify();});
+        if (!this.connectionManager.isGlobalConnection(id)) {
+            try {await this.vfs.removeDeviceNode('/dev/llm/connection/' + id);}
+            catch {this.logger?.warn('model.personal.device.cleanup.failed', {operation: 'model.personal.remove', operationId: randomUUID(),
+                stage: 'device-cleanup', code: 'MODEL_PERSONAL_DEVICE_CLEANUP_FAILED', result: 'failure'});}
+        }
+    }
+    private publishPersonalModels(): void {
+        const models = this.requirePersonalModels(), {providers, connections} = models.definitions();
+        this.providerManager.setPersonalProviders(providers);
+        this.connectionManager.setPersonalConnections(models.storage.ownerId, connections.filter(connection =>
+            !this.providerManager.globalProviders().has(connection.providerId)));
+    }
+    private requirePersonalModels(): PersonalModels {
+        if (!this.personalModels) throw new FSError('ECAPABILITY', 'Personal model connections unavailable');
+        return this.personalModels;
+    }
+    private assertGlobalModelId(id: string): void {
+        if (this.personalModels && isPersonalModelId(id))
+            throw new FSError('EACCES', 'Use personal model connection settings');
+    }
+    private assertModelUse(session: LLMSessionState): void {
+        this.authorizeModelUse?.();
+        if (session.personalModel && (this.personalModels?.get(session.connection.id) !== session.personalModel
+            || !this.personalModels.ready(session.connection.id)))
+            throw new FSError('EACCES', 'Personal model connection changed; reopen the request');
+    }
+
     async getFullConnection(id: string): Promise<LLMConnection | null> {
         await this.ensureReady();
         return this.connectionManager.getFullConnection(id);
@@ -765,6 +849,7 @@ export class LLMDeviceDriver implements IDeviceDriver, ILLMManagementService {
 
     async saveConnection(conn: LLMConnection, systemFS?: IFileSystem): Promise<void> {
         await this.ensureReady();
+        this.assertGlobalModelId(conn.id);
         this.cancelPendingSync();
         await this.connectionManager.saveConnection(conn, systemFS);
     }
@@ -911,6 +996,7 @@ export class LLMDeviceDriver implements IDeviceDriver, ILLMManagementService {
 
     async saveProvider(provider: LLMProvider, systemFS?: IFileSystem): Promise<void> {
         await this.ensureReady();
+        this.assertGlobalModelId(provider.id);
         const previous = this.getFullProvider(provider.id);
         if (provider.apiKey === undefined && previous?.baseURL === provider.baseURL) provider = { ...provider, apiKey: previous.apiKey };
         this.cancelPendingSync();
@@ -927,6 +1013,7 @@ export class LLMDeviceDriver implements IDeviceDriver, ILLMManagementService {
 
     async testConnection(params: ProviderConnectionTestParams): Promise<ConnectionTestResult> {
         await this.ensureReady();
+        if (this.configurationReadonly && this.globalModelAccess) throw new FSError('EACCES', 'Provider diagnostics require an administrator');
         const provider = params.providerDefinition ?? this.getFullProvider(params.provider);
         const apiKey = params.apiKey ?? this.savedProviderKey(provider && { ...provider, baseURL: params.baseURL || provider.baseURL });
         return testLLMConnection({ ...params, apiKey, providerDefinition: provider, logger: this.logger, mediaAdapterFactory: this.mediaAdapterFactory,
@@ -934,6 +1021,7 @@ export class LLMDeviceDriver implements IDeviceDriver, ILLMManagementService {
     }
 
     async listProviderModels(provider: LLMProvider) {
+        if (this.configurationReadonly && this.globalModelAccess) throw new FSError('EACCES', 'Provider diagnostics require an administrator');
         const models = await listProviderModels({ ...provider, apiKey: provider.apiKey ?? this.savedProviderKey(provider) },
             { chatgpt: this.authorization.credentials(provider), logger: this.logger });
         const declared = this.presets.providers[provider.id];
@@ -983,7 +1071,12 @@ export class LLMDeviceDriver implements IDeviceDriver, ILLMManagementService {
         if (provider?.enabled === false) {
             throw new Error(`LLMDeviceDriver: provider '${conn.providerId}' is disabled`);
         }
-        const apiKey = provider?.apiKey?.trim();
+        const personalModel = this.connectionManager.isPersonal(conn) ? this.personalModels?.get(conn.id) : undefined;
+        if (this.personalModels && isPersonalModelId(conn.id) && !personalModel)
+            throw new FSError('EACCES', 'Personal model connection unavailable');
+        if (this.connectionManager.isPersonal(conn) && (!personalModel || !this.personalModels?.ready(conn.id)))
+            throw new FSError('EACCES', 'Personal model connection requires verification');
+        const apiKey = personalModel?.apiKey ?? provider?.apiKey?.trim();
         if (!apiKey && pid !== 'codex' && provider?.implementation !== 'chatgpt' && provider?.credentialMode !== 'host') {
             throw new Error(
                 `LLMDeviceDriver: provider '${conn.providerId}' has no API key configured`
@@ -1041,6 +1134,7 @@ export class LLMDeviceDriver implements IDeviceDriver, ILLMManagementService {
             kind: 'llm',
             driver,
             connection: conn,
+            personalModel,
             completionDefaults: (opts?.completionDefaults ?? {}) as Record<string, unknown>,
             history,
             pendingStream: null,

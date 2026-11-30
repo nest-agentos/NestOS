@@ -17,6 +17,7 @@ const PROVIDERS_DIR = '/llm/.providers';
 export class ProviderManager {
     private _providers: Map<string, LLMProvider> =
         new Map<string, LLMProvider>();
+    private personalProviders = new Map<string, LLMProvider>();
     private _pricingConfig!: ModelPricingConfig;
 
     constructor(
@@ -102,6 +103,7 @@ export class ProviderManager {
     }
 
     async saveProvider(provider: LLMProvider, systemFS?: IFileSystem): Promise<void> {
+        if (this.personalProviders.has(provider.id)) throw new TypeError('Use personal model connection settings');
         if (!isProvider(provider)) throw new TypeError('Invalid LLM provider');
         await this.writeProviderToDisk(provider, systemFS);
         this._providers.set(provider.id, provider);
@@ -109,6 +111,7 @@ export class ProviderManager {
     }
 
     async deleteProvider(id: string, systemFS?: IFileSystem): Promise<void> {
+        if (this.personalProviders.has(id)) throw new TypeError('Use personal model connection settings');
         const provider = this._providers.get(id);
         if (provider?.isBuiltin) {
             // Mark as deleted in VFS rather than removing the file, so
@@ -123,19 +126,19 @@ export class ProviderManager {
 
     /** Get provider without apiKey (safe for UI listing) */
     getProvider(providerId: string): LLMProvider | undefined {
-        const p = this._providers.get(providerId);
+        const p = this.getFullProvider(providerId);
         if (!p) return undefined;
         return this.stripProviderApiKey(p);
     }
 
     /** List all providers without apiKey */
     getProviders(): LLMProvider[] {
-        return [...this._providers.values()].map(p => this.stripProviderApiKey(p));
+        return [...this.getFullProviderMap().values()].map(p => this.stripProviderApiKey(p));
     }
 
     /** Return full provider with apiKey (Settings UI only) */
     getFullProvider(id: string): LLMProvider | undefined {
-        return this._providers.get(id);
+        return this._providers.get(id) ?? this.personalProviders.get(id);
     }
 
     getProviderDefaults(): Record<string, LLMProvider> {
@@ -160,7 +163,11 @@ export class ProviderManager {
 
     /** Expose the full provider map for cross-manager use */
     getFullProviderMap(): Map<string, LLMProvider> {
-        return this._providers;
+        return this.personalProviders.size ? new Map([...this.personalProviders, ...this._providers]) : this._providers;
+    }
+    globalProviders(): ReadonlyMap<string, LLMProvider> {return this._providers;}
+    setPersonalProviders(providers: LLMProvider[]): void {
+        this.personalProviders = new Map(providers.filter(provider => !this._providers.has(provider.id)).map(provider => [provider.id, provider]));
     }
 
     private async writeProviderToDisk(provider: LLMProvider, systemFS?: IFileSystem): Promise<void> {
@@ -179,6 +186,6 @@ export class ProviderManager {
 
     private stripProviderApiKey(provider: LLMProvider): LLMProvider & { hasApiKey: boolean } {
         const { apiKey: _apiKey, ...meta } = provider as LLMProvider & { apiKey?: string };
-        return { ...meta, hasApiKey: Boolean(_apiKey?.trim()) };
+        return { ...meta, hasApiKey: Boolean(_apiKey?.trim()) || this.personalProviders.get(provider.id) === provider && provider.enabled !== false };
     }
 }

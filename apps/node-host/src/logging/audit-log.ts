@@ -17,6 +17,8 @@ export interface AuditEvent {
     rpcCommands?: string[]; rpcErrorCount?: number; rpcErrorCodes?: string[];
     uploads?: Array<{mimeType: string; bytes?: number}>;
     providerRequestId?: string;
+    cellsServerId?: string; cellsPrincipalId?: string; cellsProjectId?: string;
+    policyTargetId?: string; policyRevisionBefore?: number; policyRevisionAfter?: number;
     bodyBytes?:number;bodyChunks?:number;bodyFirstByteMs?:number;bodyReceiveMs?:number;bodyParseMs?:number;
     bodyReadMs?: number; viewReadyMs?: number; rpcMs?: number; responseFlushMs?: number;
 }

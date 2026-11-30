@@ -162,6 +162,8 @@ export type ProjectFolder = SessionFolder & {
 };
 
 export interface ProjectRemoteMount extends RemoteFileConnection {
+    managed?: 'active' | 'revoked';
+    managedIdentity?: string;
     capabilities?: import('@nestos/cells-driver').RemoteProjectCapabilities;
     serverProjectId?: string;
     serverProjectRevision?: number;
@@ -292,6 +294,18 @@ export interface ProjectDraftComposer {
 
 export interface ProjectRemoteMountChange {kind:'configuration'|'status';projectId?:string}
 export interface ProjectRemoteMountService {
+    readonly cellsConfigurationReadonly?: boolean;
+    assertCellsConfiguration?(operation: string): void;
+    verifyCellsIdentity?(id: string, serverId: string): Promise<{principalId: string; authorizationRevision: string}>;
+    managedConnection?(id: string, serverId: string, principalId: string, authorizationRevision: string): RemoteFileSystemConfig;
+    managedCredential?(reference: string): Promise<string>;
+    listManagedProjects?(connectionId: string, serverId: string): Promise<HarnessContracts.RemoteProject[]>;
+    readManagedProject?(connectionId: string, serverId: string, serverProjectId: string): Promise<{
+        connection: RemoteFileSystemConfig; project: HarnessContracts.RemoteProject;
+    }>;
+    bindManagedProject?(projectId: string, mounts: ProjectRemoteMount[]): Promise<void>;
+    revokeManagedProject?(projectId: string): Promise<void>;
+    discardManagedProject?(projectId: string): Promise<void>;
     projectDraft?(projectId: string, input: Parameters<NonNullable<import('@nestos/cells-driver').ProjectClient['draft']>>[1]): ReturnType<NonNullable<import('@nestos/cells-driver').ProjectClient['draft']>>;
     nodeOverview(id: string, options?: OperationOptions): Promise<CellsNodeOverview>;
     confirmAuthorizationRefresh(id: string, proposalId: string, options?: OperationOptions): Promise<void>;
@@ -506,7 +520,8 @@ export declare function exportRemoteSession(projects: ProjectService, folder: st
 }>;
 
 /** UI capabilities exclude credential injection, host change hooks and source composition. */
-export type ProjectRemoteMountPort = Omit<ProjectRemoteMountService, 'projectDraft' | 'mountedProjectIds' | 'beforeMCPChange' | 'beforeMCPDelete' | 'setMCPCredential' | 'compose'>;
+export type ProjectRemoteMountPort = Omit<ProjectRemoteMountService, 'projectDraft' | 'assertCellsConfiguration' | 'verifyCellsIdentity' | 'managedConnection' | 'managedCredential' | 'readManagedProject' | 'listManagedProjects'
+    | 'bindManagedProject' | 'revokeManagedProject' | 'discardManagedProject' | 'mountedProjectIds' | 'beforeMCPChange' | 'beforeMCPDelete' | 'setMCPCredential' | 'compose'>;
 
 /** Business recovery uses stable session identities, never browser capability handles. */
 export interface NativeSessionRecoveryTarget {projectId: string; profileId: string; sessionId: string}

@@ -42,3 +42,36 @@ export async function hasChannelState(usersDir: string, userId: string): Promise
     try {return (await lstat(path.join(directory, 'state', 'channel.sqlite'))).isFile();}
     catch (error) {if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false; throw error;}
 }
+
+/** Stop polling and release the user binding when the channel permission is withdrawn. */
+export function managedUserChannel(open: () => UserChannel, gate: import('../storage/user-module-permissions').UserModuleGate,
+    auditFailure: (error: unknown) => void): UserChannel {
+    let channel: UserChannel | undefined, tail: Promise<unknown> = Promise.resolve(), closed = false, requested = false;
+    const sync = () => {
+        const next = tail.catch(() => {}).then(async () => {
+            if (closed || !gate.allows('channel.use')) {
+                const previous = channel; channel = undefined;
+                await previous?.close(); return;
+            }
+            if (!requested || channel) return;
+            const opened = open();
+            try {await opened.start(); channel = opened;}
+            catch (error) {await opened.close(); throw error;}
+        });
+        tail = next;
+        return next;
+    };
+    const unsub = gate.subscribe(() => {if (requested) void sync().catch(auditFailure);});
+    const start = () => {requested = true; return sync();};
+    return {
+        start,
+        handle: async (request, response) => {
+            gate.require('channel.use');
+            await start();
+            gate.require('channel.use');
+            if (!channel) throw new Error('User channel is closed');
+            return channel.handle(request, response);
+        },
+        close: async () => {unsub(); closed = true; await sync();},
+    };
+}

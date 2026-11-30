@@ -50,6 +50,8 @@ export class ConnectionTierController {
     getConnections(): ConnectionOption[] { return this.connections; }
     getIssue(): ConnectionIssue | undefined {
         const connection = this.effectiveConnection(), requested = this.connectionId ?? this.agentDefaultConnectionId;
+        if (connection?.billingScope === 'personal' && (connection.enabled === false || !(connection.credentialsReady ?? connection.hasApiKey)))
+            return {kind: 'credentials', name: connection.name, target: {resourceId: 'personal-models'}};
         if (!connection) return {kind: requested ? 'unavailable' : 'noDefault', name: requested,
             target: {resourceId: 'connections', ...(requested ? {anchor: 'conn:' + requested} : {})}};
         if (connection.enabled === false) return {kind: 'disabled', name: connection.name, target: {resourceId: 'connections', anchor: 'conn:' + connection.id}};
@@ -131,6 +133,7 @@ export class ConnectionTierController {
     }
     private select(id: string): void {
         if (id === 'manage') { this.deps.onNavigateSettings({resourceId: 'connections'}); return; }
+        if (id === 'managePersonal') {this.deps.onNavigateSettings({resourceId: 'personal-models'}); return;}
         if (id === 'default') {
             const connection = this.defaultConnection();
             if (connection?.enabled === false || !(connection?.credentialsReady ?? connection?.hasApiKey) || !this.modelName(connection, 'auto')) return;
@@ -151,7 +154,9 @@ export class ConnectionTierController {
                 connection?.providerName ?? connection?.provider, this.modelName(connection, 'auto')].filter(Boolean).join(' · '),
             disabled: connection?.enabled === false || !(connection?.credentialsReady ?? connection?.hasApiKey) || !this.modelName(connection, 'auto')},
             ...[...this.connections].sort((a, b) => this.priority(a) - this.priority(b) || Number(!!b.isDefault) - Number(!!a.isDefault)).flatMap(c => this.connectionItems(c)),
-            {id: 'manage', label: t('chatInput.manageConnections'), icon: TOOLBOX_ICONS.connections}];
+            {id: 'manage', label: t('chatInput.manageConnections'), icon: TOOLBOX_ICONS.connections},
+            ...(this.connections.some(item => item.billingScope)
+                ? [{id: 'managePersonal', label: t('settings.pages.personalModels'), icon: TOOLBOX_ICONS.connections}] : [])];
     }
     private connectionItems(connection: ConnectionOption): PopupItem[] {
         const ready = connection.enabled !== false && (connection.credentialsReady ?? connection.hasApiKey);

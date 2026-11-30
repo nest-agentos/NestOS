@@ -1,3 +1,4 @@
+import type {UserModuleGate} from '../storage/user-module-permissions';
 import {SshStore} from '../terminal/ssh-store';
 import path from 'node:path';
 import {randomUUID} from 'node:crypto';
@@ -5,17 +6,21 @@ import {FSError} from '@nestos/vfs-core';
 import {openLocalFSBackend} from '@nestos/vfsdriver-local';
 import {openNodeApplication} from '../runtime/application';
 import {closeHostResources, namedCleanup, type HostCleanup} from '../runtime/host-runtime';
+import type {GlobalModelAccess} from '@nestos/kernel-adapters/llm/core';
+import type {ManagedCellsAccess} from '@nestos/app-core';
 import {openApplicationView} from '@nestos/app-core/host';
-import {channelDirectory, type ChannelHost} from './channel';
+import {channelDirectory, managedUserChannel, type ChannelHost} from './channel';
 import {canonical, within, privateDirectory} from '../runtime/paths';
 import {acquireHostLock} from '../storage/host-lock';
 import {NodeSqliteSidecarDb} from '../storage/sqlite-sidecar';
+import {personalModelStorage} from '../storage/personal-models';
 import {UserFiles} from '../storage/user-files';
 import {guardHostStorage} from '../storage/host-storage';
 import {NodeEditorSwapStore} from '../storage/editor-swaps';
 import type {AuditPort} from '../logging/audit-log';
 import {validUserId} from './certificates';
 import {RuntimeApi} from './runtime-api';
+import type {ManagedCells} from './managed-cells';
 import type {HttpHostOptions} from './start-host';
 type HttpRuntimeMounts = import('@nestos/app-core').ApplicationRuntimeOptions['additionalMounts'];
 
@@ -35,7 +40,7 @@ async function openBackend(root: string, meta: string, cleanup: HostCleanup, str
 }
 
 /** One bundle owns all mutable user state; only explicitly mounted definitions are shared. */
-export async function openUserApplication(options: HttpHostOptions, userId: string, audit: AuditPort, channelHost?: ChannelHost) {
+export async function openUserApplication(options: HttpHostOptions, userId: string, audit: AuditPort, channelHost?: ChannelHost, managedCells?: ManagedCells, globalModelAccess?: GlobalModelAccess, modules?: UserModuleGate) {
     if (!validUserId(userId)) throw new FSError('EACCES', 'Invalid enrolled user identity');
     const cleanup: HostCleanup = [], scoped = userAudit(audit, userId), operationId = randomUUID(), started = Date.now();
     let stage = 'paths';
@@ -49,30 +54,37 @@ export async function openUserApplication(options: HttpHostOptions, userId: stri
         const mounts = await sharedMounts(options, userId, cleanup);
         scoped.write({event: 'user.configuration.ready', operationId, stage, result: 'success', count: mounts.length, durationMs: Date.now() - started});
         stage = 'storage';
-        const host = await openUserRuntime(options, home, internal, mounts, userId !== 'admin', cleanup);
+        const host = await openUserRuntime(options, home, internal, mounts, userId, cleanup, managedCells?.forUser(userId, scoped), globalModelAccess, modules);
         scoped.write({event: 'user.storage.ready', operationId, stage, result: 'success', durationMs: Date.now() - started});
         if (options.signal?.aborted) await host.runtime.quiesce();
         const admin = userId === 'admin';
-        const channel = channelHost?.open({ownerId: userId, directory: channelDirectory(internal),
-            siteOrigin: options.authorizationRedirectUri && new URL(options.authorizationRedirectUri).origin,
-            openApplication: () => openApplicationView(host.runtime, {configurationReadonly: !admin}),
-            authorized: async () => (await options.certificates.users?.())?.includes(userId) === true});
+        const channel = channelHost && userChannel(channelHost, host.runtime, internal, options, userId, scoped, modules);
         const closeChannel = onceAsync(() => channel?.close());
         if (channel) cleanup.push(namedCleanup('channel.close', closeChannel));
         const ssh = new SshStore(path.join(internal, 'private', 'ssh-terminal'));
-        const application = new RuntimeApi(Promise.resolve(host.runtime), scoped, false, !admin, path.join(internal, 'private', 'terminal'), ssh, admin);
+        const application = new RuntimeApi(Promise.resolve(host.runtime), scoped, false, !admin, path.join(internal, 'private', 'terminal'), ssh, admin, userId, modules);
         cleanup.push(namedCleanup('views.close', () => application.close()));
         scoped.write({event: 'user.runtime.ready', operationId, stage: 'ready', result: 'success', durationMs: Date.now() - started});
         const startChannel = onceAsync(() => channel?.start());
-        return {application, channel, startChannel,
+        return {application, channel, startChannel, cells: host.runtime.projects.remoteMounts, projects: host.runtime.projects, models: host.runtime.llmDriver,
             startBackground: () => {host.runtime.startBackground?.(); void startChannel().catch(() => {});},
-            quiesce: async () => {try {await closeChannel();} finally {await host.runtime.quiesce();}},
-            close: () => closeUser(cleanup, scoped)};
+            quiesce: onceAsync(async () => {try {await closeChannel();} finally {await host.runtime.quiesce();}}),
+            close: onceAsync(() => closeUser(cleanup, scoped))};
     } catch (error) {
         scoped.write({event: 'user.runtime.failed', operationId, stage, result: 'failure', code: userErrorCode(error), durationMs: Date.now() - started});
         try {await closeHostResources(cleanup);} catch {scoped.write({event: 'user.runtime.cleanup.failed', operationId, result: 'failure', code: 'USER_CLEANUP_FAILED'});}
         throw error;
     }
+}
+
+function userChannel(host: ChannelHost, runtime: import('@nestos/app-core').ApplicationRuntime, internal: string, options: HttpHostOptions,
+    userId: string, audit: AuditPort, modules?: UserModuleGate) {
+    const open = () => host.open({ownerId: userId, directory: channelDirectory(internal),
+        siteOrigin: options.authorizationRedirectUri && new URL(options.authorizationRedirectUri).origin,
+        openApplication: () => openApplicationView(runtime, {configurationReadonly: userId !== 'admin'}),
+        authorized: async () => modules?.allows('channel.use') !== false && (await options.certificates.users?.())?.includes(userId) === true});
+    return modules ? managedUserChannel(open, modules, error => audit.write({event: 'channel.policy.update', operationId: randomUUID(),
+        stage: 'synchronize', result: 'failure', code: userErrorCode(error), durationMs: 0})) : open();
 }
 
 function onceAsync(work: () => Promise<void> | undefined) {
@@ -99,14 +111,15 @@ async function sharedMounts(options: HttpHostOptions, userId: string, cleanup: H
     }
     return mounts;
 }
-async function openUserRuntime(options: HttpHostOptions, home: string, internal: string, mounts: NonNullable<HttpRuntimeMounts>, configurationReadonly: boolean, cleanup: HostCleanup) {
-    const state = path.join(internal, 'state');
+async function openUserRuntime(options: HttpHostOptions, home: string, internal: string, mounts: NonNullable<HttpRuntimeMounts>, userId: string, cleanup: HostCleanup, managedCellsAccess?: ManagedCellsAccess, globalModelAccess?: GlobalModelAccess, modules?: UserModuleGate) {
+    const state = path.join(internal, 'state'), configurationReadonly = userId !== 'admin';
     await privateDirectory(state); await privateDirectory(path.join(internal, 'meta')); await privateDirectory(path.join(internal, 'private'));
     const host = await openNodeApplication({root: state, sidecar: path.join(internal, 'meta'), authDir: path.join(internal, 'private'),
         oauthApplicationsDirectory: path.join(options.authDir, 'tool-oauth-applications'), authorizationRedirectUri: options.authorizationRedirectUri, createFs: () => new UserFiles(state, home, options.strictPathChecks ?? false), strictPathChecks: options.strictPathChecks ?? false,
         toolPackages: {canManage: !configurationReadonly, directories: configurationReadonly ? [] : undefined, dataDirectory: path.join(options.root, 'tools'), registryFile: path.join(options.root, 'etc', 'tool-packages.json')},
         auditFile: path.join(internal, 'logs', 'audit.jsonl'), runtime: {startupMode: 'server', ownerKind: 'httpd', additionalMounts: mounts,
-            sharedLlmConfiguration: true, configurationReadonly, costStorageRoot: '/var/lib/accounting'}});
+            sharedLlmConfiguration: true, configurationReadonly, cellsConfigurationReadonly: configurationReadonly, managedCellsAccess, globalModelAccess, moduleAuthorization: modules?.require,
+            personalModels: personalModelStorage(path.join(internal, 'private'), userId), costStorageRoot: '/var/lib/accounting'}});
     cleanup.push(namedCleanup('runtime.close', host.close));
     if (options.editorSwap?.enabled) {
         const swap = await NodeEditorSwapStore.start(path.join(internal, 'swap'), state, options.staticDir);

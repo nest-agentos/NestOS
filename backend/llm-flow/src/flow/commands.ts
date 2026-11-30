@@ -39,6 +39,7 @@ export interface DagCommandServiceOptions {
     resolveConnection?(sessionId: string, connectionId?: string): Promise<string | undefined>;
     resolveSkillContexts?: import('./executor').DurableFlowExecutorOptions['resolveSkillContexts'];
     canWriteSession?(sessionId: string): Promise<boolean>;
+    authorizeRun?(flowId: string, sessionId: string): Promise<void>;
     workspaceManager?: import('./executor').FlowWorkspaceManager;
     flowStore: FlowDefinitionStore;
     bindNode?: (sessionId: string, ...args: Parameters<FlowNodeBinder>) => ReturnType<FlowNodeBinder>;
@@ -265,6 +266,7 @@ export class DagCommandService {
     /** Compile without spawning tasks so the host can persist admission before execution. */
     async prepareRun({ sessionId, flow, parameters, connectionId, fallbackConnectionId, connectionBindings }: FlowRunPreparation) {
         if (!sessionId) throw new Error('DAG run requires sessionId');
+        await this.options.authorizeRun?.(flow.id, sessionId);
         if (this.options.canWriteSession && !await this.options.canWriteSession(sessionId)) throw new Error('Session is read-only on this host');
         const resolved = fallbackConnectionId !== undefined ? fallbackConnectionId ?? undefined
             : await this.options.resolveConnection?.(sessionId, connectionId);
@@ -282,6 +284,7 @@ export class DagCommandService {
         if (this.options.canWriteSession && !await this.options.canWriteSession(sessionId)) throw new Error('Session is read-only on this host');
         const sessionContext = await this.options.resolveSessionContext?.(sessionId, '');
         if (this.options.canWriteSession && !await this.options.canWriteSession(sessionId)) throw new Error('Session is read-only on this host');
+        await this.options.authorizeRun?.(definition.graph.invocation?.flowId ?? '', sessionId);
         const executor = new DurableFlowExecutor({ ...this.options, sessionContext,
             resolveSkillContexts: this.options.resolveSkillContexts,
             bindPatchNode: this.options.bindNode ? async (id, node, defaults) =>

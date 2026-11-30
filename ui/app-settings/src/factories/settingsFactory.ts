@@ -36,6 +36,7 @@ export interface LLMUIEditors {
 
 export interface SettingsFactoryOptions {
     channelSettingsPath?: string;
+    userPermissions?: import('@nestos/app-contracts').CellsIdentityManagement;
     saveLanguage?: (locale: import('@nestos/common').Locale) => Promise<void>;
     cells?: import('@nestos/app-contracts/services').ProjectRemoteMountPort;
     remoteTerminals?: import('@nestos/app-contracts/services').RemoteTerminals;
@@ -55,7 +56,7 @@ export interface SettingsFactoryOptions {
     requestDelete?: import('@nestos/ui-common-adapter').EditorHostContext['requestDelete'];
 }
 export const createSettingsFactory = ({ settingsService, agentService, connectionService, llmUiEditors,
-    connectBrowser, restoreFlows, initialFiles, requestDelete, ocr, mediaProbeExamples, diagnostics, serverTerminals, remoteTerminals, cells, channelSettingsPath, saveLanguage, modelDefaultsSection, dreamDefaultsSection }: SettingsFactoryOptions): EditorFactory => {
+    connectBrowser, restoreFlows, initialFiles, requestDelete, ocr, mediaProbeExamples, diagnostics, serverTerminals, remoteTerminals, cells, channelSettingsPath, userPermissions, saveLanguage, modelDefaultsSection, dreamDefaultsSection }: SettingsFactoryOptions): EditorFactory => {
     return async (container: HTMLElement, options: EditorOptions) => {
         if (requestDelete) options = { ...options, hostContext: { toggleSidebar: () => {}, navigate: async () => {}, ...options.hostContext, requestDelete } };
         const resource = editorResourceId(options) || '';
@@ -66,6 +67,34 @@ export const createSettingsFactory = ({ settingsService, agentService, connectio
         let editor: IEditor | null = null;
 
         switch (nodeId) {
+            case 'user-modules': {
+                if (userPermissions?.modules) {
+                    const {UserModulesEditor} = await import('../editors/UserModulesEditor');
+                    editor = new UserModulesEditor(container, userPermissions.modules, options);
+                }
+                break;
+            }
+            case 'model-budgets': {
+                if (userPermissions?.modelBudgets) {
+                    const {ModelBudgetsEditor} = await import('../editors/ModelBudgetsEditor');
+                    editor = new ModelBudgetsEditor(container, userPermissions.modelBudgets, options);
+                }
+                break;
+            }
+            case 'personal-models': {
+                if (userPermissions?.personalModels) {
+                    const {PersonalModelsEditor} = await import('../editors/PersonalModelsEditor');
+                    editor = new PersonalModelsEditor(container, userPermissions.personalModels, options);
+                }
+                break;
+            }
+            case 'user-permissions': {
+                if (userPermissions) {
+                    const {UserPermissionsEditor} = await import('../editors/UserPermissionsEditor');
+                    editor = new UserPermissionsEditor(container, userPermissions, options);
+                }
+                break;
+            }
             case 'channel': {
                 if (channelSettingsPath) editor = new ChannelSettingsEditor(container, channelSettingsPath, options);
                 break;

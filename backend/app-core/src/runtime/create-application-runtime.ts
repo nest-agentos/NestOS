@@ -233,6 +233,11 @@ export interface ApplicationRuntimeOptions {
     backend: IStorageBackend;
     /** Host-owned shared configuration and per-user accounting storage. */
     configurationReadonly?: boolean;
+    moduleAuthorization?: (action: import('@nestos/app-contracts/user-permissions').UserModuleAction, resourceId?: string) => void;
+    personalModels?: import('@nestos/kernel-adapters/llm/core').PersonalModelStorage;
+    globalModelAccess?: import('@nestos/kernel-adapters/llm/core').GlobalModelAccess;
+    cellsConfigurationReadonly?: boolean;
+    managedCellsAccess?: import('../projects/managed-cells-access').ManagedCellsAccess;
     costStorageRoot?: string;
     sharedLlmConfiguration?: boolean;
     additionalMounts?: Array<{ path: string; backend: IStorageBackend; options?: MountOptions }>;
@@ -290,7 +295,7 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
     const logStep = (label: string) => { console.log(`[Boot] ${label}`); options.onProgress?.(label); };
     try {
         // ── 1-2. VFS + LLM device driver ───────────────────────────────────────────
-        const { vfs, systemFS, llmDriver, logIO, closeCodexTransport } = await createInfrastructure({ ...options, llmInitialization: policy.llm, deviceInitialization: policy.devices, preloadDirectories: [] });
+        const { vfs, systemFS, llmDriver, logIO, closeCodexTransport } = await createInfrastructure({ ...options, authorizeModelUse: () => options.moduleAuthorization?.('models.use'), llmInitialization: policy.llm, deviceInitialization: policy.devices, preloadDirectories: [] });
         // The VFS owns every other resource, so it is disposed last.
         sourceCleanupFns.push(() => vfs.dispose());
         await diagnostics.attach(systemFS);
@@ -368,7 +373,7 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
             };
             const remote = new ProjectRemoteMountService(systemFS, options.remoteSourceProvider,
                 async projectId => { for (const id of await affected(projectId)) await remoteGuard(id); },
-                async projectId => { for (const id of await affected(projectId)) { await sessionFiles.invalidate(id); await mountChanged(id); } }, diagnostics);
+                async projectId => { for (const id of await affected(projectId)) { await sessionFiles.invalidate(id); await mountChanged(id); } }, diagnostics, options.cellsConfigurationReadonly, options.managedCellsAccess);
             remote.estimateUsage = createUsageCostEstimator(() => agentService.getPricingConfig());
             sourceCleanupFns.push(() => remote.dispose());
             await remote.init(); remoteConnections = remote; projects.remoteMounts = remote;
@@ -425,6 +430,10 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
             return digitalTwin;
         };
         const kernel: HeadlessKernelRuntime = await traceBoot('createKernelRuntime', () => createKernelRuntime({
+            authorizeProgram: options.moduleAuthorization ? kind => {
+                if (kind.startsWith('flow.')) options.moduleAuthorization?.('flows.execute');
+                if (kind === 'llm.agent' || kind === 'llm.plan') options.moduleAuthorization?.('agents.execute');
+            } : undefined,
             additionalEffectTools: dreamSearchTools(() => kernel.kernel, () => dreamHost),
             harnessExecution: createHarnessExecutionProvider(executionConnections, {
                 readTaskAsset: createTaskAssetReader(() => harnessKernel!.kernel, systemFS),
@@ -446,6 +455,7 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
             contextGc: { canCollectSession: id => mayCollectContext(id) },
             llmDriver,
             authorizeTool: async (request, context) => {
+                options.moduleAuthorization?.('tools.use', request.toolId);
                 await dreamHost?.authorizeScannerTool(context.sessionId);
                 return (await executionTwin(context.sessionId))?.authorizeTool(request, context);
             },
@@ -601,7 +611,17 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
                 projects,
                 executionConnections,
                 prepareSessionExecution: prepareChildExecution,
-                ensureFlowDependencies: async (id: string) => {await flowInstallations?.ensure(id);}, executionActivity, instructionQueueSessions, vfs, systemFS, promptHistoryFiles, directAgentPolicy: options.directAgentPolicy, agentResolution: options.agentResolution, agentService, sessionRepository, flowEngine, kernel,
+                ensureFlowDependencies: async (id: string) => {await flowInstallations?.ensure(id);}, executionActivity, instructionQueueSessions, vfs, systemFS, promptHistoryFiles, directAgentPolicy: options.directAgentPolicy, agentResolution: {
+                    ...options.agentResolution,
+                    admitAgent: async (id, sessionId) => {
+                        options.moduleAuthorization?.('agents.execute', id);
+                        await options.agentResolution?.admitAgent?.(id, sessionId);
+                    },
+                    admitFlow: async (id, sessionId) => {
+                        options.moduleAuthorization?.('flows.execute', id);
+                        await options.agentResolution?.admitFlow?.(id, sessionId);
+                    },
+                }, agentService, sessionRepository, flowEngine, kernel,
                 digitalTwin,
                 retrieveDreamMemory: (sessionId, limit, tokenBudget) => dreamHost?.retrieveSessionMemory(sessionId, limit, tokenBudget) ?? Promise.resolve([]),
                 scheduleAgentInitialization: run => startup.schedule(policy.agents, 'agents.initialize', run),
@@ -626,6 +646,7 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
             const dreamProvider = options.remoteSourceProvider;
             const ownerLog = createModuleLogger('dream-owner');
             const authorizeDreamOwner = async (id: string) => {
+                options.moduleAuthorization?.('dream.execute');
                 const started = Date.now();
                 try {
                     await initializeProjects(); const project = await projects.get(id);

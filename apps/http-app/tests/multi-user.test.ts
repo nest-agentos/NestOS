@@ -3,14 +3,17 @@ import {mkdtemp, mkdir, readFile, writeFile, rm, cp, symlink, stat, rename} from
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {execFile} from 'node:child_process';
+import {createServer} from 'node:http';
 import {promisify} from 'node:util';
 import {X509Certificate} from 'node:crypto';
-import {createCertificates, loadCertificates, startHost, importLegacyUser} from '@nestos/node-host/http';
+import {createCertificates, loadCertificates, startHost, importLegacyUser, createUserCertificate} from '@nestos/node-host/http';
 import {openLocalFSBackend} from '@nestos/vfsdriver-local';
 import {NodeSqliteSidecarDb} from '@nestos/node-host/storage';
 import {openUserApplication} from '../../node-host/src/http/user-application';
 import {HttpViewClient} from '@nestos/app-transport/http';
 import {getLogger} from '@nestos/common';
+import type {UserModulePolicy} from '@nestos/app-contracts/user-permissions';
+import {managedCellsFixture} from './managed-cells-fixture';
 import {authenticatedFetch, listen, close} from './tls-fixture';
 import {resolveHttpDirectories} from '@nestos/node-host/runtime';
 import {createHttpServer} from '@nestos/node-host/http';
@@ -91,6 +94,20 @@ it('routes equal client IDs into separate runtimes and stores complete state ins
     expect((await home.driver.getChildren('/')).some(node => node.name === '.nestos')).toBe(false);
     await expect(home.driver.readContent('/.nestos/meta/index.db')).rejects.toThrow();
 });
+it('routes an authenticated home path to the same files and rejects other homes', async () => {
+    const [a, b] = await Promise.all([view(admin.fetcher, 'home-admin'), view(alice.fetcher, 'home-alice')]);
+    const root = '/home/alice/notes';
+    const notes = await b.services.vfs.openFileSystem(root);
+    await notes.driver.createFile({name: 'home-alias.txt', parentPath: '/', content: 'alice-home'});
+    const old = await b.services.vfs.openFileSystem('/home/admin/notes');
+    expect(await old.driver.readContent('/home-alias.txt', {encoding: 'utf-8'})).toBe('alice-home');
+    const navigation = await b.backend.navigationView({root, scope: 'notes'});
+    expect(navigation.directory.nodes.some(node => node.name === 'home-alias.txt')).toBe(true);
+    await expect(a.services.vfs.openFileSystem(root)).rejects.toMatchObject({code: 'EACCES'});
+    await expect(b.services.vfs.openFileSystem('/home/bob/notes')).rejects.toMatchObject({code: 'EACCES'});
+    await expect(b.services.vfs.openFileSystem('/home/alice/.nestos')).rejects.toMatchObject({code: 'EACCES'});
+    await expect(b.backend.navigationView({root: '/home/bob/notes', scope: 'notes'})).rejects.toMatchObject({code: 'EACCES'});
+});
 it('shares definitions while rejecting non-admin configuration writes and cross-user request pins', async () => {
     const a = await view(admin.fetcher, 'config-admin'), b = await view(alice.fetcher, 'config-alice');
     expect(b.services.agentService.getProviders().map(provider => provider.id)).toEqual(a.services.agentService.getProviders().map(provider => provider.id));
@@ -109,6 +126,382 @@ it('shares definitions while rejecting non-admin configuration writes and cross-
     expect(config).toContain('user.runtime.ready');
     expect(config).not.toContain('admin-private-content'); expect(config).not.toContain('alice-private-content'); expect(config).not.toContain('shared-secret-test');
 });
+it('requires the enrolled administrator to change Cells connections and mounts', async () => {
+    const [a, b] = await Promise.all([view(admin.fetcher, 'cells-admin'), view(alice.fetcher, 'cells-alice')]);
+    const remote = b.services.projects.remoteMounts!;
+    expect(remote.cellsConfigurationReadonly).toBe(true);
+    expect(a.services.projects.remoteMounts!.cellsConfigurationReadonly).toBe(false);
+    const input = {name: 'Cells', endpoint: 'https://cells.invalid'};
+    const secret = 'CELLS_CONFIGURATION_FIXTURE';
+    const attempts = [
+        remote.checkDraft(input, secret),
+        remote.saveConnection(input, secret),
+        b.services.projects.createRemote('Denied', null, 'missing', '/shared', 'rw'),
+        remote.bindProject('local', 'missing', '/shared', 'ro'),
+        remote.remountProject('local', 'rw'),
+        remote.rebindProject('local', {alias: 'shared', path: '', access: 'rw'}),
+    ];
+    for (const attempt of await Promise.allSettled(attempts))
+        expect(attempt).toMatchObject({status: 'rejected', reason: {code: 'EACCES'}});
+    await expect(a.services.projects.remoteMounts!.bindProject('local', 'missing', '/shared', 'ro'))
+        .rejects.toMatchObject({code: 'ENOENT'});
+    const etc = await b.services.vfs.openFileSystem('/etc');
+    await expect(etc.driver.readContent('/fs/catalog.seq')).rejects.toMatchObject({code: 'EACCES'});
+    const logs = getLogger().query({modules: ['cells']}).map(entry => entry.data);
+    expect(logs).toContainEqual(expect.objectContaining({operation: 'cells.connection.test', code: 'EACCES', stage: 'authorize'}));
+    expect(JSON.stringify(logs)).not.toContain(secret);
+});
+it('keeps personal WebDAV connections available and rejects switching them to Cells', async () => {
+    const client = await view(alice.fetcher, 'webdav-alice');
+    const remote = client.services.projects.remoteMounts!;
+    const input = {protocol: 'webdav' as const, name: 'Private WebDAV', endpoint: 'https://dav.invalid', username: 'alice'};
+    const connection = await remote.saveConnection(input, 'WEBDAV_FIXTURE');
+    try {
+        expect(remote.connections()).toContainEqual(expect.objectContaining({id: connection, protocol: 'webdav'}));
+        await expect(remote.saveConnection({...input, protocol: 'cells'}, 'CELLS_CONFIGURATION_FIXTURE', connection))
+            .rejects.toMatchObject({code: 'EACCES'});
+        expect(remote.connection(connection).protocol).toBe('webdav');
+    } finally {await remote.removeConnection(connection);}
+});
+it('maps enrolled users to freshly verified shared or individual Cells principals', async () => {
+    const fixture = await cellsIdentityFixture();
+    const api = origin() + '/api/user-permissions/cells';
+    const save = (body: object, fetcher = admin.fetcher) => fetcher(api, {
+        method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body),
+    });
+    const remote = (await view(admin.fetcher, 'cells-identity-admin')).services.projects.remoteMounts!;
+    const shared = await remote.saveConnection({name: 'shared', endpoint: fixture.endpoint}, 'fixture-shared');
+    const personal = await remote.saveConnection({name: 'individual', endpoint: fixture.endpoint}, 'fixture-individual');
+    try {
+        const users = ['admin', 'alice'].map(userId => ({userId, connectionId: shared}));
+        const input = {serverId: 'identity-node', mode: 'shared', expectedRevision: 0, users};
+        expect((await save(input, alice.fetcher)).status).toBe(403);
+        expect(await (await save(input)).json()).toMatchObject({revision: 1, users: [
+            {userId: 'admin', principalId: 'svc'}, {userId: 'alice', principalId: 'svc'},
+        ]});
+        expect((await save(input)).status).toBe(409);
+        expect(await (await alice.fetcher(api)).json()).toEqual({account: {id: 'alice', home: '/home/alice', canConfigureCellsMounts: false},
+            nodes: [expect.objectContaining({users: [
+            {userId: 'alice', principalId: 'svc', authorizationRevision: 'a'.repeat(64)},
+        ]})]});
+        await assertIndividualMapping(save, fixture, input, personal);
+        await vi.waitFor(async () => {
+            const audit = await readFile(path.join(temp, 'audit.jsonl'), 'utf8');
+            expect(audit).toContain('cells.identity.replace');
+            expect(audit).not.toContain('fixture-shared');
+        });
+    } finally {
+        await remote.removeConnection(shared);
+        await remote.removeConnection(personal);
+        await fixture.close();
+    }
+});
+
+async function cellsIdentityFixture() {
+    let changed = false;
+    const server = createServer((request, response) => {
+        const principalId = request.headers.authorization === 'Bearer fixture-individual' ? 'reviewer' : changed ? 'changed' : 'svc';
+        response.setHeader('Content-Type', 'application/json');
+        response.end(JSON.stringify({node: {version: 1, serverId: 'identity-node', fileProtocol: 'fs-agent-http-v1', api: {version: 1},
+            httpEndpoint: '/', harness: true, projects: true, authorization: {principalId, anonymous: false, revision: 'a'.repeat(64)}}}));
+    });
+    return {endpoint: 'http://127.0.0.1:' + await listen(server), change: () => {changed = true;},
+        recover: () => {changed = false;}, close: () => close(server)};
+}
+
+async function assertIndividualMapping(save: (body: object) => Promise<Response>, fixture: Awaited<ReturnType<typeof cellsIdentityFixture>>,
+    shared: {serverId: string; users: Array<{userId: string; connectionId: string}>}, personal: string) {
+    const input = {...shared, expectedRevision: 1, mode: 'individual', users: [shared.users[0], {userId: 'alice', connectionId: personal}]};
+    fixture.change();
+    expect((await save(input)).status).toBe(403);
+    fixture.recover();
+    expect(await (await save(input)).json()).toMatchObject({revision: 2, users: [
+        {userId: 'admin', principalId: 'svc'}, {userId: 'alice', principalId: 'reviewer'},
+    ]});
+    expect(await (await save({...input, expectedRevision: 2, users: []})).json()).toMatchObject({revision: 3, users: []});
+    const file = path.join(temp, 'server', '_meta', 'user-permissions', 'cells-identities.json');
+    expect((await stat(file)).mode & 0o777).toBe(0o600);
+    expect(JSON.parse(await readFile(file, 'utf8'))).toMatchObject({nodes: [{serverId: shared.serverId, revision: 3, users: []}]});
+}
+
+it('enforces separate Cells project grants for two users sharing a Cells account', async () => {
+    const cells = await managedCellsFixture(), peer = await enrollBob();
+    const measured = measureCellsRequests(peer.fetcher);
+    const bob = new HttpViewClient('managed-cells-bob', origin() + '/api/application', measured.fetcher);
+    const remote = (await view(admin.fetcher, 'manage-cells-admin')).services.projects.remoteMounts!;
+    const connectionId = await remote.saveConnection({name: 'Managed node', endpoint: cells.endpoint}, 'SHARED_CELLS_TOKEN');
+    try {
+        const users = ['alice', 'bob'].map(userId => ({userId, connectionId}));
+        const mapping = {serverId: 'managed-node', mode: 'shared', expectedRevision: 0, users};
+        expect((await writeCellsAccess('', mapping)).status).toBe(200);
+        const choices = origin() + '/api/user-permissions/cells/projects?userId=alice&serverId=managed-node';
+        expect((await alice.fetcher(choices)).status).toBe(403);
+        expect(await (await admin.fetcher(choices)).json()).toEqual([
+            {id: 'alice-native', name: 'alice-native', access: 'rw'}, {id: 'bob-native', name: 'bob-native', access: 'rw'},
+        ]);
+        const aliceGrant = {userId: 'alice', projectId: 'assigned-alice', serverId: mapping.serverId, serverProjectId: 'alice-native', access: 'ro'};
+        const bobGrant = {userId: 'bob', projectId: 'assigned-bob', serverId: mapping.serverId, serverProjectId: 'bob-native', access: 'rw'};
+        expect((await writeCellsAccess('/projects', aliceGrant, alice.fetcher)).status).toBe(403);
+        for (const grant of [aliceGrant, bobGrant]) expect((await writeCellsAccess('/projects', grant)).status).toBe(200);
+        const [a, b] = await Promise.all([view(alice.fetcher, 'managed-cells-alice'), bob.start()]);
+        const [aliceFiles, bobFiles] = await measured.read(() => openManagedPair(a, b), () => cells.requests.length);
+        await assertManagedPair(a, b, aliceFiles, bobFiles, cells);
+        expect((await writeCellsAccess('', {...mapping, expectedRevision: 1, users: users.slice(1)})).status).toBe(200);
+        await expect(aliceFiles.fs.driver.readContent('/note.txt')).rejects.toMatchObject({code: 'EACCES'});
+        expect((await writeCellsAccess('', {...mapping, expectedRevision: 2})).status).toBe(200);
+        await expect(aliceFiles.fs.driver.readContent('/note.txt')).rejects.toMatchObject({code: 'EACCES'});
+        expect((await writeCellsAccess('/projects', {userId: 'bob', projectId: 'assigned-bob', access: 'none'})).status).toBe(200);
+        await expect(b.services.projects.openFiles('/bob-native')).rejects.toMatchObject({code: 'EACCES'});
+        await expect(bobFiles.fs.driver.readContent('/note.txt')).rejects.toThrow();
+    } finally {
+        await bob.close();
+        await remote.removeConnection(connectionId);
+        await peer.restore();
+        await cells.close();
+    }
+}, 20_000);
+
+function measureCellsRequests(fetcher: typeof fetch) {
+    let logical = 0, http = 0;
+    const measured: typeof fetch = (input, init) => {
+        if (typeof init?.body === 'string' && String(input).endsWith('/api/application')) {
+            const body = JSON.parse(init.body) as {calls?: unknown[]};
+            logical += body.calls?.length ?? 1;
+            http++;
+        }
+        return fetcher(input, init);
+    };
+    return {fetcher: measured, async read<T>(action: () => Promise<T>, remote: () => number) {
+        const started = performance.now(), baseline = remote(); logical = 0; http = 0;
+        const value = await action(), durationMs = Math.round(performance.now() - started);
+        expect(durationMs).toBeLessThan(5000); expect(logical).toBeLessThan(30);
+        console.info('Managed Cells project opening', {durationMs, logical, http, cellsRequests: remote() - baseline, projects: 2,
+            clients: 'ready', projectViews: 'cold', background: 'test host'});
+        return value;
+    }};
+}
+
+async function writeCellsAccess(resource: string, body: object, fetcher = admin.fetcher) {
+    return fetcher(origin() + '/api/user-permissions/cells' + resource, {
+        method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body),
+    });
+}
+
+async function enrollBob(userId = 'bob') {
+    const certs = path.join(temp, 'certs'), file = path.join(certs, 'clients.json'), saved = await readFile(file, 'utf8');
+    const issued = await createUserCertificate(certs, userId), bundle = path.dirname(issued.bundleFile);
+    await cp(path.join(certs, 'ca.crt'), path.join(bundle, 'ca.crt'));
+    await writeFile(file, JSON.stringify({...JSON.parse(saved), [issued.fingerprint]: {userId}}));
+    const auth = await authenticatedFetch(bundle);
+    return {fetcher: auth.fetcher, restore: async () => {auth.close(); await writeFile(file, saved);}};
+}
+
+async function openManagedPair(a: Awaited<ReturnType<typeof view>>, b: Awaited<ReturnType<typeof view>>) {
+    expect((await a.services.projects.list()).map(p => p.project.id)).not.toContain('assigned-bob');
+    expect((await b.services.projects.list()).map(p => p.project.id)).not.toContain('assigned-alice');
+    expect(a.services.projects.remoteMounts!.connections()).toEqual([]);
+    await expect(a.services.projects.openFiles('/bob-native')).rejects.toThrow();
+    return Promise.all([a.services.projects.openFiles('/alice-native'), b.services.projects.openFiles('/bob-native')]);
+}
+
+async function assertManagedPair(a: Awaited<ReturnType<typeof view>>, b: Awaited<ReturnType<typeof view>>,
+    aliceFiles: Awaited<ReturnType<typeof openManagedPair>>[0], bobFiles: Awaited<ReturnType<typeof openManagedPair>>[1],
+    cells: Awaited<ReturnType<typeof managedCellsFixture>>) {
+    expect(await aliceFiles.fs.driver.readContent('/note.txt', {encoding: 'utf-8'})).toBe('alice-native payload');
+    expect(await bobFiles.fs.driver.readContent('/note.txt', {encoding: 'utf-8'})).toBe('bob-native payload');
+    await expect(aliceFiles.fs.driver.createDirectory({name: 'blocked', parentPath: '/'})).rejects.toMatchObject({code: 'EROFS'});
+    await bobFiles.fs.driver.createDirectory({name: 'allowed', parentPath: '/'});
+    await expect(a.services.projects.remoteMounts!.projectHarness('assigned-alice')).rejects.toThrow();
+    expect(await b.services.projects.execution?.acquire('assigned-bob', 'unused')).toBeUndefined();
+    expect(cells.requests.filter(request => request.path.endsWith('/mutate'))).toEqual([
+        expect.objectContaining({project: 'bob-native', readonly: 'false'}),
+    ]);
+}
+
+it('uses a private personal key and a platform key independently in real model requests', async () => {
+    const fixture = await modelCredentialFixture(), peer = await enrollBob('model-owner');
+    const ownerClient = new HttpViewClient('personal-model-owner', origin() + '/api/application', peer.fetcher);
+    const a = await view(admin.fetcher, 'admin-model-template'), model = 'credential-fixture-model', templateId = 'credential-fixture';
+    await a.services.agentService.saveProvider({id: templateId, name: 'Credential fixture', implementation: 'openai-compatible',
+        baseURL: fixture.endpoint, apiKey: 'GLOBAL_FIXTURE_KEY', models: [{id: model, name: 'Fixture'}]});
+    try {
+        const owner = await ownerClient.start();
+        const api = origin() + '/api/user-permissions/models';
+        const input = {name: 'Test model', templateId, model, apiKey: 'PERSONAL_FIXTURE_KEY'};
+        const created = await changePersonalModel(api, peer.fetcher, {action: 'save', connection: input});
+        expect(created.status).toBe(200);
+        const grant = await created.json();
+        expect(grant).toMatchObject({model, name: 'Test model', ready: true});
+        expect(JSON.stringify(grant)).not.toContain(input.apiKey);
+        await verifyPersonalModel(owner, api, peer.fetcher, grant.id, templateId);
+        await exercisePersonalModel(owner, fixture, grant.id, templateId);
+        await applyModelBudget(owner, fixture, templateId, peer.fetcher);
+        await rotateAndRemovePersonalModel(owner, fixture, api, peer.fetcher, grant.id, input);
+    } finally {
+        await ownerClient.close();
+        await a.services.agentService.deleteProvider(templateId);
+        await peer.restore(); await fixture.close();
+    }
+}, 25_000);
+
+async function modelCredentialFixture() {
+    const keys: string[] = [];
+    let omitUsage = false;
+    const server = createServer((request, response) => {
+        if (request.method !== 'POST' || !request.url?.endsWith('/chat/completions')) {
+            response.writeHead(404); response.end(); return;
+        }
+        const auth = request.headers.authorization ?? '';
+        keys.push(auth);
+        const content = {'Bearer PERSONAL_FIXTURE_KEY': 'from personal key', 'Bearer GLOBAL_FIXTURE_KEY': 'from platform key',
+            'Bearer PERSONAL_ROTATED_KEY': 'from rotated key'}[auth] ?? 'wrong credential';
+        const withUsage = !omitUsage; omitUsage = false;
+        const chunk = (delta: unknown, finish_reason: string | null) =>
+            `data: ${JSON.stringify({id: 'fixture', choices: [{index: 0, delta, finish_reason}],
+                ...(finish_reason && withUsage ? {usage: {prompt_tokens: 35, completion_tokens: 20, total_tokens: 55}} : {})})}\n\n`;
+        request.resume();
+        response.writeHead(200, {'Content-Type': 'text/event-stream'});
+        response.end(chunk({role: 'assistant', content}, null) + chunk({}, 'stop') + 'data: [DONE]\n\n');
+    });
+    return {endpoint: 'http://127.0.0.1:' + await listen(server), keys, omitNextUsage: () => {omitUsage = true;}, close: () => close(server)};
+}
+
+async function changePersonalModel(api: string, fetcher: typeof fetch, body: object) {
+    return fetcher(api, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+}
+
+async function verifyPersonalModel(owner: Awaited<ReturnType<typeof view>>, api: string, ownerFetch: typeof fetch, id: string, template: string) {
+    await vi.waitFor(async () => {
+        const connections = await owner.services.agentService.getConnections();
+        expect(connections).toContainEqual(expect.objectContaining({id, hasApiKey: true,
+            metadata: expect.objectContaining({billingScope: 'personal', ownerId: 'model-owner'})}));
+        expect(connections).toContainEqual(expect.objectContaining({providerId: template,
+            metadata: expect.objectContaining({billingScope: 'global'})}));
+    });
+    const definition = await owner.services.agentService.getFullProvider(id);
+    expect(definition).toMatchObject({id});
+    expect(definition).not.toHaveProperty('apiKey');
+    expect(await (await alice.fetcher(api)).json()).toMatchObject({ownerId: 'alice', connections: []});
+    expect((await changePersonalModel(api, alice.fetcher, {action: 'remove', id})).status).toBe(404);
+    expect(await (await ownerFetch(api)).json()).toMatchObject({ownerId: 'model-owner', connections: [expect.objectContaining({id, ready: true})]});
+    const file = path.join(usersDirectory, 'model-owner', '.nestos', 'private', 'model-connections.json');
+    expect((await stat(file)).mode & 0o777).toBe(0o600);
+}
+
+async function exercisePersonalModel(owner: Awaited<ReturnType<typeof view>>, fixture: Awaited<ReturnType<typeof modelCredentialFixture>>,
+    id: string, templateId: string) {
+    const sessionId = await owner.backend.createSessionDraft({title: 'Model credentials', inputText: ''});
+    const input = {sessionId, prompt: 'Fixture request', source: 'Fixture material', previousDraft: ''};
+    const global = (await owner.services.agentService.getConnections()).find(connection => connection.providerId === templateId)!;
+    expect(await owner.backend.generateText({...input, operationId: 'personal-fixture', connectionId: id})).toBe('from personal key');
+    expect(await owner.backend.generateText({...input, operationId: 'global-fixture', connectionId: global.id})).toBe('from platform key');
+    expect(fixture.keys).toEqual(['Bearer PERSONAL_FIXTURE_KEY', 'Bearer GLOBAL_FIXTURE_KEY']);
+    const audit = await readFile(path.join(temp, 'audit.jsonl'), 'utf8');
+    expect(audit).not.toContain('PERSONAL_FIXTURE_KEY');
+}
+
+async function applyModelBudget(owner: Awaited<ReturnType<typeof view>>, fixture: Awaited<ReturnType<typeof modelCredentialFixture>>,
+    templateId: string, ownerFetch: typeof fetch) {
+    const api = origin() + '/api/user-permissions/model-budgets', userId = 'model-owner';
+    const global = (await owner.services.agentService.getConnections()).find(connection => connection.providerId === templateId)!;
+    const policy = {action: 'save', userId, expectedRevision: 0, allowedConnectionIds: [global.id], monthlyTokens: 20_000};
+    expect((await changePersonalModel(api, ownerFetch, policy)).status).toBe(403);
+    expect((await alice.fetcher(api + '?userId=' + userId)).status).toBe(403);
+    expect((await changePersonalModel(api, admin.fetcher, policy)).status).toBe(200);
+    const sessionId = await owner.backend.createSessionDraft({title: 'Platform quota', inputText: ''});
+    const input = {sessionId, connectionId: global.id, prompt: 'Test quota', source: '', previousDraft: ''};
+    expect(await owner.backend.generateText({...input, operationId: 'budget-allowed'})).toBe('from platform key');
+    expect(await (await ownerFetch(api)).json()).toMatchObject({policy: {userId, settled: 55, remaining: 19945, unknown: 0, reserved: 0}});
+    fixture.omitNextUsage();
+    expect(await owner.backend.generateText({...input, operationId: 'budget-unresolved'})).toBe('from platform key');
+    await reconcileFixtureModelUsage(api, userId);
+    expect((await changePersonalModel(api, admin.fetcher, {...policy, expectedRevision: 1, monthlyTokens: 0})).status).toBe(200);
+    const count = fixture.keys.length;
+    await expect(owner.backend.generateText({...input, operationId: 'budget-exhausted'})).rejects.toThrow();
+    expect(fixture.keys).toHaveLength(count);
+    expect((await changePersonalModel(api, admin.fetcher, {...policy, expectedRevision: 2, allowedConnectionIds: [], monthlyTokens: 0})).status).toBe(200);
+    expect(await owner.services.agentService.getConnection(global.id)).toMatchObject({enabled: false});
+    await expect(owner.backend.generateText({...input, operationId: 'budget-disabled'})).rejects.toThrow('TEXT_CONNECTION_DISABLED');
+    await vi.waitFor(async () => {
+        const audit = await readFile(path.join(temp, 'audit.jsonl'), 'utf8');
+        expect(audit).toContain('MODEL_MONTHLY_QUOTA_EXCEEDED');
+    });
+}
+
+async function reconcileFixtureModelUsage(api: string, userId: string) {
+    const snapshot = await (await admin.fetcher(api + '?userId=' + userId)).json();
+    expect(snapshot.policy).toMatchObject({userId, settled: 55, unknown: expect.any(Number), reserved: 0,
+        unresolved: [expect.objectContaining({requestId: expect.stringMatching(/^\[/), reserved: expect.any(Number)})]});
+    expect(snapshot.policy.unknown).toBeGreaterThan(0);
+    const command = {action: 'reconcile', userId, requestId: snapshot.policy.unresolved[0].requestId, actualTokens: 12};
+    const result = await changePersonalModel(api, admin.fetcher, command);
+    expect(await result.json()).toMatchObject({settled: 67, unknown: 0, reserved: 0, unresolved: []});
+}
+
+async function rotateAndRemovePersonalModel(owner: Awaited<ReturnType<typeof view>>, fixture: Awaited<ReturnType<typeof modelCredentialFixture>>,
+    api: string, fetcher: typeof fetch, id: string, connection: {name: string; templateId: string; model: string}) {
+    const rotated = await changePersonalModel(api, fetcher, {action: 'save', connection: {...connection, id, apiKey: 'PERSONAL_ROTATED_KEY'}});
+    expect(await rotated.json()).toMatchObject({id, ready: true});
+    const sessionId = await owner.backend.createSessionDraft({title: 'Rotated key', inputText: ''});
+    const request = {sessionId, connectionId: id, prompt: 'Fixture request', source: '', previousDraft: ''};
+    expect(await owner.backend.generateText({...request, operationId: 'rotated-key'})).toBe('from rotated key');
+    const modules = origin() + '/api/user-permissions/modules', policy = await readModulePolicy(modules, 'model-owner');
+    expect((await saveModulePolicy(modules, policy, {actions: {...policy.actions, 'models.use': false}})).status).toBe(200);
+    await expect(owner.backend.generateText({...request, operationId: 'module-model-disabled'})).rejects.toThrow();
+    const modelDisabled = await readModulePolicy(modules, 'model-owner');
+    expect((await saveModulePolicy(modules, modelDisabled, {actions: {...policy.actions, 'agents.execute': false}})).status).toBe(200);
+    await expect(owner.backend.generateText({...request, operationId: 'module-agent-disabled'})).rejects.toThrow();
+    expect((await saveModulePolicy(modules, await readModulePolicy(modules, 'model-owner'), {actions: policy.actions})).status).toBe(200);
+    expect((await changePersonalModel(api, fetcher, {action: 'remove', id})).status).toBe(200);
+    await expect(owner.backend.generateText({...request, operationId: 'removed-key'})).rejects.toMatchObject({code: 'TEXT_MODEL_UNAVAILABLE'});
+    expect(fixture.keys).toEqual(['Bearer PERSONAL_FIXTURE_KEY', 'Bearer GLOBAL_FIXTURE_KEY', 'Bearer GLOBAL_FIXTURE_KEY', 'Bearer GLOBAL_FIXTURE_KEY', 'Bearer PERSONAL_ROTATED_KEY']);
+}
+
+it('applies module permissions to existing RPC capabilities and closes a disabled account runtime', async () => {
+    const peer = await enrollBob('restricted-user');
+    const client = new HttpViewClient('restricted-user', origin() + '/api/application', peer.fetcher);
+    const api = origin() + '/api/user-permissions/modules', userId = 'restricted-user';
+    try {
+        const app = await client.start(), ssh = app.backend.remoteTerminals!;
+        expect(await ssh.listConnections()).toEqual([]);
+        const initial = await readModulePolicy(api, userId);
+        expect((await saveModulePolicy(api, initial, {active: false}, peer.fetcher)).status).toBe(403);
+        expect((await peer.fetcher(api + '?userId=alice')).status).toBe(403);
+        const actions = {...initial.actions, 'ssh.view': false, 'ssh.configure': false, 'ssh.execute': false, 'flows.execute': false};
+        expect((await saveModulePolicy(api, initial, {actions})).status).toBe(200);
+        expect((await saveModulePolicy(api, initial, {actions})).status).toBe(409);
+        await expect(ssh.listConnections()).rejects.toMatchObject({code: 'EACCES'});
+        await expect(ssh.saveConnection({name: 'Forbidden', host: '127.0.0.1', port: 22, username: 'alice'})).rejects.toMatchObject({code: 'EACCES'});
+        await assertFlowModuleAdmission(app);
+        const denied = await readModulePolicy(api, userId);
+        expect((await saveModulePolicy(api, denied, {active: false})).status).toBe(200);
+        await expect(peer.fetcher(origin() + '/api/identity')).rejects.toThrow();
+        expect((await readModulePolicy(api, userId)).active).toBe(false);
+        const disabled = await readModulePolicy(api, userId);
+        expect((await saveModulePolicy(api, disabled, {active: true, actions: initial.actions})).status).toBe(200);
+        expect(await (await peer.fetcher(origin() + '/api/identity')).json()).toEqual({userId});
+    } finally {
+        await client.close().catch(() => {});
+        await peer.restore();
+    }
+}, 20_000);
+
+async function readModulePolicy(api: string, userId: string): Promise<UserModulePolicy> {
+    return (await (await admin.fetcher(api + '?userId=' + userId)).json()).policy as UserModulePolicy;
+}
+
+function saveModulePolicy(api: string, policy: UserModulePolicy, patch: Partial<Pick<UserModulePolicy, 'active' | 'actions' | 'allowedToolIds'>>,
+    fetcher = admin.fetcher) {
+    const {revision, ...previous} = policy;
+    return changePersonalModel(api, fetcher, {...previous, ...patch, expectedRevision: revision});
+}
+
+async function assertFlowModuleAdmission(app: Awaited<ReturnType<typeof view>>) {
+    const sessionId = await app.backend.createSessionDraft({title: 'Flow access', inputText: ''});
+    await expect(app.services.commandBus.execute('dag.run.start', {sessionId, flow: {id: 'fixture'}}))
+        .rejects.toThrow(/flows.execute|permission/i);
+}
+
 it('rejects invalid mappings and symbolic-link user homes', async () => {
     const file = path.join(temp, 'certs/clients.json'), saved = await readFile(file, 'utf8');
     const fingerprint = Object.keys(JSON.parse(saved))[0];

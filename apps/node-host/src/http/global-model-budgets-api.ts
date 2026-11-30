@@ -1,0 +1,72 @@
+import {randomUUID} from 'node:crypto';
+import {diagnosticContext} from '@nestos/common';
+import {FSError} from '@nestos/vfs-core';
+import {z} from 'zod';
+import type {LLMDeviceDriver} from '@nestos/kernel-adapters/llm/core';
+import type {AuditPort} from '../logging/audit-log';
+import type {GlobalModelBudgets} from '../storage/global-model-budgets';
+import type {UserPermissionsApi} from './user-permissions-api';
+import {json, readJson} from './http-response';
+import {userErrorCode} from './user-application';
+
+const userId = z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/);
+const base = z.object({userId});
+const whole = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
+const command = z.discriminatedUnion('action', [
+    base.extend({action: z.literal('save'), expectedRevision: whole,
+        allowedConnectionIds: z.array(z.string().min(1).max(256)).max(500).nullable(), monthlyTokens: whole.nullable()}).strict(),
+    base.extend({action: z.literal('reconcile'), requestId: z.string().min(1).max(512), actualTokens: whole}).strict(),
+]);
+
+export function globalModelBudgetsApi(budgets: GlobalModelBudgets, audit: AuditPort, enrolled: () => Promise<string[]>,
+    admin: () => Promise<LLMDeviceDriver>): UserPermissionsApi {
+    return async (request, response, actor, authorize) => {
+        const operation = request.method === 'GET' ? 'model.global.read' : 'model.global.change';
+        const operationId = randomUUID(), started = Date.now();
+        let stage = 'authorize';
+        const report = (result: string, code?: string) => audit.write({...diagnosticContext(), event: operation, operation,
+            operationId, userId: actor, stage, result, code, durationMs: Date.now() - started});
+        try {
+            if (!await authorize()) throw new FSError('EACCES', 'Model account changed; reload');
+            if (request.method === 'GET') {
+                stage = 'read'; const result = await overview(request.url, actor, budgets, enrolled, admin);
+                report('success'); json(response, 200, result); return;
+            }
+            if (actor !== 'admin') throw new FSError('EACCES', 'Model policy requires a NestOS administrator');
+            if (request.method !== 'POST') throw new FSError('EINVAL', 'Model policy requires GET or POST');
+            stage = 'validate'; const parsed = command.safeParse(await readJson(request));
+            if (!parsed.success) throw new FSError('EINVAL', 'Invalid model policy');
+            stage = 'commit'; const result = await apply(parsed.data, budgets, enrolled, admin, authorize);
+            report('success'); json(response, 200, result);
+        } catch (error) {report('failure', userErrorCode(error, 'MODEL_POLICY_FAILED')); throw error;}
+    };
+}
+
+async function overview(url: string | undefined, actor: string, budgets: GlobalModelBudgets, enrolled: () => Promise<string[]>,
+    admin: () => Promise<LLMDeviceDriver>) {
+    const target = new URL(url ?? '/', 'https://localhost').searchParams.get('userId') ?? actor;
+    if (!userId.safeParse(target).success || actor !== 'admin' && target !== actor) throw new FSError('EACCES', 'Unknown model account');
+    if (actor !== 'admin') return {policy: budgets.overview(actor)};
+    const [users, connections] = await Promise.all([enrolled(), platformConnections(admin)]);
+    if (!users.includes(target)) throw new FSError('ENOENT', 'Unknown enrolled model account');
+    return {policy: budgets.overview(target, true), users, connections};
+}
+
+async function apply(input: z.infer<typeof command>, budgets: GlobalModelBudgets, enrolled: () => Promise<string[]>,
+    admin: () => Promise<LLMDeviceDriver>, authorize: () => Promise<boolean>) {
+    if (!(await enrolled()).includes(input.userId)) throw new FSError('ENOENT', 'Unknown enrolled model account');
+    if (input.action === 'save' && input.allowedConnectionIds !== null) {
+        const ids = new Set((await platformConnections(admin)).map(connection => connection.id));
+        if (input.allowedConnectionIds.some(id => !ids.has(id))) throw new FSError('EINVAL', 'Unknown platform model connection');
+    }
+    if (!await authorize()) throw new FSError('EACCES', 'Administrator enrollment changed; reload');
+    if (input.action === 'reconcile') return budgets.reconcile(input.userId, input.requestId, input.actualTokens);
+    const {monthlyTokens, allowedConnectionIds} = input;
+    return budgets.save(input.userId, {monthlyTokens, allowedConnectionIds: allowedConnectionIds && [...new Set(allowedConnectionIds)]}, input.expectedRevision);
+}
+
+async function platformConnections(admin: () => Promise<LLMDeviceDriver>) {
+    const driver = await admin();
+    await driver.ensureReady();
+    return driver.listConnections().filter(connection => connection.metadata?.billingScope === 'global').map(({id, name}) => ({id, name}));
+}

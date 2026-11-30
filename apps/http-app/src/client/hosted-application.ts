@@ -35,7 +35,7 @@ async function mount(connection: ApplicationConnection, onProgress: (message: st
     try {
         const [{services, backend, flowLibrary, fileTemplates, initialView, initialRead, deferredCatalogs}] = await Promise.all([connection.ready, stylesReady()]);
         const app = await initApp({services, backend, fileTemplates, workspaces: WORKSPACES, initialView, initialRead, recovery,
-            ui: createBrowserUI(flowLibrary), channelSettingsPath: '/api/channel', defaultSlug: 'start', startPage: true, onProgress, onShellReady,
+            ui: createBrowserUI(flowLibrary), channelSettingsPath: '/api/channel', userPermissions: connection.cellsIdentities?.(), defaultSlug: 'start', startPage: true, onProgress, onShellReady,
             onEditorReady: markEditorReady, routeAliases: ROUTE_ALIASES, startRemoteEvents:connection.startDeferredEvents,
             prepareCatalogs: deferredCatalogs ? connection.prepareCatalogs : undefined});
         app.onDestroy(() => connection.close(), 'sources');

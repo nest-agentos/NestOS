@@ -322,7 +322,9 @@ export class SessionRunCoordinator {
             finalize: async () => {},
         };
         const flow = task.input.sendIntent?.execution;
+        if (task.input.target?.kind !== 'flow') await this.agents.assertAdmission(task.input.agentId, task.sessionId);
         if (flow?.kind !== 'flow') return this.runs.executeDirect(execution);
+        await this.agents.assertFlowAdmission(flow.flowId, task.sessionId);
         return this.executeFlow(execution, setup, flow);
     }
 
@@ -377,6 +379,8 @@ export class SessionRunCoordinator {
 
     private async prepareTask(input: TaskInput): Promise<PreparedExecutionTask> {
         input = await this.prepareFlowInput(input);
+        const flow = input.sendIntent?.execution;
+        if (flow?.kind === 'flow') await this.agents.assertFlowAdmission(flow.flowId, input.sessionId);
         await this.validateFrozenFlow(input);
         input = await resolveSessionExecutionMode(this.engine, input, this.host.translate);
         const roundLog = this.logs.get(input.sessionId) ?? new RoundLog(this.engine, input.sessionId);

@@ -4,19 +4,19 @@ import { FSError, normalizeVirtualPath, type IFileSystem } from '@nestos/vfs-cor
 import type { ApplicationClient, FileSystemsPort } from '@nestos/app-contracts/services';
 
 /** Managed state is writable through application commands; UI preferences remain files. */
-export function restrictApplicationFiles(client: ApplicationClient, roots: readonly string[], configurationReadonly = false): ApplicationClient {
-    const vfs = viewVfs(client.services.vfs, roots, configurationReadonly);
+export function restrictApplicationFiles(client: ApplicationClient, roots: readonly string[], configurationReadonly = false, userId?: string): ApplicationClient {
+    const resolveRoot = (path: string) => applicationRoot(path, roots, userId);
+    const vfs = viewVfs(client.services.vfs, resolveRoot, configurationReadonly);
     return { services: { ...client.services, vfs }, backend: { ...client.backend,
-        mailView: async () => {assertRoot(workspaceRoot('emails'), roots); return client.backend.mailView();},
+        mailView: async () => {resolveRoot(workspaceRoot('emails')); return client.backend.mailView();},
         navigationView: async options => {
-            assertRoot(options.root, roots);
-            const view = await client.backend.navigationView(options);
-            return { ...view, files: { ...view.files, fs: exposeFiles(view.files.fs, options.root, configurationReadonly) } };
+            const root = resolveRoot(options.root);
+            const view = await client.backend.navigationView({...options, root});
+            return { ...view, files: { ...view.files, fs: exposeFiles(view.files.fs, root, configurationReadonly) } };
         },
         warmNavigation: async targets => {
             if (!Array.isArray(targets) || targets.length > 2) throw new FSError('EINVAL', 'Too many navigation roots');
-            targets.forEach(root => assertRoot(root, roots));
-            await client.backend.warmNavigation(targets);
+            await client.backend.warmNavigation(targets.map(resolveRoot));
         },
         settings: async sources => {
             for (const source of sources) if (source.workspace !== undefined && !roots.includes('/home/admin/' + source.workspace))
@@ -40,23 +40,27 @@ export function restrictApplicationFiles(client: ApplicationClient, roots: reado
         },
     } };
 }
-function viewVfs(vfs: FileSystemsPort, roots: readonly string[], configurationReadonly: boolean): FileSystemsPort {
+function viewVfs(vfs: FileSystemsPort, resolveRoot: (path: string) => string, configurationReadonly: boolean): FileSystemsPort {
     const devices = { list: () => vfs.devices.list(), isFrozen: () => true, get: (id: string) => {
         const driver = vfs.devices.get(id);
         return { handlerId: driver.handlerId, description: driver.description, writable: driver.writable, streamable: driver.streamable, sessionable: driver.sessionable };
     } };
     return new Proxy(vfs, { get(target, key) {
         if (key === 'devices') return devices;
-        if (key === 'openFileSystem') return async (root: string) => {
-            assertRoot(root, roots);
+        if (key === 'openFileSystem') return async (path: string) => {
+            const root = resolveRoot(path);
             return exposeFiles(await target.openFileSystem(root), root, configurationReadonly);
         };
         const value = Reflect.get(target, key, target); return typeof value === 'function' ? value.bind(target) : value;
     } });
 }
-function assertRoot(root: string, roots: readonly string[]): void {
-    if (typeof root !== 'string' || root !== normalizeVirtualPath(root) || !roots.includes(root))
-        throw new FSError('EACCES', 'Filesystem root is not an application workspace');
+function applicationRoot(path: string, roots: readonly string[], userId?: string): string {
+    if (typeof path === 'string' && path === normalizeVirtualPath(path)) {
+        const home = userId && '/home/' + userId;
+        const root = home && (path === home || path.startsWith(home + '/')) ? '/home/admin' + path.slice(home.length) : path;
+        if (roots.includes(root)) return root;
+    }
+    throw new FSError('EACCES', 'Filesystem root is not an application workspace');
 }
 const guardedFiles = new WeakMap<IFileSystem, IFileSystem>();
 function protectFiles(fs: IFileSystem, root: string): IFileSystem {

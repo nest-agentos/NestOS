@@ -4,6 +4,8 @@ import {setFileRecoveryOwner} from '@nestos/app-shell/startup';
 import {BrowserRequestTrace} from './request-trace';
 import {ConnectionStatus, type ConnectionState} from './connection-status';
 import {acceptAuthenticatedUser, authenticatedUserHint, rememberAuthenticatedUser, resolveUser} from './identity';
+import {USER_PERMISSIONS_HEADER} from '@nestos/app-contracts/user-permissions';
+import {cellsIdentities} from './user-permissions';
 import {initialView} from './initial-view';
 export type {ConnectionState} from './connection-status';
 
@@ -16,7 +18,13 @@ export function connectApplication() {
     const pinUser=(userId:string)=>{verifiedUser=userId;setFileRecoveryOwner(userId);tracing.restore(userId);};
     const hint = deferEvents ? authenticatedUserHint() : undefined;
     const identity=deferEvents?undefined:resolveUser(listeners.signal);
-    const fetcher=tracing.wrap(identity?authenticatedFetch(identity):authenticatedStartupFetch(pinUser,hint));
+    const fetchAuthenticated = tracing.wrap(identity ? authenticatedFetch(identity) : authenticatedStartupFetch(pinUser, hint));
+    let permissionsAvailable = false;
+    const fetcher: typeof fetch = async (input, init) => {
+        const response = await fetchAuthenticated(input, init);
+        if (response.ok && response.headers.get(USER_PERMISSIONS_HEADER) === 'cells') permissionsAvailable = true;
+        return response;
+    };
     const clientId = randomUUID();
     let live: ReturnType<typeof import('./live-connection').adoptConnection> | undefined;
     const preparing = Promise.resolve(identity).then(userId => {
@@ -47,7 +55,7 @@ export function connectApplication() {
         await live!.startEvents();
     }:undefined;
     const prepareCatalogs = () => ready.then(root => root.deferredCatalogs ? live!.prepareCatalogs() : undefined);
-    return {ready, editor: route.editor, startDeferredEvents, prepareCatalogs, subscribeStatus: (listener: (state: ConnectionState) => void) => status.subscribe(listener),
+    return {ready, cellsIdentities: () => permissionsAvailable ? cellsIdentities(fetchAuthenticated) : undefined, editor: route.editor, startDeferredEvents, prepareCatalogs, subscribeStatus: (listener: (state: ConnectionState) => void) => status.subscribe(listener),
         close: () => closing ??= (async () => {
             listeners.abort(); status.close();
             if (live) await live.close(); else await preparing.then(prepared => prepared.close(), () => {});

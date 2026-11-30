@@ -380,6 +380,40 @@ it('preserves a binding with a missing Cells connection as offline and reports i
     } finally {await runtime.dispose();}
 });
 
+it('quarantines saved Cells mounts and credentials until an administrator assigns the registered project', async () => {
+    const {ProjectRemoteMountService} = await import('../src/projects/remote-mounts');
+    const {RemoteMountStore} = await import('../src/projects/remote-mount-store');
+    const runtime = await createApplicationRuntime({backend: new MemoryBackend(), ownerKind: 'web'});
+    const root = await runtime.vfs.openFileSystem('/');
+    const connection = {id: 'legacy', name: 'Legacy', endpoint: 'https://files.test', credentialRef: 'legacy-secret', serverId: 'node'};
+    const mount = {...connection, mountId: 'legacy-root', connectionId: connection.id, alias: 'docs', root: '/a', at: '/',
+        access: 'ro' as const, serverProjectId: 'registered', serverProjectRevision: 1};
+    const legacyProvider = {...memoryProvider(), setCredential: vi.fn(), open: vi.fn()};
+    const managed = {authorize: vi.fn(async () => {}), open: vi.fn(memoryProvider().open)};
+    const remote = new ProjectRemoteMountService(root, legacyProvider, async () => {}, async () => {}, undefined, true, managed);
+    try {
+        await new RemoteMountStore(root).save({version: 1, revision: 1, connections: [connection], projects: {project: [mount]}},
+            {id: connection.id, password: 'STALE_CREDENTIAL'});
+        await remote.init();
+        expect(remote.projectOffline('project')).toBe(true);
+        expect(legacyProvider.setCredential).not.toHaveBeenCalled();
+        const denied = {code: 'EACCES', remoteCode: 'CELLS_ADMIN_ASSIGNMENT_REQUIRED'};
+        await expect(remote.resolveConnection(connection.id)).rejects.toMatchObject(denied);
+        const local = vi.fn();
+        await expect(remote.compose('project', local)).rejects.toMatchObject(denied);
+        expect(local).not.toHaveBeenCalled();
+        expect(legacyProvider.open).not.toHaveBeenCalled();
+        const assignment = {...mount, connectionId: undefined, mountId: 'managed-root', credentialRef: 'managed-ref',
+            authorization: {principalId: 'shared', revision: 'current', anonymous: false}, managed: 'active' as const, managedIdentity: 'binding'};
+        await expect(remote.bindManagedProject('project', [{...assignment, serverProjectId: 'different'}])).rejects.toMatchObject({code: 'ECONFLICT'});
+        await remote.bindManagedProject('project', [assignment]);
+        const files = await remote.compose('project', local);
+        try {expect(await files.fs.driver.getNode('/')).toMatchObject({type: 'directory'});} finally {await files.dispose();}
+        expect(managed.open).toHaveBeenCalledOnce();
+        expect(legacyProvider.open).not.toHaveBeenCalled();
+    } finally {await remote.dispose(); await runtime.dispose();}
+});
+
 it('releases the replaced source even when view invalidation fails', async () => {
     const disposed: string[] = [];
     let failAfter = false;

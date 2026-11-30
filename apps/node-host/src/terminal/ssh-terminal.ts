@@ -19,7 +19,7 @@ export class SshTerminal implements ServerTerminal {
 
     constructor(private readonly channel: ClientChannel, private readonly disconnect: () => void,
         private readonly release: () => void, private readonly log: LogExit,
-        readonly inputHistory?: TerminalInputHistory, readonly tmux?: TmuxWindows) {
+        readonly inputHistory?: TerminalInputHistory, readonly tmux?: TmuxWindows, private readonly authorize?: () => void) {
         const started = Date.now();
         channel.setEncoding('utf8');
         channel.on('data', (chunk: string) => this.append(chunk));
@@ -42,6 +42,7 @@ export class SshTerminal implements ServerTerminal {
     }
 
     async readOutput(cursor: number) {
+        this.authorize?.();
         if (this.disposed) throw new SshError('SSH_DISCONNECTED');
         const end = this.offset + this.buffer.length;
         if (!Number.isSafeInteger(cursor) || cursor < 0 || cursor > end)
@@ -66,6 +67,7 @@ export class SshTerminal implements ServerTerminal {
     }
 
     private async io(operation: string, action: () => unknown): Promise<void> {
+        this.authorize?.();
         if (this.ended || this.disposed) throw new SshError(this.failure ?? 'SSH_DISCONNECTED');
         const started = Date.now();
         try { action(); }

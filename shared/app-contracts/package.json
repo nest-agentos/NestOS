@@ -21,7 +21,8 @@
       "import": "./src/services.ts",
       "default": "./src/services.ts"
     },
-    "./routing": "./src/routing.ts"
+    "./routing": "./src/routing.ts",
+    "./user-permissions": "./src/user-permissions.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit"

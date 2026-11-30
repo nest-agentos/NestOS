@@ -1,3 +1,4 @@
+import {bindModelRequest} from '../llm-management/device/global-model-access';
 import {materializeAssetMessages} from './asset-messages';
 import { assertModelConnection, type ModelConnectionSnapshot } from '../llm-management/contracts/model-requirements';
 import { assertEffectGrant } from '@nestos/durable-kernel';
@@ -67,7 +68,9 @@ export class LlmChatEffectAdapter implements EffectAdapter<LlmChatEffectRequest,
             await this.authorize?.(request, context);
             await assertFrozenConnection(service, request);
             context.abortSignal.throwIfAborted();
-            const params: ChatCompletionParams = { ...await materializeAssetMessages(request.request, context, this.readAsset), signal: controller.signal };
+            const params: ChatCompletionParams = bindModelRequest({
+                ...await materializeAssetMessages(request.request, context, this.readAsset), signal: controller.signal,
+            }, context.taskId, context.effectId);
             const response = request.request.stream === false
                 ? await completeChat(service, request.connectionId, params, emit)
                 : await streamChat(service, request.connectionId, params, emit);
