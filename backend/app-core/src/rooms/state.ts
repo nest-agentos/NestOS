@@ -1,5 +1,8 @@
 import type {RoomChange, RoomReferencePreview, RoomScope, RoomTarget, RoomView} from '@nestos/app-contracts/services';
-import {artifact, fail, findMember, humanSpeakers, key, normalizeSettings, putArtifact, readReply, roomContext} from './rules';
+import {
+    artifact, canConclude, conclusionPolicyOf, fail, findMember, findModerator,
+    humanSpeakers, key, normalizeSettings, putArtifact, readReply, roomContext, speakingModeOf,
+} from './rules';
 import type {RoomRecord, RoomRun} from './store';
 import type {RoomTurnResult} from './turn-result';
 
@@ -41,12 +44,14 @@ function applyCommand(request: Exclude<RoomChange, {kind: 'save'}>, room: RoomRe
 }
 
 function admitMessage(request: Extract<RoomChange, {kind: 'send'}>, room: RoomRecord, targets: RoomTarget[], references?: RoomReferencePreview): RoomRecord {
-    const {members: speakers, explicit} = humanSpeakers(room.settings, request.text, request.speaker);
-    if (speakers.some(({target}) => !targets.some(item => item.kind === target.kind && item.id === target.id)))
+    const {members: speakers, explicit, synthesizer} = humanSpeakers(room.settings, request.text, request.speaker);
+    const required = synthesizer ? [...speakers, synthesizer] : speakers;
+    if (required.some(({target}) => !targets.some(item => item.kind === target.kind && item.id === target.id)))
         return fail('ROOM_TARGET_UNAVAILABLE');
     const [speaker, ...remaining] = speakers.map(item => item.alias);
     const updated = addMessage(room, request.operationId, 'user', request.text.trim());
-    const batch = explicit ? {remaining, context: roomContext(updated, references?.items)} : undefined;
+    const useBatch = explicit || speakingModeOf(room.settings) === 'parallel';
+    const batch = useBatch ? {remaining, context: roomContext(updated, references?.items), synthesizer: synthesizer?.alias} : undefined;
     const next = {id: request.operationId, speaker, visited: [], deadline: 0, batch, references: batch ? undefined : references?.items};
     if (room.active) return {...updated, next, reason: 'stopping'};
     return start(updated, next, 0);
@@ -77,24 +82,50 @@ export function settle(room: RoomRecord, scope: RoomScope, result: RoomTurnResul
     if (result.reason) return stop(published, result.reason);
     if (published.usedTokens >= room.settings.tokenBudget) return stop(published, 'budget');
     if (run.batch) return continueBatch(published, run, run.batch);
-    if (reply && reply.done) return stop(published, 'concluded');
+    if (reply && reply.done && canConclude(room.settings, run.speaker)) return stop(published, 'concluded');
     if (published.turns >= room.settings.maxTurns) return stop(published, 'turn-limit');
+    if (run.synthesizing && !(reply && reply.next) && conclusionPolicyOf(room.settings) !== 'turn-limit-only') return stop(published, 'concluded');
     const visited = [...new Set([...run.visited, key(run.speaker)])];
     const next = nextSpeaker(room, run.speaker, reply ? reply.next : undefined, visited);
-    return next ? start(published, {...run, speaker: next, visited}, published.turns) : stop(published, 'concluded');
+    return next ? start(published, {...run, speaker: next, visited, synthesizing: false}, published.turns) : stop(published, 'concluded');
 }
 
 function continueBatch(room: RoomRecord, run: RoomRun, batch: NonNullable<RoomRun['batch']>): RoomRecord {
     const [speaker, ...remaining] = batch.remaining;
-    if (!speaker) return stop(room, 'concluded');
+    if (!speaker) {
+        if (!batch.synthesizer) return stop(room, 'concluded');
+        if (room.turns >= room.settings.maxTurns) return stop(room, 'turn-limit');
+        return start(room, {...run, speaker: batch.synthesizer, batch: undefined, synthesizing: true}, room.turns);
+    }
     if (room.turns >= room.settings.maxTurns) return stop(room, 'turn-limit');
     return start(room, {...run, speaker, batch: {...batch, remaining}}, room.turns);
 }
 
 function nextSpeaker(room: RoomRecord, current: string, requested: string | undefined, visited: string[]): string | undefined {
+    const mode = speakingModeOf(room.settings);
+    if (mode === 'round-robin') return nextRoundRobin(room, current, visited);
+    if (mode === 'moderator') return nextModerator(room, current, requested, visited);
     const explicit = requested && findMember(room.settings, requested);
     if (explicit && key(explicit.alias) !== key(current)) return explicit.alias;
     return room.settings.members.find(member => !visited.includes(key(member.alias)))?.alias;
+}
+
+function nextRoundRobin(room: RoomRecord, current: string, visited: string[]): string | undefined {
+    const unvisited = room.settings.members.find(member => !visited.includes(key(member.alias)));
+    if (unvisited) return unvisited.alias;
+    if (conclusionPolicyOf(room.settings) !== 'turn-limit-only') return undefined;
+    const index = room.settings.members.findIndex(member => key(member.alias) === key(current));
+    return room.settings.members[(index + 1) % room.settings.members.length]?.alias;
+}
+
+function nextModerator(room: RoomRecord, current: string, requested: string | undefined, visited: string[]): string | undefined {
+    const moderator = findModerator(room.settings);
+    if (!moderator) return room.settings.members.find(member => !visited.includes(key(member.alias)))?.alias;
+    if (key(current) !== key(moderator.alias)) return moderator.alias;
+    const explicit = requested && findMember(room.settings, requested);
+    if (explicit && key(explicit.alias) !== key(current)) return explicit.alias;
+    const unvisited = room.settings.members.find(member => key(member.alias) !== key(moderator.alias) && !visited.includes(key(member.alias)));
+    return unvisited?.alias;
 }
 
 function publish(room: RoomRecord, speaker: string, reply: ReturnType<typeof readReply>): RoomRecord {

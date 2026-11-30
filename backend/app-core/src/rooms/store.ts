@@ -8,7 +8,8 @@ export interface RoomRun {
     visited: string[];
     deadline: number;
     references?: RoomReferencePreview['items'];
-    batch?: {remaining: string[]; context: string};
+    batch?: {remaining: string[]; context: string; synthesizer?: string};
+    synthesizing?: boolean;
 }
 export interface NativeReceipt {
     profileId: string;

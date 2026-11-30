@@ -1,4 +1,4 @@
-import {getLocale, t} from '@nestos/common';
+import {getLocale, resolveRoomAvatar, t} from '@nestos/common';
 import {createChatView, createOperationLedger, type ChatMessage, type ChatView, type ConversationActions,
     type ConversationSnapshot} from '@nestos/llm-ui';
 import {ChatProjection, presentChatMention} from '@nestos/llm-ui-adapter/independent';
@@ -43,9 +43,19 @@ export class RoomChat {
             },
             mountComposerStart: (host, context) => references.toolbar(host, context),
             onError: this.report, renderers: {[speakerPart]: (host, part) => {
-                const label = element('strong', String(part.data));
-                host.append(label);
-                return {destroy: () => label.remove()};
+                const payload = typeof part.data === 'object' && part.data ? part.data as {label?: string; avatar?: string} : {label: String(part.data)};
+                const wrap = element('span');
+                wrap.className = 'room__speaker';
+                if (payload.avatar) {
+                    const meta = resolveRoomAvatar(payload.avatar);
+                    const icon = element('span', meta.icon);
+                    icon.className = 'room__speaker-avatar';
+                    icon.style.setProperty('--room-avatar-color', meta.color);
+                    wrap.append(icon);
+                }
+                wrap.append(element('strong', payload.label ?? ''));
+                host.append(wrap);
+                return {destroy: () => wrap.remove()};
             }}});
         if (this.disposed) await view.destroy();
         else {this.view = view; view.setActive(this.visible);}
@@ -80,8 +90,9 @@ function projectRoom(room: RoomView): Omit<ConversationSnapshot, 'conversationId
     const allowed: ConversationSnapshot['allowed'][number][] = [];
     if (room.reason !== 'unverified') allowed.push('send');
     if (running || stopping) allowed.push('cancel');
+    const avatars = new Map(room.settings.members.map((member, index) => [member.alias.toLowerCase(), resolveRoomAvatar(member.avatar, index).id]));
     return {
-        title: room.settings.title, messages: room.messages.map(projectMessage), interactions: [], allowed,
+        title: room.settings.title, messages: room.messages.map(message => projectMessage(message, avatars)), interactions: [], allowed,
         loading: false, execution: running || stopping ? 'running' : room.reason === 'unverified' ? 'unknown' : 'idle',
         executionRef: room.activeOperationId, submissionMode: 'send', connection: 'online', hasEarlier: false,
         composerIndicators: [{id: 'room-budget', label: t('room.tokenBudget'),
@@ -91,10 +102,12 @@ function projectRoom(room: RoomView): Omit<ConversationSnapshot, 'conversationId
     };
 }
 
-function projectMessage(message: RoomMessage): ChatMessage {
+function projectMessage(message: RoomMessage, avatars: Map<string, string>): ChatMessage {
     const human = message.speaker === 'user';
+    const avatar = avatars.get(message.speaker.toLowerCase());
     return {id: message.id, revision: 0, role: human ? 'user' : 'assistant', state: 'complete',
         ...(human ? {acceptance: 'confirmed', submissionId: message.id} : {}),
-        parts: [...(human ? [] : [{kind: 'extension' as const, id: 'speaker', type: speakerPart, data: '@' + message.speaker}]),
+        parts: [...(human ? [] : [{kind: 'extension' as const, id: 'speaker', type: speakerPart,
+            data: {label: '@' + message.speaker, ...(avatar ? {avatar} : {})}}]),
             {kind: 'markdown', id: 'text', text: message.text}]};
 }

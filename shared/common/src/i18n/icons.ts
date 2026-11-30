@@ -85,6 +85,40 @@ export const EXECUTOR_TYPE_ICONS: Record<string, string> = {
     script:    '📜',
 } as const;
 
+export interface RoomAvatarMeta {
+    id: string;
+    icon: string;
+    color: string;
+}
+
+export const ROOM_AVATARS: readonly RoomAvatarMeta[] = [
+    { id: 'lead',       icon: '🎯', color: '#6366f1' },
+    { id: 'architect',  icon: '🏗️', color: '#0ea5e9' },
+    { id: 'critic',     icon: '🔍', color: '#f59e0b' },
+    { id: 'judge',      icon: '⚖️', color: '#8b5cf6' },
+    { id: 'spark',      icon: '💡', color: '#10b981' },
+    { id: 'shield',     icon: '🛡️', color: '#ef4444' },
+    { id: 'lab',        icon: '🧪', color: '#14b8a6' },
+    { id: 'bot',        icon: '🤖', color: '#3b82f6' },
+    { id: 'terminal',   icon: '🖥️', color: '#64748b' },
+    { id: 'compass',    icon: '🧭', color: '#f97316' },
+    { id: 'strategist', icon: '♟️', color: '#4f46e5' },
+    { id: 'analyst',    icon: '📈', color: '#16a34a' },
+    { id: 'legal',      icon: '📜', color: '#7c3aed' },
+    { id: 'marketing',  icon: '📣', color: '#ec4899' },
+    { id: 'growth',     icon: '🚀', color: '#f97316' },
+    { id: 'researcher', icon: '📚', color: '#0284c7' },
+    { id: 'designer',   icon: '🎨', color: '#db2777' },
+    { id: 'editor',     icon: '✍️', color: '#0d9488' },
+    { id: 'finance',    icon: '💰', color: '#ca8a04' },
+    { id: 'coach',      icon: '🗣️', color: '#0891b2' },
+] as const;
+
+export function resolveRoomAvatar(id?: string, fallbackIndex = 0): RoomAvatarMeta {
+    return ROOM_AVATARS.find(item => item.id === id)
+        ?? ROOM_AVATARS[Math.abs(fallbackIndex) % ROOM_AVATARS.length];
+}
+
 // ── File MIME type icons (MentionPlugin, attachments) ────────────────────────
 
 export function getFileIcon(mimeType: string | undefined, filename?: string): string {

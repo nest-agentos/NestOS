@@ -179,3 +179,110 @@ it('dispatches only valid explicit recipients in order with a single frozen hist
         expect(chat.mock.calls.map(([id]) => id)).toEqual(['beta', 'review', 'review']);
     } finally {await close();}
 });
+
+it('enforces moderator-led routing, moderator-only conclusion, and member tier/output caps', async () => {
+    const chat = vi.fn<Chat>()
+        .mockResolvedValueOnce(completion('{"text":"Invite critic","next":"@critic"}') as never)
+        .mockResolvedValueOnce(completion('{"text":"Critic tries to end","done":true}') as never)
+        .mockResolvedValueOnce(completion('{"text":"Final verdict","done":true}') as never);
+    const {a, scope, close} = await fixture(chat);
+    try {
+        const moderated: RoomSettings = {
+            title: 'Design Review', rules: 'Stay concrete.', maxTurns: 6, tokenBudget: 32_000,
+            speakingMode: 'moderator', conclusionPolicy: 'moderator-only',
+            members: [
+                {alias: 'lead', role: 'moderator', tier: 'fast', maxOutputTokens: 512, instructions: 'Moderate', target: {kind: 'connection', id: 'alpha'}},
+                {alias: 'critic', tier: 'optimal', maxOutputTokens: 1024, instructions: 'Critique', target: {kind: 'connection', id: 'alpha'}},
+            ],
+        };
+        await a.changeRoom({...scope(), kind: 'save', revision: 0, settings: moderated});
+        await a.changeRoom({...scope(), kind: 'send', text: 'Review RFC'});
+        await vi.waitFor(async () => expect((await a.readRoom(scope())).reason).toBe('concluded'));
+        const room = await a.readRoom(scope());
+        expect(room.messages.map(m => m.speaker)).toEqual(['user', 'lead', 'critic', 'lead']);
+        expect(chat.mock.calls[0][1].maxTokens).toBeLessThanOrEqual(512);
+        expect(chat.mock.calls[1][1].maxTokens).toBeLessThanOrEqual(1024);
+    } finally {await close();}
+});
+
+it('runs blind parallel mode with frozen context followed by moderator synthesis', async () => {
+    const chat = vi.fn<Chat>()
+        .mockResolvedValueOnce(completion('Opinion A') as never)
+        .mockResolvedValueOnce(completion('Opinion B') as never)
+        .mockResolvedValueOnce(completion('Synthesized verdict') as never);
+    const {a, scope, close} = await fixture(chat);
+    try {
+        const panel: RoomSettings = {
+            title: 'Blind Panel', rules: '', maxTurns: 6, tokenBudget: 32_000,
+            speakingMode: 'parallel', conclusionPolicy: 'moderator-only',
+            members: [
+                {alias: 'rev_a', instructions: 'UX', target: {kind: 'connection', id: 'alpha'}},
+                {alias: 'rev_b', instructions: 'Security', target: {kind: 'connection', id: 'beta'}},
+                {alias: 'chair', role: 'moderator', instructions: 'Synthesize', target: {kind: 'connection', id: 'review'}},
+            ],
+        };
+        await a.changeRoom({...scope(), kind: 'save', revision: 0, settings: panel});
+        await a.changeRoom({...scope(), kind: 'send', text: 'Evaluate PR'});
+        await vi.waitFor(async () => expect((await a.readRoom(scope())).reason).toBe('concluded'));
+        const room = await a.readRoom(scope());
+        expect(room.messages.map(m => m.speaker)).toEqual(['user', 'rev_a', 'rev_b', 'chair']);
+        expect(chat.mock.calls[1][1].messages[1].content).not.toContain('Opinion A');
+        expect(chat.mock.calls[2][1].messages[1].content).toContain('Opinion A');
+        expect(chat.mock.calls[2][1].messages[1].content).toContain('Opinion B');
+    } finally {await close();}
+});
+
+it('exposes target model catalogs and forwards member modelId and reasoningEffort for both connections and harnesses', async () => {
+    const idle = {execution: 'idle', lastResult: 'completed', owned: true};
+    const state = {sessionId: 'native', canSend: true, requests: [], submittedTurnId: 'turn', observation: idle,
+        messages: [{role: 'assistant', turnId: 'turn', text: 'Harness done\nDONE'}],
+        usage: {complete: true, totals: {inputTokens: 100, outputTokens: 50, cacheReadTokens: 0, cacheWriteTokens: 0}}} as unknown as ProjectConversationSnapshot;
+    const port = {snapshot: () => state, send: vi.fn(async () => state), close: vi.fn(async () => {})};
+    const harnessClient = {
+        models: vi.fn(async () => ({models: [{id: 'codex-max', label: 'Codex Max', reasoningEfforts: [{id: 'low', label: 'Low'}, {id: 'high', label: 'High'}]}]})),
+        close: vi.fn(async () => {}),
+    };
+    const mounts = {
+        list: () => [{at: '/', serverProjectId: 'remote-work', connectionId: 'node', access: 'rw'}],
+        projectHarness: vi.fn(async () => harnessClient),
+        projectConversation: vi.fn(async () => port),
+    };
+    const chat = vi.fn<Chat>().mockResolvedValueOnce(completion('{"text":"Model reply","next":"@coder"}') as never);
+    const {manager} = await createVFS({rootBackend: new MemoryBackend()});
+    const services = {
+        projects: {get: async () => ({project: {id: 'work'}}), remoteMounts: mounts},
+        vfs: manager,
+        agentService: {
+            getConnections: async () => [{id: 'alpha', name: 'Alpha', providerId: 'provider', credentialsReady: true, tiers: {standard: 'model-std'}}],
+            getConnection: async () => ({id: 'alpha', name: 'Alpha', providerId: 'provider', credentialsReady: true, tiers: {standard: 'model-std'}}),
+            getProvider: () => ({id: 'provider', models: [
+                {id: 'model-std', name: 'Standard', reasoning: {efforts: [{id: 'low', label: 'Low'}, {id: 'high', label: 'High'}], canDisable: true}},
+                {id: 'model-deep', name: 'Deep', reasoning: {efforts: [{id: 'medium', label: 'Medium'}, {id: 'high', label: 'High'}]}},
+            ]}),
+            getHarnessConnections: async () => [{id: 'local-harness', projectId: 'work', name: 'Harness', profileId: 'codex', nodeConnectionId: 'node'}],
+        },
+        kernel: {llmService: {chat}},
+    } as unknown as LocalApplicationServices;
+    const service = new RoomService(services);
+    const scope = (): RoomScope => ({projectId: 'work', roomId, operationId: randomUUID()});
+    const roomId = randomUUID();
+    try {
+        const targets = await service.roomTargets('work');
+        const connTarget = targets.find(item => item.kind === 'connection')!;
+        const harnessTarget = targets.find(item => item.kind === 'harness')!;
+        expect(connTarget.models?.map(m => m.id)).toEqual(['model-std', 'model-deep']);
+        expect(connTarget.models?.[0].reasoningEfforts.map(e => e.id)).toEqual(['off', 'low', 'high']);
+        expect(harnessTarget.models?.[0]).toEqual({id: 'codex-max', label: 'Codex Max', reasoningEfforts: [{id: 'low', label: 'Low'}, {id: 'high', label: 'High'}]});
+        await service.changeRoom({...scope(), kind: 'save', revision: 0, settings: {
+            title: 'Hybrid Room', rules: '', maxTurns: 4, tokenBudget: 32_000,
+            members: [
+                {alias: 'planner', instructions: 'Plan', target: {kind: 'connection', id: 'alpha'}, modelId: 'model-deep', reasoningEffort: 'high'},
+                {alias: 'coder', instructions: 'Code', target: {kind: 'harness', id: 'local-harness'}, modelId: 'codex-max', reasoningEffort: 'high'},
+            ],
+        }});
+        await service.changeRoom({...scope(), kind: 'send', text: 'Ship it'});
+        await vi.waitFor(async () => expect((await service.readRoom(scope())).reason).toBe('concluded'));
+        expect(chat.mock.calls[0][1]).toMatchObject({model: 'model-deep', thinking: true, reasoningEffort: 'high'});
+        expect(port.send.mock.calls[0][2]).toEqual({modelId: 'codex-max', reasoningEffort: 'high'});
+    } finally {await service.dispose(); await manager.dispose();}
+});

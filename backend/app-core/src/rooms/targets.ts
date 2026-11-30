@@ -1,4 +1,6 @@
-import type {LocalApplicationServices, ProjectConversationPort, ProjectConversationSnapshot, RoomMember, RoomReferencePreview, RoomTarget, RoomView} from '@nestos/app-contracts/services';
+import {createModuleLogger} from '@nestos/common';
+import {getProviderDefaultProtocol, modelReasoning, resolveModelProtocol, type LLMConnection, type LLMProvider} from '@nestos/driver-llm/contracts';
+import type {LocalApplicationServices, ProjectConversationPort, ProjectConversationSnapshot, RoomMember, RoomReferencePreview, RoomTarget, RoomTargetModel, RoomView} from '@nestos/app-contracts/services';
 import {hasConnectionCredentials, resolveChatModelForTier} from '@nestos/kernel-adapters/contracts';
 import {setRoomFailure, type RoomTurnResult} from './turn-result';
 import type {NativeReceipt} from './store';
@@ -7,6 +9,7 @@ import {fail, textSize, turnPrompt} from './rules';
 type Services = LocalApplicationServices;
 type NativeReference = NonNullable<RoomView['nativeSession']>;
 const nativeBudgetFloor = 4096;
+const log = createModuleLogger('room-targets');
 type RecordNative = (receipt: NativeReceipt) => Promise<void>;
 function rootMount(services: Services, projectId: string) {
     return services.projects.remoteMounts?.list(projectId).find(mount => mount.at === '/');
@@ -23,19 +26,71 @@ async function harnesses(services: Services, projectId: string) {
         && item.nodeConnectionId === root.connectionId && (!item.directory || item.directory === '/'));
 }
 
+function connectionModels(connection: LLMConnection, provider: LLMProvider): RoomTargetModel[] {
+    return (provider.models ?? [])
+        .filter(model => (model.category ?? 'chat') === 'chat')
+        .map(model => {
+            const protocol = resolveModelProtocol(connection, provider, model.id) ?? getProviderDefaultProtocol(provider);
+            const caps = modelReasoning(model, protocol);
+            const efforts = (caps?.efforts ?? []).map(item => ({id: item.id, label: item.label ?? item.id}));
+            if (caps?.canDisable && !efforts.some(item => item.id === 'off')) efforts.unshift({id: 'off', label: 'Off'});
+            return {id: model.id, label: model.name || model.id, reasoningEfforts: efforts};
+        });
+}
+
+function defaultConnectionEffort(connection: LLMConnection, modelId?: string): string | undefined {
+    const meta = connection.metadata as {reasoningEffort?: string; modelReasoningEfforts?: Record<string, string>} | undefined;
+    return (modelId && meta?.modelReasoningEfforts?.[modelId]) || meta?.reasoningEffort;
+}
+
+async function harnessModelCatalog(services: Services, projectId: string, profileIds: string[]): Promise<Map<string, RoomTargetModel[]>> {
+    const map = new Map<string, RoomTargetModel[]>();
+    const remote = services.projects.remoteMounts;
+    if (!remote?.projectHarness || !profileIds.length) return map;
+    const unique = [...new Set(profileIds)];
+    try {
+        const client = await remote.projectHarness(projectId, {requireRegistered: true});
+        try {
+            await Promise.all(unique.map(async profileId => {
+                if (!client.models) return;
+                const {models} = await client.models(profileId);
+                map.set(profileId, models.map(({id, label, reasoningEfforts}) => ({id, label, reasoningEfforts})));
+            }));
+        } finally {await client.close();}
+    } catch (error) {
+        log.warn('room.targets.harnessModels', {projectId, result: 'failure', error: error instanceof Error ? error.message : String(error)});
+    }
+    return map;
+}
+
 export async function listTargets(services: Services, projectId: string): Promise<RoomTarget[]> {
     const [models, native] = await Promise.all([services.agentService.getConnections(), harnesses(services, projectId)]);
-    return [...models.filter(item => {
+    const nativeCatalog = await harnessModelCatalog(services, projectId, native.map(item => item.profileId));
+    const connectionTargets: RoomTarget[] = [];
+    for (const item of models) {
         const provider = services.agentService.getProvider(item.providerId);
-        return item.enabled !== false && hasConnectionCredentials(item) && provider && provider.enabled !== false
-            && !!resolveChatModelForTier(item, provider, 'standard');
-    }).map(item => ({kind: 'connection' as const, id: item.id, name: item.name})),
-    ...native.map(item => ({kind: 'harness' as const, id: item.id, name: item.name}))];
+        const standard = provider && resolveChatModelForTier(item, provider, 'standard');
+        if (item.enabled === false || !hasConnectionCredentials(item) || !provider || provider.enabled === false || !standard) continue;
+        connectionTargets.push({
+            kind: 'connection', id: item.id, name: item.name,
+            models: connectionModels(item, provider),
+            defaultModelId: standard.id,
+            defaultReasoningEffort: defaultConnectionEffort(item, standard.id),
+        });
+    }
+    const harnessTargets: RoomTarget[] = native.map(item => ({
+        kind: 'harness', id: item.id, name: item.name,
+        models: nativeCatalog.get(item.profileId) ?? [],
+        defaultModelId: item.selection?.modelId,
+        defaultReasoningEffort: item.selection?.reasoningEffort,
+    }));
+    return [...connectionTargets, ...harnessTargets];
 }
 
 export async function executeTurn(services: Services, projectId: string, room: RoomView, member: RoomMember,
-    operationId: string, signal: AbortSignal, recordNative: RecordNative, frozenContext?: string, references?: RoomReferencePreview['items']): Promise<RoomTurnResult> {
-    const {system, context} = turnPrompt(room, member, frozenContext, references);
+    operationId: string, signal: AbortSignal, recordNative: RecordNative, frozenContext?: string,
+    references?: RoomReferencePreview['items'], synthesizing?: boolean): Promise<RoomTurnResult> {
+    const {system, context} = turnPrompt(room, member, frozenContext, references, synthesizing);
     const input = textSize(system) + textSize(context) + 128;
     const available = room.settings.tokenBudget - room.usedTokens;
     const reserve = member.target.kind === 'harness' ? nativeBudgetFloor : 128;
@@ -50,15 +105,25 @@ async function connectionTurn(services: Services, member: RoomMember, system: st
     input: number, available: number, signal: AbortSignal): Promise<RoomTurnResult> {
     const connection = await services.agentService.getConnection(member.target.id);
     const provider = connection && services.agentService.getProvider(connection.providerId);
-    const model = provider && connection && resolveChatModelForTier(connection, provider, 'standard');
+    const explicitModel = member.modelId
+        ? provider?.models?.find(item => item.id === member.modelId && (item.category ?? 'chat') === 'chat')
+        : undefined;
+    const model = explicitModel ?? (provider && connection
+        && (resolveChatModelForTier(connection, provider, member.tier ?? 'standard')
+            ?? resolveChatModelForTier(connection, provider, 'standard')));
     if (!connection || connection.enabled === false || !hasConnectionCredentials(connection) || !provider
-        || provider.enabled === false || !model) return {reason: 'target-unavailable', tokens: 0};
-    const maxTokens = Math.min(2048, available - input, model.maxOutput ?? 2048, (model.contextWindow ?? 16_384) - input);
+        || provider.enabled === false || !model || (member.modelId && !explicitModel)) return {reason: 'target-unavailable', tokens: 0};
+    const outputCap = member.maxOutputTokens ?? 2048;
+    const maxTokens = Math.min(outputCap, available - input, model.maxOutput ?? 2048, (model.contextWindow ?? 16_384) - input);
     if (maxTokens < 128) return {reason: 'budget', tokens: 0};
     if (signal.aborted) return {reason: 'paused', tokens: 0};
+    const reasoning = member.reasoningEffort === 'off'
+        ? {thinking: false as const}
+        : member.reasoningEffort ? {thinking: true as const, reasoningEffort: member.reasoningEffort} : {};
     try {
         const response = await services.kernel.llmService.chat(connection.id, {model: model.id, maxTokens, signal, n: 1,
-            _maxAttempts: 1, webSearch: false, codeExecution: false, messages: [{role: 'system', content: system}, {role: 'user', content: context}]});
+            _maxAttempts: 1, webSearch: false, codeExecution: false, ...reasoning,
+            messages: [{role: 'system', content: system}, {role: 'user', content: context}]});
         const usage = response.usage;
         const count = usage?.total_tokens ?? (usage?.prompt_tokens !== undefined && usage.completion_tokens !== undefined
             ? usage.prompt_tokens + usage.completion_tokens : undefined);
@@ -69,6 +134,15 @@ async function connectionTurn(services: Services, member: RoomMember, system: st
         const deadline = signal.reason?.name === 'TimeoutError';
         return setRoomFailure(deadline ? signal.reason : error, signal.aborted && !deadline ? 'paused' : 'failed', input + maxTokens);
     }
+}
+
+function resolveNativeSelection(
+    member: RoomMember, fallback?: {modelId: string; reasoningEffort?: string},
+): {modelId: string; reasoningEffort?: string} | undefined {
+    const modelId = member.modelId ?? fallback?.modelId;
+    if (!modelId) return undefined;
+    const reasoningEffort = member.reasoningEffort ?? (member.modelId ? undefined : fallback?.reasoningEffort);
+    return {modelId, ...(reasoningEffort ? {reasoningEffort} : {})};
 }
 
 async function nativeTurn(services: Services, projectId: string, room: RoomView, member: RoomMember, prompt: string,
@@ -86,7 +160,8 @@ async function nativeTurn(services: Services, projectId: string, room: RoomView,
         if (!port.snapshot().canSend || !currentRoot || nativeBinding(currentRoot) !== binding)
             return {reason: 'target-unavailable', tokens: 0};
         if (signal.aborted) return {reason: 'paused', tokens: 0};
-        return await observeNative(port, target, prompt, available, operationId, signal, async (state) => {
+        const selection = resolveNativeSelection(member, target.selection);
+        return await observeNative(port, {profileId: target.profileId, selection}, prompt, available, operationId, signal, async (state) => {
             if (state.sessionId) await recordNative({profileId: target.profileId, sessionId: state.sessionId,
                 turnId: state.submittedTurnId ?? state.observation.activeTurnId ?? undefined, binding});
         });

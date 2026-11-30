@@ -69,19 +69,8 @@ export class RoomPage {
     async activate(): Promise<void> {
         try {
             if (this.options.roomId) await this.refreshRoom();
-            else if (!this.editing) await this.showList();
+            else if (!this.editing) await this.edit();
         } catch (error) {this.error(error);}
-    }
-    private async showList(): Promise<void> {
-        const rooms = await this.options.backend.listRooms(this.options.projectId);
-        if (this.disposed || this.editing) return;
-        const links = element('ul');
-        for (const room of rooms) {
-            const row = element('li');
-            row.append(button(room.title, () => {void this.options.open(room.id).catch(error => this.error(error));}));
-            links.append(row);
-        }
-        this.body.replaceChildren(button(t('room.new'), () => {void this.edit();}), links);
     }
     private async edit(): Promise<void> {
         if (this.editing || this.disposed) return;
@@ -90,10 +79,17 @@ export class RoomPage {
             const targets = await this.options.backend.roomTargets(this.options.projectId);
             if (this.disposed) return;
             const baseline = this.state;
-            this.settings.replaceChildren(settingsForm(baseline?.settings ?? newSettings(), targets,
-                settings => this.saveSettings(settings, baseline?.revision ?? 0), () => this.closeSettings()));
+            const isNew = !this.options.roomId;
+            if (isNew) this.body.hidden = true;
+            this.settings.replaceChildren(settingsForm(
+                baseline?.settings ?? newSettings(),
+                targets,
+                settings => this.saveSettings(settings, baseline?.revision ?? 0),
+                isNew ? undefined : () => this.closeSettings(),
+                isNew,
+            ));
             this.settings.querySelector('input')?.focus();
-        } catch (error) {this.editing = false; this.error(error);}
+        } catch (error) {this.editing = false; this.body.hidden = false; this.error(error);}
     }
     private async saveSettings(settings: RoomSettings, revision: number): Promise<void> {
         try {
@@ -110,7 +106,7 @@ export class RoomPage {
         } catch (error) {this.error(error);}
     }
     private closeSettings(): void {
-        this.editing = false; this.settings.replaceChildren();
+        this.editing = false; this.body.hidden = false; this.settings.replaceChildren();
     }
     setVisible(visible: boolean): void {
         this.visible = visible;

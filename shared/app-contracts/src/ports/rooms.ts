@@ -1,12 +1,31 @@
+export type RoomSpeakingMode = 'handoff' | 'round-robin' | 'moderator' | 'parallel';
+export type RoomConclusionPolicy = 'any' | 'moderator-only' | 'turn-limit-only';
+export type RoomMemberRole = 'participant' | 'moderator';
+export type RoomMemberTier = 'fast' | 'standard' | 'optimal';
+
+export interface RoomTargetModel {
+    id: string;
+    label: string;
+    reasoningEfforts: Array<{id: string; label: string}>;
+}
 export interface RoomTarget {
     kind: 'connection' | 'harness';
     id: string;
     name: string;
+    models?: RoomTargetModel[];
+    defaultModelId?: string;
+    defaultReasoningEffort?: string;
 }
 export interface RoomMember {
     alias: string;
     target: Pick<RoomTarget, 'kind' | 'id'>;
     instructions: string;
+    role?: RoomMemberRole;
+    avatar?: string;
+    modelId?: string;
+    reasoningEffort?: string;
+    tier?: RoomMemberTier;
+    maxOutputTokens?: number;
 }
 export interface RoomSettings {
     title: string;
@@ -14,6 +33,8 @@ export interface RoomSettings {
     members: RoomMember[];
     maxTurns: number;
     tokenBudget: number;
+    speakingMode?: RoomSpeakingMode;
+    conclusionPolicy?: RoomConclusionPolicy;
 }
 export interface RoomSummary {id: string; title: string}
 export interface RoomMessage {id: string; speaker: string; text: string}

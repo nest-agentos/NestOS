@@ -49,16 +49,54 @@
 .room__blackboard details { margin: .5rem 0; overflow-wrap: anywhere; }
 .room__blackboard pre { font: inherit; }
 .room__blackboard summary { cursor: pointer; }
-.room__form { display: grid; gap: .7rem; max-width: 48rem; margin-block: 1rem; }
-.room__form label { display: grid; gap: .3rem; min-width: 0; }
-.room__form fieldset { margin: 0; min-width: 0; border: 1px solid var(--llm-border-color); border-radius: 8px; }
-.room__member { display: grid; gap: .5rem; padding-block: .7rem; border-bottom: 1px solid var(--llm-border-color); margin-bottom: .6rem; }
-.room__member button { justify-self: start; }
-.room__member p { margin: 0; font-size: .85rem; color: var(--llm-text-secondary); }
-.room__error { color: var(--llm-color-error, #b43737); }
+.room__form { display: grid; gap: .9rem; max-width: 54rem; margin-block: .75rem; }
+.room__form label { display: grid; gap: .3rem; min-width: 0; font-size: .9rem; }
+.room__form fieldset { margin: 0; min-width: 0; border: 1px solid var(--llm-border-color); border-radius: 8px; padding: .85rem; }
+.room__section { display: grid; gap: .75rem; }
+.room__section legend { padding-inline: .35rem; font-weight: 600; font-size: .9rem; }
+.room__row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .75rem; align-items: start; }
+.room__field-wrap { display: grid; gap: .3rem; min-width: 0; font-size: .9rem; }
+.room__label-row { display: flex; align-items: center; gap: .4rem; }
+.room .room__help-btn { width: 1.35rem; height: 1.35rem; min-height: 0; padding: 0; border-radius: 50%; font-size: .78rem; line-height: 1; display: inline-grid; place-items: center; color: var(--llm-text-secondary); }
+.room__help-box { display: grid; gap: .35rem; padding: .55rem .65rem; border: 1px solid var(--llm-border-color); border-radius: 6px; background: var(--llm-bg-secondary); font-size: .82rem; color: var(--llm-text-secondary); }
+.room__help-box[hidden] { display: none; }
+.room__help-box p { margin: 0; }
+.room__help-box strong { color: var(--llm-text-primary); }
+.room__presets { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+.room__presets > span { font-size: .88rem; color: var(--llm-text-secondary); }
+.room__preset { padding: .35rem .7rem; font-size: .88rem; background: var(--llm-bg-secondary); }
+.room__pills { display: flex; flex-wrap: wrap; gap: .35rem; margin-top: .35rem; }
+.room__pill { padding: .25rem .55rem; font-size: .82rem; background: var(--llm-bg-secondary); }
+.room__pill[data-active="true"] { border-color: var(--llm-color-primary); color: var(--llm-color-primary); }
+.room__member { display: grid; gap: .55rem; padding: .75rem; border: 1px solid var(--llm-border-color); border-radius: 8px; margin-bottom: .65rem; background: var(--llm-bg-secondary); }
+.room__member-head { display: flex; align-items: center; justify-content: space-between; gap: .5rem; flex-wrap: wrap; }
+.room__member-title { display: flex; align-items: center; gap: .45rem; }
+.room .room__avatar { width: 2rem; height: 2rem; min-height: 0; padding: 0; border-radius: 50%; display: inline-grid; place-items: center; font-size: 1rem; border-color: var(--room-avatar-color, var(--llm-border-color)); background: color-mix(in srgb, var(--room-avatar-color, #6366f1) 14%, var(--llm-bg-primary)); }
+.room__avatar-picker { display: flex; flex-wrap: wrap; gap: .35rem; padding: .45rem; border: 1px solid var(--llm-border-color); border-radius: 8px; background: var(--llm-bg-primary); }
+.room__avatar-picker[hidden] { display: none; }
+.room .room__avatar-choice { width: 2rem; height: 2rem; min-height: 0; padding: 0; border-radius: 50%; display: inline-grid; place-items: center; font-size: 1rem; background: color-mix(in srgb, var(--room-avatar-color, #6366f1) 12%, var(--llm-bg-primary)); }
+.room .room__avatar-choice[data-active="true"] { border-color: var(--room-avatar-color, var(--llm-color-primary)); box-shadow: 0 0 0 1px var(--room-avatar-color, var(--llm-color-primary)); }
+.room__speaker { display: inline-flex; align-items: center; gap: .35rem; }
+.room__speaker-avatar { width: 1.45rem; height: 1.45rem; border-radius: 50%; display: inline-grid; place-items: center; font-size: .85rem; background: color-mix(in srgb, var(--room-avatar-color, #6366f1) 16%, transparent); }
+.room__profiles { display: grid; gap: .55rem; padding-bottom: .5rem; border-bottom: 1px solid var(--llm-border-color); }
+.room__profiles-bar { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem; }
+.room__profiles-bar > span { font-size: .85rem; color: var(--llm-text-secondary); }
+.room__profiles-chips { display: flex; flex-wrap: wrap; gap: .35rem; flex: 1; }
+.room .room__profile-chip { display: inline-flex; align-items: center; gap: .3rem; padding: .22rem .55rem .22rem .3rem; font-size: .84rem; border-radius: 999px; background: var(--llm-bg-secondary); }
+.room__profiles-panel { display: grid; gap: .55rem; padding: .65rem; border: 1px solid var(--llm-border-color); border-radius: 8px; background: var(--llm-bg-primary); }
+.room__profiles-panel[hidden] { display: none; }
+.room__profiles-list { display: grid; gap: .35rem; }
+.room__profiles-item { display: flex; align-items: center; justify-content: space-between; gap: .5rem; flex-wrap: wrap; padding: .35rem .45rem; border-radius: 6px; background: var(--llm-bg-secondary); font-size: .86rem; }
+.room__member-badge { font-size: .82rem; font-weight: 600; color: var(--llm-text-secondary); }
+.room__member-tools { display: flex; flex-wrap: wrap; gap: .35rem; }
+.room__member-tools button { padding: .25rem .5rem; font-size: .82rem; }
+.room__member-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); gap: .55rem; }
+.room__hint, .room__warn { margin: 0; font-size: .84rem; color: var(--llm-text-secondary); }
+.room__warn { color: var(--llm-color-warning, #a66300); }
+.room__error { color: var(--llm-color-error, #b43737); font-size: .88rem; }
 .room__error:empty { margin: 0; }
 @media (max-width: 700px) {
-    .room__grid { grid-template-columns: minmax(0, 1fr); }
+    .room__grid, .room__row { grid-template-columns: minmax(0, 1fr); }
     .room button { min-height: 44px; }
     .room__chat { height: clamp(22rem, 70dvh, 37rem); }
 }

@@ -127,7 +127,7 @@ export class RoomService implements RoomBackend {
             if (this.disposed || controller.signal.aborted) return {reason: 'paused' as const, tokens: 0};
             await this.authorize(turn.projectId);
             const result = await executeTurn(this.services, turn.projectId, room, member, id, controller.signal,
-                receipt => this.recordNative(store, turn, receipt), room.active?.batch?.context, room.active?.references);
+                receipt => this.recordNative(store, turn, receipt), room.active?.batch?.context, room.active?.references, room.active?.synthesizing);
             log.info('room.turn', {operationId: id, stage: member.target.kind, result: result.reason ?? 'success',
                 code: result.code, tokens: result.tokens, durationMs: Date.now() - started});
             return result;
