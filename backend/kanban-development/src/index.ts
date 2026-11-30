@@ -19,3 +19,4 @@ export {recordDeliveryFailure,resolveDeliveryFailures,reportHandoffFailure} from
 export {parseSoftwareExecutionPermissions,softwareExecutionPermission,type SoftwareExecutionPermissions,type ExecutionPermissionVerdict} from './execution-permissions';
 export {workspacePrerequisitesFile,workspacePrerequisites,prerequisiteProbe} from './workspace-prerequisites';
 export {kanbanWorkSkillContribution,kanbanWorkSkillProvider,type KanbanWorkSkillSource} from './skill-contribution';
+export {verifySoftwareBatch} from './batch-acceptance';

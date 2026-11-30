@@ -48,6 +48,9 @@ export class KanbanSidebar {
             actions: [
                 {id: 'execution-settings', label: controlLabel('settings'), iconHTML: TOOLBOX_ICONS.settings, placements: ['toolbar', 'menu'], state: () => ({visible: !!this.controls, enabled: !!this.controls}), run: async context => this.openSettings(this.targetBoard(context.target)?.id)},
                 ...this.executionActions(),
+                {id:'batch-verification',label:t('kanban.batchVerification.title'),iconHTML:ACTION_ICONS.clock,placements:['menu','toolbar'],
+                    state:({target})=>({visible:!!options.service?.batchVerification,enabled:!!this.targetBoard(target)}),
+                    run:async({target})=>{const board=this.targetBoard(target);if(board)await options.navigate('/board/'+encodeURIComponent(board.id)+'/@verification');}},
                 {id: 'create-decision', label: t('kanban.createDecision'), iconHTML: FILE_BROWSER_ICONS.addFile, placements: ['menu'],
                     state: ({target}) => {
                         const board = target && this.targetBoard(target);

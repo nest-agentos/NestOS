@@ -8,21 +8,21 @@ import {requireValue} from './validation';
 type Input=Omit<KanbanItemOperationRequest,'operationId'|'itemId'|'confirmed'|'skip'|'cancel'>;
 interface Saved {digest:string;request:KanbanItemOperationRequest}
 /** The conversation delegates to the same scoped plugin and receipts as the manual UI. */
-export async function coordinationOperations(options:DecisionConversationOptions,conversation:DecisionConversation,message:ChannelRequest,itemId:string) {
+export async function coordinationOperations(options:DecisionConversationOptions,conversation:DecisionConversation,message:ChannelRequest,boardId:string,itemId:string) {
     const started=Date.now(),operationId='coordinate-operation-'+sha256HexSync(JSON.stringify([conversation.id,message.id]));
     const service=options.client();
     const stage=message.method==='coordination.operations.read'?'coordination.operations.read':'coordination.operations.run';
     try {
         requireValue(service.itemOperations,'ECAPABILITY');
-        const value=stage==='coordination.operations.read'?await service.itemOperations(conversation.boardId,itemId):await run(options,conversation,message,itemId,operationId);
-        options.log({operationId,boardId:conversation.boardId,stage,result:'success',durationMs:Date.now()-started});return value;
-    }catch(error){options.log({operationId,boardId:conversation.boardId,stage,result:'failure',code:safeCode(error,'OPERATION_REQUEST_FAILED'),durationMs:Date.now()-started});throw error;}
+        const value=stage==='coordination.operations.read'?await service.itemOperations(boardId,itemId):await run(options,conversation,message,boardId,itemId,operationId);
+        options.log({operationId,boardId:boardId,stage,result:'success',durationMs:Date.now()-started});return value;
+    }catch(error){options.log({operationId,boardId:boardId,stage,result:'failure',code:safeCode(error,'OPERATION_REQUEST_FAILED'),durationMs:Date.now()-started});throw error;}
 }
-async function run(options:DecisionConversationOptions,conversation:DecisionConversation,message:ChannelRequest,itemId:string,operationId:string) {
+async function run(options:DecisionConversationOptions,conversation:DecisionConversation,message:ChannelRequest,boardId:string,itemId:string,operationId:string) {
     const service=options.client();requireValue(service.runItemOperation&&service.itemOperations,'ECAPABILITY');
     const digest=channelDigest(message),key='coordination-operation:'+operationId,saved=await options.journal.get<Saved>(key);
-    if(saved){requireValue(saved.digest===digest,'CHANNEL_REQUEST_CHANGED');return service.runItemOperation(conversation.boardId,saved.request);}
-    const input=operationInput(message.params.request),view=selectView(await service.itemOperations(conversation.boardId,itemId),input);
+    if(saved){requireValue(saved.digest===digest,'CHANNEL_REQUEST_CHANGED');return service.runItemOperation(boardId,saved.request);}
+    const input=operationInput(message.params.request),view=selectView(await service.itemOperations(boardId,itemId),input);
     requireValue(view.revision===input.expectedRevision,'OPERATION_STALE_REFRESH');
     const entry=view.operations.find(row=>(row.runAction??row.id)===input.action);requireValue(entry,'OPERATION_REQUEST_INVALID');
     if(input.reconcile)requireValue(input.reconcile.runId===entry.runId||input.reconcile.runId===entry.recovery?.runId,'OPERATION_SCOPE_MISMATCH');
@@ -32,7 +32,7 @@ async function run(options:DecisionConversationOptions,conversation:DecisionConv
     if(confirmation)await requireUserConfirmation(options,conversation,message,confirmation,'OPERATION_CONFIRMATION_REQUIRED');
     const request={...input,operationId,itemId,...(confirmation?{confirmed:true}:{})};
     const admitted=await options.journal.update<Saved>(key,old=>{requireValue(!old||old.digest===digest,'CHANNEL_REQUEST_CHANGED');return old??{digest,request};});
-    return service.runItemOperation(conversation.boardId,admitted.request);
+    return service.runItemOperation(boardId,admitted.request);
 }
 function operationInput(value:unknown):Input {
     requireValue(value&&typeof value==='object'&&!Array.isArray(value),'OPERATION_REQUEST_INVALID');

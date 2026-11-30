@@ -8,19 +8,21 @@ import {channelDigest,type ChannelRequest} from '../run/channel-protocol';
 import {requireUserConfirmation} from './decision-conversation-confirmation';
 import {coordinationProposal} from './coordination-proposal';
 import {requireValue} from './validation';
-import {coordinationRoots} from './coordination-roots';
+import {authorizeBatchRepair,batchRepairIdentity,settleBatchRepair} from './batch-verification';
+import {coordinationScope} from './coordination-roots';
 import type {DecisionConversationOptions,DecisionConversation} from './decision-conversation-ports';
 interface Proposal {id:string;itemId:string;definition:Definition;digest:string}
-/** All targets are checked against this decision; native user evidence gates every new follow-up. */
+/** All follow-ups are fenced to this decision and require recorded authorization. */
 export async function resolveCoordinationRequest(options:DecisionConversationOptions,conversation:DecisionConversation,request:ChannelRequest) {
-    const board=await options.service.read(conversation.boardId),record=await options.service.record(board.id,conversation.binding.recordId!);
-    const roots=await coordinationRoots(options,conversation,record,board.id),tasks=itemsWithinRoots(board.items,roots),reports=conversationIssueView(await options.journal.get<ConversationIssueState>(conversationIssuesKey(conversation.id)));
+    const source=await options.service.read(conversation.boardId),record=await options.service.record(source.id,conversation.binding.recordId!);
+    const scope=await coordinationScope(options,conversation,record,source.id),board=scope.boardId===source.id?source:await options.service.read(scope.boardId);
+    const tasks=itemsWithinRoots(board.items,scope.roots),reports=conversationIssueView(await options.journal.get<ConversationIssueState>(conversationIssuesKey(conversation.id)));
     if(request.method==='coordination.read')return JSON.parse(JSON.stringify({record,groups:tasks.filter(item=>item.purpose==='planning'||item.planning?.execution==='children').map(item=>({id:item.id,title:item.title,revision:item.revision,projectIds:item.externalRefs?.filter(ref=>ref.system==='nestos-remote-project').map(ref=>ref.id),retryPlanning:item.analysis?.state==='failed'&&!item.owner&&!['completed','cancelled'].includes(item.status)})),
         capabilities:{discover:'kanban.discover',describe:'kanban.describe',invoke:'kanban.invoke'},tasks:tasks.map(item=>({id:item.id,title:item.title,status:item.status,revision:item.revision,parentId:item.planning?.parentId,analysis:item.analysis,blocked:item.blocked,acceptanceResult:item.acceptanceResult,executionCheckWaivers:item.executionCheckWaivers,operationWaivers:item.operationWaivers})),...reports}));
-    if(request.method==='coordination.operations.read')return readOperations(options,conversation,request,tasks);
-    requireValue(!board.lifecycle&&!board.deletedAt&&record.status==='confirmed'&&record.archivedAt===undefined,'DECISION_NOT_ACTIVE');
+    if(request.method==='coordination.operations.read')return readOperations(options,conversation,request,board.id,tasks);
+    requireValue(!source.lifecycle&&!source.deletedAt&&!board.lifecycle&&!board.deletedAt&&record.status==='confirmed'&&record.archivedAt===undefined,'DECISION_NOT_ACTIVE');
     requireValue(!reports.pendingReports.length,'DECISION_SESSION_BLOCKED');
-    if(request.method==='coordination.operations.run')return readOperations(options,conversation,request,tasks);
+    if(request.method==='coordination.operations.run')return readOperations(options,conversation,request,board.id,tasks);
     if(request.method==='coordination.retry-planning'){
         const item=tasks.find(row=>row.id===request.params.itemId);
         requireValue(item&&(item.purpose==='planning'||item.planning?.execution==='children'),'ITEM_NOT_IN_DECISION');
@@ -30,12 +32,15 @@ export async function resolveCoordinationRequest(options:DecisionConversationOpt
         return {itemId:item.id,state:'retry-requested'};
     }
     if(request.method==='coordination.propose-fix')return propose(options,conversation,request,board,tasks);
-    if(request.method==='coordination.confirm-fix')return confirm(options,conversation,request,board,tasks);
+    if(request.method==='coordination.confirm-fix'){
+        requireValue(request.params.verificationId===undefined||!source.executionControl?.paused,'BATCH_VERIFICATION_REPAIR_UNAVAILABLE');
+        return confirm(options,conversation,request,board,tasks);
+    }
     throw Object.assign(new Error('Unsupported coordination request'),{code:'COORDINATION_REQUEST_UNSUPPORTED'});
 }
-async function readOperations(options:DecisionConversationOptions,conversation:DecisionConversation,request:ChannelRequest,tasks:import('@nestos/kanban/contracts').KanbanItem[]) {
+async function readOperations(options:DecisionConversationOptions,conversation:DecisionConversation,request:ChannelRequest,boardId:string,tasks:import('@nestos/kanban/contracts').KanbanItem[]) {
     const item=tasks.find(row=>row.id===request.params.itemId);requireValue(item?.planning?.execution==='children','ITEM_NOT_IN_DECISION');
-    return coordinationOperations(options,conversation,request,item.id);
+    return coordinationOperations(options,conversation,request,boardId,item.id);
 }
 async function propose(options:DecisionConversationOptions,conversation:DecisionConversation,request:ChannelRequest,board:KanbanBoard,tasks:import('@nestos/kanban/contracts').KanbanItem[]){
     const item=tasks.find(row=>row.id===request.params.itemId);
@@ -54,8 +59,17 @@ async function confirm(options:DecisionConversationOptions,conversation:Decision
     const item=tasks.find(item=>item.id===proposal.itemId);requireValue(item,'ITEM_NOT_IN_DECISION');
     const projects=item.externalRefs?.filter(ref=>ref.system==='nestos-remote-project')??[];
     requireValue(proposal.definition.children?.every(child=>JSON.stringify(child.externalRefs?.filter(ref=>ref.system==='nestos-remote-project'))===JSON.stringify(projects)),'FIX_PROJECT_CHANGED');
-    if(!await options.journal.get('coordination-confirmation:'+proposal.id)){await requireUserConfirmation(options,conversation,request,(await conversationPolicy(options.fs)).confirmFix,'FIX_USER_CONFIRMATION_REQUIRED');await options.journal.update('coordination-confirmation:'+proposal.id,()=>({requestId:request.id,digest:proposal.digest}));}
+    const verificationId=request.params.verificationId;
+    if(verificationId!==undefined){
+        requireValue(!board.executionControl?.paused&&typeof verificationId==='string'&&projects.length===1&&proposal.definition.children?.length===1
+            &&!proposal.definition.repair&&conversation.binding.retainedPlanning,'BATCH_VERIFICATION_REPAIR_UNAVAILABLE');
+        await authorizeBatchRepair(options.journal,{...batchRepairIdentity(verificationId),boardId:conversation.boardId,taskBoardId:board.id,recordId:conversation.binding.recordId!,itemId:item.id,projectId:projects[0].id,proposalId:proposal.id});
+    }else if(!await options.journal.get('coordination-confirmation:'+proposal.id)){
+        await requireUserConfirmation(options,conversation,request,(await conversationPolicy(options.fs)).confirmFix,'FIX_USER_CONFIRMATION_REQUIRED');
+        await options.journal.update('coordination-confirmation:'+proposal.id,()=>({requestId:request.id,digest:proposal.digest}));
+    }
     const definition=proposal.definition,plan={schema:'kanban.plan/1' as const,id:proposal.id,revision:1,sealed:true,mode:'append' as const,rootItemId:proposal.itemId,items:definition.children!};
     await commitCollaboration(options.service,options.journal,{id:proposal.id,boardId:board.id,itemId:proposal.itemId,commandKey:'coordination-confirm:'+proposal.id,children:definition.children,repairItemId:definition.repair?.itemId,repairAfterCommit:true,command:definition.repair?{type:'insert-repair-dependency',itemId:definition.repair.itemId,expectedItemRevision:definition.repair.revision,plan}:{type:'publish-plan',plan}});
+    if(typeof verificationId==='string')await settleBatchRepair(options.journal,batchRepairIdentity(verificationId).id,proposal.id);
     return {state:'accepted',itemIds:plan.items.map(item=>item.id)};
 }

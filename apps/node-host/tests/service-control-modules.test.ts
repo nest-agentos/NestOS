@@ -5,6 +5,74 @@ import path from 'node:path';
 import {serviceControlModules} from '../src/runtime/service-control-modules';
 import {ServiceDiagnosticGrants} from '../src/runtime/service-diagnostic-grants';
 afterEach(()=>vi.unstubAllEnvs());
+
+it('runs the registered project verifier with its bound release and cancellation signal',async({onTestFinished})=>{
+ const directory=await mkdtemp(path.join(tmpdir(),'batch-verifier-')),module=path.join(directory,'verifier.mjs');
+ onTestFinished(()=>rm(directory,{recursive:true,force:true}));
+ await writeFile(module,`export const verificationSuite=()=>({cases:[{id:'check',kind:'decision'}]});
+ export async function verifyBatch(request,{signal}) {
+   signal.throwIfAborted();
+   return request.checks.map(check=>({id:check.id,outcome:'passed',evidence:request.serviceId+'@'+request.version}));
+ }`);
+ const project={serverId:'node',serverProjectId:'repo',principalId:'owner',alias:'prj',root:'/source'};
+ vi.stubEnv('NESTOS_SERVICE_PROJECTS',JSON.stringify([{serviceId:'web',verificationModule:module,...project}]));
+ const primary={describe:async()=>({id:'web',version:'v2'}),submit:vi.fn(),inspect:vi.fn()},control=serviceControlModules(primary)!;
+ const target={operationId:'batch',serviceId:'web',version:'v2',sourceCommit:'a'.repeat(40),project};
+ const cancel=new AbortController();
+ await expect(control.batchVerificationAvailable!('web',project)).resolves.toBe(true);
+ const suite=await control.verificationSuite!(target,{signal:cancel.signal});
+ expect(suite).toMatchObject({cases:[{id:'check',kind:'decision'}],revision:expect.stringMatching(/^[a-f0-9]{64}$/)});
+ const request={...target,suiteRevision:suite?.revision,checks:[{id:'check',instructions:'fixture'}]};
+ await expect(control.verifyBatch!(request,{signal:cancel.signal})).resolves.toEqual([{id:'check',outcome:'passed',evidence:'web@v2'}]);
+ await expect(control.verifyBatch!({...request,project:{...project,alias:'other'}},{signal:cancel.signal})).rejects.toMatchObject({code:'SERVICE_PROJECT_UNAUTHORIZED'});
+ await writeFile(module,'export const verifyBatch=()=>[];');
+ await expect(control.verifyBatch!(request,{signal:cancel.signal})).rejects.toMatchObject({code:'BATCH_VERIFICATION_SUITE_CHANGED'});
+ cancel.abort();
+ await expect(control.verifyBatch!(request,{signal:cancel.signal})).rejects.toMatchObject({name:'AbortError'});
+ expect(primary.submit).not.toHaveBeenCalled();
+});
+
+it('blocks reads outside the verifier mount and clears the host environment',async({onTestFinished})=>{
+ const directory=await mkdtemp(path.join(tmpdir(),'batch-verifier-sandbox-')),module=path.join(directory,'verifier.mjs');
+ onTestFinished(()=>rm(directory,{recursive:true,force:true}));
+ const privateFile=path.join(directory,'private.txt');await writeFile(privateFile,'host data');
+ const project={serverId:'node',serverProjectId:'repo',principalId:'owner',alias:'prj',root:'/source'};
+ vi.stubEnv('NESTOS_SERVICE_PROJECTS',JSON.stringify([{serviceId:'web',verificationModule:module,...project}]));
+ vi.stubEnv('VERIFICATION_HOST_ONLY','secret');
+ await writeFile(module,`import {readFile} from 'node:fs/promises';
+ export async function verificationSuite(){
+   if(process.env.VERIFICATION_HOST_ONLY)throw new Error('inherited host environment');
+   await readFile(${JSON.stringify(privateFile)},'utf8');return {cases:[]};
+ }`);
+ const control=serviceControlModules({describe:async()=>({id:'web',version:'v2'}),submit:vi.fn(),inspect:vi.fn()})!;
+ await expect(control.verificationSuite!({operationId:'sandbox-denied',serviceId:'web',version:'v2',sourceCommit:'a'.repeat(40),project},
+  {signal:new AbortController().signal})).rejects.toMatchObject({code:'BATCH_VERIFICATION_PERMISSION_DENIED'});
+});
+
+it('runs only requested declarative checks and preserves a separate permission error',async({onTestFinished})=>{
+ const directory=await mkdtemp(path.join(tmpdir(),'batch-declared-')),module=path.join(directory,'verifier.mjs');
+ onTestFinished(()=>rm(directory,{recursive:true,force:true}));
+ await writeFile(module,`import {networkInterfaces} from 'node:os';
+ import {readFile} from 'node:fs/promises';
+ export const verificationCases=[
+   {id:'ok',kind:'decision',run:async()=>({outcome:'passed',evidence:Object.keys(networkInterfaces()).every(key=>key==='lo')?'isolated':'exposed'})},
+   {id:'restricted',kind:'decision',run:async()=>readFile('/not-mounted/private','utf8')},
+   {id:'not-requested',kind:'decision',run:async()=>{throw new Error('unselected')}},
+ ];`);
+ const project={serverId:'node',serverProjectId:'repo',principalId:'owner',alias:'prj',root:'/source'};
+ vi.stubEnv('NESTOS_SERVICE_PROJECTS',JSON.stringify([{serviceId:'web',verificationModule:module,...project}]));
+ const control=serviceControlModules({describe:async()=>({id:'web',version:'v2'}),submit:vi.fn(),inspect:vi.fn()})!;
+ const target={operationId:'declarative',serviceId:'web',version:'v2',sourceCommit:'a'.repeat(40),project};
+ const context={signal:new AbortController().signal};
+ const suite=await control.verificationSuite!(target,context);
+ expect(suite?.cases.map(row=>row.id)).toEqual(['ok','restricted','not-requested']);
+ const checks=['ok','restricted'].map(id=>({id,instructions:''}));
+ await expect(control.verifyBatch!({...target,suiteRevision:suite?.revision,checks},context)).resolves.toEqual([
+  {id:'ok',outcome:'passed',evidence:'isolated'},
+  {id:'restricted',outcome:'manual',code:'BATCH_VERIFICATION_PERMISSION_DENIED',evidence:'BATCH_VERIFICATION_PERMISSION_DENIED'},
+ ]);
+});
+
 it('dispatches only to the explicitly registered target and keeps its private options out of descriptors',async()=>{
  const root=await mkdtemp(path.join(tmpdir(),'service-module-'));
  try{const module=path.join(root,'controller.mjs');await writeFile(module,"export const createServiceControl=async options=>({describe:async()=>({id:options.id,version:'node-version'}),submit:async request=>{if(request.serviceId!==options.id)throw Error('wrong target')},inspect:async()=>({state:'succeeded',version:'node-version'})});");

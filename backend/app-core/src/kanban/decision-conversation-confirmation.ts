@@ -24,10 +24,21 @@ function userText(message:HarnessMessage):HarnessMessage[] {
     return selected.length?[{...message,text:selected.join('\n')}]:[];
 }
 
-export async function requireUserConfirmation(options:DecisionConversationOptions,conversation:DecisionConversation,request:ChannelRequest,text:string,errorCode='DECISION_USER_CONFIRMATION_REQUIRED',basisMessageId?:string):Promise<string> {
+export function decisionRequirement(messages:HarnessMessage[],confirmation:string):HarnessMessage|undefined {
+    return messages.filter(message=>{
+        const text=message.text.trim();
+        return text!==confirmation&&!(text.startsWith(confirmation+' ')&&/^[a-f0-9]{64}$/.test(text.slice(confirmation.length+1)));
+    }).at(-1);
+}
+
+interface DecisionApproval {basisMessageId?:string;proposalDigest:string;previousConfirmationId?:string}
+
+export async function requireUserConfirmation(options:DecisionConversationOptions,conversation:DecisionConversation,request:ChannelRequest,text:string,errorCode='DECISION_USER_CONFIRMATION_REQUIRED',approval?:DecisionApproval):Promise<string> {
     const messages=await readDecisionUserMessages(options,conversation),message=messages.at(-1);
-    requireValue(message?.text.trim()===text,errorCode);
-    if(basisMessageId)requireValue(messages.slice(0,-1).filter(row=>row.text.trim()!==text).at(-1)?.id===basisMessageId,'DECISION_PROPOSAL_CHANGED');
+    const versioned=!!approval&&message?.text.trim()===text+' '+approval.proposalDigest;
+    requireValue(message&&(versioned||message.text.trim()===text)&&message.id!==approval?.previousConfirmationId,errorCode);
+    if(approval?.basisMessageId&&!versioned)
+        requireValue(decisionRequirement(messages.slice(0,-1),text)?.id===approval.basisMessageId,'DECISION_CONFIRMATION_CONTEXT_CHANGED');
     const key='decision-confirmation:'+conversation.id+':'+message.id;
     await options.journal.update<{requestId:string}>(key,old=>{requireValue(!old||old.requestId===request.id,'DECISION_CONFIRMATION_ALREADY_USED');return old??{requestId:request.id};});
     return message.id;

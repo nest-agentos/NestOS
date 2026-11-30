@@ -40,5 +40,9 @@ it('creates the discussion channel on the explicit primary with only its selecte
   projectHarness.mockRejectedValueOnce(Object.assign(Error('Authorization changed'),{code:'ECONFLICT'}));
   await expect(port.prepare('conflict','board',resources,resources[1])).rejects.toMatchObject({code:'DECISION_AUTHORIZATION_CHANGED'});
   expect(options.log).toHaveBeenCalledWith(expect.objectContaining({stage:'decision.harness.open',code:'DECISION_AUTHORIZATION_CHANGED'}));
+  projectHarness.mockRejectedValueOnce(new TypeError('fetch failed',{cause:{code:'ECONNREFUSED'}}));
+  await expect(port.prepare('offline','board',resources,resources[1])).rejects.toMatchObject({code:'DECISION_CELL_CONNECTION_REFUSED',operationId:'offline'});
+  expect(options.log).toHaveBeenCalledWith(expect.objectContaining({stage:'decision.harness.open',code:'DECISION_CELL_CONNECTION_REFUSED',operationId:'offline',result:'failure'}));
+  expect(sessionChannel).toHaveBeenCalledOnce();
  }finally{await manager.dispose();}
 });

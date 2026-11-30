@@ -380,7 +380,7 @@ it('previews and confirms directly and requires another preview after an interve
  const reply=msg('reply-msg','Read the proposal reply','preview-turn'),clarification=msg('clarification','Only the panel list');
  await f.options.journal.update('decision-response:conversation:preview:resumed',()=>true);
  show(...requests,clarification,reply,msg('old-confirm','确认决策'));
- await expect(call('old-confirm','confirm',{proposalDigest:first.proposalDigest})).rejects.toMatchObject({code:'DECISION_PROPOSAL_CHANGED'});
+ await expect(call('old-confirm','confirm',{proposalDigest:first.proposalDigest})).rejects.toMatchObject({code:'DECISION_CONFIRMATION_CONTEXT_CHANGED'});
  expect((await f.service.records('b')).total).toBe(0);
  show(...requests,reply,clarification);
  const second=await call('new-preview','propose',{...input,content:'Only the panel list'}) as any;
@@ -388,6 +388,25 @@ it('previews and confirms directly and requires another preview after an interve
  await expect(call('new-confirm','confirm',{proposalDigest:second.proposalDigest})).resolves.toMatchObject({state:'confirmed'});
  expect(await f.service.record('b','fast')).toMatchObject({content:'Only the panel list'});
  expect(f.runRecord).toHaveBeenCalledOnce();
+});
+
+it('accepts explicit approval of the current preview after intervening messages and requires fresh approval after a new preview',async()=>{
+ const f=await fixture();f.conversation.binding.decisionProtocol=1;
+ const message=(id:string,text:string)=>({id,role:'user',text});
+ const requirement=message('scope','Sort the panel'),question=message('status','Is it still running?');
+ const show=(...messages:ReturnType<typeof message>[])=>f.read.mockResolvedValue({messages});
+ const input={id:'versioned',title:'Sort panel',content:'Sort the decision panel',rationale:'Improve navigation',projectIds:['one']};
+ show(requirement);
+ const first=await f.request('decision.propose',input,'preview-1') as any;
+ const oldApproval=message('old-approval',first.versionedConfirmation);
+ show(requirement,question,oldApproval);
+ const second=await f.request('decision.propose',{...input,content:'Sort only the main panel'},'preview-2') as any;
+ expect(await f.request('decision.read',{})).toMatchObject({proposal:{versionedConfirmation:second.versionedConfirmation}});
+ await expect(f.request('decision.confirm',{proposalDigest:first.proposalDigest})).rejects.toMatchObject({code:'DECISION_PROPOSAL_CHANGED'});
+ await expect(f.request('decision.confirm',{proposalDigest:second.proposalDigest})).rejects.toMatchObject({code:'DECISION_USER_CONFIRMATION_REQUIRED'});
+ show(requirement,question,oldApproval,message('status-2','How is the connection?'),message('approval',second.versionedConfirmation));
+ await expect(f.request('decision.confirm',{proposalDigest:second.proposalDigest})).resolves.toMatchObject({state:'confirmed'});
+ expect(await f.service.record('b','versioned')).toMatchObject({content:'Sort only the main panel'});
 });
 
 it('settles normal creation through two durable host replies without any schema or draft lookup',async()=>{

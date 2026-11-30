@@ -24,6 +24,7 @@ import {automationCatalog,automationTarget} from '@nestos/kanban-development';
 import {requireValue} from './validation';
 import {withContinuedWork,type ContinueWorkOptions} from './continued-work';
 export interface PersonalKanbanAutomationOptions extends TaskControlPorts {
+    batchVerification?(client:()=>import('@nestos/kanban/contracts').KanbanClient): ReturnType<typeof import('../presets/kanban-batch-verification').developmentBatchVerification>|undefined;
     operationPlugins?:import('@nestos/kanban/integration').KanbanOperationPlugin[];
     prepareTarget?(input:{board:KanbanBoard;context?:unknown;projectId?:string;dispatch:import('@nestos/kanban/contracts').KanbanDispatch;target:import('@nestos/llm-flow/contracts').TargetRef}):Promise<import('@nestos/llm-flow/contracts').TargetRef>;
     boardSettings?:{models?(projectId:string,profileId:string):Promise<import('@nestos/kanban/contracts').KanbanHarnessModel[]>;catalog(board:KanbanBoard):Promise<import('@nestos/kanban/contracts').KanbanBoardSettingsCatalog>;validate(board:KanbanBoard,settings:Record<string,string>):Promise<void>};

@@ -18,6 +18,24 @@ export interface ProjectDiagnosticAccess {
     readDiagnosticAccess(projectId:string):Promise<ServiceDiagnosticAccess>;
     saveDiagnosticAccess(projectId:string,change:UpdateServiceDiagnosticAccess):Promise<ServiceDiagnosticAccess>;
 }
+export interface RuntimeVerificationRequest {
+    operationId: string; serviceId: string; version: string; sourceCommit: string;
+    project: RuntimeServiceProject;
+    suiteRevision?: string;
+    checks: Array<{id: string; instructions: string}>;
+}
+export interface RuntimeVerificationResult {
+    id: string; outcome: 'passed' | 'failed' | 'retry' | 'manual'; evidence: string;
+    code?: string;
+    /** Stable identifier returned only for an attributed functional regression. */
+    finding?: string;
+}
+export interface RuntimeVerificationSuite {
+    revision?: string;
+    cases: Array<{id:string;kind:'baseline'|'decision'|'manual'}>;
+    /** Optional administrator bindings from frozen check fingerprint to case IDs. */
+    bindings?: Record<string,string[]>;
+}
 export interface ServiceDiagnosticRecord {
     source:ServiceDiagnosticSource;
     time:string;
@@ -32,6 +50,10 @@ export interface ServiceDiagnosticResult {
     sources:Record<ServiceDiagnosticSource,'read'|'unavailable'|'disabled'>;
 }
 export interface RuntimeServiceControl {
+    verificationSuite?(target:Omit<RuntimeVerificationRequest,'checks'>,context:{signal:AbortSignal}):Promise<RuntimeVerificationSuite|undefined>;
+    /** Invoke the registered read-only verifier. Reuse the request identity after a lost receipt. */
+    verifyBatch?(request:RuntimeVerificationRequest,context:{signal:AbortSignal}):Promise<RuntimeVerificationResult[]|undefined>;
+    batchVerificationAvailable?(serviceId:string,project:RuntimeServiceProject):Promise<boolean>;
     diagnosticProjects?():Promise<RuntimeServiceProject[]>;
     describeForProject?(serviceId:string,project:RuntimeServiceProject):Promise<RuntimeServiceDescriptor>;
     readDiagnosticsForProject?(project:RuntimeServiceProject,projectId:string,query:ServiceDiagnosticQuery):Promise<ServiceDiagnosticResult>;

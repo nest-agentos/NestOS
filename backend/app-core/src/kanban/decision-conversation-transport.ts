@@ -100,9 +100,10 @@ async function openHarness(options:DecisionConversationOptions,projectId:string,
     try{return await options.remote.projectHarness(projectId,{requireRegistered:true});}
     catch(error){
         const failure=diagnosticFailure(error);
-        const code=failure.reason==='authorization-changed'?'DECISION_AUTHORIZATION_CHANGED':failure.code==='ECONFLICT'?'DECISION_PROJECT_BINDING_CHANGED':failure.code;
+        const refused=[failure.code,...failure.causeCodes].includes('ECONNREFUSED');
+        const code=refused?'DECISION_CELL_CONNECTION_REFUSED':failure.reason==='authorization-changed'?'DECISION_AUTHORIZATION_CHANGED':failure.code==='ECONFLICT'?'DECISION_PROJECT_BINDING_CHANGED':failure.code;
         options.log({operationId,boardId,stage:role+'.harness.open',result:'failure',code,durationMs:Date.now()-started});
-        if(code!==failure.code)throw Object.assign(new Error(code,{cause:error}),{code});
+        if(code!==failure.code)throw Object.assign(new Error(code,{cause:error}),{code,operationId,outcome:(error as {outcome?:string})?.outcome});
         throw error;
     }
 }

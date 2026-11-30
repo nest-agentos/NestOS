@@ -37,6 +37,7 @@ import {developmentWorkResources, developmentSessionResources} from '../presets/
 import {developmentReviewAdapter} from '../presets/kanban-development-review';
 import {managementOperationScopes} from '../presets/kanban-management-operations';
 import {itemOperationReporter} from '@nestos/kanban-development';
+import {developmentBatchVerification} from '../presets/kanban-batch-verification';
 import {createItemOperations} from '@nestos/kanban-development';
 import {createPublishedOperation as publishedOperation} from '@nestos/llm-session';
 import {KanbanAutomationJournal} from '@nestos/kanban/integration';
@@ -765,7 +766,10 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
         cleanupFns.push(() => developmentMessages.dispose());
         const executionResource=remoteConnections?kanbanSessionResource(projects,nativeSessionResource(kernelCore,projects,remoteConnections)):undefined;
         const deferKanbanInitialScan = policy.workers === 'after-ready';
+        let batchVerification:ReturnType<typeof developmentBatchVerification>|undefined;
+        let batchVerificationClient:()=>import('@nestos/kanban/contracts').KanbanClient;
         const kanban:import('@nestos/kanban').KanbanModuleHandle = await createPersonalKanban(systemFS, events, diagnostics, sessionRepository,createSessionActivityReader(kernelCore), independentCalls ? {
+            batchVerification:client=>{batchVerificationClient=client;return batchVerification;},
             prepareTarget:developmentBindings?kanbanHarnessTarget(developmentBindings):undefined,
             boardSettings:harnessPolicy&&harnessDefaults?{...harnessPolicy,catalog:harnessDefaults.forBoard}:undefined,
             verifyNativeRestartIdle:remoteConnections?nativeRestartIdle(projects):undefined,
@@ -783,6 +787,11 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
                 const review={...developmentBindings,...context,integrationWorkspace:{...developmentBindings,ensureSession:async(id:string,title:string)=>{await sessionRepository.ensureSession(id,title);await prepareChildExecution(id);}},cancelSubmission:submissionControl({contexts:conversationContexts,repository:sessionRepository,kernel:kernelCore,ensureWritable:conversationOptions.ensureWritable}),calls:independentCalls,kernel:kernelCore,runningVersion:options.runningVersion,serviceControl:options.serviceControl,submission:fileSubmission,wake:()=>wakeKanban()};
                 const scopes=managementOperationScopes({...review,basePlan:developmentDeliveryPlan(context.journal,context.service)});
                 const report=itemOperationReporter(context);
+                if(options.serviceControl)batchVerification=developmentBatchVerification({...review,control:options.serviceControl,events,client:()=>batchVerificationClient(),
+                    projectNames:async ids=>{
+                        const visible=new Set(ids);
+                        return new Map((await projects.storedProjectSummaries()).filter(project=>visible.has(project.id)).map(project=>[project.id,project.name]));
+                    }});
                 const published=publishedOperation({calls:independentCalls,kernel:kernelCore,ensureSession:(id,title)=>sessionRepository.ensureSession(id,title),
                     prepareSession:async id=>{await initializeProjects();await prepareChildExecution(id);return recovery.acquireLater(id);}});
                 const archiveTemporary=archiveKanbanSession&&archiveTemporaryReviewSession({journal:context.journal,inspect:published.inspect,
@@ -793,7 +802,7 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
                 submission: sessionSubmission({contexts: conversationContexts, repository: sessionRepository, kernel: kernelCore, ensureWritable: conversationOptions.ensureWritable}),
                 catalog: () => commandBus.execute('session.targets.list'),
                 sessionResource: remoteConnections ? id => nativeSessionResource(kernelCore, projects, developmentBindings!.remote)(id, 'main') : undefined,
-                report:async job=>{await report(job);await scopes.report(job);await archiveTemporary?.(job);},
+                report:async job=>{await report(job);await scopes.report(job);await batchVerification?.observeOperation(job);await archiveTemporary?.(job);},
             });} : undefined,
             archiveSession: archiveKanbanSession,
             relatedSessions: lifecycle ? (boardId, itemId) => lifecycle.sessions(boardId, itemId) : undefined,

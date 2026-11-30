@@ -25,7 +25,7 @@ async function run() {
  await command({type:'report-analysis',itemId:'coord',operationId:'failed',status:{itemId:'coord',state:'failed',code:'GIT_RELATIVE_WORKTREES_UNSUPPORTED'}});
  await command({type:'link-record',recordId:'decision-98',itemId:'coord'});
  await command({type:'request-record-cancellation',recordId:'decision-96'});await command({type:'cancel-record',recordId:'decision-96'});await command({type:'archive-record',recordId:'decision-96'});
- let sessionBlocked=true;const openedSessions:string[]=[];let selectedModules:string[]|undefined;const discussionAt=Date.now();
+ let sessionBlocked=true;const openedSessions:string[]=[];let selectedModules:string[]|undefined,selectedModels:unknown;const discussionAt=Date.now();
  Object.assign(service,{boardSettings:async()=>({fields:['decision','coordination','execution'].map(role=>({name:'harness-'+role,label:role,choices:[{value:'',label:'默认'},{value:'codex',label:'Codex'},{value:'dsh',label:'缺少必要能力',disabled:true}]}))}),openRecordCoordination:async(_board:string,request:any)=>({id:'retained',boardId:'board',recordId:request.recordId,resourceId:'/native/retained',state:'confirmed',createdAt:1}),openTaskCommunication:async()=>({id:'retained',boardId:'board',recordId:'decision-98',resourceId:'/native/retained',state:'confirmed',createdAt:1}),recordConversations:async()=>[
   {id:'linked-discussion',recordId:'decision-98',boardId:'board',state:sessionBlocked?'blocked':'confirmed',createdAt:1,resourceId:'/native/decision-98',sessionId:'original',code:sessionBlocked?'DECISION_SESSION_ERROR_REPORTED':undefined,pendingReports:sessionBlocked?[{id:'error',type:'error'}]:[]},
   {id:'no-session',boardId:'board',state:'error',createdAt:1,code:'ECONFLICT'},
@@ -33,14 +33,26 @@ async function run() {
   {id:'cancelled-draft',boardId:'board',state:'cancelled',createdAt:discussionAt+4,resourceId:'/native/cancelled',sessionId:'cancelled',title:'已取消的草稿',resources:[ref('two')]},
   {id:'session-error',boardId:'board',state:'error',createdAt:discussionAt+3,resourceId:'/native/failed',sessionId:'failed',title:'接续失败的草稿',code:'EIO',resources:[ref('two')]}],
  recordExecutions:async(_board:string,id:string)=>id==='decision-98'?[{id:'run-0',recordId:id,recordRevision:1,boardId:'board',itemIds:['coord'],stage:'planning',state:'blocked',code:'GIT_RELATIVE_WORKTREES_UNSUPPORTED',createdAt:1,updatedAt:2}]:[],recordResources:async()=>['one','two'].map(id=>({reference:ref(id),label:id==='one'?'项目 A':'项目 B',group:'same-cell'})),decisionModules:async()=>[{id:'software-development',version:'1',label:zhCN['kanban.module.softwareDevelopment']}],
- startRecordConversation:async(_board:string,request:{moduleIds?:string[]})=>{selectedModules=request.moduleIds;return {resourceId:'/native/module-choice'};}});
+ decisionHarnessModels:async()=>[{id:'fixture-model',label:'Fixture model',reasoningEfforts:[]}],
+ batchVerification:async()=>({entries:[{id:'verification-one',projectId:projectIds.two,title:'待验收决策',taskBoardId:'board',itemId:'coord',state:'waiting-deployment'}],projectTasks:[{id:'verify-project-fixture',projectId:projectIds.two,projectName:'项目 B',createdAt:discussionAt,lastCheckedAt:discussionAt,pending:1,state:'waiting-deployment'}],batches:[{id:'batch-one',projectId:projectIds.two,version:'release-one',createdAt:discussionAt,items:[{title:'已验收决策',outcome:'passed',evidence:'Checked'}]}],automaticRepair:false}),
+ startRecordConversation:async(_board:string,request:{moduleIds?:string[];harnessModels?:unknown})=>{selectedModules=request.moduleIds;selectedModels=request.harnessModels;return {resourceId:'/native/module-choice'};}});
  let calls:string[]=[];
  const client=new Proxy(service,{get(target,key){const value=Reflect.get(target,key);return typeof value==='function'?async(...args:unknown[])=>{calls.push(String(key));const result=await value.apply(target,args);if(key!=='records')return result;return withRecordAttention({...result,items:result.items.map((record:any)=>record.id==='decision-94'?{...record,progress:{state:'completed',completion:'waived',phase:'completed',lastActivityAt:record.updatedAt,groupIds:['coord'],boardId:'board',itemId:'coord',followUps:[{state:'pending',phase:'cleanup',boardId:'board',itemId:'coord'}]}}:record)},String(args[0]),journal);}:value;}});
  Object.assign(service,{controlRecord:(board:string,request:any):Promise<void>=>dismissRecordAttention(client,journal,board,request)});
- const editor=document.getElementById('editor')!,view=new KanbanWorkbench({service:client,editor,initialResource:'/board/board/@decision',selected(){},openSession:async id=>{openedSessions.push(id);},presentation:{...kanbanPresentation,text:key=>(zhCN as Record<string,string>)['kanban.'+key]??key,icons:{close:'×',more:'…',refreshView:'↻'}}});
+ const editor=document.getElementById('editor')!,view=new KanbanWorkbench({service:client,editor,initialResource:'/board/board/@decision',selected(){},openSession:async id=>{openedSessions.push(id);},presentation:{...kanbanPresentation,text:(key,values)=>((zhCN as Record<string,string>)['kanban.'+key]??key).replace(/\{(\w+)\}/g,(match,name)=>String(values?.[name]??match)),icons:{close:'×',more:'…',refreshView:'↻'}}});
  const metrics:Array<{operation:string;durationMs:number;logicalApiCalls:number;httpRequests:number;methods:string[]}>=[];
  const measure=async(operation:string,action:()=>Promise<unknown>|void,ready:()=>boolean)=>{calls=[];const started=performance.now();try{await action();await wait(ready);}catch(error){throw Error(operation+':'+(error instanceof Error?error.message:'UNKNOWN'));}const row={operation,durationMs:Math.round((performance.now()-started)*100)/100,logicalApiCalls:calls.length,httpRequests:0,methods:[...calls]};metrics.push(row);if(row.durationMs>=5000||row.logicalApiCalls>=30)throw Error('PERFORMANCE_LIMIT:'+operation);};
- await measure('cold.open-decision-list',()=>view.start(),()=>['#all-decisions','#decision-modules'].includes(location.hash)?!!editor.querySelector('.kanban__decision-table')&&!editor.hasAttribute('aria-busy'):visible(editor,'[data-record-resource]'));
+ await measure('cold.open-decision-list',()=>view.start(),()=>['#all-decisions','#decision-modules','#batch-verification'].includes(location.hash)?!!editor.querySelector('.kanban__decision-table')&&!editor.hasAttribute('aria-busy'):visible(editor,'[data-record-resource]'));
+ if(location.hash==='#batch-verification'){
+    await measure('warm.open-batch-verification',()=>view.openResource('/board/board/@verification/batch-one'),
+        ()=>!!editor.querySelector('[data-action=batch-verification-task]')&&!!editor.querySelector('details[open]'));
+    const projectTask=editor.querySelector('[data-verification-project-task=verify-project-fixture]');
+    if(!projectTask?.textContent?.includes('项目 B')||!projectTask.textContent.includes('等待部署')||!projectTask.textContent.includes('1 项待验收'))
+        throw Error('PROJECT_VERIFICATION_TASK_MISSING');
+    if(calls.filter(method=>method==='batchVerification').length!==1||!editor.querySelector('details[open]')?.textContent?.includes('Checked'))throw Error('BATCH_HISTORY_RECEIPT_MISSING');
+    publish({result:'passed',environment:'Google Chrome headless; in-process KanbanClient; no HTTP transport',dataset:{boards:1,decisions:100,pending:1,batches:1,backgroundLoad:'none'},metrics});
+    return;
+ }
  if(location.hash==='#all-decisions'){
     const project=editor.querySelector<HTMLButtonElement>('[data-action=decision-filter-projects]')!;
     const details=project.closest('details')!;
@@ -83,9 +95,24 @@ async function run() {
  const module=editor.querySelector<HTMLInputElement>('[name=decisionModule][value=software-development]')!;
  if(!module?.checked)throw Error('MODULE_DEFAULT_MISSING');
  module.click();
- await measure('warm.create-decision-without-module',()=>editor.querySelector<HTMLButtonElement>('[data-form=decision-conversation] button:not([type])')!.click(),()=>openedSessions.includes('/native/module-choice'));
+ const create='[data-form=decision-conversation] button:not([type])';
+ const modelSettings=editor.querySelector<HTMLDetailsElement>('[data-decision-models]')!;
+ const runMode=editor.querySelector('[data-form=decision-conversation] .kanban__run-mode')!;
+ if(!visible(editor,create)||modelSettings.open||!(runMode.compareDocumentPosition(modelSettings)&Node.DOCUMENT_POSITION_FOLLOWING)||calls.includes('decisionHarnessModels'))throw Error('DEFAULT_DECISION_LAYOUT_WRONG');
+ await measure('warm.expand-session-models',()=>{
+     modelSettings.querySelector('summary')!.click();
+     const harness=editor.querySelector<HTMLSelectElement>('[name=harness-decision]')!;
+     harness.value='codex';harness.dispatchEvent(new Event('change',{bubbles:true}));
+ },()=>!!editor.querySelector('[name=harness-model-decision]'));
+ const createBox=editor.querySelector(create)!.getBoundingClientRect();
+ const hit=document.elementFromPoint(createBox.x+createBox.width/2,createBox.y+createBox.height/2);
+ if(!visible(editor,create)||hit!==editor.querySelector(create))throw Error('CREATE_HIDDEN_WITH_MODELS_EXPANDED');
+ const model=editor.querySelector<HTMLSelectElement>('[name=harness-model-decision]')!;model.value='fixture-model';
+ modelSettings.querySelector('summary')!.click();
+ await measure('warm.create-decision-without-module',()=>editor.querySelector<HTMLButtonElement>(create)!.click(),()=>openedSessions.includes('/native/module-choice'));
  if(JSON.stringify(selectedModules)!==JSON.stringify([]))throw Error('MODULE_SELECTION_NOT_PRESERVED');
-    publish({result:'passed',environment:'Google Chrome headless; in-process KanbanClient; no HTTP transport',dataset:{boards:1,decisions:100,projects:2,modules:1,backgroundLoad:'none'},metrics});
+ if(JSON.stringify(selectedModels)!==JSON.stringify({decision:{modelId:'fixture-model'}}))throw Error('MODEL_SELECTION_NOT_PRESERVED_WHILE_FOLDED');
+    publish({result:'passed',environment:'Google Chrome headless; in-process KanbanClient; no HTTP transport',viewport:{width:innerWidth,height:innerHeight},dataset:{boards:1,decisions:100,projects:2,modules:1,backgroundLoad:'none'},metrics});
     return;
  }
  if(editor.querySelector('[data-context]')?.getAttribute('data-context')!=='decision')throw Error('DECISION_TAB_NOT_FIRST');

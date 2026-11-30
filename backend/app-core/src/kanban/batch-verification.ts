@@ -1,0 +1,546 @@
+import {sha256HexSync, t} from '@nestos/common';
+import type {RuntimeServiceProject,RuntimeVerificationRequest,RuntimeVerificationResult} from '@nestos/app-contracts/services';
+import type {KanbanBatchVerificationEntry,KanbanRecordPage,KanbanService,KanbanTaskProjection,KanbanVerificationBatch} from '@nestos/kanban/contracts';
+import {collaborationCommitted,journalCommand,safeCode,type KanbanAutomationJournal} from '@nestos/kanban/integration';
+import {requireValue} from './validation';
+import {ensureProjectTask,groupProjectVerification,projectVerificationChecked,projectVerificationOrder,projectVerificationTasks} from './batch-verification-project-tasks';
+
+export interface BatchVerificationWork extends KanbanBatchVerificationEntry {
+    instructions:string; serviceId?:string; project?:RuntimeServiceProject; mergedAt:number;
+    finding?:string; retryAt?:number; repairProposal?:string; repairCounts?:Record<string,number>;
+    recheckable?:boolean;
+}
+export interface BatchVerificationTarget {serviceId:string;version:string;sourceCommit:string;project:RuntimeServiceProject}
+interface FrozenBatch extends KanbanVerificationBatch {work:BatchVerificationWork[];project:RuntimeServiceProject}
+interface BoardIndex {open?:string;history:string[];entries:string[];comments?:string[];autoRepair?:boolean;projects?:string[];projectChecks?:Record<string,number>}
+interface Options {
+    service:KanbanService; journal:KanbanAutomationJournal; wake():void;
+    target(work:BatchVerificationWork):Promise<BatchVerificationTarget|undefined>;
+    previewTarget?():Options['target'];
+    verify(request:RuntimeVerificationRequest,signal:AbortSignal):Promise<RuntimeVerificationResult[]|undefined>;
+    attemptTimeoutMs?:number;
+    scheduleIntervalMs?:number;
+    backfill?(board:string):Promise<void>;
+    projectNames?(projects:string[]):Promise<ReadonlyMap<string,string>>;
+    recoverHistory?():Promise<void>;
+    signal(work:BatchVerificationWork,operationId:string):Promise<string|undefined>;
+    escalate(work:BatchVerificationWork,operationId:string):Promise<void>;
+}
+
+const key=(board:string)=>'verification-board:'+board;
+const entryKey=(id:string)=>'verification-entry:'+id;
+const batchKey=(id:string)=>'verification-batch:'+id;
+const slotKey=(board:string,id:string)=>'verification-record:'+JSON.stringify([board,id]);
+const taskKey=(board:string,id:string)=>'verification-task:'+JSON.stringify([board,id]);
+const boardsKey='verification-boards';
+const releaseKey='verification-release';
+const empty=():BoardIndex=>({entries:[],history:[]});
+const terminal=new Set(['passed','superseded']);
+export const batchRepairLimit=5;
+const batchSize=12;
+const probeLimit=batchSize*2;
+const retryDelay=5*60_000;
+const scheduleInterval=15*60_000;
+const digest=(value:unknown)=>sha256HexSync(JSON.stringify(value));
+const checkId=(work:BatchVerificationWork)=>digest(work.instructions);
+const append=(items:string[]|undefined,id:string)=>items?.includes(id)?items:[...items??[],id];
+
+type MergeInput=Omit<BatchVerificationWork,'id'|'state'|'updatedAt'>;
+
+export function createBatchVerification(options:Options) {
+    const coordinator=new VerificationCoordinator(options);
+    return {register:(input:MergeInput)=>coordinator.register(input),scan:()=>coordinator.scan(),
+        release:(operationId:string)=>coordinator.release(operationId),quiesce:()=>coordinator.quiesce(),
+        capabilities:{
+            batchVerification:(board:string,before?:string,batchId?:string)=>coordinator.read(board,before,batchId),
+            runBatchVerification:(board:string,id:string)=>coordinator.control(board,id),
+            configureBatchVerification:(board:string,id:string,automaticRepair:boolean)=>coordinator.control(board,id,automaticRepair),
+        },
+        projectRecords:(board:string,page:KanbanRecordPage)=>projectRecords(options.journal,board,page),
+        projectManagementTask:(board:string,item:string,task:KanbanTaskProjection)=>coordinator.projectTask(board,item,task),
+    };
+}
+
+class VerificationCoordinator {
+    private readonly lifecycle=new AbortController();
+    private scanning?:Promise<void>;
+    private nextScheduledAt=0;
+    private wakeRequested=false;
+
+    constructor(private readonly options:Options) {}
+
+    private get journal(){return this.options.journal;}
+    private get stopped(){return this.lifecycle.signal.aborted;}
+
+    async read(board:string,before?:string,batchId?:string) {
+        const definition=await this.options.service.read(board);
+        const index=await this.readIndex(board),start=before?index.history.indexOf(before)+1:0;
+        requireValue(!before||start>0,'CURSOR_STALE');
+        const ids=index.history.slice(start,start+20);
+        requireValue(!batchId||index.history.includes(batchId),'BATCH_VERIFICATION_NOT_FOUND');
+        const projects=index.projects??[];
+        const [batches,pending,names]=await Promise.all([
+            this.journal.getMany<FrozenBatch>([...new Set(batchId?[batchId,...ids]:ids)].map(batchKey)),
+            this.activeEntries(board,index),
+            projects.length?this.readProjectNames(board,projects):undefined,
+        ]);
+        return {entries:pending.map(publicEntry),batches:batches.flatMap(row=>row?[publicBatch(row)]:[]),
+            projectTasks:await projectVerificationTasks(this.journal,projects,pending,index.projectChecks??{},
+                !!(definition.lifecycle||definition.executionControl?.paused),names),
+            automaticRepair:index.autoRepair===true,before:start+ids.length<index.history.length?ids.at(-1):undefined};
+    }
+
+    private async readProjectNames(board:string,projects:string[]):Promise<ReadonlyMap<string,string>|undefined>{
+        const started=Date.now();
+        try{return await this.options.projectNames?.(projects);}
+        catch(error){failure(this.options,board,board,'batch.project.names',error,started);}
+    }
+
+    async register(input:MergeInput):Promise<void>{
+        if(this.stopped)return;
+        const id=digest([input.boardId,input.recordId,input.recordRevision,input.taskBoardId,input.itemId,input.projectId]);
+        let accepted=false;
+        await this.journal.updateMany([
+            ensureProjectTask(input.projectId,Date.now()),
+            {key:entryKey(id),change:value=>{const next=registerMerge(value as BatchVerificationWork|undefined,input,id);accepted=next!==value;return next;}},
+            {key:key(input.boardId),change:value=>{
+                const index=(value as BoardIndex|undefined)??empty();
+                return {...index,entries:accepted?append(index.entries,id):index.entries,projects:append(index.projects,input.projectId)};
+            }},
+            {key:slotKey(input.boardId,input.recordId),change:value=>append(value as string[],id)},
+            {key:taskKey(input.taskBoardId,input.itemId),change:value=>append(value as string[],id)},
+            {key:boardsKey,change:value=>append(value as string[],input.boardId)},
+        ]);
+    }
+
+    async release(operationId:string):Promise<void>{
+        let fresh=false;
+        await this.journal.updateMany([
+            {key:'verification-release-observed:'+operationId,change:old=>{fresh=old===undefined;return true;}},
+            {key:releaseKey,change:old=>fresh?operationId:old},
+        ]);
+        if(fresh)this.requestWake();
+    }
+
+    async quiesce():Promise<void>{
+        this.lifecycle.abort();
+        await this.scanning;
+    }
+
+    scan():Promise<void>{
+        if(this.stopped)return Promise.resolve();
+        if(this.scanning)return this.scanning;
+        const now=Date.now(),scheduled=now>=this.nextScheduledAt;
+        if(!scheduled&&!this.wakeRequested)return Promise.resolve();
+        if(scheduled)this.nextScheduledAt=now+(this.options.scheduleIntervalMs??scheduleInterval);
+        this.wakeRequested=false;
+        this.scanning=this.scanBoards(scheduled).finally(()=>{
+            this.scanning=undefined;
+            if(!this.stopped&&this.wakeRequested)this.options.wake();
+        });
+        return this.scanning;
+    }
+
+    private requestWake():void{
+        this.wakeRequested=true;
+        this.options.wake();
+    }
+
+    async control(board:string,id:string,automaticRepair?:boolean):Promise<void>{
+        await this.authorize(board,id);
+        requireValue(automaticRepair===undefined||typeof automaticRepair==='boolean','INVALID_VERIFICATION');
+        const fingerprint=digest([board,automaticRepair]),receipt='verification-control:'+id;
+        let fresh=false;
+        await this.journal.updateMany([
+            {key:receipt,change:old=>{requireValue(!old||old===fingerprint,'IDEMPOTENCY_CONFLICT');fresh=old===undefined;return fingerprint;}},
+            automaticRepair===undefined
+                ?{key:'verification-wake:'+board,change:old=>fresh?id:old}
+                :{key:key(board),change:old=>fresh?{...((old as BoardIndex|undefined)??empty()),autoRepair:automaticRepair}:old},
+            {key:boardsKey,change:old=>append(old as string[],board)},
+        ]);
+        this.requestWake();
+    }
+
+    async projectTask(board:string,item:string,task:KanbanTaskProjection):Promise<KanbanTaskProjection>{
+        if(task.phase!=='completed')return task;
+        const state=projectState(latestWork(await this.entries(await this.journal.get<string[]>(taskKey(board,item))??[])));
+        if(!state)return task;
+        return state==='needs-action'?{...task,phase:'error',reason:'BATCH_VERIFICATION_NEEDS_ACTION'}
+            :{...task,phase:'waiting-verification',reason:undefined};
+    }
+
+    private async readIndex(board:string):Promise<BoardIndex>{return await this.journal.get<BoardIndex>(key(board))??empty();}
+    private async entries(ids:string[]):Promise<BatchVerificationWork[]>{
+        const rows=await this.journal.getMany<BatchVerificationWork>(ids.map(entryKey));
+        return rows.filter((row):row is BatchVerificationWork=>!!row);
+    }
+
+    private async activeEntries(board:string,index:BoardIndex):Promise<BatchVerificationWork[]>{
+        const active=await this.entries(index.entries);
+        const slots=await this.journal.getMany<string[]>([...new Set(active.map(row=>slotKey(board,row.recordId)))]);
+        const ids=new Set(index.entries),prior=[...new Set(slots.flatMap(slot=>slot??[]))].filter(id=>!ids.has(id));
+        const historical=await this.entries(prior);
+        return latestWork([...active,...historical]).filter(row=>ids.has(row.id)&&!terminal.has(row.state));
+    }
+
+    private async scanBoards(scheduled:boolean):Promise<void>{
+        if(scheduled){
+            const started=Date.now();
+            try{await this.options.recoverHistory?.();}
+            catch(error){failure(this.options,'','verification-history','batch.history',error,started);}
+        }
+        for(const board of await this.journal.get<string[]>(boardsKey)??[]){
+            if(this.stopped)return;
+            const started=Date.now();
+            try{await this.scanBoard(board,scheduled);}
+            catch(error){failure(this.options,board,board,'batch.scan',error,started);}
+        }
+    }
+
+    private async scanBoard(board:string,scheduled:boolean):Promise<void>{
+        const definition=await this.options.service.read(board);
+        if(definition.lifecycle||definition.executionControl?.paused)return;
+        const manualKey='verification-wake-seen:'+board,releaseSeenKey='verification-release-seen:'+board;
+        const [manual,previous,release,seenRelease]=await this.journal.getMany<string>(
+            ['verification-wake:'+board,manualKey,releaseKey,releaseSeenKey]);
+        const requested=manual!==previous?manual:undefined,published=release!==seenRelease?release:undefined;
+        if(requested)await this.options.backfill?.(board);
+        if(scheduled||requested||published)await this.select(board,requested??published,!!requested);
+        if(this.stopped)return;
+        if(requested)await this.journal.update(manualKey,()=>requested);
+        if(published)await this.journal.update(releaseSeenKey,()=>published);
+        await drainComments(this.options,board);
+        await this.followUp(board);
+    }
+
+    private async select(board:string,trigger?:string,manual=false):Promise<void>{
+        const index=await this.readIndex(board),existing=index.open&&await this.journal.get<FrozenBatch>(batchKey(index.open));
+        const entries=await this.activeEntries(board,index),projects=groupProjectVerification(entries);
+        await this.recoverProjectTasks(board,projects.keys(),index.projects??[]);
+        if(existing){await this.execute(board,existing);return;}
+        const now=Date.now(),work=entries.filter(row=>runnable(row,now,!!trigger,manual));
+        const {selected,checked}=await chooseProject(this.options,work,index.projectChecks??{});
+        if(checked.length)await this.journal.update<BoardIndex>(key(board),old=>({
+            ...(old??empty()),projectChecks:{...old?.projectChecks,...projectVerificationChecked(checked,now)},
+        }));
+        if(!selected||this.stopped)return;
+        const batch=await freeze(this.options,board,selected.target,selected.work,now,trigger,manual);
+        if(batch)await this.execute(board,batch);
+    }
+
+    private async recoverProjectTasks(board:string,projects:Iterable<string>,indexed:string[]):Promise<void>{
+        const known=new Set(indexed),missing=[...projects].filter(projectId=>!known.has(projectId));
+        for(let start=0;start<missing.length;start+=100){
+            const group=missing.slice(start,start+100),now=Date.now();
+            await this.journal.updateMany([
+                ...group.map(projectId=>ensureProjectTask(projectId,now)),
+                {key:key(board),change:old=>{
+                    const index=(old as BoardIndex|undefined)??empty();
+                    return {...index,projects:[...new Set([...index.projects??[],...group])]};
+                }},
+            ]);
+        }
+    }
+
+    private async execute(board:string,batch:FrozenBatch):Promise<void>{
+        if(batch.completedAt||this.stopped)return;
+        const checks=batch.work.map(row=>({id:checkId(row),instructions:row.instructions}));
+        const request:RuntimeVerificationRequest={operationId:batch.id,serviceId:batch.serviceId,version:batch.version,
+            sourceCommit:batch.sourceCommit,project:batch.project,checks:[...new Map(checks.map(check=>[check.id,check])).values()]};
+        const result=await verifyFrozen(this.options,batch,request,this.lifecycle.signal);
+        if(!this.stopped)await finish(this.options,board,batch,result);
+    }
+
+    private async followUp(board:string):Promise<void>{
+        const index=await this.readIndex(board);
+        let sent=0;
+        for(const row of (await this.activeEntries(board,index)).filter(row=>row.state==='failed'||row.state==='manual')){
+            if(this.stopped||sent>=batchSize)return;
+            if(await publishFinding(this.options,row,index.autoRepair===true))sent++;
+        }
+    }
+
+    private async authorize(board:string,id:string):Promise<void>{
+        requireValue(typeof id==='string'&&/^[\w-]{1,128}$/.test(id),'INVALID_OPERATION_ID');
+        const service=this.options.service,[definition,actor]=await Promise.all([service.read(board),service.currentPrincipal()]);
+        requireValue(actor.kind==='human'&&definition.members?.some(row=>row.kind==='human'&&row.id===actor.id&&row.roles?.includes('coordinator')),'COORDINATOR_REQUIRED');
+        requireValue(!definition.lifecycle&&!this.stopped,'BOARD_STOPPING');
+    }
+}
+
+function registerMerge(old:BatchVerificationWork|undefined,input:MergeInput,id:string):BatchVerificationWork {
+    if(old&&(old.mergedAt>input.mergedAt||old.mergeOperationId===input.mergeOperationId))return old;
+    return {...input,id,state:'waiting-deployment',updatedAt:input.mergedAt,repairAttempts:old?.repairAttempts,finding:old?.finding,
+        repairCounts:old?.repairCounts};
+}
+
+function runnable(row:BatchVerificationWork,now:number,forced:boolean,manual:boolean):boolean {
+    if(row.state==='manual')return manual&&row.recheckable===true;
+    return ['waiting-deployment','waiting-verification','retry'].includes(row.state)&&(forced||!row.retryAt||row.retryAt<=now);
+}
+
+async function choose(options:Options,work:BatchVerificationWork[]) {
+    const eligible:Array<{row:BatchVerificationWork;target:BatchVerificationTarget}>=[];
+    const resolveTarget=options.previewTarget?.()??options.target;
+    for(const row of work){
+        const started=Date.now();
+        try{
+            const target=await resolveTarget(row);
+            if(target){
+                await patch(options,row,{state:'waiting-verification',version:target.version,code:undefined});
+                eligible.push({row,target});
+            }
+            else await patch(options,row,{state:'waiting-deployment',code:'BATCH_VERIFICATION_VERSION_NOT_DEPLOYED',retryAt:started+retryDelay});
+        }catch(error){
+            const code=safeCode(error,'BATCH_VERIFICATION_TARGET_UNKNOWN');
+            const blocked=needsAuthorization(code);
+            await patch(options,row,{state:code==='BATCH_VERIFICATION_SUPERSEDED'?'superseded':blocked?'manual':'retry',
+                recheckable:blocked,code,retryAt:blocked?undefined:started+retryDelay});
+            failure(options,row.boardId,row.id,'batch.target',error,started);
+        }
+    }
+    const first=eligible[0];if(!first)return;
+    return {target:first.target,work:eligible.filter(row=>sameTarget(first.target,row.target))
+        .slice(0,batchSize).map(row=>row.row)};
+}
+
+async function chooseProject(options:Options,work:BatchVerificationWork[],checks:Record<string,number>){
+    const groups=groupProjectVerification(work),checked:string[]=[];
+    let remaining=probeLimit;
+    for(const project of projectVerificationOrder(groups.keys(),checks)){
+        if(!remaining)break;
+        const rows=groups.get(project)!.slice(0,remaining);
+        remaining-=rows.length;checked.push(project);
+        const selected=await choose(options,rows);
+        if(selected)return {selected,checked};
+    }
+    return {selected:undefined,checked};
+}
+
+const sameTarget=(left:BatchVerificationTarget,right:BatchVerificationTarget)=>left.serviceId===right.serviceId&&left.version===right.version
+    &&left.sourceCommit===right.sourceCommit&&digest(left.project)===digest(right.project);
+
+async function freeze(options:Options,board:string,target:BatchVerificationTarget,work:BatchVerificationWork[],at:number,trigger:string|undefined,manual:boolean):Promise<FrozenBatch|undefined> {
+    const id='verify-'+digest([board,target,work.map(row=>[row.id,row.mergeOperationId]),at,trigger]);
+    const batch={...target,id,projectId:work[0].projectId,createdAt:at,work,items:work.map(row=>({id:row.id,title:row.title}))};
+    try {
+        await options.journal.updateMany([
+            {key:key(board),change:value=>{const index=value as BoardIndex;requireValue(!index.open,'BATCH_VERIFICATION_BUSY');return {...index,open:id,history:[id,...index.history]};}},
+            {key:batchKey(id),change:old=>old??batch},
+            ...work.map(row=>({key:entryKey(row.id),change:(value:unknown)=>{const current=value as BatchVerificationWork;
+                requireValue(current.mergeOperationId===row.mergeOperationId&&runnable(current,at,!!trigger,manual),'BATCH_VERIFICATION_STALE');
+                return {...current,state:'verifying',batchId:id,version:target.version,updatedAt:at};}})),
+        ]);
+        return batch;
+    }catch(error){if(!['BATCH_VERIFICATION_BUSY','BATCH_VERIFICATION_STALE'].includes(safeCode(error,'')))throw error;}
+}
+
+async function verifyFrozen(options:Options,batch:FrozenBatch,request:RuntimeVerificationRequest,stopping:AbortSignal) {
+    const started=Date.now();
+    const deadline=AbortSignal.timeout(options.attemptTimeoutMs??90_000),signal=AbortSignal.any([deadline,stopping]);
+    try{
+        return {results:await withVerificationDeadline(signal,async()=>{
+            await recheckTarget(options,batch);
+            signal.throwIfAborted();
+            const results=await options.verify(request,signal);
+            requireValue(results,'BATCH_VERIFICATION_RUNNER_UNAVAILABLE');
+            signal.throwIfAborted();
+            await recheckTarget(options,batch);
+            return validatedResults(request,results);
+        })};
+    }catch(error){
+        if(stopping.aborted)return {};
+        failure(options,batch.work[0].boardId,batch.id,'batch.run',error,started);
+        return {code:safeCode(error,'BATCH_VERIFICATION_RUN_FAILED')};}
+}
+
+async function recheckTarget(options:Options,batch:FrozenBatch):Promise<void> {
+    const target=await options.target(batch.work[0]);
+    requireValue(target&&sameTarget(batch,target),'BATCH_VERIFICATION_VERSION_CHANGED');
+}
+
+async function withVerificationDeadline<T>(signal:AbortSignal,run:()=>Promise<T>):Promise<T> {
+    let abort:()=>void;
+    const interrupted=new Promise<never>((_resolve,reject)=>{
+        abort=()=>{try{requireValue(false,'BATCH_VERIFICATION_TIMED_OUT');}catch(error){reject(error);}};
+        signal.addEventListener('abort',abort,{once:true});
+        if(signal.aborted)abort();
+    });
+    try{return await Promise.race(signal.aborted?[interrupted]:[interrupted,run()]);}
+    finally{signal.removeEventListener('abort',abort!);}
+}
+
+function validatedResults(request:RuntimeVerificationRequest,results:RuntimeVerificationResult[]){
+    const ids=new Set(request.checks.map(check=>check.id));
+    requireValue(Array.isArray(results)&&results.length<=ids.size&&results.every(row=>row&&ids.delete(row.id)
+        &&['passed','failed','retry','manual'].includes(row.outcome)&&typeof row.evidence==='string'&&row.evidence.trim().length&&row.evidence.length<=4000
+        &&(row.code===undefined||row.outcome!=='passed'&&typeof row.code==='string'&&/^[A-Z][A-Z0-9_]{0,79}$/.test(row.code))
+        &&(row.finding===undefined||row.outcome==='failed'&&/^[\w.-]{1,128}$/.test(row.finding))),'BATCH_VERIFICATION_RECEIPT_INVALID');
+    return new Map(results.map(row=>[row.id,row]));
+}
+
+async function finish(options:Options,board:string,batch:FrozenBatch,receipt:{results?:Map<string,RuntimeVerificationResult>;code?:string}) {
+    const completedAt=Date.now(),outcomes=batch.work.map(row=>{
+        const result=receipt.results?.get(checkId(row));
+        const code=result?.outcome==='passed'?undefined:receipt.code??result?.code
+            ??(result?.outcome==='failed'?'BATCH_VERIFICATION_FAILED':'BATCH_VERIFICATION_INCOMPLETE');
+        return {row,result,code,outcome:result?.outcome??(code&&needsAuthorization(code)?'manual' as const:'retry' as const)};
+    });
+    const items=outcomes.map(({row,result,code,outcome})=>({id:row.id,title:row.title,outcome,code,
+        evidence:result?.evidence??(outcome==='manual'?code:undefined)}));
+    const passed=new Set<string>();
+    await options.journal.updateMany([
+        {key:batchKey(batch.id),change:old=>(old as FrozenBatch)?.completedAt?old:{...batch,items,completedAt,code:receipt.code}},
+        ...outcomes.map(({row,result,code,outcome})=>({key:entryKey(row.id),change:(old:unknown)=>{
+            const current=old as BatchVerificationWork;
+            if(current.batchId!==batch.id||current.mergeOperationId!==row.mergeOperationId||current.state!=='verifying')return old;
+            if(outcome==='passed')passed.add(row.id);
+            return settle(current,result,code,outcome,completedAt);
+        }})),
+        {key:key(board),change:old=>{
+            const index=old as BoardIndex;
+            if(index.open!==batch.id)return index;
+            return {...index,open:undefined,entries:index.entries.filter(id=>!passed.has(id)),
+                comments:items.some(item=>item.evidence)?append(index.comments,batch.id):index.comments};
+        }},
+    ]);
+    const nonPassing=items.find(item=>item.outcome!=='passed');
+    options.journal.diagnostic({operationId:batch.id,boardId:board,stage:'batch.settle',result:nonPassing?'failure':'success',
+        code:receipt.code??nonPassing?.code,count:items.length,durationMs:completedAt-batch.createdAt});
+}
+
+function needsAuthorization(code:string):boolean{
+    return ['BATCH_VERIFICATION_PERMISSION_DENIED','BATCH_VERIFICATION_SANDBOX_UNAVAILABLE','SERVICE_PROJECT_UNAUTHORIZED',
+        'SERVICE_PROJECT_SOURCE_CHECKOUT_MISMATCH','TEMP_PROCESS_CLEANUP_UNCONFIRMED','BATCH_VERIFICATION_SUITE_INVALID',
+        'BATCH_VERIFICATION_RUNNER_UNAVAILABLE','BATCH_VERIFICATION_TARGET_UNCONFIGURED','FORBIDDEN','EACCES','EPERM'].includes(code);
+}
+
+async function drainComments(options:Options,board:string):Promise<void>{
+    const index=await options.journal.get<BoardIndex>(key(board));
+    for(const id of (index?.comments??[]).slice(0,4)){
+        const batch=await options.journal.get<FrozenBatch>(batchKey(id));
+        const started=Date.now();
+        try{
+            requireValue(batch?.completedAt,'BATCH_VERIFICATION_RECEIPT_INVALID');
+            for(const item of batch.items)if(item.evidence&&item.outcome)await publishComment(options,board,batch,item);
+            await options.journal.update<BoardIndex>(key(board),old=>({...old!,comments:old?.comments?.filter(value=>value!==id)}));
+        }catch(error){failure(options,board,id,'batch.comment',error,started);}
+    }
+}
+
+async function publishComment(options:Options,board:string,batch:FrozenBatch,item:FrozenBatch['items'][number]){
+    const row=batch.work.find(entry=>entry.id===item.id);
+    requireValue(row&&item.outcome,'BATCH_VERIFICATION_RECEIPT_INVALID');
+    const route=encodeURIComponent('/board/'+encodeURIComponent(board)+'/@verification/'+batch.id);
+    try{
+        await journalCommand(options.journal,options.service,row.taskBoardId,batch.id+'-result-'+row.id.slice(0,16),{
+            type:'message',itemId:row.itemId,recipientSessionIds:[],message:[t('kanban.batchVerification.title'),
+                batch.version,t(`kanban.batchVerification.state.${item.outcome}` as const),
+                '['+t('kanban.batchVerification.history')+'](#/kanban/'+route+')',item.evidence].join('\n').slice(0,4000)});
+    }catch(error){if(safeCode(error,'')!=='ITEM_NOT_FOUND')throw error;}
+}
+
+function settle(row:BatchVerificationWork,result:RuntimeVerificationResult|undefined,code:string|undefined,outcome:RuntimeVerificationResult['outcome'],at:number) {
+    const finding=outcome==='retry'||outcome==='manual'?row.finding:result?.finding;
+    const attempts=finding?row.repairCounts?.['finding:'+finding]??(finding===row.finding?row.repairAttempts??0:0):0;
+    const exhausted=outcome==='failed'&&attempts>=batchRepairLimit;
+    const state=outcome==='failed'&&(!finding||exhausted)?'manual':outcome;
+    return {...row,state,code:exhausted?'BATCH_VERIFICATION_REPAIR_LIMIT':code,evidence:result?.evidence,updatedAt:at,finding,repairAttempts:attempts,
+        recheckable:outcome==='manual',retryAt:outcome==='retry'?at+retryDelay:undefined};
+}
+
+async function publishFinding(options:Options,row:BatchVerificationWork,enabled:boolean) {
+    if(row.repairProposal&&await collaborationCommitted(options.journal,row.repairProposal,row.taskBoardId,row.itemId)){
+        await settleBatchRepair(options.journal,row.id,row.repairProposal);
+        return true;
+    }
+    if(row.state==='failed'&&enabled){
+        const id=repairSignalId(row);
+        if(await options.journal.get('verification-notified:'+id))return;
+        try{
+            const sessionResource=await options.signal(row,id);
+            if(sessionResource)await patch(options,row,{sessionResource});
+            await options.journal.update('verification-notified:'+id,old=>old??true);
+            return true;
+        }catch(error){
+            await patch(options,row,{state:'manual',code:safeCode(error,'BATCH_VERIFICATION_REPAIR_UNAVAILABLE')});
+            failure(options,row.boardId,id,'batch.repair.notify',error,Date.now());
+        }
+    }
+    const id='verification-attention-'+digest([row.id,row.finding??row.batchId,row.repairAttempts]);
+    if(await options.journal.get('verification-notified:'+id))return;
+    await options.escalate(row,id);
+    await options.journal.update('verification-notified:'+id,old=>old??true);
+    return true;
+}
+
+export const repairSignalId=(row:BatchVerificationWork)=>'verification-repair-'+digest([row.id,row.finding,row.repairAttempts??0]);
+
+async function patch(options:Options,row:BatchVerificationWork,update:Partial<BatchVerificationWork>) {
+    await options.journal.update<BatchVerificationWork>(entryKey(row.id),old=>old?.mergeOperationId===row.mergeOperationId&&old.state===row.state?{...old,...update}:old!);
+}
+
+function publicEntry({instructions:_instructions,project:_project,serviceId:_serviceId,finding:_finding,retryAt:_retry,mergedAt:_mergedAt,repairProposal:_repairProposal,repairCounts:_counts,recheckable:_recheckable,...row}:BatchVerificationWork){return row;}
+function publicBatch({work:_work,project:_project,...row}:FrozenBatch){return row;}
+
+async function projectRecords(journal:KanbanAutomationJournal,board:string,page:KanbanRecordPage):Promise<KanbanRecordPage> {
+    const complete=page.items.filter(row=>row.progress?.state==='completed'),slotIds=await journal.getMany<string[]>(complete.map(row=>slotKey(board,row.id)));
+    const ids=[...new Set(slotIds.flatMap(rows=>rows??[]))];
+    const rows=new Map((await journal.getMany<BatchVerificationWork>(ids.map(entryKey))).flatMap(row=>row?[[row.id,row]]:[]));
+    const projected=new Map(complete.map((row,index)=>[row.id,latestWork((slotIds[index]??[]).flatMap(id=>rows.get(id)??[]))]));
+    return {...page,items:page.items.map(row=>{
+        const work=projected.get(row.id);if(!work?.length||!row.progress)return row;
+        const state=projectState(work);
+        if(!state)return {...row,progress:{...row.progress,runtimeVerified:work.every(item=>item.state==='passed')}};
+        return {...row,progress:{...row.progress,state,sourceDelivered:true,reason:state==='needs-action'?'BATCH_VERIFICATION_NEEDS_ACTION':'BATCH_VERIFICATION_PENDING'}};
+    })};
+}
+
+function latestWork(rows:BatchVerificationWork[]):BatchVerificationWork[]{
+    const byProject=new Map<string,BatchVerificationWork>();
+    for(const row of rows){
+        const id=JSON.stringify([row.recordId,row.taskBoardId,row.itemId,row.projectId]);
+        const previous=byProject.get(id);
+        if(!previous||previous.recordRevision<row.recordRevision
+            ||previous.recordRevision===row.recordRevision&&previous.mergedAt<row.mergedAt)byProject.set(id,row);
+    }
+    return [...byProject.values()];
+}
+
+function projectState(rows:BatchVerificationWork[]):'waiting-verification'|'needs-action'|undefined {
+    if(rows.some(row=>row.state==='manual'||row.state==='failed'))return 'needs-action';
+    if(rows.some(row=>!terminal.has(row.state)))return 'waiting-verification';
+}
+
+function failure({journal}:Options,boardId:string,operationId:string,stage:string,error:unknown,started:number){
+    journal.diagnostic({boardId,operationId,stage,result:'failure',code:safeCode(error,'BATCH_VERIFICATION_FAILED'),durationMs:Date.now()-started});
+}
+
+export function batchRepairIdentity(verificationId:string):{id:string;batchId:string} {
+    const match=/^([a-f0-9]{64})\.(verify-[a-f0-9]{64})$/.exec(verificationId);
+    requireValue(match,'BATCH_VERIFICATION_REPAIR_UNAVAILABLE');
+    return {id:match[1],batchId:match[2]};
+}
+
+export async function authorizeBatchRepair(journal:KanbanAutomationJournal,input:{id:string;batchId:string;boardId:string;taskBoardId:string;recordId:string;itemId:string;projectId:string;proposalId:string}):Promise<void> {
+    await journal.updateMany([{key:key(input.boardId),change:value=>{
+        requireValue((value as BoardIndex|undefined)?.autoRepair,'BATCH_VERIFICATION_REPAIR_DISABLED');return value;
+    }},{key:entryKey(input.id),change:value=>{
+        const row=value as BatchVerificationWork|undefined;
+        requireValue(row&&row.batchId===input.batchId&&row.boardId===input.boardId&&row.taskBoardId===input.taskBoardId
+            &&row.recordId===input.recordId&&row.itemId===input.itemId&&row.projectId===input.projectId&&row.finding,'BATCH_VERIFICATION_REPAIR_UNAVAILABLE');
+        if(row.repairProposal===input.proposalId&&row.state==='repairing')return row;
+        requireValue(row.state==='failed'&&(row.repairAttempts??0)<batchRepairLimit
+            &&(!row.repairProposal||row.repairProposal===input.proposalId),'BATCH_VERIFICATION_REPAIR_UNAVAILABLE');
+        return {...row,repairProposal:input.proposalId};
+    }}]);
+}
+
+export async function settleBatchRepair(journal:KanbanAutomationJournal,id:string,proposalId:string):Promise<void> {
+    await journal.update<BatchVerificationWork>(entryKey(id),row=>{
+        requireValue(row,'BATCH_VERIFICATION_REPAIR_UNAVAILABLE');
+        if(row.repairProposal!==proposalId||row.state!=='failed'||!row.finding)return row;
+        const repairAttempts=(row.repairAttempts??0)+1;
+        return {...row,state:'repairing',repairAttempts,repairCounts:{...row.repairCounts,['finding:'+row.finding]:repairAttempts},updatedAt:Date.now()};
+    });
+}

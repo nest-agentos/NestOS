@@ -1,5 +1,4 @@
-import type {RuntimeServiceControl} from '@nestos/app-contracts/services';
-import type {RuntimeServiceProject} from '@nestos/app-contracts/services';
+import type {RuntimeServiceControl,RuntimeServiceProject,RuntimeVerificationResult,RuntimeVerificationSuite} from '@nestos/app-contracts/services';
 import {open,readFile,realpath} from 'node:fs/promises';
 import {constants,existsSync} from 'node:fs';
 import {homedir} from 'node:os';
@@ -8,6 +7,7 @@ import {pathToFileURL} from 'node:url';
 import {createHash,randomUUID} from 'node:crypto';
 import {projectServiceDiagnostics} from '../logging/project-service-diagnostics';
 import {diagnosticSources,ServiceDiagnosticGrants} from './service-diagnostic-grants';
+import {runVerificationSandbox} from './verification-sandbox';
 /** Only administrator-owned host configuration may load service controller code. */
 export function serviceControlModules(primary:RuntimeServiceControl|undefined,
     grants=new ServiceDiagnosticGrants(path.join(homedir(),'.config/nestos/service-diagnostics'))):RuntimeServiceControl|undefined {
@@ -67,7 +67,23 @@ export function serviceControlModules(primary:RuntimeServiceControl|undefined,
         runningArtifact:async request=>{await authorize(request.serviceId,request.project);return (await select(request.serviceId)).runningArtifact?.(request);},
         preparedArtifact:async request=>{await authorize(request.serviceId,request.project);return (await select(request.serviceId)).preparedArtifact?.(request);},
         submit:async request=>{if(request.project)await authorize(request.serviceId,request.project);await (await select(request.serviceId)).submit(request);},inspect:async request=>(await select(request.serviceId)).inspect(request),
-        provenance:async(version,id)=>(await select(id)).provenance?.(version)};
+        provenance:async(version,id)=>(await select(id)).provenance?.(version),
+        batchVerificationAvailable:async(id,project)=>{
+            const binding=await authorize(id,project);
+            return !!binding.verificationModule;
+        },
+        verificationSuite:async(target,context)=>{
+            const binding=await authorize(target.serviceId,target.project);
+            if(!binding.verificationModule)return;
+            const {value,revision}=await runVerificationSandbox<RuntimeVerificationSuite>({module:binding.verificationModule,socket:binding.verificationSocket,
+                signal:context.signal,operationId:target.operationId},'verificationSuite',target);
+            return value&&{...value,revision};
+        },
+        verifyBatch:async(request,context)=>{
+            const binding=await authorize(request.serviceId,request.project);
+            if(binding.verificationModule)return (await runVerificationSandbox<RuntimeVerificationResult[]>({module:binding.verificationModule,socket:binding.verificationSocket,
+                signal:context.signal,operationId:request.operationId,expectedRevision:request.suiteRevision},'verifyBatch',request)).value;
+        }};
 }
 async function reportSelfSource(serviceId:string,active:string|undefined):Promise<void>{
     const operationId=randomUUID(),started=Date.now();
@@ -81,7 +97,7 @@ async function reportSelfSource(serviceId:string,active:string|undefined):Promis
         result:code==='SERVICE_PROJECT_SOURCE_CHECKOUT_MATCHED'?'success':'failure',code,durationMs:Date.now()-started}));
 }
 const projectFields=['serverId','serverProjectId','principalId','alias','root'] as const;
-type ProjectBinding=RuntimeServiceProject&{serviceId:string;sourceCheckout?:string;diagnostics?:boolean};
+type ProjectBinding=RuntimeServiceProject&{serviceId:string;sourceCheckout?:string;diagnostics?:boolean;verificationModule?:string;verificationSocket?:string};
 async function matchesSourceCheckout(expected:string,active:string|undefined):Promise<boolean>{
     if(!active||!path.isAbsolute(active))return false;
     try{return (await realpath(expected))===(await realpath(active));}catch{return false;}
@@ -102,6 +118,8 @@ function parseProjectBindings(raw:string|undefined):ProjectBinding[]{
     if(!Array.isArray(value)||value.length>128||!value.every(row=>typeof row?.serviceId==='string'
         &&projectFields.every(key=>typeof row[key]==='string'&&row[key].length>0)
         &&(row.diagnostics===undefined||typeof row.diagnostics==='boolean')
+        &&(row.verificationModule===undefined||typeof row.verificationModule==='string'&&path.isAbsolute(row.verificationModule))
+        &&(row.verificationSocket===undefined||typeof row.verificationSocket==='string'&&path.isAbsolute(row.verificationSocket))
         &&(row.sourceCheckout===undefined||typeof row.sourceCheckout==='string'&&path.isAbsolute(row.sourceCheckout))))throw failure('SERVICE_PROJECT_CONFIGURATION_INVALID');
     return value;
 }

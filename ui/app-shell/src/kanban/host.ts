@@ -15,7 +15,7 @@ export const kanbanPresentation: KanbanPresentation = {
     icons: {search: CHAT_ICONS.search, filter: ACTION_ICONS.filter, session: ACTION_ICONS.chat, skip: ACTION_ICONS.markRead, clock: ACTION_ICONS.clock, refreshView: ACTION_ICONS.refreshView, more: CHAT_ICONS.more, close: ACTION_ICONS.close, back: ACTION_ICONS.back, copy: CHAT_ICONS.copy, link: ACTION_ICONS.link, archive: PROJECT_ACTION_ICONS.archive, delete: CHAT_ICONS.delete, run: ACTION_ICONS.run, pause: ACTION_ICONS.pause, resume: ACTION_ICONS.run, fix: ACTION_ICONS.fix, edit: ACTION_ICONS.edit},
     statusIcons: {running: ACTION_ICONS.refreshView, completed: ACTION_ICONS.markRead, cancelled: ACTION_ICONS.close,
         error: PROJECT_ACTION_ICONS.warning, unknown: PROJECT_ACTION_ICONS.warning, 'waiting-input': PROJECT_ACTION_ICONS.warning,
-        'waiting-dependency': ACTION_ICONS.clock, paused: ACTION_ICONS.pause, queued: ACTION_ICONS.clock,
+        'waiting-dependency': ACTION_ICONS.clock, 'waiting-verification': ACTION_ICONS.clock, paused: ACTION_ICONS.pause, queued: ACTION_ICONS.clock,
         'waiting-start': ACTION_ICONS.clock, preparing: ACTION_ICONS.refreshView, analyzing: ACTION_ICONS.refreshView,
         review: ACTION_ICONS.markRead, pausing: ACTION_ICONS.pause, resuming: ACTION_ICONS.run, cancelling: ACTION_ICONS.close},
     referenceUrl: path => `${location.href.split('#')[0]}#/kanban/${encodeURIComponent(path)}`,
