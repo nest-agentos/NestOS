@@ -12,7 +12,7 @@ import type {EditorOptions} from '@nestos/ui-common-adapter';
 import type { IAgentManagementService } from '@nestos/kernel-adapters/contracts';
 import type {EditorFactory, IEditor} from '@nestos/ui-common-adapter';
 import type { SettingsPort as SettingsService } from '@nestos/app-contracts/settings';
-import { SETTINGS_PAGES } from '../engine/SettingsEngine';
+import {resolveSettingsPage} from '../engine/SettingsEngine';
 
 import { TagSettingsEditor } from '../editors/TagSettingsEditor';
 import { ContactSettingsEditor } from '../editors/ContactSettingsEditor';
@@ -34,22 +34,9 @@ export interface LLMUIEditors {
     SystemPromptSettingsEditor: new (container: HTMLElement, service: IAgentManagementService, options: EditorOptions) => IEditor;
 }
 
-/**
- * VFS-UI 使用 path（如 "/文件系统"）作为 nodeId，而内部编辑器用 slug（如 "storage"）。
- * 此函数将 path → 内部分类 slug，确保 switch 正确匹配。
- */
-function resolveSettingsSlug(nodeId: string): string {
-    // 直接匹配 slug（向后兼容）
-    if (SETTINGS_PAGES[nodeId]) return nodeId;
-    // 按 path 反向查找
-    for (const [slug, cfg] of Object.entries(SETTINGS_PAGES)) {
-        if (`/${cfg.name}` === nodeId) return slug;
-    }
-    return nodeId;
-}
-
 export interface SettingsFactoryOptions {
     channelSettingsPath?: string;
+    saveLanguage?: (locale: import('@nestos/common').Locale) => Promise<void>;
     cells?: import('@nestos/app-contracts/services').ProjectRemoteMountPort;
     remoteTerminals?: import('@nestos/app-contracts/services').RemoteTerminals;
     serverTerminals?: import('@nestos/app-contracts/services').ServerTerminals;
@@ -68,10 +55,11 @@ export interface SettingsFactoryOptions {
     requestDelete?: import('@nestos/ui-common-adapter').EditorHostContext['requestDelete'];
 }
 export const createSettingsFactory = ({ settingsService, agentService, connectionService, llmUiEditors,
-    connectBrowser, restoreFlows, initialFiles, requestDelete, ocr, mediaProbeExamples, diagnostics, serverTerminals, remoteTerminals, cells, channelSettingsPath, modelDefaultsSection, dreamDefaultsSection }: SettingsFactoryOptions): EditorFactory => {
+    connectBrowser, restoreFlows, initialFiles, requestDelete, ocr, mediaProbeExamples, diagnostics, serverTerminals, remoteTerminals, cells, channelSettingsPath, saveLanguage, modelDefaultsSection, dreamDefaultsSection }: SettingsFactoryOptions): EditorFactory => {
     return async (container: HTMLElement, options: EditorOptions) => {
         if (requestDelete) options = { ...options, hostContext: { toggleSidebar: () => {}, navigate: async () => {}, ...options.hostContext, requestDelete } };
-        const nodeId = resolveSettingsSlug(editorResourceId(options) || '');
+        const resource = editorResourceId(options) || '';
+        const nodeId = resolveSettingsPage(resource) ?? resource;
         const editors = ['model-defaults', 'providers', 'connections', 'mcp-servers', 'cost', 'system-prompts'].includes(nodeId)
             ? typeof llmUiEditors === 'function' ? await llmUiEditors() : llmUiEditors : undefined;
 
@@ -100,7 +88,7 @@ export const createSettingsFactory = ({ settingsService, agentService, connectio
             case 'log':         editor = new LogSettingsEditor(container, settingsService, options, diagnostics); break;
             case 'about':       editor = new AboutSettingsEditor(container, settingsService, options); break;
             case 'fs-explorer': editor = new SystemFSExploreEditor(container, settingsService, options, connectBrowser); break;
-            case 'appearance':  editor = new AppearanceSettingsEditor(container, settingsService, options); break;
+            case 'appearance':  editor = new AppearanceSettingsEditor(container, settingsService, options, saveLanguage); break;
             default:
                 container.innerHTML = `<div style="padding:2rem;text-align:center;color:#666">Select a setting category</div>`;
                 return { init: async () => {}, destroy: async () => {}, getText: () => '', setText: () => {}, focus: () => {}, getMode: () => 'render', switchToMode: async () => {}, setTitle: () => {}, setReadOnly: () => {}, isDirty: () => false, setDirty: () => {}, commands: {}, getHeadings: async () => [], getSearchableText: async () => '', getSummary: async () => null, search: async () => [], gotoMatch: () => {}, clearSearch: () => {}, on: () => () => {}, navigateTo: async () => {} } as unknown as IEditor;

@@ -45,7 +45,7 @@ it.each([
     expect(route).toBe('/api/application');
     const packet = JSON.parse(String(init?.body));
     if (slug === 'kanban') expect(packet.initialRead.task).toEqual({boardId: 'tasks', itemId: 'manager'});
-    else expect(packet.initialView).toMatchObject({resourceId: resource, documents: ['theme', 'session-browser:v1:admin.ui', 'session-browser:v1:admin.workbench'],
+    else expect(packet.initialView).toMatchObject({resourceId: resource, documents: ['theme', 'locale', 'session-browser:v1:admin.ui', 'session-browser:v1:admin.workbench'],
         workbench: {initialNavigation: false}});
     expect(new Headers(init?.headers).has('X-NestOS-User')).toBe(false);
     await client.startDeferredEvents!();

@@ -108,3 +108,25 @@
 
 .st-appearance__mock-half--light .st-appearance__mock-bar { background: #e5e7eb; }
 .st-appearance__mock-half--dark  .st-appearance__mock-bar { background: #374151; }
+
+.st-appearance__language {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--st-space-md);
+    margin-top: var(--st-space-2xl);
+}
+
+.st-appearance__language :is(select, button) {
+    padding: var(--st-space-sm) var(--st-space-md);
+    border: 1px solid var(--st-border-color);
+    border-radius: var(--st-radius-sm);
+    color: var(--st-text-primary);
+    background: var(--st-bg-secondary);
+    font: inherit;
+}
+
+.st-appearance__language p {
+    flex: 0 0 100%;
+    margin: 0;
+}

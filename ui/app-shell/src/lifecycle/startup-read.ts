@@ -1,9 +1,10 @@
 import {DEFAULT_DECISION_SORT} from '@nestos/kanban/contracts';
 import type {StartupReadRequest} from '@nestos/app-contracts/services';
+import {APPLICATION_UI_DOCUMENTS, UI_LOCALE_DOCUMENT} from '../persistence/documents';
 import {MOBILE_NAVIGATION_QUERY} from '@nestos/ui-common';
 
 export function initialReadRequest(route:{slug:string;resource?:string}):StartupReadRequest {
-    const request:StartupReadRequest={documents:['theme','nestos_assistant_menu_v1'],eventBaseline:true};
+    const request:StartupReadRequest={documents:APPLICATION_UI_DOCUMENTS,eventBaseline:true};
     const parts=route.resource?.split('/')??[];
     if(route.slug!=='kanban'||parts[1]!=='board'||!parts[2]||!parts[3]||parts.length!==4)return request;
     try {
@@ -11,7 +12,7 @@ export function initialReadRequest(route:{slug:string;resource?:string}):Startup
             const itemId=decodeURIComponent(parts[3]);
             if(!itemId.startsWith('@'))request.task={boardId:decodeURIComponent(parts[2]),itemId,
                 ...(globalThis.matchMedia?.(MOBILE_NAVIGATION_QUERY).matches?{includeSidebar:false}:{})};
-            if(request.task)request.documents=['theme'];
+            if(request.task)request.documents=['theme',UI_LOCALE_DOCUMENT];
             return request;
         }
         if(parts[3]!=='@decision')return request;

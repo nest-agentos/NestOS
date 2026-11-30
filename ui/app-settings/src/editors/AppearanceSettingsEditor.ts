@@ -1,5 +1,6 @@
 // @file: app-settings/editors/AppearanceSettingsEditor.ts
-import { BaseSettingsEditor } from '@nestos/ui-common-adapter';
+import {getLocale, t, type Locale} from '@nestos/common';
+import {BaseSettingsEditor, type EditorOptions} from '@nestos/ui-common-adapter';
 import type { SettingsPort as SettingsService } from '@nestos/app-contracts/settings';
 
 type ThemeMode = 'light' | 'dark' | 'system';
@@ -8,31 +9,70 @@ const THEME_PATH = '/ui/theme.json';
 const THEME_CHANGE_EVENT = 'app:theme-change';
 
 export class AppearanceSettingsEditor extends BaseSettingsEditor<SettingsService> {
+    constructor(container: HTMLElement, service: SettingsService, options: EditorOptions,
+        private readonly saveLanguage?: (locale: Locale) => Promise<void>) {super(container, service, options);}
+
     async render() {
         const current = await this.loadMode();
-
         this.container.innerHTML = `
             <div class="settings-page">
-                <h2 class="settings-page__title">外观</h2>
-                <p class="settings-page__description">选择界面主题，或跟随系统设置自动切换。</p>
-
+                <h2 class="settings-page__title">${t('appearance.title')}</h2>
+                <p class="settings-page__description">${t('appearance.themeHint')}</p>
                 <div class="st-appearance__grid">
-                    ${this.renderOption('light',  '浅色',     current)}
-                    ${this.renderOption('system', '跟随系统', current)}
-                    ${this.renderOption('dark',   '深色',     current)}
+                    ${this.renderOption('light', t('appearance.light'), current)}
+                    ${this.renderOption('system', t('appearance.system'), current)}
+                    ${this.renderOption('dark', t('appearance.dark'), current)}
                 </div>
-            </div>
-        `;
+                ${this.languageMarkup()}
+            </div>`;
+        this.bindTheme();
+        this.bindLanguage();
+    }
 
-        this.container.querySelectorAll<HTMLButtonElement>('.st-appearance__option').forEach(btn => {
+    private languageMarkup() {
+        if (!this.saveLanguage) return '';
+        const current = getLocale();
+        return `<form class="st-appearance__language">
+            <label for="appearance-language">${t('appearance.language')}</label>
+            <select id="appearance-language" aria-describedby="appearance-language-hint">
+                <option value="zh-CN" lang="zh-CN"${current === 'zh-CN' ? ' selected' : ''}>中文</option>
+                <option value="en" lang="en"${current === 'en' ? ' selected' : ''}>English</option>
+            </select>
+            <button type="submit" disabled>${t('appearance.applyLanguage')}</button>
+            <p id="appearance-language-hint">${t('appearance.reloadHint')}</p>
+            <p role="alert"></p>
+        </form>`;
+    }
+
+    private bindLanguage() {
+        const form = this.container.querySelector<HTMLFormElement>('.st-appearance__language');
+        if (!form || !this.saveLanguage) return;
+        const save = this.saveLanguage;
+        const select = form.querySelector('select')!, button = form.querySelector('button')!, error = form.querySelector('[role=alert]')!;
+        select.onchange = () => {button.disabled = select.value === getLocale(); error.textContent = '';};
+        form.onsubmit = event => {
+            event.preventDefault();
+            const locale = select.value;
+            if (button.disabled || (locale !== 'zh-CN' && locale !== 'en')) return;
+            button.disabled = select.disabled = true;
+            void save(locale).then(() => {
+                button.disabled = select.disabled = false;
+                window.location.reload();
+            }).catch(failure => {
+                error.textContent = t('appearance.languageSaveFailed', {code: failure?.code ?? 'UI_LOCALE_SAVE_FAILED'});
+                button.disabled = select.disabled = false;
+            });
+        };
+    }
+
+    private bindTheme() {
+        const buttons = this.container.querySelectorAll<HTMLButtonElement>('.st-appearance__option');
+        buttons.forEach(btn => {
             btn.addEventListener('click', async () => {
                 const mode = btn.dataset.mode as ThemeMode;
                 await this.saveMode(mode);
                 window.dispatchEvent(new CustomEvent(THEME_CHANGE_EVENT, { detail: { mode } }));
-
-                this.container.querySelectorAll('.st-appearance__option').forEach(b =>
-                    b.classList.toggle('st-appearance__option--active', b === btn)
-                );
+                buttons.forEach(b => b.classList.toggle('st-appearance__option--active', b === btn));
             });
         });
     }

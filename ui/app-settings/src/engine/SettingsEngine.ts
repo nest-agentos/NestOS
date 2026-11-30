@@ -29,24 +29,37 @@ import { ENTITY_ICONS, TOOLBOX_ICONS, t } from '@nestos/common';
 
 // UI 定义：ID -> 元数据
 export const SETTINGS_PAGES: Record<string, { name: string, icon: string }> = {
-    'appearance':  { name: '外观',           icon: '🎨' },
+    'appearance':  { get name() { return t('appearance.title'); }, icon: '🎨' },
     'model-defaults': { get name() { return t('modelDefaults.title'); }, icon: ENTITY_ICONS.model },
     'cells': { get name() { return t('cells.title'); }, icon: ENTITY_ICONS.model },
-    'cost':        { name: '费用统计',      icon: '💰' },
-    'storage':     { name: '文件系统',     icon: '💾' },
-    'recovery':    { name: '系统恢复',      icon: '🚑' },
-    'tags':        { name: 'Tags',          icon: '🏷️' },
-    'contacts':    { name: 'Contacts',      icon: '📒' },
-    'providers':   { name: 'LLM Providers', icon: '🏭' },
-    'connections': { name: 'LLM 连接',      icon: '🔗' },
+    'cost':        { get name() { return t('settings.pages.cost'); }, icon: '💰' },
+    'storage':     { get name() { return t('settings.pages.storage'); }, icon: '💾' },
+    'recovery':    { get name() { return t('settings.pages.recovery'); }, icon: '🚑' },
+    'tags':        { get name() { return t('settings.pages.tags'); }, icon: '🏷️' },
+    'contacts':    { get name() { return t('settings.pages.contacts'); }, icon: '📒' },
+    'providers':   { get name() { return t('settings.pages.providers'); }, icon: '🏭' },
+    'connections': { get name() { return t('settings.pages.connections'); }, icon: '🔗' },
     'mcp-servers': { name: 'MCP Servers',   icon: '🔌' },
-    'system-prompts': { name: 'System Prompts', icon: '📝' },
-    'log':         { name: '系统日志',      icon: '📋' },
-    'about':       { name: 'About',         icon: 'ℹ️' },
-    'fs-explorer': { name: 'FS Explorer',   icon: '🗂️' },
-    'channel': { name: '消息通道', icon: TOOLBOX_ICONS.connections },
+    'system-prompts': { get name() { return t('settings.pages.prompts'); }, icon: '📝' },
+    'log':         { get name() { return t('settings.pages.logs'); }, icon: '📋' },
+    'about':       { get name() { return t('settings.pages.about'); }, icon: 'ℹ️' },
+    'fs-explorer': { get name() { return t('settings.pages.explorer'); }, icon: '🗂️' },
+    'channel': { get name() { return t('settings.pages.channel'); }, icon: TOOLBOX_ICONS.connections },
     'terminal': { get name() { return t('terminal.title'); }, icon: TOOLBOX_ICONS.terminal },
 };
+
+const legacySettingsPages: Record<string, string> = {
+    '/外观': 'appearance', '/费用统计': 'cost', '/文件系统': 'storage', '/系统恢复': 'recovery',
+    '/Tags': 'tags', '/Contacts': 'contacts', '/LLM Providers': 'providers', '/LLM 连接': 'connections',
+    '/System Prompts': 'system-prompts', '/系统日志': 'log', '/About': 'about', '/FS Explorer': 'fs-explorer',
+    '/消息通道': 'channel',
+};
+
+export function resolveSettingsPage(path: string) {
+    if (Object.hasOwn(SETTINGS_PAGES, path)) return path;
+    if (Object.hasOwn(legacySettingsPages, path)) return legacySettingsPages[path];
+    return Object.entries(SETTINGS_PAGES).find(([, page]) => '/' + page.name === path)?.[0];
+}
 
 function toFSNode(id: string, config: (typeof SETTINGS_PAGES)[string]): FSFileNode {
     const now = Date.now();
@@ -170,13 +183,8 @@ class SettingsDriver implements IFSDriver {
     }
 
     async resolvePath(_path: string): Promise<string | null> {
-        // path === slug after toFSNode change
-        if (_path in this.engine.pages) return _path;
-        // backward-compat: accept legacy "/${name}" paths
-        for (const [id, cfg] of Object.entries(this.engine.pages)) {
-            if (_path === `/${cfg.name}`) return id;
-        }
-        return null;
+        const page = resolveSettingsPage(_path);
+        return page && Object.hasOwn(this.engine.pages, page) ? page : null;
     }
 
     async exists(id: string): Promise<boolean> {

@@ -478,7 +478,7 @@ it('prefetches presentation documents while the event baseline is pending, befor
     const backend = bindApplicationBackend(runtime), documents = vi.spyOn(backend, 'readUiDocuments').mockResolvedValue({});
     const opening = initApp({services:runtime,backend,workspaces:[workspace],ui:testUI()});
     try {
-        await vi.waitFor(() => expect(documents).toHaveBeenCalledWith(['theme','nestos_assistant_menu_v1']));
+        await vi.waitFor(() => expect(documents).toHaveBeenCalledWith(['theme','locale','nestos_assistant_menu_v1']));
         expect(lifecycle.start).not.toHaveBeenCalled();
     } finally {release(); const app = await opening; await app.destroy(); events.journal.close(); await manager.dispose();}
 });

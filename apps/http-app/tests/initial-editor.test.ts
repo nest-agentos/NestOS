@@ -31,13 +31,13 @@ it('retains flow preloading and skips chat on the workspace landing page', () =>
 });
 it('declares only route-required startup reads and includes decision query conditions',()=>{
  const decision=initialView('#/kanban/'+encodeURIComponent('/board/development/@decision'));
- expect(decision.initialRead).toEqual(expect.objectContaining({documents:['theme','nestos_assistant_menu_v1'],eventBaseline:true,decision:{boardId:'development',query:expect.objectContaining({sort:'priority',sections:['page','catalog','projects'],attentionOnly:false,archived:false})}}));
+ expect(decision.initialRead).toEqual(expect.objectContaining({documents:['theme','locale','nestos_assistant_menu_v1'],eventBaseline:true,decision:{boardId:'development',query:expect.objectContaining({sort:'priority',sections:['page','catalog','projects'],attentionOnly:false,archived:false})}}));
  expect(initialView('#/flows').initialRead?.decision).toBeUndefined();expect(initialView('#/workbench').initialRead).toBeUndefined();
 });
 it('prepares an authorized task snapshot only for a task detail route',()=>{
  const read=initialView('#/kanban/'+encodeURIComponent('/board/development/task-1')).initialRead;
  expect(read?.task).toEqual({boardId:'development',itemId:'task-1'});
- expect(read?.documents).toEqual(['theme']);
+ expect(read?.documents).toEqual(['theme','locale']);
  expect(initialView('#/kanban/'+encodeURIComponent('/board/development/@worktrees')).initialRead?.task).toBeUndefined();
 });
 it('omits sidebar catalog data when opening a task from a compact viewport',()=>{

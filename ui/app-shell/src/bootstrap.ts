@@ -26,12 +26,13 @@ import {OpenedViewProjection} from './lifecycle/opened-view';
 import {overlay} from './lifecycle/view-sources';
 import {openInitialView} from './lifecycle/initial-view';
 import { ExecutorUsage } from './persistence/executor-usage';
-import { INITIAL_CHAT_DOCUMENTS } from './persistence/documents';
+import { APPLICATION_UI_DOCUMENTS, INITIAL_CHAT_DOCUMENTS, UI_LOCALE_DOCUMENT } from './persistence/documents';
 import { observeNavigationVisibility } from './navigation/navigation-visibility';
 import { cleanupGroup, type Cleanup } from './lifecycle/cleanup-group';
 import { lazyResource } from './lifecycle/lazy-resource';
 import { installStartPage, START_PAGE_ID, START_PAGE_SLUG } from './navigation/start-page';
 import { workspaceStatus } from './navigation/workspace-status';
+import {applyInterfaceLanguage, saveInterfaceLanguage} from './configuration/interface-language';
 import { createSettingsAccess } from './configuration/settings-access';
 import { twinSourceMenu } from './digital-twin/source-menu';
 import { DEFAULT_HARNESS_TOOL_IDS } from '@nestos/app-contracts';
@@ -126,10 +127,6 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
     if (options.startPage) { routeMap[START_PAGE_SLUG] = START_PAGE_ID; reverseRouteMap[START_PAGE_ID] = START_PAGE_SLUG; }
     document.querySelectorAll<HTMLElement>('[data-kanban-icon]').forEach(icon => {icon.innerHTML = ACTION_ICONS.kanbanView;});
     document.querySelectorAll<HTMLElement>('[data-calendar-icon]').forEach(icon => {icon.innerHTML = ACTION_ICONS.calendarView;});
-    renderEntertainmentNavigation(document, {
-        title: translate('application.entertainment'),
-        icon: ACTION_ICONS.entertainmentView,
-    });
     const toolboxId = workspaces.find(ws => ws.type === 'toolbox')?.elementId;
     if (toolboxId) for (const slug of TOOLBOX_KINDS) routeMap[slug] = toolboxId;
 
@@ -150,7 +147,7 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
     const startupRoute = parseWorkspaceHash(location.hash, resolvedDefault);
     const startupWorkspace = workspaces.find(ws => ws.elementId === routeMap[startupRoute.slug]);
     const initialDocuments = startupWorkspace?.type === 'chat'
-        ? INITIAL_CHAT_DOCUMENTS : ['theme', 'nestos_assistant_menu_v1'];
+        ? INITIAL_CHAT_DOCUMENTS : APPLICATION_UI_DOCUMENTS;
     const prefetchedDocuments = !options.initialRead?.documents?.value && !options.initialView && startupWorkspace?.type !== 'chat' ? new VfsJsonStore(backend) : undefined;
     const eventPreparation = applicationEvents?.prepare(!!options.initialView,options.initialView?.eventBaseline??options.initialRead?.eventBaseline?.value,
         options.initialView?.initialUnreadNotifications);
@@ -182,7 +179,13 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
     const uiState = new VfsUIPersistence(uiDocs);
     cleanupFns.push(() => uiState.flush());
     logStep('初始化界面服务…');
-    await themeReady;
+    const preparedDocuments = options.initialRead?.documents?.value ?? opened?.documents;
+    const selectedLanguage = preparedDocuments ? preparedDocuments[UI_LOCALE_DOCUMENT] : await uiDocs.read(UI_LOCALE_DOCUMENT);
+    await Promise.all([themeReady, applyInterfaceLanguage(selectedLanguage)]);
+    renderEntertainmentNavigation(document, {
+        title: translate('application.entertainment'),
+        icon: ACTION_ICONS.entertainmentView,
+    });
 
     const defaultEditorFactory = createEditorSwapFactory(createDocumentChatFactory(baseEditorFactory, services, backend, options.ui.prepareChatSubmission, request => handleNavigationRequest(request)), backend);
     const chatFromFile = createFileChatHandler(backend, request => handleNavigationRequest(request));
@@ -192,6 +195,7 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
     const settings = createSettingsAccess(backend, () => workspaces, {
         cells: services.projects.remoteMounts,
         channelSettingsPath: options.channelSettingsPath,
+        saveLanguage: locale => saveInterfaceLanguage(backend, locale),
         modelDefaultsSection: services.kanban?.boardSettings && backend.readKanbanHarnessDefaults && backend.saveKanbanHarnessDefaults ? async container =>
             (await import('./kanban/model-defaults-section')).mountKanbanHarnessSettings(container, services.kanban!, {
                 readKanbanHarnessDefaults: () => backend.readKanbanHarnessDefaults!(),
