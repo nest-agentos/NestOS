@@ -1188,6 +1188,7 @@ export class SessionWorkbench implements WorkspaceController {
         if (!this.visible) this.viewLoads.cancel();
         const branch = options.branch ?? route.branch;
         const id = target.kind === 'session' ? target.sessionId : path;
+        const conversation = target.kind === 'session' || target.kind === 'remote' && !!target.nativeSessionId;
         const directoryTarget = target.kind === 'folder' || target.kind === 'favorites' || target.kind === 'project-conversations' || target.kind === 'remote' && !target.nativeSessionId && !target.draft;
         let opened: SessionOpenView | undefined, unopenedConversation: PreparedConversation | undefined;
         let finishPresentation: (() => void) | undefined;
@@ -1208,7 +1209,6 @@ export class SessionWorkbench implements WorkspaceController {
         };
         const operation = this.tail.then(async () => {
             finishPresentation = this.presentationState?.begin?.();
-        const conversation = target.kind === 'session' || target.kind === 'remote' && !!target.nativeSessionId;
             if (this.closed) throw new Error('Session workspace closed');
             load.check();
             if (options.newTab) {
@@ -1236,6 +1236,7 @@ export class SessionWorkbench implements WorkspaceController {
             load.check();
             const tabId = id;
             const old = origin = this.tabs.current;
+            if (old?.conversationId && old.preview) this.tabs.keep(old.id);
             const sidebarListing = directoryTarget || target.kind === 'tasks' || (target.kind === 'project-files' || target.kind === 'files')
                 && (options.directory || target.path === WORKSPACE_PATH);
             const replaceSidebarPage = options.fromSidebar && !options.newTab && !reusable && sidebarListing
@@ -1256,7 +1257,6 @@ export class SessionWorkbench implements WorkspaceController {
                 else if (directoryTarget) {
                     if (!options.preserveProject) this.projectNavigation?.selectScope(path);
                     this.scheduleNavigation(navigationPath, {reveal: true, preserveProject: options.preserveProject});
-            if (old?.conversationId && old.preview) this.tabs.keep(old.id);
                 }
                 else this.scheduleNavigation(navigationPath, {reveal: true, preserveProject: true, reuseScope: target.kind === 'remote'});
                 if (isFileWindow && fileTarget && (!existing.defaultLabel || !existing.pinned) && !existing.panel.querySelector('.workbench-directory'))
@@ -1461,6 +1461,11 @@ export class SessionWorkbench implements WorkspaceController {
                 this.pendingTarget = undefined;
                 const cancel = this.viewLoads.detach(load);
                 if (!this.tabs.current.value) this.retainEditor(cancel); else cancel();
+                const tab = this.tabs.current;
+                if (conversation && tab.id === id && tab.value && !tab.failed) {
+                    await this.tabs.claimEmpty(tab);
+                    reportWindowOpen('conversation', windowOperationId, navigationStarted);
+                }
             }
         }).catch(async error => {
             if ((isFileWindow || conversation) && !(error instanceof ViewLoadCancelled))
@@ -1481,11 +1486,6 @@ export class SessionWorkbench implements WorkspaceController {
                 if (load.signal.aborted) return;
                 void this.reportNavigationFailure(error, path, {operationId: randomUUID(), durationMs: Math.round(performance.now() - navigationStarted)});
                 if (!this.viewLoads.isCurrent(load)) return;
-                const tab = this.tabs.current;
-                if (conversation && tab.id === id && tab.value && !tab.failed) {
-                    await this.tabs.claimEmpty(tab);
-                    reportWindowOpen('conversation', windowOperationId, navigationStarted);
-                }
                 if(target.kind==='remote'&&this.onUnavailableResource&&await load.read(() => this.missingRemoteReference(target,error)).catch(failure => {
                     if (!(failure instanceof ViewLoadCancelled)) throw failure;
                     return false;
@@ -2683,6 +2683,7 @@ export class SessionWorkbench implements WorkspaceController {
         if (duplicate && duplicate !== tab) await this.tabs.close(path, false);
         if (this.closed || this.tabs.get(tab.id) !== tab || value.draft?.id !== event.draftId) return;
         await this.applyDraftPromotion(tab, project, event, path, title);
+        if (this.tabs.current === tab) await this.tabs.claimEmpty(tab);
         if (replaceActive) {this.tabs.activate(path); await this.restoreEditor(value); this.onSelect(this.getActiveResourceId()!, 'replace');}
     }
     private applyDraftPromotion(tab: WorkbenchTab<RetainedEditor>, project: ProjectFolder | undefined, event: ProjectDraftPromotion, path: string, title: string) {
@@ -2773,7 +2774,6 @@ export class SessionWorkbench implements WorkspaceController {
             const draftId = `draft:${project.project.id}`;
             const draftPath = folderBrowserPath(project.path) + '/@new';
             const retained = this.tabs.get(draftId);
-        if (this.tabs.current === tab) await this.tabs.claimEmpty(tab);
             const tab = await this.tabs.open(draftId, t('project.createSession'), false);
             this.tabs.setIcon(draftId, FILE_BROWSER_ICONS.newSession);
             if (retained?.value) { await this.restoreEditor(retained.value); receiver = this.editor;

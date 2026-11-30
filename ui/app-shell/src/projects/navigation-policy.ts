@@ -51,11 +51,11 @@ function datedItem(item: VFSNodeUI, conversation = false): VFSNodeUI {
         .filter(Boolean).join(conversation ? '\n' : ' · ');
     return {...item, presentation: {...item.presentation, subtitle}, metadata: {...item.metadata, createdAt, lastModified}};
 }
-export function projectItems(items: VFSNodeUI[], query = ''): VFSNodeUI[] {
-    return items.flatMap(item => {
 function dateLabel(label: string, date: Date): string {
     return `${label} ${formatDateTime(date, getLocale())}`;
 }
+export function projectItems(items: VFSNodeUI[], query = ''): VFSNodeUI[] {
+    return items.flatMap(item => {
         if (item.metadata.custom.navigationHidden === true) return [];
         if (item.metadata.custom.navigationTransparent === true) return projectItems(item.children ?? [], query);
         const target = resolveBrowserTarget(item.id), kind = target.kind;
