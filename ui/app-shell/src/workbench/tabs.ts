@@ -67,6 +67,7 @@ export class WorkbenchTabs<T> {
     private readonly tabViewport = new TabBarViewport(this.bar);
     private readonly body = document.createElement('div');
     private readonly navigation = document.createElement('div');
+    private readonly restoreControl = this.restoreButton();
     private readonly standalone: ReturnType<typeof compactNavigation>;
     private readonly emptyPanel = document.createElement('div');
     private readonly entries = new Map<string, WorkbenchTab<T>>();
@@ -108,8 +109,8 @@ export class WorkbenchTabs<T> {
         this.navigation.className = 'workbench-tabs__navigation';
         this.standalone = compactNavigation(this.navigation, '', () => {
             navigateWorkspaceBack(container);
-        }, origin => this.showOpened(origin), this.navigationActions(), this.restoreButton());
-        container.append(this.navigation, this.bar, this.body);
+        }, origin => this.showOpened(origin), this.navigationActions());
+        container.append(this.navigation, this.bar, this.body, this.restoreControl);
         this.observeSidebar();
         for (const tab of restored ?? []) {
             const entry = this.create(tab.id, tab.title, false, readWindowTimes(tab)); entry.pinned = tab.pinned;
@@ -169,12 +170,9 @@ export class WorkbenchTabs<T> {
     mountWindowList(container: HTMLElement, withNavigation = true): () => void {
         const navigation = withNavigation ? windowNavigation(this.navigationActions()) : undefined;
         if (navigation) {this.navigationViews.add(navigation); navigation.update(this.canGoUp()); container.append(...navigation.buttons);}
-        const restore = navigation && this.restoreButton();
-        if (restore) container.append(restore);
         const view = openedButton(origin => this.showOpened(origin)); container.append(view.button);
-        const buttonView = {...view, destroy: () => {view.destroy(); restore?.remove();}};
-        this.windowButtons.add(buttonView); view.update(this.windowCount());
-        return () => {this.windowButtons.delete(buttonView); buttonView.destroy(); if (navigation) {this.navigationViews.delete(navigation); navigation.destroy();}};
+        this.windowButtons.add(view); view.update(this.windowCount());
+        return () => {this.windowButtons.delete(view); view.destroy(); if (navigation) {this.navigationViews.delete(navigation); navigation.destroy();}};
     }
     private canGoUp(): boolean {
         const tab = this.current;
@@ -721,17 +719,19 @@ export class WorkbenchTabs<T> {
     private restoreButton(): HTMLButtonElement {
         const button = navigationButton({icon: FILE_BROWSER_ICONS.restore, label: t('workbench.restore'), run: () => this.restoreMaximized()});
         button.classList.add('workbench-tabs__restore');
+        button.hidden = true;
         return button;
     }
     private setMaximized(maximized: boolean): void {
         if (maximized && this.mobileViewport?.matches) return;
         if (maximized === (this.container.dataset.maximized === 'true')) return;
         const started = performance.now();
+        this.navigation.hidden = maximized;
+        this.restoreControl.hidden = !maximized;
         if (maximized) {
             this.container.dataset.maximized = 'true';
             this.bar.remove();
-            const buttons = this.container.querySelectorAll<HTMLButtonElement>('.workbench-tabs__restore');
-            [...buttons].find(button => button.offsetParent !== null)?.focus();
+            this.restoreControl.focus();
         } else {
             delete this.container.dataset.maximized;
             this.body.before(this.bar);
@@ -741,7 +741,7 @@ export class WorkbenchTabs<T> {
             result: 'success', durationMs: Math.round(performance.now() - started)});
     }
     private restoreMaximized(): void {
-        const restoreHadFocus = document.activeElement?.classList.contains('workbench-tabs__restore');
+        const restoreHadFocus = document.activeElement === this.restoreControl;
         this.setMaximized(false);
         if (restoreHadFocus) this.bar.querySelector<HTMLButtonElement>('.workbench-tabs__maximize')?.focus();
     }
@@ -863,7 +863,7 @@ export class WorkbenchTabs<T> {
         for (const view of this.windowButtons) view.destroy(); this.windowButtons.clear(); this.windowSubscribers.clear();
         for (const view of this.navigationViews) view.destroy(); this.navigationViews.clear();
         for (const view of this.titleBars) view.destroy(); this.titleBars.clear();
-        this.abort.abort(); this.openedDrawer.destroy(); this.standalone.destroy(); this.navigation.remove(); this.bar.remove(); this.body.remove(); this.opened.remove(); this.container.classList.remove('workbench-tabs');
+        this.abort.abort(); this.openedDrawer.destroy(); this.standalone.destroy(); this.navigation.remove(); this.bar.remove(); this.body.remove(); this.restoreControl.remove(); this.opened.remove(); this.container.classList.remove('workbench-tabs');
         delete this.container.dataset.workbenchView;
         delete this.container.dataset.workbenchActivation;
         delete this.container.dataset.sidebarVisible;

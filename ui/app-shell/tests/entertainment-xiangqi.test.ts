@@ -154,3 +154,48 @@ it('sends shortcuts to the displayed discussion and opens a generated line from 
     expect(board.dataset.preview).toBe('true');
     expect(root.querySelectorAll('.chess-history__move')).toHaveLength(2);
 });
+
+it('answers a trial move on its preview board and discards a late reply after leaving the preview', async () => {
+    type Request = {revision: number; side: number; play: boolean};
+    const searches: {worker: TrialWorker; input: Request}[] = [];
+    class TrialWorker {
+        onmessage?: (event: {data: {revision: number; candidates: {score: number; line: string[]}[]}}) => void;
+        terminate = vi.fn();
+        postMessage(input: Request) {searches.push({worker: this, input});}
+        reply(input: Request, move: string) {this.onmessage?.({data: {revision: input.revision, candidates: [{score: 50, line: [move]}]}});}
+    }
+    vi.stubGlobal('Worker', TrialWorker);
+    const {root, generateJson} = openGame();
+    const difficulty = root.querySelector<HTMLSelectElement>('.chess-game__level')!;
+    difficulty.value = '0'; difficulty.dispatchEvent(new Event('change'));
+    play(root, 'h2', 'e2');
+    generateJson.mockResolvedValueOnce({ok: true, value: {version: 1, analysis: '可先跳马', suggestions: [
+        {title: '应手', explanation: '先发展', steps: [{move: 'h9g7', intent: '巩固中路'}]},
+    ]}});
+    const live = root.querySelector<HTMLElement>('.chess-game__live-coach')!;
+    button(live, '生成推演').click();
+    await vi.waitFor(() => expect(button(live, '推演').hidden).toBe(false));
+    const count = searches.length;
+    button(live, '推演').click();
+    expect(searches).toHaveLength(count);
+
+    play(root, 'h0', 'g2');
+    const first = searches.at(-1)!;
+    expect(first.input).toMatchObject({side: -1, play: true});
+    first.worker.reply(first.input, 'a0a1');
+    expect(root.textContent).toContain('引擎未能应手');
+    button(root, '重试').click();
+    const retry = searches.at(-1)!;
+    expect(retry.worker).not.toBe(first.worker);
+    retry.worker.reply(retry.input, 'b9c7');
+    expect(root.querySelector('[data-square="c7"]')?.getAttribute('data-last')).toBe('true');
+    expect(root.querySelectorAll('.chess-history__move')).toHaveLength(1);
+
+    play(root, 'b0', 'c2');
+    const late = searches.at(-1)!;
+    button(root, '退出').click();
+    expect(late.worker.terminate).toHaveBeenCalledOnce();
+    late.worker.reply(late.input, 'a9a8');
+    expect(root.querySelector('.chess-board')?.getAttribute('data-preview')).toBe('false');
+    expect(root.querySelectorAll('.chess-history__move')).toHaveLength(1);
+});

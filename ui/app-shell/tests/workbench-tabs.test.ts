@@ -82,7 +82,7 @@ function tabsFixture() {
     const tabs = new WorkbenchTabs(container, { activate: async id => { tabs.activate(id); }, dispose, empty, error });
     return { tabs, container, dispose, empty, error };
 }
-it('hides the tab bar in full screen and restores from the title bar, Escape or tab change', async () => {
+it('hides the window chrome and restores from the floating control, Escape or tab change', async () => {
     const {tabs, container} = tabsFixture();
     try {
         await tabs.open('first', 'First', false);
@@ -91,9 +91,11 @@ it('hides the tab bar in full screen and restores from the title bar, Escape or 
         const titleBar = document.createElement('header'); panel.append(titleBar);
         const menu = document.createElement('details');
         tabs.mountTitleBar(titleBar, {menu});
-        const restore = titleBar.querySelector<HTMLButtonElement>('.workbench-tabs__restore')!;
-        expect(restore.previousElementSibling?.getAttribute('data-window-navigation')).toBe('parent');
-        expect(restore.parentElement?.nextElementSibling).toBe(menu);
+        const restore = container.querySelector<HTMLButtonElement>(':scope > .workbench-tabs__restore')!;
+        const navigation = container.querySelector<HTMLElement>(':scope > .workbench-tabs__navigation')!;
+        expect(container.querySelectorAll('.workbench-tabs__restore')).toHaveLength(1);
+        expect(restore.hidden).toBe(true);
+        expect(titleBar.contains(menu)).toBe(true);
         const bar = container.querySelector<HTMLElement>('.workbench-tabs__bar')!;
         const draft = document.createElement('textarea');
         draft.value = 'Unsaved'; panel.append(draft);
@@ -104,9 +106,15 @@ it('hides the tab bar in full screen and restores from the title bar, Escape or 
         button.click();
         expect(container.dataset.maximized).toBe('true');
         expect(container.querySelector('.workbench-tabs__bar')).toBeNull();
+        expect(navigation.hidden).toBe(true);
+        expect(restore.hidden).toBe(false);
+        expect(document.activeElement).toBe(restore);
         restore.click();
         expect(container.dataset.maximized).toBeUndefined();
         expect(container.querySelector('.workbench-tabs__bar')).toBe(bar);
+        expect(navigation.hidden).toBe(false);
+        expect(restore.hidden).toBe(true);
+        expect(document.activeElement).toBe(button);
         button.click();
         draft.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}));
         expect(container.dataset.maximized).toBeUndefined();
