@@ -7,6 +7,7 @@ import {RuntimeApi} from './runtime-api';
 import { createHttpServer } from './http-server';
 import type { loadCertificates } from './certificates';
 import {NodeEditorSwapStore} from '../storage/editor-swaps';
+import {SshStore} from '../terminal/ssh-store';
 
 export interface HttpHostOptions {
     signal?: AbortSignal;
@@ -34,7 +35,8 @@ export async function startHost(options: HttpHostOptions) {
         const {audit} = host;
         audit.write({event: 'server.mode', userId: 'admin', operation: 'server.start', stage: 'mode', result: 'single-user', code: 'SINGLE_USER_ADMIN'});
         if (options.signal?.aborted) await host.runtime.quiesce();
-        const application = new RuntimeApi(Promise.resolve(host.runtime), audit, false, false, path.join(options.authDir, 'terminal'));
+        const ssh = new SshStore(path.join(options.authDir, 'ssh-terminal'));
+        const application = new RuntimeApi(Promise.resolve(host.runtime), audit, false, false, path.join(options.authDir, 'terminal'), ssh, true);
         cleanup.push(namedCleanup('views.close', () => application.close()));
         const server = createHttpServer({ certificates: options.certificates, staticDir: options.staticDir, audit, application,
             build: { mode: options.logMode ?? process.env.NESTOS_HTTPD_MODE ?? 'standalone', version:process.env.NESTOS_HTTPD_VERSION,serviceId:process.env.NESTOS_HTTPD_SERVICE_ID } });

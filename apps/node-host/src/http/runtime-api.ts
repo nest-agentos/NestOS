@@ -8,8 +8,8 @@ import {isSessionRecoveryRequest, SessionRecoveryApi} from './session-recovery-a
 export class RuntimeApi {
     private readonly views: ViewApi;
     private readonly recovery: SessionRecoveryApi;
-    constructor(runtime: Promise<ApplicationRuntime>, audit?: AuditPort, ownsRuntime = true, configurationReadonly = false, terminalDirectory?: string, remoteStore?: SshStore) {
-        this.views = new ViewApi(runtime, audit, ownsRuntime, configurationReadonly, terminalDirectory, remoteStore);
+    constructor(runtime: Promise<ApplicationRuntime>, audit?: AuditPort, ownsRuntime = true, configurationReadonly = false, terminalDirectory?: string, remoteStore?: SshStore, allowHostTerminals = !remoteStore) {
+        this.views = new ViewApi(runtime, audit, ownsRuntime, configurationReadonly, terminalDirectory, remoteStore, allowHostTerminals);
         const service = runtime.then(value => value.sessionRecovery);
         void service.catch(() => {});
         this.recovery = new SessionRecoveryApi(service, audit);

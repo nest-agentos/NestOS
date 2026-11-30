@@ -1,0 +1,83 @@
+import {t} from '@nestos/common';
+import {TerminalWidget} from '@nestos/terminal-ui';
+import type {ServerTerminals} from '@nestos/app-contracts/services';
+
+export class LocalTerminalSettings {
+    private readonly sessions = document.createElement('select');
+    private readonly status = document.createElement('p');
+    private readonly screen = document.createElement('div');
+    private readonly fields = document.createElement('fieldset');
+    private widget?: TerminalWidget;
+    private closed = false;
+    private visible = true;
+    constructor(private readonly root: HTMLElement, private readonly service: ServerTerminals) {}
+
+    render(): void {
+        const label = document.createElement('label');
+        label.append(t('terminal.ssh.sessions'), this.sessions);
+        this.fields.className = 'settings-ssh__fields';
+        this.screen.className = 'settings-ssh__screen';
+        this.status.setAttribute('role', 'status');
+        this.fields.append(label, this.button(t('terminal.ssh.list'), () => this.list()),
+            this.button(t('terminal.ssh.connect'), () => this.connect()));
+        this.root.replaceChildren(this.fields, this.status, this.screen);
+        this.showSessions([]);
+        void this.run(() => this.list());
+    }
+
+    private button(label: string, action: () => Promise<void>): HTMLButtonElement {
+        const button = document.createElement('button');
+        button.textContent = label;
+        button.type = 'button';
+        button.onclick = () => void this.run(action);
+        return button;
+    }
+
+    private async list(): Promise<void> {
+        const previous = this.sessions.value;
+        const names = await this.service.listLocalSessions();
+        if (this.closed) return;
+        this.showSessions(names, previous);
+        this.status.textContent = names.length ? '' : t('terminal.local.noSessions');
+    }
+
+    private showSessions(names: string[], previous = ''): void {
+        this.sessions.replaceChildren(new Option(t('terminal.ssh.select'), ''), ...names.map(name => new Option(name, name)));
+        this.sessions.value = names.includes(previous) ? previous : names.length === 1 ? names[0]! : '';
+    }
+
+    private async connect(): Promise<void> {
+        const target = this.sessions.value;
+        if (!target) throw new Error(t('terminal.ssh.select'));
+        await this.widget?.destroy();
+        if (this.closed) return;
+        this.widget = new TerminalWidget(this.screen, {openTerminal: () => this.service.attachLocalSession(target)}, key => {
+            switch (key) {
+                case 'terminal.description': return t('terminal.local.description');
+                case 'terminal.connected': return t('terminal.local.connected');
+                case 'terminal.open': return t('terminal.ssh.reconnect');
+                case 'terminal.exited': return t('terminal.sessionExited');
+                case 'terminal.connecting': return t('terminal.ssh.busy');
+                default: return t(key as Parameters<typeof t>[0]);
+            }
+        });
+        this.widget.setVisible(this.visible);
+        await this.widget.render();
+    }
+
+    setVisible(visible: boolean): void { this.visible = visible; this.widget?.setVisible(visible); }
+
+    private async run(action: () => Promise<void>): Promise<void> {
+        if (this.fields.disabled || this.closed) return;
+        this.fields.disabled = true;
+        this.status.textContent = t('terminal.ssh.busy');
+        try { this.status.textContent = ''; await action(); }
+        catch (error) { this.status.textContent = error instanceof Error ? error.message : t('terminal.failed'); }
+        finally { this.fields.disabled = false; }
+    }
+
+    async destroy(): Promise<void> {
+        this.closed = true;
+        await this.widget?.destroy();
+    }
+}

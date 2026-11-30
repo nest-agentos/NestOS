@@ -2,7 +2,11 @@ import {randomUUID} from 'node:crypto';
 import {createModuleLogger} from '@nestos/common';
 import {FSError} from '@nestos/vfs-core';
 import type {RemoteTerminals, SshConnection, SshConnectionDraft, SshHostIdentity} from '@nestos/app-contracts/services';
-import {attachTmux, dial, tmuxSessions} from './ssh-client';
+import {attachTmux, dial, openShell, runRemoteTmux, tmuxSessions} from './ssh-client';
+import type {ClientChannel} from 'ssh2';
+import type {TerminalStore} from './terminal-store';
+import type {TmuxWindows} from '@nestos/app-contracts/services';
+import {tmuxWindows} from './tmux-windows';
 import {SshError} from './ssh-errors';
 import {SshStore, validSessionName} from './ssh-store';
 import {SshTerminal} from './ssh-terminal';
@@ -13,7 +17,7 @@ export class NodeRemoteTerminals implements RemoteTerminals {
     private readonly lifetime = new AbortController();
     private readonly terminals = new Set<SshTerminal>();
     private connecting = 0;
-    constructor(private readonly store: SshStore) {}
+    constructor(private readonly store: SshStore, private readonly history?: TerminalStore) {}
 
     listConnections() { return this.run('list', 'storage', () => this.store.list()); }
     saveConnection(draft: SshConnectionDraft) { return this.run('save', 'storage', () => this.store.save(draft)); }
@@ -58,6 +62,13 @@ export class NodeRemoteTerminals implements RemoteTerminals {
         return this.withConnection('listSessions', id, async link => ({value: (await tmuxSessions(link)).map(session => session.name)}));
     }
 
+    openShell(id: string) {
+        return this.withConnection('openShell', id, async (link, _connection, operationId) => {
+            const channel = await openShell(link);
+            return this.retainTerminal(channel, link.close, operationId, 'ssh:' + id);
+        }, 'shell');
+    }
+
     attachSession(id: string, target?: string) {
         return this.withConnection('attachSession', id, async (link, connection, operationId) => {
             const selected = target ?? connection.target;
@@ -65,17 +76,23 @@ export class NodeRemoteTerminals implements RemoteTerminals {
             const match = (await tmuxSessions(link)).find(session => session.name === selected);
             if (!match) throw new SshError('SSH_TARGET_GONE');
             const channel = await attachTmux(link, match);
-            const terminal = new SshTerminal(channel, link.close, () => this.terminals.delete(terminal),
-                (operation, durationMs, code) => this.log(operation, operationId, 'channel', durationMs, code));
-            if (this.lifetime.signal.aborted) { await terminal.dispose(); throw new SshError('SSH_VIEW_CLOSED'); }
-            this.terminals.add(terminal);
-            return {value: terminal, retained: true};
+            const windows = tmuxWindows(match.id, args => runRemoteTmux(link, args));
+            return this.retainTerminal(channel, link.close, operationId, 'ssh-tmux:' + id, windows);
         });
     }
 
-    private withConnection<T>(operation: string, id: string, action: (link: Awaited<ReturnType<typeof dial>>, connection: SshConnection, operationId: string) => Promise<{value: T; retained?: boolean}>): Promise<T> {
+    private async retainTerminal(channel: ClientChannel, close: () => void, operationId: string, scope: string, windows?: TmuxWindows) {
+        const terminal = new SshTerminal(channel, close, () => this.terminals.delete(terminal),
+            (operation, durationMs, code) => this.log(operation, operationId, 'channel', durationMs, code),
+            this.history?.inputHistory(scope, this.lifetime.signal), windows);
+        if (this.lifetime.signal.aborted) { await terminal.dispose(); throw new SshError('SSH_VIEW_CLOSED'); }
+        this.terminals.add(terminal);
+        return {value: terminal, retained: true};
+    }
+
+    private withConnection<T>(operation: string, id: string, action: (link: Awaited<ReturnType<typeof dial>>, connection: SshConnection, operationId: string) => Promise<{value: T; retained?: boolean}>, stage = 'tmux'): Promise<T> {
         const operationId = randomUUID();
-        return this.run(operation, 'tmux', async () => {
+        return this.run(operation, stage, async () => {
             if (this.terminals.size + this.connecting >= 3) throw new FSError('EBUSY', 'Close an existing SSH terminal before connecting');
             this.connecting++;
             try {
@@ -109,6 +126,7 @@ export class NodeRemoteTerminals implements RemoteTerminals {
 
     private unexpectedFailure(stage: string): FSError {
         if (stage === 'storage') return new FSError('EIO', 'Could not access SSH terminal settings. Check the service storage permissions');
+        if (stage === 'shell') return new SshError('SSH_SHELL_REJECTED');
         return new SshError(stage === 'tmux' ? 'SSH_REMOTE_COMMAND' : 'SSH_UNREACHABLE');
     }
 

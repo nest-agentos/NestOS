@@ -13,6 +13,33 @@
 .terminal-widget__commands form { display: flex; flex-direction: column; gap: 6px; }
 .terminal-widget__commands textarea { min-height: 4em; }
 .terminal-widget__button { font: inherit; }
+.terminal-widget__windows { display: flex; gap: 6px; overflow-x: auto; flex: none; }
+.terminal-widget__windows:empty { display: none; }
+.terminal-widget__windows button { font: inherit; white-space: nowrap; }
+.terminal-widget__windows button[aria-pressed="true"] {
+    font-weight: 600;
+    border-block-end: 2px solid var(--primary-color, #4f46e5);
+}
+.terminal-widget__composer { position: relative; flex: none; }
+.terminal-widget__input { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.terminal-widget__input > textarea { flex: 1 1 12em; min-width: 0; font: inherit; resize: vertical; }
+.terminal-widget__history {
+    position: absolute;
+    z-index: 1;
+    inset-inline: 0;
+    inset-block-end: 100%;
+    max-block-size: 12em;
+    overflow: auto;
+    background: var(--mm-bg-color, #fff);
+    border: 1px solid var(--mm-border-color, #d1d5db);
+}
+.terminal-widget__history button {
+    display: block;
+    width: 100%;
+    text-align: start;
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
+}
 .terminal-widget__keys .terminal-widget__button { min-width: 36px; min-height: 36px; }
 .terminal-widget__keys .terminal-widget__button[aria-pressed="true"] { background: var(--primary-color, #4f46e5); color: #fff; }
 @media (pointer: coarse) {

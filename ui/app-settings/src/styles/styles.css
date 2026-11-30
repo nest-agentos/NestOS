@@ -10,6 +10,18 @@
 
 @import './_cells.css';
 
+.settings-terminal { display: flex; flex-direction: column; min-block-size: 100%; gap: 12px; }
+.settings-terminal > h1 { margin: 0; }
+.settings-terminal__tabs { display: flex; gap: 8px; overflow-x: auto; }
+.settings-terminal__tabs[hidden] { display: none; }
+.settings-terminal__tabs button { font: inherit; white-space: nowrap; }
+.settings-terminal__tabs button[aria-selected="true"] {
+    font-weight: 600;
+    border-block-end: 2px solid var(--primary-color, #4f46e5);
+}
+.settings-terminal__panel { flex: 1; min-inline-size: 0; }
+.settings-terminal__panel .terminal-widget__title { display: none; }
+
 .settings-terminal-menu { position: relative; flex: none; }
 .settings-terminal-menu > summary { list-style: none; }
 .settings-terminal-menu > summary::-webkit-details-marker { display: none; }
@@ -75,7 +87,6 @@
     display: none;
 }
 
-.settings-ssh__screen [data-terminal='commands'],
-.settings-ssh__screen [data-terminal='history'] {
+.settings-ssh__screen [data-terminal='commands'] {
     display: none;
 }

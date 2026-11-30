@@ -35,7 +35,7 @@ export class ViewApi {
     private readonly snapshots = new SnapshotCache();
     private readonly clients = new Map<string, Promise<Client>>();
     private readonly sweep: ReturnType<typeof setInterval>;
-    constructor(private readonly runtime: Promise<ApplicationRuntime>, private readonly audit?: AuditPort, private readonly ownsRuntime = true, private readonly configurationReadonly = false, private readonly terminalDirectory?: string, private readonly remoteStore?: SshStore) {
+    constructor(private readonly runtime: Promise<ApplicationRuntime>, private readonly audit?: AuditPort, private readonly ownsRuntime = true, private readonly configurationReadonly = false, private readonly terminalDirectory?: string, private readonly remoteStore?: SshStore, private readonly allowHostTerminals = !remoteStore) {
         this.sweep = setInterval(() => { void this.releaseIdle(); }, 15000); this.sweep.unref();
     }
     private identity(request: IncomingMessage, id: unknown): string {
@@ -235,7 +235,7 @@ export class ViewApi {
         throw new FSError('ECAPABILITY', message);
     }
     private async createClient(): Promise<Client> {
-        const view = await createHostedView(await this.runtime, this.configurationReadonly, this.terminalDirectory, this.remoteStore);
+        const view = await createHostedView(await this.runtime, this.configurationReadonly, this.terminalDirectory, this.remoteStore, this.allowHostTerminals);
         const client = { view, lastSeen: Date.now(), active: 0, initialized: false, pending: new Map(), events: new ViewEventStream() } as Client;
         client.peer = new RpcPeer('server', async call => {
             if (call.notification) return client.notifications.enqueue(call);

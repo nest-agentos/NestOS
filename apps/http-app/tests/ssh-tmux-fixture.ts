@@ -82,6 +82,11 @@ export class SshTmuxFixture {
             if (!size) this.readCommand(channel, command, user);
             else void this.interactive(channel, command, user, size).then(value => {terminal = value;});
         });
+        session.on('shell', accept => {
+            const channel = accept();
+            if (size) void this.interactive(channel, 'exec /bin/bash --noprofile --norc -i', user, size).then(value => {terminal = value;});
+            else channel.close();
+        });
     }
 
     private readCommand(channel: ServerChannel, command: string, user: string): void {

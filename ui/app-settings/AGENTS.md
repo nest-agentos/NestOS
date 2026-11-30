@@ -48,4 +48,4 @@ CellsSettingsEditor 的连接测试和保存分开：参数改变后先 checkDra
 
 Cells 授权变化通过概览显示待确认候选；自动发现不自动保存。确认按钮只提交 proposalId，后端重新检查身份与最新指纹。发现失败、身份不一致、过期/再次变化须显示具体操作指引；刷新不覆盖未保存连接表单，节点授权确认不替代项目绑定刷新。
 
-多用户 HTTP 的 TerminalSettingsEditor 通过 RemoteTerminals 管理连接、导入私钥和确认指纹，复用 TerminalWidget 的输入、输出与尺寸操作。文件私钥只在保存时读取，显式重连重新校验主机并附着已选会话。
+TerminalSettingsEditor 按宿主授权显示本机 Bash、本机 tmux 和远程 SSH，打开过的标签页保留连接，隐藏时暂停读取。远程 SSH 通过 RemoteTerminals 管理连接、导入私钥和确认指纹，可打开远端 Shell 或附着 tmux；文件私钥只在保存时读取，显式重连重新校验主机。TerminalWidget 复用窗口切换、输入框和历史回填，历史回填不执行命令。

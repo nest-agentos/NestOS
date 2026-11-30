@@ -44,11 +44,13 @@ async function readKey(file?: File): Promise<string | undefined> {
     catch { throw failure('file-read', 'SSH_KEY_READ_FAILED', tr('keyReadFailed')); }
 }
 
-function translateTerminal(key: string): string {
+function translateTerminal(key: string, tmux: boolean): string {
     switch (key) {
-        case 'terminal.description': return tr('description');
-        case 'terminal.connected': return tr('connected');
+        case 'terminal.description': return tr(tmux ? 'description' : 'shellDescription');
+        case 'terminal.connected': return tr(tmux ? 'connected' : 'shellConnected');
         case 'terminal.open': return tr('reconnect');
+        case 'terminal.exited': return t('terminal.sessionExited');
+        case 'terminal.connecting': return tr('busy');
         default: return t(key as Parameters<typeof t>[0]);
     }
 }
@@ -72,6 +74,7 @@ export class RemoteTerminalSettings {
     private widget?: TerminalWidget;
     private closed = false;
     private busy = false;
+    private visible = true;
 
     constructor(private readonly root: HTMLElement, private readonly service: RemoteTerminals) {}
 
@@ -87,7 +90,8 @@ export class RemoteTerminalSettings {
         this.fields.append(labeled(tr('connections'), this.picker), ...this.connectionFields(), ...this.connectionActions());
         this.fields.append(this.hostIdentity, labeled(tr('sessions'), this.sessions),
             button(tr('list'), () => void this.run(() => this.listSessions())),
-            button(tr('connect'), () => void this.run(() => this.connect())));
+            button(tr('connectTmux'), () => void this.run(() => this.connect(true))),
+            button(tr('openShell'), () => void this.run(() => this.connect(false))));
         this.picker.onchange = () => void this.run(async () => { await this.closeWidget(); this.loadSelection(); });
         this.form.onsubmit = event => { event.preventDefault(); void this.run(() => this.save()); };
         this.root.replaceChildren(this.form, this.status, this.screen);
@@ -188,15 +192,18 @@ export class RemoteTerminalSettings {
         this.showSessions(await this.service.listSessions(id), preferred);
     }
 
-    private async connect(): Promise<void> {
+    private async connect(tmux: boolean): Promise<void> {
         const id = this.savedConnection(), target = this.sessions.value;
-        if (!target) throw new Error(tr('select'));
+        if (tmux && !target) throw new Error(tr('select'));
         await this.closeWidget();
         if (this.closed) return;
-        this.widget = new TerminalWidget(this.screen, {openTerminal: () => this.service.attachSession(id, target)},
-            translateTerminal);
+        this.widget = new TerminalWidget(this.screen, {openTerminal: () => tmux ? this.service.attachSession(id, target) : this.service.openShell(id)},
+            key => translateTerminal(key, tmux));
+        this.widget.setVisible(this.visible);
         await this.widget.render();
     }
+
+    setVisible(visible: boolean): void { this.visible = visible; this.widget?.setVisible(visible); }
 
     private savedConnection(): string {
         if (!this.picker.value) throw new Error(tr('save'));

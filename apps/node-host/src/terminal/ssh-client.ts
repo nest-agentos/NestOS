@@ -6,6 +6,7 @@ import type {SshConnection} from '@nestos/app-contracts/services';
 import {validSessionName} from './ssh-store';
 
 const timeoutMs = 4500;
+const terminalSize = {term: 'xterm-256color', cols: 80, rows: 24};
 
 interface SshLink {
     client: Client;
@@ -58,32 +59,55 @@ function handshake(client: Client, socket: ReturnType<typeof createConnection>, 
     });
 }
 
-function execute(link: SshLink, command: string, pty = false): Promise<ClientChannel> {
+function execute(link: SshLink, command: string, pty = false, preserveLink = false): Promise<ClientChannel> {
     return new Promise((resolve, reject) => {
-        const timer = setTimeout(() => { reject(new SshError('SSH_REMOTE_TIMEOUT')); link.close(); }, timeoutMs);
-        link.client.exec(command, pty ? {pty: {term: 'xterm-256color', cols: 80, rows: 24}} : {}, (error, stream) => {
+        let timedOut = false;
+        const timer = setTimeout(() => {
+            timedOut = true;
+            reject(new SshError('SSH_REMOTE_TIMEOUT'));
+            if (!preserveLink) link.close();
+        }, timeoutMs);
+        link.client.exec(command, pty ? {pty: terminalSize} : {}, (error, stream) => {
             clearTimeout(timer);
+            if (timedOut) { stream?.close(); return; }
             if (error) reject(new SshError('SSH_REMOTE_COMMAND'));
             else resolve(stream);
         });
     });
 }
 
-function collect(link: SshLink, channel: ClientChannel): Promise<string> {
+export function openShell(link: SshLink): Promise<ClientChannel> {
+    return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => { reject(new SshError('SSH_REMOTE_TIMEOUT')); link.close(); }, timeoutMs);
+        link.client.shell(terminalSize, (error, stream) => {
+            clearTimeout(timer);
+            if (error) reject(new SshError('SSH_SHELL_REJECTED'));
+            else resolve(stream);
+        });
+    });
+}
+
+function collect(link: SshLink, channel: ClientChannel, failure: 'SSH_TMUX_WINDOW' | 'SSH_DISCONNECTED' = 'SSH_DISCONNECTED'): Promise<string> {
     return new Promise((resolve, reject) => {
         let data = '';
-        const timer = setTimeout(() => { reject(new SshError('SSH_REMOTE_TIMEOUT')); link.close(); }, timeoutMs);
+        const abort = (error: SshError) => {
+            clearTimeout(timer);
+            reject(error);
+            if (failure === 'SSH_TMUX_WINDOW') channel.close();
+            else link.close();
+        };
+        const timer = setTimeout(() => abort(new SshError('SSH_REMOTE_TIMEOUT')), timeoutMs);
         channel.setEncoding('utf8');
         channel.on('data', (chunk: string) => {
             data += chunk;
-            if (data.length > 65536) { reject(new SshError('SSH_REMOTE_COMMAND')); link.close(); }
+            if (data.length > 65536) abort(new SshError(failure === 'SSH_TMUX_WINDOW' ? failure : 'SSH_REMOTE_COMMAND'));
         });
         channel.stderr.resume();
-        channel.on('error', () => reject(new SshError('SSH_DISCONNECTED')));
+        channel.on('error', () => { clearTimeout(timer); reject(new SshError('SSH_DISCONNECTED')); });
         channel.once('close', (code?: number) => {
             clearTimeout(timer);
             if (code === 0) resolve(data);
-            else reject(new SshError(code === 41 ? 'SSH_NO_TMUX' : code === 42 ? 'SSH_NO_SESSIONS' : 'SSH_DISCONNECTED'));
+            else reject(new SshError(code === 41 ? 'SSH_NO_TMUX' : code === 42 ? 'SSH_NO_SESSIONS' : failure));
         });
     });
 }
@@ -104,4 +128,9 @@ export async function tmuxSessions(link: SshLink): Promise<TmuxSession[]> {
 export function attachTmux(link: SshLink, {id}: TmuxSession): Promise<ClientChannel> {
     if (!/^\$[0-9]+$/.test(id)) throw new SshError('SSH_TARGET_GONE');
     return execute(link, `command -v tmux >/dev/null 2>&1 || exit 41; tmux attach-session -t '${id}' || exit 43`, true);
+}
+
+export async function runRemoteTmux(link: SshLink, args: string[]): Promise<string> {
+    const quoted = args.map(arg => "'" + arg.replace(/'/g, "'\"'\"'") + "'").join(' ');
+    return collect(link, await execute(link, 'tmux ' + quoted, false, true), 'SSH_TMUX_WINDOW');
 }

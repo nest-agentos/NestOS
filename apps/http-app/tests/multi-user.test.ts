@@ -196,10 +196,11 @@ it('reopens both user runtimes after moving the complete home directory', async 
     expect((await b.services.projects.sessions.navigation()).sessions.some(session => session.title === 'admin-private-session')).toBe(false);
 });
 
-it('isolates SSH connection references and removes host Bash from both authenticated views', async () => {
+it('isolates SSH connections and exposes host terminals only to the authenticated admin', async () => {
     const {makeKey} = await import('./ssh-tmux-fixture');
     const [a, b] = await Promise.all([view(admin.fetcher, 'ssh-isolation-admin'), view(alice.fetcher, 'ssh-isolation-alice')]);
-    expect(a.backend.serverTerminals).toBeUndefined();
+    expect(a.backend.serverTerminals?.attachLocalSession).toBeTypeOf('function');
+    expect(a.backend.serverTerminals?.openTerminal).toBeTypeOf('function');
     expect(b.backend.serverTerminals).toBeUndefined();
     const own = a.backend.remoteTerminals!, other = b.backend.remoteTerminals!, {privateKey} = makeKey();
     const fields = {name: 'Admin remote', host: 'localhost', port: 22, username: 'admin'};
@@ -251,6 +252,7 @@ it.skipIf(process.env.NESTOS_TEST_SSH_TMUX !== '1')('resumes real tmux over SSH 
     try {
         await fixture.start();
         await Promise.all(users.map(user => fixture.tmux(user, 'new-session', '-d', '-s', 'main')));
+        await fixture.tmux('admin', 'new-window', '-d', '-t', 'main', '-n', 'logs');
         await fixture.tmux('alice', 'new-session', '-d', '-s', 'second');
         const [a, b] = await Promise.all([view(measured, 'ssh-tmux-admin'), view(alice.fetcher, 'ssh-tmux-alice')]);
         const own = a.backend.remoteTerminals!, other = b.backend.remoteTerminals!;
@@ -259,6 +261,18 @@ it.skipIf(process.env.NESTOS_TEST_SSH_TMUX !== '1')('resumes real tmux over SSH 
             own.saveConnection({...fields, username: 'admin', name: 'Test admin', privateKey: keys[0], target: 'main'}),
             other.saveConnection({...fields, username: 'alice', name: 'Test alice', privateKey: keys[1]}),
         ]);
+        const adminBash = await a.backend.serverTerminals!.openTerminal();
+        const hostCall = calls.find(request => request.call?.method === 'openTerminal')!;
+        await adminBash.dispose();
+        for (const method of ['openTerminal', 'listLocalSessions', 'attachLocalSession']) {
+            const denied = await alice.fetcher(origin() + '/api/application', {
+                method: 'POST', headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({kind: 'call', clientId: 'ssh-tmux-alice', version: hostCall.version,
+                    call: {target: hostCall.call!.target, method, args: []}}),
+            });
+            expect(await denied.json()).toMatchObject({error: {message: expect.stringMatching(/Unknown|unavailable|expired/i)}});
+        }
+        await expect(other.openShell(first.id)).rejects.toMatchObject({code: 'EACCES'});
         expect(await (await view(admin.fetcher, 'ssh-reload-admin')).backend.remoteTerminals!.listConnections()).toContainEqual(first);
         expect(await (await view(alice.fetcher, 'ssh-reload-alice')).backend.remoteTerminals!.listConnections()).toContainEqual(second);
         const beforeAuth = fixture.authRequests;
@@ -271,6 +285,13 @@ it.skipIf(process.env.NESTOS_TEST_SSH_TMUX !== '1')('resumes real tmux over SSH 
         expect(await measure('listSessions', () => own.listSessions(first.id))).toEqual(['main']);
         expect(await other.listSessions(second.id)).toEqual(['main', 'second']);
         const terminal = await measure('attachSession', () => own.attachSession(first.id));
+        const windows = await measure('listWindows', () => terminal.tmux!.listWindows());
+        const logs = windows.find(window => window.name === 'logs')!;
+        const original = windows.find(window => window.active)!;
+        expect(logs.active).toBe(false);
+        await measure('selectWindow', () => terminal.tmux!.selectWindow(logs.id));
+        expect(await fixture.tmux('admin', 'display-message', '-p', '-t', 'main:', '#{window_name}')).toBe('logs');
+        await terminal.tmux!.selectWindow(original.id);
         await expect((await view(admin.fetcher, 'ssh-other-browser')).backend.remoteTerminals!.attachSession(second.id, 'main')).rejects.toMatchObject({code: 'EACCES'});
         await measure('readOutput', () => terminal.readOutput(0));
         await terminal.resizeTerminal(117, 33);
@@ -296,6 +317,17 @@ it.skipIf(process.env.NESTOS_TEST_SSH_TMUX !== '1')('resumes real tmux over SSH 
         await vi.waitFor(() => expect(fixture.lastSize).toEqual({cols: 117, rows: 33}));
         await vi.waitFor(async () => expect(await fixture.tmux('admin', 'capture-pane', '-p', '-t', 'main')).toContain('PRIVATE_TMUX_MARKER'));
         await terminal.dispose();
+
+        const shell = await other.openShell(second.id);
+        await shell.inputHistory!.saveInput('echo ALICE_SSH_HISTORY');
+        await shell.sendInput("printf 'SSH_%s\\n' SHELL_MARKER\r");
+        await vi.waitFor(async () => expect((await shell.readOutput(0)).output).toContain('SSH_SHELL_MARKER'));
+        expect(shell.tmux).toBeUndefined();
+        expect(await shell.inputHistory!.listInputs()).toEqual(['echo ALICE_SSH_HISTORY']);
+        await shell.dispose();
+        const adminShell = await own.openShell(first.id);
+        expect(await adminShell.inputHistory!.listInputs()).toEqual([]);
+        await adminShell.dispose();
 
         const secondTerminal = await other.attachSession(second.id, 'second');
         await secondTerminal.sendInput("export NESTOS_TMUX_STATE=ALICE_TMUX_MARKER\r");
@@ -345,7 +377,7 @@ it.skipIf(process.env.NESTOS_TEST_SSH_TMUX !== '1')('resumes real tmux over SSH 
         for (const code of ['SSH_AUTH_FAILED', 'SSH_NO_TMUX', 'SSH_NO_SESSIONS', 'SSH_TARGET_GONE', 'SSH_CHANGED_HOST'])
             expect(diagnostics).toContainEqual(expect.objectContaining({code, result: 'failure',
                 operationId: expect.any(String), stage: expect.any(String), durationMs: expect.any(Number)}));
-        for (const marker of ['BEGIN OPENSSH PRIVATE KEY', 'PRIVATE_TMUX_MARKER', 'ALICE_TMUX_MARKER']) {
+        for (const marker of ['BEGIN OPENSSH PRIVATE KEY', 'PRIVATE_TMUX_MARKER', 'ALICE_TMUX_MARKER', 'ALICE_SSH_HISTORY']) {
             expect(audit).not.toContain(marker);
             expect(JSON.stringify(diagnostics)).not.toContain(marker);
         }

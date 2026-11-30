@@ -2,10 +2,12 @@ import {randomUUID} from 'node:crypto';
 import {homedir} from 'node:os';
 import {createModuleLogger} from '@nestos/common';
 import {FSError} from '@nestos/vfs-core';
-import type {ServerTerminal, ServerTerminals} from '@nestos/app-contracts/services';
+import type {ServerTerminal, ServerTerminals, TerminalInputHistory, TmuxWindows} from '@nestos/app-contracts/services';
 import type {IPty} from 'node-pty';
 import {TerminalStore} from './terminal-store';
 import type {TerminalCommand} from '@nestos/app-contracts/services';
+import {LocalTmuxError, localTmuxSessions, runLocalTmux, tmuxEnvironment, tmuxSocket, validLocalTarget} from './local-tmux';
+import {tmuxWindows} from './tmux-windows';
 
 const logger = createModuleLogger('server-terminal');
 const BUFFER_LIMIT = 256 * 1024;
@@ -15,7 +17,8 @@ export class NodeServerTerminals implements ServerTerminals {
     private readonly store?: TerminalStore;
     private readonly sessions = new Set<LiveTerminal>();
     private opening = 0;
-    private closed = false;
+    private readonly lifetime = new AbortController();
+    private get closed() { return this.lifetime.signal.aborted; }
     constructor(directory?: string) { if (directory) this.store = new TerminalStore(directory); }
     private requireStore(): TerminalStore { if (this.closed) throw new FSError('EIO', 'Terminal view is closed'); if (!this.store) throw new FSError('ECAPABILITY', 'Terminal command storage is unavailable'); return this.store; }
     listCommands(): Promise<TerminalCommand[]> {return this.storage('listCommands', () => this.requireStore().listCommands());}
@@ -28,41 +31,77 @@ export class NodeServerTerminals implements ServerTerminals {
         catch (error) {logger.warn('Terminal storage operation failed', {operation, operationId, stage: 'storage', result: 'failure', code: error instanceof FSError ? error.code : 'TERMINAL_STORAGE_FAILED', durationMs: Date.now()-started});
             if (error instanceof FSError) throw error; throw new FSError('EIO', 'Terminal storage failed; check private storage permissions');}
     }
-    async openTerminal(): Promise<ServerTerminal> {
+    openTerminal(): Promise<ServerTerminal> {
+        return this.open('open', 'history', async id => {
+            const history = await this.store?.prepareHistory(id);
+            return {
+                file: '/bin/bash',
+                args: history ? ['--noprofile', '--rcfile', history.rc, '-i'] : ['--noprofile', '--norc', '-i'],
+                env: {...process.env, TERM: 'xterm-256color', ...(history ? {HISTFILE: history.history,
+                    NESTOS_TERMINAL_HISTORY_FILE: history.history, NESTOS_TERMINAL_HISTORY_LOCK: history.lock} : {})},
+            };
+        });
+    }
+    async listLocalSessions(): Promise<string[]> {
+        const operationId = randomUUID(), started = Date.now();
+        const detail = {operation: 'listLocalSessions', operationId, stage: 'tmux'};
+        try {
+            const sessions = await localTmuxSessions(this.lifetime.signal);
+            logger.info('Local tmux sessions listed', {...detail, result: 'success', durationMs: Date.now() - started, count: sessions.length});
+            return sessions.map(session => session.name);
+        } catch (error) {
+            logger.warn('Local tmux listing failed', {...detail, result: 'failure', durationMs: Date.now() - started,
+                code: error instanceof LocalTmuxError ? error.category : error instanceof FSError ? error.code : 'LOCAL_TMUX_LIST_FAILED'});
+            throw error;
+        }
+    }
+    attachLocalSession(target: string): Promise<ServerTerminal> {
+        return this.open('attachLocalSession', 'tmux', async () => {
+            if (!validLocalTarget(target)) throw new FSError('EINVAL', 'Choose an existing local tmux session first');
+            const match = (await localTmuxSessions(this.lifetime.signal)).find(session => session.name === target);
+            if (!match) throw new FSError('ENOENT', 'The local tmux session is unavailable. Refresh the session list');
+            return {file: 'tmux', args: [...tmuxSocket, 'attach-session', '-t', match.id], env: tmuxEnvironment(), tmux: match.id};
+        });
+    }
+    private async open(operation: string, prepareStage: 'history' | 'tmux',
+        prepare: (id: string) => Promise<{file: string; args: string[]; env: NodeJS.ProcessEnv; tmux?: string}>): Promise<ServerTerminal> {
         if (this.closed) throw new FSError('EIO', 'Terminal view is closed');
         if (this.sessions.size + this.opening >= 2) throw new FSError('EBUSY', 'Close an existing server terminal first');
         const id = randomUUID(), started = Date.now(); let stage = 'driver'; this.opening++;
         try {
-            if (process.platform === 'win32') throw new FSError('ECAPABILITY', 'Server Bash requires a Unix host');
+            if (process.platform === 'win32') throw new FSError('ECAPABILITY', 'Server terminals require a Unix host');
             const {spawn} = await import('node-pty');
             if (this.closed) throw new FSError('EIO', 'Terminal view is closed');
-            stage = 'history';
-            const history = await this.store?.prepareHistory(id);
+            stage = prepareStage;
+            const {file, args, env, tmux} = await prepare(id);
             if (this.closed) throw new FSError('EIO', 'Terminal view is closed');
             stage = 'spawn';
-            const pty = spawn('/bin/bash', history ? ['--noprofile', '--rcfile', history.rc, '-i'] : ['--noprofile', '--norc', '-i'], {
-                name: 'xterm-256color', cols: 80, rows: 24, cwd: homedir(), env: {...process.env, TERM: 'xterm-256color', ...(history ? {HISTFILE: history.history, NESTOS_TERMINAL_HISTORY_FILE: history.history, NESTOS_TERMINAL_HISTORY_LOCK: history.lock} : {})},
-            });
-            const terminal = new LiveTerminal(id, pty, () => this.sessions.delete(terminal));
+            const pty = spawn(file, args, {name: 'xterm-256color', cols: 80, rows: 24, cwd: homedir(), env});
+            const inputHistory = this.store?.inputHistory(tmux ? 'local-tmux' : 'bash', this.lifetime.signal);
+            const terminal = new LiveTerminal(id, pty, () => this.sessions.delete(terminal), inputHistory, tmux);
             this.sessions.add(terminal);
-            logger.info('Server terminal opened', {operation: 'open', operationId: id, stage: 'spawn', result: 'success', durationMs: Date.now() - started});
+            logger.info('Server terminal opened', {operation, operationId: id, stage, result: 'success', durationMs: Date.now() - started});
             return terminal;
         } catch (error) {
-            const code = error instanceof FSError ? error.code : stage === 'driver' ? 'TERMINAL_DRIVER_UNAVAILABLE' : stage === 'history' ? 'TERMINAL_HISTORY_FAILED' : 'TERMINAL_SPAWN_FAILED';
-            logger.error('Server terminal could not open', {operation: 'open', operationId: id, stage, result: 'failure', code, durationMs: Date.now() - started});
+            const code = error instanceof LocalTmuxError ? error.category : error instanceof FSError ? error.code :
+                stage === 'driver' ? 'TERMINAL_DRIVER_UNAVAILABLE' : stage === 'history' ? 'TERMINAL_HISTORY_FAILED' : 'TERMINAL_SPAWN_FAILED';
+            logger.error('Server terminal could not open', {operation, operationId: id, stage, result: 'failure', code, durationMs: Date.now() - started});
             if (error instanceof FSError) throw error;
             throw new FSError('ECAPABILITY', stage === 'driver'
                 ? 'Server terminal driver is unavailable; check the node-pty native module'
+                : prepareStage === 'tmux' ? 'Local tmux could not start; check tmux and the service account’s default socket'
                 : stage === 'history' ? 'Terminal history storage is unavailable; check private storage permissions' : 'Server Bash could not start; check /bin/bash and the service account home directory');
         } finally { this.opening--; }
     }
     async dispose(): Promise<void> {
-        this.closed = true;
+        this.lifetime.abort();
         await Promise.all([...this.sessions].map(session => session.dispose()));
     }
 }
 
 class LiveTerminal implements ServerTerminal {
+    readonly tmux?: TmuxWindows;
+    private readonly lifetime = new AbortController();
     private buffer = '';
     private offset = 0;
     private exited = false;
@@ -73,7 +112,12 @@ class LiveTerminal implements ServerTerminal {
     private stopped!: () => void;
     private readonly stoppedPromise = new Promise<void>(resolve => { this.stopped = resolve; });
     private closing?: Promise<void>;
-    constructor(readonly id: string, private readonly pty: IPty, private readonly release: () => void) {
+    constructor(readonly id: string, private readonly pty: IPty, private readonly release: () => void,
+        readonly inputHistory?: TerminalInputHistory, tmux?: string) {
+        if (tmux) this.tmux = tmuxWindows(tmux, args => {
+            this.requireLive();
+            return runLocalTmux(args, this.lifetime.signal);
+        });
         this.subscriptions = [pty.onData(data => this.append(data)), pty.onExit(event => {
             this.exited = true; this.exitCode = event.exitCode; this.stopped();
             logger.info('Server terminal exited', {operation: 'exit', operationId: id, stage: 'process', result: event.exitCode === 0 ? 'success' : 'failure', exitCode: event.exitCode, durationMs: Date.now() - this.started});
@@ -118,6 +162,7 @@ class LiveTerminal implements ServerTerminal {
     private async close(): Promise<void> {
         if (this.disposed) return;
         this.disposed = true;
+        this.lifetime.abort();
         let result = 'failure';
         try {
             if (!this.exited) {

@@ -1,7 +1,7 @@
 import {randomUUID} from 'node:crypto';
 import type {ClientChannel} from 'ssh2';
 import {FSError} from '@nestos/vfs-core';
-import type {ServerTerminal} from '@nestos/app-contracts/services';
+import type {ServerTerminal, TerminalInputHistory, TmuxWindows} from '@nestos/app-contracts/services';
 import {SshError} from './ssh-errors';
 
 type Category = ConstructorParameters<typeof SshError>[0];
@@ -18,7 +18,8 @@ export class SshTerminal implements ServerTerminal {
     private failure?: Category;
 
     constructor(private readonly channel: ClientChannel, private readonly disconnect: () => void,
-        private readonly release: () => void, private readonly log: LogExit) {
+        private readonly release: () => void, private readonly log: LogExit,
+        readonly inputHistory?: TerminalInputHistory, readonly tmux?: TmuxWindows) {
         const started = Date.now();
         channel.setEncoding('utf8');
         channel.on('data', (chunk: string) => this.append(chunk));
@@ -27,8 +28,8 @@ export class SshTerminal implements ServerTerminal {
         channel.once('close', (code?: number) => {
             this.ended = true;
             this.exitCode = code ?? null;
-            if (!this.disposed && code !== 0)
-                this.failure ??= code === 41 ? 'SSH_NO_TMUX' : code === 43 ? 'SSH_TARGET_GONE' : 'SSH_DISCONNECTED';
+            if (!this.disposed && (typeof code !== 'number' || (tmux && code !== 0)))
+                this.failure ??= tmux && code === 41 ? 'SSH_NO_TMUX' : tmux && code === 43 ? 'SSH_TARGET_GONE' : 'SSH_DISCONNECTED';
             this.disconnect();
             this.log('exit', Date.now() - started, this.failure);
         });
