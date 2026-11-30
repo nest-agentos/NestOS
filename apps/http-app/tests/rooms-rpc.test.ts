@@ -1,3 +1,4 @@
+import {ResourceCommand} from '@nestos/app-contracts';
 import {expect, it, vi} from 'vitest';
 import {randomUUID} from '@nestos/common';
 import {RpcPeer, installViewProjections} from '@nestos/app-transport/application';
@@ -63,6 +64,14 @@ it('freezes public Session Markdown, files and blackboard items before dispatch 
         expect(preview.items.map(item => item.markdown)).toEqual([expect.stringContaining('Public answer'), 'Original file', 'Current blackboard']);
         expect(JSON.stringify(preview)).not.toContain('Hidden');
         expect(preview.items[0]).toMatchObject({head: 'fixture', branch: 'main'});
+        const allowedScope = {navigation: 'projects', projectId};
+        expect(await view.services.commandBus.execute(ResourceCommand.SessionSearch, {scope: allowedScope, query: 'Strategy'}))
+            .toContainEqual(expect.objectContaining({kind: 'session', label: 'Reference Strategy'}));
+        const excerpt = await view.services.commandBus.execute<string>(ResourceCommand.SessionExcerpt,
+            {scope: allowedScope, text: `@{session:${session}}`});
+        expect(excerpt).toContain(preview.items[0].markdown);
+        expect(excerpt).not.toContain('Hidden');
+
         expect(fixture.fetch).not.toHaveBeenCalled();
         const latest = await backend.readRoom!(scope());
         await backend.changeRoom!({...scope(), kind: 'artifact', name: 'Plan', content: 'New blackboard', revision: latest.revision});

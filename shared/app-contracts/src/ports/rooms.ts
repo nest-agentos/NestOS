@@ -44,21 +44,8 @@ export type RoomChange = RoomScope & (
     | {kind: 'artifact'; revision: number; name: string; content: string}
 );
 
-export interface RoomMention {
-    kind: import('../session/chat-references').ChatReference['kind'] | RoomTarget['kind'];
-    id: string;
-    label: string;
-    insertText: string;
-    brief?: boolean;
-}
+export type RoomMention = import('../session/chat-references').ChatMention;
 export interface RoomReferencePreview {
     digest: string;
-    items: Array<{
-        reference: import('../session/chat-references').ChatReference;
-        title: string;
-        markdown: string;
-        truncated: boolean;
-        branch?: string;
-        head?: string;
-    }>;
+    items: import('../session/chat-references').ChatReferenceItem[];
 }

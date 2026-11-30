@@ -1,4 +1,5 @@
-import {bindChatInput} from '@nestos/ui-common';
+import {bindSessionReferenceInput, sessionReferenceCandidates} from '@nestos/llm-ui-adapter/independent';
+import type {AiChatPluginOptions} from '@nestos/mdxeditor';
 import {sessionRoute, DOCUMENT_CHAT_META_KEY} from '@nestos/app-contracts';
 import {createModuleLogger, randomUUID, t, type NavigationRequest} from '@nestos/common';
 import {SessionCommand, type RootCallTarget, type RootTargetCatalog, type SubmissionRequest, type SubmissionReceipt} from '@nestos/llm-session/contracts';
@@ -25,6 +26,9 @@ export function createDocumentChatFactory(factory: EditorFactory, services: Appl
         const supplied = options.defaultPluginOptions?.['interaction:ai-chat'] as {association?: Association; host?: AiChatHost} | undefined;
         if (supplied?.host) return factory(container, options);
         const association = supplied?.association ?? ('sessionId' in target && target.sessionId ? {sessionId: target.sessionId} : undefined);
+        const scope = () => documentReferenceScope(services, association, isSession ? target.sessionId : undefined);
+        const candidates = sessionReferenceCandidates(services.commandBus, scope, true);
+        const bindInput: NonNullable<AiChatPluginOptions['bindInput']> = input => bindSessionReferenceInput(input, candidates);
         const pending = new Map<string, Pending>(), messageAnchors = new Map<string, MessageAnchor>();
         let reading: Promise<RootTargetCatalog> | undefined;
         const catalog = () => reading ??= services.commandBus.execute<RootTargetCatalog>(SessionCommand.ListTargets)
@@ -120,13 +124,13 @@ export function createDocumentChatFactory(factory: EditorFactory, services: Appl
             };
         }
         editor = await factory(container, isSession ? {...options, defaultPluginOptions: {...options.defaultPluginOptions,
-            'interaction:ai-chat': {createHost: (source: MessageAnchor) => {
+            'interaction:ai-chat': {bindInput, createHost: (source: MessageAnchor) => {
                 messageAnchors.set(source.documentPath, {...source});
                 return {...host, getDefaultTarget: async ({signal}: {signal: AbortSignal}) => {
                     const choice = await defaultTarget(source.branch); signal.throwIfAborted(); return choice;
                 }};
             }}}}
-            : {...options, plugins: [...(options.plugins ?? []), ['interaction:ai-chat', {host, bindInput: bindChatInput}]]});
+            : {...options, plugins: [...(options.plugins ?? []), ['interaction:ai-chat', {host, bindInput}]]});
         const rename = editor.updateNodeId?.bind(editor);
         if (rename) editor.updateNodeId = path => {
             documentPath = path; const previous = links; links = undefined;
@@ -181,6 +185,12 @@ export function createContentSelectionChat(services: ApplicationServices, backen
     };
 }
 
+async function documentReferenceScope(services: ApplicationServices, association?: Association, sessionId = association?.sessionId) {
+    const projectId = association?.projectFolder ? (await services.projects.forFolder(association.projectFolder))?.project.id : undefined;
+    if (association?.projectFolder && !projectId) throw failure('CHAT_REFERENCE_UNAVAILABLE', t('room.error.ROOM_REFERENCE_UNAVAILABLE'));
+    return {navigation: 'projects', sessionId, projectId};
+}
+
 async function preferredTarget(catalog: RootTargetCatalog, services: ApplicationServices, sessionId?: string, branch?: string) {
     let selected: {kind: 'agent' | 'flow'; id: string} | undefined;
     if (sessionId) {
@@ -208,6 +218,8 @@ async function prepareRequest(input: AiChatSubmitRequest, operation: Pending, as
     const choice = catalog.entries.find(choice => JSON.stringify(choice.target) === input.target.id && choice.target.kind === input.target.kind);
     if (!choice) throw failure('CALL_TARGET_CHANGED', 'Selected Agent or Flow changed; select it again');
     const files = await attachments(input, options); input.signal.throwIfAborted();
+    const referenceScope = /@\{(?:native-)?session:/u.test(input.prompt)
+        ? await documentReferenceScope(services, association) : undefined;
     if (documentText !== undefined) {
         const file = new File([documentText], operation.documentPath.split('/').pop() ?? 'document.md', {type: 'text/markdown'});
         if (file.size > 256 * 1024) throw failure('DOCUMENT_CONTEXT_TOO_LARGE', t('editor.ai.documentTooLarge', {limit: '256 KiB'}));
@@ -220,7 +232,7 @@ async function prepareRequest(input: AiChatSubmitRequest, operation: Pending, as
     const assets = await services.sessionRepository.openAttachments(operation.sessionId);
     try {
         const prepared = await prepare({commands: services.commandBus, agents: services.agentService, choice,
-            request: requestOf(input, operation, choice), files, assets, signal: input.signal});
+            request: requestOf(input, operation, choice), files, assets, signal: input.signal, referenceScope});
         return operation.branchFrom ? await backend.prepareSessionBranch(prepared) : prepared;
     }
     finally {await assets.dispose();}

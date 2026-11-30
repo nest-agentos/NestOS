@@ -1,10 +1,10 @@
 import {chatReferences, chatReferenceToken, type ChatReference} from '@nestos/app-contracts';
 import {createModuleLogger, sha256Hex} from '@nestos/common';
-import type {LocalApplicationServices, ProjectFolder, ProjectSearchMatch, RoomMention, RoomReferencePreview, RoomScope} from '@nestos/app-contracts/services';
+import type {LocalApplicationServices, ProjectFolder, RoomMention, RoomReferencePreview, RoomScope} from '@nestos/app-contracts/services';
 import {ProjectSearch} from '../projects/project-search';
 import {decodeResourceText} from '../host/resource-media';
 import {fail} from './rules';
-import {clipMarkdown, localSessionReference, sessionMarkdown} from './session-reference';
+import {clipMarkdown, readSessionReference, searchSessionReferences} from '../session/chat-reference';
 import type {RoomRecord} from './store';
 import {listTargets} from './targets';
 import {roomErrorCode} from './turn-result';
@@ -21,7 +21,7 @@ export async function searchRoomMentions(services: Services, project: ProjectFol
     const [targetRead, fileRead, sessionRead] = await Promise.allSettled([
         category === '' || category === 'target' ? listTargets(services, project.project.id) : [],
         query && (category === '' || category === 'file') ? search.search(project.path, {query, scope: 'file-path'}) : undefined,
-        query && (category === '' || category === 'session') ? search.search(project.path, {query, scope: 'session-title'}) : undefined,
+        query && (category === '' || category === 'session') ? searchSessionReferences({projects: services.projects, repository: services.sessionRepository}, project.project.id, query) : undefined,
     ]);
     const targets = result(targetRead, category === 'target') ?? [];
     const files = result(fileRead, category === 'file'), sessions = result(sessionRead, category === 'session');
@@ -33,7 +33,7 @@ export async function searchRoomMentions(services: Services, project: ProjectFol
     const artifacts = category === '' || category === 'artifact' ? room.artifacts.filter(item => item.name.toLowerCase().includes(query))
         .map(item => mention({kind: 'artifact', id: item.name}, item.name)) : [];
     return [...handlers, ...artifacts, ...files?.matches.slice(0, 8).flatMap(file => file.path ? [mention({kind: 'file', id: file.path}, file.title)] : []) ?? [],
-        ...sessions?.matches.slice(0, 8).flatMap(sessionCandidate) ?? []];
+        ...(sessions ?? [])];
 }
 
 function result<T>(selection: PromiseSettledResult<T>, required: boolean): T | undefined {
@@ -49,13 +49,6 @@ function queryParts(query: string): [string, string] {
 function mention(reference: ChatReference, label: string): RoomMention {
     return {kind: reference.kind, id: chatReferenceToken(reference), label, insertText: chatReferenceToken(reference) + ' '};
 }
-function sessionCandidate(row: ProjectSearchMatch): RoomMention[] {
-    if (!row.sessionId) return [];
-    const reference: ChatReference = row.kind === 'remote-session' ? {kind: 'native-session', id: JSON.stringify([row.profileId, row.sessionId])}
-        : {kind: 'session', id: row.sessionId};
-    return [mention(reference, row.title), {...mention({...reference, mode: 'brief'}, row.title), brief: true}];
-}
-
 export async function prepareRoomReferences(services: Services, project: ProjectFolder, room: RoomRecord, request: RoomScope & {text: string}): Promise<RoomReferencePreview> {
     const started = Date.now();
     let count = 0;
@@ -72,13 +65,13 @@ export async function prepareRoomReferences(services: Services, project: Project
     } catch (error) {
         const code = roomErrorCode(error);
         log.warn('room.reference', {operationId: request.operationId, stage: 'freeze', result: 'failure', count, code, durationMs: Date.now() - started});
-        return fail(code.startsWith('ROOM_') ? code : 'ROOM_REFERENCE_UNAVAILABLE');
+        return fail(code.startsWith('CHAT_REFERENCE_') ? code.replace('CHAT_', 'ROOM_') : code.startsWith('ROOM_') ? code : 'ROOM_REFERENCE_UNAVAILABLE');
     }
 }
 
 async function readReference(services: Services, project: ProjectFolder, room: RoomRecord, reference: ChatReference): Promise<Item> {
-    if (reference.kind === 'session') return localSessionReference(services.sessionRepository, services.projects, project.project.id, reference);
-    if (reference.kind === 'native-session') return nativeReference(services, project.project.id, reference);
+    if (reference.kind === 'session' || reference.kind === 'native-session')
+        return readSessionReference({projects: services.projects, repository: services.sessionRepository}, project.project.id, reference);
     if (reference.kind === 'file') return fileReference(services, project, reference);
     const artifact = room.artifacts.find(item => item.name === reference.id);
     if (!artifact) return fail('ROOM_REFERENCE_UNAVAILABLE');
@@ -96,21 +89,4 @@ async function fileReference(services: Services, project: ProjectFolder, referen
         const result = clipMarkdown(decodeResourceText(new Uint8Array(data), data.byteLength > 24_000));
         return {reference, title: node.name, ...result, truncated: result.truncated || data.byteLength > 24_000};
     } finally {await owner.dispose();}
-}
-async function nativeReference(services: Services, projectId: string, reference: ChatReference): Promise<Item> {
-    const remote = services.projects.remoteMounts;
-    const pair: unknown = JSON.parse(reference.id);
-    if (!remote || !Array.isArray(pair) || pair.length !== 2 || pair.some(id => typeof id !== 'string' || !/^[a-zA-Z0-9_-]{1,256}$/.test(id)))
-        return fail('ROOM_REFERENCE_INVALID');
-    const port = await remote.projectConversation(projectId, pair[0], pair[1], {timeoutMs: 8000}, true);
-    try {
-        const state = await port.read({includeUsage: false});
-        if (state.sessionId !== pair[1] || state.disconnected || state.gap) return fail('ROOM_REFERENCE_UNAVAILABLE');
-        const visible = state.messages.filter(item => (item.role === 'user' || item.role === 'assistant' && item.status === 'completed')
-            && !item.contentPartKinds?.includes('assistant.reasoning'));
-        const tail = visible.slice(reference.mode === 'brief' ? -6 : -20);
-        const result = clipMarkdown(sessionMarkdown(tail.map(item => `**${item.role}**\n\n${item.text}`), reference.mode === 'brief'));
-        return {reference, title: state.title, branch: state.branchName, head: tail.at(-1)?.turnId, ...result,
-            truncated: result.truncated || state.hasEarlier || visible.length > tail.length};
-    } finally {await port.close();}
 }

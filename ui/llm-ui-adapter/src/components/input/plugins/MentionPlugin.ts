@@ -137,6 +137,7 @@ export class MentionPlugin implements InputPlugin {
         const controller = new AbortController();
         this.pendingFetch = controller;
 
+        if (this.currentQuery.startsWith('session:')) {this.close(); return;}
         const operationId = randomUUID(), started = Date.now();
         let failure: string | undefined;
         try {

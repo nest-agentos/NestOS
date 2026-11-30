@@ -18,3 +18,4 @@ export {prepareSessionChatRequest} from './independent/session-submission';
 
 export {replaceSessionChatBinding} from './independent/session-view';
 export {ChatProjection} from './independent/projection';
+export {bindSessionReferenceInput, presentChatMention, sessionReferenceCandidates, sessionReferenceExcerpt} from './independent/session-references';

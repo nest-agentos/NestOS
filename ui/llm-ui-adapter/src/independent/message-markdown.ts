@@ -1,6 +1,6 @@
 import {bindChatInput} from '@nestos/ui-common';
 import type {EditorOptions} from '../contracts';
-import {AiChatPlugin, type AiChatHost} from '@nestos/mdxeditor';
+import {AiChatPlugin, type AiChatHost, type AiChatPluginOptions} from '@nestos/mdxeditor';
 import {createModuleLogger} from '@nestos/common';
 import type {ChatOptions} from '@nestos/llm-ui';
 
@@ -11,6 +11,7 @@ const log = createModuleLogger('message-markdown');
 export function messageMarkdown(options: EditorOptions, anchor?: (messageId: string) => {branch: string; roundId?: string; userIndex?: number} | undefined): ChatOptions['markdown'] {
     const configured = options.defaultPluginOptions?.['interaction:ai-chat'] as {
         createHost?(source: MessageSource): AiChatHost;
+        bindInput?: AiChatPluginOptions['bindInput'];
     } | undefined;
     if (!configured?.createHost) return;
     const target = options.target;
@@ -22,7 +23,7 @@ export function messageMarkdown(options: EditorOptions, anchor?: (messageId: str
         const host = configured.createHost!({documentPath, messageId: context.message.id, role: context.message.role, ...anchor?.(context.message.id)});
         log.debug('message.markdown', {sessionId: target.sessionId, messageId: context.message.id, partId: part.id,
             stage: 'plugin-install', result: 'success', plugin: 'interaction:ai-chat'});
-        return {documentPath, plugins: [new AiChatPlugin({host, bindInput: bindChatInput})]};
+        return {documentPath, plugins: [new AiChatPlugin({host, bindInput: configured.bindInput ?? bindChatInput})]};
     };
 }
 
@@ -30,6 +31,7 @@ export function messageMarkdown(options: EditorOptions, anchor?: (messageId: str
 export function workspaceMessagePlugins(options: EditorOptions, branch: () => string | undefined) {
     const configured = options.defaultPluginOptions?.['interaction:ai-chat'] as {
         createHost?(source: MessageSource): AiChatHost;
+        bindInput?: AiChatPluginOptions['bindInput'];
     } | undefined;
     const target = options.target;
     if (!configured?.createHost || target?.kind !== 'session') return;
@@ -44,7 +46,7 @@ export function workspaceMessagePlugins(options: EditorOptions, branch: () => st
         if (host.pickAttachments) bound.pickAttachments = context => host.pickAttachments!({...context, source: {...context.source, documentPath}});
         log.debug('message.markdown', {sessionId: target.sessionId, messageId: source.messageId,
             stage: 'workspace-plugin-install', result: 'success', plugin: 'interaction:ai-chat'});
-        return [new AiChatPlugin({host: bound, bindInput: bindChatInput})];
+        return [new AiChatPlugin({host: bound, bindInput: configured.bindInput ?? bindChatInput})];
     };
 }
 

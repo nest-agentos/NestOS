@@ -104,7 +104,7 @@ export interface AIContextMenuNode {
 export interface AppUI {
     prepareChatSubmission?(options: {commands: ICommandBus; agents: IAgentConfigService;
         choice: import('@nestos/llm-session/contracts').RootCallTarget; request: import('@nestos/llm-session/contracts').SubmissionRequest;
-        files: File[]; assets?: IFileSystem; signal: AbortSignal}): Promise<import('@nestos/llm-session/contracts').SubmissionRequest>;
+        files: File[]; assets?: IFileSystem; signal: AbortSignal; referenceScope?: import('@nestos/app-contracts').ResourceScope}): Promise<import('@nestos/llm-session/contracts').SubmissionRequest>;
     restoreFlowLibrary?(commands: ICommandBus): Promise<number>;
     createFlowContextMenu<TNode extends { id: string; type: 'file' | 'directory' }>(deps: {
         commands: ICommandBus;

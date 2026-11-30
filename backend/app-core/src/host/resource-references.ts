@@ -1,3 +1,4 @@
+import {expandSessionReferences, searchSessionReferences} from '../session/chat-reference';
 import {createModuleLogger, randomUUID, sha256Hex} from '@nestos/common';
 import {INPUT_ASSET_MAX_BYTES, ResourceCommand, parseResourceReference, formatResourceReference, type ResourceScope, type ResourceReference, type ResourceReadInput, type ResourceContent, type ResourceMediaContent} from '@nestos/app-contracts';
 import type {ProjectService} from '@nestos/app-contracts/services';
@@ -12,7 +13,27 @@ const navigations = new Set(['notes', 'emails', 'private', 'projects']);
 export function registerResourceReferences(commands: CommandBus, options: Options) {
     const read = commands.register(ResourceCommand.Read, args => readResource(options, args as ResourceReadInput));
     const search = commands.register(ResourceCommand.Search, args => searchResources(options, args as ResourceSearchInput));
-    return {dispose() {read.dispose(); search.dispose();}};
+    const sessionSearch = commands.register(ResourceCommand.SessionSearch, async args => {
+        const {scope, query} = args as ResourceSearchInput;
+        const project = await referenceProject(options, scope);
+        return searchSessionReferences({projects: options.projects!, repository: options.repository}, project.project.id, query);
+    });
+    const sessionExcerpt = commands.register(ResourceCommand.SessionExcerpt, async args => {
+        const {scope, text} = args as {scope: ResourceScope; text: string};
+        const project = await referenceProject(options, scope);
+        return expandSessionReferences({projects: options.projects!, repository: options.repository}, project.project.id, text);
+    });
+    return {dispose() {read.dispose(); search.dispose(); sessionSearch.dispose(); sessionExcerpt.dispose();}};
+}
+async function referenceProject(options: Options, scope: ResourceScope) {
+    const projects = options.projects;
+    if (!projects || !scope) throw new FSError('EINVAL', 'Project reference scope is unavailable');
+    if (scope.sessionId) {
+        const project = await projects.forFolder((await options.repository.getManifest(scope.sessionId)).folder);
+        if (!project || scope.projectId && scope.projectId !== project.project.id) throw new FSError('EACCES', 'Session reference scope changed');
+        return project;
+    }
+    return scope.projectId ? projects.get(scope.projectId) : await projects.current() ?? projects.personal();
 }
 export function readResource(options: Options, input: ResourceReadInput & {mode: 'auto'}): Promise<ResourceMediaContent>;
 export function readResource(options: Options, input: ResourceReadInput & {mode?: 'text'}): Promise<ResourceContent>;

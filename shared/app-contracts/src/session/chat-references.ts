@@ -1,5 +1,22 @@
 export type ChatReference = {kind: 'file' | 'session' | 'native-session' | 'artifact'; id: string; mode?: 'brief'};
 
+
+export interface ChatMention {
+    kind: ChatReference['kind'] | 'connection' | 'harness';
+    id: string;
+    label: string;
+    insertText: string;
+    brief?: boolean;
+}
+export interface ChatReferenceItem {
+    reference: ChatReference;
+    title: string;
+    markdown: string;
+    truncated: boolean;
+    branch?: string;
+    head?: string;
+}
+
 export function chatReferenceToken(reference: ChatReference): string {
     return '@{' + reference.kind + ':' + encodeURIComponent(reference.id) + (reference.mode ? ':brief' : '') + '}';
 }

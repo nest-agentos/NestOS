@@ -1,7 +1,7 @@
 import {getLocale, t} from '@nestos/common';
 import {createChatView, createOperationLedger, type ChatMessage, type ChatView, type ConversationActions,
     type ConversationSnapshot} from '@nestos/llm-ui';
-import {ChatProjection} from '@nestos/llm-ui-adapter/independent';
+import {ChatProjection, presentChatMention} from '@nestos/llm-ui-adapter/independent';
 import type {RoomMention, RoomMessage, RoomReferencePreview, RoomView} from '@nestos/app-contracts/services';
 import {element, errorText} from './controls';
 import {RoomReferencePicker} from './reference-preview';
@@ -38,7 +38,7 @@ export class RoomChat {
             searchResources: async (query, {signal}) => {
                 const candidates = await actions.mentions(query);
                 if (signal.aborted) return [];
-                return [...candidates.map(item => ({...item, label: `${t(`room.mention.${item.kind}`)} · ${item.label}${item.brief ? ' · ' + t('room.referenceBrief') : ''}`})),
+                return [...candidates.map(presentChatMention),
                     ...(!query ? (['file', 'session', 'artifact'] as const).map(kind => ({id: kind, label: t(`room.mention.${kind}`), insertText: '@' + kind + ':'})) : [])];
             },
             mountComposerStart: (host, context) => references.toolbar(host, context),

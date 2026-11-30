@@ -629,3 +629,6 @@
 .agent-scope-editor > [role="tabpanel"][hidden] { display: none; }
 
 .agent-project-settings label[hidden] { display: none; }
+
+.chat-reference-candidates { display: flex; flex-wrap: wrap; gap: .25rem; grid-column: 1 / -1; }
+.chat-reference-candidates:empty { display: none; }

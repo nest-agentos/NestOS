@@ -6,7 +6,7 @@ export interface ResourceReadInput {reference: string; scope: ResourceScope; mod
 export interface ResourceMediaContent extends Omit<ResourceContent, 'text'> {
     kind: 'text' | 'image' | 'file'; name: string; mimeType: string; data: ArrayBuffer; text?: string;
 }
-export const ResourceCommand = {Read: 'app.resource.read', Search: 'app.resource.search'} as const;
+export const ResourceCommand = {Read: 'app.resource.read', Search: 'app.resource.search', SessionSearch: 'app.resource.session-search', SessionExcerpt: 'app.resource.session-excerpt'} as const;
 
 /** Presentation syntax only; authorization and mount binding belong to the host. */
 export function parseResourceReference(input: string): ResourceReference {
