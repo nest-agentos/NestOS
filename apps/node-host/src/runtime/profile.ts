@@ -21,13 +21,15 @@ export function configurationFilePath(directory: string): string {
     return !existsSync(current) && existsSync(legacy) ? legacy : current;
 }
 
+export interface HttpChannelSettings {wechat: boolean; verifyPin: boolean}
+
 interface NodeProfileSettings extends NestOSProfileSettings {
-    http?: {certDir?: string; authDir?: string; usersDir?: string; publicOrigin?: string; mtls?: {clients?: unknown}; editorSwap?: boolean; swapDir?: string; strictPathChecks?: boolean};
+    http?: {certDir?: string; authDir?: string; usersDir?: string; publicOrigin?: string; channel?: unknown; mtls?: {clients?: unknown}; editorSwap?: boolean; swapDir?: string; strictPathChecks?: boolean};
 }
 
 /** Configured paths are relative to the config directory; explicit flags are relative to cwd. */
 export async function resolveHttpDirectories(configDir: string, cwd: string,
-    overrides: {certDir?: string; authDir?: string; usersDir?: string} = {}, mode = 'standalone'): Promise<{strictPathChecks: boolean; certDir: string; authDir: string; usersDir?: string; authorizationRedirectUri?: string; certificateClients?: () => Promise<unknown>; editorSwap: {enabled: boolean; directory: string}}> {
+    overrides: {certDir?: string; authDir?: string; usersDir?: string} = {}, mode = 'standalone'): Promise<{strictPathChecks: boolean; certDir: string; authDir: string; usersDir?: string; authorizationRedirectUri?: string; channel?: HttpChannelSettings; certificateClients?: () => Promise<unknown>; editorSwap: {enabled: boolean; directory: string}}> {
     const settings = await readSettings(configDir), http = settings.http;
     if (http !== undefined && (!http || typeof http !== 'object' || Array.isArray(http)))
         throw new Error('Expected http to be an object in nestos.json');
@@ -43,6 +45,7 @@ export async function resolveHttpDirectories(configDir: string, cwd: string,
     const swapDir = http?.swapDir ?? path.join(homedir(), 'swap');
     return {
         strictPathChecks: http?.strictPathChecks === true,
+        channel: channelSettings(http?.channel),
         authorizationRedirectUri: http?.publicOrigin === undefined ? undefined : authorizationRedirect(http.publicOrigin),
         usersDir: overrides.usersDir !== undefined ? path.resolve(cwd, overrides.usersDir) : http?.usersDir ? path.resolve(configDir, http.usersDir) : undefined,
         certificateClients: http?.mtls !== undefined ? () => readCertificateClients(configDir) : undefined,
@@ -52,6 +55,17 @@ export async function resolveHttpDirectories(configDir: string, cwd: string,
         authDir: overrides.authDir !== undefined ? path.resolve(cwd, overrides.authDir)
             : mode === 'release' || mode === 'dev' ? path.join(authBase, mode) : authBase,
     };
+}
+
+function channelSettings(value: unknown): HttpChannelSettings | undefined {
+    if (value === undefined) return;
+    if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Expected http.channel to be an object');
+    const settings = value as Record<string, unknown>;
+    for (const [key, flag] of Object.entries(settings)) {
+        if (!['wechat', 'verifyPin'].includes(key) || typeof flag !== 'boolean')
+            throw new Error('Expected http.channel.wechat and http.channel.verifyPin to be booleans');
+    }
+    return {wechat: settings.wechat === true, verifyPin: settings.verifyPin === true};
 }
 
 function authorizationRedirect(origin: unknown): string {

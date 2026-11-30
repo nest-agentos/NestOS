@@ -132,6 +132,7 @@ export interface BootWorkspaceParts {
 }
 
 export interface AppOptions {
+    channelSettingsPath?: string;
     studyGeneration?: StudyCreationOptions;
     recovery?: import('./workbench/recovery').AppRecoveryState;
     initialRead?:import('@nestos/app-contracts/services').StartupReadResult;

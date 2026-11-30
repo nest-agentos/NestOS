@@ -44,6 +44,7 @@ export const SETTINGS_PAGES: Record<string, { name: string, icon: string }> = {
     'log':         { name: '系统日志',      icon: '📋' },
     'about':       { name: 'About',         icon: 'ℹ️' },
     'fs-explorer': { name: 'FS Explorer',   icon: '🗂️' },
+    'channel': { name: '消息通道', icon: TOOLBOX_ICONS.connections },
     'terminal': { get name() { return t('terminal.title'); }, icon: TOOLBOX_ICONS.terminal },
 };
 

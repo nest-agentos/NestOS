@@ -13,6 +13,7 @@ import { serveStatic } from './static-files';
 import type { IncomingMessage as ApplicationRequest, ServerResponse as ApplicationResponse } from 'node:http';
 export interface HostedApi { handle(request: ApplicationRequest, response: ApplicationResponse, authorize?: () => Promise<boolean>): Promise<void> }
 import { json } from './http-response';
+import {channelRoute} from './channel';
 
 export interface HttpServerOptions {
     multiUser?: boolean;
@@ -49,10 +50,11 @@ async function serve(request: IncomingMessage, response: ServerResponse, options
         request.socket.destroy(); return;
     }
     const pathname = new URL(request.url ?? '/', 'https://localhost').pathname;
-    const route = ['/api/identity', '/api/vfs', '/api/health', '/api/application', '/api/application/events', '/api/application/files', NATIVE_SESSION_RECOVERY_ENDPOINT, '/api/tool-connections/callback', '/api/tool-connections/result'].includes(pathname) ? pathname : pathname.startsWith('/api/') ? '/api/unknown' : '/ui';
+    const channel = channelRoute(pathname);
+    const route = channel ? '/api/channel' : ['/api/identity', '/api/vfs', '/api/health', '/api/application', '/api/application/events', '/api/application/files', NATIVE_SESSION_RECOVERY_ENDPOINT, '/api/tool-connections/callback', '/api/tool-connections/result'].includes(pathname) ? pathname : pathname.startsWith('/api/') ? '/api/unknown' : '/ui';
     const userId = auth.userId;
     if (userId && userId !== 'admin' && !options.multiUser) throw new FSError('EACCES', 'User mappings require multi-user hosting');
-    if (pathname.startsWith('/api/application') && request.headers['x-nestos-user'] !== undefined
+    if ((pathname.startsWith('/api/application') || channel) && request.headers['x-nestos-user'] !== undefined
         && request.headers['x-nestos-user'] !== (userId ?? 'admin'))
         throw new FSError('EACCES', 'Certificate user changed; reload this page');
     const audit = userId && options.userAudit ? options.userAudit(userId) : options.audit;
@@ -66,7 +68,12 @@ async function serve(request: IncomingMessage, response: ServerResponse, options
         if (request.method !== 'GET') throw new FSError('EINVAL', 'Identity requires GET');
         json(response, 200, {userId: userId ?? 'admin'}); return;
     }
-    if (request.method === 'POST' || pathname.startsWith('/api/application')) validateOrigin(request);
+    if (request.method === 'POST' || pathname.startsWith('/api/application') || channel) validateOrigin(request);
+    if (channel) {
+        if (!options.multiUser || !options.application) return unavailableChannel(request, response);
+        await traceAuthenticatedUser(userId ?? 'admin', () => options.application!.handle(request, response));
+        return;
+    }
     if (['/api/application', '/api/application/events', '/api/application/files', NATIVE_SESSION_RECOVERY_ENDPOINT].includes(pathname)) {
         if (!options.application) throw new FSError('ECAPABILITY', 'Application hosting is disabled');
         if(!options.multiUser&&pathname==='/api/application'&&request.method==='POST')response.setHeader('X-NestOS-Authenticated-User',userId??'admin');
@@ -79,6 +86,16 @@ async function serve(request: IncomingMessage, response: ServerResponse, options
     if (request.method !== 'GET' && request.method !== 'HEAD') { response.writeHead(405); response.end(); return; }
     await serveStatic(response, request.method, options.staticDir, pathname, request.headers['accept-encoding'] ?? false, request.headers['if-none-match']);
 }
+export function unavailableChannel(request: IncomingMessage, response: ServerResponse): void {
+    if (request.method === 'GET' && new URL(request.url ?? '/', 'https://localhost').pathname === '/api/channel') {
+        response.writeHead(200, {'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store',
+            'Content-Security-Policy': "default-src 'none'; frame-ancestors 'self'"});
+        response.end('<!doctype html><html lang="zh-CN"><title>个人微信</title><h1>个人微信</h1><p>此 NestOS 宿主尚未启用微信通道。请联系管理员。</p></html>');
+        return;
+    }
+    json(response, 404, {error: {code: 'CHANNEL_DISABLED', message: '此宿主未启用微信通道。'}});
+}
+
 function validateOrigin(request: IncomingMessage): void {
     if (request.headers.origin && request.headers.origin !== `https://${request.headers.host}`) throw new FSError('EACCES', 'Cross-origin requests are denied');
     if (request.headers['sec-fetch-site'] === 'cross-site') throw new FSError('EACCES', 'Cross-site requests are denied');

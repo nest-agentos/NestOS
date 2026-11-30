@@ -5,6 +5,8 @@ import {FSError} from '@nestos/vfs-core';
 import {openLocalFSBackend} from '@nestos/vfsdriver-local';
 import {openNodeApplication} from '../runtime/application';
 import {closeHostResources, namedCleanup, type HostCleanup} from '../runtime/host-runtime';
+import {openApplicationView} from '@nestos/app-core/host';
+import {channelDirectory, type ChannelHost} from './channel';
 import {canonical, within, privateDirectory} from '../runtime/paths';
 import {acquireHostLock} from '../storage/host-lock';
 import {NodeSqliteSidecarDb} from '../storage/sqlite-sidecar';
@@ -33,7 +35,7 @@ async function openBackend(root: string, meta: string, cleanup: HostCleanup, str
 }
 
 /** One bundle owns all mutable user state; only explicitly mounted definitions are shared. */
-export async function openUserApplication(options: HttpHostOptions, userId: string, audit: AuditPort) {
+export async function openUserApplication(options: HttpHostOptions, userId: string, audit: AuditPort, channelHost?: ChannelHost) {
     if (!validUserId(userId)) throw new FSError('EACCES', 'Invalid enrolled user identity');
     const cleanup: HostCleanup = [], scoped = userAudit(audit, userId), operationId = randomUUID(), started = Date.now();
     let stage = 'paths';
@@ -51,16 +53,31 @@ export async function openUserApplication(options: HttpHostOptions, userId: stri
         scoped.write({event: 'user.storage.ready', operationId, stage, result: 'success', durationMs: Date.now() - started});
         if (options.signal?.aborted) await host.runtime.quiesce();
         const admin = userId === 'admin';
+        const channel = channelHost?.open({ownerId: userId, directory: channelDirectory(internal),
+            siteOrigin: options.authorizationRedirectUri && new URL(options.authorizationRedirectUri).origin,
+            openApplication: () => openApplicationView(host.runtime, {configurationReadonly: !admin}),
+            authorized: async () => (await options.certificates.users?.())?.includes(userId) === true});
+        const closeChannel = onceAsync(() => channel?.close());
+        if (channel) cleanup.push(namedCleanup('channel.close', closeChannel));
         const ssh = new SshStore(path.join(internal, 'private', 'ssh-terminal'));
         const application = new RuntimeApi(Promise.resolve(host.runtime), scoped, false, !admin, path.join(internal, 'private', 'terminal'), ssh, admin);
         cleanup.push(namedCleanup('views.close', () => application.close()));
         scoped.write({event: 'user.runtime.ready', operationId, stage: 'ready', result: 'success', durationMs: Date.now() - started});
-        return {application, startBackground: () => host.runtime.startBackground?.(), quiesce: () => host.runtime.quiesce(), close: () => closeUser(cleanup, scoped)};
+        const startChannel = onceAsync(() => channel?.start());
+        return {application, channel, startChannel,
+            startBackground: () => {host.runtime.startBackground?.(); void startChannel().catch(() => {});},
+            quiesce: async () => {try {await closeChannel();} finally {await host.runtime.quiesce();}},
+            close: () => closeUser(cleanup, scoped)};
     } catch (error) {
         scoped.write({event: 'user.runtime.failed', operationId, stage, result: 'failure', code: userErrorCode(error), durationMs: Date.now() - started});
         try {await closeHostResources(cleanup);} catch {scoped.write({event: 'user.runtime.cleanup.failed', operationId, result: 'failure', code: 'USER_CLEANUP_FAILED'});}
         throw error;
     }
+}
+
+function onceAsync(work: () => Promise<void> | undefined) {
+    let result: Promise<void> | undefined;
+    return () => result ??= Promise.resolve().then(work);
 }
 
 export async function validateUserHostPaths(options: HttpHostOptions): Promise<void> {

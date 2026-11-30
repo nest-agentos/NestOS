@@ -7,7 +7,8 @@ import {FSError} from '@nestos/vfs-core';
 import {AuditLog, type AuditPort} from '../logging/audit-log';
 import {acquireHostLock} from '../storage/host-lock';
 import {closeHostResources, namedCleanup, type HostCleanup} from '../runtime/host-runtime';
-import {createHttpServer} from './http-server';
+import {createHttpServer, unavailableChannel} from './http-server';
+import {channelRoute, hasChannelState, loadChannelHost, type ChannelHost} from './channel';
 import type {HttpHostOptions} from './start-host';
 import {openUserApplication, privateDirectory, userAudit, userErrorCode, validateUserHostPaths} from './user-application';
 
@@ -17,7 +18,7 @@ export class UserApplications {
     private readonly users = new Map<string, Promise<UserApplication>>();
     private closed = false;
     private backgroundReady = false;
-    constructor(private readonly options: HttpHostOptions, private readonly audit: AuditPort) {}
+    constructor(private readonly options: HttpHostOptions, private readonly audit: AuditPort, private readonly channelHost?: ChannelHost) {}
     markReady(): void {
         if (this.closed || this.backgroundReady) return;
         this.backgroundReady = true;
@@ -28,7 +29,7 @@ export class UserApplications {
         let opening = this.users.get(userId);
         if (!opening) {
             if (this.users.size >= 100) return Promise.reject(new FSError('EBUSY', 'User runtime limit reached'));
-            opening = openUserApplication(this.options, userId, this.audit).then(user => {
+            opening = openUserApplication(this.options, userId, this.audit, this.channelHost).then(user => {
                 if (this.backgroundReady && !this.closed) user.startBackground();
                 return user;
             });
@@ -44,7 +45,14 @@ export class UserApplications {
             throw new FSError('EACCES', 'Certificate user changed; reload this page');
         if(request.method==='POST'&&new URL(request.url??'/','https://localhost').pathname==='/api/application')
             response.setHeader('X-NestOS-Authenticated-User',userId);
+        const channel = channelRoute(new URL(request.url ?? '/', 'https://localhost').pathname);
+        if (channel && !this.channelHost) return unavailableChannel(request, response);
         const app = await this.get(userId);
+        if (channel) {
+            await app.startChannel();
+            await app.channel!.handle(request, response);
+            return;
+        }
         await app.application.handle(request, response, async () => Boolean(await authorize?.()) &&
             await this.options.certificates.identity?.(request.socket as TLSSocket) === userId);
     }
@@ -73,7 +81,8 @@ export async function startUserHost(options: HttpHostOptions) {
         await validateUserHostPaths(options);
         await privateDirectory(path.join(options.root, '_meta'));
         cleanup.push(namedCleanup('storage.host-lock.release', await acquireHostLock(path.join(options.root, '_meta'))));
-        const users = new UserApplications(options, audit); cleanup.push(namedCleanup('users.close', () => users.close()));
+        const channel = await loadChannelHost(options);
+        const users = new UserApplications(options, audit, channel); cleanup.push(namedCleanup('users.close', () => users.close()));
         // Seed shared definitions via admin before listen; open other enrolled users lazily on demand.
         const enrolled = await options.certificates.users();
         if (!enrolled.includes('admin')) throw new FSError('EINVAL', 'Multi-user hosting requires an enrolled admin certificate');
@@ -85,6 +94,7 @@ export async function startUserHost(options: HttpHostOptions) {
         cleanup.push(namedCleanup('server.close', stopServer));
         await listenUserServer(server, options);
         users.markReady();
+        if (channel && !options.signal?.aborted) void restoreChannelUsers(users, options, enrolled, audit);
         audit.write({event: 'server.started', operationId, stage: 'listen', result: 'success', count: enrolled.length, durationMs: Date.now() - started});
         console.log(`NestOS HTTPS UI: https://${options.host}:${(server.address() as {port: number}).port}\nClient certificate required; multi-user hosting enabled\nAudit log: ${options.auditFile}`);
         let closing: Promise<void> | undefined;
@@ -98,6 +108,16 @@ export async function startUserHost(options: HttpHostOptions) {
         throw error;
     }
 }
+async function restoreChannelUsers(users: UserApplications, options: HttpHostOptions, enrolled: string[], audit: AuditPort) {
+    for (const userId of enrolled) {
+        if (userId === 'admin' || options.signal?.aborted) continue;
+        const started = Date.now(), operationId = randomUUID();
+        try {if (await hasChannelState(options.usersDir!, userId)) await users.get(userId);}
+        catch (error) {audit.write({event: 'channel.restore.failed', operationId, userId, stage: 'channel.restore', result: 'failure',
+            code: userErrorCode(error), durationMs: Date.now() - started});}
+    }
+}
+
 async function stopUserServer(server: ReturnType<typeof createHttpServer>): Promise<void> {
     await new Promise<void>(resolve => {
         const deadline = setTimeout(() => server.closeAllConnections(), 5000); deadline.unref();

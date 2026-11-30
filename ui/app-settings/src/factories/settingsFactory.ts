@@ -1,5 +1,6 @@
 import {t} from '@nestos/common';
 import { TerminalSettingsEditor } from '../editors/TerminalSettingsEditor';
+import { ChannelSettingsEditor } from '../editors/ChannelSettingsEditor';
 import { CellsSettingsEditor } from '../editors/CellsSettingsEditor';
 import type { InitialFilesPort } from '../editors/initial-files';
 import type { MCPServer, MCPDiscovery } from '@nestos/tools/mcp-contracts';
@@ -48,6 +49,7 @@ function resolveSettingsSlug(nodeId: string): string {
 }
 
 export interface SettingsFactoryOptions {
+    channelSettingsPath?: string;
     cells?: import('@nestos/app-contracts/services').ProjectRemoteMountPort;
     remoteTerminals?: import('@nestos/app-contracts/services').RemoteTerminals;
     serverTerminals?: import('@nestos/app-contracts/services').ServerTerminals;
@@ -66,7 +68,7 @@ export interface SettingsFactoryOptions {
     requestDelete?: import('@nestos/ui-common-adapter').EditorHostContext['requestDelete'];
 }
 export const createSettingsFactory = ({ settingsService, agentService, connectionService, llmUiEditors,
-    connectBrowser, restoreFlows, initialFiles, requestDelete, ocr, mediaProbeExamples, diagnostics, serverTerminals, remoteTerminals, cells, modelDefaultsSection, dreamDefaultsSection }: SettingsFactoryOptions): EditorFactory => {
+    connectBrowser, restoreFlows, initialFiles, requestDelete, ocr, mediaProbeExamples, diagnostics, serverTerminals, remoteTerminals, cells, channelSettingsPath, modelDefaultsSection, dreamDefaultsSection }: SettingsFactoryOptions): EditorFactory => {
     return async (container: HTMLElement, options: EditorOptions) => {
         if (requestDelete) options = { ...options, hostContext: { toggleSidebar: () => {}, navigate: async () => {}, ...options.hostContext, requestDelete } };
         const nodeId = resolveSettingsSlug(editorResourceId(options) || '');
@@ -76,6 +78,10 @@ export const createSettingsFactory = ({ settingsService, agentService, connectio
         let editor: IEditor | null = null;
 
         switch (nodeId) {
+            case 'channel': {
+                if (channelSettingsPath) editor = new ChannelSettingsEditor(container, channelSettingsPath, options);
+                break;
+            }
             case 'cells': editor = new CellsSettingsEditor(container, cells, options); break;
             case 'terminal': editor = new TerminalSettingsEditor(container, serverTerminals, options, remoteTerminals); break;
             case 'model-defaults': {
