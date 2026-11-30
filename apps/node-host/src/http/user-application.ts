@@ -1,3 +1,4 @@
+import {SshStore} from '../terminal/ssh-store';
 import path from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {FSError} from '@nestos/vfs-core';
@@ -49,7 +50,8 @@ export async function openUserApplication(options: HttpHostOptions, userId: stri
         const host = await openUserRuntime(options, home, internal, mounts, userId !== 'admin', cleanup);
         scoped.write({event: 'user.storage.ready', operationId, stage, result: 'success', durationMs: Date.now() - started});
         if (options.signal?.aborted) await host.runtime.quiesce();
-        const application = new RuntimeApi(Promise.resolve(host.runtime), scoped, false, userId !== 'admin', path.join(internal, 'private', 'terminal'));
+        const ssh = new SshStore(path.join(internal, 'private', 'ssh-terminal'));
+        const application = new RuntimeApi(Promise.resolve(host.runtime), scoped, false, userId !== 'admin', undefined, ssh);
         cleanup.push(namedCleanup('views.close', () => application.close()));
         scoped.write({event: 'user.runtime.ready', operationId, stage: 'ready', result: 'success', durationMs: Date.now() - started});
         return {application, startBackground: () => host.runtime.startBackground?.(), quiesce: () => host.runtime.quiesce(), close: () => closeUser(cleanup, scoped)};

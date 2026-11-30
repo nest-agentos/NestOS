@@ -1,0 +1,127 @@
+import {randomUUID} from 'node:crypto';
+import {createModuleLogger} from '@nestos/common';
+import {FSError} from '@nestos/vfs-core';
+import type {RemoteTerminals, SshConnection, SshConnectionDraft, SshHostIdentity} from '@nestos/app-contracts/services';
+import {attachTmux, dial, tmuxSessions} from './ssh-client';
+import {SshError} from './ssh-errors';
+import {SshStore, validSessionName} from './ssh-store';
+import {SshTerminal} from './ssh-terminal';
+
+const logger = createModuleLogger('remote-terminal');
+
+export class NodeRemoteTerminals implements RemoteTerminals {
+    private readonly lifetime = new AbortController();
+    private readonly terminals = new Set<SshTerminal>();
+    private connecting = 0;
+    constructor(private readonly store: SshStore) {}
+
+    listConnections() { return this.run('list', 'storage', () => this.store.list()); }
+    saveConnection(draft: SshConnectionDraft) { return this.run('save', 'storage', () => this.store.save(draft)); }
+    deleteConnection(id: string) { return this.run('delete', 'storage', () => this.store.delete(id)); }
+
+    inspectHost(id: string) {
+        const operationId = randomUUID();
+        return this.run('inspectHost', 'host-verification', async () => {
+            const {connection, fingerprint: trustedFingerprint} = await this.run('inspectHost', 'storage', () => this.store.identify(id), operationId);
+            return {host: connection.host, port: connection.port, fingerprint: await this.probe(connection), trustedFingerprint};
+        }, operationId);
+    }
+
+    confirmHost(id: string, identity: SshHostIdentity) {
+        const operationId = randomUUID();
+        return this.run('confirmHost', 'host-verification', async () => {
+            if (!identity || typeof identity.fingerprint !== 'string' || !/^SHA256:[A-Za-z0-9+/]{43}$/.test(identity.fingerprint))
+                throw new FSError('EINVAL', 'Inspect the SSH host to obtain its fingerprint');
+            const {connection} = await this.run('confirmHost', 'storage', () => this.store.identify(id), operationId);
+            const {host, port, fingerprint, trustedFingerprint} = identity;
+            if (connection.host !== host || connection.port !== port) throw new FSError('EBUSY', 'The SSH host changed. Inspect it again');
+            if (await this.probe(connection) !== fingerprint) throw new SshError('SSH_CHANGED_HOST');
+            await this.run('confirmHost', 'storage', () => this.store.confirm(connection, fingerprint, trustedFingerprint), operationId);
+        }, operationId);
+    }
+
+    private async probe(connection: SshConnection): Promise<string> {
+        if (this.connecting >= 3) throw new FSError('EBUSY', 'Wait for the current SSH connection attempts to finish');
+        this.connecting++;
+        let observed: string | undefined;
+        try {
+            const link = await dial(connection, this.lifetime.signal, {observe: value => { observed = value; }});
+            link.close();
+        } catch (error) {
+            if (observed && error instanceof SshError && error.category === 'SSH_UNKNOWN_HOST') return observed;
+            throw error;
+        } finally { this.connecting--; }
+        throw new SshError('SSH_UNKNOWN_HOST');
+    }
+
+    listSessions(id: string) {
+        return this.withConnection('listSessions', id, async link => ({value: (await tmuxSessions(link)).map(session => session.name)}));
+    }
+
+    attachSession(id: string, target?: string) {
+        return this.withConnection('attachSession', id, async (link, connection, operationId) => {
+            const selected = target ?? connection.target;
+            if (!validSessionName(selected)) throw new FSError('EINVAL', 'Choose an existing tmux session first');
+            const match = (await tmuxSessions(link)).find(session => session.name === selected);
+            if (!match) throw new SshError('SSH_TARGET_GONE');
+            const channel = await attachTmux(link, match);
+            const terminal = new SshTerminal(channel, link.close, () => this.terminals.delete(terminal),
+                (operation, durationMs, code) => this.log(operation, operationId, 'channel', durationMs, code));
+            if (this.lifetime.signal.aborted) { await terminal.dispose(); throw new SshError('SSH_VIEW_CLOSED'); }
+            this.terminals.add(terminal);
+            return {value: terminal, retained: true};
+        });
+    }
+
+    private withConnection<T>(operation: string, id: string, action: (link: Awaited<ReturnType<typeof dial>>, connection: SshConnection, operationId: string) => Promise<{value: T; retained?: boolean}>): Promise<T> {
+        const operationId = randomUUID();
+        return this.run(operation, 'tmux', async () => {
+            if (this.terminals.size + this.connecting >= 3) throw new FSError('EBUSY', 'Close an existing SSH terminal before connecting');
+            this.connecting++;
+            try {
+                const {connection, privateKey, fingerprint} = await this.run(operation, 'storage', () => this.store.resolve(id), operationId);
+                const link = await this.run(operation, 'handshake', () => dial(connection, this.lifetime.signal, {privateKey, fingerprint}), operationId);
+                let retained = false;
+                try {
+                    const result = await action(link, connection, operationId);
+                    retained = result.retained ?? false;
+                    return result.value;
+                } finally { if (!retained) link.close(); }
+            } finally { this.connecting--; }
+        }, operationId);
+    }
+
+    private async run<T>(operation: string, stage: string, action: () => Promise<T>, operationId = randomUUID()): Promise<T> {
+        const started = Date.now();
+        try {
+            if (this.lifetime.signal.aborted) throw new SshError('SSH_VIEW_CLOSED');
+            const value = await action();
+            this.log(operation, operationId, stage, Date.now() - started);
+            return value;
+        } catch (error) {
+            const failure = error instanceof FSError ? error : this.unexpectedFailure(stage);
+            const code = failure instanceof SshError ? failure.category : stage === 'storage' && !(error instanceof FSError)
+                ? 'SSH_STORAGE_FAILED' : failure.code;
+            this.log(operation, operationId, stage, Date.now() - started, code);
+            throw failure;
+        }
+    }
+
+    private unexpectedFailure(stage: string): FSError {
+        if (stage === 'storage') return new FSError('EIO', 'Could not access SSH terminal settings. Check the service storage permissions');
+        return new SshError(stage === 'tmux' ? 'SSH_REMOTE_COMMAND' : 'SSH_UNREACHABLE');
+    }
+
+    private log(operation: string, operationId: string, stage: string, durationMs: number, code?: string): void {
+        const detail = {operation, operationId, stage, durationMs, result: code ? 'failure' : 'success', code};
+        if (code) logger.warn('Remote terminal operation failed', detail);
+        else logger.info('Remote terminal operation completed', detail);
+    }
+
+    async dispose(): Promise<void> {
+        const terminals = [...this.terminals];
+        const closing = terminals.map(terminal => terminal.dispose());
+        this.lifetime.abort(new SshError('SSH_VIEW_CLOSED'));
+        await Promise.all(closing);
+    }
+}

@@ -1,3 +1,5 @@
+import {NodeRemoteTerminals} from '../terminal/remote-terminals';
+import type {SshStore} from '../terminal/ssh-store';
 import {NodeServerTerminals} from '../terminal/server-terminals';
 import { createNestosFlowLibrary, type ApplicationRuntime } from '@nestos/app-core';
 import { openApplicationView, restrictApplicationFiles } from '@nestos/app-core/host';
@@ -11,16 +13,17 @@ import type { HostedApplicationClient } from '@nestos/app-contracts/services';
 export interface HostedView { root: HostedApplicationClient; prepare(peer: RpcPeer, domains?: ReadonlySet<ViewDomain>): Promise<void>; close(): Promise<void> }
 const ROOTS = ['/etc', '/home/admin', ...APPLICATION_WORKSPACES.map(name => `/home/admin/${name}`)];
 /** Each browser owns view resources and bindings; execution remains daemon-owned. */
-export async function createHostedView(runtime: ApplicationRuntime, configurationReadonly = false, terminalDirectory?: string): Promise<HostedView> {
+export async function createHostedView(runtime: ApplicationRuntime, configurationReadonly = false, terminalDirectory?: string, remoteStore?: SshStore): Promise<HostedView> {
     const view = await openApplicationView(runtime, { preload: true, configurationReadonly });
     const client = restrictApplicationFiles(view, ROOTS, configurationReadonly);
-    const terminals = configurationReadonly ? undefined : new NodeServerTerminals(terminalDirectory);
+    const terminals = configurationReadonly || remoteStore ? undefined : new NodeServerTerminals(terminalDirectory);
+    const remoteTerminals = remoteStore ? new NodeRemoteTerminals(remoteStore) : undefined;
     try {
-        const root: HostedApplicationClient = { ...client, backend: {...client.backend, serverTerminals: terminals}, services: { ...client.services, startBackground: undefined },
+        const root: HostedApplicationClient = { ...client, backend: {...client.backend, serverTerminals: terminals, remoteTerminals}, services: { ...client.services, startBackground: undefined },
             flowLibrary: createNestosFlowLibrary(), fileTemplates: { agent: JSON.stringify(createNestosLlmPresets().agents, null, 2) } };
         return { root, prepare: (peer, domains) => prepareSnapshots(peer, root.services, domains, runtime.projects.remoteMounts?.mountedProjectIds() ?? []),
-            close: async () => { try { await terminals?.dispose(); } finally { await view.close(); } } };
-    } catch (error) { await terminals?.dispose(); await view.close(); throw error; }
+            close: async () => { try { await Promise.all([terminals?.dispose(), remoteTerminals?.dispose()]); } finally { await view.close(); } } };
+    } catch (error) { await Promise.all([terminals?.dispose(), remoteTerminals?.dispose()]); await view.close(); throw error; }
 }
 async function prepareSnapshots(peer: RpcPeer, services: ApplicationServices, domains?: ReadonlySet<ViewDomain>, projectIds: readonly string[] = []): Promise<void> {
     for (const id of services.vfs.devices.list()) peer.remember(services.vfs.devices, 'get', [id]);

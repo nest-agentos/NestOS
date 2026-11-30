@@ -1,19 +1,23 @@
+import {RemoteTerminalSettings} from './remote-terminal-settings';
 import {BaseSettingsEditor} from '@nestos/ui-common-adapter';
 import {FILE_BROWSER_ICONS, randomUUID, t} from '@nestos/common';
 import {TerminalWidget} from '@nestos/terminal-ui';
 import type {EditorOptions} from '@nestos/ui-common-adapter';
-import type {ServerTerminals} from '@nestos/app-contracts/services';
+import type {RemoteTerminals, ServerTerminals} from '@nestos/app-contracts/services';
 
 export class TerminalSettingsEditor extends BaseSettingsEditor<ServerTerminals | undefined> {
-    private readonly widget: TerminalWidget;
+    private readonly widget?: TerminalWidget;
+    private readonly remote?: RemoteTerminalSettings;
     private releaseTitleBar?: () => void;
-    constructor(private readonly root: HTMLElement, service: ServerTerminals | undefined, options: EditorOptions) {
+    constructor(private readonly root: HTMLElement, service: ServerTerminals | undefined, options: EditorOptions, remote?: RemoteTerminals) {
         super(root, service, options);
-        this.widget = new TerminalWidget(root, service, key => t(key as Parameters<typeof t>[0]), service, randomUUID);
+        if (remote) this.remote = new RemoteTerminalSettings(root, remote);
+        else this.widget = new TerminalWidget(root, service, key => t(key as Parameters<typeof t>[0]), service, randomUUID);
     }
     async render(): Promise<void> {
         this.releaseTitleBar?.();
-        const rendering = this.widget.render();
+        if (this.remote) { await this.remote.render(); return; }
+        const rendering = this.widget!.render();
         const mount = this.options.mountTitleBar;
         const body = this.root.querySelector<HTMLElement>('.terminal-widget');
         if (mount && body) {
@@ -30,6 +34,6 @@ export class TerminalSettingsEditor extends BaseSettingsEditor<ServerTerminals |
     }
     async destroy(): Promise<void> {
         this.releaseTitleBar?.();
-        try { await this.widget.destroy(); } finally { await super.destroy(); }
+        try { await (this.remote?.destroy() ?? this.widget?.destroy()); } finally { await super.destroy(); }
     }
 }

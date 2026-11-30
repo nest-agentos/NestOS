@@ -15,6 +15,7 @@
   "dependencies": {
     "better-sqlite3": "^13.0.3",
     "node-pty": "^1.1.0",
+    "ssh2": "^1.17.0",
     "@nestos/common": "workspace:*",
     "@nestos/app-core": "workspace:*",
     "@nestos/kanban": "workspace:*",
@@ -37,6 +38,7 @@
     "sharp": "0.35.5"
   },
   "devDependencies": {
+    "@types/ssh2": "^1.15.6",
     "@types/node": "^20.19.25",
     "typescript": "^5.9.3",
     "vite": "^5.4.21",

@@ -23,3 +23,59 @@
     border-radius: 6px;
     background: var(--mm-bg-color, #fff);
 }
+
+.settings-ssh__fields {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 12px;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    min-inline-size: 0;
+}
+
+.settings-ssh__fields label {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+}
+
+.settings-ssh__fields input,
+.settings-ssh__fields select {
+    max-inline-size: 100%;
+}
+
+.settings-ssh__fields p {
+    flex: 1 0 100%;
+    margin: 0;
+    overflow-wrap: anywhere;
+}
+
+.settings-ssh__fields p:empty {
+    display: none;
+}
+
+.settings-ssh__fields input[type='number'] {
+    width: 6ch;
+}
+
+.settings-ssh__screen {
+    block-size: clamp(360px, 60vh, 720px);
+    min-inline-size: 0;
+}
+
+.settings-ssh__screen .terminal-widget,
+.settings-ssh__screen .terminal-widget__screen {
+    min-block-size: 0;
+}
+
+.settings-ssh__screen:empty {
+    display: none;
+}
+
+.settings-ssh__screen [data-terminal='commands'],
+.settings-ssh__screen [data-terminal='history'] {
+    display: none;
+}

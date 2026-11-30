@@ -16,3 +16,36 @@ export interface ServerTerminals {
 }
 
 export interface TerminalCommand { id: string; name: string; command: string }
+
+export interface SshConnection {
+    id: string;
+    name: string;
+    host: string;
+    port: number;
+    username: string;
+    credentialId: string;
+    target?: string;
+}
+
+export type SshConnectionDraft = Omit<SshConnection, 'id' | 'credentialId'> & {
+    id?: string;
+    credentialId?: string;
+    privateKey?: string;
+};
+
+export interface SshHostIdentity {
+    host: string;
+    port: number;
+    fingerprint: string;
+    trustedFingerprint?: string;
+}
+
+export interface RemoteTerminals {
+    listConnections(): Promise<SshConnection[]>;
+    saveConnection(draft: SshConnectionDraft): Promise<SshConnection>;
+    deleteConnection(id: string): Promise<void>;
+    inspectHost(id: string): Promise<SshHostIdentity>;
+    confirmHost(id: string, identity: SshHostIdentity): Promise<void>;
+    listSessions(id: string): Promise<string[]>;
+    attachSession(id: string, target?: string): Promise<ServerTerminal>;
+}

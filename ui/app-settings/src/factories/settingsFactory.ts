@@ -49,6 +49,7 @@ function resolveSettingsSlug(nodeId: string): string {
 
 export interface SettingsFactoryOptions {
     cells?: import('@nestos/app-contracts/services').ProjectRemoteMountPort;
+    remoteTerminals?: import('@nestos/app-contracts/services').RemoteTerminals;
     serverTerminals?: import('@nestos/app-contracts/services').ServerTerminals;
     diagnostics?: import('@nestos/app-contracts/services').ApplicationDiagnostics;
     mediaProbeExamples?: MediaProbeExamples;
@@ -65,7 +66,7 @@ export interface SettingsFactoryOptions {
     requestDelete?: import('@nestos/ui-common-adapter').EditorHostContext['requestDelete'];
 }
 export const createSettingsFactory = ({ settingsService, agentService, connectionService, llmUiEditors,
-    connectBrowser, restoreFlows, initialFiles, requestDelete, ocr, mediaProbeExamples, diagnostics, serverTerminals, cells, modelDefaultsSection, dreamDefaultsSection }: SettingsFactoryOptions): EditorFactory => {
+    connectBrowser, restoreFlows, initialFiles, requestDelete, ocr, mediaProbeExamples, diagnostics, serverTerminals, remoteTerminals, cells, modelDefaultsSection, dreamDefaultsSection }: SettingsFactoryOptions): EditorFactory => {
     return async (container: HTMLElement, options: EditorOptions) => {
         if (requestDelete) options = { ...options, hostContext: { toggleSidebar: () => {}, navigate: async () => {}, ...options.hostContext, requestDelete } };
         const nodeId = resolveSettingsSlug(editorResourceId(options) || '');
@@ -76,7 +77,7 @@ export const createSettingsFactory = ({ settingsService, agentService, connectio
 
         switch (nodeId) {
             case 'cells': editor = new CellsSettingsEditor(container, cells, options); break;
-            case 'terminal': editor = new TerminalSettingsEditor(container, serverTerminals, options); break;
+            case 'terminal': editor = new TerminalSettingsEditor(container, serverTerminals, options, remoteTerminals); break;
             case 'model-defaults': {
                 if (!modelDefaultsSection && !dreamDefaultsSection) { editor = new editors!.ModelDefaultsEditor(container, connectionService, options, ocr); break; }
                 return mountModelDefaults(container, editors!, connectionService, options, modelDefaultsSection, dreamDefaultsSection, ocr);
