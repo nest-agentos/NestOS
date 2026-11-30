@@ -1,0 +1,72 @@
+import type {RoomReferencePreview, RoomScope, RoomSummary, RoomView} from '@nestos/app-contracts/services';
+import type {IFileSystem} from '@nestos/vfs-core';
+import {fail} from './rules';
+
+export interface RoomRun {
+    id: string;
+    speaker: string;
+    visited: string[];
+    deadline: number;
+    references?: RoomReferencePreview['items'];
+    batch?: {remaining: string[]; context: string};
+}
+export interface NativeReceipt {
+    profileId: string;
+    sessionId: string;
+    turnId?: string;
+    binding: string;
+}
+export interface RoomRecord extends RoomView {
+    active?: RoomRun;
+    next?: RoomRun;
+    nativeReceipt?: NativeReceipt;
+    receipts: string[];
+}
+
+function decode<T>(raw: string | null | undefined): T | undefined {
+    return raw == null ? undefined : JSON.parse(raw) as T;
+}
+
+export class RoomStore {
+    constructor(private readonly fs: IFileSystem) {}
+    private path(projectId: string): string {
+        return `/var/lib/projects/${projectId}/rooms.seq`;
+    }
+    async list(projectId: string): Promise<RoomSummary[]> {
+        const path = this.path(projectId);
+        if (!await this.fs.driver.exists(path)) return [];
+        return decode<RoomSummary[]>(await this.fs.meta.seq!.getEntry(path, 'index')) ?? [];
+    }
+    async read({projectId, roomId}: RoomScope): Promise<RoomRecord> {
+        const path = this.path(projectId);
+        if (!await this.fs.driver.exists(path)) return fail('ROOM_NOT_FOUND');
+        return decode<RoomRecord>(await this.fs.meta.seq!.getEntry(path, roomId)) ?? fail('ROOM_NOT_FOUND');
+    }
+    async update(scope: RoomScope, mutate: (before?: RoomRecord) => RoomRecord, create = false): Promise<RoomRecord> {
+        const path = this.path(scope.projectId);
+        if (create && !await this.fs.driver.exists(path)) await this.create(path);
+        if (!await this.fs.driver.exists(path)) return fail('ROOM_NOT_FOUND');
+        const result = await this.fs.meta.seq!.transaction!(async tx => {
+            const before = decode<RoomRecord>(await tx.getEntry(path, scope.roomId));
+            const after = mutate(before);
+            if (after === before) return after;
+            if (before?.settings.title !== after.settings.title) {
+                const index = decode<RoomSummary[]>(await tx.getEntry(path, 'index')) ?? [];
+                const next = index.filter(item => item.id !== scope.roomId);
+                if (next.length >= 100) fail('ROOM_COUNT_LIMIT');
+                await tx.setEntry(path, 'index', JSON.stringify([...next, {id: scope.roomId, title: after.settings.title}]));
+            }
+            after.revision = (before?.revision ?? 0) + 1;
+            await tx.setEntry(path, scope.roomId, JSON.stringify(after));
+            return after;
+        });
+        return result;
+    }
+    private async create(path: string): Promise<void> {
+        try {
+            await this.fs.driver.createFile({parentPath: path.slice(0, path.lastIndexOf('/')), name: 'rooms.seq', type: 'seqfile', recursive: true, overwrite: false});
+        } catch (error) {
+            if ((error as {code?: string}).code !== 'EEXIST') throw error;
+        }
+    }
+}

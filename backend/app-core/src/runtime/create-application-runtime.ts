@@ -873,7 +873,7 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
         });
         cleanupFns.push(...stopKanbanIntegrations);
         let kanbanMonitor: ReturnType<typeof startKanbanMonitor> | undefined;
-        const eventSources = await attachRuntimeEvents(events, {kernel, sessionRepository, digitalTwin}, notesFiles);
+        const eventSources = await attachRuntimeEvents(events, {kernel, sessionRepository, digitalTwin}, notesFiles, systemFS);
         cleanupFns.push(() => eventSources.dispose());
         cleanupFns.push(async () => {await kanbanMonitor?.dispose();});
         let quiescing: Promise<void> | undefined, disposal: Promise<void> | undefined, kernelQuiescent=false;

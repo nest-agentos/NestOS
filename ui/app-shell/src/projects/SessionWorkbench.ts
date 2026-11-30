@@ -1,3 +1,7 @@
+import {ACTION_ICONS} from '@nestos/common';
+import {roomPath, roomRoute, type RoomRoute} from '@nestos/app-contracts';
+import type {RoomSummary} from '@nestos/app-contracts/services';
+import type {RoomBackend, RoomPage} from '../rooms/page';
 import { fileWindowLabel } from '../workbench/window-identity';
 import {resolveSystemPath, systemLineOffset} from './system-path';
 import type {KanbanDecisionSourceSession} from '@nestos/kanban/contracts';
@@ -145,7 +149,7 @@ function compareSessionEntries(a: VFSNodeUI, b: VFSNodeUI): number | undefined {
         const fixed = fileFirst(a, b);
         if (fixed !== undefined) return fixed;
     }
-    const isSession = (item: VFSNodeUI) => !isFlowPath(item.id) && !isProjectDreamResource(item.id) && resolveBrowserTarget(item.id).kind === 'session';
+    const isSession = (item: VFSNodeUI) => !isFlowPath(item.id) && !isProjectDreamResource(item.id) && !roomRoute(item.id) && resolveBrowserTarget(item.id).kind === 'session';
     const aSession = isSession(a), bSession = isSession(b);
     // Keep folder/Flow navigation together so mixed siblings have a transitive order.
     if (aSession !== bSession) return aSession ? 1 : -1;
@@ -208,14 +212,14 @@ function afterSidebarPaint(): Promise<void> {
 }
 
 function initialSessionId(resource?: string): string | undefined {
-    if (!resource || isProjectDreamResource(resource) || resource.startsWith('@project/') || resource.startsWith('draft:') || isFlowPath(resource)) return;
+    if (!resource || roomRoute(resource) || isProjectDreamResource(resource) || resource.startsWith('@project/') || resource.startsWith('draft:') || isFlowPath(resource)) return;
     try {
         const target = resolveBrowserTarget(parseSessionRoute(resource).path);
         return target.kind === 'session' ? target.sessionId : undefined;
     } catch { return undefined; }
 }
 function workbenchSessionId(resource: string | null): string | undefined {
-    if (!resource || isProjectDreamResource(resource) || resource.startsWith('draft:') || resource.startsWith('@agent/')) return;
+    if (!resource || roomRoute(resource) || isProjectDreamResource(resource) || resource.startsWith('draft:') || resource.startsWith('@agent/')) return;
     const target = resolveBrowserTarget(resource.startsWith('/') ? resource : '/' + resource);
     if ('sessionId' in target) return target.sessionId;
 }
@@ -318,6 +322,9 @@ export class SessionWorkbench implements WorkspaceController {
     private sessions!: ProjectSessions;
     private readonly sessionsReady: Promise<ProjectSessions>;
     private readonly backend: ApplicationBackend;
+    private readonly roomPages = new Map<string, RoomPage>();
+    private readonly roomLists = new Map<string, RoomSummary[]>();
+    private readonly roomListPending = new Set<string>();
     private readonly initialResource?: string;
     private readonly presentationState?: WorkbenchStatePort;
     private readonly opening?: import('@nestos/app-contracts/services').ConversationWorkbenchView;
@@ -495,7 +502,7 @@ export class SessionWorkbench implements WorkspaceController {
             toolbarOptions: this.projectNavigation?.options.navigationToolbarOptions,
             navigationHeader: {layout: 'inline', primaryAction: 'create-project', searchLeading: this.searchPanel ? this.navigationFilters.trigger : undefined,
                 summary: this.navigationFilters.summary, results: this.searchPanel?.element, menu: this.projectNavigation?.overflow},
-            rowCreation: { visible: node => !isFlowPath(node.id) && ['project-files', 'files'].includes(resolveBrowserTarget(node.id).kind),
+            rowCreation: { visible: node => node.id.startsWith('/') && !isFlowPath(node.id) && ['project-files', 'files'].includes(resolveBrowserTarget(node.id).kind),
                 run: (node, type) => this.createDirectoryEntry(node.id, type) },
             transferPolicy: {
                 targets: this.projects ? (ids, _mode, parent) => projectTransferTargets(this.projects!, this.navigationFiles!, ids, parent) : undefined,
@@ -556,7 +563,7 @@ export class SessionWorkbench implements WorkspaceController {
                         ? defaults.filter(entry => !('id' in entry) || !['bulk-delete', 'bulk-move', 'bulk-copy'].includes(entry.id)) : defaults;
                 },
                 items: projectIconMenu(withAssistantShortcut((item, defaults) => {
-                    if (isProjectDreamResource(item.id)) return [];
+                    if (isProjectDreamResource(item.id) || roomRoute(item.id)) return [];
                     if (item.id === '/' && this.projects) return [{id: 'create-project', label: t('project.create'), onClick: () => this.createProject('/')}];
                     if (isFlowPath(item.id)) return this.flows?.menu.items?.(item,
                         item.id === '/@flows' ? [] : defaults.filter(entry => 'id' in entry && entry.id === 'delete')) ?? [];
@@ -763,7 +770,7 @@ export class SessionWorkbench implements WorkspaceController {
     private recoveringRemoteFile = false;
     private async applyRemoteAvailability(path: string | null): Promise<void> {
         if (!this.projects?.remoteMounts) return;
-        const target = path && !path.startsWith('draft:') && !path.startsWith('@agent/') && !isProjectDreamResource(path)
+        const target = path && !path.startsWith('draft:') && !path.startsWith('@agent/') && !isProjectDreamResource(path) && !roomRoute(path)
             ? resolveBrowserTarget(parseSessionRoute(path).path) : undefined;
         const folder = target?.kind === 'project-files' ? target.folder : target?.kind === 'files'
             ? (await this.repository.getManifest(target.sessionId)).folder : undefined;
@@ -926,6 +933,16 @@ export class SessionWorkbench implements WorkspaceController {
     }
     invalidateFromEvents(event?: ApplicationEventFact): void {
         if (this.closed) return;
+        if (event?.type === 'room.changed') {
+            const route = event.resourceId && roomRoute(event.resourceId);
+            if (route && !route.roomId && this.projectNavigation?.currentProject()?.project.id === route.projectId) this.refreshRoomList(route.projectId);
+            if (this.visible && event.resourceId === this.active) this.roomPages.get(event.resourceId!)?.invalidate();
+            return;
+        }
+        if (event?.type === 'runtime.reset' || event?.type === 'source.reset') {
+            const route = this.active && roomRoute(this.active);
+            if (route && this.visible) this.roomPages.get(this.active!)?.invalidate();
+        }
         if (event && event.type !== 'runtime.reset' && event.type !== 'source.reset') {
             if (this.sources) return;
             if (event.type === 'session.activity.changed' && event.resourceId) {
@@ -994,7 +1011,7 @@ export class SessionWorkbench implements WorkspaceController {
         const directory = target && ['folder', 'favorites', 'project-conversations'].includes(target.kind) ? path : undefined;
         if (this.opening && this.sources) {
             const project = this.projectNavigation?.currentProject();
-            const route = path ?? (project && (active?.startsWith('draft:') || !!active && isProjectDreamResource(active)) ? folderBrowserPath(project.path) : this.initialResource) ?? '/';
+            const route = path ?? (project && (active?.startsWith('draft:') || !!active && (isProjectDreamResource(active) || roomRoute(active))) ? folderBrowserPath(project.path) : this.initialResource) ?? '/';
             const data = await this.readNavigationSnapshot(route, true, reads);
             if (active !== this.active || !this.resourceNavigationVisible || !this.visible || this.closed) {this.navigationDirty = true; return;}
             if (!data) {this.scheduleRefresh('navigation:stale'); return;}
@@ -1055,6 +1072,7 @@ export class SessionWorkbench implements WorkspaceController {
     async setVisible(visible: boolean): Promise<void> {
         if (this.visible === visible || this.closed) return;
         this.visible = visible;
+        if (this.active) this.roomPages.get(this.active)?.setVisible(visible);
         this.agentDrawer?.setVisible(visible && this.navigationVisible);
         this.remoteStatus?.setVisible(visible);
         if (!visible) this.searchPanel?.cancel();
@@ -1150,6 +1168,8 @@ export class SessionWorkbench implements WorkspaceController {
     }
     async openResource(resourceId: string, options: OpenResourceOptions = {}): Promise<void> {
         const navigationStarted = performance.now();
+        const room = roomRoute(resourceId);
+        if (room) return this.openRoom(resourceId, room);
         const projectAction=parseProjectAction(resourceId);
         if(projectAction)return this.openProjectAction(projectAction);
         if (isProjectDreamResource(resourceId)) return this.openProjectDream(resourceId);
@@ -2138,7 +2158,11 @@ export class SessionWorkbench implements WorkspaceController {
             report: error => this.report(error),
         });
         this.projectNavigation = new ProjectNavigation(this.projects!, () => this.sidebarUI, {
-            scopeChanged: id => {if (this.agentProjectId !== id) {this.agentProjectId = id; this.agentDrawer?.invalidate();}},
+            scopeChanged: id => {
+                if (this.agentProjectId !== id) {this.agentProjectId = id; this.agentDrawer?.invalidate();}
+                if (id && !this.roomLists.has(id)) this.refreshRoomList(id);
+            },
+            rooms: this.backend.listRooms && (id => this.roomLists.get(id) ?? []),
             refresh: () => this.refresh(),
             projectRenamed: (from, to) => this.remapProjectRoutes(folderBrowserPath(from.path), folderBrowserPath(to.path), to.name),
             projectSettings: id => this.projectSettingsDialog(id),
@@ -2217,8 +2241,9 @@ export class SessionWorkbench implements WorkspaceController {
     }
 
     private async openParentDirectory(id: string): Promise<void> {
-        if (isProjectDreamResource(id)) {
-            const project = await this.projects!.get(projectIdFromDreamResource(id));
+        const room = roomRoute(id);
+        if (room || isProjectDreamResource(id)) {
+            const project = await this.projects!.get(room?.projectId ?? projectIdFromDreamResource(id));
             await this.openResource(folderBrowserPath(project.path), {directory: true});
             return;
         }
@@ -2240,6 +2265,11 @@ export class SessionWorkbench implements WorkspaceController {
         return {context: project?.displayName ?? project?.name, location: project?.path};
     }
     private async describeOpenTab(id: string): Promise<{ context?: string; location?: string }> {
+        const room = roomRoute(id);
+        if (room) {
+            const project = await this.projects?.get(room.projectId);
+            return {context: project?.displayName ?? project?.name, location: project?.path};
+        }
         if (id.startsWith('@agent/')) return {context: t('toolbox.agents'), location: decodeURIComponent(id.slice(7))};
         if (id.startsWith('draft:')) {
             const project = await this.projects?.get(id.slice(6));
@@ -2411,6 +2441,66 @@ export class SessionWorkbench implements WorkspaceController {
     private isRemoteProject(project: ProjectFolder): boolean {
         return project.project.source?.kind === 'remote' || !!this.projects?.remoteMounts?.list(project.project.id).some(mount => mount.at === '/');
     }
+    private refreshRoomList(projectId: string): void {
+        if (!this.backend.listRooms || !this.resourceNavigationVisible) return;
+        if (this.roomListPending.has(projectId)) return;
+        this.roomListPending.add(projectId);
+        void this.backend.listRooms(projectId).then(rooms => {
+            if (!this.closed) {this.roomLists.set(projectId, rooms); this.sidebarUI?.refreshList();}
+        }, error => {if (!this.closed) this.report(error);}).finally(() => this.roomListPending.delete(projectId));
+    }
+
+    private async openRoom(id: string, route: RoomRoute): Promise<void> {
+        this.onBeforeNavigate?.(); ++this.openIntent; this.cancelViewLoad();
+        const load = this.viewLoads.begin(), projects = this.projects;
+        if (!projects || !this.backend.readRoom || !this.backend.listRooms || !this.backend.roomTargets || !this.backend.roomMentions || !this.backend.previewRoomReferences || !this.backend.changeRoom) throw new Error(t('toolbox.unavailable'));
+        let origin: WorkbenchTab<RetainedEditor> | undefined, candidate: WorkbenchTab<RetainedEditor> | undefined;
+        const work = this.tail.then(async () => {
+            origin = this.tabs.current;
+            await this.leaveEditor(); load.check();
+            const selected = this.projectNavigation?.currentProject();
+            const owner = selected?.project.id === route.projectId ? selected : await load.read(() => projects.get(route.projectId));
+            const tab = candidate = await this.tabs.open(id, t('room.list'), false, true);
+            load.check(); this.setRemoteFileAvailability(false);
+            if (tab.value) {
+                await this.restoreEditor(tab.value);
+                await load.read(() => this.roomPages.get(id)!.activate());
+            } else await this.mountRoom(tab, route, owner, load);
+            load.check();
+            await this.tabs.commitDefault(tab, route.roomId ? 'room-' + route.roomId : 'rooms-' + route.projectId);
+            candidate = undefined;
+            if (selected?.project.id !== route.projectId) this.scheduleNavigation(folderBrowserPath(owner.path), {project: owner}, false);
+            this.onSelect(id);
+        }).catch(async error => {
+            if (candidate) await this.restoreFailedWindow(candidate, origin);
+            else if (origin?.value && !this.editor) await this.restoreEditor(origin.value);
+            if (!load.signal.aborted) throw error;
+        });
+        this.tail = work.catch(() => {});
+        await work;
+    }
+
+    private async mountRoom(tab: WorkbenchTab<RetainedEditor>, route: RoomRoute, owner: ProjectFolder, load: ViewLoad): Promise<void> {
+        const {RoomPage} = await load.read(() => import('../rooms/page'));
+        const page = new RoomPage({...route, backend: this.backend as RoomBackend,
+            open: roomId => this.openResource(roomPath(route.projectId, roomId)),
+            openNative: (profile, session) => this.openResource(remoteSessionPath(owner.path, profile, session)),
+            changed: room => {
+                this.tabs.title(roomPath(route.projectId, room.id), room.settings.title);
+                const rooms = this.roomLists.get(route.projectId) ?? [];
+                this.roomLists.set(route.projectId, [...rooms.filter(item => item.id !== room.id), {id: room.id, title: room.settings.title}]);
+                this.sidebarUI?.refreshList();
+            }});
+        this.roomPages.set(tab.id, page);
+        this.active = tab.id;
+        this.previewCleanup = () => {this.roomPages.delete(tab.id); return page.destroy();};
+        this.tabs.setIcon(tab.id, ACTION_ICONS.room);
+        this.tabs.context(tab.id, owner.displayName ?? owner.name);
+        this.tabs.location(tab.id, owner.path);
+        this.retainEditor();
+        await load.read(() => page.mount(tab.panel));
+    }
+
     private async openProjectDream(id: string): Promise<void> {
         const dream = this.projectDream, projects = this.projects;
         if (!dream || !projects) throw new Error(t('toolbox.unavailable'));
@@ -2919,7 +3009,7 @@ export class SessionWorkbench implements WorkspaceController {
             if (value.editor?.isDirty?.() && !value.editor.flushPendingSave) throw new Error(t('workbench.pending'));
         }
         value.lease ??= new EditorLease(value.editor, async () => {
-            value.previewCleanup?.(); value.renameCleanup?.(); value.cancel?.();
+            await value.previewCleanup?.(); value.renameCleanup?.(); value.cancel?.();
             this.familyActions?.release(tab.panel.querySelector('.session-family__section'));
             if (this.openEditorTarget && value.skills?.sessionId === this.openEditorTarget.sessionId && value.skills.path === this.openEditorTarget.path) await this.unmountEditorSkills();
             await Promise.all([value.assets?.dispose(), value.context?.release()]);
@@ -2934,7 +3024,7 @@ export class SessionWorkbench implements WorkspaceController {
             const editor = this.editor, assets = this.assets, context = this.context;
             this.editorLease = new EditorLease(editor, async () => {
                 ++this.contentVersion;
-                this.previewCleanup?.(); this.previewCleanup = undefined;
+                await this.previewCleanup?.(); this.previewCleanup = undefined;
                 this.fileRenameCleanup?.(); this.fileRenameCleanup = undefined;
                 await this.unmountEditorSkills();
                 const results = await Promise.allSettled([assets?.dispose(), context?.release()]);

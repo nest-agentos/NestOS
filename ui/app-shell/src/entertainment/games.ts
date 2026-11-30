@@ -1,3 +1,4 @@
+import {bindChatInput} from '@nestos/ui-common';
 import {ACTION_ICONS, CHAT_ICONS, TOOLBOX_ICONS, createModuleLogger, getLocale, randomUUID, t} from '@nestos/common';
 import {GAME_PLUGIN_API_VERSION, GamePluginRegistry} from '@nestos/entertainment-ui';
 import type {ApplicationBackend} from '@nestos/app-contracts/services';
@@ -17,7 +18,7 @@ export function entertainmentGames(backend: ApplicationBackend, slug: string, na
             menu: {label: t('application.xiangqi')}, usesLlm: true, savesGame: true},
         async load() {
             const [module] = await Promise.all([import('@nestos/cchess'), import('@nestos/cchess/style.css')]);
-            return module.game;
+            return module.createXiangqiGame(bindChatInput);
         },
     }]);
     const entries = registry.list().map(manifest => {

@@ -1,3 +1,4 @@
+import {bindChatInput} from '@nestos/ui-common';
 import {sessionRoute, DOCUMENT_CHAT_META_KEY} from '@nestos/app-contracts';
 import {createModuleLogger, randomUUID, t, type NavigationRequest} from '@nestos/common';
 import {SessionCommand, type RootCallTarget, type RootTargetCatalog, type SubmissionRequest, type SubmissionReceipt} from '@nestos/llm-session/contracts';
@@ -125,7 +126,7 @@ export function createDocumentChatFactory(factory: EditorFactory, services: Appl
                     const choice = await defaultTarget(source.branch); signal.throwIfAborted(); return choice;
                 }};
             }}}}
-            : {...options, plugins: [...(options.plugins ?? []), ['interaction:ai-chat', {host}]]});
+            : {...options, plugins: [...(options.plugins ?? []), ['interaction:ai-chat', {host, bindInput: bindChatInput}]]});
         const rename = editor.updateNodeId?.bind(editor);
         if (rename) editor.updateNodeId = path => {
             documentPath = path; const previous = links; links = undefined;

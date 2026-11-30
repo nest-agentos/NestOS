@@ -9,9 +9,9 @@ export function classifyResourceBytes(bytes: Uint8Array): Media {
     try {return {kind: 'text', mimeType: 'text/plain', text: decodeResourceText(bytes)};}
     catch {return {kind: 'file', mimeType: 'application/octet-stream'};}
 }
-export function decodeResourceText(bytes: Uint8Array): string {
+export function decodeResourceText(bytes: Uint8Array, partial = false): string {
     try {
-        const text = new TextDecoder('utf-8', {fatal: true, ignoreBOM: true}).decode(bytes);
+        const text = new TextDecoder('utf-8', {fatal: true, ignoreBOM: true}).decode(bytes, {stream: partial});
         if (/\x00/.test(text)) throw new Error('Binary content');
         return text;
     } catch {throw new FSError('EINVAL', 'Referenced file is not UTF-8 text; use a compatible image or file parameter');}

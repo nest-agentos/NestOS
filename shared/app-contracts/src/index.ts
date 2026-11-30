@@ -51,3 +51,5 @@ export type {ClozeDocumentRecord} from './presets/cloze-storage';
 
 export {KANBAN_EXECUTION_SESSION, executionSessionReference} from './presets/kanban-execution';
 export {NATIVE_SESSION_RECOVERY_ENDPOINT, NATIVE_SESSION_RECOVERY_VERSION} from './session/recovery';
+export {roomPath, roomRoute, type RoomRoute} from './session/room-route';
+export {chatReferenceToken, chatReferences, type ChatReference} from './session/chat-references';

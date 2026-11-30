@@ -1,5 +1,5 @@
 import {FSError} from '@nestos/vfs-core';
-import {folderBrowserPath, folderPathFromBrowserPath, resolveBrowserTarget} from '@nestos/app-contracts';
+import {folderBrowserPath, folderPathFromBrowserPath, resolveBrowserTarget, roomRoute} from '@nestos/app-contracts';
 import {createModuleLogger, randomUUID} from '@nestos/common';
 import type {ApplicationBackend, ConversationWorkbenchRequest, ConversationWorkbenchView, LocalApplicationServices, PreparedConversation, ProjectFolder, WorkbenchNavigationRequest, WorkbenchNavigationView, WorkbenchRefreshRequest, WorkbenchRefreshView, WorkbenchView} from '@nestos/app-contracts/services';
 import {ViewScope} from './view-scope';
@@ -35,9 +35,10 @@ export class ResourceWorkbench implements ConversationWorkbenchView {
         const started = performance.now(), operationId = randomUUID();
         try {
             this.resourceId = request.resourceId;
-            const target = resolveBrowserTarget(request.resourceId);
+            const room = roomRoute(request.resourceId);
+            const target = resolveBrowserTarget(room ? '/' : request.resourceId);
             const native = target.kind === 'remote' && !!target.nativeSessionId;
-            const chatControls = !native && !['project-files', 'files', 'folder', 'favorites', 'favorite'].includes(target.kind);
+            const chatControls = !room && !native && !['project-files', 'files', 'folder', 'favorites', 'favorite'].includes(target.kind);
             const folder = 'folder' in target ? target.folder : target.kind === 'folder' ? folderPathFromBrowserPath(target.path) : undefined;
             const [view, project] = await Promise.allSettled([this.prepareView(backend, request, chatControls),
                 folder && target.kind !== 'project-draft' ? this.services.projects.forFolder(folder) : null]);

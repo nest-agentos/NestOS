@@ -14,6 +14,8 @@ import type { DigitalTwinService } from './digital-twin';
 import type { ProjectSyncService } from './sync';
 import type { TaskDetail, TaskEventQuery, TaskEventView, SessionTaskQuery, SessionTaskPage } from './task-view';
 
+import type {RoomChange, RoomMention, RoomReferencePreview, RoomScope, RoomSummary, RoomTarget, RoomView} from './rooms';
+
 /** Frontend consumers receive capabilities, never backend construction dependencies. */
 export interface ApplicationServices {
     vfs: FileSystemsPort;
@@ -78,6 +80,12 @@ export interface ApplicationBackend {
     openProjectDraft?(path: string): Promise<ProjectDraftOpening>;
     readAgentProjectScopes(ids: string[]): Promise<Record<string, import('./agent-project-scope').AgentProjectScope>>;
     saveAgentProjectScope(id: string, scope: import('./agent-project-scope').AgentProjectScope): Promise<void>;
+    listRooms?(projectId: string): Promise<RoomSummary[]>;
+    roomTargets?(projectId: string): Promise<RoomTarget[]>;
+    roomMentions?(request: RoomScope & {query: string}): Promise<RoomMention[]>;
+    previewRoomReferences?(request: RoomScope & {text: string}): Promise<RoomReferencePreview>;
+    readRoom?(request: RoomScope): Promise<RoomView>;
+    changeRoom?(request: RoomChange): Promise<RoomView>;
     listGameSaves?(request: import('./game-archive').GameArchiveListRequest): Promise<import('./game-archive').GameArchivePage>;
     readGameSave?(request: import('./game-archive').GameArchiveReadRequest): Promise<unknown>;
     writeGameSave?(request: import('./game-archive').GameArchiveWriteRequest): Promise<void>;

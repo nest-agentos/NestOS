@@ -41,3 +41,4 @@ export type * from './ports/conversation-workbench';
 export type * from './ports/startup-read';
 
 export type * from './ports/game-archive';
+export type {RoomArtifact, RoomChange, RoomMember, RoomMessage, RoomMention, RoomReferencePreview, RoomReason, RoomScope, RoomSettings, RoomSummary, RoomTarget, RoomView} from './ports/rooms';

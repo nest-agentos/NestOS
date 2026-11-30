@@ -1,0 +1,181 @@
+import {expect, it, vi} from 'vitest';
+import {createVFS, MemoryBackend} from '@nestos/vfs-core';
+import {randomUUID} from '@nestos/common';
+import type {LocalApplicationServices, ProjectConversationSnapshot, RoomScope, RoomSettings} from '@nestos/app-contracts/services';
+import {RoomService} from '../src/rooms/service';
+
+const members = ['alpha', 'beta', 'review'].map(alias => ({alias, instructions: `Role for ${alias}`,
+    target: {kind: 'connection' as const, id: alias}}));
+const settings: RoomSettings = {title: 'Planning', members, rules: 'Keep the thread on scope.', maxTurns: 8, tokenBudget: 32_000};
+function completion(content: string, tokens = 300) {
+    return {choices: [{message: {content, thinking: 'isolated reasoning'}}], usage: {total_tokens: tokens}};
+}
+type Chat = LocalApplicationServices['kernel']['llmService']['chat'];
+
+async function fixture(chat: Chat, remoteMounts?: unknown) {
+    const {manager} = await createVFS({rootBackend: new MemoryBackend()});
+    const projects = {get: async (id: string) => {
+        if (id !== 'work' && id !== 'other') throw Object.assign(new Error('missing'), {code: 'ENOENT'});
+        return {project: {id}};
+    }, remoteMounts};
+    const connection = (id: string) => ({id, providerId: 'provider', credentialsReady: true, tiers: {standard: 'model'}});
+    const services = {projects, vfs: manager, agentService: {
+        getConnections: async () => members.map(member => connection(member.target.id)),
+        getConnection: async (id: string) => connection(id),
+        getProvider: () => ({id: 'provider', models: [{id: 'model', name: 'Model'}]}),
+        getHarnessConnections: async () => [{id: 'local-harness', projectId: 'work', name: 'Harness', profileId: 'test', nodeConnectionId: 'node'}],
+    }, kernel: {llmService: {chat}}} as unknown as LocalApplicationServices;
+    const a = new RoomService(services), b = new RoomService(services);
+    const scope = (): RoomScope => ({projectId: 'work', roomId, operationId: randomUUID()});
+    const roomId = randomUUID();
+    return {a, b, scope, close: async () => {await Promise.all([a.dispose(), b.dispose()]); await manager.dispose();}};
+}
+
+it('persists a project room, follows explicit handoff, filters model internals and stops on DONE', async () => {
+    const chat = vi.fn<Chat>()
+        .mockResolvedValueOnce(completion('{"text":"Proposal","next":"@review","artifact":{"name":"Plan","content":"Latest draft"}}') as never)
+        .mockResolvedValueOnce(completion('Reviewed\nDONE') as never);
+    const {a, b, scope, close} = await fixture(chat);
+    try {
+        const created = await a.changeRoom({...scope(), kind: 'save', settings, revision: 0});
+        expect(await b.listRooms('work')).toEqual([{id: created.id, title: 'Planning'}]);
+        expect(await b.listRooms('other')).toEqual([]);
+        await expect(b.readRoom({...scope(), projectId: 'unknown'})).rejects.toMatchObject({code: 'ENOENT'});
+        await expect(b.readRoom({...scope(), projectId: 'other'})).rejects.toMatchObject({code: 'ROOM_NOT_FOUND'});
+        const command = {...scope(), kind: 'send' as const, text: 'Propose a plan'};
+        await Promise.all([a.changeRoom(command), b.changeRoom(command)]);
+        await vi.waitFor(async () => expect((await b.readRoom(scope())).reason).toBe('concluded'));
+        const room = await b.readRoom(scope());
+        expect(chat.mock.calls.map(([id]) => id)).toEqual(['alpha', 'review']);
+        expect(room.messages.map(message => message.speaker)).toEqual(['user', 'alpha', 'review']);
+        expect(room.artifacts).toEqual([{name: 'Plan', author: 'alpha', content: 'Latest draft'}]);
+        expect(room.usedTokens).toBe(600);
+        expect(chat.mock.calls[1][1].messages[0].content).toContain('Role for review');
+        expect(chat.mock.calls[1][1].messages[1].content).toContain('Latest draft');
+        expect(JSON.stringify(room)).not.toContain('isolated reasoning');
+    } finally {await close();}
+});
+
+it('limits automatic handoffs and stops on missing usage or insufficient budget', async () => {
+    const chat = vi.fn<Chat>().mockResolvedValue(completion('A concrete contribution') as never);
+    const {a, scope, close} = await fixture(chat);
+    try {
+        await a.changeRoom({...scope(), kind: 'save', settings: {...settings, maxTurns: 2}, revision: 0});
+        await a.changeRoom({...scope(), kind: 'send', text: 'Start'});
+        await vi.waitFor(async () => expect((await a.readRoom(scope())).reason).toBe('turn-limit'));
+        expect(chat.mock.calls.map(([id]) => id)).toEqual(['alpha', 'beta']);
+        chat.mockResolvedValueOnce({choices: [{message: {content: 'Usage missing'}}]} as never);
+        await a.changeRoom({...scope(), kind: 'send', text: 'Check usage'});
+        await vi.waitFor(async () => expect((await a.readRoom(scope())).reason).toBe('usage-unavailable'));
+        const previous = await a.readRoom(scope());
+        await a.changeRoom({...scope(), kind: 'save', revision: previous.revision,
+            settings: {...settings, tokenBudget: previous.usedTokens + 1024}});
+        await a.changeRoom({...scope(), kind: 'send', text: 'X'.repeat(2000)});
+        await vi.waitFor(async () => expect((await a.readRoom(scope())).reason).toBe('budget'));
+        expect(chat).toHaveBeenCalledTimes(3);
+    } finally {await close();}
+});
+
+it('waits for cancellation before admitting a human override from another view', async () => {
+    let interrupt!: () => void, browserAbort = false;
+    const chat = vi.fn<Chat>().mockImplementationOnce(async (_id, request) => {
+        await new Promise<void>(resolve => {
+            interrupt = resolve;
+            request.signal?.addEventListener('abort', () => {browserAbort = true;}, {once: true});
+        });
+        request.signal?.throwIfAborted();
+        return completion('discarded') as never;
+    }).mockResolvedValueOnce(completion('Handled\nDONE') as never);
+    const {a, b, scope, close} = await fixture(chat);
+    try {
+        await a.changeRoom({...scope(), kind: 'save', revision: 0, settings});
+        await a.changeRoom({...scope(), kind: 'send', text: 'Start'});
+        await vi.waitFor(() => expect(interrupt).toBeTypeOf('function'));
+        const overridden = await b.changeRoom({...scope(), kind: 'send', text: '@review Take this instead'});
+        expect(overridden.reason).toBe('stopping');
+        expect(browserAbort).toBe(true);
+        expect(chat).toHaveBeenCalledTimes(1);
+        interrupt();
+        await vi.waitFor(async () => expect((await b.readRoom(scope())).reason).toBe('concluded'));
+        const room = await b.readRoom(scope());
+        expect(room.messages.map(message => message.speaker)).toEqual(['user', 'user', 'review']);
+        expect(chat.mock.calls.map(([id]) => id)).toEqual(['alpha', 'review']);
+    } finally {interrupt?.(); await close();}
+});
+
+it('does not rebroadcast native tool or reasoning messages and checks native usage', async () => {
+    const idle = {execution: 'idle', lastResult: 'completed', owned: true};
+    const state = {sessionId: 'native', canSend: true, requests: [], submittedTurnId: 'turn', observation: idle,
+        messages: [{role: 'assistant', turnId: 'turn', text: 'Result\nDONE'},
+            {role: 'tool', turnId: 'turn', text: 'Tool output'},
+            {role: 'assistant', turnId: 'turn', text: 'Private reasoning', contentPartKinds: ['assistant.reasoning']}],
+        usage: {complete: true, totals: {inputTokens: 200, outputTokens: 100, cacheReadTokens: 20, cacheWriteTokens: 10}}} as unknown as ProjectConversationSnapshot;
+    const port = {snapshot: () => state, send: vi.fn(async () => state), close: vi.fn(async () => {})};
+    const mounts = {list: () => [{at: '/', serverProjectId: 'remote-work', connectionId: 'node', access: 'rw'}],
+        projectConversation: vi.fn(async () => port)};
+    const {a, scope, close} = await fixture(vi.fn(), mounts);
+    try {
+        const member = {alias: 'native', instructions: 'Review only', target: {kind: 'harness' as const, id: 'local-harness'}};
+        await a.changeRoom({...scope(), kind: 'save', revision: 0, settings: {...settings, members: [member]}});
+        await a.changeRoom({...scope(), kind: 'send', text: 'Review the work'});
+        await vi.waitFor(async () => expect((await a.readRoom(scope())).reason).toBe('concluded'));
+        const room = await a.readRoom(scope());
+        expect(room.usedTokens).toBe(330);
+        expect(room.messages.at(-1)?.text).toBe('Result');
+        expect(room.nativeSession).toEqual({profileId: 'test', sessionId: 'native'});
+        expect(port.send.mock.calls).toHaveLength(1);
+        expect(port.close).toHaveBeenCalledOnce();
+    } finally {await close();}
+});
+
+it('holds a Room when native interruption cannot be verified', async () => {
+    let submitted!: () => void;
+    const started = new Promise<void>(resolve => {submitted = resolve;});
+    const initial = {canSend: true, requests: [], observation: {execution: 'idle'}} as unknown as ProjectConversationSnapshot;
+    const running = {...initial, sessionId: 'native', active: true, submittedTurnId: 'turn',
+        observation: {execution: 'running', activeTurnId: 'turn'}} as ProjectConversationSnapshot;
+    let current = initial;
+    const port = {snapshot: () => current, send: async () => {current = running; submitted(); return current;},
+        refresh: async () => current, subscribe: () => () => {}, close: vi.fn(async () => {})};
+    const mounts = {list: () => [{at: '/', serverProjectId: 'remote-work', connectionId: 'node', access: 'rw'}],
+        projectConversation: vi.fn(async () => port)};
+    const chat = vi.fn<Chat>(), {a, b, scope, close} = await fixture(chat, mounts);
+    try {
+        const native = {alias: 'native', instructions: '', target: {kind: 'harness' as const, id: 'local-harness'}};
+        await a.changeRoom({...scope(), kind: 'save', revision: 0, settings: {...settings, members: [native, members[0]]}});
+        await a.changeRoom({...scope(), kind: 'send', text: 'Start'});
+        await started;
+        await b.changeRoom({...scope(), kind: 'send', text: '@alpha Override'});
+        await vi.waitFor(async () => expect((await b.readRoom(scope())).reason).toBe('unverified'));
+        expect(chat).not.toHaveBeenCalled();
+        expect(await b.readRoom(scope())).toMatchObject({nativeSession: {profileId: 'test', sessionId: 'native'}});
+        await expect(b.changeRoom({...scope(), kind: 'send', text: '@alpha Retry'})).rejects.toMatchObject({code: 'ROOM_UNVERIFIED'});
+    } finally {await close();}
+});
+
+it('dispatches only valid explicit recipients in order with a single frozen history', async () => {
+    const chat = vi.fn<Chat>()
+        .mockResolvedValueOnce(completion('{"text":"First opinion","next":"@alpha","done":true}') as never)
+        .mockResolvedValueOnce(completion('Second opinion') as never)
+        .mockResolvedValueOnce(completion('Follow-up reply') as never);
+    const {a, scope, close} = await fixture(chat);
+    try {
+        const offline = {alias: 'broken', target: {kind: 'connection' as const, id: 'removed'}, instructions: ''};
+        await a.changeRoom({...scope(), kind: 'save', revision: 0, settings: {...settings, members: [...members, offline]}});
+        await expect(a.changeRoom({...scope(), kind: 'send', text: '@beta @broken Check this'}))
+            .rejects.toMatchObject({code: 'ROOM_TARGET_UNAVAILABLE'});
+        await expect(a.changeRoom({...scope(), kind: 'send', text: '@beta @missing Check this'}))
+            .rejects.toMatchObject({code: 'ROOM_MENTION_UNKNOWN'});
+        expect(chat).not.toHaveBeenCalled();
+        expect((await a.readRoom(scope())).messages).toEqual([]);
+        await a.changeRoom({...scope(), kind: 'send', text: 'Check this with @beta、@review @BETA。'});
+        await vi.waitFor(async () => expect((await a.readRoom(scope())).reason).toBe('concluded'));
+        expect(chat.mock.calls.map(([id]) => id)).toEqual(['beta', 'review']);
+        expect(chat.mock.calls[1][1].messages[1]).toEqual(chat.mock.calls[0][1].messages[1]);
+        expect(chat.mock.calls[1][1].messages[1].content).not.toContain('First opinion');
+        expect((await a.readRoom(scope())).messages.map(item => item.speaker)).toEqual(['user', 'beta', 'review']);
+        await a.changeRoom({...scope(), kind: 'send', text: '@review Follow-up'});
+        await vi.waitFor(async () => expect((await a.readRoom(scope())).reason).toBe('concluded'));
+        expect(chat.mock.calls.map(([id]) => id)).toEqual(['beta', 'review', 'review']);
+    } finally {await close();}
+});

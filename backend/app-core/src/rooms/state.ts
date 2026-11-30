@@ -1,0 +1,111 @@
+import type {RoomChange, RoomReferencePreview, RoomScope, RoomTarget, RoomView} from '@nestos/app-contracts/services';
+import {artifact, fail, findMember, humanSpeakers, key, normalizeSettings, putArtifact, readReply, roomContext} from './rules';
+import type {RoomRecord, RoomRun} from './store';
+import type {RoomTurnResult} from './turn-result';
+
+export const turnDeadline = (): number => Date.now() + 150_000;
+
+export function view(room: RoomRecord, operationId?: string): RoomView {
+    const {active, next: _next, receipts: _receipts, nativeReceipt: _nativeReceipt, ...result} = room;
+    return {...result, reason: active && active.deadline <= Date.now() ? 'unverified' : result.reason,
+        activeOperationId: active?.id, ...(operationId ? {operationAccepted: room.receipts.includes(operationId)} : {})};
+}
+
+export function changeRoomRecord(request: RoomChange, current?: RoomRecord, targets: RoomTarget[] = [], references?: RoomReferencePreview): RoomRecord {
+    if (current?.receipts.includes(request.operationId)) return current;
+    if (!current && request.kind !== 'save') return fail('ROOM_NOT_FOUND');
+    const result = request.kind === 'save' ? saveRoom(request, current) : applyCommand(request, current!, targets, references);
+    return {...result, receipts: [...result.receipts.slice(-127), request.operationId]};
+}
+
+function saveRoom(request: Extract<RoomChange, {kind: 'save'}>, room?: RoomRecord): RoomRecord {
+    const settings = normalizeSettings(request.settings);
+    if (request.revision !== (room?.revision ?? 0)) return fail('ROOM_CONFLICT');
+    if (room?.active) return fail('ROOM_BUSY');
+    if (room && room.usedTokens > settings.tokenBudget) return fail('ROOM_BUDGET_BELOW_USAGE');
+    return {...(room ?? {id: request.roomId, revision: 0, messages: [], artifacts: [],
+        usedTokens: 0, turns: 0, reason: 'ready', receipts: []}), settings};
+}
+
+function applyCommand(request: Exclude<RoomChange, {kind: 'save'}>, room: RoomRecord, targets: RoomTarget[], references?: RoomReferencePreview): RoomRecord {
+    if (request.kind === 'artifact') {
+        if (room.revision !== request.revision) return fail('ROOM_CONFLICT');
+        return {...room, artifacts: putArtifact(room.artifacts, artifact(request.name, request.content, 'user'))};
+    }
+    if (view(room).reason === 'unverified' || request.kind === 'verify') return fail('ROOM_UNVERIFIED');
+    if (request.kind === 'pause') {
+        if (request.expectedExecutionRef !== undefined && request.expectedExecutionRef !== room.active?.id) return fail('ROOM_CONFLICT');
+        return {...room, next: undefined, reason: room.active ? 'stopping' : 'paused'};
+    }
+    return admitMessage(request, room, targets, references);
+}
+
+function admitMessage(request: Extract<RoomChange, {kind: 'send'}>, room: RoomRecord, targets: RoomTarget[], references?: RoomReferencePreview): RoomRecord {
+    const {members: speakers, explicit} = humanSpeakers(room.settings, request.text, request.speaker);
+    if (speakers.some(({target}) => !targets.some(item => item.kind === target.kind && item.id === target.id)))
+        return fail('ROOM_TARGET_UNAVAILABLE');
+    const [speaker, ...remaining] = speakers.map(item => item.alias);
+    const updated = addMessage(room, request.operationId, 'user', request.text.trim());
+    const batch = explicit ? {remaining, context: roomContext(updated, references?.items)} : undefined;
+    const next = {id: request.operationId, speaker, visited: [], deadline: 0, batch, references: batch ? undefined : references?.items};
+    if (room.active) return {...updated, next, reason: 'stopping'};
+    return start(updated, next, 0);
+}
+
+function addMessage(room: RoomRecord, id: string, speaker: string, text: string): RoomRecord {
+    return {...room, messages: [...room.messages.slice(-79), {id, speaker, text}]};
+}
+
+function start(room: RoomRecord, active: RoomRun, turns: number): RoomRecord {
+    const reset = {...room, turns, next: undefined, nativeSession: undefined, nativeReceipt: undefined, errorCode: undefined};
+    if (room.usedTokens >= room.settings.tokenBudget) return stop(reset, 'budget');
+    return {...reset, reason: 'running', active: {...active, deadline: turnDeadline()}, speaker: active.speaker};
+}
+
+function stop(room: RoomRecord, reason: RoomView['reason']): RoomRecord {
+    return {...room, active: undefined, next: undefined, speaker: undefined, reason};
+}
+
+export function settle(room: RoomRecord, scope: RoomScope, result: RoomTurnResult): RoomRecord {
+    const run = room.active;
+    if (!run || run.id !== scope.operationId) return room;
+    const updated = {...room, usedTokens: room.usedTokens + result.tokens, turns: room.turns + 1, nativeSession: result.nativeSession ?? room.nativeSession, errorCode: result.code};
+    if (result.reason === 'unverified') return stop(updated, 'unverified');
+    if (room.reason === 'stopping') return room.next ? start(updated, room.next, 0) : stop(updated, 'paused');
+    const reply = result.text && readReply(result.text, run.speaker);
+    const published = reply && (reply.text || reply.artifact) ? publish(updated, run.speaker, reply) : updated;
+    if (result.reason) return stop(published, result.reason);
+    if (published.usedTokens >= room.settings.tokenBudget) return stop(published, 'budget');
+    if (run.batch) return continueBatch(published, run, run.batch);
+    if (reply && reply.done) return stop(published, 'concluded');
+    if (published.turns >= room.settings.maxTurns) return stop(published, 'turn-limit');
+    const visited = [...new Set([...run.visited, key(run.speaker)])];
+    const next = nextSpeaker(room, run.speaker, reply ? reply.next : undefined, visited);
+    return next ? start(published, {...run, speaker: next, visited}, published.turns) : stop(published, 'concluded');
+}
+
+function continueBatch(room: RoomRecord, run: RoomRun, batch: NonNullable<RoomRun['batch']>): RoomRecord {
+    const [speaker, ...remaining] = batch.remaining;
+    if (!speaker) return stop(room, 'concluded');
+    if (room.turns >= room.settings.maxTurns) return stop(room, 'turn-limit');
+    return start(room, {...run, speaker, batch: {...batch, remaining}}, room.turns);
+}
+
+function nextSpeaker(room: RoomRecord, current: string, requested: string | undefined, visited: string[]): string | undefined {
+    const explicit = requested && findMember(room.settings, requested);
+    if (explicit && key(explicit.alias) !== key(current)) return explicit.alias;
+    return room.settings.members.find(member => !visited.includes(key(member.alias)))?.alias;
+}
+
+function publish(room: RoomRecord, speaker: string, reply: ReturnType<typeof readReply>): RoomRecord {
+    const updated = reply.text ? addMessage(room, `${room.active!.id}-${room.turns}`, speaker, reply.text) : room;
+    if (!reply.artifact) return updated;
+    if (updated.artifacts.length >= 12 && !updated.artifacts.some(item => item.name === reply.artifact!.name)) return updated;
+    return {...updated, artifacts: putArtifact(updated.artifacts, reply.artifact)};
+}
+
+export function recordVerified(room: RoomRecord, operationId: string, tokens?: number): RoomRecord {
+    const charge = room.active ? tokens ?? Math.max(0, room.settings.tokenBudget - room.usedTokens) : 0;
+    return {...stop(room, 'paused'), usedTokens: room.usedTokens + charge, errorCode: undefined,
+        receipts: [...room.receipts.slice(-127), operationId]};
+}

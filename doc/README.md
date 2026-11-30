@@ -34,6 +34,7 @@
 | 助手入口 | [事件数、前三项待处理与个人快捷访问](design/assistant-menu.md) |
 | 导航与编辑器 | [项目导航](design/project-session-navigation.md)、[工具箱](design/toolbox-navigation.md)、[浏览器边界](design/vfs-ui-boundary-review.md)、[编辑器生命周期](design/ui-lifecycle-refactoring.md) |
 | LLM 能力 | [Tool / Skill / MCP](design/tool-skill-mcp-capabilities.md)、[Skill](design/skill-design.md)、[Context GC](design/context-gc.md) |
+| 项目协作房间 | [Room 成员、发言、预算和共享黑板](design/project-rooms.md) |
 | 聊天 UI 独立化 | [单依赖边界、操作回调与快照订阅（设计提案）](design/llm-ui-independent-module.md) |
 | 功能合入计划 | [功能切片、模块归属、依赖、提交与未完成范围](design/functional-merge-plan.md) |
 | 子会话与函数调用视图 | [Session/Invocation 归属、最小输入输出视图、会话详情分期与 C4](design/session-invocation-ui.md) |

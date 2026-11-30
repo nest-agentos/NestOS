@@ -17,3 +17,4 @@ export {InteractionDraftPersistence} from './services/InteractionDraftPersistenc
 export {prepareSessionChatRequest} from './independent/session-submission';
 
 export {replaceSessionChatBinding} from './independent/session-view';
+export {ChatProjection} from './independent/projection';

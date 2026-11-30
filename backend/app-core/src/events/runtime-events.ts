@@ -1,3 +1,4 @@
+import {roomPath} from '@nestos/app-contracts';
 import {randomUUID} from '@nestos/common';
 import type {IFileSystem, FSEvent} from '@nestos/vfs-core';
 import type {ApplicationRuntime} from '../runtime/create-application-runtime';
@@ -17,7 +18,7 @@ class RuntimeEventProjection {
     private timer?: ReturnType<typeof setInterval>;
     private stopAssistant?: () => Promise<void>;
     constructor(private readonly service: UserEventService, private readonly sources: Sources) {}
-    attach(files: IFileSystem): void {
+    attach(files: IFileSystem, internal?: IFileSystem): void {
         this.releases.push(this.sources.kernel.kernel.onChanged(event => {
             if (!this.closed && event.reason !== 'content') {this.dirty.add(event.sessionId); this.scheduleKernel();}
         }));
@@ -28,6 +29,13 @@ class RuntimeEventProjection {
         this.releases.push(files.onAny?.(event => {
             if (!this.closed && event.type.startsWith('node:')) this.enqueue('files', () => projectFile(this.service, event));
         }) ?? (() => {}));
+        if (internal) this.releases.push(internal.on('seq:committed', event => {
+            for (const row of event.payload.changes ?? []) {
+                const projectId = row.path.match(/^\/var\/lib\/projects\/([a-zA-Z0-9_-]{1,128})\/rooms\.seq$/)?.[1];
+                if (projectId && (row.key === 'index' || /^[a-f0-9-]{36}$/i.test(row.key))) this.enqueue('room', () =>
+                    this.service.journal.append(randomUUID(), {type: 'room.changed', resourceId: roomPath(projectId, row.key === 'index' ? undefined : row.key)}));
+            }
+        }));
         if (this.sources.digitalTwin) this.releases.push(this.sources.digitalTwin.onChange(() => {
             if (!this.closed) this.enqueue('scanner', () => this.service.journal.append(randomUUID(), {type: 'scanner.changed'}));
         }));
@@ -89,9 +97,9 @@ class RuntimeEventProjection {
     }
 
 }
-export async function attachRuntimeEvents(service: UserEventService, sources: Sources, files: IFileSystem) {
+export async function attachRuntimeEvents(service: UserEventService, sources: Sources, files: IFileSystem, internal?: IFileSystem) {
     const projection = new RuntimeEventProjection(service, sources);
-    try {projection.attach(files); await projection.start(); return projection;}
+    try {projection.attach(files, internal); await projection.start(); return projection;}
     catch (error) {await projection.dispose(); throw error;}
 }
 async function projectFile(service: UserEventService, event: FSEvent) {

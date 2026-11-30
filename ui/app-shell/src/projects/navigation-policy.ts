@@ -1,6 +1,6 @@
 import {formatDateTime} from '@nestos/ui-common';
 import { ACTION_ICONS, FILE_ICONS, getLocale, t } from '@nestos/common';
-import { resolveBrowserTarget, WORKSPACE_PATH } from '@nestos/app-contracts';
+import { resolveBrowserTarget, roomRoute, WORKSPACE_PATH } from '@nestos/app-contracts';
 import type { VFSNodeUI } from '@nestos/vfs-ui';
 
 /** Native routes are not directory trees; reveal known rows or their project ancestor. */
@@ -18,6 +18,8 @@ export const projectIdFromDreamResource = (id: string): string => decodeURICompo
 /** Fixed project entries keep their order independently of user sort direction. */
 export function navigationPriority(path: string): number {
     if (isProjectDreamResource(path)) return -25;
+    const room = roomRoute(path);
+    if (room) return room.roomId ? 0 : -15;
     const target = resolveBrowserTarget(path);
     if (target.kind === 'favorites') return -30;
     if (target.kind === 'project-conversations') return 20;
@@ -32,7 +34,7 @@ export function fileFirst(a: VFSNodeUI, b: VFSNodeUI): number | undefined {
     const priority = navigationPriority(a.id) - navigationPriority(b.id);
     if (priority) return priority;
     const session = (item: VFSNodeUI) => {
-        if (isProjectDreamResource(item.id)) return false;
+        if (isProjectDreamResource(item.id) || roomRoute(item.id)) return false;
         const target = resolveBrowserTarget(item.id);
         return target.kind === 'session' || target.kind === 'remote' && !!target.nativeSessionId;
     };
@@ -58,6 +60,7 @@ export function projectItems(items: VFSNodeUI[], query = ''): VFSNodeUI[] {
     return items.flatMap(item => {
         if (item.metadata.custom.navigationHidden === true) return [];
         if (item.metadata.custom.navigationTransparent === true) return projectItems(item.children ?? [], query);
+        if (roomRoute(item.id)) return [item];
         const target = resolveBrowserTarget(item.id), kind = target.kind;
         if (kind === 'session') {
             const row = datedItem(item, true);

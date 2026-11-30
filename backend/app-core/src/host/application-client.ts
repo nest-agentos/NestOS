@@ -1,3 +1,4 @@
+import {RoomService} from '../rooms/service';
 import {listGameSaves, readGameSave, writeGameSave} from './game-archive';
 import {readStartup} from './startup-read';
 import {projectDiagnosticAccess} from './project-diagnostic-access';
@@ -69,6 +70,8 @@ export function createApplicationClient(services: LocalApplicationServices, opti
 export function bindApplicationBackend(services: LocalApplicationServices, options: ApplicationViewOptions = {}, scope = new ViewScope()): ApplicationBackend {
     const { vfs, agentService, sessionRepository: repository, projects, kernel, commandBus } = services;
     const lifecycle = () => new SessionLifecycleService({ repository, kernel: kernel.kernel });
+    let rooms: Promise<RoomService> | undefined;
+    const roomService = () => rooms ??= scope.own(new RoomService(services));
     const textGeneration = scope.own(createTextGeneration(services));
     const prepareChat = async (owned?: ViewScope) => ({
         privilegedCommands: new PrivilegedCommandService(kernel.kernel, agentService,
@@ -144,6 +147,14 @@ export function bindApplicationBackend(services: LocalApplicationServices, optio
             if (options.configurationReadonly) throw new FSError('EACCES', 'Configuration is read-only');
             return agentProjectScopes(vfs, projects).save(id, value);
         },
+        ...(projects && vfs ? {
+            listRooms: async (id: string) => (await roomService()).listRooms(id),
+            roomTargets: async (id: string) => (await roomService()).roomTargets(id),
+            roomMentions: async (request: Parameters<NonNullable<ApplicationBackend['roomMentions']>>[0]) => (await roomService()).roomMentions(request),
+            previewRoomReferences: async (request: Parameters<NonNullable<ApplicationBackend['previewRoomReferences']>>[0]) => (await roomService()).previewRoomReferences(request),
+            readRoom: async (request: import('@nestos/app-contracts/services').RoomScope) => (await roomService()).readRoom(request),
+            changeRoom: async (request: import('@nestos/app-contracts/services').RoomChange) => (await roomService()).changeRoom(request),
+        } : {}),
         listGameSaves: request => listGameSaves(projects, request),
         readGameSave: request => readGameSave(projects, request),
         writeGameSave: request => writeGameSave(projects, request),

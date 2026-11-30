@@ -1,3 +1,4 @@
+import {bindChatInput} from '@nestos/ui-common';
 import type {EditorOptions} from '../contracts';
 import {AiChatPlugin, type AiChatHost} from '@nestos/mdxeditor';
 import {createModuleLogger} from '@nestos/common';
@@ -21,7 +22,7 @@ export function messageMarkdown(options: EditorOptions, anchor?: (messageId: str
         const host = configured.createHost!({documentPath, messageId: context.message.id, role: context.message.role, ...anchor?.(context.message.id)});
         log.debug('message.markdown', {sessionId: target.sessionId, messageId: context.message.id, partId: part.id,
             stage: 'plugin-install', result: 'success', plugin: 'interaction:ai-chat'});
-        return {documentPath, plugins: [new AiChatPlugin({host})]};
+        return {documentPath, plugins: [new AiChatPlugin({host, bindInput: bindChatInput})]};
     };
 }
 
@@ -43,7 +44,7 @@ export function workspaceMessagePlugins(options: EditorOptions, branch: () => st
         if (host.pickAttachments) bound.pickAttachments = context => host.pickAttachments!({...context, source: {...context.source, documentPath}});
         log.debug('message.markdown', {sessionId: target.sessionId, messageId: source.messageId,
             stage: 'workspace-plugin-install', result: 'success', plugin: 'interaction:ai-chat'});
-        return [new AiChatPlugin({host: bound})];
+        return [new AiChatPlugin({host: bound, bindInput: bindChatInput})];
     };
 }
 

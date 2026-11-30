@@ -1,3 +1,5 @@
+import {roomItems} from '../rooms/sidebar';
+import type {RoomSummary} from '@nestos/app-contracts/services';
 import {showProjectSettings} from './project-settings';
 import {projectStatusLabel} from '../diagnostics/presentation';
 import { sessionCreationReason } from './session-creation-policy';
@@ -18,6 +20,7 @@ interface Actions {
     refresh?(): Promise<void>;
     projectRenamed?(from: ProjectFolder, to: ProjectFolder): void;
     showDream?: boolean;
+    rooms?(projectId: string): RoomSummary[];
     projectSettings?(projectId: string): Promise<void>;
     projectStatus?(projectId: string): Promise<void>;
     projectMenu?(event: MouseEvent, project: ProjectFolder): Promise<void>;
@@ -290,6 +293,7 @@ export class ProjectNavigation {
         this.updateCreation();
         const root = this.project ? findNode(items, folderBrowserPath(this.project.path)) : undefined;
         const nodes = projectItems(this.project ? root?.children ?? [] : items, query);
+        if (this.project && this.actions.rooms) nodes.push(...roomItems(this.project.project.id, null, this.actions.rooms(this.project.project.id)));
         if (this.project && this.actions.showDream) nodes.push(projectDreamItem(this.project.project.id));
         return this.syncItems(nodes).sort((a, b) => fileFirst(a, b) ?? 0);
     }
@@ -309,6 +313,7 @@ export class ProjectNavigation {
             const isDefault = typeof id === 'string' && id === this.defaultProjectId;
             const indicator = typeof id === 'string' ? this.actions.syncIndicator?.(id) : undefined;
             const children = item.children && this.syncItems(item.children);
+            if (!this.project && this.actions.rooms && typeof id === 'string' && children) children.push(...roomItems(id, item.id, []));
             if (!this.project && this.actions.showDream && typeof id === 'string' && children)
                 children.push(projectDreamItem(id, item.id));
             return {...item, ...(indicator ? {icon: projectSyncIcon(item.metadata.custom.remoteProject === true, indicator)} : {}),
