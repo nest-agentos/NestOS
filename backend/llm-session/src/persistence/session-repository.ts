@@ -376,8 +376,8 @@ export class SessionRepository implements ISessionRepository {
                 if (raw === null) continue;
                 const session = JSON.parse(raw);
                 if (session.storageVersion !== 1 || session.id !== batch[index]) throw new Error('Session storage version incompatible');
-                const { id, title, summary, origin, createdAt, updatedAt, folder, parentSessionId, createdWithAgentId } = session;
-                const item = { id, title, summary, origin, createdAt, updatedAt, folder, parentSessionId, createdWithAgentId };
+                const { id, title, summary, origin, createdAt, updatedAt, lastResponseAt, folder, parentSessionId, createdWithAgentId } = session;
+                const item = { id, title, summary, origin, createdAt, updatedAt, lastResponseAt, folder, parentSessionId, createdWithAgentId };
                 if (visit) { if (await visit(item) === false) return []; }
                 else summaries.push(item);
             }
@@ -575,7 +575,7 @@ export class SessionRepository implements ISessionRepository {
         if (current.storageVersion !== 1) throw new Error('Session storage version incompatible');
         if (expectedRevision !== undefined && current.revision !== expectedRevision)
             throw Object.assign(new Error('Session UI state changed; reload before saving'), {code: 'SESSION_UI_STATE_CONFLICT'});
-        const { id: _id, revision: _revision, title, summary, origin, folder, parentSessionId: _parent, uiState, flow, initialContext, createdWithAgentId, createdAt: _created, updatedAt: _updated, ...historyPatch } = patch;
+        const { id: _id, revision: _revision, title, summary, origin, folder, parentSessionId: _parent, uiState, flow, initialContext, createdWithAgentId, createdAt: _created, updatedAt: _updated, lastResponseAt: _lastResponseAt, ...historyPatch } = patch;
         if ('initialContext' in patch && JSON.stringify(initialContext) !== JSON.stringify(current.initialContext))
             throw new FSError('EINVAL', 'Session initial context is immutable');
         if ('createdWithAgentId' in patch && createdWithAgentId !== current.createdWithAgentId)
@@ -650,13 +650,25 @@ export class SessionRepository implements ISessionRepository {
         });
     }
     async writeDocument(id: string, name: string, content: string): Promise<void> {
-        JSON.parse(content);
+        const document = JSON.parse(content);
         const key = `document/${this.name(name)}`;
-        await this.fs.meta.seq!.transaction!(async tx => {
+        const responseAt = /^round-.+\.json$/.test(name) ? roundResponseTime(document) : undefined;
+        const write = () => this.fs.meta.seq!.transaction!(async tx => {
             const p = await this.paths(id, tx);
-            await this.readManifestTx(tx, p, id);
+            const raw = await tx.getEntry(p.session, 'session');
+            const manifest = await this.readManifestTx(tx, p, id, raw);
             await tx.setEntry(p.history, key, content);
+            if (!responseAt || responseAt <= (manifest.lastResponseAt ?? 0)) return false;
+            const stored = JSON.parse(raw!);
+            const next = {...stored, lastResponseAt: responseAt, updatedAt: Math.max(stored.updatedAt, responseAt), revision: stored.revision + 1};
+            await tx.setEntry(p.session, 'session', JSON.stringify(next));
+            await indexSessionSummary(tx, next, manifest);
+            return true;
         });
+        const changed = responseAt === undefined ? await write()
+            : await new SessionStorageTrace('session.response-time', {sessionId: id}, this.logger)
+                .run(trace => trace.step('commit-response-and-summary', write));
+        if (changed) this.notify({sessionId: id, kind: 'session'});
     }
     async listHistory(id: string): Promise<string[]> {
         return this.fs.meta.seq!.transaction!(async tx => {
@@ -761,6 +773,12 @@ function normalizeFolderPath(value: string | null | undefined): string | null {
         throw new FSError('EINVAL', 'Invalid Session folder path');
     }
     return '/' + parts.join('/');
+}
+
+function roundResponseTime(round: PersistedRound | null): number | undefined {
+    if (!round || round._deleted || round.status !== 'completed' || !Array.isArray(round.output)) return undefined;
+    return round.output.some(message => message.role === 'assistant') && Number.isFinite(round.completedAt)
+        ? round.completedAt : undefined;
 }
 
 /** Reading, scrolling and folding do not make an old conversation newly active. */

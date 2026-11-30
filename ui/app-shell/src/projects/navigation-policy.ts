@@ -39,20 +39,28 @@ export function fileFirst(a: VFSNodeUI, b: VFSNodeUI): number | undefined {
     if (session(a) && session(b)) return ((Date.parse(b.metadata.lastModified) || 0) - (Date.parse(a.metadata.lastModified) || 0)) || a.id.localeCompare(b.id);
     return undefined;
 }
-function datedItem(item: VFSNodeUI): VFSNodeUI {
+function datedItem(item: VFSNodeUI, conversation = false): VFSNodeUI {
     const known = (value: string) => Date.parse(value) > 0 ? value : '';
     const createdAt = known(item.metadata.createdAt), lastModified = known(item.metadata.lastModified);
-    const subtitle = [[t('workbench.modified'), lastModified], [t('workbench.created'), createdAt]]
-        .filter(([, time]) => time).map(([label, time]) => `${label}: ${formatDateTime(new Date(time!), getLocale())}`).join(' · ');
+    const response = item.metadata.custom.lastResponseAt;
+    const responseAt = new Date(typeof response === 'number' ? response : NaN);
+    const first = conversation ? responseAt.getTime() > 0
+        ? dateLabel(t('project.lastResponseAt'), responseAt) : t('project.lastResponseUnavailable')
+        : lastModified && dateLabel(t('workbench.modified'), new Date(lastModified));
+    const subtitle = [first, createdAt && dateLabel(t('workbench.created'), new Date(createdAt))]
+        .filter(Boolean).join(conversation ? '\n' : ' · ');
     return {...item, presentation: {...item.presentation, subtitle}, metadata: {...item.metadata, createdAt, lastModified}};
 }
 export function projectItems(items: VFSNodeUI[], query = ''): VFSNodeUI[] {
     return items.flatMap(item => {
+function dateLabel(label: string, date: Date): string {
+    return `${label} ${formatDateTime(date, getLocale())}`;
+}
         if (item.metadata.custom.navigationHidden === true) return [];
         if (item.metadata.custom.navigationTransparent === true) return projectItems(item.children ?? [], query);
         const target = resolveBrowserTarget(item.id), kind = target.kind;
         if (kind === 'session') {
-            const row = datedItem(item);
+            const row = datedItem(item, true);
             return [{ ...row, kind: 'file', type: 'file', presentation: { ...row.presentation, quickDelete: true }, children: undefined, metadata: { ...row.metadata,
                 custom: { ...row.metadata.custom, navigationDescription: item.metadata.custom.parentTitle
                     ? t('project.parentSession', { name: String(item.metadata.custom.parentTitle) }) : '' } } }];
@@ -61,7 +69,7 @@ export function projectItems(items: VFSNodeUI[], query = ''): VFSNodeUI[] {
         if (kind === 'project-draft') return [{...item, children: undefined}];
         if (kind === 'project-conversations') return [{...datedItem(item), kind: 'file', type: 'file', children: undefined}];
         if (kind === 'favorites') return [navigationEntry(item, t('project.favorites'), ACTION_ICONS.favorite)];
-        if (kind === 'remote') return [{...datedItem(item), children: item.children && projectItems(item.children, query).sort((a, b) => fileFirst(a, b) ?? 0)}];
+        if (kind === 'remote') return [{...datedItem(item, !!target.nativeSessionId), children: item.children && projectItems(item.children, query).sort((a, b) => fileFirst(a, b) ?? 0)}];
         if (target.kind === 'project-files') {
             const entry = target.path === WORKSPACE_PATH ? navigationEntry(item, t('project.files'), FILE_ICONS.folder) : item;
             return [{ ...entry, children: item.children && projectItems(item.children, query) }];

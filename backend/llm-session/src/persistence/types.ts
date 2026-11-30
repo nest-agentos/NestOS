@@ -34,6 +34,7 @@ export interface ConversationManifest extends RoundManifest {
     createdWithAgentId?: string;
     createdAt: number;
     updatedAt: number;
+    lastResponseAt?: number;
     /** Virtual sidebar folder path, normalized as /A/B; null/undefined means root. */
     folder?: string | null;
     /** Organizational parent; history, drafts and executions remain independent. */
@@ -52,7 +53,7 @@ export interface ConversationManifest extends RoundManifest {
 
 /** Navigation metadata only; history and editor state are loaded on demand. */
 export type SessionSummary = Pick<ConversationManifest,
-    'id' | 'title' | 'summary' | 'origin' | 'createdAt' | 'updatedAt' | 'folder' | 'parentSessionId' | 'createdWithAgentId'> & {parentTitle?: string};
+    'id' | 'title' | 'summary' | 'origin' | 'createdAt' | 'updatedAt' | 'lastResponseAt' | 'folder' | 'parentSessionId' | 'createdWithAgentId'> & {parentTitle?: string};
 
 export interface BranchTreeNode {
     id: string;

@@ -73,6 +73,18 @@
     .mm-layout[data-workspace-opening="true"] .project-workbench__welcome { display: none; }
 }
 
+.project-workbench__tree .vfs-node-item__conn-label,
+.project-workbench__tree .vfs-node-item__subtitle { white-space: pre-line; }
+.workbench-floating-windows { display: none; }
+@media (max-width: 768px) {
+    .workbench-floating-windows {
+        display: flex; position: fixed; z-index: 2;
+        inset-block-end: max(12px, env(safe-area-inset-bottom)); inset-inline-end: max(12px, env(safe-area-inset-right));
+        border-radius: 50%; background: var(--mm-bg-color, #fff);
+        box-shadow: 0 1px 5px #0003;
+    }
+}
+
 .workbench-compact-navigation { flex: 1; }
 .ui-content-titlebar__identity > .workbench-directory__path { margin: 0; overflow-x: auto; overflow-wrap: normal; scrollbar-width: none; }
 .ui-content-titlebar__identity > .workbench-directory__path ol { flex-wrap: nowrap; align-items: center; width: max-content; }

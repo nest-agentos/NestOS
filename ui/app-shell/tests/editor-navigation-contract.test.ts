@@ -19,10 +19,16 @@ async function fixture() {
     const destroyStudy = vi.fn(async () => {}), study = document.createElement('div'); study.textContent = 'Study manager';
     const createStudy = vi.fn(async (container: HTMLElement) => {container.append(study); return {destroy: destroyStudy, flushPendingSave: async () => {}} as never;});
     const vfs = {on: () => () => {}, getResourceIcon: () => FILE_ICONS.folder};
+    const game = document.createElement('div');
+    const mountGame = vi.fn(async (container: HTMLElement) => {
+        container.append(game);
+        return {setVisible() {}, dispose() {game.remove();}};
+    });
     const lifecycle = connectEditorLifecycle(vfs as never, fs, host, file as never, {
-        virtualViews: [{id: '@study', title: 'Study', icon: FILE_ICONS.folder, preview: false, create: createStudy}]});
+        virtualViews: [{id: '@study', title: 'Study', icon: FILE_ICONS.folder, preview: false, create: createStudy},
+            {id: 'games/xiangqi', title: 'Chess', icon: FILE_ICONS.folder, preview: false, floatingMobileWindows: true, mount: mountGame}]});
     cleanup.push(lifecycle);
-    return {host, lifecycle, file, createStudy, destroyStudy, study, switchToMode, focus};
+    return {host, lifecycle, file, createStudy, destroyStudy, study, switchToMode, focus, game, mountGame};
 }
 
 it('keeps the study manager mounted while opening a file and reuses it on return', async () => {
@@ -41,4 +47,18 @@ it.each(['edit', 'render'] as const)('opens a file in %s mode without recreating
     expect(f.switchToMode).not.toHaveBeenCalled();
     await f.lifecycle.openResource('/note.txt', mode);
     expect(f.file).toHaveBeenCalledOnce(); expect(f.switchToMode).toHaveBeenCalledWith(mode); expect(f.focus).toHaveBeenCalled();
+});
+
+
+it('mounts a titleless game with the shared window-list button on mobile', async () => {
+    const f = await fixture();
+    await f.lifecycle.openResource('games/xiangqi');
+    const controls = f.game.parentElement?.querySelector<HTMLElement>('.workbench-floating-windows');
+    expect(controls?.dataset.editorMobileNavigation).toBe('embedded');
+    expect(controls?.querySelector('.workbench-window-list')).not.toBeNull();
+    expect(controls?.children).toHaveLength(1);
+    await f.lifecycle.openResource('/note.txt');
+    expect(controls?.closest<HTMLElement>('.workbench-tabs__panel')?.hidden).toBe(true);
+    await f.lifecycle.openResource('games/xiangqi');
+    expect(f.mountGame).toHaveBeenCalledOnce();
 });

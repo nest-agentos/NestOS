@@ -198,10 +198,10 @@ class BrowserBackend implements IStorageBackend {
     private sessionBrowserPath(id: string, folder: string | null | undefined): string {
         return `${folderBrowserPath(folder)}/${id}`;
     }
-    private sessionNode(manifest: { id: string; title: string; createdAt: number; updatedAt: number; folder?: string | null; parentSessionId?: string | null; createdWithAgentId?: string }): FSNode {
+    private sessionNode(manifest: { id: string; title: string; createdAt: number; updatedAt: number; lastResponseAt?: number; folder?: string | null; parentSessionId?: string | null; createdWithAgentId?: string }): FSNode {
         const source = harnessPresentation('nestos');
         return { ...this.node(this.sessionBrowserPath(manifest.id, manifest.folder), manifest.title, true, manifest.updatedAt),
-            createdAt: manifest.createdAt, icon: source.icon, metadata: { title: manifest.title, createdWithAgentId: manifest.createdWithAgentId, harnessKind: 'nestos', harnessLabel: source.label, _favorite: this.deps.projects?.favorites.hasSession(manifest.id), _showAll: true, _fileDetails: false, parentSessionId: manifest.parentSessionId ?? null } };
+            createdAt: manifest.createdAt, icon: source.icon, metadata: { title: manifest.title, lastResponseAt: manifest.lastResponseAt, createdWithAgentId: manifest.createdWithAgentId, harnessKind: 'nestos', harnessLabel: source.label, _favorite: this.deps.projects?.favorites.hasSession(manifest.id), _showAll: true, _fileDetails: false, parentSessionId: manifest.parentSessionId ?? null } };
     }
     private sessionNodes(sessions: import('@nestos/llm-session').SessionSummary[], folder: string | null, agentId: string | null = this.agentFilter ?? null): FSNode[] {
         sessions = sessions.filter(session => !agentId || session.createdWithAgentId === agentId);

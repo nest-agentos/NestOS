@@ -44,7 +44,7 @@ interface MountedView {
     setVisible(visible: boolean): void;
     dispose(): void;
 }
-export type VirtualView = { id: string; title: string; icon: string; preview?: boolean } & (
+export type VirtualView = { id: string; title: string; icon: string; preview?: boolean; floatingMobileWindows?: boolean } & (
     { create(container: HTMLElement): Promise<IEditor> }
     | { mount(container: HTMLElement, signal: AbortSignal): Promise<MountedView> }
 );
@@ -175,7 +175,16 @@ export function connectEditorLifecycle(vfs: VFSUIShell, engine: IFileSystem, con
         const view: OpenView = { node: item };
         const virtual = options.virtualViews?.find(view => view.id === item.id);
         if (virtual) {
-            if ('mount' in virtual) view.mounted = await virtual.mount(tab.panel, load.signal);
+            if ('mount' in virtual) {
+                view.mounted = await virtual.mount(tab.panel, load.signal);
+                if (virtual.floatingMobileWindows && !load.signal.aborted) {
+                    const controls = document.createElement('div');
+                    controls.className = 'workbench-floating-windows';
+                    controls.dataset.editorMobileNavigation = 'embedded';
+                    tab.panel.append(controls);
+                    tab.subscriptions.push(tabs.mountWindowList(controls, false));
+                }
+            }
             else view.editor = await virtual.create(tab.panel);
         }
         else if (item.type === 'directory') await directory(tab, item, load);

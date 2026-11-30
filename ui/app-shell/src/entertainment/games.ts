@@ -24,7 +24,7 @@ export function entertainmentGames(backend: ApplicationBackend, slug: string, na
         const path = resource(manifest.id);
         const link: ListNavigationLink = {href: '#/' + slug + '/' + path, resourceId: path, label: manifest.menu.label,
             icon: ACTION_ICONS.entertainmentView, open: () => navigate(path)};
-        const view: VirtualView = {id: path, title: link.label, icon: ACTION_ICONS.entertainmentView, preview: false,
+        const view: VirtualView = {id: path, title: link.label, icon: ACTION_ICONS.entertainmentView, preview: false, floatingMobileWindows: manifest.id === 'xiangqi',
             mount: (container, signal) => mountGame(registry, manifest.id, backend, container, signal, harness)};
         return {link, view};
     });

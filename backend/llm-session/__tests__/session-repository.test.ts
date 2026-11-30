@@ -429,3 +429,19 @@ it('propagates a summary visitor failure without reading further batches', async
     await repository.createSession('Summary');
     await expect(repository.walkSummaries(async () => {throw new Error('VISITOR_FAILED');})).rejects.toThrow('VISITOR_FAILED');
 });
+
+
+it('publishes the latest completed assistant response in both navigation summaries', async () => {
+    const id = await repository.createSession('Response timing');
+    const createdAt = (await repository.getManifest(id)).createdAt;
+    const save = (name: string, completedAt: number, role: string, status = 'completed') =>
+        repository.writeDocument(id, `round-${name}.json`, JSON.stringify({completedAt, status, output: [{role}]}));
+    await save('new', createdAt + 4, 'assistant');
+    await save('old', createdAt + 1, 'assistant');
+    await save('user', createdAt + 5, 'user');
+    await save('failed', createdAt + 6, 'assistant', 'failed');
+    await repository.updateManifest(id, {title: 'Renamed'});
+    const expected = {id, title: 'Renamed', createdAt, lastResponseAt: createdAt + 4};
+    expect(await repository.listSummariesInFolder(null)).toEqual([expect.objectContaining(expected)]);
+    expect((await repository.listSummaryPage(null, {limit: 1})).items).toEqual([expect.objectContaining(expected)]);
+});

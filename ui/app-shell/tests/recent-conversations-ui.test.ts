@@ -19,6 +19,9 @@ it('keeps ten sidebar sessions and opens a larger paged view when More is clicke
         for (let i = 0; i < 70; i++) {
             now.mockReturnValue(10000 + i);
             const id = await projects.sessions.create(`Session ${i}`, group);
+            if (i === 69) await repository.writeDocument(id, 'round-reply.json', JSON.stringify({
+                status: 'completed', completedAt: 11000, output: [{role: 'assistant', content: 'reply'}],
+            }));
             if (i) continue;
             oldId = id;
             await repository.writeDocument(id, 'round-searchable.json', JSON.stringify({id: 'searchable', sessionId: id, historyParentIds: [], input: [{role: 'user', content: 'older user needle'}], output: [], createdAt: 1, status: 'completed', origin: 'user'}));
@@ -34,6 +37,8 @@ it('keeps ten sidebar sessions and opens a larger paged view when More is clicke
     const panel = () => main.querySelector<HTMLElement>('.workbench-tabs__panel:not([hidden])')!;
     try {
         await workbench.start(); await vi.waitFor(() => expect(sessionRows()).toHaveLength(10));
+        const latest = sessionRows().find(row => row.textContent?.includes('Session 69'));
+        expect(latest?.querySelector('.vfs-node-item__conn-label')?.textContent).toMatch(/最后响应[^\n]+\n创建/);
         const more = [...sidebar.querySelectorAll<HTMLElement>('[data-item-id]')].find(row => resolveBrowserTarget(row.dataset.itemId!).kind === 'project-conversations' && row.textContent?.includes('更多会话'))!;
         expect(more).toBeDefined(); more.querySelector<HTMLElement>('.vfs-node-item__title')!.click();
         await vi.waitFor(() => expect(workbench.getActiveResourceId()).toBe(projectConversationsPath(project.path)));
@@ -67,5 +72,12 @@ it('keeps ten sidebar sessions and opens a larger paged view when More is clicke
         await openMatch.mock.results[0].value;
         await vi.waitFor(() => expect(navigateTo).toHaveBeenCalledWith({elementId: 'round-searchable-user'}));
         expect(workbench.getActiveResourceId()).toBe(oldId + '?branch=main');
+        const sessionPanel = panel();
+        expect(main.querySelector(`[data-tab-id="${oldId}"]`)).not.toBeNull();
+        await workbench.openResource(projectConversationsPath(project.path));
+        expect(sessionPanel.isConnected).toBe(true);
+        expect(sessionPanel.hidden).toBe(true);
+        await workbench.openResource(oldId);
+        expect(panel()).toBe(sessionPanel);
     } finally {await workbench.destroy(); await mounts.dispose(); await files.dispose(); await repository.dispose(); await manager.dispose(); sidebar.remove(); main.remove();}
 });

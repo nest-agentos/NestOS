@@ -1,4 +1,4 @@
-import {decisionSort,DECISION_SORT_PREFERENCE_KEY,DEFAULT_DECISION_SORT} from '@nestos/kanban/contracts';
+import {DEFAULT_DECISION_SORT} from '@nestos/kanban/contracts';
 import type {StartupReadRequest} from '@nestos/app-contracts/services';
 import {MOBILE_NAVIGATION_QUERY} from '@nestos/ui-common';
 
@@ -15,9 +15,7 @@ export function initialReadRequest(route:{slug:string;resource?:string}):Startup
             return request;
         }
         if(parts[3]!=='@decision')return request;
-        let sort=DEFAULT_DECISION_SORT;
-        try{sort=decisionSort(globalThis.localStorage?.getItem(DECISION_SORT_PREFERENCE_KEY));}catch{/* UI uses the same fallback when preference storage is unavailable. */}
-        request.decision={boardId:decodeURIComponent(parts[2]),query:{sort,attentionOnly:false,archived:false,sections:['page','catalog','projects'],locale:globalThis.navigator?.language}};
+        request.decision={boardId:decodeURIComponent(parts[2]),query:{sort:DEFAULT_DECISION_SORT,attentionOnly:false,archived:false,sections:['page','catalog','projects'],locale:globalThis.navigator?.language}};
     }catch{/* Invalid resource identities are reported by the workspace loader. */}
     return request;
 }

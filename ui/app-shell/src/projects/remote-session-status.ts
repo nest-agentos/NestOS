@@ -101,7 +101,7 @@ export class RemoteSessionStatusView {
             try { target = resolveBrowserTarget(item.id); } catch { return item; }
             let presentation = item.presentation;
             const local = localSessionStatus(item.metadata.custom.sessionActivity);
-            if (local) presentation = {...presentation, subtitle: local.text, attention: local.attention};
+            if (local) presentation = {...presentation, subtitle: [local.text, presentation?.subtitle].filter(Boolean).join('\n'), attention: local.attention};
             if (target.kind === 'remote' && target.profileId && target.nativeSessionId) {
                 const raw = item.metadata.custom;
                 if (projectId && this.loadedProjects.size < 16) this.loadedProjects.add(projectId);

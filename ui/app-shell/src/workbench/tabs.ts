@@ -277,7 +277,7 @@ export class WorkbenchTabs<T> {
     private isEmpty(tab: WorkbenchTab<T>): boolean { return tab.id === this.actions.defaultWindow?.id; }
     windowId(tab: WorkbenchTab<T>): string {
         const slot = this.actions.defaultWindow;
-        if (!slot || !tab.defaultLabel) return tab.id;
+        if (!slot || tab.conversationId || !tab.defaultLabel) return tab.id;
         const current = this.current;
         const defaultTab = this.get(slot.id) ?? (current?.defaultLabel && !current.pinned ? current
             : this.values().find(entry => entry.defaultLabel && !entry.pinned));
@@ -314,10 +314,17 @@ export class WorkbenchTabs<T> {
             this.activate(id); return tab;
         } finally { --this.opening; this.syncViewState(); }
     }
+    async claimEmpty(tab: WorkbenchTab<T>): Promise<void> {
+        const slot = this.actions.defaultWindow;
+        const empty = slot && this.get(slot.id);
+        if (!empty || empty === tab) return;
+        if (empty.pinned) await this.savePin(tab, true);
+        if (this.get(empty.id) === empty) await this.close(empty.id, false);
+    }
     async commitDefault(tab: WorkbenchTab<T>, label: string): Promise<void> {
         const slot = this.actions.defaultWindow;
         if (!slot) return;
-        const previous = this.values().filter(entry => entry !== tab && (this.isEmpty(entry) || entry.defaultLabel));
+        const previous = this.values().filter(entry => entry !== tab && (this.isEmpty(entry) || entry.defaultLabel && !entry.conversationId));
         const stage = {operationId: randomUUID(), started: performance.now()};
         await this.defaultOperation(stage, 'replace', async () => {
             const empty = this.get(slot.id);

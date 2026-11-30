@@ -83,8 +83,8 @@ export class ResourceWorkbench implements ConversationWorkbenchView {
     private shouldPrepareSidebar(page: ConversationWorkbenchRequest['initialPage']): boolean {
         if (page?.sidebar !== true) return false;
         if (typeof page.sidebarDocument !== 'string' || !Object.hasOwn(this.documents, page.sidebarDocument)) return true;
-        const document = this.documents[page.sidebarDocument] as {state?: unknown} | undefined;
-        const state = (document?.state && typeof document.state === 'object' ? document.state : document) as {version?: number; isSidebarCollapsed?: boolean} | undefined;
+        const stored = this.documents[page.sidebarDocument] as {state?: unknown} | undefined;
+        const state = (stored?.state && typeof stored.state === 'object' ? stored.state : stored) as {version?: number; isSidebarCollapsed?: boolean} | undefined;
         return state?.version !== undefined && state.version !== 1 || state?.isSidebarCollapsed !== true;
     }
     private navigationChangedSince(cursor: number): boolean {
