@@ -225,7 +225,7 @@ it('starts at a lightweight page and loads a workspace only after choosing it', 
         expect(ready).toHaveBeenCalledOnce(); expect(location.hash).toBe('#/start');
         expect(lifecycle.start).not.toHaveBeenCalled(); expect(lifecycle.open).not.toHaveBeenCalled();
         const choice = document.querySelector<HTMLButtonElement>('.app-start__choice')!;
-        expect(choice.textContent).toBe('Settings');
+        expect(choice.textContent).toBe('设置');
         choice.click();
         await vi.waitFor(() => expect(lifecycle.start).toHaveBeenCalledOnce());
         expect(location.hash).toBe('#/settings');
