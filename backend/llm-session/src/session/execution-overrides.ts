@@ -25,6 +25,7 @@ export function applyOverrides(config: ExecutorConfig, overrides: ExecutionOverr
     if (overrides.streamMode !== undefined) updated.stream = overrides.streamMode;
     if (overrides.reasoningEffort) updated.reasoningEffort = overrides.reasoningEffort;
     if (overrides.thinkingEnabled !== undefined) updated.enableThinking = overrides.thinkingEnabled;
+    if (overrides.thinkingEnabled === false) updated.reasoningEffort = undefined;
     if (overrides.webSearchEnabled === false) updated.webSearchMode = 'disabled';
     return updated;
 }

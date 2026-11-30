@@ -71,9 +71,11 @@ async function flatten(fs: IFileSystem, path: string, directories: Map<string, N
         if (child.metadata.navigationTransparent !== true) return [child];
         const rows = await flatten(fs, String(child.metadata.directoryPath ?? child.path), directories, parents);
         const target = resolveBrowserTarget(child.path);
-        if (target.kind === 'project-conversations' && target.recent)
+        if (target.kind === 'project-conversations' && target.recent) {
             directories.set(child.path, {path: child.path, node: child,
                 nodes: recentConversationPreview(target.folder, rows), revision: fs.revision});
+            return rows.filter(row => row.metadata.sessionFolder !== true);
+        }
         return rows;
     }));
     return rows.flat();

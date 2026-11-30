@@ -1,6 +1,7 @@
 import {createModuleLogger} from '@nestos/common';
 import type {ApplicationServices} from '@nestos/app-contracts/services';
 import type {ProjectConversationPort, ProjectConversationSnapshot, ProjectRemoteMountPort} from '@nestos/app-contracts/services';
+import type {GameLlmDocument} from '@nestos/entertainment-ui';
 
 const log = createModuleLogger('game-harness');
 export const harnessPrefix = 'harness:';
@@ -22,17 +23,19 @@ function eligible(remote: ProjectRemoteMountPort, connection: Connection): boole
 }
 
 export async function harnessGameResult(services: GameHarness | undefined, id: string, title: string, prompt: string,
-    operationId: string, signal: AbortSignal): Promise<string> {
+    operationId: string, signal: AbortSignal, document?: GameLlmDocument): Promise<string> {
     const remote = services?.projects.remoteMounts;
     const connection = (await harnessConnections(services)).find(item => item.id === id);
     if (!remote || !connection) throw Object.assign(new Error('Harness selection unavailable'), {code: 'GAME_TARGET_UNAVAILABLE'});
     signal.throwIfAborted();
+    if (new TextEncoder().encode(prompt).length > 128 * 1024) throw Object.assign(new Error('Harness prompt too large'), {code: 'TEXT_INPUT_TOO_LARGE'});
     const port = await remote.projectConversation(connection.projectId, connection.profileId, undefined, {signal, timeoutMs: 8_000},
         false, undefined, title);
     let state: ProjectConversationSnapshot | undefined;
     try {
         signal.throwIfAborted();
-        state = await port.send(prompt, [], connection.selection, operationId);
+        state = await port.send(prompt, document ? [{kind: 'text', name: document.name, content: document.text, mimeType: 'text/plain'}] : [],
+            connection.selection, operationId);
         return await waitForAnswer(port, state, operationId, signal);
     } finally {
         try {await port.close();}

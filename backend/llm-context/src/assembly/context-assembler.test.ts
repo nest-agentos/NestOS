@@ -47,6 +47,15 @@ async function fixture(options: { profile?: BranchContextProfile; artifact?: Art
 }
 
 describe('ContextAssembler', () => {
+    it('keeps the branch anchor when a request supplies its own history', async () => {
+        const unexpected = async () => {throw new Error('Inherited branch history must not be read');};
+        const assembler = new ContextAssembler({profileStore: {getProfile: unexpected}, readRound: unexpected});
+        const result = await assembler.assemble({branchRef: 'main', branchHead: 'r2', profile: {id: 'p1', revision: 1},
+            includeBranchHistory: false, explicitInputs: [], pendingUserMessage: {role: 'user', content: 'selected discussion'}},
+        'run', {id: 'agent', version: '1'}, 'policy', undefined, {persist: false});
+        expect(result.snapshot).toMatchObject({branchHead: 'r2', profile: {id: 'p1', revision: 1}});
+        expect(result.messages.map(item => item.content)).toEqual(['policy', 'selected discussion']);
+    });
     it('passes a conservative remaining budget after policy, history, inputs and pending text', async () => {
         let remaining: number | undefined;
         const assembler = new ContextAssembler({profileStore: {getProfile: async () => null}, readRound: async () => null,

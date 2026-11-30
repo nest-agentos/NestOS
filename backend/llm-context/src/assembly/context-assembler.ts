@@ -107,6 +107,7 @@ export class ContextAssembler implements IContextAssembler {
     }
 
     private async historyBlocks(plan: ContextPlan): Promise<ContextBlock[]> {
+        if (plan.includeBranchHistory === false) return [];
         const profile = plan.profile.id ? await this.deps.profileStore.getProfile(plan.profile.id, plan.profile.revision) : null;
         const blocks: ContextBlock[] = [];
         for (const { roundId, messages, defaultContextMode } of await this.collectMainline(plan.branchHead)) {

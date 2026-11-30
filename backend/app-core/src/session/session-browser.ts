@@ -218,6 +218,9 @@ class BrowserBackend implements IStorageBackend {
     private folderNode(folder: SessionFolder): FSNode {
         const title = folder.name === '@sessions' ? t('project.sessions') : (folder as SessionFolder & { displayName?: string }).displayName ?? folder.name;
         const node = this.node(folderBrowserPath(folder.path), title, true, folder.updatedAt);
+        if (!folder.project) return {...node, icon: ENTITY_ICONS.history, metadata: {...node.metadata, renameTitle: folder.name,
+            sessionFolder: true, navigationDescription: t('project.sessionFolder'),
+            ...(folder.name === '@sessions' ? {navigationTransparent: true} : {})}};
         const remote = this.deps.projects?.remoteMounts;
         const mounts = folder.project && remote ? remote.list(folder.project.id) : [];
         const remoteRoot = folder.project?.source?.kind === 'remote' || mounts.some(mount => mount.at === '/');
@@ -225,10 +228,10 @@ class BrowserBackend implements IStorageBackend {
         // A shadowed or unavailable source is reported on the drawer instead of only inside the
         // mount dialog, so the workbench shows why a project is degraded.
         const degraded = !!folder.project && !!remote && remote.degraded(folder.project.id);
-        return { ...node, ...(folder.project ? { icon: remoteRoot ? ENTITY_ICONS.remoteProject : ENTITY_ICONS.project } : {}),
-            metadata: { ...node.metadata, renameTitle: folder.name, ...(folder.name === '@sessions' ? { navigationTransparent: true } : {}), ...(folder.project ? { protectedProject: (folder as {protected?: boolean}).protected === true, projectId: folder.project.id, directory: folder.project.directory, remoteProject: remoteRoot,
+        return { ...node, icon: remoteRoot ? ENTITY_ICONS.remoteProject : ENTITY_ICONS.project,
+            metadata: { ...node.metadata, renameTitle: folder.name, protectedProject: (folder as {protected?: boolean}).protected === true, projectId: folder.project.id, directory: folder.project.directory, remoteProject: remoteRoot,
                 remoteOffline: offline, _disabled: false, _readOnly: offline,
-                navigationDescription: mounts.length ? t(offline ? 'remote.projectOffline' : degraded ? 'remote.degraded' : 'remote.projectRemote') : '' } : {}) } };
+                navigationDescription: mounts.length ? t(offline ? 'remote.projectOffline' : degraded ? 'remote.degraded' : 'remote.projectRemote') : '' } };
     }
     private isFolderContainer(path: string): boolean {
         if (path === '/') return true;
@@ -317,9 +320,14 @@ class BrowserBackend implements IStorageBackend {
             const folderPath = folderPathFromBrowserPath(path);
             const folders = await this.folders();
             const project = folders.find(folder => folder.path === folderPath);
-            const sessions = project?.project ? [] : (await this.directoryNavigation(folderPath))[1];
+            // Project timelines already page the direct sessions in this transparent container.
+            const organization = project?.name === '@sessions' && folders.some(folder => folder.path === project.parentPath && !!folder.project);
+            const sessions = project?.project || organization ? [] : (await this.directoryNavigation(folderPath))[1];
+            const children = folders.filter(folder => folder.parentPath === folderPath);
+            const organizationPath = folderPath + '/@sessions';
             return [
-                ...folders.filter(folder => folder.parentPath === folderPath && !(project?.project && folder.name === '@sessions')).map(folder => this.folderNode(folder)),
+                ...children.filter(folder => !project?.project || folder.path !== organizationPath
+                    || folders.some(child => child.parentPath === organizationPath)).map(folder => this.folderNode(folder)),
                 ...(this.deps.projects && folders.find(folder => folder.path === folderPath)?.project
                     ? [await this.fileEntry(path + '/@files', folderPath), this.favoritesEntry(path + '/@favorites')] : []),
                 ...(this.deps.projects && this.projectDraft(project) ? [this.draftEntry(path + '/@new')] : []),
@@ -360,7 +368,10 @@ class BrowserBackend implements IStorageBackend {
                 const page = await this.deps.repository.listSummaryPage(folder, {cursor, limit, agentId});
                 return {nodes: this.sessionNodes(page.items, folder, agentId ?? null), nextCursor: page.nextCursor};
             }}));
-        return conversationDirectory(path, target, local, () => this.remoteSessions.timeline(project, agentId, limit), agentId);
+        const directories = target.recent || target.cursor ? [] : folders.filter(folder => !folder.project && folder.path !== project.path + '/@sessions'
+            && groups.some(group => group === folder.parentPath));
+        return conversationDirectory(path, target, local, () => this.remoteSessions.timeline(project, agentId, limit), agentId,
+            directories.map(folder => this.folderNode(folder)));
     }
     private async listFiles(path: string, target: FileTarget): Promise<FSNode[]> {
         return this.withFiles(target, fs => this.fileNodes(path, target, fs));

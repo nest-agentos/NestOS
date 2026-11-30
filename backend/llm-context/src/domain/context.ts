@@ -30,6 +30,8 @@ export interface ContextPlan {
     branchRef: RefName;
     branchHead: RoundId | null;
     profile: { id: ContextProfileId; revision: number };
+    /** Keep the branch provenance but omit inherited history and its summaries. */
+    includeBranchHistory?: false;
 
     /**
      * The prompt being sent now. Always supplied by the caller; the assembler drops

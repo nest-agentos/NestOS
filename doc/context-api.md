@@ -75,6 +75,8 @@ summary-tail 通过注入端口生成有界笔记；摘要源和请求也检查�
 
 旧 ContextPlan 的 tokenBudget 仍是预装配估算；v2 请求预算在工具 schema 确定后再次检查。上游已经排除或裁剪的 Session 历史不属于当前 Task 的完整历史，仍从 Session 原记录读取。
 
+`ContextPlan.includeBranchHistory: false` 允许调用方自己提供本轮材料和对话上下文。装配时跳过分支历史及其摘要，快照保留原分支、分支头和 Profile 的来源信息。Session 的 `includeConversationHistory: false` 执行覆盖还会跳过初始会话材料和记忆检索。
+
 ## 工具输出与检索
 
 v2 Agent 有工具授权时增加三个内建工具：

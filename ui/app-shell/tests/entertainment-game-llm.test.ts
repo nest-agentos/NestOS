@@ -37,6 +37,28 @@ describe('entertainment model adapter', () => {
         expect(methods.createSessionDraft).not.toHaveBeenCalled();
     });
 
+    it('rejects a known incompatible target before creating a Session', async () => {
+        const {backend, methods} = modelBackend('');
+        methods.listTextModels.mockResolvedValue([{id: 'test-connection', available: true, default: true, thinkingOffAvailable: false}]);
+        await expect(gameLlm(backend, 'Chinese Chess').generateJson({...request, thinking: false}, new AbortController().signal))
+            .resolves.toEqual({ok: false, code: 'thinking-off-unavailable'});
+        expect(methods.createSessionDraft).not.toHaveBeenCalled();
+        expect(methods.generateText).not.toHaveBeenCalled();
+    });
+
+    it('passes a complete document separately from move-specific discussion context', async () => {
+        const {backend, methods} = modelBackend('{"move":"h2e2"}');
+        const llm = gameLlm(backend, 'Chinese Chess');
+        const document = {name: 'fixture.json', text: '{"moves":["h2e2","h9g7"]}'};
+        const history = [{role: 'user' as const, text: 'Question about the first move'}];
+        await expect(llm.generateJson({...request, document, history}, new AbortController().signal))
+            .resolves.toEqual({ok: true, value: {move: 'h2e2'}});
+        const input = methods.generateText.mock.lastCall![0];
+        expect(input.document).toEqual(document);
+        expect(JSON.parse(input.source)).toMatchObject({history, context: request.context});
+        expect(JSON.parse(input.source)).not.toHaveProperty('document');
+    });
+
     it('reuses one personal session across multiple operations in the same match', async () => {
         const {backend, methods} = modelBackend('{"move":"h2e2"}');
         const llm = gameLlm(backend, 'Entertainment-Chinese Chess', undefined, ['Entertainment', 'Chinese Chess']);
@@ -98,11 +120,16 @@ it('uses the authorized Cells conversation without creating a text generation dr
     } as unknown as NonNullable<Parameters<typeof gameLlm>[2]>;
     const llm = gameLlm(backend, 'Chinese Chess', harness);
     expect((await llm.targets!()).filter(target => target.kind === 'harness')).toEqual([{id: 'harness:cell', label: 'Cells', kind: 'harness'}]);
-    await expect(llm.generateJson({...request, target: {id: 'harness:cell'}}, new AbortController().signal))
+    await expect(llm.generateJson({...request, target: {id: 'harness:cell'}, thinking: false}, new AbortController().signal))
+        .resolves.toEqual({ok: false, code: 'thinking-off-unavailable'});
+    expect(projectConversation).not.toHaveBeenCalled();
+    const document = {name: 'fixture.json', text: '{"moves":[]}'};
+    await expect(llm.generateJson({...request, target: {id: 'harness:cell'}, document}, new AbortController().signal))
         .resolves.toEqual({ok: true, value: {move: 'h2e2'}});
     expect(projectConversation).toHaveBeenCalledWith('project', 'profile', undefined, expect.anything(), false, undefined, 'Chinese Chess');
     expect(close).toHaveBeenCalledTimes(1);
-    expect(send).toHaveBeenCalledWith(expect.stringContaining('Which move?'), [], undefined, request.operationId);
+    expect(send).toHaveBeenCalledWith(expect.stringContaining('Which move?'),
+        [{kind: 'text', name: document.name, content: document.text, mimeType: 'text/plain'}], undefined, request.operationId);
     expect(methods.createSessionDraft).not.toHaveBeenCalled();
     send.mockResolvedValue({pending: false, requests: [{kind: 'approval'}], submittedTurnId: 'turn', observation: {execution: 'waiting-approval'}});
     await expect(llm.generateJson({...request, target: {id: 'harness:cell'}}, new AbortController().signal))

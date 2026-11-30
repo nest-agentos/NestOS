@@ -547,6 +547,8 @@ TTY 首次结束信息保持不变，后续结束通知与输出不覆盖；已�
 
 会话领域存储支持项目定位：`setStorageDirectoryResolver` 为新会话选择数据目录，`indexProjectSessions` 从项目目录重建会话位置索引；索引位于 `/var/lib/sessions/folders.seq`。本地项目使用 `.nestos/sessions/<sessionId>/`，只读远程项目使用本地 `.nestos/readonly/<项目名>/sessions/<sessionId>/`。没有设置定位器的独立仓库继续使用原默认路径。运行控制文件与执行内核存储不随领域目录移动。移动日志位于 `/var/lib/sessions/storage-moves.seq`，恢复完成前相关领域记录报告 EBUSY；来源与目标同时存在时保留双方并报告冲突，不猜测或清理正文。
 
+会话文件夹是虚拟目录。项目导航读取同一 `folders.seq` 的文件夹记录，透过 `@sessions` 在所属项目内展示会话文件夹。项目「会话」列表的第一页也提供这些目录入口，并分页展示直属会话。打开子文件夹才按该目录的 `navigation/<folder>/` 索引前缀读取直属摘要。目录层级读取不打开会话正文，文件区的目录和文件由对应项目文件系统提供。
+
 已有中心目录会话迁入项目时只复制 `session` / `settings` 领域记录、历史与附件，再事务提交会话定位；`files` 挂载授权和 kernel 控制记录留在 `/var/lib/sessions/<id>/`。迁移路径先校验后写日志；历史版本留下的中心目录迁移日志可在启动恢复中完成。附件复制出现无法确认的中断时保留来源并报告冲突，不覆盖未知目标。
 
 会话目录迁移恢复对已复制附件逐项校验并补齐缺项，不覆盖不同内容。冲突保持 moving 标记与原始数据，记录 `[Session storage] Recovery deferred`；受影响会话不参与普通枚举和自动运行恢复，直接访问返回 EBUSY，其他项目仍可启动。未知的非空项目归属不回退到当前项目。

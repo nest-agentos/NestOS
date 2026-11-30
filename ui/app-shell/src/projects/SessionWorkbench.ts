@@ -1673,7 +1673,10 @@ export class SessionWorkbench implements WorkspaceController {
         heading.textContent = path === '/' ? t('workbench.allProjects') : directoryNode ? directoryEntryName(directoryNode) : t('workbench.allProjects');
         if (this.closed || generation !== this.contentVersion) return;
         panel.append(heading);
-        if (this.projects && target.kind === 'folder') {
+        if (directoryNode?.metadata.sessionFolder === true) {
+            const label = document.createElement('p'); label.className = 'project-workbench__directory';
+            label.textContent = t('project.sessionFolder'); panel.append(label);
+        } else if (this.projects && target.kind === 'folder') {
             if (this.closed || generation !== this.contentVersion) return;
             if (project) {
                 const directory = document.createElement('p'); directory.className = 'project-workbench__directory';
@@ -1754,7 +1757,8 @@ export class SessionWorkbench implements WorkspaceController {
         return nodes.map(node => this.directoryEntry(node));
     }
     private async showDirectoryMenu(event: MouseEvent, id: string): Promise<void> {
-        await this.sidebarUI?.showItemMenu(event, id);
+        const path = conversationResourcePath(id);
+        await this.sidebarUI?.showItemMenu(event, path !== id && resolveBrowserTarget(path).kind === 'folder' ? path : id);
         for (let parent = parentBrowserPath(id); parent !== '/'; parent = parentBrowserPath(parent)) {
             if (resolveBrowserTarget(parent).kind !== 'project-conversations') break;
             this.sidebarUI?.setExpanded(parent, false);
@@ -1763,6 +1767,7 @@ export class SessionWorkbench implements WorkspaceController {
     private directoryEntry(node: FSNode): DirectoryEntry {
         const target = resolveBrowserTarget(node.path), remote = target.kind === 'remote';
         return {id: node.path, name: directoryEntryName(node), type: target.kind === 'session' || remote && target.nativeSessionId ? 'session' : node.type,
+            typeLabel: node.metadata.sessionFolder === true ? t('project.sessionFolder') : undefined,
             icon: this.sidebarUI!.getResourceIcon(node), created: node.createdAt > 0 ? node.createdAt : undefined,
             modified: node.modifiedAt > 0 ? node.modifiedAt : undefined, size: !remote && node.type === 'file' ? node.size : undefined,
             priority: navigationPriority(node.path),

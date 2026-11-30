@@ -52,13 +52,13 @@ export function recentConversationPreview(folder: string, nodes: FSNode[]): FSNo
 }
 
 export async function conversationDirectory(directory: string, target: Extract<BrowserTarget, {kind: 'project-conversations'}>,
-    local: ConversationSource[], remote: () => ReturnType<RemoteSessionProjection['timeline']>, agentId?: string): Promise<FSNode[]> {
+    local: ConversationSource[], remote: () => ReturnType<RemoteSessionProjection['timeline']>, agentId?: string, folders: FSNode[] = []): Promise<FSNode[]> {
     const timeline = await remote();
     try {
         const page = await readConversationPage([...local, ...timeline.sources], filteredCursor(target.cursor, agentId), target.recent ? PROJECT_SIDEBAR_PREVIEW_LIMIT : 50);
         const errors = page.errors.map(({source}) => unavailableNode(target.folder, source));
         const actions = target.recent ? [] : timeline.actions.filter(action => !action.path.endsWith('/@new'));
-        const nodes = [...actions, ...page.nodes, ...errors].map(node => aliasNode(directory, node));
+        const nodes = [...folders, ...actions, ...page.nodes, ...errors].map(node => aliasNode(directory, node));
         if (page.cursor) nodes.push(continuationNode(directory, target, agentId ? JSON.stringify({agentId, cursor: page.cursor}) : page.cursor));
         return nodes;
     } finally {await timeline.close();}

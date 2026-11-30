@@ -153,7 +153,7 @@ C4Component
 
 娱乐工作区通过 `#/entertainment` 打开，根目录为 `/home/admin/entertainment`。独立库 `@nestos/entertainment-ui` 提供工作区配置和导航呈现，app-shell 注入翻译与图标。Web、HTTP 和 Tauri 共用标准文件工作台，首次访问通过现有 VFS 目录视图准备根目录。HTTP 将该根加入应用工作区授权表，Tauri 使用默认文件系统后端。
 
-独立库提供游戏注册表、视图生命周期与可选 LLM 端口，见 [游戏插件规格 v1](../../libraries/entertainment-ui/plugin-spec.md)。侧栏通过静态清单在文件列表中生成游戏入口，可按名称搜索。中国象棋使用独立包 `@nestos/cchess`，由 `#/entertainment/games/xiangqi` 打开并按需加载，复用宿主文件工作台的窗口与返回操作。参谋仅在用户发问后，通过默认模型连接创建生成会话，返回结果经 JSON Schema 和棋规校验。
+独立库提供游戏注册表、视图生命周期与可选 LLM 端口，见 [游戏插件规格 v1](../../libraries/entertainment-ui/plugin-spec.md)。侧栏通过静态清单在文件列表中生成游戏入口，可按名称搜索。中国象棋使用独立包 `@nestos/cchess`，由 `#/entertainment/games/xiangqi` 打开并按需加载，复用宿主文件工作台的窗口与返回操作。参谋在提问或自动讲解时通过模型连接生成，同一盘棋复用本地项目「娱乐／中国象棋」下的会话。会话文件夹与项目文件区的棋局存档各自显示。自动讲解要求连接支持关闭深度思考，能力由宿主按模型和协议核对。棋盘下方和棋谱共用按棋步保存的讨论，支持语音输入和按需朗读。每轮通过宿主携带完整棋谱文本附件，上下文使用对应棋步的局面及已有问答。结果经 JSON Schema 和棋规校验后，棋盘旁显示摘要、要点和可推演的合法着法。
 
 
 ### 决策首屏与手机布局

@@ -56,8 +56,9 @@ export interface ApplicationBackend {
     reportClientDiagnostic?(diagnostic: ClientDiagnostic): Promise<void>;
     sessionResponse(sessionId: string, query?: SessionResponseQuery): Promise<SessionResponse | undefined>;
     studyPromptPresets(): Promise<Array<{id: string; name: string; content: string}>>;
-    listTextModels(options?: {configuredConnectionsOnly?: true}): Promise<Array<{id: string; name: string; model?: string; models: Array<{id: string; name: string}>; available: boolean; reason?: string; default: boolean}>>;
-    generateText(request: {sessionId: string; modelId?: string; connectionId?: string; operationId: string; prompt: string; source: string; previousDraft: string; thinkingEnabled?: boolean}): Promise<string>;
+    listTextModels(options?: {configuredConnectionsOnly?: true}): Promise<Array<{id: string; name: string; model?: string; models: Array<{id: string; name: string}>; available: boolean; reason?: string; default: boolean; thinkingOffAvailable?: boolean}>>;
+    generateText(request: {sessionId: string; modelId?: string; connectionId?: string; operationId: string; prompt: string; source: string; previousDraft: string;
+        thinkingEnabled?: boolean; document?: {name: string; text: string}}): Promise<string>;
     cancelTextGeneration(operationId: string): Promise<void>;
     assistantOverview?(): Promise<import('./assistant').AssistantOverview>;
     editorSwaps?: import('./editor-swap').EditorSwapFactory;

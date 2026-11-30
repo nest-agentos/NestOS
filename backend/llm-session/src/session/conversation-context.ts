@@ -55,11 +55,12 @@ export class ConversationContextBuilder {
             ?? 'unversioned';
         const sessionContext = await this.options.resolveSessionContext?.(execution.task.sessionId, execution.task.input.text);
         const pending = await this.currentMessages(execution);
-        const assembler = this.contextAssembler(execution, location.branchRef, manifest, includeMemory, pending);
+        const includeHistory = execution.task.input.overrides?.includeConversationHistory !== false;
+        const assembler = this.contextAssembler(execution, location.branchRef, manifest, includeMemory && includeHistory, pending);
         const plan = contextPlan(execution, location, profile, pending);
         const session = await this.options.engine.getManifest(execution.task.sessionId), seed = session.initialContext;
         execution.title ??= session.title;
-        if (seed) plan.explicitInputs.push({ kind: 'text', content: typeof seed.value === 'string' ? seed.value : JSON.stringify(seed.value), label: 'Initial conversation material', order: 0 });
+        if (includeHistory && seed) plan.explicitInputs.push({ kind: 'text', content: typeof seed.value === 'string' ? seed.value : JSON.stringify(seed.value), label: 'Initial conversation material', order: 0 });
         const result = await assembler.assemble(plan, execution.task.id, {
             id: execution.config.id,
             version,
@@ -115,10 +116,12 @@ function contextPlan(
     profile: { id: string; revision: number },
     pendingUserMessages: import('@nestos/llm-context').ChatMessage[],
 ) {
+    const includeHistory = execution.task.input.overrides?.includeConversationHistory !== false;
     return {
         branchRef: location.branchRef,
         branchHead: location.branchHead,
         profile,
+        ...(includeHistory ? {} : {includeBranchHistory: false as const}),
         // The assembler de-duplicates this against the Round that owns it, so a
         // Round excluded by context policy can never drop the prompt entirely.
         pendingUserMessages,

@@ -1,26 +1,38 @@
 import {t, createModuleLogger} from '@nestos/common';
 import {SessionCommand, assistantResponseText, type Round, type SessionInstructionQueue} from '@nestos/llm-session/contracts';
 import type {ApplicationBackend, LocalApplicationServices} from '@nestos/app-contracts/services';
+import {storeTextDocument, type TextDocument} from './text-document';
 
 type Request = Parameters<ApplicationBackend['generateText']>[0];
 const failure = (code: string) => Object.assign(new Error(code), {code});
 /** Uses the ordinary durable submission path and observes only this operation's round. */
 export async function generateInSession(services: LocalApplicationServices, request: Request, connectionId: string,
-    modelName: string, signal: AbortSignal): Promise<string> {
+    modelName: string, signal: AbortSignal, document?: TextDocument): Promise<string> {
     if (!services.acquireConversation) throw failure('TEXT_SESSION_UNAVAILABLE');
     const lease = await services.acquireConversation(request.sessionId);
     try {
         signal.throwIfAborted();
         await lease.commandBus.execute('vcs.branch.switch', {branchName: 'main'});
+        const file = document && await storeTextDocument(services.sessionRepository, request, document, signal);
+        signal.throwIfAborted();
         await lease.commandBus.execute(SessionCommand.Submit, {
             expectedSessionId: request.sessionId, expectedBranch: 'main', target: {kind: 'agent', id: 'default'},
-            source: {kind: 'composer', text: [`${t('textGeneration.instructions')}\n${request.prompt}\n\n${t('textGeneration.source')}\n${request.source}`, request.previousDraft && `${t('textGeneration.previousDraft')}\n${request.previousDraft}`].filter(Boolean).join('\n\n'), values: {}, attachments: []},
+            source: {kind: 'composer', text: generationPrompt(request, document), values: {}, attachments: []},
+            ...(file ? {attachments: [file]} : {}),
             submission: {id: request.operationId, source: {kind: 'text-generation', ownerId: request.sessionId, id: request.operationId}},
             overrides: {connectionId, modelName, executionMode: 'chat', webSearchEnabled: false,
+                ...(document ? {includeConversationHistory: false} : {}),
                 ...(request.thinkingEnabled !== undefined ? {thinkingEnabled: request.thinkingEnabled} : {})}, historyPolicy: 'none',
         });
         return await observe(services, request, signal, lease.commandBus);
     } finally {await lease.dispose();}
+}
+
+function generationPrompt(request: Request, document?: TextDocument): string {
+    return [`${t('textGeneration.instructions')}\n${request.prompt}`,
+        `${t('textGeneration.source')}\n${request.source}`,
+        document && t('textGeneration.document', {name: document.name}),
+        request.previousDraft && `${t('textGeneration.previousDraft')}\n${request.previousDraft}`].filter(Boolean).join('\n\n');
 }
 
 function observe(services: LocalApplicationServices, request: Request, signal: AbortSignal,

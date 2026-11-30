@@ -1,6 +1,8 @@
 import {createModuleLogger} from '@nestos/common';
 import {hasConnectionCredentials, resolveChatModelForTier, type IConnectionReader} from '@nestos/kernel-adapters/contracts';
+import {getProviderDefaultProtocol, resolveModelProtocol, supportsThinkingOff} from '@nestos/driver-llm/contracts';
 import {generateInSession} from './text-session';
+import {prepareTextDocument} from './text-document';
 import type {LocalApplicationServices} from '@nestos/app-contracts/services';
 import type {ApplicationBackend} from '@nestos/app-contracts/services';
 const log = createModuleLogger('text-generation');
@@ -37,11 +39,15 @@ async function generateDraft(services: LocalApplicationServices, request: TextRe
     for (const value of [request.prompt, request.source, request.previousDraft]) if (typeof value !== 'string' || value.length > 1_000_000) fail('TEXT_INPUT_TOO_LARGE');
     if (!request.prompt.trim()) fail('TEXT_PROMPT_REQUIRED');
     if (request.connectionId !== undefined && (typeof request.connectionId !== 'string' || !request.connectionId.trim())) fail('TEXT_MODEL_UNAVAILABLE');
-    stage('resolve-model'); const {connection, model} = await resolveTextModel(services.agentService, request.connectionId, request.modelId);
+    const document = prepareTextDocument(request.document);
+    stage('resolve-model'); const {connection, model, provider} = await resolveTextModel(services.agentService, request.connectionId, request.modelId);
+    const protocol = resolveModelProtocol(connection, provider, model.id) ?? getProviderDefaultProtocol(provider);
+    if (request.thinkingEnabled === false && !supportsThinkingOff(provider, model, protocol)) fail('TEXT_THINKING_OFF_UNAVAILABLE');
     signal.throwIfAborted(); stage('session-execution');
     if (!request.sessionId) fail('TEXT_SESSION_REQUIRED');
-    log.info('text.execution', {operationId: request.operationId, sessionId: request.sessionId, stage: 'session-submit', result: 'ready', model: model.id, outputPolicy: 'session-default'});
-    return generateInSession(services, request, connection.id, model.id, signal);
+    log.info('text.execution', {operationId: request.operationId, sessionId: request.sessionId, stage: 'session-submit', result: 'ready',
+        model: model.id, protocol, thinkingEnabled: request.thinkingEnabled, outputPolicy: 'session-default'});
+    return generateInSession(services, request, connection.id, model.id, signal, document);
 }
 
 async function resolveTextModel(agents: IConnectionReader, id?: string, modelId?: string) {
@@ -54,7 +60,7 @@ async function resolveTextModel(agents: IConnectionReader, id?: string, modelId?
     const model = modelId ? provider?.models.find(item => item.id === modelId && (item.category ?? 'chat') === 'chat')
         : provider && resolveChatModelForTier(connection, provider, 'standard');
     if (!provider || provider.enabled === false || !model) return fail('TEXT_MODEL_UNAVAILABLE');
-    return {connection, model};
+    return {connection, model, provider};
 }
 
 function generationError(error: unknown, raw: unknown): string {
@@ -80,6 +86,9 @@ export async function listTextModels(agents: IConnectionReader,
         const models = configured && model ? [{id: model.id, name: model.name || model.id}] : provider?.models.filter(item => (item.category ?? 'chat') === 'chat').map(item => ({id:item.id, name:item.name || item.id})) ?? [];
         const reason = connection.enabled === false ? 'TEXT_CONNECTION_DISABLED' : !hasConnectionCredentials(connection) ? 'TEXT_CREDENTIALS_MISSING'
             : !provider || provider.enabled === false || !models.length ? 'TEXT_MODEL_UNAVAILABLE' : undefined;
-        return [{id: connection.id, name: connection.name, model: model?.id, models, available: !reason, reason, default: connection.id === selected?.id}];
+        const thinkingOffAvailable = configured && provider && model ? supportsThinkingOff(provider, model,
+            resolveModelProtocol(connection, provider, model.id) ?? getProviderDefaultProtocol(provider)) : undefined;
+        return [{id: connection.id, name: connection.name, model: model?.id, models, available: !reason, reason,
+            default: connection.id === selected?.id, ...(thinkingOffAvailable === undefined ? {} : {thinkingOffAvailable})}];
     });
 }

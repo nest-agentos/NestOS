@@ -112,6 +112,8 @@ export interface SessionTokenUsage {
  */
 export interface ExecutionOverrides {
     modelName?: string;
+    /** Assemble only this request's input, without branch history, initial material, or retrieved memory. */
+    includeConversationHistory?: false;
     /** Explicit earlier user messages in this same request, kept as separate messages. */
     userMessagePrefix?: import('@nestos/llm-context').ChatMessage[];
     executionMode?: import('@nestos/llm-tasks/contracts').ChatExecutionMode;

@@ -7,7 +7,7 @@ import { fileDirectoryBreadcrumbs, type DirectoryBreadcrumb } from '../workbench
 export function directoryBreadcrumbs(path: string, title?: string): DirectoryBreadcrumb[] {
     const target = resolveBrowserTarget(path), folder = folderPathFromBrowserPath(path) ?? '/';
     const result = fileDirectoryBreadcrumbs(folder, t('workbench.allProjects'))
-        .map(item => ({ ...item, id: folderBrowserPath(item.id) || '/' }));
+        .map(item => ({id: folderBrowserPath(item.id) || '/', label: item.label === '@sessions' ? t('project.sessions') : item.label}));
     if (target.kind === 'project-files' || target.kind === 'files') {
         const root = filesBrowserPrefix(path);
         if (target.kind === 'files') result.push({ id: parentBrowserPath(root), label: target.sessionId });
