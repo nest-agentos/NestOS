@@ -1579,6 +1579,7 @@ export const en: LocaleStrings = {
     'terminal.more': "More actions",
     'terminal.zoomIn': "Increase font size",
     'terminal.zoomOut': "Decrease font size",
+    'terminal.paste': "Paste",
     'terminal.key.ctrl': "Ctrl modifier for the next key",
     'terminal.key.alt': "Alt modifier for the next key",
     'terminal.key.escape': "Esc",

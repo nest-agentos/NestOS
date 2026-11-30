@@ -5,7 +5,7 @@ import {t} from '@nestos/common';
 import {mountContentTitleBar} from '../src/workbench/content-titlebar';
 
 const state = vi.hoisted(() => ({data: undefined as undefined | ((data: string) => void), write: vi.fn(), dispose: vi.fn(),
-    scrollToLine: vi.fn(), select: vi.fn(), clearSelection: vi.fn(), lines: ['hello world', 'error: disk full', 'hello again'],
+    paste: vi.fn(), selection: '', scrollToLine: vi.fn(), select: vi.fn(), clearSelection: vi.fn(), lines: ['hello world', 'error: disk full', 'hello again'],
     modes: {applicationCursorKeysMode: false}, options: {fontSize: 13}}));
 vi.mock('../../../libraries/terminal-ui/node_modules/@xterm/xterm/lib/xterm.js', () => ({Terminal: class {
     cols = 80; rows = 24;
@@ -16,6 +16,9 @@ vi.mock('../../../libraries/terminal-ui/node_modules/@xterm/xterm/lib/xterm.js',
         getLine: (index: number) => state.lines[index] === undefined ? undefined : {translateToString: () => state.lines[index]!},
     }};
     loadAddon() {} open() {} focus() {} clear() {} reset() {}
+    hasSelection() { return Boolean(state.selection); }
+    getSelection() { return state.selection; }
+    paste = state.paste;
     scrollToLine = state.scrollToLine; select = state.select; clearSelection = state.clearSelection;
     onData(callback: (data: string) => void) {state.data = callback;}
     resize() {} write(data: string, done?: () => void) {state.write(data); done?.();} dispose = state.dispose;
@@ -50,14 +53,15 @@ it('switches native tmux windows and fills input history without sending it', as
     await editor.render();
     expect(listLocalSessions).not.toHaveBeenCalled();
     expect(listConnections).not.toHaveBeenCalled();
-    const tabs = container.querySelectorAll<HTMLButtonElement>('[role=tab]');
-    tabs[1]!.click();
+    const mode = container.querySelector<HTMLSelectElement>('.settings-terminal__mode')!;
+    mode.value = '1'; mode.dispatchEvent(new Event('change'));
     const panel = container.querySelector<HTMLElement>('[role=tabpanel]:not([hidden])')!;
     await vi.waitFor(() => expect(panel.querySelector('select')?.value).toBe('main'));
     [...panel.querySelectorAll('button')].find(button => button.textContent === t('terminal.ssh.connect'))!.click();
-    await vi.waitFor(() => expect(panel.querySelector('[data-id="@2"]')).toBeTruthy());
-    panel.querySelector<HTMLButtonElement>('[data-id="@2"]')!.click();
-    await vi.waitFor(() => expect(panel.querySelector('[data-id="@2"]')?.getAttribute('aria-pressed')).toBe('true'));
+    await vi.waitFor(() => expect(container.querySelector('.settings-terminal__status-slot [data-id="@2"]')).toBeTruthy());
+    expect(container.querySelector('.settings-terminal__status-slot .terminal-widget__status')?.textContent).toBe('main ▾');
+    container.querySelector<HTMLButtonElement>('.settings-terminal__status-slot [data-id="@2"]')!.click();
+    await vi.waitFor(() => expect(container.querySelector('.settings-terminal__status-slot [data-id="@2"]')?.getAttribute('aria-pressed')).toBe('true'));
     expect(windows.selectWindow).toHaveBeenCalledWith('@2');
     const input = panel.querySelector('textarea')!;
     input.dispatchEvent(new KeyboardEvent('keydown', {key: 'r', ctrlKey: true}));
@@ -68,7 +72,7 @@ it('switches native tmux windows and fills input history without sending it', as
     input.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter'}));
     await vi.waitFor(() => expect(session.sendInput).toHaveBeenCalledWith('echo saved\r'));
     expect(inputHistory.saveInput).toHaveBeenCalledWith('echo saved');
-    tabs[2]!.click();
+    mode.value = '2'; mode.dispatchEvent(new Event('change'));
     expect(panel.hidden).toBe(true);
     expect(session.dispose).not.toHaveBeenCalled();
 });
@@ -173,21 +177,45 @@ it('auto-selects saved SSH connection and keeps its config form collapsed until 
     await vi.waitFor(() => expect(openShell).toHaveBeenCalledWith('srv-1'));
     expect(config.hidden).toBe(true);
     const form = panel.querySelector<HTMLElement>('.settings-ssh__form')!;
-    const pill = panel.querySelector<HTMLElement>('.settings-ssh__pill')!;
+    const statusBtn = container.querySelector<HTMLButtonElement>('.terminal-widget__status--interactive')!;
     expect(form.hidden).toBe(true);
-    expect(pill.hidden).toBe(false);
-    expect(pill.textContent).toContain('Prod');
-    pill.querySelector('button')!.click();
+    expect(statusBtn.textContent).toContain('Prod');
+    statusBtn.click();
     expect(form.hidden).toBe(false);
-    expect(pill.hidden).toBe(true);
 });
-it('supports terminal output search, font zoom, and focus fullscreen mode', async () => {
+it('supports terminal output search, font zoom, and integrates workbench fullscreen restore', async () => {
+    const workbench = document.createElement('div');
+    workbench.className = 'workbench-tabs';
+    const workbenchRestore = document.createElement('button');
+    workbenchRestore.className = 'workbench-tabs__restore';
+    const restoreClicked = vi.fn(() => { delete workbench.dataset.maximized; });
+    workbenchRestore.onclick = restoreClicked;
+    const host = document.createElement('div');
+    workbench.append(host, workbenchRestore);
+    document.body.append(workbench);
+    vi.stubGlobal('ResizeObserver', class {observe() {} disconnect() {}});
     const session = {id: 'features', readOutput: vi.fn(async () => ({output: '', cursor: 0, truncated: false, exited: false, exitCode: null})),
         sendInput: vi.fn(async () => {}), resizeTerminal: vi.fn(async () => {}), dispose: vi.fn(async () => {})};
-    const {editor, container} = fixture({openTerminal: vi.fn(async () => session)});
+    const editor = new TerminalSettingsEditor(host, {openTerminal: vi.fn(async () => session)} as never, {
+        mountTitleBar(root, parts = {}) {
+            const bar = mountContentTitleBar(root, parts, () => () => {});
+            bar.update({title: t('terminal.title')});
+            return bar.destroy;
+        },
+    } as never);
+    editors.push(editor);
     await editor.render();
-    container.querySelector<HTMLButtonElement>('[data-terminal=search]')!.click();
-    const searchRoot = container.querySelector<HTMLElement>('.terminal-widget__search')!;
+    expect(host.querySelector('[data-terminal=fullscreen]')).toBeNull();
+    const titleRestore = host.querySelector<HTMLButtonElement>('.settings-terminal__restore')!;
+    expect(titleRestore.hidden).toBe(true);
+    workbench.dataset.maximized = 'true';
+    await vi.waitFor(() => expect(titleRestore.hidden).toBe(false));
+    titleRestore.click();
+    expect(restoreClicked).toHaveBeenCalledOnce();
+    await vi.waitFor(() => expect(titleRestore.hidden).toBe(true));
+
+    host.querySelector<HTMLButtonElement>('[data-terminal=search]')!.click();
+    const searchRoot = host.querySelector<HTMLElement>('.terminal-widget__search')!;
     expect(searchRoot.hidden).toBe(false);
     const input = searchRoot.querySelector<HTMLInputElement>('input')!;
     input.value = 'hello';
@@ -196,12 +224,49 @@ it('supports terminal output search, font zoom, and focus fullscreen mode', asyn
     expect(state.select).toHaveBeenCalledWith(0, 2, 5);
     input.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape'}));
     expect(searchRoot.hidden).toBe(true);
-    container.querySelector<HTMLButtonElement>('[data-terminal=zoom-in]')!.click();
-    expect(container.querySelector('.terminal-widget__font-size')?.textContent).toBe('14px');
+    host.querySelector<HTMLButtonElement>('[data-terminal=zoom-in]')!.click();
+    expect(host.querySelector('.terminal-widget__font-size')?.textContent).toBe('14px');
     expect(state.options.fontSize).toBe(14);
-    const fsBtn = container.querySelector<HTMLButtonElement>('[data-terminal=fullscreen]')!;
-    fsBtn.click();
-    expect(container.querySelector('.terminal-widget')?.classList.contains('terminal-widget--fullscreen')).toBe(true);
-    fsBtn.click();
-    expect(container.querySelector('.terminal-widget')?.classList.contains('terminal-widget--fullscreen')).toBe(false);
+});
+it('remembers the last selected terminal mode across reopen', async () => {
+    const store = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => { store.set(k, v); },
+        clear: () => { store.clear(); },
+    });
+    const openTerminal = vi.fn(async () => ({id: 'b', readOutput: vi.fn(async () => ({output: '', cursor: 0, truncated: false, exited: false, exitCode: null})),
+        sendInput: vi.fn(async () => {}), resizeTerminal: vi.fn(async () => {}), dispose: vi.fn(async () => {})}));
+    const listLocalSessions = vi.fn(async () => ['main']);
+    const first = fixture({openTerminal, listLocalSessions});
+    await first.editor.render();
+    const mode = first.container.querySelector<HTMLSelectElement>('.settings-terminal__mode')!;
+    mode.value = '1'; mode.dispatchEvent(new Event('change'));
+    await vi.waitFor(() => expect(listLocalSessions).toHaveBeenCalledTimes(1));
+    await first.editor.destroy(); editors.splice(editors.indexOf(first.editor), 1);
+
+    openTerminal.mockClear();
+    const second = fixture({openTerminal, listLocalSessions});
+    await second.editor.render();
+    expect(second.container.querySelector<HTMLSelectElement>('.settings-terminal__mode')?.value).toBe('1');
+    expect(openTerminal).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(listLocalSessions).toHaveBeenCalledTimes(2));
+});
+it('auto-copies selection on mouseup and pastes via button with composer fallback', async () => {
+    const writeText = vi.fn(async () => {});
+    const readText = vi.fn(async () => 'pasted-cmd');
+    Object.defineProperty(navigator, 'clipboard', {value: {writeText, readText}, configurable: true});
+    const session = {id: 'cp', readOutput: vi.fn(async () => ({output: '', cursor: 0, truncated: false, exited: false, exitCode: null})),
+        sendInput: vi.fn(async () => {}), resizeTerminal: vi.fn(async () => {}), dispose: vi.fn(async () => {})};
+    const {editor, container} = fixture({openTerminal: vi.fn(async () => session)});
+    await editor.render();
+    state.selection = 'copied-text';
+    container.querySelector('.terminal-widget__screen')!.dispatchEvent(new MouseEvent('mouseup', {bubbles: true}));
+    await vi.waitFor(() => expect(writeText).toHaveBeenCalledWith('copied-text'));
+    state.selection = '';
+    container.querySelector<HTMLButtonElement>('[data-terminal=paste]')!.click();
+    await vi.waitFor(() => expect(state.paste).toHaveBeenCalledWith('pasted-cmd'));
+    readText.mockRejectedValueOnce(new Error('denied'));
+    container.querySelector<HTMLButtonElement>('[data-terminal=paste]')!.click();
+    await vi.waitFor(() => expect(container.querySelector<HTMLElement>('.terminal-widget__composer')?.dataset.collapsed).toBe('false'));
 });

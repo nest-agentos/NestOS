@@ -1580,6 +1580,7 @@ export const zhCN = {
     'terminal.more': "更多操作",
     'terminal.zoomIn': "放大字号",
     'terminal.zoomOut': "缩小字号",
+    'terminal.paste': "粘贴",
     'terminal.key.ctrl': "Ctrl 修饰下一键",
     'terminal.key.alt': "Alt 修饰下一键",
     'terminal.key.escape': "Esc",

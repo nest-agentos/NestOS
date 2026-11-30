@@ -13,7 +13,7 @@ export class TmuxTabs {
     private fingerprint = '';
 
     constructor(private readonly root: HTMLElement, private readonly service: TmuxPort,
-        private readonly error: (error: unknown) => void) {}
+        private readonly error: (error: unknown) => void, private readonly onSelect?: () => void) {}
 
     setVisible(visible: boolean): void {
         if (this.visible === visible) return;
@@ -46,12 +46,18 @@ export class TmuxTabs {
         if (this.fingerprint === fingerprint) return;
         this.fingerprint = fingerprint;
         this.selected = windows.find(window => window.active)?.id;
+        if (windows.length <= 1) {
+            this.root.replaceChildren();
+            return;
+        }
         const existing = new Map(Array.from(this.root.querySelectorAll('button'), button => [button.dataset.id, button]));
         const next = windows.map(window => this.windowButton(window, existing.get(window.id)));
         next.forEach((button, index) => {
             if (this.root.children[index] !== button) this.root.insertBefore(button, this.root.children[index] ?? null);
         });
         while (this.root.children.length > next.length) this.root.lastElementChild?.remove();
+        const activeBtn = next.find(button => button.getAttribute('aria-pressed') === 'true');
+        activeBtn?.scrollIntoView?.({block: 'nearest', inline: 'nearest'});
     }
 
     private windowButton(window: TmuxWindow, button = document.createElement('button')): HTMLButtonElement {
@@ -59,7 +65,7 @@ export class TmuxTabs {
         button.dataset.id = window.id;
         button.textContent = window.index + ' ' + window.name;
         button.setAttribute('aria-pressed', String(window.active));
-        button.onclick = () => void this.refresh(window.id);
+        button.onclick = () => { void this.refresh(window.id); this.onSelect?.(); };
         return button;
     }
 }

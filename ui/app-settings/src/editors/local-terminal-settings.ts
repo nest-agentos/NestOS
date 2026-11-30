@@ -1,5 +1,5 @@
 import {t} from '@nestos/common';
-import {TerminalWidget} from '@nestos/terminal-ui';
+import {TerminalWidget, type TerminalToolbarHost} from '@nestos/terminal-ui';
 import type {ServerTerminals} from '@nestos/app-contracts/services';
 
 const LAST_LOCAL_SESSION_KEY = 'nestos.terminal.localSession';
@@ -19,36 +19,26 @@ export class LocalTerminalSettings {
     private readonly status = document.createElement('p');
     private readonly screen = document.createElement('div');
     private readonly fields = document.createElement('fieldset');
-    private readonly pill = document.createElement('div');
-    private readonly pillLabel = document.createElement('span');
     private widget?: TerminalWidget;
     private closed = false;
     private visible = true;
-    constructor(private readonly root: HTMLElement, private readonly service: ServerTerminals) {}
+    constructor(
+        private readonly root: HTMLElement,
+        private readonly service: ServerTerminals,
+        private readonly toolbarHost?: TerminalToolbarHost,
+    ) {}
 
     render(): void {
         this.sessions.setAttribute('aria-label', t('terminal.ssh.sessions'));
         this.fields.className = 'settings-ssh__bar';
         this.status.className = 'settings-ssh__status';
         this.screen.className = 'settings-ssh__screen';
-        this.pill.className = 'settings-ssh__pill';
-        this.pill.hidden = true;
         this.status.setAttribute('role', 'status');
         this.fields.append(this.sessions, this.button(t('terminal.ssh.list'), () => this.list()),
             this.button(t('terminal.ssh.connect'), () => this.connect(), true));
-        const switchBtn = document.createElement('button');
-        switchBtn.type = 'button';
-        switchBtn.textContent = t('terminal.ssh.switch');
-        switchBtn.onclick = () => this.setBarCollapsed(false);
-        this.pill.replaceChildren(this.pillLabel, switchBtn);
-        this.root.replaceChildren(this.pill, this.fields, this.status, this.screen);
+        this.root.replaceChildren(this.fields, this.status, this.screen);
         this.showSessions([]);
         void this.run(() => this.list());
-    }
-
-    private setBarCollapsed(collapsed: boolean): void {
-        this.fields.hidden = collapsed;
-        this.pill.hidden = !collapsed;
     }
 
     private button(label: string, action: () => Promise<void>, primary = false): HTMLButtonElement {
@@ -79,19 +69,29 @@ export class LocalTerminalSettings {
         writeStored(LAST_LOCAL_SESSION_KEY, target);
         await this.widget?.destroy();
         if (this.closed) return;
-        this.widget = new TerminalWidget(this.screen, {openTerminal: () => this.service.attachLocalSession(target)}, key => {
-            switch (key) {
-                case 'terminal.description': return t('terminal.local.description');
-                case 'terminal.connected': return t('terminal.local.connected');
-                case 'terminal.open': return t('terminal.ssh.reconnect');
-                case 'terminal.exited': return t('terminal.sessionExited');
-                case 'terminal.connecting': return t('terminal.ssh.busy');
-                default: return t(key as Parameters<typeof t>[0]);
-            }
-        });
+        this.fields.hidden = true;
+        this.widget = new TerminalWidget(
+            this.screen,
+            {openTerminal: () => this.service.attachLocalSession(target)},
+            key => {
+                switch (key) {
+                    case 'terminal.description': return t('terminal.local.description');
+                    case 'terminal.connected': return t('terminal.local.connected');
+                    case 'terminal.open': return t('terminal.ssh.reconnect');
+                    case 'terminal.exited': return t('terminal.sessionExited');
+                    case 'terminal.connecting': return t('terminal.ssh.busy');
+                    default: return t(key as Parameters<typeof t>[0]);
+                }
+            },
+            undefined,
+            undefined,
+            {
+                toolbarHost: this.toolbarHost,
+                sessionLabel: target,
+                onSessionClick: () => { this.fields.hidden = !this.fields.hidden; },
+            },
+        );
         this.widget.setVisible(this.visible);
-        this.pillLabel.textContent = `tmux · ${target}`;
-        this.setBarCollapsed(true);
         await this.widget.render();
     }
 

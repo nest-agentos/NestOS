@@ -1,4 +1,4 @@
-import {TerminalWidget} from '@nestos/terminal-ui';
+import {TerminalWidget, type TerminalToolbarHost} from '@nestos/terminal-ui';
 import {createModuleLogger, randomUUID, t} from '@nestos/common';
 import type {RemoteTerminals, SshConnection, SshHostIdentity} from '@nestos/app-contracts/services';
 
@@ -69,8 +69,6 @@ function translateTerminal(key: string, tmux: boolean): string {
 export class RemoteTerminalSettings {
     private readonly form = element('form');
     private readonly fields = element('fieldset');
-    private readonly pill = element('div');
-    private readonly pillLabel = element('span');
     private readonly bar = element('div');
     private readonly config = element('div');
     private readonly toggleConfigBtn = element('button');
@@ -93,13 +91,15 @@ export class RemoteTerminalSettings {
     private visible = true;
     private configOpen = false;
 
-    constructor(private readonly root: HTMLElement, private readonly service: RemoteTerminals) {}
+    constructor(
+        private readonly root: HTMLElement,
+        private readonly service: RemoteTerminals,
+        private readonly toolbarHost?: TerminalToolbarHost,
+    ) {}
 
     render() {
         this.form.className = 'settings-ssh__form';
         this.fields.className = 'settings-ssh__fieldset';
-        this.pill.className = 'settings-ssh__pill';
-        this.pill.hidden = true;
         this.bar.className = 'settings-ssh__bar';
         this.config.className = 'settings-ssh__config';
         this.status.className = 'settings-ssh__status';
@@ -134,18 +134,11 @@ export class RemoteTerminalSettings {
         this.fields.append(this.bar, this.config);
         this.form.replaceChildren(this.fields);
 
-        this.pill.replaceChildren(this.pillLabel, button(tr('switch'), () => this.setFormCollapsed(false)));
-
         this.picker.onchange = () => void this.run(async () => { await this.closeWidget(); this.loadSelection(); });
         this.form.onsubmit = event => { event.preventDefault(); void this.run(() => this.save()); };
-        this.root.replaceChildren(this.pill, this.form, this.status, this.screen);
+        this.root.replaceChildren(this.form, this.status, this.screen);
         this.setConfigOpen(false);
         return this.run(() => this.reload());
-    }
-
-    private setFormCollapsed(collapsed: boolean): void {
-        this.form.hidden = collapsed;
-        this.pill.hidden = !collapsed;
     }
 
     private setConfigOpen(open: boolean): void {
@@ -259,10 +252,19 @@ export class RemoteTerminalSettings {
         await this.closeWidget();
         if (this.closed) return;
         const row = this.connections.find(item => item.id === id);
-        this.pillLabel.textContent = `${row?.name ?? id} · ${tmux ? target : 'Shell'}`;
-        this.setFormCollapsed(true);
-        this.widget = new TerminalWidget(this.screen, {openTerminal: () => tmux ? this.service.attachSession(id, target) : this.service.openShell(id)},
-            key => translateTerminal(key, tmux));
+        this.form.hidden = true;
+        this.widget = new TerminalWidget(
+            this.screen,
+            {openTerminal: () => tmux ? this.service.attachSession(id, target) : this.service.openShell(id)},
+            key => translateTerminal(key, tmux),
+            undefined,
+            undefined,
+            {
+                toolbarHost: this.toolbarHost,
+                sessionLabel: `${row?.name ?? id} · ${tmux ? target : 'Shell'}`,
+                onSessionClick: () => { this.form.hidden = !this.form.hidden; },
+            },
+        );
         this.widget.setVisible(this.visible);
         await this.widget.render();
     }
