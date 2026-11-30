@@ -5,17 +5,24 @@ import {t} from '@nestos/common';
 import {mountContentTitleBar} from '../src/workbench/content-titlebar';
 
 const state = vi.hoisted(() => ({data: undefined as undefined | ((data: string) => void), write: vi.fn(), dispose: vi.fn(),
-    modes: {applicationCursorKeysMode: false}}));
+    scrollToLine: vi.fn(), select: vi.fn(), clearSelection: vi.fn(), lines: ['hello world', 'error: disk full', 'hello again'],
+    modes: {applicationCursorKeysMode: false}, options: {fontSize: 13}}));
 vi.mock('../../../libraries/terminal-ui/node_modules/@xterm/xterm/lib/xterm.js', () => ({Terminal: class {
     cols = 80; rows = 24;
     modes = state.modes;
+    options = state.options;
+    buffer = {active: {
+        get length() { return state.lines.length; },
+        getLine: (index: number) => state.lines[index] === undefined ? undefined : {translateToString: () => state.lines[index]!},
+    }};
     loadAddon() {} open() {} focus() {} clear() {} reset() {}
+    scrollToLine = state.scrollToLine; select = state.select; clearSelection = state.clearSelection;
     onData(callback: (data: string) => void) {state.data = callback;}
     resize() {} write(data: string, done?: () => void) {state.write(data); done?.();} dispose = state.dispose;
 }}));
 vi.mock('../../../libraries/terminal-ui/node_modules/@xterm/addon-fit/lib/addon-fit.js', () => ({FitAddon: class {proposeDimensions() {return {cols: 80, rows: 24};}}}));
 const editors: TerminalSettingsEditor[] = [];
-afterEach(async () => {await Promise.all(editors.splice(0).map(editor => editor.destroy())); document.body.replaceChildren(); vi.unstubAllGlobals(); vi.clearAllMocks();});
+afterEach(async () => {await Promise.all(editors.splice(0).map(editor => editor.destroy())); document.body.replaceChildren(); try { globalThis.localStorage?.clear?.(); } catch {} vi.unstubAllGlobals(); vi.clearAllMocks();});
 function fixture(service?: Partial<NonNullable<ConstructorParameters<typeof TerminalSettingsEditor>[1]>>,
     options = {} as ConstructorParameters<typeof TerminalSettingsEditor>[2], remote?: Partial<NonNullable<ConstructorParameters<typeof TerminalSettingsEditor>[3]>>) {
     vi.stubGlobal('ResizeObserver', class {observe() {} disconnect() {}});
@@ -125,4 +132,76 @@ it('sends control keys and consumes modifiers after one key', async () => {
     try { key('down').click(); } finally { state.modes.applicationCursorKeysMode = false; }
     key('ctrl').click(); key('left').click();
     await vi.waitFor(() => expect(session.sendInput).toHaveBeenCalledWith('\x03c\x1bb\x1b\t\x1b[A\x1bOB\x1b[1;5D'));
+});
+it('collapses secondary keys and composer drawers by default and toggles them on demand', async () => {
+    const session = {id: 'compact', readOutput: vi.fn(async () => ({output: '', cursor: 0, truncated: false, exited: false, exitCode: null})),
+        sendInput: vi.fn(async () => {}), resizeTerminal: vi.fn(async () => {}), dispose: vi.fn(async () => {})};
+    const {editor, container} = fixture({openTerminal: vi.fn(async () => session)});
+    await editor.render();
+    const keys = container.querySelector<HTMLElement>('.terminal-widget__keys')!;
+    const composer = container.querySelector<HTMLElement>('.terminal-widget__composer')!;
+    const toggleKeys = container.querySelector<HTMLButtonElement>('[data-terminal=toggle-keys]')!;
+    const toggleComposer = container.querySelector<HTMLButtonElement>('[data-terminal=toggle-composer]')!;
+    expect(keys.dataset.collapsed).toBe('true');
+    expect(composer.dataset.collapsed).toBe('true');
+    expect(container.querySelector<HTMLButtonElement>('[data-terminal=open]')!.hidden).toBe(true);
+    expect(container.querySelector<HTMLButtonElement>('[data-terminal=close]')!.hidden).toBe(false);
+    toggleKeys.click();
+    expect(keys.dataset.collapsed).toBe('false');
+    expect(toggleKeys.getAttribute('aria-expanded')).toBe('true');
+    toggleComposer.click();
+    expect(composer.dataset.collapsed).toBe('false');
+    expect(toggleComposer.getAttribute('aria-expanded')).toBe('true');
+    toggleKeys.click();
+    expect(keys.dataset.collapsed).toBe('true');
+});
+it('auto-selects saved SSH connection and keeps its config form collapsed until requested', async () => {
+    const connection = {id: 'srv-1', name: 'Prod', host: '10.0.0.1', port: 22, username: 'ops', credentialId: 'cred-1', target: 'main'};
+    const session = {id: 'ssh-1', readOutput: vi.fn(async () => ({output: '', cursor: 0, truncated: false, exited: false, exitCode: null})),
+        sendInput: vi.fn(async () => {}), resizeTerminal: vi.fn(async () => {}), dispose: vi.fn(async () => {})};
+    const openShell = vi.fn(async () => session);
+    const {editor, container} = fixture(undefined, undefined, {listConnections: vi.fn(async () => [connection]), openShell});
+    await editor.render();
+    const panel = container.querySelector<HTMLElement>('[role=tabpanel]:not([hidden])')!;
+    await vi.waitFor(() => expect(panel.querySelector<HTMLSelectElement>('select')?.value).toBe('srv-1'));
+    const config = panel.querySelector<HTMLElement>('.settings-ssh__config')!;
+    const configureBtn = [...panel.querySelectorAll('button')].find(button => button.textContent === t('terminal.ssh.configure'))!;
+    expect(config.hidden).toBe(true);
+    configureBtn.click();
+    expect(config.hidden).toBe(false);
+    [...panel.querySelectorAll('button')].find(button => button.textContent === t('terminal.ssh.openShell'))!.click();
+    await vi.waitFor(() => expect(openShell).toHaveBeenCalledWith('srv-1'));
+    expect(config.hidden).toBe(true);
+    const form = panel.querySelector<HTMLElement>('.settings-ssh__form')!;
+    const pill = panel.querySelector<HTMLElement>('.settings-ssh__pill')!;
+    expect(form.hidden).toBe(true);
+    expect(pill.hidden).toBe(false);
+    expect(pill.textContent).toContain('Prod');
+    pill.querySelector('button')!.click();
+    expect(form.hidden).toBe(false);
+    expect(pill.hidden).toBe(true);
+});
+it('supports terminal output search, font zoom, and focus fullscreen mode', async () => {
+    const session = {id: 'features', readOutput: vi.fn(async () => ({output: '', cursor: 0, truncated: false, exited: false, exitCode: null})),
+        sendInput: vi.fn(async () => {}), resizeTerminal: vi.fn(async () => {}), dispose: vi.fn(async () => {})};
+    const {editor, container} = fixture({openTerminal: vi.fn(async () => session)});
+    await editor.render();
+    container.querySelector<HTMLButtonElement>('[data-terminal=search]')!.click();
+    const searchRoot = container.querySelector<HTMLElement>('.terminal-widget__search')!;
+    expect(searchRoot.hidden).toBe(false);
+    const input = searchRoot.querySelector<HTMLInputElement>('input')!;
+    input.value = 'hello';
+    input.dispatchEvent(new Event('input'));
+    expect(searchRoot.querySelector('.terminal-widget__search-count')?.textContent).toBe('2/2');
+    expect(state.select).toHaveBeenCalledWith(0, 2, 5);
+    input.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape'}));
+    expect(searchRoot.hidden).toBe(true);
+    container.querySelector<HTMLButtonElement>('[data-terminal=zoom-in]')!.click();
+    expect(container.querySelector('.terminal-widget__font-size')?.textContent).toBe('14px');
+    expect(state.options.fontSize).toBe(14);
+    const fsBtn = container.querySelector<HTMLButtonElement>('[data-terminal=fullscreen]')!;
+    fsBtn.click();
+    expect(container.querySelector('.terminal-widget')?.classList.contains('terminal-widget--fullscreen')).toBe(true);
+    fsBtn.click();
+    expect(container.querySelector('.terminal-widget')?.classList.contains('terminal-widget--fullscreen')).toBe(false);
 });

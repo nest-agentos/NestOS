@@ -3,8 +3,19 @@ import {createModuleLogger, randomUUID, t} from '@nestos/common';
 import type {RemoteTerminals, SshConnection, SshHostIdentity} from '@nestos/app-contracts/services';
 
 const logger = createModuleLogger('remote-terminal-settings');
+const LAST_SSH_CONN_KEY = 'nestos.terminal.sshConnection';
 type MessageKey = Extract<Parameters<typeof t>[0], `terminal.ssh.${string}`>;
 const tr = (key: MessageKey extends `terminal.ssh.${infer S}` ? S : never) => t(`terminal.ssh.${key}`);
+
+function readStored(key: string): string {
+    try { return globalThis.localStorage?.getItem(key) ?? ''; }
+    catch { return ''; }
+}
+
+function writeStored(key: string, value: string): void {
+    try { globalThis.localStorage?.setItem(key, value); }
+    catch { /* ignore storage restrictions */ }
+}
 
 function element<K extends keyof HTMLElementTagNameMap>(tag: K, text?: string): HTMLElementTagNameMap[K] {
     const node = document.createElement(tag);
@@ -58,6 +69,11 @@ function translateTerminal(key: string, tmux: boolean): string {
 export class RemoteTerminalSettings {
     private readonly form = element('form');
     private readonly fields = element('fieldset');
+    private readonly pill = element('div');
+    private readonly pillLabel = element('span');
+    private readonly bar = element('div');
+    private readonly config = element('div');
+    private readonly toggleConfigBtn = element('button');
     private readonly status = element('p');
     private readonly hostIdentity = element('p');
     private readonly screen = element('div');
@@ -75,27 +91,67 @@ export class RemoteTerminalSettings {
     private closed = false;
     private busy = false;
     private visible = true;
+    private configOpen = false;
 
     constructor(private readonly root: HTMLElement, private readonly service: RemoteTerminals) {}
 
     render() {
-        this.fields.className = 'settings-ssh__fields';
+        this.form.className = 'settings-ssh__form';
+        this.fields.className = 'settings-ssh__fieldset';
+        this.pill.className = 'settings-ssh__pill';
+        this.pill.hidden = true;
+        this.bar.className = 'settings-ssh__bar';
+        this.config.className = 'settings-ssh__config';
+        this.status.className = 'settings-ssh__status';
+        this.hostIdentity.className = 'settings-ssh__identity';
         this.screen.className = 'settings-ssh__screen';
         this.fields.replaceChildren();
+        this.bar.replaceChildren();
+        this.config.replaceChildren();
         this.status.setAttribute('role', 'status');
-        this.form.append(this.fields);
+        this.picker.setAttribute('aria-label', tr('connections'));
+        this.sessions.setAttribute('aria-label', tr('sessions'));
         this.port.min = '1';
         this.port.max = '65535';
         for (const control of [this.name, this.host, this.port, this.user]) control.required = true;
-        this.fields.append(labeled(tr('connections'), this.picker), ...this.connectionFields(), ...this.connectionActions());
-        this.fields.append(this.hostIdentity, labeled(tr('sessions'), this.sessions),
+
+        this.toggleConfigBtn.type = 'button';
+        this.toggleConfigBtn.textContent = tr('configure');
+        this.toggleConfigBtn.onclick = () => this.setConfigOpen(!this.configOpen);
+
+        const connectTmux = button(tr('connectTmux'), () => void this.run(() => this.connect(true)));
+        connectTmux.className = 'settings-ssh__primary';
+        this.bar.append(this.picker, this.sessions,
             button(tr('list'), () => void this.run(() => this.listSessions())),
-            button(tr('connectTmux'), () => void this.run(() => this.connect(true))),
-            button(tr('openShell'), () => void this.run(() => this.connect(false))));
+            connectTmux,
+            button(tr('openShell'), () => void this.run(() => this.connect(false))),
+            this.toggleConfigBtn);
+
+        const actions = element('div');
+        actions.className = 'settings-ssh__config-actions';
+        actions.append(...this.connectionActions());
+        this.config.append(...this.connectionFields(), actions, this.hostIdentity);
+        this.fields.append(this.bar, this.config);
+        this.form.replaceChildren(this.fields);
+
+        this.pill.replaceChildren(this.pillLabel, button(tr('switch'), () => this.setFormCollapsed(false)));
+
         this.picker.onchange = () => void this.run(async () => { await this.closeWidget(); this.loadSelection(); });
         this.form.onsubmit = event => { event.preventDefault(); void this.run(() => this.save()); };
-        this.root.replaceChildren(this.form, this.status, this.screen);
+        this.root.replaceChildren(this.pill, this.form, this.status, this.screen);
+        this.setConfigOpen(false);
         return this.run(() => this.reload());
+    }
+
+    private setFormCollapsed(collapsed: boolean): void {
+        this.form.hidden = collapsed;
+        this.pill.hidden = !collapsed;
+    }
+
+    private setConfigOpen(open: boolean): void {
+        this.configOpen = open;
+        this.config.hidden = !open;
+        this.toggleConfigBtn.setAttribute('aria-expanded', String(open));
     }
 
     private connectionFields(): HTMLLabelElement[] {
@@ -119,7 +175,9 @@ export class RemoteTerminalSettings {
     private updatePicker(id: string): void {
         this.picker.replaceChildren(new Option(tr('new'), ''),
             ...this.connections.map(item => new Option(item.name, item.id)));
-        this.picker.value = id;
+        const remembered = readStored(LAST_SSH_CONN_KEY);
+        const preferred = id || (this.connections.some(item => item.id === remembered) ? remembered : this.connections[0]?.id ?? '');
+        this.picker.value = preferred;
         this.loadSelection();
     }
 
@@ -137,6 +195,7 @@ export class RemoteTerminalSettings {
         this.key.value = '';
         this.hostIdentity.replaceChildren();
         this.showSessions(row?.target ? [row.target] : [], row?.target);
+        this.setConfigOpen(!row);
     }
 
     private async save(): Promise<void> {
@@ -195,8 +254,13 @@ export class RemoteTerminalSettings {
     private async connect(tmux: boolean): Promise<void> {
         const id = this.savedConnection(), target = this.sessions.value;
         if (tmux && !target) throw new Error(tr('select'));
+        writeStored(LAST_SSH_CONN_KEY, id);
+        this.setConfigOpen(false);
         await this.closeWidget();
         if (this.closed) return;
+        const row = this.connections.find(item => item.id === id);
+        this.pillLabel.textContent = `${row?.name ?? id} · ${tmux ? target : 'Shell'}`;
+        this.setFormCollapsed(true);
         this.widget = new TerminalWidget(this.screen, {openTerminal: () => tmux ? this.service.attachSession(id, target) : this.service.openShell(id)},
             key => translateTerminal(key, tmux));
         this.widget.setVisible(this.visible);

@@ -2,39 +2,66 @@ import {t} from '@nestos/common';
 import {TerminalWidget} from '@nestos/terminal-ui';
 import type {ServerTerminals} from '@nestos/app-contracts/services';
 
+const LAST_LOCAL_SESSION_KEY = 'nestos.terminal.localSession';
+
+function readStored(key: string): string {
+    try { return globalThis.localStorage?.getItem(key) ?? ''; }
+    catch { return ''; }
+}
+
+function writeStored(key: string, value: string): void {
+    try { globalThis.localStorage?.setItem(key, value); }
+    catch { /* ignore storage restrictions */ }
+}
+
 export class LocalTerminalSettings {
     private readonly sessions = document.createElement('select');
     private readonly status = document.createElement('p');
     private readonly screen = document.createElement('div');
     private readonly fields = document.createElement('fieldset');
+    private readonly pill = document.createElement('div');
+    private readonly pillLabel = document.createElement('span');
     private widget?: TerminalWidget;
     private closed = false;
     private visible = true;
     constructor(private readonly root: HTMLElement, private readonly service: ServerTerminals) {}
 
     render(): void {
-        const label = document.createElement('label');
-        label.append(t('terminal.ssh.sessions'), this.sessions);
-        this.fields.className = 'settings-ssh__fields';
+        this.sessions.setAttribute('aria-label', t('terminal.ssh.sessions'));
+        this.fields.className = 'settings-ssh__bar';
+        this.status.className = 'settings-ssh__status';
         this.screen.className = 'settings-ssh__screen';
+        this.pill.className = 'settings-ssh__pill';
+        this.pill.hidden = true;
         this.status.setAttribute('role', 'status');
-        this.fields.append(label, this.button(t('terminal.ssh.list'), () => this.list()),
-            this.button(t('terminal.ssh.connect'), () => this.connect()));
-        this.root.replaceChildren(this.fields, this.status, this.screen);
+        this.fields.append(this.sessions, this.button(t('terminal.ssh.list'), () => this.list()),
+            this.button(t('terminal.ssh.connect'), () => this.connect(), true));
+        const switchBtn = document.createElement('button');
+        switchBtn.type = 'button';
+        switchBtn.textContent = t('terminal.ssh.switch');
+        switchBtn.onclick = () => this.setBarCollapsed(false);
+        this.pill.replaceChildren(this.pillLabel, switchBtn);
+        this.root.replaceChildren(this.pill, this.fields, this.status, this.screen);
         this.showSessions([]);
         void this.run(() => this.list());
     }
 
-    private button(label: string, action: () => Promise<void>): HTMLButtonElement {
+    private setBarCollapsed(collapsed: boolean): void {
+        this.fields.hidden = collapsed;
+        this.pill.hidden = !collapsed;
+    }
+
+    private button(label: string, action: () => Promise<void>, primary = false): HTMLButtonElement {
         const button = document.createElement('button');
         button.textContent = label;
         button.type = 'button';
+        if (primary) button.className = 'settings-ssh__primary';
         button.onclick = () => void this.run(action);
         return button;
     }
 
     private async list(): Promise<void> {
-        const previous = this.sessions.value;
+        const previous = this.sessions.value || readStored(LAST_LOCAL_SESSION_KEY);
         const names = await this.service.listLocalSessions();
         if (this.closed) return;
         this.showSessions(names, previous);
@@ -49,6 +76,7 @@ export class LocalTerminalSettings {
     private async connect(): Promise<void> {
         const target = this.sessions.value;
         if (!target) throw new Error(t('terminal.ssh.select'));
+        writeStored(LAST_LOCAL_SESSION_KEY, target);
         await this.widget?.destroy();
         if (this.closed) return;
         this.widget = new TerminalWidget(this.screen, {openTerminal: () => this.service.attachLocalSession(target)}, key => {
@@ -62,6 +90,8 @@ export class LocalTerminalSettings {
             }
         });
         this.widget.setVisible(this.visible);
+        this.pillLabel.textContent = `tmux · ${target}`;
+        this.setBarCollapsed(true);
         await this.widget.render();
     }
 
