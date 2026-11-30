@@ -30,7 +30,7 @@ export function registerWebLinks(terminal: Terminal): void {
     });
 }
 
-export async function copyText(text: string): Promise<boolean> {
+export async function copyText(text: string, root = document.body): Promise<boolean> {
     if (!text) return false;
     try {
         if (navigator.clipboard?.writeText) {
@@ -38,18 +38,21 @@ export async function copyText(text: string): Promise<boolean> {
             return true;
         }
     } catch { /* fallback below */ }
+    const helper = document.createElement('textarea');
     try {
-        const helper = document.createElement('textarea');
         helper.value = text;
         helper.setAttribute('readonly', '');
+        helper.inputMode = 'none';
         helper.style.position = 'fixed';
+        helper.style.inset = '0 auto auto 0';
+        helper.style.width = helper.style.height = '1px';
+        helper.style.fontSize = '16px';
         helper.style.opacity = '0';
-        document.body.append(helper);
+        root.append(helper);
         helper.select();
-        const ok = typeof document.execCommand === 'function' && document.execCommand('copy');
-        helper.remove();
-        return ok;
+        return typeof document.execCommand === 'function' && document.execCommand('copy');
     } catch { return false; }
+    finally { helper.remove(); }
 }
 
 export async function readClipboardText(): Promise<string | null> {
@@ -123,4 +126,44 @@ export function readStoredNumber(key: string, fallback: number, min: number, max
 export function writeStoredValue(key: string, value: string): void {
     try { globalThis.localStorage?.setItem(key, value); }
     catch { /* ignore storage restrictions */ }
+}
+
+/** Route a tmux touch gesture through the terminal's normal wheel and mouse protocol handling. */
+export function bindTmuxTouchScroll(screen: HTMLElement, current: () => Terminal | undefined,
+    switchWindow: (step: -1 | 1) => void, scroll?: (lines: number) => boolean): () => void {
+    const abort = new AbortController(), signal = abort.signal;
+    let gesture: {x: number; y: number; axis?: 'x' | 'y'; switched?: boolean} | undefined;
+    screen.addEventListener('touchstart', event => {
+        const touch = event.touches.length === 1 ? event.touches[0] : undefined;
+        gesture = touch && current() ? {x: touch.clientX, y: touch.clientY} : undefined;
+    }, {capture: true, passive: true, signal});
+    screen.addEventListener('touchmove', event => {
+        const touch = event.touches.length === 1 ? event.touches[0] : undefined;
+        const terminal = current()?.element;
+        if (!touch || !terminal || !gesture) { gesture = undefined; return; }
+        if (event.cancelable) event.preventDefault();
+        event.stopPropagation();
+        const x = gesture.x - touch.clientX, y = gesture.y - touch.clientY;
+        if (!gesture.axis && Math.max(Math.abs(x), Math.abs(y)) >= 12) gesture.axis = Math.abs(x) > Math.abs(y) ? 'x' : 'y';
+        if (gesture.axis === 'x' && !gesture.switched && Math.abs(x) >= 48) {
+            gesture.switched = true;
+            switchWindow(x > 0 ? 1 : -1);
+        }
+        if (gesture.axis === 'y') {
+            const lines = Math.sign(y) * Math.min(4, Math.floor(Math.abs(y) / 24));
+            if (!lines) return;
+            if (!scroll?.(lines)) wheelFromTouch(terminal, touch, lines);
+            gesture.y -= lines * 24;
+        }
+    }, {capture: true, passive: false, signal});
+    return () => abort.abort();
+}
+
+function wheelFromTouch(terminal: HTMLElement, touch: Touch, lines: number): void {
+    const rect = terminal.getBoundingClientRect(), direction = Math.sign(lines);
+    const clientX = Math.max(rect.left, Math.min(rect.right - 1, touch.clientX));
+    const clientY = Math.max(rect.top, Math.min(rect.bottom - 1, touch.clientY));
+    for (let line = 0; line < Math.abs(lines); line++) terminal.dispatchEvent(new WheelEvent('wheel', {
+        bubbles: true, cancelable: true, deltaMode: WheelEvent.DOM_DELTA_LINE, deltaY: direction, clientX, clientY,
+    }));
 }

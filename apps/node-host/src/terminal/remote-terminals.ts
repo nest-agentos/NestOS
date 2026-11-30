@@ -93,7 +93,7 @@ export class NodeRemoteTerminals implements RemoteTerminals {
             const match = (await tmuxSessions(link)).find(session => session.name === selected);
             if (!match) throw new SshError('SSH_TARGET_GONE');
             const channel = await attachTmux(link, match);
-            const windows = tmuxWindows(match.id, args => {this.requireTerminal(); return runRemoteTmux(link, args);});
+            const windows = tmuxWindows(match.id, (args, maxBytes) => {this.requireTerminal(); return runRemoteTmux(link, args, maxBytes);});
             return this.retainTerminal(channel, link.close, operationId, 'ssh-tmux:' + id, windows);
         });
     }

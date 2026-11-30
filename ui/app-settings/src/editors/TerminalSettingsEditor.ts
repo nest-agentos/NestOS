@@ -1,7 +1,7 @@
 import {RemoteTerminalSettings} from './remote-terminal-settings';
 import {LocalTerminalSettings} from './local-terminal-settings';
 import {BaseSettingsEditor} from '@nestos/ui-common-adapter';
-import {FILE_BROWSER_ICONS, randomUUID, t} from '@nestos/common';
+import {ACTION_ICONS, CHAT_ICONS, FILE_BROWSER_ICONS, randomUUID, t} from '@nestos/common';
 import {TerminalWidget, type TerminalToolbarHost} from '@nestos/terminal-ui';
 import type {EditorOptions} from '@nestos/ui-common-adapter';
 import type {RemoteTerminals, ServerTerminals} from '@nestos/app-contracts/services';
@@ -31,17 +31,22 @@ export class TerminalSettingsEditor extends BaseSettingsEditor<ServerTerminals |
     private readonly modePicker = document.createElement('select');
     private readonly statusSlot = document.createElement('div');
     private readonly actionsSlot = document.createElement('div');
-    private readonly restoreBtn = document.createElement('button');
+    private readonly menu = document.createElement('details');
+    private readonly menuBody = document.createElement('div');
+    private readonly menuWindowActions = document.createElement('div');
+    private readonly menuSlot = document.createElement('div');
     private readonly toolbarHost: TerminalToolbarHost;
     private readonly panels: Array<{label: PanelLabel; panel: TerminalPanel; root: HTMLElement; mounted: boolean}> = [];
     private releaseTitleBar?: () => void;
-    private maximizedObserver?: MutationObserver;
     private rendering?: Promise<void>;
     private closed = false;
 
     constructor(private readonly root: HTMLElement, service: ServerTerminals | undefined, options: EditorOptions, remote?: RemoteTerminals) {
         super(root, service, options);
-        this.toolbarHost = {statusSlot: this.statusSlot, actionsSlot: this.actionsSlot};
+        this.toolbarHost = {statusSlot: this.statusSlot, actionsSlot: this.actionsSlot, menuSlot: this.menuSlot,
+            keypadIcon: ACTION_ICONS.keypad, hostResizesViewport: !!options.mountTitleBar,
+            keyboardIcon: ACTION_ICONS.keyboard, copyIcon: CHAT_ICONS.copy,
+            searchIcon: CHAT_ICONS.search, reconnectIcon: FILE_BROWSER_ICONS.refresh, infoIcon: ACTION_ICONS.info};
         if (service || !remote) this.addPanel('terminal.tab.bash', node => new TerminalWidget(node, service, translate, service, randomUUID, {toolbarHost: this.toolbarHost}));
         if (service) this.addPanel('terminal.tab.local', node => new LocalTerminalSettings(node, service, this.toolbarHost));
         if (remote) this.addPanel('terminal.tab.ssh', node => new RemoteTerminalSettings(node, remote, this.toolbarHost));
@@ -50,6 +55,7 @@ export class TerminalSettingsEditor extends BaseSettingsEditor<ServerTerminals |
     render(): Promise<void> { return this.rendering ??= this.mount(); }
 
     private mount(): Promise<void> {
+        this.body.id = 'terminal';
         this.body.className = 'settings-terminal';
         this.lead.className = 'settings-terminal__lead';
         this.modePicker.className = 'settings-terminal__mode';
@@ -58,6 +64,7 @@ export class TerminalSettingsEditor extends BaseSettingsEditor<ServerTerminals |
         this.modePicker.onchange = () => void this.selectTab(Number(this.modePicker.value), true);
         this.statusSlot.className = 'settings-terminal__status-slot';
         this.actionsSlot.className = 'settings-terminal__actions-slot';
+        this.initializeMenu();
         this.lead.replaceChildren(this.modePicker, this.statusSlot);
         this.body.replaceChildren(...this.panels.map(item => item.root));
         this.root.replaceChildren(this.body);
@@ -68,10 +75,22 @@ export class TerminalSettingsEditor extends BaseSettingsEditor<ServerTerminals |
         return this.selectTab(initial >= 0 ? initial : 0, false);
     }
 
+    private initializeMenu(): void {
+        const summary = document.createElement('summary');
+        summary.setAttribute('aria-label', t('terminal.more'));
+        summary.innerHTML = FILE_BROWSER_ICONS.more;
+        summary.className = 'terminal-widget__button';
+        this.menu.className = 'terminal-widget__more';
+        this.menuBody.className = 'terminal-widget__menu';
+        this.menuWindowActions.className = 'settings-terminal__window-actions';
+        this.menuBody.append(this.menuWindowActions, this.menuSlot);
+        this.menu.append(summary, this.menuBody);
+    }
+
     private mountFallbackHeader(): void {
         const header = document.createElement('div');
         header.className = 'settings-terminal__header';
-        header.append(this.lead, this.actionsSlot);
+        header.append(this.lead, this.actionsSlot, this.menu);
         this.body.prepend(header);
     }
 
@@ -92,6 +111,8 @@ export class TerminalSettingsEditor extends BaseSettingsEditor<ServerTerminals |
         if (persist) writeLastMode(this.panels[index]!.label);
         this.statusSlot.replaceChildren();
         this.actionsSlot.replaceChildren();
+        this.menuSlot.replaceChildren();
+        this.menu.open = false;
         for (const [position, item] of this.panels.entries()) {
             const selected = position === index;
             item.root.hidden = !selected;
@@ -102,44 +123,16 @@ export class TerminalSettingsEditor extends BaseSettingsEditor<ServerTerminals |
     }
 
     private mountTitleBar(): void {
-        const menu = document.createElement('details'), summary = document.createElement('summary');
-        const menuBody = document.createElement('div');
-        menu.className = 'settings-terminal-pin';
-        menu.open = true;
-        menu.addEventListener('toggle', () => { if (!menu.open) menu.open = true; });
-        summary.hidden = true;
-        menu.append(summary, menuBody);
-        this.restoreBtn.type = 'button';
-        this.restoreBtn.className = 'settings-terminal__restore';
-        this.restoreBtn.innerHTML = FILE_BROWSER_ICONS.restore;
-        this.restoreBtn.setAttribute('aria-label', t('workbench.restore'));
-        this.restoreBtn.title = t('workbench.restore');
-        this.restoreBtn.hidden = true;
-        this.restoreBtn.onclick = () => {
-            this.body.closest('.workbench-tabs')?.querySelector<HTMLButtonElement>(':scope > .workbench-tabs__restore')?.click();
-        };
         this.releaseTitleBar = this.options.mountTitleBar?.(this.body, {
             title: this.lead,
-            trailing: [this.actionsSlot, this.restoreBtn],
-            menu,
-            menuBody,
-        });
-        this.observeWorkbenchMaximized();
-    }
-
-    private observeWorkbenchMaximized(): void {
-        this.maximizedObserver?.disconnect();
-        const workbench = this.body.closest<HTMLElement>('.workbench-tabs');
-        if (!workbench) return;
-        const sync = () => { this.restoreBtn.hidden = workbench.dataset.maximized !== 'true'; };
-        sync();
-        this.maximizedObserver = new MutationObserver(sync);
-        this.maximizedObserver.observe(workbench, {attributes: true, attributeFilter: ['data-maximized']});
+            trailing: [this.actionsSlot],
+            menu: this.menu,
+            menuBody: this.menuWindowActions,
+        }, {inlineWindowControls: true});
     }
 
     async destroy(): Promise<void> {
         this.closed = true;
-        this.maximizedObserver?.disconnect();
         this.releaseTitleBar?.();
         try { await Promise.all(this.panels.map(item => item.panel.destroy())); }
         finally { await super.destroy(); }

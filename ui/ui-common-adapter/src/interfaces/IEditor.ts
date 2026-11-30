@@ -115,7 +115,8 @@ export interface ConfigurationFormControls<T, TDiscovery> {
 
 export interface EditorOptions<TSubmission = unknown, TInitial = unknown> {
     /** Mount the complete host title bar, preserving supplied editor controls. */
-    mountTitleBar?(container: HTMLElement, parts?: import('@nestos/ui-common').ContentTitleBarParts): () => void;
+    mountTitleBar?(container: HTMLElement, parts?: import('@nestos/ui-common').ContentTitleBarParts,
+        options?: {inlineWindowControls?: boolean}): () => void;
     /** Execution source shown independently of the editable conversation name. */
     conversationSource?: {kind: string; label?: string};
     /** Mount host navigation in the editor header on narrow screens; return its cleanup. */

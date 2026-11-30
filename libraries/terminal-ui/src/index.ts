@@ -1,10 +1,12 @@
-import {CommandPanel, type CommandStore} from './commands';
+import {CommandPanel, type CommandStore, type SavedCommandCatalog} from './commands';
 import type {Terminal} from '@xterm/xterm';
 import type {FitAddon} from '@xterm/addon-fit';
 import {TerminalInput, type InputHistory} from './input';
-import {TmuxTabs, type TmuxPort} from './tmux-tabs';
+import {TmuxTabs, type TmuxPaneSnapshot, type TmuxPort} from './tmux-tabs';
+import {TmuxHistory} from './tmux-history';
 import {TerminalSearch} from './search';
-import {attachSmartCopyPasteKeys, bindContextCopyPaste, readClipboardText, readStoredNumber, registerWebLinks, writeStoredValue} from './addons';
+import {TerminalCopyOutput} from './copy-output';
+import {attachSmartCopyPasteKeys, bindContextCopyPaste, bindTmuxTouchScroll, readClipboardText, readStoredNumber, registerWebLinks, writeStoredValue} from './addons';
 
 export interface TerminalSession {
     readonly tmux?: TmuxPort;
@@ -18,6 +20,14 @@ export interface TerminalPort { openTerminal(): Promise<TerminalSession> }
 export interface TerminalToolbarHost {
     readonly statusSlot: HTMLElement;
     readonly actionsSlot: HTMLElement;
+    readonly menuSlot?: HTMLElement;
+    readonly hostResizesViewport?: boolean;
+    readonly keypadIcon?: string;
+    readonly keyboardIcon?: string;
+    readonly copyIcon?: string;
+    readonly searchIcon?: string;
+    readonly reconnectIcon?: string;
+    readonly infoIcon?: string;
 }
 export interface TerminalWidgetOptions {
     readonly toolbarHost?: TerminalToolbarHost;
@@ -26,7 +36,13 @@ export interface TerminalWidgetOptions {
 }
 export type {CommandStore, SavedCommand} from './commands';
 const arrows: Record<string, string> = {up: 'A', down: 'B', right: 'C', left: 'D'};
-const arrowLabels = {up: '↑', down: '↓', left: '←', right: '→'};
+const keyGrid = [
+    ['keyboard', ''], ['interrupt', '^C'], ['jump-bottom', '⤓'],
+    ['up', '↑'], ['down', '↓'], ['left', '←'], ['right', '→'],
+    ['tab', 'Tab'], ['escape', 'Esc'], ['backspace', '⌫'], ['enter', '↵'],
+    ['copy', ''], ['paste', ''], ['ctrl', 'Ctrl'], ['alt', 'Alt'],
+] as const;
+const keyCodes: Record<string, string> = {backspace: '\x7f', enter: '\r', escape: '\x1b', tab: '\t'};
 const FONT_SIZE_KEY = 'nestos.terminal.fontSize';
 const MIN_FONT_SIZE = 10;
 const MAX_FONT_SIZE = 20;
@@ -50,11 +66,15 @@ export class TerminalWidget {
     private closed = false;
     private active = false;
     private opening = false;
+    private closing?: Promise<void>;
     private visible = true;
     private reading?: TerminalSession;
     private tmuxTabs?: TmuxTabs;
+    private tmuxHistory?: TmuxHistory;
     private input?: TerminalInput;
     private search?: TerminalSearch;
+    private copyOutput?: TerminalCopyOutput;
+    private capturePane?: () => Promise<TmuxPaneSnapshot>;
     private recent: string[] = [];
     private panel?: CommandPanel;
     private ctrl = false;
@@ -64,17 +84,20 @@ export class TerminalWidget {
     private fullscreen = false;
     private fontSize = readStoredNumber(FONT_SIZE_KEY, DEFAULT_FONT_SIZE, MIN_FONT_SIZE, MAX_FONT_SIZE);
     private releaseContextMenu?: () => void;
+    private releaseTouchScroll?: () => void;
     private releaseViewport?: () => void;
     private toolbarEl?: HTMLElement;
     private statusEl?: HTMLElement;
     private windowsEl?: HTMLElement;
     private actionsEl?: HTMLElement;
+    private menuEl?: HTMLDetailsElement;
+    private menuControls?: HTMLElement;
 
     constructor(
         private readonly container: HTMLElement,
         private readonly service: TerminalPort | undefined,
         private readonly translate: (key: string) => string,
-        private readonly storage?: CommandStore,
+        private readonly storage?: SavedCommandCatalog & Partial<Pick<CommandStore, 'listHistory'>>,
         private readonly newId?: () => string,
         private readonly options?: TerminalWidgetOptions,
     ) {}
@@ -82,9 +105,9 @@ export class TerminalWidget {
     async render(): Promise<void> {
         const hasCommands = Boolean(this.storage && this.newId);
         const showFullscreen = !this.options?.toolbarHost;
-        const coarse = typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches;
-        this.keysOpen = coarse;
-        this.composerOpen = coarse;
+        const search = escapeHTML(this.translate('terminal.search'));
+        const keys = escapeHTML(this.translate('terminal.keysShort'));
+        const reconnect = escapeHTML(this.translate('terminal.reconnect'));
         const interactive = Boolean(this.options?.onSessionClick);
         const statusMarkup = interactive
             ? `<button class="terminal-widget__status terminal-widget__status--interactive" type="button" role="status" aria-live="polite" data-state="closed"></button>`
@@ -94,52 +117,64 @@ export class TerminalWidget {
                 ${statusMarkup}
                 <div class="terminal-widget__windows" role="group" aria-label="tmux"></div>
                 <div class="terminal-widget__actions">
-                    <div class="terminal-widget__quick-keys" role="group" aria-label="${escapeHTML(this.translate('terminal.keys'))}">
-                        ${this.renderQuickKeys()}
-                    </div>
-                    ${hasCommands ? `<button class="terminal-widget__button" type="button" data-terminal="commands" aria-expanded="false">${escapeHTML(this.translate('terminal.commands'))}</button>` : ''}
-                    <button class="terminal-widget__button" type="button" data-terminal="search" aria-expanded="false" title="${escapeHTML(this.translate('terminal.search'))}">${escapeHTML(this.translate('terminal.search'))}</button>
-                    ${showFullscreen ? `<button class="terminal-widget__button" type="button" data-terminal="fullscreen" aria-pressed="false" title="${escapeHTML(this.translate('terminal.fullscreen'))}">${escapeHTML(this.translate('terminal.fullscreen'))}</button>` : ''}
-                    <button class="terminal-widget__button terminal-widget__button--primary" type="button" data-terminal="open">${escapeHTML(this.translate('terminal.open'))}</button>
+                    <button class="terminal-widget__button terminal-widget__keyboard-toggle" type="button" data-terminal="toggle-keys" aria-expanded="${this.keysOpen}" aria-label="${keys}" title="${keys}">${this.options?.toolbarHost?.keypadIcon ?? keys}</button>
                     <details class="terminal-widget__more">
                         <summary class="terminal-widget__button" aria-label="${escapeHTML(this.translate('terminal.more'))}">⋯</summary>
                         <div class="terminal-widget__menu">
+                          <div class="terminal-widget__menu-controls">
+                            <button class="terminal-widget__menu-item terminal-widget__icon-item" type="button" data-terminal="search" aria-expanded="false">${this.options?.toolbarHost?.searchIcon ?? ''}${search}</button>
+                            <button class="terminal-widget__menu-item terminal-widget__icon-item terminal-widget__reconnect" type="button" data-terminal="open" data-connected="false">${this.options?.toolbarHost?.reconnectIcon ?? '↻'}${reconnect}</button>
+                            ${this.renderConnectionInfo()}
+                            <button class="terminal-widget__menu-item" type="button" data-terminal="tmux-history" hidden>${escapeHTML(this.translate('terminal.tmuxHistory'))}</button>
+                            <button class="terminal-widget__menu-item" type="button" data-terminal="tmux-live" hidden>${escapeHTML(this.translate('terminal.tmuxLive'))}</button>
+                            ${showFullscreen ? `<button class="terminal-widget__menu-item" type="button" data-terminal="fullscreen" aria-pressed="false">${escapeHTML(this.translate('terminal.fullscreen'))}</button>` : ''}
                             <div class="terminal-widget__zoom">
                                 <button class="terminal-widget__button" type="button" data-terminal="zoom-out" aria-label="${escapeHTML(this.translate('terminal.zoomOut'))}">A-</button>
                                 <span class="terminal-widget__font-size">${this.fontSize}px</span>
                                 <button class="terminal-widget__button" type="button" data-terminal="zoom-in" aria-label="${escapeHTML(this.translate('terminal.zoomIn'))}">A+</button>
                             </div>
                             <button class="terminal-widget__menu-item" type="button" data-terminal="paste" disabled>${escapeHTML(this.translate('terminal.paste'))}</button>
-                            <button class="terminal-widget__menu-item" type="button" data-terminal="toggle-keys" aria-expanded="${coarse}">${escapeHTML(this.translate('terminal.keysShort'))}</button>
-                            <button class="terminal-widget__menu-item" type="button" data-terminal="toggle-composer" aria-expanded="${coarse}">${escapeHTML(this.translate('terminal.composer'))}</button>
+                            <button class="terminal-widget__menu-item" type="button" data-terminal="toggle-composer" aria-expanded="${this.composerOpen}">${escapeHTML(this.translate('terminal.composer'))}</button>
                             <button class="terminal-widget__menu-item" type="button" data-terminal="clear">${escapeHTML(this.translate('terminal.clear'))}</button>
                             <button class="terminal-widget__menu-item" type="button" data-terminal="close" disabled hidden>${escapeHTML(this.translate('terminal.close'))}</button>
+                          </div>
                         </div>
                     </details>
                 </div>
             </div>
+            <div class="terminal-widget__status-message" hidden aria-hidden="true"></div>
             <div class="terminal-widget__search" hidden></div>
-            <div class="terminal-widget__commands" hidden></div>
             <div class="terminal-widget__screen"></div>
             ${this.renderKeys()}
-            <div class="terminal-widget__composer" data-collapsed="${!coarse}"></div></div>`;
+            <div class="terminal-widget__composer" data-collapsed="${!this.composerOpen}"></div></div>`;
         this.toolbarEl = this.container.querySelector<HTMLElement>('.terminal-widget__toolbar')!;
         this.statusEl = this.container.querySelector<HTMLElement>('.terminal-widget__status')!;
         this.windowsEl = this.container.querySelector<HTMLElement>('.terminal-widget__windows')!;
         this.actionsEl = this.container.querySelector<HTMLElement>('.terminal-widget__actions')!;
+        this.menuEl = this.actionsEl.querySelector<HTMLDetailsElement>('.terminal-widget__more')!;
+        this.menuControls = this.menuEl.querySelector<HTMLElement>('.terminal-widget__menu-controls')!;
         if (interactive) this.statusEl.onclick = () => this.options?.onSessionClick?.();
         this.actionsEl.onclick = event => { event.stopPropagation(); this.handleClick(event); };
+        this.menuControls.onclick = this.actionsEl.onclick;
         this.syncToolbarMount();
-        if (hasCommands) this.panel = new CommandPanel(this.container.querySelector('.terminal-widget__commands')!, this.storage!, this.translate, this.newId!, (value, execute) => this.insertCommand(value, execute), error => this.showError(error));
+        if (hasCommands) this.panel = new CommandPanel(this.menuControls, this.container, this.storage!, this.translate,
+            this.newId!, value => void this.runSavedCommand(value));
         this.input = new TerminalInput(this.container.querySelector('.terminal-widget__composer')!, this.translate,
             (value, remember) => this.submitInput(value, remember), () => this.recallInputs(), error => this.showError(error));
         this.search = new TerminalSearch(this.container.querySelector('.terminal-widget__search')!, () => this.terminal, this.translate, () => {
-            this.actionsEl?.querySelector('[data-terminal="search"]')?.setAttribute('aria-expanded', 'false');
+            this.menuControls?.querySelector('[data-terminal="search"]')?.setAttribute('aria-expanded', 'false');
             this.resize();
-            this.terminal?.focus();
+            this.focusForDesktop();
         });
+        this.copyOutput = new TerminalCopyOutput(this.container, this.translate, this.newId);
+        this.bindKeyboardButton();
         const screen = this.container.querySelector<HTMLElement>('.terminal-widget__screen')!;
         this.releaseContextMenu = bindContextCopyPaste(screen, () => this.terminal, () => void this.pasteFromClipboard());
+        this.releaseTouchScroll = bindTmuxTouchScroll(screen, () => this.active && this.session?.tmux ? this.terminal : undefined,
+            step => this.tmuxTabs?.switchWindow(step), lines => {
+                this.tmuxHistory?.scroll(lines);
+                return !!this.tmuxHistory;
+            });
         screen.addEventListener('wheel', this.handleWheel, {passive: false});
         this.container.addEventListener('keydown', this.handleKeydown);
         document.addEventListener('visibilitychange', this.updateVisibility);
@@ -149,26 +184,83 @@ export class TerminalWidget {
         else { this.status(this.translate('terminal.unavailable'), 'error'); this.buttons(false); }
     }
 
+    private bindKeyboardButton(): void {
+        const button = this.container.querySelector<HTMLButtonElement>('[data-terminal="keyboard"]')!;
+        button.onpointerdown = event => {if (this.focusedInput()) event.preventDefault();};
+        this.container.addEventListener('focusin', this.updateKeyboardButton);
+        this.container.addEventListener('focusout', this.handleInputBlur);
+    }
+
+    private focusedInput(): HTMLTextAreaElement | undefined {
+        return [this.terminal?.textarea, this.input?.field].find(input => input === document.activeElement);
+    }
+
+    private readonly updateKeyboardButton = (): void => {
+        const button = this.container.querySelector<HTMLButtonElement>('[data-terminal="keyboard"]');
+        if (!button) return;
+        const focused = !!this.focusedInput();
+        const label = this.translate(focused ? 'terminal.hideKeyboard' : 'terminal.showKeyboard');
+        if (!this.options?.toolbarHost?.keyboardIcon) button.textContent = label;
+        button.setAttribute('aria-label', label);
+        button.title = label;
+        button.dataset.keyboardOpen = String(focused);
+    };
+
+    private readonly handleInputBlur = (): void => {queueMicrotask(this.updateKeyboardButton);};
+
+    private toggleKeyboard(): void {
+        const input = this.focusedInput();
+        if (input) input.blur();
+        else this.terminal?.focus();
+        this.updateKeyboardButton();
+    }
+
+    private focusForDesktop(): void {
+        if (!window.matchMedia?.('(pointer: coarse)').matches) this.terminal?.focus();
+    }
+
+    private renderConnectionInfo(): string {
+        const label = escapeHTML(this.translate('terminal.connectionInfo'));
+        return `<details class="terminal-widget__info">
+            <summary class="terminal-widget__menu-item">${this.options?.toolbarHost?.infoIcon ?? 'ⓘ'}${label}</summary>
+            <div class="terminal-widget__info-content" aria-live="polite">
+                <div class="terminal-widget__info-state"></div><div class="terminal-widget__info-error" hidden></div>
+            </div>
+        </details>`;
+    }
+
     private syncToolbarMount(): void {
-        if (!this.toolbarEl || !this.statusEl || !this.windowsEl || !this.actionsEl) return;
+        if (!this.toolbarEl || !this.statusEl || !this.windowsEl || !this.actionsEl || !this.menuEl || !this.menuControls) return;
         const host = this.options?.toolbarHost;
         if (host && this.visible && !this.fullscreen && !this.closed) {
             host.statusSlot.replaceChildren(this.statusEl, this.windowsEl);
             host.actionsSlot.replaceChildren(this.actionsEl);
+            if (host.menuSlot) {
+                host.menuSlot.replaceChildren(this.menuControls);
+                this.menuEl.hidden = true;
+            }
             this.toolbarEl.hidden = true;
             return;
         }
         if (this.statusEl.parentElement !== this.toolbarEl) this.toolbarEl.append(this.statusEl);
         if (this.windowsEl.parentElement !== this.toolbarEl) this.toolbarEl.append(this.windowsEl);
         if (this.actionsEl.parentElement !== this.toolbarEl) this.toolbarEl.append(this.actionsEl);
+        this.menuEl.querySelector('.terminal-widget__menu')?.append(this.menuControls);
+        this.menuEl.hidden = false;
         this.toolbarEl.hidden = Boolean(host && !this.fullscreen);
+    }
+
+    private controlRoots(): HTMLElement[] {
+        return [this.container, this.actionsEl, this.menuControls].filter((root, index, all): root is HTMLElement =>
+            !!root && !all.slice(0, index).some(parent => parent?.contains(root)));
     }
 
     private bindVisualViewport(): void {
         const viewport = typeof window !== 'undefined' ? window.visualViewport : null;
         if (!viewport) return;
         const update = () => {
-            const inset = Math.max(0, Math.round(window.innerHeight - viewport.height - viewport.offsetTop));
+            const inset = this.options?.toolbarHost?.hostResizesViewport ? 0
+                : Math.max(0, Math.round(window.innerHeight - viewport.height - viewport.offsetTop));
             this.container.querySelector<HTMLElement>('.terminal-widget')?.style.setProperty('--terminal-kb-inset', `${inset}px`);
             this.resize();
         };
@@ -194,26 +286,33 @@ export class TerminalWidget {
 
     private handleClick(event: MouseEvent): void {
         const target = event.target as HTMLElement;
-        const details = this.actionsEl?.querySelector<HTMLDetailsElement>('.terminal-widget__more');
+        const details = this.menuControls?.closest('details');
         if (details?.open && !target.closest('.terminal-widget__more')) details.open = false;
-        const action = target.closest<HTMLElement>('[data-terminal]')?.dataset.terminal;
+        const button = target.closest<HTMLElement>('[data-terminal]');
+        const action = button?.dataset.terminal;
         if (!action) return;
         if (details?.open && action !== 'zoom-in' && action !== 'zoom-out') details.open = false;
-        if (action === 'commands') void this.toggleCommands();
-        else if (action === 'open') void this.open();
+        if (action === 'open') void this.open(true);
         else if (action === 'clear') this.terminal?.clear();
-        else if (action === 'interrupt') this.enqueueInput('\x03');
+        else if (action === 'interrupt') {
+            this.resetModifiers(); this.enqueueInput('\x03'); this.focusForDesktop();
+        }
         else if (action === 'close') void this.closeSession().catch(error => this.fail(error));
         else if (action === 'search') this.toggleSearch();
+        else if (action === 'tmux-history') this.tmuxHistory?.scroll(-Math.max(1, Math.min(64, (this.terminal?.rows ?? 20) - 1)));
+        else if (action === 'tmux-live') this.tmuxHistory?.scroll(0);
         else if (action === 'fullscreen') this.toggleFullscreen();
         else if (action === 'zoom-in') this.adjustFontSize(1);
         else if (action === 'zoom-out') this.adjustFontSize(-1);
         else if (action === 'paste') void this.pasteFromClipboard();
+        else if (action === 'keyboard') this.toggleKeyboard();
+        else if (action === 'copy' && this.terminal && button) this.copyOutput?.open(this.terminal, button, this.capturePane);
+        else if (action === 'jump-bottom') {this.tmuxHistory?.scroll(0); this.terminal?.scrollToBottom?.();}
         else if (action === 'toggle-keys') this.toggleDrawer('keys');
         else if (action === 'toggle-composer') this.toggleDrawer('composer');
         else if (action === 'ctrl' || action === 'alt') {
-            this[action] = !this[action]; this.updateModifiers(); this.terminal?.focus();
-        } else if (action === 'escape' || action === 'tab') this.sendKey(action === 'escape' ? '\x1b' : '\t');
+            this[action] = !this[action]; this.updateModifiers(); this.focusForDesktop();
+        } else if (Object.hasOwn(keyCodes, action)) this.sendKey(keyCodes[action]!);
         else if (Object.hasOwn(arrows, action)) this.sendArrow(arrows[action]!);
     }
 
@@ -221,21 +320,21 @@ export class TerminalWidget {
         if (!this.search) return;
         if (forceOpen) this.search.open();
         else this.search.toggle();
-        this.actionsEl?.querySelector('[data-terminal="search"]')?.setAttribute('aria-expanded', String(this.search.isOpen()));
+        this.menuControls?.querySelector('[data-terminal="search"]')?.setAttribute('aria-expanded', String(this.search.isOpen()));
         this.resize();
     }
 
     private toggleFullscreen(): void {
         this.fullscreen = !this.fullscreen;
         this.container.querySelector('.terminal-widget')?.classList.toggle('terminal-widget--fullscreen', this.fullscreen);
-        const btn = this.actionsEl?.querySelector<HTMLElement>('[data-terminal="fullscreen"]');
+        const btn = this.menuControls?.querySelector<HTMLElement>('[data-terminal="fullscreen"]');
         if (btn) {
             btn.setAttribute('aria-pressed', String(this.fullscreen));
             btn.textContent = this.translate(this.fullscreen ? 'terminal.exitFullscreen' : 'terminal.fullscreen');
         }
         this.syncToolbarMount();
         this.resize();
-        this.terminal?.focus();
+        this.focusForDesktop();
     }
 
     private adjustFontSize(delta: number): void {
@@ -243,24 +342,9 @@ export class TerminalWidget {
         if (next === this.fontSize) return;
         this.fontSize = next;
         writeStoredValue(FONT_SIZE_KEY, String(next));
-        const label = this.actionsEl?.querySelector('.terminal-widget__font-size');
+        const label = this.menuControls?.querySelector('.terminal-widget__font-size');
         if (label) label.textContent = `${next}px`;
         if (this.terminal?.options) this.terminal.options.fontSize = next;
-        this.resize();
-    }
-
-    private async toggleCommands(): Promise<void> {
-        const panelEl = this.container.querySelector<HTMLElement>('.terminal-widget__commands');
-        const btn = this.actionsEl?.querySelector<HTMLElement>('[data-terminal="commands"]');
-        if (!panelEl || !this.panel) return;
-        if (!panelEl.hidden) {
-            panelEl.hidden = true;
-            btn?.setAttribute('aria-expanded', 'false');
-            this.resize();
-            return;
-        }
-        await this.panel.show('commands');
-        btn?.setAttribute('aria-expanded', String(!panelEl.hidden));
         this.resize();
     }
 
@@ -268,13 +352,15 @@ export class TerminalWidget {
         if (kind === 'keys') {
             this.keysOpen = !this.keysOpen;
             this.container.querySelector<HTMLElement>('.terminal-widget__keys')?.setAttribute('data-collapsed', String(!this.keysOpen));
-            this.actionsEl?.querySelector<HTMLElement>('[data-terminal="toggle-keys"]')?.setAttribute('aria-expanded', String(this.keysOpen));
+            for (const root of this.controlRoots()) {
+                root.querySelectorAll('[data-terminal="toggle-keys"]').forEach(button => button.setAttribute('aria-expanded', String(this.keysOpen)));
+            }
         } else {
             this.composerOpen = !this.composerOpen;
             this.container.querySelector<HTMLElement>('.terminal-widget__composer')?.setAttribute('data-collapsed', String(!this.composerOpen));
-            this.actionsEl?.querySelector<HTMLElement>('[data-terminal="toggle-composer"]')?.setAttribute('aria-expanded', String(this.composerOpen));
+            this.menuControls?.querySelector('[data-terminal="toggle-composer"]')?.setAttribute('aria-expanded', String(this.composerOpen));
             if (this.composerOpen) this.input?.field.focus();
-            else this.terminal?.focus();
+            else this.focusForDesktop();
         }
         this.resize();
     }
@@ -289,6 +375,7 @@ export class TerminalWidget {
         this.tmuxTabs?.setVisible(visible && this.active);
         clearTimeout(this.timer);
         if (visible) { this.resize(); void this.poll(); }
+        else {this.copyOutput?.hide(); this.panel?.hide(); void this.tmuxHistory?.clearPending();}
     };
     private isVisible(): boolean {
         return this.visible && !document.hidden && !this.closed && !this.container.closest('[hidden]');
@@ -304,29 +391,25 @@ export class TerminalWidget {
         if (!text) return;
         this.resetModifiers();
         this.terminal.paste(text);
-        this.terminal.focus();
-    }
-
-    private renderQuickKeys(): string {
-        const keyBtn = (key: string, label: string, pressed = false) =>
-            `<button class="terminal-widget__button terminal-widget__quick-key" type="button" data-terminal="${key}" disabled aria-label="${escapeHTML(this.translate('terminal.key.' + key))}" title="${escapeHTML(this.translate('terminal.key.' + key))}" ${pressed ? 'aria-pressed="false"' : ''}>${label}</button>`;
-        return `${keyBtn('up', '↑')}${keyBtn('down', '↓')}${keyBtn('left', '←')}${keyBtn('right', '→')}` +
-            `${keyBtn('tab', 'Tab')}${keyBtn('escape', 'Esc')}${keyBtn('ctrl', 'Ctrl', true)}` +
-            `<button class="terminal-widget__button terminal-widget__quick-key" type="button" data-terminal="interrupt" disabled title="${escapeHTML(this.translate('terminal.interrupt'))}">Ctrl+C</button>`;
+        this.focusForDesktop();
     }
 
     private renderKeys(): string {
-        const button = (key: string, label: string, pressed = false) =>
-            `<button class="terminal-widget__button" type="button" data-terminal="${key}" disabled aria-label="${escapeHTML(this.translate('terminal.key.' + key))}" ${pressed ? 'aria-pressed="false"' : ''}>${label}</button>`;
-        const paste = `<button class="terminal-widget__button" type="button" data-terminal="paste" disabled>${escapeHTML(this.translate('terminal.paste'))}</button>`;
+        const button = ([key, glyph]: typeof keyGrid[number]) => {
+            const translation = key === 'copy' ? 'terminal.copyOutput' : key === 'keyboard' ? 'terminal.showKeyboard'
+                : key === 'jump-bottom' ? 'terminal.jumpBottom'
+                : key === 'paste' || key === 'interrupt' ? 'terminal.' + key : 'terminal.key.' + key;
+            const label = escapeHTML(this.translate(translation));
+            const pressed = key === 'alt' || key === 'ctrl' ? 'aria-pressed="false"' : '';
+            const icon = key === 'keyboard' ? this.options?.toolbarHost?.keyboardIcon : key === 'copy' ? this.options?.toolbarHost?.copyIcon : undefined;
+            return `<button class="terminal-widget__button" type="button" data-terminal="${key}" disabled aria-label="${label}" title="${label}" ${pressed}>${icon || glyph || label}</button>`;
+        };
         return `<div class="terminal-widget__keys" role="group" aria-label="${escapeHTML(this.translate('terminal.keys'))}" data-collapsed="${!this.keysOpen}">
-            ${paste}${button('ctrl', 'Ctrl', true)}${button('alt', 'Alt', true)}${button('escape', 'Esc')}${button('tab', 'Tab')}
-            ${Object.entries(arrowLabels).map(([key, label]) => button(key, label)).join('')}</div>`;
+            ${keyGrid.map(button).join('')}</div>`;
     }
     private updateModifiers(): void {
-        const roots = this.actionsEl && !this.container.contains(this.actionsEl) ? [this.container, this.actionsEl] : [this.container];
         for (const key of ['ctrl', 'alt'] as const) {
-            for (const root of roots) {
+            for (const root of this.controlRoots()) {
                 for (const button of root.querySelectorAll(`[data-terminal="${key}"]`)) {
                     button.setAttribute('aria-pressed', String(this[key]));
                 }
@@ -338,7 +421,7 @@ export class TerminalWidget {
         this.updateModifiers();
     }
     private sendKey(data: string): void {
-        this.enqueueInput(this.keyInput(data)); this.terminal?.focus();
+        this.enqueueInput(this.keyInput(data)); this.focusForDesktop();
     }
     private keyInput(data: string): string {
         const {ctrl, alt} = this;
@@ -355,40 +438,72 @@ export class TerminalWidget {
         const prefix = modifier > 1 ? `\x1b[1;${modifier}` : this.terminal?.modes?.applicationCursorKeysMode ? '\x1bO' : '\x1b[';
         this.sendKey(prefix + key);
     }
-    private async open(): Promise<void> {
-        if (!this.service || this.closed || this.opening || this.active) return;
-        this.opening = true; this.buttons(false); this.status(this.translate('terminal.connecting'), 'connecting');
+    private async open(reconnect = false): Promise<void> {
+        if (!this.service || this.closed || this.opening || (!reconnect && this.active)) return;
+        this.opening = true; this.active = false; this.buttons(false);
+        this.status(this.translate('terminal.connecting'), 'connecting');
+        const operation = reconnect ? 'terminal.reconnect' : 'terminal.open';
+        const operationId = this.newId?.(), started = performance.now();
+        let stage = 'release';
         try {
             await this.closeSession();
+            stage = 'load';
             const [{Terminal}, {FitAddon}] = await Promise.all([import('@xterm/xterm'), import('@xterm/addon-fit')]);
             if (this.closed) return;
+            stage = 'connect';
             const session = await this.service.openTerminal();
             if (this.closed) { await session.dispose(); return; }
-            this.session = session; this.cursor = 0;
-            this.terminal?.dispose();
-            this.terminal = new Terminal({
-                cursorBlink: true, scrollback: 3000, fontSize: this.fontSize, lineHeight: 1.2, allowProposedApi: false,
-                theme: {background: '#0d1117', foreground: '#e6edf3', cursor: '#58a6ff', selectionBackground: '#264f78'},
-            });
-            this.fit = new FitAddon(); this.terminal.loadAddon(this.fit);
-            this.terminal.open(this.container.querySelector<HTMLElement>('.terminal-widget__screen')!);
-            registerWebLinks(this.terminal);
-            attachSmartCopyPasteKeys(this.terminal, () => void this.pasteFromClipboard());
-            this.active = true;
-            this.terminal.onData(data => this.enqueueInput(this.ctrl || this.alt ? this.keyInput(data) : data));
-            this.observer = new ResizeObserver(this.updateVisibility);
-            this.observer.observe(this.container.querySelector('.terminal-widget__screen')!);
-            if (session.tmux && this.windowsEl) this.tmuxTabs = new TmuxTabs(this.windowsEl, session.tmux, error => this.showError(error), () => this.terminal?.focus());
-            this.status(this.translate('terminal.connected'), 'connected');
-            this.buttons(true); this.updateVisibility();
-            if (this.isVisible()) {
-                this.terminal.focus();
-                if (typeof requestAnimationFrame === 'function') {
-                    requestAnimationFrame(() => { if (!this.closed && this.isVisible()) { this.resize(); this.terminal?.focus(); } });
-                }
-            }
-        } catch (error) { this.fail(error); }
+            stage = 'mount'; this.mountSession(session, Terminal, FitAddon);
+            console.debug(operation, {operationId, stage, result: 'success', durationMs: Math.round(performance.now() - started)});
+        } catch (error) {
+            const code = (error as {code?: unknown})?.code;
+            console.warn(operation, {operationId, stage, result: 'failure', durationMs: Math.round(performance.now() - started),
+                code: typeof code === 'string' && /^[A-Z][A-Z0-9_]{0,79}$/.test(code) ? code : 'TERMINAL_' + stage.toUpperCase() + '_FAILED'});
+            this.fail(error);
+        }
         finally { this.opening = false; this.buttons(this.active); }
+    }
+    private mountSession(session: TerminalSession, TerminalConstructor: typeof Terminal, FitConstructor: typeof FitAddon): void {
+        this.session = session; this.cursor = 0;
+        this.terminal?.dispose();
+        const terminal = this.terminal = new TerminalConstructor({
+            cursorBlink: true, scrollback: 3000, fontSize: this.fontSize, lineHeight: 1.2, allowProposedApi: false,
+            theme: {background: '#0d1117', foreground: '#e6edf3', cursor: '#58a6ff', selectionBackground: '#264f78'},
+        });
+        const screen = this.container.querySelector<HTMLElement>('.terminal-widget__screen')!;
+        this.fit = new FitConstructor(); terminal.loadAddon(this.fit); terminal.open(screen);
+        terminal.textarea?.setAttribute('autocomplete', 'off');
+        registerWebLinks(terminal);
+        attachSmartCopyPasteKeys(terminal, () => void this.pasteFromClipboard());
+        this.active = true;
+        this.capturePane = this.paneCopySource(session);
+        terminal.onData(data => this.enqueueInput(this.ctrl || this.alt ? this.keyInput(data) : data));
+        this.observer = new ResizeObserver(this.updateVisibility); this.observer.observe(screen);
+        screen.classList.toggle('terminal-widget__screen--tmux', !!session.tmux);
+        const tmux = session.tmux;
+        if (tmux?.scrollHistory) this.tmuxHistory = new TmuxHistory(lines => tmux.scrollHistory!(lines), error => this.showError(error));
+        if (session.tmux && this.windowsEl) this.tmuxTabs = new TmuxTabs(this.windowsEl, session.tmux,
+            this.translate('terminal.tmuxWindows'), error => this.showError(error), () => this.focusForDesktop(),
+            async () => {await this.tmuxHistory?.clearPending();});
+        this.status(this.translate('terminal.connected'), 'connected');
+        this.buttons(true); this.updateVisibility();
+        if (!this.isVisible()) return;
+        this.focusForDesktop();
+        if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => {
+            if (this.session === session && this.isVisible()) { this.resize(); this.focusForDesktop(); }
+        });
+    }
+    private paneCopySource(session: TerminalSession): (() => Promise<TmuxPaneSnapshot>) | undefined {
+        const tmux = session.tmux;
+        if (!tmux) return;
+        return async () => {
+            if (!tmux.capturePane) throw new Error(this.translate('terminal.copyPaneUnavailable'));
+            const selected = await this.tmuxTabs?.waitForSelection();
+            if (selected === false) throw new Error(this.translate('terminal.copyPaneFailed'));
+            await this.tmuxHistory?.settle();
+            if (this.session !== session || !this.active) throw new Error(this.translate('terminal.inputDisconnected'));
+            return tmux.capturePane();
+        };
     }
     private resize(): void {
         if (!this.isVisible() || !this.active || !this.session || !this.terminal) return;
@@ -401,28 +516,31 @@ export class TerminalWidget {
         void session.resizeTerminal(cols, rows).catch(error => { if (this.session === session && this.active) this.fail(error); });
     }
     private async submitInput(value: string, remember: boolean): Promise<void> {
-        if (/[\x00-\x08\x0b-\x1f\x7f]/.test(value)) throw new Error(this.translate('terminal.inputInvalid'));
+        if (/[\x00-\x08\x0b-\x1f\x7f]/.test(value)) throw this.inputError('terminal.inputInvalid', 'TERMINAL_INPUT_INVALID');
         const session = this.session;
-        if (!session || !this.active) throw new Error(this.translate('terminal.inputDisconnected'));
+        if (!session || !this.active) throw this.inputError('terminal.inputDisconnected', 'TERMINAL_INPUT_DISCONNECTED');
         const bracketed = this.terminal?.modes.bracketedPasteMode;
-        if (!bracketed && /[\n\t]/.test(value)) throw new Error(this.translate('terminal.multilineUnavailable'));
+        if (!bracketed && /[\n\t]/.test(value)) throw this.inputError('terminal.multilineUnavailable', 'TERMINAL_MULTILINE_UNAVAILABLE');
         const data = bracketed ? '\x1b[200~' + value + '\x1b[201~\r' : value + '\r';
-        if (new TextEncoder().encode(data).length > 16384) throw new Error(this.translate('terminal.inputInvalid'));
+        if (new TextEncoder().encode(data).length > 16384) throw this.inputError('terminal.inputInvalid', 'TERMINAL_INPUT_INVALID');
         clearTimeout(this.inputTimer);
         this.flushInput();
         const sending = this.inputTail.then(() => {
-            if (this.session !== session || !this.active) throw new Error(this.translate('terminal.inputDisconnected'));
+            if (this.session !== session || !this.active) throw this.inputError('terminal.inputDisconnected', 'TERMINAL_INPUT_DISCONNECTED');
             return session.sendInput(data);
         });
-        this.inputTail = sending.catch(error => { if (this.session === session) this.fail(error); });
+        this.inputTail = sending.catch(error => { if (this.session === session && this.active) this.fail(error); });
         await sending;
         if (!remember) return;
         this.recent = [value, ...this.recent.filter(input => input !== value)].slice(0, 30);
         try { await session.inputHistory?.saveInput(value); }
         catch (error) { if (this.session === session) this.showError(error); }
     }
+    private inputError(key: string, code: string): Error {
+        return Object.assign(new Error(this.translate(key)), {code});
+    }
     private async recallInputs(): Promise<string[]> {
-        const results = await Promise.allSettled([this.session?.inputHistory?.listInputs(), this.storage?.listHistory()]);
+        const results = await Promise.allSettled([this.session?.inputHistory?.listInputs(), this.storage?.listHistory?.()]);
         for (const result of results) {
             if (result.status === 'rejected') this.showError(result.reason);
         }
@@ -446,7 +564,7 @@ export class TerminalWidget {
                 if (end < data.length && /[\uD800-\uDBFF]/.test(data[end - 1]!)) end--;
                 await session.sendInput(data.slice(start, end)); start = end;
             }
-        }).catch(error => this.fail(error));
+        }).catch(error => { if (this.session === session && this.active) this.fail(error); });
     }
     private async poll(): Promise<void> {
         const session = this.session;
@@ -456,7 +574,10 @@ export class TerminalWidget {
             const page = await session.readOutput(this.cursor);
             if (this.session !== session || !this.active || this.closed) return;
             this.cursor = page.cursor;
-            if (page.truncated) { this.terminal?.reset(); this.status(this.translate('terminal.truncated'), 'error'); }
+            if (page.truncated) {
+                this.terminal?.reset();
+                this.updateConnectionInfo(this.translate('terminal.truncated'), true);
+            }
             if (page.output && this.terminal) await new Promise<void>(resolve => this.terminal!.write(page.output, resolve));
             if (this.session !== session || !this.active || this.closed) return;
             if (page.exited) {
@@ -464,15 +585,23 @@ export class TerminalWidget {
                 this.status(`${this.translate('terminal.exited')}: ${page.exitCode ?? '—'}`, 'closed'); return;
             }
             if (this.isVisible()) this.timer = setTimeout(() => void this.poll(), page.output.length >= 32768 ? 0 : 150);
-        } catch (error) { if (this.session === session && !this.closed) this.fail(error); }
+        } catch (error) { if (this.session === session && this.active && !this.closed) this.fail(error); }
         finally { if (this.reading === session) this.reading = undefined; }
     }
-    private insertCommand(command: string, execute: boolean): void {
-        if (!this.active || !this.terminal) { this.showError(new Error(this.translate('terminal.commandNeedsSession'))); return; }
-        if (/[\x00-\x08\x0b-\x1f\x7f]/.test(command)) { this.showError(new Error(this.translate('terminal.commandInvalidCharacters'))); return; }
-        if (!this.terminal.modes.bracketedPasteMode) { this.showError(new Error(this.translate('terminal.pasteUnavailable'))); return; }
-        this.resetModifiers();
-        this.terminal.paste(command); if (execute) this.enqueueInput('\r'); this.terminal.focus();
+    private async runSavedCommand(command: string): Promise<void> {
+        const session = this.session, operationId = this.newId?.(), started = performance.now();
+        const fields = {operationId, stage: 'submit'};
+        try {
+            this.resetModifiers();
+            await this.submitInput(command, false);
+            if (this.session === session && this.isVisible()) this.focusForDesktop();
+            console.debug('terminal.saved-command', {...fields, result: 'success', durationMs: Math.round(performance.now() - started)});
+        } catch (error) {
+            const code = (error as {code?: unknown})?.code;
+            console.warn('terminal.saved-command', {...fields, result: 'failure', durationMs: Math.round(performance.now() - started),
+                code: typeof code === 'string' && /^[A-Z][A-Z0-9_]{0,79}$/.test(code) ? code : 'TERMINAL_COMMAND_SEND_FAILED'});
+            if (!this.closed && this.session === session) this.showError(error);
+        }
     }
     private showError(error: unknown): void { this.status(`${this.translate('terminal.failed')}: ${error instanceof Error ? error.message : String(error)}`, 'error'); }
     private fail(error: unknown): void {
@@ -488,44 +617,71 @@ export class TerminalWidget {
         status.textContent = label;
         status.title = message;
         status.dataset.state = state;
+        this.updateConnectionInfo(message, state === 'error');
+        const notice = this.container.querySelector<HTMLElement>('.terminal-widget__status-message');
+        if (notice) {
+            notice.hidden = state !== 'error';
+            notice.textContent = state === 'error' ? message : '';
+        }
+    }
+    private updateConnectionInfo(message: string, failed: boolean): void {
+        const state = this.menuControls?.querySelector<HTMLElement>('.terminal-widget__info-state');
+        const error = this.menuControls?.querySelector<HTMLElement>('.terminal-widget__info-error');
+        if (state) state.textContent = failed
+            ? this.translate(this.active ? 'terminal.connectionActive' : 'terminal.connectionInactive') : message;
+        if (error) { error.hidden = !failed; error.textContent = failed ? message : ''; }
     }
     private buttons(active: boolean): void {
         this.input?.setActive(active);
+        this.panel?.setActive(active);
+        if (!active) this.container.querySelector('.terminal-widget__screen')?.classList.remove('terminal-widget__screen--tmux');
         if (!active) this.resetModifiers();
-        const roots = this.actionsEl && !this.container.contains(this.actionsEl) ? [this.container, this.actionsEl] : [this.container];
-        for (const root of roots) {
+        for (const root of this.controlRoots()) {
             for (const button of root.querySelectorAll<HTMLButtonElement>('[data-terminal]')) {
                 const action = button.dataset.terminal;
-                if (action === 'open') button.hidden = active;
+                if (action === 'open') button.dataset.connected = String(active);
                 if (action === 'close') button.hidden = !active;
-                button.disabled = action === 'open' ? !this.service || active || this.opening :
+                if (action === 'tmux-history' || action === 'tmux-live') button.hidden = !active || !this.tmuxHistory;
+                button.disabled = action === 'open' ? !this.service || this.opening || this.closed :
                     action === 'clear' || action === 'toggle-keys' || action === 'toggle-composer' ||
                     action === 'search' || action === 'fullscreen' || action === 'zoom-in' || action === 'zoom-out' ? false :
-                    action === 'commands' || action === 'history' ? !this.panel :
+                    action === 'copy' || action === 'jump-bottom' ? !this.terminal :
                     action === 'close' ? !this.session : !active;
             }
         }
     }
-    private async closeSession(): Promise<void> {
+    private closeSession(): Promise<void> {
+        return this.closing ??= this.releaseSession().finally(() => { this.closing = undefined; });
+    }
+    private async releaseSession(): Promise<void> {
         this.active = false; clearTimeout(this.timer); clearTimeout(this.inputTimer);
+        this.copyOutput?.hide();
+        this.tmuxHistory?.destroy(); this.tmuxHistory = undefined;
         this.tmuxTabs?.setVisible(false); this.tmuxTabs = undefined;
         this.windowsEl?.replaceChildren();
         this.resetModifiers();
         this.pendingInput = ''; this.inputTimer = undefined; this.observer?.disconnect();
-        const session = this.session; this.session = undefined;
+        const session = this.session;
         await this.inputTail;
         await session?.dispose();
-        if (!this.closed) { this.status(this.translate('terminal.closed'), 'closed'); this.buttons(false); }
+        this.session = undefined;
+        if (!this.closed && !this.opening) { this.status(this.translate('terminal.closed'), 'closed'); this.buttons(false); }
     }
     async destroy(): Promise<void> {
         this.closed = true; this.container.onclick = null;
         if (this.actionsEl) this.actionsEl.onclick = null;
+        if (this.menuControls) this.menuControls.onclick = null;
         if (this.statusEl) this.statusEl.onclick = null;
         this.syncToolbarMount();
         this.container.removeEventListener('keydown', this.handleKeydown);
+        this.container.removeEventListener('focusin', this.updateKeyboardButton);
+        this.container.removeEventListener('focusout', this.handleInputBlur);
         this.container.querySelector<HTMLElement>('.terminal-widget__screen')?.removeEventListener('wheel', this.handleWheel);
         this.releaseContextMenu?.();
+        this.releaseTouchScroll?.();
         this.releaseViewport?.();
+        this.copyOutput?.destroy();
+        this.panel?.destroy();
         document.removeEventListener('visibilitychange', this.updateVisibility);
         try { await this.closeSession(); }
         finally { this.terminal?.dispose(); }

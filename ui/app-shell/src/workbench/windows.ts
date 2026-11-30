@@ -1,6 +1,7 @@
 import type {WindowTimeField} from './window-times';
 import {createModuleLogger, randomUUID} from '@nestos/common';
 import type {PinnedWindow, PinnedWindowChange, WindowTimes} from '@nestos/app-contracts/services';
+import type {WindowMaximizationState} from './window-maximization';
 
 const log = createModuleLogger('workbench-windows');
 /** Application-owned window metadata; editor instances remain in their workspace. */
@@ -22,6 +23,8 @@ interface WindowSource {
 export interface WorkbenchWindowBinding {
     registry: WorkbenchWindows;
     id: string;
+    maximization?: WindowMaximizationState;
+    recoveryResource?(): string | undefined;
     isActive(): boolean;
     navigate(id: string): Promise<void>;
     showNavigation?(): Promise<void>;

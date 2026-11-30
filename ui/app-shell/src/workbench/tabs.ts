@@ -11,7 +11,7 @@ import {openedButton} from './opened-button';
 import {compactNavigation} from './compact-navigation';
 import {mountContentTitleBar} from './content-titlebar';
 import type {ContentTitleBarParts} from '@nestos/ui-common-adapter';
-import {MOBILE_NAVIGATION_QUERY, navigationButton} from '@nestos/ui-common-adapter';
+import {contentTitleBar, MOBILE_NAVIGATION_QUERY, navigationButton} from '@nestos/ui-common-adapter';
 import { Drawer, formatDisplayLabel } from '@nestos/vfs-ui';
 import type {WindowManagementOptions} from '@nestos/vfs-ui';
 import type { WorkbenchWindowBinding, WorkbenchWindow } from './windows';
@@ -67,7 +67,14 @@ export class WorkbenchTabs<T> {
     private readonly tabViewport = new TabBarViewport(this.bar);
     private readonly body = document.createElement('div');
     private readonly navigation = document.createElement('div');
-    private readonly restoreControl = this.restoreButton();
+    private readonly maximizedTitleBar = contentTitleBar();
+    private readonly restoreControl = navigationButton({icon: FILE_BROWSER_ICONS.restore, label: t('workbench.restore'), run: () => {
+        if (this.container.dataset.maximized === 'true') this.restoreMaximized();
+        else this.setMaximized(true);
+    }});
+    private readonly pinControl = navigationButton({icon: FILE_ICONS.pin, label: t('workbench.pin'), run: () => {
+        if (this.current) this.pin(this.current.id);
+    }});
     private readonly standalone: ReturnType<typeof compactNavigation>;
     private readonly emptyPanel = document.createElement('div');
     private readonly entries = new Map<string, WorkbenchTab<T>>();
@@ -92,7 +99,7 @@ export class WorkbenchTabs<T> {
     private sidebarObserver?: MutationObserver;
     private readonly windowSubscribers = new Set<() => void>();
     private readonly navigationViews = new Set<ReturnType<typeof windowNavigation>>();
-    private readonly titleBars = new Set<ReturnType<typeof mountContentTitleBar>>();
+    private readonly titleBars = new Map<HTMLElement, ReturnType<typeof mountContentTitleBar>>();
     private openedQuery = '';
     private openedSort: WindowTimeField = 'accessedAt';
     private describing?: Promise<void>;
@@ -100,6 +107,7 @@ export class WorkbenchTabs<T> {
     private readonly recovery = new Map<string, EditorRecoveryState>();
     private readonly recoveryFailures = new Map<string, unknown>();
     private recovering = false;
+    private restoredMaximization = false;
     private unregisterWindows?: () => void;
     constructor(private readonly container: HTMLElement, private readonly actions: TabActions<T>, restored?: WorkbenchSnapshot['tabs'], private readonly windows?: WorkbenchWindowBinding) {
         container.classList.add('workbench-tabs'); this.bar.className = 'workbench-tabs__bar';
@@ -110,7 +118,11 @@ export class WorkbenchTabs<T> {
         this.standalone = compactNavigation(this.navigation, '', () => {
             navigateWorkspaceBack(container);
         }, origin => this.showOpened(origin), this.navigationActions());
-        container.append(this.navigation, this.bar, this.body, this.restoreControl);
+        const header = this.maximizedTitleBar.element;
+        header.classList.add('workbench-tabs__maximized-titlebar'); header.hidden = true;
+        this.restoreControl.classList.add('workbench-tabs__restore');
+        this.pinControl.classList.add('workbench-tabs__title-pin');
+        container.append(this.navigation, this.bar, header, this.body);
         this.observeSidebar();
         for (const tab of restored ?? []) {
             const entry = this.create(tab.id, tab.title, false, readWindowTimes(tab)); entry.pinned = tab.pinned;
@@ -123,7 +135,7 @@ export class WorkbenchTabs<T> {
             this.activate(empty.id);
         }
         this.mobileViewport?.addEventListener?.('change', () => {
-            if (this.mobileViewport?.matches) this.setMaximized(false);
+            if (this.mobileViewport?.matches && !this.activeTitleBar()?.inlineWindowControls) this.setMaximized(false);
         }, {signal: this.abort.signal});
         container.addEventListener('keydown', event => this.keydown(event), { signal: this.abort.signal });
         if (windows) this.unregisterWindows = windows.registry.register(windows.id, {items: () => this.windowItems(),
@@ -142,17 +154,24 @@ export class WorkbenchTabs<T> {
         return {open: origin => this.showOpened(origin), count: () => this.windowCount(),
             subscribe: changed => {this.windowSubscribers.add(changed); return () => {this.windowSubscribers.delete(changed);};}};
     }
-    mountTitleBar(container: HTMLElement, parts: ContentTitleBarParts = {}, back?: () => void): () => void {
+    mountTitleBar(container: HTMLElement, parts: ContentTitleBarParts = {}, back?: () => void, inlineWindowControls = false): () => void {
         const view = mountContentTitleBar(container, parts, at => this.mountWindowList(at), back, () => {
             const tab = this.current;
             if (tab?.panel.contains(container)) this.pin(tab.id);
-        });
-        this.titleBars.add(view); view.update(this.titleBarState());
-        return () => {this.titleBars.delete(view); view.destroy();};
+        }, inlineWindowControls);
+        this.titleBars.set(container, view); view.update(this.titleBarState());
+        this.restoreRememberedMaximization();
+        this.syncTitleBarControls();
+        return () => {
+            if (this.titleBars.get(container) === view) this.titleBars.delete(container);
+            view.destroy();
+            this.syncTitleBarControls();
+        };
     }
     private titleBarState() {
         const tab = this.current;
-        return {title: tab?.title ?? '', context: tab?.context, dirty: tab?.dirty, pinned: tab?.pinned};
+        return {title: tab?.title ?? '', context: tab?.context, dirty: tab?.dirty,
+            pinned: this.container.dataset.maximized === 'true' ? undefined : tab?.pinned};
     }
     mountCompactNavigation(container: HTMLElement, context: string, back: () => void, label?: HTMLElement): () => void {
         const view = compactNavigation(container, context, back, origin => this.showOpened(origin), this.navigationActions());
@@ -449,7 +468,10 @@ export class WorkbenchTabs<T> {
         if (next !== id && this.recovery.has(id)) {this.recovery.set(next, this.recovery.get(id)!); this.recovery.delete(id);}
         if (next !== id && this.recoveryFailures.has(id)) {this.recoveryFailures.set(next, this.recoveryFailures.get(id)); this.recoveryFailures.delete(id);}
         if (this.selected.delete(id)) this.selected.add(next);
-        if (this.currentId === id) this.currentId = next;
+        if (this.currentId === id) {
+            this.currentId = next;
+            if (id !== next && this.container.dataset.maximized === 'true') this.saveMaximization(true);
+        }
         this.render();
         if (id !== next && tab.defaultLabel) this.relocatePin(tab, id);
     }
@@ -552,10 +574,11 @@ export class WorkbenchTabs<T> {
     }
     private renderShared(): void {
         if (this.windows && !this.windows.isActive()) this.setMaximized(false);
+        else this.restoreRememberedMaximization();
         this.syncPins();
         this.syncViewState();
         this.standalone.update(this.current?.title ?? '', this.windowCount(), this.current?.context, this.current?.navigationLabel, this.canGoUp());
-        for (const view of this.titleBars) view.update(this.titleBarState());
+        this.updateTitleBars();
         for (const view of this.navigationViews) view.update(this.canGoUp());
         for (const view of this.windowButtons) view.update(this.windowCount());
         for (const changed of this.windowSubscribers) changed();
@@ -716,34 +739,89 @@ export class WorkbenchTabs<T> {
         return decorateButton(this.button(label, () => this.setMaximized(true), 'workbench-tabs__maximize'),
             FILE_BROWSER_ICONS.maximize, label, true);
     }
-    private restoreButton(): HTMLButtonElement {
-        const button = navigationButton({icon: FILE_BROWSER_ICONS.restore, label: t('workbench.restore'), run: () => this.restoreMaximized()});
-        button.classList.add('workbench-tabs__restore');
-        button.hidden = true;
-        return button;
+    private updateTitleBars(): void {
+        const state = this.titleBarState();
+        for (const view of this.titleBars.values()) view.update(state);
+        this.syncTitleBarControls();
     }
-    private setMaximized(maximized: boolean): void {
-        if (maximized && this.mobileViewport?.matches) return;
+    private activeTitleBar() {
+        const panel = this.current?.panel;
+        for (const [root, view] of this.titleBars) {
+            if (panel?.contains(root) && !root.closest('[hidden]')) return view;
+        }
+    }
+    private syncTitleBarControls(): void {
+        const tab = this.current, fallback = this.maximizedTitleBar;
+        const maximized = this.container.dataset.maximized === 'true', header = this.activeTitleBar();
+        if (!tab || (!maximized && !header?.inlineWindowControls)) {
+            this.restoreControl.remove(); this.pinControl.remove(); fallback.element.hidden = true;
+            return;
+        }
+        const actions = header?.windowActions ?? fallback.actions;
+        fallback.element.hidden = !!header;
+        if (!header) fallback.update(this.titleBarState());
+        this.syncWindowControl(maximized);
+        if (this.restoreControl.parentElement !== actions) {
+            const focused = document.activeElement;
+            const control = [this.restoreControl, this.pinControl].find(button => button === focused);
+            actions.append(this.restoreControl, this.pinControl);
+            control?.focus();
+        }
+        const label = t(tab.pinned ? 'workbench.unpin' : 'workbench.pin');
+        this.pinControl.title = label;
+        this.pinControl.setAttribute('aria-label', label);
+        this.pinControl.setAttribute('aria-pressed', String(tab.pinned));
+    }
+    private syncWindowControl(maximized: boolean): void {
+        const control = this.restoreControl;
+        if (control.classList.contains('workbench-tabs__restore') === maximized) return;
+        control.classList.toggle('workbench-tabs__restore', maximized);
+        control.classList.toggle('workbench-tabs__title-maximize', !maximized);
+        control.innerHTML = maximized ? FILE_BROWSER_ICONS.restore : FILE_BROWSER_ICONS.maximize;
+        const label = t(maximized ? 'workbench.restore' : 'workbench.maximize');
+        control.title = label; control.setAttribute('aria-label', label);
+    }
+    private restoreRememberedMaximization(): void {
+        const binding = this.windows, tab = this.current;
+        if (this.disposing || this.restoredMaximization || !tab || this.isEmpty(tab) || !binding?.isActive()) return;
+        const remembered = binding.maximization?.current;
+        if (remembered?.workspace !== binding.id || remembered.resource !== tab.id || binding.recoveryResource?.() !== tab.id) return;
+        this.setMaximized(true, 'recovery');
+        this.restoredMaximization = this.container.dataset.maximized === 'true';
+    }
+    private saveMaximization(maximized: boolean): void {
+        const binding = this.windows, resource = this.currentId;
+        if (!binding || !resource || this.disposing) return;
+        if (maximized) binding.maximization?.remember(binding.id, resource);
+        else binding.maximization?.forget(binding.id, resource);
+    }
+    private setMaximized(maximized: boolean, source: 'interaction' | 'recovery' = 'interaction'): void {
+        if (maximized && this.mobileViewport?.matches && !this.activeTitleBar()?.inlineWindowControls) return;
         if (maximized === (this.container.dataset.maximized === 'true')) return;
         const started = performance.now();
         this.navigation.hidden = maximized;
-        this.restoreControl.hidden = !maximized;
         if (maximized) {
             this.container.dataset.maximized = 'true';
             this.bar.remove();
-            this.restoreControl.focus();
         } else {
             delete this.container.dataset.maximized;
-            this.body.before(this.bar);
+            this.maximizedTitleBar.element.before(this.bar);
             this.tabViewport.reveal();
         }
-        navigationLog.debug('window.maximize', {operationId: randomUUID(), stage: maximized ? 'enter' : 'restore',
+        if (source === 'interaction') this.saveMaximization(maximized);
+        this.updateTitleBars();
+        if (maximized && source === 'interaction') {
+            const menu = this.restoreControl.closest('details');
+            if (menu && !menu.open) menu.querySelector('summary')?.focus();
+            else this.restoreControl.focus();
+        }
+        navigationLog.debug('window.maximize', {operationId: randomUUID(), stage: source === 'recovery' ? 'recover' : maximized ? 'enter' : 'restore',
             result: 'success', durationMs: Math.round(performance.now() - started)});
     }
     private restoreMaximized(): void {
         const restoreHadFocus = document.activeElement === this.restoreControl;
         this.setMaximized(false);
-        if (restoreHadFocus) this.bar.querySelector<HTMLButtonElement>('.workbench-tabs__maximize')?.focus();
+        if (restoreHadFocus && !this.restoreControl.isConnected) this.bar.querySelector<HTMLButtonElement>('.workbench-tabs__maximize')?.focus();
     }
     private openedRow(tab: WorkbenchTab<T>): HTMLElement {
         const row = document.createElement('div'); row.className = 'workbench-tabs__opened-row'; row.dataset.openedId = this.windowId(tab); row.dataset.resource = tab.id;
@@ -857,13 +935,14 @@ export class WorkbenchTabs<T> {
     async destroy(): Promise<void> {
         this.sidebarObserver?.disconnect(); this.barWindows.destroy();
         this.closeOpenedDialog?.();
-        this.unregisterWindows?.(); this.unregisterWindows = undefined;
         this.disposing = true; this.setMaximized(false); this.tabViewport.destroy();
+        this.unregisterWindows?.(); this.unregisterWindows = undefined;
         for (const tab of this.values()) await this.close(tab.id, false);
         for (const view of this.windowButtons) view.destroy(); this.windowButtons.clear(); this.windowSubscribers.clear();
         for (const view of this.navigationViews) view.destroy(); this.navigationViews.clear();
-        for (const view of this.titleBars) view.destroy(); this.titleBars.clear();
-        this.abort.abort(); this.openedDrawer.destroy(); this.standalone.destroy(); this.navigation.remove(); this.bar.remove(); this.body.remove(); this.restoreControl.remove(); this.opened.remove(); this.container.classList.remove('workbench-tabs');
+        for (const view of this.titleBars.values()) view.destroy(); this.titleBars.clear();
+        this.maximizedTitleBar.destroy();
+        this.abort.abort(); this.openedDrawer.destroy(); this.standalone.destroy(); this.navigation.remove(); this.bar.remove(); this.body.remove(); this.opened.remove(); this.container.classList.remove('workbench-tabs');
         delete this.container.dataset.workbenchView;
         delete this.container.dataset.workbenchActivation;
         delete this.container.dataset.sidebarVisible;

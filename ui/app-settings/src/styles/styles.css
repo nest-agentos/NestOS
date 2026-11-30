@@ -49,6 +49,7 @@
     color: inherit;
     cursor: pointer;
     flex: none;
+    max-inline-size: 45%;
 }
 .settings-terminal__mode[hidden] { display: none; }
 .settings-terminal__status-slot {
@@ -59,33 +60,14 @@
     flex: 1 1 auto;
     overflow: hidden;
 }
+.settings-terminal__status-slot:has(.terminal-widget__windows:not(:empty)) > .terminal-widget__status {
+    max-inline-size: 42%;
+}
 .settings-terminal__actions-slot {
     display: inline-flex;
     align-items: center;
     gap: 4px;
     flex: none;
-}
-.settings-terminal__restore {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 26px;
-    height: 26px;
-    padding: 4px;
-    border: 1px solid var(--mm-border-color, #d1d5db);
-    border-radius: 4px;
-    background: var(--mm-bg-color, #ffffff);
-    color: inherit;
-    cursor: pointer;
-    flex: none;
-}
-.settings-terminal__restore:hover {
-    border-color: var(--primary-color, #4f46e5);
-    background: var(--vfs-active-bg, #eef2ff);
-}
-.settings-terminal__restore[hidden] { display: none; }
-.workbench-tabs[data-maximized="true"]:has(.settings-terminal) > .workbench-tabs__restore {
-    display: none;
 }
 .settings-terminal__panel {
     display: flex;
@@ -97,45 +79,10 @@
 }
 .settings-terminal__panel[hidden] { display: none; }
 
-.settings-terminal-pin {
-    display: inline-flex;
-    align-items: center;
-    flex: none;
-}
-.settings-terminal-pin > summary { display: none; }
-.settings-terminal-pin > div {
-    display: inline-flex;
-    align-items: center;
-}
-.settings-terminal-pin .workbench-menu-pin {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 26px;
-    height: 26px;
-    padding: 4px;
-    border: 1px solid var(--mm-border-color, #d1d5db);
-    border-radius: 4px;
-    background: var(--mm-bg-color, #ffffff);
-    color: inherit;
-    cursor: pointer;
-    overflow: hidden;
-}
-.settings-terminal-pin .workbench-menu-pin:hover {
-    border-color: var(--primary-color, #4f46e5);
-    background: var(--vfs-active-bg, #eef2ff);
-}
-.settings-terminal-pin .workbench-menu-pin[aria-pressed="true"] {
-    border-color: var(--primary-color, #4f46e5);
-    color: var(--primary-color, #4f46e5);
-    background: var(--vfs-active-bg, #eef2ff);
-}
-.settings-terminal-pin .workbench-menu-pin > span:not(.workbench-icon) {
-    display: none;
-}
-.workbench-tabs:not([data-maximized="true"]) .settings-terminal-pin {
-    display: none;
-}
+.settings-terminal__window-actions { display: flex; gap: 4px; }
+.settings-terminal__window-actions:empty { display: none; }
+.settings-terminal .settings-terminal__window-actions .workbench-window-list { display: inline-flex; }
+.settings-terminal > .ui-content-titlebar > .ui-content-titlebar__actions { flex: none; }
 
 .settings-ssh__form {
     flex: none;

@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest';
 import { WorkbenchTabs } from '../src/workbench/tabs';
-import { WorkbenchWindows } from '../src/workbench/windows';
+import { WorkbenchWindows, type WorkbenchWindowBinding } from '../src/workbench/windows';
+import { WindowMaximizationState } from '../src/workbench/window-maximization';
 import { WorkbenchSidebar } from '../src/workbench/sidebar';
 import { createDirectoryList, refreshDirectoryList, refreshDirectorySelection } from '../src/workbench/directory-list';
 import { readWorkbenchSnapshot, type WorkbenchSnapshot } from '../src/workbench/state';
@@ -76,25 +77,26 @@ it('shares selection with its owner across select-all, sidebar changes and list 
     expect(restored.querySelector<HTMLInputElement>('[data-selection-id="/docs/b.md"]')!.checked).toBe(true);
 });
 
-function tabsFixture() {
+function tabsFixture(recovery?: Pick<WorkbenchWindowBinding, 'maximization' | 'recoveryResource'>) {
     const container = document.createElement('div'); document.body.append(container);
     const dispose = vi.fn(async () => {}), empty = vi.fn(), error = vi.fn();
-    const tabs = new WorkbenchTabs(container, { activate: async id => { tabs.activate(id); }, dispose, empty, error });
+    const windows = recovery && {registry: new WorkbenchWindows(), id: 'settings', isActive: () => true, navigate: async () => {}, ...recovery};
+    const tabs = new WorkbenchTabs(container, { activate: async id => { tabs.activate(id); }, dispose, empty, error }, undefined, windows);
     return { tabs, container, dispose, empty, error };
 }
-it('hides the window chrome and restores from the floating control, Escape or tab change', async () => {
+it('moves restore and pin into the active title bar and restores from the button, Escape or tab change', async () => {
     const {tabs, container} = tabsFixture();
     try {
         await tabs.open('first', 'First', false);
+        const inactiveTitle = document.createElement('header'); tabs.current!.panel.append(inactiveTitle);
+        tabs.mountTitleBar(inactiveTitle);
         await tabs.open('/second', 'Second', false);
         const panel = tabs.current!.panel;
         const titleBar = document.createElement('header'); panel.append(titleBar);
         const menu = document.createElement('details');
         tabs.mountTitleBar(titleBar, {menu});
-        const restore = container.querySelector<HTMLButtonElement>(':scope > .workbench-tabs__restore')!;
         const navigation = container.querySelector<HTMLElement>(':scope > .workbench-tabs__navigation')!;
-        expect(container.querySelectorAll('.workbench-tabs__restore')).toHaveLength(1);
-        expect(restore.hidden).toBe(true);
+        expect(container.querySelector('.workbench-tabs__restore')).toBeNull();
         expect(titleBar.contains(menu)).toBe(true);
         const bar = container.querySelector<HTMLElement>('.workbench-tabs__bar')!;
         const draft = document.createElement('textarea');
@@ -107,13 +109,17 @@ it('hides the window chrome and restores from the floating control, Escape or ta
         expect(container.dataset.maximized).toBe('true');
         expect(container.querySelector('.workbench-tabs__bar')).toBeNull();
         expect(navigation.hidden).toBe(true);
-        expect(restore.hidden).toBe(false);
+        const restore = titleBar.querySelector<HTMLButtonElement>('.workbench-tabs__restore')!;
+        const pin = titleBar.querySelector<HTMLButtonElement>('.workbench-tabs__title-pin')!;
+        expect(pin.parentElement?.nextElementSibling).toBe(menu);
+        expect(inactiveTitle.querySelector('.workbench-tabs__restore')).toBeNull();
+        expect(container.querySelectorAll('.workbench-tabs__restore')).toHaveLength(1);
         expect(document.activeElement).toBe(restore);
         restore.click();
         expect(container.dataset.maximized).toBeUndefined();
         expect(container.querySelector('.workbench-tabs__bar')).toBe(bar);
         expect(navigation.hidden).toBe(false);
-        expect(restore.hidden).toBe(true);
+        expect(restore.isConnected).toBe(false);
         expect(document.activeElement).toBe(button);
         button.click();
         draft.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}));
@@ -121,9 +127,69 @@ it('hides the window chrome and restores from the floating control, Escape or ta
         expect(tabs.current!.panel.querySelector('textarea')).toBe(draft);
         expect(draft.value).toBe('Unsaved');
         button.click();
+        pin.click();
+        expect(pin.getAttribute('aria-pressed')).toBe('true');
+        expect(tabs.current!.pinned).toBe(true);
+        pin.click();
+        expect(pin.getAttribute('aria-pressed')).toBe('false');
         tabs.activate('first');
         expect(container.dataset.maximized).toBeUndefined();
     } finally { await tabs.destroy(); }
+});
+
+it('restores the same maximized window across reload and clears the record when the layout is restored', async () => {
+    const first = tabsFixture({maximization: new WindowMaximizationState('reload-test')});
+    try {
+        await first.tabs.open('terminal', 'Terminal', false);
+        first.container.querySelector<HTMLButtonElement>('.workbench-tabs__maximize')!.click();
+    } finally {await first.tabs.destroy();}
+
+    const differentAccount = new WindowMaximizationState('another-account');
+    expect(differentAccount.current).toBeNull();
+    const saved = new WindowMaximizationState('reload-test');
+    const other = tabsFixture({maximization: saved, recoveryResource: () => 'other'});
+    try {
+        await other.tabs.open('other', 'Other', false);
+        await other.tabs.open('terminal', 'Terminal', false);
+        expect(other.container.dataset.maximized).toBeUndefined();
+    } finally {await other.tabs.destroy();}
+
+    const same = tabsFixture({maximization: saved, recoveryResource: () => 'terminal'});
+    try {
+        await same.tabs.open('terminal', 'Terminal', false);
+        expect(same.container.dataset.maximized).toBe('true');
+        expect(same.container.querySelector('.workbench-tabs__bar')).toBeNull();
+        same.container.querySelector<HTMLButtonElement>('.workbench-tabs__restore')!.click();
+        expect(same.container.dataset.maximized).toBeUndefined();
+        expect(new WindowMaximizationState('reload-test').current).toBeNull();
+    } finally {await same.tabs.destroy();}
+});
+
+it('restores a mobile terminal from the recovery checkpoint after its title bar mounts', async () => {
+    vi.stubGlobal('matchMedia', () => ({matches: true, addEventListener() {}}));
+    const state = new WindowMaximizationState('mobile-checkpoint', {workspace: 'settings', resource: 'terminal'});
+    const {tabs, container} = tabsFixture({maximization: state, recoveryResource: () => 'terminal'});
+    try {
+        const tab = await tabs.open('terminal', 'Terminal', false);
+        const title = document.createElement('header'), input = document.createElement('input');
+        tab.panel.append(title, input); input.focus();
+        expect(container.dataset.maximized).toBeUndefined();
+        tabs.mountTitleBar(title, {}, undefined, true);
+        expect(container.dataset.maximized).toBe('true');
+        expect(title.querySelector('.workbench-tabs__restore')).not.toBeNull();
+        expect(document.activeElement).toBe(input);
+    } finally {await tabs.destroy(); vi.unstubAllGlobals();}
+});
+
+it('keeps the maximization checkpoint usable when browser storage is blocked', () => {
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementationOnce(() => {throw new DOMException('Blocked', 'SecurityError');});
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementationOnce(() => {throw new DOMException('Full', 'QuotaExceededError');});
+    const first = new WindowMaximizationState('blocked-storage');
+    first.remember('settings', 'terminal');
+    const checkpoint = new WindowMaximizationState('blocked-storage', first.current);
+    expect(checkpoint.current).toEqual({workspace: 'settings', resource: 'terminal'});
+    checkpoint.forget('settings', 'terminal');
+    expect(checkpoint.current).toBeNull();
 });
 
 it('keeps project context separate from resource names and rename persistence', async () => {

@@ -57,6 +57,16 @@ it('mounts a titleless game with the shared window-list button on mobile', async
     expect(controls?.dataset.editorMobileNavigation).toBe('embedded');
     expect(controls?.querySelector('.workbench-window-list')).not.toBeNull();
     expect(controls?.children).toHaveLength(1);
+    f.host.querySelector<HTMLButtonElement>('.workbench-tabs__maximize')!.click();
+    const titleBar = f.host.querySelector<HTMLElement>('.workbench-tabs__maximized-titlebar')!;
+    expect(titleBar.hidden).toBe(false);
+    expect(titleBar.textContent).toContain('Chess');
+    expect(f.host.querySelector('.workbench-tabs__bar')).toBeNull();
+    titleBar.querySelector<HTMLButtonElement>('.workbench-tabs__title-pin')!.click();
+    expect(f.game.isConnected).toBe(true);
+    titleBar.querySelector<HTMLButtonElement>('.workbench-tabs__restore')!.click();
+    expect(titleBar.hidden).toBe(true);
+    expect(f.host.querySelector('[data-tab-id="games/xiangqi"] .workbench-tabs__pin')?.getAttribute('aria-pressed')).toBe('true');
     await f.lifecycle.openResource('/note.txt');
     expect(controls?.closest<HTMLElement>('.workbench-tabs__panel')?.hidden).toBe(true);
     await f.lifecycle.openResource('games/xiangqi');

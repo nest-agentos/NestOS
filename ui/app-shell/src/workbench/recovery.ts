@@ -1,5 +1,6 @@
 import {t} from '@nestos/common';
 import type {IEditor} from '@nestos/ui-common-adapter';
+import type {MaximizedWindow} from './window-maximization';
 
 export interface RecoveryParticipant {
     captureRecovery?(): unknown;
@@ -10,6 +11,7 @@ export interface RecoveryParticipant {
 export interface AppRecoveryState {
     workspaces: Map<string, unknown>;
     openedQuery?: string;
+    maximizedWindow?: MaximizedWindow | null;
     presentation?: {workspaceId: string; mobileView?: string; navigationScope?: string};
 }
 export interface EditorRecoveryState { data?: unknown; scroll: Array<{path: number[]; top: number; left: number}>; }

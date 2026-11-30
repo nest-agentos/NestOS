@@ -87,9 +87,10 @@ export function openShell(link: SshLink): Promise<ClientChannel> {
     });
 }
 
-function collect(link: SshLink, channel: ClientChannel, failure: 'SSH_TMUX_WINDOW' | 'SSH_DISCONNECTED' = 'SSH_DISCONNECTED'): Promise<string> {
+function collect(link: SshLink, channel: ClientChannel, failure: 'SSH_TMUX_WINDOW' | 'SSH_DISCONNECTED' = 'SSH_DISCONNECTED',
+    maxBytes = 65536): Promise<string> {
     return new Promise((resolve, reject) => {
-        let data = '';
+        let data = '', size = 0;
         const abort = (error: SshError) => {
             clearTimeout(timer);
             reject(error);
@@ -99,8 +100,9 @@ function collect(link: SshLink, channel: ClientChannel, failure: 'SSH_TMUX_WINDO
         const timer = setTimeout(() => abort(new SshError('SSH_REMOTE_TIMEOUT')), timeoutMs);
         channel.setEncoding('utf8');
         channel.on('data', (chunk: string) => {
-            data += chunk;
-            if (data.length > 65536) abort(new SshError(failure === 'SSH_TMUX_WINDOW' ? failure : 'SSH_REMOTE_COMMAND'));
+            size += Buffer.byteLength(chunk);
+            if (size > maxBytes) abort(new SshError(failure === 'SSH_TMUX_WINDOW' ? failure : 'SSH_REMOTE_COMMAND'));
+            else data += chunk;
         });
         channel.stderr.resume();
         channel.on('error', () => { clearTimeout(timer); reject(new SshError('SSH_DISCONNECTED')); });
@@ -130,7 +132,7 @@ export function attachTmux(link: SshLink, {id}: TmuxSession): Promise<ClientChan
     return execute(link, `command -v tmux >/dev/null 2>&1 || exit 41; tmux attach-session -t '${id}' || exit 43`, true);
 }
 
-export async function runRemoteTmux(link: SshLink, args: string[]): Promise<string> {
+export async function runRemoteTmux(link: SshLink, args: string[], maxBytes?: number): Promise<string> {
     const quoted = args.map(arg => "'" + arg.replace(/'/g, "'\"'\"'") + "'").join(' ');
-    return collect(link, await execute(link, 'tmux ' + quoted, false, true), 'SSH_TMUX_WINDOW');
+    return collect(link, await execute(link, 'tmux ' + quoted, false, true), 'SSH_TMUX_WINDOW', maxBytes);
 }

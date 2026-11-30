@@ -2,7 +2,8 @@
 import {afterEach, expect, it, vi} from 'vitest';
 import {TerminalSettingsEditor} from '../../app-settings/src/editors/TerminalSettingsEditor';
 import {t} from '@nestos/common';
-import {mountContentTitleBar} from '../src/workbench/content-titlebar';
+import {WorkbenchTabs} from '../src/workbench/tabs';
+import {bindTmuxTouchScroll} from '../../../libraries/terminal-ui/src/addons';
 
 const state = vi.hoisted(() => ({data: undefined as undefined | ((data: string) => void), write: vi.fn(), dispose: vi.fn(),
     paste: vi.fn(), selection: '', scrollToLine: vi.fn(), select: vi.fn(), clearSelection: vi.fn(), lines: ['hello world', 'error: disk full', 'hello again'],
@@ -39,9 +40,35 @@ it('explains unavailable server capability without offering an executable termin
     expect(container.textContent).toContain(t('terminal.unavailable'));
     expect(container.querySelector<HTMLButtonElement>('[data-terminal=open]')!.disabled).toBe(true);
 });
+it('captures tmux touch scrolling and switches once per horizontal gesture', () => {
+    const screen = document.createElement('div'), element = document.createElement('div');
+    screen.append(element);
+    const wheel = vi.fn(), switchWindow = vi.fn();
+    element.addEventListener('wheel', wheel);
+    const release = bindTmuxTouchScroll(screen, () => ({element} as never), switchWindow);
+    const touch = (type: string, clientX: number, clientY: number) => {
+        const event = new Event(type, {bubbles: true, cancelable: true});
+        Object.defineProperty(event, 'touches', {value: [{clientX, clientY}]});
+        element.dispatchEvent(event);
+        return event;
+    };
+    try {
+        touch('touchstart', 100, 200);
+        expect(touch('touchmove', 110, 145).defaultPrevented).toBe(true);
+        expect(wheel.mock.calls.map(([event]) => event.deltaY)).toEqual([1, 1]);
+        touch('touchstart', 150, 150);
+        expect(touch('touchmove', 95, 155).defaultPrevented).toBe(true);
+        touch('touchmove', 40, 130);
+        touch('touchstart', 40, 130);
+        touch('touchmove', 100, 135);
+        expect(switchWindow.mock.calls).toEqual([[1], [-1]]);
+        expect(wheel).toHaveBeenCalledTimes(2);
+    } finally { release(); }
+});
 it('switches native tmux windows and fills input history without sending it', async () => {
     let active = '@1';
     const windows = {selectWindow: vi.fn(async id => { active = id; }),
+        scrollHistory: vi.fn(async (_lines: number) => {}),
         listWindows: vi.fn(async () => ['@1', '@2'].map((id, index) => ({id, index, name: 'shell-' + index, active: active === id})))};
     const inputHistory = {listInputs: vi.fn(async () => ['echo saved']), saveInput: vi.fn(async () => {})};
     const session = {id: 'tmux', tmux: windows, inputHistory,
@@ -63,6 +90,10 @@ it('switches native tmux windows and fills input history without sending it', as
     container.querySelector<HTMLButtonElement>('.settings-terminal__status-slot [data-id="@2"]')!.click();
     await vi.waitFor(() => expect(container.querySelector('.settings-terminal__status-slot [data-id="@2"]')?.getAttribute('aria-pressed')).toBe('true'));
     expect(windows.selectWindow).toHaveBeenCalledWith('@2');
+    container.querySelector<HTMLButtonElement>('[data-terminal=tmux-history]')!.click();
+    await vi.waitFor(() => expect(windows.scrollHistory).toHaveBeenCalledWith(-23));
+    container.querySelector<HTMLButtonElement>('[data-terminal=tmux-live]')!.click();
+    await vi.waitFor(() => expect(windows.scrollHistory).toHaveBeenLastCalledWith(0));
     const input = panel.querySelector('textarea')!;
     input.dispatchEvent(new KeyboardEvent('keydown', {key: 'r', ctrlKey: true}));
     await vi.waitFor(() => expect(panel.querySelector('.terminal-widget__history button')?.textContent).toBe('echo saved'));
@@ -76,20 +107,61 @@ it('switches native tmux windows and fills input history without sending it', as
     expect(panel.hidden).toBe(true);
     expect(session.dispose).not.toHaveBeenCalled();
 });
-it('exposes the workbench Pin action through the shared title bar', async () => {
-    const pin = vi.fn();
-    const {editor, container} = fixture(undefined, {mountTitleBar(root, parts = {}) {
-        const bar = mountContentTitleBar(root, parts, () => () => {}, undefined, pin);
-        bar.update({title: t('terminal.title'), pinned: false});
-        return bar.destroy;
-    }} as ConstructorParameters<typeof TerminalSettingsEditor>[2]);
+it('waits for tmux window selection before copying the pane and jumps to its latest output', async () => {
+    let active = '@1', select!: () => void;
+    const tmux = {
+        listWindows: vi.fn(async () => ['@1', '@2'].map((id, index) => ({id, index, name: id, active: id === active}))),
+        selectWindow: vi.fn(async (id: string) => {await new Promise<void>(done => {select = done;}); active = id;}),
+        capturePane: vi.fn(async () => ({text: active + ' history', top: 0, truncated: false})),
+        scrollHistory: vi.fn(async (_lines: number) => {}),
+    };
+    const session = {tmux, readOutput: vi.fn(async () => ({output: 'browser cache', cursor: 0, truncated: false, exited: false, exitCode: null})),
+        sendInput: vi.fn(async () => {}), resizeTerminal: vi.fn(async () => {}), dispose: vi.fn(async () => {})};
+    const {editor, container} = fixture({openTerminal: vi.fn(async () => session)});
     await editor.render();
-    const button = container.querySelector<HTMLButtonElement>('.workbench-menu-pin')!;
-    expect(button.hidden).toBe(false);
-    button.click();
-    expect(pin).toHaveBeenCalledOnce();
-    await editor.destroy();
-    expect(container.querySelector('.ui-content-titlebar')).toBeNull();
+    const dialog = container.querySelector<HTMLDialogElement>('.terminal-widget__copy-dialog')!;
+    dialog.showModal = () => {dialog.open = true;};
+    dialog.close = () => {dialog.open = false;};
+    await vi.waitFor(() => expect(container.querySelector('[data-id="@2"]')).not.toBeNull());
+    container.querySelector<HTMLButtonElement>('[data-id="@2"]')!.click();
+    container.querySelector<HTMLButtonElement>('[data-terminal=copy]')!.click();
+    await vi.waitFor(() => expect(tmux.selectWindow).toHaveBeenCalledWith('@2'));
+    expect(tmux.capturePane).not.toHaveBeenCalled();
+    select();
+    const output = dialog.querySelector('pre')!;
+    await vi.waitFor(() => expect(output.textContent).toBe('@2 history'));
+    Object.defineProperty(output, 'scrollHeight', {value: 1200});
+    [...dialog.querySelectorAll('button')].find(button => button.textContent === t('terminal.jumpBottom'))!.click();
+    expect(output.scrollTop).toBe(1200);
+    [...dialog.querySelectorAll('button')].find(button => button.textContent === t('action.close'))!.click();
+    container.querySelector<HTMLButtonElement>('[data-terminal=jump-bottom]')!.click();
+    await vi.waitFor(() => expect(tmux.scrollHistory).toHaveBeenCalledWith(0));
+});
+it('mounts the terminal as terminal and uses the shared maximized title bar controls', async () => {
+    const workbench = document.createElement('div'); document.body.append(workbench);
+    const tabs = new WorkbenchTabs(workbench, {async activate() {}, async dispose() {}, empty() {}, error: vi.fn()});
+    const tab = await tabs.open('terminal', t('terminal.title'));
+    const editor = new TerminalSettingsEditor(tab.panel, undefined, {
+        mountTitleBar: (root, parts, options) => tabs.mountTitleBar(root, parts, undefined, options?.inlineWindowControls),
+    } as ConstructorParameters<typeof TerminalSettingsEditor>[2]);
+    try {
+        await editor.render();
+        const titleBar = tab.panel.querySelector('#terminal > .ui-content-titlebar')!;
+        expect(workbench.querySelector('[data-tab-id="terminal"]')).not.toBeNull();
+        const menu = titleBar.querySelector<HTMLDetailsElement>('.terminal-widget__more:not([hidden])')!;
+        expect(menu.querySelector('.workbench-window-list')).not.toBeNull();
+        expect(menu.querySelector('.workbench-tabs__title-pin')).not.toBeNull();
+        menu.open = true;
+        titleBar.querySelector<HTMLButtonElement>('.workbench-tabs__title-maximize')!.click();
+        const restore = titleBar.querySelector<HTMLButtonElement>('.workbench-tabs__restore')!;
+        titleBar.querySelector<HTMLButtonElement>('.workbench-tabs__title-pin')!.click();
+        expect(tab.pinned).toBe(true);
+        restore.click();
+        expect(workbench.dataset.maximized).toBeUndefined();
+    } finally {
+        await editor.destroy();
+        await tabs.destroy();
+    }
 });
 it('streams output, sends Ctrl+C, and releases the server process when the editor closes', async () => {
     const session = {id: 'terminal-id', readOutput: vi.fn(async () => ({output: 'server output', cursor: 13, truncated: false, exited: false, exitCode: null})),
@@ -100,6 +172,50 @@ it('streams output, sends Ctrl+C, and releases the server process when the edito
     await vi.waitFor(() => expect(session.sendInput).toHaveBeenCalledWith('\x03'));
     await editor.destroy(); editors.splice(editors.indexOf(editor), 1);
     expect(session.dispose).toHaveBeenCalledOnce(); expect(state.dispose).toHaveBeenCalledOnce();
+});
+it('shows output truncation under connection information while continuing to display output', async () => {
+    const session = {
+        readOutput: vi.fn(async () => ({output: 'remaining output', cursor: 9, truncated: true, exited: false, exitCode: null})),
+        sendInput: vi.fn(async () => {}), resizeTerminal: vi.fn(async () => {}), dispose: vi.fn(async () => {}),
+    };
+    const {editor, container} = fixture({openTerminal: vi.fn(async () => session)});
+    await editor.render();
+    await vi.waitFor(() => expect(state.write).toHaveBeenCalledWith('remaining output'));
+    expect(container.querySelector('.terminal-widget__info-error')?.textContent).toBe(t('terminal.truncated'));
+    expect(container.querySelector<HTMLElement>('.terminal-widget__status-message')?.hidden).toBe(true);
+    expect(container.querySelector<HTMLElement>('.terminal-widget__status')?.dataset.state).toBe('connected');
+});
+it('copies only the explicitly selected output and clears the snapshot on close', async () => {
+    const writeText = vi.fn().mockRejectedValueOnce(new Error('Clipboard denied')).mockResolvedValueOnce(undefined);
+    vi.stubGlobal('navigator', Object.create(navigator, {clipboard: {value: {writeText}}}));
+    const session = {
+        readOutput: vi.fn(async () => ({output: '', cursor: 0, truncated: false, exited: false, exitCode: null})),
+        sendInput: vi.fn(async () => {}), resizeTerminal: vi.fn(async () => {}), dispose: vi.fn(async () => {}),
+    };
+    const {editor, container} = fixture({openTerminal: vi.fn(async () => session)});
+    await editor.render();
+    const dialog = container.querySelector<HTMLDialogElement>('.terminal-widget__copy-dialog')!;
+    dialog.showModal = () => {dialog.open = true;};
+    dialog.close = () => {dialog.open = false;};
+    container.querySelector<HTMLButtonElement>('[data-terminal=copy]')!.click();
+    const output = dialog.querySelector('pre')!, copy = dialog.querySelector('button')!;
+    expect(copy.disabled).toBe(true);
+    expect(writeText).not.toHaveBeenCalled();
+    const range = document.createRange();
+    range.setStart(output.firstChild!, 0); range.setEnd(output.firstChild!, 5);
+    document.getSelection()!.removeAllRanges();
+    document.getSelection()!.addRange(range);
+    document.dispatchEvent(new Event('selectionchange'));
+    expect(copy.disabled).toBe(false);
+    copy.click();
+    await vi.waitFor(() => expect(dialog.textContent).toContain(t('terminal.copyFailed')));
+    expect(document.getSelection()!.toString()).toBe('hello');
+    copy.click();
+    await vi.waitFor(() => expect(dialog.textContent).toContain(t('terminal.copyDone')));
+    expect(writeText.mock.calls).toEqual([['hello'], ['hello']]);
+    expect(session.sendInput).not.toHaveBeenCalled();
+    [...dialog.querySelectorAll('button')].find(button => button.textContent === t('action.close'))!.click();
+    expect(output.textContent).toBe('');
 });
 it('disposes a terminal that finishes opening after the editor was destroyed', async () => {
     let resolve!: (session: never) => void;
@@ -122,6 +238,38 @@ it('stops sending after an input failure and shows the actionable server error',
     expect(session.sendInput).toHaveBeenCalledTimes(1);
     expect(container.querySelector<HTMLButtonElement>('[data-terminal=open]')!.disabled).toBe(false);
 });
+it('reconnects from More, reports a release failure and retries without replaying input', async () => {
+    const session = {
+        readOutput: vi.fn(async () => ({output: '', cursor: 0, truncated: false, exited: false, exitCode: null})),
+        sendInput: vi.fn(async () => {}), resizeTerminal: vi.fn(async () => {}),
+        dispose: vi.fn().mockRejectedValueOnce(new Error('Previous connection could not close')).mockResolvedValue(undefined),
+    };
+    const replacement = {...session, dispose: vi.fn(async () => {}), sendInput: vi.fn(async () => {})};
+    const openTerminal = vi.fn().mockResolvedValueOnce(session).mockResolvedValueOnce(replacement);
+    const {editor, container} = fixture({openTerminal});
+    await editor.render();
+    const reconnect = container.querySelector<HTMLButtonElement>('[data-terminal=open]')!;
+    expect(reconnect.closest('.terminal-widget__more')).not.toBeNull();
+    expect(reconnect.dataset.connected).toBe('true');
+    state.data!('pending input');
+    reconnect.click();
+    expect(reconnect.disabled).toBe(true);
+    await vi.waitFor(() => expect(reconnect.disabled).toBe(false));
+    expect(openTerminal).toHaveBeenCalledOnce();
+    expect(reconnect.dataset.connected).toBe('false');
+    const info = container.querySelector<HTMLDetailsElement>('.terminal-widget__info')!;
+    info.querySelector('summary')!.click();
+    expect(info.open).toBe(true);
+    expect(info.querySelector('.terminal-widget__info-state')?.textContent).toBe(t('terminal.connectionInactive'));
+    expect(info.querySelector('.terminal-widget__info-error')?.textContent).toContain('Previous connection could not close');
+    reconnect.click();
+    await vi.waitFor(() => expect(reconnect.dataset.connected).toBe('true'));
+    expect(session.dispose).toHaveBeenCalledTimes(2);
+    expect(openTerminal).toHaveBeenCalledTimes(2);
+    expect(info.querySelector<HTMLElement>('.terminal-widget__info-error')?.hidden).toBe(true);
+    expect(session.sendInput).not.toHaveBeenCalled();
+    expect(replacement.sendInput).not.toHaveBeenCalled();
+});
 it('sends control keys and consumes modifiers after one key', async () => {
     const session = {id: 'keys', readOutput: vi.fn(async () => ({output: '', cursor: 0, truncated: false, exited: false, exitCode: null})),
         sendInput: vi.fn(async (_data: string) => {}), resizeTerminal: vi.fn(async () => {}), dispose: vi.fn(async () => {})};
@@ -135,7 +283,13 @@ it('sends control keys and consumes modifiers after one key', async () => {
     state.modes.applicationCursorKeysMode = true;
     try { key('down').click(); } finally { state.modes.applicationCursorKeysMode = false; }
     key('ctrl').click(); key('left').click();
-    await vi.waitFor(() => expect(session.sendInput).toHaveBeenCalledWith('\x03c\x1bb\x1b\t\x1b[A\x1bOB\x1b[1;5D'));
+    const keyboard = container.querySelector('.terminal-widget__keys')!;
+    keyboard.querySelector<HTMLButtonElement>('[data-terminal=backspace]')!.click();
+    keyboard.querySelector<HTMLButtonElement>('[data-terminal=enter]')!.click();
+    key('ctrl').click();
+    keyboard.querySelector<HTMLButtonElement>('[data-terminal=interrupt]')!.click();
+    expect(key('ctrl').getAttribute('aria-pressed')).toBe('false');
+    await vi.waitFor(() => expect(session.sendInput).toHaveBeenCalledWith('\x03c\x1bb\x1b\t\x1b[A\x1bOB\x1b[1;5D\x7f\r\x03'));
 });
 it('collapses secondary keys and composer drawers by default and toggles them on demand', async () => {
     const session = {id: 'compact', readOutput: vi.fn(async () => ({output: '', cursor: 0, truncated: false, exited: false, exitCode: null})),
@@ -148,7 +302,16 @@ it('collapses secondary keys and composer drawers by default and toggles them on
     const toggleComposer = container.querySelector<HTMLButtonElement>('[data-terminal=toggle-composer]')!;
     expect(keys.dataset.collapsed).toBe('true');
     expect(composer.dataset.collapsed).toBe('true');
-    expect(container.querySelector<HTMLButtonElement>('[data-terminal=open]')!.hidden).toBe(true);
+    expect([...keys.querySelectorAll<HTMLButtonElement>('button')].map(button => button.dataset.terminal)).toEqual([
+        'keyboard', 'interrupt', 'jump-bottom', 'up', 'down', 'left', 'right', 'tab', 'escape', 'backspace', 'enter', 'copy', 'paste', 'ctrl', 'alt',
+    ]);
+    expect(keys.querySelector('[data-terminal=keyboard] svg')).not.toBeNull();
+    expect(keys.querySelector('[data-terminal=copy] svg')).not.toBeNull();
+    expect(keys.querySelector('[data-terminal=interrupt]')?.textContent).toBe('^C');
+    const reconnect = container.querySelector<HTMLButtonElement>('[data-terminal=open]')!;
+    expect(reconnect.closest('.terminal-widget__more')).not.toBeNull();
+    expect(reconnect.dataset.connected).toBe('true');
+    expect(reconnect.disabled).toBe(false);
     expect(container.querySelector<HTMLButtonElement>('[data-terminal=close]')!.hidden).toBe(false);
     toggleKeys.click();
     expect(keys.dataset.collapsed).toBe('false');
@@ -183,37 +346,12 @@ it('auto-selects saved SSH connection and keeps its config form collapsed until 
     statusBtn.click();
     expect(form.hidden).toBe(false);
 });
-it('supports terminal output search, font zoom, and integrates workbench fullscreen restore', async () => {
-    const workbench = document.createElement('div');
-    workbench.className = 'workbench-tabs';
-    const workbenchRestore = document.createElement('button');
-    workbenchRestore.className = 'workbench-tabs__restore';
-    const restoreClicked = vi.fn(() => { delete workbench.dataset.maximized; });
-    workbenchRestore.onclick = restoreClicked;
-    const host = document.createElement('div');
-    workbench.append(host, workbenchRestore);
-    document.body.append(workbench);
-    vi.stubGlobal('ResizeObserver', class {observe() {} disconnect() {}});
+it('supports terminal output search and font zoom', async () => {
     const session = {id: 'features', readOutput: vi.fn(async () => ({output: '', cursor: 0, truncated: false, exited: false, exitCode: null})),
         sendInput: vi.fn(async () => {}), resizeTerminal: vi.fn(async () => {}), dispose: vi.fn(async () => {})};
-    const editor = new TerminalSettingsEditor(host, {openTerminal: vi.fn(async () => session)} as never, {
-        mountTitleBar(root, parts = {}) {
-            const bar = mountContentTitleBar(root, parts, () => () => {});
-            bar.update({title: t('terminal.title')});
-            return bar.destroy;
-        },
-    } as never);
-    editors.push(editor);
+    const {editor, container: host} = fixture({openTerminal: vi.fn(async () => session)});
     await editor.render();
     expect(host.querySelector('[data-terminal=fullscreen]')).toBeNull();
-    const titleRestore = host.querySelector<HTMLButtonElement>('.settings-terminal__restore')!;
-    expect(titleRestore.hidden).toBe(true);
-    workbench.dataset.maximized = 'true';
-    await vi.waitFor(() => expect(titleRestore.hidden).toBe(false));
-    titleRestore.click();
-    expect(restoreClicked).toHaveBeenCalledOnce();
-    await vi.waitFor(() => expect(titleRestore.hidden).toBe(true));
-
     host.querySelector<HTMLButtonElement>('[data-terminal=search]')!.click();
     const searchRoot = host.querySelector<HTMLElement>('.terminal-widget__search')!;
     expect(searchRoot.hidden).toBe(false);
@@ -228,7 +366,7 @@ it('supports terminal output search, font zoom, and integrates workbench fullscr
     expect(host.querySelector('.terminal-widget__font-size')?.textContent).toBe('14px');
     expect(state.options.fontSize).toBe(14);
 });
-it('remembers the last selected terminal mode across reopen', async () => {
+it('remembers the terminal mode and automatically reconnects to the last successful tmux session', async () => {
     const store = new Map<string, string>();
     vi.stubGlobal('localStorage', {
         getItem: (k: string) => store.get(k) ?? null,
@@ -237,20 +375,26 @@ it('remembers the last selected terminal mode across reopen', async () => {
     });
     const openTerminal = vi.fn(async () => ({id: 'b', readOutput: vi.fn(async () => ({output: '', cursor: 0, truncated: false, exited: false, exitCode: null})),
         sendInput: vi.fn(async () => {}), resizeTerminal: vi.fn(async () => {}), dispose: vi.fn(async () => {})}));
-    const listLocalSessions = vi.fn(async () => ['main']);
-    const first = fixture({openTerminal, listLocalSessions});
+    const listLocalSessions = vi.fn(async () => ['main', 'other']);
+    const attachLocalSession = vi.fn(async (_target: string) => openTerminal());
+    const first = fixture({openTerminal, listLocalSessions, attachLocalSession});
     await first.editor.render();
     const mode = first.container.querySelector<HTMLSelectElement>('.settings-terminal__mode')!;
     mode.value = '1'; mode.dispatchEvent(new Event('change'));
-    await vi.waitFor(() => expect(listLocalSessions).toHaveBeenCalledTimes(1));
+    const picker = first.container.querySelector<HTMLSelectElement>('.settings-ssh__bar select')!;
+    await vi.waitFor(() => expect(picker.options.length).toBe(3));
+    picker.value = 'other';
+    [...first.container.querySelectorAll<HTMLButtonElement>('.settings-ssh__bar button')].find(button => button.textContent === t('terminal.ssh.connect'))!.click();
+    await vi.waitFor(() => expect(store.get('nestos.terminal.localSession')).toBe('other'));
     await first.editor.destroy(); editors.splice(editors.indexOf(first.editor), 1);
 
     openTerminal.mockClear();
-    const second = fixture({openTerminal, listLocalSessions});
+    attachLocalSession.mockClear();
+    const second = fixture({openTerminal, listLocalSessions, attachLocalSession});
     await second.editor.render();
     expect(second.container.querySelector<HTMLSelectElement>('.settings-terminal__mode')?.value).toBe('1');
-    expect(openTerminal).not.toHaveBeenCalled();
-    await vi.waitFor(() => expect(listLocalSessions).toHaveBeenCalledTimes(2));
+    expect(attachLocalSession).toHaveBeenCalledExactlyOnceWith('other');
+    expect(listLocalSessions).toHaveBeenCalledTimes(2);
 });
 it('auto-copies selection on mouseup and pastes via button with composer fallback', async () => {
     const writeText = vi.fn(async () => {});

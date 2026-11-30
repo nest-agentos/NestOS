@@ -114,9 +114,9 @@ class LiveTerminal implements ServerTerminal {
     private closing?: Promise<void>;
     constructor(readonly id: string, private readonly pty: IPty, private readonly release: () => void,
         readonly inputHistory?: TerminalInputHistory, tmux?: string) {
-        if (tmux) this.tmux = tmuxWindows(tmux, args => {
+        if (tmux) this.tmux = tmuxWindows(tmux, (args, maxBytes) => {
             this.requireLive();
-            return runLocalTmux(args, this.lifetime.signal);
+            return runLocalTmux(args, this.lifetime.signal, maxBytes);
         });
         this.subscriptions = [pty.onData(data => this.append(data)), pty.onExit(event => {
             this.exited = true; this.exitCode = event.exitCode; this.stopped();

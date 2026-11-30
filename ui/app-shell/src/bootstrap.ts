@@ -17,6 +17,8 @@ import {withAssistantShortcut} from './navigation/assistant-actions';
 import {installAssistantMenu} from './navigation/assistant-menu';
 import {createEditorSwapFactory} from './browser/editor-swap';
 import { WorkbenchWindows } from './workbench/windows';
+import {WindowMaximizationState} from './workbench/window-maximization';
+import {getFileRecoveryOwner} from './persistence/file-recovery-store';
 import {mountApplicationNavigation, revealWorkspaceNavigation} from './navigation/window-navigation';
 import {t as translate} from '@nestos/common';
 import {rememberPagePresentation, writePageHistory, type PagePresentation} from './navigation/page-history';
@@ -353,6 +355,7 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
         },
     } : undefined);
     windows.query = options.recovery?.openedQuery ?? '';
+    const windowMaximization = new WindowMaximizationState(getFileRecoveryOwner(), options.recovery?.maximizedWindow);
     let navigationRevision = 0, closed = false;
     // Deduplicate concurrent loads: if the same workspace is loading, reuse the promise.
     const pendingLoads = new Map<string, Promise<WorkspaceHandle | undefined>>();
@@ -364,7 +367,8 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
         openingTrace?: import('@nestos/app-contracts').ConversationOpenTrace,
     ): Promise<WorkspaceHandle | undefined> => {
         const { elementId } = wsConfig;
-        const windowBinding = {registry: windows, id: elementId, isActive: () => visibleWorkspaceId === elementId,
+        const windowBinding = {registry: windows, id: elementId, isActive: () => visibleWorkspaceId === elementId, maximization: windowMaximization,
+            recoveryResource: () => navigationRevision === 1 && initialPresentation?.mobileView !== 'list' ? initialResource : undefined,
             navigate: (id: string) => handleNavigationRequest({target: wsConfig.slug, resourceId: id}),
             showNavigation: () => showWorkspaceNavigation(elementId)};
 
@@ -1062,7 +1066,8 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
             rememberCurrentPage();
             const id = visibleWorkspaceId;
             const layout = id && document.getElementById(id)?.querySelector<HTMLElement>('.mm-layout');
-            return {workspaces, openedQuery: windows.query, presentation: id ? {workspaceId: id, mobileView: layout ? layout.dataset.mobileView : undefined,
+            return {workspaces, openedQuery: windows.query, maximizedWindow: windowMaximization.current,
+                presentation: id ? {workspaceId: id, mobileView: layout ? layout.dataset.mobileView : undefined,
                 navigationScope: managerCache.get(id)?.getNavigationScope?.()} : undefined};
         },
         suspendForRecovery() {

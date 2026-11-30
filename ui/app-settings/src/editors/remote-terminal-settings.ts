@@ -59,7 +59,6 @@ function translateTerminal(key: string, tmux: boolean): string {
     switch (key) {
         case 'terminal.description': return tr(tmux ? 'description' : 'shellDescription');
         case 'terminal.connected': return tr(tmux ? 'connected' : 'shellConnected');
-        case 'terminal.open': return tr('reconnect');
         case 'terminal.exited': return t('terminal.sessionExited');
         case 'terminal.connecting': return tr('busy');
         default: return t(key as Parameters<typeof t>[0]);
@@ -258,7 +257,7 @@ export class RemoteTerminalSettings {
             {openTerminal: () => tmux ? this.service.attachSession(id, target) : this.service.openShell(id)},
             key => translateTerminal(key, tmux),
             undefined,
-            undefined,
+            randomUUID,
             {
                 toolbarHost: this.toolbarHost,
                 sessionLabel: `${row?.name ?? id} · ${tmux ? target : 'Shell'}`,

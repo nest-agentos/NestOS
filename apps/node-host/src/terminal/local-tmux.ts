@@ -19,10 +19,10 @@ export function validLocalTarget(target: unknown): target is string {
     return typeof target === 'string' && target.length > 0 && !/[\x00-\x1f\x7f]/.test(target);
 }
 
-export async function runLocalTmux(args: string[], signal: AbortSignal): Promise<string> {
+export async function runLocalTmux(args: string[], signal: AbortSignal, maxBuffer = 65536): Promise<string> {
     if (process.platform === 'win32') throw new FSError('ECAPABILITY', 'Local tmux requires a Unix host');
     const {stdout} = await exec('tmux', [...tmuxSocket, ...args],
-        {env: {...tmuxEnvironment(), LC_ALL: 'C'}, timeout: 3000, maxBuffer: 65536, signal});
+        {env: {...tmuxEnvironment(), LC_ALL: 'C'}, timeout: 3000, maxBuffer, signal});
     return stdout;
 }
 

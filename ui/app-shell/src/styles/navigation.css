@@ -219,7 +219,7 @@ body {
     body[data-app-starting] > :is(.app-sidebar, .main-content-area) { visibility: hidden; }
     body {
         flex-direction: column;
-        height: var(--app-visible-height, 100dvh);
+        height: var(--app-visible-height, 100%);
     }
     body[data-mobile-navigation="immersive"] {
         padding-bottom: env(safe-area-inset-bottom, 0px);
@@ -376,7 +376,7 @@ textarea {
     z-index: 10; /* 确保激活的在最上层 */
 }
 
-@supports (height: 100dvh) { body { height: 100dvh; } }
+@supports (height: 100dvh) { body { height: var(--app-visible-height, 100dvh); } }
 [data-theme="dark"] .app-sidebar { background: #111827; border-color: #334155; }
 [data-theme="dark"] .app-nav-btn { color: #cbd5e1; }
 [data-theme="dark"] .app-nav-btn.active { background: #312e81; color: #e0e7ff; }

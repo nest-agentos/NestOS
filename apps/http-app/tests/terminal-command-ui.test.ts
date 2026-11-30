@@ -1,51 +1,102 @@
 // @vitest-environment jsdom
 import {describe, expect, it, vi} from 'vitest';
-import {CommandPanel} from '../../../libraries/terminal-ui/src/commands';
+import {CommandPanel, type SavedCommand} from '../../../libraries/terminal-ui/src/commands';
 import {TerminalWidget} from '../../../libraries/terminal-ui/src/index';
 
+function fixture(initial: SavedCommand[] = []) {
+    let rows = initial;
+    const root = document.createElement('div'), run = vi.fn();
+    const storage = {listCommands: vi.fn(async () => [...rows]),
+        saveCommand: vi.fn(async (row: SavedCommand) => {rows = [...rows.filter(item => item.id !== row.id), row];}),
+        deleteCommand: vi.fn(async (id: string) => {rows = rows.filter(item => item.id !== id);})};
+    const newId = vi.fn(() => 'stable-id');
+    const panel = new CommandPanel(root, root, storage, key => key, newId, run);
+    const menu = root.querySelector('details')!, dialog = root.querySelector('dialog')!;
+    dialog.showModal = () => {dialog.open = true;};
+    dialog.close = () => {dialog.open = false;};
+    return {panel, menu, dialog, storage, newId, run, rows: () => rows};
+}
+
+function label(root: HTMLElement, text: string): HTMLButtonElement {
+    return [...root.querySelectorAll('button')].find(button => button.textContent === text)!;
+}
+
+async function openMenu(menu: HTMLDetailsElement) {
+    menu.open = true;
+    menu.dispatchEvent(new Event('toggle'));
+    await Promise.resolve();
+}
+
 describe('terminal command controls', () => {
-    it('lists text safely and selects history without requesting execution', async () => {
-        const root=document.createElement('div'),insert=vi.fn(),error=vi.fn();
-        const storage={listHistory:vi.fn(async()=>['echo <value>']),listCommands:vi.fn(async()=>[]),saveCommand:vi.fn(),deleteCommand:vi.fn()};
-        const panel=new CommandPanel(root,storage,key=>key,()=> 'id',insert,error);
-        await panel.show('history');const buttons=root.querySelectorAll('button');expect(buttons[1]!.textContent).toBe('echo <value>');
-        expect(root.querySelector('value')).toBeNull();buttons[1]!.click();expect(insert).toHaveBeenCalledWith('echo <value>',false);expect(error).not.toHaveBeenCalled();
+    it('loads command shortcuts on demand and only runs an explicitly selected command', async () => {
+        const {panel, menu, dialog, storage, run} = fixture([{id: 'one', name: 'List <files>', command: 'ls'}]);
+        expect(storage.listCommands).not.toHaveBeenCalled();
+        await openMenu(menu);
+        expect([...menu.querySelectorAll('button')].map(button => button.textContent)).toEqual(['terminal.edit', 'List <files>']);
+        expect(menu.querySelector('files')).toBeNull();
+        const shortcut = label(menu, 'List <files>');
+        expect(shortcut.disabled).toBe(true);
+        panel.setActive(true);
+        shortcut.click();
+        expect(run).toHaveBeenCalledExactlyOnceWith('ls');
+        expect(menu.open).toBe(false);
+        expect(dialog.open).toBe(false);
+        panel.destroy();
     });
-    it('inserts history without Enter and only sends Enter for an explicit command action', () => {
-        const root=document.createElement('div'),widget=new TerminalWidget(root,undefined,key=>key) as any;
-        const paste=vi.fn(),focus=vi.fn(),enqueue=vi.fn();widget.active=true;widget.terminal={modes:{bracketedPasteMode:true},paste,focus};widget.enqueueInput=enqueue;
-        widget.insertCommand('echo test',false);expect(paste).toHaveBeenCalledWith('echo test');expect(enqueue).not.toHaveBeenCalled();
-        widget.insertCommand('echo test',true);expect(enqueue).toHaveBeenCalledWith('\r');
-        widget.insertCommand('bad\x1b[201~\r',false);expect(paste).toHaveBeenCalledTimes(2);
-        expect(root.textContent).not.toContain('bad');
-        widget.terminal.modes.bracketedPasteMode=false;
-        widget.insertCommand('echo blocked',true);
-        expect(paste).toHaveBeenCalledTimes(2);expect(enqueue).toHaveBeenCalledTimes(1);
+
+    it('submits a saved command with Enter and refuses multiline without bracketed paste', async () => {
+        const widget = new TerminalWidget(document.createElement('div'), undefined, key => key) as any;
+        const sendInput = vi.fn(async (_text: string) => {});
+        widget.active = true; widget.session = {sendInput};
+        widget.terminal = {modes: {bracketedPasteMode: false}};
+        await widget.runSavedCommand('echo test');
+        expect(sendInput).toHaveBeenCalledExactlyOnceWith('echo test\r');
+        await widget.runSavedCommand('echo one\necho two');
+        await widget.runSavedCommand('bad\x1b[201~\r');
+        expect(sendInput).toHaveBeenCalledTimes(1);
+        widget.terminal.modes.bracketedPasteMode = true;
+        await widget.runSavedCommand('echo one\necho two');
+        expect(sendInput).toHaveBeenLastCalledWith('\x1b[200~echo one\necho two\x1b[201~\r');
     });
-    it('creates, edits, deletes and invokes saved commands', async () => {
-        const root=document.createElement('div'),insert=vi.fn(),error=vi.fn();
-        let rows:Array<{id:string;name:string;command:string}>=[];
-        const storage={listHistory:vi.fn(async()=>[]),listCommands:vi.fn(async()=>rows),
-            saveCommand:vi.fn(async(row:{id:string;name:string;command:string})=>{rows=[row];}),deleteCommand:vi.fn(async()=>{rows=[];})};
-        const panel=new CommandPanel(root,storage,key=>key,()=> 'stable-id',insert,error);await panel.show('commands');
-        root.querySelector('input')!.value='Name';root.querySelector('textarea')!.value='echo first';
-        root.querySelector('form')!.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}));
-        await vi.waitFor(()=>expect(rows).toEqual([{id:'stable-id',name:'Name',command:'echo first'}]));
-        await vi.waitFor(()=>expect(root.querySelectorAll('button').length).toBeGreaterThan(2));
-        [...root.querySelectorAll('button')].find(button=>button.textContent==='Name')!.click();expect(insert).toHaveBeenCalledWith('echo first',true);
-        [...root.querySelectorAll('button')].find(button=>button.textContent==='terminal.edit')!.click();root.querySelector('textarea')!.value='echo changed';
-        root.querySelector('form')!.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}));await vi.waitFor(()=>expect(rows[0]!.command).toBe('echo changed'));
-        [...root.querySelectorAll('button')].find(button=>button.textContent==='terminal.delete')!.click();await vi.waitFor(()=>expect(rows).toHaveLength(0));
-        expect(error).not.toHaveBeenCalled();
+
+    it('creates, edits and deletes in a separate dialog without sending commands', async () => {
+        const {panel, menu, dialog, run, rows} = fixture();
+        await openMenu(menu);
+        label(menu, 'terminal.edit').click();
+        expect(dialog.open).toBe(true);
+        expect(menu.open).toBe(false);
+        const name = dialog.querySelector('input')!, command = dialog.querySelector('textarea')!;
+        const submit = () => dialog.querySelector('form')!.dispatchEvent(new Event('submit', {bubbles: true, cancelable: true}));
+        name.value = 'Name'; command.value = 'echo first'; submit();
+        await vi.waitFor(() => expect(dialog.querySelector('.terminal-widget__command-rows span')?.textContent).toBe('Name'));
+        expect(rows()).toEqual([{id: 'stable-id', name: 'Name', command: 'echo first'}]);
+        label(dialog, 'terminal.edit').click();
+        expect(command.value).toBe('echo first');
+        command.value = 'echo changed'; submit();
+        await vi.waitFor(() => expect(command.value).toBe(''));
+        expect(rows()[0]?.command).toBe('echo changed');
+        label(dialog, 'terminal.delete').click();
+        await vi.waitFor(() => expect(dialog.querySelector('.terminal-widget__command-rows')?.textContent).toBe(''));
+        expect(rows()).toEqual([]);
+        expect(run).not.toHaveBeenCalled();
+        panel.destroy();
     });
-    it('retains the command identity when a save outcome is uncertain', async () => {
-        const root=document.createElement('div'),error=vi.fn(),newId=vi.fn(()=> 'stable-id');
-        const saveCommand=vi.fn().mockRejectedValueOnce(new Error('unavailable')).mockResolvedValueOnce(undefined);
-        const storage={listHistory:vi.fn(async()=>[]),listCommands:vi.fn(async()=>[]),saveCommand,deleteCommand:vi.fn()};
-        const panel=new CommandPanel(root,storage,key=>key,newId,vi.fn(),error);await panel.show('commands');
-        root.querySelector('input')!.value='Name';root.querySelector('textarea')!.value='echo test';
-        const submit=()=>root.querySelector('form')!.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}));
-        submit();await vi.waitFor(()=>expect(error).toHaveBeenCalledOnce());submit();await vi.waitFor(()=>expect(saveCommand).toHaveBeenCalledTimes(2));
-        expect(saveCommand.mock.calls.map(call=>call[0].id)).toEqual(['stable-id','stable-id']);expect(newId).toHaveBeenCalledOnce();
+
+    it('retains the draft and command identity when a save outcome is uncertain', async () => {
+        const {panel, menu, dialog, newId, storage} = fixture();
+        storage.saveCommand.mockRejectedValueOnce(new Error('unavailable'));
+        await openMenu(menu);
+        label(menu, 'terminal.edit').click();
+        dialog.querySelector('input')!.value = 'Name';
+        const command = dialog.querySelector('textarea')!; command.value = 'echo test';
+        const submit = () => dialog.querySelector('form')!.dispatchEvent(new Event('submit', {bubbles: true, cancelable: true}));
+        submit();
+        await vi.waitFor(() => expect(dialog.querySelector('[role=status]')?.textContent).toBe('unavailable'));
+        expect(command.value).toBe('echo test');
+        submit();
+        await vi.waitFor(() => expect(command.value).toBe(''));
+        expect(storage.saveCommand.mock.calls.map(([row]) => row.id)).toEqual(['stable-id', 'stable-id']);
+        expect(newId).toHaveBeenCalledOnce();
+        panel.destroy();
     });
 });
