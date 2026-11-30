@@ -22,10 +22,12 @@ Room 的 `@` 菜单列出已授权的处理者和资料。用 `@file:名称` 搜
 
 ## 展示和持久化
 
-Room 使用 `@nestos/llm-ui` 的 `ChatView`，复用 Markdown 消息、输入框、点名菜单、停止、用量指示和提交回执。房间管理、成员配置和共享黑板由项目工作台承载。宿主只向房间发布最终文本和产物变化。黑板保存当前产物版本，后续发言接收黑板内容和最近消息。
+项目工作台使用 `@nestos/llm-ui/rooms` 的可嵌入房间视图。该入口复用 `ChatView`，提供成员配置、角色预设、共享黑板和引用预览。宿主注入翻译、头像、角色存储、目标列表、房间读写与引用查询。项目路由和原生 Harness 会话跳转由工作台接线。宿主只向房间发布最终文本和产物变化。黑板保存当前产物版本，后续发言接收黑板内容和最近消息。
+
+房间讨论由应用侧的 `room.discussion` 程序交给持久执行内核调度。发送先准备带稳定身份的任务，房间事务接纳后才允许派发。普通模型成员的一轮发言使用 `llm.chat`，恢复时按房间保存的任务身份核对结果。房间事务按讨论 ID 和轮次检查提交，同一结果只增加一次用量并发布一次。Harness 沿用原生会话和回执，派发结果不明时暂停核对。
 
 项目授权范围内的 SeqFile 事务同时写入房间状态和摘要索引。侧栏读取摘要，打开房间时读取选中房间的正文。一次房间最多保留最近 80 条发言和 12 份产物。运行中的房间变更沿用应用事件流，事件只包含资源身份。
 
 轻量输入以 DOM 接口注入 `bindChatInput`。文档 AI 和象棋教练沿用各自的附件、语音、草稿和提交回调。完整聊天视图使用同一输入绑定和候选控制器。普通会话、文档 AI 和象棋输入可以用 `@session:名称` 引用会话，Room 另提供文件、黑板和处理者候选。
 
-实现入口见 [Room 端口](../../shared/app-contracts/src/ports/rooms.ts)、[宿主服务](../../backend/app-core/src/rooms/service.ts) 和 [ChatView 接线](../../ui/app-shell/src/rooms/chat.ts)。
+实现入口见 [Room 端口](../../shared/app-contracts/src/ports/rooms.ts)、[宿主服务](../../backend/app-core/src/rooms/service.ts)、[持久讨论程序](../../backend/app-core/src/rooms/program.ts) 和 [视图接线](../../ui/app-shell/src/rooms/page.ts)。

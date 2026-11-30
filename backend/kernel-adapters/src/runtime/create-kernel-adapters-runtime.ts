@@ -55,6 +55,8 @@ export interface KernelAdaptersRuntimeOptions extends KernelAdapterDiagnostics {
     /** Resolve a trusted Task to its isolated Run identity; undefined selects the normal Session. */
     scopeForEffect?: (context: import('@nestos/durable-kernel').EffectExecutionContext) => Promise<string | undefined>;
     fileContextForScope?: (sessionId: string, scopeId: string) => ReturnType<NonNullable<KernelAdaptersRuntimeOptions['fileContextForSession']>>;
+    /** Internal Sessions that have no workspace and must not acquire file or process capabilities. */
+    sessionWithoutFiles?: (sessionId: string) => boolean;
     /** Acquired independently for each real Session, before any tool can run. */
     fileContextForSession?: (sessionId: string) => Promise<{
         vfs: ToolVFSContext;
@@ -203,6 +205,7 @@ class KernelAdaptersSessionRegistry implements SessionCapabilityRegistry {
     }
 
     private async forEffect(context: import('@nestos/durable-kernel').EffectExecutionContext): Promise<KernelAdaptersSessionRegistry> {
+        if (this.options.sessionWithoutFiles?.(context.sessionId)) return this;
         let selected = this.effectScopes.get(context);
         if (!selected) {
             selected = Promise.resolve().then(() => this.options.scopeForEffect?.(context));
@@ -317,7 +320,7 @@ class KernelAdaptersSessionRegistry implements SessionCapabilityRegistry {
     }
 
     private async createScope(sessionId: string): Promise<KernelAdaptersScope> {
-        const files = this.options.fileContextForSession
+        const files = this.options.fileContextForSession && !this.options.sessionWithoutFiles?.(sessionId)
             ? await this.options.fileContextForSession(sessionId) : undefined;
         const toolDriver = new ToolDeviceDriver(this.liveTools.list());
         if (this.options.taskAssetStore) toolDriver.setAssetStore(this.options.taskAssetStore);

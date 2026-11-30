@@ -61,7 +61,7 @@ export interface ApplicationViewOptions extends LocalBackendOptions { preload?: 
 export function createApplicationClient(services: LocalApplicationServices, options: ApplicationViewOptions = {}): ApplicationClient & { close(): Promise<void> } {
     if (options.configurationReadonly) services = {...services, agentService: publicConfiguration(services.agentService), llmDriver: publicConfiguration(services.llmDriver)};
     const scope = new ViewScope(), backend = bindApplicationBackend(services, options, scope);
-    const { acquireConversation: _acquireConversation, editorSwapStore: _editorSwapStore, diagnostics: _diagnostics, events: _events, serviceControl: _serviceControl, kanbanHarnessDefaults: _kanbanHarnessDefaults, dreamHarnessDefaults: _dreamHarnessDefaults, ...publicServices } = services;
+    const { acquireConversation: _acquireConversation, roomExecution: _roomExecution, editorSwapStore: _editorSwapStore, diagnostics: _diagnostics, events: _events, serviceControl: _serviceControl, kanbanHarnessDefaults: _kanbanHarnessDefaults, dreamHarnessDefaults: _dreamHarnessDefaults, ...publicServices } = services;
     return { services: { ...publicServices, agentService: withConfigurationImport(services.agentService),
         llmDriver: withConfigurationImport(services.llmDriver), flowEngine: { engine: services.flowEngine.engine }, kernel: { kernel: services.kernel.kernel,
             toolCatalog: {...services.kernel.toolCatalog, describeTools: async () => configuredToolCatalog(services.kernel.toolCatalog, await services.agentService.getMCPServers())} } },

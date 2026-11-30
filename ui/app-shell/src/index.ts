@@ -5,7 +5,6 @@ import './styles/digital-twin.css';
 import '@nestos/kanban-ui/style.css';
 import './styles/kanban-theme.css';
 import './styles/calendar.css';
-import './styles/room.css';
 import '@nestos/mail/ui.css';
 
 export { initApp } from './bootstrap';

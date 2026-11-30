@@ -9,7 +9,8 @@ import type {RoomTurnResult} from './turn-result';
 export const turnDeadline = (): number => Date.now() + 150_000;
 
 export function view(room: RoomRecord, operationId?: string): RoomView {
-    const {active, next: _next, receipts: _receipts, nativeReceipt: _nativeReceipt, ...result} = room;
+    const {active, next: _next, receipts: _receipts, nativeReceipt: _nativeReceipt,
+        nativeDispatch: _nativeDispatch, modelTask: _modelTask, ...result} = room;
     return {...result, reason: active && active.deadline <= Date.now() ? 'unverified' : result.reason,
         activeOperationId: active?.id, ...(operationId ? {operationAccepted: room.receipts.includes(operationId)} : {})};
 }
@@ -62,13 +63,14 @@ function addMessage(room: RoomRecord, id: string, speaker: string, text: string)
 }
 
 function start(room: RoomRecord, active: RoomRun, turns: number): RoomRecord {
-    const reset = {...room, turns, next: undefined, nativeSession: undefined, nativeReceipt: undefined, errorCode: undefined};
+    const reset = {...room, turns, next: undefined, nativeSession: undefined, nativeReceipt: undefined,
+        nativeDispatch: undefined, modelTask: undefined, errorCode: undefined};
     if (room.usedTokens >= room.settings.tokenBudget) return stop(reset, 'budget');
     return {...reset, reason: 'running', active: {...active, deadline: turnDeadline()}, speaker: active.speaker};
 }
 
 function stop(room: RoomRecord, reason: RoomView['reason']): RoomRecord {
-    return {...room, active: undefined, next: undefined, speaker: undefined, reason};
+    return {...room, active: undefined, next: undefined, speaker: undefined, modelTask: undefined, nativeDispatch: undefined, reason};
 }
 
 export function settle(room: RoomRecord, scope: RoomScope, result: RoomTurnResult): RoomRecord {

@@ -3,14 +3,18 @@ import {getProviderDefaultProtocol, modelReasoning, resolveModelProtocol, type L
 import type {LocalApplicationServices, ProjectConversationPort, ProjectConversationSnapshot, RoomMember, RoomReferencePreview, RoomTarget, RoomTargetModel, RoomView} from '@nestos/app-contracts/services';
 import {hasConnectionCredentials, resolveChatModelForTier} from '@nestos/kernel-adapters/contracts';
 import {setRoomFailure, type RoomTurnResult} from './turn-result';
+import type {RoomModelExecution, RoomModelResult} from './model-execution';
 import type {NativeReceipt} from './store';
 import {fail, textSize, turnPrompt} from './rules';
 
-type Services = LocalApplicationServices;
+type Services = Pick<LocalApplicationServices, 'projects' | 'agentService'>;
 type NativeReference = NonNullable<RoomView['nativeSession']>;
 const nativeBudgetFloor = 4096;
 const log = createModuleLogger('room-targets');
-type RecordNative = (receipt: NativeReceipt) => Promise<void>;
+interface NativeExecution {
+    prepare(): Promise<void>;
+    record(receipt: NativeReceipt): Promise<void>;
+}
 function rootMount(services: Services, projectId: string) {
     return services.projects.remoteMounts?.list(projectId).find(mount => mount.at === '/');
 }
@@ -88,8 +92,8 @@ export async function listTargets(services: Services, projectId: string): Promis
 }
 
 export async function executeTurn(services: Services, projectId: string, room: RoomView, member: RoomMember,
-    operationId: string, signal: AbortSignal, recordNative: RecordNative, frozenContext?: string,
-    references?: RoomReferencePreview['items'], synthesizing?: boolean): Promise<RoomTurnResult> {
+    operationId: string, signal: AbortSignal, native: NativeExecution, frozenContext?: string,
+    references?: RoomReferencePreview['items'], synthesizing?: boolean, modelExecution?: RoomModelExecution): Promise<RoomModelResult> {
     const {system, context} = turnPrompt(room, member, frozenContext, references, synthesizing);
     const input = textSize(system) + textSize(context) + 128;
     const available = room.settings.tokenBudget - room.usedTokens;
@@ -97,12 +101,12 @@ export async function executeTurn(services: Services, projectId: string, room: R
     if (available < input + reserve) return {reason: 'budget', tokens: 0};
     const timed = AbortSignal.any([signal, AbortSignal.timeout(120_000)]);
     return member.target.kind === 'harness'
-        ? nativeTurn(services, projectId, room, member, `${system}\n\nRoom data (JSON):\n${context}`, available, operationId, timed, recordNative)
-        : connectionTurn(services, member, system, context, input, available, timed);
+        ? nativeTurn(services, projectId, room, member, `${system}\n\nRoom data (JSON):\n${context}`, available, operationId, timed, native)
+        : connectionTurn(services, member, system, context, input, available, timed, modelExecution ?? fail('ROOM_EXECUTION_UNAVAILABLE'));
 }
 
 async function connectionTurn(services: Services, member: RoomMember, system: string, context: string,
-    input: number, available: number, signal: AbortSignal): Promise<RoomTurnResult> {
+    input: number, available: number, signal: AbortSignal, execution: RoomModelExecution): Promise<RoomModelResult> {
     const connection = await services.agentService.getConnection(member.target.id);
     const provider = connection && services.agentService.getProvider(connection.providerId);
     const explicitModel = member.modelId
@@ -120,20 +124,9 @@ async function connectionTurn(services: Services, member: RoomMember, system: st
     const reasoning = member.reasoningEffort === 'off'
         ? {thinking: false as const}
         : member.reasoningEffort ? {thinking: true as const, reasoningEffort: member.reasoningEffort} : {};
-    try {
-        const response = await services.kernel.llmService.chat(connection.id, {model: model.id, maxTokens, signal, n: 1,
-            _maxAttempts: 1, webSearch: false, codeExecution: false, ...reasoning,
-            messages: [{role: 'system', content: system}, {role: 'user', content: context}]});
-        const usage = response.usage;
-        const count = usage?.total_tokens ?? (usage?.prompt_tokens !== undefined && usage.completion_tokens !== undefined
-            ? usage.prompt_tokens + usage.completion_tokens : undefined);
-        const text = response.choices[0]?.message.content?.trim();
-        if (!Number.isSafeInteger(count) || !count || count < 0) return {reason: 'usage-unavailable', tokens: input + maxTokens, text};
-        return text ? {text, tokens: count, ...(count > available ? {reason: 'budget' as const} : {})} : {reason: 'failed', tokens: count};
-    } catch (error) {
-        const deadline = signal.reason?.name === 'TimeoutError';
-        return setRoomFailure(deadline ? signal.reason : error, signal.aborted && !deadline ? 'paused' : 'failed', input + maxTokens);
-    }
+    const result = await execution.run({connectionId: connection.id, model: model.id, maxTokens, ...reasoning,
+        messages: [{role: 'system', content: system}, {role: 'user', content: context}]}, input + maxTokens, signal);
+    return result !== 'pending' && result.tokens > available && !result.reason ? {...result, reason: 'budget'} : result;
 }
 
 function resolveNativeSelection(
@@ -146,7 +139,7 @@ function resolveNativeSelection(
 }
 
 async function nativeTurn(services: Services, projectId: string, room: RoomView, member: RoomMember, prompt: string,
-    available: number, operationId: string, signal: AbortSignal, recordNative: RecordNative): Promise<RoomTurnResult> {
+    available: number, operationId: string, signal: AbortSignal, native: NativeExecution): Promise<RoomTurnResult> {
     const remote = services.projects.remoteMounts;
     const target = (await harnesses(services, projectId)).find(item => item.id === member.target.id);
     const root = rootMount(services, projectId);
@@ -161,8 +154,10 @@ async function nativeTurn(services: Services, projectId: string, room: RoomView,
             return {reason: 'target-unavailable', tokens: 0};
         if (signal.aborted) return {reason: 'paused', tokens: 0};
         const selection = resolveNativeSelection(member, target.selection);
+        await native.prepare();
+        signal.throwIfAborted();
         return await observeNative(port, {profileId: target.profileId, selection}, prompt, available, operationId, signal, async (state) => {
-            if (state.sessionId) await recordNative({profileId: target.profileId, sessionId: state.sessionId,
+            if (state.sessionId) await native.record({profileId: target.profileId, sessionId: state.sessionId,
                 turnId: state.submittedTurnId ?? state.observation.activeTurnId ?? undefined, binding});
         });
     } catch (error) {

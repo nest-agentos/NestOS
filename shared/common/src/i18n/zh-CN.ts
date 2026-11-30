@@ -174,6 +174,8 @@ export const zhCN = {
     "room.error.ROOM_COUNT_LIMIT": "项目最多保存 100 个房间。",
     "room.error.ROOM_NOT_FOUND": "这个房间已找不到。",
     "room.error.ROOM_UNVERIFIED": "请先核对上一次发言。",
+    "room.error.ROOM_EXECUTION_OWNED": "房间执行正在由另一个宿主恢复或接管，请稍后重试。",
+    "room.error.ROOM_EXECUTION_UNAVAILABLE": "当前宿主未提供房间执行服务，暂时无法发送。",
     "room.error.default": "房间操作失败（{code}）。",
     "webdav.writeLocked": "文件被锁定或仍被其他操作占用。已保留本地修改；等待释放后重新读取并比较。",
     "webdav.writeDenied": "服务拒绝写入。已保留本地修改；请检查凭据和只读权限。",

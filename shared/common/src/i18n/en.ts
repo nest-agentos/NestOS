@@ -173,6 +173,8 @@ export const en: LocaleStrings = {
     "room.error.ROOM_COUNT_LIMIT": "A project can hold up to 100 rooms.",
     "room.error.ROOM_NOT_FOUND": "This room could not be found.",
     "room.error.ROOM_UNVERIFIED": "Verify the previous turn first.",
+    "room.error.ROOM_EXECUTION_OWNED": "Another host is restoring or taking ownership of this room. Try again shortly.",
+    "room.error.ROOM_EXECUTION_UNAVAILABLE": "This host does not provide room execution. Sending is unavailable.",
     "room.error.default": "The room operation failed ({code}).",
     "webdav.writeLocked": "The resource is locked or busy. Local changes are retained; wait for release, then reload and compare.",
     "webdav.writeDenied": "The server denied the write. Local changes are retained; check credentials and read-only permissions.",

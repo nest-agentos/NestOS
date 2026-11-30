@@ -2,9 +2,9 @@
 import {expect, it, vi} from 'vitest';
 import type {RoomView} from '@nestos/app-contracts/services';
 import {roomPath} from '@nestos/app-contracts';
-import {RoomChat} from '../src/rooms/chat';
+import {RoomChat, newSettings, settingsForm} from '@nestos/llm-ui/rooms';
+import {roomPresentation} from '../src/rooms/presentation';
 import {RoomPage} from '../src/rooms/page';
-import {newSettings, settingsForm} from '../src/rooms/settings';
 import {roomItems} from '../src/rooms/sidebar';
 import {fileFirst} from '../src/projects/navigation-policy';
 
@@ -17,7 +17,7 @@ const room: RoomView = {
 it('reuses ChatView to submit while running and forwards its operation identity to Room', async () => {
     const panel = document.createElement('main');
     document.body.append(panel);
-    const report = vi.fn(), chat = new RoomChat(room.id, async () => {}, report);
+    const report = vi.fn(), chat = new RoomChat(roomPresentation(), room.id, async () => {}, report);
     const activeOperationId = 'existing-turn';
     const updating = {...room, revision: 2, reason: 'running' as const, activeOperationId,
         messages: [{id: 'reply', speaker: 'review', text: '**A decision**'}]};
@@ -56,7 +56,7 @@ it('keeps Rooms at project level and sorts them alongside session resources', ()
 it('offers only live @ candidates and refreshes their validity on the next lookup', async () => {
     const panel = document.createElement('main');
     document.body.append(panel);
-    const chat = new RoomChat(room.id, async () => {}, vi.fn());
+    const chat = new RoomChat(roomPresentation(), room.id, async () => {}, vi.fn());
     const mentions = vi.fn().mockResolvedValueOnce([{id: 'review', kind: 'connection', label: '@review', insertText: '@review '}]).mockResolvedValue([]);
     try {
         await chat.mount(panel, {send: async () => room, pause: async () => room, read: async () => room, mentions, preview: async () => ({items: [], digest: 'fixture'})});
@@ -96,7 +96,7 @@ it('builds multi-agent room settings from presets, supports forking same connect
             ],
         },
     ];
-    const form = settingsForm(newSettings(), targets, save, () => {}, true);
+    const form = settingsForm(roomPresentation(), newSettings(), targets, save, () => {}, true);
     document.body.append(form);
     try {
         const presetButtons = Array.from(form.querySelectorAll<HTMLButtonElement>('.room__preset'));
@@ -173,7 +173,7 @@ it('provides builtin saved roles and lets users save and reuse custom member pro
         kind: 'connection' as const, id: 'conn-1', name: 'Claude', defaultModelId: 'sonnet',
         models: [{id: 'opus', label: 'Opus', reasoningEfforts: [{id: 'high', label: 'High'}]}],
     }];
-    const form = settingsForm(newSettings(), targets, save, undefined, true);
+    const form = settingsForm(roomPresentation(), newSettings(), targets, save, undefined, true);
     document.body.append(form);
     try {
         const chips = form.querySelectorAll<HTMLButtonElement>('.room__profile-chip');

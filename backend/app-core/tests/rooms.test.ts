@@ -3,6 +3,11 @@ import {createVFS, MemoryBackend} from '@nestos/vfs-core';
 import {randomUUID} from '@nestos/common';
 import type {LocalApplicationServices, ProjectConversationSnapshot, RoomScope, RoomSettings} from '@nestos/app-contracts/services';
 import {RoomService} from '../src/rooms/service';
+import {RoomExecution} from '../src/rooms/execution';
+import {Kernel} from '@nestos/durable-kernel';
+import {SessionDirectoryStorageResolver} from '@nestos/llm-session';
+import {DurableChatProgram} from '@nestos/llm-tasks';
+import {LlmChatEffectAdapter} from '@nestos/kernel-adapters';
 
 const members = ['alpha', 'beta', 'review'].map(alias => ({alias, instructions: `Role for ${alias}`,
     target: {kind: 'connection' as const, id: alias}}));
@@ -11,6 +16,21 @@ function completion(content: string, tokens = 300) {
     return {choices: [{message: {content, thinking: 'isolated reasoning'}}], usage: {total_tokens: tokens}};
 }
 type Chat = LocalApplicationServices['kernel']['llmService']['chat'];
+
+async function startExecution(services: LocalApplicationServices) {
+    const fs = await services.vfs.openFileSystem('/');
+    const kernel = new Kernel({catalog: {fs, rootPath: '/room-test-kernel'}, pollMs: 15});
+    kernel.registerStorageResolver(new SessionDirectoryStorageResolver(fs));
+    kernel.registerProgram(new DurableChatProgram());
+    kernel.registerEffect(new LlmChatEffectAdapter(services.kernel.llmService));
+    services.roomExecution = new RoomExecution(kernel, services, {acquireMetadataLease: async () => true, acquireLater: async () => true});
+    await kernel.initialize();
+    return async () => {kernel.dispose(); await kernel.waitIdle();};
+}
+
+function waitFor(check: () => unknown | Promise<unknown>) {
+    return vi.waitFor(check, {timeout: 4500});
+}
 
 async function fixture(chat: Chat, remoteMounts?: unknown) {
     const {manager} = await createVFS({rootBackend: new MemoryBackend()});
@@ -25,10 +45,11 @@ async function fixture(chat: Chat, remoteMounts?: unknown) {
         getProvider: () => ({id: 'provider', models: [{id: 'model', name: 'Model'}]}),
         getHarnessConnections: async () => [{id: 'local-harness', projectId: 'work', name: 'Harness', profileId: 'test', nodeConnectionId: 'node'}],
     }, kernel: {llmService: {chat}}} as unknown as LocalApplicationServices;
+    const stopExecution = await startExecution(services);
     const a = new RoomService(services), b = new RoomService(services);
     const scope = (): RoomScope => ({projectId: 'work', roomId, operationId: randomUUID()});
     const roomId = randomUUID();
-    return {a, b, scope, close: async () => {await Promise.all([a.dispose(), b.dispose()]); await manager.dispose();}};
+    return {a, b, scope, close: async () => {a.dispose(); b.dispose(); await stopExecution(); await manager.dispose();}};
 }
 
 it('persists a project room, follows explicit handoff, filters model internals and stops on DONE', async () => {
@@ -44,7 +65,7 @@ it('persists a project room, follows explicit handoff, filters model internals a
         await expect(b.readRoom({...scope(), projectId: 'other'})).rejects.toMatchObject({code: 'ROOM_NOT_FOUND'});
         const command = {...scope(), kind: 'send' as const, text: 'Propose a plan'};
         await Promise.all([a.changeRoom(command), b.changeRoom(command)]);
-        await vi.waitFor(async () => expect((await b.readRoom(scope())).reason).toBe('concluded'));
+        await waitFor(async () => expect((await b.readRoom(scope())).reason).toBe('concluded'));
         const room = await b.readRoom(scope());
         expect(chat.mock.calls.map(([id]) => id)).toEqual(['alpha', 'review']);
         expect(room.messages.map(message => message.speaker)).toEqual(['user', 'alpha', 'review']);
@@ -62,16 +83,16 @@ it('limits automatic handoffs and stops on missing usage or insufficient budget'
     try {
         await a.changeRoom({...scope(), kind: 'save', settings: {...settings, maxTurns: 2}, revision: 0});
         await a.changeRoom({...scope(), kind: 'send', text: 'Start'});
-        await vi.waitFor(async () => expect((await a.readRoom(scope())).reason).toBe('turn-limit'));
+        await waitFor(async () => expect((await a.readRoom(scope())).reason).toBe('turn-limit'));
         expect(chat.mock.calls.map(([id]) => id)).toEqual(['alpha', 'beta']);
         chat.mockResolvedValueOnce({choices: [{message: {content: 'Usage missing'}}]} as never);
         await a.changeRoom({...scope(), kind: 'send', text: 'Check usage'});
-        await vi.waitFor(async () => expect((await a.readRoom(scope())).reason).toBe('usage-unavailable'));
+        await waitFor(async () => expect((await a.readRoom(scope())).reason).toBe('usage-unavailable'));
         const previous = await a.readRoom(scope());
         await a.changeRoom({...scope(), kind: 'save', revision: previous.revision,
             settings: {...settings, tokenBudget: previous.usedTokens + 1024}});
         await a.changeRoom({...scope(), kind: 'send', text: 'X'.repeat(2000)});
-        await vi.waitFor(async () => expect((await a.readRoom(scope())).reason).toBe('budget'));
+        await waitFor(async () => expect((await a.readRoom(scope())).reason).toBe('budget'));
         expect(chat).toHaveBeenCalledTimes(3);
     } finally {await close();}
 });
@@ -90,13 +111,13 @@ it('waits for cancellation before admitting a human override from another view',
     try {
         await a.changeRoom({...scope(), kind: 'save', revision: 0, settings});
         await a.changeRoom({...scope(), kind: 'send', text: 'Start'});
-        await vi.waitFor(() => expect(interrupt).toBeTypeOf('function'));
+        await waitFor(() => expect(interrupt).toBeTypeOf('function'));
         const overridden = await b.changeRoom({...scope(), kind: 'send', text: '@review Take this instead'});
         expect(overridden.reason).toBe('stopping');
-        expect(browserAbort).toBe(true);
+        await waitFor(() => expect(browserAbort).toBe(true));
         expect(chat).toHaveBeenCalledTimes(1);
         interrupt();
-        await vi.waitFor(async () => expect((await b.readRoom(scope())).reason).toBe('concluded'));
+        await waitFor(async () => expect((await b.readRoom(scope())).reason).toBe('concluded'));
         const room = await b.readRoom(scope());
         expect(room.messages.map(message => message.speaker)).toEqual(['user', 'user', 'review']);
         expect(chat.mock.calls.map(([id]) => id)).toEqual(['alpha', 'review']);
@@ -118,7 +139,7 @@ it('does not rebroadcast native tool or reasoning messages and checks native usa
         const member = {alias: 'native', instructions: 'Review only', target: {kind: 'harness' as const, id: 'local-harness'}};
         await a.changeRoom({...scope(), kind: 'save', revision: 0, settings: {...settings, members: [member]}});
         await a.changeRoom({...scope(), kind: 'send', text: 'Review the work'});
-        await vi.waitFor(async () => expect((await a.readRoom(scope())).reason).toBe('concluded'));
+        await waitFor(async () => expect((await a.readRoom(scope())).reason).toBe('concluded'));
         const room = await a.readRoom(scope());
         expect(room.usedTokens).toBe(330);
         expect(room.messages.at(-1)?.text).toBe('Result');
@@ -146,7 +167,7 @@ it('holds a Room when native interruption cannot be verified', async () => {
         await a.changeRoom({...scope(), kind: 'send', text: 'Start'});
         await started;
         await b.changeRoom({...scope(), kind: 'send', text: '@alpha Override'});
-        await vi.waitFor(async () => expect((await b.readRoom(scope())).reason).toBe('unverified'));
+        await waitFor(async () => expect((await b.readRoom(scope())).reason).toBe('unverified'));
         expect(chat).not.toHaveBeenCalled();
         expect(await b.readRoom(scope())).toMatchObject({nativeSession: {profileId: 'test', sessionId: 'native'}});
         await expect(b.changeRoom({...scope(), kind: 'send', text: '@alpha Retry'})).rejects.toMatchObject({code: 'ROOM_UNVERIFIED'});
@@ -169,13 +190,13 @@ it('dispatches only valid explicit recipients in order with a single frozen hist
         expect(chat).not.toHaveBeenCalled();
         expect((await a.readRoom(scope())).messages).toEqual([]);
         await a.changeRoom({...scope(), kind: 'send', text: 'Check this with @beta、@review @BETA。'});
-        await vi.waitFor(async () => expect((await a.readRoom(scope())).reason).toBe('concluded'));
+        await waitFor(async () => expect((await a.readRoom(scope())).reason).toBe('concluded'));
         expect(chat.mock.calls.map(([id]) => id)).toEqual(['beta', 'review']);
         expect(chat.mock.calls[1][1].messages[1]).toEqual(chat.mock.calls[0][1].messages[1]);
         expect(chat.mock.calls[1][1].messages[1].content).not.toContain('First opinion');
         expect((await a.readRoom(scope())).messages.map(item => item.speaker)).toEqual(['user', 'beta', 'review']);
         await a.changeRoom({...scope(), kind: 'send', text: '@review Follow-up'});
-        await vi.waitFor(async () => expect((await a.readRoom(scope())).reason).toBe('concluded'));
+        await waitFor(async () => expect((await a.readRoom(scope())).reason).toBe('concluded'));
         expect(chat.mock.calls.map(([id]) => id)).toEqual(['beta', 'review', 'review']);
     } finally {await close();}
 });
@@ -197,7 +218,7 @@ it('enforces moderator-led routing, moderator-only conclusion, and member tier/o
         };
         await a.changeRoom({...scope(), kind: 'save', revision: 0, settings: moderated});
         await a.changeRoom({...scope(), kind: 'send', text: 'Review RFC'});
-        await vi.waitFor(async () => expect((await a.readRoom(scope())).reason).toBe('concluded'));
+        await waitFor(async () => expect((await a.readRoom(scope())).reason).toBe('concluded'));
         const room = await a.readRoom(scope());
         expect(room.messages.map(m => m.speaker)).toEqual(['user', 'lead', 'critic', 'lead']);
         expect(chat.mock.calls[0][1].maxTokens).toBeLessThanOrEqual(512);
@@ -223,7 +244,7 @@ it('runs blind parallel mode with frozen context followed by moderator synthesis
         };
         await a.changeRoom({...scope(), kind: 'save', revision: 0, settings: panel});
         await a.changeRoom({...scope(), kind: 'send', text: 'Evaluate PR'});
-        await vi.waitFor(async () => expect((await a.readRoom(scope())).reason).toBe('concluded'));
+        await waitFor(async () => expect((await a.readRoom(scope())).reason).toBe('concluded'));
         const room = await a.readRoom(scope());
         expect(room.messages.map(m => m.speaker)).toEqual(['user', 'rev_a', 'rev_b', 'chair']);
         expect(chat.mock.calls[1][1].messages[1].content).not.toContain('Opinion A');
@@ -263,6 +284,7 @@ it('exposes target model catalogs and forwards member modelId and reasoningEffor
         },
         kernel: {llmService: {chat}},
     } as unknown as LocalApplicationServices;
+    const stopExecution = await startExecution(services);
     const service = new RoomService(services);
     const scope = (): RoomScope => ({projectId: 'work', roomId, operationId: randomUUID()});
     const roomId = randomUUID();
@@ -281,8 +303,8 @@ it('exposes target model catalogs and forwards member modelId and reasoningEffor
             ],
         }});
         await service.changeRoom({...scope(), kind: 'send', text: 'Ship it'});
-        await vi.waitFor(async () => expect((await service.readRoom(scope())).reason).toBe('concluded'));
+        await waitFor(async () => expect((await service.readRoom(scope())).reason).toBe('concluded'));
         expect(chat.mock.calls[0][1]).toMatchObject({model: 'model-deep', thinking: true, reasoningEffort: 'high'});
         expect(port.send.mock.calls[0][2]).toEqual({modelId: 'codex-max', reasoningEffort: 'high'});
-    } finally {await service.dispose(); await manager.dispose();}
+    } finally {service.dispose(); await stopExecution(); await manager.dispose();}
 });

@@ -38,6 +38,7 @@ export interface CreateKernelRuntimeOptions {
     storageResolver: SessionStorageResolver;
     maxConcurrent?: number;
     maxConcurrentEffects?: number;
+    sessionWithoutFiles?: KernelAdaptersRuntimeOptions['sessionWithoutFiles'];
     fileContextForSession?: KernelAdaptersRuntimeOptions['fileContextForSession'];
     scopeForEffect?: KernelAdaptersRuntimeOptions['scopeForEffect'];
     fileContextForScope?: KernelAdaptersRuntimeOptions['fileContextForScope'];
@@ -90,6 +91,7 @@ export async function createKernelRuntime(
             return kernel.storageResolvers.resolve(storage.kind).resolve(storage);
         }),
         runMode: 'kernel',
+        sessionWithoutFiles: options.sessionWithoutFiles,
         fileContextForSession: options.fileContextForSession,
         scopeForEffect: options.scopeForEffect ?? (options.fileContextForScope ? async context => {
             const session = await kernel.openSession(context.sessionId);

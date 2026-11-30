@@ -73,6 +73,8 @@ import {dreamSearchTools} from '../dream/search-tools';
 import {DREAM_OUTBOX_INDEX} from '../dream/evidence-store';
 import {dreamScheduleProgram, dreamRoundProgram} from '../dream/schedule-program';
 import {dreamScheduleEffect} from '../dream/schedule-effect';
+import {RoomExecution} from '../rooms/execution';
+import {isRoomExecutionSession} from '../rooms/execution-session';
 import {authorizeScheduledRound} from '../dream/schedule-authority';
 import {DREAM_SCHEDULE_INDEX} from '../dream/config-store';
 import {migrateNotes} from './migrate-notes';
@@ -164,6 +166,7 @@ export interface ApplicationKernelPlatform {
 }
 
 export interface ApplicationRuntime {
+    roomExecution?: Pick<RoomExecution, 'admit'>;
     sessionRecovery: NativeSessionRecovery;
     serviceControl?:import('@nestos/app-contracts/services').RuntimeServiceControl;
     events: UserEventService;
@@ -459,10 +462,12 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
                 await dreamHost?.authorizeScannerTool(context.sessionId);
                 return (await executionTwin(context.sessionId))?.authorizeTool(request, context);
             },
-            authorizeLlm: async (request, context) => (await executionTwin(context.sessionId))?.authorizeLlm(request, context),
+            authorizeLlm: async (request, context) => isRoomExecutionSession(context.sessionId)
+                ? undefined : (await executionTwin(context.sessionId))?.authorizeLlm(request, context),
             authorizeMedia: async (request, context) => (await executionTwin(context.sessionId))?.authorizeMedia(request, context),
             storageResolver: new SessionDirectoryStorageResolver(systemFS),
             maxConcurrent: 20,
+            sessionWithoutFiles: isRoomExecutionSession,
             fileContextForSession: async id => {
                 const collection = await (await executionTwin(id))?.collectionFiles(id);
                 if (collection) return collection;
@@ -475,7 +480,7 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
                     () => directoryMounts.processMounts(id));
                 return variables ? withProjectEnvironment(context,variables) : context;
             },
-            configureSession: options.kernelPlatform?.configureSession,
+            configureSession: (id, scope) => isRoomExecutionSession(id) ? undefined : options.kernelPlatform?.configureSession?.(id, scope),
             additionalTools: options.kernelPlatform?.additionalTools,
             scopeForEffect: options.kernelPlatform?.scopeForEffect,
             fileContextForScope: options.kernelPlatform?.fileContextForScope || options.projectExecutionProvider || options.remoteSourceProvider?.process ? async (id, scopeId) => {
@@ -547,6 +552,7 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
             { id: ownerId, kind: options.ownerKind ?? 'tauri' }, 10_000, async (id, ensureLeases) => {
                 await initializeProjects();
                 await skillsReady;
+                if (isRoomExecutionSession(id)) return;
                 if (!id.startsWith('twin-analysis-') && !id.startsWith('dream-schedule-')) await measureCallbacks(observed, 'adoptSession', () => projects.adoptSession(id, folder => sessionRepository.reconcileFolder(id, folder, ensureLeases)));
                 if (!id.startsWith('twin-analysis-') && !id.startsWith('dream-schedule-')) await measureCallbacks(observed, 'platformBeforeRecovery', async () => options.kernelPlatform?.beforeSessionRecovery?.(id));
                 await measureCallbacks(observed, 'contextGcObserve', async () => { await kernel.contextGc?.observeSession(id); });
@@ -562,6 +568,7 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
         sessionRepository.setStructuralWriteGuard(async ids => {
             for (const id of ids) if (!await recovery.acquireMetadataLease(id)) throw new Error(`Session is owned by another host: ${id}`);
         });
+        const roomExecution = new RoomExecution(kernelCore, {vfs, agentService, projects}, recovery);
         remoteGuard = async id => {
             if (!await recovery.acquireMetadataLease(id)) throw new Error(`Session is owned by another host: ${id}`);
             await mountGuard(id);
@@ -978,7 +985,7 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
         const startBackground = () => startup.activate();
         if (policy.workers !== 'after-ready') startBackground();
         diagnostics.record({module: 'application', operation: 'application.runtime', stage: 'ready', result: 'success', level: 'info'});
-        return { sessionRecovery, events, diagnostics, serviceControl:options.serviceControl,vfs, llmDriver, agentService, configuration, sessionRepository, flowEngine, sessionFiles, directoryMounts, projects, executionConnections, toolConnections: options.toolConnections,
+        return { roomExecution, sessionRecovery, events, diagnostics, serviceControl:options.serviceControl,vfs, llmDriver, agentService, configuration, sessionRepository, flowEngine, sessionFiles, directoryMounts, projects, executionConnections, toolConnections: options.toolConnections,
             flowInstallations: installations, toolPackages: installations.toolPackages, kernel, sessionManager, commandBus, independentCalls, runCatalog, quiesce, dispose, startBackground, prepareSession: async id => { await initializeProjects(); return recovery.acquireLater(id); },
             projectSync, digitalTwin, dream: dreamHost, kanban, kanbanHarnessDefaults:harnessDefaults?.api, dreamHarnessDefaults:dreamHarness.api, createView: createConversationView, openConversation: id => conversationContexts.open(id), conversationObservation: conversationContexts };
     } catch (error) {

@@ -21,6 +21,8 @@ export interface RoomRecord extends RoomView {
     active?: RoomRun;
     next?: RoomRun;
     nativeReceipt?: NativeReceipt;
+    nativeDispatch?: string;
+    modelTask?: {id: string; connectionId: string; reserve: number};
     receipts: string[];
 }
 
