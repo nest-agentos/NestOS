@@ -530,6 +530,30 @@ it('keeps the expired session name as a reconnect button and preserves the unsen
     expect(panel.querySelector('fieldset')!.hidden).toBe(true);
     expect(replacement.sendInput).not.toHaveBeenCalled();
 });
+it.each([false, true])('attempts one in-place tmux recovery and shows red if it cannot reconnect (%s)', async failure => {
+    const expiry = Object.assign(new Error(t('httpApp.viewRecovering')), {code: 'ECAPABILITY', viewReason: 'VIEW_NOT_FOUND'});
+    const replacement = {tmux: {listWindows: vi.fn(async () => [])},
+        readOutput: vi.fn(async () => ({output: 'connected', cursor: 0, truncated: false, exited: false, exitCode: null})),
+        sendInput: vi.fn(async () => {}), resizeTerminal: vi.fn(async () => {}), dispose: vi.fn(async () => {})};
+    const prior = {...replacement, sendInput: vi.fn().mockRejectedValue(expiry), dispose: vi.fn(async () => {})};
+    const openTerminal = vi.fn().mockResolvedValueOnce(prior);
+    if (failure) openTerminal.mockRejectedValueOnce(new Error('Target session closed'));
+    else openTerminal.mockResolvedValueOnce(replacement);
+    const {editor, container} = fixture({openTerminal});
+    await editor.render();
+    container.querySelector<HTMLButtonElement>('[data-terminal=toggle-composer]')!.click();
+    const draft = container.querySelector<HTMLTextAreaElement>('.terminal-widget__input textarea')!;
+    draft.value = 'unsent draft';
+    state.data!('possible delivery');
+    await vi.waitFor(() => expect(openTerminal).toHaveBeenCalledTimes(2));
+    const title = container.querySelector<HTMLButtonElement>('.terminal-widget__status')!;
+    await vi.waitFor(() => expect(title.dataset.state).toBe(failure ? 'expired' : 'connected'));
+    if (failure) expect(title.title).toContain('Target session closed');
+    expect(container.querySelector<HTMLElement>('.terminal-widget__status-message')!.hidden).toBe(true);
+    expect(container.textContent).not.toContain(t('httpApp.viewRecovering'));
+    expect(draft.value).toBe('unsent draft');
+    expect(replacement.sendInput).not.toHaveBeenCalled();
+});
 it('reconnects from More, reports a release failure and retries without replaying input', async () => {
     const session = {
         readOutput: vi.fn(async () => ({output: '', cursor: 0, truncated: false, exited: false, exitCode: null})),

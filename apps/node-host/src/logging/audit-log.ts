@@ -10,6 +10,7 @@ export interface AuditEvent {
     bytesRead?:number;bytesWritten?:number;tlsProtocol?:string;sessionReused?:boolean;tlsReason?:string;tlsLibrary?:string;syscall?:string;
     traceId?: string; spanId?: string; parentSpanId?: string; browserSessionId?: string;
     userId?: string; operationId?: string; stage?: string; result?: string; count?: number; bytes?: number;
+    viewTag?: string; idleMs?: number;
     event: string; requestId?: string; clientRequestId?: string; remoteAddress?: string; method?: string; route?: string;
     status?: number; durationMs?: number; operation?: string; code?: string; certificate?: string; parentRequestId?: string;
     asset?: string; strictPathChecks?: boolean;

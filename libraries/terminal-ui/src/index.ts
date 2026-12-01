@@ -51,6 +51,8 @@ const FONT_SIZE_KEY = 'nestos.terminal.fontSize';
 const MIN_FONT_SIZE = 10;
 const MAX_FONT_SIZE = 20;
 const DEFAULT_FONT_SIZE = 13;
+const AUTO_RECONNECT_COOLDOWN_MS = 15_000;
+type OpenMode = 'initial' | 'manual' | 'automatic';
 
 function escapeHTML(value:string):string {
     return value.replace(/[&<>"']/g, character => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[character]!));
@@ -75,6 +77,7 @@ export class TerminalWidget {
     private closed = false;
     private active = false;
     private opening = false;
+    private lastAutoReconnect = -Infinity;
     private closing?: Promise<void>;
     private visible = true;
     private reading?: TerminalSession;
@@ -165,7 +168,7 @@ export class TerminalWidget {
         this.menuEl = this.actionsEl.querySelector<HTMLDetailsElement>('.terminal-widget__more')!;
         this.menuControls = this.menuEl.querySelector<HTMLElement>('.terminal-widget__menu-controls')!;
         this.statusEl.onclick = () => {
-            if (this.statusEl?.dataset.state === 'expired') void this.open(true);
+            if (this.statusEl?.dataset.state === 'expired') void this.open('manual');
             else this.options?.onSessionClick?.();
         };
         this.actionsEl.onclick = event => { event.stopPropagation(); this.handleClick(event); };
@@ -318,7 +321,7 @@ export class TerminalWidget {
         const action = button?.dataset.terminal;
         if (!action) return;
         if (details?.open && action !== 'zoom-in' && action !== 'zoom-out') details.open = false;
-        if (action === 'open') void this.open(true);
+        if (action === 'open') void this.open('manual');
         else if (action === 'clear') this.terminal?.clear();
         else if (action === 'interrupt') {
             this.resetModifiers(); this.enqueueInput('\x03'); this.focusForDesktop();
@@ -433,8 +436,9 @@ export class TerminalWidget {
             if (this.outputWatch !== watch) { stop(); return; }
             watch.stop = stop;
             this.wakeOutput();
-        }).catch(() => {
+        }).catch(error => {
             if (this.outputWatch !== watch) return;
+            if (isExpiredView(error)) { this.fail(error); return; }
             this.outputWatch = undefined;
             this.outputWatchFailed = session;
             console.warn('terminal.output.watch', {operationId, stage: 'subscribe', result: 'failure',
@@ -518,11 +522,11 @@ export class TerminalWidget {
         const prefix = modifier > 1 ? `\x1b[1;${modifier}` : this.terminal?.modes?.applicationCursorKeysMode ? '\x1bO' : '\x1b[';
         this.sendKey(prefix + key);
     }
-    private async open(reconnect = false): Promise<void> {
-        if (!this.service || this.closed || this.opening || (!reconnect && this.active)) return;
+    private async open(mode: OpenMode = 'initial'): Promise<void> {
+        if (!this.service || this.closed || this.opening || (mode === 'initial' && this.active)) return;
         this.opening = true; this.active = false; this.buttons(false);
         this.status(this.translate('terminal.connecting'), 'connecting');
-        const operation = reconnect ? 'terminal.reconnect' : 'terminal.open';
+        const operation = mode === 'initial' ? 'terminal.open' : 'terminal.reconnect';
         const operationId = this.newId?.(), started = performance.now();
         let stage = 'release';
         try {
@@ -537,13 +541,15 @@ export class TerminalWidget {
             if (this.closed) { await session.dispose(); return; }
             this.firstOutput = {operationId, started};
             stage = 'mount'; this.mountSession(session, Terminal, FitAddon);
-            console.debug(operation, {operationId, stage, result: 'success', durationMs: Math.round(performance.now() - started),
+            console.debug(operation, {operationId, stage, mode, result: 'success', durationMs: Math.round(performance.now() - started),
                 loadAndReleaseMs: Math.round(loaded - started), connectMs: Math.round(connected - loaded)});
         } catch (error) {
             const code = (error as {code?: unknown})?.code;
-            console.warn(operation, {operationId, stage, result: 'failure', durationMs: Math.round(performance.now() - started),
+            console.warn(operation, {operationId, stage, mode, result: 'failure', durationMs: Math.round(performance.now() - started),
                 code: typeof code === 'string' && /^[A-Z][A-Z0-9_]{0,79}$/.test(code) ? code : 'TERMINAL_' + stage.toUpperCase() + '_FAILED'});
-            this.fail(error);
+            if (mode === 'automatic' && !this.closed)
+                this.status(this.translate('terminal.connectionInactive'), 'expired', isExpiredView(error) ? undefined : this.errorMessage(error));
+            else this.fail(error);
         }
         finally { this.opening = false; this.buttons(this.active); }
     }
@@ -741,30 +747,40 @@ export class TerminalWidget {
     private showError(error: unknown, disconnect = false): void {
         if (this.closed) return;
         const expired = isExpiredView(error);
+        const reconnect = expired && this.canAutoReconnect(error);
         if (disconnect || expired) {
             this.active = false; this.buttons(false);
             this.stopOutputWatch();
             this.paneHistory?.hide();
             this.tmuxTabs?.setVisible(false);
         }
-        if (expired) this.status(this.translate('terminal.connectionInactive'), 'expired');
-        else this.status(`${this.translate('terminal.failed')}: ${error instanceof Error ? error.message : String(error)}`, 'error');
+        if (reconnect) {
+            this.lastAutoReconnect = performance.now();
+            void this.open('automatic');
+        } else if (expired) this.status(this.translate('terminal.connectionInactive'), 'expired');
+        else this.status(`${this.translate('terminal.failed')}: ${this.errorMessage(error)}`, 'error');
     }
+    private canAutoReconnect(error: unknown): boolean {
+        return this.active && !this.opening && !!this.session?.tmux && this.isVisible()
+            && (error as {viewReason?: string}).viewReason !== 'VIEW_PROTOCOL_MISMATCH'
+            && performance.now() - this.lastAutoReconnect >= AUTO_RECONNECT_COOLDOWN_MS;
+    }
+    private errorMessage(error: unknown): string { return error instanceof Error ? error.message : String(error); }
     private fail(error: unknown): void { this.showError(error, true); }
-    private status(message: string, state: 'connected' | 'connecting' | 'error' | 'closed' | 'expired' = 'closed'): void {
+    private status(message: string, state: 'connected' | 'connecting' | 'error' | 'closed' | 'expired' = 'closed', detail?: string): void {
         const status = this.statusEl;
         if (!status) return;
         const session = this.options?.sessionLabel;
         const reconnect = state === 'expired';
         const label = state === 'connected' && session ? `${session} ▾` : reconnect && session ? session : message;
         status.textContent = label;
-        status.title = reconnect ? this.translate('terminal.reconnect') : message;
+        status.title = reconnect ? this.translate('terminal.reconnect') + (detail ? ` · ${detail}` : '') : message;
         if (reconnect) status.setAttribute('aria-label', `${label} · ${status.title}`);
         else status.removeAttribute('aria-label');
         status.disabled = !reconnect && !this.options?.onSessionClick;
         status.classList.toggle('terminal-widget__status--interactive', !status.disabled);
         status.dataset.state = state;
-        this.updateConnectionInfo(message, state === 'error');
+        this.updateConnectionInfo(detail ?? message, state === 'error' || !!detail);
         const notice = this.container.querySelector<HTMLElement>('.terminal-widget__status-message');
         if (notice) {
             notice.hidden = state !== 'error';

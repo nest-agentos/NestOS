@@ -5,7 +5,7 @@ import {traceSpan} from '../logging/request-trace';
 import {startViewHeartbeat,responseOpen} from './view-heartbeat';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { TLSSocket } from 'node:tls';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { FSError } from '@nestos/vfs-core';
 import type { ApplicationRuntime } from '@nestos/app-core';
 import { RpcPeer } from '@nestos/app-transport/application';
@@ -23,6 +23,9 @@ import {SnapshotCache} from '@nestos/app-transport/http';
 import {bootstrapCatalogs, bootstrapView, type BootstrapRequest} from './view-bootstrap';
 import { callDiagnostics, replyDiagnostics } from './call-diagnostics';
 import {t} from '@nestos/common';
+
+const DISCONNECTED_VIEW_TTL_MS = 5 * 60_000;
+const viewTag = (identity: string) => createHash('sha256').update(identity).digest('hex').slice(0, 16);
 
 interface Client { peer: RpcPeer; view: HostedView; stream?: ServerResponse; lastSeen: number; active: number;
     bootstrap?: Promise<Reply>; stopObservation?: () => void;
@@ -121,9 +124,11 @@ export class ViewApi {
     }
     private async respondBootstrap(client: Client, identity: string, body: BootstrapRequest, response: ServerResponse): Promise<void> {
         const started = Date.now(), existing = client.bootstrap;
+        this.acquire(client);
         try {await compressedJson(response, 200, await bootstrapView(client, body, this.snapshots));}
         catch (error) {if (!existing) await this.release(identity); throw error;}
         finally {
+            client.active--; client.lastSeen = Date.now();
             recordRequestPhase(response, 'rpcMs', Date.now() - started);
             this.audit?.write({...diagnosticContext(),event: 'application.complete', requestId: String(response.getHeader('X-Request-ID') ?? ''),
                 rpcKind: 'bootstrap', rpcBatchSize: Number(!!body.initialView)+Number(!!body.initialRead),
@@ -225,14 +230,19 @@ export class ViewApi {
     }
     private async requireClient(identity: string, response: ServerResponse): Promise<Client> {
         const ready = this.clients.get(identity), client = ready && await ready;
-        if (client?.initialized && !client.events.destroyed) return client;
-        return this.expire(response, !client ? 'VIEW_NOT_FOUND' : !client.initialized ? 'VIEW_NOT_INITIALIZED' : 'VIEW_STREAM_INVALIDATED', 'View expired; reconnect the page');
+        if (!client || this.clients.get(identity) !== ready)
+            return this.expire(response, 'VIEW_NOT_FOUND', 'View expired; reconnect the page', identity);
+        if (!client.initialized || client.events.destroyed)
+            return this.expire(response, client.initialized ? 'VIEW_STREAM_INVALIDATED' : 'VIEW_NOT_INITIALIZED', 'View expired; reconnect the page', identity);
+        client.lastSeen = Date.now();
+        return client;
     }
-    private expire(response: ServerResponse, code: string, message: string): never {
+    private expire(response: ServerResponse, code: string, message: string, identity?: string): never {
         response.setHeader('X-NestOS-View-Expired', '1'); response.setHeader('X-MindOS-View-Expired', '1');
         response.setHeader('X-NestOS-View-Expiry-Code', code);
         this.audit?.write({...diagnosticContext(),event: 'view.expired', requestId: String(response.getHeader('X-Request-ID') ?? ''),
-            operation: 'view.resume', stage: 'validate', result: 'failure', code, durationMs: 0});
+            operation: 'view.resume', stage: 'validate', result: 'failure', code, durationMs: 0,
+            ...(identity ? {viewTag: viewTag(identity)} : {})});
         throw new FSError('ECAPABILITY', message);
     }
     private async createClient(): Promise<Client> {
@@ -273,8 +283,12 @@ export class ViewApi {
             failed:(stage,error,durationMs)=>{const code=(error as {code?:unknown})?.code;
                 this.audit?.write({...diagnosticContext(),event:'view.stream.failed',operation:'view.stream',operationId,stage,result:'failure',durationMs,
                     code:typeof code==='string' && /^[A-Z][A-Z0-9_]{0,79}$/.test(code)?code:'VIEW_STREAM_FAILED'});}});
-        response.once('close', () => { if (client.stream === response) client.stream = undefined; });
-        response.once('finish', () => { if (client.stream === response) client.stream = undefined; });
+        const detach = () => {
+            if (client.stream !== response) return;
+            client.stream = undefined; client.lastSeen = Date.now();
+        };
+        response.once('close', detach);
+        response.once('finish', detach);
         response.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive', 'X-NestOS-View-Resume': '1', 'X-MindOS-View-Resume': '1' });
         client.events.attach(response, after, resume || url.searchParams.get('resume') === '1');
         if(responseOpen(response))response.write(': connected\n\n');
@@ -282,7 +296,16 @@ export class ViewApi {
     private async releaseIdle(): Promise<void> {
         for (const [id, ready] of this.clients) {
             const client = await ready.catch(() => undefined);
-            if (client && this.clients.get(id) === ready && !client.stream && !client.pending.size && !client.active && Date.now() - client.lastSeen > 60000) await this.release(id);
+            if (!client || this.clients.get(id) !== ready || client.stream || client.pending.size || client.active) continue;
+            const idleMs = Date.now() - client.lastSeen;
+            if (idleMs <= DISCONNECTED_VIEW_TTL_MS) continue;
+            const started = Date.now(), fields = {event: 'view.released', operation: 'view.release', viewTag: viewTag(id), stage: 'idle', idleMs};
+            try {
+                await this.release(id);
+                this.audit?.write({...fields, result: 'success', code: 'VIEW_IDLE_EXPIRED', durationMs: Date.now() - started});
+            } catch {
+                this.audit?.write({...fields, result: 'failure', code: 'VIEW_IDLE_RELEASE_FAILED', durationMs: Date.now() - started});
+            }
         }
     }
     private async release(identity: string): Promise<void> {

@@ -1,5 +1,7 @@
 import {expect, it, vi} from 'vitest';
 import type {ServerTerminal, ServerTerminals} from '@nestos/app-contracts/services';
+import {ViewExpiredError} from '@nestos/app-transport/http';
+import {t} from '@nestos/common';
 import {ConnectionStatus} from '../src/client/connection-status';
 import {TerminalView} from '../src/client/terminal-view';
 
@@ -55,4 +57,18 @@ it('replaces a retired terminal view on the next explicit action without replayi
     expect(connect).toHaveBeenCalledTimes(2);
     expect(second.backend.serverTerminals.saveCommand).not.toHaveBeenCalled();
     await view.close();
+});
+
+it('keeps transport expiry diagnostics but reports terminal status for nested history calls', async () => {
+    const original = fixture(), replacement = fixture();
+    const expired = new ViewExpiredError('VIEW_NOT_FOUND', 'request');
+    expired.message = t('httpApp.viewRecovering');
+    Object.assign(original.session, {tmux: {readPaneHistory: vi.fn().mockRejectedValue(expired)}});
+    const view = new TerminalView(original.connection, original.backend, () => replacement.connection);
+    try {
+        const session = await view.ports.serverTerminals!.attachLocalSession('main');
+        await expect(session.tmux!.readPaneHistory!()).rejects.toMatchObject({viewReason: 'VIEW_NOT_FOUND',
+            requestId: 'request', message: `${t('terminal.connectionInactive')} · ${t('terminal.reconnect')}`});
+        expect(expired.message).toBe(t('httpApp.viewRecovering'));
+    } finally {await view.close();}
 });

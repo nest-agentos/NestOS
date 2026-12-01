@@ -495,6 +495,50 @@ it('stops old-handle requests after the view expires, including binary file requ
     expect(response.status).toBe(400); expect(response.headers.get('X-NestOS-View-Expired')).toBe('1');
 });
 
+it('retains a disconnected view for five minutes and correlates its idle release with expiry', async () => {
+    const url = server.origin + '/api/application', clientId = 'idle-retention';
+    const bootstrap = await auth.fetcher(url, {method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({kind: 'bootstrap', clientId, version: RPC_VERSION})});
+    expect(bootstrap.ok).toBe(true);
+    await bootstrap.json();
+    const resume = () => auth.fetcher(`${url}/events?clientId=${clientId}&after=0&version=${RPC_VERSION}`);
+    const detach = async (stream: Response, count: number) => {
+        expect(stream.ok).toBe(true);
+        await stream.body!.cancel();
+        await vi.waitFor(() => expect(server.events.filter(row => row.event === 'request.aborted'
+            && row.route === '/api/application/events')).toHaveLength(count));
+    };
+    let now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+        const first = await resume();
+        now += 10 * 60_000;
+        await api['views']['releaseIdle']();
+        expect(auditEvents.some(row => row.event === 'view.released')).toBe(false);
+        await detach(first, 1);
+        now += 3 * 60_000;
+        await api['views']['releaseIdle']();
+        const activity = await auth.fetcher(url, {method: 'POST', headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({kind: 'bootstrap-data', clientId, version: RPC_VERSION})});
+        expect(activity.ok).toBe(true);
+        await activity.body?.cancel();
+        now += 2 * 60_000 + 1;
+        await api['views']['releaseIdle']();
+        await detach(await resume(), 2);
+        now += 5 * 60_000;
+        await api['views']['releaseIdle']();
+        expect(auditEvents.some(row => row.event === 'view.released')).toBe(false);
+        now++;
+        await api['views']['releaseIdle']();
+        const expired = await resume();
+        expect(expired.headers.get('X-NestOS-View-Expiry-Code')).toBe('VIEW_NOT_FOUND');
+        await expired.body?.cancel();
+        const release = auditEvents.find(row => row.event === 'view.released');
+        expect(release).toMatchObject({code: 'VIEW_IDLE_EXPIRED', idleMs: 5 * 60_000 + 1, viewTag: expect.stringMatching(/^[0-9a-f]{16}$/)});
+        expect(auditEvents.find(row => row.event === 'view.expired')?.viewTag).toBe(release?.viewTag);
+    } finally {clock.mockRestore();}
+});
+
 it('does not replay a command whose response was lost and confirms recovery through a later read', async () => {
     let loseResponse = false, writes = 0;
     const restored = vi.fn(), fetcher: typeof fetch = async (input, init) => {

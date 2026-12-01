@@ -1,4 +1,6 @@
 import type {RemoteTerminals, ServerTerminal, ServerTerminals} from '@nestos/app-contracts/services';
+import {t} from '@nestos/common';
+import {ViewExpiredError} from '@nestos/app-transport/http';
 import type {ApplicationConnection, ConnectionState} from './application-connection';
 
 type Ports = {serverTerminals?: ServerTerminals; remoteTerminals?: RemoteTerminals};
@@ -59,7 +61,7 @@ export class TerminalView {
                 const method = current && Reflect.get(current, key);
                 if (typeof method !== 'function')
                     throw Object.assign(new Error('Terminal access is unavailable'), {code: 'TERMINAL_UNAVAILABLE'});
-                const result = await Reflect.apply(method, current, args);
+                const result = await terminalCall(current, method, args);
                 return key === 'openTerminal' || key === 'openShell' || key === 'attachLocalSession' || key === 'attachSession'
                     ? bindSession(result as ServerTerminal, lease) : result;
             };
@@ -74,6 +76,23 @@ function bindSession(session: ServerTerminal, lease: Lease): ServerTerminal {
             catch (error) {if (!lease.invalid) throw error;}
         };
         const value = Reflect.get(target, key);
-        return typeof value === 'function' ? value.bind(target) : value;
+        if ((key === 'tmux' || key === 'inputHistory') && value) return bindTerminalOperations(value);
+        return typeof value === 'function' ? (...args: unknown[]) => terminalCall(target, value, args) : value;
     }});
+}
+
+function bindTerminalOperations<T extends object>(target: T): T {
+    return new Proxy(target, {get(source, key) {
+        const value = Reflect.get(source, key);
+        return typeof value === 'function' ? (...args: unknown[]) => terminalCall(source, value, args) : value;
+    }});
+}
+
+async function terminalCall(target: unknown, method: Function, args: unknown[]): Promise<unknown> {
+    try {return await Reflect.apply(method, target, args);}
+    catch (error) {
+        if (!(error instanceof ViewExpiredError)) throw error;
+        throw Object.assign(new Error(`${t('terminal.connectionInactive')} · ${t('terminal.reconnect')}`, {cause: error}),
+            {code: error.code, viewReason: error.viewReason, requestId: error.requestId});
+    }
 }
