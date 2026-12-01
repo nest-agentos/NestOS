@@ -92,7 +92,7 @@ it('sends the first tmux scroll immediately and coalesces movement during a slow
         expect(send.mock.calls).toEqual([[-2]]);
         history.scroll(-3);
         history.scroll(-5);
-        await vi.advanceTimersByTimeAsync(100);
+        await vi.advanceTimersByTimeAsync(150);
         expect(send).toHaveBeenCalledTimes(1);
         finish();
         await vi.advanceTimersByTimeAsync(0);
@@ -102,6 +102,21 @@ it('sends the first tmux scroll immediately and coalesces movement during a slow
         history.scroll(0);
         await vi.advanceTimersByTimeAsync(100);
         expect(send.mock.calls).toEqual([[-2], [-8], [0]]);
+    } finally {history.destroy(); vi.useRealTimers();}
+});
+it('coalesces rapid tmux scrolls even when the host acknowledges them immediately', async () => {
+    vi.useFakeTimers({toFake: ['setTimeout', 'clearTimeout', 'performance']});
+    const send = vi.fn(async (_lines: number) => {});
+    const history = new TmuxHistory(send, vi.fn());
+    try {
+        history.scroll(-1);
+        await vi.advanceTimersByTimeAsync(25);
+        history.scroll(-2);
+        await vi.advanceTimersByTimeAsync(60);
+        history.scroll(-3);
+        expect(send.mock.calls).toEqual([[-1]]);
+        await vi.advanceTimersByTimeAsync(25);
+        expect(send.mock.calls).toEqual([[-1], [-5]]);
     } finally {history.destroy(); vi.useRealTimers();}
 });
 it('switches native tmux windows and fills input history without sending it', async () => {

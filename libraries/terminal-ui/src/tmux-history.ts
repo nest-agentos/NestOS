@@ -1,4 +1,5 @@
-const SCROLL_INTERVAL_MS = 32;
+// Each scroll may also wake a separate PTY output read.
+const SCROLL_INTERVAL_MS = 110;
 
 /** Send the first update immediately, then coalesce deltas while waiting for the host or the next update interval. */
 export class TmuxHistory {
