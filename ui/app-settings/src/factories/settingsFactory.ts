@@ -67,6 +67,13 @@ export const createSettingsFactory = ({ settingsService, agentService, connectio
         let editor: IEditor | null = null;
 
         switch (nodeId) {
+            case 'user-accounts': {
+                if (userPermissions?.accounts) {
+                    const {UserAccountsEditor} = await import('../editors/UserAccountsEditor');
+                    editor = new UserAccountsEditor(container, userPermissions.accounts, options);
+                }
+                break;
+            }
             case 'user-modules': {
                 if (userPermissions?.modules) {
                     const {UserModulesEditor} = await import('../editors/UserModulesEditor');

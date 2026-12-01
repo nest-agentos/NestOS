@@ -36,3 +36,12 @@
     margin: 4px 0 0;
     font-weight: 600;
 }
+
+.user-accounts__certificates code,
+.user-accounts__activity code {
+    overflow-wrap: anywhere;
+}
+.user-accounts__certificates li,
+.user-accounts__activity li {
+    margin-block: 10px;
+}

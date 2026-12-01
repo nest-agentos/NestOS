@@ -1,14 +1,20 @@
-import { X509Certificate, constants, timingSafeEqual } from 'node:crypto';
+import { X509Certificate, constants } from 'node:crypto';
 import { readFile, lstat } from 'node:fs/promises';
 import path from 'node:path';
 import type { ServerOptions } from 'node:https';
 import type { TLSSocket } from 'node:tls';
+import type {issueLoginCertificate} from './create-user-certificate';
+
+export interface CertificateDecision {userId?: string; fingerprint?: string; code?: string}
 
 export interface CertificateAuth {
     tls: ServerOptions;
     accepts(socket: TLSSocket): Promise<boolean>;
     identity?(socket: TLSSocket): Promise<string | undefined>;
     users?(): Promise<string[]>;
+    decision?(socket: TLSSocket): Promise<CertificateDecision>;
+    enrollments?(): Promise<Array<[string, string]>>;
+    issue?(userId: string): ReturnType<typeof issueLoginCertificate>;
 }
 
 export async function loadCertificates(directory: string, readClients?: () => Promise<unknown>): Promise<CertificateAuth> {
@@ -20,18 +26,30 @@ export async function loadCertificates(directory: string, readClients?: () => Pr
     await readEnrollment();
     const certificate = new X509Certificate(cert);
     if (Date.parse(certificate.validTo) <= Date.now()) throw new Error('Server certificate expired');
-    const identity = async (socket: TLSSocket): Promise<string | undefined> => {
-        if (!socket.authorized) return;
-        const peer = socket.getPeerCertificate();
-        if (!peer.raw) return;
-        const identity = new X509Certificate(peer.raw), now = Date.now();
-        if (Date.parse(identity.validFrom) > now || Date.parse(identity.validTo) <= now) return;
-        const actual = identity.fingerprint256.replaceAll(':', '').toLowerCase();
-        return (await readEnrollment()).find(([value]) => timingSafeEqual(Buffer.from(value, 'hex'), Buffer.from(actual, 'hex')))?.[1];
-    };
+    const decision = (socket: TLSSocket) => enrollmentDecision(socket, async fingerprint =>
+        (await readEnrollment()).find(([value]) => value === fingerprint)?.[1]);
+    const identity = async (socket: TLSSocket) => {const value = await decision(socket); return value.code ? undefined : value.userId;};
     return { tls: { key, cert, ca, requestCert: true, rejectUnauthorized: true, minVersion: 'TLSv1.2', handshakeTimeout: 10000,
-        secureOptions: constants.SSL_OP_NO_TICKET }, identity, accepts: async socket => Boolean(await identity(socket)),
+        secureOptions: constants.SSL_OP_NO_TICKET }, identity, decision, enrollments: readEnrollment,
+        issue: async userId => (await import('./create-user-certificate')).issueLoginCertificate(path.resolve(directory), userId), accepts: async socket => Boolean(await identity(socket)),
         users: async () => [...new Set((await readEnrollment()).map(([, user]) => user))] };
+}
+
+export async function enrollmentDecision(socket: TLSSocket, lookup: (fingerprint: string) => Promise<CertificateDecision | string | undefined>): Promise<CertificateDecision> {
+    if (!socket.authorized) return {code: 'CLIENT_TLS_NOT_AUTHORIZED'};
+    const raw = socket.getPeerCertificate()?.raw;
+    if (!raw) return {code: 'CLIENT_CERTIFICATE_MISSING'};
+    const cert = new X509Certificate(raw), now = Date.now();
+    const fingerprint = cert.fingerprint256.replaceAll(':', '').toLowerCase();
+    if (Date.parse(cert.validTo) <= now) return {fingerprint, code: 'CLIENT_CERTIFICATE_EXPIRED'};
+    if (Date.parse(cert.validFrom) > now) return {fingerprint, code: 'CLIENT_CERTIFICATE_NOT_YET_VALID'};
+    try {
+        const value = await lookup(fingerprint);
+        return {fingerprint, ...(typeof value === 'string' ? {userId: value} : value ?? {code: 'CLIENT_CERTIFICATE_NOT_ENROLLED'})};
+    } catch (error) {
+        const code = (error as NodeJS.ErrnoException)?.code;
+        return {fingerprint, code: code === 'CLIENT_POLICY_INVALID' ? code : 'CLIENT_POLICY_UNAVAILABLE'};
+    }
 }
 
 export function validUserId(value: unknown): value is string {

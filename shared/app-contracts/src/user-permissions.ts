@@ -41,6 +41,7 @@ export interface CellsProjectReceipt extends CellsProjectTarget {
     access: CellsProjectChange['access'];
 }
 export interface CellsIdentityManagement {
+    accounts?: UserAccountsManagement;
     personalModels?: PersonalModelsManagement;
     modules?: UserModulesManagement;
     modelBudgets?: ModelBudgetsManagement;
@@ -117,4 +118,51 @@ export interface UserModuleChange extends Omit<UserModulePolicy, 'revision'> {ex
 export interface UserModulesManagement {
     overview(userId?: string, signal?: AbortSignal): Promise<UserModuleOverview>;
     change(command: UserModuleChange): Promise<UserModulePolicy>;
+}
+
+export const USER_ACCOUNTS_ENDPOINT = '/api/user-permissions/accounts';
+export const ACCOUNT_MANAGEMENT_HEADER = 'X-NestOS-Account-Management';
+export const AUTH_ACTIVITY_ENDPOINT = USER_ACCOUNTS_ENDPOINT + '/activity';
+
+export interface LoginCertificate {
+    fingerprint: string;
+    enabled: boolean;
+    expiresAt?: string;
+}
+export interface UserAccount {
+    userId: string;
+    active: boolean;
+    certificates: LoginCertificate[];
+}
+export interface UserAccountsOverview {
+    revision: number;
+    accounts: UserAccount[];
+    currentCertificate: string;
+}
+export type UserAccountCommand = {userId: string; expectedRevision: number} & (
+    {action: 'add' | 'delete' | 'enable' | 'disable' | 'issue'}
+    | {action: 'rotate' | 'enable-certificate' | 'disable-certificate' | 'revoke'; fingerprint: string}
+);
+export interface LoginCertificateBundle {fingerprint: string; fileName: string; base64: string; password: string}
+export interface UserAccountReceipt {overview: UserAccountsOverview; bundle?: LoginCertificateBundle}
+export interface AuthActivity {
+    time: string;
+    event: string;
+    operation?: string;
+    durationMs?: number;
+    stage?: string;
+    result?: string;
+    userId?: string;
+    policyTargetId?: string;
+    remoteAddress?: string;
+    certificate?: string;
+    code?: string;
+    connectionId?: string;
+    operationId?: string;
+    requestId?: string;
+}
+export interface UserAccountsManagement {
+    overview(signal?: AbortSignal): Promise<UserAccountsOverview>;
+    change(command: UserAccountCommand): Promise<UserAccountReceipt>;
+    activity(filter: {failuresOnly?: boolean; userId?: string}, signal?: AbortSignal): Promise<AuthActivity[]>;
 }

@@ -1,6 +1,6 @@
-import {CELLS_IDENTITY_ENDPOINT, CELLS_PROJECT_ACCESS_ENDPOINT, PERSONAL_MODELS_ENDPOINT, GLOBAL_MODEL_BUDGETS_ENDPOINT, USER_MODULE_PERMISSIONS_ENDPOINT, type CellsIdentityManagement} from '@nestos/app-contracts/user-permissions';
+import {CELLS_IDENTITY_ENDPOINT, CELLS_PROJECT_ACCESS_ENDPOINT, PERSONAL_MODELS_ENDPOINT, GLOBAL_MODEL_BUDGETS_ENDPOINT, USER_MODULE_PERMISSIONS_ENDPOINT, USER_ACCOUNTS_ENDPOINT, AUTH_ACTIVITY_ENDPOINT, type CellsIdentityManagement} from '@nestos/app-contracts/user-permissions';
 
-export function cellsIdentities(fetcher: typeof fetch): CellsIdentityManagement {
+export function cellsIdentities(fetcher: typeof fetch, manageAccounts = false): CellsIdentityManagement {
     const request = async <T>(url: string, options?: RequestInit): Promise<T> => {
         const response = await fetcher(url, {...options, redirect: 'error', cache: 'no-store'});
         const body = await response.json();
@@ -8,6 +8,13 @@ export function cellsIdentities(fetcher: typeof fetch): CellsIdentityManagement 
         return body;
     };
     return {
+        accounts: manageAccounts ? {
+            overview: signal => request(USER_ACCOUNTS_ENDPOINT, {signal}),
+            change: command => request(USER_ACCOUNTS_ENDPOINT, post(command)),
+            activity: ({userId, failuresOnly}, signal) => request(AUTH_ACTIVITY_ENDPOINT + '?' + new URLSearchParams({
+                ...(userId ? {userId} : {}), ...(failuresOnly ? {failuresOnly: 'true'} : {}),
+            }), {signal}),
+        } : undefined,
         modules: {
             overview: (userId, signal) => request(USER_MODULE_PERMISSIONS_ENDPOINT + (userId ? '?' + new URLSearchParams({userId}) : ''), {signal}),
             change: command => request(USER_MODULE_PERMISSIONS_ENDPOINT, post(command)),

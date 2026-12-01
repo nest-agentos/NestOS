@@ -10,7 +10,9 @@ import type { HostedApi } from '@nestos/node-host/http';
 
 export async function authenticatedFetch(directory: string): Promise<{ fetcher: typeof fetch; close(): void }> {
     const [ca, cert, key] = await Promise.all(['ca.crt', 'client.crt', 'client.key'].map(file => readFile(path.join(directory, file))));
-    const agent = new Agent({ ca, cert, key, keepAlive: true, maxCachedSessions: 0 });
+    return certificateFetch(new Agent({ ca, cert, key, keepAlive: true, maxCachedSessions: 0 }));
+}
+export function certificateFetch(agent: Agent): {fetcher: typeof fetch; close(): void} {
     const fetcher: typeof fetch = async (input, init = {}) => new Promise((resolve, reject) => {
         const url = input instanceof Request ? input.url : String(input);
         const outgoing = request(url, { agent, method: init.method ?? 'GET', headers: Object.fromEntries(new Headers(init.headers)), signal: init.signal ?? undefined }, incoming => {

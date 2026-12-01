@@ -12,6 +12,9 @@ import {channelRoute, hasChannelState, loadChannelHost, type ChannelHost} from '
 import {PERSONAL_MODELS_ENDPOINT, GLOBAL_MODEL_BUDGETS_ENDPOINT, USER_MODULE_PERMISSIONS_ENDPOINT} from '@nestos/app-contracts/user-permissions';
 import {UserModulePermissions} from '../storage/user-module-permissions';
 import {userModulesApi} from './user-modules-api';
+import {UserAccounts} from './user-accounts';
+import {userAccountsApi} from './user-accounts-api';
+import {AUTH_ACTIVITY_ENDPOINT, USER_ACCOUNTS_ENDPOINT} from '@nestos/app-contracts/user-permissions';
 import type {CertificateAuth} from './certificates';
 import {GlobalModelBudgets} from '../storage/global-model-budgets';
 import {globalModelBudgetsApi} from './global-model-budgets-api';
@@ -64,11 +67,11 @@ export class UserApplications {
         return opening;
     }
     private readonly stoppingUsers = new Map<string, Promise<void>>();
-    stopInactive(userId: string): Promise<void> {
+    stopInactive(userId: string, removed = false): Promise<void> {
         const pending = this.stoppingUsers.get(userId);
         if (pending) return pending;
         const opening = this.users.get(userId);
-        if (!opening || this.modulePermissions?.active(userId) !== false) return Promise.resolve();
+        if (!opening || (!removed && this.modulePermissions?.active(userId) !== false)) return Promise.resolve();
         const stopping = opening.then(async user => {
             user.application.endStreams();
             try {await user.quiesce();} finally {await user.close();}
@@ -116,8 +119,8 @@ export class UserApplications {
 }
 
 export async function startUserHost(options: HttpHostOptions) {
-    const enrolledUsers = options.certificates.users;
-    if (!options.certificates.identity || !enrolledUsers) throw new Error('Multi-user hosting requires certificate-to-user enrollment');
+    const baseUsers = options.certificates.users;
+    if (!options.certificates.identity || !baseUsers) throw new Error('Multi-user hosting requires certificate-to-user enrollment');
     const cleanup: HostCleanup = [], audit = new AuditLog(options.auditFile), operationId = randomUUID(), started = Date.now();
     try {
         await audit.initialize(); cleanup.push(namedCleanup('audit.close', () => audit.close()));
@@ -128,12 +131,14 @@ export async function startUserHost(options: HttpHostOptions) {
         const permissionsDirectory = path.join(options.root, '_meta', 'user-permissions');
         const identities = await CellsIdentities.open(permissionsDirectory);
         const modules = await UserModulePermissions.open(permissionsDirectory, audit);
-        const effective = {...options, certificates: activeCertificates(options.certificates, modules)};
+        const accounts = await UserAccounts.open(permissionsDirectory, options.certificates, modules, options.usersDir!);
+        const enrolledUsers = accounts ? () => accounts.enrolled() : baseUsers;
+        const effective = {...options, certificates: accounts?.certificates() ?? activeCertificates(options.certificates, modules)};
         const budgets = await GlobalModelBudgets.open(permissionsDirectory);
         cleanup.push(namedCleanup('model.ledger.close', budgets.close));
         const users = new UserApplications(effective, audit, channel, identities, budgets, modules); cleanup.push(namedCleanup('users.close', () => users.close()));
         // Seed shared definitions via admin before listen; open other enrolled users lazily on demand.
-        const enrolled = await effective.certificates.users();
+        const enrolled = await effective.certificates.users!();
         if (!enrolled.includes('admin')) throw new FSError('EINVAL', 'Multi-user hosting requires an enrolled admin certificate');
         if (!options.signal?.aborted) await users.get('admin');
         const cellsPermissions = cellsIdentityApi(identities, audit, enrolledUsers,
@@ -144,14 +149,20 @@ export async function startUserHost(options: HttpHostOptions) {
         const modelPermissions = personalModelsApi(audit, async id => (await users.get(id)).models);
         const modelBudgets = globalModelBudgetsApi(budgets, audit, enrolledUsers, async () => (await users.get('admin')).models);
         const moduleApi = userModulesApi(modules, audit, enrolledUsers, id => users.stopInactive(id));
+        const accountsApi = accounts && userAccountsApi(accounts, effective.certificates, audit, options.auditFile, id => users.stopInactive(id, true),
+            (id, fingerprint) => server.revokeLogin(id, fingerprint));
         const userPermissions: import('./user-permissions-api').UserPermissionsApi = (request, ...args) => {
             const endpoint = new URL(request.url ?? '/', 'https://localhost').pathname;
+            if (endpoint === USER_ACCOUNTS_ENDPOINT || endpoint === AUTH_ACTIVITY_ENDPOINT) {
+                if (!accountsApi) throw new FSError('ECAPABILITY', 'Account administration is unavailable');
+                return accountsApi(request, ...args);
+            }
             if (endpoint === USER_MODULE_PERMISSIONS_ENDPOINT) return moduleApi(request, ...args);
             if (endpoint === PERSONAL_MODELS_ENDPOINT) return modelPermissions(request, ...args);
             if (endpoint === GLOBAL_MODEL_BUDGETS_ENDPOINT) return modelBudgets(request, ...args);
             return cellsPermissions(request, ...args);
         };
-        const server = createHttpServer({userPermissions, certificates: effective.certificates, staticDir: options.staticDir, audit, application: users, multiUser: true,
+        const server: ReturnType<typeof createHttpServer> = createHttpServer({userPermissions, accountManagement: !!accountsApi, certificates: effective.certificates, staticDir: options.staticDir, audit, application: users, multiUser: true,
             userAudit: id => userAudit(audit, id), build: {mode: options.logMode ?? 'standalone', version:process.env.NESTOS_HTTPD_VERSION,serviceId:process.env.NESTOS_HTTPD_SERVICE_ID}});
         let serverClosing: Promise<void> | undefined;
         const stopServer = () => serverClosing ??= (async () => {users.endStreams(); await stopUserServer(server);})();
@@ -177,7 +188,7 @@ function activeCertificates(base: CertificateAuth, permissions: UserModulePermis
         const id = await base.identity!(socket);
         return id && permissions.active(id) ? id : undefined;
     };
-    return {...base, identity, accepts: async (socket: TLSSocket) => Boolean(await identity(socket)),
+    return {...base, decision: undefined, identity, accepts: async (socket: TLSSocket) => Boolean(await identity(socket)),
         users: async () => (await base.users!()).filter(id => permissions.active(id))};
 }
 

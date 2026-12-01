@@ -217,6 +217,7 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
             ...(toolboxId ? ['cells', 'providers', 'connections', 'mcp-servers', 'system-prompts'] : []),
             ...(options.channelSettingsPath ? [] : ['channel']),
             ...(options.userPermissions ? [] : ['user-permissions']),
+            ...(options.userPermissions?.accounts ? [] : ['user-accounts']),
             ...(options.userPermissions?.modules ? [] : ['user-modules']),
             ...(options.userPermissions?.personalModels ? [] : ['personal-models']),
             ...(options.userPermissions?.modelBudgets ? [] : ['model-budgets']),

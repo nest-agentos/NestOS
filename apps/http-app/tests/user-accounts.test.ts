@@ -1,0 +1,122 @@
+import {afterAll, beforeAll, expect, it} from 'vitest';
+import {Agent} from 'node:https';
+import {mkdtemp, mkdir, readFile, rm, writeFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import path from 'node:path';
+import {AUTH_ACTIVITY_ENDPOINT, USER_ACCOUNTS_ENDPOINT, type AuthActivity, type LoginCertificateBundle, type UserAccountCommand, type UserAccountReceipt, type UserAccountsOverview} from '@nestos/app-contracts/user-permissions';
+import {createCertificates, loadCertificates, startHost} from '@nestos/node-host/http';
+import {authenticatedFetch, certificateFetch} from './tls-fixture';
+
+let temp: string, host: Awaited<ReturnType<typeof startHost>>, url: string, certs: string;
+let admin: Awaited<ReturnType<typeof authenticatedFetch>>;
+const devices: Agent[] = [];
+
+beforeAll(async () => {
+    temp = await mkdtemp(path.join(tmpdir(), 'nestos-accounts-'));
+    certs = path.join(temp, 'certs'); const staticDir = path.join(temp, 'ui');
+    await mkdir(staticDir); await writeFile(path.join(staticDir, 'index.html'), 'fixture');
+    await createCertificates(certs, ['127.0.0.1']);
+    admin = await authenticatedFetch(certs);
+    await start();
+}, 30_000);
+
+async function start() {
+    host = await startHost({root: path.join(temp, 'root'), sidecar: path.join(temp, 'sidecar'), authDir: path.join(temp, 'auth'),
+        usersDir: path.join(temp, 'users'), staticDir: path.join(temp, 'ui'), auditFile: path.join(temp, 'audit.jsonl'),
+        certificates: await loadCertificates(certs), port: 0, host: '127.0.0.1', backlog: 32});
+    url = 'https://127.0.0.1:' + (host.server.address() as {port: number}).port;
+}
+
+afterAll(async () => {
+    admin?.close(); for (const agent of devices) agent.destroy();
+    await host?.close(); if (temp) await rm(temp, {recursive: true, force: true});
+});
+
+async function overview(): Promise<UserAccountsOverview> {
+    const result = await admin.fetcher(url + USER_ACCOUNTS_ENDPOINT);
+    expect(result.status).toBe(200); return result.json();
+}
+
+type Change = UserAccountCommand extends infer T ? T extends UserAccountCommand ? Omit<T, 'expectedRevision'> : never : never;
+async function request(command: Change, revision: number) {
+    return admin.fetcher(url + USER_ACCOUNTS_ENDPOINT, {method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({...command, expectedRevision: revision})});
+}
+async function change(command: Change): Promise<UserAccountReceipt> {
+    const reply = await request(command, (await overview()).revision);
+    expect(reply.status).toBe(200);
+    expect(reply.headers.get('cache-control')).toBe('no-store');
+    return reply.json();
+}
+
+async function device(bundle: LoginCertificateBundle) {
+    const ca = await readFile(path.join(certs, 'ca.crt'));
+    const agent = new Agent({ca, pfx: Buffer.from(bundle.base64, 'base64'), passphrase: bundle.password, keepAlive: true, maxCachedSessions: 0});
+    devices.push(agent); return certificateFetch(agent).fetcher;
+}
+
+it('manages accounts and PKCS#12 credentials without editing the bootstrap policy', async () => {
+    const users = await overview(), userId = 'reviewer';
+    const initialFile = await readFile(path.join(certs, 'clients.json'), 'utf8');
+    expect((await request({userId: 'admin', action: 'revoke', fingerprint: users.currentCertificate}, users.revision)).status).toBe(403);
+    await change({action: 'add', userId});
+    expect((await request({action: 'add', userId: 'stale'}, users.revision)).status).toBe(409);
+    const first = (await change({action: 'issue', userId})).bundle!, fetcher = await device(first);
+    const identity = () => fetcher(url + '/api/identity');
+    expect(await (await identity()).json()).toEqual({userId});
+    expect((await fetcher(url + USER_ACCOUNTS_ENDPOINT)).status).toBe(403);
+    expect((await fetcher(url + AUTH_ACTIVITY_ENDPOINT)).status).toBe(403);
+    await disableWithOpenStream(userId, first.fingerprint, fetcher);
+    await expect(identity()).rejects.toThrow();
+    await change({action: 'enable-certificate', userId, fingerprint: first.fingerprint});
+    expect((await identity()).status).toBe(200);
+    await change({action: 'disable', userId});
+    await expect(identity()).rejects.toThrow();
+    await change({action: 'enable', userId});
+    expect((await identity()).status).toBe(200);
+    await verifyRotation(userId, first, identity);
+    expect(await readFile(path.join(certs, 'clients.json'), 'utf8')).toBe(initialFile);
+}, 30_000);
+
+async function disableWithOpenStream(userId: string, fingerprint: string, fetcher: typeof fetch) {
+    const stream = await fetcher(url + '/api/application/events?clientId=login-revocation-fixture');
+    expect(stream.status).toBe(200);
+    const reader = stream.body!.getReader();
+    expect((await reader.read()).done).toBe(false);
+    const started = performance.now();
+    await change({action: 'disable-certificate', userId, fingerprint});
+    const closed = await reader.read().then(value => value.done, () => true);
+    expect(closed).toBe(true);
+    expect(performance.now() - started).toBeLessThan(5000);
+}
+
+async function verifyRotation(userId: string, first: LoginCertificateBundle, identity: () => Promise<Response>) {
+    const rotated = (await change({action: 'rotate', userId, fingerprint: first.fingerprint})).bundle!;
+    const updated = await device(rotated);
+    await expect(identity()).rejects.toThrow();
+    expect(await (await updated(url + '/api/identity')).json()).toEqual({userId});
+    await host.close(); await start();
+    await expect(identity()).rejects.toThrow();
+    expect(await (await updated(url + '/api/identity')).json()).toEqual({userId});
+    await change({action: 'delete', userId});
+    await expect(updated(url + '/api/identity')).rejects.toThrow();
+    expect((await overview()).accounts.map(account => account.userId)).not.toContain(userId);
+    expect((await request({action: 'add', userId}, (await overview()).revision)).status).toBe(409);
+    await assertActivity(userId, first, rotated);
+}
+
+async function assertActivity(userId: string, ...bundles: LoginCertificateBundle[]) {
+    const query = url + AUTH_ACTIVITY_ENDPOINT + '?userId=' + userId + '&failuresOnly=true';
+    await expect.poll(async () => {
+        const reply = await admin.fetcher(query);
+        const rows: AuthActivity[] = await reply.json();
+        return rows.map(row => row.code);
+    }).toEqual(expect.arrayContaining(['CLIENT_CERTIFICATE_DISABLED', 'CLIENT_ACCOUNT_DISABLED', 'CLIENT_CERTIFICATE_REVOKED', 'CLIENT_ACCOUNT_DELETED']));
+    const audit = await readFile(path.join(temp, 'audit.jsonl'), 'utf8');
+    expect(audit).toContain('user.account.rotate');
+    expect(audit).toContain('user.account.delete');
+    for (const bundle of bundles) {
+        expect(audit).not.toContain(bundle.password);
+        expect(audit).not.toContain(bundle.base64.slice(0, 80));
+    }
+}
