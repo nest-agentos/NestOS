@@ -21,8 +21,10 @@ class ManagementOperations implements OperationScopeProvider {
     constructor(private readonly options:Options) {}
     private projectLabel=async(id:string)=>(await this.options.projects.get(id)).name;
     private repositoryKey=(id:string)=>{const root=this.options.remote.list(id).find(mount=>mount.at==='/');return root?.serverId&&root.serverProjectId?JSON.stringify([root.serverId,root.serverProjectId]):id;};
-    describe=async(boardId:string,itemId:string)=>{
-        const board=await this.options.service.read(boardId),item=(await this.options.service.item(boardId,itemId)).item;
+    describe=async(boardId:string,itemId:string,snapshot?:{board:KanbanBoard;item:KanbanItem})=>{
+        const board=snapshot?.board??await this.options.service.read(boardId);
+        const item=snapshot?.item??board.items.find(row=>row.id===itemId)??(await this.options.service.item(boardId,itemId)).item;
+        requireValue(board.id===boardId&&item.id===itemId,'OPERATION_SCOPE_MISMATCH');
         if(!requiresDevelopmentProject(board)||isManagementVerifier(item))return;
         const owner=await managementOwner(this.options.service,board,item);if(!owner)return;
         if(owner.id!==item.id)return {owner:{boardId,itemId:owner.id},permittedActions:['accept','cancel']};
@@ -42,13 +44,13 @@ class ManagementOperations implements OperationScopeProvider {
         const owner=requiresDevelopmentProject(board)?await managementOwner(this.options.service,board,item):undefined;
         return owner&&owner.id!==item.id&&!isManagementVerifier(item)?{boardId:board.id,itemId:owner.id}:undefined;
     };
-    dependencyReady=async(board:string,item:KanbanItem)=>{
-        const route=await this.describe(board,item.id);
+    dependencyReady=async(board:string,item:KanbanItem,snapshot?:KanbanBoard)=>{
+        const route=await this.describe(board,item.id,snapshot&&{board:snapshot,item});
         if(route?.scopes&&!route.scopes.length)return false;
         if(route?.scopes?.some(scope=>!scope.completed))return false;
         if(!route?.owner)return;
         if(item.status!=='completed')return false;
-        const original=await this.options.basePlan(await this.options.service.read(board),item);
+        const original=await this.options.basePlan(snapshot??await this.options.service.read(board),item);
         if(!original.steps.includes('deploy'))return true;
         return hasManagementReceipt(this.options,route.owner,item.id,'deploy');
     };
@@ -88,12 +90,15 @@ async function cleanupManagementScope(options:Options,scope:ManagementScope,oper
 }
 
 async function repositoryPlan(options:Options,scope:ManagementScope,board:KanbanBoard):Promise<DeliveryPlan> {
-    const plans=await Promise.all(scope.contributors.map(async source=>options.basePlan(board,(await options.service.item(board.id,source.itemId)).item)));
+    const items=new Map(board.items.map(item=>[item.id,item]));
+    const plans=await Promise.all(scope.contributors.map(async source=>options.basePlan(board,items.get(source.itemId)??(await options.service.item(board.id,source.itemId)).item)));
     return repositoryDeliveryPlan(plans);
 }
 async function hasManagementReceipt(options:Options,owner:{boardId:string;itemId:string},source:string,action:string):Promise<boolean> {
-    for(const scope of await savedManagementScopes(options.journal,owner.boardId,owner.itemId)){
-        const latest=Object.values((await options.service.workflow(owner.boardId)).dispatches).filter(row=>row.itemId===source).sort((a,b)=>b.attempt-a.attempt)[0];
+    const scopes=await savedManagementScopes(options.journal,owner.boardId,owner.itemId);
+    if(!scopes.length)return false;
+    const latest=Object.values((await options.service.workflow(owner.boardId)).dispatches).filter(row=>row.itemId===source).sort((a,b)=>b.attempt-a.attempt)[0];
+    for(const scope of scopes){
         if(!scope.contributors.some(row=>row.itemId===source&&row.dispatchId===latest?.id))continue;
         const settings=await options.journal.get<ReviewSettings>(reviewKey(owner.boardId,owner.itemId,scope.id));
         const jobs=await options.journal.getMany<ReviewJob>(settings?.jobs.map(jobKey)??[]);

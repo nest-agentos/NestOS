@@ -47,6 +47,16 @@ async function fixture(configure?:(options:ReviewOperationsOptions)=>void) {
     };
     return {acceptRuntime, api, options, journal, item, actor, published, submission, adapter, snapshot, plan, reference, run, bind, complete, result, service};
 }
+it('reuses the authorized board snapshot for an active operation view',async()=>{
+    const f=await fixture(),read=vi.spyOn(f.options.service,'read'),item=vi.spyOn(f.options.service,'item');
+    const board=await f.options.service.read('board'),entry=await f.options.service.item('board','task');
+    read.mockResolvedValue({...board,items:[entry.item]});
+    read.mockClear();item.mockClear();
+    await f.api.itemOperations('board','task');
+    expect(read).toHaveBeenCalledOnce();
+    expect(item).not.toHaveBeenCalled();
+});
+
 it('manually reconciles the original operation without starting it again, then accepts its validated receipt',async()=>{
     const f=await fixture();await f.bind('build');await f.run('build','original-build');
     f.published.inspect.mockResolvedValue({state:'succeeded'} as never);await f.api.scan();

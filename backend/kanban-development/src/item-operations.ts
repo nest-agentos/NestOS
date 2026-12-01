@@ -40,7 +40,7 @@ export function createItemOperations(input: ReviewOperationsOptions) {
     };
     const createAutomatic=(scoped:ReviewOperationsOptions)=>automaticDelivery({...scoped,policy:developmentDeliveryPolicy,releasableTarget:(scope,state)=>releasableDevelopmentTarget(options,scope,state),handoff:scoped.scopes?.handoff,
         automatic:scoped.automatic||scoped.scopes?.handoff?async(board,item)=>{
-            const route=await scoped.scopes?.describe(board.id,item.id);
+            const route=await scoped.scopes?.describe(board.id,item.id,{board,item});
             if(route?.owner&&scoped.scopes?.handoff)return true;
             if(route?.finalized)return false;
             const scopes=route?.scopes;return (!scopes||scopes.length>0&&scopes.every(scope=>scope.completed))&&!!await scoped.automatic?.(board,item);
@@ -55,7 +55,10 @@ export function createItemOperations(input: ReviewOperationsOptions) {
         const route=await options.scopes?.describe(board,item),scopes=route?.scopes??[];
         return Promise.all([load(options,board,item,false),...scopes.map(async scope=>load(await scopedOperationOptions(options,board,item,scope.id),board,item,false))]);
     };
-    return {applies:(board:import('@nestos/kanban/contracts').KanbanBoard,item:KanbanItem)=>options.adapter.supports?.(board,item)!==false,finalizationStatus:(board:string,item:string)=>scopedFinalizationStatus(options,board,item),deliveryReady:async(board:string,item:KanbanItem)=>options.adapter.supports?.(await options.service.read(board),item)===false?true:(await options.scopes?.dependencyReady?.(board,item))??automatic.ready(board,item),itemOperations: (board: string, item: string) => {
+    return {applies:(board:import('@nestos/kanban/contracts').KanbanBoard,item:KanbanItem)=>options.adapter.supports?.(board,item)!==false,finalizationStatus:(board:string,item:string)=>scopedFinalizationStatus(options,board,item),deliveryReady:async(board:string,item:KanbanItem)=>{
+        const snapshot=await options.service.read(board);
+        return options.adapter.supports?.(snapshot,item)===false?true:(await options.scopes?.dependencyReady?.(board,item,snapshot))??automatic.ready(board,item,snapshot);
+    },itemOperations: (board: string, item: string) => {
         requireValue(!stopped, 'SERVICE_STOPPING');
         return read(board,item);
     },
@@ -69,8 +72,8 @@ export function createItemOperations(input: ReviewOperationsOptions) {
                 if (stopped) return;
                 const started=Date.now();let archived=false;try{
                 await queue(scope.board, scope.item, async () => {if(await scanRetiredScope(options,scope,advanceReviewJob)){archived=true;return;}const scoped=await scopedOperationOptions(options,scope.board,scope.item,scope.scopeId);const context = await load(scoped, scope.board, scope.item, false);
-                    for (const job of context.jobs) {if (stopped) return; if (job.phase !== 'settled') {if(job.phase==='prepared'&&(await options.service.read(scope.board)).executionControl?.paused)continue;await advanceReviewJob(scoped, job);} else await scoped.report?.(job);}
-                    if(!stopped){await followUp(scoped,scope.board,scope.item);await settleDeliveryAcceptance(scoped,scope.board,scope.item);}});
+                    await recoverScopeJobs(scoped,context,()=>!stopped);
+                });
                 if(!stopped&&!archived&&scope.scopeId){const scoped=await scopedOperationOptions(options,scope.board,scope.item,scope.scopeId);await createAutomatic(scoped).scanScope(scope.board,scope.item);}
                 }catch(error){options.log({operationId:scope.scopeId??scope.item,stage:'operation.scope.scan',result:'failure',code:safeCode(error,'OPERATION_OBSERVATION_FAILED'),durationMs:Date.now()-started});}
             }
@@ -102,15 +105,43 @@ function recommendedResolutions(context:Context):Record<string,string>|undefined
     return Object.fromEntries(plan.conflicts.map(conflict=>[conflict.id,conflict.resolution!.choice]));
 }
 async function load(options: ReviewOperationsOptions, board: string, item: string, observe: boolean): Promise<Context> {
-    const [definition, entry, saved, cleanup] = await Promise.all([options.service.read(board), options.service.item(board, item), options.journal.get<ReviewSettings>(reviewKey(board, item,options.scopeId)),options.journal.get<ReviewCleanup>(reviewCleanupKey(board,item,options.scopeId))]);
-    const settings = saved ?? initial(), jobs: ReviewJob[] = [];
-    for (const id of settings.jobs) {let job = await options.journal.get<ReviewJob>(jobKey(id)); if (!job) continue;
-        requireValue(job.boardId === board && job.itemId === item&&job.scopeId===options.scopeId, 'OPERATION_SCOPE_MISMATCH');
-        if (observe && job.phase === 'submitting') job = await advanceReviewJob(options, job); jobs.push(job);}
+    const [definition,saved,cleanup]=await Promise.all([options.service.read(board),options.journal.get<ReviewSettings>(reviewKey(board,item,options.scopeId)),
+        options.journal.get<ReviewCleanup>(reviewCleanupKey(board,item,options.scopeId))]);
+    const current=definition.items?.find(row=>row.id===item);
+    const entry=current?{item:current,archive:undefined}:await options.service.item(board,item);
+    const settings=saved??initial(),jobs:ReviewJob[]=[];
+    for(let job of await options.journal.getMany<ReviewJob>(settings.jobs.map(jobKey))){
+        if(!job)continue;
+        requireValue(job.boardId===board&&job.itemId===item&&job.scopeId===options.scopeId,'OPERATION_SCOPE_MISMATCH');
+        if(observe&&job.phase==='submitting')job=await advanceReviewJob(options,job);
+        jobs.push(job);
+    }
     const cancellations=(await options.journal.getMany<ReviewCancellation>(jobs.map(job=>cancellationKey(job.id)))).filter((row):row is ReviewCancellation=>!!row);
     requireValue(cancellations.every(row=>row.boardId===board&&row.itemId===item&&jobs.some(job=>job.id===row.runId)),'OPERATION_SCOPE_MISMATCH');
     return {scoped:!!options.scopeId,cleanup,cancellations,deliveryPlan:await options.deliveryPlan?.(definition,entry.item),board: definition, item: entry.item, archived: !!entry.archive, settings, jobs};
 }
+async function recoverScopeJobs(options:ReviewOperationsOptions,context:Context,active:()=>boolean):Promise<void>{
+    const {board,item}=context;
+    for(const [index,job] of context.jobs.entries()){
+        if(!active())return;
+        if(job.phase==='settled'){await options.report?.(job);continue;}
+        if(job.phase==='prepared'&&(await options.service.read(board.id)).executionControl?.paused)continue;
+        context.jobs[index]=await advanceReviewJob(options,job);
+    }
+    if(!active())return;
+    if(context.jobs.some(job=>job.action==='build'&&job.state==='succeeded'&&job.followUp?.state==='queued'))
+        await followUp(options,board.id,item.id);
+    if(needsDeliverySettlement(context))await settleDeliveryAcceptance(options,board.id,item.id);
+}
+
+function needsDeliverySettlement(context:Context):boolean{
+    const accepted=latest(context,'accept'),merged=latest(context,'merge'),cleanup=context.cleanup;
+    if(context.scoped&&accepted?.state==='succeeded'&&accepted.commands?.length)return true;
+    if(context.item.status==='review'&&(context.item.operationWaivers?.length||accepted?.state==='succeeded'))return true;
+    if(merged?.state!=='succeeded')return false;
+    return cleanup?.runId!==merged.id||cleanup.reviewState==='pending'||cleanup.state==='running'&&(cleanup.retryAt??0)<=Date.now();
+}
+
 function revision(context: Context): string {return sha256HexSync(JSON.stringify([context.settings.revision, context.item.revision,context.cleanup,context.deliveryPlan,context.cancellations, context.jobs.map(job => [job.id, job.phase, job.state, job.code,job.result,job.followUp?.state,job.followUp?.code])]));}
 async function view(options: ReviewOperationsOptions, context: Context): Promise<KanbanItemOperations> {
     if(context.archived)return {revision:revision(context),operations:[],history:context.jobs.map(job=>({id:job.action,label:t(('kanban.operationAction.'+job.action) as Parameters<typeof t>[0]),state:job.code==='OPERATION_CANCELLED'?'cancelled' as const:job.state,enabled:false,runId:job.id,...(job.sessionId?{sessionId:job.sessionId}:{}),...(job.code?{code:job.code}:{})}))};

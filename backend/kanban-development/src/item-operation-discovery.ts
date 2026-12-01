@@ -10,6 +10,7 @@ export async function discoverOperationScopes(options:ReviewOperationsOptions,re
     const known=new Set(registered.map(row=>JSON.stringify([row.board,row.item,row.scopeId])));
     for(const entry of await options.service.catalog()){
         if(!active())return;
+        if(entry.automation?.enabled===false||entry.executionControl?.paused||entry.lifecycle)continue;
         const board=await options.service.read(entry.id);
         if(!board.automation?.enabled||board.executionControl?.paused||board.lifecycle)continue;
         for(const item of board.items){
@@ -17,7 +18,7 @@ export async function discoverOperationScopes(options:ReviewOperationsOptions,re
             if(item.deletedAt||item.status==='cancelled'||item.control?.action==='cancel'||kanbanTaskType(item)!=='coordination'||!await options.automatic(board,item))continue;
             const started=Date.now();
             try{
-                const route=await options.scopes.describe(board.id,item.id);
+                const route=await options.scopes.describe(board.id,item.id,{board,item});
                 for(const scope of route?.scopes??[]){
                     if(!active())return;
                     if(scope.completed||scope.ready===false||known.has(JSON.stringify([board.id,item.id,scope.id])))continue;

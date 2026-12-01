@@ -15,6 +15,8 @@ export class DiagnosticJournal implements ApplicationDiagnostics {
     private store?: DiagnosticStore;
     private tracker = new DiagnosticSeriesTracker();
     private changes = new Map<string, string | null>();
+    private readonly entryLengths=new Map<string,number>();
+    private serializedLength=0;
     private persistence: DiagnosticPage['persistence'] = 'memory';
     private persistenceError?: DiagnosticPage['persistenceError'];
     private pending?: Promise<void>;
@@ -23,7 +25,7 @@ export class DiagnosticJournal implements ApplicationDiagnostics {
 
     record(input: Input): DiagnosticEvent {
         const event = clean({...input, ...diagnosticContext(), id: randomUUID(), operationId: input.operationId ?? randomUUID(), timestamp: Date.now()});
-        const aggregated = this.tracker.add(this.events, event, (entry, removed) => this.changes.set(entry.id, removed ? null : JSON.stringify(entry)));
+        const aggregated = this.tracker.add(this.events, event, (entry, removed) => this.change(entry,removed));
         this.trim(); this.dirty = true;
         const data = {...aggregated};
         log[event.level](event.operation, data);
@@ -51,19 +53,20 @@ export class DiagnosticJournal implements ApplicationDiagnostics {
         try {
             const saved = await this.store.load(), pending = this.events;
             this.events = []; this.tracker = new DiagnosticSeriesTracker();
+            this.entryLengths.clear();this.serializedLength=0;
             const old = new DiagnosticSeriesTracker();
             for (const event of saved) old.add(this.events, event, (entry, removed) => {if (removed) this.changes.set(entry.id, null);});
             for (const event of this.events) {
                 event.series ??= initial(event);
                 if (event.series.endedAt === undefined) {event.series.endedAt = event.series.lastAt; event.series.ending = 'restarted';}
-                this.changes.set(event.id, JSON.stringify(event));
+                this.change(event);
             }
-            for (const event of pending) this.tracker.add(this.events, event, (entry, removed) => this.changes.set(entry.id, removed ? null : JSON.stringify(entry)));
+            for (const event of pending) this.tracker.add(this.events, event, (entry, removed) => this.change(entry,removed));
             this.trim(); this.persistence = 'ready'; this.dirty = true; this.schedule();
         } catch (error) {this.persistence = 'unavailable'; this.storageFailure(error, 'load');}
     }
     endSource(match: Partial<Pick<DiagnosticEvent, 'projectId' | 'connectionId' | 'mountId' | 'profileId' | 'sessionId'>>, ending: 'changed' | 'recovered' | 'restarted' = 'changed'): void {
-        this.tracker.close(this.events, match, Date.now(), ending, event => this.changes.set(event.id, JSON.stringify(event)));
+        this.tracker.close(this.events, match, Date.now(), ending, event => this.change(event));
         this.dirty = true; this.notify(); this.schedule();
     }
     async dispose(): Promise<void> {
@@ -83,15 +86,23 @@ export class DiagnosticJournal implements ApplicationDiagnostics {
             }
         }).finally(() => {this.pending = undefined; if (this.dirty) this.schedule();});
     }
+    private change(entry:DiagnosticEvent,removed=false):void {
+        const raw=removed?null:JSON.stringify(entry);
+        this.serializedLength+=(raw?.length??0)-(this.entryLengths.get(entry.id)??0);
+        if(raw===null)this.entryLengths.delete(entry.id);
+        else this.entryLengths.set(entry.id,raw.length);
+        if(this.persistence!=='unavailable')this.changes.set(entry.id,raw);
+    }
     private trim(): void {
-        while (this.events.length > maxEntries || JSON.stringify(this.events).length * 2 > maxBytes) {
-            const removed = this.events.shift()!; this.tracker.remove(removed); this.changes.set(removed.id, null);
+        while (this.events.length > maxEntries || (this.serializedLength+Math.max(0,this.events.length-1)+2)*2 > maxBytes) {
+            const removed = this.events.shift()!; this.tracker.remove(removed); this.change(removed,true);
         }
     }
     private notify(): void { for (const listener of this.listeners) {try {listener();} catch { /* Observers cannot break an operation. */ }} }
     private storageFailure(error: unknown, stage: 'load' | 'write'): void {
         const raw = (error as {code?: unknown})?.code;
         const code = typeof raw === 'string' && /^[A-Z][A-Z0-9_]{0,79}$/.test(raw) ? raw : error instanceof SyntaxError ? 'DIAGNOSTIC_FORMAT_INVALID' : 'DIAGNOSTIC_STORAGE_UNAVAILABLE';
+        this.changes.clear();
         this.persistenceError = {stage, code}; console.warn('[ApplicationDiagnostic]', {operation: 'diagnostics.persist', stage, result: 'failure', code}); this.notify();
     }
 }

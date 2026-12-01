@@ -70,10 +70,10 @@ export interface ReviewOperationsOptions {
 export interface ReviewOperationScope {ready?:boolean;completed?:boolean;id:string;label:string;contributors:import('@nestos/kanban/contracts').KanbanOperationContributor[]}
 export type ResolvedOperationScope=Partial<Pick<ReviewOperationsOptions,'adapter'|'deliveryPlan'|'automaticTarget'|'cleanup'>>;
 export interface OperationScopeProvider {
-    describe(board:string,item:string):Promise<{owner?:{boardId:string;itemId:string};finalized?:boolean;permittedActions?:string[];scopes?:ReviewOperationScope[]}|undefined>;
+    describe(board:string,item:string,snapshot?:{board:KanbanBoard;item:KanbanItem}):Promise<{owner?:{boardId:string;itemId:string};finalized?:boolean;permittedActions?:string[];scopes?:ReviewOperationScope[]}|undefined>;
     resolve(board:string,item:string,scopeId:string):Promise<ResolvedOperationScope>;
     handoff?(board:KanbanBoard,item:KanbanItem):Promise<{boardId:string;itemId:string}|undefined>;
-    dependencyReady?(board:string,item:KanbanItem):Promise<boolean|undefined>;
+    dependencyReady?(board:string,item:KanbanItem,snapshot?:KanbanBoard):Promise<boolean|undefined>;
     close?():Promise<void>;
 }
 
