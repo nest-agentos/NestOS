@@ -525,6 +525,7 @@ export const en: LocaleStrings = {
     'kanban.batchVerification.caseOutcome.environment': "Env error",
     'kanban.batchVerification.caseAdvice.baseline': "Baseline checks cannot be waived; verify the deployed release and retry.",
     'kanban.batchVerification.caseAdvice.environment': "Inspect the test environment or timeout, then re-verify or troubleshoot in the coordination session.",
+    'kanban.batchVerification.caseAdvice.environmentBatchBudget': "The batch reached its time limit. Completed results were saved and unfinished cases will retry. Select Verify current deployment to retry now.",
     'kanban.batchVerification.caseAdvice.environmentTimeout': "The test timed out before returning a complete result. Check for a hung test or high host load in the coordination session, then verify again.",
     'kanban.batchVerification.caseAdvice.environmentSource': "A registered test file is missing. Check the deployed commit and test paths in the coordination session, then verify again.",
     'kanban.batchVerification.caseAdvice.environmentRunner': "Vitest is unavailable in the target project. Restore its test dependencies from the lockfile, then verify again.",

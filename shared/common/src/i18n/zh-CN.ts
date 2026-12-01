@@ -526,6 +526,7 @@ export const zhCN = {
     'kanban.batchVerification.caseOutcome.environment': "环境异常",
     'kanban.batchVerification.caseAdvice.baseline': "基线检查不可豁免；请确认运行版本与源码一致后重新验证。",
     'kanban.batchVerification.caseAdvice.environment': "建议检查测试环境或超时原因后点击「验证当前部署」复验，或在协调会话中排查。",
+    'kanban.batchVerification.caseAdvice.environmentBatchBudget': "整批测试用完了执行时间。已取得的结果已保留，其余用例会重试。也可以点击「验证当前部署」立即复验。",
     'kanban.batchVerification.caseAdvice.environmentTimeout': "测试超时，未取得完整结果。请在协调会话检查测试是否卡住或机器负载是否过高，排除后点击「验证当前部署」。",
     'kanban.batchVerification.caseAdvice.environmentSource': "当前源码缺少该用例文件。请在协调会话核对部署提交和用例路径，补齐后重新验证。",
     'kanban.batchVerification.caseAdvice.environmentRunner': "目标项目缺少可用的 Vitest。请在协调会话按锁文件恢复测试依赖，再重新验证。",
