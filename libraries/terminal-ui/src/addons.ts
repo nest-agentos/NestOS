@@ -157,10 +157,10 @@ export function bindTmuxTouchScroll(screen: HTMLElement, current: () => Terminal
             const element = terminal.element;
             const handled = scroll?.(lines, pending => {
                 if (!signal.aborted && current()?.element === element)
-                    wheelFromTouch(element, touch, Math.sign(pending) * Math.min(4, Math.abs(pending)));
+                    forwardTerminalWheel(element, touch, pending);
             });
             const consumed = handled ? lines : Math.sign(lines) * Math.min(4, Math.abs(lines));
-            if (!handled) wheelFromTouch(terminal.element, touch, consumed);
+            if (!handled) forwardTerminalWheel(element, touch, consumed);
             gesture.y -= consumed * gesture.rowHeight;
         }
     }, {capture: true, passive: false, signal});
@@ -178,11 +178,11 @@ export function bindTerminalFocus(screen: HTMLElement, current: () => Terminal |
     return () => screen.removeEventListener('click', focus);
 }
 
-function wheelFromTouch(terminal: HTMLElement, touch: Touch, lines: number): void {
+export function forwardTerminalWheel(terminal: HTMLElement, point: {clientX: number; clientY: number}, lines: number): void {
     const rect = terminal.getBoundingClientRect(), direction = Math.sign(lines);
-    const clientX = Math.max(rect.left, Math.min(rect.right - 1, touch.clientX));
-    const clientY = Math.max(rect.top, Math.min(rect.bottom - 1, touch.clientY));
-    for (let line = 0; line < Math.abs(lines); line++) terminal.dispatchEvent(new WheelEvent('wheel', {
+    const clientX = Math.max(rect.left, Math.min(rect.right - 1, point.clientX));
+    const clientY = Math.max(rect.top, Math.min(rect.bottom - 1, point.clientY));
+    for (let line = 0; line < Math.min(4, Math.abs(lines)); line++) terminal.dispatchEvent(new WheelEvent('wheel', {
         bubbles: true, cancelable: true, deltaMode: WheelEvent.DOM_DELTA_LINE, deltaY: direction, clientX, clientY,
     }));
 }

@@ -57,7 +57,7 @@ export class TerminalPaneHistory {
             this.older.hidden = true;
             this.latest.hidden = false;
             void this.load(request);
-        }
+        } else return false;
         return true;
     }
 
@@ -70,7 +70,6 @@ export class TerminalPaneHistory {
             if (this.request !== request) return;
             this.renderPage(request, snapshot, latest);
             if (snapshot.alternateScreen && request.lines) request.forward?.(request.lines);
-            request.forward = undefined;
             console.debug('terminal.pane-history', {operationId, stage: latest ? 'refresh' : 'render', result: 'success',
                 size: snapshot.text.length, truncated: snapshot.truncated, durationMs: Math.round(performance.now() - started)});
         } catch (error) {
@@ -81,6 +80,7 @@ export class TerminalPaneHistory {
                 code: typeof code === 'string' && /^[A-Z][A-Z0-9_]{0,79}$/.test(code) ? code : 'TERMINAL_HISTORY_CAPTURE_FAILED',
                 durationMs: Math.round(performance.now() - started)});
         } finally {
+            request.forward = undefined;
             if (this.request === request) this.setLoading(request, false);
         }
     }

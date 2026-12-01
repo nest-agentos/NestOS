@@ -7,7 +7,7 @@ import {TmuxHistory} from './tmux-history';
 import {TerminalSearch} from './search';
 import {TerminalCopyOutput} from './copy-output';
 import {TerminalPaneHistory, TOUCH_HISTORY_ROWS} from './pane-history';
-import {attachSmartCopyPasteKeys, bindContextCopyPaste, bindTerminalFocus, bindTmuxTouchScroll, readClipboardText, readStoredNumber, registerWebLinks, writeStoredValue} from './addons';
+import {attachSmartCopyPasteKeys, bindContextCopyPaste, bindTerminalFocus, bindTmuxTouchScroll, forwardTerminalWheel, readClipboardText, readStoredNumber, registerWebLinks, writeStoredValue} from './addons';
 
 export interface TerminalSession {
     readonly tmux?: TmuxPort;
@@ -181,7 +181,7 @@ export class TerminalWidget {
         this.releaseContextMenu = bindContextCopyPaste(screen, () => this.terminal, () => void this.pasteFromClipboard());
         this.releaseTouchScroll = bindTmuxTouchScroll(screen, () => this.active && this.session?.tmux ? this.terminal : undefined,
             step => this.tmuxTabs?.switchWindow(step), (lines, forward) => this.scrollPaneHistory(lines, forward));
-        screen.addEventListener('wheel', this.handleWheel, {passive: false});
+        screen.addEventListener('wheel', this.handleWheel, {capture: true, passive: false});
         this.container.addEventListener('keydown', this.handleKeydown);
         document.addEventListener('visibilitychange', this.updateVisibility);
         this.bindVisualViewport();
@@ -276,9 +276,20 @@ export class TerminalWidget {
     }
 
     private readonly handleWheel = (event: WheelEvent): void => {
-        if (!event.ctrlKey && !event.metaKey) return;
+        if (event.ctrlKey || event.metaKey) {
+            event.preventDefault();
+            this.adjustFontSize(event.deltaY < 0 ? 1 : -1);
+            return;
+        }
+        const terminal = this.terminal, element = terminal?.element;
+        if (!event.isTrusted || !event.deltaY || event.shiftKey || !this.active || !this.paneHistory
+            || !terminal || !element?.contains(event.target as Node)) return;
+        const scale = event.deltaMode === WheelEvent.DOM_DELTA_PIXEL ? this.fontSize * 1.2
+            : event.deltaMode === WheelEvent.DOM_DELTA_PAGE ? 1 / terminal.rows : 1;
+        const lines = Math.sign(event.deltaY) * Math.max(1, Math.round(Math.min(64, Math.abs(event.deltaY) / scale)));
+        if (!this.scrollPaneHistory(lines, pending => forwardTerminalWheel(element, event, pending))) return;
         event.preventDefault();
-        this.adjustFontSize(event.deltaY < 0 ? 1 : -1);
+        event.stopPropagation();
     };
 
     private readonly handleKeydown = (event: KeyboardEvent): void => {
@@ -775,7 +786,7 @@ export class TerminalWidget {
         this.container.removeEventListener('keydown', this.handleKeydown);
         this.container.removeEventListener('focusin', this.updateKeyboardButton);
         this.container.removeEventListener('focusout', this.handleInputBlur);
-        this.container.querySelector<HTMLElement>('.terminal-widget__screen')?.removeEventListener('wheel', this.handleWheel);
+        this.container.querySelector<HTMLElement>('.terminal-widget__screen')?.removeEventListener('wheel', this.handleWheel, true);
         this.releaseContextMenu?.();
         this.releaseTouchScroll?.();
         this.releaseScreenFocus?.();
