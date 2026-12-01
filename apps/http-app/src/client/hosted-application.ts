@@ -7,6 +7,7 @@ import {installHttpStatus} from './status-banner';
 import {connectApplication, type ApplicationConnection} from './application-connection';
 import {stylesReady} from './styles-ready';
 import {ViewRecovery} from './view-recovery';
+import {TerminalView} from './terminal-view';
 
 export async function startApplicationClient(onProgress: (message: string) => void, onShellReady?: () => void,
     connection: ApplicationConnection = connectApplication()): Promise<AppHandle> {
@@ -62,7 +63,7 @@ export async function startApplicationClient(onProgress: (message: string) => vo
 
 const independentSettings = new Set(['user-permissions', 'user-accounts', 'user-modules', 'model-budgets', 'personal-models']);
 function usesIndependentSettings(connection: ApplicationConnection, slug: string, resource?: string): boolean {
-    return slug === 'settings' && (resource === 'channel'
+    return slug === 'settings' && (resource === 'channel' || resource === 'terminal'
         || !!resource && independentSettings.has(resource) && !!connection.cellsIdentities?.());
 }
 
@@ -83,15 +84,27 @@ async function prepareReplacement(signal: AbortSignal, replace: (connection: App
 
 async function mount(connection: ApplicationConnection, onProgress?: (message: string) => void,
     onShellReady?: () => void, recovery?: AppRecoveryState, beforeViewNavigation?: AppOptions['beforeViewNavigation']): Promise<AppHandle> {
+    let terminals: TerminalView | undefined;
     try {
         const [{services, backend, flowLibrary, fileTemplates, initialView, initialRead, deferredCatalogs}] = await Promise.all([connection.ready, stylesReady()]);
-        const app = await initApp({services, backend, fileTemplates, workspaces: WORKSPACES, initialView, initialRead, recovery,
+        const terminalView = terminals = new TerminalView(connection, backend, () => {
+            const user = connection.verifiedUser();
+            if (!user) throw new Error(t('terminal.unavailable'));
+            return connectApplication(user);
+        });
+        const applicationBackend = new Proxy(backend, {get(target, key) {
+            if (key === 'serverTerminals' || key === 'remoteTerminals') return terminalView.ports[key];
+            const value = Reflect.get(target, key);
+            return typeof value === 'function' ? value.bind(target) : value;
+        }});
+        const app = await initApp({services, backend: applicationBackend, fileTemplates, workspaces: WORKSPACES, initialView, initialRead, recovery,
             ui: createBrowserUI(flowLibrary), channelSettingsPath: '/api/channel', userPermissions: connection.cellsIdentities?.(), defaultSlug: 'start', startPage: true, onProgress, onShellReady,
             onEditorReady: markEditorReady, beforeViewNavigation, routeAliases: ROUTE_ALIASES, startRemoteEvents:connection.startDeferredEvents,
             prepareCatalogs: deferredCatalogs ? connection.prepareCatalogs : undefined});
         app.onDestroy(() => connection.close(), 'sources');
+        app.onDestroy(() => terminalView.close(), 'sources');
         return app;
-    } catch (error) {await connection.close().catch(() => {}); throw error;}
+    } catch (error) {await Promise.allSettled([connection.close(), terminals?.close()]); throw error;}
 }
 
 function markEditorReady(): void {

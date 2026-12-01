@@ -10,14 +10,17 @@ import {initialView} from './initial-view';
 export type {ConnectionState} from './connection-status';
 
 /** Start authenticated data transfer independently of the UI and RPC implementation. */
-export function connectApplication() {
-    const listeners = new AbortController(), status = new ConnectionStatus(), route = initialView(location.hash);
-    const tracing = new BrowserRequestTrace(); tracing.bindNavigation(listeners.signal);
+export function connectApplication(terminalUser?: string) {
+    const terminalOnly = terminalUser !== undefined;
+    const listeners = new AbortController(), status = new ConnectionStatus(!terminalOnly);
+    const route = initialView(terminalOnly ? '' : location.hash);
+    const tracing = new BrowserRequestTrace();
+    if (!terminalOnly) tracing.bindNavigation(listeners.signal);
     const deferEvents=!!route.initialRead?.task || route.deferEvents;
     let verifiedUser: string | undefined;
     const pinUser=(userId:string)=>{verifiedUser=userId;setFileRecoveryOwner(userId);tracing.restore(userId);};
     const hint = deferEvents ? authenticatedUserHint() : undefined;
-    const identity=deferEvents?undefined:resolveUser(listeners.signal);
+    const identity=terminalOnly?Promise.resolve(terminalUser):deferEvents?undefined:resolveUser(listeners.signal);
     const fetchAuthenticated = tracing.wrap(identity ? authenticatedFetch(identity) : authenticatedStartupFetch(pinUser, hint));
     let permissionsAvailable = false, accountManagement = false;
     const fetcher: typeof fetch = async (input, init) => {
@@ -32,10 +35,10 @@ export function connectApplication() {
     let live: ReturnType<typeof import('./live-connection').adoptConnection> | undefined;
     const preparing = Promise.resolve(identity).then(userId => {
         listeners.signal.throwIfAborted();
-        if (userId) {pinUser(userId); rememberAuthenticatedUser(userId);}
-        const snapshots = userId || deferEvents ? authenticatedSnapshots(() => userId ?? hint, () => verifiedUser) : undefined;
+        if (userId && !terminalOnly) {pinUser(userId); rememberAuthenticatedUser(userId);}
+        const snapshots = !terminalOnly && (userId || deferEvents) ? authenticatedSnapshots(() => userId ?? hint, () => verifiedUser) : undefined;
         const prepared = new PreparedHttpBootstrap({clientId, fetcher, snapshots, initialView: route.request,
-            initialRead: route.initialRead, deferCatalogs: route.deferCatalogs});
+            initialRead: terminalOnly ? undefined : route.initialRead, deferCatalogs: terminalOnly || route.deferCatalogs});
         tracing.bootstrap(prepared.packet); return prepared;
     });
     const ready = Promise.all([preparing, import('./live-connection')]).then(([prepared, module]) => {
@@ -47,8 +50,11 @@ export function connectApplication() {
         return live.ready;
     }).then(root => {
         const report = root.backend.reportClientDiagnostic?.bind(root.backend);
-        if(report&&!deferEvents)tracing.setReporter(report);
-        performance.mark('nestos:data-ready'); return root;
+        if (!terminalOnly) {
+            if(report&&!deferEvents)tracing.setReporter(report);
+            performance.mark('nestos:data-ready');
+        }
+        return root;
     });
     let closing: Promise<void> | undefined;
     const startDeferredEvents=deferEvents?async()=>{
@@ -58,7 +64,7 @@ export function connectApplication() {
         await live!.startEvents();
     }:undefined;
     const prepareCatalogs = () => ready.then(root => root.deferredCatalogs ? live!.prepareCatalogs() : undefined);
-    return {ready, cellsIdentities: () => permissionsAvailable ? cellsIdentities(fetchAuthenticated, accountManagement) : undefined, editor: route.editor, startDeferredEvents, prepareCatalogs, subscribeStatus: (listener: (state: ConnectionState) => void) => status.subscribe(listener),
+    return {ready, verifiedUser: () => verifiedUser, cellsIdentities: () => permissionsAvailable ? cellsIdentities(fetchAuthenticated, accountManagement) : undefined, editor: route.editor, startDeferredEvents, prepareCatalogs, subscribeStatus: (listener: (state: ConnectionState) => void) => status.subscribe(listener),
         close: () => closing ??= (async () => {
             listeners.abort(); status.close();
             if (live) await live.close(); else await preparing.then(prepared => prepared.close(), () => {});

@@ -28,7 +28,7 @@ export class TerminalInput {
         this.lookup.type = 'button';
         const remember = document.createElement('label');
         this.remember.type = 'checkbox';
-        this.remember.checked = true;
+        this.remember.defaultChecked = true;
         remember.append(this.remember, t('terminal.rememberInput'));
         this.history.hidden = true;
         this.form.className = 'terminal-widget__input';
@@ -41,7 +41,7 @@ export class TerminalInput {
     private bind(): void {
         this.form.onsubmit = event => { event.preventDefault(); void this.sendInput(); };
         this.lookup.onclick = () => void this.toggleHistory();
-        this.field.oninput = () => this.renderHistory();
+        this.field.oninput = () => { this.resize(); this.renderHistory(); };
         this.field.onkeydown = event => {
             if (event.isComposing) return;
             if (event.key === 'Enter' && !event.shiftKey) {
@@ -63,6 +63,14 @@ export class TerminalInput {
 
     setActive(active: boolean): void { this.submit.disabled = !active; }
 
+    resize(): void {
+        const field = this.field;
+        if (globalThis.CSS?.supports('field-sizing', 'content') || !field.clientWidth) return;
+        const length = field.value.length;
+        field.style.height = '';
+        if (length) field.style.height = `${field.scrollHeight + field.offsetHeight - field.clientHeight}px`;
+    }
+
     private async sendInput(): Promise<void> {
         if (this.submit.disabled || this.sending) return;
         const input = this.field.value;
@@ -70,7 +78,7 @@ export class TerminalInput {
         this.sending = true;
         try {
             await this.send(input, this.remember.checked);
-            if (this.field.value === input) this.field.value = '';
+            if (this.field.value === input) { this.field.value = ''; this.resize(); }
             this.history.hidden = true;
         } catch (error) { this.error(error); }
         finally { this.sending = false; }
@@ -92,7 +100,7 @@ export class TerminalInput {
             const button = document.createElement('button');
             button.type = 'button';
             button.textContent = value;
-            button.onclick = () => { this.field.value = value; this.history.hidden = true; this.field.focus(); };
+            button.onclick = () => { this.field.value = value; this.history.hidden = true; this.resize(); this.field.focus(); };
             return button;
         }));
         if (!matches.length) this.history.textContent = this.t('terminal.noHistory');

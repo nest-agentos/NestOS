@@ -163,6 +163,17 @@ export function bindTmuxTouchScroll(screen: HTMLElement, current: () => Terminal
     return () => abort.abort();
 }
 
+export function bindTerminalFocus(screen: HTMLElement, current: () => Terminal | undefined): () => void {
+    const focus = (event: MouseEvent) => {
+        const terminal = current();
+        const target = event.target;
+        if (event.button === 0 && !event.defaultPrevented && target instanceof Element
+            && terminal?.element?.contains(target) && !terminal.hasSelection()) terminal.focus();
+    };
+    screen.addEventListener('click', focus);
+    return () => screen.removeEventListener('click', focus);
+}
+
 function wheelFromTouch(terminal: HTMLElement, touch: Touch, lines: number): void {
     const rect = terminal.getBoundingClientRect(), direction = Math.sign(lines);
     const clientX = Math.max(rect.left, Math.min(rect.right - 1, touch.clientX));

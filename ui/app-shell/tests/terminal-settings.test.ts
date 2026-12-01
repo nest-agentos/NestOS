@@ -6,7 +6,7 @@ import {WorkbenchTabs} from '../src/workbench/tabs';
 import {bindTmuxTouchScroll} from '../../../libraries/terminal-ui/src/addons';
 import {TmuxHistory} from '../../../libraries/terminal-ui/src/tmux-history';
 
-const state = vi.hoisted(() => ({data: undefined as undefined | ((data: string) => void), write: vi.fn(), dispose: vi.fn(),
+const state = vi.hoisted(() => ({data: undefined as undefined | ((data: string) => void), write: vi.fn(), dispose: vi.fn(), focus: vi.fn(),
     paste: vi.fn(), selection: '', scrollToLine: vi.fn(), select: vi.fn(), clearSelection: vi.fn(), lines: ['hello world', 'error: disk full', 'hello again'],
     modes: {applicationCursorKeysMode: false}, options: {fontSize: 13}}));
 vi.mock('../../../libraries/terminal-ui/node_modules/@xterm/xterm/lib/xterm.js', () => ({Terminal: class {
@@ -20,7 +20,7 @@ vi.mock('../../../libraries/terminal-ui/node_modules/@xterm/xterm/lib/xterm.js',
     element?: HTMLElement;
     loadAddon() {}
     open(screen: HTMLElement) {this.element = screen.appendChild(document.createElement('div'));}
-    focus() {} clear() {} reset() {}
+    focus = state.focus; clear() {} reset() {}
     hasSelection() { return Boolean(state.selection); }
     getSelection() { return state.selection; }
     paste = state.paste;
@@ -292,6 +292,20 @@ it('streams output, sends Ctrl+C, and releases the server process when the edito
     await editor.destroy(); editors.splice(editors.indexOf(editor), 1);
     expect(session.dispose).toHaveBeenCalledOnce(); expect(state.dispose).toHaveBeenCalledOnce();
 });
+it('focuses the live screen and sends typed keys without opening the composer or waiting for a timer', async () => {
+    const session = {readOutput: vi.fn(async () => ({output: '', cursor: 0, truncated: false, exited: false, exitCode: null})),
+        sendInput: vi.fn(async (_data: string) => {}), resizeTerminal: vi.fn(async () => {}), dispose: vi.fn(async () => {})};
+    const {editor, container} = fixture({openTerminal: vi.fn(async () => session)});
+    await editor.render();
+    state.focus.mockClear();
+    container.querySelector<HTMLElement>('.terminal-widget__screen > div')!.click();
+    expect(state.focus).toHaveBeenCalledOnce();
+    expect(container.querySelector('.terminal-widget__composer')?.getAttribute('data-collapsed')).toBe('true');
+    state.data!('a'); state.data!('b');
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(session.sendInput).toHaveBeenCalledExactlyOnceWith('ab');
+});
 it('shows output truncation under connection information while continuing to display output', async () => {
     const session = {
         readOutput: vi.fn(async () => ({output: 'remaining output', cursor: 9, truncated: true, exited: false, exitCode: null})),
@@ -370,6 +384,9 @@ it('reconnects from More, reports a release failure and retries without replayin
     const reconnect = container.querySelector<HTMLButtonElement>('[data-terminal=open]')!;
     expect(reconnect.closest('.terminal-widget__more')).not.toBeNull();
     expect(reconnect.dataset.connected).toBe('true');
+    container.querySelector<HTMLButtonElement>('[data-terminal=toggle-composer]')!.click();
+    const draft = container.querySelector<HTMLTextAreaElement>('.terminal-widget__input textarea')!;
+    draft.value = 'unsent draft';
     state.data!('pending input');
     reconnect.click();
     expect(reconnect.disabled).toBe(true);
@@ -385,6 +402,7 @@ it('reconnects from More, reports a release failure and retries without replayin
     await vi.waitFor(() => expect(reconnect.dataset.connected).toBe('true'));
     expect(session.dispose).toHaveBeenCalledTimes(2);
     expect(openTerminal).toHaveBeenCalledTimes(2);
+    expect(draft.value).toBe('unsent draft');
     expect(info.querySelector<HTMLElement>('.terminal-widget__info-error')?.hidden).toBe(true);
     expect(session.sendInput).not.toHaveBeenCalled();
     expect(replacement.sendInput).not.toHaveBeenCalled();

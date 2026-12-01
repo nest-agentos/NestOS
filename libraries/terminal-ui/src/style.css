@@ -485,7 +485,10 @@
     min-width: 0;
     width: 100%;
     box-sizing: border-box;
-    block-size: 32px;
+    field-sizing: content;
+    min-block-size: 32px;
+    max-block-size: min(12rem, 35vh);
+    max-block-size: min(12rem, 35dvh);
     overflow-y: auto;
     padding: 3px 6px;
     border: 1px solid var(--mm-border-color, #d1d5db);
@@ -493,7 +496,7 @@
     background: var(--mm-bg-color, #ffffff);
     color: inherit;
     font: inherit;
-    resize: vertical;
+    resize: none;
 }
 
 .terminal-widget__input > button {
