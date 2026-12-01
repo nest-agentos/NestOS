@@ -56,7 +56,23 @@ describe('terminal command controls', () => {
         expect(sendInput).toHaveBeenCalledTimes(1);
         widget.terminal.modes.bracketedPasteMode = true;
         await widget.runSavedCommand('echo one\necho two');
-        expect(sendInput).toHaveBeenLastCalledWith('\x1b[200~echo one\necho two\x1b[201~\r');
+        expect(sendInput.mock.calls.slice(1)).toEqual([['\x1b[200~echo one\necho two\x1b[201~'], ['\r']]);
+    });
+
+    it('does not send Enter if paste fails or its session is replaced', async () => {
+        const widget = new TerminalWidget(document.createElement('div'), undefined, key => key) as any;
+        const sendInput = vi.fn<(text: string) => Promise<void>>().mockRejectedValueOnce(new Error('Write interrupted'));
+        widget.active = true;
+        widget.session = {sendInput};
+        widget.terminal = {modes: {bracketedPasteMode: true}};
+        await expect(widget.submitInput('echo test', false)).rejects.toThrow('Write interrupted');
+        expect(sendInput.mock.calls).toEqual([['\x1b[200~echo test\x1b[201~']]);
+        const replacement = {sendInput: vi.fn()};
+        widget.active = true;
+        sendInput.mockImplementationOnce(async () => {widget.session = replacement;});
+        await expect(widget.submitInput('echo test', false)).rejects.toMatchObject({code: 'TERMINAL_INPUT_DISCONNECTED'});
+        expect(sendInput).toHaveBeenCalledTimes(2);
+        expect(replacement.sendInput).not.toHaveBeenCalled();
     });
 
     it('creates, edits and deletes in a separate dialog without sending commands', async () => {

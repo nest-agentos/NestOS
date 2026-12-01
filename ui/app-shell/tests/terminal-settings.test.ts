@@ -8,7 +8,7 @@ import {TmuxHistory} from '../../../libraries/terminal-ui/src/tmux-history';
 
 const state = vi.hoisted(() => ({data: undefined as undefined | ((data: string) => void), write: vi.fn(), dispose: vi.fn(), focus: vi.fn(),
     paste: vi.fn(), selection: '', scrollToLine: vi.fn(), select: vi.fn(), clearSelection: vi.fn(), lines: ['hello world', 'error: disk full', 'hello again'],
-    modes: {applicationCursorKeysMode: false}, options: {fontSize: 13}}));
+    modes: {applicationCursorKeysMode: false, bracketedPasteMode: false}, options: {fontSize: 13}}));
 vi.mock('../../../libraries/terminal-ui/node_modules/@xterm/xterm/lib/xterm.js', () => ({Terminal: class {
     cols = 80; rows = 24;
     modes = state.modes;
@@ -30,7 +30,7 @@ vi.mock('../../../libraries/terminal-ui/node_modules/@xterm/xterm/lib/xterm.js',
 }}));
 vi.mock('../../../libraries/terminal-ui/node_modules/@xterm/addon-fit/lib/addon-fit.js', () => ({FitAddon: class {proposeDimensions() {return {cols: 80, rows: 24};}}}));
 const editors: TerminalSettingsEditor[] = [];
-afterEach(async () => {await Promise.all(editors.splice(0).map(editor => editor.destroy())); document.body.replaceChildren(); try { globalThis.localStorage?.clear?.(); } catch {} vi.unstubAllGlobals(); vi.clearAllMocks();});
+afterEach(async () => {await Promise.all(editors.splice(0).map(editor => editor.destroy())); document.body.replaceChildren(); state.modes.bracketedPasteMode = false; try { globalThis.localStorage?.clear?.(); } catch {} vi.unstubAllGlobals(); vi.clearAllMocks();});
 function fixture(service?: Partial<NonNullable<ConstructorParameters<typeof TerminalSettingsEditor>[1]>>,
     options = {} as ConstructorParameters<typeof TerminalSettingsEditor>[2], remote?: Partial<NonNullable<ConstructorParameters<typeof TerminalSettingsEditor>[3]>>) {
     vi.stubGlobal('ResizeObserver', class {observe() {} disconnect() {}});
@@ -43,6 +43,61 @@ it('explains unavailable server capability without offering an executable termin
     const {editor, container} = fixture(); await editor.render();
     expect(container.textContent).toContain(t('terminal.unavailable'));
     expect(container.querySelector<HTMLButtonElement>('[data-terminal=open]')!.disabled).toBe(true);
+});
+it('dictates into the terminal draft and stops listening when the input bar closes', async () => {
+    let recognition!: Recognition;
+    class Recognition extends EventTarget {
+        start = vi.fn();
+        stop = vi.fn();
+        abort = vi.fn();
+        constructor() {super(); recognition = this;}
+        final(transcript: string): void {
+            this.dispatchEvent(Object.assign(new Event('result'), {resultIndex: 0, results: [{0: {transcript}, isFinal: true}]}));
+        }
+    }
+    vi.stubGlobal('SpeechRecognition', Recognition);
+    const session = {readOutput: vi.fn(async () => ({output: '', cursor: 0, truncated: false, exited: false, exitCode: null})),
+        sendInput: vi.fn(async () => {}), resizeTerminal: vi.fn(async () => {}), dispose: vi.fn(async () => {})};
+    const {editor, container} = fixture({openTerminal: vi.fn(async () => session)});
+    await editor.render();
+    const toggle = container.querySelector<HTMLButtonElement>('[data-terminal=toggle-composer]')!;
+    const form = container.querySelector<HTMLFormElement>('.terminal-widget__input')!;
+    const mic = form.querySelector<HTMLButtonElement>('[data-chat-action=dictation]')!, draft = form.querySelector('textarea')!;
+    expect(mic.querySelector('svg')).not.toBeNull();
+    expect(mic.disabled).toBe(true);
+    toggle.click();
+    draft.value = 'echo';
+    mic.click();
+    recognition.final('hello');
+    expect(draft.value).toBe('echo hello');
+    expect(session.sendInput).not.toHaveBeenCalled();
+    toggle.click();
+    expect(recognition.abort).toHaveBeenCalledOnce();
+    recognition.final('late');
+    expect(draft.value).toBe('echo hello');
+    toggle.click();
+    form.dispatchEvent(new Event('submit', {bubbles: true, cancelable: true}));
+    await vi.waitFor(() => expect(session.sendInput).toHaveBeenCalledExactlyOnceWith('echo hello\r'));
+});
+it('sends Enter separately after a paste-enabled program receives the input bar text', async () => {
+    let acknowledgePaste!: () => void;
+    const sendInput = vi.fn<(data: string) => Promise<void>>().mockResolvedValue(undefined)
+        .mockImplementationOnce(() => new Promise(resolve => {acknowledgePaste = resolve;}));
+    const session = {sendInput, readOutput: vi.fn(async () => ({output: '', cursor: 0, truncated: false, exited: false, exitCode: null})),
+        resizeTerminal: vi.fn(async () => {}), dispose: vi.fn(async () => {})};
+    state.modes.bracketedPasteMode = true;
+    const {editor, container} = fixture({openTerminal: vi.fn(async () => session)});
+    await editor.render();
+    container.querySelector<HTMLButtonElement>('[data-terminal=toggle-composer]')!.click();
+    const form = container.querySelector<HTMLFormElement>('.terminal-widget__input')!;
+    const draft = form.querySelector('textarea')!;
+    draft.value = 'echo packed';
+    form.querySelector<HTMLButtonElement>('button[type=submit]')!.click();
+    await vi.waitFor(() => expect(sendInput).toHaveBeenCalledExactlyOnceWith('\x1b[200~echo packed\x1b[201~'));
+    expect(draft.value).toBe('echo packed');
+    acknowledgePaste();
+    await vi.waitFor(() => expect(draft.value).toBe(''));
+    expect(sendInput.mock.calls).toEqual([['\x1b[200~echo packed\x1b[201~'], ['\r']]);
 });
 it('captures tmux touch scrolling and switches once per horizontal gesture', () => {
     const screen = document.createElement('div'), element = document.createElement('div');
@@ -59,14 +114,20 @@ it('captures tmux touch scrolling and switches once per horizontal gesture', () 
     try {
         touch('touchstart', 100, 200);
         expect(touch('touchmove', 110, 145).defaultPrevented).toBe(true);
-        expect(wheel.mock.calls.map(([event]) => event.deltaY)).toEqual([1, 1]);
+        expect(wheel.mock.calls.map(([event]) => event.deltaY)).toEqual([1, 1, 1, 1]);
         touch('touchstart', 150, 150);
         expect(touch('touchmove', 95, 155).defaultPrevented).toBe(true);
         touch('touchmove', 40, 130);
         touch('touchstart', 40, 130);
         touch('touchmove', 100, 135);
         expect(switchWindow.mock.calls).toEqual([[1], [-1]]);
-        expect(wheel).toHaveBeenCalledTimes(2);
+        expect(wheel).toHaveBeenCalledTimes(4);
+        touch('touchstart', 100, 100);
+        touch('touchend', 100, 100);
+        expect(wheel).toHaveBeenCalledTimes(4);
+        touch('touchstart', 100, 100);
+        touch('touchmove', 100, 350);
+        expect(wheel.mock.calls.slice(4).map(([event]) => event.deltaY)).toEqual(Array(8).fill(-1));
     } finally { release(); }
 });
 it('uses the visible row height and preserves fast tmux swipe distance', () => {
@@ -80,7 +141,7 @@ it('uses the visible row height and preserves fast tmux swipe distance', () => {
             Object.defineProperty(event, 'touches', {value: [{clientX: 100, clientY}]});
             screen.dispatchEvent(event);
         }
-        expect(scroll.mock.calls.map(([lines]) => lines)).toEqual([-5, -1]);
+        expect(scroll.mock.calls.map(([lines]) => lines)).toEqual([-10, -2]);
     } finally { release(); }
 });
 it('sends the first tmux scroll immediately and coalesces movement during a slow request', async () => {
@@ -149,7 +210,8 @@ it('loads one bounded tmux snapshot and lets the browser scroll it even without 
     await vi.waitFor(() => expect(output.textContent).toBe('pane history'));
     touch(output, 'touchstart', 100);
     expect(touch(output, 'touchmove', 160)).toBe(false);
-    [...viewer.querySelectorAll('button')].find(button => button.textContent === t('terminal.tmuxLive'))!.click();
+    expect(viewer.querySelector('button')).toBeNull();
+    container.querySelector<HTMLButtonElement>('[data-terminal=tmux-live]')!.click();
     expect(viewer.hidden).toBe(true);
     expect(output.textContent).toBe('');
     expect(capturePane).toHaveBeenCalledTimes(1);
@@ -178,6 +240,8 @@ it('loads older tmux output once near the top and preserves the current reading 
     output.dispatchEvent(new Event('scroll'));
     output.dispatchEvent(new Event('scroll'));
     await vi.waitFor(() => expect(readPaneHistory.mock.calls).toEqual([[], ['older']]));
+    expect(output.parentElement?.querySelector('[role=status]')?.textContent).toBe('');
+    expect(output.parentElement?.querySelector('button')).toBeNull();
     output.scrollTop = 10;
     finish({text: 'row 1\nrow 2\n', top: 0, truncated: false});
     await vi.waitFor(() => expect(output.textContent).toBe('row 1\nrow 2\nrow 3\nrow 4\n'));
@@ -201,10 +265,11 @@ it('leaves full-screen history and vertical touch gestures with the running appl
     };
     touch('touchstart', 100); touch('touchmove', 155);
     const viewer = container.querySelector<HTMLElement>('.terminal-widget__pane-history')!;
-    await vi.waitFor(() => expect(viewer.textContent).toContain(t('terminal.tmuxHistoryProgram')));
-    expect(wheel).toHaveBeenCalledTimes(2);
-    touch('touchmove', 200);
+    await vi.waitFor(() => expect(viewer.hidden).toBe(true));
+    expect(viewer.querySelector('[role=status]')?.textContent).toBe('');
     expect(wheel).toHaveBeenCalledTimes(4);
+    touch('touchmove', 200);
+    expect(wheel).toHaveBeenCalledTimes(8);
     expect(readPaneHistory).toHaveBeenCalledOnce();
     expect(viewer.querySelector('pre')?.hidden).toBe(true);
     expect(container.querySelector('.terminal-widget__screen--history')).toBeNull();
@@ -225,15 +290,19 @@ it('fetches a fresh latest page on demand and preserves the displayed history on
     await editor.render();
     container.querySelector<HTMLButtonElement>('[data-terminal=tmux-history]')!.click();
     const viewer = container.querySelector('.terminal-widget__pane-history')!;
-    const output = viewer.querySelector('pre')!, [older, latest] = viewer.querySelectorAll('button');
+    const output = viewer.querySelector('pre')!;
+    const menu = container.querySelector('.terminal-widget__menu-controls')!;
+    const menuButtons = [...menu.querySelectorAll('button')];
+    const older = menuButtons.find(button => button.textContent === t('terminal.tmuxHistoryOlder'))!;
+    const latest = menuButtons.find(button => button.textContent === t('terminal.tmuxHistoryLatest'))!;
     await vi.waitFor(() => expect(output.textContent).toBe('old latest\n'));
-    latest!.click(); latest!.click();
+    latest.click(); latest.click();
     await vi.waitFor(() => expect(viewer.querySelector('[role=status]')?.textContent).toBe('Capture unavailable'));
     expect(readPaneHistory.mock.calls).toEqual([[], []]);
     expect(output.textContent).toBe('old latest\n');
-    latest!.click();
+    latest.click();
     await vi.waitFor(() => expect(output.textContent).toBe('new latest\n'));
-    older!.click();
+    older.click();
     await vi.waitFor(() => expect(output.textContent).toBe('new earlier\nnew latest\n'));
     expect(readPaneHistory.mock.calls).toEqual([[], [], [], ['new-cursor']]);
 });
@@ -414,7 +483,9 @@ it('disposes a terminal that finishes opening after the editor was destroyed', a
 });
 it('stops sending after an input failure and shows the actionable server error', async () => {
     const session = {id: 'failed-terminal', readOutput: vi.fn(async () => ({output: '', cursor: 0, truncated: false, exited: false, exitCode: null})),
-        sendInput: vi.fn(async (_data: string) => {throw new Error('Server terminal write failed; close and reopen the terminal');}),
+        sendInput: vi.fn(async (_data: string) => {
+            throw Object.assign(new Error('Server terminal write failed; close and reopen the terminal'), {code: 'ECAPABILITY'});
+        }),
         resizeTerminal: vi.fn(async () => {}), dispose: vi.fn(async () => {})};
     const {editor, container} = fixture({openTerminal: vi.fn(async () => session)}); await editor.render();
     state.data!('echo once\r');
@@ -423,6 +494,41 @@ it('stops sending after an input failure and shows the actionable server error',
     await new Promise(resolve => setTimeout(resolve, 50));
     expect(session.sendInput).toHaveBeenCalledTimes(1);
     expect(container.querySelector<HTMLButtonElement>('[data-terminal=open]')!.disabled).toBe(false);
+});
+it('keeps the expired session name as a reconnect button and preserves the unsent draft', async () => {
+    const expiry = Object.assign(new Error(t('httpApp.viewRecovering')), {code: 'ECAPABILITY', viewReason: 'VIEW_EXPIRED'});
+    const replacement = {
+        readOutput: vi.fn(async () => ({output: '', cursor: 0, truncated: false, exited: false, exitCode: null})),
+        sendInput: vi.fn(async () => {}), resizeTerminal: vi.fn(async () => {}), dispose: vi.fn(async () => {}),
+    };
+    const prior = {...replacement, sendInput: vi.fn(async () => {throw expiry;}), dispose: vi.fn(async () => {})};
+    const attachLocalSession = vi.fn().mockResolvedValueOnce(prior).mockResolvedValueOnce(replacement);
+    const {editor, container} = fixture({openTerminal: vi.fn(async () => replacement),
+        listLocalSessions: vi.fn(async () => ['main']), attachLocalSession});
+    await editor.render();
+    const mode = container.querySelector<HTMLSelectElement>('.settings-terminal__mode')!;
+    mode.value = '1'; mode.dispatchEvent(new Event('change'));
+    const panel = container.querySelector<HTMLElement>('[role=tabpanel]:not([hidden])')!;
+    await vi.waitFor(() => expect(panel.querySelector('select')?.value).toBe('main'));
+    [...panel.querySelectorAll('button')].find(button => button.textContent === t('terminal.ssh.connect'))!.click();
+    const title = () => container.querySelector<HTMLButtonElement>('.settings-terminal__status-slot .terminal-widget__status')!;
+    await vi.waitFor(() => expect(title()?.dataset.state).toBe('connected'));
+    container.querySelector<HTMLButtonElement>('[data-terminal=toggle-composer]')!.click();
+    const draft = panel.querySelector<HTMLTextAreaElement>('.terminal-widget__input textarea')!;
+    draft.value = 'unsent draft';
+    state.data!('uncertain input');
+    await vi.waitFor(() => expect(title().dataset.state).toBe('expired'));
+    expect(title().textContent).toBe('main');
+    expect(title().title).toBe(t('terminal.reconnect'));
+    expect(panel.querySelector<HTMLElement>('.terminal-widget__status-message')!.hidden).toBe(true);
+    expect(container.textContent).not.toContain(t('httpApp.viewRecovering'));
+    expect(attachLocalSession.mock.calls).toEqual([['main']]);
+    title().click();
+    await vi.waitFor(() => expect(title().dataset.state).toBe('connected'));
+    expect(attachLocalSession.mock.calls).toEqual([['main'], ['main']]);
+    expect(draft.value).toBe('unsent draft');
+    expect(panel.querySelector('fieldset')!.hidden).toBe(true);
+    expect(replacement.sendInput).not.toHaveBeenCalled();
 });
 it('reconnects from More, reports a release failure and retries without replaying input', async () => {
     const session = {

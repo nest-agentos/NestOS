@@ -1,5 +1,6 @@
 import {RemoteTerminalSettings} from './remote-terminal-settings';
 import {LocalTerminalSettings} from './local-terminal-settings';
+import {createTerminalDictation} from './terminal-dictation';
 import {BaseSettingsEditor} from '@nestos/ui-common-adapter';
 import {ACTION_ICONS, CHAT_ICONS, FILE_BROWSER_ICONS, randomUUID, t} from '@nestos/common';
 import {TerminalWidget, type TerminalToolbarHost} from '@nestos/terminal-ui';
@@ -47,7 +48,8 @@ export class TerminalSettingsEditor extends BaseSettingsEditor<ServerTerminals |
             keypadIcon: ACTION_ICONS.keypad, hostResizesViewport: !!options.mountTitleBar,
             keyboardIcon: ACTION_ICONS.keyboard, copyIcon: CHAT_ICONS.copy,
             searchIcon: CHAT_ICONS.search, reconnectIcon: FILE_BROWSER_ICONS.refresh, infoIcon: ACTION_ICONS.info};
-        if (service || !remote) this.addPanel('terminal.tab.bash', node => new TerminalWidget(node, service, translate, service, randomUUID, {toolbarHost: this.toolbarHost}));
+        if (service || !remote) this.addPanel('terminal.tab.bash', node => new TerminalWidget(node, service, translate, service, randomUUID,
+            {toolbarHost: this.toolbarHost, createDictation: createTerminalDictation}));
         if (service) this.addPanel('terminal.tab.local', node => new LocalTerminalSettings(node, service, this.toolbarHost));
         if (remote) this.addPanel('terminal.tab.ssh', node => new RemoteTerminalSettings(node, remote, this.toolbarHost));
     }

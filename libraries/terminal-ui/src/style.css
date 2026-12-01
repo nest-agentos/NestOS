@@ -48,6 +48,9 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+    padding: 0;
+    border: 0;
+    background: transparent;
 }
 
 .terminal-widget__status--interactive {
@@ -87,7 +90,12 @@
     overflow-wrap: anywhere;
 }
 
-.terminal-widget__status[data-state="error"]::before {
+.terminal-widget__status[data-state="expired"] {
+    color: var(--color-danger, #dc2626);
+}
+
+.terminal-widget__status[data-state="error"]::before,
+.terminal-widget__status[data-state="expired"]::before {
     background: var(--color-danger, #dc2626);
 }
 
@@ -458,7 +466,12 @@
 }
 .terminal-widget__pane-history[hidden], .terminal-widget__pane-history > pre[hidden] { display: none; }
 .terminal-widget__pane-history > * { pointer-events: auto; }
-.terminal-widget__pane-history > .terminal-widget__copy-toolbar { background: var(--mm-bg-secondary, #f8fafc); }
+.terminal-widget__pane-history-notice {
+    padding: 4px 8px;
+    background: var(--mm-bg-secondary, #f8fafc);
+    color: var(--text-secondary, #64748b);
+}
+.terminal-widget__pane-history-notice:empty { display: none; }
 .terminal-widget__pane-history > pre { overflow-anchor: none; }
 
 .terminal-widget__composer {
@@ -479,6 +492,10 @@
     align-items: center;
     gap: 4px;
     font-size: 12px;
+}
+
+.terminal-widget__input--dictation {
+    grid-template-columns: minmax(0, 1fr) auto auto auto auto;
 }
 
 .terminal-widget__input > textarea {
@@ -509,6 +526,24 @@
     color: inherit;
     cursor: pointer;
 }
+
+.terminal-widget__input > .terminal-widget__input-mic {
+    display: inline-grid;
+    place-items: center;
+    min-inline-size: 36px;
+}
+
+.terminal-widget__input-mic[aria-pressed="true"] {
+    color: var(--color-danger, #dc2626);
+}
+
+.terminal-widget__dictation-feedback {
+    margin: 4px 0 0;
+    color: var(--text-secondary, #64748b);
+    font-size: 12px;
+}
+
+.terminal-widget__dictation-feedback:empty { display: none; }
 
 .terminal-widget__input > label {
     display: inline-flex;
@@ -628,6 +663,10 @@
     }
     .terminal-widget__input > button {
         padding-inline: 4px;
+    }
+    .terminal-widget__input > .terminal-widget__input-mic {
+        min-inline-size: 44px;
+        min-block-size: 44px;
     }
     .terminal-widget__input > label {
         gap: 3px;

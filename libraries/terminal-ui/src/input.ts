@@ -3,6 +3,13 @@ export interface InputHistory {
     saveInput(input: string): Promise<void>;
 }
 
+export type TerminalDictationFactory = (textarea: HTMLTextAreaElement, updateText: (text: string) => void) => {
+    readonly button: HTMLButtonElement;
+    readonly feedback: HTMLElement;
+    reset(): void;
+    destroy(): void;
+};
+
 export class TerminalInput {
     readonly field = document.createElement('textarea');
     private readonly form = document.createElement('form');
@@ -10,12 +17,14 @@ export class TerminalInput {
     private readonly remember = document.createElement('input');
     private readonly submit = document.createElement('button');
     private readonly lookup = document.createElement('button');
+    private dictation?: ReturnType<TerminalDictationFactory>;
     private recent: string[] = [];
     private sending = false;
 
     constructor(root: HTMLElement, private readonly t: (key: string) => string,
         private readonly send: (input: string, remember: boolean) => Promise<void>,
-        private readonly load: () => Promise<string[]>, private readonly error: (error: unknown) => void) {
+        private readonly load: () => Promise<string[]>, private readonly error: (error: unknown) => void,
+        createDictation?: TerminalDictationFactory) {
         this.field.maxLength = 16384;
         this.field.rows = 1;
         this.field.setAttribute('aria-label', t('terminal.input'));
@@ -35,7 +44,21 @@ export class TerminalInput {
         this.history.className = 'terminal-widget__history';
         this.form.append(this.field, this.submit, this.lookup, remember);
         root.replaceChildren(this.form, this.history);
+        if (createDictation) this.mountDictation(createDictation);
         this.bind();
+    }
+
+    private mountDictation(create: TerminalDictationFactory): void {
+        const control = this.dictation = create(this.field, text => {
+            this.field.value = text;
+            this.field.dispatchEvent(new Event('input', {bubbles: true}));
+        });
+        control.button.classList.add('terminal-widget__input-mic');
+        control.feedback.className = 'terminal-widget__dictation-feedback';
+        this.form.classList.add('terminal-widget__input--dictation');
+        this.submit.before(control.button);
+        this.form.after(control.feedback);
+        this.setDictationVisible(false);
     }
 
     private bind(): void {
@@ -63,6 +86,15 @@ export class TerminalInput {
 
     setActive(active: boolean): void { this.submit.disabled = !active; }
 
+    setDictationVisible(visible: boolean): void {
+        const control = this.dictation;
+        if (!control || control.button.disabled === !visible) return;
+        if (!visible) control.reset();
+        control.button.disabled = !visible;
+    }
+
+    destroy(): void { this.dictation?.destroy(); }
+
     resize(): void {
         const field = this.field;
         if (globalThis.CSS?.supports('field-sizing', 'content') || !field.clientWidth) return;
@@ -75,6 +107,7 @@ export class TerminalInput {
         if (this.submit.disabled || this.sending) return;
         const input = this.field.value;
         if (!input.trim()) return;
+        this.dictation?.reset();
         this.sending = true;
         try {
             await this.send(input, this.remember.checked);

@@ -1,6 +1,7 @@
 import {TerminalWidget, type TerminalToolbarHost} from '@nestos/terminal-ui';
 import {createModuleLogger, randomUUID, t} from '@nestos/common';
 import type {RemoteTerminals, SshConnection, SshHostIdentity} from '@nestos/app-contracts/services';
+import {createTerminalDictation} from './terminal-dictation';
 
 const logger = createModuleLogger('remote-terminal-settings');
 const LAST_SSH_CONN_KEY = 'nestos.terminal.sshConnection';
@@ -260,6 +261,7 @@ export class RemoteTerminalSettings {
             randomUUID,
             {
                 toolbarHost: this.toolbarHost,
+                createDictation: createTerminalDictation,
                 sessionLabel: `${row?.name ?? id} · ${tmux ? target : 'Shell'}`,
                 onSessionClick: () => { this.form.hidden = !this.form.hidden; },
             },

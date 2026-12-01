@@ -1,6 +1,7 @@
 import {createModuleLogger, randomUUID, t} from '@nestos/common';
 import {TerminalWidget, type TerminalToolbarHost} from '@nestos/terminal-ui';
 import type {ServerTerminals} from '@nestos/app-contracts/services';
+import {createTerminalDictation} from './terminal-dictation';
 
 const LAST_LOCAL_SESSION_KEY = 'nestos.terminal.localSession';
 const log = createModuleLogger('local-terminal-settings');
@@ -102,6 +103,7 @@ export class LocalTerminalSettings {
             randomUUID,
             {
                 toolbarHost: this.toolbarHost,
+                createDictation: createTerminalDictation,
                 sessionLabel: target,
                 onSessionClick: () => { this.fields.hidden = !this.fields.hidden; },
             },

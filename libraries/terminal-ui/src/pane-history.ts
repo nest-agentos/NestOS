@@ -15,21 +15,16 @@ export class TerminalPaneHistory {
     private request?: HistoryView;
     private lineHeight = 0;
 
-    constructor(private readonly screen: HTMLElement, private readonly read: (before?: string) => Promise<TmuxPaneHistoryPage>,
+    constructor(private readonly screen: HTMLElement, menuAnchor: HTMLElement,
+        private readonly read: (before?: string) => Promise<TmuxPaneHistoryPage>,
         private readonly t: (key: string) => string, private readonly newId?: () => string) {
-        const toolbar = document.createElement('div'), close = document.createElement('button');
-        close.type = 'button';
-        close.textContent = t('terminal.tmuxLive');
-        close.onclick = () => this.hide();
-        this.older.type = 'button';
-        this.older.textContent = t('terminal.tmuxHistoryOlder');
-        this.older.onclick = () => void this.loadOlder();
-        this.latest.type = 'button';
-        this.latest.textContent = t('terminal.tmuxHistoryLatest');
-        this.latest.onclick = () => {if (this.request && !this.request.loading) void this.load(this.request, true);};
+        this.menuAction(menuAnchor, this.older, t('terminal.tmuxHistoryOlder'), () => void this.loadOlder());
+        this.menuAction(menuAnchor, this.latest, t('terminal.tmuxHistoryLatest'), () => {
+            if (this.request && !this.request.loading) void this.load(this.request, true);
+        });
         this.root.className = 'terminal-widget__pane-history';
         this.root.hidden = true;
-        toolbar.className = 'terminal-widget__copy-toolbar';
+        this.status.className = 'terminal-widget__pane-history-notice';
         this.status.setAttribute('role', 'status');
         this.output.className = 'terminal-widget__copy-output';
         this.output.tabIndex = 0;
@@ -37,9 +32,21 @@ export class TerminalPaneHistory {
         this.output.addEventListener('scroll', () => {
             if (!this.request?.paused && this.output.scrollTop <= this.output.clientHeight) void this.loadOlder();
         }, {passive: true});
-        toolbar.append(this.status, this.older, this.latest, close);
-        this.root.append(toolbar, this.output);
+        this.root.append(this.status, this.output);
         screen.append(this.root);
+    }
+
+    private menuAction(anchor: HTMLElement, button: HTMLButtonElement, label: string, action: () => void): void {
+        button.className = 'terminal-widget__menu-item';
+        button.type = 'button';
+        button.textContent = label;
+        button.hidden = true;
+        button.onclick = () => {
+            const menu = button.closest('details');
+            if (menu) menu.open = false;
+            action();
+        };
+        anchor.before(button);
     }
 
     scroll(lines: number, fontSize: number, forward?: (lines: number) => void): boolean {
@@ -63,7 +70,7 @@ export class TerminalPaneHistory {
 
     private async load(request: HistoryView, latest = false): Promise<void> {
         this.setLoading(request, true);
-        this.status.textContent = this.t('terminal.copyPaneLoading');
+        this.status.textContent = '';
         const operationId = this.newId?.(), started = performance.now();
         try {
             const snapshot = await this.read();
@@ -89,7 +96,7 @@ export class TerminalPaneHistory {
         const request = this.request, before = request?.page?.before;
         if (!request || !before || request.loading || this.output.hidden) return;
         this.setLoading(request, true);
-        this.status.textContent = this.t('terminal.tmuxHistoryLoadingOlder');
+        this.status.textContent = '';
         const operationId = this.newId?.(), started = performance.now();
         try {
             const page = await this.read(before);
@@ -113,6 +120,7 @@ export class TerminalPaneHistory {
 
     private setLoading(request: HistoryView, loading: boolean): void {
         request.loading = loading;
+        this.root.setAttribute('aria-busy', String(loading));
         this.older.disabled = loading;
         this.latest.disabled = loading;
     }
@@ -122,12 +130,13 @@ export class TerminalPaneHistory {
         request.size = page.text.length;
         request.paused = false;
         const program = !!page.alternateScreen;
+        this.root.hidden = program;
         this.output.textContent = program ? '' : page.text;
         this.output.hidden = program;
         this.screen.classList.toggle('terminal-widget__screen--history', !program);
         this.output.scrollTop = latest ? this.output.scrollHeight : Math.max(0, page.top + request.lines) * this.lineHeight;
         this.latest.hidden = program;
-        this.showPageStatus(page);
+        this.updateOlderControl(page);
     }
 
     private prependPage(request: HistoryView, page: TmuxPaneHistoryPage): void {
@@ -143,14 +152,12 @@ export class TerminalPaneHistory {
         this.output.scrollTop = top + this.output.scrollHeight - priorHeight;
         request.page = page;
         request.size += page.text.length;
-        this.showPageStatus(page);
+        this.updateOlderControl(page);
     }
 
-    private showPageStatus(page: TmuxPaneHistoryPage): void {
+    private updateOlderControl(page: TmuxPaneHistoryPage): void {
         this.older.hidden = this.output.hidden || !page.before;
-        const key = page.alternateScreen ? 'terminal.tmuxHistoryProgram'
-            : page.truncated && !page.before ? 'terminal.tmuxHistoryLimited' : 'terminal.tmuxHistory';
-        this.status.textContent = this.t(key);
+        this.status.textContent = '';
     }
 
     snapshot(): TmuxPaneSnapshot | undefined {
@@ -163,10 +170,12 @@ export class TerminalPaneHistory {
         if (!this.request) return false;
         this.request = undefined;
         this.root.hidden = true;
+        this.older.hidden = true;
+        this.latest.hidden = true;
         this.screen.classList.remove('terminal-widget__screen--history');
         this.output.textContent = '';
         return true;
     }
 
-    destroy(): void {this.hide(); this.root.remove();}
+    destroy(): void {this.hide(); this.older.remove(); this.latest.remove(); this.root.remove();}
 }

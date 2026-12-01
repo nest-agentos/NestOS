@@ -128,6 +128,9 @@ export function writeStoredValue(key: string, value: string): void {
     catch { /* ignore storage restrictions */ }
 }
 
+const TOUCH_SCROLL_MULTIPLIER = 2;
+const TOUCH_WHEEL_LIMIT = 8;
+
 /** Route one-finger tmux gestures to pane history or window selection. */
 export function bindTmuxTouchScroll(screen: HTMLElement, current: () => Terminal | undefined,
     switchWindow: (step: -1 | 1) => void, scroll?: (lines: number, forward: (lines: number) => void) => boolean): () => void {
@@ -155,12 +158,13 @@ export function bindTmuxTouchScroll(screen: HTMLElement, current: () => Terminal
             const lines = Math.trunc(y / gesture.rowHeight);
             if (!lines) return;
             const element = terminal.element;
-            const handled = scroll?.(lines, pending => {
+            const forward = (pending: number) => {
                 if (!signal.aborted && current()?.element === element)
-                    forwardTerminalWheel(element, touch, pending);
-            });
-            const consumed = handled ? lines : Math.sign(lines) * Math.min(4, Math.abs(lines));
-            if (!handled) forwardTerminalWheel(element, touch, consumed);
+                    forwardTerminalWheel(element, touch, pending, TOUCH_WHEEL_LIMIT);
+            };
+            const handled = scroll?.(lines * TOUCH_SCROLL_MULTIPLIER, forward);
+            const consumed = handled ? lines : Math.sign(lines) * Math.min(TOUCH_WHEEL_LIMIT / TOUCH_SCROLL_MULTIPLIER, Math.abs(lines));
+            if (!handled) forward(consumed * TOUCH_SCROLL_MULTIPLIER);
             gesture.y -= consumed * gesture.rowHeight;
         }
     }, {capture: true, passive: false, signal});
@@ -178,11 +182,11 @@ export function bindTerminalFocus(screen: HTMLElement, current: () => Terminal |
     return () => screen.removeEventListener('click', focus);
 }
 
-export function forwardTerminalWheel(terminal: HTMLElement, point: {clientX: number; clientY: number}, lines: number): void {
+export function forwardTerminalWheel(terminal: HTMLElement, point: {clientX: number; clientY: number}, lines: number, limit = 4): void {
     const rect = terminal.getBoundingClientRect(), direction = Math.sign(lines);
     const clientX = Math.max(rect.left, Math.min(rect.right - 1, point.clientX));
     const clientY = Math.max(rect.top, Math.min(rect.bottom - 1, point.clientY));
-    for (let line = 0; line < Math.min(4, Math.abs(lines)); line++) terminal.dispatchEvent(new WheelEvent('wheel', {
+    for (let line = 0; line < Math.min(limit, Math.abs(lines)); line++) terminal.dispatchEvent(new WheelEvent('wheel', {
         bubbles: true, cancelable: true, deltaMode: WheelEvent.DOM_DELTA_LINE, deltaY: direction, clientX, clientY,
     }));
 }

@@ -1,7 +1,7 @@
 import {CommandPanel, type CommandStore, type SavedCommandCatalog} from './commands';
 import type {Terminal} from '@xterm/xterm';
 import type {FitAddon} from '@xterm/addon-fit';
-import {TerminalInput, type InputHistory} from './input';
+import {TerminalInput, type InputHistory, type TerminalDictationFactory} from './input';
 import {TmuxTabs, type TmuxPaneHistoryPage, type TmuxPaneSnapshot, type TmuxPort} from './tmux-tabs';
 import {TmuxHistory} from './tmux-history';
 import {TerminalSearch} from './search';
@@ -35,8 +35,10 @@ export interface TerminalWidgetOptions {
     readonly toolbarHost?: TerminalToolbarHost;
     readonly sessionLabel?: string;
     readonly onSessionClick?: () => void;
+    readonly createDictation?: TerminalDictationFactory;
 }
 export type {CommandStore, SavedCommand} from './commands';
+export type {TerminalDictationFactory} from './input';
 const arrows: Record<string, string> = {up: 'A', down: 'B', right: 'C', left: 'D'};
 const keyGrid = [
     ['keyboard', ''], ['interrupt', '^C'], ['jump-bottom', '⤓'],
@@ -52,6 +54,11 @@ const DEFAULT_FONT_SIZE = 13;
 
 function escapeHTML(value:string):string {
     return value.replace(/[&<>"']/g, character => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[character]!));
+}
+
+function isExpiredView(error: unknown): boolean {
+    const failure = error as {code?: string; viewReason?: string} | undefined;
+    return failure?.code === 'ECAPABILITY' && typeof failure.viewReason === 'string';
 }
 
 /** The editor owns only its terminal lease; it never replays input after failure. */
@@ -95,7 +102,7 @@ export class TerminalWidget {
     private releaseScreenFocus?: () => void;
     private releaseViewport?: () => void;
     private toolbarEl?: HTMLElement;
-    private statusEl?: HTMLElement;
+    private statusEl?: HTMLButtonElement;
     private windowsEl?: HTMLElement;
     private actionsEl?: HTMLElement;
     private menuEl?: HTMLDetailsElement;
@@ -116,13 +123,9 @@ export class TerminalWidget {
         const search = escapeHTML(this.translate('terminal.search'));
         const keys = escapeHTML(this.translate('terminal.keysShort'));
         const reconnect = escapeHTML(this.translate('terminal.reconnect'));
-        const interactive = Boolean(this.options?.onSessionClick);
-        const statusMarkup = interactive
-            ? `<button class="terminal-widget__status terminal-widget__status--interactive" type="button" role="status" aria-live="polite" data-state="closed"></button>`
-            : `<span class="terminal-widget__status" role="status" aria-live="polite" data-state="closed"></span>`;
         this.container.innerHTML = `<div class="terminal-widget">
             <div class="terminal-widget__toolbar">
-                ${statusMarkup}
+                <button class="terminal-widget__status" type="button" aria-live="polite" data-state="closed"></button>
                 <div class="terminal-widget__windows" role="group" aria-label="tmux"></div>
                 <div class="terminal-widget__actions">
                     <button class="terminal-widget__button terminal-widget__keyboard-toggle" type="button" data-terminal="toggle-keys" aria-expanded="${this.keysOpen}" aria-label="${keys}" title="${keys}">${this.options?.toolbarHost?.keypadIcon ?? keys}</button>
@@ -156,19 +159,23 @@ export class TerminalWidget {
             ${this.renderKeys()}
             <div class="terminal-widget__composer" data-collapsed="${!this.composerOpen}"></div></div>`;
         this.toolbarEl = this.container.querySelector<HTMLElement>('.terminal-widget__toolbar')!;
-        this.statusEl = this.container.querySelector<HTMLElement>('.terminal-widget__status')!;
+        this.statusEl = this.container.querySelector<HTMLButtonElement>('.terminal-widget__status')!;
         this.windowsEl = this.container.querySelector<HTMLElement>('.terminal-widget__windows')!;
         this.actionsEl = this.container.querySelector<HTMLElement>('.terminal-widget__actions')!;
         this.menuEl = this.actionsEl.querySelector<HTMLDetailsElement>('.terminal-widget__more')!;
         this.menuControls = this.menuEl.querySelector<HTMLElement>('.terminal-widget__menu-controls')!;
-        if (interactive) this.statusEl.onclick = () => this.options?.onSessionClick?.();
+        this.statusEl.onclick = () => {
+            if (this.statusEl?.dataset.state === 'expired') void this.open(true);
+            else this.options?.onSessionClick?.();
+        };
         this.actionsEl.onclick = event => { event.stopPropagation(); this.handleClick(event); };
         this.menuControls.onclick = this.actionsEl.onclick;
         this.syncToolbarMount();
         if (hasCommands) this.panel = new CommandPanel(this.menuControls, this.container, this.storage!, this.translate,
             this.newId!, value => void this.runSavedCommand(value));
         this.input = new TerminalInput(this.container.querySelector('.terminal-widget__composer')!, this.translate,
-            (value, remember) => this.submitInput(value, remember), () => this.recallInputs(), error => this.showError(error));
+            (value, remember) => this.submitInput(value, remember), () => this.recallInputs(), error => this.showError(error),
+            this.options?.createDictation);
         this.search = new TerminalSearch(this.container.querySelector('.terminal-widget__search')!, () => this.terminal, this.translate, () => {
             this.menuControls?.querySelector('[data-terminal="search"]')?.setAttribute('aria-expanded', 'false');
             this.resize();
@@ -386,6 +393,7 @@ export class TerminalWidget {
             }
         } else {
             this.composerOpen = !this.composerOpen;
+            this.input?.setDictationVisible(this.composerOpen && this.isVisible());
             this.container.querySelector<HTMLElement>('.terminal-widget__composer')?.setAttribute('data-collapsed', String(!this.composerOpen));
             this.menuControls?.querySelector('[data-terminal="toggle-composer"]')?.setAttribute('aria-expanded', String(this.composerOpen));
             if (this.composerOpen) { this.input?.resize(); this.input?.field.focus(); }
@@ -401,6 +409,7 @@ export class TerminalWidget {
     }
     private readonly updateVisibility = (): void => {
         const visible = this.isVisible();
+        this.input?.setDictationVisible(visible && this.composerOpen);
         this.tmuxTabs?.setVisible(visible && this.active);
         if (visible) { this.resize(); this.watchOutput(); }
         else {
@@ -563,8 +572,9 @@ export class TerminalWidget {
     private mountTmux(session: TerminalSession, screen: HTMLElement): void {
         screen.classList.toggle('terminal-widget__screen--tmux', !!session.tmux);
         const tmux = session.tmux;
+        const historyMenuAnchor = this.menuControls?.querySelector<HTMLElement>('[data-terminal="tmux-live"]');
         this.capturePane = this.paneCopySource(session);
-        if (tmux?.readPaneHistory || tmux?.capturePane) this.paneHistory = new TerminalPaneHistory(screen,
+        if (historyMenuAnchor && (tmux?.readPaneHistory || tmux?.capturePane)) this.paneHistory = new TerminalPaneHistory(screen, historyMenuAnchor,
             before => this.readPaneHistory(session, before), this.translate, this.newId);
         if (tmux?.scrollHistory) this.tmuxHistory = new TmuxHistory(lines => tmux.scrollHistory!(lines), error => this.showError(error));
         if (session.tmux && this.windowsEl) this.tmuxTabs = new TmuxTabs(this.windowsEl, session.tmux,
@@ -608,22 +618,40 @@ export class TerminalWidget {
         if (/[\x00-\x08\x0b-\x1f\x7f]/.test(value)) throw this.inputError('terminal.inputInvalid', 'TERMINAL_INPUT_INVALID');
         const session = this.session;
         if (!session || !this.active) throw this.inputError('terminal.inputDisconnected', 'TERMINAL_INPUT_DISCONNECTED');
-        const bracketed = this.terminal?.modes.bracketedPasteMode;
+        const bracketed = !!this.terminal?.modes.bracketedPasteMode;
         if (!bracketed && /[\n\t]/.test(value)) throw this.inputError('terminal.multilineUnavailable', 'TERMINAL_MULTILINE_UNAVAILABLE');
-        const data = bracketed ? '\x1b[200~' + value + '\x1b[201~\r' : value + '\r';
-        if (new TextEncoder().encode(data).length > 16384) throw this.inputError('terminal.inputInvalid', 'TERMINAL_INPUT_INVALID');
+        const data = bracketed ? '\x1b[200~' + value + '\x1b[201~' : value;
+        if (new TextEncoder().encode(data).length + 1 > 16384) throw this.inputError('terminal.inputInvalid', 'TERMINAL_INPUT_INVALID');
         this.paneHistory?.hide();
         this.flushInput();
-        const sending = this.inputTail.then(() => {
-            if (this.session !== session || !this.active) throw this.inputError('terminal.inputDisconnected', 'TERMINAL_INPUT_DISCONNECTED');
-            return session.sendInput(data);
-        });
+        const sending = this.inputTail.then(() => this.writeSubmission(session, data, bracketed));
         this.inputTail = sending.catch(error => { if (this.session === session && this.active) this.fail(error); });
         await sending;
         if (!remember) return;
         this.recent = [value, ...this.recent.filter(input => input !== value)].slice(0, 30);
         try { await session.inputHistory?.saveInput(value); }
         catch (error) { if (this.session === session) this.showError(error); }
+    }
+    private async writeSubmission(session: TerminalSession, data: string, bracketed: boolean): Promise<void> {
+        const operationId = this.newId?.(), started = performance.now();
+        let stage = bracketed ? 'paste' : 'write';
+        try {
+            await this.writeToCurrentSession(session, bracketed ? data : data + '\r');
+            if (bracketed) {
+                stage = 'enter';
+                await this.writeToCurrentSession(session, '\r');
+            }
+            console.debug('terminal.input.submit', {operationId, stage, result: 'success', durationMs: Math.round(performance.now() - started)});
+        } catch (error) {
+            const code = (error as {code?: unknown})?.code;
+            console.warn('terminal.input.submit', {operationId, stage, result: 'failure', durationMs: Math.round(performance.now() - started),
+                code: typeof code === 'string' && /^[A-Z][A-Z0-9_]{0,79}$/.test(code) ? code : 'TERMINAL_INPUT_SEND_FAILED'});
+            throw error;
+        }
+    }
+    private writeToCurrentSession(session: TerminalSession, data: string): Promise<void> {
+        if (this.session !== session || !this.active) throw this.inputError('terminal.inputDisconnected', 'TERMINAL_INPUT_DISCONNECTED');
+        return session.sendInput(data);
     }
     private inputError(key: string, code: string): Error {
         return Object.assign(new Error(this.translate(key)), {code});
@@ -710,20 +738,31 @@ export class TerminalWidget {
             if (!this.closed && this.session === session) this.showError(error);
         }
     }
-    private showError(error: unknown): void { this.status(`${this.translate('terminal.failed')}: ${error instanceof Error ? error.message : String(error)}`, 'error'); }
-    private fail(error: unknown): void {
+    private showError(error: unknown, disconnect = false): void {
         if (this.closed) return;
-        this.active = false; this.buttons(false);
-        this.stopOutputWatch();
-        this.tmuxTabs?.setVisible(false);
-        this.status(`${this.translate('terminal.failed')}: ${error instanceof Error ? error.message : String(error)}`, 'error');
+        const expired = isExpiredView(error);
+        if (disconnect || expired) {
+            this.active = false; this.buttons(false);
+            this.stopOutputWatch();
+            this.paneHistory?.hide();
+            this.tmuxTabs?.setVisible(false);
+        }
+        if (expired) this.status(this.translate('terminal.connectionInactive'), 'expired');
+        else this.status(`${this.translate('terminal.failed')}: ${error instanceof Error ? error.message : String(error)}`, 'error');
     }
-    private status(message: string, state: 'connected' | 'connecting' | 'error' | 'closed' = 'closed'): void {
+    private fail(error: unknown): void { this.showError(error, true); }
+    private status(message: string, state: 'connected' | 'connecting' | 'error' | 'closed' | 'expired' = 'closed'): void {
         const status = this.statusEl;
         if (!status) return;
-        const label = state === 'connected' && this.options?.sessionLabel ? `${this.options.sessionLabel} ▾` : message;
+        const session = this.options?.sessionLabel;
+        const reconnect = state === 'expired';
+        const label = state === 'connected' && session ? `${session} ▾` : reconnect && session ? session : message;
         status.textContent = label;
-        status.title = message;
+        status.title = reconnect ? this.translate('terminal.reconnect') : message;
+        if (reconnect) status.setAttribute('aria-label', `${label} · ${status.title}`);
+        else status.removeAttribute('aria-label');
+        status.disabled = !reconnect && !this.options?.onSessionClick;
+        status.classList.toggle('terminal-widget__status--interactive', !status.disabled);
         status.dataset.state = state;
         this.updateConnectionInfo(message, state === 'error');
         const notice = this.container.querySelector<HTMLElement>('.terminal-widget__status-message');
@@ -779,6 +818,7 @@ export class TerminalWidget {
     }
     async destroy(): Promise<void> {
         this.closed = true; this.container.onclick = null;
+        this.input?.destroy();
         if (this.actionsEl) this.actionsEl.onclick = null;
         if (this.menuControls) this.menuControls.onclick = null;
         if (this.statusEl) this.statusEl.onclick = null;
