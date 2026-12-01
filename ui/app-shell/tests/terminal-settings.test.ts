@@ -4,6 +4,7 @@ import {TerminalSettingsEditor} from '../../app-settings/src/editors/TerminalSet
 import {t} from '@nestos/common';
 import {WorkbenchTabs} from '../src/workbench/tabs';
 import {bindTmuxTouchScroll} from '../../../libraries/terminal-ui/src/addons';
+import {TmuxHistory} from '../../../libraries/terminal-ui/src/tmux-history';
 
 const state = vi.hoisted(() => ({data: undefined as undefined | ((data: string) => void), write: vi.fn(), dispose: vi.fn(),
     paste: vi.fn(), selection: '', scrollToLine: vi.fn(), select: vi.fn(), clearSelection: vi.fn(), lines: ['hello world', 'error: disk full', 'hello again'],
@@ -64,6 +65,44 @@ it('captures tmux touch scrolling and switches once per horizontal gesture', () 
         expect(switchWindow.mock.calls).toEqual([[1], [-1]]);
         expect(wheel).toHaveBeenCalledTimes(2);
     } finally { release(); }
+});
+it('uses the visible row height and preserves fast tmux swipe distance', () => {
+    const screen = document.createElement('div');
+    Object.defineProperty(screen, 'clientHeight', {value: 384});
+    const scroll = vi.fn(() => true);
+    const release = bindTmuxTouchScroll(screen, () => ({element: screen, rows: 24} as never), vi.fn(), scroll);
+    try {
+        for (const [type, clientY] of [['touchstart', 100], ['touchmove', 181], ['touchmove', 196]] as const) {
+            const event = new Event(type, {bubbles: true, cancelable: true});
+            Object.defineProperty(event, 'touches', {value: [{clientX: 100, clientY}]});
+            screen.dispatchEvent(event);
+        }
+        expect(scroll.mock.calls).toEqual([[-5], [-1]]);
+    } finally { release(); }
+});
+it('sends the first tmux scroll immediately and coalesces movement during a slow request', async () => {
+    vi.useFakeTimers({toFake: ['setTimeout', 'clearTimeout', 'performance']});
+    let finish!: () => void;
+    const error = vi.fn();
+    const send = vi.fn<(lines: number) => Promise<void>>().mockImplementationOnce(() => new Promise(resolve => {finish = resolve;}))
+        .mockRejectedValueOnce(new Error('Cannot scroll the tmux pane history')).mockResolvedValue(undefined);
+    const history = new TmuxHistory(send, error);
+    try {
+        history.scroll(-2);
+        expect(send.mock.calls).toEqual([[-2]]);
+        history.scroll(-3);
+        history.scroll(-5);
+        await vi.advanceTimersByTimeAsync(100);
+        expect(send).toHaveBeenCalledTimes(1);
+        finish();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(send.mock.calls).toEqual([[-2], [-8]]);
+        expect(error).toHaveBeenCalledOnce();
+        history.scroll(-4);
+        history.scroll(0);
+        await vi.advanceTimersByTimeAsync(100);
+        expect(send.mock.calls).toEqual([[-2], [-8], [0]]);
+    } finally {history.destroy(); vi.useRealTimers();}
 });
 it('switches native tmux windows and fills input history without sending it', async () => {
     let active = '@1';

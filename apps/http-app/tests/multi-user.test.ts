@@ -738,6 +738,22 @@ it.skipIf(process.env.NESTOS_TEST_SSH_TMUX !== '1')('resumes real tmux over SSH 
         expect(await bash.json()).toMatchObject({error: {remoteCode: 'RPC_METHOD_NOT_EXPOSED'}});
         await vi.waitFor(() => expect(fixture.lastSize).toEqual({cols: 117, rows: 33}));
         await vi.waitFor(async () => expect(await fixture.tmux('admin', 'capture-pane', '-p', '-t', 'main')).toContain('PRIVATE_TMUX_MARKER'));
+        const paneMode = () => fixture.tmux('admin', 'display-message', '-p', '-t', 'main:', '#{pane_mode}:#{scroll_position}');
+        await measure('scrollLive', () => terminal.tmux!.scrollHistory!(4));
+        expect(await paneMode()).toBe(':');
+        await terminal.sendInput("seq 1 250\r");
+        await vi.waitFor(async () => expect(Number(await fixture.tmux('admin', 'display-message', '-p', '-t', 'main:', '#{history_size}'))).toBeGreaterThan(20));
+        await measure('scrollOlder', () => terminal.tmux!.scrollHistory!(-8));
+        expect(await paneMode()).toBe('copy-mode:8');
+        await measure('scrollNewer', () => terminal.tmux!.scrollHistory!(3));
+        expect(await paneMode()).toBe('copy-mode:5');
+        await measure('returnLive', () => terminal.tmux!.scrollHistory!(0));
+        expect(await paneMode()).toBe(':');
+        await fixture.tmux('admin', 'clock-mode', '-t', 'main:');
+        await terminal.tmux!.scrollHistory!(-8);
+        expect(await paneMode()).toBe('clock-mode:');
+        await terminal.sendInput('q');
+        await vi.waitFor(async () => expect(await paneMode()).toBe(':'));
         await terminal.dispose();
 
         const shell = await other.openShell(second.id);

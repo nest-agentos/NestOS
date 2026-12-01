@@ -7,6 +7,8 @@ const logger = createModuleLogger('tmux-windows');
 const format = '#{window_id} #{window_index} #{window_active} #{window_name}';
 const CAPTURE_LIMIT = 4 * 1024 * 1024;
 const HISTORY_ROWS = 3000;
+const IN_COPY_MODE = '#{==:#{pane_mode},copy-mode}';
+const CAN_ENTER_HISTORY = '#{&&:#{==:#{pane_mode},},#{>:#{history_size},0}}';
 type TmuxCommand = (args: string[], maxBytes?: number) => Promise<string>;
 
 export function tmuxWindows(session: string, run: TmuxCommand): TmuxWindows {
@@ -39,16 +41,14 @@ async function capturePane(session: string, run: TmuxCommand): Promise<TmuxPaneS
 
 async function scrollHistory(session: string, lines: number, run: (args: string[]) => Promise<string>): Promise<void> {
     if (!Number.isInteger(lines) || Math.abs(lines) > 64) throw new FSError('EINVAL', 'Invalid tmux history scroll distance');
+    if (!/^\$[0-9]+$/.test(session)) throw new FSError('EINVAL', 'Invalid tmux session');
     const target = session + ':';
-    const state = (await run(['display-message', '-p', '-t', target, '#{pane_id} #{pane_mode} #{history_size}'])).trim();
-    const match = /^(%[0-9]+) (\S*) ([0-9]+)$/.exec(state);
-    if (!match) throw new FSError('EIO', 'Cannot find the active tmux pane');
-    const pane = match[1]!, mode = match[2], size = Number(match[3]);
-    if (lines >= 0 && mode !== 'copy-mode') return;
-    if (lines === 0) {await run(['send-keys', '-t', pane, '-X', 'cancel']); return;}
-    if (lines < 0 && mode !== 'copy-mode' && (mode || size === 0)) return;
-    const keys = ['send-keys', '-t', pane, '-X', '-N', String(Math.abs(lines)), lines < 0 ? 'scroll-up' : 'scroll-down'];
-    await run(lines < 0 && mode !== 'copy-mode' ? ['copy-mode', '-e', '-t', pane, ';', ...keys] : keys);
+    const conditional = ['if-shell', '-F', '-t', target];
+    const keys = lines === 0 ? 'cancel' : `-N ${Math.abs(lines)} ${lines < 0 ? 'scroll-up' : 'scroll-down'}`;
+    const scroll = [...conditional, IN_COPY_MODE, `send-keys -t '${target}' -X ${keys}`];
+    // Format conditions run in tmux's command queue, without a shell or a separate state query.
+    const enter = [...conditional, CAN_ENTER_HISTORY, `copy-mode -e -t '${target}'`];
+    await run(lines < 0 ? [...enter, ';', ...scroll] : scroll);
 }
 
 function parseWindow(line: string): TmuxWindow[] {

@@ -10,10 +10,8 @@ import {createHostedView} from '@nestos/node-host/http';
 const hosts: NodeServerTerminals[] = [];
 afterEach(async () => {await Promise.all(hosts.splice(0).map(host => host.dispose()));});
 function host() {const value = new NodeServerTerminals(); hosts.push(value); return value;}
-it('routes tmux pane history through RPC and limits it to the active pane', async () => {
-    let pane = '%8  100';
+it('executes each tmux history RPC with one command targeted at the attached session', async () => {
     const run = async (args: string[]) => {
-        if (args[0] === 'display-message') return pane;
         commands.push(args);
         return '';
     };
@@ -25,16 +23,17 @@ it('routes tmux pane history through RPC and limits it to the active pane', asyn
         const boot = await server.bootstrap(tmuxWindows('$4', run)); client.applyUpdates(boot.updates);
         const remote = client.decode(boot.value!) as ReturnType<typeof tmuxWindows>;
         await expect(remote.scrollHistory!(100)).rejects.toMatchObject({code: 'EINVAL'});
-        await remote.scrollHistory!(4);
         expect(commands).toEqual([]);
         await remote.scrollHistory!(-4);
-        expect(commands[0]).toEqual(['copy-mode', '-e', '-t', '%8', ';', 'send-keys', '-t', '%8', '-X', '-N', '4', 'scroll-up']);
-        pane = '%8 copy-mode 100';
         await remote.scrollHistory!(2);
         await remote.scrollHistory!(0);
-        expect(commands.slice(1)).toEqual([
-            ['send-keys', '-t', '%8', '-X', '-N', '2', 'scroll-down'],
-            ['send-keys', '-t', '%8', '-X', 'cancel'],
+        const condition = ['if-shell', '-F', '-t', '$4:'];
+        const inCopyMode = '#{==:#{pane_mode},copy-mode}';
+        expect(commands).toEqual([
+            [...condition, '#{&&:#{==:#{pane_mode},},#{>:#{history_size},0}}', "copy-mode -e -t '$4:'", ';',
+                ...condition, inCopyMode, "send-keys -t '$4:' -X -N 4 scroll-up"],
+            [...condition, inCopyMode, "send-keys -t '$4:' -X -N 2 scroll-down"],
+            [...condition, inCopyMode, "send-keys -t '$4:' -X cancel"],
         ]);
     } finally {await client.close(); await server.close();}
 });

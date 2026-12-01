@@ -128,19 +128,19 @@ export function writeStoredValue(key: string, value: string): void {
     catch { /* ignore storage restrictions */ }
 }
 
-/** Route a tmux touch gesture through the terminal's normal wheel and mouse protocol handling. */
+/** Route one-finger tmux gestures to pane history or window selection. */
 export function bindTmuxTouchScroll(screen: HTMLElement, current: () => Terminal | undefined,
     switchWindow: (step: -1 | 1) => void, scroll?: (lines: number) => boolean): () => void {
     const abort = new AbortController(), signal = abort.signal;
-    let gesture: {x: number; y: number; axis?: 'x' | 'y'; switched?: boolean} | undefined;
+    let gesture: {x: number; y: number; axis?: 'x' | 'y'; switched?: boolean; rowHeight?: number} | undefined;
     screen.addEventListener('touchstart', event => {
         const touch = event.touches.length === 1 ? event.touches[0] : undefined;
         gesture = touch && current() ? {x: touch.clientX, y: touch.clientY} : undefined;
     }, {capture: true, passive: true, signal});
     screen.addEventListener('touchmove', event => {
         const touch = event.touches.length === 1 ? event.touches[0] : undefined;
-        const terminal = current()?.element;
-        if (!touch || !terminal || !gesture) { gesture = undefined; return; }
+        const terminal = current();
+        if (!touch || !terminal?.element || !gesture) { gesture = undefined; return; }
         if (event.cancelable) event.preventDefault();
         event.stopPropagation();
         const x = gesture.x - touch.clientX, y = gesture.y - touch.clientY;
@@ -150,10 +150,13 @@ export function bindTmuxTouchScroll(screen: HTMLElement, current: () => Terminal
             switchWindow(x > 0 ? 1 : -1);
         }
         if (gesture.axis === 'y') {
-            const lines = Math.sign(y) * Math.min(4, Math.floor(Math.abs(y) / 24));
+            gesture.rowHeight ??= terminal.element.clientHeight / terminal.rows || 24;
+            const lines = Math.trunc(y / gesture.rowHeight);
             if (!lines) return;
-            if (!scroll?.(lines)) wheelFromTouch(terminal, touch, lines);
-            gesture.y -= lines * 24;
+            const handled = scroll?.(lines);
+            const consumed = handled ? lines : Math.sign(lines) * Math.min(4, Math.abs(lines));
+            if (!handled) wheelFromTouch(terminal.element, touch, consumed);
+            gesture.y -= consumed * gesture.rowHeight;
         }
     }, {capture: true, passive: false, signal});
     return () => abort.abort();

@@ -1,9 +1,12 @@
-/** Coalesces touch deltas and keeps at most one scroll request in flight. */
+const SCROLL_INTERVAL_MS = 32;
+
+/** Send the first update immediately, then coalesce deltas while waiting for the host or the next update interval. */
 export class TmuxHistory {
     private pending?: number;
     private inFlight?: Promise<void>;
     private timer?: ReturnType<typeof setTimeout>;
     private destroyed = false;
+    private lastSent = -Infinity;
 
     constructor(private readonly send: (lines: number) => Promise<void>, private readonly error: (error: unknown) => void) {}
 
@@ -23,13 +26,16 @@ export class TmuxHistory {
 
     private schedule(): void {
         if (this.timer || this.inFlight || this.pending === undefined || this.destroyed) return;
-        this.timer = setTimeout(() => {this.timer = undefined; this.flush();}, 60);
+        const delay = SCROLL_INTERVAL_MS - (performance.now() - this.lastSent);
+        if (delay <= 0 || this.pending === 0) this.flush();
+        else this.timer = setTimeout(() => {this.timer = undefined; this.flush();}, delay);
     }
 
     private flush(): void {
         const lines = this.pending;
         if (this.inFlight || lines === undefined || this.destroyed) return;
         this.pending = undefined;
+        this.lastSent = performance.now();
         this.inFlight = this.send(lines).catch(error => {if (!this.destroyed) this.error(error);})
             .finally(() => {this.inFlight = undefined; this.schedule();});
     }
