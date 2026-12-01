@@ -6,18 +6,45 @@ import { installHttpStatus } from '../src/client/status-banner';
 let dispose: (() => void) | undefined;
 afterEach(() => { dispose?.(); document.body.replaceChildren(); sessionStorage.clear(); vi.restoreAllMocks(); });
 
-it.each(['expired', 'update'])('retains programmatically inserted drafts during %s recovery until manual reload', async state => {
+it('retains programmatically inserted drafts when an expired view has no content recovery handler', async () => {
     const fetcher = vi.fn(async () => Response.json({ready: true})), reload = vi.fn();
     dispose = installHttpStatus({fetcher, reload});
     const draft = document.createElement('textarea'); document.body.append(draft);
     draft.value = 'Flow output inserted without an input event';
-    window.dispatchEvent(state === 'expired'
-        ? new CustomEvent('nestos:http-disconnected', {detail: {state}}) : new Event('vite:preloadError', {cancelable: true}));
+    window.dispatchEvent(new CustomEvent('nestos:http-disconnected', {detail: {state: 'expired'}}));
     await vi.waitFor(() => expect(document.querySelector('.http-status')?.textContent)
-        .toContain(t(state === 'expired' ? 'httpApp.viewExpiredReady' : 'httpApp.recovered')));
+        .toContain(t('httpApp.viewExpiredReady')));
     expect(reload).not.toHaveBeenCalled(); expect(draft.value).toBe('Flow output inserted without an input event');
     expect(document.querySelector<HTMLElement>('.http-status')?.hidden).toBe(false);
     document.querySelector<HTMLButtonElement>('.http-status button')!.click(); expect(reload).toHaveBeenCalledOnce();
+});
+
+it('preserves the original dynamic import rejection and keeps the module error after a late health response', async () => {
+    let finish!: (response: Response) => void;
+    const fetcher = vi.fn(() => new Promise<Response>(resolve => {finish = resolve;}));
+    const reload = vi.fn(), recover = vi.fn(), draft = document.createElement('textarea');
+    draft.value = 'Unsent draft'; document.body.append(draft);
+    dispose = installHttpStatus({fetcher, reload, recover});
+    window.dispatchEvent(new CustomEvent('nestos:http-disconnected', {detail: {state: 'expired'}}));
+    const failure = new Event('vite:preloadError', {cancelable: true});
+    expect(window.dispatchEvent(failure)).toBe(true);
+    expect(failure.defaultPrevented).toBe(false);
+    finish(Response.json({ready: true}));
+    await Promise.resolve();
+    expect(document.querySelector('.http-status')?.textContent).toContain(t('httpApp.updated'));
+    expect(fetcher).toHaveBeenCalledOnce();
+    expect(recover).not.toHaveBeenCalled(); expect(reload).not.toHaveBeenCalled();
+    expect(draft.value).toBe('Unsent draft');
+    document.querySelector<HTMLButtonElement>('.http-status button')!.click();
+    expect(reload).toHaveBeenCalledOnce();
+});
+
+it('does not start a health probe on a module load error', () => {
+    const fetcher = vi.fn();
+    dispose = installHttpStatus({fetcher});
+    window.dispatchEvent(new Event('vite:preloadError', {cancelable: true}));
+    expect(document.querySelector('.http-status')?.textContent).toContain(t('httpApp.updated'));
+    expect(fetcher).not.toHaveBeenCalled();
 });
 
 it('shows update failures without probing or automatically reloading an unsent draft', async () => {
@@ -37,7 +64,7 @@ it('continues to recover a real disconnection while retaining edited input', asy
     dispose = installHttpStatus({ fetcher, reload });
     document.dispatchEvent(new Event('input'));
     window.dispatchEvent(new Event('nestos:http-disconnected'));
-    await vi.waitFor(() => expect(document.querySelector('.http-status')?.textContent).toContain(t('httpApp.recovered')));
+    await vi.waitFor(() => expect(document.querySelector('.http-status')?.textContent).toContain(t('httpApp.viewExpiredReady')));
     expect(fetcher).toHaveBeenCalledOnce(); expect(reload).not.toHaveBeenCalled();
 });
 

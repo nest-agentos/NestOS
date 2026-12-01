@@ -324,6 +324,17 @@ it('keeps a failed workspace local and releases it before retrying', async () =>
     } finally { await app.destroy(); }
 });
 
+it('reports a failed initial workspace during recovery so the recovery checkpoint can be retried', async () => {
+    navigationDOM();
+    history.replaceState(null, '', '/#/settings');
+    const failure = new Error('Workspace module could not be loaded');
+    lifecycle.start.mockRejectedValueOnce(failure);
+    const options = {services: makeRuntime(), workspaces: [workspace], startPage: true,
+        ui: testUI(), recovery: {workspaces: new Map()}};
+    await expect(initTestApp(options)).rejects.toBe(failure);
+    expect(lifecycle.destroy).toHaveBeenCalledOnce();
+});
+
 it('retries a failed skill filesystem request through the workspace retry button', async () => {
     navigationDOM(); lifecycle.start.mockClear();
     const runtime = makeRuntime(), backend = bindApplicationBackend(runtime);

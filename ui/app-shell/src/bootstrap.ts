@@ -817,7 +817,7 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
             navigationFailure = {stage, error};
             if (!closed && revision === navigationRevision) {
                 workspaceStatus(container, error, () => { void performNavigation(workspaceId, resourceId, sourceSlug); });
-                if (failOnError) throw error;
+                if (failOnError || revision === 1 && options.recovery) throw error;
             }
         } finally {
             if (routingRevision === revision) routingRevision = undefined;

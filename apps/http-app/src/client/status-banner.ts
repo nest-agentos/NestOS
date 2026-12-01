@@ -31,7 +31,7 @@ class HttpStatusBanner {
         this.action.type = 'button'; this.action.textContent = t('httpApp.reload');
         this.action.onclick = () => {
             if (this.state === 'reconnecting') window.dispatchEvent(new Event('nestos:http-retry'));
-            else if ((this.state === 'expired' || this.state === 'view-error') && this.recover && !this.requiresDocumentReload) {
+            else if ((this.state === 'expired' || this.state === 'disconnected' || this.state === 'view-error') && this.recover && !this.requiresDocumentReload) {
                 this.approveContentReload?.(); this.restore();
             }
             else this.reload();
@@ -40,7 +40,11 @@ class HttpStatusBanner {
         const signal = this.abort.signal;
         if (options.connection) signal.addEventListener('abort', options.connection.subscribeStatus(state => this.connectionChanged(state)), {once: true});
         else this.listenConnection(signal);
-        window.addEventListener('vite:preloadError', event => { event.preventDefault(); this.show('update', t('httpApp.updated')); }, {signal});
+        window.addEventListener('vite:preloadError', () => {
+            // Let the dynamic import reject with the original resource error.
+            this.recovery.stop();
+            this.show('update', t('httpApp.updated'), false);
+        }, {signal});
         for (const event of ['online', 'focus']) window.addEventListener(event, () => this.recovery.retry(), {signal});
         document.addEventListener('visibilitychange', () => {if (!document.hidden) this.recovery.retry();}, {signal});
     }
@@ -61,9 +65,9 @@ class HttpStatusBanner {
         this.show(state, t(state === 'expired' ? 'httpApp.viewExpired' : state === 'reconnecting' ? 'httpApp.reconnecting' : 'httpApp.disconnected'), state !== 'reconnecting');
     }
     private ready(): void {
-        if (this.state === 'view-error' || this.state === 'reconnecting') return;
-        if (this.state === 'expired' && this.recover) {this.restore(); return;}
-        this.text.textContent = t(this.state === 'expired' ? 'httpApp.viewExpiredReady' : 'httpApp.recovered');
+        if (this.state !== 'expired' && this.state !== 'disconnected') return;
+        if (this.recover) {this.restore(); return;}
+        this.text.textContent = t('httpApp.viewExpiredReady');
         this.banner.hidden = false;
     }
     private restore(): void {
@@ -93,7 +97,7 @@ class HttpStatusBanner {
     }
     private show(state: Status, message: string, recover = true): void {
         this.approveContentReload = undefined; this.requiresDocumentReload = false;
-        this.state = state; this.banner.hidden = state === 'reconnecting' || state === 'expired' && !!this.recover;
+        this.state = state; this.banner.hidden = state === 'reconnecting' || (state === 'expired' || state === 'disconnected') && !!this.recover;
         this.text.textContent = message;
         this.action.textContent = t(state === 'view-error' && this.recover ? 'httpApp.reloadContent'
             : state === 'reconnecting' || state === 'expired' && this.recover ? 'httpApp.retry' : 'httpApp.reload');

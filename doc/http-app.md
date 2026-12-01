@@ -522,7 +522,7 @@ tail -n 100 /var/log/nestos/httpd.runtime.log
 
 健康检查返回 `{"ready":true,"mode":"release","version":"<release-id>"}`，其中 `version` 才是当前服务版本。版本 ID 为 `<UTC构建时间 YYYYMMDDTHHmmss>-<Git提交前8位>[-dirty]`，例如 `20261017T100615-b109df0a-dirty`；`dirty` 表示构建时存在未提交修改。运行日志中最新的 `Version:` 记录可用于核对启动版本，但进程退出后仍保留。`release/httpd/current.json` 只指定下次启动选择，不证明当前服务已切换；修改日志目录后，日志查询命令也应使用新目录。
 
-HTTP release 在隔离构建完成后保留已选择版本及最近另一版本的原始 hash 静态资源，避免手机保留的旧页面在切换版本后按需加载模块时收到 404。仅保留 `dist/assets/` 下带 hash 的产物并核对摘要，不复制旧 HTML 或后端；`release.json.uiAssets` 记录本次构建自身资源，避免历史资源递归积累。构建日志 `stage=retain-ui-assets` 记录保留数量、代数和错误分类。更早页面仍应重新加载；模块加载失败会给出版本变化/网络中断提示，不自动刷新已有未发送内容。
+HTTP release 在隔离构建完成后保留已选择版本及最近另一版本的原始 hash 静态资源，避免手机保留的旧页面在切换版本后按需加载模块时收到 404。仅保留 `dist/assets/` 下带 hash 的产物并核对摘要，不复制旧 HTML 或后端；`release.json.uiAssets` 记录本次构建自身资源，避免历史资源递归积累。构建日志 `stage=retain-ui-assets` 记录保留数量、代数和错误分类。更早页面仍可能引用超出保留范围的资源。模块加载失败保留原始导入错误，并给出静态资源加载提示。服务健康检查不会覆盖该提示，也不会自动刷新已有未发送内容。重建时目标工作区加载失败会返回给恢复流程，保留内存快照以供重试。
 
 Safari 可能把失败的 modulepreload 留在内存缓存中，普通刷新仍会重复失败（[WebKit 270357](https://bugs.webkit.org/show_bug.cgi?id=270357)）。启动失败页的重新加载按钮先以 `cache: reload` 重新获取已捕获失败项及页面模块，再重新加载文档；仅允许同源 `assets/` 下的 hash JS/CSS，去除查询参数，不执行响应正文、不清理草稿或浏览器数据。请求逐个消费，总时限 15 秒、单个 8 秒；网络/认证失败保留错误页及重试，已退役的 404 模块转为重新加载当前 HTML。诊断记录阶段、数量、结果和安全资源名；宿主审计的 asset 字段也只记录 hash JS/CSS 文件名，不记录用户路径和查询参数。Safari 18 同代 WebKit 回归已复现一次 503 导致普通刷新仍失败，调用实际修复模块后恢复成功。
 

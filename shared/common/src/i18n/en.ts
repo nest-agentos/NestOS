@@ -3164,7 +3164,6 @@ export const en: LocaleStrings = {
     "httpApp.updated": "A module needed by this page failed to load. Save open edits before reloading.",
     "httpApp.disconnected": "The page lost its connection to the HTTP service and is waiting for recovery. Chat persistence, session leases and digital twin updates may be unavailable.",
     "httpApp.viewError": "Page data could not be updated. Reload the page. Unsent input remains on this page.",
-    "httpApp.recovered": "The HTTP service is available again. Preserve your current edits, then reload the page to restore the connection.",
     "httpApp.reconnecting": "Connection interrupted. Reconnecting while keeping this page and your input in place.",
     "httpApp.viewExpired": "The service restarted or this page's connection expired. Waiting for readiness. Your input remains on this page.",
     "httpApp.viewRecovering": "The connection expired. Restoring page content and keeping your input.",
