@@ -60,10 +60,7 @@ export function developmentBatchVerification(options:Options){
         }catch(error){journal.diagnostic({operationId:job.id,boardId:job.boardId,stage:'batch.register',result:'failure',
             code:safeCode(error,'BATCH_VERIFICATION_REGISTRATION_FAILED'),durationMs:Date.now()-started});return false;}
     }
-    return {...batch,observeOperation:async(job:ReviewJob)=>{
-        if(job.action==='deploy'&&job.state==='succeeded'&&job.phase==='settled')await batch.release(job.id);
-        else await observeMerge(job);
-    }};
+    return {...batch,observeOperation:async(job:ReviewJob)=>{await observeMerge(job);}};
 }
 
 async function backfillMerges(journal:KanbanAutomationJournal,board:string,observe:(job:ReviewJob)=>Promise<boolean>):Promise<boolean>{

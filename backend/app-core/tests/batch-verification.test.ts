@@ -14,7 +14,7 @@ const work=(recordId:string,mergedAt=1)=>({boardId:'board',recordId,recordRevisi
 const records=(...ids:string[])=>({revision:1,total:ids.length,items:ids.map(id=>({id,kind:'decision',status:'confirmed',
     progress:{state:'completed',lastActivityAt:1}}))}) as KanbanRecordPage;
 
-async function fixture(attemptTimeoutMs?:number,cadence?:'production',receiptRetryMs?:number){
+async function fixture(attemptTimeoutMs?:number,cadence?:'production'){
     const {manager}=await createVFS({rootBackend:new MemoryBackend()});dispose.push(()=>manager.dispose());
     const journal=new KanbanAutomationJournal(await manager.openFileSystem('/'));await journal.open();
     const execute=vi.fn(async(_board:string,_request:KanbanRequest)=>({revision:1}));
@@ -25,38 +25,49 @@ async function fixture(attemptTimeoutMs?:number,cadence?:'production',receiptRet
         input.checks.map(row=>({id:row.id,outcome:'passed' as 'passed'|'failed'|'retry',evidence:'fixture receipt',finding:undefined as string|undefined})));
     const signal=vi.fn(async()=>'/session/coordination'),escalate=vi.fn(async()=>{});
     const wake=vi.fn();
-    const create=()=>createBatchVerification({journal,service,wake,target,verify,signal,escalate,attemptTimeoutMs,receiptRetryMs,
+    const create=()=>createBatchVerification({journal,service,wake,target,verify,signal,escalate,attemptTimeoutMs,
         scheduleIntervalMs:cadence==='production'?undefined:0,
         projectNames:async()=>new Map([['repo','Repository'],['other','Other']])});
     const batch=create();dispose.push(()=>batch.quiesce());return {batch,create,journal,verify,target,signal,escalate,execute,wake};
 }
 
-it('checks new pending work on the 15-minute background cadence',async()=>{
+it('checks new pending work on the hourly background cadence',async()=>{
     const f=await fixture(undefined,'production'),start=Date.now(),clock=vi.spyOn(Date,'now').mockReturnValue(start);
     try{
         await f.batch.scan();
         await f.batch.register(work('one'));await f.batch.scan();
         expect((await f.batch.capabilities.batchVerification('board')).projectTasks[0].pending).toBe(1);
-        clock.mockReturnValue(start+15*60_000-1);await f.batch.scan();
+        clock.mockReturnValue(start+60*60_000-1);await f.batch.scan();
         expect(f.target).not.toHaveBeenCalled();
-        clock.mockReturnValue(start+15*60_000);await f.batch.scan();
+        clock.mockReturnValue(start+60*60_000);await f.batch.scan();
         expect(f.verify).toHaveBeenCalledOnce();
     }finally{clock.mockRestore();}
 });
 
-it('handles publication and manual requests without resetting the background cadence',async()=>{
+it('runs a manual check immediately and postpones the scheduled round by an hour after it finishes',async()=>{
     const f=await fixture(undefined,'production'),start=Date.now(),clock=vi.spyOn(Date,'now').mockReturnValue(start);
+    const hour=60*60_000,manualStart=start+60_000,manualFinish=start+120_000;
     try{
         await f.batch.scan();
         await f.batch.register(work('one'));
-        clock.mockReturnValue(start+60_000);await f.batch.release('new-release');await f.batch.scan();
-        expect(f.verify).toHaveBeenCalledTimes(1);
+        clock.mockReturnValue(manualStart);
+        f.verify.mockImplementationOnce(async input=>{
+            clock.mockReturnValue(manualFinish);
+            return input.checks.map(row=>({id:row.id,outcome:'passed',evidence:'manual receipt'}));
+        });
+        await f.batch.capabilities.runBatchVerification('board','verify-now');await f.batch.scan();
+        expect(f.verify).toHaveBeenCalledOnce();
+        await f.batch.capabilities.runBatchVerification('board','verify-now');await f.batch.scan();
+        expect(f.verify).toHaveBeenCalledOnce();
         await f.batch.register(work('two'));
-        clock.mockReturnValue(start+120_000);await f.batch.capabilities.runBatchVerification('board','verify-now');await f.batch.scan();
+        await f.batch.quiesce();
+        const replacement=f.create();dispose.push(()=>replacement.quiesce());
+        clock.mockReturnValue(start+hour);await replacement.scan();
+        clock.mockReturnValue(manualStart+hour);await replacement.scan();
+        clock.mockReturnValue(manualFinish+hour-1);await replacement.scan();
+        expect(f.verify).toHaveBeenCalledOnce();
+        clock.mockReturnValue(manualFinish+hour);await replacement.scan();
         expect(f.verify).toHaveBeenCalledTimes(2);
-        await f.batch.register(work('three'));
-        clock.mockReturnValue(start+15*60_000);await f.batch.scan();
-        expect(f.verify).toHaveBeenCalledTimes(3);
     }finally{clock.mockRestore();}
 });
 
@@ -149,21 +160,24 @@ it('preserves coordination completion and projects a missing runner and its batc
     expect(await f.batch.projectManagementTask('board','task-one',task)).toEqual({...task,verification});
 });
 
-it('checks an unknown Harness receipt again before the next scheduled scan',async()=>{
-    const f=await fixture(undefined,'production',5);
-    await f.batch.register(work('one'));
-    f.verify.mockRejectedValueOnce(Object.assign(new Error(),{code:'BATCH_VERIFICATION_HARNESS_RESULT_UNKNOWN'}));
-    await f.batch.scan();
-    const pending=await f.batch.capabilities.batchVerification('board');
-    expect(pending.entries[0]).toMatchObject({state:'verifying'});
-    expect(pending.batches).toHaveLength(1);
-    expect(pending.batches[0].completedAt).toBeUndefined();
-    await vi.waitFor(()=>expect(f.wake).toHaveBeenCalledOnce());
-    await f.batch.scan();
-    const verified=await f.batch.capabilities.batchVerification('board');
-    expect(verified.batches).toHaveLength(1);
-    expect(verified.batches[0]).toMatchObject({id:pending.batches[0].id,items:[{title:'one',outcome:'passed'}]});
-    expect(f.verify.mock.calls.map(([request])=>request.operationId)).toEqual([pending.batches[0].id,pending.batches[0].id]);
+it('checks an unknown Harness receipt on the next hourly scan using the original identity',async()=>{
+    const f=await fixture(undefined,'production'),start=Date.now(),clock=vi.spyOn(Date,'now').mockReturnValue(start);
+    try{
+        await f.batch.register(work('one'));
+        f.verify.mockRejectedValueOnce(Object.assign(new Error(),{code:'BATCH_VERIFICATION_HARNESS_RESULT_UNKNOWN'}));
+        await f.batch.scan();
+        const pending=await f.batch.capabilities.batchVerification('board');
+        expect(pending.entries[0]).toMatchObject({state:'verifying'});
+        expect(pending.batches[0].completedAt).toBeUndefined();
+        clock.mockReturnValue(start+60*60_000-1);await f.batch.scan();
+        expect(f.verify).toHaveBeenCalledOnce();
+        expect(f.wake).not.toHaveBeenCalled();
+        clock.mockReturnValue(start+60*60_000);await f.batch.scan();
+        const verified=await f.batch.capabilities.batchVerification('board');
+        expect(verified.batches).toHaveLength(1);
+        expect(verified.batches[0]).toMatchObject({id:pending.batches[0].id,items:[{title:'one',outcome:'passed'}]});
+        expect(f.verify.mock.calls.map(([request])=>request.operationId)).toEqual([pending.batches[0].id,pending.batches[0].id]);
+    }finally{clock.mockRestore();}
 });
 
 it('waives the latest failed check once and posts the original result and reason on the coordination task',async()=>{
@@ -194,15 +208,22 @@ it('waives the latest failed check once and posts the original result and reason
     ]);
 });
 
-it('rechecks a waiting entry immediately on a new deployment without repeating that wake',async()=>{
-    const f=await fixture();
-    await f.batch.register(work('one'));
-    f.target.mockResolvedValue(undefined);await f.batch.scan();
-    f.target.mockResolvedValue(candidate);await f.batch.scan();
-    expect(f.verify).not.toHaveBeenCalled();
-    await f.batch.release('published');await f.batch.scan();
-    await f.batch.release('published');await f.batch.scan();
-    expect(f.verify).toHaveBeenCalledOnce();
+it('checks every eligible entry once per round across projects and batches',async()=>{
+    const f=await fixture(undefined,'production'),start=Date.now(),clock=vi.spyOn(Date,'now').mockReturnValue(start);
+    try{
+        for(let i=0;i<26;i++)await f.batch.register({...work('item-'+i),projectId:i===25?'other':'repo',instructions:'check-'+i});
+        f.verify.mockImplementation(async input=>input.checks.map(row=>({id:row.id,outcome:'retry',evidence:'retry next round'})));
+        await f.batch.scan();
+        const checks=()=>f.verify.mock.calls.flatMap(([request])=>request.checks.map(row=>row.id));
+        expect(checks()).toHaveLength(26);
+        expect(new Set(checks()).size).toBe(26);
+        expect(f.verify.mock.calls.map(([request])=>request.checks.length)).toEqual([12,12,1,1]);
+        clock.mockReturnValue(start+60*60_000-1);await f.batch.scan();
+        expect(checks()).toHaveLength(26);
+        clock.mockReturnValue(start+60*60_000);await f.batch.scan();
+        expect(checks()).toHaveLength(52);
+        expect(new Set(checks().slice(26)).size).toBe(26);
+    }finally{clock.mockRestore();}
 });
 
 it('hides the superseded revision after the replacement passes',async()=>{
@@ -241,13 +262,12 @@ it('bounds a stalled verifier and records a retry without creating repair work',
     expect(f.signal).not.toHaveBeenCalled();
 });
 
-it('records forbidden access and waits for explicit intervention across scans and publish events',async()=>{
+it('records forbidden access and waits for explicit intervention across scans',async()=>{
     const f=await fixture();
     await f.batch.register(work('one'));
     await f.batch.capabilities.configureBatchVerification('board','enable-repair',true);
     f.verify.mockRejectedValueOnce(Object.assign(new Error('denied'),{code:'BATCH_VERIFICATION_PERMISSION_DENIED'}));
     await f.batch.scan();await f.batch.scan();
-    await f.batch.release('published');await f.batch.scan();
     expect(f.verify).toHaveBeenCalledOnce();expect(f.signal).not.toHaveBeenCalled();
     const page=await f.batch.capabilities.batchVerification('board');
     expect(page.entries[0]).toMatchObject({state:'manual',code:'BATCH_VERIFICATION_PERMISSION_DENIED'});

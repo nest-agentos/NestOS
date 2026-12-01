@@ -21,7 +21,6 @@ interface Options {
     verificationPending?(operationId:string):Promise<boolean>;
     attemptTimeoutMs?:number;
     scheduleIntervalMs?:number;
-    receiptRetryMs?:number;
     backfill?(board:string):Promise<void>;
     projectNames?(projects:string[]):Promise<ReadonlyMap<string,string>>;
     recoverHistory?():Promise<void>;
@@ -35,7 +34,7 @@ const batchKey=(id:string)=>'verification-batch:'+id;
 const slotKey=(board:string,id:string)=>'verification-record:'+JSON.stringify([board,id]);
 const taskKey=(board:string,id:string)=>'verification-task:'+JSON.stringify([board,id]);
 const boardsKey='verification-boards';
-const releaseKey='verification-release';
+const scheduleKey='verification-next-scan';
 const empty=():BoardIndex=>({entries:[],history:[]});
 const terminal=new Set(['passed','waived','superseded']);
 const waivable=new Set(['manual','failed','retry']);
@@ -43,7 +42,7 @@ export const batchRepairLimit=5;
 const batchSize=12;
 const probeLimit=batchSize*2;
 const retryDelay=5*60_000;
-const scheduleInterval=15*60_000;
+const scheduleInterval=60*60_000;
 const digest=(value:unknown)=>sha256HexSync(JSON.stringify(value));
 const checkId=(work:BatchVerificationWork)=>digest(work.instructions);
 const append=(items:string[]|undefined,id:string)=>items?.includes(id)?items:[...items??[],id];
@@ -53,7 +52,7 @@ type MergeInput=Omit<BatchVerificationWork,'id'|'state'|'updatedAt'>;
 export function createBatchVerification(options:Options) {
     const coordinator=new VerificationCoordinator(options);
     return {register:(input:MergeInput)=>coordinator.register(input),scan:()=>coordinator.scan(),
-        release:(operationId:string)=>coordinator.release(operationId),quiesce:()=>coordinator.quiesce(),
+        quiesce:()=>coordinator.quiesce(),
         capabilities:{
             batchVerification:(board:string,before?:string,batchId?:string)=>coordinator.read(board,before,batchId),
             runBatchVerification:(board:string,id:string)=>coordinator.control(board,id),
@@ -70,9 +69,6 @@ class VerificationCoordinator {
     private scanning?:Promise<void>;
     private nextScheduledAt=0;
     private wakeRequested=false;
-    private pendingReceipts=new Set<string>();
-    private receiptTimer?:ReturnType<typeof setTimeout>;
-    private receiptsDue=false;
 
     constructor(private readonly options:Options) {}
 
@@ -121,46 +117,35 @@ class VerificationCoordinator {
         ]);
     }
 
-    async release(operationId:string):Promise<void>{
-        let fresh=false;
-        await this.journal.updateMany([
-            {key:'verification-release-observed:'+operationId,change:old=>{fresh=old===undefined;return true;}},
-            {key:releaseKey,change:old=>fresh?operationId:old},
-        ]);
-        if(fresh)this.requestWake();
-    }
-
     async quiesce():Promise<void>{
         this.lifecycle.abort();
-        clearTimeout(this.receiptTimer);
         await this.scanning;
     }
 
     scan():Promise<void>{
         if(this.stopped)return Promise.resolve();
         if(this.scanning)return this.scanning;
-        const now=Date.now(),scheduled=now>=this.nextScheduledAt;
-        if(!scheduled&&!this.wakeRequested)return Promise.resolve();
-        if(scheduled)this.nextScheduledAt=now+(this.options.scheduleIntervalMs??scheduleInterval);
+        const now=Date.now();
+        if(now<this.nextScheduledAt&&!this.wakeRequested)return Promise.resolve();
+        const requested=this.wakeRequested;
         this.wakeRequested=false;
-        const receipts=this.receiptsDue?this.pendingReceipts:new Set<string>();
-        if(this.receiptsDue)this.pendingReceipts=new Set();
-        this.receiptsDue=false;
-        this.scanning=this.scanBoards(scheduled,receipts).finally(()=>{
+        this.scanning=this.scanDue(now,requested).finally(()=>{
             this.scanning=undefined;
             if(!this.stopped&&this.wakeRequested)this.options.wake();
         });
         return this.scanning;
     }
 
-    private checkReceiptLater(board:string):void{
-        if(this.stopped)return;
-        this.pendingReceipts.add(board);
-        this.receiptTimer??=setTimeout(()=>{
-            this.receiptTimer=undefined;
-            this.receiptsDue=true;
-            this.requestWake();
-        },this.options.receiptRetryMs??5000);
+    private async scanDue(now:number,requested:boolean):Promise<void>{
+        const interval=this.options.scheduleIntervalMs??scheduleInterval;
+        let scheduled=false;
+        if(now>=this.nextScheduledAt){
+            this.nextScheduledAt=await this.journal.update<number>(scheduleKey,old=>{
+                scheduled=old===undefined||old<=now;
+                return scheduled?now+interval:old!;
+            });
+        }
+        if(!this.stopped&&(scheduled||requested))await this.scanBoards(scheduled);
     }
 
     private requestWake():void{
@@ -180,7 +165,7 @@ class VerificationCoordinator {
                 :{key:key(board),change:old=>fresh?{...((old as BoardIndex|undefined)??empty()),autoRepair:automaticRepair}:old},
             {key:boardsKey,change:old=>append(old as string[],board)},
         ]);
-        this.requestWake();
+        if(fresh||automaticRepair!==undefined)this.requestWake();
     }
 
     async waive(board:string,request:KanbanVerificationWaiverRequest):Promise<void>{
@@ -220,7 +205,7 @@ class VerificationCoordinator {
         return latestWork([...active,...historical]).filter(row=>ids.has(row.id)&&!terminal.has(row.state));
     }
 
-    private async scanBoards(scheduled:boolean,receipts:ReadonlySet<string>):Promise<void>{
+    private async scanBoards(scheduled:boolean):Promise<void>{
         if(scheduled){
             const started=Date.now();
             try{await this.options.recoverHistory?.();}
@@ -229,50 +214,80 @@ class VerificationCoordinator {
         for(const board of await this.journal.get<string[]>(boardsKey)??[]){
             if(this.stopped)return;
             const started=Date.now();
-            try{await this.scanBoard(board,scheduled,receipts.has(board));}
+            try{await this.scanBoard(board,scheduled);}
             catch(error){failure(this.options,board,board,'batch.scan',error,started);}
         }
     }
 
-    private async scanBoard(board:string,scheduled:boolean,checkReceipt:boolean):Promise<void>{
+    private async scanBoard(board:string,scheduled:boolean):Promise<void>{
         const definition=await this.options.service.read(board);
         if(definition.lifecycle)return;
         if(definition.executionControl?.paused){await drainComments(this.options,board);return;}
-        const manualKey='verification-wake-seen:'+board,releaseSeenKey='verification-release-seen:'+board;
-        const [manual,previous,release,seenRelease]=await this.journal.getMany<string>(
-            ['verification-wake:'+board,manualKey,releaseKey,releaseSeenKey]);
-        const requested=manual!==previous?manual:undefined,published=release!==seenRelease?release:undefined;
-        if(requested)await this.options.backfill?.(board);
-        if(scheduled||requested||published)await this.select(board,requested??published,!!requested);
-        else if(checkReceipt){
-            const id=(await this.readIndex(board)).open;
-            const batch=id&&await this.journal.get<FrozenBatch>(batchKey(id));
-            if(batch)await this.execute(board,batch);
-        }
+        await this.selectDue(board,scheduled);
         if(this.stopped)return;
-        if(requested)await this.journal.update(manualKey,()=>requested);
-        if(published)await this.journal.update(releaseSeenKey,()=>published);
         await drainComments(this.options,board);
         await this.followUp(board);
     }
 
-    private async select(board:string,trigger?:string,manual=false):Promise<void>{
-        const started=Date.now();
-        const index=await this.readIndex(board),existing=index.open&&await this.journal.get<FrozenBatch>(batchKey(index.open));
-        const entries=await this.activeEntries(board,index),projects=groupProjectVerification(entries);
-        await this.recoverProjectTasks(board,projects.keys(),index.projects??[]);
-        if(existing){await this.execute(board,existing);return;}
-        const now=Date.now(),work=entries.filter(row=>runnable(row,now,!!trigger,manual));
-        const {selected,checked}=await chooseProject(this.options,work,index.projectChecks??{});
-        if(manual&&trigger)this.journal.diagnostic({operationId:trigger,boardId:board,stage:'batch.manual.selection',
-            result:selected||!work.length?'success':'failure',count:work.length,durationMs:Date.now()-started,
-            code:selected?undefined:work.length?'BATCH_VERIFICATION_NO_ELIGIBLE_TARGET':'BATCH_VERIFICATION_NO_PENDING_CHECKS'});
-        if(checked.length)await this.journal.update<BoardIndex>(key(board),old=>({
-            ...(old??empty()),projectChecks:{...old?.projectChecks,...projectVerificationChecked(checked,now)},
-        }));
-        if(!selected||this.stopped)return;
-        const batch=await freeze(this.options,board,selected.target,selected.work,now,trigger,manual);
-        if(batch)await this.execute(board,batch);
+    private async selectDue(board:string,scheduled:boolean):Promise<void>{
+        const manualKey='verification-wake-seen:'+board;
+        const [manual,previous]=await this.journal.getMany<string>(['verification-wake:'+board,manualKey]);
+        const requested=manual!==previous?manual:undefined;
+        if(!requested){if(scheduled)await this.select(board);return;}
+        await this.postponeSchedule();
+        try{
+            await this.options.backfill?.(board);
+            await this.select(board,requested);
+            if(!this.stopped)await this.journal.update(manualKey,()=>requested);
+        }finally{await this.postponeSchedule();}
+    }
+
+    private async postponeSchedule():Promise<void>{
+        const next=Date.now()+(this.options.scheduleIntervalMs??scheduleInterval);
+        this.nextScheduledAt=await this.journal.update<number>(scheduleKey,old=>Math.max(old??0,next));
+    }
+
+    private async select(board:string,trigger?:string):Promise<void>{
+        const started=Date.now(),index=await this.readIndex(board);
+        const existing=index.open&&await this.journal.get<FrozenBatch>(batchKey(index.open));
+        if(existing&&!await this.execute(board,existing))return;
+        if(this.stopped)return;
+        const entries=await this.activeEntries(board,index);
+        const resumed=new Set(existing?existing.work.map(row=>row.id):[]);
+        await this.recoverProjectTasks(board,groupProjectVerification(entries).keys(),index.projects??[]);
+        const work=entries.filter(row=>!resumed.has(row.id)&&runnable(row,started,!!trigger));
+        const groups=groupProjectVerification(work);
+        let checked=0,batches=0;
+        for(const project of projectVerificationOrder(groups.keys(),index.projectChecks??{})){
+            if(this.stopped)break;
+            const result=await this.verifyProject(board,groups.get(project)!,started,trigger);
+            checked+=result.checked;batches+=result.batches;
+            await this.journal.update<BoardIndex>(key(board),old=>({
+                ...(old??empty()),projectChecks:{...old?.projectChecks,...projectVerificationChecked([project],started)},
+            }));
+            if(result.pending)break;
+        }
+        this.journal.diagnostic({operationId:trigger??'verification-scan:'+board+':'+started,boardId:board,stage:trigger?'batch.manual.selection':'batch.scheduled.selection',
+            result:batches||!work.length?'success':'failure',count:checked,durationMs:Date.now()-started,
+            code:batches?undefined:work.length?'BATCH_VERIFICATION_NO_ELIGIBLE_TARGET':'BATCH_VERIFICATION_NO_PENDING_CHECKS'});
+    }
+
+    private async verifyProject(board:string,work:BatchVerificationWork[],at:number,trigger?:string){
+        let checked=0,batches=0;
+        for(let start=0;start<work.length&&!this.stopped;start+=probeLimit){
+            const rows=work.slice(start,start+probeLimit);
+            const groups=await choose(this.options,rows);
+            checked+=rows.length;
+            for(const {target,work} of groups){
+                for(let offset=0;offset<work.length&&!this.stopped;offset+=batchSize){
+                    const batch=await freeze(this.options,board,target,work.slice(offset,offset+batchSize),at,trigger);
+                    if(!batch)continue;
+                    batches++;
+                    if(!await this.execute(board,batch))return {checked,batches,pending:true};
+                }
+            }
+        }
+        return {checked,batches,pending:false};
     }
 
     private async recoverProjectTasks(board:string,projects:Iterable<string>,indexed:string[]):Promise<void>{
@@ -289,15 +304,16 @@ class VerificationCoordinator {
         }
     }
 
-    private async execute(board:string,batch:FrozenBatch):Promise<void>{
-        if(batch.completedAt||this.stopped)return;
+    private async execute(board:string,batch:FrozenBatch):Promise<boolean>{
+        if(batch.completedAt)return true;
+        if(this.stopped)return false;
         const checks=batch.work.map(row=>({id:checkId(row),instructions:row.instructions}));
         const request:RuntimeVerificationRequest={operationId:batch.id,serviceId:batch.serviceId,version:batch.version,
             sourceCommit:batch.sourceCommit,project:batch.project,checks:[...new Map(checks.map(check=>[check.id,check])).values()]};
         const result=await verifyFrozen(this.options,batch,request,this.lifecycle.signal);
-        if(this.stopped)return;
-        if(result.results||result.code)await finish(this.options,board,batch,result);
-        else this.checkReceiptLater(board);
+        if(this.stopped||!result.results&&!result.code)return false;
+        await finish(this.options,board,batch,result);
+        return true;
     }
 
     private async followUp(board:string):Promise<void>{
@@ -399,13 +415,13 @@ function totalRepairs(row:BatchVerificationWork):number {
     return row.repairTotal??Math.max(row.repairAttempts??0,Object.values(row.repairCounts??{}).reduce((total,count)=>total+count,0));
 }
 
-function runnable(row:BatchVerificationWork,now:number,forced:boolean,manual:boolean):boolean {
+function runnable(row:BatchVerificationWork,now:number,manual:boolean):boolean {
     if(row.state==='manual')return manual&&(row.recheckable===true||row.code==='BATCH_VERIFICATION_REPAIR_LIMIT');
-    return ['waiting-deployment','waiting-verification','retry'].includes(row.state)&&(forced||!row.retryAt||row.retryAt<=now);
+    return ['waiting-deployment','waiting-verification','retry'].includes(row.state)&&(manual||!row.retryAt||row.retryAt<=now);
 }
 
 async function choose(options:Options,work:BatchVerificationWork[]) {
-    const eligible:Array<{row:BatchVerificationWork;target:BatchVerificationTarget}>=[];
+    const eligible:Array<{work:BatchVerificationWork[];target:BatchVerificationTarget}>=[];
     const resolveTarget=options.previewTarget?.()??options.target;
     for(const row of work){
         const started=Date.now();
@@ -413,7 +429,9 @@ async function choose(options:Options,work:BatchVerificationWork[]) {
             const target=await resolveTarget(row);
             if(target){
                 await patch(options,row,{state:'waiting-verification',version:target.version,code:undefined});
-                eligible.push({row,target});
+                const group=eligible.find(group=>sameTarget(group.target,target));
+                if(group)group.work.push(row);
+                else eligible.push({work:[row],target});
             }
             else await patch(options,row,{state:'waiting-deployment',code:'BATCH_VERIFICATION_VERSION_NOT_DEPLOYED',retryAt:started+retryDelay});
         }catch(error){
@@ -424,28 +442,13 @@ async function choose(options:Options,work:BatchVerificationWork[]) {
             failure(options,row.boardId,row.id,'batch.target',error,started);
         }
     }
-    const first=eligible[0];if(!first)return;
-    return {target:first.target,work:eligible.filter(row=>sameTarget(first.target,row.target))
-        .slice(0,batchSize).map(row=>row.row)};
-}
-
-async function chooseProject(options:Options,work:BatchVerificationWork[],checks:Record<string,number>){
-    const groups=groupProjectVerification(work),checked:string[]=[];
-    let remaining=probeLimit;
-    for(const project of projectVerificationOrder(groups.keys(),checks)){
-        if(!remaining)break;
-        const rows=groups.get(project)!.slice(0,remaining);
-        remaining-=rows.length;checked.push(project);
-        const selected=await choose(options,rows);
-        if(selected)return {selected,checked};
-    }
-    return {selected:undefined,checked};
+    return eligible;
 }
 
 const sameTarget=(left:BatchVerificationTarget,right:BatchVerificationTarget)=>left.serviceId===right.serviceId&&left.version===right.version
     &&left.sourceCommit===right.sourceCommit&&digest(left.project)===digest(right.project);
 
-async function freeze(options:Options,board:string,target:BatchVerificationTarget,work:BatchVerificationWork[],at:number,trigger:string|undefined,manual:boolean):Promise<FrozenBatch|undefined> {
+async function freeze(options:Options,board:string,target:BatchVerificationTarget,work:BatchVerificationWork[],at:number,trigger:string|undefined):Promise<FrozenBatch|undefined> {
     const id='verify-'+digest([board,target,work.map(row=>[row.id,row.mergeOperationId]),at,trigger]);
     const batch={...target,id,projectId:work[0].projectId,createdAt:at,work,items:work.map(row=>({id:row.id,title:row.title}))};
     try {
@@ -453,7 +456,7 @@ async function freeze(options:Options,board:string,target:BatchVerificationTarge
             {key:key(board),change:value=>{const index=value as BoardIndex;requireValue(!index.open,'BATCH_VERIFICATION_BUSY');return {...index,open:id,history:[id,...index.history]};}},
             {key:batchKey(id),change:old=>old??batch},
             ...work.map(row=>({key:entryKey(row.id),change:(value:unknown)=>{const current=value as BatchVerificationWork;
-                requireValue(current.mergeOperationId===row.mergeOperationId&&runnable(current,at,!!trigger,manual),'BATCH_VERIFICATION_STALE');
+                requireValue(current.mergeOperationId===row.mergeOperationId&&runnable(current,at,!!trigger),'BATCH_VERIFICATION_STALE');
                 return {...current,state:'verifying',batchId:id,version:target.version,updatedAt:at};}})),
         ]);
         return batch;
