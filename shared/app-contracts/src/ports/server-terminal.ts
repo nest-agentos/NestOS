@@ -13,7 +13,11 @@ export interface ServerTerminal {
 
 export interface TmuxWindow { id: string; index: number; name: string; active: boolean }
 export interface TmuxPaneSnapshot {text: string; top: number; truncated: boolean}
-export interface TmuxPaneHistoryPage extends TmuxPaneSnapshot {before?: string}
+export interface TmuxPaneHistoryPage extends TmuxPaneSnapshot {
+    before?: string;
+    /** Alternate-screen contents are live frames. Only tmux's retained scrollback is paged. */
+    alternateScreen?: 'empty' | 'retained';
+}
 export interface TmuxWindows {
     listWindows(): Promise<TmuxWindow[]>;
     selectWindow(id: string): Promise<void>;

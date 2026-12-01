@@ -1741,6 +1741,8 @@ export const en: LocaleStrings = {
     'terminal.tmuxWindows': "tmux windows",
     'terminal.tmuxHistory': "Pane history",
     'terminal.tmuxHistoryLimited': "Showing recent pane output",
+    'terminal.tmuxHistoryAlternateEmpty': "No tmux scrollback. View history in the full-screen app.",
+    'terminal.tmuxHistoryAlternateRetained': "Showing retained tmux scrollback. View the full-screen app’s history in the app.",
     'terminal.tmuxHistoryFailed': "Could not read pane history. Return to live output and swipe again.",
     'terminal.tmuxHistoryOlder': "Load older",
     'terminal.tmuxHistoryLatest': "Jump to latest",

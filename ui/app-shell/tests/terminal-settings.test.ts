@@ -184,6 +184,22 @@ it('loads older tmux output once near the top and preserves the current reading 
     expect(output.scrollTop).toBe(50);
     expect(readPaneHistory).toHaveBeenCalledTimes(2);
 });
+it('keeps the terminal visible when a full-screen tmux pane has no scrollback', async () => {
+    const readPaneHistory = vi.fn(async () => ({text: '', top: 0, truncated: false, alternateScreen: 'empty'}));
+    const session = {tmux: {readPaneHistory, listWindows: vi.fn(async () => [])},
+        readOutput: vi.fn(async () => ({output: '', cursor: 0, truncated: false, exited: false, exitCode: null})),
+        sendInput: vi.fn(async () => {}), resizeTerminal: vi.fn(async () => {}), dispose: vi.fn(async () => {})};
+    const {editor, container} = fixture({openTerminal: vi.fn(async () => session)});
+    await editor.render();
+    container.querySelector<HTMLButtonElement>('[data-terminal=tmux-history]')!.click();
+    const viewer = container.querySelector<HTMLElement>('.terminal-widget__pane-history')!;
+    await vi.waitFor(() => expect(viewer.textContent).toContain(t('terminal.tmuxHistoryAlternateEmpty')));
+    expect(viewer.querySelector('pre')?.hidden).toBe(true);
+    expect(container.querySelector('.terminal-widget__screen--history')).toBeNull();
+    state.data?.('x');
+    await vi.waitFor(() => expect(session.sendInput).toHaveBeenCalledWith('x'));
+    expect(viewer.hidden).toBe(true);
+});
 it('fetches a fresh latest page on demand and preserves the displayed history on failure', async () => {
     const readPaneHistory = vi.fn()
         .mockResolvedValueOnce({text: 'old latest\n', top: 3, truncated: true, before: 'old-cursor'})

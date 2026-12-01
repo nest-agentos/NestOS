@@ -6,22 +6,27 @@ import {CAPTURE_LIMIT, captureRowLimit, describePane, parsePaneState, type TmuxC
 const PAGE_ROWS = 600;
 const ANCHOR_ROWS = 8;
 const LOOKBACK_ROWS = PAGE_ROWS;
-type Cursor = {pane: string; width: number; index: number; count: number; hash: string};
+type Cursor = {pane: string; width: number; alternate: boolean; index: number; count: number; hash: string};
 
 export async function readPaneHistory(session: string, run: TmuxCommand, before?: string): Promise<TmuxPaneHistoryPage> {
     const cursor = before === undefined ? undefined : decodeCursor(before);
     const pane = parsePaneState(await run(describePane(session + ':')));
-    if (cursor && (cursor.pane !== pane.id || cursor.width !== pane.width)) throw historyChanged();
+    if (cursor && (cursor.pane !== pane.id || cursor.width !== pane.width || cursor.alternate !== pane.alternate))
+        throw historyChanged();
     return cursor ? readOlder(pane, cursor, run) : readRecent(pane, run);
 }
 
 async function readRecent(pane: TmuxPaneState, run: TmuxCommand): Promise<TmuxPaneHistoryPage> {
-    const rows = Math.min(PAGE_ROWS, Math.max(0, captureRowLimit(pane.width) - pane.height));
-    const {state, text} = await captureRange(pane, run, -rows);
+    const visibleRows = pane.alternate ? 0 : pane.height;
+    const rows = Math.min(PAGE_ROWS, Math.max(0, captureRowLimit(pane.width) - visibleRows));
+    if (pane.alternate && (!pane.history || !rows))
+        return {text: '', top: 0, truncated: false, alternateScreen: 'empty'};
+    const {state, text} = await captureRange(pane, run, -rows, pane.alternate ? -1 : undefined);
+    if (state.alternate && !state.history) return {text: '', top: 0, truncated: false, alternateScreen: 'empty'};
     const captured = Math.min(state.history, rows);
     const index = state.history - captured;
     return {text, top: Math.max(0, captured - state.offset), truncated: index > 0,
-        before: encodeCursor(state, index, splitRows(text))};
+        before: encodeCursor(state, index, splitRows(text)), ...alternateHistory(state)};
 }
 
 async function readOlder(pane: TmuxPaneState, cursor: Cursor, run: TmuxCommand): Promise<TmuxPaneHistoryPage> {
@@ -37,7 +42,11 @@ async function readOlder(pane: TmuxPaneState, cursor: Cursor, run: TmuxCommand):
     const index = base + first;
     if (first === anchor && index > 0) throw historyChanged();
     return {text: first === anchor ? '' : rows.slice(first, anchor).join('\n') + '\n', top: 0,
-        truncated: index > 0, before: encodeCursor(state, index, rows.slice(first, first + ANCHOR_ROWS))};
+        truncated: index > 0, before: encodeCursor(state, index, rows.slice(first, first + ANCHOR_ROWS)), ...alternateHistory(state)};
+}
+
+function alternateHistory(state: TmuxPaneState): Pick<TmuxPaneHistoryPage, 'alternateScreen'> {
+    return state.alternate ? {alternateScreen: 'retained'} : {};
 }
 
 async function captureRange(pane: TmuxPaneState, run: TmuxCommand, start: number, end?: number) {
@@ -48,7 +57,7 @@ async function captureRange(pane: TmuxPaneState, run: TmuxCommand, start: number
     const lineEnd = output.indexOf('\n');
     if (lineEnd < 0) throw historyChanged();
     const state = parsePaneState(output.slice(0, lineEnd));
-    if (state.width !== pane.width || state.height !== pane.height) throw historyChanged();
+    if (state.width !== pane.width || state.height !== pane.height || state.alternate !== pane.alternate) throw historyChanged();
     return {state, text: output.slice(lineEnd + 1)};
 }
 
@@ -73,13 +82,14 @@ function digest(rows: string[]): string {return createHash('sha256').update(rows
 function encodeCursor(pane: TmuxPaneState, index: number, rows: string[]): string | undefined {
     if (!index) return undefined;
     const anchor = rows.slice(0, ANCHOR_ROWS);
-    return [pane.id, pane.width, index, anchor.length, digest(anchor)].join(':');
+    return [pane.id, pane.width, index, anchor.length, digest(anchor), Number(pane.alternate)].join(':');
 }
 
 function decodeCursor(value: unknown): Cursor {
-    const match = typeof value === 'string' && /^(%[0-9]{1,10}):([0-9]{1,9}):([1-9][0-9]{0,8}):([1-8]):([a-f0-9]{64})$/.exec(value);
+    const match = typeof value === 'string' && /^(%[0-9]{1,10}):([0-9]{1,9}):([1-9][0-9]{0,8}):([1-8]):([a-f0-9]{64})(?::([01]))?$/.exec(value);
     if (!match) throw new FSError('EINVAL', 'Invalid tmux pane history cursor');
-    return {pane: match[1]!, width: Number(match[2]), index: Number(match[3]), count: Number(match[4]), hash: match[5]!};
+    return {pane: match[1]!, width: Number(match[2]), index: Number(match[3]), count: Number(match[4]), hash: match[5]!,
+        alternate: match[6] === '1'};
 }
 
 function historyChanged(): FSError {

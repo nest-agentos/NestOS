@@ -68,8 +68,9 @@ export class TerminalPaneHistory {
             request.page = snapshot;
             request.size = snapshot.text.length;
             this.output.textContent = snapshot.text;
-            this.output.hidden = false;
-            this.screen.classList.add('terminal-widget__screen--history');
+            const empty = snapshot.alternateScreen === 'empty';
+            this.output.hidden = empty;
+            this.screen.classList.toggle('terminal-widget__screen--history', !empty);
             this.output.scrollTop = latest ? this.output.scrollHeight : Math.max(0, snapshot.top + request.lines) * this.lineHeight;
             request.paused = false;
             this.showPageStatus(snapshot);
@@ -137,13 +138,16 @@ export class TerminalPaneHistory {
 
     private showPageStatus(page: TmuxPaneHistoryPage): void {
         this.older.hidden = !page.before;
-        this.status.textContent = this.t(page.truncated && !page.before ? 'terminal.tmuxHistoryLimited' : 'terminal.tmuxHistory');
+        const key = page.alternateScreen === 'empty' ? 'terminal.tmuxHistoryAlternateEmpty'
+            : page.alternateScreen === 'retained' ? 'terminal.tmuxHistoryAlternateRetained'
+            : page.truncated && !page.before ? 'terminal.tmuxHistoryLimited' : 'terminal.tmuxHistory';
+        this.status.textContent = this.t(key);
     }
 
     snapshot(): TmuxPaneSnapshot | undefined {
         const page = this.request?.page;
-        return page && {text: this.output.textContent ?? '', truncated: page.truncated,
-            top: Math.floor(this.output.scrollTop / this.lineHeight)};
+        return page && page.alternateScreen !== 'empty' ? {text: this.output.textContent ?? '', truncated: page.truncated,
+            top: Math.floor(this.output.scrollTop / this.lineHeight)} : undefined;
     }
 
     hide(): boolean {

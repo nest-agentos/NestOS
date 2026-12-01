@@ -43,7 +43,7 @@ it('captures bounded tmux output from the active pane through the read port', as
     const output = 'private-pane-output\nnext line\n';
     const tmux = tmuxWindows('$4', async (args, maxBytes) => {
         requests.push({args, maxBytes});
-        return args[0] === 'display-message' ? '%9|3500|40|80|24' : output;
+        return args[0] === 'display-message' ? '%9|3500|40|80|24|0' : output;
     });
     let server!: RpcPeer;
     const client = new RpcPeer('client', call => server.handle(call), () => {}, installViewProjections);
@@ -65,7 +65,7 @@ it('reads older tmux history without gaps after append and eviction', async () =
     let history = Array.from({length: 1900}, (_, index) => 'row-' + (index + 1));
     let width = 80;
     const tmux = tmuxWindows('$4', async (args, maxBytes) => {
-        const state = `%9|${history.length}||${width}|24\n`;
+        const state = `%9|${history.length}||${width}|24|0\n`;
         if (!args.includes(';')) return state;
         expect(maxBytes).toBe(4 * 1024 * 1024);
         const grid = [...history, 'live'];
@@ -146,6 +146,27 @@ describe('server Bash terminal', () => {
         await expect(second.sendInput('echo bad\r')).rejects.toMatchObject({code: 'EIO'});
         await expect(terminals.openTerminal()).rejects.toMatchObject({code: 'EIO'});
     });
+});
+
+it('keeps tmux scrollback separate from the full-screen frame and invalidates cursors on screen changes', async () => {
+    let history = 900, alternate = 1;
+    const firstPage = Array.from({length: 600}, (_, index) => 'retained-' + index).join('\n') + '\n';
+    const run = vi.fn(async (args: string[]) => {
+        const state = `%9|${history}||80|24|${alternate}\n`;
+        if (!args.includes(';')) return state;
+        expect(args.slice(-2)).toEqual(['-E', '-1']);
+        return state + firstPage;
+    });
+    const tmux = tmuxWindows('$4', run);
+    const first = await tmux.readPaneHistory!();
+    expect(first).toMatchObject({text: firstPage, alternateScreen: 'retained', truncated: true, before: expect.any(String)});
+    alternate = 0;
+    await expect(tmux.readPaneHistory!(first.before)).rejects.toMatchObject({code: 'ECONFLICT'});
+    history = 0;
+    alternate = 1;
+    run.mockClear();
+    await expect(tmux.readPaneHistory!()).resolves.toEqual({text: '', top: 0, truncated: false, alternateScreen: 'empty'});
+    expect(run).toHaveBeenCalledTimes(1);
 });
 
 it('exposes server terminals only to administrator views and releases them on view closure', async () => {
