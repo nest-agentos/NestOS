@@ -42,6 +42,7 @@ export async function startApplicationClient(onProgress: (message: string) => vo
     function watch(): void {
         releaseStatus();
         releaseStatus = installHttpStatus({connection: activeConnection, recover: () => owner.recover(),
+            canRecoverUpdate: () => !owner.recovering,
             deferExpired: () => {
                 const {slug, resource} = parseWorkspaceHash(location.hash, 'start');
                 if (!usesIndependentSettings(activeConnection, slug, resource)) return false;

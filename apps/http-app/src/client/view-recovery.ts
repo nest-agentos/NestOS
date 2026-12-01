@@ -19,6 +19,7 @@ export class ViewRecovery<T, V extends RecoverableView<T>> {
     private readonly abort = new AbortController();
     constructor(public current: V, private readonly open: (state: T) => Promise<V>,
         private readonly prepare?: (signal: AbortSignal) => Promise<PreparedRecovery<T, V>>) {}
+    get recovering(): boolean {return this.running !== undefined;}
     recover(): Promise<void> {
         if (this.closed) return Promise.resolve();
         return this.running ??= this.run().finally(() => {this.running = undefined;});

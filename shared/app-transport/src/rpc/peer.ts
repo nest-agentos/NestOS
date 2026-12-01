@@ -12,6 +12,9 @@ const OWNED: CapabilitySchema = { markers: [], fields: ['fs', 'context', 'attach
     dispose: 'async', release: 'async', put: 'async', read: 'async', save: 'async', clear: 'async', prepare: 'async',
     next: 'async', return: 'async' } };
 type Handle = { value: any; kind: string; schema: CapabilitySchema; retired?: boolean; closing?:number };
+class RetiredRemoteCapability extends FSError {
+    constructor() { super('ECAPABILITY', 'Capability was released'); }
+}
 /** Both sides transport only explicit capabilities and data, never executable source. */
 export class RpcPeer {
     private readonly lifetime = new CapabilityLifetime();
@@ -348,7 +351,7 @@ export class RpcPeer {
             if (handle) return handle.value;
             const remote = this.remote.get(id);
             if (remote) return remote;
-            if (this.remoteRetirements.has(id)) throw new FSError('ECAPABILITY', 'Capability was released');
+            if (this.remoteRetirements.has(id)) throw new RetiredRemoteCapability();
             throw Object.assign(new FSError('ECAPABILITY', 'Unknown capability reference'), {remoteCode: 'RPC_CAPABILITY_REFERENCE_UNKNOWN'});
         }
         if ('$capability' in value) return this.hydrate(value.$capability as unknown as Descriptor);
@@ -364,15 +367,15 @@ export class RpcPeer {
         return result;
     }
     private hydrate(descriptor: Descriptor): any {
-        let proxy = this.allocate(descriptor);
+        const proxy = this.allocate(descriptor);
         const previous = this.descriptors.get(descriptor.id);
         if (previous?.version && (!descriptor.version || previous.version >= descriptor.version)) return proxy;
-        this.descriptors.set(descriptor.id, descriptor);
         const schema = descriptor.kind === 'Owned' ? OWNED : this.schemas[descriptor.kind] ?? FUNCTION;
-        for (const [key, item] of Object.entries(descriptor.fields)) if (schema.fields.includes(key)) proxy[key] = this.decode(item);
         const methods = this.decode(descriptor.fields.$methods ?? []) as unknown;
         if (!Array.isArray(methods) || methods.length > 256 || methods.some(name => typeof name !== 'string' || !/^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(name)))
             throw new FSError('ECAPABILITY', 'Invalid remote method declarations');
+        this.hydrateFields(descriptor, proxy, schema);
+        this.descriptors.set(descriptor.id, descriptor);
         for (const name of methods as string[]) {
             if (!Object.hasOwn(schema.methods, name)) {this.unsupportedMethod(descriptor.kind, name); continue;}
             const mode = schema.methods[name];
@@ -396,6 +399,25 @@ export class RpcPeer {
         this.projections?.(descriptor.kind, proxy);
         return proxy;
     }
+    private hydrateFields(descriptor: Descriptor, proxy: Record<string, unknown>, schema: CapabilitySchema): void {
+        const fields: Record<string, unknown> = Object.create(null), started = Date.now();
+        for (const key of schema.fields) {
+            if (!Object.hasOwn(descriptor.fields, key)) continue;
+            try { fields[key] = this.decode(descriptor.fields[key]); }
+            catch (error) {
+                if (!(error instanceof RetiredRemoteCapability)) throw error;
+                // An HTTP close reply can overtake a snapshot carrying the former child.
+                if (proxy[key] === undefined) continue;
+                try { this.report(Object.assign(error, {code: 'RPC_STALE_VIEW_FIELD', stage: 'rpc.decode',
+                    capabilityKind: descriptor.kind, durationMs: Date.now() - started})); }
+                catch { /* Diagnostics cannot interrupt a valid snapshot. */ }
+            }
+        }
+        for (const key of schema.fields) {
+            if (Object.hasOwn(fields, key)) proxy[key] = fields[key];
+            else delete proxy[key];
+        }
+    }
     private decodeSnapshot(value: WireValue): unknown {
         if (!value || typeof value !== 'object') return this.decode(value);
         if (this.decodedSnapshots.has(value)) return this.decodedSnapshots.get(value);
@@ -417,7 +439,7 @@ export class RpcPeer {
         try {this.report(error);} catch { /* Diagnostics cannot change capability admission. */ }
     }
     private allocate(descriptor: Descriptor): any {
-        if (this.remoteRetirements.has(descriptor.id)) throw new FSError('ECAPABILITY', 'Capability was released');
+        if (this.remoteRetirements.has(descriptor.id)) throw new RetiredRemoteCapability();
         if (!descriptor.id.startsWith(this.side === 'client' ? 'server:' : 'client:') || !(descriptor.kind === 'Function' || this.schemas[descriptor.kind])) throw new FSError('ECAPABILITY', 'Invalid remote capability');
         let proxy = this.remote.get(descriptor.id);
         if (!proxy) {

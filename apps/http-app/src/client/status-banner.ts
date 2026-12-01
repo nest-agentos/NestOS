@@ -3,7 +3,10 @@ import { ConnectionRecovery } from './connection-recovery';
 import type {ApplicationConnection, ConnectionState} from './application-connection';
 
 type Status = 'disconnected' | 'reconnecting' | 'expired' | 'update' | 'view-error';
-interface StatusOptions { fetcher?: typeof fetch; reload?: () => void; recover?: () => Promise<void>; connection?: Pick<ApplicationConnection, 'subscribeStatus'>; deferExpired?: () => boolean; }
+interface StatusOptions {
+    fetcher?: typeof fetch; reload?: () => void; recover?: () => Promise<void>; connection?: Pick<ApplicationConnection, 'subscribeStatus'>;
+    deferExpired?: () => boolean; canRecoverUpdate?: () => boolean;
+}
 
 /** Present transport recovery without discarding potentially unsaved input. */
 export function installHttpStatus(options: StatusOptions = {}): () => void {
@@ -24,9 +27,11 @@ class HttpStatusBanner {
     private approveContentReload?: () => void;
     private requiresDocumentReload = false;
     private readonly deferExpired?: () => boolean;
+    private readonly canRecoverUpdate?: () => boolean;
     constructor(options: StatusOptions) {
         this.recover = options.recover;
         this.deferExpired = options.deferExpired;
+        this.canRecoverUpdate = options.canRecoverUpdate;
         this.reload = options.reload ?? (() => location.reload());
         this.recovery = new ConnectionRecovery(signal => checkReadiness(options.fetcher ?? globalThis.fetch, signal), () => this.ready(), () => !document.hidden);
         this.banner.className = 'http-status'; this.banner.setAttribute('role', 'alert'); this.banner.hidden = true;
@@ -56,9 +61,15 @@ class HttpStatusBanner {
         window.addEventListener('nestos:http-view-error', () => this.connectionChanged('view-error'), {signal});
     }
     private connectionChanged(state: ConnectionState): void {
-        if (state === 'view-error') this.show('view-error', t(this.recover ? 'httpApp.viewContentError' : 'httpApp.viewError'), false);
+        if (state === 'view-error') this.viewUpdateFailed();
         else if (state !== 'connected') this.disconnected(new CustomEvent('nestos:http-disconnected', {detail: {state}}));
         else if (this.state === 'reconnecting') {this.banner.hidden = true; this.state = undefined;}
+    }
+    private viewUpdateFailed(): void {
+        const deferred = !!this.recover && this.deferExpired?.() === true;
+        const automatic = !!this.recover && !deferred && this.canRecoverUpdate?.() !== false;
+        this.show('view-error', t(this.recover ? 'httpApp.viewContentError' : 'httpApp.viewError'), automatic);
+        if (!automatic && !deferred) this.banner.hidden = false;
     }
     private disconnected(event: Event): void {
         if (this.state === 'view-error' || this.state === 'update') return;
@@ -68,7 +79,7 @@ class HttpStatusBanner {
             state !== 'reconnecting' && !(state === 'expired' && this.deferExpired?.()));
     }
     private ready(): void {
-        if (this.state !== 'expired' && this.state !== 'disconnected') return;
+        if (this.state !== 'expired' && this.state !== 'disconnected' && (this.state !== 'view-error' || !this.recover)) return;
         if (this.recover) {this.restore(); return;}
         this.text.textContent = t('httpApp.viewExpiredReady');
         this.banner.hidden = false;
@@ -100,7 +111,8 @@ class HttpStatusBanner {
     }
     private show(state: Status, message: string, recover = true): void {
         this.approveContentReload = undefined; this.requiresDocumentReload = false;
-        this.state = state; this.banner.hidden = state === 'reconnecting' || (state === 'expired' || state === 'disconnected') && !!this.recover;
+        this.state = state;
+        this.banner.hidden = state === 'reconnecting' || (state === 'expired' || state === 'disconnected' || state === 'view-error') && !!this.recover;
         this.text.textContent = message;
         this.action.textContent = t(state === 'view-error' && this.recover ? 'httpApp.reloadContent'
             : state === 'reconnecting' || state === 'expired' && this.recover ? 'httpApp.retry' : 'httpApp.reload');

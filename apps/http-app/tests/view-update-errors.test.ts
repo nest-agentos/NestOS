@@ -13,7 +13,9 @@ async function connection(resumable = false, value: unknown = {title: 'Test'}) {
     const body = new ReadableStream<Uint8Array>({ start(controller) { stream = controller; } });
     const fetcher: typeof fetch = async (_input, init) => {
         if (!init?.method) return new Response(body, {headers: resumable ? {'X-NestOS-View-Resume': '1'} : {}});
+        init.signal?.throwIfAborted();
         const request = JSON.parse(String(init.body));
+        if (request.kind === 'call') return Response.json(await server.handle(request.call));
         return Response.json(request.kind === 'bootstrap' ? bootstrap : {});
     };
     const disconnected = vi.fn(), updateError = vi.fn();
@@ -79,6 +81,36 @@ it('reports a notification callback failure instead of silently losing view chan
     send(JSON.stringify({calls: [{target: 'view', method: 'notify', args: []}]}));
     await vi.waitFor(() => expect(updateError).toHaveBeenCalledWith(expect.objectContaining({message: 'Application view event gap', code: 'EIO'})));
     expect(disconnected).not.toHaveBeenCalled();
+});
+
+it('applies a late workbench update after its previous conversation has closed', async () => {
+    let invalidate = () => {}, cursor = 0;
+    const conversation = {snapshot: () => ({messages: []}), respond: async () => {}, subscribe: () => () => {},
+        close: async () => {workbench.native = undefined;}};
+    const workbench = {
+        native: {conversation} as {conversation: typeof conversation} | undefined, cursor: 0,
+        eventSnapshot: () => ({cursor, firstSequence: cursor + 1, events: []}),
+        subscribe: async (listener: () => void) => {invalidate = listener; return () => {};},
+        readNavigation: async () => ({}), openConversation: async () => {}, dispose: async () => {},
+        setVisible: vi.fn(async () => {}),
+    };
+    const {server, root, send, updateError} = await connection(false, workbench);
+    const remote = root as unknown as typeof workbench;
+    const previous = remote.native!.conversation;
+    cursor++; invalidate();
+    const updates = await server.refresh();
+    expect(updates).not.toEqual([]);
+    await previous.close();
+    send(JSON.stringify({updates}));
+    await vi.waitFor(() => expect(remote.eventSnapshot().cursor).toBe(1));
+    expect(remote.native).toBeUndefined();
+    await expect(remote.setVisible()).resolves.toBeUndefined();
+    expect(workbench.setVisible).toHaveBeenCalledOnce();
+    workbench.native = {conversation: {...conversation}};
+    cursor++; invalidate();
+    send(JSON.stringify({updates: await server.refresh()}));
+    await vi.waitFor(() => expect(remote.native?.conversation.snapshot()).toEqual({messages: []}));
+    expect(updateError).not.toHaveBeenCalled();
 });
 
 it('drains healthy notifications between frames coalesced into one network read', async () => {

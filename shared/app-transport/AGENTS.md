@@ -49,3 +49,5 @@ FileSystemView 是带独立 dispose 的文件能力，RPC 通过独立类型显�
 ISeqFileOperations 显式公开 setEntry/setEntries/deleteEntry 写操作，供授权文件视图保存插件状态；保留 files/settings 失效域和服务端路径权限检查。真实 RPC 回归见 http-app 的 cloze-storage-rpc。
 
 RPC close/dispose/release/return 在调用资源释放前建立关闭围栏；后台快照跳过关闭中的能力，已开始的快照若与同一能力的关闭竞争则丢弃。只有正式成功才退休句柄；失败撤销围栏并恢复失效通知，普通快照失败继续保留具体错误，正常关闭不得使整条应用连接失效。回归见 app-shell 的 rpc-closing-capability。
+
+HTTP 关闭回执可能先于包含旧资源引用的 SSE 快照到达。解码快照字段时仅丢弃引用已知退休句柄的字段，继续应用该帧的其他状态；未知引用仍报告协议错误，已退休句柄仍拒绝调用。回归见 http-app 的 view-update-errors。

@@ -62,7 +62,12 @@ export class HttpViewClient {
     }
     private reportPeer(error: unknown): void {
         if (this.expired && error === this.expired) return;
-        const decodeFailure = error as {remoteCode?: string; durationMs?: number};
+        const decodeFailure = error as {code?: string; remoteCode?: string; durationMs?: number};
+        if (decodeFailure?.code === 'RPC_STALE_VIEW_FIELD') {
+            console.warn('[View] Retired field discarded', {...safeFailure(error), operation: 'view.update',
+                result: 'discarded', clientId: this.clientId, lastEventId: this.lastEventId, durationMs: decodeFailure.durationMs});
+            return;
+        }
         if (decodeFailure?.remoteCode === 'RPC_CAPABILITY_REFERENCE_UNKNOWN') {
             const diagnostic = {...safeFailure(error), operation: 'rpc.reply', result: 'failure', durationMs: decodeFailure.durationMs};
             console.error('[View] Capability diagnostic', diagnostic);

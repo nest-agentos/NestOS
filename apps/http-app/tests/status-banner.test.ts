@@ -185,12 +185,13 @@ it('keeps retrying content available for non-protocol capability failures', asyn
     expect(reload).not.toHaveBeenCalled();
 });
 
-it('keeps unsaved form input until the user chooses to reload content', async () => {
+it.each(['expired', 'view-error'])('keeps unsaved form input until the user chooses to reload content after %s', async state => {
     const reload = vi.fn(), approveContentReload = vi.fn();
     const recover = vi.fn().mockRejectedValueOnce(Object.assign(new Error(t('httpApp.recoverySettings')),
         {code: 'RECOVERY_SETTINGS_FORM', approveContentReload})).mockResolvedValueOnce(undefined);
     dispose = installHttpStatus({reload, recover, fetcher: async () => Response.json({ready: true})});
-    window.dispatchEvent(new CustomEvent('nestos:http-disconnected', {detail: {state: 'expired'}}));
+    if (state === 'view-error') window.dispatchEvent(new Event('nestos:http-view-error'));
+    else window.dispatchEvent(new CustomEvent('nestos:http-disconnected', {detail: {state}}));
     const button = document.querySelector<HTMLButtonElement>('.http-status button')!;
     await vi.waitFor(() => expect(button.textContent).toBe(t('httpApp.discardAndReloadContent')));
     expect(document.querySelector('.http-status span')?.textContent).toBe(t('httpApp.recoverySettings'));
@@ -201,14 +202,35 @@ it('keeps unsaved form input until the user chooses to reload content', async ()
     expect(reload).not.toHaveBeenCalled();
 });
 
-it('reloads content from a view update error without reloading the document', async () => {
-    const recover = vi.fn(async () => {}), reload = vi.fn(), fetcher = vi.fn();
+it('rebuilds content silently after a terminal update failure when the tab returns to the foreground', async () => {
+    let hidden = true;
+    vi.spyOn(document, 'hidden', 'get').mockImplementation(() => hidden);
+    const recover = vi.fn(async () => {}), reload = vi.fn(), fetcher = vi.fn(async () => Response.json({ready: true}));
     dispose = installHttpStatus({recover, reload, fetcher});
     window.dispatchEvent(new Event('nestos:http-view-error'));
-    const button = document.querySelector<HTMLButtonElement>('.http-status button')!;
-    expect(button.textContent).toBe(t('httpApp.reloadContent'));
-    expect(recover).not.toHaveBeenCalled();
-    button.click();
+    expect(document.querySelector<HTMLElement>('.http-status')?.hidden).toBe(true);
+    expect(recover).not.toHaveBeenCalled(); expect(fetcher).not.toHaveBeenCalled();
+    hidden = false; document.dispatchEvent(new Event('visibilitychange'));
     await vi.waitFor(() => expect(recover).toHaveBeenCalledOnce());
-    expect(reload).not.toHaveBeenCalled(); expect(fetcher).not.toHaveBeenCalled();
+    expect(reload).not.toHaveBeenCalled(); expect(fetcher).toHaveBeenCalledOnce();
+});
+
+it('defers recovery after a terminal update failure on an independent page', () => {
+    const deferExpired = vi.fn(() => true), fetcher = vi.fn(), recover = vi.fn();
+    dispose = installHttpStatus({deferExpired, fetcher, recover});
+    window.dispatchEvent(new Event('nestos:http-view-error'));
+    expect(deferExpired).toHaveBeenCalledOnce();
+    expect(fetcher).not.toHaveBeenCalled(); expect(recover).not.toHaveBeenCalled();
+    expect(document.querySelector<HTMLElement>('.http-status')?.hidden).toBe(true);
+});
+
+it('offers content retry if the replacement view also fails during recovery', async () => {
+    const recover = vi.fn(async () => {}), fetcher = vi.fn(), reload = vi.fn();
+    dispose = installHttpStatus({recover, fetcher, reload, canRecoverUpdate: () => false});
+    window.dispatchEvent(new Event('nestos:http-view-error'));
+    expect(document.querySelector<HTMLElement>('.http-status')?.hidden).toBe(false);
+    expect(fetcher).not.toHaveBeenCalled(); expect(recover).not.toHaveBeenCalled();
+    document.querySelector<HTMLButtonElement>('.http-status button')!.click();
+    await vi.waitFor(() => expect(recover).toHaveBeenCalledOnce());
+    expect(reload).not.toHaveBeenCalled();
 });
