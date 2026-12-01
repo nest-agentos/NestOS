@@ -257,16 +257,22 @@ export function connectEditorLifecycle(vfs: VFSUIShell, engine: IFileSystem, con
             onEditorCreated?.(existing.value.editor ?? null);
             return;
         }
-        const tab = await tabs.open(item.id, item.metadata.title || item.id, virtual?.preview ?? true, !!label);
-        const task = prepareItem(tab, item, load, trace, origin, label);
+        const replaceDirectory = origin && item.type === 'directory' && origin.value?.node.type === 'directory'
+            && !origin.pinned && !origin.dirty;
+        const tab = await tabs.open(item.id, item.metadata.title || item.id, virtual?.preview ?? !replaceDirectory, !!label || !!replaceDirectory);
+        const task = prepareItem(tab, item, load, trace, origin, label, !!replaceDirectory);
         pending.add(task); try { await task; } finally { pending.delete(task); }
     }
     async function prepareItem(tab: WorkbenchTab<OpenView>, item: VFSNodeUI, load: ViewLoad, trace: {operationId: string; started: number},
-        origin?: WorkbenchTab<OpenView>, label?: string): Promise<void> {
+        origin?: WorkbenchTab<OpenView>, label?: string, replaceDirectory = false): Promise<void> {
         try {
             await create(tab, item, load);
             if (!tab.value) { await tabs.discardCandidate(tab, origin); return; }
             if (label) await tabs.commitDefault(tab, label);
+            if (replaceDirectory && origin) {
+                await tabs.close(origin.id, false);
+                tabs.publishCandidate(tab);
+            }
             onEditorCreated?.(tab.value?.editor ?? null);
             logFileOpen(trace, 'editor');
         } catch (error) {
@@ -274,7 +280,7 @@ export function connectEditorLifecycle(vfs: VFSUIShell, engine: IFileSystem, con
             await tabs.discardCandidate(tab, origin);
             if (cancelled || closed) return;
             logFileOpen(trace, 'editor', {error});
-            if (!label) tab.panel.replaceChildren();
+            if (!label && !replaceDirectory) tab.panel.replaceChildren();
             else if (pendingItem === item) pendingItem = origin?.value?.node;
             throw error;
         }

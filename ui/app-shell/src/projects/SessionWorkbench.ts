@@ -1257,13 +1257,13 @@ export class SessionWorkbench implements WorkspaceController {
             const tabId = id;
             const old = origin = this.tabs.current;
             if (old?.conversationId && old.preview) this.tabs.keep(old.id);
-            const sidebarListing = directoryTarget || target.kind === 'tasks' || (target.kind === 'project-files' || target.kind === 'files')
-                && (options.directory || target.path === WORKSPACE_PATH);
-            const replaceSidebarPage = options.fromSidebar && !options.newTab && !reusable && sidebarListing
+            const directoryPage = directoryTarget || Boolean(fileTarget && !isFileWindow);
+            const sidebarListing = directoryPage || target.kind === 'tasks';
+            const replaceDirectory = !options.newTab && !reusable && (directoryPage || options.fromSidebar && sidebarListing)
                 && old?.value && !old.pinned && !old.dirty && !old.value.editor && !old.value.previewCleanup
                 && !!old.panel.querySelector('.workbench-directory');
-            if (options.fromSidebar && old && !replaceSidebarPage) this.tabs.keep(old.id);
-            if (!replaceSidebarPage && old?.value && !old.value.editor && !old.value.previewCleanup && old.id !== id && id.startsWith(old.id + '/')) this.tabs.keep(old.id);
+            if (options.fromSidebar && old && !replaceDirectory) this.tabs.keep(old.id);
+            if (!replaceDirectory && old?.value && !old.value.editor && !old.value.previewCleanup && old.id !== id && id.startsWith(old.id + '/')) this.tabs.keep(old.id);
             await this.leaveEditor(saved); load.check();
             const existing = this.tabs.get(tabId);
             if (existing?.value && !existing.failed && !options.reload && target.kind !== 'task' && target.kind !== 'tasks' && (target.kind !== 'session' || existing.value.branch === (branch ?? openingManifest!.currentBranch ?? 'main'))) {
@@ -1284,7 +1284,7 @@ export class SessionWorkbench implements WorkspaceController {
                 this.onSelect(this.getActiveResourceId()!); return;
             }
             if (existing?.value) await this.tabs.close(tabId, false);
-            if (replaceSidebarPage && old) await this.tabs.close(old.id, false);
+            if (replaceDirectory && old) await this.tabs.close(old.id, false);
             load.check();
             const title = target.kind === 'remote' && target.nativeSessionId
                 ? this.sidebarUI?.getNode(path)?.metadata.title || t('harness.remoteSessions')

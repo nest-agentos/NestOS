@@ -123,7 +123,9 @@ it('creates project Sessions from the selected project and edits its files in th
         expect(workbench.getActiveResourceId()).toBe(`draft:${other.project.id}`);
         expect(appendDraft).toHaveBeenCalledExactlyOnceWith(incoming);
         expect((await repository.listSummaries()).length).toBe(beforeSwitch);
+        await workbench.openResource(projectPath);
         await workbench.openResource(projectPath + '/@files');
+        expect(main.querySelector(`[data-resource="${projectPath}"]`)).toBeNull();
         const activePanel = () => main.querySelector('.workbench-tabs__panel:not([hidden])')!;
         expect(activePanel().querySelector('.workbench-directory__table')?.textContent).toContain('notes.md');
         expect(activePanel().textContent).toContain('修改时间');

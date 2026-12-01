@@ -50,5 +50,10 @@ it.each(['move', 'rename'] as const)('relocates open directories, descendant fil
         expect(relocated).toHaveBeenCalledWith(next+'/child');
         await workbench.openFile(next+'/child/a.md');
         expect(factory).toHaveBeenCalledOnce(); expect(destroy).not.toHaveBeenCalled();
+        await workbench.openFile(next+'/child');
+        await workbench.openFile('/target');
+        expect(workbench.getActiveFilePath()).toBe('/target');
+        expect(main.querySelector(`[data-resource="${next}/child"]`)).toBeNull();
+        expect(main.querySelector(`[data-resource="${next}/child/a.md"]`)).not.toBeNull();
     } finally {await workbench.destroy(); await manager.dispose();}
 });
