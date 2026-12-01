@@ -9,6 +9,8 @@ import type { loadCertificates } from './certificates';
 import {NodeEditorSwapStore} from '../storage/editor-swaps';
 import type {HttpChannelSettings} from '../runtime/profile';
 import {SshStore} from '../terminal/ssh-store';
+import {createDefaultSuperadminHostPort, type SuperadminHostPort} from '@nestos/app-core';
+import {readAuthActivity} from '../logging/auth-activity';
 
 export interface HttpHostOptions {
     signal?: AbortSignal;
@@ -30,7 +32,17 @@ export async function startHost(options: HttpHostOptions) {
     console.warn('\u001b[1;31m【单用户模式：admin】所有访问均操作同一份 admin 数据。\u001b[0m');
     const cleanup: HostCleanup = [];
     try {
-        const host = await openNodeApplication({...options, strictPathChecks: options.strictPathChecks ?? false, runtime: {startupMode: 'server', ownerKind: 'httpd'}}); cleanup.push(namedCleanup('runtime.close', host.close));
+        const superadminHost: SuperadminHostPort = {
+            ...createDefaultSuperadminHostPort({
+                actorId: 'admin',
+                isAdmin: true,
+                multiUser: false,
+                runningVersion: process.env.NESTOS_HTTPD_VERSION,
+                mode: options.logMode ?? process.env.NESTOS_HTTPD_MODE ?? 'standalone',
+            }),
+            readAuditSummary: filter => readAuthActivity(options.auditFile, filter ?? {}),
+        };
+        const host = await openNodeApplication({...options, strictPathChecks: options.strictPathChecks ?? false, runtime: {startupMode: 'server', ownerKind: 'httpd', superadminHost}}); cleanup.push(namedCleanup('runtime.close', host.close));
         if (options.editorSwap?.enabled) {
             const swaps = await NodeEditorSwapStore.start(options.editorSwap.directory, options.root, options.staticDir);
             host.runtime.editorSwapStore = swaps; cleanup.push(() => swaps.dispose());

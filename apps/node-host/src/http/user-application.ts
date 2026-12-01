@@ -1,4 +1,5 @@
 import type {UserModuleGate} from '../storage/user-module-permissions';
+import type {SuperadminHostPort} from '@nestos/app-core';
 import {SshStore} from '../terminal/ssh-store';
 import path from 'node:path';
 import {randomUUID} from 'node:crypto';
@@ -40,7 +41,7 @@ async function openBackend(root: string, meta: string, cleanup: HostCleanup, str
 }
 
 /** One bundle owns all mutable user state; only explicitly mounted definitions are shared. */
-export async function openUserApplication(options: HttpHostOptions, userId: string, audit: AuditPort, channelHost?: ChannelHost, managedCells?: ManagedCells, globalModelAccess?: GlobalModelAccess, modules?: UserModuleGate) {
+export async function openUserApplication(options: HttpHostOptions, userId: string, audit: AuditPort, channelHost?: ChannelHost, managedCells?: ManagedCells, globalModelAccess?: GlobalModelAccess, modules?: UserModuleGate, superadminHost?: SuperadminHostPort) {
     if (!validUserId(userId)) throw new FSError('EACCES', 'Invalid enrolled user identity');
     const cleanup: HostCleanup = [], scoped = userAudit(audit, userId), operationId = randomUUID(), started = Date.now();
     let stage = 'paths';
@@ -54,7 +55,7 @@ export async function openUserApplication(options: HttpHostOptions, userId: stri
         const mounts = await sharedMounts(options, userId, cleanup);
         scoped.write({event: 'user.configuration.ready', operationId, stage, result: 'success', count: mounts.length, durationMs: Date.now() - started});
         stage = 'storage';
-        const host = await openUserRuntime(options, home, internal, mounts, userId, cleanup, managedCells?.forUser(userId, scoped), globalModelAccess, modules);
+        const host = await openUserRuntime(options, home, internal, mounts, userId, cleanup, managedCells?.forUser(userId, scoped), globalModelAccess, modules, superadminHost);
         scoped.write({event: 'user.storage.ready', operationId, stage, result: 'success', durationMs: Date.now() - started});
         if (options.signal?.aborted) await host.runtime.quiesce();
         const admin = userId === 'admin';
@@ -111,14 +112,14 @@ async function sharedMounts(options: HttpHostOptions, userId: string, cleanup: H
     }
     return mounts;
 }
-async function openUserRuntime(options: HttpHostOptions, home: string, internal: string, mounts: NonNullable<HttpRuntimeMounts>, userId: string, cleanup: HostCleanup, managedCellsAccess?: ManagedCellsAccess, globalModelAccess?: GlobalModelAccess, modules?: UserModuleGate) {
+async function openUserRuntime(options: HttpHostOptions, home: string, internal: string, mounts: NonNullable<HttpRuntimeMounts>, userId: string, cleanup: HostCleanup, managedCellsAccess?: ManagedCellsAccess, globalModelAccess?: GlobalModelAccess, modules?: UserModuleGate, superadminHost?: SuperadminHostPort) {
     const state = path.join(internal, 'state'), configurationReadonly = userId !== 'admin';
     await privateDirectory(state); await privateDirectory(path.join(internal, 'meta')); await privateDirectory(path.join(internal, 'private'));
     const host = await openNodeApplication({root: state, sidecar: path.join(internal, 'meta'), authDir: path.join(internal, 'private'),
         oauthApplicationsDirectory: path.join(options.authDir, 'tool-oauth-applications'), authorizationRedirectUri: options.authorizationRedirectUri, createFs: () => new UserFiles(state, home, options.strictPathChecks ?? false), strictPathChecks: options.strictPathChecks ?? false,
         toolPackages: {canManage: !configurationReadonly, directories: configurationReadonly ? [] : undefined, dataDirectory: path.join(options.root, 'tools'), registryFile: path.join(options.root, 'etc', 'tool-packages.json')},
         auditFile: path.join(internal, 'logs', 'audit.jsonl'), runtime: {startupMode: 'server', ownerKind: 'httpd', additionalMounts: mounts,
-            sharedLlmConfiguration: true, configurationReadonly, cellsConfigurationReadonly: configurationReadonly, managedCellsAccess, globalModelAccess, moduleAuthorization: modules?.require,
+            sharedLlmConfiguration: true, configurationReadonly, cellsConfigurationReadonly: configurationReadonly, managedCellsAccess, globalModelAccess, moduleAuthorization: modules?.require, superadminHost,
             personalModels: personalModelStorage(path.join(internal, 'private'), userId), costStorageRoot: '/var/lib/accounting'}});
     cleanup.push(namedCleanup('runtime.close', host.close));
     if (options.editorSwap?.enabled) {

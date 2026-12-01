@@ -1,0 +1,391 @@
+export const SUPERADMIN_MODULE_ID = 'superadmin';
+export const SUPERADMIN_SESSION_PREFIX = 'superadmin:';
+
+export type SuperadminResourceKind =
+    | 'host'
+    | 'account'
+    | 'cells-node'
+    | 'project'
+    | 'project-file'
+    | 'session'
+    | 'model-connection'
+    | 'model-budget'
+    | 'schedule'
+    | 'run'
+    | 'agent'
+    | 'flow'
+    | 'kanban-board'
+    | 'audit';
+
+export interface ResourceRef {
+    kind: SuperadminResourceKind;
+    scope: string;
+    id: string;
+    path?: string;
+    mountId?: string;
+    revision?: string;
+}
+
+export type SuperadminActionName =
+    | 'session.create'
+    | 'session.stop'
+    | 'schedule.create'
+    | 'schedule.pause'
+    | 'schedule.resume'
+    | 'schedule.cancel'
+    | 'schedule.run_now'
+    | 'run.reconcile'
+    | 'run.cancel'
+    | 'run.abandon'
+    | 'kanban.pause'
+    | 'kanban.resume';
+
+export interface SuperadminCapabilitySummary {
+    canView: boolean;
+    canOperate: boolean;
+    isAdmin: boolean;
+    authorizationRevision: number;
+    reason?: string;
+}
+
+export interface SuperadminHostHealth {
+    ready: boolean;
+    mode: string;
+    version?: string;
+    serviceId?: string;
+    uptimeMs: number;
+}
+
+export interface SuperadminResourceSummary {
+    ref: ResourceRef;
+    title: string;
+    subtitle?: string;
+    status?: string;
+    source?: 'local' | 'cells' | 'host';
+    projectId?: string;
+    mountId?: string;
+    serverId?: string;
+    profileId?: string;
+    updatedAt?: number;
+    lastObservedAt?: number;
+    degraded?: boolean;
+    availableActions: SuperadminActionName[];
+    metadata?: Record<string, string | number | boolean | null>;
+}
+
+export interface SuperadminDegradedSource {
+    scope: string;
+    source: string;
+    code: string;
+    message: string;
+    lastObservedAt?: number;
+}
+
+export interface SuperadminResourceQuery {
+    kind?: SuperadminResourceKind;
+    projectId?: string;
+    profile?: string;
+    status?: string;
+    fromUtc?: string;
+    toUtc?: string;
+    errorCode?: string;
+    query?: string;
+    cursor?: string;
+    limit?: number;
+    sortBy?: 'updatedAt' | 'title' | 'status';
+    sortOrder?: 'asc' | 'desc';
+}
+
+export interface SuperadminResourcePage<T = SuperadminResourceSummary> {
+    items: T[];
+    totalCount?: number;
+    countExact: boolean;
+    scanned: number;
+    complete: boolean;
+    incompleteReason?: string;
+    nextCursor?: string;
+    authorizationRevision: number;
+    degradedSources?: SuperadminDegradedSource[];
+}
+
+export interface SuperadminResourceDetail {
+    summary: SuperadminResourceSummary;
+    revisions: Record<string, string | number>;
+    details: Record<string, unknown>;
+}
+
+export interface SuperadminProjectFileReadRequest {
+    projectRef: ResourceRef;
+    path: string;
+    maxBytes?: number;
+}
+
+export interface SuperadminProjectFileReadResult {
+    projectId: string;
+    path: string;
+    source: 'local' | 'cells';
+    version?: string;
+    content: string;
+    bytesRead: number;
+    totalBytes?: number;
+    truncated: boolean;
+}
+
+export type SuperadminScheduleTrigger =
+    | { kind: 'once'; runAtUtc: string; timezone?: string }
+    | { kind: 'interval'; intervalMs: number; startAtUtc?: string; expiresAtUtc?: string; timezone?: string };
+
+export interface SuperadminScheduleInput {
+    title: string;
+    targetProjectRef: ResourceRef;
+    trigger: SuperadminScheduleTrigger;
+    profileId?: string;
+    agentId?: string;
+    flowId?: string;
+    prompt?: string;
+    gitCommit?: string;
+    unattended?: boolean;
+    readonlyIsolated?: boolean;
+    executionTimeoutMs?: number;
+    maxRuns?: number;
+}
+
+export interface SuperadminActionProposalInput {
+    action: SuperadminActionName;
+    target: ResourceRef;
+    params?: Record<string, unknown>;
+    sessionId?: string;
+    summary?: string;
+}
+
+export interface SuperadminBatchProposalInput {
+    action: SuperadminActionName;
+    targets: ResourceRef[];
+    params?: Record<string, unknown>;
+    sessionId?: string;
+    summary?: string;
+    queryComplete?: boolean;
+    incompleteReason?: string;
+}
+
+export type PendingConfirmationStatus =
+    | 'pending'
+    | 'confirmed'
+    | 'rejected'
+    | 'expired'
+    | 'invalidated'
+    | 'conflicted';
+
+export type SuperadminItemOutcome = 'pending' | 'succeeded' | 'failed' | 'conflict' | 'unknown';
+
+export interface SuperadminBatchItemRecord {
+    operationId: string;
+    target: ResourceRef;
+    expectedRevisions: Record<string, string | number>;
+    status: SuperadminItemOutcome;
+    dispatchStarted?: boolean;
+    code?: string;
+    message?: string;
+    resultRef?: ResourceRef;
+    targetSessionId?: string;
+    targetSessionUrl?: string;
+    runId?: string;
+    scheduleId?: string;
+}
+
+export interface PendingConfirmationRecord {
+    requestId: string;
+    operationId: string;
+    action: SuperadminActionName;
+    initiatorId: string;
+    sessionId?: string;
+    summary: string;
+    impact: string;
+    digest: string;
+    authorizationRevision: number;
+    isBatch: boolean;
+    items: SuperadminBatchItemRecord[];
+    params: Record<string, unknown>;
+    status: PendingConfirmationStatus;
+    createdAt: number;
+    expiresAt: number;
+    confirmedBy?: string;
+    confirmedAt?: number;
+    rejectedBy?: string;
+    rejectedAt?: number;
+    rejectionReason?: string;
+    conflictReason?: string;
+    receipt?: SuperadminActionReceipt;
+}
+
+export interface SuperadminConfirmRequest {
+    requestId: string;
+    expectedDigest: string;
+    expectedAuthorizationRevision?: number;
+    retryFailedOnly?: boolean;
+}
+
+export interface SuperadminActionReceipt {
+    requestId: string;
+    operationId: string;
+    action: SuperadminActionName;
+    status: 'succeeded' | 'partial' | 'failed' | 'conflict' | 'unknown';
+    confirmedBy: string;
+    confirmedAt: number;
+    items: SuperadminBatchItemRecord[];
+    message?: string;
+}
+
+export interface SuperadminOperationReceipt {
+    operationId: string;
+    action: SuperadminActionName;
+    actorId: string;
+    status: SuperadminItemOutcome;
+    code?: string;
+    message?: string;
+    target?: ResourceRef;
+    targetSessionId?: string;
+    targetSessionUrl?: string;
+    runId?: string;
+    scheduleId?: string;
+    updatedAt: number;
+}
+
+export type SuperadminScheduleStatus = 'active' | 'paused' | 'cancelled' | 'completed' | 'needs_reconfirmation' | 'error';
+
+export interface SuperadminScheduleRecord {
+    scheduleId: string;
+    ownerId: string;
+    title: string;
+    status: SuperadminScheduleStatus;
+    controlRevision: number;
+    authorizationRevision: number;
+    mountRevision?: string;
+    projectBinding?: string;
+    target: ResourceRef;
+    trigger: SuperadminScheduleTrigger;
+    profileId?: string;
+    agentId?: string;
+    flowId?: string;
+    prompt?: string;
+    gitCommit?: string;
+    unattended: boolean;
+    readonlyIsolated: boolean;
+    executionTimeoutMs: number;
+    maxRuns?: number;
+    runCount: number;
+    consecutiveSkips: number;
+    nextRunAt?: number;
+    lastRunId?: string;
+    lastErrorCode?: string;
+    lastErrorMessage?: string;
+    createdAt: number;
+    updatedAt: number;
+}
+
+export type SuperadminRunStage =
+    | 'reserved'
+    | 'submitting'
+    | 'accepted'
+    | 'running'
+    | 'waiting_approval'
+    | 'succeeded'
+    | 'failed'
+    | 'cancelled'
+    | 'skipped'
+    | 'unknown';
+
+export interface SuperadminRunRecord {
+    runId: string;
+    scheduleId?: string;
+    scheduleRevision?: number;
+    ownerId: string;
+    operationId: string;
+    controlOperationId?: string;
+    scheduledAt: number;
+    createdAt: number;
+    updatedAt: number;
+    target: ResourceRef;
+    profileId?: string;
+    reservedSessionId?: string;
+    targetSessionId?: string;
+    targetSessionUrl?: string;
+    targetTurnId?: string;
+    projectBinding?: string;
+    stage: SuperadminRunStage;
+    errorCode?: string;
+    errorMessage?: string;
+    approvalDeadlineAt?: number;
+    executionDeadlineAt?: number;
+    lastReconciledAt?: number;
+    cancelRequestedAt?: number;
+    abandonedReason?: string;
+    abandonedBy?: string;
+    abandonedAt?: number;
+    slotHeld: boolean;
+    pruned?: boolean;
+}
+
+export interface SuperadminRunFilter {
+    scheduleId?: string;
+    projectId?: string;
+    profile?: string;
+    stage?: SuperadminRunStage;
+    fromUtc?: string;
+    toUtc?: string;
+    errorCode?: string;
+    query?: string;
+    cursor?: string;
+    limit?: number;
+}
+
+export interface SuperadminSessionSummary {
+    sessionId: string;
+    ownerId: string;
+    title: string;
+    createdAt: number;
+    updatedAt: number;
+    lastResponseAt?: number;
+    isDraft?: boolean;
+}
+
+export interface SuperadminOverview {
+    capabilities: SuperadminCapabilitySummary;
+    health: SuperadminHostHealth;
+    sessions: SuperadminSessionSummary[];
+    resources: SuperadminResourcePage;
+    schedules: SuperadminScheduleRecord[];
+    recentRuns: SuperadminRunRecord[];
+    pendingConfirmations: PendingConfirmationRecord[];
+}
+
+export interface SuperadminChangeEvent {
+    kind: 'session' | 'confirmation' | 'schedule' | 'run' | 'permissions';
+    resourceId?: string;
+    revision: number;
+}
+
+export interface SuperadminPort {
+    capabilities(): Promise<SuperadminCapabilitySummary>;
+    overview(): Promise<SuperadminOverview>;
+    listResources(query: SuperadminResourceQuery): Promise<SuperadminResourcePage>;
+    inspectResource(ref: ResourceRef): Promise<SuperadminResourceDetail>;
+    readProjectFile(request: SuperadminProjectFileReadRequest): Promise<SuperadminProjectFileReadResult>;
+    proposeAction(input: SuperadminActionProposalInput): Promise<PendingConfirmationRecord>;
+    proposeBatchAction(input: SuperadminBatchProposalInput): Promise<PendingConfirmationRecord>;
+    confirmAction(request: SuperadminConfirmRequest): Promise<SuperadminActionReceipt>;
+    rejectAction(requestId: string, reason?: string): Promise<PendingConfirmationRecord>;
+    getConfirmation(requestId: string): Promise<PendingConfirmationRecord | undefined>;
+    listConfirmations(filter?: { status?: PendingConfirmationStatus; sessionId?: string; limit?: number }): Promise<PendingConfirmationRecord[]>;
+    getOperationReceipt(operationId: string): Promise<SuperadminOperationReceipt | undefined>;
+    listSchedules(filter?: { status?: SuperadminScheduleStatus; projectId?: string; limit?: number }): Promise<SuperadminScheduleRecord[]>;
+    getSchedule(scheduleId: string): Promise<SuperadminScheduleRecord | undefined>;
+    listRuns(filter?: SuperadminRunFilter): Promise<SuperadminResourcePage<SuperadminRunRecord>>;
+    getRun(runId: string): Promise<SuperadminRunRecord | undefined>;
+    listSessions(): Promise<SuperadminSessionSummary[]>;
+    createSessionDraft(input?: { sessionId?: string; title?: string }): Promise<SuperadminSessionSummary>;
+    openSession(sessionId: string): Promise<SuperadminSessionSummary>;
+    renameSession(sessionId: string, title: string): Promise<SuperadminSessionSummary>;
+    deleteSession(sessionId: string): Promise<void>;
+    onChange(listener: (event: SuperadminChangeEvent) => void): () => void;
+}

@@ -7,28 +7,33 @@ import type { LocalApplicationServices, SessionEditorInitialData, SessionOpenVie
 /** Preparation may fail without replacing the editor's current binding. */
 export async function openSessionView(services: LocalApplicationServices, sessionId: string): Promise<SessionOpenView> {
     const measure = sessionOpenMetrics(sessionId, randomUUID());
+    const manifest = await measure('manifest.read', () => services.sessionRepository.getManifest(sessionId));
+    const management = manifest.folder === '/@superadmin/@sessions' ? services.superadmin : undefined;
+    await management?.openSession(sessionId);
     await measure('execution.prepare', async () => services.prepareSession?.(sessionId));
     const conversation = await measure('conversation.acquire', async () => services.acquireConversation?.(sessionId));
-    try { return await prepareSessionView(services, sessionId, measure, conversation); }
+    const authorize = management ? () => management.openSession(sessionId) : undefined;
+    try { return await prepareSessionView(services, manifest, measure, conversation, authorize); }
     catch (error) { await conversation?.dispose(); throw error; }
 }
 
-async function prepareSessionView(services: LocalApplicationServices, sessionId: string, measure: ReturnType<typeof sessionOpenMetrics>, conversation?: { dispose(): Promise<void> }): Promise<SessionOpenView> {
-    const manifest = await measure('manifest.read', () => services.sessionRepository.getManifest(sessionId));
+async function prepareSessionView(services: LocalApplicationServices, manifest: SessionOpenView['manifest'], measure: ReturnType<typeof sessionOpenMetrics>, conversation?: { dispose(): Promise<void> }, authorize?: () => Promise<unknown>): Promise<SessionOpenView> {
+    const sessionId = manifest.id;
     const [project, fixed] = await Promise.all([
         measure('project.resolve', async () => services.projects?.forFolder(manifest.folder)), measure('workspace.fixed', async () => services.directoryMounts?.fixedWorkspace(sessionId)),
     ]);
     const owner = await measure('files.acquire', () => services.sessionFiles.acquireFiles(sessionId));
     const owned = { context: owner.context, release: async () => { try { await owner.release(); } finally { await conversation?.dispose(); } } };
-    return { manifest, project, workspaceReadOnly: fixed !== undefined, context: owner.context, ...activationLease(services, sessionId, owned) };
+    return { manifest, project, workspaceReadOnly: fixed !== undefined, context: owner.context, ...activationLease(services, sessionId, owned, authorize) };
 }
 
-function activationLease(services: LocalApplicationServices, sessionId: string, owner: FileSystemContextOwner): Pick<SessionOpenView, 'activate' | 'dispose'> {
+function activationLease(services: LocalApplicationServices, sessionId: string, owner: FileSystemContextOwner, authorize?: () => Promise<unknown>): Pick<SessionOpenView, 'activate' | 'dispose'> {
     let closed = false;
     const activations = new Set<Promise<SessionEditorInitialData>>();
     return {
         activate: async branch => {
             if (closed) throw new FSError('EIO', 'Session view is closed');
+            await authorize?.();
             const pending = sessionOpenMetrics(sessionId, randomUUID())('editor.activate', () => activateSession(services, sessionId, branch)); activations.add(pending);
             try {
                 const initial = await pending;

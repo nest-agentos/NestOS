@@ -129,6 +129,7 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
     if (options.startPage) { routeMap[START_PAGE_SLUG] = START_PAGE_ID; reverseRouteMap[START_PAGE_ID] = START_PAGE_SLUG; }
     document.querySelectorAll<HTMLElement>('[data-kanban-icon]').forEach(icon => {icon.innerHTML = ACTION_ICONS.kanbanView;});
     document.querySelectorAll<HTMLElement>('[data-calendar-icon]').forEach(icon => {icon.innerHTML = ACTION_ICONS.calendarView;});
+    document.querySelectorAll<HTMLElement>('[data-superadmin-icon]').forEach(icon => {icon.innerHTML = ACTION_ICONS.superadminView;});
     const toolboxId = workspaces.find(ws => ws.type === 'toolbox')?.elementId;
     if (toolboxId) for (const slug of TOOLBOX_KINDS) routeMap[slug] = toolboxId;
 
@@ -452,6 +453,29 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
             if (visibleWorkspaceId !== elementId || document.hidden) await module.workbench.setVisible?.(false);
             else options.onWorkspaceReady?.({editor: editorEl});
             return module.workbench;
+        }
+
+        if (strategyType === 'superadmin') {
+            const { SuperadminWorkspace } = await import('./superadmin/SuperadminWorkspace');
+            const workspace = new SuperadminWorkspace({
+                sidebar: sidebarEl,
+                editor: editorEl,
+                superadmin: backend.superadmin,
+                backend,
+                createChatEditor: createChatFactory(),
+                selected: path => selectionHistory(elementId, path, 'push'),
+                openSessionUrl: url => {
+                    const hash = url.replace(/^#\/workbench\//, '');
+                    if (!hash) return;
+                    void handleNavigationRequest({ target: 'chat', resourceId: decodeURIComponent(hash), options: { newTab: true } });
+                },
+            });
+            own(() => workspace.destroy());
+            await workspace.start(initialResource);
+            managerCache.set(elementId, workspace);
+            if (visibleWorkspaceId !== elementId || document.hidden) await workspace.setVisible?.(false);
+            else options.onWorkspaceReady?.({ editor: editorEl });
+            return workspace;
         }
 
         if (strategyType === 'twin') {
@@ -949,7 +973,7 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
     const entryResource = (id: string) => isProjectWorkspace(id)
         ? '/' : managerCache.get(id)?.getActiveResourceId() ?? null;
 
-    const retainedNavTypes = new Set<WorkspaceConfig['type']>(['kanban', 'calendar', 'mail', 'twin', 'toolbox', 'settings']);
+    const retainedNavTypes = new Set<WorkspaceConfig['type']>(['kanban', 'calendar', 'mail', 'twin', 'toolbox', 'settings', 'superadmin']);
     const navigateWorkspace = async (targetId: string): Promise<void> => {
         rememberCurrentPage();
         const lastId = entryResource(targetId);
@@ -1048,6 +1072,22 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
         let timer: ReturnType<typeof setTimeout> | undefined;
         const frame = requestAnimationFrame(() => {timer = setTimeout(finishInitialPresentation, 0);});
         cleanupFns.push(() => {cancelAnimationFrame(frame); clearTimeout(timer);});
+    }
+    if (backend.superadmin) {
+        const syncSuperadminNav = () => {
+            void backend.superadmin?.capabilities().then(caps => {
+                if (closed) return;
+                document.querySelectorAll<HTMLElement>('[data-superadmin-nav]').forEach(node => {
+                    node.hidden = !caps.canView;
+                });
+            }).catch(() => {});
+        };
+        let saTimer: ReturnType<typeof setTimeout> | undefined;
+        const saFrame = requestAnimationFrame(() => { saTimer = setTimeout(syncSuperadminNav, 0); });
+        const unsubSa = backend.superadmin.onChange(event => {
+            if (event.kind === 'permissions') syncSuperadminNav();
+        });
+        cleanupFns.push(() => { cancelAnimationFrame(saFrame); clearTimeout(saTimer); unsubSa(); });
     }
     if (options.prepareCatalogs && !opened?.conversationWorkbench?.native) {
         let timer: ReturnType<typeof setTimeout> | undefined;

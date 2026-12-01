@@ -61,6 +61,9 @@ export class SessionRepository implements ISessionRepository {
     async createSession(title: string, folder: string | null = null, parentSessionId: string | null = null, initialState?: ConversationUIState, creation?: import('./types').SessionCreation): Promise<string> {
         return this.initializeSession(`node-${ulid()}`, title, 'tauri', folder, parentSessionId, true, structuredClone(initialState), creation?.agentId, structuredClone(creation?.initialContext));
     }
+    async createSessionWithId(id: string, title: string, origin: SessionOrigin, folder: string): Promise<string> {
+        return this.initializeSession(id, title, origin, folder, null, true);
+    }
     async indexProjectSessions(directory: string): Promise<void> {
         await new SessionStorageTrace('session.storage.index', { directory }, this.logger)
             .run(trace => this.indexProjectDirectory(directory, trace));

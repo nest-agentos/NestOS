@@ -106,6 +106,7 @@ export interface ISessionRepository extends SessionDeletionStore {
     dispose(): Promise<void>;
     subscribe(listener: (change?: SessionRepositoryChange) => void): () => void;
     createSession(title: string, folder?: string | null, parentSessionId?: string | null, initialState?: ConversationUIState, creation?: SessionCreation): Promise<string>;
+    createSessionWithId?(id: string, title: string, origin: SessionOrigin, folder: string): Promise<string>;
     /** Idempotently create a Session with a host-supplied durable identity. */
     ensureSession(id: string, title: string, origin?: SessionOrigin, folder?: string | null, parentSessionId?: string | null,
         creation?: SessionCreation): Promise<string>;

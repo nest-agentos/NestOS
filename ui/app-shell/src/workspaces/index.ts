@@ -209,3 +209,9 @@ export const WS_KANBAN: WorkspaceConfig = {
     elementId: 'kanban-workspace', workspaceName: 'kanban', slug: 'kanban', type: 'kanban',
     title: 'Kanban', supportedFileTypes: [], syncEnabled: false, readOnly: false, mentionAble: false, aiEnabled: false,
 };
+
+/** Host-level superadmin entry for authorized resource discovery, proposals, and schedules. */
+export const WS_SUPERADMIN: WorkspaceConfig = {
+    elementId: 'superadmin-workspace', workspaceName: 'superadmin', slug: 'superadmin', type: 'superadmin',
+    title: 'Superadmin', supportedFileTypes: [], syncEnabled: false, readOnly: false, mentionAble: false, aiEnabled: true,
+};

@@ -91,6 +91,7 @@ export function bindApplicationBackend(services: LocalApplicationServices, optio
         ...services.kanbanHarnessDefaults,
         ...services.dreamHarnessDefaults,
         events: services.events,
+        superadmin: services.superadmin,
         readStartup: request => readStartup(backend,services,request),
         diagnostics: services.diagnostics,
         projectDiagnosticAccess: options.configurationReadonly?undefined:projectDiagnosticAccess(services,options.diagnosticProjects),

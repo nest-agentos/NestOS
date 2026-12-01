@@ -22,7 +22,8 @@
       "default": "./src/services.ts"
     },
     "./routing": "./src/routing.ts",
-    "./user-permissions": "./src/user-permissions.ts"
+    "./user-permissions": "./src/user-permissions.ts",
+    "./superadmin": "./src/superadmin.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit"

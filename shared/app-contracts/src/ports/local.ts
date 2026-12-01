@@ -15,6 +15,7 @@ import type { ProjectSyncService } from './sync';
 export interface LocalApplicationServices {
     roomExecution?: {admit(scope: import('./rooms').RoomScope): Promise<void>};
     events?: import('./events').ApplicationEvents;
+    superadmin?: import('../superadmin').SuperadminPort;
     diagnostics?: import('./diagnostics').ApplicationDiagnostics & {record?(event: Omit<import('./diagnostics').DiagnosticEvent, 'id' | 'timestamp'>): void};
     serviceControl?: import('./service-control').RuntimeServiceControl;
     editorSwapStore?: import('./editor-swap').EditorSwapStore;

@@ -21,6 +21,8 @@ import { withWorkspaceScopeCleanup } from './workspace-scope-cleanup';
 import { t, createModuleLogger, traceBoot } from '@nestos/common';
 import { registerFlowLibraryRecovery } from '../presets/restore-flows';
 import {includeDreamMemory} from '../dream/conversation-memory';
+import { isSuperadminToolId, type SuperadminService } from '../superadmin';
+import { FSError } from '@nestos/vfs-core';
 
 export interface OwnedConversationView { sessionManager: SessionManager; commandBus: CommandBus; dispose(): Promise<void> }
 
@@ -53,6 +55,7 @@ export interface ConversationSystemOptions {
     prepareSessionExecution?(sessionId: string): Promise<void>;
     /** Host-provided isolated workspace manager for Flow runs (absent → non-shared modes fail closed). */
     flowWorkspaceManager?: import('@nestos/llm-flow').FlowWorkspaceManager;
+    superadmin?: () => SuperadminService | undefined;
 }
 
 /**
@@ -105,8 +108,31 @@ export async function createConversationSystem(
         prepareSessionExecution: options.prepareSessionExecution,
         resolveSessionContext: (sessionId, userMessage) => resolveSessionSkillContext(kernel.kernel, kernel.sessions, sessionId, userMessage),
         resolveSessionSkills: (sessionId, ids) => resolveSessionSelectedSkills(kernel.kernel, kernel.sessions, sessionId, ids),
-        resolveTools: capabilities.resolveTools,
-        resolveHarnessToolIds: capabilities.resolveHarnessToolIds,
+        resolveTools: async (sessionId, ids) => {
+            const admin = options.superadmin?.();
+            const isSuperadmin = admin ? await admin.isSuperadminSession(sessionId) : false;
+            if (!isSuperadmin && ids.some(isSuperadminToolId)) {
+                throw Object.assign(new FSError('EACCES', 'Superadmin tools require a superadmin session'), { remoteCode: 'SUPERADMIN_SESSION_REQUIRED' });
+            }
+            if (isSuperadmin && admin) {
+                const allowed = new Set(await admin.allowedToolIdsForSession(sessionId));
+                const filtered = ids.filter(id => allowed.has(id) || id === 'WebSearch');
+                for (const id of ids) {
+                    if (isSuperadminToolId(id) && !allowed.has(id)) {
+                        throw Object.assign(new FSError('EACCES', `Superadmin tool unauthorized: ${id}`), { remoteCode: 'SUPERADMIN_ACCESS_DENIED' });
+                    }
+                }
+                return capabilities.resolveTools(sessionId, filtered);
+            }
+            return capabilities.resolveTools(sessionId, ids);
+        },
+        resolveHarnessToolIds: async sessionId => {
+            const admin = options.superadmin?.();
+            if (admin && await admin.isSuperadminSession(sessionId)) {
+                return admin.allowedToolIdsForSession(sessionId);
+            }
+            return capabilities.resolveHarnessToolIds(sessionId);
+        },
         resolveMCPToolIds: capabilities.resolveMCPToolIds,
     });
     const sourceExecutions = registerInputSourceExecution({commands: system.commandBus, fs: systemFS, kernel: kernel.kernel, repository: options.sessionRepository, projects: options.projects,

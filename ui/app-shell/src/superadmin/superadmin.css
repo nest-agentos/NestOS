@@ -1,0 +1,322 @@
+.superadmin__sidebar {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 12px;
+    height: 100%;
+    overflow: auto;
+}
+
+.superadmin__header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.superadmin__header h2 {
+    margin: 0;
+    font-size: 1rem;
+    font-weight: 600;
+}
+
+.superadmin__host-meta {
+    margin: 0;
+    font-size: 0.78rem;
+    color: var(--text-muted, #667085);
+}
+
+.superadmin__tabs {
+    display: flex;
+    gap: 6px;
+}
+
+.superadmin__tab {
+    flex: 1;
+    padding: 6px 8px;
+    border-radius: 6px;
+    border: 1px solid var(--border-color, #d0d5dd);
+    background: transparent;
+    color: inherit;
+    cursor: pointer;
+    font-size: 0.85rem;
+}
+
+.superadmin__tab.is-active {
+    background: var(--accent-soft, rgba(59, 130, 246, 0.14));
+    border-color: var(--accent-color, #3b82f6);
+    font-weight: 600;
+}
+
+.superadmin__session-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.superadmin__session-item {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 8px;
+    border-radius: 6px;
+}
+
+.superadmin__session-item.is-active {
+    background: var(--surface-active, rgba(59, 130, 246, 0.12));
+}
+
+.superadmin__session-open {
+    flex: 1;
+    text-align: left;
+    background: transparent;
+    border: none;
+    color: inherit;
+    cursor: pointer;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.superadmin__session-actions {
+    display: flex;
+    gap: 4px;
+}
+
+.superadmin__icon-btn {
+    background: transparent;
+    border: none;
+    color: inherit;
+    cursor: pointer;
+    padding: 2px 4px;
+}
+
+.superadmin__workspace {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    overflow: hidden;
+}
+
+.superadmin__main {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+}
+
+.superadmin__session-mount {
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+}
+
+.superadmin__confirm-dock {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 8px 16px;
+    max-height: 40%;
+    overflow: auto;
+    border-top: 1px solid var(--border-color, #d0d5dd);
+}
+
+.superadmin__confirm-card {
+    border: 1px solid var(--border-color, #d0d5dd);
+    border-radius: 8px;
+    padding: 12px;
+    background: var(--surface-card, rgba(255, 255, 255, 0.04));
+}
+
+.superadmin__confirm-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.superadmin__confirm-title {
+    font-size: 0.92rem;
+}
+
+.superadmin__confirm-card dd {
+    margin-inline-start: 0;
+    max-height: 12rem;
+    overflow: auto;
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
+}
+
+.superadmin__confirm-summary,
+.superadmin__confirm-impact,
+.superadmin__confirm-feedback {
+    margin: 6px 0 0;
+    font-size: 0.85rem;
+}
+
+.superadmin__confirm-meta {
+    display: flex;
+    gap: 12px;
+    margin-top: 6px;
+    font-size: 0.78rem;
+    color: var(--text-muted, #667085);
+}
+
+.superadmin__confirm-items {
+    list-style: none;
+    margin: 8px 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.superadmin__confirm-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 0.82rem;
+    padding: 4px 6px;
+    border-radius: 4px;
+    background: var(--surface-subtle, rgba(0, 0, 0, 0.05));
+}
+
+.superadmin__confirm-target,
+.superadmin__confirm-outcome {
+    font-family: var(--font-mono, monospace);
+}
+
+.superadmin__confirm-actions {
+    display: flex;
+    gap: 8px;
+    margin-top: 8px;
+}
+
+.superadmin__section {
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+.superadmin__section-title {
+    margin: 4px 0 0;
+    font-size: 0.95rem;
+    font-weight: 600;
+}
+
+.superadmin__toolbar {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.superadmin__select,
+.superadmin__input {
+    padding: 6px 10px;
+    border-radius: 6px;
+    border: 1px solid var(--border-color, #d0d5dd);
+    background: transparent;
+    color: inherit;
+}
+
+.superadmin__input {
+    flex: 1;
+    min-width: 180px;
+}
+
+.superadmin__list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.superadmin__row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 12px;
+    border: 1px solid var(--border-color, #d0d5dd);
+    border-radius: 8px;
+}
+
+.superadmin__row-main {
+    min-width: 0;
+    flex: 1;
+}
+
+.superadmin__row-title {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-weight: 500;
+    flex-wrap: wrap;
+}
+
+.superadmin__row-sub {
+    margin-top: 4px;
+    font-size: 0.8rem;
+    color: var(--text-muted, #667085);
+}
+
+.superadmin__row-actions,
+.superadmin__footer-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+}
+
+.superadmin__btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 5px 10px;
+    border-radius: 6px;
+    border: 1px solid var(--border-color, #d0d5dd);
+    background: transparent;
+    color: inherit;
+    cursor: pointer;
+    font-size: 0.83rem;
+}
+
+.superadmin__btn--primary {
+    background: var(--accent-color, #3b82f6);
+    border-color: var(--accent-color, #3b82f6);
+    color: #fff;
+}
+
+.superadmin__badge {
+    padding: 2px 6px;
+    border-radius: 999px;
+    font-size: 0.72rem;
+    border: 1px solid var(--border-color, #d0d5dd);
+}
+
+.superadmin__link {
+    color: var(--accent-color, #3b82f6);
+    text-decoration: underline;
+    font-size: 0.82rem;
+}
+
+.superadmin__warning,
+.superadmin__error {
+    padding: 8px 10px;
+    border-radius: 6px;
+    font-size: 0.83rem;
+    border: 1px solid var(--warning-border, #f59e0b);
+}
+
+.superadmin__empty,
+.superadmin__empty-panel,
+.superadmin__denied {
+    padding: 16px;
+    color: var(--text-muted, #667085);
+}

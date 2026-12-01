@@ -10,16 +10,39 @@ import type {AuditPort} from '../logging/audit-log';
 
 const userId = z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/);
 const revision = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
+const DEFAULT_DENIED_ACTIONS = new Set<UserModuleAction>(['superadmin.view', 'superadmin.operate']);
+const SUPERADMIN_LOCKED_ACTIONS: readonly UserModuleAction[] = ['superadmin.view', 'superadmin.operate'];
+
+export function defaultModuleActions(id: string): Record<UserModuleAction, boolean> {
+    return Object.fromEntries(
+        USER_MODULE_ACTIONS.map(action => [action, id === 'admin' || !DEFAULT_DENIED_ACTIONS.has(action)]),
+    ) as Record<UserModuleAction, boolean>;
+}
+
+function normalizeActions(id: string, stored: Partial<Record<UserModuleAction, boolean>>): Record<UserModuleAction, boolean> {
+    const defaults = defaultModuleActions(id);
+    return Object.fromEntries(
+        USER_MODULE_ACTIONS.map(action => [action, stored[action] ?? defaults[action]]),
+    ) as Record<UserModuleAction, boolean>;
+}
+
+const storedActions = z.object(
+    Object.fromEntries(USER_MODULE_ACTIONS.map(action => [
+        action,
+        DEFAULT_DENIED_ACTIONS.has(action) ? z.boolean().optional() : z.boolean(),
+    ])) as unknown as Record<UserModuleAction, z.ZodType<boolean | undefined>>,
+).strict();
 const values = {userId, active: z.boolean(), actions: z.record(z.enum(USER_MODULE_ACTIONS), z.boolean()),
     allowedToolIds: z.array(z.string().regex(/^[a-zA-Z0-9_.:/-]{1,160}$/)).max(500).nullable()};
-const policy = z.strictObject({...values, revision});
+const storedPolicy = z.strictObject({...values, actions: storedActions, revision});
 export const userModuleChange = z.strictObject({...values, expectedRevision: revision});
-const catalog = z.strictObject({version: z.literal(1), users: z.array(policy).max(1000)});
-type Catalog = z.infer<typeof catalog>;
+const catalog = z.strictObject({version: z.literal(1), users: z.array(storedPolicy).max(1000)});
+type Catalog = {version: 1; users: UserModulePolicy[]};
 
 export interface UserModuleGate {
     allows(action: UserModuleAction, resourceId?: string): boolean;
     require(action: UserModuleAction, resourceId?: string): void;
+    revision(): number;
     subscribe(listener: () => void): () => void;
 }
 
@@ -35,7 +58,7 @@ export class UserModulePermissions {
     active(id: string): boolean {return this.record(id)?.active ?? true;}
     read(id: string): UserModulePolicy {
         return structuredClone(this.record(id) ?? {userId: id, revision: 0, active: true,
-            actions: Object.fromEntries(USER_MODULE_ACTIONS.map(action => [action, true])) as UserModulePolicy['actions'], allowedToolIds: null});
+            actions: defaultModuleActions(id), allowedToolIds: null});
     }
 
     forUser(id: string): UserModuleGate {
@@ -45,7 +68,7 @@ export class UserModulePermissions {
             this.audit.write({...diagnosticContext(), event: 'module.access.denied', operation: action, userId: id, operationId: randomUUID(),
                 stage: 'authorize', result: 'failure', code: 'MODULE_ACCESS_DENIED', durationMs: 0});
             throw Object.assign(new FSError('EACCES', 'NestOS module permission denied: ' + action), {remoteCode: 'MODULE_ACCESS_DENIED'});
-        }, subscribe: listener => this.subscribe(id, listener)};
+        }, revision: () => this.record(id)?.revision ?? 0, subscribe: listener => this.subscribe(id, listener)};
     }
 
     save(input: UserModuleChange, authorize: () => Promise<boolean>) {
@@ -56,10 +79,13 @@ export class UserModulePermissions {
     private async commit(input: UserModuleChange, authorize: () => Promise<boolean>) {
         const {expectedRevision, ...next} = input, current = this.read(next.userId);
         if (!next.active && next.userId === 'admin') throw new FSError('EACCES', 'The administrator account must remain active');
+        if (next.userId === 'admin' && SUPERADMIN_LOCKED_ACTIONS.some(action => !next.actions[action]))
+            throw new FSError('EACCES', 'The administrator account must retain superadmin permissions');
         if (current.revision !== expectedRevision) throw new FSError('ECONFLICT', 'User permissions changed; reload before editing');
         if (!await authorize()) throw new FSError('EACCES', 'Administrator enrollment changed; reload');
         const updated = {...next, allowedToolIds: next.allowedToolIds && [...new Set(next.allowedToolIds)], revision: expectedRevision + 1};
-        const state = catalog.parse({version: 1, users: [...this.state.users.filter(row => row.userId !== next.userId), updated]});
+        const state: Catalog = {version: 1, users: [...this.state.users.filter(row => row.userId !== next.userId), updated]};
+        catalog.parse(state);
         try {await writePrivateJSON(this.file, state);}
         catch (error) {
             this.state = await load(this.file);
@@ -73,7 +99,7 @@ export class UserModulePermissions {
     private record(id: string) {return this.state.users.find(row => row.userId === id);}
     private allows(id: string, action: UserModuleAction, resourceId?: string): boolean {
         const stored = this.record(id);
-        if (!stored) return true;
+        if (!stored) return defaultModuleActions(id)[action];
         return stored.active && stored.actions[action] && (action !== 'tools.use' || resourceId === undefined
             || stored.allowedToolIds === null || stored.allowedToolIds.includes(resourceId));
     }
@@ -102,7 +128,10 @@ async function load(file: string): Promise<Catalog> {
         const value = catalog.safeParse(JSON.parse(await readFile(file, 'utf8')));
         if (!value.success || new Set(value.data.users.map(row => row.userId)).size !== value.data.users.length)
             throw new FSError('EINVAL', 'Invalid user permissions storage');
-        return value.data;
+        return {
+            version: 1,
+            users: value.data.users.map(row => ({...row, actions: normalizeActions(row.userId, row.actions)})),
+        };
     } catch (error) {
         if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {version: 1, users: []};
         if (error instanceof SyntaxError) throw new FSError('EINVAL', 'Invalid user permissions storage');

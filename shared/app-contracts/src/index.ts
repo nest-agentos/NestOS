@@ -56,3 +56,5 @@ export {roomPath, roomRoute, type RoomRoute} from './session/room-route';
 export {chatReferenceToken, chatReferences, type ChatReference, type ChatReferenceItem, type ChatMention} from './session/chat-references';
 export {CELLS_IDENTITY_ENDPOINT, CELLS_PROJECT_ACCESS_ENDPOINT, PERSONAL_MODELS_ENDPOINT, GLOBAL_MODEL_BUDGETS_ENDPOINT, USER_MODULE_PERMISSIONS_ENDPOINT, USER_PERMISSIONS_HEADER} from './user-permissions';
 export type * from './user-permissions';
+export {SUPERADMIN_MODULE_ID, SUPERADMIN_SESSION_PREFIX} from './superadmin';
+export type * from './superadmin';

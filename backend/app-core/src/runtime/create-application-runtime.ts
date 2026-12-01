@@ -73,6 +73,13 @@ import {dreamSearchTools} from '../dream/search-tools';
 import {DREAM_OUTBOX_INDEX} from '../dream/evidence-store';
 import {dreamScheduleProgram, dreamRoundProgram} from '../dream/schedule-program';
 import {dreamScheduleEffect} from '../dream/schedule-effect';
+import {
+    createSuperadminTools,
+    createSuperadminTriggerEffect,
+    superadminScheduleProgram,
+    SuperadminService,
+    type SuperadminHostPort,
+} from '../superadmin';
 import {RoomExecution} from '../rooms/execution';
 import {isRoomExecutionSession} from '../rooms/execution-session';
 import {authorizeScheduledRound} from '../dream/schedule-authority';
@@ -181,6 +188,7 @@ export interface ApplicationRuntime {
     digitalTwin?: DigitalTwinService;
     /** Host-only Dream lifecycle; application transport does not expose this capability yet. */
     dream?: DreamHost;
+    superadmin?: SuperadminService;
     kanban?: import('@nestos/kanban/contracts').KanbanClient;
     kanbanHarnessDefaults?:ReturnType<typeof kanbanHarnessDefaults>['api'];
     dreamHarnessDefaults?:ReturnType<typeof dreamHarnessDefaults>['api'];
@@ -269,6 +277,7 @@ export interface ApplicationRuntimeOptions {
     sessionOwnerToken?: string;
     /** Explicit cross-host clock-error budget for Session leases (default 0). */
     sessionLeaseSkewMs?: number;
+    superadminHost?: SuperadminHostPort;
     onProgress?(message: string): void;
 }
 
@@ -425,6 +434,8 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
         let dreamSchedules: DreamScheduleManager | undefined;
         let dreamOutbox: DreamOutbox | undefined;
         let dreamRecompute: DreamRecompute | undefined;
+        let superadmin: SuperadminService | undefined;
+        let runtimeServicesRef: import('@nestos/app-contracts/services').LocalApplicationServices | undefined;
         const twinServices: DigitalTwinService[] = [];
         const executionTwin = async (sessionId: string) => {
             const dream = await dreamHost?.forSession(sessionId);
@@ -437,7 +448,10 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
                 if (kind.startsWith('flow.')) options.moduleAuthorization?.('flows.execute');
                 if (kind === 'llm.agent' || kind === 'llm.plan') options.moduleAuthorization?.('agents.execute');
             } : undefined,
-            additionalEffectTools: dreamSearchTools(() => kernel.kernel, () => dreamHost),
+            additionalEffectTools: [
+                ...dreamSearchTools(() => kernel.kernel, () => dreamHost),
+                ...createSuperadminTools(() => superadmin),
+            ],
             harnessExecution: createHarnessExecutionProvider(executionConnections, {
                 readTaskAsset: createTaskAssetReader(() => harnessKernel!.kernel, systemFS),
                 readRetainedConnection:(sessionId,binding)=>readRetainedHarnessConnection(harnessKernel!.kernel,sessionId,binding),
@@ -458,6 +472,7 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
             contextGc: { canCollectSession: id => mayCollectContext(id) },
             llmDriver,
             authorizeTool: async (request, context) => {
+                await superadmin?.authorizeToolRequest(request.toolId, context.sessionId);
                 options.moduleAuthorization?.('tools.use', request.toolId);
                 await dreamHost?.authorizeScannerTool(context.sessionId);
                 return (await executionTwin(context.sessionId))?.authorizeTool(request, context);
@@ -638,7 +653,8 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
                         && await recovery.acquireLater(sessionId) && await projects.sessionMoves.ready(sessionId);
                     return allowed;
                 },
-                flowWorkspaceManager: options.kernelPlatform?.flowWorkspaceManager } satisfies import('./conversation-system').ConversationSystemOptions;
+                flowWorkspaceManager: options.kernelPlatform?.flowWorkspaceManager,
+                superadmin: () => superadmin } satisfies import('./conversation-system').ConversationSystemOptions;
         const { sessionManager, commandBus, independentCalls, dispose: disposeConversations } = await traceBoot('initializeConversationSystem',
             () => createConversationSystem(conversationOptions));
         for (const twin of twinServices) twin.setSourceConnections(options.toolConnections);
@@ -738,6 +754,42 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
 
         const runCatalog = new RunCatalog(sessionRepository, kernel.kernel);
         const events = await UserEventService.open(systemFS);
+        superadmin = new SuperadminService({
+            systemFS,
+            projects,
+            sessionRepository,
+            agentService,
+            kernel: kernelCore,
+            flows: new FlowDefinitionStore(flowEngine, kernel.dagPlugins),
+            events,
+            hostPort: options.superadminHost ?? {
+                actorId: 'admin',
+                isAdmin: true,
+                multiUser: false,
+                health: async () => ({
+                    ready: true,
+                    mode: options.ownerKind ?? 'standalone',
+                    version: options.runningVersion,
+                    uptimeMs: Math.round(performance.now()),
+                }),
+                authorizationRevision: () => 0,
+                allows: () => !options.configurationReadonly,
+            },
+            moduleAuthorization: options.moduleAuthorization,
+            prepareSession: prepareChildExecution,
+            acquireLease: id => recovery.acquireLater(id),
+            inspectExecution: async id => {
+                const [state, lease] = await Promise.all([kernelCore.sessionStat(id), leaseStore.inspect(id)]);
+                return {executionPhase: state.phase, executionAcknowledged: state.acknowledged,
+                    writeLeaseUntil: lease?.leaseUntil ?? null, writeLeaseActive: Boolean(lease && lease.leaseUntil > Date.now())};
+            },
+            localServices: () => {
+                if (!runtimeServicesRef) throw new FSError('ECAPABILITY', 'Local application services are not ready');
+                return runtimeServicesRef;
+            },
+        });
+        kernelCore.registerProgram(superadminScheduleProgram);
+        kernelCore.registerEffect(createSuperadminTriggerEffect(() => superadmin?.scheduler));
         let wakeKanban = () => {};
         const developmentOperations = new OperationLifetime();
         cleanupFns.push(cleanupStep('developmentOperations.close', () => developmentOperations.close()));
@@ -921,6 +973,7 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
                 stop('developmentMessages.quiesce', () => developmentMessages.quiesce()),
                 stop('developmentOperations.close', () => developmentOperations.close()),
                 stop('kanbanMonitor.dispose', async () => {await kanbanMonitor?.dispose();}),
+                stop('superadmin.quiesce', async () => {await superadmin?.quiesce();}),
                 ...(dreamHost ? [stop('dream.quiesce', async () => {await dreamSchedules?.quiesce(); await dreamOutbox?.quiesce(); await dreamRecompute?.quiesce(); await dreamHost!.quiesce();})] : []),
                 ...twinServices.map((twin, index) => stop(`scanner-${index + 1}.quiesce`, () => twin.quiesce())),
                 ...stopKanbanIntegrations.map((close, index) => stop(`integration-${index + 1}.quiesce`, close)),
@@ -980,6 +1033,7 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
             },
             onSuccess: () => reportKanbanHealth(events), onError: async error => {diagnostics.record({module: 'application', operation: 'kanban.monitor', stage: 'scan', result: 'failure', level: 'warn', code: kanbanFailureCode(error)}); await reportKanbanHealth(events,error);}});
             recovery.startBackground();
+            await superadmin?.start().catch(() => {});
             if (options.digitalTwinAutoStart !== false) for (const twin of twinServices) {
                 const view = await twin.workspaceView().catch(() => null); if (view && !view.readOnly) twin.start();
             }
@@ -987,9 +1041,20 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
         const startBackground = () => startup.activate();
         if (policy.workers !== 'after-ready') startBackground();
         diagnostics.record({module: 'application', operation: 'application.runtime', stage: 'ready', result: 'success', level: 'info'});
-        return { roomExecution, sessionRecovery, events, diagnostics, serviceControl:options.serviceControl,vfs, llmDriver, agentService, configuration, sessionRepository, flowEngine, sessionFiles, directoryMounts, projects, executionConnections, toolConnections: options.toolConnections,
+        const runtime: ApplicationRuntime = { roomExecution, sessionRecovery, events, diagnostics, serviceControl:options.serviceControl,vfs, llmDriver, agentService, configuration, sessionRepository, flowEngine, sessionFiles, directoryMounts, projects, executionConnections, toolConnections: options.toolConnections,
             flowInstallations: installations, toolPackages: installations.toolPackages, kernel, sessionManager, commandBus, independentCalls, runCatalog, quiesce, dispose, startBackground, prepareSession: async id => { await initializeProjects(); return recovery.acquireLater(id); },
-            projectSync, digitalTwin, dream: dreamHost, kanban, kanbanHarnessDefaults:harnessDefaults?.api, dreamHarnessDefaults:dreamHarness.api, createView: createConversationView, openConversation: id => conversationContexts.open(id), conversationObservation: conversationContexts };
+            projectSync, digitalTwin, dream: dreamHost, superadmin, kanban, kanbanHarnessDefaults:harnessDefaults?.api, dreamHarnessDefaults:dreamHarness.api, createView: createConversationView, openConversation: id => conversationContexts.open(id), conversationObservation: conversationContexts };
+        runtimeServicesRef = {
+            events, diagnostics, serviceControl: options.serviceControl, vfs, llmDriver, agentService, configuration,
+            sessionRepository, flowEngine, sessionFiles, directoryMounts, projects, projectSync, digitalTwin, kanban,
+            kernel, sessionManager, commandBus, superadmin,
+            acquireConversation: id => runtime.openConversation(id),
+            prepareSession: async id => {
+                const conversation = await runtime.openConversation(id);
+                try { return await runtime.prepareSession?.(id) ?? true; } finally { await conversation.dispose(); }
+            },
+        };
+        return runtime;
     } catch (error) {
         await startup.close();
         for (const close of [...cleanupFns].reverse().concat([...sourceCleanupFns].reverse())) {

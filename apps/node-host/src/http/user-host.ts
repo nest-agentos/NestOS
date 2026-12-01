@@ -24,6 +24,9 @@ import {CellsIdentities} from './cells-identities';
 import {cellsIdentityApi} from './user-permissions-api';
 import type {HttpHostOptions} from './start-host';
 import {openUserApplication, privateDirectory, userAudit, userErrorCode, validateUserHostPaths} from './user-application';
+import {createMultiUserSuperadminHostPort, SuperadminScheduleIndex} from './superadmin-host';
+import type {SuperadminHostPort} from '@nestos/app-core';
+import type {UserModuleGate} from '../storage/user-module-permissions';
 
 type UserApplication = Awaited<ReturnType<typeof openUserApplication>>;
 /** Registry keys come exclusively from an authenticated certificate, never a browser parameter. */
@@ -32,7 +35,7 @@ export class UserApplications {
     private closed = false;
     private backgroundReady = false;
     private readonly managedCells?: ManagedCells;
-    constructor(private readonly options: HttpHostOptions, private readonly audit: AuditPort, private readonly channelHost?: ChannelHost, identities?: CellsIdentities, private readonly budgets?: GlobalModelBudgets, private readonly modulePermissions?: UserModulePermissions) {
+    constructor(private readonly options: HttpHostOptions, private readonly audit: AuditPort, private readonly channelHost?: ChannelHost, identities?: CellsIdentities, private readonly budgets?: GlobalModelBudgets, private readonly modulePermissions?: UserModulePermissions, private readonly superadminFactory?: (userId: string, gate?: UserModuleGate) => SuperadminHostPort) {
         if (identities && options.certificates.users) this.managedCells = new ManagedCells(identities, options.certificates.users, async () => (await this.get('admin')).cells);
     }
     listCellsProjects(userId: string, serverId: string) {
@@ -56,8 +59,9 @@ export class UserApplications {
         let opening = this.users.get(userId);
         if (!opening) {
             if (this.users.size >= 100) return Promise.reject(new FSError('EBUSY', 'User runtime limit reached'));
+            const gate = this.modulePermissions?.forUser(userId);
             opening = openUserApplication(this.options, userId, this.audit, this.channelHost, this.managedCells,
-                this.options.certificates.users && this.budgets?.forUser(userId, this.options.certificates.users, this.audit), this.modulePermissions?.forUser(userId)).then(user => {
+                this.options.certificates.users && this.budgets?.forUser(userId, this.options.certificates.users, this.audit), gate, this.superadminFactory?.(userId, gate)).then(user => {
                 if (this.backgroundReady && !this.closed && this.modulePermissions?.active(userId) !== false) user.startBackground();
                 return user;
             });
@@ -136,7 +140,20 @@ export async function startUserHost(options: HttpHostOptions) {
         const effective = {...options, certificates: accounts?.certificates() ?? activeCertificates(options.certificates, modules)};
         const budgets = await GlobalModelBudgets.open(permissionsDirectory);
         cleanup.push(namedCleanup('model.ledger.close', budgets.close));
-        const users = new UserApplications(effective, audit, channel, identities, budgets, modules); cleanup.push(namedCleanup('users.close', () => users.close()));
+        const scheduleIndex = await SuperadminScheduleIndex.open(path.join(options.root, '_meta'));
+        const users = new UserApplications(effective, audit, channel, identities, budgets, modules,
+            (userId, gate) => createMultiUserSuperadminHostPort({
+                userId,
+                logMode: options.logMode,
+                auditFile: options.auditFile,
+                enrolledUsers,
+                modules,
+                gate,
+                accounts,
+                budgets,
+                scheduleIndex,
+            }));
+        cleanup.push(namedCleanup('users.close', () => users.close()));
         // Seed shared definitions via admin before listen; open other enrolled users lazily on demand.
         const enrolled = await effective.certificates.users!();
         if (!enrolled.includes('admin')) throw new FSError('EINVAL', 'Multi-user hosting requires an enrolled admin certificate');
@@ -170,6 +187,7 @@ export async function startUserHost(options: HttpHostOptions) {
         await listenUserServer(server, options);
         users.markReady();
         if (channel && !options.signal?.aborted) void restoreChannelUsers(users, options, enrolled, audit);
+        if (!options.signal?.aborted) void restoreSuperadminUsers(users, scheduleIndex, options, enrolled, modules, audit);
         audit.write({event: 'server.started', operationId, stage: 'listen', result: 'success', count: enrolled.length, durationMs: Date.now() - started});
         console.log(`NestOS HTTPS UI: https://${options.host}:${(server.address() as {port: number}).port}\nClient certificate required; multi-user hosting enabled\nAudit log: ${options.auditFile}`);
         let closing: Promise<void> | undefined;
@@ -199,6 +217,34 @@ async function restoreChannelUsers(users: UserApplications, options: HttpHostOpt
         try {if (await hasChannelState(options.usersDir!, userId)) await users.get(userId);}
         catch (error) {audit.write({event: 'channel.restore.failed', operationId, userId, stage: 'channel.restore', result: 'failure',
             code: userErrorCode(error), durationMs: Date.now() - started});}
+    }
+}
+
+async function restoreSuperadminUsers(
+    users: UserApplications,
+    scheduleIndex: SuperadminScheduleIndex,
+    options: HttpHostOptions,
+    enrolled: string[],
+    modules: UserModulePermissions,
+    audit: AuditPort,
+) {
+    const enrolledSet = new Set(enrolled);
+    for (const userId of scheduleIndex.usersToRecover()) {
+        if (userId === 'admin' || options.signal?.aborted) continue;
+        if (!enrolledSet.has(userId) || !modules.active(userId)) continue;
+        const started = Date.now(), operationId = randomUUID();
+        try { await users.get(userId); }
+        catch (error) {
+            audit.write({
+                event: 'superadmin.schedule.restore.failed',
+                operationId,
+                userId,
+                stage: 'superadmin.restore',
+                result: 'failure',
+                code: userErrorCode(error),
+                durationMs: Date.now() - started,
+            });
+        }
     }
 }
 
