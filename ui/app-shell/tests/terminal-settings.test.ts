@@ -184,6 +184,31 @@ it('loads older tmux output once near the top and preserves the current reading 
     expect(output.scrollTop).toBe(50);
     expect(readPaneHistory).toHaveBeenCalledTimes(2);
 });
+it('fetches a fresh latest page on demand and preserves the displayed history on failure', async () => {
+    const readPaneHistory = vi.fn()
+        .mockResolvedValueOnce({text: 'old latest\n', top: 3, truncated: true, before: 'old-cursor'})
+        .mockRejectedValueOnce(new Error('Capture unavailable'))
+        .mockResolvedValueOnce({text: 'new latest\n', top: 4, truncated: true, before: 'new-cursor'})
+        .mockResolvedValueOnce({text: 'new earlier\n', top: 0, truncated: false});
+    const session = {tmux: {readPaneHistory, listWindows: vi.fn(async () => [])},
+        readOutput: vi.fn(async () => ({output: '', cursor: 0, truncated: false, exited: false, exitCode: null})),
+        sendInput: vi.fn(async () => {}), resizeTerminal: vi.fn(async () => {}), dispose: vi.fn(async () => {})};
+    const {editor, container} = fixture({openTerminal: vi.fn(async () => session)});
+    await editor.render();
+    container.querySelector<HTMLButtonElement>('[data-terminal=tmux-history]')!.click();
+    const viewer = container.querySelector('.terminal-widget__pane-history')!;
+    const output = viewer.querySelector('pre')!, [older, latest] = viewer.querySelectorAll('button');
+    await vi.waitFor(() => expect(output.textContent).toBe('old latest\n'));
+    latest!.click(); latest!.click();
+    await vi.waitFor(() => expect(viewer.querySelector('[role=status]')?.textContent).toBe('Capture unavailable'));
+    expect(readPaneHistory.mock.calls).toEqual([[], []]);
+    expect(output.textContent).toBe('old latest\n');
+    latest!.click();
+    await vi.waitFor(() => expect(output.textContent).toBe('new latest\n'));
+    older!.click();
+    await vi.waitFor(() => expect(output.textContent).toBe('new earlier\nnew latest\n'));
+    expect(readPaneHistory.mock.calls).toEqual([[], [], [], ['new-cursor']]);
+});
 it('switches native tmux windows and fills input history without sending it', async () => {
     let active = '@1';
     const windows = {selectWindow: vi.fn(async id => { active = id; }),
