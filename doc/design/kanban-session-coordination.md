@@ -166,7 +166,7 @@ repository 只能为项目根或本次已授权的模块路径，分支名只能
 
 远程 Harness 在授权项目内登记串行工具命令 `project:verify`，提供稳定的命令 ID 和修订。宿主传入 JSON，包含 `schema: 1`、`action: "suite" | "batch"`、批次及目标字段；`batch` 同时带 `suiteRevision` 和 `caseIds`。命令输出为 JSON 对象，包含相同的 `operationId`、`serviceId`、`version`、`sourceCommit`，以及 `result`，执行回执还需带原 `suiteRevision`。查询目录时 `result` 为带修订的 `RuntimeVerificationSuite`，执行时为 `RuntimeVerificationResult[]`。命令直接执行已登记的工具，无需 prompt。 Cells 的 Codex 适配器从 Cells 安装目录的 `verification/<远程项目 ID>` 读取受管理的单文件执行器，目录和文件须由管理员或 Cells 服务账号拥有，组与其他用户不可写。命令版本包含执行器文件摘要。即使普通项目 Session 使用 VM 原生模式，验收命令也通过 Bubblewrap 运行，只读挂载项目授权目录并隔离外部网络（仅提供沙箱内回环）。项目用例与历史绑定示例见 [NestOS 验收工具](../../tools/nestos-verification/project-verifier.py)。
 
-验收 Session 仅取得所选用例与目标所需的权限。工具回执关联原 `operationId`、目标版本和用例 ID，宿主验证回执来源、用例覆盖和运行版本后才结算。聊天文本只用于展示。验收结果未知时按原操作身份查询持久回执。缺用例、权限不足、回执缺失或版本变化继续沿用现有的人工处理或重试语义。
+验收 Session 仅取得所选用例与目标所需的权限。工具回执关联原 `operationId`、目标版本和用例 ID，宿主验证回执来源、用例覆盖和运行版本后才结算。聊天文本只用于展示。验收结果未知时保留原批次，后台用短间隔按原操作身份查询持久回执，决策面板可以刷新读取进度。缺用例、权限不足、回执缺失或版本变化继续沿用现有的人工处理或重试语义。
 
 公共检查通过后，只有具备明确功能用例且用例都通过的决策才能完成。缺失、未登记或需要主观判断的用例保留待人工，仍记录能够执行的那部分用例。协调员在原协调任务记录所测版本、步骤和证据。人工备注仅用于追踪，完成状态继续要求可核验回执。批次历史分别显示四种结果的决策数。
 

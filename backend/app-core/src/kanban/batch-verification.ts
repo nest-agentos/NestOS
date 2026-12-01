@@ -21,6 +21,7 @@ interface Options {
     verificationPending?(operationId:string):Promise<boolean>;
     attemptTimeoutMs?:number;
     scheduleIntervalMs?:number;
+    receiptRetryMs?:number;
     backfill?(board:string):Promise<void>;
     projectNames?(projects:string[]):Promise<ReadonlyMap<string,string>>;
     recoverHistory?():Promise<void>;
@@ -67,6 +68,9 @@ class VerificationCoordinator {
     private scanning?:Promise<void>;
     private nextScheduledAt=0;
     private wakeRequested=false;
+    private pendingReceipts=new Set<string>();
+    private receiptTimer?:ReturnType<typeof setTimeout>;
+    private receiptsDue=false;
 
     constructor(private readonly options:Options) {}
 
@@ -125,6 +129,7 @@ class VerificationCoordinator {
 
     async quiesce():Promise<void>{
         this.lifecycle.abort();
+        clearTimeout(this.receiptTimer);
         await this.scanning;
     }
 
@@ -135,11 +140,24 @@ class VerificationCoordinator {
         if(!scheduled&&!this.wakeRequested)return Promise.resolve();
         if(scheduled)this.nextScheduledAt=now+(this.options.scheduleIntervalMs??scheduleInterval);
         this.wakeRequested=false;
-        this.scanning=this.scanBoards(scheduled).finally(()=>{
+        const receipts=this.receiptsDue?this.pendingReceipts:new Set<string>();
+        if(this.receiptsDue)this.pendingReceipts=new Set();
+        this.receiptsDue=false;
+        this.scanning=this.scanBoards(scheduled,receipts).finally(()=>{
             this.scanning=undefined;
             if(!this.stopped&&this.wakeRequested)this.options.wake();
         });
         return this.scanning;
+    }
+
+    private checkReceiptLater(board:string):void{
+        if(this.stopped)return;
+        this.pendingReceipts.add(board);
+        this.receiptTimer??=setTimeout(()=>{
+            this.receiptTimer=undefined;
+            this.receiptsDue=true;
+            this.requestWake();
+        },this.options.receiptRetryMs??5000);
     }
 
     private requestWake():void{
@@ -182,7 +200,7 @@ class VerificationCoordinator {
         return latestWork([...active,...historical]).filter(row=>ids.has(row.id)&&!terminal.has(row.state));
     }
 
-    private async scanBoards(scheduled:boolean):Promise<void>{
+    private async scanBoards(scheduled:boolean,receipts:ReadonlySet<string>):Promise<void>{
         if(scheduled){
             const started=Date.now();
             try{await this.options.recoverHistory?.();}
@@ -191,12 +209,12 @@ class VerificationCoordinator {
         for(const board of await this.journal.get<string[]>(boardsKey)??[]){
             if(this.stopped)return;
             const started=Date.now();
-            try{await this.scanBoard(board,scheduled);}
+            try{await this.scanBoard(board,scheduled,receipts.has(board));}
             catch(error){failure(this.options,board,board,'batch.scan',error,started);}
         }
     }
 
-    private async scanBoard(board:string,scheduled:boolean):Promise<void>{
+    private async scanBoard(board:string,scheduled:boolean,checkReceipt:boolean):Promise<void>{
         const definition=await this.options.service.read(board);
         if(definition.lifecycle||definition.executionControl?.paused)return;
         const manualKey='verification-wake-seen:'+board,releaseSeenKey='verification-release-seen:'+board;
@@ -205,6 +223,11 @@ class VerificationCoordinator {
         const requested=manual!==previous?manual:undefined,published=release!==seenRelease?release:undefined;
         if(requested)await this.options.backfill?.(board);
         if(scheduled||requested||published)await this.select(board,requested??published,!!requested);
+        else if(checkReceipt){
+            const id=(await this.readIndex(board)).open;
+            const batch=id&&await this.journal.get<FrozenBatch>(batchKey(id));
+            if(batch)await this.execute(board,batch);
+        }
         if(this.stopped)return;
         if(requested)await this.journal.update(manualKey,()=>requested);
         if(published)await this.journal.update(releaseSeenKey,()=>published);
@@ -251,7 +274,9 @@ class VerificationCoordinator {
         const request:RuntimeVerificationRequest={operationId:batch.id,serviceId:batch.serviceId,version:batch.version,
             sourceCommit:batch.sourceCommit,project:batch.project,checks:[...new Map(checks.map(check=>[check.id,check])).values()]};
         const result=await verifyFrozen(this.options,batch,request,this.lifecycle.signal);
-        if(!this.stopped&&(result.results||result.code))await finish(this.options,board,batch,result);
+        if(this.stopped)return;
+        if(result.results||result.code)await finish(this.options,board,batch,result);
+        else this.checkReceiptLater(board);
     }
 
     private async followUp(board:string):Promise<void>{

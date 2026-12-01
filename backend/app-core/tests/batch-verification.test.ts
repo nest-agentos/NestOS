@@ -14,7 +14,7 @@ const work=(recordId:string,mergedAt=1)=>({boardId:'board',recordId,recordRevisi
 const records=(...ids:string[])=>({revision:1,total:ids.length,items:ids.map(id=>({id,kind:'decision',status:'confirmed',
     progress:{state:'completed',lastActivityAt:1}}))}) as KanbanRecordPage;
 
-async function fixture(attemptTimeoutMs?:number,cadence?:'production'){
+async function fixture(attemptTimeoutMs?:number,cadence?:'production',receiptRetryMs?:number){
     const {manager}=await createVFS({rootBackend:new MemoryBackend()});dispose.push(()=>manager.dispose());
     const journal=new KanbanAutomationJournal(await manager.openFileSystem('/'));await journal.open();
     const execute=vi.fn(async()=>({revision:1}));
@@ -24,10 +24,11 @@ async function fixture(attemptTimeoutMs?:number,cadence?:'production'){
     const verify=vi.fn(async(input:import('@nestos/app-contracts/services').RuntimeVerificationRequest,_signal:AbortSignal):Promise<import('@nestos/app-contracts/services').RuntimeVerificationResult[]|undefined>=>
         input.checks.map(row=>({id:row.id,outcome:'passed' as 'passed'|'failed'|'retry',evidence:'fixture receipt',finding:undefined as string|undefined})));
     const signal=vi.fn(async()=>'/session/coordination'),escalate=vi.fn(async()=>{});
-    const create=()=>createBatchVerification({journal,service,wake:()=>{},target,verify,signal,escalate,attemptTimeoutMs,
+    const wake=vi.fn();
+    const create=()=>createBatchVerification({journal,service,wake,target,verify,signal,escalate,attemptTimeoutMs,receiptRetryMs,
         scheduleIntervalMs:cadence==='production'?undefined:0,
         projectNames:async()=>new Map([['repo','Repository'],['other','Other']])});
-    const batch=create();dispose.push(()=>batch.quiesce());return {batch,create,journal,verify,target,signal,escalate,execute};
+    const batch=create();dispose.push(()=>batch.quiesce());return {batch,create,journal,verify,target,signal,escalate,execute,wake};
 }
 
 it('checks new pending work on the 15-minute background cadence',async()=>{
@@ -148,8 +149,8 @@ it('preserves coordination completion and projects a missing runner and its batc
     expect(await f.batch.projectManagementTask('board','task-one',task)).toEqual({...task,verification});
 });
 
-it('keeps an unknown Harness receipt in the original batch until it can be read',async()=>{
-    const f=await fixture();
+it('checks an unknown Harness receipt again before the next scheduled scan',async()=>{
+    const f=await fixture(undefined,'production',5);
     await f.batch.register(work('one'));
     f.verify.mockRejectedValueOnce(Object.assign(new Error(),{code:'BATCH_VERIFICATION_HARNESS_RESULT_UNKNOWN'}));
     await f.batch.scan();
@@ -157,6 +158,7 @@ it('keeps an unknown Harness receipt in the original batch until it can be read'
     expect(pending.entries[0]).toMatchObject({state:'verifying'});
     expect(pending.batches).toHaveLength(1);
     expect(pending.batches[0].completedAt).toBeUndefined();
+    await vi.waitFor(()=>expect(f.wake).toHaveBeenCalledOnce());
     await f.batch.scan();
     const verified=await f.batch.capabilities.batchVerification('board');
     expect(verified.batches).toHaveLength(1);

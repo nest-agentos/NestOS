@@ -24,7 +24,7 @@ SOURCE_CASES = {
         ("ui/app-shell", ["project-navigation-reads"], None),
         ("libraries/kanban-ui", ["decision-table-data", "decision-progress"], None),
     ],
-    "terminal.ssh-tmux": [("apps/http-app", ["multi-user"], "isolates SSH connections")],
+    "terminal.ssh-tmux": [("apps/http-app", ["multi-user"], "isolates SSH connections|resumes real tmux over SSH")],
     "chat.dictation": [
         ("ui/app-shell", ["chat-dictation"], None),
         ("libraries/llm-ui", ["dictation"], None),
@@ -77,14 +77,18 @@ def run_group(spec, case_id, index):
     if any(not (cwd / file).is_file() for file in files):
         raise FileNotFoundError("One or more registered test files are unavailable")
     vitest = cwd / "node_modules/vitest/vitest.mjs"
-    args = ["node", str(vitest), "run", "--no-cache", "--configLoader=runner", "--maxWorkers=2", "--reporter=json", f"--outputFile={output}", *files]
+    args = ["node", str(vitest), "run", "--no-cache", "--configLoader=runner", "--maxWorkers=1", "--reporter=json", f"--outputFile={output}", *files]
     if pattern:
         args += ["-t", pattern]
-    executed = subprocess.run(args, cwd=cwd, env={**os.environ, "CI": "true"}, stdout=subprocess.DEVNULL,
-                              stderr=subprocess.DEVNULL, timeout=45, check=False)
+    env = {**os.environ, "CI": "true"}
+    if case_id == "terminal.ssh-tmux":
+        env["NESTOS_TEST_SSH_TMUX"] = "1"
+        env["PATH"] = str(Path(__file__).parent / "dependencies/bin") + ":" + env["PATH"]
+    executed = subprocess.run(args, cwd=cwd, env=env, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL, timeout=75, check=False)
     report = json.loads(output.read_text())
     counts = (report["numPassedTests"], report["numFailedTests"])
-    if executed.returncode and counts[1] == 0 or counts == (0, 0):
+    if (executed.returncode and counts[1] == 0) or sum(counts) < (2 if case_id == "terminal.ssh-tmux" else 1):
         raise ValueError("Vitest did not report completed checks")
     return counts
 
@@ -119,7 +123,7 @@ def execute(request, revision):
     base = deployed_checkout(request)
     if base["outcome"] != "passed":
         return [result(case, "retry", base["evidence"], base["code"]) for case in case_ids]
-    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as workers:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as workers:
         receipts = list(workers.map(lambda case: base if case == "release.source" else automated(case), case_ids))
     final = deployed_checkout(request)
     if final["outcome"] != "passed":

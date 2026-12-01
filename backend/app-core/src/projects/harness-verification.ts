@@ -158,7 +158,8 @@ async function readNativeResult<T>(client:HarnessClient,profileId:string,request
     });
     if(receipt.outcome==='committed')return receipt.result as T;
     requireValue(receipt.outcome!=='unknown','BATCH_VERIFICATION_HARNESS_RESULT_UNKNOWN');
-    throw failure('BATCH_VERIFICATION_HARNESS_NOT_STARTED');
+    const code=receipt.code&&receipt.code!=='HARNESS_REQUEST_NOT_STARTED'?receipt.code:'BATCH_VERIFICATION_HARNESS_NOT_STARTED';
+    throw Object.assign(failure(code),{outcome:'not-committed'});
 }
 
 const operationKey=(target:Pick<Target,'operationId'>,stage:string)=>'verify-'+stage+'-'+sha256HexSync(target.operationId);
