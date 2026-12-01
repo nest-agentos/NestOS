@@ -1459,6 +1459,8 @@ export const zhCN = {
     "kanban.errors.OPERATION_ORIGINAL_CONTEXT_UNAVAILABLE": "原生会话上下文不可续接，请检查原会话。",
     "kanban.errors.OPERATION_WORKSPACE_UNAVAILABLE": "原工作区不存在或已清理。",
     "kanban.errors.OPERATION_REQUEST_INVALID": "操作请求格式无效。",
+    "kanban.errors.OPERATION_INTEGRATED_ARTIFACT_REQUIRED": "原执行工作树已清理，需先准备包含已核验合入提交的可验证构建制品。",
+    "kanban.errors.OPERATION_INTEGRATION_RECEIPT_REQUIRED": "缺少与当前交付范围匹配的已核验合并回执。",
     "kanban.errors.OPERATION_RESULT_SCOPE_MISMATCH": "操作期间目标仓库或工作区状态发生变化，结果未被确认。请重新分析后再提交。",
     "kanban.errors.OPERATION_RESULT_SOURCE_CHANGED": "操作期间来源任务的代码发生变化，结果未被确认。请重新分析。",
     "kanban.errors.MERGE_PLAN_SOURCE_CHANGED": "合并分析期间版本发生变化，请重新分析。",

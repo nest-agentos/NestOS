@@ -247,7 +247,7 @@ async function retryCleanup(options:ReviewOperationsOptions,context:Context,requ
 }
 async function operationInput(options: ReviewOperationsOptions, context: Context, request: KanbanItemOperationRequest,origin:OperationOrigin): Promise<unknown> {
     if (request.action === 'deploy') {
-        const built = latest(context, 'build')!, snapshot = await options.adapter.snapshot(context.board, context.item);
+        const built = latest(context, 'build')!, snapshot = await options.adapter.snapshot(context.board, context.item, 'deploy');
         requireValue(snapshot.version === built.snapshot.version, 'OPERATION_SOURCE_CHANGED_REBUILD'); return built.result;
     }
     if (request.action !== 'merge') return;
@@ -263,7 +263,7 @@ async function operationInput(options: ReviewOperationsOptions, context: Context
         sourceVersion: current.sourceVersion, targetVersion: current.targetVersion, selections, plan};
 }
 async function acceptanceJob(options: ReviewOperationsOptions, context: Context, request: KanbanItemOperationRequest): Promise<ReviewJob> {
-    const deployed = latest(context, 'deploy'), snapshot = await options.adapter.snapshot(context.board, context.item),scope=context.deliveryPlan?.acceptance??'runtime';
+    const deployed = latest(context, 'deploy'), snapshot = await options.adapter.snapshot(context.board, context.item, 'accept'),scope=context.deliveryPlan?.acceptance??'runtime';
     let version:string|undefined,acceptanceEvidence:unknown;
     if(scope==='runtime'){
         requireValue(deployed&&snapshot.sourceVersion===deployed.snapshot.sourceVersion,'OPERATION_SOURCE_CHANGED_REBUILD');
@@ -331,10 +331,11 @@ async function markFollowUp(options:ReviewOperationsOptions,build:ReviewJob,stat
 
 /** Retry only when the host can verify evidence that satisfies the failed precondition. */
 async function recoverDeliveryPrecondition(options:ReviewOperationsOptions,board:string,item:string,action:string,code:string):Promise<boolean> {
-    if(action==='build'&&code==='OPERATION_RESULT_AGENT_BLOCKED'&&options.adapter.managed?.reuseBuild){
+    if(action==='build'&&['OPERATION_RESULT_AGENT_BLOCKED','OPERATION_RESULT_SCOPE_MISMATCH','OPERATION_INTEGRATED_ARTIFACT_REQUIRED'].includes(code)&&options.adapter.managed?.reuseBuild){
         const context=await load(options,board,item,false),build=latest(context,'build');
-        return !!build&&build.phase==='settled'&&build.state==='failed'&&build.code===code
-            &&!!await options.adapter.managed.reuseBuild(build,context.item);
+        if(!build||build.phase!=='settled'||build.state!=='failed'||build.code!==code)return false;
+        const snapshot=await options.adapter.snapshot(context.board,context.item,'build');
+        return snapshot.sourceVersion===build.snapshot.sourceVersion&&!!await options.adapter.managed.reuseBuild({...build,snapshot},context.item);
     }
     if(action!=='accept'||code!=='OPERATION_RUNNING_VERSION_MISMATCH'||!options.adapter.acceptanceVersion)return false;
     const context=await load(options,board,item,false),deployed=latest(context,'deploy');

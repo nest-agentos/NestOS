@@ -38,7 +38,7 @@ export interface ReviewAdapter {
     supports?(board: KanbanBoard, item: KanbanItem): boolean;
     runningVersion?(): string | undefined;
     runtimeVersion?(board:KanbanBoard,item:KanbanItem):Promise<string|undefined>;
-    snapshot(board: KanbanBoard, item: KanbanItem): Promise<ReviewSnapshot>;
+    snapshot(board: KanbanBoard, item: KanbanItem, action?: ReviewAction, basis?: ReviewSnapshot): Promise<ReviewSnapshot>;
     acceptanceVersion?(board:KanbanBoard,item:KanbanItem,expectedVersion:string):Promise<{version:string;receipt:unknown}|undefined>;
     prepareOperation?(input: {id: string; action: Exclude<ReviewAction, 'accept'>; context?: unknown; retry?:ReviewRetry; board: KanbanBoard; item: KanbanItem; snapshot: ReviewSnapshot}): Promise<SubmissionRequest>;
     readOperation?(job: ReviewJob): Promise<unknown | undefined>;

@@ -59,7 +59,10 @@ class ManagementOperations implements OperationScopeProvider {
         requireValue(scope&&scope.boardId===board&&scope.ownerId===item,'OPERATION_SCOPE_INVALID');
         let adapter=this.adapters.get(id);
         if(!adapter){const base=managementReviewAdapter(this.options,scope);
-            adapter={...base,snapshot:async(definition,owner)=>{await requireUpstreamIntegration(this.options,scope,definition);return base.snapshot(definition,owner);}};
+            adapter={...base,snapshot:async(definition,owner,action,basis)=>{
+                await requireUpstreamIntegration(this.options,scope,definition);
+                return base.snapshot(definition,owner,action,basis);
+            }};
             this.adapters.set(id,adapter);}
         return {adapter,deliveryPlan:definition=>repositoryPlan(this.options,scope,definition),automaticTarget:()=>scope.projectId,
             cleanup:(_board,_item,operationId)=>cleanupManagementScope(this.options,scope,operationId)};

@@ -2,7 +2,7 @@ import {sha256HexSync,createModuleLogger} from '@nestos/common';
 import {safeCode} from '@nestos/kanban/integration';
 const log=createModuleLogger('kanban-management');
 import type {KanbanBoard,KanbanCommand} from '@nestos/kanban/contracts';
-import type {ReviewAdapter,ReviewJob,ReviewSnapshot} from '@nestos/kanban-development';
+import type {ReviewAction,ReviewAdapter,ReviewJob,ReviewSnapshot} from '@nestos/kanban-development';
 import {currentAnalysis,indexResourceJob} from '@nestos/kanban/integration';
 import type {IndependentCallInput} from '@nestos/llm-session/contracts';
 import type {PreparedWorktree} from '@nestos/git-delivery/worktrees';
@@ -16,15 +16,26 @@ import type {GitSource,GitApproval} from '@nestos/git-delivery/contracts';
 import {managedServiceDeployment,serviceDeploymentView} from './managed-service-deployment';
 import {maintenanceInstruction} from './kanban-maintenance';
 import {managementBatchSnapshot,managementBatch} from './kanban-management-snapshot';
+import {integratedArtifactBasis,integratedArtifactSnapshot} from './kanban-integrated-artifact';
 import {freezeManagementScope,type ManagementScope} from './kanban-management-scope-catalog';
 import {managementPrompts as prompts} from '@nestos/kanban-development';
 
 /** Each repository uses the existing execution, receipt, cancellation and controller mechanisms. */
 export function managementReviewAdapter(options:DevelopmentReviewOptions,scope:ManagementScope):ReviewAdapter {
     const base=developmentReviewAdapter(options);
-    const snapshot=async(board:KanbanBoard)=>managementBatchSnapshot(scope,board,options.service,item=>developmentReviewSnapshot(options,board,item));
+    const snapshot=async(board:KanbanBoard,_item?:unknown,action?:ReviewAction,basis?:ReviewSnapshot)=>{
+        if(options.serviceControl&&(action==='build'||action==='deploy'||action==='accept')){
+            const integrated=await integratedArtifactSnapshot(options,scope,basis);
+            if(integrated)return integrated;
+        }
+        return managementBatchSnapshot(scope,board,options.service,item=>developmentReviewSnapshot(options,board,item));
+    };
     const managed=managedServiceDeployment(options.serviceControl,async()=>serviceDeploymentView(await options.projects.openWorkspace((await options.projects.get(scope.projectId)).path),options.remote,scope.projectId),
-        async job=>requireValue((await snapshot(await options.service.read(job.boardId))).version===job.snapshot.version,'OPERATION_SOURCE_CHANGED_REBUILD'));
+        async job=>{
+            const basis=integratedArtifactBasis(job.snapshot)?job.snapshot:undefined;
+            const actual=await snapshot(await options.service.read(job.boardId),undefined,basis?job.action:undefined,basis);
+            requireValue(actual.version===job.snapshot.version,'OPERATION_SOURCE_CHANGED_REBUILD');
+        });
     return {...base,managed,gitIntegration:kanbanGitIntegration(options, job => managementBatch(job.snapshot).sources.map(source => ({...source.snapshot.context as GitSource,taskId:source.itemId})),
         job=>{const {ownerId}=managementBatch(job.snapshot);requireValue(ownerId===scope.ownerId&&ownerId===job.itemId,'OPERATION_SCOPE_MISMATCH');return ownerId;}),
         runtimeVersion:async(_board,item)=>(await managed?.describe?.(item))?.version??base.runningVersion?.(),relatedSession:board=>managementSession(options,board.id,scope.ownerId),supports:(_board,item)=>item.id===scope.ownerId,
@@ -44,6 +55,7 @@ export function managementReviewAdapter(options:DevelopmentReviewOptions,scope:M
 }
 async function prepareManagementOperation(options:DevelopmentReviewOptions,scope:ManagementScope,managed:ReviewAdapter['managed'],input:Parameters<NonNullable<ReviewAdapter['prepareOperation']>>[0]) {
     requireValue(input.item.id===scope.ownerId,'OPERATION_SCOPE_MISMATCH');
+    requireValue(!integratedArtifactBasis(input.snapshot),'OPERATION_INTEGRATED_ARTIFACT_REQUIRED');
     await freezeManagementScope(options.journal,scope);
     const batch=managementBatch(input.snapshot);
     requireValue(batch.scopeId===scope.id&&batch.ownerId===input.item.id,'OPERATION_SCOPE_MISMATCH');

@@ -1458,6 +1458,8 @@ export const en: LocaleStrings = {
     "kanban.errors.OPERATION_ORIGINAL_CONTEXT_UNAVAILABLE": "The original native context cannot be resumed.",
     "kanban.errors.OPERATION_WORKSPACE_UNAVAILABLE": "The original workspace is missing or has been cleaned.",
     "kanban.errors.OPERATION_REQUEST_INVALID": "Invalid operation request.",
+    "kanban.errors.OPERATION_INTEGRATED_ARTIFACT_REQUIRED": "The execution worktree was cleaned. Prepare a verifiable build artifact containing the verified merge.",
+    "kanban.errors.OPERATION_INTEGRATION_RECEIPT_REQUIRED": "No verified merge receipt matches this delivery scope.",
     "kanban.errors.OPERATION_RESULT_SCOPE_MISMATCH": "The target repository or worktree changed during this operation. Its result was not confirmed. Analyze again before submitting.",
     "kanban.errors.OPERATION_RESULT_SOURCE_CHANGED": "The source task code changed during this operation. Its result was not confirmed. Analyze again.",
     "kanban.errors.MERGE_PLAN_SOURCE_CHANGED": "Source or target changed during analysis. Analyze again.",

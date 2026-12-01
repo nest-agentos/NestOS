@@ -16,7 +16,8 @@ import {jobKey} from '@nestos/kanban/integration';
 
 export async function prepareReviewJob(options: ReviewOperationsOptions, board: KanbanBoard, item: KanbanItem,
     settings: ReviewSettings, request: KanbanItemOperationRequest, context?: unknown,expectedAcceptanceSource?:string,previous?:ReviewJob): Promise<ReviewJob> {
-    const snapshot = await preparationStage(options, request.operationId, 'snapshot', () => options.adapter.snapshot(board, item)), action = request.action as ReviewAction;
+    const action = request.action as ReviewAction;
+    const snapshot = await preparationStage(options, request.operationId, 'snapshot', () => options.adapter.snapshot(board, item, action));
     if(action==='analyze'&&expectedAcceptanceSource!==undefined)await preparationStage(options,request.operationId,'acceptance-source',async()=>requireValue(snapshot.sourceVersion===expectedAcceptanceSource,'OPERATION_SOURCE_CHANGED_REBUILD'));
     const base: ReviewJob = {id: request.operationId, boardId: board.id, itemId: item.id, scopeId:options.scopeId, action, snapshot,operationContext:context,
         fingerprint: sha256HexSync(JSON.stringify(request)), phase:'prepared',state:'running',createdAt:Date.now(),...(request.followUp==='deploy'?{followUp:{action:'deploy' as const,state:'queued' as const}}:{})};
@@ -46,7 +47,7 @@ export async function prepareReviewJob(options: ReviewOperationsOptions, board: 
 }
 const serviceAdmissionCodes=new Set([
     'SERVICE_PROJECT_UNAUTHORIZED','SERVICE_PROJECT_BINDING_REQUIRED','SERVICE_PROJECT_CONFIGURATION_INVALID',
-    'SERVICE_TARGET_UNAVAILABLE','SERVICE_TARGET_MISMATCH','SERVICE_SOURCE_BUILD_REQUIRED','SERVICE_PROJECT_SOURCE_CHECKOUT_MISMATCH',
+    'SERVICE_TARGET_UNAVAILABLE','SERVICE_TARGET_MISMATCH','SERVICE_SOURCE_BUILD_REQUIRED','SERVICE_PROJECT_SOURCE_CHECKOUT_MISMATCH','OPERATION_INTEGRATED_ARTIFACT_REQUIRED',
 ]);
 
 async function prepareServiceOrSession(options:ReviewOperationsOptions,base:ReviewJob,board:KanbanBoard,item:KanbanItem,context:unknown):Promise<ReviewJob|undefined> {
@@ -253,7 +254,7 @@ async function acceptReview(options: ReviewOperationsOptions, job: ReviewJob): P
     requireValue(command?.type === 'accept-execution'||job.scopeId&&Array.isArray(job.commands), 'OPERATION_REQUEST_INVALID');
     const accepted = command?.type==='accept-execution'&& (await options.service.workflow(job.boardId)).dispatches[command.dispatchId]?.outcome === 'accepted';
     if (!(item.status === 'completed' && accepted)) {
-        const current = await options.adapter.snapshot(await options.service.read(job.boardId), item);
+        const current = await options.adapter.snapshot(await options.service.read(job.boardId), item, 'accept', job.snapshot);
         const code = current.version !== job.snapshot.version ? 'OPERATION_SOURCE_CHANGED_REBUILD'
             : job.acceptanceScope!=='source'&&await operationRuntimeVersion(options,job.boardId,job.itemId) !== job.acceptanceVersion ? 'OPERATION_RUNNING_VERSION_MISMATCH' : undefined;
         if (code) return save(options, job, {...job, phase: 'settled', state: 'failed', code});
