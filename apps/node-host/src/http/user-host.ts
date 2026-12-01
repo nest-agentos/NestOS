@@ -14,7 +14,7 @@ import {UserModulePermissions} from '../storage/user-module-permissions';
 import {userModulesApi} from './user-modules-api';
 import {UserAccounts} from './user-accounts';
 import {userAccountsApi} from './user-accounts-api';
-import {AUTH_ACTIVITY_ENDPOINT, USER_ACCOUNTS_ENDPOINT} from '@nestos/app-contracts/user-permissions';
+import {AUTH_ACTIVITY_ENDPOINT, SERVER_CA_CERTIFICATE_ENDPOINT, USER_ACCOUNTS_ENDPOINT} from '@nestos/app-contracts/user-permissions';
 import type {CertificateAuth} from './certificates';
 import {GlobalModelBudgets} from '../storage/global-model-budgets';
 import {globalModelBudgetsApi} from './global-model-budgets-api';
@@ -153,7 +153,7 @@ export async function startUserHost(options: HttpHostOptions) {
             (id, fingerprint) => server.revokeLogin(id, fingerprint));
         const userPermissions: import('./user-permissions-api').UserPermissionsApi = (request, ...args) => {
             const endpoint = new URL(request.url ?? '/', 'https://localhost').pathname;
-            if (endpoint === USER_ACCOUNTS_ENDPOINT || endpoint === AUTH_ACTIVITY_ENDPOINT) {
+            if (endpoint === USER_ACCOUNTS_ENDPOINT || endpoint === AUTH_ACTIVITY_ENDPOINT || endpoint === SERVER_CA_CERTIFICATE_ENDPOINT) {
                 if (!accountsApi) throw new FSError('ECAPABILITY', 'Account administration is unavailable');
                 return accountsApi(request, ...args);
             }

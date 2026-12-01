@@ -123,6 +123,7 @@ export interface UserModulesManagement {
 export const USER_ACCOUNTS_ENDPOINT = '/api/user-permissions/accounts';
 export const ACCOUNT_MANAGEMENT_HEADER = 'X-NestOS-Account-Management';
 export const AUTH_ACTIVITY_ENDPOINT = USER_ACCOUNTS_ENDPOINT + '/activity';
+export const SERVER_CA_CERTIFICATE_ENDPOINT = USER_ACCOUNTS_ENDPOINT + '/ca-certificate';
 
 export interface LoginCertificate {
     fingerprint: string;
@@ -144,6 +145,7 @@ export type UserAccountCommand = {userId: string; expectedRevision: number} & (
     | {action: 'rotate' | 'enable-certificate' | 'disable-certificate' | 'revoke'; fingerprint: string}
 );
 export interface LoginCertificateBundle {fingerprint: string; fileName: string; base64: string; password: string}
+export interface ServerCaCertificateBundle {fileName: string; pem: string; fingerprint?: string}
 export interface UserAccountReceipt {overview: UserAccountsOverview; bundle?: LoginCertificateBundle}
 export interface AuthActivity {
     time: string;
@@ -165,4 +167,5 @@ export interface UserAccountsManagement {
     overview(signal?: AbortSignal): Promise<UserAccountsOverview>;
     change(command: UserAccountCommand): Promise<UserAccountReceipt>;
     activity(filter: {failuresOnly?: boolean; userId?: string}, signal?: AbortSignal): Promise<AuthActivity[]>;
+    caCertificate?(signal?: AbortSignal): Promise<ServerCaCertificateBundle>;
 }

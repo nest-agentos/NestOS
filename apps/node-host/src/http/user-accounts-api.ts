@@ -1,8 +1,8 @@
-import {randomUUID} from 'node:crypto';
+import {randomUUID, X509Certificate} from 'node:crypto';
 import type {TLSSocket} from 'node:tls';
 import {diagnosticContext} from '@nestos/common';
 import {FSError} from '@nestos/vfs-core';
-import {AUTH_ACTIVITY_ENDPOINT} from '@nestos/app-contracts/user-permissions';
+import {AUTH_ACTIVITY_ENDPOINT, SERVER_CA_CERTIFICATE_ENDPOINT, type ServerCaCertificateBundle} from '@nestos/app-contracts/user-permissions';
 import type {AuditPort} from '../logging/audit-log';
 import {connectionId} from '../logging/connection-diagnostics';
 import {readAuthActivity} from '../logging/auth-activity';
@@ -26,6 +26,10 @@ export function userAccountsApi(accounts: UserAccounts, certs: CertificateAuth, 
             if (actor !== 'admin' || !await authorize()) throw new FSError('EACCES', 'Account administration requires a verified administrator');
             const url = new URL(request.url ?? '/', 'https://localhost');
             if (url.pathname === AUTH_ACTIVITY_ENDPOINT) return json(response, 200, await activity(request.method, url, auditFile));
+            if (url.pathname === SERVER_CA_CERTIFICATE_ENDPOINT) {
+                operation = 'user.account.ca-certificate';
+                return json(response, 200, readServerCaCertificate(request.method, certs));
+            }
             const peer = await certs.decision!(request.socket as TLSSocket);
             if (!peer.fingerprint || peer.code) throw new FSError('EACCES', 'Administrator certificate changed; sign in again');
             if (request.method === 'GET') return json(response, 200, await accounts.overview(peer.fingerprint));
@@ -57,6 +61,15 @@ async function activity(method: string | undefined, url: URL, file: string) {
     const userId = url.searchParams.get('userId') ?? undefined;
     if (userId !== undefined && !validUserId(userId)) throw new FSError('EINVAL', 'Invalid activity user filter');
     return readAuthActivity(file, {userId, failuresOnly: url.searchParams.get('failuresOnly') === 'true'});
+}
+
+function readServerCaCertificate(method: string | undefined, certs: CertificateAuth): ServerCaCertificateBundle {
+    if (method !== 'GET') throw new FSError('EINVAL', 'Server CA certificate requires GET');
+    const raw = Array.isArray(certs.tls.ca) ? certs.tls.ca[0] : certs.tls.ca;
+    const pem = Buffer.isBuffer(raw) ? raw.toString('utf8') : typeof raw === 'string' ? raw : '';
+    if (!pem.includes('BEGIN CERTIFICATE')) throw new FSError('ECAPABILITY', 'Server CA certificate is unavailable');
+    const fingerprint = new X509Certificate(pem).fingerprint256.replaceAll(':', '').toLowerCase();
+    return {fileName: 'nestos-ca.crt', pem, fingerprint};
 }
 
 async function stopAccount(stop: (id: string) => Promise<void>, userId: string) {

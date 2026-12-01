@@ -25,6 +25,30 @@ it('protects the current administrator certificate and issues a downloadable bun
     expect(accounts.activity).not.toHaveBeenCalled();
 });
 
+it('downloads the server CA certificate and renders desktop/Android/iPhone import guide', async () => {
+    const createObjectURL = vi.fn(() => 'blob:ca-cert');
+    const revokeObjectURL = vi.fn();
+    const origCreate = URL.createObjectURL, origRevoke = URL.revokeObjectURL;
+    Object.assign(URL, {createObjectURL, revokeObjectURL});
+    try {
+        const accounts: UserAccountsManagement = {
+            overview: vi.fn(async () => overview),
+            change: vi.fn(),
+            activity: vi.fn(),
+            caCertificate: vi.fn(async () => ({fileName: 'nestos-ca.crt', pem: '-----BEGIN CERTIFICATE-----\nMOCK\n-----END CERTIFICATE-----\n', fingerprint: 'b'.repeat(64)})),
+        };
+        const root = await mount(accounts);
+        const guide = root.querySelector('[data-um-cert-guide]');
+        expect(guide?.textContent).toContain('Android');
+        expect(guide?.textContent).toContain('iPhone');
+        root.querySelector<HTMLButtonElement>('[data-account-action="download-ca"]')!.click();
+        await vi.waitFor(() => expect(accounts.caCertificate).toHaveBeenCalledOnce());
+        expect(createObjectURL).toHaveBeenCalledOnce();
+    } finally {
+        Object.assign(URL, {createObjectURL: origCreate, revokeObjectURL: origRevoke});
+    }
+});
+
 it('loads filtered authentication details on demand in the activity tab and escapes audit values', async () => {
     const accounts: UserAccountsManagement = {overview: async () => overview, change: vi.fn(), activity: vi.fn(async () => [{
         time: '2026-12-01T00:00:00Z', event: 'auth.rejected', code: 'CLIENT_ACCOUNT_DISABLED', userId: '<script>bad</script>',

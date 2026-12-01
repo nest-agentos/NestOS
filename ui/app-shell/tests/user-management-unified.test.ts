@@ -62,16 +62,29 @@ it('loads account, module permissions, and model budget together for the selecte
     expect(personalModels.overview).not.toHaveBeenCalled();
     expect(cellsOverview).not.toHaveBeenCalled();
 
+    // Header shows user picker + "+ New" button inline without a reload button.
+    expect(root.querySelector('[data-um-reload]')).toBeNull();
+    const headerContext = root.querySelector<HTMLElement>('[data-um-header-context]')!;
+    expect(headerContext.hidden).toBe(false);
+    expect(headerContext.querySelector('[data-um-new-user]')).not.toBeNull();
+
+    // Clicking "+ New" reveals the inline account creation form; cancel returns to picker.
+    headerContext.querySelector<HTMLButtonElement>('[data-um-new-user]')!.click();
+    expect(headerContext.querySelector('[data-new-account]')).not.toBeNull();
+    headerContext.querySelector<HTMLButtonElement>('[data-um-cancel-new]')!.click();
+    expect(headerContext.querySelector('[data-um-user-select]')).not.toBeNull();
+
     // Switch selected user once and both modules & budgets sync without re-fetching accounts.
-    const picker = root.querySelector<HTMLSelectElement>('[data-um-user-select]')!;
+    const picker = headerContext.querySelector<HTMLSelectElement>('[data-um-user-select]')!;
     picker.value = 'alice';
     picker.dispatchEvent(new Event('change', {bubbles: true}));
     await vi.waitFor(() => expect(modules.overview).toHaveBeenCalledWith('alice', expect.any(AbortSignal)));
     expect(modelBudgets.overview).toHaveBeenCalledWith('alice', expect.any(AbortSignal));
     expect(accounts.overview).toHaveBeenCalledOnce();
 
-    // Switching to personal-models tab lazily loads personal models.
+    // Switching to personal-models tab lazily loads personal models and hides the user picker context.
     root.querySelector<HTMLButtonElement>('[data-um-tab="personal-models"]')!.click();
+    expect(headerContext.hidden).toBe(true);
     await vi.waitFor(() => expect(personalModels.overview).toHaveBeenCalledOnce());
 });
 

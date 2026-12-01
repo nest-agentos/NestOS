@@ -1,6 +1,6 @@
 import {ConnectionDiagnostics,connectionId,countConnectionRequest} from '../logging/connection-diagnostics';
 import {CELLS_IDENTITY_ENDPOINT, CELLS_PROJECT_ACCESS_ENDPOINT, PERSONAL_MODELS_ENDPOINT, GLOBAL_MODEL_BUDGETS_ENDPOINT, USER_MODULE_PERMISSIONS_ENDPOINT, USER_PERMISSIONS_HEADER, NATIVE_SESSION_RECOVERY_ENDPOINT} from '@nestos/app-contracts';
-import {AUTH_ACTIVITY_ENDPOINT, USER_ACCOUNTS_ENDPOINT, ACCOUNT_MANAGEMENT_HEADER} from '@nestos/app-contracts/user-permissions';
+import {AUTH_ACTIVITY_ENDPOINT, SERVER_CA_CERTIFICATE_ENDPOINT, USER_ACCOUNTS_ENDPOINT, ACCOUNT_MANAGEMENT_HEADER} from '@nestos/app-contracts/user-permissions';
 import {traceAuthenticatedUser,traceRequest} from '../logging/request-trace';
 import { createServer, type Server } from 'node:https';
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -146,5 +146,5 @@ async function authenticate(socket: TLSSocket, certificates: CertificateAuth): P
 }
 
 function isUserPermissionsRoute(pathname: string): boolean {
-    return pathname === USER_ACCOUNTS_ENDPOINT || pathname === AUTH_ACTIVITY_ENDPOINT || pathname === CELLS_IDENTITY_ENDPOINT || pathname === CELLS_PROJECT_ACCESS_ENDPOINT || pathname === PERSONAL_MODELS_ENDPOINT || pathname === GLOBAL_MODEL_BUDGETS_ENDPOINT || pathname === USER_MODULE_PERMISSIONS_ENDPOINT;
+    return pathname === USER_ACCOUNTS_ENDPOINT || pathname === AUTH_ACTIVITY_ENDPOINT || pathname === SERVER_CA_CERTIFICATE_ENDPOINT || pathname === CELLS_IDENTITY_ENDPOINT || pathname === CELLS_PROJECT_ACCESS_ENDPOINT || pathname === PERSONAL_MODELS_ENDPOINT || pathname === GLOBAL_MODEL_BUDGETS_ENDPOINT || pathname === USER_MODULE_PERMISSIONS_ENDPOINT;
 }
