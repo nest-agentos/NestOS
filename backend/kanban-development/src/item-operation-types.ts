@@ -5,9 +5,11 @@ import type {createPublishedOperation as publishedOperation} from '@nestos/llm-s
 import type {createSessionSubmission as sessionSubmission} from '@nestos/llm-session';
 export type ReviewAction = 'build' | 'deploy' | 'accept' | 'analyze' | 'merge';
 export interface ReviewSnapshot {version: string; sourceVersion: string; targetVersion: string; context: unknown}
+export interface ReviewRetry {operationId:string;code:string;sourceVersion:string;targetVersion:string}
 export type {MergePlan} from '@nestos/git-delivery/contracts';
 export interface ReviewJob extends KanbanOperationRecord {
     integrationTarget?:string;
+    retry?:ReviewRetry;
     scopeId?:string;
     action:ReviewAction;snapshot:ReviewSnapshot;
     managed?:import('@nestos/app-contracts/services').ServiceSwitchRequest;
@@ -38,7 +40,7 @@ export interface ReviewAdapter {
     runtimeVersion?(board:KanbanBoard,item:KanbanItem):Promise<string|undefined>;
     snapshot(board: KanbanBoard, item: KanbanItem): Promise<ReviewSnapshot>;
     acceptanceVersion?(board:KanbanBoard,item:KanbanItem,expectedVersion:string):Promise<{version:string;receipt:unknown}|undefined>;
-    prepareOperation?(input: {id: string; action: Exclude<ReviewAction, 'accept'>; context?: unknown; board: KanbanBoard; item: KanbanItem; snapshot: ReviewSnapshot}): Promise<SubmissionRequest>;
+    prepareOperation?(input: {id: string; action: Exclude<ReviewAction, 'accept'>; context?: unknown; retry?:ReviewRetry; board: KanbanBoard; item: KanbanItem; snapshot: ReviewSnapshot}): Promise<SubmissionRequest>;
     readOperation?(job: ReviewJob): Promise<unknown | undefined>;
     prepareAnalysis(input: {id: string; board: KanbanBoard; item: KanbanItem; snapshot: ReviewSnapshot}): Promise<SubmissionRequest>;
     exchange?(job: ReviewJob, observation: import('@nestos/llm-session').SessionSubmissionObservation, beforeResume?:()=>Promise<void>): Promise<import('@nestos/llm-session').SessionSubmissionObservation>;

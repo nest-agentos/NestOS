@@ -80,8 +80,38 @@ it('automatically rebuilds an expired view after readiness without reloading the
     const reload = vi.fn(), recover = vi.fn(async () => {}), fetcher = vi.fn(async () => Response.json({ready: true}));
     dispose = installHttpStatus({reload, recover, fetcher});
     window.dispatchEvent(new CustomEvent('nestos:http-disconnected', {detail: {state: 'expired'}}));
+    expect(document.querySelector<HTMLElement>('.http-status')?.hidden).toBe(true);
     await vi.waitFor(() => expect(recover).toHaveBeenCalledOnce());
     expect(reload).not.toHaveBeenCalled(); expect(document.querySelector<HTMLElement>('.http-status')?.hidden).toBe(true);
+});
+
+it('keeps automatic recovery silent while waiting for the service', async () => {
+    vi.useFakeTimers();
+    try {
+        const recover = vi.fn(async () => {});
+        dispose = installHttpStatus({recover, fetcher: async () => Response.json({ready: false})});
+        window.dispatchEvent(new CustomEvent('nestos:http-disconnected', {detail: {state: 'expired'}}));
+        await vi.advanceTimersByTimeAsync(30000);
+        expect(recover).not.toHaveBeenCalled();
+        expect(document.querySelector<HTMLElement>('.http-status')?.hidden).toBe(true);
+    } finally {
+        dispose?.(); dispose = undefined; vi.useRealTimers();
+    }
+});
+
+it('waits for the browser tab to become visible before probing and rebuilding an expired view', async () => {
+    let hidden = true;
+    vi.spyOn(document, 'hidden', 'get').mockImplementation(() => hidden);
+    const recover = vi.fn(async () => {}), fetcher = vi.fn(async () => Response.json({ready: true}));
+    dispose = installHttpStatus({recover, fetcher});
+    window.dispatchEvent(new CustomEvent('nestos:http-disconnected', {detail: {state: 'expired'}}));
+    window.dispatchEvent(new Event('online'));
+    await Promise.resolve();
+    expect(fetcher).not.toHaveBeenCalled(); expect(recover).not.toHaveBeenCalled();
+    hidden = false; document.dispatchEvent(new Event('visibilitychange'));
+    await vi.waitFor(() => expect(recover).toHaveBeenCalledOnce());
+    expect(fetcher).toHaveBeenCalledOnce();
+    expect(document.querySelector<HTMLElement>('.http-status')?.hidden).toBe(true);
 });
 
 it('retains the page on recovery failure and allows an explicit retry', async () => {
@@ -96,10 +126,50 @@ it('retains the page on recovery failure and allows an explicit retry', async ()
 });
 
 it('offers a reload instead of repeatedly retrying an incompatible capability graph',async()=>{
-    const reload=vi.fn(),recover=vi.fn(async()=>{throw Object.assign(Error('Unknown remote method'),{code:'ECAPABILITY'});});
+    const reload=vi.fn(),recover=vi.fn(async()=>{throw Object.assign(Error('Unknown remote method'),{code:'RPC_METHOD_UNSUPPORTED'});});
     dispose=installHttpStatus({fetcher:vi.fn(async()=>Response.json({ready:true})),reload,recover});
     window.dispatchEvent(new CustomEvent('nestos:http-disconnected',{detail:{state:'expired'}}));
     await vi.waitFor(()=>expect(document.querySelector('.http-status')?.textContent).toContain(t('httpApp.clientUpdateRequired')));
     expect(reload).not.toHaveBeenCalled();document.querySelector<HTMLButtonElement>('.http-status button')!.click();
     expect(reload).toHaveBeenCalledOnce();expect(recover).toHaveBeenCalledOnce();
+});
+
+it('keeps retrying content available for non-protocol capability failures', async () => {
+    const reload = vi.fn(), recover = vi.fn().mockRejectedValueOnce(Object.assign(Error('Capability temporarily unavailable'), {code: 'ECAPABILITY'}))
+        .mockResolvedValueOnce(undefined);
+    dispose = installHttpStatus({reload, recover, fetcher: async () => Response.json({ready: true})});
+    window.dispatchEvent(new CustomEvent('nestos:http-disconnected', {detail: {state: 'expired'}}));
+    const button = document.querySelector<HTMLButtonElement>('.http-status button')!;
+    await vi.waitFor(() => expect(button.textContent).toBe(t('httpApp.retryContent')));
+    button.click();
+    await vi.waitFor(() => expect(recover).toHaveBeenCalledTimes(2));
+    expect(reload).not.toHaveBeenCalled();
+});
+
+it('keeps unsaved form input until the user chooses to reload content', async () => {
+    const reload = vi.fn(), approveContentReload = vi.fn();
+    const recover = vi.fn().mockRejectedValueOnce(Object.assign(new Error(t('httpApp.recoverySettings')),
+        {code: 'RECOVERY_SETTINGS_FORM', approveContentReload})).mockResolvedValueOnce(undefined);
+    dispose = installHttpStatus({reload, recover, fetcher: async () => Response.json({ready: true})});
+    window.dispatchEvent(new CustomEvent('nestos:http-disconnected', {detail: {state: 'expired'}}));
+    const button = document.querySelector<HTMLButtonElement>('.http-status button')!;
+    await vi.waitFor(() => expect(button.textContent).toBe(t('httpApp.discardAndReloadContent')));
+    expect(document.querySelector('.http-status span')?.textContent).toBe(t('httpApp.recoverySettings'));
+    expect(approveContentReload).not.toHaveBeenCalled();
+    button.click();
+    await vi.waitFor(() => expect(recover).toHaveBeenCalledTimes(2));
+    expect(approveContentReload).toHaveBeenCalledOnce();
+    expect(reload).not.toHaveBeenCalled();
+});
+
+it('reloads content from a view update error without reloading the document', async () => {
+    const recover = vi.fn(async () => {}), reload = vi.fn(), fetcher = vi.fn();
+    dispose = installHttpStatus({recover, reload, fetcher});
+    window.dispatchEvent(new Event('nestos:http-view-error'));
+    const button = document.querySelector<HTMLButtonElement>('.http-status button')!;
+    expect(button.textContent).toBe(t('httpApp.reloadContent'));
+    expect(recover).not.toHaveBeenCalled();
+    button.click();
+    await vi.waitFor(() => expect(recover).toHaveBeenCalledOnce());
+    expect(reload).not.toHaveBeenCalled(); expect(fetcher).not.toHaveBeenCalled();
 });

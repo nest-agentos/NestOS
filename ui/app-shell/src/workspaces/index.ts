@@ -15,9 +15,10 @@
 import { t } from '@nestos/common';
 import { createEntertainmentWorkspace } from '@nestos/entertainment-ui';
 import type { WorkspaceConfig } from '../types';
+import {SETTINGS_UI_SCOPE} from '../persistence/documents';
 
 export const WS_SETTINGS: WorkspaceConfig = {
-    elementId: 'settings-workspace',
+    elementId: SETTINGS_UI_SCOPE,
     workspaceName: 'settings_root',
     slug: 'settings',
     type: 'settings',

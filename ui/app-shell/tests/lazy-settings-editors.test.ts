@@ -18,3 +18,17 @@ it('loads injected settings editors only for their pages and retries failed load
     expect(load).toHaveBeenCalledTimes(2); expect(init).toHaveBeenCalledOnce();
     expect(created.mock.calls[0][0]).toBe(element);
 });
+
+it('opens personal models without requesting the general settings service', async () => {
+    const settingsService = vi.fn(async () => {throw new Error('SETTINGS_UNAVAILABLE');});
+    const overview = vi.fn(async () => ({ownerId: 'admin', templates: [], connections: []}));
+    const factory = createSettingsFactory({settingsService, userPermissions: {personalModels: {overview}}} as unknown as SettingsFactoryOptions);
+    const element = document.createElement('main');
+    const options = (id: string) => ({target:{kind:'configuration' as const,id}}) as never;
+    const editor = await factory(element, options('personal-models'));
+    expect(overview).toHaveBeenCalledOnce();
+    expect(settingsService).not.toHaveBeenCalled();
+    await expect(factory(element, options('appearance'))).rejects.toThrow('SETTINGS_UNAVAILABLE');
+    expect(settingsService).toHaveBeenCalledOnce();
+    await editor.destroy();
+});

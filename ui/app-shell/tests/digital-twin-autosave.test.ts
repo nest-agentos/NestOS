@@ -31,9 +31,11 @@ async function setup() {
 it('saves model selection without submit, preserves focus and dispatches through the new model', async () => {
     const host = await setup(), model = host.control<HTMLSelectElement>('connectionId');
     const overview = vi.spyOn(host.service, 'snapshot');
+    expect(host.workbench.captureRecovery()).toBeNull();
     expect(host.editor.querySelector('[data-form=settings] [type=submit]')).toBeNull();
     model.focus(); model.value = 'second'; model.dispatchEvent(new Event('change', { bubbles: true }));
     await vi.waitFor(() => expect(host.state()).toBe('saved'));
+    expect(host.workbench.captureRecovery()).toBeNull();
     expect(document.activeElement).toBe(model);
     expect(overview).not.toHaveBeenCalled();
     const snapshot = await host.service.snapshot();
@@ -97,6 +99,34 @@ it('persists unlimited mode after HTTP conflicts in both reading and saving sett
         expect((await host.service.getSettings()).data.budgetUnlimited).toBe(true);
         expect(save).toHaveBeenCalledTimes(2);
     } finally { read.mockRestore(); save.mockRestore(); }
+});
+
+it('uses fresh data around a recovered settings draft and saves it only on request', async () => {
+    const old = await setup();
+    const configure = vi.spyOn(old.service, 'configure');
+    const name = old.control<HTMLInputElement>('userName');
+    name.value = 'Unsent name'; name.dispatchEvent(new Event('input', {bubbles: true}));
+    const draft = old.workbench.captureRecovery();
+    old.workbench.suspendForRecovery();
+    await old.workbench.destroy();
+    expect(configure).not.toHaveBeenCalled();
+
+    const sidebar = document.createElement('aside'), editor = document.createElement('main');
+    const next = new TwinWorkbench({service: old.service, sidebar, editor, selected: vi.fn(), connections: async () => []});
+    cleanup.push(() => next.destroy());
+    await old.service.configure({monthlyTokenLimit: 42}, (await old.service.getSettings()).revision);
+    configure.mockClear();
+    await next.start('/sources');
+    next.restoreRecovery(draft);
+    const input = (name: string) => editor.querySelector<HTMLInputElement>(`[data-form=settings] [name=${name}]`)!;
+    expect(input('userName').value).toBe('Unsent name');
+    expect(input('monthlyTokenLimit').value).toBe('42');
+    await next.openResource('/overview');
+    expect(next.getActiveResourceId()).toBe('/sources');
+    expect(configure).not.toHaveBeenCalled();
+    editor.querySelector<HTMLButtonElement>('[data-action=retrySettings]')!.click();
+    await vi.waitFor(async () => expect((await old.service.getSettings()).data.userName).toBe('Unsent name'));
+    expect(configure).toHaveBeenCalledExactlyOnceWith({userName: 'Unsent name'}, expect.any(String));
 });
 
 it('uses the shared VFS list for navigation, deep links and mobile activation', async () => {

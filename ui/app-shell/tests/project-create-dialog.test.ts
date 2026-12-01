@@ -46,7 +46,7 @@ it('prioritizes local/remote switch, auto-fills name from remote path, and prese
         create: vi.fn(),
         createRemote,
         remoteMounts: {
-            connections: () => [{ id: 'srv-1', name: 'Dev Server', projects: true }],
+            connections: () => [{ id: 'srv-1', serverId: 'dev_node', name: 'Dev Server', projects: true }],
             browseDirectories,
         },
     } as unknown as ProjectService;
@@ -65,7 +65,7 @@ it('prioritizes local/remote switch, auto-fills name from remote path, and prese
 
     const nameInput = form.querySelector<HTMLInputElement>('input[name="projectName"]')!;
     expect(nameInput.value).toBe('nestos-web');
-    expect(form.querySelector('.project-create__id-summary')!.textContent).toBe(t('project.idAutoPreview', { id: 'nestos-web' }));
+    expect(form.querySelector('.project-create__id-summary')!.textContent).toBe(t('project.idAutoPreview', { id: 'dev_node-nestos-web' }));
 
     // Manual edit should not be overwritten by later path edits.
     nameInput.value = 'Custom Web';
@@ -74,6 +74,7 @@ it('prioritizes local/remote switch, auto-fills name from remote path, and prese
     pathInput.value = '/docs/api-server';
     pathInput.dispatchEvent(new Event('input'));
     expect(nameInput.value).toBe('Custom Web');
+    expect(form.querySelector('.project-create__id-summary')!.textContent).toBe(t('project.idAutoPreview', { id: 'dev_node-custom-web' }));
 
     submit();
     await closed;

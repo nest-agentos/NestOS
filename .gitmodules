@@ -108,3 +108,6 @@
 	path = channel
 	url = git@github.com:mushuanli/channel.git
 	branch = main
+[submodule "libraries/usermanagement-ui"]
+	path = libraries/usermanagement-ui
+	url = https://github.com/nest-agentos/usermanagement-ui.git

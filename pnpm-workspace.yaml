@@ -56,3 +56,4 @@ overrides:
   "@nestos/dream": "workspace:*"
   "@nestos/dream-ui": "workspace:*"
   "@nestos/entertainment-ui": "workspace:*"
+  "@nestos/usermanagement-ui": "workspace:*"

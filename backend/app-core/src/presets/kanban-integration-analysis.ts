@@ -6,7 +6,7 @@ import type {DevelopmentReviewOptions} from './kanban-development-review';
 import {developmentWorkspace} from './kanban-development-workspace';
 import {managementBatch} from './kanban-management-snapshot';
 
-export const integrationAnalysisInstruction='Read the `integration-analysis` section via `session_context` and report the frozen integration plan. Its guidance is inline unless it lists separate guidance sections.';
+export const integrationAnalysisInstruction='Read the `integration-analysis` section via `session_context` and report the frozen integration plan. Its guidance is inline unless it lists separate guidance sections. If the operation has retry evidence, fix the reported rejection against the original task and acceptance criteria using the newly frozen snapshot. Conflict IDs must be unique tokens of 1–128 ASCII letters, digits, underscores, periods or hyphens. File paths belong in the path field.';
 
 export async function freezeIntegrationPreview(options:DevelopmentReviewOptions, id:string, projectId:string,snapshot:ReviewSnapshot) {
     const key='merge-preview:'+id,existing=await options.journal.get<GitIntegrationPreview>(key);

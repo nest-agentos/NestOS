@@ -909,6 +909,18 @@ it('releases a stale scoped analysis only after its frozen request has a failed 
  analysis.phase='settled';analysis.code='OPERATION_OUTCOME_UNKNOWN';expect(await releasableDevelopmentTarget(options,scope,state)).toBe(false);
 });
 
+it('releases a target after a settled stale build while keeping uncertain builds blocked',async()=>{
+ const {releasableDevelopmentTarget}=await import('../src/development-operation-policy');
+ const scope={id:'auto',boardId:'board',itemId:'owner',target:'project',scopeId:'repository'};
+ const item={id:'owner',status:'completed',planning:{execution:'children'},externalRefs:[{system:'nestos-remote-project',id:'project'}]};
+ const build={boardId:'board',itemId:'owner',scopeId:'repository',action:'build',state:'failed',phase:'settled',code:'OPERATION_RESULT_SCOPE_MISMATCH'};
+ const options={service:{read:async()=>({id:'board'}),item:async()=>({item})},adapter:{},journal:{get:async()=>build}} as any;
+ const state={...scope,executionId:'owner',steps:['analyze','merge','build'],step:2,requests:{build:{operationId:'build'}},code:build.code} as any;
+ expect(await releasableDevelopmentTarget(options,scope,state)).toBe(true);
+ build.phase='submitting';expect(await releasableDevelopmentTarget(options,scope,state)).toBe(false);
+ build.phase='settled';build.scopeId='different';expect(await releasableDevelopmentTarget(options,scope,state)).toBe(false);
+});
+
 it('retires settled archived scopes without resolving ownership or replaying completion',async()=>{
  const f=await fixture();await f.bind('build');await f.run('build','archive-settled');f.complete('archive-settled');await f.api.scan();
  const job=await f.journal.get<ReviewJob>(jobKey('archive-settled'));

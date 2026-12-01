@@ -3,7 +3,7 @@ import {operationRuntimeVersion} from './item-operation-runtime';
 import {developmentAnalysisPolicy,developmentDeliveryPolicy} from './development-operation-policy';
 import {invalidateReviewAnalysis,revalidateMergeAdmission,settleRejectedMerge} from '@nestos/kanban/integration';
 import {cancellationKey,pendingCancellation,blocksOperation,type ReviewCancellation} from '@nestos/kanban/integration';
-import {validateOperationResult} from '@nestos/git-delivery/results';
+import {normalizeGitConflictIds,validateOperationResult} from '@nestos/git-delivery/results';
 import {indexResourceJob} from '@nestos/kanban/integration';
 import {coordinateOperation} from '@nestos/kanban/integration';
 import type {KanbanBoard, KanbanItem, KanbanItemOperationRequest} from '@nestos/kanban/contracts';
@@ -15,11 +15,13 @@ import { type ReviewJob, type ReviewOperationsOptions, type ReviewSettings, type
 import {jobKey} from '@nestos/kanban/integration';
 
 export async function prepareReviewJob(options: ReviewOperationsOptions, board: KanbanBoard, item: KanbanItem,
-    settings: ReviewSettings, request: KanbanItemOperationRequest, context?: unknown,expectedAcceptanceSource?:string): Promise<ReviewJob> {
+    settings: ReviewSettings, request: KanbanItemOperationRequest, context?: unknown,expectedAcceptanceSource?:string,previous?:ReviewJob): Promise<ReviewJob> {
     const snapshot = await preparationStage(options, request.operationId, 'snapshot', () => options.adapter.snapshot(board, item)), action = request.action as ReviewAction;
     if(action==='analyze'&&expectedAcceptanceSource!==undefined)await preparationStage(options,request.operationId,'acceptance-source',async()=>requireValue(snapshot.sourceVersion===expectedAcceptanceSource,'OPERATION_SOURCE_CHANGED_REBUILD'));
     const base: ReviewJob = {id: request.operationId, boardId: board.id, itemId: item.id, scopeId:options.scopeId, action, snapshot,operationContext:context,
         fingerprint: sha256HexSync(JSON.stringify(request)), phase:'prepared',state:'running',createdAt:Date.now(),...(request.followUp==='deploy'?{followUp:{action:'deploy' as const,state:'queued' as const}}:{})};
+    if(previous?.phase==='settled'&&previous.state==='failed'&&previous.action===action&&previous.code)
+        base.retry={operationId:previous.id,code:previous.code,sourceVersion:previous.snapshot.sourceVersion,targetVersion:previous.snapshot.targetVersion};
     if (action === 'deploy' || action === 'merge') {
         const evidence=context as {analysisId?:string;sourceVersion?:string;targetVersion?:string};
         const analysis=action==='merge'&&evidence?.analysisId?await options.journal.get<ReviewJob>(jobKey(evidence.analysisId)):undefined;
@@ -60,7 +62,7 @@ async function prepareServiceOrSession(options:ReviewOperationsOptions,base:Revi
         }
         if(!adapter.prepareOperation)return;
         requireValue(action!=='accept','OPERATION_REQUEST_INVALID');
-        const request=await preparationStage(options,id,'session',()=>adapter.prepareOperation!({id,action,context,board,item,snapshot}));
+        const request=await preparationStage(options,id,'session',()=>adapter.prepareOperation!({id,action,context,board,item,snapshot,retry:base.retry}));
         return {...base,request,sessionId:request.expectedSessionId};
     }catch(error){
         const code=safeCode(error,'OPERATION_PREPARATION_FAILED');
@@ -174,6 +176,7 @@ async function inspectReview(options:ReviewOperationsOptions,record:ReviewJob,re
     const recover=observation.state==='unknown'&&(record.action==='deploy'||record.action==='build');
     const readResult=(observation.state==='succeeded'||recover)&&record.request;
     let output=readResult?await reviewResult(options,record):observation.output;
+    if(record.action==='analyze')output=normalizeGitConflictIds(output);
     if(record.action==='merge'&&observation.state==='succeeded'&&(output as {status?:string}|undefined)?.status==='succeeded'
         &&options.adapter.gitIntegration?.publishProposal&&await options.adapter.gitIntegration.requiresProposal?.(record)){
         const board=await options.service.read(record.boardId),{item,archive}=await options.service.item(record.boardId,record.itemId);

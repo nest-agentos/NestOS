@@ -36,8 +36,10 @@ export class ViewRecovery<T, V extends RecoverableView<T>> {
             this.current = next; this.checkpoint = undefined; this.released = false;
             console.info('http.view.recovery', {operationId, stage: 'complete', outcome: 'success', durationMs: Math.round(performance.now() - started)});
         } catch (error) {
-            const code = (error as {code?: unknown})?.code;
-            console.warn('http.view.recovery', {operationId, stage, outcome: 'failure',
+            const detail = error as {code?: unknown; viewReason?: unknown};
+            const code = detail?.viewReason ?? detail?.code;
+            const outcome = code === 'RECOVERY_SETTINGS_FORM' || code === 'RECOVERY_BUSY' ? 'blocked' : 'failure';
+            console.warn('http.view.recovery', {operationId, stage, outcome,
                 code: typeof code === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(code) ? code : 'RECOVERY_FAILED', durationMs: Math.round(performance.now() - started)});
             throw error;
         }

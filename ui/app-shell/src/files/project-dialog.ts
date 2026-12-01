@@ -56,9 +56,9 @@ function openProjectCreateDialog(projects: ProjectService, parent: string | null
         const nameField = document.createElement('label'); nameField.textContent = t('project.name');
         const nameInput = document.createElement('input'); nameInput.name = 'projectName'; nameInput.required = true; nameInput.autofocus = true;
         nameField.append(nameInput);
-        let manualName = false, autoFilledName = '';
+        let manualName = false, autoFilledName = '', serverId: string | undefined;
         nameInput.addEventListener('input', () => { manualName = nameInput.value.trim().length > 0; }, { signal });
-        const idSection = createProjectIdSection(nameInput, signal);
+        const idSection = createProjectIdSection(nameInput, signal, () => serverId);
         const applyDerivedName = (rawPath: string) => {
             if (manualName && nameInput.value !== autoFilledName) return;
             const derived = deriveProjectNameFromPath(rawPath);
@@ -69,6 +69,7 @@ function openProjectCreateDialog(projects: ProjectService, parent: string | null
         const remote = projects.remoteMounts && !projects.remoteMounts.cellsConfigurationReadonly
             ? remoteProjectFields(projects, form, local, signal, {
                 onPathChange: applyDerivedName,
+                onServerChange: id => { serverId = id; idSection.sync(); },
                 onModeChange: isRemote => {
                     if (!isRemote && (!manualName || nameInput.value === autoFilledName)) { autoFilledName = ''; manualName = false; nameInput.value = ''; idSection.sync(); nameInput.focus(); }
                 },

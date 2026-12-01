@@ -46,7 +46,7 @@ export interface SettingsFactoryOptions {
     ocr?: import('@nestos/app-contracts/services').OcrControls;
     modelDefaultsSection?: MountSettingsSection;
     dreamDefaultsSection?: MountSettingsSection;
-    settingsService: SettingsService;
+    settingsService: SettingsService | (() => Promise<SettingsService>);
     agentService: IAgentManagementService;
     connectionService: IConnectionService;
     llmUiEditors: LLMUIEditors | (() => Promise<LLMUIEditors>);
@@ -57,6 +57,7 @@ export interface SettingsFactoryOptions {
 }
 export const createSettingsFactory = ({ settingsService, agentService, connectionService, llmUiEditors,
     connectBrowser, restoreFlows, initialFiles, requestDelete, ocr, mediaProbeExamples, diagnostics, serverTerminals, remoteTerminals, cells, channelSettingsPath, userPermissions, saveLanguage, modelDefaultsSection, dreamDefaultsSection }: SettingsFactoryOptions): EditorFactory => {
+    const settings = () => typeof settingsService === 'function' ? settingsService() : settingsService;
     return async (container: HTMLElement, options: EditorOptions) => {
         if (requestDelete) options = { ...options, hostContext: { toggleSidebar: () => {}, navigate: async () => {}, ...options.hostContext, requestDelete } };
         const resource = editorResourceId(options) || '';
@@ -67,38 +68,15 @@ export const createSettingsFactory = ({ settingsService, agentService, connectio
         let editor: IEditor | null = null;
 
         switch (nodeId) {
-            case 'user-accounts': {
-                if (userPermissions?.accounts) {
-                    const {UserAccountsEditor} = await import('../editors/UserAccountsEditor');
-                    editor = new UserAccountsEditor(container, userPermissions.accounts, options);
-                }
-                break;
-            }
-            case 'user-modules': {
-                if (userPermissions?.modules) {
-                    const {UserModulesEditor} = await import('../editors/UserModulesEditor');
-                    editor = new UserModulesEditor(container, userPermissions.modules, options);
-                }
-                break;
-            }
-            case 'model-budgets': {
-                if (userPermissions?.modelBudgets) {
-                    const {ModelBudgetsEditor} = await import('../editors/ModelBudgetsEditor');
-                    editor = new ModelBudgetsEditor(container, userPermissions.modelBudgets, options);
-                }
-                break;
-            }
+            case 'user-permissions':
+            case 'user-accounts':
+            case 'user-modules':
+            case 'model-budgets':
             case 'personal-models': {
-                if (userPermissions?.personalModels) {
-                    const {PersonalModelsEditor} = await import('../editors/PersonalModelsEditor');
-                    editor = new PersonalModelsEditor(container, userPermissions.personalModels, options);
-                }
-                break;
-            }
-            case 'user-permissions': {
                 if (userPermissions) {
-                    const {UserPermissionsEditor} = await import('../editors/UserPermissionsEditor');
-                    editor = new UserPermissionsEditor(container, userPermissions, options);
+                    const { UserManagementEditor } = await import('../editors/UserManagementEditor');
+                    const initialTab = nodeId === 'personal-models' ? 'personal-models' : 'users';
+                    editor = new UserManagementEditor(container, userPermissions, options, initialTab);
                 }
                 break;
             }
@@ -112,19 +90,19 @@ export const createSettingsFactory = ({ settingsService, agentService, connectio
                 if (!modelDefaultsSection && !dreamDefaultsSection) { editor = new editors!.ModelDefaultsEditor(container, connectionService, options, ocr); break; }
                 return mountModelDefaults(container, editors!, connectionService, options, modelDefaultsSection, dreamDefaultsSection, ocr);
             }
-            case 'storage':     editor = new StorageSettingsEditor(container, settingsService, options); break;
-            case 'tags':        editor = new TagSettingsEditor(container, settingsService, options); break;
-            case 'contacts':    editor = new ContactSettingsEditor(container, settingsService, options); break;
+            case 'storage':     editor = new StorageSettingsEditor(container, await settings(), options); break;
+            case 'tags':        editor = new TagSettingsEditor(container, await settings(), options); break;
+            case 'contacts':    editor = new ContactSettingsEditor(container, await settings(), options); break;
             case 'providers':   editor = new editors!.ProviderSettingsEditor(container, connectionService, options, mediaProbeExamples); break;
             case 'connections': editor = new editors!.ConnectionSettingsEditor(container, connectionService, options); break;
             case 'mcp-servers': editor = new editors!.MCPSettingsEditor(container, agentService, options); break;
             case 'cost':        editor = new editors!.CostEditor(container, agentService, options); break;
             case 'system-prompts': editor = new editors!.SystemPromptSettingsEditor(container, agentService, options); break;
             case 'recovery':    editor = new RecoverySettingsEditor(container, agentService, options, restoreFlows, initialFiles); break;
-            case 'log':         editor = new LogSettingsEditor(container, settingsService, options, diagnostics); break;
-            case 'about':       editor = new AboutSettingsEditor(container, settingsService, options); break;
-            case 'fs-explorer': editor = new SystemFSExploreEditor(container, settingsService, options, connectBrowser); break;
-            case 'appearance':  editor = new AppearanceSettingsEditor(container, settingsService, options, saveLanguage); break;
+            case 'log':         editor = new LogSettingsEditor(container, await settings(), options, diagnostics); break;
+            case 'about':       editor = new AboutSettingsEditor(container, await settings(), options); break;
+            case 'fs-explorer': editor = new SystemFSExploreEditor(container, await settings(), options, connectBrowser); break;
+            case 'appearance':  editor = new AppearanceSettingsEditor(container, await settings(), options, saveLanguage); break;
             default:
                 container.innerHTML = `<div style="padding:2rem;text-align:center;color:#666">Select a setting category</div>`;
                 return { init: async () => {}, destroy: async () => {}, getText: () => '', setText: () => {}, focus: () => {}, getMode: () => 'render', switchToMode: async () => {}, setTitle: () => {}, setReadOnly: () => {}, isDirty: () => false, setDirty: () => {}, commands: {}, getHeadings: async () => [], getSearchableText: async () => '', getSummary: async () => null, search: async () => [], gotoMatch: () => {}, clearSearch: () => {}, on: () => () => {}, navigateTo: async () => {} } as unknown as IEditor;

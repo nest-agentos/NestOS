@@ -18,6 +18,7 @@ const browserGlobals = new Set(['window', 'document', 'localStorage', 'sessionSt
 export function dependencyError(source, target) {
     if (source === target) return;
     if (source === '@nestos/dream-ui') return 'dream-ui must receive all host capabilities through its view ports';
+    if (source === '@nestos/usermanagement-ui') return 'usermanagement-ui must receive all host capabilities through its view ports';
     if (source === '@nestos/dream' && target.startsWith('@nestos/') && target !== '@nestos/vfs-core') return 'dream must receive host capabilities through its own ports';
     if (['@nestos/durable-kernel','@nestos/kernel-adapters','@nestos/llm-tasks','@nestos/llm-flow','@nestos/llm-session'].includes(source)
         && ['@nestos/kanban','@nestos/kanban-ui','@nestos/git-delivery'].includes(target)) return 'execution mechanisms must not depend on Kanban or delivery policy';
@@ -42,7 +43,8 @@ export function dependencyError(source, target) {
     if (source === '@nestos/mdxeditor' && target.startsWith('@nestos/') && target !== '@nestos/ui-common') return 'mdxeditor must receive host capabilities through its public ports';
     if (source === '@nestos/vfs-ui' && !['@nestos/vfs-core','@nestos/ui-common'].includes(target)) return 'vfs-ui must not depend on host packages; use its public ports';
     if (source === '@nestos/mail' && !['@nestos/vfs-core', '@nestos/ui-common', '@nestos/mdxeditor'].includes(target)) return 'mail only depends on VFS and UI ports';
-    if (source === '@nestos/kanban-development' && !['@nestos/kanban','@nestos/git-delivery','@nestos/common','@nestos/llm-session','@nestos/llm-flow','@nestos/app-contracts'].includes(target)) return 'software-development is an operation plugin and must use public host ports';
+    if (source === '@nestos/kanban-development' && !['@nestos/kanban','@nestos/git-delivery','@nestos/common','@nestos/llm-session','@nestos/llm-flow','@nestos/app-contracts','@nestos/project-verification'].includes(target)) return 'software-development is an operation plugin and must use public host ports';
+    if (source === '@nestos/project-verification' && !['@nestos/common','@nestos/app-contracts'].includes(target)) return 'project verification receives the runner through public host ports';
     if (source === '@nestos/kanban' && target !== '@nestos/vfs-core') return 'kanban may only depend on vfs-core; execution and application policy require host ports';
     if (source === '@nestos/kanban-ui' && !['@nestos/kanban','@nestos/ui-common','@nestos/mdxeditor'].includes(target)) return 'kanban-ui may only depend on Kanban contracts, ui-common and mdxeditor';
     if (source === '@nestos/app-core' && !coreDependencies.has(target)) return 'app-core may only depend on its platform-neutral capabilities';

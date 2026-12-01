@@ -8,6 +8,7 @@ import {TerminalStore} from './terminal-store';
 import type {TerminalCommand} from '@nestos/app-contracts/services';
 import {LocalTmuxError, localTmuxSessions, runLocalTmux, tmuxEnvironment, tmuxSocket, validLocalTarget} from './local-tmux';
 import {tmuxWindows} from './tmux-windows';
+import {TerminalOutputNotifier} from './output-notifier';
 
 const logger = createModuleLogger('server-terminal');
 const BUFFER_LIMIT = 256 * 1024;
@@ -102,6 +103,7 @@ export class NodeServerTerminals implements ServerTerminals {
 class LiveTerminal implements ServerTerminal {
     readonly tmux?: TmuxWindows;
     private readonly lifetime = new AbortController();
+    private readonly output: TerminalOutputNotifier;
     private buffer = '';
     private offset = 0;
     private exited = false;
@@ -114,20 +116,27 @@ class LiveTerminal implements ServerTerminal {
     private closing?: Promise<void>;
     constructor(readonly id: string, private readonly pty: IPty, private readonly release: () => void,
         readonly inputHistory?: TerminalInputHistory, tmux?: string) {
+        this.output = new TerminalOutputNotifier(id);
         if (tmux) this.tmux = tmuxWindows(tmux, (args, maxBytes) => {
             this.requireLive();
             return runLocalTmux(args, this.lifetime.signal, maxBytes);
         });
         this.subscriptions = [pty.onData(data => this.append(data)), pty.onExit(event => {
             this.exited = true; this.exitCode = event.exitCode; this.stopped();
+            this.output.changed(this.offset + this.buffer.length, true);
             logger.info('Server terminal exited', {operation: 'exit', operationId: id, stage: 'process', result: event.exitCode === 0 ? 'success' : 'failure', exitCode: event.exitCode, durationMs: Date.now() - this.started});
         })];
     }
     private append(data: string): void {
         this.buffer += data;
+        this.output.changed(this.offset + this.buffer.length);
         if (this.buffer.length <= BUFFER_LIMIT) return;
         const removed = this.buffer.length - BUFFER_LIMIT;
         this.buffer = this.buffer.slice(removed); this.offset += removed;
+    }
+    async onOutput(listener: (cursor: number, ended: boolean) => void): Promise<() => void> {
+        if (this.disposed) throw new FSError('EIO', 'Server terminal has exited; open a new terminal');
+        return this.output.subscribe(listener);
     }
     async readOutput(cursor: number) {
         if (!Number.isSafeInteger(cursor) || cursor < 0 || cursor > this.offset + this.buffer.length)
@@ -162,6 +171,7 @@ class LiveTerminal implements ServerTerminal {
     private async close(): Promise<void> {
         if (this.disposed) return;
         this.disposed = true;
+        this.output.clear();
         this.lifetime.abort();
         let result = 'failure';
         try {

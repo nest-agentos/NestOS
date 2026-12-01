@@ -33,7 +33,11 @@ export class PageWindows {
     constructor(private readonly options: Options) {
         this.tabs = new WorkbenchTabs(options.editor, {navigation: options.title,
             activate: path => options.windows?.navigate(path) ?? this.openResource(path),
-            dispose: async tab => {if (!this.disposing) tab.value?.controller.captureRecovery?.(); await tab.value?.controller.destroy(); tab.value?.sidebar.remove();},
+            dispose: async tab => {
+                if (!this.disposing) tab.value?.controller.captureRecovery?.();
+                await tab.value?.controller.destroy();
+                tab.value?.sidebar.remove(); this.recovered.delete(tab.id);
+            },
             empty: () => {const layout = options.sidebar.closest<HTMLElement>('.mm-layout'); if (layout) layout.dataset.mobileView = 'list';},
             error: error => options.windows?.registry.report(error), changed: () => this.syncVisibility(),
         }, undefined, options.windows);
@@ -102,15 +106,17 @@ export class PageWindows {
     setVisible(visible: boolean): void {this.visible = visible; this.syncVisibility();}
     invalidateFromEvents(): void {for (const tab of this.tabs.values()) tab.value?.controller.invalidateFromEvents?.();}
     captureRecovery(): unknown {
-        const pages = this.tabs.values().map(tab => ({id: tab.id, state: tab.value?.controller.captureRecovery?.()}));
+        const pages = this.tabs.values().map(tab => ({id: tab.id,
+            state: this.recovered.has(tab.id) ? this.recovered.get(tab.id) : tab.value?.controller.captureRecovery?.()}));
         return {pages, tabs: this.tabs.snapshot()};
     }
     restoreRecovery(value: unknown): void {
         const state = value as {pages?: Array<{id: string; state?: unknown}>; tabs?: ReturnType<WorkbenchTabs<Page>['snapshot']>} | null;
         if (state?.tabs) this.tabs.restoreRecovery({tabs: state.tabs, editors: new Map()});
         for (const page of state?.pages ?? []) {
-            const controller = this.tabs.get(page.id)?.value?.controller;
-            if (controller) controller.restoreRecovery?.(page.state); else this.recovered.set(page.id, page.state);
+            const mounted = this.tabs.get(page.id)?.value;
+            if (mounted?.mounted) mounted.controller.restoreRecovery?.(page.state);
+            else this.recovered.set(page.id, page.state);
         }
     }
     suspendForRecovery(): void {for (const tab of this.tabs.values()) tab.value?.controller.suspendForRecovery?.();}

@@ -21,16 +21,19 @@ class HttpStatusBanner {
     private state?: Status;
     private recovering?: Promise<void>;
     private readonly recover?: () => Promise<void>;
-    private manualReload = false;
+    private approveContentReload?: () => void;
+    private requiresDocumentReload = false;
     constructor(options: StatusOptions) {
         this.recover = options.recover;
         this.reload = options.reload ?? (() => location.reload());
-        this.recovery = new ConnectionRecovery(signal => checkReadiness(options.fetcher ?? globalThis.fetch, signal), () => this.ready());
+        this.recovery = new ConnectionRecovery(signal => checkReadiness(options.fetcher ?? globalThis.fetch, signal), () => this.ready(), () => !document.hidden);
         this.banner.className = 'http-status'; this.banner.setAttribute('role', 'alert'); this.banner.hidden = true;
         this.action.type = 'button'; this.action.textContent = t('httpApp.reload');
         this.action.onclick = () => {
             if (this.state === 'reconnecting') window.dispatchEvent(new Event('nestos:http-retry'));
-            else if (this.state === 'expired' && this.recover && !this.manualReload) this.restore();
+            else if ((this.state === 'expired' || this.state === 'view-error') && this.recover && !this.requiresDocumentReload) {
+                this.approveContentReload?.(); this.restore();
+            }
             else this.reload();
         };
         this.banner.append(this.text, this.action); document.body.append(this.banner);
@@ -47,7 +50,7 @@ class HttpStatusBanner {
         window.addEventListener('nestos:http-view-error', () => this.connectionChanged('view-error'), {signal});
     }
     private connectionChanged(state: ConnectionState): void {
-        if (state === 'view-error') this.show('view-error', t('httpApp.viewError'), false);
+        if (state === 'view-error') this.show('view-error', t(this.recover ? 'httpApp.viewContentError' : 'httpApp.viewError'), false);
         else if (state !== 'connected') this.disconnected(new CustomEvent('nestos:http-disconnected', {detail: {state}}));
         else if (this.state === 'reconnecting') {this.banner.hidden = true; this.state = undefined;}
     }
@@ -66,19 +69,34 @@ class HttpStatusBanner {
     private restore(): void {
         if (this.recovering || this.abort.signal.aborted) return;
         this.banner.hidden = true; this.action.disabled = true;
+        this.approveContentReload = undefined;
+        const state = this.state;
         this.recovering = Promise.resolve().then(() => this.recover!()).catch(error => {
-            if (this.abort.signal.aborted) return;
-            const failure = error as {code?: string; viewReason?: string};
-            const incompatible = failure?.code === 'RPC_METHOD_UNSUPPORTED' || failure?.viewReason === 'VIEW_PROTOCOL_MISMATCH'
-                || failure?.code === 'ECAPABILITY' && !failure.viewReason;
-            this.text.textContent = incompatible?t('httpApp.clientUpdateRequired'):t('httpApp.autoRecoveryFailed', {reason: error instanceof Error ? error.message : t('httpApp.recoveryUnsupported')});
-            this.manualReload = incompatible||['RECOVERY_SETTINGS_FORM', 'RECOVERY_UNSUPPORTED_EDITOR', 'RECOVERY_UNSUPPORTED_WORKSPACE'].includes((error as {code?: string})?.code ?? '');
-            this.action.textContent = t(this.manualReload ? 'httpApp.reload' : 'httpApp.retry'); this.banner.hidden = false;
+            if (!this.abort.signal.aborted && this.state === state) this.recoveryFailed(error);
         }).finally(() => {this.recovering = undefined; this.action.disabled = false;});
     }
+    private recoveryFailed(error: unknown): void {
+        const failure = error as {code?: string; viewReason?: string; approveContentReload?: () => void};
+        const code = failure?.code;
+        const reason = error instanceof Error ? error.message : t('httpApp.recoveryUnsupported');
+        const incompatible = code === 'RPC_METHOD_UNSUPPORTED' || failure?.viewReason === 'VIEW_PROTOCOL_MISMATCH'
+            || code === 'ECAPABILITY' && /^(?:\[ECAPABILITY\] fs: )?Unsupported view protocol version$/.test(reason);
+        const unsupported = code === 'RECOVERY_UNSUPPORTED_EDITOR' || code === 'RECOVERY_UNSUPPORTED_WORKSPACE';
+        this.requiresDocumentReload = incompatible;
+        if (code === 'RECOVERY_SETTINGS_FORM') this.approveContentReload = failure.approveContentReload;
+        this.text.textContent = incompatible ? t('httpApp.clientUpdateRequired')
+            : unsupported ? t('httpApp.recoveryContentUnsupported')
+            : code === 'RECOVERY_SETTINGS_FORM' || code === 'RECOVERY_BUSY' ? reason : t('httpApp.autoRecoveryFailed', {reason});
+        this.action.textContent = t(incompatible ? 'httpApp.reload'
+            : this.approveContentReload ? 'httpApp.discardAndReloadContent' : 'httpApp.retryContent');
+        this.banner.hidden = false;
+    }
     private show(state: Status, message: string, recover = true): void {
-        this.state = state; this.banner.hidden = state === 'reconnecting'; this.text.textContent = message;
-        this.action.textContent = t(state === 'reconnecting' || state === 'expired' && this.recover ? 'httpApp.retry' : 'httpApp.reload');
+        this.approveContentReload = undefined; this.requiresDocumentReload = false;
+        this.state = state; this.banner.hidden = state === 'reconnecting' || state === 'expired' && !!this.recover;
+        this.text.textContent = message;
+        this.action.textContent = t(state === 'view-error' && this.recover ? 'httpApp.reloadContent'
+            : state === 'reconnecting' || state === 'expired' && this.recover ? 'httpApp.retry' : 'httpApp.reload');
         if (recover) this.recovery.start();
     }
     dispose(): void { this.abort.abort(); this.recovery.stop(); this.banner.remove(); }

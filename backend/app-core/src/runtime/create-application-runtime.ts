@@ -31,7 +31,7 @@ import {nativeWorkPlanning} from '../presets/kanban-native-planning';
 import {developmentDelivery} from '../presets/kanban-development-delivery';
 import {developmentContinuation} from '../presets/kanban-development-continuation';
 import {createSubmissionControl as submissionControl} from '@nestos/llm-session';
-import {createSessionSubmission as sessionSubmission} from '@nestos/llm-session';
+import {createSessionSubmission as sessionSubmission,recoverSubmissionHistory} from '@nestos/llm-session';
 import {developmentLifecycle} from '../presets/kanban-development-lifecycle';
 import {developmentWorkResources, developmentSessionResources} from '../presets/kanban-work-resources';
 import {developmentReviewAdapter} from '../presets/kanban-development-review';
@@ -776,7 +776,9 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
                 if (!await recovery.acquireLater(id)) throw Object.assign(new Error('Lifecycle Session is owned'), {code: 'AUTOMATION_SESSION_OWNED'});
                 return id;
             }}) : undefined;
-        const fileSubmission = sessionSubmission({contexts: conversationContexts, repository: sessionRepository, kernel: kernelCore, ensureWritable: conversationOptions.ensureWritable});
+        const fileSubmission = sessionSubmission({contexts: conversationContexts, repository: sessionRepository, kernel: kernelCore,
+            ensureWritable: conversationOptions.ensureWritable,recoverHistory:recoverSubmissionHistory(sessionRepository,
+                fields=>createModuleLogger('session-submission').info('Submission history recovered',fields))});
         let recoveryClient:import('@nestos/kanban/contracts').KanbanClient|undefined;
         const developmentMessages = developmentObserver({learningService: (): import('@nestos/kanban/contracts').KanbanService => kanban, exchange: developmentBindings && independentCalls ? developmentWorkExchange({...developmentBindings,
             serviceControl:options.serviceControl,
@@ -827,7 +829,7 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
                 return createItemOperations({...context,scopes,cleanupReview:input=>requestManagementCleanup({...developmentBindings,...context,client:()=>kanban,executionResource},input).then(()=>{}),cancelOperation:async(job,id)=>{const request=job.input!.request;const result=await controlCall({calls:independentCalls,callControl:(command,input)=>commandBus.execute(command,input),callCancel:(command,input)=>commandBus.execute(command,input)},context.journal,request.expectedSessionId!,id,'cancel',request.submission!.id);return result==='cancelled'?'cancelled':result==='unknown'?'unknown':'accepted';},deliveryPlan:scopes.deliveryPlan,
                 adapter:developmentReviewAdapter(review),
                 published,
-                submission: sessionSubmission({contexts: conversationContexts, repository: sessionRepository, kernel: kernelCore, ensureWritable: conversationOptions.ensureWritable}),
+                submission: fileSubmission,
                 catalog: () => commandBus.execute('session.targets.list'),
                 sessionResource: remoteConnections ? id => nativeSessionResource(kernelCore, projects, developmentBindings!.remote)(id, 'main') : undefined,
                 report:async job=>{await report(job);await scopes.report(job);await batchVerification?.observeOperation(job);await archiveTemporary?.(job);},

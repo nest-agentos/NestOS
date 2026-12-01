@@ -1,5 +1,6 @@
 export const UI_LOCALE_DOCUMENT = 'locale';
 export const APPLICATION_UI_DOCUMENTS = ['theme', UI_LOCALE_DOCUMENT, 'nestos_assistant_menu_v1'];
+export const SETTINGS_UI_SCOPE = 'settings-workspace';
 export const SESSION_BROWSER_SCOPE = 'session-browser:v1:admin';
 export const EXECUTOR_USAGE_DOCUMENT = 'mindos_executor_usage_v1';
 export const INITIAL_NATIVE_CHAT_DOCUMENTS = ['theme', UI_LOCALE_DOCUMENT, `${SESSION_BROWSER_SCOPE}.ui`, `${SESSION_BROWSER_SCOPE}.workbench`];

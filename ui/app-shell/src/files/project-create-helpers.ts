@@ -1,4 +1,5 @@
 import { t } from '@nestos/common';
+import { projectIdBase } from '@nestos/app-contracts';
 
 const ASCII_PRINTABLE = /^[\x20-\x7E]+$/;
 const UUID_PATTERN = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
@@ -19,7 +20,7 @@ export function deriveAsciiProjectId(name: string): string | null {
 }
 
 /** Collapsible optional project ID field with live ASCII auto-ID preview. */
-export function createProjectIdSection(nameInput: HTMLInputElement, signal: AbortSignal): {
+export function createProjectIdSection(nameInput: HTMLInputElement, signal: AbortSignal, serverId: () => string | undefined): {
     element: HTMLDetailsElement;
     input: HTMLInputElement;
     sync(): void;
@@ -45,7 +46,8 @@ export function createProjectIdSection(nameInput: HTMLInputElement, signal: Abor
         if (custom) { summary.textContent = t('project.idCustomPreview', { id: custom }); return; }
         const name = nameInput.value.trim();
         if (!name) { summary.textContent = t('project.idAuto'); input.placeholder = ''; return; }
-        const derived = deriveAsciiProjectId(name);
+        const remote = serverId();
+        const derived = remote ? projectIdBase(name, remote) : deriveAsciiProjectId(name);
         input.placeholder = derived ?? '';
         summary.textContent = derived ? t('project.idAutoPreview', { id: derived }) : t('project.idSuggestCustom');
     };

@@ -7,7 +7,7 @@ import {operation,latestReviewJob as latest,projectAutomaticOperation} from './i
 import type {ReviewContext as Context} from './item-operation-types';
 import {discoverOperationScopes} from './item-operation-discovery';
 import {scanRetiredScope} from './item-operation-retirement';
-import {invalidateReviewAnalysis,prepareAutomaticReanalysis} from '@nestos/kanban/integration';
+import {invalidateReviewAnalysis,prepareAutomaticReanalysis,reviewSnapshotChange} from '@nestos/kanban/integration';
 import {readOperationScopes,operationRequestOptions,scopedOperationOptions,scopedFinalizationStatus} from './item-operation-scopes';
 import {finishReviewCleanup,registerReviewCleanup,requestReviewCleanupRetry,reviewCleanupKey,type ReviewCleanup} from '@nestos/kanban/integration';
 import {cancellationKey,pendingCancellation,cancellationSupported,requestCancellation,scanCancellations,type ReviewCancellation} from '@nestos/kanban/integration';
@@ -225,7 +225,7 @@ async function run(options: ReviewOperationsOptions, board: string, request: Kan
     await requireOperationAuthority({...options,...developmentAuthority},context,request,origin);
     requireValue(request.followUp===undefined||request.action==='build'&&request.followUp==='deploy'&&(!context.deliveryPlan||!context.deliveryPlan.manualAfter&&context.deliveryPlan.steps.includes('deploy')),'OPERATION_REQUEST_INVALID');
     const input = await operationInput(options, context, request, origin), job = prior ?? (request.action === 'accept' ? await acceptanceJob(options, context, request)
-        : await prepareReviewJob(options, context.board, context.item, context.settings, request, input,request.action==='analyze'?latest(context,'accept')?.snapshot.sourceVersion:undefined));
+        : await prepareReviewJob(options, context.board, context.item, context.settings, request, input,request.action==='analyze'?latest(context,'accept')?.snapshot.sourceVersion:undefined,latest(context,request.action as ReviewAction)));
     await options.journal.update<Array<{board: string; item: string;scopeId?:string}>>('review-operation-scopes', old => old?.some(row => row.board === board && row.item === request.itemId&&row.scopeId===options.scopeId) ? old : [...old ?? [], {board, item: request.itemId,...(options.scopeId?{scopeId:options.scopeId}:{})}]);
     await options.journal.update<ReviewJob>(jobKey(job.id), old => {requireValue(!old || old.fingerprint === job.fingerprint, 'IDEMPOTENCY_CONFLICT'); return old ?? job;});
     await options.journal.update<ReviewSettings>(reviewKey(board, request.itemId,options.scopeId), old => {
@@ -255,8 +255,8 @@ async function operationInput(options: ReviewOperationsOptions, context: Context
     const selections = (origin==='automatic'?recommendedResolutions(context):undefined)??request.selections??{};
     requireValue(Object.keys(selections).length === plan.conflicts.length && plan.conflicts.every(conflict => Object.hasOwn(selections, conflict.id) && conflict.options.some(option => option.id === selections[conflict.id])), 'OPERATION_SELECTION_REQUIRED');
     const current = await options.adapter.snapshot(context.board, context.item);
-    if(current.version!==analysis.snapshot.version){
-        const code=current.sourceVersion!==analysis.snapshot.sourceVersion?'OPERATION_SOURCE_CHANGED_REANALYZE':'OPERATION_TARGET_CHANGED_REANALYZE';
+    const code=reviewSnapshotChange(analysis.snapshot,current,developmentAnalysisPolicy);
+    if(code){
         await invalidateReviewAnalysis({...options,policy:developmentAnalysisPolicy},context.board.id,context.item.id,analysis.id,code,request.operationId);requireValue(false,code);
     }
     return {approvalId: request.operationId, analysisId: analysis.id, analysisDigest: sha256HexSync(JSON.stringify(plan)),

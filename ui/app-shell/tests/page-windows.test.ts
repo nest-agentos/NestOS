@@ -17,7 +17,8 @@ function fixture(initialResource = '/one') {
             const input = document.createElement('input'), destroy = vi.fn(async () => {}), visible = vi.fn(); host.editor.append(input);
             let path = '/one'; pages.push({input, destroy, visible});
             return {start: async () => {host.selected(path);}, openResource: async id => {path = id; host.selected(path);}, getActiveResourceId: () => path,
-                destroy, setVisible: visible, captureRecovery: () => {if (input.value) throw new Error('UNSAVED'); return null;}, restoreRecovery: vi.fn()};
+                destroy, setVisible: visible, captureRecovery: () => {if (input.value) throw new Error('UNSAVED'); return null;},
+                restoreRecovery: value => {if (typeof value === 'string') input.value = value;}};
         }});
     cleanup.push(() => workbench.destroy());
     return {workbench, sidebar, editor, registry, pages, selected};
@@ -40,6 +41,20 @@ it('reuses the canonical initial page when returning to the root route', async (
     const f = fixture('/'); await f.workbench.start(); await f.workbench.openResource('/');
     expect(f.pages).toHaveLength(1); expect(f.registry.items()[0]!.id).toBe('/one');
     expect(f.selected).toHaveBeenLastCalledWith('/one');
+});
+it('retains a background draft across consecutive recoveries without mounting its page', async () => {
+    const initial = fixture();
+    await initial.workbench.start(); await initial.workbench.openResource('/two'); await initial.workbench.openResource('/one');
+    const state = initial.workbench.captureRecovery() as {pages: Array<{id: string; state: unknown}>};
+    state.pages.find(page => page.id === '/two')!.state = 'Deferred draft';
+    const next = fixture();
+    await next.workbench.start(); next.workbench.restoreRecovery(state);
+    expect(next.pages).toHaveLength(1);
+    const last = fixture();
+    await last.workbench.start(); last.workbench.restoreRecovery(next.workbench.captureRecovery());
+    expect(last.pages).toHaveLength(1);
+    await last.workbench.openResource('/two');
+    expect(last.pages[1].input.value).toBe('Deferred draft');
 });
 it('adapts the real calendar while preserving the selected date in its window', async () => {
     const {manager} = await createVFS({rootBackend: new MemoryBackend()}); cleanup.push(() => manager.dispose());

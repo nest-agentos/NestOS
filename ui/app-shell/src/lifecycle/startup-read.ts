@@ -1,10 +1,13 @@
 import {DEFAULT_DECISION_SORT} from '@nestos/kanban/contracts';
 import type {StartupReadRequest} from '@nestos/app-contracts/services';
-import {APPLICATION_UI_DOCUMENTS, UI_LOCALE_DOCUMENT} from '../persistence/documents';
+import {APPLICATION_UI_DOCUMENTS, SETTINGS_UI_SCOPE, UI_LOCALE_DOCUMENT} from '../persistence/documents';
 import {MOBILE_NAVIGATION_QUERY} from '@nestos/ui-common';
+import {toolboxSettingsRoute} from '../toolbox/routes';
 
 export function initialReadRequest(route:{slug:string;resource?:string}):StartupReadRequest {
     const request:StartupReadRequest={documents:APPLICATION_UI_DOCUMENTS,eventBaseline:true};
+    if (route.slug === 'settings' && !toolboxSettingsRoute(route.resource))
+        request.documents = [...APPLICATION_UI_DOCUMENTS, `${SETTINGS_UI_SCOPE}.ui`, `${SETTINGS_UI_SCOPE}.workbench`];
     const parts=route.resource?.split('/')??[];
     if(route.slug!=='kanban'||parts[1]!=='board'||!parts[2]||!parts[3]||parts.length!==4)return request;
     try {

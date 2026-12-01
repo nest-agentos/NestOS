@@ -18,7 +18,8 @@
     "@nestos/common": "workspace:*",
     "@nestos/llm-session": "workspace:*",
     "@nestos/llm-flow": "workspace:*",
-    "@nestos/app-contracts": "workspace:*"
+    "@nestos/app-contracts": "workspace:*",
+    "@nestos/project-verification": "workspace:*"
   },
   "devDependencies": {
     "typescript": "^5.9.3",

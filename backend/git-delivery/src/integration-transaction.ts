@@ -10,7 +10,7 @@ import {dirtyIntegrationModules} from './integration-source-script';
 import {integrationScript} from './integration-transaction-script';
 import {parseCommitTrailers} from './commit-context';
 
-export interface GitConflictResolution {path:string;choice:string;mode:'100644'|'100755'|'delete';oid?:string}
+export interface GitConflictResolution {path:string;choice:string;mode:'100644'|'100755'|'delete'|'merge-module';oid?:string}
 type GitChoice='source'|'target'|'retain-target'|Pick<GitConflictResolution,'mode'|'oid'>;
 export interface GitIntegrationTransaction {
     operationId: string;
@@ -29,7 +29,7 @@ function operationRef(input: GitIntegrationTransaction): string {
 }
 
 export async function tryGitIntegration(process: GitProcess, input: GitIntegrationTransaction): Promise<'session' | 'applied'> {
-    const choices=integrationChoices(input.approval,input.resolutions);
+    const choices=integrationChoices(input.approval,input.resolutions,modulePaths(input.sources));
     if (!choices || !input.sources.length || input.sources.some(source => !source.sourceHead)) return 'session';
     if(input.sources.some(source=>dirtyIntegrationModules(source.repositories).length>0&&!source.sourceTree))return 'session';
     requireValue(objectId.test(input.previousTarget) && input.sources.every(source => objectId.test(source.sourceHead!)&&(!source.sourceTree||objectId.test(source.sourceTree))), 'OPERATION_GIT_IDENTITY_INVALID');
@@ -118,13 +118,15 @@ async function verifyIntegrationSteps(process: GitProcess, input: GitIntegration
     const output = await gitWorkspace(process, '/workspace', ['for-each-ref', '--format=%(refname) %(objectname)', ref + '/steps', ref + '/sources']);
     const refs = new Map(output.stdout.trim().split('\n').map(line => line.split(' ') as [string, string]));
     requireValue(refs.size === input.sources.length * 2, 'INTEGRATION_RECEIPT_INVALID');
+    const choices=integrationChoices(input.approval,input.resolutions,modulePaths(input.sources));
+    requireValue(choices,'INTEGRATION_RECEIPT_INVALID');
     let previousTarget = input.previousTarget;
     for (const [index, source] of input.sources.entries()) {
         const actualTarget = refs.get(ref + '/steps/' + index), captured = refs.get(ref + '/sources/' + index);
         requireValue(actualTarget && captured && objectId.test(actualTarget) && objectId.test(captured), 'INTEGRATION_RECEIPT_INVALID');
         if(actualTarget!==previousTarget&&(input.coordinationTaskId||source.taskId))await verifyTaskTrailers(process,actualTarget,source.taskId,input.coordinationTaskId);
         const repositories = await capturedRepositories(process,source,captured);
-        await verifyCapturedTree(process, source, captured, previousTarget, actualTarget,input.approval,input.resolutions,moduleMergeTrailers(source,input.coordinationTaskId));
+        await verifyCapturedTree(process, source, captured, previousTarget, actualTarget,choices,moduleMergeTrailers(source,input.coordinationTaskId));
         await verifyGitIntegration(process, {...input, previousTarget, actualTarget, reportedTarget: actualTarget, sources: [{...source, repositories}]});
         previousTarget = actualTarget;
     }
@@ -151,7 +153,7 @@ async function capturedRepositories(process:GitProcess,source:GitSource,captured
     }));
 }
 
-async function verifyCapturedTree(process: GitProcess, source: GitSource, captured: string, previous: string, target: string,approval?:GitApproval,resolutions?:GitConflictResolution[],trailers=''): Promise<void> {
+async function verifyCapturedTree(process: GitProcess, source: GitSource, captured: string, previous: string, target: string,choices:Record<string,GitChoice>,trailers=''): Promise<void> {
     const git = async (args: string[]) => (await gitWorkspace(process, '/workspace', args)).stdout.trim();
     if (source.repositories?.some(repo => repo.path === '.' && repo.dirty)) {
         requireValue(await git(['show', '-s', '--format=%P', captured]) === source.sourceHead, 'INTEGRATION_RECEIPT_INVALID');
@@ -161,27 +163,28 @@ async function verifyCapturedTree(process: GitProcess, source: GitSource, captur
     }
     const actual = await git(['rev-parse', target + '^{tree}']);
     if(captured===previous){requireValue(actual===await git(['rev-parse',previous+'^{tree}']),'INTEGRATION_RECEIPT_INVALID');return;}
-    const choices=integrationChoices(approval,resolutions);requireValue(choices,'INTEGRATION_RECEIPT_INVALID');
     const replay=await process.nativeShell.exec('sh',['-c',inspectApprovedMergeScript,'nestos-merge-proof',previous,captured,JSON.stringify(choices),JSON.stringify(dirtyIntegrationModules(source.repositories)),trailers],
         {cwd:'/workspace',timeoutMs:120000});
     requireValue(replay.code===0&&actual===replay.stdout.trim(),'INTEGRATION_RECEIPT_INVALID');
 }
 
 
-export function validateGitConflictResolutions(approval:GitApproval|undefined,value:unknown):GitConflictResolution[] {
+export function validateGitConflictResolutions(approval:GitApproval|undefined,value:unknown,sources:readonly GitSource[]=[]):GitConflictResolution[] {
     requireValue(Array.isArray(value)&&value.length<=100&&value.every(validResolution),'OPERATION_RESULT_INTEGRATION_PROPOSAL_INVALID');
-    requireValue(integrationChoices(approval,value)!==undefined,'OPERATION_RESULT_INTEGRATION_PROPOSAL_INVALID');
+    requireValue(integrationChoices(approval,value,modulePaths(sources))!==undefined,'OPERATION_RESULT_INTEGRATION_PROPOSAL_INVALID');
     return value.map(({path,choice,mode,oid})=>({path,choice,mode,...(oid?{oid}:{})}));
 }
 
 function validResolution(value:unknown):value is GitConflictResolution {
     const row=value as GitConflictResolution|undefined;
     return !!row&&typeof row.path==='string'&&row.path.length<=4096&&typeof row.choice==='string'
-        &&(row.mode==='delete'?row.oid===undefined:['100644','100755'].includes(row.mode)&&typeof row.oid==='string'&&objectId.test(row.oid))
+        &&(row.mode==='delete'||row.mode==='merge-module'?row.oid===undefined:['100644','100755'].includes(row.mode)&&typeof row.oid==='string'&&objectId.test(row.oid))
         &&row.path.split('/').every(part=>!!part&&part!=='.'&&part!=='..'&&part.toLowerCase()!=='.git'&&!/[\x00-\x1f\x7f]/.test(part));
 }
 
-function integrationChoices(approval?:GitApproval,resolutions?:GitConflictResolution[]):Record<string,GitChoice>|undefined {
+const modulePaths=(sources:readonly GitSource[])=>new Set(sources.flatMap(source=>dirtyIntegrationModules(source.repositories).map(([path])=>path)));
+
+function integrationChoices(approval:GitApproval|undefined,resolutions:GitConflictResolution[]|undefined,modules:ReadonlySet<string>):Record<string,GitChoice>|undefined {
     const choices=new Map<string,GitChoice>();
     const supplied=new Map((resolutions??[]).map(row=>[row.path,row]));
     if(supplied.size!==(resolutions?.length??0))return;
@@ -190,7 +193,7 @@ function integrationChoices(approval?:GitApproval,resolutions?:GitConflictResolu
         if(!choice||!conflict.options.some(option=>option.id===choice)||choices.has(conflict.path))return;
         if(choice==='source'||choice==='target'||choice==='retain-target'){choices.set(conflict.path,choice);continue;}
         const proposal=supplied.get(conflict.path);
-        if(!proposal||proposal.choice!==choice)return;
+        if(!proposal||proposal.choice!==choice||(proposal.mode==='merge-module')!==modules.has(conflict.path))return;
         supplied.delete(conflict.path);
         choices.set(conflict.path,{mode:proposal.mode,...(proposal.oid?{oid:proposal.oid}:{})});
     }

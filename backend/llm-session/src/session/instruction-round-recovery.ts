@@ -1,4 +1,4 @@
-import {taskStat,type Kernel} from '@nestos/durable-kernel';
+import {taskStat,type Kernel,type TaskRecord} from '@nestos/durable-kernel';
 import type {PersistedRound} from '../persistence/round-types';
 import {RoundLog} from '../persistence/round-log';
 import type {ISessionRepository} from '../persistence/types';
@@ -13,9 +13,14 @@ export async function recoverInstructionRound(kernel:Pick<Kernel,'task'|'inspect
     const snapshot=await(await kernel.inspectSession(round.sessionId)).snapshot();
     if(!taskStat(task).settled||snapshot.tasks.some(row=>row.rootTaskId===task.rootTaskId&&!taskStat(row).settled))return 'running';
     if(!task.exit)return 'uncertain';
+    const status=await persistTerminalRound(repository,round,task);
+    host.logger.info('Queued history recovered',{operation:'session.history.recover',operationId:round.id,sessionId:round.sessionId,stage:'terminal-task',result:'success',taskId:task.id,outcome:status,durationMs:Date.now()-started});
+    return status==='completed'?'completed':'failed';
+}
+
+export async function persistTerminalRound(repository:ISessionRepository,round:PersistedRound,task:TaskRecord):Promise<NonNullable<PersistedRound['status']>> {
     const result=terminalTaskRoundResult(task),log=new RoundLog(repository,round.sessionId);
-    if(result.status==='completed')await log.setAssistantInRound(round.id,{assistantMessages:result.output,result:{...round.result,...result.result,assistantBlocks:result.result?.assistantBlocks??round.result?.assistantBlocks??[],toolResults:round.result?.toolResults??result.result?.toolResults??[]}});
+    if(result.status==='completed'&&!RoundLog.hasEffectiveAssistant(round))await log.setAssistantInRound(round.id,{assistantMessages:result.output,result:{...round.result,...result.result,assistantBlocks:result.result?.assistantBlocks??round.result?.assistantBlocks??[],toolResults:round.result?.toolResults??result.result?.toolResults??[]}});
     else await log.setConversationStatus(round.id,result.status!,result.error,round.result);
-    host.logger.info('Queued history recovered',{operation:'session.history.recover',operationId:round.id,sessionId:round.sessionId,stage:'terminal-task',result:'success',taskId:task.id,outcome:result.status,durationMs:Date.now()-started});
-    return result.status==='completed'?'completed':'failed';
+    return result.status!;
 }

@@ -11,6 +11,7 @@ import {attachSmartCopyPasteKeys, bindContextCopyPaste, bindTmuxTouchScroll, rea
 export interface TerminalSession {
     readonly tmux?: TmuxPort;
     readonly inputHistory?: InputHistory;
+    onOutput?(listener: (cursor: number, ended: boolean) => void): Promise<() => void>;
     readOutput(cursor: number): Promise<{output:string;cursor:number;truncated:boolean;exited:boolean;exitCode:number|null}>;
     sendInput(data:string): Promise<void>;
     resizeTerminal(cols:number, rows:number): Promise<void>;
@@ -69,6 +70,10 @@ export class TerminalWidget {
     private closing?: Promise<void>;
     private visible = true;
     private reading?: TerminalSession;
+    private outputWatch?: {stop?: () => void};
+    private outputWatchFailed?: TerminalSession;
+    private outputHint?: {cursor: number; ended: boolean};
+    private firstOutput?: {operationId?: string; started: number};
     private tmuxTabs?: TmuxTabs;
     private tmuxHistory?: TmuxHistory;
     private input?: TerminalInput;
@@ -373,10 +378,49 @@ export class TerminalWidget {
     private readonly updateVisibility = (): void => {
         const visible = this.isVisible();
         this.tmuxTabs?.setVisible(visible && this.active);
-        clearTimeout(this.timer);
-        if (visible) { this.resize(); void this.poll(); }
-        else {this.copyOutput?.hide(); this.panel?.hide(); void this.tmuxHistory?.clearPending();}
+        if (visible) { this.resize(); this.watchOutput(); }
+        else {this.stopOutputWatch(); this.copyOutput?.hide(); this.panel?.hide(); void this.tmuxHistory?.clearPending();}
     };
+    private watchOutput(): void {
+        const session = this.session;
+        if (!this.active || !session || this.outputWatch) return;
+        if (!session.onOutput || this.outputWatchFailed === session) {
+            if (!this.timer) void this.poll();
+            return;
+        }
+        const watch: {stop?: () => void} = {};
+        this.outputWatch = watch;
+        const started = performance.now(), operationId = this.newId?.();
+        void session.onOutput((cursor, ended) => {
+            if (this.outputWatch === watch && watch.stop) this.wakeOutput({cursor, ended});
+        }).then(stop => {
+            if (this.outputWatch !== watch) { stop(); return; }
+            watch.stop = stop;
+            this.wakeOutput();
+        }).catch(() => {
+            if (this.outputWatch !== watch) return;
+            this.outputWatch = undefined;
+            this.outputWatchFailed = session;
+            console.warn('terminal.output.watch', {operationId, stage: 'subscribe', result: 'failure',
+                code: 'TERMINAL_OUTPUT_SUBSCRIPTION_FAILED', durationMs: Math.round(performance.now() - started)});
+            this.wakeOutput();
+        });
+    }
+    private stopOutputWatch(): void {
+        const watch = this.outputWatch;
+        this.outputWatch = undefined;
+        this.outputHint = undefined;
+        clearTimeout(this.timer);
+        this.timer = undefined;
+        watch?.stop?.();
+    }
+    private wakeOutput(hint = {cursor: this.cursor, ended: true}): void {
+        if (hint.cursor <= this.cursor && !hint.ended) return;
+        this.outputHint = hint;
+        clearTimeout(this.timer);
+        this.timer = undefined;
+        void this.poll();
+    }
     private isVisible(): boolean {
         return this.visible && !document.hidden && !this.closed && !this.container.closest('[hidden]');
     }
@@ -449,12 +493,16 @@ export class TerminalWidget {
             await this.closeSession();
             stage = 'load';
             const [{Terminal}, {FitAddon}] = await Promise.all([import('@xterm/xterm'), import('@xterm/addon-fit')]);
+            const loaded = performance.now();
             if (this.closed) return;
             stage = 'connect';
             const session = await this.service.openTerminal();
+            const connected = performance.now();
             if (this.closed) { await session.dispose(); return; }
+            this.firstOutput = {operationId, started};
             stage = 'mount'; this.mountSession(session, Terminal, FitAddon);
-            console.debug(operation, {operationId, stage, result: 'success', durationMs: Math.round(performance.now() - started)});
+            console.debug(operation, {operationId, stage, result: 'success', durationMs: Math.round(performance.now() - started),
+                loadAndReleaseMs: Math.round(loaded - started), connectMs: Math.round(connected - loaded)});
         } catch (error) {
             const code = (error as {code?: unknown})?.code;
             console.warn(operation, {operationId, stage, result: 'failure', durationMs: Math.round(performance.now() - started),
@@ -570,6 +618,7 @@ export class TerminalWidget {
         const session = this.session;
         if (!this.active || !session || this.reading === session || !this.isVisible()) return;
         this.reading = session;
+        this.outputHint = undefined;
         try {
             const page = await session.readOutput(this.cursor);
             if (this.session !== session || !this.active || this.closed) return;
@@ -580,13 +629,27 @@ export class TerminalWidget {
             }
             if (page.output && this.terminal) await new Promise<void>(resolve => this.terminal!.write(page.output, resolve));
             if (this.session !== session || !this.active || this.closed) return;
+            if (page.output) this.reportFirstOutput();
             if (page.exited) {
+                this.stopOutputWatch();
                 this.active = false; this.tmuxTabs?.setVisible(false); this.buttons(false);
                 this.status(`${this.translate('terminal.exited')}: ${page.exitCode ?? '—'}`, 'closed'); return;
             }
-            if (this.isVisible()) this.timer = setTimeout(() => void this.poll(), page.output.length >= 32768 ? 0 : 150);
+            if (this.isVisible()) this.scheduleOutputRead(page.output.length);
         } catch (error) { if (this.session === session && this.active && !this.closed) this.fail(error); }
         finally { if (this.reading === session) this.reading = undefined; }
+    }
+    private scheduleOutputRead(length: number): void {
+        const hint = this.outputHint;
+        const hasMore = length >= 32768 || !!hint && (hint.cursor > this.cursor || hint.ended);
+        const delay = hasMore ? 0 : this.outputWatch?.stop ? 2000 : 150;
+        this.timer = setTimeout(() => { this.timer = undefined; void this.poll(); }, delay);
+    }
+    private reportFirstOutput(): void {
+        if (!this.firstOutput) return;
+        const {operationId, started} = this.firstOutput;
+        this.firstOutput = undefined;
+        console.debug('terminal.output.first', {operationId, stage: 'render', result: 'success', durationMs: Math.round(performance.now() - started)});
     }
     private async runSavedCommand(command: string): Promise<void> {
         const session = this.session, operationId = this.newId?.(), started = performance.now();
@@ -607,6 +670,7 @@ export class TerminalWidget {
     private fail(error: unknown): void {
         if (this.closed) return;
         this.active = false; this.buttons(false);
+        this.stopOutputWatch();
         this.tmuxTabs?.setVisible(false);
         this.status(`${this.translate('terminal.failed')}: ${error instanceof Error ? error.message : String(error)}`, 'error');
     }
@@ -654,7 +718,8 @@ export class TerminalWidget {
         return this.closing ??= this.releaseSession().finally(() => { this.closing = undefined; });
     }
     private async releaseSession(): Promise<void> {
-        this.active = false; clearTimeout(this.timer); clearTimeout(this.inputTimer);
+        this.active = false; this.stopOutputWatch(); clearTimeout(this.inputTimer);
+        this.firstOutput = undefined; this.outputWatchFailed = undefined;
         this.copyOutput?.hide();
         this.tmuxHistory?.destroy(); this.tmuxHistory = undefined;
         this.tmuxTabs?.setVisible(false); this.tmuxTabs = undefined;

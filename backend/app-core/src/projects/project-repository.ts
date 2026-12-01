@@ -91,10 +91,10 @@ export class ProjectRepository {
             throw error;
         }
     }
-    async candidateId(name: string, requested?: string): Promise<string> {
+    async candidateId(name: string, requested?: string, serverId?: string): Promise<string> {
         const path = await this.identityRegistry(), used = (await this.list()).map(project => project.id);
         for await (const key of seqKeys(this.root.meta.seq!,path)) used.push(key);
-        return allocateProjectId(name, used, requested);
+        return allocateProjectId(name, used, requested, serverId);
     }
     private async identityRegistry(): Promise<string> {
         const path = '/etc/project-identities.seq';

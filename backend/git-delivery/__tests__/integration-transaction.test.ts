@@ -331,9 +331,15 @@ it.each(['aligned','diverged','conflicted'])('publishes a frozen module snapshot
         await writeFile(proposed,history+'\n');
         const oid=await f.git('-C',sourceModule,'hash-object','-w','--no-filters',proposed);
         await expect(f.git('-C',targetModule,'cat-file','-e',oid)).rejects.toThrow();
-        input.approval={selections:{history:'combined'},plan:{conflicts:[{id:'history',path,options:[{id:'combined'}]}]}};
-        const recorded=[{path,choice:'combined',mode:'100644' as const,oid}];
-        await expect(tryGitIntegration(f.process,{...input,resolutions:[{...recorded[0],oid:'b'.repeat(40)}]}))
+        input.approval={selections:{history:'combined',module:'combined'},plan:{conflicts:[
+            {id:'history',path,options:[{id:'combined'}]},{id:'module',path:'module',options:[{id:'combined'}]}]}};
+        const moduleResolution={path:'module',choice:'combined',mode:'merge-module' as const};
+        const recorded=[{path,choice:'combined',mode:'100644' as const,oid},moduleResolution];
+        expect(()=>validateGitConflictResolutions(input.approval,recorded)).toThrow('OPERATION_RESULT_INTEGRATION_PROPOSAL_INVALID');
+        expect(()=>validateGitConflictResolutions(input.approval,[recorded[0],{...moduleResolution,oid}],input.sources))
+            .toThrow('OPERATION_RESULT_INTEGRATION_PROPOSAL_INVALID');
+        expect(validateGitConflictResolutions(input.approval,recorded,input.sources)).toEqual(recorded);
+        await expect(tryGitIntegration(f.process,{...input,resolutions:[{...recorded[0],oid:'b'.repeat(40)},moduleResolution]}))
             .rejects.toMatchObject({code:'INTEGRATION_APPROVED_BLOB_MISSING',executionOutcome:'not-started'});
         input.resolutions=recorded;
     }

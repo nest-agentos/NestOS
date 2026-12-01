@@ -622,6 +622,35 @@ it('isolates SSH connections and exposes host terminals only to the authenticate
     await own.deleteConnection(saved.id);
 });
 
+it('wakes the authenticated terminal view over SSE and reads output by cursor', async () => {
+    const http: string[] = [];
+    const fetcher: typeof fetch = (url, init) => {
+        http.push(new URL(url instanceof Request ? url.url : url).pathname);
+        return admin.fetcher(url, init);
+    };
+    const app = await view(fetcher, 'terminal-output-wakeup');
+    const terminal = await app.backend.serverTerminals!.openTerminal();
+    try {
+        const wake = vi.fn(), stop = await terminal.onOutput!(wake);
+        const initial = await terminal.readOutput(0);
+        await vi.waitFor(async () => {
+            if (initial.output) return;
+            expect((await terminal.readOutput(initial.cursor)).output.length).toBeGreaterThan(0);
+        });
+        const baseline = await terminal.readOutput(initial.cursor);
+        wake.mockClear();
+        const requests = http.length, started = performance.now();
+        await terminal.sendInput("printf 'OUTPUT_%s\\n' WAKEUP_MARKER\r");
+        await vi.waitFor(() => expect(wake).toHaveBeenCalled(), {interval: 5, timeout: 3000});
+        const page = await terminal.readOutput(baseline.cursor);
+        expect(page.output).toMatch(/[\r\n]OUTPUT_WAKEUP_MARKER\r?\n/);
+        expect(wake).toHaveBeenLastCalledWith(expect.any(Number), false);
+        expect(http.length - requests).toBe(2);
+        console.info('Terminal mTLS input to output', {durationMs: Math.round(performance.now() - started), logicalCalls: 2, httpRequests: 2});
+        stop();
+    } finally { await terminal.dispose(); }
+});
+
 it.skipIf(process.env.NESTOS_TEST_SSH_TMUX !== '1')('resumes real tmux over SSH after close and disconnection for two mTLS users', async () => {
     const {SshTmuxFixture, makeKey} = await import('./ssh-tmux-fixture');
     const fixture = new SshTmuxFixture(path.join(temp, 'tmux'));

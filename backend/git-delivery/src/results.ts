@@ -1,3 +1,4 @@
+import {sha256HexSync} from '@nestos/common';
 import type {GitOperationReceiptScope, MergePlan} from './contracts';
 import {requireValue} from './errors';
 
@@ -32,4 +33,15 @@ export function validateMergePlan(value: unknown, job: GitOperationReceiptScope)
         if(conflict.resolution!==undefined)requireValue(conflict.resolution&&options.has(conflict.resolution.choice)
             &&typeof conflict.resolution.evidence==='string'&&conflict.resolution.evidence.trim().length>0&&conflict.resolution.evidence.length<=4000,'MERGE_PLAN_CONFLICT_INVALID');
     }
+}
+
+/** Keep Git paths separate from opaque conflict IDs in the operation protocol. */
+export function normalizeGitConflictIds(value:unknown):unknown {
+    const plan=value as MergePlan|undefined;
+    if(!Array.isArray(plan?.conflicts)||plan.conflicts.length>100)return value;
+    const conflicts=plan.conflicts.map(conflict=>{
+        if(typeof conflict?.path!=='string'||conflict.path.length>4096||conflict.id!==conflict.path||!conflict.path.includes('/'))return conflict;
+        return {...conflict,id:'path-'+sha256HexSync(conflict.path)};
+    });
+    return {...plan,conflicts};
 }

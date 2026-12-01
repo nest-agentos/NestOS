@@ -10,20 +10,24 @@ afterEach(async () => {
     for (const release of releases.splice(0).reverse()) await release();
     document.body.replaceChildren(); sessionStorage.clear(); vi.unstubAllGlobals(); vi.restoreAllMocks();
 });
-async function connection() {
+async function connection(resumable = false) {
     vi.spyOn(console, 'error').mockImplementation(() => {}); history.replaceState({}, '', '/#/start');
     const server = new RpcPeer('server', async () => ({})); releases.push(() => server.close());
     const bootstrap = await server.bootstrap({backend: {reportClientDiagnostic: async () => {}}, services: {projects: {}}, commands: {execute: async () => {}, list: () => []}});
     let controller!: ReadableStreamDefaultController<Uint8Array>, expired = false;
-    vi.stubGlobal('fetch', async (_url: unknown, init?: RequestInit) => {
+    const fetcher = vi.fn(async (_url: unknown, init?: RequestInit) => {
         if (String(_url) === '/api/identity') return Response.json({userId: 'admin'});
-        if (!init?.method) return new Response(new ReadableStream<Uint8Array>({start(value) {controller = value;}}));
+        if (!init?.method) return new Response(new ReadableStream<Uint8Array>({start(value) {controller = value;}}),
+            {headers: resumable ? {'X-NestOS-View-Resume': '1'} : undefined});
         if (expired) return Response.json({error: {message: 'Expired'}}, {status: 400, headers: {'X-NestOS-View-Expired': '1'}});
         return Response.json(bootstrap);
     });
+    vi.stubGlobal('fetch', fetcher);
     const client = connectApplication(); releases.push(() => client.close()); const root = await client.ready;
     return {client, root: (root as unknown as {commands: {execute(name: string): Promise<void>}}).commands,
-        corrupt: () => controller.enqueue(new TextEncoder().encode('data: invalid\n\n')), expire: () => {expired = true;}};
+        corrupt: () => controller.enqueue(new TextEncoder().encode('data: invalid\n\n')), expire: () => {expired = true;},
+        disconnect: () => controller.close(),
+        resumes: () => fetcher.mock.calls.filter(([url]) => String(url).includes('&after='))};
 }
 
 it.each([
@@ -66,11 +70,27 @@ it('replays a fatal update error that occurred before the status UI mounted and 
 
 it('replays expiration to a late UI subscriber and checks readiness without repeating the failed operation', async () => {
     const f = await connection(); f.expire();
-    await expect(f.root.execute('write')).rejects.toMatchObject({code: 'ECAPABILITY'});
+    await expect(f.root.execute('write')).rejects.toMatchObject({code: 'ECAPABILITY', viewReason: 'VIEW_EXPIRED',
+        message: t('httpApp.viewRecovering')});
     const fetcher = vi.fn(async () => Response.json({ready: true})), reload = vi.fn();
     releases.push(installHttpStatus({connection: f.client, fetcher, reload}));
     await vi.waitFor(() => expect(document.querySelector('.http-status')?.textContent).toContain(t('httpApp.viewExpiredReady')));
     expect(fetcher).toHaveBeenCalledOnce(); expect(reload).not.toHaveBeenCalled();
+});
+
+it('parks an interrupted stream while hidden and resumes from its cursor when visible', async () => {
+    let hidden = false;
+    vi.spyOn(document, 'hidden', 'get').mockImplementation(() => hidden);
+    const f = await connection(true), states: string[] = [];
+    releases.push(f.client.subscribeStatus(state => states.push(state)));
+    hidden = true; f.disconnect();
+    await vi.waitFor(() => expect(states.at(-1)).toBe('reconnecting'));
+    window.dispatchEvent(new Event('online'));
+    await new Promise(resolve => setTimeout(resolve, 30));
+    expect(f.resumes()).toHaveLength(0);
+    hidden = false; document.dispatchEvent(new Event('visibilitychange'));
+    await vi.waitFor(() => expect(f.resumes()).toHaveLength(1));
+    expect(f.resumes()[0][0]).toContain('&after=0');
 });
 
 it('pins the authenticated user and refuses to rebuild an old page for a different certificate user', async () => {

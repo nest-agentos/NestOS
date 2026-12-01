@@ -7,6 +7,7 @@
 @import './_system-fs.css';
 @import './_appearance.css';
 @import '@nestos/terminal-ui/style.css';
+@import '@nestos/usermanagement-ui/style.css';
 
 @import './_cells.css';
 

@@ -59,7 +59,8 @@
     "@nestos/app-contracts": "workspace:*",
     "@nestos/ui-common": "workspace:*",
     "@nestos/llm-ui": "workspace:*",
-    "@nestos/terminal-ui": "workspace:*"
+    "@nestos/terminal-ui": "workspace:*",
+    "@nestos/usermanagement-ui": "workspace:*"
   },
   "repository": {
     "type": "git",

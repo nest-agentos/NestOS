@@ -3,6 +3,7 @@ import type {ClientChannel} from 'ssh2';
 import {FSError} from '@nestos/vfs-core';
 import type {ServerTerminal, TerminalInputHistory, TmuxWindows} from '@nestos/app-contracts/services';
 import {SshError} from './ssh-errors';
+import {TerminalOutputNotifier} from './output-notifier';
 
 type Category = ConstructorParameters<typeof SshError>[0];
 type LogExit = (operation: string, durationMs: number, code?: Category) => void;
@@ -16,6 +17,7 @@ export class SshTerminal implements ServerTerminal {
     private disposed = false;
     private exitCode: number | null = null;
     private failure?: Category;
+    private readonly output = new TerminalOutputNotifier(this.id);
 
     constructor(private readonly channel: ClientChannel, private readonly disconnect: () => void,
         private readonly release: () => void, private readonly log: LogExit,
@@ -30,6 +32,7 @@ export class SshTerminal implements ServerTerminal {
             this.exitCode = code ?? null;
             if (!this.disposed && (typeof code !== 'number' || (tmux && code !== 0)))
                 this.failure ??= tmux && code === 41 ? 'SSH_NO_TMUX' : tmux && code === 43 ? 'SSH_TARGET_GONE' : 'SSH_DISCONNECTED';
+            this.output.changed(this.offset + this.buffer.length, true);
             this.disconnect();
             this.log('exit', Date.now() - started, this.failure);
         });
@@ -37,8 +40,14 @@ export class SshTerminal implements ServerTerminal {
 
     private append(data: string): void {
         this.buffer += data;
+        this.output.changed(this.offset + this.buffer.length);
         const discard = Math.max(0, this.buffer.length - BUFFER_LIMIT);
         if (discard) { this.buffer = this.buffer.slice(discard); this.offset += discard; }
+    }
+    async onOutput(listener: (cursor: number, ended: boolean) => void): Promise<() => void> {
+        this.authorize?.();
+        if (this.disposed) throw new SshError('SSH_DISCONNECTED');
+        return this.output.subscribe(listener);
     }
 
     async readOutput(cursor: number) {
@@ -78,6 +87,7 @@ export class SshTerminal implements ServerTerminal {
         if (this.disposed) return;
         const started = Date.now();
         this.disposed = true;
+        this.output.clear();
         this.disconnect();
         this.release();
         this.log('close', Date.now() - started);

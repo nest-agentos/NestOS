@@ -29,6 +29,14 @@ it('retains flow preloading and skips chat on the workspace landing page', () =>
     expect(initialView('#/flows').editor).toBe('flows');
     expect(initialView('#/workbench').editor).toBeUndefined();
 });
+it('prepares settings presentation only for routes that stay in settings', () => {
+    const documents = (route: string) => initialView(route).initialRead?.documents;
+    expect(documents('#/settings/personal-models')).toEqual([
+        'theme', 'locale', 'nestos_assistant_menu_v1', 'settings-workspace.ui', 'settings-workspace.workbench',
+    ]);
+    expect(documents('#/settings/providers')).not.toContain('settings-workspace.ui');
+    expect(documents('#/flows')).not.toContain('settings-workspace.workbench');
+});
 it('declares only route-required startup reads and includes decision query conditions',()=>{
  const decision=initialView('#/kanban/'+encodeURIComponent('/board/development/@decision'));
  expect(decision.initialRead).toEqual(expect.objectContaining({documents:['theme','locale','nestos_assistant_menu_v1'],eventBaseline:true,decision:{boardId:'development',query:expect.objectContaining({sort:'priority',sections:['page','catalog','projects'],attentionOnly:false,archived:false})}}));

@@ -64,6 +64,8 @@ def resolve_entries(repo, tree, entries, selected, allowed_modules, index):
         elif choice is None:
             sys.exit(5)
         elif isinstance(choice, dict):
+            if choice['mode'] == 'merge-module':
+                sys.exit(5)
             if choice['mode'] == 'delete':
                 continue
             oid = choice['oid'].encode('ascii')

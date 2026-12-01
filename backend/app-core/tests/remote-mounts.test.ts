@@ -480,6 +480,7 @@ it('binds a server-managed writable subdirectory while keeping workbench Session
         const remote=runtime.projects.remoteMounts!;
         const connection=await remote.saveConnection({name:'Server',endpoint:'https://files.test',username:'user'},'secret');
         const project=await runtime.projects.createRemote('Notes',null,connection,'/docs/group/new','rw',{createDirectory:true});
+        expect(project.project.id).toBe('node-notes');
         expect(register).toHaveBeenCalledWith(expect.objectContaining({name:'Notes',path:'group/new',createDirectory:true,access:'rw'}),expect.anything());
         expect(remote.list(project.project.id)[0]).toMatchObject({serverProjectId:'server-project',serverProjectRevision:1,access:'rw'});
         const id=await runtime.sessionRepository.createSession('Writer',await runtime.projects.sessionFolder(project));

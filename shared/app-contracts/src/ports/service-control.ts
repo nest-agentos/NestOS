@@ -22,7 +22,7 @@ export interface RuntimeVerificationRequest {
     operationId: string; serviceId: string; version: string; sourceCommit: string;
     project: RuntimeServiceProject;
     suiteRevision?: string;
-    checks: Array<{id: string; instructions: string}>;
+    checks: Array<{id: string; instructions: string; caseIds?: string[]}>;
 }
 export interface RuntimeVerificationResult {
     id: string; outcome: 'passed' | 'failed' | 'retry' | 'manual'; evidence: string;
@@ -32,7 +32,8 @@ export interface RuntimeVerificationResult {
 }
 export interface RuntimeVerificationSuite {
     revision?: string;
-    cases: Array<{id:string;kind:'baseline'|'decision'|'manual'}>;
+    /** The legacy decision kind is equivalent to check. */
+    cases: Array<{id:string;kind:'baseline'|'check'|'decision'|'manual'}>;
     /** Optional administrator bindings from frozen check fingerprint to case IDs. */
     bindings?: Record<string,string[]>;
 }

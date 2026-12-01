@@ -101,6 +101,16 @@ it('checks another project when the first project is waiting for a deployment',a
     expect(page.batches[0]).toMatchObject({projectId:'other',items:[{title:'deployed',outcome:'passed'}]});
 });
 
+it('logs the manual trigger even when the running release cannot be verified',async()=>{
+    const f=await fixture(),diagnostic=vi.spyOn(f.journal,'diagnostic');
+    await f.batch.register(work('one'));
+    f.target.mockResolvedValue(undefined);
+    await f.batch.capabilities.runBatchVerification('board','manual-uncovered');await f.batch.scan();
+    expect(diagnostic).toHaveBeenCalledWith(expect.objectContaining({operationId:'manual-uncovered',boardId:'board',
+        stage:'batch.manual.selection',result:'failure',code:'BATCH_VERIFICATION_NO_ELIGIBLE_TARGET',count:1}));
+    expect(f.verify).not.toHaveBeenCalled();
+});
+
 it('deduplicates a shared check, preserves per-decision evidence and waits for a covered release',async()=>{
     const f=await fixture();
     await f.batch.register(work('one'));await f.batch.register(work('two'));
@@ -195,23 +205,30 @@ it('recovers a batch interrupted by shutdown with the same operation identity',a
     expect(f.execute).toHaveBeenCalledOnce();
 });
 
-it('caps confirmed repairs at five, retains their finding across merges and escalates only the original issue',async()=>{
+it.each([false,true])('caps confirmed repairs at five across merges (changing findings: %s)',async(changingFindings)=>{
     const f=await fixture();
     await f.batch.capabilities.configureBatchVerification('board','enable-repair',true);
-    f.verify.mockImplementation(async input=>input.checks.map(row=>({id:row.id,outcome:'failed',evidence:'reproduced',finding:'same-regression'})));
+    let finding='same-regression';
+    f.verify.mockImplementation(async input=>input.checks.map(row=>({id:row.id,outcome:'failed',evidence:'reproduced',finding})));
     for(let attempt=0;attempt<=5;attempt++){
+        if(changingFindings)finding='finding-'+attempt;
         await f.batch.register(work('one',attempt+1));await f.batch.scan();
         const entry=(await f.batch.capabilities.batchVerification('board')).entries[0];
-        expect(entry.repairAttempts).toBe(attempt);
-        if(attempt===5){expect(entry.state).toBe('manual');break;}
+        const prior=changingFindings?0:attempt;
+        expect(entry.repairAttempts).toBe(prior);
+        if(attempt===5){expect(entry).toMatchObject({state:'manual',code:'BATCH_VERIFICATION_REPAIR_LIMIT'});break;}
         const input={id:entry.id,batchId:entry.batchId!,boardId:'board',taskBoardId:'board',recordId:'one',itemId:'task-one',projectId:'repo',proposalId:'proposal-'+attempt};
         await expect(authorizeBatchRepair(f.journal,{...input,batchId:'old-batch'})).rejects.toMatchObject({code:'BATCH_VERIFICATION_REPAIR_UNAVAILABLE'});
         await authorizeBatchRepair(f.journal,input);await settleBatchRepair(f.journal,entry.id,input.proposalId);
         await authorizeBatchRepair(f.journal,input);await settleBatchRepair(f.journal,entry.id,input.proposalId);
-        expect((await f.batch.capabilities.batchVerification('board')).entries[0].repairAttempts).toBe(attempt+1);
+        expect((await f.batch.capabilities.batchVerification('board')).entries[0].repairAttempts).toBe(prior+1);
     }
     await f.batch.scan();
     expect(f.signal).toHaveBeenCalledTimes(5);
-    expect(new Set(f.escalate.mock.calls.map(args=>JSON.stringify(args))).size).toBe(1);
+    expect(f.escalate).toHaveBeenCalledOnce();
     expect((await f.batch.projectRecords('board',records('one'))).items[0].progress?.state).toBe('needs-action');
+    await f.batch.capabilities.runBatchVerification('board','manual-after-limit');await f.batch.scan();
+    expect(f.verify).toHaveBeenCalledTimes(7);
+    expect(f.signal).toHaveBeenCalledTimes(5);
+    expect(f.escalate).toHaveBeenCalledOnce();
 });

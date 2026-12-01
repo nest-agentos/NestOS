@@ -29,7 +29,7 @@ export class HttpViewClient {
             this.showDisconnected(error, 'updates-read');
             console.warn('[View] Prepared update read retry', {...safeFailure(error), ...retry,
                 operation: 'view.update', stage: 'transport.retry', result: 'retrying', clientId: this.clientId});
-        });
+        }, () => this.canReconnect());
     private listening?: Promise<void>;
     private streamAbort = new AbortController();
     private lastEventId = 0;
@@ -52,7 +52,8 @@ export class HttpViewClient {
     private readonly queries: QueryBatcher;
     private readonly bindings: QueryBatcher;
     constructor(private readonly clientId: string, private readonly url = '/api/application', private readonly fetcher = globalThis.fetch.bind(globalThis), private readonly onDisconnected?: (error: unknown) => void,
-        private readonly onUpdateError?: (error: unknown) => void, private readonly onReconnected?: () => void, private readonly onDiagnostic?: (error: unknown) => void) {
+        private readonly onUpdateError?: (error: unknown) => void, private readonly onReconnected?: () => void, private readonly onDiagnostic?: (error: unknown) => void,
+        private readonly canReconnect: () => boolean = () => true) {
         this.queries = this.batcher('queries'); this.bindings = this.batcher('bindings');
         this.peer = new RpcPeer('client', call => this.peer.remoteQuery(call) ? this.queries.query(call)
             : this.peer.remoteBinding(call) ? this.bindings.query(call) : this.post({ kind: 'call', call }),
@@ -180,10 +181,11 @@ export class HttpViewClient {
         const headers = new Headers(init.headers);headers.set('X-NestOS-RPC-Attempt','1');
         try {return await this.request(this.url,{...init,headers});}
         catch(error){
-            if(body.kind!=='queries'||!this.streamConnected||this.abort.signal.aborted||(error as {code?:string})?.code!=='HTTP_CONNECTION_LOST')throw error;
+            if(body.kind!=='queries'||!this.streamConnected||!this.canReconnect()||this.abort.signal.aborted||(error as {code?:string})?.code!=='HTTP_CONNECTION_LOST')throw error;
             console.warn('[View] Read batch retry',{...safeFailure(error),operation:'http.query',stage:'transport.retry',result:'retrying',attempt:2});
             // Yield once so a failed keep-alive connection can be replaced without replaying a mutation.
             await new Promise<void>(resolve=>setTimeout(resolve,100));this.abort.signal.throwIfAborted();
+            if (!this.canReconnect()) throw error;
             headers.set('X-NestOS-RPC-Attempt','2');
             return this.request(this.url,{...init,headers});
         }
@@ -248,8 +250,10 @@ export class HttpViewClient {
     }
     private async reconnect(): Promise<Response | undefined> {
         while (!this.abort.signal.aborted && !this.updateFailed && !this.closing) {
-            if (this.reconnectDelay) await this.pause(this.reconnectDelay);
+            if (!this.canReconnect()) await this.pause();
+            else if (this.reconnectDelay) await this.pause(this.reconnectDelay);
             if (this.abort.signal.aborted || this.updateFailed || this.closing) return;
+            if (!this.canReconnect()) continue;
             this.reconnectDelay = this.reconnectDelay ? Math.min(this.reconnectDelay * 2, 15000) : 1000;
             try { return await this.subscribe(true); } catch {
                 if (this.abort.signal.aborted) return;
@@ -257,15 +261,15 @@ export class HttpViewClient {
         }
     }
     retryConnection(): void {
-        if (this.abort.signal.aborted || this.closing || this.updateFailed) return;
+        if (this.abort.signal.aborted || this.closing || this.updateFailed || !this.canReconnect()) return;
         this.preparedUpdates.retry();
         if (this.wake) {this.wake(); return;}
         if (this.streamConnected && Date.now() - this.lastStreamActivity >= 30000) this.streamAbort.abort();
     }
-    private pause(delay: number): Promise<void> {
+    private pause(delay?: number): Promise<void> {
         return new Promise(resolve => {
             const done = () => { clearTimeout(timer); this.abort.signal.removeEventListener('abort', done); this.wake = undefined; resolve(); };
-            const timer = setTimeout(done, delay); this.wake = done;
+            const timer = delay === undefined ? undefined : setTimeout(done, delay); this.wake = done;
             this.abort.signal.addEventListener('abort', done, { once: true });
         });
     }

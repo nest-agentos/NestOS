@@ -32,5 +32,6 @@ export function combineGitSnapshots(sources:Array<{identity:readonly string[];sn
     requireValue(sources.length>0,'OPERATION_SOURCES_NOT_READY');const first=sources[0].snapshot,target=first.targetVersion;
     requireValue(sources.every(source=>source.snapshot.targetVersion===target),'OPERATION_TARGET_CHANGED');
     const sourceVersion=sha256HexSync(JSON.stringify(sources.map(source=>[...source.identity,source.snapshot.sourceVersion])));
-    return {sourceVersion,targetVersion:target,version:sha256HexSync(JSON.stringify([sourceVersion,target,first.context.targetBranch,first.context.targetWorktree])),context:first.context};
+    // The publication transaction checks concurrent worktree and index changes under its target lock.
+    return {sourceVersion,targetVersion:target,version:sha256HexSync(JSON.stringify([sourceVersion,target,first.context.targetBranch])),context:first.context};
 }

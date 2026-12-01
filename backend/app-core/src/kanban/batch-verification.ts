@@ -7,7 +7,7 @@ import {ensureProjectTask,groupProjectVerification,projectVerificationChecked,pr
 
 export interface BatchVerificationWork extends KanbanBatchVerificationEntry {
     instructions:string; serviceId?:string; project?:RuntimeServiceProject; mergedAt:number;
-    finding?:string; retryAt?:number; repairProposal?:string; repairCounts?:Record<string,number>;
+    finding?:string; retryAt?:number; repairProposal?:string; repairCounts?:Record<string,number>; repairTotal?:number;
     recheckable?:boolean;
 }
 export interface BatchVerificationTarget {serviceId:string;version:string;sourceCommit:string;project:RuntimeServiceProject}
@@ -214,12 +214,16 @@ class VerificationCoordinator {
     }
 
     private async select(board:string,trigger?:string,manual=false):Promise<void>{
+        const started=Date.now();
         const index=await this.readIndex(board),existing=index.open&&await this.journal.get<FrozenBatch>(batchKey(index.open));
         const entries=await this.activeEntries(board,index),projects=groupProjectVerification(entries);
         await this.recoverProjectTasks(board,projects.keys(),index.projects??[]);
         if(existing){await this.execute(board,existing);return;}
         const now=Date.now(),work=entries.filter(row=>runnable(row,now,!!trigger,manual));
         const {selected,checked}=await chooseProject(this.options,work,index.projectChecks??{});
+        if(manual&&trigger)this.journal.diagnostic({operationId:trigger,boardId:board,stage:'batch.manual.selection',
+            result:selected||!work.length?'success':'failure',count:work.length,durationMs:Date.now()-started,
+            code:selected?undefined:work.length?'BATCH_VERIFICATION_NO_ELIGIBLE_TARGET':'BATCH_VERIFICATION_NO_PENDING_CHECKS'});
         if(checked.length)await this.journal.update<BoardIndex>(key(board),old=>({
             ...(old??empty()),projectChecks:{...old?.projectChecks,...projectVerificationChecked(checked,now)},
         }));
@@ -271,11 +275,15 @@ class VerificationCoordinator {
 function registerMerge(old:BatchVerificationWork|undefined,input:MergeInput,id:string):BatchVerificationWork {
     if(old&&(old.mergedAt>input.mergedAt||old.mergeOperationId===input.mergeOperationId))return old;
     return {...input,id,state:'waiting-deployment',updatedAt:input.mergedAt,repairAttempts:old?.repairAttempts,finding:old?.finding,
-        repairCounts:old?.repairCounts};
+        repairCounts:old?.repairCounts,repairTotal:old?totalRepairs(old):undefined};
+}
+
+function totalRepairs(row:BatchVerificationWork):number {
+    return row.repairTotal??Math.max(row.repairAttempts??0,Object.values(row.repairCounts??{}).reduce((total,count)=>total+count,0));
 }
 
 function runnable(row:BatchVerificationWork,now:number,forced:boolean,manual:boolean):boolean {
-    if(row.state==='manual')return manual&&row.recheckable===true;
+    if(row.state==='manual')return manual&&(row.recheckable===true||row.code==='BATCH_VERIFICATION_REPAIR_LIMIT');
     return ['waiting-deployment','waiting-verification','retry'].includes(row.state)&&(forced||!row.retryAt||row.retryAt<=now);
 }
 
@@ -443,7 +451,7 @@ async function publishComment(options:Options,board:string,batch:FrozenBatch,ite
 function settle(row:BatchVerificationWork,result:RuntimeVerificationResult|undefined,code:string|undefined,outcome:RuntimeVerificationResult['outcome'],at:number) {
     const finding=outcome==='retry'||outcome==='manual'?row.finding:result?.finding;
     const attempts=finding?row.repairCounts?.['finding:'+finding]??(finding===row.finding?row.repairAttempts??0:0):0;
-    const exhausted=outcome==='failed'&&attempts>=batchRepairLimit;
+    const exhausted=outcome==='failed'&&totalRepairs(row)>=batchRepairLimit;
     const state=outcome==='failed'&&(!finding||exhausted)?'manual':outcome;
     return {...row,state,code:exhausted?'BATCH_VERIFICATION_REPAIR_LIMIT':code,evidence:result?.evidence,updatedAt:at,finding,repairAttempts:attempts,
         recheckable:outcome==='manual',retryAt:outcome==='retry'?at+retryDelay:undefined};
@@ -467,7 +475,7 @@ async function publishFinding(options:Options,row:BatchVerificationWork,enabled:
             failure(options,row.boardId,id,'batch.repair.notify',error,Date.now());
         }
     }
-    const id='verification-attention-'+digest([row.id,row.finding??row.batchId,row.repairAttempts]);
+    const id='verification-attention-'+digest(row.code==='BATCH_VERIFICATION_REPAIR_LIMIT'?[row.id,row.code]:[row.id,row.finding??row.batchId,row.repairAttempts]);
     if(await options.journal.get('verification-notified:'+id))return;
     await options.escalate(row,id);
     await options.journal.update('verification-notified:'+id,old=>old??true);
@@ -480,7 +488,7 @@ async function patch(options:Options,row:BatchVerificationWork,update:Partial<Ba
     await options.journal.update<BatchVerificationWork>(entryKey(row.id),old=>old?.mergeOperationId===row.mergeOperationId&&old.state===row.state?{...old,...update}:old!);
 }
 
-function publicEntry({instructions:_instructions,project:_project,serviceId:_serviceId,finding:_finding,retryAt:_retry,mergedAt:_mergedAt,repairProposal:_repairProposal,repairCounts:_counts,recheckable:_recheckable,...row}:BatchVerificationWork){return row;}
+function publicEntry({instructions:_instructions,project:_project,serviceId:_serviceId,finding:_finding,retryAt:_retry,mergedAt:_mergedAt,repairProposal:_repairProposal,repairCounts:_counts,repairTotal:_repairTotal,recheckable:_recheckable,...row}:BatchVerificationWork){return row;}
 function publicBatch({work:_work,project:_project,...row}:FrozenBatch){return row;}
 
 async function projectRecords(journal:KanbanAutomationJournal,board:string,page:KanbanRecordPage):Promise<KanbanRecordPage> {
@@ -530,7 +538,7 @@ export async function authorizeBatchRepair(journal:KanbanAutomationJournal,input
         requireValue(row&&row.batchId===input.batchId&&row.boardId===input.boardId&&row.taskBoardId===input.taskBoardId
             &&row.recordId===input.recordId&&row.itemId===input.itemId&&row.projectId===input.projectId&&row.finding,'BATCH_VERIFICATION_REPAIR_UNAVAILABLE');
         if(row.repairProposal===input.proposalId&&row.state==='repairing')return row;
-        requireValue(row.state==='failed'&&(row.repairAttempts??0)<batchRepairLimit
+        requireValue(row.state==='failed'&&totalRepairs(row)<batchRepairLimit
             &&(!row.repairProposal||row.repairProposal===input.proposalId),'BATCH_VERIFICATION_REPAIR_UNAVAILABLE');
         return {...row,repairProposal:input.proposalId};
     }}]);
@@ -541,6 +549,6 @@ export async function settleBatchRepair(journal:KanbanAutomationJournal,id:strin
         requireValue(row,'BATCH_VERIFICATION_REPAIR_UNAVAILABLE');
         if(row.repairProposal!==proposalId||row.state!=='failed'||!row.finding)return row;
         const repairAttempts=(row.repairAttempts??0)+1;
-        return {...row,state:'repairing',repairAttempts,repairCounts:{...row.repairCounts,['finding:'+row.finding]:repairAttempts},updatedAt:Date.now()};
+        return {...row,state:'repairing',repairAttempts,repairTotal:totalRepairs(row)+1,repairCounts:{...row.repairCounts,['finding:'+row.finding]:repairAttempts},updatedAt:Date.now()};
     });
 }

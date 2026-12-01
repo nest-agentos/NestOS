@@ -6,6 +6,7 @@ import type { ProjectService } from '@nestos/app-contracts/services';
 export interface RemoteProjectFieldsOptions {
     onPathChange?: (path: string) => void;
     onModeChange?: (remote: boolean) => void;
+    onServerChange?: (serverId: string | undefined) => void;
 }
 
 /** Project inputs reference connection IDs; display names can change independently. */
@@ -23,14 +24,19 @@ export function remoteProjectFields(projects: ProjectService, parent: HTMLElemen
     const path = document.createElement('input'); path.placeholder = '/alias/project'; path.required = false;
     path.setAttribute('aria-label', t('remote.projectPath')); pathLabel.append(path); fields.append(pathLabel);
     const browser = remoteDirectoryPicker(projects, fields, connection, path, signal, options?.onPathChange);
-    const availability = remoteConnectionOptions(projects, connectionGroup, connection, signal, browser.reset, browser.clear);
+    const availability = remoteConnectionOptions(projects, connectionGroup, connection, signal, browser.reset, () => {
+        browser.clear();
+        options?.onServerChange?.(undefined);
+    });
     const toggles = document.createElement('div'); toggles.className = 'project-create__options';
     const writable = checkboxField(toggles, 'remote.writable');
     const createDirectory = checkboxField(toggles, 'remote.createDirectory');
     fields.append(toggles);
     const updateCreation = () => {
-        createDirectory.disabled = !projects.remoteMounts?.connections().find(item => item.id === connection.value)?.projects;
+        const selected = projects.remoteMounts?.connections().find(item => item.id === connection.value);
+        createDirectory.disabled = !selected?.projects;
         if (createDirectory.disabled) createDirectory.checked = false;
+        options?.onServerChange?.(remote ? selected?.serverId : undefined);
     };
     connection.addEventListener('change', updateCreation, { signal });
     if (connection.value) updateCreation();

@@ -58,7 +58,7 @@ export interface DevelopmentReviewOptions {
     projects: Pick<ProjectService, 'get' | 'openWorkspace'>; runningVersion?: string;
 }
 type Options=DevelopmentReviewOptions;
-interface MaintenanceInput {extraPrompts?:import('../run/prompt-bundle').PromptFile[];deployment?:import('@nestos/app-contracts/services').RuntimeServiceDescriptor;id: string; board: KanbanBoard; item: KanbanItem; snapshot: ReviewSnapshot; action?: Exclude<import('@nestos/kanban-development').ReviewAction, 'accept'>; context?: unknown}
+interface MaintenanceInput {extraPrompts?:import('../run/prompt-bundle').PromptFile[];deployment?:import('@nestos/app-contracts/services').RuntimeServiceDescriptor;id: string; board: KanbanBoard; item: KanbanItem; snapshot: ReviewSnapshot; action?: Exclude<import('@nestos/kanban-development').ReviewAction, 'accept'>; context?: unknown;retry?:import('@nestos/kanban-development').ReviewRetry}
 interface ReviewResource {id: string; tree: PreparedWorktree; record: DevelopmentWorkspaceRecord; planningCall?:true;sourceRecord?:DevelopmentWorkspaceRecord}
 export function developmentReviewAdapter(options: Options): ReviewAdapter {
     const watches = new DirectorySubscriptions();
@@ -195,13 +195,14 @@ async function freezeAnalysis(options: Options, current: ReviewResource,
         const contextText = JSON.stringify(context);
         await publishImmutableFile(view.fs, directory, 'commit-contexts.json', contextText);
         const approvalText = input.context === undefined ? undefined : JSON.stringify(input.context);
+        const retry=input.retry?{...input.retry,task:{title:input.item.title,responsibility:input.item.responsibility,acceptance:input.item.acceptance}}:undefined;
         if (approvalText) await publishImmutableFile(view.fs, directory, 'operation-input.json', approvalText);
         await publishPromptBundle(view.fs, directory, policy.prompts, {operationId: input.id, phase,...(input.deployment?{deployment:input.deployment}:{}),receiptPath:'_nestos/kanban/review/'+input.id+'/result.json',approval: approvalText ? {path: 'operation-input.json', sha256: sha256HexSync(approvalText)} : null, boardId: input.board.id,
-            itemId: input.item.id, sessionId, input: current.record.context, commitContexts: {path: 'commit-contexts.json', sha256: sha256HexSync(contextText)}, sourceVersion: input.snapshot.sourceVersion, targetVersion: input.snapshot.targetVersion, resources: input.snapshot.context});
+            itemId: input.item.id, sessionId, input: current.record.context, commitContexts: {path: 'commit-contexts.json', sha256: sha256HexSync(contextText)}, sourceVersion: input.snapshot.sourceVersion, targetVersion: input.snapshot.targetVersion, resources: input.snapshot.context,...(retry?{retry}:{})});
         await options.journal.update('worktree:' + input.id, old => old ?? current.tree);
         const record = await options.journal.update<DevelopmentWorkspaceRecord>('development-workspace:' + input.id, old => old ?? {...current.record,gitIdentity, channelId: input.id, worktreeId: current.id, communicationDirectory: directory, policy,
             context: {...current.record.context as object, operation: {operationId: input.id, phase,...(gitPreview?{gitPreview}:{}),...(input.deployment?{deployment:input.deployment}:{}),receiptPath:'_nestos/kanban/review/'+input.id+'/result.json',approval: input.context ?? null,
-                sourceVersion: input.snapshot.sourceVersion, targetVersion: input.snapshot.targetVersion, commitContexts: context, resources: input.snapshot.context}}});
+                sourceVersion: input.snapshot.sourceVersion, targetVersion: input.snapshot.targetVersion, commitContexts: context, resources: input.snapshot.context,...(retry?{retry}:{})}}});
         await openDevelopmentChannel(options.remote, input.id, record, {runId: input.id, itemId: input.item.id, attemptId: input.id}, input.item,
             await currentChannelBinding(options.remote,record,nativeSessionId));
         return 'gitPreview' in (record.context as {operation:object}).operation;

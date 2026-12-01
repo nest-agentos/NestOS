@@ -172,7 +172,7 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
     if(options.initialRead?.documents?.value)uiDocs.seed(options.initialRead.documents.value);
     if (opened) uiDocs.seed(opened.documents);
     else if (!prefetchedDocuments&&!options.initialRead?.documents?.value) uiDocs.prefetch(initialDocuments);
-    const finishInitialPresentation = opened?.conversationWorkbench?.native ? uiDocs.begin() : undefined;
+    const finishInitialPresentation = options.recovery || opened?.conversationWorkbench?.native ? uiDocs.begin() : undefined;
     if (finishInitialPresentation) cleanupFns.push(finishInitialPresentation);
     const executorUsage = new ExecutorUsage(uiDocs);
     cleanupFns.push(() => uiDocs.flush());
@@ -217,10 +217,6 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
             ...(toolboxId ? ['cells', 'providers', 'connections', 'mcp-servers', 'system-prompts'] : []),
             ...(options.channelSettingsPath ? [] : ['channel']),
             ...(options.userPermissions ? [] : ['user-permissions']),
-            ...(options.userPermissions?.accounts ? [] : ['user-accounts']),
-            ...(options.userPermissions?.modules ? [] : ['user-modules']),
-            ...(options.userPermissions?.personalModels ? [] : ['personal-models']),
-            ...(options.userPermissions?.modelBudgets ? [] : ['model-budgets']),
         ],
         connectBrowser: (browser, fs, container, factory) => connectEditorLifecycle(browser, fs, container, factory, { readOnly: true }),
         restoreFlows: options.ui.restoreFlowLibrary ? () => options.ui.restoreFlowLibrary!(commandBus) : undefined,
@@ -674,7 +670,8 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
         // Bridge: session HITL status → vfs-ui session list highlight.
         // Calls manager.setWaitingInput() which delegates to VFSUIShell internally,
         // keeping bootstrap decoupled from the concrete VFSUIShell type.
-        releaseHitl = setupHitlVfsBridge(sessionManager, (id, waiting) => manager.setNodeWaitingInput(id, waiting));
+        if (strategyType !== 'settings')
+            releaseHitl = setupHitlVfsBridge(sessionManager, (id, waiting) => manager.setNodeWaitingInput(id, waiting));
 
         // Sidebar is rendered; the editor mounts only if a resource is opened below.
         options.onWorkspaceReady?.({ editor: editorEl });

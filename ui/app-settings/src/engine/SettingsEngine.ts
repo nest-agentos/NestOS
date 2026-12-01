@@ -44,13 +44,17 @@ export const SETTINGS_PAGES: Record<string, { name: string, icon: string }> = {
     'log':         { get name() { return t('settings.pages.logs'); }, icon: '📋' },
     'about':       { get name() { return t('settings.pages.about'); }, icon: 'ℹ️' },
     'fs-explorer': { get name() { return t('settings.pages.explorer'); }, icon: '🗂️' },
+    'user-permissions': { get name() { return t('settings.pages.userPermissions'); }, icon: TOOLBOX_ICONS.connections },
+    'channel': { get name() { return t('settings.pages.channel'); }, icon: TOOLBOX_ICONS.connections },
+    'terminal': { get name() { return t('terminal.title'); }, icon: TOOLBOX_ICONS.terminal },
+};
+
+// Deep-link aliases for consolidated user management tabs; hidden from sidebar list.
+const USER_MANAGEMENT_ALIASES: Record<string, { name: string; icon: string }> = {
     'model-budgets': { get name() { return t('settings.pages.modelBudgets'); }, icon: ENTITY_ICONS.model },
     'personal-models': { get name() { return t('settings.pages.personalModels'); }, icon: ENTITY_ICONS.model },
     'user-accounts': { get name() { return t('settings.pages.userAccounts'); }, icon: TOOLBOX_ICONS.connections },
     'user-modules': { get name() { return t('settings.pages.userModules'); }, icon: TOOLBOX_ICONS.connections },
-    'user-permissions': { get name() { return t('settings.pages.userPermissions'); }, icon: TOOLBOX_ICONS.connections },
-    'channel': { get name() { return t('settings.pages.channel'); }, icon: TOOLBOX_ICONS.connections },
-    'terminal': { get name() { return t('terminal.title'); }, icon: TOOLBOX_ICONS.terminal },
 };
 
 const legacySettingsPages: Record<string, string> = {
@@ -62,8 +66,10 @@ const legacySettingsPages: Record<string, string> = {
 
 export function resolveSettingsPage(path: string) {
     if (Object.hasOwn(SETTINGS_PAGES, path)) return path;
+    if (Object.hasOwn(USER_MANAGEMENT_ALIASES, path)) return path;
     if (Object.hasOwn(legacySettingsPages, path)) return legacySettingsPages[path];
-    return Object.entries(SETTINGS_PAGES).find(([, page]) => '/' + page.name === path)?.[0];
+    return Object.entries(SETTINGS_PAGES).find(([, page]) => '/' + page.name === path)?.[0]
+        ?? Object.entries(USER_MANAGEMENT_ALIASES).find(([, page]) => '/' + page.name === path)?.[0];
 }
 
 function toFSNode(id: string, config: (typeof SETTINGS_PAGES)[string]): FSFileNode {
@@ -170,8 +176,16 @@ class SettingsDriver implements IFSDriver {
     }
 
     // ── Read ─────────────────────────────────────────
+    private resolveConfig(id: string) {
+        if (Object.hasOwn(this.engine.pages, id)) return this.engine.pages[id];
+        if (Object.hasOwn(this.engine.pages, 'user-permissions') && Object.hasOwn(USER_MANAGEMENT_ALIASES, id)) {
+            return USER_MANAGEMENT_ALIASES[id];
+        }
+        return undefined;
+    }
+
     async getNode(id: string): Promise<FSNode | null> {
-        const config = this.engine.pages[id];
+        const config = this.resolveConfig(id);
         return config ? toFSNode(id, config) : null;
     }
 
@@ -189,11 +203,11 @@ class SettingsDriver implements IFSDriver {
 
     async resolvePath(_path: string): Promise<string | null> {
         const page = resolveSettingsPage(_path);
-        return page && Object.hasOwn(this.engine.pages, page) ? page : null;
+        return page && this.resolveConfig(page) ? page : null;
     }
 
     async exists(id: string): Promise<boolean> {
-        return id in this.engine.pages;
+        return !!this.resolveConfig(id);
     }
 
     async search(query: FSSearchQuery): Promise<FSSearchResult> {

@@ -1,4 +1,4 @@
-import {afterEach, describe, expect, it} from 'vitest';
+import {afterEach, describe, expect, it, vi} from 'vitest';
 import {NodeServerTerminals} from '../../node-host/src/terminal/server-terminals';
 import {tmuxWindows} from '../../node-host/src/terminal/tmux-windows';
 import type {ServerTerminal} from '@nestos/app-contracts/services';
@@ -78,8 +78,14 @@ describe('server Bash terminal', () => {
             const boot = await server.bootstrap(terminals); client.applyUpdates(boot.updates);
             const remote = client.decode(boot.value!) as NodeServerTerminals;
             const session = await remote.openTerminal();
+            const wake = vi.fn(), stop = await session.onOutput!(wake);
             await session.sendInput("cd /tmp; export NESTOS_TERMINAL_TEST=state; printf '\\nREADY_MARKER\\n'\r");
             let page = await outputUntil(session, /\r?\nREADY_MARKER\r?\n/);
+            await expect.poll(() => wake.mock.calls.length).toBeGreaterThan(0);
+            expect(wake).toHaveBeenLastCalledWith(expect.any(Number), false);
+            stop();
+            await client.whenIdle();
+            const seen = wake.mock.calls.length;
             await session.sendInput("printf '\\n%s:%s\\n' \"$PWD\" \"$NESTOS_TERMINAL_TEST\"; printf 'STDERR_MARKER\\n' >&2\r");
             page = await outputUntil(session, /\r?\nSTDERR_MARKER\r?\n/, page.cursor);
             expect(page.output).toContain('/tmp:state');
@@ -91,6 +97,7 @@ describe('server Bash terminal', () => {
             await outputUntil(session, /\r?\nINTERRUPTED_MARKER\r?\n/, page.cursor);
             await session.sendInput('exit 7\r');
             await expect.poll(async () => (await session.readOutput(0)).exited).toBe(true);
+            expect(wake).toHaveBeenCalledTimes(seen);
             expect((await session.readOutput(0)).exitCode).toBe(7);
             await session.dispose();
         } finally {await client.close(); await server.close();}

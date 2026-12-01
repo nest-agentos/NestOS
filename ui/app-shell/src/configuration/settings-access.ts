@@ -17,8 +17,7 @@ export function createSettingsAccess(backend: ApplicationBackend, workspaces: ()
     const initial = lazyResource(() => backend.initialFiles(), () => {});
     let navigation: ReturnType<typeof createSettingsNavigation> | undefined, editor: EditorFactory | undefined;
     const factory: EditorFactory = async (element, config) => {
-        const ready = await service.get();
-        editor ??= createSettingsFactory({ ...options, serverTerminals: backend.serverTerminals, remoteTerminals: backend.remoteTerminals, diagnostics: backend.diagnostics, mediaProbeExamples: options.mediaProbeExamples ?? mediaProbeExamples, settingsService: ready, initialFiles: {
+        editor ??= createSettingsFactory({ ...options, serverTerminals: backend.serverTerminals, remoteTerminals: backend.remoteTerminals, diagnostics: backend.diagnostics, mediaProbeExamples: options.mediaProbeExamples ?? mediaProbeExamples, settingsService: service.get, initialFiles: {
             list: async () => (await initial.get()).list(), restore: async ids => (await initial.get()).restore(ids),
             prepareDependencies: async ids => (await initial.get()).prepareDependencies(ids),
         } });

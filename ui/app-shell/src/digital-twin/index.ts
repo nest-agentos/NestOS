@@ -7,13 +7,14 @@ import { memoryInput } from './memory-input';
 import { loadOverview } from './load-overview';
 import { graphView } from './graph-view';
 import { escapeHTML, escapeAttr, t } from '@nestos/common';
+import {ContentReloadGuard, formBaseline, hasFormChanges} from '@nestos/ui-common';
 import {TWIN_KINDS} from '@nestos/app-contracts';
 import type { TwinSourceSpec } from '@nestos/app-contracts';
 import type { DigitalTwinService, TwinScanRuleInput, TwinViewRequest } from '@nestos/app-contracts/services';
 import { createWorkspaceModule } from '../workspaces/module';
 import { TWIN_PAGES, label, overview, memories, type TwinSnapshot, type TwinPage } from './view';
 import { scanPage, scanRunPage, type TwinSourcesTab } from './scan-view';
-import { TwinSettingsAutosave } from './settings-autosave';
+import { TwinSettingsAutosave, type TwinSettingsDraft } from './settings-autosave';
 import { TwinNavigation } from './navigation';
 import { TwinScanLists } from './scan-list';
 import {scannerPackages, upgradeScannerPackage} from './package-upgrades';
@@ -59,6 +60,7 @@ export class TwinWorkbench {
     private error = '';
     private message = '';
     private autosave: TwinSettingsAutosave;
+    private readonly contentReload = new ContentReloadGuard();
     private readonly navigation: TwinNavigation;
     private readonly scanLists = new TwinScanLists();
     constructor(private readonly options: TwinWorkbenchOptions) {
@@ -117,16 +119,36 @@ export class TwinWorkbench {
     }
     private navigationPath(): string {return '/' + this.page;}
     getActiveResourceId(): string { return (this.workspaceRoute && this.snapshot ? '/workspace/' + encodeURIComponent(this.routeWorkspaceId || this.snapshot.workspace.id) : '') + this.navigationPath() + (this.selectedSession ? '/' + encodeURIComponent(this.selectedSession) : ''); }
-    captureRecovery(): unknown {
-        if (this.busy || this.dirty || this.autosave.pending)
-            throw Object.assign(new Error(t('httpApp.recoverySettings')), {code: 'RECOVERY_SETTINGS_FORM'});
-        return null;
+    captureRecovery(): TwinSettingsDraft | null {
+        if (this.busy || this.autosave.busy)
+            throw Object.assign(new Error(t('httpApp.recoveryBusy')), {code: 'RECOVERY_BUSY'});
+        const settings = this.settingsForm();
+        const draft = settings && this.autosave.pending ? this.autosave.capture(settings) : null;
+        const forms = [...this.options.editor.querySelectorAll('form')].filter(form => form !== settings);
+        const untracked = settings && [...settings.elements].some(control => control instanceof HTMLElement
+            && hasFormChanges(control) && !draft?.fields.some(field => settings.elements.namedItem(field.name) === control));
+        if (untracked || forms.some(hasFormChanges))
+            this.contentReload.requireConsent(this.options.editor, key => t(key as Parameters<typeof t>[0]));
+        return draft;
     }
-    restoreRecovery(_snapshot: unknown): void {}
-    suspendForRecovery(): void { clearTimeout(this.filterTimer); this.generation++; this.abort.abort(); }
+    restoreRecovery(snapshot: unknown): void {
+        if (!snapshot) return;
+        this.autosave.restore(this.settingsForm(), snapshot as TwinSettingsDraft,
+            () => Object.assign(new Error(t('httpApp.recoveryFormChanged')), {code: 'RECOVERY_FORM_CHANGED'}));
+        const settings = this.options.editor.querySelector<HTMLDetailsElement>('[data-scan-settings]');
+        if (settings) settings.open = true;
+        this.updateBudgetLimit();
+        this.applyReadOnly();
+    }
+    private settingsForm() {return this.options.editor.querySelector<HTMLFormElement>('[data-form=settings]');}
+    suspendForRecovery(): void {
+        this.contentReload.clear(); this.autosave.suspend(); clearTimeout(this.filterTimer); this.generation++; this.abort.abort();
+    }
     async destroy(): Promise<void> {
-        await this.autosave.flush();
-        if (this.autosave.pending) throw new Error(this.autosave.error || 'TWIN_SETTINGS_UNSAVED');
+        if (!this.abort.signal.aborted) {
+            await this.autosave.flush();
+            if (this.autosave.pending) throw new Error(this.autosave.error || 'TWIN_SETTINGS_UNSAVED');
+        }
         clearTimeout(this.filterTimer); this.generation++; this.abort.abort(); this.unsubscribe?.(); this.navigation.destroy();
     }
 
@@ -184,6 +206,7 @@ export class TwinWorkbench {
         }
         this.renderSaveState();
         this.applyReadOnly();
+        formBaseline(this.options.editor)();
         if (this.page === 'memories' && this.selectedSession) {
             const card = [...this.options.editor.querySelectorAll<HTMLElement>('[data-memory]')].find(item => item.dataset.memory === this.selectedSession);
             card?.scrollIntoView?.({ block: 'center' });
@@ -192,9 +215,9 @@ export class TwinWorkbench {
     }
     private applyReadOnly(): void {
         if (!this.snapshot?.workspace?.readOnly) return;
-        this.options.editor.querySelectorAll<HTMLInputElement>('form input, form textarea, form select, form button')
+        this.options.editor.querySelectorAll<HTMLInputElement>('form input, form textarea, form select, form button:not([data-action=discardRecoveredSettings])')
             .forEach(control => {control.disabled = true;});
-        const readActions = new Set(['addShortcut', 'refresh', 'scanTab', 'openEntity', 'openMemories', 'openProfile', 'openUpdates', 'openScanResults', 'openScanRun']);
+        const readActions = new Set(['addShortcut', 'refresh', 'scanTab', 'openEntity', 'openMemories', 'openProfile', 'openUpdates', 'openScanResults', 'openScanRun', 'discardRecoveredSettings']);
         this.options.editor.querySelectorAll<HTMLButtonElement>('button[data-action]').forEach(button => {
             if (!readActions.has(button.dataset.action!)) button.disabled = true;
         });
@@ -273,7 +296,8 @@ export class TwinWorkbench {
             if (plan && this.snapshot) requestAssistantShortcut({title: plan.data.name, context: this.snapshot.workspace.name, target: {kind: 'scanner', workspaceId: this.snapshot.workspace.id, scannerId: id}});
             return;
         }
-        if (action === 'retrySettings') return this.autosave.flush();
+        if (action === 'retrySettings') return this.autosave.flush(true);
+        if (action === 'discardRecoveredSettings' && this.autosave.discardRestored()) return this.refreshDraft(false);
         if (action === 'refresh') return this.refreshDraft();
         if (action === 'upgradeScannerPackage' && this.options.packages) {
             return this.act(() => upgradeScannerPackage(this.options.packages!, id, target.dataset.version!, target.dataset.expected!), true);
@@ -347,12 +371,15 @@ export class TwinWorkbench {
         if (!window.confirm(label('suppressConfirm'))) return;
         await this.options.service.suppress(id, memory.revision); this.message = label('suppressed');
     }
-    private async refreshDraft(): Promise<void> {
+    private async refreshDraft(keepSettings = true): Promise<void> {
         const active = document.activeElement as HTMLInputElement | null;
         const filter = active?.matches('[data-server-page] [data-scan-filter]') ? {field: active.dataset.scanFilter!, start: active.selectionStart, end: active.selectionEnd} : undefined;
         const resource = this.getActiveResourceId();
-        const drafts = [...this.options.editor.querySelectorAll<HTMLFormElement>('form:not([data-form=sourceConnection])')].map(form => ({
-            key: `${form.dataset.form}:${form.dataset.id ?? ''}`, open: form.closest('details')?.open, values: [...new FormData(form).entries()] }));
+        const selector = keepSettings ? 'form:not([data-form=sourceConnection])' : 'form:not([data-form=sourceConnection], [data-form=settings])';
+        const drafts = [...this.options.editor.querySelectorAll<HTMLFormElement>(selector)].map(form => ({
+            key: `${form.dataset.form}:${form.dataset.id ?? ''}`, open: form.closest('details')?.open,
+            values: hasFormChanges(form) || form.dataset.form === 'settings' && this.autosave.pending ? [...new FormData(form).entries()] : undefined,
+        }));
         await this.refresh();
         if (resource !== this.getActiveResourceId()) return;
         if (filter) {
@@ -364,6 +391,7 @@ export class TwinWorkbench {
             const draft = drafts.find(item => item.key === `${form.dataset.form}:${form.dataset.id ?? ''}`);
             if (!draft) continue;
             if (draft.open && form.dataset.form !== 'settings') form.closest('details')?.setAttribute('open', '');
+            if (!draft.values) continue;
             for (const control of form.elements) {
                 if (!(control instanceof HTMLInputElement || control instanceof HTMLTextAreaElement || control instanceof HTMLSelectElement)) continue;
                 if (control instanceof HTMLInputElement && control.type === 'file') continue;
@@ -412,7 +440,7 @@ export class TwinWorkbench {
     private async submit(event: Event): Promise<void> {
         const form = event.target as HTMLFormElement, data = new FormData(form), snapshot = this.snapshot;
         if (!snapshot) return;
-        if (form.dataset.form === 'settings') { await this.autosave.flush(); return; }
+        if (form.dataset.form === 'settings') { await this.autosave.flush(true); return; }
         const service = this.options.service, kind = form.dataset.form ?? '';
         const handlers: Record<string, () => Promise<unknown>> = {
             mergePeople: () => service.mergePeople(form.dataset.id!, field(data, 'mergeTarget')),
@@ -500,13 +528,16 @@ export class TwinWorkbench {
         if (!(control instanceof HTMLInputElement || control instanceof HTMLTextAreaElement || control instanceof HTMLSelectElement)
             || !control.closest('[data-form=settings]')) return;
         this.generation++; this.loading = false; this.refreshQueued = false;
-        if (control.name === 'budgetUnlimited' && control instanceof HTMLInputElement) {
-            const limit = this.options.editor.querySelector<HTMLElement>('[data-budget-limit]');
-            if (limit) limit.hidden = control.checked;
-            const amount = this.options.editor.querySelector<HTMLInputElement>('[name=tokenLimit]');
-            if (amount) amount.disabled = control.checked;
-        }
+        if (control.name === 'budgetUnlimited') this.updateBudgetLimit();
         this.autosave.edit(control, immediate || control instanceof HTMLSelectElement || control.type === 'checkbox');
+    }
+    private updateBudgetLimit(): void {
+        const root = this.options.editor;
+        const unlimited = root.querySelector<HTMLInputElement>('[name=budgetUnlimited]')?.checked ?? false;
+        const limit = root.querySelector<HTMLElement>('[data-budget-limit]');
+        const amount = root.querySelector<HTMLInputElement>('[name=tokenLimit]');
+        if (limit) limit.hidden = unlimited;
+        if (amount) amount.disabled = unlimited;
     }
     private restoreViewLists(): void {
         this.scanLists.restore(this.options.editor);
@@ -532,7 +563,12 @@ export class TwinWorkbench {
         const error = this.options.editor.querySelector<HTMLElement>('[data-save-error]');
         if (error) error.textContent = this.autosave.error ? errorText(new Error(this.autosave.error)) : '';
         const retry = this.options.editor.querySelector<HTMLButtonElement>('[data-action=retrySettings]');
-        if (retry) retry.hidden = this.autosave.state !== 'failed';
+        if (retry) {
+            retry.hidden = !['failed', 'restored'].includes(this.autosave.state);
+            retry.textContent = label(this.autosave.state === 'restored' ? 'saveRecoveredSettings' : 'retrySave');
+        }
+        const discard = this.options.editor.querySelector<HTMLButtonElement>('[data-action=discardRecoveredSettings]');
+        if (discard) discard.hidden = this.autosave.state !== 'restored';
     }
 }
 const lines = (data: FormData, key: string) => String(data.get(key) ?? '').split(/\r?\n/).map(line => line.trim()).filter(Boolean);

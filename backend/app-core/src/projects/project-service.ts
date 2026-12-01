@@ -322,7 +322,8 @@ export class ProjectService {
             const remote = this.remoteMounts;
             if (!remote) throw new FSError('ECAPABILITY', 'Remote file systems unavailable');
             remote.assertCellsConfiguration?.('cells.project.create');
-            if (access==='rw' && !remote.connection(connectionId).projects) throw new FSError('ECAPABILITY','Writable remote projects require the server project protocol');
+            const connection = remote.connection(connectionId);
+            if (access==='rw' && !connection.projects) throw new FSError('ECAPABILITY','Writable remote projects require the server project protocol');
             const existing = await remote.findRemoteProject(connectionId, path);
             if (existing) {
                 const project = (await this.list()).find(item => item.project.id === existing);
@@ -330,7 +331,8 @@ export class ProjectService {
                 await remote.forgetProject(existing);
             }
             return this.createRemoteCandidate(name, parent, options?.projectId, id =>
-                remote.bindProject(id, connectionId, path, access, {...options, projectName: name.trim()}), connectionId);
+                remote.bindProject(id, connectionId, path, access, {...options, projectName: name.trim()}),
+                {connectionId, serverId: connection.serverId});
         });
         this.localCreation = work; return work;
     }
@@ -347,7 +349,7 @@ export class ProjectService {
                 await bind(projectId);
                 return this.ensureRemoteNavigation(existing, null);
             }
-            return this.createRemoteCandidate(name, null, projectId, bind, undefined, id => remote.discardManagedProject!(id));
+            return this.createRemoteCandidate(name, null, projectId, bind, {discard: id => remote.discardManagedProject!(id)});
         });
         this.localCreation = work; return work;
     }
@@ -360,9 +362,10 @@ export class ProjectService {
         return this.get(project.project.id);
     }
     private async createRemoteCandidate(name: string, parent: string | null, projectId: string | undefined,
-        bind: (id: string) => Promise<void>, connectionId?: string, discard?: (id: string) => Promise<void>): Promise<ProjectFolder> {
+        bind: (id: string) => Promise<void>, options: {connectionId?: string; serverId?: string; discard?: (id: string) => Promise<void>}): Promise<ProjectFolder> {
+        const {connectionId, serverId, discard} = options;
         const operationId=randomUUID(), started=Date.now(), log=createModuleLogger('project-creation');
-        const id=await this.projectRepository.candidateId(name,projectId), projectPath=await this.remoteNavigationPath(name,parent,id);
+        const id=await this.projectRepository.candidateId(name,projectId,serverId), projectPath=await this.remoteNavigationPath(name,parent,id);
         const candidate: ProjectFolder={path:projectPath,name:name.trim(),parentPath:parent,updatedAt:Date.now(),
             project:{id,directory:`project:${id}`,source:{kind:'remote'}}};
         let stage='remote-bind'; this.remoteCreationCandidates.set(id,candidate);

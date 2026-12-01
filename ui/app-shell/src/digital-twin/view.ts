@@ -44,7 +44,9 @@ export function updateSettings(snapshot: TwinSnapshot, connections: Array<{ id: 
         <div><label>${escapeHTML(label('globalExclude'))}<textarea name="globalExclude" rows="3" placeholder="**/*.log">${escapeHTML((settings.data.globalExclude ?? []).join('\n'))}</textarea></label>
         <p class="twin__help">${escapeHTML(label('globalExcludeHelp'))}</p></div></div></section></div>
         <details class="twin__advanced"><summary>${escapeHTML(label('extractionPrompt'))}</summary><pre class="twin__preview">${escapeHTML(snapshot.prompt ?? '')}</pre></details>
-        <div class="twin__save-feedback"><p class="twin__error" data-save-error role="alert"></p><button type="button" data-action="retrySettings" hidden>${escapeHTML(label('retrySave'))}</button></div>
+        <div class="twin__save-feedback"><p class="twin__error" data-save-error role="alert"></p>
+        <button type="button" data-action="retrySettings" hidden>${escapeHTML(label('retrySave'))}</button>
+        <button type="button" data-action="discardRecoveredSettings" hidden>${escapeHTML(label('discardRecoveredSettings'))}</button></div>
         </form></section>`;
 }
 

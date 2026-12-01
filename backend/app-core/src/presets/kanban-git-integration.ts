@@ -50,7 +50,7 @@ export function kanbanGitIntegration(options: ReviewPorts, sources: (job: Review
             requireValue(await usesHostMergeProposal(options.journal,job),'INTEGRATION_PUBLICATION_UNKNOWN');
             const frozen=sources(job),{projectId,input}=integrationTarget(job,frozen);
             const proposal=output as {resolutions?:unknown};
-            const resolutions=validateGitConflictResolutions(input.approval,proposal?.resolutions);
+            const resolutions=validateGitConflictResolutions(input.approval,proposal?.resolutions,frozen);
             return developmentWorkspace(options.remote,options.provider,projectId,async process=>{
                 await verifyFrozenSources(process,frozen);
                 requireValue(!blocksOperation(await options.journal.get<ReviewCancellation>(cancellationKey(job.id))),'OPERATION_CANCELLING');

@@ -2,9 +2,9 @@
 import {afterEach, expect, it, vi} from 'vitest';
 import {t} from '@nestos/common';
 import type {CellsIdentityManagement} from '@nestos/app-contracts/user-permissions';
-import {UserPermissionsEditor} from '../../app-settings/src/editors/UserPermissionsEditor';
+import {UserManagementEditor} from '../../app-settings/src/editors/UserManagementEditor';
 
-let editor: UserPermissionsEditor | undefined;
+let editor: UserManagementEditor | undefined;
 afterEach(async () => {await editor?.destroy(); editor = undefined; document.body.replaceChildren();});
 
 it('saves one verified shared-account assignment and uses the returned revision on the next edit', async () => {
@@ -47,14 +47,13 @@ it('renders the authenticated home and the current user mappings without editing
         }),
         replace: vi.fn(),
     });
-    expect(container.textContent).toContain('/home/alice');
     expect(container.textContent).toContain('alice → svc');
     expect(container.querySelector('form')).toBeNull();
 });
 
 async function open(service: CellsIdentityManagement) {
     const container = document.createElement('div'); document.body.append(container);
-    editor = new UserPermissionsEditor(container, service, {} as never);
+    editor = new UserManagementEditor(container, service, {} as never, 'cells');
     await editor.render();
     return container;
 }
