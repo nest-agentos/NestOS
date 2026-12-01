@@ -60,6 +60,33 @@ it('captures bounded tmux output from the active pane through the read port', as
         expect(requests).toHaveLength(4);
     } finally {await client.close(); await server.close();}
 });
+
+it('reads older tmux history without gaps after append and eviction', async () => {
+    let history = Array.from({length: 1900}, (_, index) => 'row-' + (index + 1));
+    let width = 80;
+    const tmux = tmuxWindows('$4', async (args, maxBytes) => {
+        const state = `%9|${history.length}||${width}|24\n`;
+        if (!args.includes(';')) return state;
+        expect(maxBytes).toBe(4 * 1024 * 1024);
+        const grid = [...history, 'live'];
+        const start = history.length + Number(args[args.indexOf('-S') + 1]);
+        const end = args.includes('-E') ? history.length + Number(args[args.indexOf('-E') + 1]) + 1 : grid.length;
+        return state + grid.slice(Math.max(0, start), end).join('\n') + '\n';
+    });
+    const recent = await tmux.readPaneHistory!();
+    expect(recent.text).toBe(history.slice(-600).join('\n') + '\nlive\n');
+    expect(recent.top).toBe(600);
+    history.push(...Array.from({length: 20}, (_, index) => 'appended-' + index));
+    const older = await tmux.readPaneHistory!(recent.before);
+    expect(older.text).toBe(history.slice(700, 1300).join('\n') + '\n');
+    history = history.slice(160);
+    const oldest = await tmux.readPaneHistory!(older.before);
+    expect(oldest.text).toBe(history.slice(0, 540).join('\n') + '\n');
+    expect(oldest).toMatchObject({truncated: false, before: undefined});
+    await expect(tmux.readPaneHistory!('invalid')).rejects.toMatchObject({code: 'EINVAL'});
+    width = 82;
+    await expect(tmux.readPaneHistory!(older.before)).rejects.toMatchObject({code: 'ECONFLICT'});
+});
 async function outputUntil(session: ServerTerminal, pattern: RegExp, cursor = 0) {
     let output = '';
     const deadline = Date.now() + 5000;

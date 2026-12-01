@@ -741,10 +741,17 @@ it.skipIf(process.env.NESTOS_TEST_SSH_TMUX !== '1')('resumes real tmux over SSH 
         const paneMode = () => fixture.tmux('admin', 'display-message', '-p', '-t', 'main:', '#{pane_mode}:#{scroll_position}');
         await measure('scrollLive', () => terminal.tmux!.scrollHistory!(4));
         expect(await paneMode()).toBe(':');
-        await terminal.sendInput("seq 1 250\r");
-        await vi.waitFor(async () => expect(Number(await fixture.tmux('admin', 'display-message', '-p', '-t', 'main:', '#{history_size}'))).toBeGreaterThan(20));
+        await terminal.sendInput("seq -f 'NESTOS_ROW_%04g' 1 1450\r");
+        await vi.waitFor(async () => expect(await fixture.tmux('admin', 'capture-pane', '-p', '-t', 'main:')).toContain('NESTOS_ROW_1450'));
         await expect(measure('captureHistory', () => terminal.tmux!.capturePane!(20)))
             .resolves.toMatchObject({top: 20, truncated: true});
+        const recent = await measure('recentPaneHistory', () => terminal.tmux!.readPaneHistory!());
+        expect(recent.before).toBeTruthy();
+        const older = await measure('olderPaneHistory', () => terminal.tmux!.readPaneHistory!(recent.before));
+        expect(older.before).toBeTruthy();
+        const oldest = await terminal.tmux!.readPaneHistory!(older.before);
+        const rows = (oldest.text + older.text + recent.text).match(/NESTOS_ROW_\d{4}/g);
+        expect(rows).toEqual(Array.from({length: 1450}, (_, index) => 'NESTOS_ROW_' + String(index + 1).padStart(4, '0')));
         await measure('scrollOlder', () => terminal.tmux!.scrollHistory!(-8));
         expect(await paneMode()).toBe('copy-mode:8');
         await measure('scrollNewer', () => terminal.tmux!.scrollHistory!(3));

@@ -141,7 +141,7 @@ export const CAPABILITIES: Readonly<Record<string, CapabilitySchema>> = {
         methods: {listConnections: 'query', saveConnection: 'async', deleteConnection: 'async', inspectHost: 'query', confirmHost: 'async', listSessions: 'query', openShell: 'async', attachSession: 'async'}},
     "ServerTerminals": {invalidates: [], markers: ['openTerminal'], fields: [], methods: {openTerminal: 'async', listLocalSessions: 'query', attachLocalSession: 'async', listCommands: 'query', saveCommand: 'async', deleteCommand: 'async', listHistory: 'query'}},
     "TmuxWindows": {invalidates: [], markers: ['listWindows', 'selectWindow'], fields: [],
-        methods: {listWindows: 'query', selectWindow: 'async', scrollHistory: 'async', capturePane: 'query'}},
+        methods: {listWindows: 'query', selectWindow: 'async', scrollHistory: 'async', capturePane: 'query', readPaneHistory: 'query'}},
     "TerminalInputHistory": {invalidates: [], markers: ['listInputs', 'saveInput'], fields: [],
         methods: {listInputs: 'query', saveInput: 'async'}},
     "ServerTerminal": {invalidates: [], markers: ['readOutput', 'sendInput', 'resizeTerminal'], fields: ['id', 'tmux', 'inputHistory'],

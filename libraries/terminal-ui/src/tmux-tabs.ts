@@ -1,10 +1,12 @@
 export interface TmuxWindow { id: string; index: number; name: string; active: boolean }
 export interface TmuxPaneSnapshot {text: string; top: number; truncated: boolean}
+export interface TmuxPaneHistoryPage extends TmuxPaneSnapshot {before?: string}
 export interface TmuxPort {
     listWindows(): Promise<TmuxWindow[]>;
     selectWindow(id: string): Promise<void>;
     scrollHistory?(lines: number): Promise<void>;
     capturePane?(historyRows?: number): Promise<TmuxPaneSnapshot>;
+    readPaneHistory?(before?: string): Promise<TmuxPaneHistoryPage>;
 }
 
 export class TmuxTabs {

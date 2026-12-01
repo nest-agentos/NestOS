@@ -149,11 +149,40 @@ it('loads one bounded tmux snapshot and lets the browser scroll it even without 
     await vi.waitFor(() => expect(output.textContent).toBe('pane history'));
     touch(output, 'touchstart', 100);
     expect(touch(output, 'touchmove', 160)).toBe(false);
-    viewer.querySelector('button')!.click();
+    [...viewer.querySelectorAll('button')].find(button => button.textContent === t('terminal.tmuxLive'))!.click();
     expect(viewer.hidden).toBe(true);
     expect(output.textContent).toBe('');
     expect(capturePane).toHaveBeenCalledTimes(1);
     expect(scrollHistory).not.toHaveBeenCalled();
+});
+it('loads older tmux output once near the top and preserves the current reading position', async () => {
+    let finish!: (page: {text: string; top: number; truncated: boolean}) => void;
+    const readPaneHistory = vi.fn()
+        .mockResolvedValueOnce({text: 'row 3\nrow 4\n', top: 2, truncated: true, before: 'older'})
+        .mockImplementationOnce(() => new Promise(resolve => {finish = resolve;}));
+    const session = {tmux: {readPaneHistory, listWindows: vi.fn(async () => [])},
+        readOutput: vi.fn(async () => ({output: '', cursor: 0, truncated: false, exited: false, exitCode: null})),
+        sendInput: vi.fn(async () => {}), resizeTerminal: vi.fn(async () => {}), dispose: vi.fn(async () => {})};
+    const {editor, container} = fixture({openTerminal: vi.fn(async () => session)});
+    await editor.render();
+    container.querySelector<HTMLButtonElement>('[data-terminal=tmux-history]')!.click();
+    const output = container.querySelector<HTMLElement>('.terminal-widget__pane-history > pre')!;
+    await vi.waitFor(() => expect(output.textContent).toBe('row 3\nrow 4\n'));
+    expect(readPaneHistory.mock.calls).toEqual([[]]);
+    Object.defineProperty(output, 'scrollHeight', {get: () => output.textContent!.split('\n').length * 20});
+    Object.defineProperty(output, 'clientHeight', {value: 20});
+    output.scrollTop = 100;
+    output.dispatchEvent(new Event('scroll'));
+    expect(readPaneHistory).toHaveBeenCalledTimes(1);
+    output.scrollTop = 5;
+    output.dispatchEvent(new Event('scroll'));
+    output.dispatchEvent(new Event('scroll'));
+    await vi.waitFor(() => expect(readPaneHistory.mock.calls).toEqual([[], ['older']]));
+    output.scrollTop = 10;
+    finish({text: 'row 1\nrow 2\n', top: 0, truncated: false});
+    await vi.waitFor(() => expect(output.textContent).toBe('row 1\nrow 2\nrow 3\nrow 4\n'));
+    expect(output.scrollTop).toBe(50);
+    expect(readPaneHistory).toHaveBeenCalledTimes(2);
 });
 it('switches native tmux windows and fills input history without sending it', async () => {
     let active = '@1';

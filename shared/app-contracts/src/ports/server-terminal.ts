@@ -13,6 +13,7 @@ export interface ServerTerminal {
 
 export interface TmuxWindow { id: string; index: number; name: string; active: boolean }
 export interface TmuxPaneSnapshot {text: string; top: number; truncated: boolean}
+export interface TmuxPaneHistoryPage extends TmuxPaneSnapshot {before?: string}
 export interface TmuxWindows {
     listWindows(): Promise<TmuxWindow[]>;
     selectWindow(id: string): Promise<void>;
@@ -20,6 +21,8 @@ export interface TmuxWindows {
     scrollHistory?(lines: number): Promise<void>;
     /** Reads a bounded snapshot of the attached session's active pane, with up to historyRows past lines. */
     capturePane?(historyRows?: number): Promise<TmuxPaneSnapshot>;
+    /** Reads recent output or an older page from the attached session's active pane. */
+    readPaneHistory?(before?: string): Promise<TmuxPaneHistoryPage>;
 }
 export interface TerminalInputHistory {
     listInputs(): Promise<string[]>;

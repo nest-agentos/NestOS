@@ -2,7 +2,7 @@ import {CommandPanel, type CommandStore, type SavedCommandCatalog} from './comma
 import type {Terminal} from '@xterm/xterm';
 import type {FitAddon} from '@xterm/addon-fit';
 import {TerminalInput, type InputHistory} from './input';
-import {TmuxTabs, type TmuxPaneSnapshot, type TmuxPort} from './tmux-tabs';
+import {TmuxTabs, type TmuxPaneHistoryPage, type TmuxPaneSnapshot, type TmuxPort} from './tmux-tabs';
 import {TmuxHistory} from './tmux-history';
 import {TerminalSearch} from './search';
 import {TerminalCopyOutput} from './copy-output';
@@ -81,7 +81,7 @@ export class TerminalWidget {
     private input?: TerminalInput;
     private search?: TerminalSearch;
     private copyOutput?: TerminalCopyOutput;
-    private capturePane?: (rows?: number) => Promise<TmuxPaneSnapshot>;
+    private capturePane?: () => Promise<TmuxPaneSnapshot>;
     private recent: string[] = [];
     private panel?: CommandPanel;
     private ctrl = false;
@@ -552,8 +552,8 @@ export class TerminalWidget {
         screen.classList.toggle('terminal-widget__screen--tmux', !!session.tmux);
         const tmux = session.tmux;
         this.capturePane = this.paneCopySource(session);
-        if (tmux?.capturePane) this.paneHistory = new TerminalPaneHistory(screen, () => this.capturePane!(TOUCH_HISTORY_ROWS),
-            this.translate, this.newId);
+        if (tmux?.readPaneHistory || tmux?.capturePane) this.paneHistory = new TerminalPaneHistory(screen,
+            before => this.readPaneHistory(session, before), this.translate, this.newId);
         if (tmux?.scrollHistory) this.tmuxHistory = new TmuxHistory(lines => tmux.scrollHistory!(lines), error => this.showError(error));
         if (session.tmux && this.windowsEl) this.tmuxTabs = new TmuxTabs(this.windowsEl, session.tmux,
             this.translate('terminal.tmuxWindows'), error => this.showError(error), () => this.focusForDesktop(),
@@ -562,16 +562,25 @@ export class TerminalWidget {
     private paneCopySource(session: TerminalSession): TerminalWidget['capturePane'] {
         const tmux = session.tmux;
         if (!tmux) return;
-        return async rows => {
+        return async () => {
             if (!tmux.capturePane) throw new Error(this.translate('terminal.copyPaneUnavailable'));
             const snapshot = this.paneHistory?.snapshot();
             if (snapshot) return snapshot;
-            const selected = await this.tmuxTabs?.waitForSelection();
-            if (selected === false) throw new Error(this.translate('terminal.copyPaneFailed'));
-            await this.tmuxHistory?.settle();
-            if (this.session !== session || !this.active) throw new Error(this.translate('terminal.inputDisconnected'));
-            return rows === undefined ? tmux.capturePane() : tmux.capturePane(rows);
+            await this.waitForTmuxSession(session);
+            return tmux.capturePane();
         };
+    }
+    private async readPaneHistory(session: TerminalSession, before?: string): Promise<TmuxPaneHistoryPage> {
+        await this.waitForTmuxSession(session);
+        const tmux = session.tmux!;
+        return tmux.readPaneHistory ? (before === undefined ? tmux.readPaneHistory() : tmux.readPaneHistory(before))
+            : tmux.capturePane!(TOUCH_HISTORY_ROWS);
+    }
+    private async waitForTmuxSession(session: TerminalSession): Promise<void> {
+        const selected = await this.tmuxTabs?.waitForSelection();
+        if (selected === false) throw new Error(this.translate('terminal.copyPaneFailed'));
+        await this.tmuxHistory?.settle();
+        if (this.session !== session || !this.active) throw new Error(this.translate('terminal.inputDisconnected'));
     }
     private resize(): void {
         if (!this.isVisible() || !this.active || !this.session || !this.terminal) return;

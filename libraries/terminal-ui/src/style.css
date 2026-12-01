@@ -459,6 +459,7 @@
 .terminal-widget__pane-history[hidden], .terminal-widget__pane-history > pre[hidden] { display: none; }
 .terminal-widget__pane-history > * { pointer-events: auto; }
 .terminal-widget__pane-history > .terminal-widget__copy-toolbar { background: var(--mm-bg-secondary, #f8fafc); }
+.terminal-widget__pane-history > pre { overflow-anchor: none; }
 
 .terminal-widget__composer {
     position: relative;
