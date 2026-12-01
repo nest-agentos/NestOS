@@ -125,6 +125,7 @@ export class Workbench {
                 windows: config.windows, defaultWindowId: config.defaultWindowId,
                 navigationLabel: config.uiOptions?.title ?? t('project.files'),
                 onBeforeNavigate: config.onBeforeNavigate,
+                beforeResourceNavigation: config.beforeResourceNavigation,
                 onResourceActivated: config.defaultWindowId ? config.onSessionChange : undefined,
                 onResourceRelocated: path => (config.onResourceRelocated ?? config.onSessionChange)?.(path),
                 fileTypes: config.fileTypes,

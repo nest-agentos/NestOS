@@ -1,4 +1,6 @@
-import {initApp, installMobileNavigation, type AppHandle, type AppRecoveryState} from '@nestos/app-shell';
+import {initApp, installMobileNavigation, type AppHandle, type AppOptions, type AppRecoveryState} from '@nestos/app-shell';
+import {parseWorkspaceHash} from '@nestos/app-shell/startup';
+import {randomUUID, t} from '@nestos/common';
 import {WORKSPACES, ROUTE_ALIASES} from 'nestos-web/workspaces';
 import {createBrowserUI} from 'nestos-web/ui';
 import {installHttpStatus} from './status-banner';
@@ -10,17 +12,44 @@ export async function startApplicationClient(onProgress: (message: string) => vo
     connection: ApplicationConnection = connectApplication()): Promise<AppHandle> {
     if (!performance.getEntriesByName('nestos:entry').length) performance.mark('nestos:entry');
     installMobileNavigation();
-    let activeConnection = connection, releaseStatus = () => {};
-    const open = async (recovery?: AppRecoveryState) => mount(activeConnection, onProgress, onShellReady, recovery);
-    const initial = await open();
-    const owner = new ViewRecovery<AppRecoveryState, AppHandle>(initial, async state => {
-        activeConnection = connectApplication();
-        const next = await open(state);
+    let activeConnection = connection, deferred: ApplicationConnection | undefined, releaseStatus = () => {};
+    let navigation = 0;
+    const open = (next: ApplicationConnection, recovery?: AppRecoveryState): Promise<AppHandle> => mount(
+        next, recovery ? undefined : onProgress, recovery ? undefined : onShellReady, recovery,
+        (slug, resource, resume) => beforeNavigation(next, slug, resource, resume));
+    const initial = await open(connection);
+    const replace = async (replacement: ApplicationConnection, state: AppRecoveryState) => {
+        const next = await open(replacement, state);
+        activeConnection = replacement; deferred = undefined;
         watch(); return next;
-    });
+    };
+    const owner = new ViewRecovery<AppRecoveryState, AppHandle>(initial,
+        state => replace(connectApplication(), state), signal => prepareReplacement(signal, replace));
+    function beforeNavigation(source: ApplicationConnection, slug: string, resource?: string,
+        resume?: (replacement: AppHandle) => Promise<void>): Promise<boolean> | undefined {
+        if (deferred !== source || usesIndependentSettings(source, slug, resource)) return;
+        const attempt = ++navigation;
+        return Promise.resolve().then(() => owner.recover()).then(async () => {
+            if (attempt !== navigation) return true;
+            if (resume) await resume(owner.current);
+            else {
+                const current = parseWorkspaceHash(location.hash, 'start');
+                if (current.slug !== slug || current.resource !== resource) await owner.current.navigate(slug, resource);
+            }
+            return true;
+        });
+    }
     function watch(): void {
         releaseStatus();
-        releaseStatus = installHttpStatus({connection: activeConnection, recover: () => owner.recover()});
+        releaseStatus = installHttpStatus({connection: activeConnection, recover: () => owner.recover(),
+            deferExpired: () => {
+                const {slug, resource} = parseWorkspaceHash(location.hash, 'start');
+                if (!usesIndependentSettings(activeConnection, slug, resource)) return false;
+                deferred = activeConnection;
+                console.info('http.view.recovery', {operationId: randomUUID(), stage: 'demand', outcome: 'deferred', durationMs: 0});
+                return true;
+            },
+        });
     }
     watch();
     return new Proxy(initial, {get: (_target, key) => {
@@ -30,13 +59,34 @@ export async function startApplicationClient(onProgress: (message: string) => vo
     }});
 }
 
-async function mount(connection: ApplicationConnection, onProgress: (message: string) => void,
-    onShellReady?: () => void, recovery?: AppRecoveryState): Promise<AppHandle> {
+const independentSettings = new Set(['user-permissions', 'user-accounts', 'user-modules', 'model-budgets', 'personal-models']);
+function usesIndependentSettings(connection: ApplicationConnection, slug: string, resource?: string): boolean {
+    return slug === 'settings' && (resource === 'channel'
+        || !!resource && independentSettings.has(resource) && !!connection.cellsIdentities?.());
+}
+
+async function prepareReplacement(signal: AbortSignal, replace: (connection: ApplicationConnection, state: AppRecoveryState) => Promise<AppHandle>) {
+    const hash = location.hash, connection = connectApplication();
+    const cancel = () => {void connection.close().catch(() => {});};
+    signal.addEventListener('abort', cancel, {once: true});
+    try {
+        await connection.ready;
+        signal.throwIfAborted();
+        if (hash !== location.hash) throw Object.assign(new Error(t('httpApp.recoveryBusy')), {code: 'RECOVERY_BUSY'});
+        return {open: (state: AppRecoveryState) => replace(connection, state), close: () => connection.close()};
+    } catch (error) {
+        await connection.close().catch(() => {});
+        throw error;
+    } finally {signal.removeEventListener('abort', cancel);}
+}
+
+async function mount(connection: ApplicationConnection, onProgress?: (message: string) => void,
+    onShellReady?: () => void, recovery?: AppRecoveryState, beforeViewNavigation?: AppOptions['beforeViewNavigation']): Promise<AppHandle> {
     try {
         const [{services, backend, flowLibrary, fileTemplates, initialView, initialRead, deferredCatalogs}] = await Promise.all([connection.ready, stylesReady()]);
         const app = await initApp({services, backend, fileTemplates, workspaces: WORKSPACES, initialView, initialRead, recovery,
             ui: createBrowserUI(flowLibrary), channelSettingsPath: '/api/channel', userPermissions: connection.cellsIdentities?.(), defaultSlug: 'start', startPage: true, onProgress, onShellReady,
-            onEditorReady: markEditorReady, routeAliases: ROUTE_ALIASES, startRemoteEvents:connection.startDeferredEvents,
+            onEditorReady: markEditorReady, beforeViewNavigation, routeAliases: ROUTE_ALIASES, startRemoteEvents:connection.startDeferredEvents,
             prepareCatalogs: deferredCatalogs ? connection.prepareCatalogs : undefined});
         app.onDestroy(() => connection.close(), 'sources');
         return app;

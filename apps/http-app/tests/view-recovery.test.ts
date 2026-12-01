@@ -25,6 +25,32 @@ it('retains the original view if its editor cannot safely checkpoint its input',
     expect(previous.destroy).not.toHaveBeenCalled(); expect(previous.suspendForRecovery).not.toHaveBeenCalled(); expect(open).not.toHaveBeenCalled();
 });
 
+it('keeps the original view live until replacement data is ready and captures edits added meanwhile', async () => {
+    const previous = view(), next = view(), open = vi.fn(async () => next), close = vi.fn(async () => {});
+    let finish!: (replacement: {open: typeof open; close: typeof close}) => void;
+    const ready = new Promise<{open: typeof open; close: typeof close}>(resolve => {finish = resolve;});
+    const recovery = new ViewRecovery(previous, vi.fn(), () => ready);
+    const rebuilding = recovery.recover();
+    expect(previous.destroy).not.toHaveBeenCalled();
+    previous.captureRecovery.mockReturnValue({text: 'Edited during reconnect', attachments: []});
+    finish({open, close});
+    await rebuilding;
+    expect(open).toHaveBeenCalledWith({text: 'Edited during reconnect', attachments: []});
+    expect(previous.destroy).toHaveBeenCalledOnce();
+    expect(close).not.toHaveBeenCalled();
+    await recovery.close();
+});
+
+it('retains the current UI when preparing the replacement fails', async () => {
+    const previous = view(), open = vi.fn();
+    const recovery = new ViewRecovery(previous, open, async () => {throw new Error('Offline');});
+    await expect(recovery.recover()).rejects.toThrow('Offline');
+    expect(previous.suspendForRecovery).not.toHaveBeenCalled();
+    expect(previous.destroy).not.toHaveBeenCalled();
+    expect(open).not.toHaveBeenCalled();
+    await recovery.close();
+});
+
 it('keeps the checkpoint across failed reopening and never recaptures a disposed editor', async () => {
     const previous = view(), next = view(), open = vi.fn().mockRejectedValueOnce(new Error('Offline')).mockResolvedValueOnce(next);
     const recovery = new ViewRecovery(previous, open);

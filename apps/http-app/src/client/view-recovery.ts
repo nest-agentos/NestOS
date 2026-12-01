@@ -5,6 +5,10 @@ export interface RecoverableView<T> {
     suspendForRecovery(): void;
     destroy(): Promise<void>;
 }
+export interface PreparedRecovery<T, V> {
+    open(state: T): Promise<V>;
+    close(): Promise<void>;
+}
 
 /** Keep the checkpoint in memory across failed reconstruction, without replaying writes. */
 export class ViewRecovery<T, V extends RecoverableView<T>> {
@@ -12,7 +16,9 @@ export class ViewRecovery<T, V extends RecoverableView<T>> {
     private running?: Promise<void>;
     private closed = false;
     private released = false;
-    constructor(public current: V, private readonly open: (state: T) => Promise<V>) {}
+    private readonly abort = new AbortController();
+    constructor(public current: V, private readonly open: (state: T) => Promise<V>,
+        private readonly prepare?: (signal: AbortSignal) => Promise<PreparedRecovery<T, V>>) {}
     recover(): Promise<void> {
         if (this.closed) return Promise.resolve();
         return this.running ??= this.run().finally(() => {this.running = undefined;});
@@ -20,18 +26,24 @@ export class ViewRecovery<T, V extends RecoverableView<T>> {
     private async run(): Promise<void> {
         const operationId = randomUUID(), started = performance.now();
         let stage = 'capture';
+        let prepared: PreparedRecovery<T, V> | undefined;
         try {
             if (!this.checkpoint) {
-                this.checkpoint = {state: this.current.captureRecovery()};
+                let state = this.current.captureRecovery();
+                if (this.prepare) {
+                    stage = 'prepare'; prepared = await this.prepare(this.abort.signal);
+                    if (this.closed) return;
+                    stage = 'capture'; state = this.current.captureRecovery();
+                }
+                this.checkpoint = {state};
             }
-            if (!this.released) {
-                this.current.suspendForRecovery(); stage = 'release';
-                await this.current.destroy();
-                this.released = true;
-            }
+            stage = 'release';
+            await this.releaseCurrent();
             if (this.closed) return;
             stage = 'open';
-            const next = await this.open(this.checkpoint.state);
+            const opened = prepared?.open(this.checkpoint.state) ?? this.open(this.checkpoint.state);
+            const next = await opened;
+            prepared = undefined;
             if (this.closed) {next.suspendForRecovery(); await next.destroy(); return;}
             this.current = next; this.checkpoint = undefined; this.released = false;
             console.info('http.view.recovery', {operationId, stage: 'complete', outcome: 'success', durationMs: Math.round(performance.now() - started)});
@@ -42,10 +54,18 @@ export class ViewRecovery<T, V extends RecoverableView<T>> {
             console.warn('http.view.recovery', {operationId, stage, outcome,
                 code: typeof code === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(code) ? code : 'RECOVERY_FAILED', durationMs: Math.round(performance.now() - started)});
             throw error;
+        } finally {
+            await prepared?.close().catch(() => {});
         }
     }
+    private async releaseCurrent(): Promise<void> {
+        if (this.released) return;
+        this.current.suspendForRecovery();
+        await this.current.destroy();
+        this.released = true;
+    }
     async close(): Promise<void> {
-        this.closed = true;
+        this.closed = true; this.abort.abort();
         await this.running?.catch(() => {});
         if (!this.released) await this.current.destroy(); this.checkpoint = undefined;
     }

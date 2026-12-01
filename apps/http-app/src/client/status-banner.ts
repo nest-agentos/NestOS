@@ -3,7 +3,7 @@ import { ConnectionRecovery } from './connection-recovery';
 import type {ApplicationConnection, ConnectionState} from './application-connection';
 
 type Status = 'disconnected' | 'reconnecting' | 'expired' | 'update' | 'view-error';
-interface StatusOptions { fetcher?: typeof fetch; reload?: () => void; recover?: () => Promise<void>; connection?: Pick<ApplicationConnection, 'subscribeStatus'>; }
+interface StatusOptions { fetcher?: typeof fetch; reload?: () => void; recover?: () => Promise<void>; connection?: Pick<ApplicationConnection, 'subscribeStatus'>; deferExpired?: () => boolean; }
 
 /** Present transport recovery without discarding potentially unsaved input. */
 export function installHttpStatus(options: StatusOptions = {}): () => void {
@@ -23,8 +23,10 @@ class HttpStatusBanner {
     private readonly recover?: () => Promise<void>;
     private approveContentReload?: () => void;
     private requiresDocumentReload = false;
+    private readonly deferExpired?: () => boolean;
     constructor(options: StatusOptions) {
         this.recover = options.recover;
+        this.deferExpired = options.deferExpired;
         this.reload = options.reload ?? (() => location.reload());
         this.recovery = new ConnectionRecovery(signal => checkReadiness(options.fetcher ?? globalThis.fetch, signal), () => this.ready(), () => !document.hidden);
         this.banner.className = 'http-status'; this.banner.setAttribute('role', 'alert'); this.banner.hidden = true;
@@ -62,7 +64,8 @@ class HttpStatusBanner {
         if (this.state === 'view-error' || this.state === 'update') return;
         const detail = (event as CustomEvent).detail?.state;
         const state = detail === 'expired' || detail === 'reconnecting' ? detail : 'disconnected';
-        this.show(state, t(state === 'expired' ? 'httpApp.viewExpired' : state === 'reconnecting' ? 'httpApp.reconnecting' : 'httpApp.disconnected'), state !== 'reconnecting');
+        this.show(state, t(state === 'expired' ? 'httpApp.viewExpired' : state === 'reconnecting' ? 'httpApp.reconnecting' : 'httpApp.disconnected'),
+            state !== 'reconnecting' && !(state === 'expired' && this.deferExpired?.()));
     }
     private ready(): void {
         if (this.state !== 'expired' && this.state !== 'disconnected') return;

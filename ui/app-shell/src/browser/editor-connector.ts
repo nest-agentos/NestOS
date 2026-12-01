@@ -36,6 +36,7 @@ export interface ConnectOptions<Node extends VFSNodeUI = VFSNodeUI> {
     canCreateEntries?: boolean;
     navigationLabel?: string;
     onBeforeNavigate?(): void;
+    beforeResourceNavigation?(path: string): Promise<boolean> | undefined;
     onResourceRelocated?(path: string): void;
     onResourceActivated?(path: string | null): void;
     [key: string]: any;
@@ -209,6 +210,10 @@ export function connectEditorLifecycle(vfs: VFSUIShell, engine: IFileSystem, con
         load.check(); view.cancel = loads.detach(load); tab.value = view; bind(tab, view); syncMountedView();
     }
     let openingTail = Promise.resolve();
+    function openSelection(item?: VFSNodeUI): Promise<void> {
+        const replace = item && options.beforeResourceNavigation?.(item.id);
+        return replace ? replace.then(replaced => {if (!replaced) return select({item});}) : select({item});
+    }
     function select({item}: {item?: VFSNodeUI}, strict = false): Promise<void> {
         pendingItem = item;
         if (!visible || closed) return Promise.resolve();
@@ -297,7 +302,7 @@ export function connectEditorLifecycle(vfs: VFSUIShell, engine: IFileSystem, con
         if (count) console.debug('[EditorConnector]', {operationId, operation: 'resource.relocate', stage: 'views', result: 'success', count, durationMs: Date.now() - started});
         if (active && active !== tabs.current?.id && tabs.current) options.onResourceRelocated?.(tabs.current.id);
     }
-    const unsubscribe = [vfs.on('sessionSelected', event => { selectionWork = select(event).catch(report); }),
+    const unsubscribe = [vfs.on('sessionSelected', event => { selectionWork = openSelection(event.item).catch(report); }),
         vfs.on('navigateToHeading', ({ elementId }) => tabs.current?.value?.editor?.navigateTo({ elementId })),
         vfs.on('fileRenamed', ({ oldId, newId }) => relocate(oldId, newId))];
     if (typeof engine.on === 'function') unsubscribe.push(engine.on('node:moved', event => {
@@ -332,7 +337,7 @@ export function connectEditorLifecycle(vfs: VFSUIShell, engine: IFileSystem, con
             metadata: {title: node.name, path, parentPath: node.parentPath, tags: [],
                 createdAt: new Date(node.createdAt).toISOString(), lastModified: new Date(node.modifiedAt).toISOString(),
                 custom: {...node.metadata, _extension: node.name.includes('.') ? '.' + node.name.split('.').pop() : ''}}};
-        selectionWork = select({item}); await selectionWork;
+        selectionWork = openSelection(item); await selectionWork;
         if (mode && tabs.current?.id === path) {await tabs.current.value?.editor?.switchToMode(mode); tabs.current.value?.editor?.focus();}
     }
     const refreshDirectory = async () => {if (!closed && visible && tabs.current) await refreshDirectoryList(tabs.current.panel);};

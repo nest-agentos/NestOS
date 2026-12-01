@@ -126,6 +126,18 @@ it('keeps automatic recovery silent while waiting for the service', async () => 
     }
 });
 
+it('leaves a stateless page usable when the shared view expires', async () => {
+    const deferExpired = vi.fn(() => true), fetcher = vi.fn(), recover = vi.fn();
+    dispose = installHttpStatus({deferExpired, fetcher, recover});
+    window.dispatchEvent(new CustomEvent('nestos:http-disconnected', {detail: {state: 'expired'}}));
+    window.dispatchEvent(new Event('focus'));
+    await Promise.resolve();
+    expect(deferExpired).toHaveBeenCalledOnce();
+    expect(fetcher).not.toHaveBeenCalled();
+    expect(recover).not.toHaveBeenCalled();
+    expect(document.querySelector<HTMLElement>('.http-status')?.hidden).toBe(true);
+});
+
 it('waits for the browser tab to become visible before probing and rebuilding an expired view', async () => {
     let hidden = true;
     vi.spyOn(document, 'hidden', 'get').mockImplementation(() => hidden);

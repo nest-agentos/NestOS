@@ -42,7 +42,13 @@ export class UserManagementEditor extends BaseSettingsEditor<CellsIdentityManage
     }
 
     override captureRecovery(): unknown {
-        return this.view?.captureRecovery() ?? null;
+        const draft = this.view?.captureRecovery() ?? null;
+        const forms = this.container.querySelectorAll<HTMLFormElement>(
+            '[data-um-panel="users"] form, [data-um-panel="cells"] form, [data-um-header-context] form',
+        );
+        if ([...forms].some(hasFormChanges) || this.container.querySelector('[data-um-bundle]'))
+            throw Object.assign(new Error(t('httpApp.recoveryContentUnsupported')), {code: 'RECOVERY_UNSUPPORTED_EDITOR'});
+        return draft;
     }
 
     override restoreRecovery(snapshot: unknown): void {

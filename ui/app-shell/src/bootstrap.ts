@@ -631,6 +631,13 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
             },
             chatFromFile,
             aiConfig: { enabled: aiEnabled ?? true },
+            beforeResourceNavigation: strategyType === 'settings'
+                ? path => {
+                    const replacement = options.beforeViewNavigation?.(wsConfig.slug, path);
+                    if (replacement && visibleWorkspaceId === elementId && routingRevision === undefined)
+                        updateHistory(elementId, path, 'push');
+                    return replacement;
+                } : undefined,
             onNavigate:      async (req: NavigationRequest) => handleNavigationRequest(req),
             onBeforeNavigate: () => {if (visibleWorkspaceId === elementId) rememberCurrentPage();},
             onSessionChange: (sessionId) => selectionHistory(elementId, sessionId, 'push'),
@@ -745,6 +752,19 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
         if (movedSettings) { workspaceId = toolboxId!; resourceId = movedSettings; }
         const legacyToolbox = toolboxId ? legacyToolboxRoute(sourceSlug ?? workspaceId, resourceId) : undefined;
         if (legacyToolbox) { workspaceId = toolboxId!; resourceId = legacyToolbox.path ?? '/' + legacyToolbox.kind; }
+        const destination = resourceId ?? (workspaceId === visibleWorkspaceId ? managerCache.get(workspaceId)?.getActiveResourceId() ?? undefined : undefined);
+        const resume = options.beforeViewNavigation?.(reverseRouteMap[workspaceId] ?? workspaceId, destination);
+        if (resume) {
+            try {if (await resume) return;}
+            catch (error) {
+                const current = visibleWorkspaceId && document.getElementById(visibleWorkspaceId);
+                workspaceStatus(current || null, error, () => {
+                    void performNavigation(workspaceId, resourceId, sourceSlug, historyReplay, openOptions, false, openSource);
+                }, true);
+                if (failOnError) throw error;
+                return;
+            }
+        }
         if (closed || revision !== navigationRevision) return;
         routingRevision = revision;
         const completeNavigation = beginNavigationTiming(managerCache.has(workspaceId), diagnostic => backend.reportClientDiagnostic?.(diagnostic));
@@ -864,6 +884,9 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
 
         switch (action) {
             case 'create': {
+                const recover = options.beforeViewNavigation?.(reverseRouteMap[targetWsId] ?? req.target, req.resourceId,
+                    replacement => replacement.requestNavigation(req, failOnError, source));
+                if (recover && await recover) return;
                 updateHistory(targetWsId, null, 'push');
                 await performNavigation(targetWsId, undefined, req.target);
                 const mgr = managerCache.get(targetWsId);
@@ -941,6 +964,7 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
     const showWorkspaceNavigation = async (workspaceId: string): Promise<void> => {
         rememberCurrentPage();
         if (visibleWorkspaceId !== workspaceId) await performNavigation(workspaceId);
+        if (closed) return;
         const layout = document.getElementById(workspaceId)?.querySelector<HTMLElement>('.mm-layout');
         const manager = managerCache.get(workspaceId); manager?.expandNavigation?.();
         revealWorkspaceNavigation(layout); updateHistory(workspaceId, null, 'push', 'list'); rememberCurrentPage();
@@ -1076,6 +1100,7 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
             for (const manager of managerCache.values()) manager.suspendForRecovery?.();
         },
 
+        requestNavigation: handleNavigationRequest,
         async navigate(slug: string, resourceId?: string): Promise<void> {
             rememberCurrentPage();
             const wsId = resolveTarget(slug, resourceId);

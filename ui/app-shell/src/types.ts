@@ -167,6 +167,8 @@ export interface AppOptions {
     onSidebarInteractive?: () => void;
     /** The active workspace's initial resource operation completed (or none was requested). */
     onEditorReady?: () => void;
+    /** A host can replace a view before opening a target that needs its connection. */
+    beforeViewNavigation?(slug: string, resource?: string, resume?: (replacement: AppHandle) => Promise<void>): Promise<boolean> | undefined;
     startRemoteEvents?: () => Promise<void>;
     prepareCatalogs?: () => Promise<void>;
     /** UI implementations (editor factories, AI menu, LLM settings editors) injected by the entry app. */
@@ -177,6 +179,7 @@ export interface AppHandle {
     captureRecovery(): import('./workbench/recovery').AppRecoveryState;
     suspendForRecovery(): void;
     navigate(slug: string, resourceId?: string): Promise<void>;
+    requestNavigation(req: NavigationRequest, failOnError?: boolean, source?: import('@nestos/app-contracts').ConversationOpenSource): Promise<void>;
     /** Set the global UI theme and persist to etc:/ui/theme.json */
     setTheme(mode: ThemeMode): Promise<void>;
     /** Register a dynamically created workspace (e.g. a local mount tab). */
@@ -217,6 +220,7 @@ export interface WorkbenchConfig {
     onSessionChange?: (sessionId: string | null) => void;
     onResourceRelocated?: (resourceId: string) => void;
     onBeforeNavigate?(): void;
+    beforeResourceNavigation?(path: string): Promise<boolean> | undefined;
     onSidebarToggle?: (collapsed: boolean) => void;
     workbenchState?: import('./workbench/state').WorkbenchStatePort;
     windows?: import('./workbench/windows').WorkbenchWindowBinding;

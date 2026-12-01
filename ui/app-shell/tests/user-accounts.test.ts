@@ -25,6 +25,18 @@ it('protects the current administrator certificate and issues a downloadable bun
     expect(accounts.activity).not.toHaveBeenCalled();
 });
 
+it('retains unfinished account input before the enclosing view can be replaced', async () => {
+    const root = await mount({overview: async () => overview, change: vi.fn(), activity: vi.fn()});
+    expect(editor?.captureRecovery()).toBeNull();
+    root.querySelector<HTMLButtonElement>('[data-um-new-user]')!.click();
+    const draft = root.querySelector<HTMLInputElement>('[data-new-account] input')!;
+    draft.value = 'unsent';
+    expect(() => editor?.captureRecovery()).toThrow(expect.objectContaining({code: 'RECOVERY_UNSUPPORTED_EDITOR'}));
+    expect(draft.value).toBe('unsent');
+    root.querySelector<HTMLButtonElement>('[data-um-cancel-new]')!.click();
+    expect(editor?.captureRecovery()).toBeNull();
+});
+
 it('downloads the server CA certificate and renders desktop/Android/iPhone import guide', async () => {
     const createObjectURL = vi.fn(() => 'blob:ca-cert');
     const revokeObjectURL = vi.fn();
