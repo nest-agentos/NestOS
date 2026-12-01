@@ -538,6 +538,36 @@ it('restarts a decision after settlement with a new run and retains replay ident
     expect(await f.open().recordExecutions('source','decision')).toHaveLength(2);
     expect((await f.service.query('source',{view:'archive'})).total).toBe(1);
 });
+it.each(['BOARD_SESSION_UNSETTLED','SESSION_ARCHIVE_PROJECT_UNAVAILABLE'])('defers blocked finalization across scans and reopening (%s)',async code=>{
+    const f=await fixture(),clock=vi.spyOn(Date,'now'),started=Date.now();
+    try{
+        await f.command({type:'review-record',recordId:'decision',accept:true});
+        await f.open().runRecord('source',{recordId:'decision',operationId:'run',expectedRevision:2});
+        const execute=f.service.execute.bind(f.service);
+        let attempts=0,blocked=true;
+        vi.spyOn(f.service,'execute').mockImplementation(async(board,request)=>{
+            if(request.command.type==='delete-item'){
+                attempts++;
+                if(blocked)throw Object.assign(new Error(code),{code});
+            }
+            return execute(board,request);
+        });
+        await f.open().controlRecord('source',{recordId:'decision',operationId:'delete',action:'delete'});
+        clock.mockReturnValue(started);
+        await expect(settleCancellation(f)).rejects.toThrow('RECORD_EXECUTION_SCAN_FAILED');
+        expect(attempts).toBe(1);
+        expect((await f.service.record('source','decision')).deletedAt).toBeUndefined();
+        const reopened=f.open();
+        clock.mockReturnValue(started+5*60_000-1);await reopened.scan();
+        expect(attempts).toBe(1);
+        blocked=false;
+        clock.mockReturnValue(started+5*60_000);await reopened.scan();
+        expect(attempts).toBeGreaterThan(1);
+        expect((await f.service.record('source','decision')).deletedAt).toBeTypeOf('number');
+        expect(f.log).toHaveBeenCalledWith(expect.objectContaining({operationId:'delete',stage:'record.control.finalize',result:'failure',code}));
+    }finally{clock.mockRestore();}
+});
+
 it('keeps decision deletion pending when task cancellation has no confirmed receipt',async()=>{
     const f=await fixture();await f.command({type:'review-record',recordId:'decision',accept:true});
     await f.open().runRecord('source',{recordId:'decision',operationId:'run',expectedRevision:2});

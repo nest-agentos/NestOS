@@ -96,8 +96,9 @@ function personalExtensions(context:KanbanRuntimeContext,options:PersonalKanbanA
         ...(resources?.cleanupWorkResource&&operations?{cleanupWorkResource:(board,request)=>request.resolution==='ignore'?resources.cleanupWorkResource!(board,request):operations.guardResource(board,request.itemId,()=>resources.cleanupWorkResource!(board,request))}:{}),
         ...(options?.continuation?{executionSession:async(board,item,query)=>{
             const detail=await service.executionSession(board,item,query),current=(await service.item(board,item)).item;
+            if(!['backlog','open'].includes(current.status))return detail;
             const previous=Object.values((await service.workflow(board)).dispatches).filter(row=>row.itemId===item).sort((a,b)=>b.attempt-a.attempt)[0];
-            return {...detail,...(['backlog','open'].includes(current.status)&&previous&&['failed','cancelled'].includes(previous.outcome)?{continuation:{previousDispatchId:previous.id}}:{})};
+            return previous&&['failed','cancelled'].includes(previous.outcome)?{...detail,continuation:{previousDispatchId:previous.id}}:detail;
         }}:{}),...(fixes?{fixTask:fixes.fixTask,taskFixes:fixes.taskFixes,cancelFix:fixes.cancelFix}:{}),...(replies?{replyTask:replies}:{})},scan:async()=>{await conversations?.scan();await recovery?.scan();await releaseReportPackages?.();},quiesce:async()=>{await conversations?.quiesce();await recovery?.quiesce();release?.();}},
         ...automation?[{...automation,capabilities:{automationCatalog:automation.automationCatalog,analysisStatus:automation.analysisStatus}}]:[],...fixes?[fixes]:[],...replies?[replies]:[],
         ...batchVerification?[batchVerification]:[]];
