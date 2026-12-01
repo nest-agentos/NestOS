@@ -30,7 +30,8 @@ export class SessionRepository implements ISessionRepository {
     setStructuralWriteGuard(guard: (ids: string[]) => Promise<void>): void { this.structuralWriteGuard = guard; }
     private get relations() { return new SessionRelations(this.fs, () => this.list(), this.structuralWriteGuard); }
     constructor(private readonly fs: IFileSystem,
-        private readonly initializeNewSession?: (sessionId: string) => Promise<void>, private readonly logger?: SessionLogger) {}
+        private readonly initializeNewSession?: (sessionId: string) => Promise<void>, private readonly logger?: SessionLogger,
+        private readonly initialTitle?: (session: ConversationManifest, round: PersistedRound) => string | undefined) {}
     setStorageDirectoryResolver(resolver: (folder: string | null) => Promise<string | undefined>): void { this.storageDirectory = resolver; }
     private storageDirectory?: (folder: string | null) => Promise<string | undefined>;
     private initialization?: Promise<void>;
@@ -61,8 +62,8 @@ export class SessionRepository implements ISessionRepository {
     async createSession(title: string, folder: string | null = null, parentSessionId: string | null = null, initialState?: ConversationUIState, creation?: import('./types').SessionCreation): Promise<string> {
         return this.initializeSession(`node-${ulid()}`, title, 'tauri', folder, parentSessionId, true, structuredClone(initialState), creation?.agentId, structuredClone(creation?.initialContext));
     }
-    async createSessionWithId(id: string, title: string, origin: SessionOrigin, folder: string): Promise<string> {
-        return this.initializeSession(id, title, origin, folder, null, true);
+    async createSessionWithId(id: string, title: string, origin: SessionOrigin, folder: string, options?: {initialTitlePending?: boolean}): Promise<string> {
+        return this.initializeSession(id, title, origin, folder, null, true, undefined, undefined, undefined, options?.initialTitlePending);
     }
     async indexProjectSessions(directory: string): Promise<void> {
         await new SessionStorageTrace('session.storage.index', { directory }, this.logger)
@@ -133,7 +134,7 @@ export class SessionRepository implements ISessionRepository {
     }
 
     private async initializeSessionData(id: string, title: string, origin: SessionOrigin, folder: string | null,
-        parentSessionId: string | null, createOnly: boolean, initialState?: ConversationUIState, createdWithAgentId?: string, initialContext?: import('../contracts/content-transfer').ContentTransfer): Promise<string> {
+        parentSessionId: string | null, createOnly: boolean, initialState?: ConversationUIState, createdWithAgentId?: string, initialContext?: import('../contracts/content-transfer').ContentTransfer, initialTitlePending?: boolean): Promise<string> {
         if (!/^[a-zA-Z0-9_-]+$/.test(id)) throw new FSError('EINVAL', 'Invalid Session identity');
         await this.structuralWriteGuard?.([id, ...(parentSessionId ? [parentSessionId] : [])]);
         await this.prepareStorage(id, folder, createOnly);
@@ -144,7 +145,7 @@ export class SessionRepository implements ISessionRepository {
         let repaired = await this.ensureSessionFiles(p);
         await this.ensureFolderRecord();
         try {
-            if (await this.fs.meta.seq!.transaction!(tx => this.initializeSessionTx(tx, p, { id, title, origin, folder: normalizedFolder, parentSessionId, now, createOnly, initialState, createdWithAgentId, initialContext }))) {
+            if (await this.fs.meta.seq!.transaction!(tx => this.initializeSessionTx(tx, p, { id, title, origin, folder: normalizedFolder, parentSessionId, now, createOnly, initialState, createdWithAgentId, initialContext, initialTitlePending }))) {
                 repaired = true;
             }
             if (!existed) await this.initializeNewSession?.(id);
@@ -174,7 +175,7 @@ export class SessionRepository implements ISessionRepository {
     }
     /** Returns whether anything had to be repaired (session, settings or history). */
     private async initializeSessionTx(tx: ISeqFileTransaction, p: SessionPaths, init: {
-        id: string; title: string; origin: SessionOrigin; folder: string | null; parentSessionId: string | null; now: number; createOnly: boolean; initialState?: ConversationUIState; createdWithAgentId?: string; initialContext?: import('../contracts/content-transfer').ContentTransfer;
+        id: string; title: string; origin: SessionOrigin; folder: string | null; parentSessionId: string | null; now: number; createOnly: boolean; initialState?: ConversationUIState; createdWithAgentId?: string; initialContext?: import('../contracts/content-transfer').ContentTransfer; initialTitlePending?: boolean;
     }): Promise<boolean> {
         await assertSessionAvailable(tx, init.id);
         await assertSessionStorageLocation(tx, init.id, p.root);
@@ -196,7 +197,8 @@ export class SessionRepository implements ISessionRepository {
                 throw new FSError('ENOENT', 'Session folder not found');
             }
             const record = { storageVersion: 1, id: init.id, title: init.title, origin: init.origin, folder: init.folder, parentSessionId: init.parentSessionId,
-                createdAt: init.now, updatedAt: init.now, revision: 0, ...(init.createdWithAgentId ? {createdWithAgentId: init.createdWithAgentId} : {}), ...(init.initialState ? { uiState: init.initialState } : {}), ...(init.initialContext ? { initialContext: init.initialContext } : {}) };
+                createdAt: init.now, updatedAt: init.now, revision: 0,
+                ...(init.initialTitlePending !== undefined ? {initialTitlePending: init.initialTitlePending} : {}), ...(init.createdWithAgentId ? {createdWithAgentId: init.createdWithAgentId} : {}), ...(init.initialState ? { uiState: init.initialState } : {}), ...(init.initialContext ? { initialContext: init.initialContext } : {}) };
             await tx.setEntry(p.session, 'session', JSON.stringify(record));
             await indexSessionSummary(tx, record, null);
             await touchSessionRelations(tx);
@@ -578,7 +580,7 @@ export class SessionRepository implements ISessionRepository {
         if (current.storageVersion !== 1) throw new Error('Session storage version incompatible');
         if (expectedRevision !== undefined && current.revision !== expectedRevision)
             throw Object.assign(new Error('Session UI state changed; reload before saving'), {code: 'SESSION_UI_STATE_CONFLICT'});
-        const { id: _id, revision: _revision, title, summary, origin, folder, parentSessionId: _parent, uiState, flow, initialContext, createdWithAgentId, createdAt: _created, updatedAt: _updated, lastResponseAt: _lastResponseAt, ...historyPatch } = patch;
+        const { id: _id, revision: _revision, title, initialTitlePending, summary, origin, folder, parentSessionId: _parent, uiState, flow, initialContext, createdWithAgentId, createdAt: _created, updatedAt: _updated, lastResponseAt: _lastResponseAt, ...historyPatch } = patch;
         if ('initialContext' in patch && JSON.stringify(initialContext) !== JSON.stringify(current.initialContext))
             throw new FSError('EINVAL', 'Session initial context is immutable');
         if ('createdWithAgentId' in patch && createdWithAgentId !== current.createdWithAgentId)
@@ -588,7 +590,8 @@ export class SessionRepository implements ISessionRepository {
             && !(await this.readFolderEntries(tx)).some(item => item.path === normalizedFolder)) {
             throw new FSError('ENOENT', 'Session folder not found');
         }
-        const next = { ...current, ...(title !== undefined ? { title } : {}), ...(summary !== undefined ? { summary } : {}), ...(origin !== undefined ? { origin } : {}),
+        const pending = initialTitlePending ?? (title !== undefined && current.initialTitlePending !== undefined ? false : undefined);
+        const next = { ...current, ...(title !== undefined ? { title } : {}), ...(pending !== undefined ? {initialTitlePending: pending} : {}), ...(summary !== undefined ? { summary } : {}), ...(origin !== undefined ? { origin } : {}),
             ...(normalizedFolder !== undefined ? { folder: normalizedFolder } : {}),
             ...(uiState ? { uiState: { ...current.uiState, ...uiState, ...(uiState.branchDrafts ? { branchDrafts: { ...current.uiState?.branchDrafts, ...uiState.branchDrafts } } : {}) } } : {}), ...(flow ? { flow } : {}) };
         const historyChanged = await this.writeHistoryPatchTx(tx, p, historyPatch);
@@ -653,26 +656,48 @@ export class SessionRepository implements ISessionRepository {
         });
     }
     async writeDocument(id: string, name: string, content: string): Promise<void> {
-        const document = JSON.parse(content);
         const key = `document/${this.name(name)}`;
-        const responseAt = /^round-.+\.json$/.test(name) ? roundResponseTime(document) : undefined;
+        const document = JSON.parse(content);
+        const round: PersistedRound | undefined = /^round-.+\.json$/.test(name) ? document ?? undefined : undefined;
+        const responseAt = roundResponseTime(round);
         const write = () => this.fs.meta.seq!.transaction!(async tx => {
             const p = await this.paths(id, tx);
             const raw = await tx.getEntry(p.session, 'session');
             const manifest = await this.readManifestTx(tx, p, id, raw);
             await tx.setEntry(p.history, key, content);
-            if (!responseAt || responseAt <= (manifest.lastResponseAt ?? 0)) return false;
+            const title = round && (!manifest.rootRoundId || manifest.rootRoundId === round.id) ? this.initialTitle?.(manifest, round) : undefined;
+            const lastResponseAt = responseAt && responseAt > (manifest.lastResponseAt ?? 0) ? responseAt : undefined;
+            if (!title && lastResponseAt === undefined) return undefined;
             const stored = JSON.parse(raw!);
-            const next = {...stored, lastResponseAt: responseAt, updatedAt: Math.max(stored.updatedAt, responseAt), revision: stored.revision + 1};
+            const updatedAt = Math.max(stored.updatedAt, lastResponseAt ?? 0, title ? Date.now() : 0);
+            const next = {...stored, ...(title && {title, initialTitlePending: false}), ...(lastResponseAt !== undefined && {lastResponseAt}), updatedAt, revision: stored.revision + 1};
             await tx.setEntry(p.session, 'session', JSON.stringify(next));
             await indexSessionSummary(tx, next, manifest);
-            return true;
+            return {sessionId: id, kind: 'session' as const, folder: manifest.folder};
         });
-        const changed = responseAt === undefined ? await write()
+        const change = responseAt === undefined ? await write()
             : await new SessionStorageTrace('session.response-time', {sessionId: id}, this.logger)
                 .run(trace => trace.step('commit-response-and-summary', write));
-        if (changed) this.notify({sessionId: id, kind: 'session'});
+        if (change) this.notify(change);
     }
+
+    async restoreInitialTitle(id: string, placeholder?: {expectedTitle: string; title: string}): Promise<void> {
+        if (!this.initialTitle) return;
+        const change = await this.fs.meta.seq!.transaction!(async tx => {
+            const p = await this.paths(id, tx), manifest = await this.readManifestTx(tx, p, id);
+            if (manifest.initialTitlePending === false) return undefined;
+            const root = manifest.rootRoundId;
+            const round = root ? await readRoundDocument(() => tx.getEntry(p.history, `document/round-${this.name(root)}.json`)) : null;
+            const fallback = placeholder?.expectedTitle === manifest.title ? placeholder.title : undefined;
+            const session = fallback ? {...manifest, initialTitlePending: true} : manifest;
+            const title = round ? this.initialTitle?.(session, round) : undefined;
+            if (!title && !fallback) return undefined;
+            await this.writeManifestTx(tx, p, {title: title ?? fallback, initialTitlePending: !title});
+            return {sessionId: id, kind: 'session' as const, folder: manifest.folder};
+        });
+        if (change) this.notify(change);
+    }
+
     async listHistory(id: string): Promise<string[]> {
         return this.fs.meta.seq!.transaction!(async tx => {
             const p = await this.paths(id, tx), names: string[] = [];
@@ -778,7 +803,7 @@ function normalizeFolderPath(value: string | null | undefined): string | null {
     return '/' + parts.join('/');
 }
 
-function roundResponseTime(round: PersistedRound | null): number | undefined {
+function roundResponseTime(round: PersistedRound | undefined): number | undefined {
     if (!round || round._deleted || round.status !== 'completed' || !Array.isArray(round.output)) return undefined;
     return round.output.some(message => message.role === 'assistant') && Number.isFinite(round.completedAt)
         ? round.completedAt : undefined;

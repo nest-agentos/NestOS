@@ -11,6 +11,7 @@ import {prepareDirectRun, assertDirectRunInput} from './direct-run-preparation';
 export type DirectConversationPreparationInput = ConversationContextInput;
 export interface DirectConversationPreparationOptions extends ConversationContextOptions, DirectConversationPorts {
     directAgentPolicy?: DirectAgentPolicy;
+    resolveManagedSessionContext?(sessionId: string): Promise<import('./conversation-context').SessionContext | undefined>;
     hostPorts?: SessionHostPorts;
     hasProgram(kind: string, version: string): boolean;
 }
@@ -28,12 +29,14 @@ export async function prepareDirectConversationRun(input: DirectConversationPrep
     try {
         const execution = snapshotInput(input), policy = snapshotDirectAgentPolicy(options.directAgentPolicy);
         assertDirectRunInput(execution); progress.stage = 'tools-and-skills';
-        const prepared = await prepareDirectConversation(options, execution), builder = new ConversationContextBuilder(options, policy);
+        const sessionContext = await options.resolveManagedSessionContext?.(execution.task.sessionId);
+        const prepared = await prepareDirectConversation(options, execution, sessionContext?.managedToolIds);
+        const builder = new ConversationContextBuilder(options, policy);
         progress.stage = 'context'; const location = await builder.resolveLocation(prepared.execution);
-        const snapshot = await builder.assemble(prepared.execution, location, prepared.skillsPrompt);
+        const snapshot = await builder.assemble(prepared.execution, location, prepared.skillsPrompt, true, sessionContext);
         progress.stage = 'context-selection'; await prepareDefaultHarnessContext(options, prepared.execution, snapshot);
         progress.tokenCount = snapshot.tokenCount; progress.stage = 'tool-catalog';
-        const tools = directToolIds(prepared.execution.config, prepared.execution.task.input);
+        const tools = directToolIds(prepared.execution.config, prepared.execution.task.input, prepared.execution.managedToolIds);
         const catalog = prepared.execution.config.execution?.kind === 'harness' ? {definitions: [], externalIds: []}
             : await options.resolveTools?.(execution.task.sessionId, tools) ?? {definitions: [], externalIds: []};
         progress.stage = 'compile';

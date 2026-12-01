@@ -71,14 +71,25 @@
 
 .superadmin__session-open {
     flex: 1;
+    min-width: 0;
+    display: grid;
+    gap: 3px;
     text-align: left;
     background: transparent;
     border: none;
     color: inherit;
     cursor: pointer;
+}
+
+.superadmin__session-title {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+}
+
+.superadmin__session-time {
+    font-size: 0.75rem;
+    color: var(--text-secondary, #666);
 }
 
 .superadmin__session-actions {

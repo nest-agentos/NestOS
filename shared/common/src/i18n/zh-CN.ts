@@ -3092,6 +3092,8 @@ export const zhCN = {
     "superadmin.session.new": "新建会话",
     "superadmin.session.rename": "重命名",
     "superadmin.session.delete": "删除",
+    "superadmin.session.select": "选择现有会话，或新建会话。",
+    "superadmin.session.missing": "该总管会话不存在或已删除，已返回总管主页。",
     "superadmin.session.empty": "暂无管理会话，点击「新建会话」开始。",
     "superadmin.session.promptRename": "输入新的会话名称",
     "superadmin.denied": "当前账号未授予总管访问权限，请联系管理员在「设置 → 用户与权限」中开启。",

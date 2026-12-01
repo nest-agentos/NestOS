@@ -22,7 +22,7 @@ export interface DirectRunPreparation {
 export function prepareDirectRun(input: DirectRunPreparation): TaskRunDefinition {
     const {execution, snapshot, catalog, skills = []} = input;
     assertDirectRunInput(execution);
-    const harness = execution.config.execution?.kind === 'harness', tools = harness ? [] : directToolIds(execution.config, execution.task.input);
+    const harness = execution.config.execution?.kind === 'harness', tools = harness ? [] : directToolIds(execution.config, execution.task.input, execution.managedToolIds);
     const spec = directTaskSpec(execution, snapshot, catalog, skills, snapshotDirectAgentPolicy(input.policy));
     spec.labels = {...spec.labels, ...invocationLabels(execution.task.input.invocation), ...targetLabels(execution.config.target)};
     if (execution.task.input.invocation) spec.requestId = `invocation:${execution.task.input.invocation.invocationId}`;
@@ -35,7 +35,7 @@ export function assertDirectRunInput(execution: DirectConversationInput): void {
         throw Object.assign(new Error('A Flow requires graph preparation and workspace settlement'), {code: 'CALL_GRAPH_PREPARATION_REQUIRED'});
 }
 function assertTools(execution: DirectConversationInput, spec: ReturnType<typeof directTaskSpec>, translate: SessionHost['translate']): void {
-    if (execution.config.execution?.kind !== 'harness' && directExecutionMode(execution.task.input) === 'agent'
+    if (execution.managedToolIds === undefined && execution.config.execution?.kind !== 'harness' && directExecutionMode(execution.task.input) === 'agent'
         && !('tools' in spec.input && spec.input.tools?.length))
         throw Object.assign(new Error(translate('chatInput.executionMode.noTools')), {code: 'AGENT_TOOLS_UNAVAILABLE'});
 }

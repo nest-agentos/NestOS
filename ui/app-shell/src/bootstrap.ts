@@ -394,7 +394,7 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
         layoutEl.appendChild(editorEl);
         container.appendChild(layoutEl);
         if (visibleWorkspaceId === elementId) options.onWorkspaceMounted?.({ editor: editorEl });
-        const hasDetail = wsConfig.type === 'mail' || wsConfig.type === 'kanban' ? () => {
+        const hasDetail = wsConfig.type === 'mail' || wsConfig.type === 'kanban' || wsConfig.type === 'superadmin' ? () => {
             const resource = managerCache.get(elementId)?.getActiveResourceId();
             return !!resource && resource !== '/';
         } : undefined;
@@ -464,6 +464,11 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
                 backend,
                 createChatEditor: createChatFactory(),
                 selected: path => selectionHistory(elementId, path, 'push'),
+                missingSession: sessionId => {
+                    const route = parseWorkspaceHash(location.hash, resolvedDefault);
+                    if (!closed && visibleWorkspaceId === elementId && route.slug === 'superadmin'
+                        && (routingRevision === undefined || route.resource === sessionId || !route.resource)) updateHistory(elementId, null, 'replace', 'list');
+                },
                 openSessionUrl: url => {
                     const hash = url.replace(/^#\/workbench\//, '');
                     if (!hash) return;

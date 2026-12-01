@@ -28,6 +28,8 @@ export interface ConversationManifest extends RoundManifest {
     readonly revision?: number;
     id: string;
     title: string;
+    /** Whether the first user prompt may replace a provisional title. */
+    initialTitlePending?: boolean;
     summary?: string;
     origin?: SessionOrigin;
     /** Agent selected when the host first materialized this identity; never inferred from later rounds. */
@@ -87,7 +89,7 @@ export interface SessionView extends SessionLoadState {
     chain: import('./history-chain').SessionHistoryChain;
 }
 
-export interface SessionRepositoryChange { kind: 'session' | 'ui-state'; sessionId?: string }
+export interface SessionRepositoryChange { kind: 'session' | 'ui-state'; sessionId?: string; folder?: string | null }
 
 /** Required for recoverable structural changes; implementations cannot silently skip these steps. */
 export interface SessionDeletionStore {
@@ -106,7 +108,7 @@ export interface ISessionRepository extends SessionDeletionStore {
     dispose(): Promise<void>;
     subscribe(listener: (change?: SessionRepositoryChange) => void): () => void;
     createSession(title: string, folder?: string | null, parentSessionId?: string | null, initialState?: ConversationUIState, creation?: SessionCreation): Promise<string>;
-    createSessionWithId?(id: string, title: string, origin: SessionOrigin, folder: string): Promise<string>;
+    createSessionWithId?(id: string, title: string, origin: SessionOrigin, folder: string, options?: {initialTitlePending?: boolean}): Promise<string>;
     /** Idempotently create a Session with a host-supplied durable identity. */
     ensureSession(id: string, title: string, origin?: SessionOrigin, folder?: string | null, parentSessionId?: string | null,
         creation?: SessionCreation): Promise<string>;
@@ -137,6 +139,7 @@ export interface ISessionRepository extends SessionDeletionStore {
     deleteFolder(path: string, recursive?: boolean): Promise<void>;
     renameFolder(from: string, to: string): Promise<void>;
     updateManifest(sessionId: string, patch: Partial<ConversationManifest>): Promise<void>;
+    restoreInitialTitle?(sessionId: string, placeholder?: {expectedTitle: string; title: string}): Promise<void>;
     getUIState(sessionId: string): Promise<ConversationUIState | null>;
     updateUIState(sessionId: string, patch: Partial<ConversationUIState>): Promise<void>;
     /** Atomic condition on the existing Session revision; absence is not permission to overwrite. */

@@ -22,6 +22,7 @@ export interface DirectConversationInput {
     contextFiles?: ChatAttachment[];
     currentInput?: ChatMessage;
     currentInputs?: ChatMessage[];
+    managedToolIds?: string[];
 }
 
 export interface DirectConversationPorts {
@@ -33,7 +34,14 @@ export interface DirectConversationPorts {
     resolveTools?(sessionId: string, allowedIds: string[]): Promise<DirectToolCatalog>;
 }
 
-export async function prepareDirectConversation<T extends DirectConversationInput>(options: DirectConversationPorts, execution: T) {
+export async function prepareDirectConversation<T extends DirectConversationInput>(options: DirectConversationPorts, execution: T, managedToolIds?: string[]) {
+    if (managedToolIds !== undefined) {
+        if (execution.config.execution?.kind === 'harness') {
+            throw Object.assign(new Error('Managed sessions require a direct model connection'), {code: 'MANAGED_CONNECTION_REQUIRED'});
+        }
+        const config = {...execution.config, webSearchMode: 'disabled' as const};
+        return {execution: {...execution, config, managedToolIds}, skills: [], skillsPrompt: ''};
+    }
     if (execution.config.execution?.kind === 'harness') return { execution, skills: [], skillsPrompt: '' };
     execution = await prepareDefaultTools(options, execution);
     execution = await prepareMcpTools(options, execution);
@@ -88,7 +96,7 @@ function nativeTaskSpec(execution: DirectConversationInput, snapshot: ContextSna
 
 function modelTaskSpec(execution: DirectConversationInput, snapshot: ContextSnapshot,
     catalog: DirectToolCatalog, skills: LLMSkill[], policy: ResolvedDirectAgentPolicy): TaskSpec<DurableAgentInput> {
-    const tools = directToolIds(execution.config, execution.task.input);
+    const tools = directToolIds(execution.config, execution.task.input, execution.managedToolIds);
     const mode = directExecutionMode(execution.task.input);
     const { definitions, allowedToolIds, skillContexts } = directBindings(execution, catalog, skills, tools);
     return {

@@ -115,7 +115,8 @@ export class SessionManager implements ISession, SessionQuery {
             kernel: Kernel;
             dagPlugins: DagPluginCatalog;
             flowStore: FlowStore;
-            resolveSessionContext?: (sessionId: string, userMessage: string) => Promise<{ projectInstructions: string; skillInstructions: string; skillIndex: string }>;
+            resolveSessionContext?: import('./conversation-context').ConversationContextOptions['resolveSessionContext'];
+            resolveManagedSessionContext?: import('./conversation-preparation').DirectConversationPreparationOptions['resolveManagedSessionContext'];
             resolveSessionSkills?: (sessionId: string, ids: string[]) => Promise<import('../contracts').LLMSkill[]>;
             resolveMCPToolIds?: (sessionId: string, ids: string[]) => Promise<string[]>;
     resolveHarnessConversation?: import('./conversation-preparation').DirectConversationPreparationOptions['resolveHarnessConversation'];
@@ -187,7 +188,7 @@ export class SessionManager implements ISession, SessionQuery {
             this.host,
             this.directAgentPolicy,
             executionActivity,
-            options.loadArtifact, options.resolveHarnessConversation,
+            options.loadArtifact, options.resolveHarnessConversation, options.resolveManagedSessionContext,
         );
 
         this.roundOps = new RoundOperations(this.registry, this.runs, this.promptHistory);

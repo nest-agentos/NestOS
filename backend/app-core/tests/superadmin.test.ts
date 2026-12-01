@@ -1,11 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { formatDefaultFileTitle } from '@nestos/common';
 import { createVFS, FSError, MemoryBackend } from '@nestos/vfs-core';
-import { SessionRepository } from '@nestos/llm-session';
+import { RoundLog, SessionRepository } from '@nestos/llm-session';
 import {
     createSuperadminTools,
     SuperadminService,
     type SuperadminHostPort,
 } from '../src/superadmin';
+import { superadminInitialTitle } from '../src/superadmin/session-context';
 import { UserEventService } from '../src/events/service';
 import type { ProjectFolder, ProjectService } from '../src/projects/project-service';
 import type { ResourceRef } from '@nestos/app-contracts/superadmin';
@@ -33,7 +35,7 @@ async function setupFixture(options: {
     const { manager } = await createVFS({ rootBackend: new MemoryBackend() });
     cleanups.push(() => manager.dispose());
     const systemFS = await manager.openFileSystem('/');
-    const repository = new SessionRepository(systemFS);
+    const repository = new SessionRepository(systemFS, undefined, undefined, superadminInitialTitle);
     await repository.init();
     cleanups.push(() => repository.dispose());
     const events = await UserEventService.open(systemFS);
@@ -278,6 +280,52 @@ describe('SuperadminService core workflows & security boundaries', () => {
         const parsed = JSON.parse(rawOut as string) as { status: string; confirmation: { requestId: string } };
         expect(parsed.status).toBe('pending_confirmation');
         expect(await f.service.listConfirmations({ status: 'pending' })).toHaveLength(1);
+    });
+
+    it('projects the initial user prompt and actual response time from the owned Session', async () => {
+        const f = await setupFixture({canOperate: false});
+        const draft = await f.service.createSessionDraft();
+        const changes = vi.fn();
+        const unsubscribe = f.service.onChange(changes);
+        const policy = await f.service.conversationContext(draft.sessionId);
+        expect(policy?.hostInstructions).toContain('kind=host');
+        expect(policy?.managedToolIds).toContain('superadmin_list_resources');
+        expect(policy?.managedToolIds).not.toContain('superadmin_propose_action');
+
+        const responseAt = Date.now(), log = new RoundLog(f.repository, draft.sessionId);
+        await log.append('main', {id: 'first', sessionId: draft.sessionId, historyParentIds: [], executions: [],
+            input: [{role: 'user', content: '  当前工作台状态如何\n  给一个摘要  '}],
+            output: [{role: 'assistant', content: 'Summary'}], createdAt: responseAt, completedAt: responseAt,
+            status: 'completed', origin: 'user'});
+        expect(await f.service.listSessions()).toEqual([expect.objectContaining({sessionId: draft.sessionId,
+            title: '当前工作台状态如何 给一个摘要', lastResponseAt: responseAt, isDraft: false})]);
+        expect(changes).toHaveBeenCalledWith(expect.objectContaining({kind: 'session', resourceId: draft.sessionId}));
+        await f.service.renameSession(draft.sessionId, 'Operations');
+        expect(await f.service.openSession(draft.sessionId)).toMatchObject({title: 'Operations', lastResponseAt: responseAt});
+        f.setPermissions(false, false);
+        await expect(f.service.conversationContext(draft.sessionId)).rejects.toMatchObject({code: 'EACCES'});
+        unsubscribe();
+    });
+
+    it('replaces a provisional date title on the first user turn and preserves the same title when explicitly supplied', async () => {
+        const {service, repository} = await setupFixture();
+        const draft = await service.createSessionDraft();
+        expect(draft.title).toBe(formatDefaultFileTitle(new Date(draft.createdAt)));
+        const custom = await service.createSessionDraft({title: draft.title});
+        const text = '测试状态'.repeat(10);
+        for (const {sessionId} of [draft, custom]) {
+            await new RoundLog(repository, sessionId).append('main', {id: 'first', sessionId, historyParentIds: [], executions: [],
+                input: [{role: 'user', content: text}], output: [], createdAt: Date.now(), status: 'running', origin: 'user'});
+        }
+        expect(await service.openSession(draft.sessionId)).toMatchObject({title: text.slice(0, 32) + '…'});
+        expect(await service.openSession(custom.sessionId)).toMatchObject({title: custom.title});
+    });
+
+    it('omits a dangling management binding from the session directory', async () => {
+        const {service} = await setupFixture();
+        await service.store.saveSession({sessionId: 'missing', ownerId: 'admin', title: 'Orphaned',
+            createdAt: 100, updatedAt: 100, isDraft: true});
+        expect(await service.listSessions()).toEqual([]);
     });
 
     it('reads project documents read-only and blocks traversal, credential paths, and post-revocation reads', async () => {

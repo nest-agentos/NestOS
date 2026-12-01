@@ -72,6 +72,25 @@ it('assembles real scoped history and host rules without creating a Round, Task,
     expect(await repository.listHistory(sessionId)).toHaveLength(1); expect(await kernel.listSessionTasks(sessionId)).toEqual([]);
     expect(model).not.toHaveBeenCalled(); expect(native).not.toHaveBeenCalled();
 });
+it('binds managed tools and trusted system instructions for a session saved in chat mode', async () => {
+    const request = input(), configured = options();
+    request.config.capabilityPolicy = {mcpProfileIds: ['other'], toolIds: ['ordinary-tool'], skillIds: ['other']};
+    request.config.webSearchMode = 'builtin';
+    configured.resolveManagedSessionContext = async id => {
+        expect(id).toBe(sessionId);
+        return {projectInstructions: '', skillInstructions: '', skillIndex: '',
+            hostInstructions: 'Read live status using the host catalog', managedToolIds: ['list-resources']};
+    };
+    configured.resolveMCPToolIds = vi.fn();
+    configured.resolveTools = vi.fn(async () => ({definitions: [{name: 'list-resources'}], externalIds: []}));
+    const prepared = await prepareDirectConversationRun(request, configured);
+    expect(prepared.definition.task.program.kind).toBe('llm.agent');
+    expect(prepared.definition.task.input).toMatchObject({allowedToolIds: ['list-resources'], webSearch: false,
+        messages: expect.arrayContaining([{role: 'system', content: 'Read live status using the host catalog'}])});
+    expect(configured.resolveTools).toHaveBeenCalledWith(sessionId, ['list-resources']);
+    expect(configured.resolveMCPToolIds).not.toHaveBeenCalled();
+});
+
 it('keeps a frozen empty head and absent profile when the live branch later gains history and rules', async () => {
     const request = input(); request.task.frozen = {branchRef: 'main', branchHead: null};
     await append('later', 'Later history'); const profile = await new ContextProfileStore(repository, sessionId).createProfile();

@@ -1,4 +1,4 @@
-import { randomUUID } from '@nestos/common';
+import { createModuleLogger, formatDefaultFileTitle, randomUUID } from '@nestos/common';
 import type { Kernel } from '@nestos/durable-kernel';
 import type { FlowDefinitionStore, ISessionRepository, VFSAgentService } from '@nestos/llm-session';
 import type { LocalApplicationServices } from '@nestos/app-contracts/services';
@@ -40,7 +40,11 @@ import { SuperadminScheduler } from './scheduler';
 import { SuperadminStore } from './store';
 import { isSuperadminToolId, isSuperadminWriteToolId, SUPERADMIN_READ_TOOL_IDS, SUPERADMIN_WRITE_TOOL_IDS } from './tools';
 
-export const SUPERADMIN_SESSIONS_FOLDER = '/@superadmin/@sessions';
+import { isSuperadminSessionFolder, LEGACY_SUPERADMIN_TITLE, SUPERADMIN_INSTRUCTIONS, SUPERADMIN_SESSIONS_FOLDER } from './session-context';
+
+export { SUPERADMIN_SESSIONS_FOLDER } from './session-context';
+
+const log = createModuleLogger('superadmin-sessions');
 
 export interface SuperadminServiceDeps {
     systemFS: IFileSystem;
@@ -55,6 +59,7 @@ export interface SuperadminServiceDeps {
     prepareSession?: (sessionId: string) => Promise<void>;
     acquireLease?: (sessionId: string) => Promise<boolean>;
     localServices: () => LocalApplicationServices;
+    restoreSessionScope?: (sessionId: string) => Promise<void>;
     inspectExecution?: (sessionId: string) => Promise<Record<string, unknown>>;
 }
 
@@ -70,6 +75,7 @@ export class SuperadminService implements SuperadminPort {
 
     private readonly listeners = new Set<(event: SuperadminChangeEvent) => void>();
     private readonly unsubscribeHostPermissions?: () => void;
+    private readonly unsubscribeSessionMetadata: () => void;
     private eventRevision = 0;
 
     constructor(private readonly deps: SuperadminServiceDeps) {
@@ -133,6 +139,9 @@ export class SuperadminService implements SuperadminPort {
             }).closeSession(sessionId) : undefined,
             onChanged: (kind, id) => emit(kind, id),
         });
+        this.unsubscribeSessionMetadata = deps.sessionRepository.subscribe(change => {
+            if (change?.sessionId && isSuperadminSessionFolder(change.folder)) this.emit('session', change.sessionId);
+        });
         this.unsubscribeHostPermissions = this.hostPort.subscribePermissions?.(() => {
             void this.handlePermissionsChanged();
         });
@@ -142,10 +151,12 @@ export class SuperadminService implements SuperadminPort {
         await this.store.pruneHistory(Date.now(), this.hostPort.limits?.retentionDays ?? 90).catch(() => {});
         await this.confirmation.recover();
         await this.scheduler.start();
+        await this.restoreSessionMetadata();
     }
 
     async quiesce(): Promise<void> {
         this.unsubscribeHostPermissions?.();
+        this.unsubscribeSessionMetadata();
         await this.scheduler.quiesce();
     }
 
@@ -288,7 +299,28 @@ export class SuperadminService implements SuperadminPort {
 
     async listSessions(): Promise<SuperadminSessionSummary[]> {
         await this.authorizer.require({ capability: 'view', operation: 'superadmin.session.list' });
-        return this.store.listSessions(this.hostPort.actorId);
+        const repository = this.deps.sessionRepository;
+        const [bindings, summaries] = await Promise.all([
+            this.store.listSessions(this.hostPort.actorId),
+            repository.listSummariesInFolder?.(SUPERADMIN_SESSIONS_FOLDER) ?? Promise.resolve([]),
+        ]);
+        const byId = new Map(summaries.map(row => [row.id, row]));
+        const rows = await Promise.all(bindings.map(async binding => {
+            const current = byId.get(binding.sessionId) ?? await this.readSessionMetadata(binding.sessionId);
+            if (!current || !isSuperadminSessionFolder(current.folder)) return undefined;
+            const {title, updatedAt, lastResponseAt} = current;
+            return {...binding, title, updatedAt, lastResponseAt,
+                isDraft: binding.isDraft && title === binding.title && lastResponseAt === undefined};
+        }));
+        return rows.filter(row => row !== undefined).sort((a, b) => b.updatedAt - a.updatedAt);
+    }
+
+    private async readSessionMetadata(sessionId: string) {
+        try { return await this.deps.sessionRepository.getManifest(sessionId); }
+        catch (error) {
+            if (error instanceof FSError && error.code === 'ENOENT') return undefined;
+            throw error;
+        }
     }
 
     async createSessionDraft(input?: { sessionId?: string; title?: string }): Promise<SuperadminSessionSummary> {
@@ -305,14 +337,16 @@ export class SuperadminService implements SuperadminPort {
             return existing;
         }
         const now = Date.now();
-        const title = input?.title?.trim() || 'Superadmin';
+        const customTitle = input?.title?.trim();
+        const title = customTitle || formatDefaultFileTitle(new Date(now));
         await this.deps.sessionRepository.createFolder('/@superadmin').catch(() => {});
         await this.deps.sessionRepository.createFolder(SUPERADMIN_SESSIONS_FOLDER).catch(() => {});
         if (!this.deps.sessionRepository.createSessionWithId) {
             throw new FSError('ECAPABILITY', 'The Session repository cannot reserve a new identity');
         }
         try {
-            await this.deps.sessionRepository.createSessionWithId(sessionId, title, 'web', SUPERADMIN_SESSIONS_FOLDER);
+            await this.deps.sessionRepository.createSessionWithId(sessionId, title, 'web', SUPERADMIN_SESSIONS_FOLDER,
+                {initialTitlePending: !customTitle});
         } catch (error) {
             const bound = await this.store.getSession(sessionId);
             if (bound?.ownerId === this.hostPort.actorId) return bound;
@@ -331,13 +365,19 @@ export class SuperadminService implements SuperadminPort {
         return binding;
     }
 
+    private requireSessionView(sessionId: string): Promise<number> {
+        return this.authorizer.require({capability: 'view', sessionId, operation: 'superadmin.session.open'});
+    }
+
     async openSession(sessionId: string): Promise<SuperadminSessionSummary> {
-        await this.authorizer.require({ capability: 'view', sessionId, operation: 'superadmin.session.open' });
+        await this.requireSessionView(sessionId);
         const binding = await this.store.getSession(sessionId);
         if (!binding || binding.ownerId !== this.hostPort.actorId) {
             throw new FSError('ENOENT', `Superadmin session not found: ${sessionId}`);
         }
-        return binding;
+        const {title, updatedAt, lastResponseAt} = await this.deps.sessionRepository.getManifest(sessionId);
+        return {...binding, title, updatedAt, lastResponseAt,
+            isDraft: binding.isDraft && title === binding.title && lastResponseAt === undefined};
     }
 
     async renameSession(sessionId: string, title: string): Promise<SuperadminSessionSummary> {
@@ -348,7 +388,7 @@ export class SuperadminService implements SuperadminPort {
         if (!binding || binding.ownerId !== this.hostPort.actorId) {
             throw new FSError('ENOENT', `Superadmin session not found: ${sessionId}`);
         }
-        await this.deps.sessionRepository.updateManifest(sessionId, { title: cleanTitle });
+        await this.deps.sessionRepository.updateManifest(sessionId, { title: cleanTitle, initialTitlePending: false });
         const next = { ...binding, title: cleanTitle, updatedAt: Date.now(), isDraft: false };
         await this.store.saveSession(next);
         this.emit('session', sessionId);
@@ -407,6 +447,38 @@ export class SuperadminService implements SuperadminPort {
                 return false;
             }
         });
+    }
+
+    async conversationContext(sessionId: string) {
+        if (!await this.isSuperadminSession(sessionId)) return undefined;
+        await this.requireSessionView(sessionId);
+        return {projectInstructions: '', skillInstructions: '', skillIndex: '',
+            hostInstructions: SUPERADMIN_INSTRUCTIONS, managedToolIds: await this.allowedToolIdsForSession(sessionId)};
+    }
+
+    private async restoreSessionMetadata(): Promise<void> {
+        const repository = this.deps.sessionRepository;
+        const [bindings, summaries] = await Promise.all([
+            this.store.listSessions(this.hostPort.actorId),
+            repository.listSummariesInFolder?.(SUPERADMIN_SESSIONS_FOLDER) ?? Promise.resolve([]),
+        ]);
+        const byId = new Map(summaries.map(row => [row.id, row]));
+        for (const {sessionId, title, isDraft, createdAt} of bindings) {
+            const summary = byId.get(sessionId), started = performance.now();
+            try {
+                if (!summary) await this.deps.restoreSessionScope?.(sessionId);
+                if (isDraft && (summary?.title ?? title) === LEGACY_SUPERADMIN_TITLE) {
+                    await repository.restoreInitialTitle?.(sessionId, {
+                        expectedTitle: LEGACY_SUPERADMIN_TITLE,
+                        title: formatDefaultFileTitle(new Date(createdAt)),
+                    });
+                }
+            } catch (error) {
+                log.warn('Superadmin session metadata recovery failed', {operation: 'superadmin.session.metadata', stage: 'restore',
+                    result: 'failure', sessionId, code: error instanceof FSError ? error.code : 'SESSION_METADATA_RESTORE_FAILED',
+                    durationMs: Math.round(performance.now() - started)});
+            }
+        }
     }
 
     private async ownsSession(sessionId: string, actorId: string): Promise<boolean> {

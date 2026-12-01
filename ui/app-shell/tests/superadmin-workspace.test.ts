@@ -46,7 +46,7 @@ function makeConfirmation(status: PendingConfirmationRecord['status'] = 'pending
 it('loads overview once, supports multi-session CRUD, view switching, and confirmation cards', async () => {
     const { sidebar, editor } = createContainers();
     const sessions = [
-        { sessionId: 'sa-1', ownerId: 'admin', title: 'Initial SA', createdAt: 100, updatedAt: 100, isDraft: false },
+        { sessionId: 'sa-1', ownerId: 'admin', title: 'Initial SA', createdAt: 100, updatedAt: 200, lastResponseAt: 200, isDraft: false },
     ];
     let pending = [makeConfirmation('pending')];
 
@@ -151,6 +151,9 @@ it('loads overview once, supports multi-session CRUD, view switching, and confir
 
     expect(overview).toHaveBeenCalledTimes(1);
     expect(sidebar.textContent).toContain('Initial SA');
+    expect([...sidebar.querySelectorAll('time')].map(time => time.dateTime)).toEqual([
+        new Date(200).toISOString(), new Date(100).toISOString(),
+    ]);
     expect(editor.textContent).toContain('Pause API analysis');
 
     // Confirm pending card
@@ -196,3 +199,38 @@ it('shows clear denied view when user lacks superadmin.view permission', async (
     await workspace.start();
     expect(editor.textContent).toContain(t('superadmin.denied'));
 });
+
+it.each(['missing from overview', 'deleted after overview', 'deleted before activation'] as const)(
+    'returns to the Superadmin home when the session is %s', async scenario => {
+        const {sidebar, editor} = createContainers();
+        const missing = Object.assign(new Error('Session not found'), {code: 'ENOENT'}), dispose = vi.fn(async () => {});
+        const sessions = scenario === 'missing from overview' ? [] : [
+            {sessionId: 'gone', title: 'Deleted', ownerId: 'admin', createdAt: 100, updatedAt: 100},
+        ];
+        const superadmin = {overview: async () => ({
+            capabilities: {canView: true}, health: {mode: 'dev'}, sessions, pendingConfirmations: [],
+            resources: {items: []},
+        }), onChange: () => () => {}} as unknown as SuperadminPort;
+        const openSessionView = vi.fn(async () => {
+            if (scenario !== 'deleted before activation') throw missing;
+            return {context: {fs: {capabilities: {}, driver: {}, meta: {}}}, activate: async () => {throw missing;}, dispose};
+        });
+        const missingSession = vi.fn(), selected = vi.fn();
+        workspace = new SuperadminWorkspace({sidebar, editor, superadmin, missingSession, selected,
+            backend: {openSessionView} as unknown as ApplicationBackend, createChatEditor: vi.fn()});
+        if (scenario === 'deleted after overview') {
+            await workspace.start('resources');
+            selected.mockClear();
+            await workspace.openResource('gone');
+        } else await workspace.start('gone');
+
+        expect(workspace.getActiveResourceId()).toBeNull();
+        expect(missingSession).toHaveBeenCalledExactlyOnceWith('gone');
+        expect(selected).not.toHaveBeenCalled();
+        expect(sidebar.querySelector('[role=alert]')?.textContent).toBe(t('superadmin.session.missing'));
+        expect(sidebar.querySelector('[data-sa-new-session]')).not.toBeNull();
+        expect(sidebar.querySelector('[data-sa-open-session="gone"]')).toBeNull();
+        expect(openSessionView).toHaveBeenCalledTimes(scenario === 'missing from overview' ? 0 : 1);
+        expect(dispose).toHaveBeenCalledTimes(scenario === 'deleted before activation' ? 1 : 0);
+    },
+);

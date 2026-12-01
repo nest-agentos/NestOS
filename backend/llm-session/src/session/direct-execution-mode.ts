@@ -13,7 +13,8 @@ export function directExecutionMode(input: Pick<TaskInput, 'sendIntent' | 'overr
     return mode;
 }
 
-export function directToolIds(config: ExecutorConfig, input: Pick<TaskInput, 'sendIntent' | 'overrides'>): string[] {
+export function directToolIds(config: ExecutorConfig, input: Pick<TaskInput, 'sendIntent' | 'overrides'>, managedToolIds?: string[]): string[] {
+    if (managedToolIds !== undefined) return managedToolIds;
     const tools = config.capabilityPolicy?.toolIds ?? [];
     if (directExecutionMode(input) !== 'chat') return tools;
     return config.webSearchMode === 'client-tool' ? tools.filter(id => id === CLIENT_WEB_SEARCH_TOOL) : [];

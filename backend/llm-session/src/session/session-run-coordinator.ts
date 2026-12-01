@@ -86,7 +86,7 @@ export class SessionRunCoordinator {
             externalIds: string[];
         }>,
         retrieveMemory?: import('./conversation-run-coordinator').ConversationRunCoordinatorOptions['retrieveMemory'],
-        resolveSessionContext?: (sessionId: string, userMessage: string) => Promise<{ projectInstructions: string; skillInstructions: string; skillIndex: string }>,
+        resolveSessionContext?: import('./conversation-context').ConversationContextOptions['resolveSessionContext'],
         workspaceManager?: import('./conversation-run-coordinator').ConversationRunCoordinatorOptions['workspaceManager'],
         resolveHarnessToolIds?: (sessionId: string) => Promise<string[]>,
         private readonly host: SessionHost = createSessionHost(),
@@ -94,6 +94,7 @@ export class SessionRunCoordinator {
         private readonly activity?: SessionExecutionActivity,
         loadArtifact?: import('../contracts/artifacts').ArtifactLoader,
         resolveHarnessConversation?: import('./conversation-preparation').DirectConversationPreparationOptions['resolveHarnessConversation'],
+        resolveManagedSessionContext?: import('./conversation-preparation').DirectConversationPreparationOptions['resolveManagedSessionContext'],
     ) {
         this.runs = new ConversationRunCoordinator({
             hostPorts: host,
@@ -108,6 +109,7 @@ export class SessionRunCoordinator {
             resolveSkills: (ids, sessionId) => this.agents.getSkills(ids, sessionId),
             retrieveMemory,
             resolveSessionContext,
+            resolveManagedSessionContext,
             workspaceManager,
             loadArtifact: async (sessionId, id) => {
                 if (!loadArtifact) throw Object.assign(new Error('Artifact reader is unavailable'), {code: 'ARTIFACT_READER_UNAVAILABLE'});

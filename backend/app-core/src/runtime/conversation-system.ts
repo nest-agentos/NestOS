@@ -107,6 +107,7 @@ export async function createConversationSystem(
         canWriteSession: options.ensureWritable,
         prepareSessionExecution: options.prepareSessionExecution,
         resolveSessionContext: (sessionId, userMessage) => resolveSessionSkillContext(kernel.kernel, kernel.sessions, sessionId, userMessage),
+        resolveManagedSessionContext: async sessionId => options.superadmin?.()?.conversationContext(sessionId),
         resolveSessionSkills: (sessionId, ids) => resolveSessionSelectedSkills(kernel.kernel, kernel.sessions, sessionId, ids),
         resolveTools: async (sessionId, ids) => {
             const admin = options.superadmin?.();
@@ -126,13 +127,7 @@ export async function createConversationSystem(
             }
             return capabilities.resolveTools(sessionId, ids);
         },
-        resolveHarnessToolIds: async sessionId => {
-            const admin = options.superadmin?.();
-            if (admin && await admin.isSuperadminSession(sessionId)) {
-                return admin.allowedToolIdsForSession(sessionId);
-            }
-            return capabilities.resolveHarnessToolIds(sessionId);
-        },
+        resolveHarnessToolIds: capabilities.resolveHarnessToolIds,
         resolveMCPToolIds: capabilities.resolveMCPToolIds,
     });
     const sourceExecutions = registerInputSourceExecution({commands: system.commandBus, fs: systemFS, kernel: kernel.kernel, repository: options.sessionRepository, projects: options.projects,

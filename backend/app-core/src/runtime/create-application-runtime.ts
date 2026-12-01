@@ -78,8 +78,10 @@ import {
     createSuperadminTriggerEffect,
     superadminScheduleProgram,
     SuperadminService,
+    SUPERADMIN_SESSIONS_FOLDER,
     type SuperadminHostPort,
 } from '../superadmin';
+import {isSuperadminSessionFolder, superadminInitialTitle} from '../superadmin/session-context';
 import {RoomExecution} from '../rooms/execution';
 import {isRoomExecutionSession} from '../rooms/execution-session';
 import {authorizeScheduledRound} from '../dream/schedule-authority';
@@ -334,11 +336,11 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
         const configuration = new ModelConfigurationCommands(agentService);
         cleanupFns.push(() => configuration.dispose());
         const sessionRepository     = new SessionRepository(systemFS, async id => {
-            if (await projects.initializeSession(id)) return;
+            if (await projects.initializeSession(id, isSuperadminSessionFolder)) return;
             if (!options.defaultSessionDirectory) return;
             if (directoryMounts.getHome()) await directoryMounts.mountHome(id);
             else await directoryMounts.setWorkspace(id, options.defaultSessionDirectory);
-        }, createModuleLogger('session-storage'));
+        }, createModuleLogger('session-storage'), superadminInitialTitle);
         cleanupFns.push(cleanupStep('sessionRepository.dispose', () => sessionRepository.dispose()));
         const repositoryReady = startup.task('sessionRepository.init (parallel)', () => sessionRepository.init())();
         const flowEngine     = new FlowEngine(flowFiles);
@@ -361,7 +363,10 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
         let mountGuard: (id: string) => Promise<void> = async () => {};
         const directoryMounts: DirectoryMountService = new DirectoryMountService(systemFS, sessionFiles, options.directorySourceProvider,
             id => mountGuard(id), id => mountChanged(id),
-            async (id): Promise<string | undefined> => (await projects.forFolder((await sessionRepository.getManifest(id)).folder))?.project.directory);
+            async (id): Promise<string | undefined> => {
+                const {folder} = await sessionRepository.getManifest(id);
+                return isSuperadminSessionFolder(folder) ? undefined : (await projects.forFolder(folder))?.project.directory;
+            });
         cleanupFns.push(() => directoryMounts.dispose());
         const directoryReady = startup.task('directoryMounts.init (parallel)', () => directoryMounts.init())();
         const projects = new ProjectService(systemFS, sessionRepository, directoryMounts, sessionFiles,
@@ -568,7 +573,7 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
                 await initializeProjects();
                 await skillsReady;
                 if (isRoomExecutionSession(id)) return;
-                if (!id.startsWith('twin-analysis-') && !id.startsWith('dream-schedule-')) await measureCallbacks(observed, 'adoptSession', () => projects.adoptSession(id, folder => sessionRepository.reconcileFolder(id, folder, ensureLeases)));
+                if (!id.startsWith('twin-analysis-') && !id.startsWith('dream-schedule-')) await measureCallbacks(observed, 'adoptSession', () => projects.adoptSession(id, folder => sessionRepository.reconcileFolder(id, folder, ensureLeases), isSuperadminSessionFolder));
                 if (!id.startsWith('twin-analysis-') && !id.startsWith('dream-schedule-')) await measureCallbacks(observed, 'platformBeforeRecovery', async () => options.kernelPlatform?.beforeSessionRecovery?.(id));
                 await measureCallbacks(observed, 'contextGcObserve', async () => { await kernel.contextGc?.observeSession(id); });
             }, excluded, 'deferred')).catch(async error => {
@@ -778,6 +783,15 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
             moduleAuthorization: options.moduleAuthorization,
             prepareSession: prepareChildExecution,
             acquireLease: id => recovery.acquireLater(id),
+            restoreSessionScope: async id => {
+                const {folder} = await sessionRepository.getManifest(id);
+                if (!isSuperadminSessionFolder(folder) || folder === SUPERADMIN_SESSIONS_FOLDER) return;
+                if (!await recovery.acquireMetadataLease(id)) throw new FSError('EBUSY', 'Superadmin session is leased by another host');
+                const workspace = (await sessionFiles.inspect(id))?.mounts.find(mount => mount.at === '/workspace');
+                if (workspace) await directoryMounts.remove(id, workspace.mountId);
+                await sessionRepository.updateManifest(id, {folder: SUPERADMIN_SESSIONS_FOLDER, parentSessionId: null});
+                await sessionRepository.relocateProjectStorage(id);
+            },
             inspectExecution: async id => {
                 const [state, lease] = await Promise.all([kernelCore.sessionStat(id), leaseStore.inspect(id)]);
                 return {executionPhase: state.phase, executionAcknowledged: state.acknowledged,

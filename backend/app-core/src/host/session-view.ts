@@ -1,4 +1,5 @@
 import {randomUUID} from '@nestos/common';
+import {isSuperadminSessionFolder} from '../superadmin/session-context';
 import {sessionOpenMetrics} from './session-open-metrics';
 import { FSError, type FileSystemContextOwner } from '@nestos/vfs-core';
 import { SessionCommand, type SessionSnapshot } from '@nestos/llm-session/contracts';
@@ -8,7 +9,8 @@ import type { LocalApplicationServices, SessionEditorInitialData, SessionOpenVie
 export async function openSessionView(services: LocalApplicationServices, sessionId: string): Promise<SessionOpenView> {
     const measure = sessionOpenMetrics(sessionId, randomUUID());
     const manifest = await measure('manifest.read', () => services.sessionRepository.getManifest(sessionId));
-    const management = manifest.folder === '/@superadmin/@sessions' ? services.superadmin : undefined;
+    const managed = isSuperadminSessionFolder(manifest.folder), management = managed ? services.superadmin : undefined;
+    if (managed && !management) throw new FSError('EACCES', 'Superadmin session is unavailable');
     await management?.openSession(sessionId);
     await measure('execution.prepare', async () => services.prepareSession?.(sessionId));
     const conversation = await measure('conversation.acquire', async () => services.acquireConversation?.(sessionId));
@@ -20,7 +22,7 @@ export async function openSessionView(services: LocalApplicationServices, sessio
 async function prepareSessionView(services: LocalApplicationServices, manifest: SessionOpenView['manifest'], measure: ReturnType<typeof sessionOpenMetrics>, conversation?: { dispose(): Promise<void> }, authorize?: () => Promise<unknown>): Promise<SessionOpenView> {
     const sessionId = manifest.id;
     const [project, fixed] = await Promise.all([
-        measure('project.resolve', async () => services.projects?.forFolder(manifest.folder)), measure('workspace.fixed', async () => services.directoryMounts?.fixedWorkspace(sessionId)),
+        measure('project.resolve', async () => authorize ? undefined : services.projects?.forFolder(manifest.folder)), measure('workspace.fixed', async () => services.directoryMounts?.fixedWorkspace(sessionId)),
     ]);
     const owner = await measure('files.acquire', () => services.sessionFiles.acquireFiles(sessionId));
     const owned = { context: owner.context, release: async () => { try { await owner.release(); } finally { await conversation?.dispose(); } } };

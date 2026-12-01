@@ -439,8 +439,9 @@ export class ProjectService {
         this.startupId = existing?.project.id;
         if (existing) await this.sessionFolder(existing);
     }
-    async initializeSession(id: string): Promise<boolean> {
+    async initializeSession(id: string, managedFolder?: (folder?: string | null) => boolean): Promise<boolean> {
         const manifest = await this.repository.getManifest(id);
+        if (managedFolder?.(manifest.folder)) return true;
         const explicit = await this.forFolder(manifest.folder);
         let project = explicit ?? await this.current();
         if (!project && this.startupId) { await this.ensureStartup(); project = await this.current(); }
@@ -451,12 +452,12 @@ export class ProjectService {
         return true;
     }
     /** Called only after the host has acquired this Session's write lease. */
-    async adoptSession(id: string, reconcileFolder?: (folder: string) => Promise<void>): Promise<void> {
+    async adoptSession(id: string, reconcileFolder?: (folder: string) => Promise<void>, managedFolder?: (folder?: string | null) => boolean): Promise<void> {
         await this.sessionMoves.recoverLeased(id);
         const session = await this.repository.getManifest(id).catch(error => {
             if (error?.code === 'ENOENT') return undefined; throw error;
         });
-        if (!session) return;
+        if (!session || managedFolder?.(session.folder)) return;
         await this.repository.relocateProjectStorage?.(id);
         const owned = await this.forFolder(session.folder);
         const grant = (await this.files.inspect(id))?.mounts.find(mount => mount.at === '/workspace');

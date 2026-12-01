@@ -1,6 +1,6 @@
 /** Generate a filesystem-safe UTC title; existing user titles are never rewritten. */
-export function formatDefaultFileTitle(): string {
-    return new Date().toISOString().replace('T',' ').replaceAll(':','-').replace(/\.\d{3}Z$/,'Z');
+export function formatDefaultFileTitle(date = new Date()): string {
+    return date.toISOString().replace('T',' ').replaceAll(':','-').replace(/\.\d{3}Z$/,'Z');
 }
 
 /**

@@ -18,10 +18,18 @@ export interface ConversationContextInput extends DirectConversationInput {
     log: RoundLog;
     contextFiles: ChatAttachment[];
 }
+export interface SessionContext {
+    projectInstructions: string;
+    skillInstructions: string;
+    skillIndex: string;
+    hostInstructions?: string;
+    managedToolIds?: string[];
+}
+
 export interface ConversationContextOptions {
     engine: ISessionRepository;
     loadArtifact(sessionId: string, id: string): Promise<Artifact | null>;
-    resolveSessionContext?(sessionId: string, userMessage: string): Promise<{projectInstructions: string; skillInstructions: string; skillIndex: string}>;
+    resolveSessionContext?(sessionId: string, userMessage: string): Promise<SessionContext>;
     retrieveMemory?(plan: ContextPlan, agent: {id: string; version: string},
         context: {sessionId: string; policy?: MemoryPolicy}): Promise<RetrievedMemoryEntry[]>;
 }
@@ -46,6 +54,7 @@ export class ConversationContextBuilder {
         location: ConversationLocation,
         skillsPrompt?: string,
         includeMemory = true,
+        sessionContext?: SessionContext,
     ): Promise<ContextSnapshot> {
         const manifest = await execution.log.loadManifest();
         const profile = (execution.task.frozen ? execution.task.frozen.contextProfile : manifest.branchMeta[location.branchRef]?.contextProfile)
@@ -53,7 +62,7 @@ export class ConversationContextBuilder {
         const version = execution.config.target?.version ?? execution.task.frozen?.agentVersion
             ?? execution.config.agentVersion
             ?? 'unversioned';
-        const sessionContext = await this.options.resolveSessionContext?.(execution.task.sessionId, execution.task.input.text);
+        sessionContext ??= await this.options.resolveSessionContext?.(execution.task.sessionId, execution.task.input.text);
         const pending = await this.currentMessages(execution);
         const includeHistory = execution.task.input.overrides?.includeConversationHistory !== false;
         const assembler = this.contextAssembler(execution, location.branchRef, manifest, includeMemory && includeHistory, pending);
@@ -61,17 +70,19 @@ export class ConversationContextBuilder {
         const session = await this.options.engine.getManifest(execution.task.sessionId), seed = session.initialContext;
         execution.title ??= session.title;
         if (includeHistory && seed) plan.explicitInputs.push({ kind: 'text', content: typeof seed.value === 'string' ? seed.value : JSON.stringify(seed.value), label: 'Initial conversation material', order: 0 });
+        const prompts = this.systemPrompt(execution);
+        if (sessionContext?.hostInstructions) prompts.push(sessionContext.hostInstructions);
         const result = await assembler.assemble(plan, execution.task.id, {
             id: execution.config.id,
             version,
-        }, this.systemPrompt(execution), skillsPrompt, { persist: false, ...sessionContext });
+        }, prompts, skillsPrompt, { persist: false, ...sessionContext });
         return result.snapshot;
     }
 
     private systemPrompt(execution: ConversationContextInput): string[] {
         const base = execution.config.systemPrompt ?? [];
         const prompts = typeof base === 'string' ? [base] : base;
-        return directExecutionMode(execution.task.input) === 'agent' ? [...this.policy.systemPrompt, ...prompts] : prompts;
+        return directExecutionMode(execution.task.input) === 'agent' ? [...this.policy.systemPrompt, ...prompts] : [...prompts];
     }
 
     private async currentMessages(execution: ConversationContextInput) {

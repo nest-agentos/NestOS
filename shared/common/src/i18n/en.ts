@@ -3091,6 +3091,8 @@ export const en: LocaleStrings = {
     "superadmin.session.new": "New session",
     "superadmin.session.rename": "Rename",
     "superadmin.session.delete": "Delete",
+    "superadmin.session.select": "Select a session or start a new one.",
+    "superadmin.session.missing": "This session no longer exists. Returned to the Superadmin home.",
     "superadmin.session.empty": "No superadmin sessions yet. Click “New session” to begin.",
     "superadmin.session.promptRename": "Enter new session title",
     "superadmin.denied": "Superadmin access is not granted for this account. Ask an administrator to enable it under Settings → Users and permissions.",

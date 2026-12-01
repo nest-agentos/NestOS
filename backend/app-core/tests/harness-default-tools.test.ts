@@ -1,6 +1,7 @@
+import {formatDefaultFileTitle} from '@nestos/common';
 import { afterEach, expect, it, vi } from 'vitest';
 import { MemoryBackend } from '@nestos/vfs-core';
-import { SessionCommand, type RegenerateResult, type SessionGroup, type SessionEventEnvelope } from '@nestos/llm-session';
+import { RoundLog, SessionCommand, type RegenerateResult, type SessionGroup, type SessionEventEnvelope } from '@nestos/llm-session';
 import { createApplicationRuntime } from '../src/runtime/create-application-runtime';
 
 afterEach(() => vi.unstubAllGlobals());
@@ -130,3 +131,65 @@ it.each([
         }
     } finally { releaseSearch(); unsubscribe(); await runtime.dispose(); }
 });
+
+it('answers a superadmin status request through the real host tool with a chat-mode Session', async () => {
+    const requests: Array<{tools?: Array<{function: {name: string}}>; messages: Array<{role: string; content: string}>}> = [];
+    vi.stubGlobal('fetch', vi.fn(async (_url, options) => {
+        requests.push(JSON.parse(options.body));
+        const first = requests.length === 1;
+        const message = first ? {role: 'assistant', content: '', tool_calls: [{
+            id: 'read-host', type: 'function',
+            function: {name: 'superadmin_list_resources', arguments: JSON.stringify({kind: 'host'})},
+        }]} : {role: 'assistant', content: 'NestOS is ready'};
+        return Response.json({id: 'completion', object: 'chat.completion', created: 1, model: 'mock-model',
+            choices: [{index: 0, message, finish_reason: first ? 'tool_calls' : 'stop'}]});
+    }));
+    const runtime = await createApplicationRuntime({backend: await backend(), ownerKind: 'tauri', digitalTwinAutoStart: false});
+    try {
+        const service = runtime.superadmin!;
+        const {sessionId, title} = await service.createSessionDraft();
+        expect(title).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}-\d{2}-\d{2}Z$/);
+        await runtime.sessionRepository.saveSessionSettings(sessionId, {executionMode: 'chat', executionModeLocked: true});
+        await runtime.commandBus.execute(SessionCommand.Bind, {sessionId});
+        const text = '当前工作台状态如何';
+        await runtime.commandBus.execute(SessionCommand.Send, {text, files: [], agentId: 'default',
+            overrides: {executionMode: 'chat', streamMode: false}});
+        await vi.waitFor(async () => expect(await service.openSession(sessionId)).toMatchObject({
+            title: text, lastResponseAt: expect.any(Number),
+        }), {timeout: 10_000});
+        expect(requests).toHaveLength(2);
+        expect(requests[0].messages).toContainEqual(expect.objectContaining({role: 'system',
+            content: expect.stringContaining('NestOS Superadmin workbench')}));
+        expect(requests[0].tools?.map(tool => tool.function.name)).toContain('superadmin_list_resources');
+        expect(requests[1].messages).toContainEqual(expect.objectContaining({role: 'tool',
+            content: expect.stringContaining('"status":"ready"')}));
+    } finally {await runtime.dispose();}
+}, 18_000);
+
+it('recovers the title and removes the inherited project workspace of a legacy superadmin Session', async () => {
+    const runtime = await createApplicationRuntime({backend: await backend(), ownerKind: 'tauri', startupMode: 'server', digitalTwinAutoStart: false});
+    try {
+        const service = runtime.superadmin!, project = await runtime.projects.personal();
+        const parent = `${await runtime.projects.sessionFolder(project)}/@superadmin`, folder = `${parent}/@sessions`;
+        const repository = runtime.sessionRepository;
+        for (const path of [parent, folder, '/@superadmin', '/@superadmin/@sessions']) await repository.createFolder(path);
+        const sessionId = 'legacy-superadmin', createdAt = Date.now();
+        await repository.createSessionWithId(sessionId, 'Superadmin', 'web', folder);
+        await service.store.saveSession({sessionId, title: 'Superadmin', ownerId: 'admin', createdAt, updatedAt: createdAt, isDraft: true});
+        await runtime.directoryMounts.setWorkspace(sessionId, project.project.directory);
+        await new RoundLog(runtime.sessionRepository, sessionId).append('main', {
+            id: 'legacy-first', sessionId, historyParentIds: [], executions: [], origin: 'user',
+            input: [{role: 'user', content: 'Original status question'}],
+            output: [{role: 'assistant', content: 'Status'}], status: 'completed', createdAt: Date.now(), completedAt: Date.now(),
+        });
+        expect(await service.openSession(sessionId)).toMatchObject({title: 'Superadmin'});
+        const emptyId = 'legacy-empty';
+        await repository.createSessionWithId(emptyId, 'Superadmin', 'web', '/@superadmin/@sessions');
+        await service.store.saveSession({sessionId: emptyId, title: 'Superadmin', ownerId: 'admin', createdAt, updatedAt: createdAt, isDraft: true});
+        await service.start();
+        expect(await repository.getManifest(emptyId)).toMatchObject({title: formatDefaultFileTitle(new Date(createdAt)), initialTitlePending: true});
+        expect(await runtime.sessionRepository.getManifest(sessionId)).toMatchObject({folder: '/@superadmin/@sessions', title: 'Original status question'});
+        expect((await runtime.sessionFiles.inspect(sessionId))?.mounts.some(mount => mount.at === '/workspace')).toBe(false);
+        expect(await service.listSessions()).toContainEqual(expect.objectContaining({sessionId, title: 'Original status question'}));
+    } finally {await runtime.dispose();}
+}, 18_000);

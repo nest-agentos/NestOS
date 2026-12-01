@@ -40,6 +40,7 @@ export interface ConversationExecution extends ConversationContextInput {
 export interface ConversationRunCoordinatorOptions extends ConversationContextOptions, DirectConversationPorts {
     hostPorts?: SessionHostPorts;
     directAgentPolicy?: DirectAgentPolicy;
+    resolveManagedSessionContext?: import('./conversation-preparation').DirectConversationPreparationOptions['resolveManagedSessionContext'];
     eventBus: SessionEventBus;
     kernel: Kernel;
     dagPlugins: DagPluginCatalog;
