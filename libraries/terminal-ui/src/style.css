@@ -497,8 +497,10 @@
     font-size: 12px;
 }
 
-.terminal-widget__input--dictation {
-    grid-template-columns: minmax(0, 1fr) auto auto auto auto;
+.terminal-widget__submit-controls {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 4px;
 }
 
 .terminal-widget__input > textarea {
@@ -519,7 +521,7 @@
     resize: none;
 }
 
-.terminal-widget__input > button {
+:is(.terminal-widget__input, .terminal-widget__submit-controls) > button {
     box-sizing: border-box;
     font: inherit;
     block-size: var(--terminal-control-height);
@@ -558,10 +560,15 @@
     content: "";
 }
 
-.terminal-widget__input > .terminal-widget__input-mic {
+.terminal-widget__submit-controls > .terminal-widget__input-mic {
     display: inline-grid;
     place-items: center;
-    min-inline-size: 36px;
+    padding-inline: 0;
+}
+
+.terminal-widget__input-mic > svg {
+    inline-size: 14px;
+    block-size: 14px;
 }
 
 .terminal-widget__input-mic[aria-pressed="true"] {
@@ -680,10 +687,7 @@
         line-height: 1.25;
         resize: none;
     }
-    .terminal-widget__input > button {
+    :is(.terminal-widget__input, .terminal-widget__submit-controls) > button {
         padding-inline: 4px;
-    }
-    .terminal-widget__input > .terminal-widget__input-mic {
-        min-inline-size: var(--terminal-control-height);
     }
 }

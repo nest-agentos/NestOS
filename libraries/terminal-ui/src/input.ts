@@ -58,8 +58,10 @@ export class TerminalInput {
         });
         control.button.classList.add('terminal-widget__input-mic');
         control.feedback.className = 'terminal-widget__dictation-feedback';
-        this.form.classList.add('terminal-widget__input--dictation');
-        this.submit.before(control.button);
+        const controls = document.createElement('div');
+        controls.className = 'terminal-widget__submit-controls';
+        this.submit.replaceWith(controls);
+        controls.append(control.button, this.submit);
         this.form.after(control.feedback);
         this.setDictationVisible(false);
     }
