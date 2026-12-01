@@ -15,8 +15,8 @@ export interface TmuxWindow { id: string; index: number; name: string; active: b
 export interface TmuxPaneSnapshot {text: string; top: number; truncated: boolean}
 export interface TmuxPaneHistoryPage extends TmuxPaneSnapshot {
     before?: string;
-    /** Alternate-screen contents are live frames. Only tmux's retained scrollback is paged. */
-    alternateScreen?: 'empty' | 'retained';
+    /** The application owns the history while its alternate screen is active. */
+    alternateScreen?: 'application';
 }
 export interface TmuxWindows {
     listWindows(): Promise<TmuxWindow[]>;

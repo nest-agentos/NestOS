@@ -3,7 +3,7 @@ import type {TmuxPaneHistoryPage, TmuxPaneSnapshot} from './tmux-tabs';
 export const TOUCH_HISTORY_ROWS = 600;
 const LINE_HEIGHT = 1.2;
 const MAX_HISTORY_CHARACTERS = 4 * 1024 * 1024;
-type HistoryView = {lines: number; page?: TmuxPaneHistoryPage; size: number; loading?: boolean; paused?: boolean};
+type HistoryView = {lines: number; page?: TmuxPaneHistoryPage; size: number; loading?: boolean; paused?: boolean; forward?: (lines: number) => void};
 
 /** A read-only pane snapshot, scrolled by the browser once it is visible. */
 export class TerminalPaneHistory {
@@ -42,20 +42,23 @@ export class TerminalPaneHistory {
         screen.append(this.root);
     }
 
-    scroll(lines: number, fontSize: number): void {
+    scroll(lines: number, fontSize: number, forward?: (lines: number) => void): boolean {
         if (this.request) {
+            if (this.request.page?.alternateScreen) return false;
             if (this.request.page) this.output.scrollTop += lines * this.lineHeight;
             else this.request.lines = Math.max(-TOUCH_HISTORY_ROWS, Math.min(0, this.request.lines + lines));
         } else if (lines < 0) {
-            const request = this.request = {lines, size: 0};
+            const request = this.request = {lines, size: 0, forward};
             this.lineHeight = fontSize * LINE_HEIGHT;
             this.output.style.fontSize = fontSize + 'px';
             this.output.style.lineHeight = this.lineHeight + 'px';
             this.output.hidden = true;
             this.root.hidden = false;
             this.older.hidden = true;
+            this.latest.hidden = false;
             void this.load(request);
         }
+        return true;
     }
 
     private async load(request: HistoryView, latest = false): Promise<void> {
@@ -65,15 +68,9 @@ export class TerminalPaneHistory {
         try {
             const snapshot = await this.read();
             if (this.request !== request) return;
-            request.page = snapshot;
-            request.size = snapshot.text.length;
-            this.output.textContent = snapshot.text;
-            const empty = snapshot.alternateScreen === 'empty';
-            this.output.hidden = empty;
-            this.screen.classList.toggle('terminal-widget__screen--history', !empty);
-            this.output.scrollTop = latest ? this.output.scrollHeight : Math.max(0, snapshot.top + request.lines) * this.lineHeight;
-            request.paused = false;
-            this.showPageStatus(snapshot);
+            this.renderPage(request, snapshot, latest);
+            if (snapshot.alternateScreen && request.lines) request.forward?.(request.lines);
+            request.forward = undefined;
             console.debug('terminal.pane-history', {operationId, stage: latest ? 'refresh' : 'render', result: 'success',
                 size: snapshot.text.length, truncated: snapshot.truncated, durationMs: Math.round(performance.now() - started)});
         } catch (error) {
@@ -90,7 +87,7 @@ export class TerminalPaneHistory {
 
     private async loadOlder(): Promise<void> {
         const request = this.request, before = request?.page?.before;
-        if (!request || !before || request.loading) return;
+        if (!request || !before || request.loading || this.output.hidden) return;
         this.setLoading(request, true);
         this.status.textContent = this.t('terminal.tmuxHistoryLoadingOlder');
         const operationId = this.newId?.(), started = performance.now();
@@ -120,6 +117,19 @@ export class TerminalPaneHistory {
         this.latest.disabled = loading;
     }
 
+    private renderPage(request: HistoryView, page: TmuxPaneHistoryPage, latest: boolean): void {
+        request.page = page;
+        request.size = page.text.length;
+        request.paused = false;
+        const program = !!page.alternateScreen;
+        this.output.textContent = program ? '' : page.text;
+        this.output.hidden = program;
+        this.screen.classList.toggle('terminal-widget__screen--history', !program);
+        this.output.scrollTop = latest ? this.output.scrollHeight : Math.max(0, page.top + request.lines) * this.lineHeight;
+        this.latest.hidden = program;
+        this.showPageStatus(page);
+    }
+
     private prependPage(request: HistoryView, page: TmuxPaneHistoryPage): void {
         request.paused = false;
         if (request.size + page.text.length > MAX_HISTORY_CHARACTERS) {
@@ -137,16 +147,15 @@ export class TerminalPaneHistory {
     }
 
     private showPageStatus(page: TmuxPaneHistoryPage): void {
-        this.older.hidden = !page.before;
-        const key = page.alternateScreen === 'empty' ? 'terminal.tmuxHistoryAlternateEmpty'
-            : page.alternateScreen === 'retained' ? 'terminal.tmuxHistoryAlternateRetained'
+        this.older.hidden = this.output.hidden || !page.before;
+        const key = page.alternateScreen ? 'terminal.tmuxHistoryProgram'
             : page.truncated && !page.before ? 'terminal.tmuxHistoryLimited' : 'terminal.tmuxHistory';
         this.status.textContent = this.t(key);
     }
 
     snapshot(): TmuxPaneSnapshot | undefined {
         const page = this.request?.page;
-        return page && page.alternateScreen !== 'empty' ? {text: this.output.textContent ?? '', truncated: page.truncated,
+        return page && !this.output.hidden ? {text: this.output.textContent ?? '', truncated: page.truncated,
             top: Math.floor(this.output.scrollTop / this.lineHeight)} : undefined;
     }
 

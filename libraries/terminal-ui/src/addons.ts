@@ -130,7 +130,7 @@ export function writeStoredValue(key: string, value: string): void {
 
 /** Route one-finger tmux gestures to pane history or window selection. */
 export function bindTmuxTouchScroll(screen: HTMLElement, current: () => Terminal | undefined,
-    switchWindow: (step: -1 | 1) => void, scroll?: (lines: number) => boolean): () => void {
+    switchWindow: (step: -1 | 1) => void, scroll?: (lines: number, forward: (lines: number) => void) => boolean): () => void {
     const abort = new AbortController(), signal = abort.signal;
     let gesture: {x: number; y: number; axis?: 'x' | 'y'; switched?: boolean; rowHeight?: number} | undefined;
     screen.addEventListener('touchstart', event => {
@@ -154,7 +154,11 @@ export function bindTmuxTouchScroll(screen: HTMLElement, current: () => Terminal
             gesture.rowHeight ??= terminal.element.clientHeight / terminal.rows || 24;
             const lines = Math.trunc(y / gesture.rowHeight);
             if (!lines) return;
-            const handled = scroll?.(lines);
+            const element = terminal.element;
+            const handled = scroll?.(lines, pending => {
+                if (!signal.aborted && current()?.element === element)
+                    wheelFromTouch(element, touch, Math.sign(pending) * Math.min(4, Math.abs(pending)));
+            });
             const consumed = handled ? lines : Math.sign(lines) * Math.min(4, Math.abs(lines));
             if (!handled) wheelFromTouch(terminal.element, touch, consumed);
             gesture.y -= consumed * gesture.rowHeight;

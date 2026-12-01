@@ -80,7 +80,7 @@ it('uses the visible row height and preserves fast tmux swipe distance', () => {
             Object.defineProperty(event, 'touches', {value: [{clientX: 100, clientY}]});
             screen.dispatchEvent(event);
         }
-        expect(scroll.mock.calls).toEqual([[-5], [-1]]);
+        expect(scroll.mock.calls.map(([lines]) => lines)).toEqual([-5, -1]);
     } finally { release(); }
 });
 it('sends the first tmux scroll immediately and coalesces movement during a slow request', async () => {
@@ -184,16 +184,28 @@ it('loads older tmux output once near the top and preserves the current reading 
     expect(output.scrollTop).toBe(50);
     expect(readPaneHistory).toHaveBeenCalledTimes(2);
 });
-it('keeps the terminal visible when a full-screen tmux pane has no scrollback', async () => {
-    const readPaneHistory = vi.fn(async () => ({text: '', top: 0, truncated: false, alternateScreen: 'empty'}));
+it('leaves full-screen history and vertical touch gestures with the running application', async () => {
+    const readPaneHistory = vi.fn(async () => ({text: '', top: 0, truncated: false, alternateScreen: 'application'}));
     const session = {tmux: {readPaneHistory, listWindows: vi.fn(async () => [])},
         readOutput: vi.fn(async () => ({output: '', cursor: 0, truncated: false, exited: false, exitCode: null})),
         sendInput: vi.fn(async () => {}), resizeTerminal: vi.fn(async () => {}), dispose: vi.fn(async () => {})};
     const {editor, container} = fixture({openTerminal: vi.fn(async () => session)});
     await editor.render();
-    container.querySelector<HTMLButtonElement>('[data-terminal=tmux-history]')!.click();
+    const live = container.querySelector<HTMLElement>('.terminal-widget__screen > div')!;
+    const wheel = vi.fn();
+    live.addEventListener('wheel', wheel);
+    const touch = (type: string, clientY: number) => {
+        const event = new Event(type, {bubbles: true, cancelable: true});
+        Object.defineProperty(event, 'touches', {value: [{clientX: 50, clientY}]});
+        live.dispatchEvent(event);
+    };
+    touch('touchstart', 100); touch('touchmove', 155);
     const viewer = container.querySelector<HTMLElement>('.terminal-widget__pane-history')!;
-    await vi.waitFor(() => expect(viewer.textContent).toContain(t('terminal.tmuxHistoryAlternateEmpty')));
+    await vi.waitFor(() => expect(viewer.textContent).toContain(t('terminal.tmuxHistoryProgram')));
+    expect(wheel).toHaveBeenCalledTimes(2);
+    touch('touchmove', 200);
+    expect(wheel).toHaveBeenCalledTimes(4);
+    expect(readPaneHistory).toHaveBeenCalledOnce();
     expect(viewer.querySelector('pre')?.hidden).toBe(true);
     expect(container.querySelector('.terminal-widget__screen--history')).toBeNull();
     state.data?.('x');

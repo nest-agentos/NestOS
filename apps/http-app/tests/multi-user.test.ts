@@ -761,10 +761,7 @@ it.skipIf(process.env.NESTOS_TEST_SSH_TMUX !== '1')('resumes real tmux over SSH 
         const alternate = () => fixture.tmux('admin', 'display-message', '-p', '-t', 'main:', '#{alternate_on}');
         await terminal.sendInput("printf '\\033[?1049h\\033[H\\033[2JALT_LIVE_FRAME\\n'\r");
         await vi.waitFor(async () => expect(await alternate()).toBe('1'));
-        const retained = await terminal.tmux!.readPaneHistory!();
-        expect(retained.alternateScreen).toBe('retained');
-        expect(retained.text).toMatch(/^NESTOS_ROW_\d{4}$/m);
-        expect(retained.text).not.toMatch(/^ALT_LIVE_FRAME$/m);
+        await expect(terminal.tmux!.readPaneHistory!()).resolves.toEqual({text: '', top: 0, truncated: false, alternateScreen: 'application'});
         await expect(terminal.tmux!.readPaneHistory!(recent.before)).rejects.toMatchObject({code: 'ECONFLICT'});
         await terminal.sendInput("printf '\\033[?1049l'\r");
         await vi.waitFor(async () => expect(await alternate()).toBe('0'));

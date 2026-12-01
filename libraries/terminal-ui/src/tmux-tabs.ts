@@ -1,6 +1,6 @@
 export interface TmuxWindow { id: string; index: number; name: string; active: boolean }
 export interface TmuxPaneSnapshot {text: string; top: number; truncated: boolean}
-export interface TmuxPaneHistoryPage extends TmuxPaneSnapshot {before?: string; alternateScreen?: 'empty' | 'retained'}
+export interface TmuxPaneHistoryPage extends TmuxPaneSnapshot {before?: string; alternateScreen?: 'application'}
 export interface TmuxPort {
     listWindows(): Promise<TmuxWindow[]>;
     selectWindow(id: string): Promise<void>;

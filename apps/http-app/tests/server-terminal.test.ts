@@ -148,24 +148,21 @@ describe('server Bash terminal', () => {
     });
 });
 
-it('keeps tmux scrollback separate from the full-screen frame and invalidates cursors on screen changes', async () => {
-    let history = 900, alternate = 1;
+it('leaves history to the full-screen app and invalidates old tmux cursors', async () => {
+    let alternate = 0;
     const firstPage = Array.from({length: 600}, (_, index) => 'retained-' + index).join('\n') + '\n';
     const run = vi.fn(async (args: string[]) => {
-        const state = `%9|${history}||80|24|${alternate}\n`;
+        const state = `%9|900||80|24|${alternate}\n`;
         if (!args.includes(';')) return state;
-        expect(args.slice(-2)).toEqual(['-E', '-1']);
         return state + firstPage;
     });
     const tmux = tmuxWindows('$4', run);
     const first = await tmux.readPaneHistory!();
-    expect(first).toMatchObject({text: firstPage, alternateScreen: 'retained', truncated: true, before: expect.any(String)});
-    alternate = 0;
-    await expect(tmux.readPaneHistory!(first.before)).rejects.toMatchObject({code: 'ECONFLICT'});
-    history = 0;
+    expect(first).toMatchObject({text: firstPage, truncated: true, before: expect.any(String)});
     alternate = 1;
+    await expect(tmux.readPaneHistory!(first.before)).rejects.toMatchObject({code: 'ECONFLICT'});
     run.mockClear();
-    await expect(tmux.readPaneHistory!()).resolves.toEqual({text: '', top: 0, truncated: false, alternateScreen: 'empty'});
+    await expect(tmux.readPaneHistory!()).resolves.toEqual({text: '', top: 0, truncated: false, alternateScreen: 'application'});
     expect(run).toHaveBeenCalledTimes(1);
 });
 

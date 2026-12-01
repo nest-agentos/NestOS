@@ -180,7 +180,7 @@ export class TerminalWidget {
         this.releaseScreenFocus = bindTerminalFocus(screen, () => this.active ? this.terminal : undefined);
         this.releaseContextMenu = bindContextCopyPaste(screen, () => this.terminal, () => void this.pasteFromClipboard());
         this.releaseTouchScroll = bindTmuxTouchScroll(screen, () => this.active && this.session?.tmux ? this.terminal : undefined,
-            step => this.tmuxTabs?.switchWindow(step), lines => this.scrollPaneHistory(lines));
+            step => this.tmuxTabs?.switchWindow(step), (lines, forward) => this.scrollPaneHistory(lines, forward));
         screen.addEventListener('wheel', this.handleWheel, {passive: false});
         this.container.addEventListener('keydown', this.handleKeydown);
         document.addEventListener('visibilitychange', this.updateVisibility);
@@ -324,10 +324,10 @@ export class TerminalWidget {
         else if (Object.hasOwn(arrows, action)) this.sendArrow(arrows[action]!);
     }
 
-    private scrollPaneHistory(lines: number): boolean {
-        if (this.paneHistory) this.paneHistory.scroll(lines, this.fontSize);
-        else this.tmuxHistory?.scroll(lines);
-        return !!(this.paneHistory || this.tmuxHistory);
+    private scrollPaneHistory(lines: number, forward?: (lines: number) => void): boolean {
+        if (this.paneHistory) return this.paneHistory.scroll(lines, this.fontSize, forward);
+        this.tmuxHistory?.scroll(lines);
+        return !!this.tmuxHistory;
     }
 
     private returnToLive(): void {
@@ -541,7 +541,7 @@ export class TerminalWidget {
         registerWebLinks(terminal);
         attachSmartCopyPasteKeys(terminal, () => void this.pasteFromClipboard());
         this.active = true;
-        terminal.onData(data => this.enqueueInput(this.ctrl || this.alt ? this.keyInput(data) : data));
+        terminal.onData(data => this.enqueueInput(this.ctrl || this.alt ? this.keyInput(data) : data, /^\x1b\[(?:<|M)/.test(data)));
         this.observer = new ResizeObserver(this.updateVisibility); this.observer.observe(screen);
         this.mountTmux(session, screen);
         this.status(this.translate('terminal.connected'), 'connected');
@@ -625,9 +625,9 @@ export class TerminalWidget {
         const saved = results.flatMap(result => result.status === 'fulfilled' ? result.value ?? [] : []);
         return this.recent = [...new Set([...this.recent, ...saved])].slice(0, 30);
     }
-    private enqueueInput(data: string): void {
+    private enqueueInput(data: string, mouse = false): void {
         if (!this.active) return;
-        this.paneHistory?.hide();
+        if (!mouse) this.paneHistory?.hide();
         this.pendingInput += data;
         if (this.pendingInput.length > 65536) { this.pendingInput = ''; this.fail(new Error(this.translate('terminal.inputLimit'))); return; }
         if (this.inputFlush) return;
