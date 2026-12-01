@@ -3,6 +3,7 @@ import {FSError, type IFileSystem} from '@nestos/vfs-core';
 import type {ProjectClient} from '@nestos/cells-driver';
 import type {DraftStore, ProjectDraftRecord, ProjectDraftPromotion, RemoteDraftTarget} from './contracts';
 import {bindConversationIdentity} from './remote-identity';
+import {diagnosticFailure} from '../../diagnostics/failure';
 const log = createModuleLogger('cells-project-draft');
 type Request = Parameters<NonNullable<ProjectClient['draft']>>[1];
 
@@ -12,7 +13,8 @@ export class CellsProjectDraftStore implements DraftStore {
     private record?: ProjectDraftRecord;
     private latestPromotion?: import('@nestos/cells-driver').CellsDraftPromotion;
     constructor(private readonly fs: IFileSystem, private readonly projectId: string,
-        private readonly invoke: (input: Request) => ReturnType<NonNullable<ProjectClient['draft']>>) {}
+        private readonly invoke: (input: Request) => ReturnType<NonNullable<ProjectClient['draft']>>,
+        readonly submissionLookupAllowed = true) {}
     private async call(input: Request) {
         const started = Date.now();
         try {
@@ -21,7 +23,8 @@ export class CellsProjectDraftStore implements DraftStore {
             return result;
         } catch (error) {
             log.warn('draft.request', {operationId: input.draftId, projectId: this.projectId, stage: input.action, result: 'failure',
-                code: error instanceof FSError ? error.code : 'CELLS_DRAFT_FAILED', durationMs: Date.now() - started});
+                ...diagnosticFailure(error),
+                durationMs: Date.now() - started});
             throw error;
         }
     }

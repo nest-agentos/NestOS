@@ -64,10 +64,19 @@ export class ProjectDraftService {
         this.listeners.add(listener); return () => this.listeners.delete(listener);
     }
     async submissionForSession(projectId: string, sessionId: string) {
-        await this.reconcile(projectId, sessionId);
-        const record = await this.store(projectId).load();
-        return record.state === 'submitting' && record.sessionId === sessionId && record.submissionId
-            ? submissionOf(projectId, record) : undefined;
+        const draft = this.store(projectId);
+        if (draft.submissionLookupAllowed === false) return;
+        try {
+            const current = await draft.load();
+            await this.reconcileRecord(projectId, draft, current, sessionId);
+            const record = await draft.load();
+            return record.state === 'submitting' && record.sessionId === sessionId && record.submissionId
+                ? submissionOf(projectId, record) : undefined;
+        } catch (error) {
+            // The node may deny draft access before the cached mount grant is updated.
+            if (draft.remote && (error as {remoteCode?: string})?.remoteCode === 'PROJECT_DRAFT_READ_ONLY') return;
+            throw error;
+        }
     }
     async submitted(event: { sessionId: string; roundId: string; submission?: SessionSubmission }): Promise<void> {
         if (event.submission?.source.kind !== 'project-draft' || event.submission.id !== event.roundId) return;

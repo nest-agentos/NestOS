@@ -1,6 +1,7 @@
 import { it, expect, vi } from 'vitest';
-import { createVFS, MemoryBackend } from '@nestos/vfs-core';
+import { createVFS, FSError, MemoryBackend } from '@nestos/vfs-core';
 import { SessionRepository } from '@nestos/llm-session';
+import { CellsProjectDraftStore } from '../src/projects/drafts/cells-store';
 import { ProjectDraftStore } from '../src/projects/drafts/store';
 import { ProjectDraftService } from '../src/projects/drafts/service';
 
@@ -131,6 +132,23 @@ it('retains the same submission identity for explicit retry of an unaccepted res
         const other = await f.repo.createSession('ordinary');
         expect(await f.lifecycle.submissionForSession('p', other)).toBeUndefined();
     } finally { await f.manager.dispose(); }
+});
+
+it('opens an existing Session without requiring permission to open its Cells project draft', async () => {
+    const f = await fixture();
+    const denied = Object.assign(new FSError('EIO', 'PROJECT_DRAFT_READ_ONLY'), {remoteCode: 'PROJECT_DRAFT_READ_ONLY'});
+    const invoke = vi.fn().mockRejectedValue(denied);
+    const drafts = (lookupAllowed: boolean) => new ProjectDraftService(
+        id => new CellsProjectDraftStore(f.fs, id, invoke, lookupAllowed), f.repo, async () => ['p']);
+    try {
+        const id = await f.repo.createSession('Existing Session');
+        await expect(drafts(false).submissionForSession('p', id)).resolves.toBeUndefined();
+        expect(invoke).not.toHaveBeenCalled();
+        await expect(drafts(true).submissionForSession('p', id)).resolves.toBeUndefined();
+        await expect(drafts(false).open('p', '/')).rejects.toBe(denied);
+        invoke.mockRejectedValueOnce(new FSError('EIO', 'Cells unavailable'));
+        await expect(drafts(true).submissionForSession('p', id)).rejects.toThrow('Cells unavailable');
+    } finally {await f.manager.dispose();}
 });
 
 it('accepts legacy persisted origin through the receipt adapter without leaking it into new submissions', async () => {

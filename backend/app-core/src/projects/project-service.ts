@@ -69,8 +69,7 @@ export class ProjectService {
             if (!this.remoteMounts?.readConversationRecovery) throw new FSError('ECAPABILITY', 'Remote draft recovery is unavailable');
             return this.remoteMounts.readConversationRecovery(id, target, draftId);
         });
-        this.drafts = new ProjectDraftService(id => this.remoteMounts?.projectDraft && this.remoteMounts.list(id).some(m => m.at === '/')
-            ? new CellsProjectDraftStore(root, id, input => this.remoteMounts!.projectDraft!(id, input)) : new ProjectDraftStore(root, id), repository, async () => (await this.list()).filter(item => !this.remoteMounts?.list(item.project.id).some(m => m.at === '/' && m.access !== 'rw')).map(item => item.project.id), async (id, request) => {
+        this.drafts = new ProjectDraftService(id => this.draftStore(id), repository, async () => (await this.list()).filter(item => !this.remoteMounts?.list(item.project.id).some(m => m.at === '/' && m.access !== 'rw')).map(item => item.project.id), async (id, request) => {
             const project = await this.get(id);
             if (request?.harness) {
                 if (!this.harnessDraftConnection) throw new FSError('ECAPABILITY', 'Project harness preparation is unavailable');
@@ -97,6 +96,12 @@ export class ProjectService {
             return this.projectRepository.sessionDirectory(stored);
         });
         this.configureGuards(); this.configureWorkspaceSources();
+    }
+    private draftStore(id: string): ProjectDraftStore | CellsProjectDraftStore {
+        const remote = this.remoteMounts, mount = remote?.projectDraft && remote.list(id).find(m => m.at === '/');
+        if (!remote?.projectDraft || !mount) return new ProjectDraftStore(this.root, id);
+        return new CellsProjectDraftStore(this.root, id, input => remote.projectDraft!(id, input),
+            mount.access === 'rw' && mount.capabilities?.sessionControl !== false);
     }
     private configureGuards(): void {
         const { files, directories } = this;
