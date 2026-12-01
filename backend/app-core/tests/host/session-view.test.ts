@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { MemoryBackend } from '@nestos/vfs-core';
+import { createFileSystemSource, MemoryBackend } from '@nestos/vfs-core';
 import { createApplicationRuntime } from '../../src/runtime/create-application-runtime';
 import { bindLocalApplicationServices } from '../../src/host/application-services';
 import { ViewScope } from '../../src/host/view-scope';
@@ -22,6 +22,32 @@ it('prepares one file lease without rebinding, then activates once the caller is
     await view.dispose(); await view.dispose();
     expect(runtime.sessionManager.getSnapshot().sessionId).toBe(id);
     await expect(view.activate()).rejects.toThrow('closed');
+});
+
+it('opens a cold Session with read-only files when its node cannot enforce process grants', async () => {
+    const backend = new MemoryBackend(); await backend.init();
+    await backend.write('/note.md', new TextEncoder().encode('remote note'));
+    const createSessionProcesses = vi.fn(), acquire = vi.fn();
+    const runtime = await createApplicationRuntime({backend: new MemoryBackend(), ownerKind: 'cli', digitalTwinAutoStart: false,
+        kernelPlatform: {createSessionProcesses}, projectExecutionProvider: {acquire}, remoteSourceProvider: {
+            resolveCredential: () => 'fixture', setCredential() {}, async dispose() {},
+            open: () => createFileSystemSource({backend, viewId: 'remote-reader', access: 'ro'}),
+            capabilities: async () => ({serverId: 'node', process: {exec: true}, terminal: {pty: false},
+                executionModel: 'trusted-cooperative-host', workspaceConsistency: 'cooperative', readOnlyEnforcement: 'best-effort'}),
+        }});
+    releases.push(() => runtime.dispose());
+    const projects = runtime.projects, connection = await projects.remoteMounts!.saveConnection({name: 'Node', endpoint: 'https://files.test'}, 'fixture');
+    const project = await projects.createRemote('Remote reader', null, connection, '/docs', 'ro');
+    const id = await runtime.sessionRepository.createSession('Saved Session', await projects.sessionFolder(project));
+    const client = createApplicationClient(bindLocalApplicationServices(runtime)); releases.push(() => client.close());
+    const view = await client.backend.openView!({workbench: {initialNavigation: false, initialSessionId: id}, documents: []});
+    expect(view.initial).toMatchObject({sessionId: id, title: 'Saved Session'});
+    const fs = view.workbench.initialSession!.context.fs;
+    await expect(fs.driver.readContent('/workspace/note.md', {encoding: 'utf-8'})).resolves.toBe('remote note');
+    await expect(fs.driver.writeContent('/workspace/note.md', 'change')).rejects.toMatchObject({code: 'EROFS'});
+    await expect(projects.execution!.acquire(project.project.id, id, 'run')).rejects
+        .toMatchObject({code: 'ECAPABILITY', remoteCode: 'REMOTE_READ_ONLY_ENFORCEMENT_REQUIRED'});
+    expect(acquire).not.toHaveBeenCalled(); expect(createSessionProcesses).not.toHaveBeenCalled();
 });
 it('releases a late file lease if the client closes while preparation is in flight', async () => {
     let resolve!: (owner: FileSystemContextOwner) => void;

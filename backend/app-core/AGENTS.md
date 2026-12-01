@@ -90,7 +90,7 @@ const kernel = await createKernelRuntime({ systemFS, llmDriver, storageResolver,
 - 工具路径相对 cwd 做 POSIX 解析（支持 `../reference`），再交给挂载视图授权；项目编辑器以 `/workspace` 为规范根（`vfs/workspace-namespace.ts` 是唯一换算点），source view 和导航路由只用于内部操作/展示。`openFiles()` 是 source view，`openWorkspace()` 才是编辑器/执行的规范视图。
 - 项目根是独立文件空间：新建本地根、远程绑定和访问均校验重复/父子重叠；旧重叠映射拒绝访问并保留数据。远程项目以 source.kind=remote 和 project:<id> 逻辑引用保存，不创建本地正文目录。SessionFiles.workspaceProvider 拥有远程来源句柄并随视图释放，本地来源继续沿用授权目录；远程根缺失不得回退本地。
 - 浏览器投影不得逐节点回查目录catalog：`session-browser` 每次列目录解析一次 `FileProjection`（项目、远端授权、收藏查询）；浏览器目标归属文件夹统一走 `browserTargetFolder`，Session 归属只认 manifest。
-- `projects/execution` 从远程项目根与服务器能力派生临时目录执行上下文；不依赖旧的持久绑定。只读目录要求进程侧内核强制权限。
+- `projects/execution` 从远程项目根与服务器能力派生临时目录执行上下文；不依赖旧的持久绑定。只读目录要求进程侧内核强制权限。默认 Session 作用域遇到远程隔离能力不足时仍提供已授权的文件与技能读取，记录具体拒绝原因并保持进程不可用；显式执行作用域继续执行完整授权校验。
 - `projects/execution` 将 contracts（来源/工作区端口）、policy（当前挂载、隔离能力与远程进程命名空间校验）、service（获取/释放编排）、remote-provider（端口适配）分开。远程根目录默认使用服务器声明的执行能力，不持久化工作台执行开关；旧 execution 记录不再读取。服务器不支持执行时保持文件访问，不得回退宿主 Shell。`REMOTE_EXECUTION_ISOLATION` 是自动派生执行上下文的隔离要求。
 - 收藏读取会校准 Session 标题与成员（`ProjectFavorites.list`），因此 `list()` 可能发布一次变更通知；`has`/`hasSession` 只读缓存，调用方需先 `list`。`FavoriteUpdate` 必须保持纯函数（store 可能调用多次）。
 

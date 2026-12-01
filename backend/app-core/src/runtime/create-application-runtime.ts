@@ -108,6 +108,7 @@ import {createAgentPublicationDependencies} from '../configuration/agent-publica
 import { createAgentCompositionPreparation } from '../configuration/agent-composition';
 import { createRemoteExecutionProvider } from '../projects/execution/remote-provider';
 import { ProjectExecutionService } from '../projects/execution/service';
+import { RemoteExecutionIsolationUnavailable } from '../projects/execution/policy';
 import type { ProjectExecutionProvider } from '../projects/execution/contracts';
 import { attachProjectDraftRecovery } from './project-draft-recovery';
 import { diagnosticFailure } from '../diagnostics/failure';
@@ -492,7 +493,15 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
                 const collection = await (await executionTwin(id))?.collectionFiles(id);
                 if (collection) return collection;
                 const project = await projects.forFolder((await sessionRepository.getManifest(id)).folder);
-                const execution = project && await projects.execution?.acquire(project.project.id, id);
+                const started = performance.now(), projectId = project?.project.id;
+                const execution = projectId && await projects.execution?.acquire(projectId, id).catch(error => {
+                    // Skill reads use the Session scope even when the node cannot attach a shell.
+                    if (!(error instanceof RemoteExecutionIsolationUnavailable)) throw error;
+                    diagnostics.record({module: 'application', operation: 'session.execution', operationId: randomUUID(),
+                        stage: 'process.capabilities', result: 'failure', level: 'warn', code: error.remoteCode,
+                        reason: 'file-access-only', projectId, sessionId: id, durationMs: Math.round(performance.now() - started)});
+                    return undefined;
+                });
                 if (execution) return execution;
                 const remote = project && (projects.fileSource(project).kind === 'remote' || projects.remoteMounts?.list(project.project.id).length);
                 const variables = project && !remote && options.kernelPlatform?.createSessionProcesses ? (await projects.localExecutionSettings(project.project.id)).variables : undefined;

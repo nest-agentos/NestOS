@@ -10,6 +10,12 @@ import type { ExecutionCapabilities, ProjectExecutionBinding } from './contracts
  */
 export const REMOTE_EXECUTION_ISOLATION = 'sandbox' as const;
 
+export class RemoteExecutionIsolationUnavailable extends FSError {
+    constructor(readonly remoteCode: 'REMOTE_READ_ONLY_ENFORCEMENT_REQUIRED' | 'REMOTE_EXECUTION_ISOLATION_REQUIRED', message: string) {
+        super('ECAPABILITY', message);
+    }
+}
+
 /** Derive an ephemeral binding from current mounts and server capabilities. */
 export function resolveExecutionBinding(mounts: readonly ProjectRemoteMount[], connectionId: string, caps: ExecutionCapabilities): ProjectExecutionBinding | undefined {
     if (!caps.process.exec) return undefined;
@@ -34,10 +40,10 @@ export function requireExecutionCapabilities(binding: ProjectExecutionBinding, c
         || !['cooperative', 'isolated'].includes(caps.workspaceConsistency))
         throw new FSError('ECAPABILITY', 'Remote command execution is unavailable');
     if (mounts.some(mount => mount.access === 'ro') && caps.readOnlyEnforcement !== 'kernel-enforced')
-        throw new FSError('ECAPABILITY', 'Read-only execution mounts require enforced process permissions');
+        throw new RemoteExecutionIsolationUnavailable('REMOTE_READ_ONLY_ENFORCEMENT_REQUIRED', 'Read-only execution mounts require enforced process permissions');
     if (binding.requiredIsolation === 'sandbox' && (caps.executionModel !== 'sandbox'
         || caps.workspaceConsistency !== 'isolated' || caps.readOnlyEnforcement !== 'kernel-enforced'))
-        throw new FSError('ECAPABILITY', 'Remote node does not meet isolation requirements');
+        throw new RemoteExecutionIsolationUnavailable('REMOTE_EXECUTION_ISOLATION_REQUIRED', 'Remote node does not meet isolation requirements');
 }
 export function executionGrantChanged() { return new FSError('ECONFLICT', 'Project execution authorization changed'); }
 
