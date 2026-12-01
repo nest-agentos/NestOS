@@ -1,7 +1,7 @@
 import {afterEach,expect,it,vi} from 'vitest';
 import {createVFS,MemoryBackend} from '@nestos/vfs-core';
 import {KanbanAutomationJournal} from '@nestos/kanban/integration';
-import type {KanbanRecordPage,KanbanService} from '@nestos/kanban/contracts';
+import type {KanbanRecordPage,KanbanService,KanbanTaskProjection} from '@nestos/kanban/contracts';
 import {authorizeBatchRepair,createBatchVerification,settleBatchRepair,type BatchVerificationWork} from '../src/kanban/batch-verification';
 
 const dispose:Array<()=>Promise<void>>=[];
@@ -21,7 +21,7 @@ async function fixture(attemptTimeoutMs?:number,cadence?:'production'){
     const service={read:vi.fn(async()=>({revision:1,members:[{kind:'human',id:'owner',roles:['coordinator']}]})),
         currentPrincipal:async()=>({kind:'human',id:'owner'}),execute} as unknown as KanbanService;
     const target=vi.fn(async(_row:BatchVerificationWork):Promise<typeof candidate|undefined>=>candidate);
-    const verify=vi.fn(async(input:import('@nestos/app-contracts/services').RuntimeVerificationRequest,_signal:AbortSignal)=>
+    const verify=vi.fn(async(input:import('@nestos/app-contracts/services').RuntimeVerificationRequest,_signal:AbortSignal):Promise<import('@nestos/app-contracts/services').RuntimeVerificationResult[]|undefined>=>
         input.checks.map(row=>({id:row.id,outcome:'passed' as 'passed'|'failed'|'retry',evidence:'fixture receipt',finding:undefined as string|undefined})));
     const signal=vi.fn(async()=>'/session/coordination'),escalate=vi.fn(async()=>{});
     const create=()=>createBatchVerification({journal,service,wake:()=>{},target,verify,signal,escalate,attemptTimeoutMs,
@@ -127,6 +127,25 @@ it('deduplicates a shared check, preserves per-decision evidence and waits for a
     const projected=await f.batch.projectRecords('board',records('one','two'));
     expect(projected.items.every(row=>row.progress?.state==='completed'&&row.progress.runtimeVerified)).toBe(true);
     expect(f.execute).toHaveBeenCalledTimes(2);
+});
+
+it('preserves coordination completion and projects a missing runner and its batch on the decision',async()=>{
+    const f=await fixture();
+    await f.batch.register(work('one'));
+    f.verify.mockImplementationOnce(async()=>undefined);
+    await f.batch.scan();
+
+    const page=await f.batch.capabilities.batchVerification('board');
+    const verification=[{boardId:'board',projectId:'repo',batchId:page.batches[0].id,state:'manual',
+        code:'BATCH_VERIFICATION_RUNNER_UNAVAILABLE'}];
+    const recordsPage=records('one');
+    const followUps=[{boardId:'board',itemId:'task-one',state:'blocked',phase:'cleanup',code:'WORKTREE_MISSING'}] as const;
+    Object.assign(recordsPage.items[0].progress!,{followUps});
+    expect((await f.batch.projectRecords('board',recordsPage)).items[0].progress).toMatchObject({
+        state:'needs-action',sourceDelivered:true,runtimeVerified:false,followUps,verification,
+    });
+    const task:KanbanTaskProjection={phase:'completed',actions:['open-session']};
+    expect(await f.batch.projectManagementTask('board','task-one',task)).toEqual({...task,verification});
 });
 
 it('rechecks a waiting entry immediately on a new deployment without repeating that wake',async()=>{

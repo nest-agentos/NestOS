@@ -1,6 +1,6 @@
 import {sha256HexSync, t} from '@nestos/common';
 import type {RuntimeServiceProject,RuntimeVerificationRequest,RuntimeVerificationResult} from '@nestos/app-contracts/services';
-import type {KanbanBatchVerificationEntry,KanbanRecordPage,KanbanService,KanbanTaskProjection,KanbanVerificationBatch} from '@nestos/kanban/contracts';
+import type {KanbanBatchVerificationEntry,KanbanRecordPage,KanbanService,KanbanTaskProjection,KanbanVerificationBatch,KanbanVerificationStatus} from '@nestos/kanban/contracts';
 import {collaborationCommitted,journalCommand,safeCode,type KanbanAutomationJournal} from '@nestos/kanban/integration';
 import {requireValue} from './validation';
 import {ensureProjectTask,groupProjectVerification,projectVerificationChecked,projectVerificationOrder,projectVerificationTasks} from './batch-verification-project-tasks';
@@ -163,10 +163,8 @@ class VerificationCoordinator {
 
     async projectTask(board:string,item:string,task:KanbanTaskProjection):Promise<KanbanTaskProjection>{
         if(task.phase!=='completed')return task;
-        const state=projectState(latestWork(await this.entries(await this.journal.get<string[]>(taskKey(board,item))??[])));
-        if(!state)return task;
-        return state==='needs-action'?{...task,phase:'error',reason:'BATCH_VERIFICATION_NEEDS_ACTION'}
-            :{...task,phase:'waiting-verification',reason:undefined};
+        const verification=verificationStatus(latestWork(await this.entries(await this.journal.get<string[]>(taskKey(board,item))??[])));
+        return verification.length?{...task,verification}:task;
     }
 
     private async readIndex(board:string):Promise<BoardIndex>{return await this.journal.get<BoardIndex>(key(board))??empty();}
@@ -498,9 +496,10 @@ async function projectRecords(journal:KanbanAutomationJournal,board:string,page:
     const projected=new Map(complete.map((row,index)=>[row.id,latestWork((slotIds[index]??[]).flatMap(id=>rows.get(id)??[]))]));
     return {...page,items:page.items.map(row=>{
         const work=projected.get(row.id);if(!work?.length||!row.progress)return row;
-        const state=projectState(work);
-        if(!state)return {...row,progress:{...row.progress,runtimeVerified:work.every(item=>item.state==='passed')}};
-        return {...row,progress:{...row.progress,state,sourceDelivered:true,reason:state==='needs-action'?'BATCH_VERIFICATION_NEEDS_ACTION':'BATCH_VERIFICATION_PENDING'}};
+        const verification=verificationStatus(work),state=projectState(work);
+        if(!verification.length)return row;
+        const progress={...row.progress,verification,sourceDelivered:true,runtimeVerified:work.every(item=>item.state==='passed')};
+        return {...row,progress:state?{...progress,state,reason:state==='needs-action'?'BATCH_VERIFICATION_NEEDS_ACTION':'BATCH_VERIFICATION_PENDING'}:progress};
     })};
 }
 
@@ -513,6 +512,10 @@ function latestWork(rows:BatchVerificationWork[]):BatchVerificationWork[]{
             ||previous.recordRevision===row.recordRevision&&previous.mergedAt<row.mergedAt)byProject.set(id,row);
     }
     return [...byProject.values()];
+}
+
+function verificationStatus(rows:BatchVerificationWork[]):KanbanVerificationStatus[] {
+    return rows.filter(row=>row.state!=='superseded').map(({boardId,projectId,batchId,state,code})=>({boardId,projectId,batchId,state,code}));
 }
 
 function projectState(rows:BatchVerificationWork[]):'waiting-verification'|'needs-action'|undefined {
