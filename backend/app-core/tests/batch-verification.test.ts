@@ -148,6 +148,22 @@ it('preserves coordination completion and projects a missing runner and its batc
     expect(await f.batch.projectManagementTask('board','task-one',task)).toEqual({...task,verification});
 });
 
+it('keeps an unknown Harness receipt in the original batch until it can be read',async()=>{
+    const f=await fixture();
+    await f.batch.register(work('one'));
+    f.verify.mockRejectedValueOnce(Object.assign(new Error(),{code:'BATCH_VERIFICATION_HARNESS_RESULT_UNKNOWN'}));
+    await f.batch.scan();
+    const pending=await f.batch.capabilities.batchVerification('board');
+    expect(pending.entries[0]).toMatchObject({state:'verifying'});
+    expect(pending.batches).toHaveLength(1);
+    expect(pending.batches[0].completedAt).toBeUndefined();
+    await f.batch.scan();
+    const verified=await f.batch.capabilities.batchVerification('board');
+    expect(verified.batches).toHaveLength(1);
+    expect(verified.batches[0]).toMatchObject({id:pending.batches[0].id,items:[{title:'one',outcome:'passed'}]});
+    expect(f.verify.mock.calls.map(([request])=>request.operationId)).toEqual([pending.batches[0].id,pending.batches[0].id]);
+});
+
 it('rechecks a waiting entry immediately on a new deployment without repeating that wake',async()=>{
     const f=await fixture();
     await f.batch.register(work('one'));

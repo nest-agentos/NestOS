@@ -17,7 +17,8 @@ interface Options {
     service:KanbanService; journal:KanbanAutomationJournal; wake():void;
     target(work:BatchVerificationWork):Promise<BatchVerificationTarget|undefined>;
     previewTarget?():Options['target'];
-    verify(request:RuntimeVerificationRequest,signal:AbortSignal):Promise<RuntimeVerificationResult[]|undefined>;
+    verify(request:RuntimeVerificationRequest,signal:AbortSignal,work:BatchVerificationWork):Promise<RuntimeVerificationResult[]|undefined>;
+    verificationPending?(operationId:string):Promise<boolean>;
     attemptTimeoutMs?:number;
     scheduleIntervalMs?:number;
     backfill?(board:string):Promise<void>;
@@ -250,7 +251,7 @@ class VerificationCoordinator {
         const request:RuntimeVerificationRequest={operationId:batch.id,serviceId:batch.serviceId,version:batch.version,
             sourceCommit:batch.sourceCommit,project:batch.project,checks:[...new Map(checks.map(check=>[check.id,check])).values()]};
         const result=await verifyFrozen(this.options,batch,request,this.lifecycle.signal);
-        if(!this.stopped)await finish(this.options,board,batch,result);
+        if(!this.stopped&&(result.results||result.code))await finish(this.options,board,batch,result);
     }
 
     private async followUp(board:string):Promise<void>{
@@ -348,7 +349,7 @@ async function verifyFrozen(options:Options,batch:FrozenBatch,request:RuntimeVer
         return {results:await withVerificationDeadline(signal,async()=>{
             await recheckTarget(options,batch);
             signal.throwIfAborted();
-            const results=await options.verify(request,signal);
+            const results=await options.verify(request,signal,batch.work[0]);
             requireValue(results,'BATCH_VERIFICATION_RUNNER_UNAVAILABLE');
             signal.throwIfAborted();
             await recheckTarget(options,batch);
@@ -357,7 +358,10 @@ async function verifyFrozen(options:Options,batch:FrozenBatch,request:RuntimeVer
     }catch(error){
         if(stopping.aborted)return {};
         failure(options,batch.work[0].boardId,batch.id,'batch.run',error,started);
-        return {code:safeCode(error,'BATCH_VERIFICATION_RUN_FAILED')};}
+        const code=safeCode(error,'BATCH_VERIFICATION_RUN_FAILED');
+        if(code==='BATCH_VERIFICATION_HARNESS_RESULT_UNKNOWN'||code==='BATCH_VERIFICATION_TIMED_OUT'
+            &&await options.verificationPending?.(batch.id))return {};
+        return {code};}
 }
 
 async function recheckTarget(options:Options,batch:FrozenBatch):Promise<void> {
@@ -418,7 +422,7 @@ async function finish(options:Options,board:string,batch:FrozenBatch,receipt:{re
 function needsAuthorization(code:string):boolean{
     return ['BATCH_VERIFICATION_PERMISSION_DENIED','BATCH_VERIFICATION_SANDBOX_UNAVAILABLE','SERVICE_PROJECT_UNAUTHORIZED',
         'SERVICE_PROJECT_SOURCE_CHECKOUT_MISMATCH','TEMP_PROCESS_CLEANUP_UNCONFIRMED','BATCH_VERIFICATION_SUITE_INVALID',
-        'BATCH_VERIFICATION_RUNNER_UNAVAILABLE','BATCH_VERIFICATION_TARGET_UNCONFIGURED','FORBIDDEN','EACCES','EPERM'].includes(code);
+        'BATCH_VERIFICATION_RUNNER_UNAVAILABLE','BATCH_VERIFICATION_HARNESS_UNAVAILABLE','BATCH_VERIFICATION_HARNESS_CHANGED','BATCH_VERIFICATION_TARGET_UNCONFIGURED','FORBIDDEN','EACCES','EPERM'].includes(code);
 }
 
 async function drainComments(options:Options,board:string):Promise<void>{

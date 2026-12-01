@@ -9,6 +9,8 @@ import {createBatchVerification,type BatchVerificationWork} from '../kanban/batc
 import type {DecisionConversation} from '../kanban/decision-conversation-ports';
 import {workContext} from '../kanban/work-context';
 import {requireValue} from '../kanban/validation';
+import {projectHarnessVerificationPending,withProjectHarnessVerification} from '../projects/harness-verification';
+import {preferredHarness,type ReadHarnessDefault} from './kanban-harness-settings';
 import {developmentWorkspace} from './kanban-development-workspace';
 import {managedServiceDeployment,serviceDeploymentView} from './managed-service-deployment';
 import {managementScopeKey,type ManagementScope} from './kanban-management-scope-catalog';
@@ -16,7 +18,7 @@ import type {DevelopmentReviewOptions} from './kanban-development-review';
 
 type Options=Pick<DevelopmentReviewOptions,'projects'|'remote'|'provider'>&{
     service:KanbanService;journal:KanbanAutomationJournal;client():KanbanClient;
-    control:RuntimeServiceControl;events:UserEventService;wake():void;
+    control:RuntimeServiceControl;events:UserEventService;wake():void;readHarnessDefault?:ReadHarnessDefault;
     projectNames(ids:string[]):Promise<ReadonlyMap<string,string>>;
 };
 const commit=/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
@@ -28,7 +30,19 @@ export function developmentBatchVerification(options:Options){
         previewTarget:()=>{const reads=new Map<string,Promise<unknown>>();return row=>target(options,row,reads);},
         backfill:async board=>{await backfillMerges(journal,board,observeMerge);},
         recoverHistory:()=>recoverMergeHistory(service,journal,observeMerge),
-        verify:(request,signal)=>verifySoftwareBatch(control,request,signal),
+        verificationPending:operationId=>projectHarnessVerificationPending(journal,operationId),
+        verify:async(request,signal,work)=>{
+            const board=await service.read(work.taskBoardId);
+            const profile=(await preferredHarness('execution',board.settings,options.readHarnessDefault))?.profileId;
+            return withProjectHarnessVerification(options,work.projectId,request,profile,signal,provider=>{
+                if(provider)return verifySoftwareBatch(provider,request,signal);
+                return verifySoftwareBatch({...control,batchVerificationAvailable:async(serviceId,project)=>{
+                    const available=await control.batchVerificationAvailable?.(serviceId,project)??!!control.verifyBatch;
+                    requireValue(available,'BATCH_VERIFICATION_HARNESS_UNAVAILABLE');
+                    return true;
+                }},request,signal);
+            });
+        },
         signal:(row,id)=>notifyCoordination(options,row,id),
         escalate:(row,id)=>options.events.journal.append(id,{type:'kanban.verification.needs-action',operationId:id,
             resourceId:'kanban:'+JSON.stringify(['personal:user-store',row.taskBoardId,row.itemId]),notification:'error'}).then(()=>{})});
