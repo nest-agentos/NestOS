@@ -297,3 +297,41 @@ it.each([false,true])('caps confirmed repairs at five across merges (changing fi
     expect(f.signal).toHaveBeenCalledTimes(5);
     expect(f.escalate).toHaveBeenCalledOnce();
 });
+
+it('supports per-case partial waivers, rejects baseline waivers, and settles the entry once all unresolved cases are waived',async()=>{
+    const f=await fixture();
+    await f.batch.register(work('one'));
+    f.verify.mockImplementationOnce(async input=>input.checks.map(row=>({
+        id:row.id,outcome:'manual' as const,code:'BATCH_VERIFICATION_MANUAL_CASES',
+        evidence:'release.source [passed]: ok\ncase.env [manual]: timeout\ncase.ui [failed]: mismatch',
+        cases:[
+            {id:'release.source',kind:'baseline' as const,outcome:'passed' as const,evidence:'ok'},
+            {id:'case.env',kind:'check' as const,outcome:'manual' as const,code:'VERIFICATION_TEST_ENVIRONMENT',evidence:'timeout'},
+            {id:'case.ui',kind:'check' as const,outcome:'failed' as const,evidence:'mismatch'},
+        ],
+    })));
+    await f.batch.scan();
+    const initial=await f.batch.capabilities.batchVerification('board');
+    const batchId=initial.batches[0].id,entryId=initial.entries[0].id;
+    const waive=f.batch.capabilities.waiveBatchVerification;
+
+    await expect(waive('board',{operationId:'w-base',batchId,entryId,caseIds:['release.source'],reason:'try baseline'}))
+        .rejects.toMatchObject({code:'BATCH_VERIFICATION_WAIVER_STALE'});
+
+    await waive('board',{operationId:'w-env',batchId,entryId,caseIds:['case.env'],reason:'Env flake accepted'});
+    await f.batch.scan();
+    const partial=await f.batch.capabilities.batchVerification('board');
+    expect(partial.entries).toHaveLength(1);
+    expect(partial.batches[0].items[0].waiver).toBeUndefined();
+    expect(partial.batches[0].items[0].cases?.find(c=>c.id==='case.env')?.waiver?.reason).toBe('Env flake accepted');
+    expect(partial.batches[0].items[0].cases?.find(c=>c.id==='case.ui')?.waiver).toBeUndefined();
+
+    await waive('board',{operationId:'w-ui',batchId,entryId,caseIds:['case.ui'],reason:'Manual UI check passed'});
+    await f.batch.scan();
+    const settled=await f.batch.capabilities.batchVerification('board');
+    expect(settled.entries).toEqual([]);
+    expect(settled.batches[0].items[0].waiver?.reason).toBe('Manual UI check passed');
+    const notes=f.execute.mock.calls.map(([,call])=>call.command).filter(command=>command.type==='message').map(note=>note.message);
+    expect(notes.some(text=>text.includes('case.env')&&text.includes('Env flake accepted'))).toBe(true);
+    expect(notes.some(text=>text.includes('case.ui')&&text.includes('Manual UI check passed'))).toBe(true);
+});

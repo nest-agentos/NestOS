@@ -1,6 +1,6 @@
 import {sha256HexSync, t} from '@nestos/common';
 import type {RuntimeServiceProject,RuntimeVerificationRequest,RuntimeVerificationResult} from '@nestos/app-contracts/services';
-import type {KanbanBatchVerificationEntry,KanbanBoard,KanbanPrincipal,KanbanRecordPage,KanbanService,KanbanTaskProjection,KanbanVerificationBatch,KanbanVerificationStatus,KanbanVerificationWaiver,KanbanVerificationWaiverRequest} from '@nestos/kanban/contracts';
+import type {KanbanBatchVerificationEntry,KanbanBoard,KanbanPrincipal,KanbanRecordPage,KanbanService,KanbanTaskProjection,KanbanVerificationBatch,KanbanVerificationBatchItem,KanbanVerificationCaseResult,KanbanVerificationStatus,KanbanVerificationWaiver,KanbanVerificationWaiverRequest} from '@nestos/kanban/contracts';
 import {collaborationCommitted,journalCommand,safeCode,type KanbanAutomationJournal} from '@nestos/kanban/integration';
 import {requireValue} from './validation';
 import {ensureProjectTask,groupProjectVerification,projectVerificationChecked,projectVerificationOrder,projectVerificationTasks} from './batch-verification-project-tasks';
@@ -91,7 +91,8 @@ class VerificationCoordinator {
             this.activeEntries(board,index),
             projects.length?this.readProjectNames(board,projects):undefined,
         ]);
-        return {entries:pending.map(publicEntry),batches:batches.flatMap(row=>row?[publicBatch(row)]:[]),
+        const activeSessions=new Map(pending.filter(row=>row.sessionResource).map(row=>[row.id,row.sessionResource!]));
+        return {entries:pending.map(publicEntry),batches:batches.flatMap(row=>row?[publicBatch(row,activeSessions)]:[]),
             projectTasks:await projectVerificationTasks(this.journal,projects,pending,index.projectChecks??{},
                 !!(definition.lifecycle||definition.executionControl?.paused),names),
             automaticRepair:index.autoRepair===true,canWaive:!definition.lifecycle&&coordinatorAllowed(definition,actor),before:start+ids.length<index.history.length?ids.at(-1):undefined};
@@ -189,11 +190,12 @@ class VerificationCoordinator {
             const reason=typeof request.reason==='string'?request.reason.trim():'';
             requireValue(reason.length>0&&reason.length<=500,'BATCH_VERIFICATION_WAIVER_REASON_REQUIRED');
             requireValue(/^verify-[a-f0-9]{64}$/.test(request.batchId)&&/^[a-f0-9]{64}$/.test(request.entryId),'INVALID_VERIFICATION');
+            const caseIds=normalizeWaiverCaseIds(request.caseIds);
             const row=await this.journal.get<BatchVerificationWork>(entryKey(request.entryId));
             requireValue(row?.boardId===board,'BATCH_VERIFICATION_WAIVER_STALE');
             if(row.taskBoardId!==board)await this.authorize(row.taskBoardId,id);
-            await storeWaiver(this.journal,board,{...request,reason,actor,at:Date.now()});
-            this.journal.diagnostic({boardId:board,operationId:id,stage:'batch.waive',result:'success',durationMs:Date.now()-started});
+            await storeWaiver(this.journal,board,{...request,reason,...(caseIds?{caseIds}:{}),actor,at:Date.now()});
+            this.journal.diagnostic({boardId:board,operationId:id,stage:'batch.waive',result:'success',count:caseIds?.length,durationMs:Date.now()-started});
             this.requestWake();
         }catch(error){failure(this.options,board,id,'batch.waive',error,started);throw error;}
     }
@@ -320,29 +322,69 @@ function coordinatorAllowed(board:KanbanBoard,actor:KanbanPrincipal):boolean{
     return actor.kind==='human'&&!!board.members?.some(row=>row.kind==='human'&&row.id===actor.id&&row.roles?.includes('coordinator'));
 }
 
+const validCaseId=/^[a-zA-Z0-9][\w.-]{0,79}$/;
+const caseLine=/^([a-zA-Z0-9][\w.-]{0,79})\s+\[(passed|failed|retry|manual|missing)\](?::\s*(.*))?$/;
+
+function normalizeWaiverCaseIds(caseIds:string[]|undefined):string[]|undefined{
+    if(caseIds===undefined)return undefined;
+    requireValue(Array.isArray(caseIds)&&caseIds.length>0&&caseIds.length<=32
+        &&caseIds.every(id=>typeof id==='string'&&validCaseId.test(id)),'INVALID_VERIFICATION');
+    return [...new Set(caseIds)];
+}
+
+function parseEvidenceCases(evidence:string|undefined):KanbanVerificationCaseResult[]{
+    if(!evidence)return [];
+    const rows:KanbanVerificationCaseResult[]=[];
+    for(const raw of evidence.split(/\r?\n/)){
+        const match=caseLine.exec(raw.trim());
+        if(match)rows.push({id:match[1],outcome:match[2] as KanbanVerificationCaseResult['outcome'],...(match[3]?{evidence:match[3]}:{})});
+    }
+    return rows;
+}
+
+function applyItemWaiver(item:KanbanVerificationBatchItem,waiver:KanbanVerificationWaiver):{item:KanbanVerificationBatchItem;settled:boolean}{
+    if(!waiver.caseIds?.length){
+        const cases=item.cases?.map(row=>row.outcome!=='passed'&&row.kind!=='baseline'&&!row.waiver?{...row,waiver}:row);
+        return {item:{...item,waiver,...(cases?{cases}:{})},settled:true};
+    }
+    const baseCases=item.cases?.length?item.cases:parseEvidenceCases(item.evidence);
+    const byId=new Map(baseCases.map(row=>[row.id,row]));
+    for(const id of waiver.caseIds){
+        const target=byId.get(id);
+        requireValue(target&&target.kind!=='baseline'&&target.outcome!=='passed'&&!target.waiver,'BATCH_VERIFICATION_WAIVER_STALE');
+    }
+    const selected=new Set(waiver.caseIds);
+    const cases=baseCases.map(row=>selected.has(row.id)?{...row,waiver}:row);
+    const settled=cases.every(row=>row.outcome==='passed'||!!row.waiver);
+    return {item:{...item,cases,...(settled?{waiver}:{})},settled};
+}
+
 async function storeWaiver(journal:KanbanAutomationJournal,board:string,waiver:KanbanVerificationWaiver):Promise<void>{
-    const {actor,batchId,entryId,operationId,reason,at}=waiver, receipt='verification-waiver:'+operationId;
-    const fingerprint=digest([board,actor.id,batchId,entryId,reason]);
-    let fresh=false;
+    const {actor,batchId,entryId,operationId,reason,at,caseIds}=waiver, receipt='verification-waiver:'+operationId;
+    const fingerprint=digest([board,actor.id,batchId,entryId,reason,caseIds??[]]);
+    let fresh=false,settled=true;
     await journal.updateMany([
         {key:receipt,change:old=>{requireValue(!old||old===fingerprint,'IDEMPOTENCY_CONFLICT');fresh=old===undefined;return fingerprint;}},
+        {key:batchKey(batchId),change:old=>{
+            if(!fresh)return old;
+            const batch=old as FrozenBatch|undefined;
+            const target=batch?.completedAt&&batch.work.some(row=>row.boardId===board&&row.id===entryId)
+                ?batch.items.find(row=>row.id===entryId&&row.outcome&&waivable.has(row.outcome)):undefined;
+            requireValue(target,'BATCH_VERIFICATION_WAIVER_STALE');
+            const applied=applyItemWaiver(target,waiver);
+            settled=applied.settled;
+            return {...batch!,items:batch!.items.map(row=>row.id===entryId?applied.item:row)};
+        }},
         {key:entryKey(entryId),change:old=>{
             if(!fresh)return old;
             const row=old as BatchVerificationWork|undefined;
             requireValue(row?.boardId===board&&row.batchId===batchId&&!row.repairProposal&&waivable.has(row.state),'BATCH_VERIFICATION_WAIVER_STALE');
-            return {...row,state:'waived',waiver,updatedAt:at};
-        }},
-        {key:batchKey(batchId),change:old=>{
-            if(!fresh)return old;
-            const batch=old as FrozenBatch|undefined;
-            requireValue(batch?.completedAt&&batch.work.some(row=>row.boardId===board&&row.id===entryId)
-                &&batch.items.some(row=>row.id===entryId&&row.outcome&&waivable.has(row.outcome)),'BATCH_VERIFICATION_WAIVER_STALE');
-            return {...batch,items:batch.items.map(row=>row.id===entryId?{...row,waiver}:row)};
+            return settled?{...row,state:'waived',waiver,updatedAt:at}:{...row,updatedAt:at};
         }},
         {key:key(board),change:old=>{
             if(!fresh)return old;
             const index=old as BoardIndex;
-            return {...index,entries:index.entries.filter(id=>id!==entryId),comments:append(index.comments,batchId)};
+            return {...index,entries:settled?index.entries.filter(id=>id!==entryId):index.entries,comments:append(index.comments,batchId)};
         }},
     ]);
 }
@@ -456,12 +498,23 @@ async function withVerificationDeadline<T>(signal:AbortSignal,run:()=>Promise<T>
     finally{signal.removeEventListener('abort',abort!);}
 }
 
+function validCaseReceipt(row:unknown):boolean {
+    if(!row||typeof row!=='object')return false;
+    const item=row as Record<string,unknown>;
+    return typeof item.id==='string'&&validCaseId.test(item.id)
+        &&(item.kind===undefined||['baseline','check','manual'].includes(item.kind as string))
+        &&['passed','failed','retry','manual','missing'].includes(item.outcome as string)
+        &&(item.code===undefined||typeof item.code==='string'&&/^[A-Z][A-Z0-9_]{0,79}$/.test(item.code))
+        &&(item.evidence===undefined||typeof item.evidence==='string'&&item.evidence.length<=1000);
+}
+
 function validatedResults(request:RuntimeVerificationRequest,results:RuntimeVerificationResult[]){
     const ids=new Set(request.checks.map(check=>check.id));
     requireValue(Array.isArray(results)&&results.length<=ids.size&&results.every(row=>row&&ids.delete(row.id)
         &&['passed','failed','retry','manual'].includes(row.outcome)&&typeof row.evidence==='string'&&row.evidence.trim().length&&row.evidence.length<=4000
         &&(row.code===undefined||row.outcome!=='passed'&&typeof row.code==='string'&&/^[A-Z][A-Z0-9_]{0,79}$/.test(row.code))
-        &&(row.finding===undefined||row.outcome==='failed'&&/^[\w.-]{1,128}$/.test(row.finding))),'BATCH_VERIFICATION_RECEIPT_INVALID');
+        &&(row.finding===undefined||row.outcome==='failed'&&/^[\w.-]{1,128}$/.test(row.finding))
+        &&(row.cases===undefined||Array.isArray(row.cases)&&row.cases.length<=64&&row.cases.every(validCaseReceipt))),'BATCH_VERIFICATION_RECEIPT_INVALID');
     return new Map(results.map(row=>[row.id,row]));
 }
 
@@ -473,7 +526,8 @@ async function finish(options:Options,board:string,batch:FrozenBatch,receipt:{re
         return {row,result,code,outcome:result?.outcome??(code&&needsAuthorization(code)?'manual' as const:'retry' as const)};
     });
     const items=outcomes.map(({row,result,code,outcome})=>({id:row.id,title:row.title,outcome,code,
-        evidence:result?.evidence??(outcome==='manual'?code:undefined)}));
+        evidence:result?.evidence??(outcome==='manual'?code:undefined),
+        ...(result?.cases?.length?{cases:result.cases}:{})}));
     const passed=new Set<string>();
     await options.journal.updateMany([
         {key:batchKey(batch.id),change:old=>(old as FrozenBatch)?.completedAt?old:{...batch,items,completedAt,code:receipt.code}},
@@ -510,15 +564,22 @@ async function drainComments(options:Options,board:string):Promise<void>{
             requireValue(batch?.completedAt,'BATCH_VERIFICATION_RECEIPT_INVALID');
             for(const item of batch.items){
                 if(item.evidence&&item.outcome)await publishComment(options,board,batch,item);
-                if(item.waiver)await publishWaiver(options,board,batch,item);
+                for(const waiver of itemWaivers(item))await publishWaiver(options,board,batch,item,waiver);
             }
             await acknowledgeBatchComments(options.journal,board,batch);
         }catch(error){failure(options,board,id,'batch.comment',error,started);}
     }
 }
 
+function itemWaivers(item:FrozenBatch['items'][number]):KanbanVerificationWaiver[]{
+    const seen=new Map<string,KanbanVerificationWaiver>();
+    for(const row of item.cases??[])if(row.waiver)seen.set(row.waiver.operationId,row.waiver);
+    if(item.waiver)seen.set(item.waiver.operationId,item.waiver);
+    return [...seen.values()];
+}
+
 async function acknowledgeBatchComments(journal:KanbanAutomationJournal,board:string,batch:FrozenBatch):Promise<void>{
-    const stamp=(value:FrozenBatch)=>digest(value.items.map(item=>item.waiver?.operationId));
+    const stamp=(value:FrozenBatch)=>digest(value.items.map(item=>[item.waiver?.operationId,item.cases?.map(row=>row.waiver?.operationId)]));
     const published=stamp(batch);
     let unchanged=false;
     await journal.updateMany([
@@ -545,14 +606,15 @@ async function publishComment(options:Options,board:string,batch:FrozenBatch,ite
     }catch(error){if(safeCode(error,'')!=='ITEM_NOT_FOUND')throw error;}
 }
 
-async function publishWaiver(options:Options,board:string,batch:FrozenBatch,item:FrozenBatch['items'][number]){
-    const row=batch.work.find(entry=>entry.id===item.id),waiver=item.waiver;
+async function publishWaiver(options:Options,board:string,batch:FrozenBatch,item:FrozenBatch['items'][number],waiver:KanbanVerificationWaiver){
+    const row=batch.work.find(entry=>entry.id===item.id);
     requireValue(row&&waiver&&item.outcome,'BATCH_VERIFICATION_RECEIPT_INVALID');
     const route=encodeURIComponent('/board/'+encodeURIComponent(board)+'/@verification/'+batch.id);
     try{
         await journalCommand(options.journal,options.service,row.taskBoardId,'verify-waiver-'+digest(waiver.operationId),{
             type:'message',itemId:row.itemId,recipientSessionIds:[],message:[
                 t('kanban.batchVerification.state.waived'),batch.version,
+                ...(waiver.caseIds?.length?[t('kanban.batchVerification.waivedCases',{cases:waiver.caseIds.join(', ')})]:[]),
                 t('kanban.batchVerification.waivedBy',{actor:waiver.actor.id}),
                 t('kanban.batchVerification.priorResult',{state:t(`kanban.batchVerification.state.${item.outcome}`),code:item.code??batch.code??''}),
                 t('kanban.batchVerification.waiverReason')+'：'+waiver.reason,
@@ -602,7 +664,15 @@ async function patch(options:Options,row:BatchVerificationWork,update:Partial<Ba
 }
 
 function publicEntry({instructions:_instructions,project:_project,serviceId:_serviceId,finding:_finding,retryAt:_retry,mergedAt:_mergedAt,repairProposal:_repairProposal,repairCounts:_counts,repairTotal:_repairTotal,recheckable:_recheckable,...row}:BatchVerificationWork){return row;}
-function publicBatch({work:_work,project:_project,...row}:FrozenBatch){return row;}
+function publicBatch({work,project:_project,...row}:FrozenBatch,sessions?:ReadonlyMap<string,string>):KanbanVerificationBatch {
+    const byId=new Map(work?.map(entry=>[entry.id,entry]));
+    return {...row,items:row.items.map(item=>{
+        const source=byId.get(item.id),sessionResource=sessions?.get(item.id)??source?.sessionResource;
+        if(!source&&!sessionResource)return item;
+        return {...item,...(source?{boardId:source.boardId,recordId:source.recordId,taskBoardId:source.taskBoardId,itemId:source.itemId}:{}),
+            ...(sessionResource?{sessionResource}:{})};
+    })};
+}
 
 async function projectRecords(journal:KanbanAutomationJournal,board:string,page:KanbanRecordPage):Promise<KanbanRecordPage> {
     const complete=page.items.filter(row=>row.progress?.state==='completed'),slotIds=await journal.getMany<string[]>(complete.map(row=>slotKey(board,row.id)));

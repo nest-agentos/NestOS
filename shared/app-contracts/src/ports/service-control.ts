@@ -24,11 +24,19 @@ export interface RuntimeVerificationRequest {
     suiteRevision?: string;
     checks: Array<{id: string; instructions: string; caseIds?: string[]}>;
 }
+export interface RuntimeVerificationCaseReceipt {
+    id: string;
+    kind?: 'baseline' | 'check' | 'manual';
+    outcome: 'passed' | 'failed' | 'retry' | 'manual' | 'missing';
+    code?: string;
+    evidence?: string;
+}
 export interface RuntimeVerificationResult {
     id: string; outcome: 'passed' | 'failed' | 'retry' | 'manual'; evidence: string;
     code?: string;
     /** Stable identifier returned only for an attributed functional regression. */
     finding?: string;
+    cases?: RuntimeVerificationCaseReceipt[];
 }
 export interface RuntimeVerificationSuite {
     revision?: string;

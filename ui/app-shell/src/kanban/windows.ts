@@ -226,6 +226,8 @@ function mobileTaskDetails():boolean{return window.matchMedia?.(MOBILE_NAVIGATIO
 function parentPath(path: string): string {
     if(path.startsWith('/@resource/'))return '/';
     if (/^\/board\/[^/]+\/@loop(?:-draft)?\//.test(path)) return LOOP_BOARD_PATH;
+    const verificationReport = /^(\/board\/[^/]+\/@verification)\/.+$/.exec(path);
+    if (verificationReport) return verificationReport[1];
     const parts = path.split('/'); return parts.length > 3 ? parts.slice(0, 3).join('/') : '/';
 }
 

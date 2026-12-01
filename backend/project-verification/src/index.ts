@@ -1,5 +1,5 @@
 import {sha256HexSync} from '@nestos/common';
-import type {RuntimeServiceControl,RuntimeVerificationRequest,RuntimeVerificationResult,RuntimeVerificationSuite} from '@nestos/app-contracts/services';
+import type {RuntimeServiceControl,RuntimeVerificationCaseReceipt,RuntimeVerificationRequest,RuntimeVerificationResult,RuntimeVerificationSuite} from '@nestos/app-contracts/services';
 
 export type ProjectVerificationProvider=Pick<RuntimeServiceControl,'verificationSuite'|'verifyBatch'|'batchVerificationAvailable'>;
 type Check=RuntimeVerificationRequest['checks'][number];
@@ -8,7 +8,7 @@ type Case=RuntimeVerificationSuite['cases'][number];
 interface Plan {ids:string[];gap?:{code:string;cases:string[]}}
 const caseId=/^[a-zA-Z0-9][\w.-]{0,79}$/;
 const stableFinding=/^[\w.-]{1,128}$/;
-const manual=(check:Check,code:string,evidence:string):RuntimeVerificationResult=>({id:check.id,outcome:'manual',code,evidence});
+const manual=(check:Check,code:string,evidence:string,cases?:RuntimeVerificationCaseReceipt[]):RuntimeVerificationResult=>({id:check.id,outcome:'manual',code,evidence,...(cases?.length?{cases}:{})});
 
 export async function verifyProjectBatch(provider:ProjectVerificationProvider,request:RuntimeVerificationRequest,signal:AbortSignal,
     selectCases:CaseSelection=()=>[]):Promise<RuntimeVerificationResult[]> {
@@ -28,7 +28,7 @@ export async function verifyProjectBatch(provider:ProjectVerificationProvider,re
     const receipts=ids.length?await provider.verifyBatch({...target,suiteRevision:suite.revision,checks:ids.map(id=>({id,instructions:''}))},context):[];
     signal.throwIfAborted();
     const results=caseResults(ids,receipts??[]);
-    return plans.map((plan,index)=>assessCheck(checks[index],plan,baseline,results));
+    return plans.map((plan,index)=>assessCheck(checks[index],plan,baseline,catalogue,results));
 }
 
 function validateSuite(suite:RuntimeVerificationSuite):Map<string,Case>{
@@ -71,27 +71,45 @@ function caseResults(ids:string[],receipts:RuntimeVerificationResult[]):Map<stri
     return new Map(receipts.map(row=>[row.id,row]));
 }
 
-function assessCheck(check:Check,{ids,gap}:Plan,baseline:string[],receipts:Map<string,RuntimeVerificationResult>):RuntimeVerificationResult {
+function assessCheck(check:Check,{ids,gap}:Plan,baseline:string[],catalogue:Map<string,Case>,receipts:Map<string,RuntimeVerificationResult>):RuntimeVerificationResult {
     const base=baseline.map(id=>receipts.get(id)),results=ids.map(id=>receipts.get(id));
     const evidence=['check='+check.id,...gap?.cases??[],...baseline,...ids].map(id=>{
         if(!baseline.includes(id)&&!ids.includes(id))return id;
         const receipt=receipts.get(id);
         return receipt?id+' ['+receipt.outcome+']: '+receipt.evidence.slice(0,180):id+' [missing]';
     }).join('\n').slice(0,4000);
+    const cases=buildCaseReceipts(baseline,ids,gap,catalogue,receipts);
     if([...base,...results].some(row=>row?.code&&['BATCH_VERIFICATION_PERMISSION_DENIED','EACCES','EPERM','FORBIDDEN'].includes(row.code)))
-        return manual(check,'BATCH_VERIFICATION_PERMISSION_DENIED',evidence);
-    if(gap)return manual(check,gap.code,evidence);
+        return manual(check,'BATCH_VERIFICATION_PERMISSION_DENIED',evidence,cases);
+    if(gap)return manual(check,gap.code,evidence,cases);
     if(base.some(row=>row?.outcome!=='passed'))
-        return {id:check.id,outcome:'retry',code:'BATCH_VERIFICATION_BASELINE_INCOMPLETE',evidence};
+        return {id:check.id,outcome:'retry',code:'BATCH_VERIFICATION_BASELINE_INCOMPLETE',evidence,cases};
     if(results.some(row=>!row||row.outcome==='retry'))
-        return {id:check.id,outcome:'retry',code:'BATCH_VERIFICATION_INCOMPLETE',evidence};
-    if(results.some(row=>row?.outcome==='manual'))return manual(check,'BATCH_VERIFICATION_MANUAL_CASES',evidence);
+        return {id:check.id,outcome:'retry',code:'BATCH_VERIFICATION_INCOMPLETE',evidence,cases};
+    if(results.some(row=>row?.outcome==='manual'))return manual(check,'BATCH_VERIFICATION_MANUAL_CASES',evidence,cases);
     const failed=results.filter(row=>row?.outcome==='failed');
-    if(!failed.length)return {id:check.id,outcome:'passed',evidence};
-    if(failed.length>1)return manual(check,'BATCH_VERIFICATION_MULTIPLE_FAILURES',evidence);
-    if(!failed[0]?.finding)return manual(check,'BATCH_VERIFICATION_UNATTRIBUTED_FAILURE',evidence);
+    if(!failed.length)return {id:check.id,outcome:'passed',evidence,cases};
+    if(failed.length>1)return manual(check,'BATCH_VERIFICATION_MULTIPLE_FAILURES',evidence,cases);
+    if(!failed[0]?.finding)return manual(check,'BATCH_VERIFICATION_UNATTRIBUTED_FAILURE',evidence,cases);
     const finding=sha256HexSync(JSON.stringify([failed[0].id,failed[0].finding]));
-    return {id:check.id,outcome:'failed',evidence,finding};
+    return {id:check.id,outcome:'failed',evidence,finding,cases};
+}
+
+function buildCaseReceipts(baseline:string[],ids:string[],gap:Plan['gap'],catalogue:Map<string,Case>,
+    receipts:Map<string,RuntimeVerificationResult>):RuntimeVerificationCaseReceipt[] {
+    const rows:RuntimeVerificationCaseReceipt[]=[];
+    const toReceipt=(id:string,kind:'baseline'|'check'):RuntimeVerificationCaseReceipt=>{
+        const receipt=receipts.get(id);
+        return {id,kind,outcome:receipt?.outcome??'missing',...(receipt?.code?{code:receipt.code}:{}),
+            ...(receipt?.evidence?{evidence:receipt.evidence.slice(0,400)}:{})};
+    };
+    for(const id of baseline)rows.push(toReceipt(id,'baseline'));
+    for(const id of ids)rows.push(toReceipt(id,'check'));
+    for(const id of gap?.cases??[]){
+        const isManual=catalogue.get(id)?.kind==='manual';
+        rows.push({id,kind:isManual?'manual':'check',outcome:isManual?'manual':'missing',code:gap!.code});
+    }
+    return rows;
 }
 
 function invalid(code:string):Error{return Object.assign(new Error(code),{code});}
