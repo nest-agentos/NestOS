@@ -111,3 +111,11 @@
 [submodule "libraries/usermanagement-ui"]
 	path = libraries/usermanagement-ui
 	url = https://github.com/nest-agentos/usermanagement-ui.git
+[submodule "libraries/workbench"]
+	path = libraries/workbench
+	url = git@github.com:mushuanli/workbench.git
+	branch = main
+[submodule "libraries/workbench-ui"]
+	path = libraries/workbench-ui
+	url = git@github.com:mushuanli/workbench-ui.git
+	branch = main

@@ -17,6 +17,9 @@ const browserGlobals = new Set(['window', 'document', 'localStorage', 'sessionSt
 
 export function dependencyError(source, target) {
     if (source === target) return;
+    if (source === '@nestos/workbench') return 'workbench must receive host capabilities through its ports';
+    if (source === '@nestos/workbench-ui' && !['@nestos/workbench', '@nestos/llm-ui', '@nestos/vfs-core', '@nestos/vfs-ui'].includes(target))
+        return 'workbench-ui accepts only workbench, llm-ui, vfs-core and vfs-ui';
     if (source === '@nestos/dream-ui') return 'dream-ui must receive all host capabilities through its view ports';
     if (source === '@nestos/usermanagement-ui') return 'usermanagement-ui must receive all host capabilities through its view ports';
     if (source === '@nestos/dream' && target.startsWith('@nestos/') && target !== '@nestos/vfs-core') return 'dream must receive host capabilities through its own ports';
@@ -166,7 +169,8 @@ export function sourceErrors(source, file, text, packages) {
             report(node, 'NestOS default tool grants belong to the host; capabilities receive injected policy');
         if (source.name === '@nestos/app-shell' && ts.isIdentifier(node) && ['LocalBackendPort', 'LocalApplicationServices', 'IVFSManager', 'SessionFilesService', 'DirectoryMountService'].includes(node.text))
             report(node, 'UI must consume ApplicationClient ports, not backend construction contracts');
-        if (source.name === '@nestos/app-core' && browserReference(node)) report(node, 'app-core must not reference DOM or browser storage');
+        if (['@nestos/app-core', '@nestos/workbench'].includes(source.name) && browserReference(node))
+            report(node, `${source.name.slice(8)} must not reference DOM or browser storage`);
         if (source.name === '@nestos/app-core' && file === resolve(source.dir, 'src/index.ts') &&
             ts.isExportDeclaration(node) && !node.exportClause) report(node, 'app-core public exports must be explicit');
         ts.forEachChild(node, visit);

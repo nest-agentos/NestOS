@@ -12,6 +12,7 @@ import {compactNavigation} from '../src/workbench/compact-navigation';
 import { Workbench } from '../src/core/Workbench';
 import { createDirectoryBreadcrumbs } from '../src/workbench/directory-breadcrumbs';
 import { FILE_ICONS } from '@nestos/common';
+import {formatDateTime} from '@nestos/ui-common';
 import { createVFS, MemoryBackend, FSError } from '@nestos/vfs-core';
 
 afterEach(() => { document.body.replaceChildren(); vi.restoreAllMocks(); });
@@ -576,7 +577,7 @@ it('shows readable file sizes before modified time and keeps unknown directory s
     expect(list.querySelector('[data-resource-id="/note.md"]')?.children).toHaveLength(5);
     const tooltip = list.querySelector<HTMLButtonElement>('[data-resource-id="/note.md"] .workbench-directory__name')!.title;
     expect(tooltip).toContain('note.md\n说明'); expect(tooltip).toContain('创建时间:'); expect(tooltip).toContain('修改时间:');
-    expect(tooltip).toContain(new Date(1700000000000).toLocaleString('zh-CN'));
+    expect(tooltip).toContain(formatDateTime(new Date(1700000000000), 'zh-CN'));
     expect(list.querySelector<HTMLButtonElement>('[data-resource-id="/folder"] .workbench-directory__name')!.title).toContain('创建时间: —');
     const size = (id: string) => list.querySelector<HTMLElement>(`[data-resource-id="${id}"] [data-column="size"]`)!;
     expect(size('/empty.txt').textContent).toBe('0 B'); expect(size('/note.md').textContent).toBe('1.5 KiB');

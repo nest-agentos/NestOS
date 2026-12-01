@@ -126,6 +126,18 @@
     "workspace": true
   },
   {
+    "directory": "workbench",
+    "name": "@nestos/workbench",
+    "version": "0.1.0",
+    "workspace": true
+  },
+  {
+    "directory": "workbench-ui",
+    "name": "@nestos/workbench-ui",
+    "version": "0.1.0",
+    "workspace": true
+  },
+  {
     "directory": "usermanagement-ui",
     "name": "@nestos/usermanagement-ui",
     "version": "0.1.0",

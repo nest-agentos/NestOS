@@ -5,7 +5,7 @@ import ts from 'typescript';
 import { workspacePackages, sourceExports } from './workspace-packages.mjs';
 
 const repository = fileURLToPath(new URL('..', import.meta.url));
-const frontendLibraries = ['vfs-ui', 'image-parser', 'mdxeditor', 'llm-ui', 'ui-common', 'kanban-ui', 'dream-ui', 'entertainment-ui', 'cchess', 'usermanagement-ui'];
+const frontendLibraries = ['vfs-ui', 'image-parser', 'mdxeditor', 'llm-ui', 'ui-common', 'kanban-ui', 'dream-ui', 'entertainment-ui', 'cchess', 'usermanagement-ui', 'workbench-ui'];
 const frontend = ['app-shell', 'app-settings', 'llm-ui-adapter', 'mdx-adapter', 'ui-common-adapter', ...frontendLibraries];
 const backend = ['app-core', 'dream', 'kanban-development', 'project-verification', 'llm-context', 'llm-session', 'llm-flow', 'llm-tasks', 'durable-kernel', 'kernel-adapters', 'tools', 'device-tty', 'sanbox', 'sync-adapters'];
 const shared = ['app-contracts', 'common', 'app-transport'];

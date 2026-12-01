@@ -36,6 +36,8 @@
     "@nestos/dream-ui": "workspace:*",
     "@nestos/entertainment-ui": "workspace:*",
     "@nestos/cchess": "workspace:*",
+    "@nestos/workbench": "workspace:*",
+    "@nestos/workbench-ui": "workspace:*",
     "ajv": "^8.18.0"
   },
   "peerDependencies": {
