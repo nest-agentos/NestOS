@@ -18,6 +18,7 @@ interface Options {
     windowManagement?: WindowManagementOptions;
 }
 const log = createModuleLogger('kanban-sidebar');
+const verificationSuffix = '/@verification';
 
 /** One logical resource browser per workspace, independent of editor windows. */
 export class KanbanSidebar {
@@ -27,6 +28,7 @@ export class KanbanSidebar {
     private readonly list = document.createElement('div');
     private loopPicker?: HTMLDialogElement;
     private nodes: BrowserNode[] = [];
+    private verificationNodes = new Map<string, BrowserNode>();
     private boards: KanbanBoardSummary[] = [];
     private recurringBoards = new Set<string>();
     private readonly controls?: KanbanSidebarControls;
@@ -40,17 +42,20 @@ export class KanbanSidebar {
         this.list.className = 'kanban-sidebar__list'; this.status.setAttribute('role', 'alert'); this.status.hidden = true;
         options.container.classList.add('kanban-sidebar'); options.container.append(this.status, this.list);
         this.browser = createVFSBrowser({container: this.list, title: t('kanban.title'), searchPlaceholder: t('kanban.search'),
-            presentation: nestOSVFSPresentation, appearance: {showTimestamp: false}, selection: false, windowManagement: options.windowManagement,
+            presentation: nestOSVFSPresentation, appearance: {showTimestamp: false}, selection: false, activateDirectories: true, windowManagement: options.windowManagement,
             deletion: kanbanSidebarDeletion(options.service, async node => {await this.reload(); if (this.selected.split('/').slice(0, 3).join('/') === node.id) await options.navigate('/');}, () => this.reload()),
-            source: {get: async id => this.nodes.find(node => node.id === id),
-                children: async parent => parent === null ? this.nodes : [], subscribe: () => () => {}},
+            source: {get: async id => this.verificationNodes.get(id) ?? this.nodes.find(node => node.id === id),
+                children: async parent => {
+                    const verification = this.verificationNodes.get(parent + verificationSuffix);
+                    return parent === null ? this.nodes : verification ? [verification] : [];
+                }, subscribe: () => () => {}},
             onActivate: node => {void this.activate(node).catch(error => this.failure(error));}, onError: error => this.failure(error),
             actions: [
                 {id: 'execution-settings', label: controlLabel('settings'), iconHTML: TOOLBOX_ICONS.settings, placements: ['toolbar', 'menu'], state: () => ({visible: !!this.controls, enabled: !!this.controls}), run: async context => this.openSettings(this.targetBoard(context.target)?.id)},
                 ...this.executionActions(),
                 {id:'batch-verification',label:t('kanban.batchVerification.title'),iconHTML:ACTION_ICONS.clock,placements:['menu','toolbar'],
-                    state:({target})=>({visible:!!options.service?.batchVerification,enabled:!!this.targetBoard(target)}),
-                    run:async({target})=>{const board=this.targetBoard(target);if(board)await options.navigate('/board/'+encodeURIComponent(board.id)+'/@verification');}},
+                    state:({target})=>({visible:!!options.service?.batchVerification&&(!target||this.targetBoard(target)!==undefined),enabled:!!this.targetBoard(target)}),
+                    run:async({target})=>{const board=this.targetBoard(target);if(board)await options.navigate('/board/'+encodeURIComponent(board.id)+verificationSuffix);}},
                 {id: 'create-decision', label: t('kanban.createDecision'), iconHTML: FILE_BROWSER_ICONS.addFile, placements: ['menu'],
                     state: ({target}) => {
                         const board = target && this.targetBoard(target);
@@ -71,20 +76,35 @@ export class KanbanSidebar {
     }
     async start(prepared?: readonly KanbanBoardSummary[]): Promise<void> {
         if(prepared)this.prepare(prepared);else await this.reload(); if (this.closed) return;
-        await this.browser.start(); this.started = true; this.select(this.selected);
+        await this.browser.start(); this.started = true; this.select(this.selected, true);
     }
     prepare(boards:readonly KanbanBoardSummary[]):void {
         if(this.closed)return;
         this.recurringBoards=new Set(boards.filter(isKanbanRecurringRunBoard).map(board=>'/board/'+encodeURIComponent(board.id)));
         this.boards=boards.filter(board=>!isKanbanRecurringRunBoard(board));this.controls?.update(this.boards);this.options.catalogChanged?.(boards);
-        this.nodes=[...this.boards.map(board=>nodeForBoard(board,!!this.options.service?.previewDeletion&&!!this.options.service?.deleteBoard)), {id:LOOP_BOARD_PATH, parentId:null, kind:'file', label:t('kanban.loops'), icon:ACTION_ICONS.kanbanView, fileDetails:false, deletable:false}];
+        const service = this.options.service, hasVerification = !!service?.batchVerification;
+        this.nodes = this.boards.map(board => nodeForBoard(board, !!service?.previewDeletion && !!service?.deleteBoard, hasVerification));
+        this.verificationNodes.clear();
+        if(hasVerification) for(const board of this.nodes) {
+            const id = board.id + verificationSuffix;
+            this.verificationNodes.set(id, {id, parentId: board.id, kind: 'file',
+                label: t('kanban.batchVerification.title'), icon: ACTION_ICONS.clock, fileDetails: false});
+        }
+        this.nodes.push({id:LOOP_BOARD_PATH, parentId:null, kind:'file', label:t('kanban.loops'), icon:ACTION_ICONS.kanbanView, fileDetails:false, deletable:false});
     }
     openSettings(boardId?:string):void {this.controls?.open(this.boards,boardId);}
-    select(path: string): void {
+    select(path: string, initial = false): void {
+        const previous = this.selected;
         this.selected = path;
-        const boardPath=path.split('/').slice(0,3).join('/');
-        const id = /^\/board\/[^/]+\/@loop(?:-draft)?\//.test(path)||this.recurringBoards.has(boardPath)?LOOP_BOARD_PATH:boardPath;
-        this.browser.select(this.nodes.some(node => node.id === id) ? [id] : []);
+        const board = boardPath(path), verification = board + verificationSuffix;
+        const loop = /^\/board\/[^/]+\/@loop(?:-draft)?\//.test(path) || this.recurringBoards.has(board);
+        const hasVerification = !loop && this.verificationNodes.has(verification);
+        const onVerification = hasVerification && inResource(path, verification);
+        if(this.started && hasVerification && (initial || boardPath(previous) !== board || onVerification && !inResource(previous, verification))) {
+            this.browser.expand(board);
+        }
+        const id = loop ? LOOP_BOARD_PATH : onVerification ? verification : board;
+        this.browser.select(onVerification || this.nodes.some(node => node.id === id) ? [id] : []);
     }
     invalidate(): void {this.generation++; this.refresh.mark('kanban.committed');}
     setVisible(visible: boolean): void {
@@ -120,11 +140,12 @@ export class KanbanSidebar {
         this.options.container.append(dialog); this.loopPicker = dialog; dialog.showModal();
     }
     private async activate(node: BrowserNode): Promise<void> {
-        if (node.kind !== 'file') return;
-        return this.options.navigate(node.id === LOOP_BOARD_PATH ? node.id : node.id + '/@decision');
+        const direct = node.id === LOOP_BOARD_PATH || this.verificationNodes.has(node.id);
+        return this.options.navigate(direct ? node.id : node.id + '/@decision');
     }
     private targetBoard(node?: BrowserNode | null): KanbanBoardSummary | undefined {
-        const path = (node?.id ?? this.selected).split('/').slice(0, 3).join('/');
+        if(node && this.verificationNodes.has(node.id)) return;
+        const path = boardPath(node?.id ?? this.selected);
         return this.boards.find(board => `/board/${encodeURIComponent(board.id)}` === path);
     }
     private executionActions(): import('@nestos/vfs-ui').BrowserAction[] {
@@ -156,8 +177,10 @@ export class KanbanSidebar {
         this.options.report(Object.assign(new Error(this.status.textContent!), {code}));
     }
 }
-function nodeForBoard(board: KanbanBoardSummary, deletable: boolean): BrowserNode {
-    return {id: `/board/${encodeURIComponent(board.id)}`, parentId: null, kind: 'file', label: board.title,
+function boardPath(path: string): string {return path.split('/').slice(0, 3).join('/');}
+function inResource(path: string, id: string): boolean {return path === id || path.startsWith(id + '/');}
+function nodeForBoard(board: KanbanBoardSummary, deletable: boolean, hasVerification: boolean): BrowserNode {
+    return {id: `/board/${encodeURIComponent(board.id)}`, parentId: null, kind: hasVerification ? 'directory' : 'file', label: board.title,
         description: kanbanReference(board) + ' · ' + controlLabel(board.executionPhase ?? 'automatic'), icon: controlIcon(board.executionPhase ?? 'automatic'), deletable, fileDetails: false, titleLayout: 'stacked'};
 }
 function safeCode(error: unknown): string {
