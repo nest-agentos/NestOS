@@ -7,7 +7,7 @@ type Scope={board:string;item:string;scopeId?:string};
 const same=(a:Scope,b:Scope)=>a.board===b.board&&a.item===b.item&&a.scopeId===b.scopeId;
 /** Retire only settled inactive registrations; retain receipts and unresolved responsibilities. */
 export async function scanRetiredScope(options:ReviewOperationsOptions,scope:Scope,observe:(options:ReviewOperationsOptions,job:ReviewJob)=>Promise<ReviewJob>):Promise<boolean> {
-    const detail=await options.service.item(scope.board,scope.item);if(!detail.archive&&detail.item.status!=='cancelled'&&detail.item.deletedAt===undefined)return false;
+    const detail=await (options.service.itemContext?.(scope.board,scope.item)??options.service.item(scope.board,scope.item));if(!detail.archive&&detail.item.status!=='cancelled'&&detail.item.deletedAt===undefined)return false;
     const reason=detail.archive?'archived':detail.item.deletedAt!==undefined?'deleted':'cancelled';
     const started=Date.now(),settings=await options.journal.get<ReviewSettings>(reviewKey(scope.board,scope.item,scope.scopeId));
     const jobs=await options.journal.getMany<ReviewJob>((settings?.jobs??[]).map(jobKey));

@@ -4,6 +4,7 @@ import type {ApplicationEventFact} from '@nestos/app-contracts/services';
 import type {KanbanBoard, KanbanEvent, KanbanClient} from '@nestos/kanban/contracts';
 import {requireValue} from './validation';
 import {isKanbanEventRelevant} from '@nestos/kanban';
+const relevanceNeedsItem=new Set(['escalated','submit','request-transfer','publish-proposal']);
 
 export interface KanbanNotifications {
     /** Stable identity of the authorized store/project, including the remote authority when applicable. */
@@ -22,19 +23,39 @@ export async function projectKanbanEvents(target: KanbanNotifications, source: K
         requireValue((raw === null || /^\d+$/.test(raw)) && Number.isSafeInteger(after) && after >= 0, 'INVALID_NOTIFICATION_CHECKPOINT');
         const page = await source.events(boardId, after, 200);
         if (!page.length) return;
-        const board = await source.read(boardId);
+        const board = await notificationBoards(source,boardId,page);
         let previous = after;
         for (const event of page) {requireValue(event.boardId === boardId && Number.isSafeInteger(event.sequence) && event.sequence === previous + 1, 'INVALID_NOTIFICATION_EVENTS'); previous = event.sequence;}
         await target.journal.transaction(async tx => {
             if (await tx.getState(key) !== raw) return;
             for (const event of page) {
-                const fact = project(event, board, target.sourceId, now);
+                const fact = project(event, board(event), target.sourceId, now);
                 if (fact) await tx.append(`${key}/${event.sequence}`, fact, event.at);
             }
             await tx.setState(key, String(previous));
         });
         if (page.length < 200) return;
     }
+}
+async function notificationBoards(source:KanbanClient,boardId:string,page:KanbanEvent[]):Promise<(event:KanbanEvent)=>KanbanBoard> {
+    const ids=[...new Set(page.flatMap(event=>event.itemId&&relevanceNeedsItem.has(event.kind)?[event.itemId]:[]))];
+    if(!source.boardHeader||!source.itemContext||ids.length>8){
+        const board=await source.read(boardId);
+        return ()=>board;
+    }
+    const [header,entries]=await Promise.all([source.boardHeader(boardId),Promise.all(ids.map(async id=>{
+        try{return await source.itemContext!(boardId,id);}
+        catch(error){if((error as {code?:string})?.code!=='ITEM_NOT_FOUND')throw error;}
+    }))]);
+    if(entries.some(entry=>entry&&entry.board.revision!==header.revision)){
+        const board=await source.read(boardId);
+        return ()=>board;
+    }
+    const items=new Map(entries.flatMap(entry=>entry&&!entry.archive?[[entry.item.id,entry.item] as const]:[]));
+    return event=>{
+        const item=event.itemId?items.get(event.itemId):undefined;
+        return {...header,items:item?[item]:[]};
+    };
 }
 function project(event: KanbanEvent, board: KanbanBoard, sourceId: string, now: number): ApplicationEventFact | undefined {
     const rule = board.notifications?.rules?.[`${event.kind}.${event.data.reason ?? ''}`] ?? board.notifications?.rules?.[event.kind];

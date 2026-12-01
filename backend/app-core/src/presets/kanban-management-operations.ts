@@ -56,8 +56,8 @@ class ManagementOperations implements OperationScopeProvider {
     };
     close=async()=>{await Promise.all([...this.adapters.values()].map(adapter=>adapter.close?.()));this.adapters.clear();};
     resolve=async(board:string,item:string,id:string):Promise<ResolvedOperationScope>=>{
-        const saved=await this.options.journal.get<ManagementScope>(managementScopeKey(id)),route=await this.describe(board,item);
-        const scope=saved??route?.scopes?.find(row=>row.id===id);
+        const saved=await this.options.journal.get<ManagementScope>(managementScopeKey(id));
+        const scope=saved??(await this.describe(board,item))?.scopes?.find(row=>row.id===id);
         requireValue(scope&&scope.boardId===board&&scope.ownerId===item,'OPERATION_SCOPE_INVALID');
         let adapter=this.adapters.get(id);
         if(!adapter){const base=managementReviewAdapter(this.options,scope);
