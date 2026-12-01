@@ -11,7 +11,7 @@ afterEach(async()=>{for(const close of cleanup.splice(0)) await close();});
 async function fixture() {
     const {manager}=await createVFS({rootBackend:new MemoryBackend()}); cleanup.push(()=>manager.dispose());
     const fs=await manager.openFileSystem('/'), store=await SeqKanbanStore.open(fs);
-    const service=(authorize:()=>Promise<void>=async()=>{})=>createNestOSKanban({store,actor:{kind:'human',id:'admin'},authorize,log:()=>{}});
+    const service=(authorize:()=>Promise<void>=async()=>{},source=store)=>createNestOSKanban({store:source,actor:{kind:'human',id:'admin'},authorize,log:()=>{}});
     const input=(id:string)=>({id,title:id,scope:{kind:'system' as const},members:[{kind:'human' as const,id:'admin',responsibility:'Manage',roles:['worker','coordinator'] as Array<'worker'|'coordinator'>}],policy:{requireEstimate:false,review:'assignee' as const}});
     let serial=0;
     const run=async(api:KanbanClient,id:string,command:KanbanCommand,operationId=`op-${++serial}`)=>api.execute(id,{operationId,expectedRevision:(await api.read(id)).revision,command});
@@ -62,7 +62,7 @@ it('keeps references scoped to their store and checks board access before resolv
 });
 
 it('backfills legacy identities on the next write and preserves old archive references',async()=>{
-    const f=await fixture(), api=f.service();await api.create(f.input('b'));await f.run(api,'b',f.item('old'));
+    const f=await fixture();let api=f.service();await api.create(f.input('b'));await f.run(api,'b',f.item('old'));
     await f.store.update('b','finish-old','finish-old',state=>{state!.board.items.find(item=>item.id==='old')!.status='completed';return state!;});
     await f.run(api,'b',{type:'archive-items',itemIds:['old'],reason:'Done'});
     const state=(await f.store.read('b'))!;delete state.board.number;delete state.numbering;
@@ -71,6 +71,8 @@ it('backfills legacy identities on the next write and preserves old archive refe
     const path='/kanban/boards.seq';
     await f.fs.meta.seq!.setEntry(path,'board/b',JSON.stringify(state));await f.fs.meta.seq!.setEntry(path,'archive/b/old',JSON.stringify(archive));
     await f.fs.meta.seq!.deleteEntry(path,'counter/board');await f.fs.meta.seq!.deleteEntry(path,'reference/board/1');
+    await f.fs.meta.seq!.deleteEntry(path,'board-format');
+    api=f.service(undefined,await SeqKanbanStore.open(f.fs));
     expect((await api.read('b')).number).toBeUndefined();
     await f.run(api,'b',f.item('new'));
     const board=await api.read('b');expect(board.id).toBe('b');expect(board.number).toBe(1);

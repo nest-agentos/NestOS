@@ -1,3 +1,4 @@
+import type {KanbanOperationItemSnapshot} from '@nestos/kanban/integration';
 import {cleanupReviewStatus} from './cleanup-review';
 import {operationRuntimeVersion} from './item-operation-runtime';
 import {developmentAnalysisPolicy,developmentAuthority} from './development-operation-policy';
@@ -33,7 +34,8 @@ export function createItemOperations(input: ReviewOperationsOptions) {
         const pending = (tails.get(key) ?? Promise.resolve()).catch(() => {}).then(() => {requireValue(!stopped, 'SERVICE_STOPPING'); return work();}); tails.set(key, pending);
         void pending.finally(() => {if (tails.get(key) === pending) tails.delete(key);}).catch(() => {}); return pending;
     };
-    const read=(board:string,item:string)=>readOperationScopes(options,board,item,scoped=>load(scoped,board,item,false).then(context=>view(scoped,context)).then(projectAutomaticOperation));
+    const read=(board:string,item:string,snapshot?:KanbanOperationItemSnapshot)=>readOperationScopes(options,board,item,
+        scoped=>load(scoped,board,item,false,snapshot).then(context=>view(scoped,context)).then(projectAutomaticOperation),snapshot);
     const write=async(board:string,request:KanbanItemOperationRequest|KanbanItemOperationBinding,work:(scoped:ReviewOperationsOptions)=>Promise<KanbanItemOperations>)=>{
         const result=await work(await operationRequestOptions(options,board,request));
         return request.scopeId?read(board,request.itemId):projectAutomaticOperation(result);
@@ -55,12 +57,12 @@ export function createItemOperations(input: ReviewOperationsOptions) {
         const route=await options.scopes?.describe(board,item),scopes=route?.scopes??[];
         return Promise.all([load(options,board,item,false),...scopes.map(async scope=>load(await scopedOperationOptions(options,board,item,scope.id),board,item,false))]);
     };
-    return {applies:(board:import('@nestos/kanban/contracts').KanbanBoard,item:KanbanItem)=>options.adapter.supports?.(board,item)!==false,finalizationStatus:(board:string,item:string)=>scopedFinalizationStatus(options,board,item),deliveryReady:async(board:string,item:KanbanItem)=>{
+    return {supportsScopedRead:options.supportsScopedRead,applies:(board:import('@nestos/kanban/contracts').KanbanBoard,item:KanbanItem)=>options.adapter.supports?.(board,item)!==false,finalizationStatus:(board:string,item:string)=>scopedFinalizationStatus(options,board,item),deliveryReady:async(board:string,item:KanbanItem)=>{
         const snapshot=await options.service.read(board);
         return options.adapter.supports?.(snapshot,item)===false?true:(await options.scopes?.dependencyReady?.(board,item,snapshot))??automatic.ready(board,item,snapshot);
-    },itemOperations: (board: string, item: string) => {
+    },itemOperations: (board: string, item: string, snapshot?:KanbanOperationItemSnapshot) => {
         requireValue(!stopped, 'SERVICE_STOPPING');
-        return read(board,item);
+        return read(board,item,snapshot);
     },
         bindItemOperation: (board: string, request: KanbanItemOperationBinding) => {validateRequest(request); return queue(board, request.itemId,()=>write(board,request,scoped=>bind(scoped,board,request)));},
         runItemOperation: (board: string, request: KanbanItemOperationRequest) => {validateRequest(request); return queue(board, request.itemId,()=>write(board,request,scoped=>run(scoped,board,request)),request.action==='cancel'?'cancel':'run');},
@@ -104,11 +106,11 @@ function recommendedResolutions(context:Context):Record<string,string>|undefined
     if(!plan?.conflicts.length||!plan.conflicts.every(conflict=>conflict.resolution))return;
     return Object.fromEntries(plan.conflicts.map(conflict=>[conflict.id,conflict.resolution!.choice]));
 }
-async function load(options: ReviewOperationsOptions, board: string, item: string, observe: boolean): Promise<Context> {
-    const [definition,saved,cleanup]=await Promise.all([options.service.read(board),options.journal.get<ReviewSettings>(reviewKey(board,item,options.scopeId)),
+async function load(options: ReviewOperationsOptions, board: string, item: string, observe: boolean,snapshot?:KanbanOperationItemSnapshot): Promise<Context> {
+    const [definition,saved,cleanup]=await Promise.all([snapshot?.board??options.service.read(board),options.journal.get<ReviewSettings>(reviewKey(board,item,options.scopeId)),
         options.journal.get<ReviewCleanup>(reviewCleanupKey(board,item,options.scopeId))]);
     const current=definition.items?.find(row=>row.id===item);
-    const entry=current?{item:current,archive:undefined}:await options.service.item(board,item);
+    const entry=snapshot?{item:snapshot.item,archive:snapshot.archived}:current?{item:current,archive:undefined}:await options.service.item(board,item);
     const settings=saved??initial(),jobs:ReviewJob[]=[];
     for(let job of await options.journal.getMany<ReviewJob>(settings.jobs.map(jobKey))){
         if(!job)continue;

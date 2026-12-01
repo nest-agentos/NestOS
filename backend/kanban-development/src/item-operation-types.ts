@@ -62,6 +62,8 @@ export interface ReviewOperationsOptions {
     reportAutomatic?(state:{id:string;boardId:string;itemId:string;step:number;waitingForUser?:boolean;code?:string;done?:boolean;handoff?:{boardId:string;itemId:string;at:number}}):Promise<void>;
     report?(job: ReviewJob): Promise<void>;
     sessionResource?(sessionId: string): Promise<string | undefined>;
+    /** The host has verified its direct-item projections require only board metadata. */
+    supportsScopedRead?:boolean;
     service: KanbanService; journal: KanbanAutomationJournal;
     catalog(): Promise<import('@nestos/llm-session/contracts').RootTargetCatalog>;
     published: ReturnType<typeof publishedOperation>; submission: ReturnType<typeof sessionSubmission>; adapter: ReviewAdapter;

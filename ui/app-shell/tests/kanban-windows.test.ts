@@ -98,10 +98,11 @@ it('reuses the current window when navigating item, board and catalog through th
 it('loads explicitly opened sibling tabs from the shared catalog without redundant reads', async () => {
     const f = await fixture('/board/b');
     const catalog = vi.spyOn(f.service,'catalog'), principal = vi.spyOn(f.service,'currentPrincipal'), records = vi.spyOn(f.service,'records');
+    const decisions=vi.spyOn(f.service,'decisionRecords');
     await f.workbench.openResource('/board/b/@log', {newTab: true}); await f.workbench.openResource('/board/b/@decision', {newTab: true});
-    expect(catalog).not.toHaveBeenCalled(); expect(principal).not.toHaveBeenCalled(); expect(records).toHaveBeenCalledTimes(2);
+    expect(catalog).not.toHaveBeenCalled(); expect(principal).not.toHaveBeenCalled(); expect(records).toHaveBeenCalledOnce();expect(decisions).toHaveBeenCalledOnce();
     await f.workbench.openResource('/board/b/@log');
-    expect(records).toHaveBeenCalledTimes(2);
+    expect(records).toHaveBeenCalledOnce();expect(decisions).toHaveBeenCalledOnce();
 });
 it('keeps filter, scroll and unsaved forms when switching windows and refuses to close unsaved work', async () => {
     const f = await fixture('/board/b');

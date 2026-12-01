@@ -8,7 +8,7 @@ type Registered={board:string;item:string;scopeId?:string};
 export async function discoverOperationScopes(options:ReviewOperationsOptions,registered:Registered[],active:()=>boolean,scan:(options:ReviewOperationsOptions,board:string,item:string)=>Promise<void>):Promise<void> {
     if(!options.scopes||!options.automatic||!active())return;
     const known=new Set(registered.map(row=>JSON.stringify([row.board,row.item,row.scopeId])));
-    for(const entry of await options.service.catalog()){
+    for(const entry of await (options.service.boardHeaders?.()??options.service.catalog())){
         if(!active())return;
         if(entry.automation?.enabled===false||entry.executionControl?.paused||entry.lifecycle)continue;
         const board=await options.service.read(entry.id);

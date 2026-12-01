@@ -5,7 +5,7 @@ import {developmentDeliveryPolicy} from './development-operation-policy';
 import {sha256HexSync,t} from '@nestos/common';
 import {safeCode} from '@nestos/kanban/integration';
 import type {KanbanItemOperations,KanbanItemOperationRequest,KanbanItemOperationBinding} from '@nestos/kanban/contracts';
-import type {ReviewJob,ReviewSettings,ReviewOperationsOptions} from './item-operation-types';
+import type {OperationScopeProvider,ReviewJob,ReviewSettings,ReviewOperationsOptions} from './item-operation-types';
 import {requireValue} from './validation';
 import {automaticDeliveryStatus,automaticDeliveryStatuses} from '@nestos/kanban/integration';
 
@@ -16,8 +16,8 @@ export async function scopedOperationOptions(options:ReviewOperationsOptions,boa
     return {...options,...resolved,scopeId,scopes:undefined};
 }
 /** A repository operation remains owned by the real management task; no synthetic Task is created. */
-export async function readOperationScopes(options:ReviewOperationsOptions,board:string,item:string,read:(options:ReviewOperationsOptions)=>Promise<KanbanItemOperations>):Promise<KanbanItemOperations> {
-    const route=await options.scopes?.describe(board,item);
+export async function readOperationScopes(options:ReviewOperationsOptions,board:string,item:string,read:(options:ReviewOperationsOptions)=>Promise<KanbanItemOperations>,snapshot?:Parameters<OperationScopeProvider['describe']>[2]):Promise<KanbanItemOperations> {
+    const route=await options.scopes?.describe(board,item,snapshot);
     if(route?.owner)return handoffProjection(await read(options),route.owner);
     if(!route?.scopes)return read(options);
     const scopes=await Promise.all(route.scopes.map(async scope=>{

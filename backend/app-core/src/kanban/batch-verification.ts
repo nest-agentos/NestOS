@@ -12,7 +12,7 @@ export interface BatchVerificationWork extends KanbanBatchVerificationEntry {
 }
 export interface BatchVerificationTarget {serviceId:string;version:string;sourceCommit:string;project:RuntimeServiceProject}
 interface FrozenBatch extends KanbanVerificationBatch {work:BatchVerificationWork[];project:RuntimeServiceProject}
-interface BoardIndex {open?:string;history:string[];entries:string[];comments?:string[];autoRepair?:boolean;timeoutSeconds?:number;projects?:string[];projectChecks?:Record<string,number>}
+interface BoardIndex {entryGeneration?:number;nextVerificationAt?:number|null;followUpNeeded?:boolean;open?:string;history:string[];entries:string[];comments?:string[];autoRepair?:boolean;timeoutSeconds?:number;projects?:string[];projectChecks?:Record<string,number>}
 interface Options {
     service:KanbanService; journal:KanbanAutomationJournal; wake():void;
     target(work:BatchVerificationWork):Promise<BatchVerificationTarget|undefined>;
@@ -36,6 +36,9 @@ const taskKey=(board:string,id:string)=>'verification-task:'+JSON.stringify([boa
 const boardsKey='verification-boards';
 const scheduleKey='verification-next-scan';
 const empty=():BoardIndex=>({entries:[],history:[]});
+function invalidateSelection(index:BoardIndex):BoardIndex {
+    return {...index,nextVerificationAt:undefined,followUpNeeded:undefined,entryGeneration:(index.entryGeneration??0)+1};
+}
 const terminal=new Set(['passed','waived','superseded']);
 const waivable=new Set(['manual','failed','retry']);
 export const batchRepairLimit=5;
@@ -79,7 +82,7 @@ class VerificationCoordinator {
     private get stopped(){return this.lifecycle.signal.aborted;}
 
     async read(board:string,before?:string,batchId?:string) {
-        const [definition,actor]=await Promise.all([this.options.service.read(board),this.options.service.currentPrincipal()]);
+        const [definition,actor]=await Promise.all([(this.options.service.boardHeader?.(board)??this.options.service.read(board)),this.options.service.currentPrincipal()]);
         const index=await this.readIndex(board),start=before?index.history.indexOf(before)+1:0;
         requireValue(!before||start>0,'CURSOR_STALE');
         const ids=index.history.slice(start,start+20);
@@ -112,7 +115,8 @@ class VerificationCoordinator {
             {key:entryKey(id),change:value=>{const next=registerMerge(value as BatchVerificationWork|undefined,input,id);accepted=next!==value;return next;}},
             {key:key(input.boardId),change:value=>{
                 const index=(value as BoardIndex|undefined)??empty();
-                return {...index,entries:accepted?append(index.entries,id):index.entries,projects:append(index.projects,input.projectId)};
+                return {...(accepted?invalidateSelection(index):index),
+                    entries:accepted?append(index.entries,id):index.entries,projects:append(index.projects,input.projectId)};
             }},
             {key:slotKey(input.boardId,input.recordId),change:value=>append(value as string[],id)},
             {key:taskKey(input.taskBoardId,input.itemId),change:value=>append(value as string[],id)},
@@ -231,25 +235,34 @@ class VerificationCoordinator {
     }
 
     private async scanBoard(board:string,scheduled:boolean):Promise<void>{
-        const definition=await this.options.service.read(board);
+        const [index,requested]=await Promise.all([this.readIndex(board),this.manualRequest(board)]);
+        const due=scheduled&&(index.nextVerificationAt===undefined
+            ||index.nextVerificationAt!==null&&index.nextVerificationAt<=Date.now());
+        const selected=due&&(!!index.open||!!index.entries.length);
+        const followUp=index.entries.length>0&&index.followUpNeeded!==false;
+        if(!requested&&!selected&&!index.comments?.length&&!followUp)return;
+        const definition=await (this.options.service.boardHeader?.(board)??this.options.service.read(board));
         if(definition.lifecycle)return;
-        if(definition.executionControl?.paused){await drainComments(this.options,board);return;}
-        await this.selectDue(board,scheduled);
+        if(!definition.executionControl?.paused){
+            if(requested)await this.runManual(board,requested);
+            else if(selected||scheduled&&index.open)await this.select(board);
+        }
         if(this.stopped)return;
         await drainComments(this.options,board);
-        await this.followUp(board);
+        if(!definition.executionControl?.paused)await this.followUp(board);
     }
 
-    private async selectDue(board:string,scheduled:boolean):Promise<void>{
-        const manualKey='verification-wake-seen:'+board;
-        const [manual,previous]=await this.journal.getMany<string>(['verification-wake:'+board,manualKey]);
-        const requested=manual!==previous?manual:undefined;
-        if(!requested){if(scheduled)await this.select(board);return;}
+    private async manualRequest(board:string):Promise<string|undefined>{
+        const [requested,seen]=await this.journal.getMany<string>(['verification-wake:'+board,'verification-wake-seen:'+board]);
+        return requested!==seen?requested:undefined;
+    }
+
+    private async runManual(board:string,requested:string):Promise<void>{
         await this.postponeSchedule();
         try{
             await this.options.backfill?.(board);
             await this.select(board,requested);
-            if(!this.stopped)await this.journal.update(manualKey,()=>requested);
+            if(!this.stopped)await this.journal.update('verification-wake-seen:'+board,()=>requested);
         }finally{await this.postponeSchedule();}
     }
 
@@ -267,6 +280,7 @@ class VerificationCoordinator {
         const resumed=new Set(existing?existing.work.map(row=>row.id):[]);
         await this.recoverProjectTasks(board,groupProjectVerification(entries).keys(),index.projects??[]);
         const work=entries.filter(row=>!resumed.has(row.id)&&runnable(row,started,!!trigger));
+        if(!work.length&&!existing&&!trigger)await this.rememberDeadline(board,index,entries);
         const groups=groupProjectVerification(work);
         let checked=0,batches=0;
         for(const project of projectVerificationOrder(groups.keys(),index.projectChecks??{})){
@@ -281,6 +295,15 @@ class VerificationCoordinator {
         this.journal.diagnostic({operationId:trigger??'verification-scan:'+board+':'+started,boardId:board,stage:trigger?'batch.manual.selection':'batch.scheduled.selection',
             result:batches||!work.length?'success':'failure',count:checked,durationMs:Date.now()-started,
             code:batches?undefined:work.length?'BATCH_VERIFICATION_NO_ELIGIBLE_TARGET':'BATCH_VERIFICATION_NO_PENDING_CHECKS'});
+    }
+
+    private async rememberDeadline(board:string,index:BoardIndex,entries:BatchVerificationWork[]):Promise<void>{
+        let next=Infinity;
+        for(const row of entries)if(scheduledEntry(row))next=Math.min(next,row.retryAt??0);
+        const nextVerificationAt=Number.isFinite(next)?next:null;
+        await this.journal.update<BoardIndex>(key(board),current=>
+            current&&!current.open&&current.entryGeneration===index.entryGeneration&&current.nextVerificationAt!==nextVerificationAt
+                ?{...current,nextVerificationAt}:current!);
     }
 
     private async verifyProject(board:string,work:BatchVerificationWork[],at:number,trigger?:string){
@@ -330,8 +353,15 @@ class VerificationCoordinator {
 
     private async followUp(board:string):Promise<void>{
         const index=await this.readIndex(board);
+        if(!index.entries.length||index.followUpNeeded===false)return;
+        const rows=(await this.activeEntries(board,index)).filter(row=>row.state==='failed'||row.state==='manual');
+        if(!rows.length){
+            await this.journal.update<BoardIndex>(key(board),current=>current?.entryGeneration===index.entryGeneration&&current
+                ?{...current,followUpNeeded:false}:current!);
+            return;
+        }
         let sent=0;
-        for(const row of (await this.activeEntries(board,index)).filter(row=>row.state==='failed'||row.state==='manual')){
+        for(const row of rows){
             if(this.stopped||sent>=batchSize)return;
             if(await publishFinding(this.options,row,index.autoRepair===true))sent++;
         }
@@ -339,14 +369,14 @@ class VerificationCoordinator {
 
     private async authorize(board:string,id:string){
         requireValue(typeof id==='string'&&/^[\w-]{1,128}$/.test(id),'INVALID_OPERATION_ID');
-        const service=this.options.service,[definition,actor]=await Promise.all([service.read(board),service.currentPrincipal()]);
+        const service=this.options.service,[definition,actor]=await Promise.all([service.boardHeader?.(board)??service.read(board),service.currentPrincipal()]);
         requireValue(coordinatorAllowed(definition,actor),'COORDINATOR_REQUIRED');
         requireValue(!definition.lifecycle&&!this.stopped,'BOARD_STOPPING');
         return actor;
     }
 }
 
-function coordinatorAllowed(board:KanbanBoard,actor:KanbanPrincipal):boolean{
+function coordinatorAllowed(board:Pick<KanbanBoard,'members'>,actor:KanbanPrincipal):boolean{
     return actor.kind==='human'&&!!board.members?.some(row=>row.kind==='human'&&row.id===actor.id&&row.roles?.includes('coordinator'));
 }
 
@@ -427,9 +457,13 @@ function totalRepairs(row:BatchVerificationWork):number {
     return row.repairTotal??Math.max(row.repairAttempts??0,Object.values(row.repairCounts??{}).reduce((total,count)=>total+count,0));
 }
 
+function scheduledEntry(row:BatchVerificationWork):boolean{
+    return row.state==='waiting-deployment'||row.state==='waiting-verification'||row.state==='retry';
+}
+
 function runnable(row:BatchVerificationWork,now:number,manual:boolean):boolean {
     if(row.state==='manual')return manual&&(row.recheckable===true||row.code==='BATCH_VERIFICATION_REPAIR_LIMIT');
-    return ['waiting-deployment','waiting-verification','retry'].includes(row.state)&&(manual||!row.retryAt||row.retryAt<=now);
+    return scheduledEntry(row)&&(manual||!row.retryAt||row.retryAt<=now);
 }
 
 async function choose(options:Options,work:BatchVerificationWork[]) {
@@ -556,7 +590,7 @@ async function finish(options:Options,board:string,batch:FrozenBatch,receipt:{re
         {key:key(board),change:old=>{
             const index=old as BoardIndex;
             if(index.open!==batch.id)return index;
-            return {...index,open:undefined,entries:index.entries.filter(id=>!passed.has(id)),
+            return {...invalidateSelection(index),open:undefined,entries:index.entries.filter(id=>!passed.has(id)),
                 comments:items.some(item=>item.evidence)?append(index.comments,batch.id):index.comments};
         }},
     ]);
@@ -676,7 +710,15 @@ async function publishFinding(options:Options,row:BatchVerificationWork,enabled:
 export const repairSignalId=(row:BatchVerificationWork)=>'verification-repair-'+digest([row.id,row.finding,row.repairAttempts??0]);
 
 async function patch(options:Options,row:BatchVerificationWork,update:Partial<BatchVerificationWork>) {
-    await options.journal.update<BatchVerificationWork>(entryKey(row.id),old=>old?.mergeOperationId===row.mergeOperationId&&old.state===row.state?{...old,...update}:old!);
+    let changed=false;
+    await options.journal.updateMany([
+        {key:entryKey(row.id),change:value=>{
+            const old=value as BatchVerificationWork|undefined;
+            changed=old?.mergeOperationId===row.mergeOperationId&&old.state===row.state;
+            return changed?{...old,...update}:old;
+        }},
+        {key:key(row.boardId),change:value=>changed&&value?invalidateSelection(value as BoardIndex):value},
+    ]);
 }
 
 function publicEntry({instructions:_instructions,project:_project,serviceId:_serviceId,finding:_finding,retryAt:_retry,mergedAt:_mergedAt,repairProposal:_repairProposal,repairCounts:_counts,repairTotal:_repairTotal,recheckable:_recheckable,...row}:BatchVerificationWork){return row;}
