@@ -77,7 +77,7 @@ def run_group(spec, case_id, index):
     if any(not (cwd / file).is_file() for file in files):
         raise FileNotFoundError("One or more registered test files are unavailable")
     vitest = cwd / "node_modules/vitest/vitest.mjs"
-    args = ["node", str(vitest), "run", "--no-cache", "--maxWorkers=2", "--reporter=json", f"--outputFile={output}", *files]
+    args = ["node", str(vitest), "run", "--no-cache", "--configLoader=runner", "--maxWorkers=2", "--reporter=json", f"--outputFile={output}", *files]
     if pattern:
         args += ["-t", pattern]
     executed = subprocess.run(args, cwd=cwd, env={**os.environ, "CI": "true"}, stdout=subprocess.DEVNULL,

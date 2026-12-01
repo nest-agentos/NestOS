@@ -78,13 +78,13 @@ async function openVerifier(client:HarnessClient,journal:Ports['journal'],projec
     }
     const descriptor=await journal.update(commandKey,old=>old??[command.id,command.revision]);
     requireValue(JSON.stringify(descriptor)===JSON.stringify([command.id,command.revision]),'BATCH_VERIFICATION_HARNESS_CHANGED');
-    return verifier(journal,client,binding,session.id,command,target,signal);
+    return verifier(journal,client,binding,session.id,command,signal);
 }
 
-function verifier(journal:PromptJournal,client:HarnessClient,binding:Binding,sessionId:string,command:HarnessSlashCommand,target:Target,signal:AbortSignal):Provider {
+function verifier(journal:PromptJournal,client:HarnessClient,binding:Binding,sessionId:string,command:HarnessSlashCommand,signal:AbortSignal):Provider {
     return {
-        verificationSuite:async()=> {
-            const suite=await invoke<RuntimeVerificationSuite>(journal,client,binding,sessionId,command,target,'suite',signal);
+        verificationSuite:async request=> {
+            const suite=await invoke<RuntimeVerificationSuite>(journal,client,binding,sessionId,command,request,'suite',signal);
             requireValue(typeof suite?.revision==='string'&&suite.revision.length>0&&suite.revision.length<=256,'BATCH_VERIFICATION_SUITE_INVALID');
             return suite;
         },
@@ -95,7 +95,7 @@ function verifier(journal:PromptJournal,client:HarnessClient,binding:Binding,ses
 async function invoke<T>(journal:PromptJournal,client:HarnessClient,binding:Binding,sessionId:string,command:HarnessSlashCommand,
     target:Target|RuntimeVerificationRequest,action:'suite'|'batch',signal:AbortSignal):Promise<T> {
     const {operationId,serviceId,version,sourceCommit,suiteRevision}=target;
-    const checks='checks' in target?target.checks.map(row=>row.id):undefined;
+    const checks=action==='batch'&&'checks' in target?target.checks.map(row=>row.id):undefined;
     const input={schema:1,action,operationId,serviceId,version,sourceCommit,suiteRevision,caseIds:checks};
     const requestId=operationKey(target,action);
     const reply=await nativeResult(journal,client,binding.profileId,requestId,{signal,epoch:binding.epoch,timeoutMs:45000},options=>

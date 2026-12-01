@@ -164,7 +164,7 @@ repository 只能为项目根或本次已授权的模块路径，分支名只能
 | Host → Harness | `suiteRevision`、用例 ID 列表 | 只执行登记目录中本轮选中的用例。授权、期限和取消信号由调用通道提供。 |
 | Harness → Host | 每项的 `id`、`outcome`、`evidence` | 复用 `RuntimeVerificationResult`。结果可为 `passed`、`failed`、`retry` 或 `manual`，可附 `code`，明确归因的功能回归可附稳定的 `finding`。 |
 
-远程 Harness 在授权项目内登记串行工具命令 `project:verify`，提供稳定的命令 ID 和修订。宿主传入 JSON，包含 `schema: 1`、`action: "suite" | "batch"`、批次及目标字段；`batch` 同时带 `suiteRevision` 和 `caseIds`。命令输出为 JSON 对象，包含相同的 `operationId`、`serviceId`、`version`、`sourceCommit`，以及 `result`，执行回执还需带原 `suiteRevision`。查询目录时 `result` 为带修订的 `RuntimeVerificationSuite`，执行时为 `RuntimeVerificationResult[]`。命令直接执行已登记的工具，无需 prompt。 Cells 的 Codex 适配器从 Cells 安装目录的 `verification/<远程项目 ID>` 读取受管理的单文件执行器，目录和文件须由管理员或 Cells 服务账号拥有，组与其他用户不可写。命令版本包含执行器文件摘要。即使普通项目 Session 使用 VM 原生模式，验收命令也通过 Bubblewrap 运行，只读挂载项目根并关闭网络。项目用例与历史绑定示例见 [NestOS 验收工具](../../tools/nestos-verification/project-verifier.py)。
+远程 Harness 在授权项目内登记串行工具命令 `project:verify`，提供稳定的命令 ID 和修订。宿主传入 JSON，包含 `schema: 1`、`action: "suite" | "batch"`、批次及目标字段；`batch` 同时带 `suiteRevision` 和 `caseIds`。命令输出为 JSON 对象，包含相同的 `operationId`、`serviceId`、`version`、`sourceCommit`，以及 `result`，执行回执还需带原 `suiteRevision`。查询目录时 `result` 为带修订的 `RuntimeVerificationSuite`，执行时为 `RuntimeVerificationResult[]`。命令直接执行已登记的工具，无需 prompt。 Cells 的 Codex 适配器从 Cells 安装目录的 `verification/<远程项目 ID>` 读取受管理的单文件执行器，目录和文件须由管理员或 Cells 服务账号拥有，组与其他用户不可写。命令版本包含执行器文件摘要。即使普通项目 Session 使用 VM 原生模式，验收命令也通过 Bubblewrap 运行，只读挂载项目授权目录并隔离外部网络（仅提供沙箱内回环）。项目用例与历史绑定示例见 [NestOS 验收工具](../../tools/nestos-verification/project-verifier.py)。
 
 验收 Session 仅取得所选用例与目标所需的权限。工具回执关联原 `operationId`、目标版本和用例 ID，宿主验证回执来源、用例覆盖和运行版本后才结算。聊天文本只用于展示。验收结果未知时按原操作身份查询持久回执。缺用例、权限不足、回执缺失或版本变化继续沿用现有的人工处理或重试语义。
 

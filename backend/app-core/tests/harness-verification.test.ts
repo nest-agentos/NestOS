@@ -33,7 +33,8 @@ const signal=new AbortController().signal;
 
 it('runs only registered cases in a dedicated session of the selected remote project',async()=>{
     const f=fixture();
-    const result=await withProjectHarnessVerification(f.ports,'project-on-node',target,'configured',signal,async provider=>{
+    const batch={...target,checks:[{id:'decision-check',instructions:'private decision body'}]};
+    const result=await withProjectHarnessVerification(f.ports,'project-on-node',batch,'configured',signal,async provider=>{
         expect(await provider!.verificationSuite(target)).toEqual(suite);
         return provider!.verifyBatch({...target,suiteRevision:suite.revision,checks:[{id:'page',instructions:'private decision body'}]});
     });
@@ -42,6 +43,7 @@ it('runs only registered cases in a dedicated session of the selected remote pro
     expect(f.create).toHaveBeenCalledOnce();
     expect(f.create).toHaveBeenCalledWith('configured','repo',expect.objectContaining({epoch:'epoch',requestId:expect.stringMatching(/^verify-session-/)}));
     const calls=f.command.mock.calls;
+    expect(JSON.parse(calls[0][3])).not.toHaveProperty('caseIds');
     expect(calls[1].slice(0,3)).toEqual(['configured','dedicated-session','project:verify']);
     expect(JSON.parse(calls[1][3])).toEqual({schema:1,action:'batch',operationId:target.operationId,serviceId:'web',
         version:target.version,sourceCommit:target.sourceCommit,suiteRevision:suite.revision,caseIds:['page']});
