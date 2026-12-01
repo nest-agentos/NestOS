@@ -547,6 +547,8 @@ export const en: LocaleStrings = {
     'kanban.batchVerification.empty': "No decisions awaiting verification.",
     'kanban.batchVerification.noHistory': "No verification batches yet.",
     'kanban.batchVerification.older': "Older batches",
+    'kanban.batchVerification.latestReport': "Latest report",
+    'kanban.batchVerification.refreshReport': "Refresh this report",
     'kanban.batchVerification.latest': "Latest batches",
     'kanban.batchVerification.repairAttempts': "Repair attempts",
     'kanban.batchVerification.state.waiting-deployment': "Waiting for deployment",

@@ -548,6 +548,8 @@ export const zhCN = {
     'kanban.batchVerification.empty': "暂无待验证决策。",
     'kanban.batchVerification.noHistory': "暂无验证批次。",
     'kanban.batchVerification.older': "更早批次",
+    'kanban.batchVerification.latestReport': "最新报告",
+    'kanban.batchVerification.refreshReport': "刷新本报告",
     'kanban.batchVerification.latest': "最近批次",
     'kanban.batchVerification.repairAttempts': "修复次数",
     'kanban.batchVerification.state.waiting-deployment': "等待部署",
