@@ -1,6 +1,8 @@
 import {resolveChatImageResize} from './image-processing-session';
 import {getLocale} from '@nestos/common';
-import {InputPluginRegistry} from '@nestos/llm-ui';
+import {presentChatButton} from '../../independent/button-presentation';
+import {diagnoseDictation} from '../../shell/dictation-diagnostics';
+import {DictationControl, InputPluginRegistry} from '@nestos/llm-ui';
 import {isCommandInput, resizeMessageInput, shouldSubmitMessage} from '@nestos/llm-ui';
 import {Modal, Toast} from '@nestos/ui-common-adapter';
 // @file: llm-ui/components/input/ChatInputView.ts
@@ -175,6 +177,7 @@ export class ChatInput implements IChatInputPresenter {
     private connectionReadiness!: ConnectionReadiness;
     private checkingConnection = false;
     private readonly resizeInput = () => this.adjustTextareaHeight();
+    private readonly dictation: DictationControl;
     private textarea!: HTMLTextAreaElement;
     private sendBtn!: HTMLButtonElement;
     private stopBtn!: HTMLButtonElement;
@@ -290,6 +293,7 @@ export class ChatInput implements IChatInputPresenter {
         this.currentAgentId = this.config.agentId;
 
         this.render();
+        this.dictation = this.mountDictation();
         this.imageSettings = new ImageResizeSettings(this.settingsPanel.querySelector<HTMLElement>('.llm-input__settings-body')!,
             () => ({override: this.config.settings.imageResize, agent: this.agents.find(agent => agent.id === this.config.agentId)?.imageProcessing?.resize}),
             resize => {this.config.settings.imageResize = resize; this.notifyConfigChange();});
@@ -370,6 +374,17 @@ export class ChatInput implements IChatInputPresenter {
         if (plugin.id === 'token-meter') {
             this.tokenMeterPlugin = plugin as TokenMeterPlugin;
         }
+    }
+
+    private mountDictation(): DictationControl {
+        const control = new DictationControl({textarea: this.textarea, locale: getLocale(),
+            presentButton: presentChatButton, onDiagnostic: diagnoseDictation, updateText: text => {
+                this.textarea.value = text;
+                this.textarea.dispatchEvent(new Event('input', {bubbles: true}));
+            }});
+        this.sendBtn.before(control.button);
+        this.container.querySelector('.llm-input__toolbar')!.after(control.feedback);
+        return control;
     }
 
     private initPluginSystem(): void {
@@ -476,7 +491,7 @@ export class ChatInput implements IChatInputPresenter {
         return this.callTargets && !this.config.agentId.startsWith('remote:') && !this.config.settings.flowId
             ? this.callTargets.issue(this.config.target) : agentUnavailableReason(this.selectedExecutor());
     }
-    cancelPendingSend(): void {this.flowPreparation?.abort(); ++this.targetPickerGeneration; this.agentPopup?.hide(); this.contextPicker?.invalidate();}
+    cancelPendingSend(): void {this.dictation.reset(); this.flowPreparation?.abort(); ++this.targetPickerGeneration; this.agentPopup?.hide(); this.contextPicker?.invalidate();}
 
     private refreshConnectionStatus(): void {
         this.connectionReadiness?.update(this.requiresConnection(), this.connectionLoadState, this.connectionTier.getIssue(), this.sendBtn);
@@ -617,6 +632,7 @@ export class ChatInput implements IChatInputPresenter {
         };
     }
     adopt(options: ChatInputOptions): void {
+        this.dictation.reset();
         const hadFiles = !!(this.options.onRequestFiles || this.options.onRequestReferences);
         this.options = options;
         this.bindCallTargets();
@@ -635,6 +651,7 @@ export class ChatInput implements IChatInputPresenter {
     }
 
     destroy(): void {
+        this.dictation.destroy();
         ++this.textRevision;
         this.contextPicker?.destroy();
         this.callTargets?.dispose();

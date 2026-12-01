@@ -79,7 +79,9 @@ export class StateManager {
 
     switchDraftBranch(branch: string): Promise<void> {
         const generation = ++this.draftGeneration; this.cancelDraftResolution();
-        this.chatInputGetter?.()?.setLoading(true);
+        const currentInput = this.chatInputGetter?.();
+        if (branch !== this.branch) currentInput?.cancelPendingSend?.();
+        currentInput?.setLoading(true);
         const operation = this.draftTail.then(async () => {
             if (branch === this.branch) return;
             const input = this.chatInputGetter?.();

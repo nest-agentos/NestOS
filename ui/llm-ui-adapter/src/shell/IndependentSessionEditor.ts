@@ -336,7 +336,7 @@ export class IndependentSessionEditor extends BaseSettingsEditor<LLMEditorOption
         if (this.changing || this.closed || !this.active || branch === this.branch) return;
         if (this.view?.inputBusy) throw Object.assign(new Error(t('chatInput.switchUnavailable')), {code: 'VIEW_BUSY'});
         this.changing = true;
-        try {await this.flushPendingSave(); this.view?.setActive(false);
+        try {this.view?.setActive(false); await this.flushPendingSave();
             await this.config.commandBus!.execute('vcs.branch.switch', {branchName: branch});
             this.settings = await this.sessions.getSessionSettings(); await this.mount(branch);
         } finally {this.changing = false; this.view?.setActive(this.active);}
