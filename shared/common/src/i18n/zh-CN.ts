@@ -574,6 +574,7 @@ export const zhCN = {
     'kanban.errors.BATCH_VERIFICATION_CASES_MISSING': "该决策缺少验收用例。请在验收标准中声明用例，或让项目管理员补绑当前检查编号后重试。",
     'kanban.errors.BATCH_VERIFICATION_CASES_INVALID': "验收用例声明无效。请检查用例编号和数量。",
     'kanban.errors.BATCH_VERIFICATION_CASES_UNAVAILABLE': "部分用例未登记，或把公共检查当作了决策用例。请按下方编号核对用例目录。",
+    'kanban.errors.BATCH_VERIFICATION_RELEASE_DIRTY': "当前服务运行的是包含未提交改动的版本，无法核对正式验收来源。请部署干净提交构建的版本，再点击「验证当前部署」。",
     'kanban.errors.BATCH_VERIFICATION_TEST_ENVIRONMENT': "测试环境异常，用例尚无验收结论。查看用例详情，按提示排除问题后点击「验证当前部署」。",
     'kanban.errors.BATCH_VERIFICATION_MANUAL_CASES': "部分用例需要人工判断。请在原协调任务记录同一部署版本、检查步骤和证据。",
     'kanban.errors.BATCH_VERIFICATION_BASELINE_INCOMPLETE': "公共检查失败或缺少回执。请先核对部署和测试环境，系统将重新排队。",

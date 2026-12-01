@@ -1,6 +1,7 @@
 import {execFileSync} from 'node:child_process';
 import {mkdtempSync, rmSync} from 'node:fs';
-import {resolve} from 'node:path';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import {expect, it, vi} from 'vitest';
 import {listDreamGitRepositories, readDreamGitHistory, repositoryName} from '../src/dream/git-history';
 import type {ProjectRemoteMountService, RemoteFileSourceProvider} from '../src/projects/remote-mounts';
@@ -79,7 +80,7 @@ it('supports native trusted-cooperative-host remote nodes for repo discovery and
 
 it('pages a pinned merge graph, keeps branch positions and refuses unscoped or divergent history', async () => {
     expect(repositoryName('/a/repo-a')).not.toBe(repositoryName('/b/repo-a'));
-    const root = mkdtempSync(resolve('.git-dream-test-'));
+    const root = mkdtempSync(join(tmpdir(), 'git-dream-test-'));
     const run = (...args: string[]) => execFileSync('git', ['-C', root, '-c', 'user.name=Dream Test',
         '-c', 'user.email=dream@example.test', ...args], {encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe']}).trim();
     const write = (subject: string) => run('commit', '--allow-empty', '-qm', subject);

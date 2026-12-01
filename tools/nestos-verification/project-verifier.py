@@ -110,12 +110,15 @@ def start_group(args, cwd, env, label, diagnostic):
         raise VerificationRunError("VERIFICATION_TEST_START_FAILED", f"{label}: process could not start (errno {error.errno})") from error
 
 
+ACCESS_FAILURE = re.compile(r"EROFS|EACCES|EPERM|permission denied|read.only file system", re.IGNORECASE)
+
+
 def missing_report(exit_code, label, diagnostic):
     diagnostic.seek(0)
     detail = diagnostic.read(8192).decode("utf-8", errors="replace")
     if re.search(r"Unknown option|unrecognized option", detail, re.IGNORECASE):
         return VerificationRunError("VERIFICATION_TEST_OPTIONS_UNSUPPORTED", f"{label}: Vitest rejected its command options")
-    if re.search(r"EROFS|EACCES|EPERM|permission denied|read.only file system", detail, re.IGNORECASE):
+    if ACCESS_FAILURE.search(detail):
         return VerificationRunError("VERIFICATION_TEST_ACCESS_DENIED", f"{label}: the runner could not access a required file or directory")
     return VerificationRunError("VERIFICATION_TEST_REPORT_MISSING", f"{label}: exit {exit_code}, JSON report not generated")
 
@@ -131,6 +134,10 @@ def report_counts(output, exit_code, minimum, label, diagnostic):
             raise ValueError("invalid report counts or suites")
         if any(suite.get("status") == "failed" and not suite.get("assertionResults") for suite in suites):
             raise VerificationRunError("VERIFICATION_TEST_SUITE_FAILED", f"{label}: a suite could not load or initialize")
+        if any(ACCESS_FAILURE.search(message[:2000])
+               for suite in suites for assertion in suite.get("assertionResults", [])
+               if assertion.get("status") == "failed" for message in assertion.get("failureMessages", [])):
+            raise VerificationRunError("VERIFICATION_TEST_ACCESS_DENIED", f"{label}: test could not access a required file or directory")
         if (exit_code != 0) != (failed > 0) or passed + failed < minimum:
             raise ValueError("incomplete execution")
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:

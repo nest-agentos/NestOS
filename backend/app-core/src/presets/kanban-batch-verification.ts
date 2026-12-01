@@ -119,6 +119,7 @@ async function target(options:Options,row:BatchVerificationWork,reads?:Map<strin
     requireValue(descriptor?.project,'BATCH_VERIFICATION_TARGET_UNCONFIGURED');
     const {id,version,project}=descriptor;
     const proof=await cachedRead(reads,['release',id,version],async()=>options.control.provenance?.(version,id));
+    requireValue(proof||!version.endsWith('-dirty'),'BATCH_VERIFICATION_RELEASE_DIRTY');
     if(!proof||proof.version!==version||proof.serviceId!==id||!commit.test(proof.sourceCommit))return;
     if(proof.sourceCommit!==row.sourceCommit&&!await cachedRead(reads,['ancestry',row.projectId,row.sourceCommit,proof.sourceCommit],
         ()=>includesMerge(options,row,proof.sourceCommit)))return;

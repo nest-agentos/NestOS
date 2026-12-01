@@ -573,6 +573,7 @@ export const en: LocaleStrings = {
     'kanban.errors.BATCH_VERIFICATION_CASES_MISSING': "This decision has no acceptance cases. Declare cases in its acceptance criteria or ask a project administrator to bind the current check ID.",
     'kanban.errors.BATCH_VERIFICATION_CASES_INVALID': "The acceptance case declaration is invalid. Check its IDs and number of cases.",
     'kanban.errors.BATCH_VERIFICATION_CASES_UNAVAILABLE': "Some cases are unregistered or are shared checks. Review the case IDs below against the catalogue.",
+    'kanban.errors.BATCH_VERIFICATION_RELEASE_DIRTY': "The running build includes uncommitted changes and cannot be matched to a verification source. Deploy a build from a clean commit, then select Verify current deployment.",
     'kanban.errors.BATCH_VERIFICATION_TEST_ENVIRONMENT': "The test environment prevented a verification result. Check the case details, address the cause, then select Verify current deployment.",
     'kanban.errors.BATCH_VERIFICATION_MANUAL_CASES': "Some cases require human judgment. Record the deployed version, steps, and evidence in the original coordination task.",
     'kanban.errors.BATCH_VERIFICATION_BASELINE_INCOMPLETE': "A shared check failed or has no receipt. Check the deployment and test environment. Verification will retry.",
