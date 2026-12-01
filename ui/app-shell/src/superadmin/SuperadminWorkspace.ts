@@ -387,19 +387,26 @@ export class SuperadminWorkspace implements WorkspaceHandle {
 
     private async openSessionEditor(sessionId: string, mount: HTMLElement): Promise<void> {
         const started = performance.now();
-        let stage: 'open' | 'activate' | 'editor' = 'open';
-        try {
-            const prepared = await this.options.backend.openSessionView(sessionId);
-            stage = 'activate';
-            await this.mountSessionEditor(sessionId, mount, prepared, () => { stage = 'editor'; });
-        } catch (error) {
-            if (stage === 'editor' || (error as {code?: string})?.code !== 'ENOENT') throw error;
-            if (this.activeTab === 'sessions' && this.activeSessionId === sessionId) await this.returnFromMissingSession(sessionId, stage, started);
-        }
+        const prepared = await this.options.backend.openSessionView(sessionId).catch(async error => {
+            await this.handleSessionOpenError(error, sessionId, 'open', started);
+            return undefined;
+        });
+        if (prepared) await this.mountSessionEditor(sessionId, mount, prepared, started);
+    }
+
+    private async handleSessionOpenError(error: unknown, sessionId: string, stage: 'open' | 'activate', started: number): Promise<void> {
+        if ((error as {code?: string})?.code !== 'ENOENT') throw error;
+        if (this.activeTab === 'sessions' && this.activeSessionId === sessionId) await this.returnFromMissingSession(sessionId, stage, started);
     }
 
     private async mountSessionEditor(sessionId: string, mount: HTMLElement,
-        prepared: Awaited<ReturnType<ApplicationBackend['openSessionView']>>, activated: () => void): Promise<void> {
+        prepared: Awaited<ReturnType<ApplicationBackend['openSessionView']>>, started: number): Promise<void> {
+        const initialData = await prepared.activate().catch(async error => {
+            await prepared.dispose();
+            await this.handleSessionOpenError(error, sessionId, 'activate', started);
+            return undefined;
+        });
+        if (!initialData) return;
         const createEditor = this.options.createChatEditor!;
         const context: FileSystemContextOwner = { context: prepared.context, release: () => prepared.dispose() };
         const assets = createFileSystemView({
@@ -407,8 +414,6 @@ export class SuperadminWorkspace implements WorkspaceHandle {
             mounts: [{ mountId: 'attachments', at: '/', root: '/attachments', fs: prepared.context.fs, access: 'rw' }],
         });
         try {
-            const initialData = await prepared.activate();
-            activated();
             const editor = await createEditor(mount, {
                 signal: this.abort.signal,
                 initialData,
