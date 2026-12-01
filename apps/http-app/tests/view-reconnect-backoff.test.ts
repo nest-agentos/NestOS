@@ -8,32 +8,36 @@ afterEach(async () => {
     vi.useRealTimers(); vi.restoreAllMocks();
 });
 
-async function connection(mode: 'eof' | 'headers' | 'open' | 'silent') {
+async function connection(mode: 'eof' | 'headers' | 'open' | 'silent', head?: number) {
     vi.useFakeTimers(); vi.spyOn(console, 'error').mockImplementation(() => {});
     const server = new RpcPeer('server', async () => ({})), bootstrap = await server.bootstrap({title: 'Test', files: {
         getNode: async () => null, getChildren: async () => [], search: async () => [], writeContent: async () => {}, onAny: () => () => {},
     }});
-    const streams: ReadableStreamDefaultController<Uint8Array>[] = [], commands: string[] = [];
+    const streams: ReadableStreamDefaultController<Uint8Array>[] = [], commands: string[] = [], acknowledgements: string[] = [];
     let subscriptions = 0, failReads = false;
-    const fetcher: typeof fetch = async (_input, init) => {
+    const fetcher: typeof fetch = async (input, init) => {
         if (init?.method) {
             const {kind} = JSON.parse(String(init.body)); commands.push(kind);
             if (kind === 'queries' && failReads) throw new TypeError('Network unavailable');
             return Response.json(kind === 'bootstrap' ? bootstrap : {});
         }
+        const after = new URL(String(input), 'https://test.invalid').searchParams.get('after');
+        if (after !== null) acknowledgements.push(after);
         if (++subscriptions > 1 && mode === 'headers') throw new TypeError('fetch failed');
         const body = new ReadableStream<Uint8Array>({start(controller) {
             streams.push(controller);
             if (subscriptions === 1 || mode !== 'silent') controller.enqueue(new TextEncoder().encode(': connected\n\n'));
             if (subscriptions > 1 && mode === 'eof') controller.close();
         }});
-        return new Response(body, {headers: {'X-NestOS-View-Resume': '1'}});
+        return new Response(body, {headers: {'X-NestOS-View-Resume': '1',
+            ...(after !== null && head !== undefined ? {'X-NestOS-View-Head': String(head)} : {})}});
     };
-    const disconnected = vi.fn(), reconnected = vi.fn();
-    const client = new HttpViewClient('test', '/api/application', fetcher, disconnected, undefined, reconnected);
+    const disconnected = vi.fn(), reconnected = vi.fn(), updateError = vi.fn();
+    const client = new HttpViewClient('test', '/api/application', fetcher, disconnected, updateError, reconnected);
     releases.push(async () => {await client.close(); await server.close();});
     const root = await client.start() as any;
-    return {client, root, commands, disconnected, reconnected, heartbeat: () => streams.at(-1)!.enqueue(new TextEncoder().encode(': heartbeat\n\n')),
+    const frame = (text: string) => streams.at(-1)!.enqueue(new TextEncoder().encode(text));
+    return {client, root, commands, acknowledgements, disconnected, reconnected, updateError, frame, heartbeat: () => frame(': heartbeat\n\n'),
         failReads: () => {failReads = true;}, disconnect: () => streams.at(-1)!.close(), subscriptions: () => subscriptions};
 }
 
@@ -87,4 +91,45 @@ it('waits for a valid event frame before reporting a header-only reconnection as
     const current = await connection('silent');current.disconnect();await vi.advanceTimersByTimeAsync(0);
     expect(current.subscriptions()).toBe(2);expect(current.disconnected).toHaveBeenCalledOnce();expect(current.reconnected).not.toHaveBeenCalled();
     current.heartbeat();await vi.advanceTimersByTimeAsync(0);expect(current.reconnected).toHaveBeenCalledOnce();
+});
+
+it('acknowledges contiguous applied events and waits for the server head without re-running buffered callbacks', async () => {
+    const current = await connection('silent', 3);
+    let release!: () => void;
+    const blocked = new Promise<void>(resolve => {release = resolve;});
+    const handle = vi.spyOn(current.client.peer, 'handle').mockImplementation(async call => {
+        if (call.method === 'slow') await blocked;
+        return {};
+    });
+    const event = (id: number, method: string, reply = false) => {
+        const call = {target: 'callback', method, args: []};
+        return `id: ${id}\ndata: ${JSON.stringify(reply ? {id: 'reply-token', call} : {calls: [call]})}\n\n`;
+    };
+    try {
+        current.frame(event(1, 'slow') + event(2, 'fast', true));
+        await vi.advanceTimersByTimeAsync(0);
+        expect(current.commands).toEqual(['bootstrap', 'reply']);
+        current.disconnect(); await vi.advanceTimersByTimeAsync(0);
+        expect(current.acknowledgements).toEqual(['0']);
+        current.frame(event(1, 'slow') + event(2, 'fast', true) + event(3, 'new') + ': connected\n\n');
+        await vi.advanceTimersByTimeAsync(0);
+        expect(current.reconnected).not.toHaveBeenCalled();
+        release(); await vi.advanceTimersByTimeAsync(0);
+        expect(current.reconnected).toHaveBeenCalledOnce();
+        expect(handle.mock.calls.map(([call]) => call.method)).toEqual(['slow', 'fast', 'new']);
+        current.disconnect(); await vi.advanceTimersByTimeAsync(1000);
+        expect(current.acknowledgements).toEqual(['0', '3']);
+        current.frame(': connected\n\n'); await vi.advanceTimersByTimeAsync(0);
+        expect(current.reconnected).toHaveBeenCalledTimes(2);
+        expect(current.commands).toEqual(['bootstrap', 'reply']);
+        expect(current.updateError).not.toHaveBeenCalled();
+    } finally {release();}
+});
+
+it('fails the view when the replay baseline cannot reach the advertised head', async () => {
+    const current = await connection('silent', 1);
+    current.disconnect(); await vi.advanceTimersByTimeAsync(0);
+    current.frame(': connected\n\n'); await vi.advanceTimersByTimeAsync(0);
+    expect(current.updateError).toHaveBeenCalledWith(expect.objectContaining({remoteCode: 'VIEW_RESUME_REPLAY_INCOMPLETE'}));
+    expect(current.reconnected).not.toHaveBeenCalled();
 });

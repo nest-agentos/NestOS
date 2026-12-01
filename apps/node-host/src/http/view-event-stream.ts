@@ -10,6 +10,7 @@ export class ViewEventStream {
     private stream?: ServerResponse;
     destroyed = false;
     get writableLength(): number { return this.stream?.writableLength ?? 0; }
+    get head(): number { return this.sequence; }
     canResume(after: number): boolean {
         return !this.destroyed && Number.isSafeInteger(after) && after >= (this.frames[0]?.id ?? this.sequence + 1) - 1 && after <= this.sequence;
     }

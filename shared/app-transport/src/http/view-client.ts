@@ -33,6 +33,9 @@ export class HttpViewClient {
     private listening?: Promise<void>;
     private streamAbort = new AbortController();
     private lastEventId = 0;
+    private appliedEventId = 0;
+    private readonly appliedAhead = new Set<number>();
+    private resumeBoundary?: {head: number; frameSeen: boolean};
     private resumable = false;
     private reconnectDelay = 0;
     private lastStreamActivity = 0;
@@ -218,24 +221,34 @@ export class HttpViewClient {
                 id && /^[a-zA-Z0-9_-]{1,128}$/.test(id) ? id : undefined);
             this.abort.abort(); this.wake?.();
             console.warn('[View] Expired', {operation: 'http.view', stage, result: 'failure', code: this.expired.viewReason,
-                requestId: this.expired.requestId, clientId: this.clientId, lastEventId: this.lastEventId});
+                requestId: this.expired.requestId, clientId: this.clientId, lastEventId: this.lastEventId, appliedEventId: this.appliedEventId});
             if (!this.closing) this.onDisconnected?.(this.expired);
         }
         throw this.expired;
     }
     private async subscribe(resume: boolean): Promise<Response> {
         this.streamAbort = new AbortController();
+        const after = this.appliedEventId;
         const timer = setTimeout(() => this.streamAbort.abort(), 5000);
         try {
-            const response = await this.fetcher(`${this.url}/events?clientId=${encodeURIComponent(this.clientId)}&resume=1${resume ? `&after=${this.lastEventId}&version=${RPC_VERSION}` : ''}`, {
+            const response = await this.fetcher(`${this.url}/events?clientId=${encodeURIComponent(this.clientId)}&resume=1${resume ? `&after=${after}&version=${RPC_VERSION}` : ''}`, {
                 signal: AbortSignal.any([this.abort.signal, this.streamAbort.signal]), cache: 'no-store', redirect: 'error' });
             if (viewExpired(response)) this.rejectExpired(response, 'events');
             if (!response.ok || !response.body) { await response.body?.cancel(); throw new FSError('EIO', `View subscription failed (${response.status})`); }
             if (resume && (response.headers.get('X-NestOS-View-Resume') ?? response.headers.get('X-MindOS-View-Resume')) !== '1')
                 this.rejectExpired(response, 'events', 'VIEW_RESUME_UNSUPPORTED');
+            this.resumeBoundary = resume ? this.readResumeBoundary(response, after) : undefined;
             this.streamConnected = true; this.lastStreamActivity = Date.now();
             return response;
         } finally { clearTimeout(timer); }
+    }
+    private readResumeBoundary(response: Response, after: number): {head: number; frameSeen: boolean} | undefined {
+        const value = response.headers.get('X-NestOS-View-Head');
+        if (value === null) return;
+        const head = Number(value);
+        if (!/^\d{1,16}$/.test(value) || !Number.isSafeInteger(head) || head < Math.max(after, this.lastEventId))
+            this.rejectExpired(response, 'events', 'VIEW_RESUME_HEAD_INVALID');
+        return {head, frameSeen: false};
     }
     private async listen(body: ReadableStream<Uint8Array>): Promise<void> {
         while (!this.abort.signal.aborted && !this.updateFailed && !this.closing) {
@@ -301,6 +314,14 @@ export class HttpViewClient {
         while ((end = buffer.indexOf('\n\n')) >= 0) {
             const frame = buffer.slice(0, end); buffer = buffer.slice(end + 2);
             if (!await this.consumeFrame(frame) || signal.aborted) return;
+            const boundary = this.resumeBoundary;
+            if (boundary) {
+                if (frame === ': connected' && this.lastEventId < boundary.head) {
+                    this.showUpdateError(viewUpdateFailure('VIEW_RESUME_REPLAY_INCOMPLETE', 'View replay ended before the advertised sequence'));
+                    return;
+                }
+                boundary.frameSeen = true;
+            }
             this.showReconnected();
         }
         if (new TextEncoder().encode(buffer).byteLength > maxEventBytes) {
@@ -316,8 +337,8 @@ export class HttpViewClient {
         try {
             const sequence = lines.find(line => line.startsWith('id: '));
             if (this.resumable && !sequence) throw viewUpdateFailure('VIEW_EVENT_SEQUENCE_MISSING', 'View event sequence is missing');
-            if (sequence) {
-                const id = Number(sequence.slice(4));
+            const id = sequence ? Number(sequence.slice(4)) : undefined;
+            if (id !== undefined) {
                 if (!Number.isSafeInteger(id) || id < 1 || id > this.lastEventId + 1) throw viewUpdateFailure('VIEW_EVENT_SEQUENCE_GAP', 'View event sequence gap');
                 if (id <= this.lastEventId) return true;
                 this.lastEventId = id;
@@ -325,12 +346,12 @@ export class HttpViewClient {
             const packet = JSON.parse(data.slice(6));
             if (!packet || typeof packet !== 'object' || Array.isArray(packet)) throw viewUpdateFailure('VIEW_EVENT_INVALID', 'Invalid view event');
             // Blocking replies remain independent of notification delivery.
-            if (packet.id) void this.callback(packet).catch(error => this.showUpdateError(error));
-            else return await this.enqueueNotification(packet, bytes);
+            if (packet.id) void this.applyEvent(packet, id).catch(error => this.showUpdateError(error));
+            else return await this.enqueueNotification(packet, bytes, id);
             return true;
         } catch (error) { this.showUpdateError(error); this.abort.abort(); return false; }
     }
-    private async enqueueNotification(packet: NotificationPacket, bytes: number): Promise<boolean> {
+    private async enqueueNotification(packet: NotificationPacket, bytes: number, id?: number): Promise<boolean> {
         const count = Math.max(1, (packet.calls?.length ?? 0) + (packet.viewEvents?.length ?? 0));
         const full = () => this.pendingNotifications + count > maxNotificationCount || this.notificationBytes + bytes > maxEventBytes;
         // Network chunks and resumed journals may burst. Yield once without waiting for blocked callbacks.
@@ -341,9 +362,22 @@ export class HttpViewClient {
         }
         if (!this.pendingNotifications) this.notificationStarted = Date.now();
         this.pendingNotifications += count; this.notificationBytes += bytes;
-        this.callbacks = this.callbacks.then(() => this.callback(packet)).catch(error => this.showUpdateError(error))
+        this.callbacks = this.callbacks.then(() => this.applyEvent(packet, id)).catch(error => this.showUpdateError(error))
             .finally(() => { this.pendingNotifications -= count; this.notificationBytes -= bytes; });
         return true;
+    }
+    private async applyEvent(packet: NotificationPacket, id?: number): Promise<void> {
+        await this.callback(packet);
+        if (id === undefined || this.abort.signal.aborted) return;
+        if (id === this.appliedEventId + 1) {
+            this.appliedEventId = id;
+            while (this.appliedAhead.delete(this.appliedEventId + 1)) this.appliedEventId++;
+        } else {
+            if (this.appliedAhead.size >= maxNotificationCount)
+                throw viewUpdateFailure('VIEW_ACK_WINDOW_FULL', 'View acknowledgement window is full', 'EBUSY');
+            this.appliedAhead.add(id);
+        }
+        this.showReconnected();
     }
     private notificationOverflow(count: number, bytes: number): void {
         const error = Object.assign(new FSError('EBUSY', 'View notification queue is full'), {
@@ -407,7 +441,7 @@ export class HttpViewClient {
         this.abort.abort(Object.assign(new Error('Application view stopped after an update failure'),
             {...failure,code:'HTTP_VIEW_UPDATE_FAILED',updateCode:failure.code})); this.wake?.();
         console.error('[View] Update failed', {operation:'view.update', result:'failure', clientId:this.clientId,
-            lastEventId:this.lastEventId, ...failure});
+            lastEventId:this.lastEventId, appliedEventId:this.appliedEventId, resumeHead:this.resumeBoundary?.head, ...failure});
         this.onUpdateError?.(error);
     }
     private showDisconnected(error: unknown, stage = 'request'): void {
@@ -420,6 +454,9 @@ export class HttpViewClient {
     }
     private showReconnected(): void {
         if (!this.disconnected || !this.streamConnected || this.closing || this.expired || this.updateFailed) return;
+        const boundary = this.resumeBoundary;
+        if (boundary && (!boundary.frameSeen || this.appliedEventId < boundary.head)) return;
+        this.resumeBoundary = undefined;
         this.disconnected = false; this.onReconnected?.();
     }
     close(): Promise<void> { return this.closeTask ??= this.closeView(); }

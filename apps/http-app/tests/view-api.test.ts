@@ -453,12 +453,14 @@ it('records registered RPC names and batch size without recording UI document co
 
 it('resumes the same view and replays missed configuration updates and callbacks once', async () => {
     let online = true, disconnect!: () => void;
+    const heads: Array<string | null> = [];
     const requests: string[] = [], restored = vi.fn(), disconnected = vi.fn(), changed = vi.fn();
     const fetcher: typeof fetch = async (input, init) => {
         requests.push(init?.body ? JSON.parse(String(init.body)).kind : String(input));
         if (!online) throw new TypeError('Offline');
         const response = await auth.fetcher(input, init);
         if (!String(input).includes('/events?')) return response;
+        if (String(input).includes('&after=')) heads.push(response.headers.get('X-NestOS-View-Head'));
         const pipe = new TransformStream<Uint8Array>(), abort = new AbortController(); disconnect = () => abort.abort();
         void response.body!.pipeTo(pipe.writable, {signal: abort.signal}).catch(() => {});
         return new Response(pipe.readable, {headers: response.headers});
@@ -473,8 +475,9 @@ it('resumes the same view and replays missed configuration updates and callbacks
     await new Promise(resolve => setTimeout(resolve, 40));
     online = true; peer.retryConnection();
     await vi.waitFor(() => expect(restored).toHaveBeenCalledOnce());
-    await vi.waitFor(() => expect(first.services.agentService.getProvider('missed')?.name).toBe('During interruption'));
-    await vi.waitFor(() => expect(changed).toHaveBeenCalledOnce());
+    expect(first.services.agentService.getProvider('missed')?.name).toBe('During interruption');
+    expect(changed).toHaveBeenCalledOnce();
+    expect(heads).toEqual([expect.stringMatching(/^[1-9][0-9]*$/)]);
     expect(requests.filter(request => request === 'bootstrap')).toHaveLength(1);
     expect(requests.some(request => request.includes('&after='))).toBe(true); stop();
 });

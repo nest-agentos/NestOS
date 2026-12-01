@@ -289,7 +289,8 @@ export class ViewApi {
         };
         response.once('close', detach);
         response.once('finish', detach);
-        response.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive', 'X-NestOS-View-Resume': '1', 'X-MindOS-View-Resume': '1' });
+        response.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive',
+            'X-NestOS-View-Resume': '1', 'X-MindOS-View-Resume': '1', ...(resume ? {'X-NestOS-View-Head': String(client.events.head)} : {})});
         client.events.attach(response, after, resume || url.searchParams.get('resume') === '1');
         if(responseOpen(response))response.write(': connected\n\n');
     }
