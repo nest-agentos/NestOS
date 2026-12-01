@@ -68,8 +68,8 @@ export function localServiceControl():RuntimeServiceControl|undefined {
                 process.env.NESTOS_HTTPD_VERSION===request.targetVersion&&await launchHealth(root,current.args,'release')(request.targetVersion));
             if(result.receipts?.[request.operationId]?.alreadyRunning)console.info('[HTTPServiceControl]',JSON.stringify({operation:'service.replace',operationId:request.operationId,stage:'reconcile-running',result:'success',version:request.targetVersion,durationMs:Date.now()-started}));
         },inspect:async request=>{
-            const value=await check(),receipt=value.receipts?.[request.operationId];if(!receipt)return {state:'running'};
-            const {state}=await load();
+            const value=await check(),{state}=await load(),receipt=await state.readLaunchReceipt(root,'release',request.operationId,value);
+            if(!receipt)return {state:'running'};
             if(receipt.fingerprint!==state.requestFingerprint(switchRequest(request)))return {state:'failed',code:'HTTPD_OPERATION_CONFLICT'};
             if(receipt.result!=='success')return {state:'failed',code:receipt.code??'SERVICE_REPLACEMENT_FAILED'};
             if(value.currentRelease!==request.targetVersion||receipt.version!==request.targetVersion)return {state:'failed',code:'SERVICE_VERSION_MISMATCH'};

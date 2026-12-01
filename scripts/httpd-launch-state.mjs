@@ -23,18 +23,51 @@ export async function changeLaunch(root,mode,change) {
 }
 export async function launcherAlive(state) {return !!state?.launcher&& (await processIdentity(state.launcher.pid,false))?.birth===state.launcher.birth;}
 export const requestFingerprint=request=>createHash('sha256').update(JSON.stringify(request)).digest('hex');
+function receiptFile(root,mode,id){
+    return path.join(path.dirname(launchFile(root,mode)),mode+'-receipts',createHash('sha256').update(id).digest('hex')+'.json');
+}
+export async function readLaunchReceipt(root,mode,id,state){
+    if(typeof id!=='string')return;
+    const inline=state?.receipts;
+    if(inline&&Object.hasOwn(inline,id))return inline[id];
+    try{
+        const receipt=JSON.parse(await readFile(receiptFile(root,mode,id),'utf8'));
+        if(receipt.operationId!==id||typeof receipt.fingerprint!=='string'||!['success','failure'].includes(receipt.result))
+            throw launchFailure('HTTPD_LAUNCH_RECEIPT_INVALID');
+        return receipt;
+    }catch(error){if(error.code!=='ENOENT')throw error;}
+}
+
+async function archiveSettledReceipts(root,mode,receipts,currentId){
+    if(Object.keys(receipts).length<512)return;
+    const settled=Object.entries(receipts).filter(([id])=>id!==currentId)
+        .sort(([,a],[,b])=>(a.finishedAt??0)-(b.finishedAt??0));
+    for(const [id,receipt] of settled.slice(0,settled.length-128)){
+        const file=receiptFile(root,mode,id);
+        const prior=await readLaunchReceipt(root,mode,id);
+        if(prior&&JSON.stringify(prior)!==JSON.stringify(receipt))throw launchFailure('HTTPD_OPERATION_CONFLICT');
+        if(!prior){
+            await mkdir(path.dirname(file),{recursive:true,mode:0o700});
+            const temporary=file+'.'+randomUUID();
+            await writeFile(temporary,JSON.stringify(receipt)+'\n',{mode:0o600,flag:'wx'});
+            await rename(temporary,file);
+        }
+        delete receipts[id];
+    }
+}
+
 export async function requestLaunch(root,mode,request,validateTarget,verifyRunning) {
     return changeLaunch(root,mode,async state=>{
         if(!state)throw launchFailure('HTTPD_LAUNCHER_NOT_RUNNING');
         if(request.serviceId&&request.serviceId!==state.serviceId)throw launchFailure('HTTPD_SERVICE_MISMATCH');
-        const fingerprint=requestFingerprint(request),prior=state.receipts?.[request.operationId];
+        const fingerprint=requestFingerprint(request),prior=await readLaunchReceipt(root,mode,request.operationId,state);
         if(prior){if(prior.fingerprint!==fingerprint)throw launchFailure('HTTPD_OPERATION_CONFLICT');return state;}
         if(state.operation?.id===request.operationId){if(state.operation.fingerprint!==fingerprint)throw launchFailure('HTTPD_OPERATION_CONFLICT');return state;}
         if(state.operation&&!state.receipts?.[state.operation.id]&&request.action!=='stop')throw launchFailure('HTTPD_SWITCH_PENDING');
         const receipts={...state.receipts};if(request.action==='stop'&&state.operation&&!receipts[state.operation.id])receipts[state.operation.id]={operationId:state.operation.id,fingerprint:state.operation.fingerprint,result:'failure',code:'HTTPD_SWITCH_CANCELLED'};
         if(request.action==='switch'&&request.expectedCurrent!==state.currentRelease)throw launchFailure('HTTPD_VERSION_CHANGED');
         validateTarget?.();
-        if(Object.keys(state.receipts??{}).length>=512)throw launchFailure('HTTPD_OPERATION_HISTORY_LIMIT');
+        await archiveSettledReceipts(root,mode,receipts,state.operation?.id);
         if(verifyRunning&&request.action==='switch'&&state.desiredState==='running'&&request.targetRelease===state.currentRelease
             &&await verifyRunning(state)){
             receipts[request.operationId]={operationId:request.operationId,fingerprint,result:'success',version:state.currentRelease,finishedAt:Date.now(),alreadyRunning:true};
@@ -45,7 +78,7 @@ export async function requestLaunch(root,mode,request,validateTarget,verifyRunni
 }
 export async function waitLaunch(root,mode,id,timeoutMs) {
     const deadline=Date.now()+timeoutMs;
-    do{const state=await readLaunch(root,mode),receipt=state?.receipts?.[id];if(receipt){if(receipt.result!=='success')throw launchFailure(receipt.code||'HTTPD_SWITCH_FAILED');if(state.operation?.action!=='stop'||!await launcherAlive(state))return receipt;}
+    do{const state=await readLaunch(root,mode),receipt=await readLaunchReceipt(root,mode,id,state);if(receipt){if(receipt.result!=='success')throw launchFailure(receipt.code||'HTTPD_SWITCH_FAILED');if(state.operation?.action!=='stop'||!await launcherAlive(state))return receipt;}
         if(!await launcherAlive(state))throw launchFailure('HTTPD_LAUNCHER_EXITED');await pause(100);
     }while(Date.now()<deadline);
     throw launchFailure('HTTPD_SAFE_STOP_PENDING');
