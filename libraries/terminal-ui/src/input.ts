@@ -14,7 +14,7 @@ export class TerminalInput {
     readonly field = document.createElement('textarea');
     private readonly form = document.createElement('form');
     private readonly history = document.createElement('div');
-    private readonly remember = document.createElement('input');
+    private readonly remember = document.createElement('button');
     private readonly submit = document.createElement('button');
     private readonly lookup = document.createElement('button');
     private dictation?: ReturnType<TerminalDictationFactory>;
@@ -24,7 +24,7 @@ export class TerminalInput {
     constructor(root: HTMLElement, private readonly t: (key: string) => string,
         private readonly send: (input: string, remember: boolean) => Promise<void>,
         private readonly load: () => Promise<string[]>, private readonly error: (error: unknown) => void,
-        createDictation?: TerminalDictationFactory) {
+        createDictation?: TerminalDictationFactory, rememberIcon?: string) {
         this.field.maxLength = 16384;
         this.field.rows = 1;
         this.field.setAttribute('aria-label', t('terminal.input'));
@@ -35,14 +35,17 @@ export class TerminalInput {
         this.submit.type = 'submit';
         this.lookup.textContent = t('terminal.history');
         this.lookup.type = 'button';
-        const remember = document.createElement('label');
-        this.remember.type = 'checkbox';
-        this.remember.defaultChecked = true;
-        remember.append(this.remember, t('terminal.rememberInput'));
+        this.remember.type = 'button';
+        this.remember.className = 'terminal-widget__remember';
+        this.remember.title = t('terminal.rememberInput');
+        this.remember.setAttribute('aria-label', this.remember.title);
+        this.remember.setAttribute('aria-pressed', 'true');
+        if (rememberIcon) this.remember.innerHTML = rememberIcon;
+        else this.remember.textContent = '▤';
         this.history.hidden = true;
         this.form.className = 'terminal-widget__input';
         this.history.className = 'terminal-widget__history';
-        this.form.append(this.field, this.submit, this.lookup, remember);
+        this.form.append(this.field, this.submit, this.lookup, this.remember);
         root.replaceChildren(this.form, this.history);
         if (createDictation) this.mountDictation(createDictation);
         this.bind();
@@ -64,6 +67,7 @@ export class TerminalInput {
     private bind(): void {
         this.form.onsubmit = event => { event.preventDefault(); void this.sendInput(); };
         this.lookup.onclick = () => void this.toggleHistory();
+        this.remember.onclick = () => this.remember.setAttribute('aria-pressed', String(!this.remembersInput()));
         this.field.oninput = () => { this.resize(); this.renderHistory(); };
         this.field.onkeydown = event => {
             if (event.isComposing) return;
@@ -106,16 +110,17 @@ export class TerminalInput {
     private async sendInput(): Promise<void> {
         if (this.submit.disabled || this.sending) return;
         const input = this.field.value;
-        if (!input.trim()) return;
         this.dictation?.reset();
         this.sending = true;
         try {
-            await this.send(input, this.remember.checked);
+            await this.send(input, this.remembersInput());
             if (this.field.value === input) { this.field.value = ''; this.resize(); }
             this.history.hidden = true;
         } catch (error) { this.error(error); }
         finally { this.sending = false; }
     }
+
+    private remembersInput(): boolean { return this.remember.getAttribute('aria-pressed') === 'true'; }
 
     private async toggleHistory(): Promise<void> {
         if (!this.history.hidden) { this.history.hidden = true; return; }

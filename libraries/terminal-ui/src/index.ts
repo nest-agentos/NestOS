@@ -30,6 +30,7 @@ export interface TerminalToolbarHost {
     readonly searchIcon?: string;
     readonly reconnectIcon?: string;
     readonly infoIcon?: string;
+    readonly rememberInputIcon?: string;
 }
 export interface TerminalWidgetOptions {
     readonly toolbarHost?: TerminalToolbarHost;
@@ -178,7 +179,7 @@ export class TerminalWidget {
             this.newId!, value => void this.runSavedCommand(value));
         this.input = new TerminalInput(this.container.querySelector('.terminal-widget__composer')!, this.translate,
             (value, remember) => this.submitInput(value, remember), () => this.recallInputs(), error => this.showError(error),
-            this.options?.createDictation);
+            this.options?.createDictation, this.options?.toolbarHost?.rememberInputIcon);
         this.search = new TerminalSearch(this.container.querySelector('.terminal-widget__search')!, () => this.terminal, this.translate, () => {
             this.menuControls?.querySelector('[data-terminal="search"]')?.setAttribute('aria-expanded', 'false');
             this.resize();
@@ -624,7 +625,7 @@ export class TerminalWidget {
         if (/[\x00-\x08\x0b-\x1f\x7f]/.test(value)) throw this.inputError('terminal.inputInvalid', 'TERMINAL_INPUT_INVALID');
         const session = this.session;
         if (!session || !this.active) throw this.inputError('terminal.inputDisconnected', 'TERMINAL_INPUT_DISCONNECTED');
-        const bracketed = !!this.terminal?.modes.bracketedPasteMode;
+        const bracketed = value.length > 0 && !!this.terminal?.modes.bracketedPasteMode;
         if (!bracketed && /[\n\t]/.test(value)) throw this.inputError('terminal.multilineUnavailable', 'TERMINAL_MULTILINE_UNAVAILABLE');
         const data = bracketed ? '\x1b[200~' + value + '\x1b[201~' : value;
         if (new TextEncoder().encode(data).length + 1 > 16384) throw this.inputError('terminal.inputInvalid', 'TERMINAL_INPUT_INVALID');
@@ -633,7 +634,7 @@ export class TerminalWidget {
         const sending = this.inputTail.then(() => this.writeSubmission(session, data, bracketed));
         this.inputTail = sending.catch(error => { if (this.session === session && this.active) this.fail(error); });
         await sending;
-        if (!remember) return;
+        if (!remember || !value.trim()) return;
         this.recent = [value, ...this.recent.filter(input => input !== value)].slice(0, 30);
         try { await session.inputHistory?.saveInput(value); }
         catch (error) { if (this.session === session) this.showError(error); }

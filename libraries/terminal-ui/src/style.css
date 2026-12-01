@@ -1,6 +1,7 @@
 @import '@xterm/xterm/css/xterm.css';
 
 .terminal-widget {
+    --terminal-control-height: 30px;
     display: flex;
     flex-direction: column;
     gap: 0;
@@ -307,7 +308,9 @@
 }
 
 .terminal-widget__keys .terminal-widget__button {
-    min-height: 26px;
+    box-sizing: border-box;
+    block-size: var(--terminal-control-height);
+    min-inline-size: var(--terminal-control-height);
     padding: 2px 6px;
 }
 .terminal-widget__keys .terminal-widget__button > svg { margin-inline: auto; }
@@ -517,14 +520,42 @@
 }
 
 .terminal-widget__input > button {
+    box-sizing: border-box;
     font: inherit;
-    min-block-size: 30px;
+    block-size: var(--terminal-control-height);
     padding: 3px 6px;
     border: 1px solid var(--mm-border-color, #d1d5db);
     border-radius: 4px;
     background: var(--mm-bg-color, #ffffff);
     color: inherit;
     cursor: pointer;
+}
+
+.terminal-widget__input > .terminal-widget__remember {
+    position: relative;
+    display: inline-grid;
+    place-items: center;
+    inline-size: var(--terminal-control-height);
+    padding: 0;
+    color: var(--text-secondary, #64748b);
+}
+
+.terminal-widget__input > .terminal-widget__remember[aria-pressed="true"] {
+    color: var(--primary-color, #4f46e5);
+    border-color: currentColor;
+    background: var(--vfs-active-bg, #eef2ff);
+}
+
+.terminal-widget__remember[aria-pressed="true"]::after {
+    position: absolute;
+    inset-inline-end: 3px;
+    inset-block-end: 5px;
+    inline-size: 7px;
+    block-size: 4px;
+    border: solid currentColor;
+    border-width: 0 0 2px 2px;
+    transform: rotate(-45deg);
+    content: "";
 }
 
 .terminal-widget__input > .terminal-widget__input-mic {
@@ -544,14 +575,6 @@
 }
 
 .terminal-widget__dictation-feedback:empty { display: none; }
-
-.terminal-widget__input > label {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    color: var(--text-secondary, #64748b);
-    white-space: nowrap;
-}
 
 .terminal-widget__history {
     position: absolute;
@@ -652,10 +675,6 @@
     }
     .terminal-widget__keyboard-toggle,
     .terminal-widget__more > summary { display: inline-grid; place-items: center; min-height: 36px; }
-    .terminal-widget__keys .terminal-widget__button {
-        min-inline-size: 44px;
-        min-height: 44px;
-    }
     .terminal-widget__input > textarea {
         font-size: 16px;
         line-height: 1.25;
@@ -665,11 +684,6 @@
         padding-inline: 4px;
     }
     .terminal-widget__input > .terminal-widget__input-mic {
-        min-inline-size: 44px;
-        min-block-size: 44px;
-    }
-    .terminal-widget__input > label {
-        gap: 3px;
-        font-size: 11px;
+        min-inline-size: var(--terminal-control-height);
     }
 }

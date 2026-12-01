@@ -99,6 +99,34 @@ it('sends Enter separately after a paste-enabled program receives the input bar 
     await vi.waitFor(() => expect(draft.value).toBe(''));
     expect(sendInput.mock.calls).toEqual([['\x1b[200~echo packed\x1b[201~'], ['\r']]);
 });
+it('sends a bare Enter from an empty composer and exposes an icon-only history toggle', async () => {
+    const sendInput = vi.fn(async (_text: string) => {}), saveInput = vi.fn(async (_text: string) => {});
+    const session = {sendInput, inputHistory: {saveInput, listInputs: vi.fn(async () => [])},
+        readOutput: vi.fn(async () => ({output: '', cursor: 0, truncated: false, exited: false, exitCode: null})),
+        resizeTerminal: vi.fn(async () => {}), dispose: vi.fn(async () => {})};
+    state.modes.bracketedPasteMode = true;
+    const {editor, container} = fixture({openTerminal: vi.fn(async () => session)});
+    await editor.render();
+    container.querySelector<HTMLButtonElement>('[data-terminal=toggle-composer]')!.click();
+    const form = container.querySelector<HTMLFormElement>('.terminal-widget__input')!;
+    const send = form.querySelector<HTMLButtonElement>('button[type=submit]')!, draft = form.querySelector('textarea')!;
+    const remember = form.querySelector<HTMLButtonElement>('.terminal-widget__remember')!;
+    expect(remember.querySelector('svg')).not.toBeNull();
+    expect(remember.textContent).toBe('');
+    expect(remember.getAttribute('aria-label')).toBe(t('terminal.rememberInput'));
+    expect(remember.getAttribute('aria-pressed')).toBe('true');
+    send.click();
+    await vi.waitFor(() => expect(sendInput).toHaveBeenCalledExactlyOnceWith('\r'));
+    expect(saveInput).not.toHaveBeenCalled();
+    remember.click();
+    expect(remember.getAttribute('aria-pressed')).toBe('false');
+    draft.value = 'echo disabled'; send.click();
+    await vi.waitFor(() => expect(draft.value).toBe(''));
+    expect(saveInput).not.toHaveBeenCalled();
+    remember.click();
+    draft.value = 'echo enabled'; send.click();
+    await vi.waitFor(() => expect(saveInput).toHaveBeenCalledExactlyOnceWith('echo enabled'));
+});
 it('captures tmux touch scrolling and switches once per horizontal gesture', () => {
     const screen = document.createElement('div'), element = document.createElement('div');
     screen.append(element);
