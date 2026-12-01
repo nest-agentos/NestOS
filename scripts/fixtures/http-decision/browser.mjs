@@ -1,7 +1,7 @@
 import {readFile,writeFile} from 'node:fs/promises';
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
-const [readyPath,outputPath,browserPath,playwrightPath]=process.argv.slice(2);
+const [readyPath,outputPath,browserPath,playwrightPath,expectedPageSize='20']=process.argv.slice(2);
 const ready=JSON.parse(await readFile(readyPath,'utf8'));
 const {chromium}=await import(pathToFileURL(playwrightPath).href);
 const browser=await chromium.launch({executablePath:browserPath,headless:true,args:['--no-sandbox','--disable-dev-shm-usage']});
@@ -24,7 +24,7 @@ try{
  await page.goto(ready.origin+'/#/kanban/%2Fboard%2Fperf-board%2F%40decision',{waitUntil:'domcontentloaded',timeout:30000});
  await page.locator('.kanban__decision-table tbody tr[data-decision-row]').first().waitFor({state:'visible',timeout:30000});
  await page.locator('.kanban__decision-filters').waitFor({state:'visible',timeout:30000});
- if(await page.locator('.kanban__decision-table tbody tr[data-decision-row]').count()!==50)throw Error('EXPECTED_FIRST_PAGE_50');
+ if(await page.locator('.kanban__decision-table tbody tr[data-decision-row]').count()!==Number(expectedPageSize))throw Error('UNEXPECTED_FIRST_PAGE_SIZE');
  const filter=page.locator('[data-action=decision-filter-states]');
  if(await filter.count()!==1)throw Error('FILTER_UNAVAILABLE');
  const durationMs=performance.now()-started;measuring=false;

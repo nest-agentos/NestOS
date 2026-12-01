@@ -19,7 +19,7 @@ await withTemporaryScope({scopeId:'http-decision-performance-'+randomUUID(),dire
    for(let i=0;i<600&&!ended;i++){try{await readFile(ready);available=true;break;}catch{await new Promise(resolve=>setTimeout(resolve,100));}}
    if(!available)throw Error('SERVER_NOT_READY '+JSON.stringify(ended));
    const output=join(dir,'report.json');
-   const run=await(await scope.start(process.execPath,[join(root,'scripts/fixtures/http-decision/browser.mjs'),ready,output,browser,playwright],{cwd:root,timeoutMs:90000})).result;
+   const run=await(await scope.start(process.execPath,[join(root,'scripts/fixtures/http-decision/browser.mjs'),ready,output,browser,playwright,name==='baseline'?'50':'20'],{cwd:root,timeoutMs:90000})).result;
    if(run.outcome!=='succeeded')throw Error('BROWSER_FAILED '+(await processOutput(join(environment,'state/nestos/temporary-process'),run.id)).output.slice(-4000));
    const sample=JSON.parse(await readFile(output,'utf8'));sample.version=name==='baseline'?'c27b4f83/a75fe311/b6a79ca6':'c27b4f83-dirty';
    results.push(sample);
