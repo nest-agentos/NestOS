@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 
 WORKSPACE = Path("/workspace")
 SOURCE_CASES = {
@@ -49,57 +50,137 @@ def result(case_id, outcome, evidence, code=None):
     return receipt
 
 
-def deployed_checkout(request):
-    version = request["version"]
-    if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", version):
-        return result("release.source", "retry", "Invalid release version.", "VERIFICATION_RELEASE_INVALID")
+def matching_checkout(directory, source_commit):
+    command = ["git", "-c", f"safe.directory={directory}"]
+    try:
+        head = subprocess.check_output([*command, "rev-parse", "HEAD"], cwd=directory, text=True, timeout=5).strip()
+        if head != source_commit:
+            return False
+        return not subprocess.check_output(
+            [*command, "status", "--porcelain", "--untracked-files=no"], cwd=directory, text=True, timeout=8
+        ).strip()
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def deployed_checkout(request, selected=None):
+    version, commit = request["version"], request["sourceCommit"]
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", version) or not re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}", commit):
+        return None, result("release.source", "retry", "Invalid release or commit identity.", "VERIFICATION_RELEASE_INVALID")
     try:
         manifest = json.loads((WORKSPACE / "release/httpd" / version / "release.json").read_text())
-        command = ["git", "-c", "safe.directory=/workspace"]
-        head = subprocess.check_output([*command, "rev-parse", "HEAD"], cwd=WORKSPACE, text=True, timeout=5).strip()
-        dirty = subprocess.check_output(
-            [*command, "status", "--porcelain", "--untracked-files=no"], cwd=WORKSPACE, text=True, timeout=8
-        ).strip()
-    except (OSError, ValueError, subprocess.SubprocessError):
-        return result("release.source", "retry", "Could not inspect the release manifest and checkout.", "VERIFICATION_SOURCE_UNAVAILABLE")
-    if manifest.get("id") != version or manifest.get("commit") != request["sourceCommit"] or manifest.get("dirty") is not False:
-        return result("release.source", "retry", "Release manifest does not match the requested source.", "VERIFICATION_RELEASE_MISMATCH")
-    if head != request["sourceCommit"] or dirty:
-        return result("release.source", "retry", "Clean checkout for the running release is required.", "VERIFICATION_SOURCE_MISMATCH")
-    return result("release.source", "passed", f"Release manifest and clean checkout agree on {version} at {head[:12]}.")
+    except (OSError, ValueError):
+        return None, result("release.source", "retry", "Could not inspect the release manifest.", "VERIFICATION_SOURCE_UNAVAILABLE")
+    if manifest.get("id") != version or manifest.get("commit") != commit or manifest.get("dirty") is not False:
+        return None, result("release.source", "retry", "Release manifest does not match a clean deployed commit.", "VERIFICATION_RELEASE_MISMATCH")
+
+    snapshot = WORKSPACE / "_nestos/verification-source" / commit
+    candidates = [selected] if selected is not None else [WORKSPACE, snapshot]
+    for directory in candidates:
+        if directory.resolve() == directory and matching_checkout(directory, commit):
+            return directory, result("release.source", "passed", f"Release manifest and clean checkout agree on {version} at {commit[:12]}.")
+    return None, result("release.source", "retry", "No clean checkout matches the running release.", "VERIFICATION_SOURCE_MISMATCH")
 
 
-def run_group(spec, case_id, index):
+class VerificationRunError(Exception):
+    def __init__(self, code, detail):
+        super().__init__(detail)
+        self.code = code
+
+
+def vitest_options(package, label):
+    try:
+        metadata = json.loads((package / "package.json").read_text())
+        major = int(metadata["version"].split(".")[0])
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise VerificationRunError("VERIFICATION_TEST_RUNNER_UNAVAILABLE", f"{label}: cannot read Vitest version") from error
+    options = ["--no-cache", "--maxWorkers=1", "--minWorkers=1"]
+    if major >= 3:
+        options.append("--configLoader=runner")
+    return options
+
+
+def start_group(args, cwd, env, label, diagnostic):
+    try:
+        return subprocess.run(args, cwd=cwd, env=env, stdout=subprocess.DEVNULL,
+                              stderr=diagnostic, timeout=75, check=False)
+    except subprocess.TimeoutExpired as error:
+        raise VerificationRunError("VERIFICATION_TEST_TIMED_OUT", f"{label}: timed out after 75s") from error
+    except OSError as error:
+        raise VerificationRunError("VERIFICATION_TEST_START_FAILED", f"{label}: process could not start (errno {error.errno})") from error
+
+
+def missing_report(exit_code, label, diagnostic):
+    diagnostic.seek(0)
+    detail = diagnostic.read(8192).decode("utf-8", errors="replace")
+    if re.search(r"Unknown option|unrecognized option", detail, re.IGNORECASE):
+        return VerificationRunError("VERIFICATION_TEST_OPTIONS_UNSUPPORTED", f"{label}: Vitest rejected its command options")
+    if re.search(r"EROFS|EACCES|EPERM|permission denied|read.only file system", detail, re.IGNORECASE):
+        return VerificationRunError("VERIFICATION_TEST_ACCESS_DENIED", f"{label}: the runner could not access a required file or directory")
+    return VerificationRunError("VERIFICATION_TEST_REPORT_MISSING", f"{label}: exit {exit_code}, JSON report not generated")
+
+
+def report_counts(output, exit_code, minimum, label, diagnostic):
+    if not output.is_file():
+        raise missing_report(exit_code, label, diagnostic)
+    try:
+        report = json.loads(output.read_text())
+        passed, failed = report["numPassedTests"], report["numFailedTests"]
+        suites = report["testResults"]
+        if not all(type(value) is int and value >= 0 for value in (passed, failed)) or not isinstance(suites, list):
+            raise ValueError("invalid report counts or suites")
+        if any(suite.get("status") == "failed" and not suite.get("assertionResults") for suite in suites):
+            raise VerificationRunError("VERIFICATION_TEST_SUITE_FAILED", f"{label}: a suite could not load or initialize")
+        if (exit_code != 0) != (failed > 0) or passed + failed < minimum:
+            raise ValueError("incomplete execution")
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+        raise VerificationRunError("VERIFICATION_TEST_REPORT_INVALID", f"{label}: exit {exit_code}, JSON report is incomplete or invalid") from error
+    return passed, failed
+
+
+def run_group(spec, case_id, checkout):
     workspace, tests, pattern = spec
-    cwd = WORKSPACE / workspace
-    output = Path("/tmp") / f"{case_id}-{index}.json"
+    label = f"{workspace} ({', '.join(tests)})"
+    cwd = checkout / workspace
     files = [f"tests/{name}.test.ts" for name in tests]
-    if any(not (cwd / file).is_file() for file in files):
-        raise FileNotFoundError("One or more registered test files are unavailable")
-    vitest = cwd / "node_modules/vitest/vitest.mjs"
-    args = ["node", str(vitest), "run", "--no-cache", "--configLoader=runner", "--maxWorkers=1", "--reporter=json", f"--outputFile={output}", *files]
-    if pattern:
-        args += ["-t", pattern]
+    missing = [file for file in files if not (cwd / file).is_file()]
+    if missing:
+        raise VerificationRunError("VERIFICATION_TEST_SOURCE_MISSING", f"{label}: missing {', '.join(missing)}")
+    package = cwd / "node_modules/vitest"
+    vitest = package / "vitest.mjs"
+    if not vitest.is_file():
+        raise VerificationRunError("VERIFICATION_TEST_RUNNER_UNAVAILABLE", f"{label}: Vitest is missing")
     env = {**os.environ, "CI": "true"}
     if case_id == "terminal.ssh-tmux":
         env["NESTOS_TEST_SSH_TMUX"] = "1"
         env["PATH"] = str(Path(__file__).parent / "dependencies/bin") + ":" + env["PATH"]
-    executed = subprocess.run(args, cwd=cwd, env=env, stdout=subprocess.DEVNULL,
-                              stderr=subprocess.DEVNULL, timeout=75, check=False)
-    report = json.loads(output.read_text())
-    counts = (report["numPassedTests"], report["numFailedTests"])
-    if (executed.returncode and counts[1] == 0) or sum(counts) < (2 if case_id == "terminal.ssh-tmux" else 1):
-        raise ValueError("Vitest did not report completed checks")
-    return counts
+    with tempfile.TemporaryDirectory(prefix="nestos-verification-") as temporary:
+        output = Path(temporary) / "receipt.json"
+        args = ["node", str(vitest), "run", *vitest_options(package, label),
+                "--reporter=json", f"--outputFile={output}", *files]
+        if pattern:
+            args += ["-t", pattern]
+        with tempfile.TemporaryFile() as diagnostic:
+            executed = start_group(args, cwd, env, label, diagnostic)
+            return report_counts(output, executed.returncode, 2 if case_id == "terminal.ssh-tmux" else 1, label, diagnostic)
 
 
-def automated(case_id):
-    try:
-        counts = [run_group(spec, case_id, index) for index, spec in enumerate(SOURCE_CASES[case_id])]
-    except (OSError, ValueError, KeyError, subprocess.SubprocessError):
-        return result(case_id, "manual", "The registered test did not produce a complete execution report.", "VERIFICATION_TEST_ENVIRONMENT")
-    passed = sum(row[0] for row in counts)
-    failed = sum(row[1] for row in counts)
+def automated(case_id, checkout=None):
+    passed = 0
+    failed = 0
+    errors = []
+    for spec in SOURCE_CASES[case_id]:
+        try:
+            group_passed, group_failed = run_group(spec, case_id, checkout or WORKSPACE)
+            passed += group_passed
+            failed += group_failed
+        except VerificationRunError as error:
+            errors.append(error)
+    if errors:
+        summary = "; ".join(map(str, errors))
+        if passed or failed:
+            summary = f"{passed} passed, {failed} failed before error: {summary}"
+        return result(case_id, "retry", summary[:400], errors[0].code)
     evidence = f"Registered regression fixtures for {case_id}: {passed} passed, {failed} failed against the deployed source."
     if failed:
         return result(case_id, "failed", evidence, "VERIFICATION_FUNCTIONAL_CHECK_FAILED")
@@ -120,13 +201,13 @@ def execute(request, revision):
     case_ids = request["caseIds"]
     if request["suiteRevision"] != revision or any(case not in SOURCE_CASES and case != "release.source" for case in case_ids):
         return [result(case, "retry", "Registered verification suite changed.", "VERIFICATION_SUITE_CHANGED") for case in case_ids]
-    base = deployed_checkout(request)
-    if base["outcome"] != "passed":
+    checkout, base = deployed_checkout(request)
+    if checkout is None:
         return [result(case, "retry", base["evidence"], base["code"]) for case in case_ids]
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as workers:
-        receipts = list(workers.map(lambda case: base if case == "release.source" else automated(case), case_ids))
-    final = deployed_checkout(request)
-    if final["outcome"] != "passed":
+        receipts = list(workers.map(lambda case: base if case == "release.source" else automated(case, checkout), case_ids))
+    checked, final = deployed_checkout(request, checkout)
+    if checked is None:
         return [result(case, "retry", final["evidence"], final["code"]) for case in case_ids]
     return receipts
 

@@ -84,6 +84,8 @@ function assessCheck(check:Check,{ids,gap}:Plan,baseline:string[],catalogue:Map<
     if(gap)return manual(check,gap.code,evidence,cases);
     if(base.some(row=>row?.outcome!=='passed'))
         return {id:check.id,outcome:'retry',code:'BATCH_VERIFICATION_BASELINE_INCOMPLETE',evidence,cases};
+    if(results.some(row=>row?.code?.startsWith('VERIFICATION_TEST_')&&(row.outcome==='retry'||row.outcome==='manual')))
+        return {id:check.id,outcome:'retry',code:'BATCH_VERIFICATION_TEST_ENVIRONMENT',evidence,cases};
     if(results.some(row=>!row||row.outcome==='retry'))
         return {id:check.id,outcome:'retry',code:'BATCH_VERIFICATION_INCOMPLETE',evidence,cases};
     if(results.some(row=>row?.outcome==='manual'))return manual(check,'BATCH_VERIFICATION_MANUAL_CASES',evidence,cases);

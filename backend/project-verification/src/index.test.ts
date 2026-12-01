@@ -31,3 +31,17 @@ it('keeps every check manual when the deployment has no registered runner',async
     expect(verificationSuite).not.toHaveBeenCalled();
     expect(results.map(({outcome,code})=>[outcome,code])).toEqual(request.checks.map(()=>['manual','BATCH_VERIFICATION_RUNNER_UNAVAILABLE']));
 });
+
+it.each(['manual','retry'] as const)('retries environment failures reported as %s and retains their cause',async outcome=>{
+    const results=await verifyProjectBatch({
+        verificationSuite:async()=>({cases:[{id:'health',kind:'baseline'},{id:'feature',kind:'check'}],
+            bindings:{historical:['feature']}}),
+        verifyBatch:async()=>[{id:'health',outcome:'passed',evidence:'Version matched'},
+            {id:'feature',outcome,code:'VERIFICATION_TEST_TIMED_OUT',evidence:'Test timed out after 75s'}],
+    },request,new AbortController().signal);
+    expect(results).toHaveLength(2);
+    for(const result of results) expect(result).toMatchObject({
+        outcome:'retry',code:'BATCH_VERIFICATION_TEST_ENVIRONMENT',
+        cases:[{id:'health',outcome:'passed'},{id:'feature',outcome,code:'VERIFICATION_TEST_TIMED_OUT'}],
+    });
+});
