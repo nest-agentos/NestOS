@@ -96,7 +96,8 @@ async function invoke<T>(journal:PromptJournal,client:HarnessClient,binding:Bind
     target:Target|RuntimeVerificationRequest,action:'suite'|'batch',signal:AbortSignal):Promise<T> {
     const {operationId,serviceId,version,sourceCommit,suiteRevision}=target;
     const checks=action==='batch'&&'checks' in target?target.checks.map(row=>row.id):undefined;
-    const input={schema:1,action,operationId,serviceId,version,sourceCommit,suiteRevision,caseIds:checks};
+    const timeoutSeconds=action==='batch'&&'timeoutSeconds' in target?target.timeoutSeconds:undefined;
+    const input={schema:1,action,operationId,serviceId,version,sourceCommit,suiteRevision,caseIds:checks,...(timeoutSeconds===undefined?{}:{timeoutSeconds})};
     const requestId=operationKey(target,action);
     const reply=await nativeResult(journal,client,binding.profileId,requestId,{signal,epoch:binding.epoch,timeoutMs:45000},options=>
         client.command!(binding.profileId,sessionId,commandName,JSON.stringify(input),{

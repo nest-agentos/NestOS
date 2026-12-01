@@ -22,6 +22,7 @@ export interface RuntimeVerificationRequest {
     operationId: string; serviceId: string; version: string; sourceCommit: string;
     project: RuntimeServiceProject;
     suiteRevision?: string;
+    timeoutSeconds?: number;
     checks: Array<{id: string; instructions: string; caseIds?: string[]}>;
 }
 export interface RuntimeVerificationCaseReceipt {

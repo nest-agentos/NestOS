@@ -355,3 +355,18 @@ it('supports per-case partial waivers, rejects baseline waivers, and settles the
     expect(notes.some(text=>text.includes('case.env')&&text.includes('Env flake accepted'))).toBe(true);
     expect(notes.some(text=>text.includes('case.ui')&&text.includes('Manual UI check passed'))).toBe(true);
 });
+
+it('persists board verification timeout within bounds and forwards it to verification requests',async()=>{
+    const f=await fixture();
+    await expect(f.batch.capabilities.configureBatchVerification('board','bad-low',false,10))
+        .rejects.toMatchObject({code:'INVALID_VERIFICATION'});
+    await expect(f.batch.capabilities.configureBatchVerification('board','bad-high',false,900))
+        .rejects.toMatchObject({code:'INVALID_VERIFICATION'});
+    await f.batch.capabilities.configureBatchVerification('board','set-timeout',true,300);
+    const page=await f.batch.capabilities.batchVerification('board');
+    expect(page.automaticRepair).toBe(true);
+    expect(page.timeoutSeconds).toBe(300);
+    await f.batch.register(work('one'));
+    await f.batch.scan();
+    expect(f.verify.mock.calls[0]?.[0]).toMatchObject({timeoutSeconds:300});
+});

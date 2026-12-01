@@ -12,7 +12,7 @@ export interface BatchVerificationWork extends KanbanBatchVerificationEntry {
 }
 export interface BatchVerificationTarget {serviceId:string;version:string;sourceCommit:string;project:RuntimeServiceProject}
 interface FrozenBatch extends KanbanVerificationBatch {work:BatchVerificationWork[];project:RuntimeServiceProject}
-interface BoardIndex {open?:string;history:string[];entries:string[];comments?:string[];autoRepair?:boolean;projects?:string[];projectChecks?:Record<string,number>}
+interface BoardIndex {open?:string;history:string[];entries:string[];comments?:string[];autoRepair?:boolean;timeoutSeconds?:number;projects?:string[];projectChecks?:Record<string,number>}
 interface Options {
     service:KanbanService; journal:KanbanAutomationJournal; wake():void;
     target(work:BatchVerificationWork):Promise<BatchVerificationTarget|undefined>;
@@ -39,6 +39,9 @@ const empty=():BoardIndex=>({entries:[],history:[]});
 const terminal=new Set(['passed','waived','superseded']);
 const waivable=new Set(['manual','failed','retry']);
 export const batchRepairLimit=5;
+export const defaultVerificationTimeoutSeconds=180;
+export const minVerificationTimeoutSeconds=30;
+export const maxVerificationTimeoutSeconds=570;
 const batchSize=12;
 const probeLimit=batchSize*2;
 const retryDelay=5*60_000;
@@ -57,7 +60,7 @@ export function createBatchVerification(options:Options) {
             batchVerification:(board:string,before?:string,batchId?:string)=>coordinator.read(board,before,batchId),
             runBatchVerification:(board:string,id:string)=>coordinator.control(board,id),
             waiveBatchVerification:(board:string,request:KanbanVerificationWaiverRequest)=>coordinator.waive(board,request),
-            configureBatchVerification:(board:string,id:string,automaticRepair:boolean)=>coordinator.control(board,id,automaticRepair),
+            configureBatchVerification:(board:string,id:string,automaticRepair:boolean,timeoutSeconds?:number)=>coordinator.control(board,id,automaticRepair,timeoutSeconds),
         },
         projectRecords:(board:string,page:KanbanRecordPage)=>projectRecords(options.journal,board,page),
         projectManagementTask:(board:string,item:string,task:KanbanTaskProjection)=>coordinator.projectTask(board,item,task),
@@ -91,7 +94,7 @@ class VerificationCoordinator {
         return {entries:pending.map(publicEntry),batches:batches.flatMap(row=>row?[publicBatch(row,activeSessions)]:[]),
             projectTasks:await projectVerificationTasks(this.journal,projects,pending,index.projectChecks??{},
                 !!(definition.lifecycle||definition.executionControl?.paused),names),
-            automaticRepair:index.autoRepair===true,canWaive:!definition.lifecycle&&coordinatorAllowed(definition,actor),before:start+ids.length<index.history.length?ids.at(-1):undefined};
+            automaticRepair:index.autoRepair===true,timeoutSeconds:index.timeoutSeconds??defaultVerificationTimeoutSeconds,canWaive:!definition.lifecycle&&coordinatorAllowed(definition,actor),before:start+ids.length<index.history.length?ids.at(-1):undefined};
     }
 
     private async readProjectNames(board:string,projects:string[]):Promise<ReadonlyMap<string,string>|undefined>{
@@ -153,19 +156,27 @@ class VerificationCoordinator {
         this.options.wake();
     }
 
-    async control(board:string,id:string,automaticRepair?:boolean):Promise<void>{
+    async control(board:string,id:string,automaticRepair?:boolean,timeoutSeconds?:number):Promise<void>{
         await this.authorize(board,id);
         requireValue(automaticRepair===undefined||typeof automaticRepair==='boolean','INVALID_VERIFICATION');
-        const fingerprint=digest([board,automaticRepair]),receipt='verification-control:'+id;
+        requireValue(timeoutSeconds===undefined||typeof timeoutSeconds==='number'&&Number.isInteger(timeoutSeconds)
+            &&timeoutSeconds>=minVerificationTimeoutSeconds&&timeoutSeconds<=maxVerificationTimeoutSeconds,'INVALID_VERIFICATION');
+        const fingerprint=digest([board,automaticRepair,timeoutSeconds]),receipt='verification-control:'+id;
+        const manual=automaticRepair===undefined&&timeoutSeconds===undefined;
         let fresh=false;
         await this.journal.updateMany([
             {key:receipt,change:old=>{requireValue(!old||old===fingerprint,'IDEMPOTENCY_CONFLICT');fresh=old===undefined;return fingerprint;}},
-            automaticRepair===undefined
+            manual
                 ?{key:'verification-wake:'+board,change:old=>fresh?id:old}
-                :{key:key(board),change:old=>fresh?{...((old as BoardIndex|undefined)??empty()),autoRepair:automaticRepair}:old},
+                :{key:key(board),change:old=>{
+                    if(!fresh)return old;
+                    const current=(old as BoardIndex|undefined)??empty();
+                    return {...current,...(automaticRepair===undefined?{}:{autoRepair:automaticRepair}),
+                        ...(timeoutSeconds===undefined?{}:{timeoutSeconds})};
+                }},
             {key:boardsKey,change:old=>append(old as string[],board)},
         ]);
-        if(fresh||automaticRepair!==undefined)this.requestWake();
+        if(fresh||!manual)this.requestWake();
     }
 
     async waive(board:string,request:KanbanVerificationWaiverRequest):Promise<void>{
@@ -307,9 +318,10 @@ class VerificationCoordinator {
     private async execute(board:string,batch:FrozenBatch):Promise<boolean>{
         if(batch.completedAt)return true;
         if(this.stopped)return false;
+        const timeoutSeconds=(await this.readIndex(board)).timeoutSeconds??defaultVerificationTimeoutSeconds;
         const checks=batch.work.map(row=>({id:checkId(row),instructions:row.instructions}));
         const request:RuntimeVerificationRequest={operationId:batch.id,serviceId:batch.serviceId,version:batch.version,
-            sourceCommit:batch.sourceCommit,project:batch.project,checks:[...new Map(checks.map(check=>[check.id,check])).values()]};
+            sourceCommit:batch.sourceCommit,project:batch.project,timeoutSeconds,checks:[...new Map(checks.map(check=>[check.id,check])).values()]};
         const result=await verifyFrozen(this.options,batch,request,this.lifecycle.signal);
         if(this.stopped||!result.results&&!result.code)return false;
         await finish(this.options,board,batch,result);
@@ -465,7 +477,8 @@ async function freeze(options:Options,board:string,target:BatchVerificationTarge
 
 async function verifyFrozen(options:Options,batch:FrozenBatch,request:RuntimeVerificationRequest,stopping:AbortSignal) {
     const started=Date.now();
-    const deadline=AbortSignal.timeout(options.attemptTimeoutMs??90_000),signal=AbortSignal.any([deadline,stopping]);
+    const budgetMs=options.attemptTimeoutMs??Math.min(600_000,Math.max(90_000,((request.timeoutSeconds??defaultVerificationTimeoutSeconds)+30)*1000));
+    const deadline=AbortSignal.timeout(budgetMs),signal=AbortSignal.any([deadline,stopping]);
     try{
         return {results:await withVerificationDeadline(signal,async()=>{
             await recheckTarget(options,batch);

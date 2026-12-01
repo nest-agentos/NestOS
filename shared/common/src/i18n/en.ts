@@ -502,6 +502,8 @@ export const en: LocaleStrings = {
     'kanban.batchVerification.autoRepair': "Automatic repair",
     'kanban.batchVerification.autoRepairOn': "Auto repair: On",
     'kanban.batchVerification.autoRepairOff': "Auto repair: Off",
+    'kanban.batchVerification.timeout': "Group timeout",
+    'kanban.batchVerification.timeoutSeconds': "{seconds}s",
     'kanban.batchVerification.autoRepairConfirm': "Allow the original coordination session to create up to five repair tasks for an attributed regression within the same project.",
     'kanban.batchVerification.projectTasks': "Project verification tasks",
     'kanban.batchVerification.projectPending': "{count} pending",

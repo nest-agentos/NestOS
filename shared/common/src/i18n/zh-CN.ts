@@ -503,6 +503,8 @@ export const zhCN = {
     'kanban.batchVerification.autoRepair': "自动修复",
     'kanban.batchVerification.autoRepairOn': "自动修复：已开启",
     'kanban.batchVerification.autoRepairOff': "自动修复：已关闭",
+    'kanban.batchVerification.timeout': "单组超时",
+    'kanban.batchVerification.timeoutSeconds': "{seconds} 秒",
     'kanban.batchVerification.autoRepairConfirm': "允许原协调会话为已确认的同项目回归创建修复任务，同一问题最多五次。",
     'kanban.batchVerification.projectTasks': "项目验收任务",
     'kanban.batchVerification.projectPending': "{count} 项待验收",

@@ -12,6 +12,7 @@ import tempfile
 import time
 
 WORKSPACE = Path("/workspace")
+MIN_GROUP_TIMEOUT_SECONDS = 30
 GROUP_TIMEOUT_SECONDS = 180
 # Leave time inside the Cells process limit to verify the source and write the receipt.
 BATCH_TEST_BUDGET_SECONDS = 570
@@ -104,17 +105,17 @@ def vitest_options(package, label):
     return options
 
 
-def start_group(args, cwd, env, label, diagnostic, deadline):
+def start_group(args, cwd, env, label, diagnostic, deadline, group_timeout):
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         raise VerificationRunError("VERIFICATION_TEST_BATCH_BUDGET", f"{label}: batch time budget exhausted before starting")
     try:
         return subprocess.run(args, cwd=cwd, env=env, stdout=subprocess.DEVNULL,
-                              stderr=diagnostic, timeout=min(GROUP_TIMEOUT_SECONDS, remaining), check=False)
+                              stderr=diagnostic, timeout=min(group_timeout, remaining), check=False)
     except subprocess.TimeoutExpired as error:
-        if remaining < GROUP_TIMEOUT_SECONDS:
+        if remaining < group_timeout:
             raise VerificationRunError("VERIFICATION_TEST_BATCH_BUDGET", f"{label}: batch time budget exhausted while running") from error
-        raise VerificationRunError("VERIFICATION_TEST_TIMED_OUT", f"{label}: timed out after {GROUP_TIMEOUT_SECONDS}s") from error
+        raise VerificationRunError("VERIFICATION_TEST_TIMED_OUT", f"{label}: timed out after {group_timeout}s") from error
     except OSError as error:
         raise VerificationRunError("VERIFICATION_TEST_START_FAILED", f"{label}: process could not start (errno {error.errno})") from error
 
@@ -154,7 +155,14 @@ def report_counts(output, exit_code, minimum, label, diagnostic):
     return passed, failed
 
 
-def run_group(spec, case_id, checkout, deadline):
+def resolve_group_timeout(request):
+    value = request.get("timeoutSeconds")
+    if isinstance(value, int) and not isinstance(value, bool) and MIN_GROUP_TIMEOUT_SECONDS <= value <= BATCH_TEST_BUDGET_SECONDS:
+        return value
+    return GROUP_TIMEOUT_SECONDS
+
+
+def run_group(spec, case_id, checkout, deadline, group_timeout):
     workspace, tests, pattern = spec
     label = f"{workspace} ({', '.join(tests)})"
     cwd = checkout / workspace
@@ -177,17 +185,17 @@ def run_group(spec, case_id, checkout, deadline):
         if pattern:
             args += ["-t", pattern]
         with tempfile.TemporaryFile() as diagnostic:
-            executed = start_group(args, cwd, env, label, diagnostic, deadline)
+            executed = start_group(args, cwd, env, label, diagnostic, deadline, group_timeout)
             return report_counts(output, executed.returncode, 2 if case_id == "terminal.ssh-tmux" else 1, label, diagnostic)
 
 
-def automated(case_id, checkout, deadline):
+def automated(case_id, checkout, deadline, group_timeout):
     passed = 0
     failed = 0
     errors = []
     for spec in SOURCE_CASES[case_id]:
         try:
-            group_passed, group_failed = run_group(spec, case_id, checkout, deadline)
+            group_passed, group_failed = run_group(spec, case_id, checkout, deadline, group_timeout)
             passed += group_passed
             failed += group_failed
         except VerificationRunError as error:
@@ -217,12 +225,13 @@ def execute(request, revision):
     case_ids = request["caseIds"]
     if request["suiteRevision"] != revision or any(case not in SOURCE_CASES and case != "release.source" for case in case_ids):
         return [result(case, "retry", "Registered verification suite changed.", "VERIFICATION_SUITE_CHANGED") for case in case_ids]
+    group_timeout = resolve_group_timeout(request)
     deadline = time.monotonic() + BATCH_TEST_BUDGET_SECONDS
     checkout, base = deployed_checkout(request)
     if checkout is None:
         return [result(case, "retry", base["evidence"], base["code"]) for case in case_ids]
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as workers:
-        receipts = list(workers.map(lambda case: base if case == "release.source" else automated(case, checkout, deadline), case_ids))
+        receipts = list(workers.map(lambda case: base if case == "release.source" else automated(case, checkout, deadline, group_timeout), case_ids))
     checked, final = deployed_checkout(request, checkout)
     if checked is None:
         return [result(case, "retry", final["evidence"], final["code"]) for case in case_ids]
