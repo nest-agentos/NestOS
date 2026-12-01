@@ -17,7 +17,10 @@ vi.mock('../../../libraries/terminal-ui/node_modules/@xterm/xterm/lib/xterm.js',
         get length() { return state.lines.length; },
         getLine: (index: number) => state.lines[index] === undefined ? undefined : {translateToString: () => state.lines[index]!},
     }};
-    loadAddon() {} open() {} focus() {} clear() {} reset() {}
+    element?: HTMLElement;
+    loadAddon() {}
+    open(screen: HTMLElement) {this.element = screen.appendChild(document.createElement('div'));}
+    focus() {} clear() {} reset() {}
     hasSelection() { return Boolean(state.selection); }
     getSelection() { return state.selection; }
     paste = state.paste;
@@ -118,6 +121,39 @@ it('coalesces rapid tmux scrolls even when the host acknowledges them immediatel
         await vi.advanceTimersByTimeAsync(25);
         expect(send.mock.calls).toEqual([[-1], [-5]]);
     } finally {history.destroy(); vi.useRealTimers();}
+});
+it('loads one bounded tmux snapshot and lets the browser scroll it even without a server response to later gestures', async () => {
+    let finish!: (snapshot: {text: string; top: number; truncated: boolean}) => void;
+    const capturePane = vi.fn(() => new Promise(resolve => {finish = resolve;}));
+    const scrollHistory = vi.fn(async () => {});
+    const session = {tmux: {capturePane, scrollHistory, listWindows: vi.fn(async () => [])},
+        readOutput: vi.fn(async () => ({output: '', cursor: 0, truncated: false, exited: false, exitCode: null})),
+        sendInput: vi.fn(async () => {}), resizeTerminal: vi.fn(async () => {}), dispose: vi.fn(async () => {})};
+    const {editor, container} = fixture({openTerminal: vi.fn(async () => session)});
+    await editor.render();
+    const screen = container.querySelector('.terminal-widget__screen--tmux')!;
+    const live = screen.firstElementChild!;
+    const touch = (node: Element, type: string, clientY: number) => {
+        const event = new Event(type, {bubbles: true, cancelable: true});
+        Object.defineProperty(event, 'touches', {value: [{clientX: 100, clientY}]});
+        node.dispatchEvent(event);
+        return event.defaultPrevented;
+    };
+    touch(live, 'touchstart', 100);
+    expect(touch(live, 'touchmove', 150)).toBe(true);
+    touch(live, 'touchmove', 200);
+    await vi.waitFor(() => expect(capturePane).toHaveBeenCalledExactlyOnceWith(600));
+    finish({text: 'pane history', top: 100, truncated: true});
+    const viewer = screen.querySelector<HTMLElement>('.terminal-widget__pane-history')!;
+    const output = viewer.querySelector('pre')!;
+    await vi.waitFor(() => expect(output.textContent).toBe('pane history'));
+    touch(output, 'touchstart', 100);
+    expect(touch(output, 'touchmove', 160)).toBe(false);
+    viewer.querySelector('button')!.click();
+    expect(viewer.hidden).toBe(true);
+    expect(output.textContent).toBe('');
+    expect(capturePane).toHaveBeenCalledTimes(1);
+    expect(scrollHistory).not.toHaveBeenCalled();
 });
 it('switches native tmux windows and fills input history without sending it', async () => {
     let active = '@1';

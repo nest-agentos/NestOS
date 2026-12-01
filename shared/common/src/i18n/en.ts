@@ -1740,6 +1740,8 @@ export const en: LocaleStrings = {
     'terminal.copyPaneFailed': "Could not read the current tmux pane. Reopen the copy view.",
     'terminal.tmuxWindows': "tmux windows",
     'terminal.tmuxHistory': "Pane history",
+    'terminal.tmuxHistoryLimited': "Showing recent pane output",
+    'terminal.tmuxHistoryFailed': "Could not read pane history. Return to live output and swipe again.",
     'terminal.tmuxLive': "Return to live output",
     'terminal.local.sessionMissing': "The last connected tmux session no longer exists. Select a session.",
     'terminal.composer': "Input",

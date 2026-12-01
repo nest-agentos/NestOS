@@ -18,8 +18,8 @@ export interface TmuxWindows {
     selectWindow(id: string): Promise<void>;
     /** Negative scrolls to older output, positive to newer output, and zero returns to live output. */
     scrollHistory?(lines: number): Promise<void>;
-    /** Reads a bounded snapshot of the attached session's active pane. */
-    capturePane?(): Promise<TmuxPaneSnapshot>;
+    /** Reads a bounded snapshot of the attached session's active pane, with up to historyRows past lines. */
+    capturePane?(historyRows?: number): Promise<TmuxPaneSnapshot>;
 }
 export interface TerminalInputHistory {
     listInputs(): Promise<string[]>;

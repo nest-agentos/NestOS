@@ -23,18 +23,20 @@ export function tmuxWindows(session: string, run: TmuxCommand): TmuxWindows {
         }),
         scrollHistory: lines => operation('scrollHistory', () => scrollHistory(session, lines, run),
             'Cannot scroll the tmux pane history'),
-        capturePane: () => operation('capturePane', () => capturePane(session, run),
+        capturePane: historyRows => operation('capturePane', () => capturePane(session, run, historyRows),
             'Cannot read the active tmux pane output'),
     };
 }
 
-async function capturePane(session: string, run: TmuxCommand): Promise<TmuxPaneSnapshot> {
+async function capturePane(session: string, run: TmuxCommand, historyRows = HISTORY_ROWS): Promise<TmuxPaneSnapshot> {
+    if (!Number.isInteger(historyRows) || historyRows < 1 || historyRows > HISTORY_ROWS)
+        throw new FSError('EINVAL', 'Invalid tmux pane history range');
     const state = await run(['display-message', '-p', '-t', session + ':',
         '#{pane_id}|#{history_size}|#{scroll_position}|#{pane_width}|#{pane_height}']);
     const match = /^(%[0-9]+)\|([0-9]+)\|([0-9]*)\|([0-9]+)\|([0-9]+)$/.exec(state.trim());
     if (!match) throw new FSError('EIO', 'Cannot find the active tmux pane');
     const history = Number(match[2]), offset = Number(match[3]), width = Number(match[4]), height = Number(match[5]);
-    const rows = Math.min(HISTORY_ROWS, history, Math.max(0, Math.floor(CAPTURE_LIMIT / 2 / (width * 8 + 1)) - height));
+    const rows = Math.min(historyRows, history, Math.max(0, Math.floor(CAPTURE_LIMIT / 2 / (width * 8 + 1)) - height));
     const text = await run(['capture-pane', '-p', '-t', match[1]!, '-S', String(-rows)], CAPTURE_LIMIT);
     return {text, top: Math.max(0, rows - offset), truncated: history > rows};
 }

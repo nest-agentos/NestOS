@@ -737,12 +737,14 @@ it.skipIf(process.env.NESTOS_TEST_SSH_TMUX !== '1')('resumes real tmux over SSH 
         });
         expect(await bash.json()).toMatchObject({error: {remoteCode: 'RPC_METHOD_NOT_EXPOSED'}});
         await vi.waitFor(() => expect(fixture.lastSize).toEqual({cols: 117, rows: 33}));
-        await vi.waitFor(async () => expect(await fixture.tmux('admin', 'capture-pane', '-p', '-t', 'main')).toContain('PRIVATE_TMUX_MARKER'));
+        await vi.waitFor(async () => expect(await fixture.tmux('admin', 'capture-pane', '-pJ', '-t', 'main')).toContain('PRIVATE_TMUX_MARKER'));
         const paneMode = () => fixture.tmux('admin', 'display-message', '-p', '-t', 'main:', '#{pane_mode}:#{scroll_position}');
         await measure('scrollLive', () => terminal.tmux!.scrollHistory!(4));
         expect(await paneMode()).toBe(':');
         await terminal.sendInput("seq 1 250\r");
         await vi.waitFor(async () => expect(Number(await fixture.tmux('admin', 'display-message', '-p', '-t', 'main:', '#{history_size}'))).toBeGreaterThan(20));
+        await expect(measure('captureHistory', () => terminal.tmux!.capturePane!(20)))
+            .resolves.toMatchObject({top: 20, truncated: true});
         await measure('scrollOlder', () => terminal.tmux!.scrollHistory!(-8));
         expect(await paneMode()).toBe('copy-mode:8');
         await measure('scrollNewer', () => terminal.tmux!.scrollHistory!(3));
@@ -769,7 +771,7 @@ it.skipIf(process.env.NESTOS_TEST_SSH_TMUX !== '1')('resumes real tmux over SSH 
 
         const secondTerminal = await other.attachSession(second.id, 'second');
         await secondTerminal.sendInput("export NESTOS_TMUX_STATE=ALICE_TMUX_MARKER\r");
-        await vi.waitFor(async () => expect(await fixture.tmux('alice', 'capture-pane', '-p', '-t', 'second')).toContain('ALICE_TMUX_MARKER'));
+        await vi.waitFor(async () => expect(await fixture.tmux('alice', 'capture-pane', '-pJ', '-t', 'second')).toContain('ALICE_TMUX_MARKER'));
         fixture.disconnect();
         await vi.waitFor(async () => {
             const output = await secondTerminal.readOutput(0).catch(error => error as Error);
@@ -779,11 +781,11 @@ it.skipIf(process.env.NESTOS_TEST_SSH_TMUX !== '1')('resumes real tmux over SSH 
         await secondTerminal.dispose();
         const resumed = await measure('reattachSession', () => own.attachSession(first.id));
         await resumed.sendInput("printf '%s%s\\n' \"$NESTOS_TMUX_STATE\" _RESUMED\r");
-        await vi.waitFor(async () => expect(await fixture.tmux('admin', 'capture-pane', '-p', '-t', 'main')).toContain('PRIVATE_TMUX_MARKER_RESUMED'));
+        await vi.waitFor(async () => expect(await fixture.tmux('admin', 'capture-pane', '-pJ', '-t', 'main')).toContain('PRIVATE_TMUX_MARKER_RESUMED'));
         await resumed.dispose();
         const otherResumed = await other.attachSession(second.id, 'second');
         await otherResumed.sendInput("printf '%s%s\\n' \"$NESTOS_TMUX_STATE\" _RESUMED\r");
-        await vi.waitFor(async () => expect(await fixture.tmux('alice', 'capture-pane', '-p', '-t', 'second')).toContain('ALICE_TMUX_MARKER_RESUMED'));
+        await vi.waitFor(async () => expect(await fixture.tmux('alice', 'capture-pane', '-pJ', '-t', 'second')).toContain('ALICE_TMUX_MARKER_RESUMED'));
         await otherResumed.dispose();
 
         const incorrect = await own.saveConnection({...fields, username: 'admin', name: 'Wrong key', privateKey: makeKey().privateKey});

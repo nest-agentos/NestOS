@@ -1741,6 +1741,8 @@ export const zhCN = {
     'terminal.copyPaneFailed': "无法读取当前 tmux 窗格，请重新打开复制视图。",
     'terminal.tmuxWindows': "tmux 窗口",
     'terminal.tmuxHistory': "窗格历史",
+    'terminal.tmuxHistoryLimited': "仅显示最近一段窗格输出",
+    'terminal.tmuxHistoryFailed': "无法读取窗格历史。返回实时输出后重新滑动。",
     'terminal.tmuxLive': "返回实时输出",
     'terminal.local.sessionMissing': "上次连接的 tmux 会话已不存在。请选择一个会话。",
     'terminal.composer': "输入栏",

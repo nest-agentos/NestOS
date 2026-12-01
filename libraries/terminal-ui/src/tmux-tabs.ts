@@ -4,7 +4,7 @@ export interface TmuxPort {
     listWindows(): Promise<TmuxWindow[]>;
     selectWindow(id: string): Promise<void>;
     scrollHistory?(lines: number): Promise<void>;
-    capturePane?(): Promise<TmuxPaneSnapshot>;
+    capturePane?(historyRows?: number): Promise<TmuxPaneSnapshot>;
 }
 
 export class TmuxTabs {

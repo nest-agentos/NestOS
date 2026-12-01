@@ -135,7 +135,8 @@ export function bindTmuxTouchScroll(screen: HTMLElement, current: () => Terminal
     let gesture: {x: number; y: number; axis?: 'x' | 'y'; switched?: boolean; rowHeight?: number} | undefined;
     screen.addEventListener('touchstart', event => {
         const touch = event.touches.length === 1 ? event.touches[0] : undefined;
-        gesture = touch && current() ? {x: touch.clientX, y: touch.clientY} : undefined;
+        const live = current()?.element;
+        gesture = touch && live?.contains(event.target as Node) ? {x: touch.clientX, y: touch.clientY} : undefined;
     }, {capture: true, passive: true, signal});
     screen.addEventListener('touchmove', event => {
         const touch = event.touches.length === 1 ? event.touches[0] : undefined;

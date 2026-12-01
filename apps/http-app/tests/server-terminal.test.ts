@@ -54,6 +54,10 @@ it('captures bounded tmux output from the active pane through the read port', as
         await expect(remote.capturePane!()).resolves.toEqual({text: output, top: 2960, truncated: true});
         expect(requests[0]?.args.slice(0, 4)).toEqual(['display-message', '-p', '-t', '$4:']);
         expect(requests[1]).toEqual({args: ['capture-pane', '-p', '-t', '%9', '-S', '-3000'], maxBytes: 4 * 1024 * 1024});
+        await expect(remote.capturePane!(600)).resolves.toEqual({text: output, top: 560, truncated: true});
+        expect(requests[3]?.args).toEqual(['capture-pane', '-p', '-t', '%9', '-S', '-600']);
+        await expect(remote.capturePane!(3001)).rejects.toMatchObject({code: 'EINVAL'});
+        expect(requests).toHaveLength(4);
     } finally {await client.close(); await server.close();}
 });
 async function outputUntil(session: ServerTerminal, pattern: RegExp, cursor = 0) {

@@ -6,6 +6,7 @@ import {TmuxTabs, type TmuxPaneSnapshot, type TmuxPort} from './tmux-tabs';
 import {TmuxHistory} from './tmux-history';
 import {TerminalSearch} from './search';
 import {TerminalCopyOutput} from './copy-output';
+import {TerminalPaneHistory, TOUCH_HISTORY_ROWS} from './pane-history';
 import {attachSmartCopyPasteKeys, bindContextCopyPaste, bindTmuxTouchScroll, readClipboardText, readStoredNumber, registerWebLinks, writeStoredValue} from './addons';
 
 export interface TerminalSession {
@@ -76,10 +77,11 @@ export class TerminalWidget {
     private firstOutput?: {operationId?: string; started: number};
     private tmuxTabs?: TmuxTabs;
     private tmuxHistory?: TmuxHistory;
+    private paneHistory?: TerminalPaneHistory;
     private input?: TerminalInput;
     private search?: TerminalSearch;
     private copyOutput?: TerminalCopyOutput;
-    private capturePane?: () => Promise<TmuxPaneSnapshot>;
+    private capturePane?: (rows?: number) => Promise<TmuxPaneSnapshot>;
     private recent: string[] = [];
     private panel?: CommandPanel;
     private ctrl = false;
@@ -176,10 +178,7 @@ export class TerminalWidget {
         const screen = this.container.querySelector<HTMLElement>('.terminal-widget__screen')!;
         this.releaseContextMenu = bindContextCopyPaste(screen, () => this.terminal, () => void this.pasteFromClipboard());
         this.releaseTouchScroll = bindTmuxTouchScroll(screen, () => this.active && this.session?.tmux ? this.terminal : undefined,
-            step => this.tmuxTabs?.switchWindow(step), lines => {
-                this.tmuxHistory?.scroll(lines);
-                return !!this.tmuxHistory;
-            });
+            step => this.tmuxTabs?.switchWindow(step), lines => this.scrollPaneHistory(lines));
         screen.addEventListener('wheel', this.handleWheel, {passive: false});
         this.container.addEventListener('keydown', this.handleKeydown);
         document.addEventListener('visibilitychange', this.updateVisibility);
@@ -280,6 +279,7 @@ export class TerminalWidget {
     };
 
     private readonly handleKeydown = (event: KeyboardEvent): void => {
+        if (event.key === 'Escape' && !event.shiftKey && this.paneHistory?.hide()) {event.preventDefault(); return;}
         if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'f') {
             event.preventDefault();
             this.toggleSearch(true);
@@ -304,21 +304,31 @@ export class TerminalWidget {
         }
         else if (action === 'close') void this.closeSession().catch(error => this.fail(error));
         else if (action === 'search') this.toggleSearch();
-        else if (action === 'tmux-history') this.tmuxHistory?.scroll(-Math.max(1, Math.min(64, (this.terminal?.rows ?? 20) - 1)));
-        else if (action === 'tmux-live') this.tmuxHistory?.scroll(0);
+        else if (action === 'tmux-history') this.scrollPaneHistory(-Math.max(1, Math.min(64, (this.terminal?.rows ?? 20) - 1)));
+        else if (action === 'tmux-live') this.returnToLive();
         else if (action === 'fullscreen') this.toggleFullscreen();
         else if (action === 'zoom-in') this.adjustFontSize(1);
         else if (action === 'zoom-out') this.adjustFontSize(-1);
         else if (action === 'paste') void this.pasteFromClipboard();
         else if (action === 'keyboard') this.toggleKeyboard();
         else if (action === 'copy' && this.terminal && button) this.copyOutput?.open(this.terminal, button, this.capturePane);
-        else if (action === 'jump-bottom') {this.tmuxHistory?.scroll(0); this.terminal?.scrollToBottom?.();}
+        else if (action === 'jump-bottom') {this.returnToLive(); this.terminal?.scrollToBottom?.();}
         else if (action === 'toggle-keys') this.toggleDrawer('keys');
         else if (action === 'toggle-composer') this.toggleDrawer('composer');
         else if (action === 'ctrl' || action === 'alt') {
             this[action] = !this[action]; this.updateModifiers(); this.focusForDesktop();
         } else if (Object.hasOwn(keyCodes, action)) this.sendKey(keyCodes[action]!);
         else if (Object.hasOwn(arrows, action)) this.sendArrow(arrows[action]!);
+    }
+
+    private scrollPaneHistory(lines: number): boolean {
+        if (this.paneHistory) this.paneHistory.scroll(lines, this.fontSize);
+        else this.tmuxHistory?.scroll(lines);
+        return !!(this.paneHistory || this.tmuxHistory);
+    }
+
+    private returnToLive(): void {
+        if (!this.paneHistory?.hide()) this.tmuxHistory?.scroll(0);
     }
 
     private toggleSearch(forceOpen = false): void {
@@ -379,7 +389,10 @@ export class TerminalWidget {
         const visible = this.isVisible();
         this.tmuxTabs?.setVisible(visible && this.active);
         if (visible) { this.resize(); this.watchOutput(); }
-        else {this.stopOutputWatch(); this.copyOutput?.hide(); this.panel?.hide(); void this.tmuxHistory?.clearPending();}
+        else {
+            this.stopOutputWatch(); this.copyOutput?.hide(); this.paneHistory?.hide();
+            this.panel?.hide(); void this.tmuxHistory?.clearPending();
+        }
     };
     private watchOutput(): void {
         const session = this.session;
@@ -524,15 +537,9 @@ export class TerminalWidget {
         registerWebLinks(terminal);
         attachSmartCopyPasteKeys(terminal, () => void this.pasteFromClipboard());
         this.active = true;
-        this.capturePane = this.paneCopySource(session);
         terminal.onData(data => this.enqueueInput(this.ctrl || this.alt ? this.keyInput(data) : data));
         this.observer = new ResizeObserver(this.updateVisibility); this.observer.observe(screen);
-        screen.classList.toggle('terminal-widget__screen--tmux', !!session.tmux);
-        const tmux = session.tmux;
-        if (tmux?.scrollHistory) this.tmuxHistory = new TmuxHistory(lines => tmux.scrollHistory!(lines), error => this.showError(error));
-        if (session.tmux && this.windowsEl) this.tmuxTabs = new TmuxTabs(this.windowsEl, session.tmux,
-            this.translate('terminal.tmuxWindows'), error => this.showError(error), () => this.focusForDesktop(),
-            async () => {await this.tmuxHistory?.clearPending();});
+        this.mountTmux(session, screen);
         this.status(this.translate('terminal.connected'), 'connected');
         this.buttons(true); this.updateVisibility();
         if (!this.isVisible()) return;
@@ -541,16 +548,29 @@ export class TerminalWidget {
             if (this.session === session && this.isVisible()) { this.resize(); this.focusForDesktop(); }
         });
     }
-    private paneCopySource(session: TerminalSession): (() => Promise<TmuxPaneSnapshot>) | undefined {
+    private mountTmux(session: TerminalSession, screen: HTMLElement): void {
+        screen.classList.toggle('terminal-widget__screen--tmux', !!session.tmux);
+        const tmux = session.tmux;
+        this.capturePane = this.paneCopySource(session);
+        if (tmux?.capturePane) this.paneHistory = new TerminalPaneHistory(screen, () => this.capturePane!(TOUCH_HISTORY_ROWS),
+            this.translate, this.newId);
+        if (tmux?.scrollHistory) this.tmuxHistory = new TmuxHistory(lines => tmux.scrollHistory!(lines), error => this.showError(error));
+        if (session.tmux && this.windowsEl) this.tmuxTabs = new TmuxTabs(this.windowsEl, session.tmux,
+            this.translate('terminal.tmuxWindows'), error => this.showError(error), () => this.focusForDesktop(),
+            async () => {this.paneHistory?.hide(); await this.tmuxHistory?.clearPending();});
+    }
+    private paneCopySource(session: TerminalSession): TerminalWidget['capturePane'] {
         const tmux = session.tmux;
         if (!tmux) return;
-        return async () => {
+        return async rows => {
             if (!tmux.capturePane) throw new Error(this.translate('terminal.copyPaneUnavailable'));
+            const snapshot = this.paneHistory?.snapshot();
+            if (snapshot) return snapshot;
             const selected = await this.tmuxTabs?.waitForSelection();
             if (selected === false) throw new Error(this.translate('terminal.copyPaneFailed'));
             await this.tmuxHistory?.settle();
             if (this.session !== session || !this.active) throw new Error(this.translate('terminal.inputDisconnected'));
-            return tmux.capturePane();
+            return rows === undefined ? tmux.capturePane() : tmux.capturePane(rows);
         };
     }
     private resize(): void {
@@ -571,6 +591,7 @@ export class TerminalWidget {
         if (!bracketed && /[\n\t]/.test(value)) throw this.inputError('terminal.multilineUnavailable', 'TERMINAL_MULTILINE_UNAVAILABLE');
         const data = bracketed ? '\x1b[200~' + value + '\x1b[201~\r' : value + '\r';
         if (new TextEncoder().encode(data).length > 16384) throw this.inputError('terminal.inputInvalid', 'TERMINAL_INPUT_INVALID');
+        this.paneHistory?.hide();
         clearTimeout(this.inputTimer);
         this.flushInput();
         const sending = this.inputTail.then(() => {
@@ -597,6 +618,7 @@ export class TerminalWidget {
     }
     private enqueueInput(data: string): void {
         if (!this.active) return;
+        this.paneHistory?.hide();
         this.pendingInput += data;
         if (this.pendingInput.length > 65536) { this.pendingInput = ''; this.fail(new Error(this.translate('terminal.inputLimit'))); return; }
         if (!this.inputTimer) this.inputTimer = setTimeout(() => this.flushInput(), 20);
@@ -705,7 +727,7 @@ export class TerminalWidget {
                 const action = button.dataset.terminal;
                 if (action === 'open') button.dataset.connected = String(active);
                 if (action === 'close') button.hidden = !active;
-                if (action === 'tmux-history' || action === 'tmux-live') button.hidden = !active || !this.tmuxHistory;
+                if (action === 'tmux-history' || action === 'tmux-live') button.hidden = !active || !(this.tmuxHistory || this.paneHistory);
                 button.disabled = action === 'open' ? !this.service || this.opening || this.closed :
                     action === 'clear' || action === 'toggle-keys' || action === 'toggle-composer' ||
                     action === 'search' || action === 'fullscreen' || action === 'zoom-in' || action === 'zoom-out' ? false :
@@ -721,6 +743,7 @@ export class TerminalWidget {
         this.active = false; this.stopOutputWatch(); clearTimeout(this.inputTimer);
         this.firstOutput = undefined; this.outputWatchFailed = undefined;
         this.copyOutput?.hide();
+        this.paneHistory?.destroy(); this.paneHistory = undefined;
         this.tmuxHistory?.destroy(); this.tmuxHistory = undefined;
         this.tmuxTabs?.setVisible(false); this.tmuxTabs = undefined;
         this.windowsEl?.replaceChildren();
