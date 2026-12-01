@@ -1,7 +1,7 @@
 import {afterEach,expect,it,vi} from 'vitest';
 import {createVFS,MemoryBackend} from '@nestos/vfs-core';
 import {KanbanAutomationJournal} from '@nestos/kanban/integration';
-import type {KanbanRecordPage,KanbanService,KanbanTaskProjection} from '@nestos/kanban/contracts';
+import type {KanbanRecordPage,KanbanRequest,KanbanService,KanbanTaskProjection} from '@nestos/kanban/contracts';
 import {authorizeBatchRepair,createBatchVerification,settleBatchRepair,type BatchVerificationWork} from '../src/kanban/batch-verification';
 
 const dispose:Array<()=>Promise<void>>=[];
@@ -17,7 +17,7 @@ const records=(...ids:string[])=>({revision:1,total:ids.length,items:ids.map(id=
 async function fixture(attemptTimeoutMs?:number,cadence?:'production',receiptRetryMs?:number){
     const {manager}=await createVFS({rootBackend:new MemoryBackend()});dispose.push(()=>manager.dispose());
     const journal=new KanbanAutomationJournal(await manager.openFileSystem('/'));await journal.open();
-    const execute=vi.fn(async()=>({revision:1}));
+    const execute=vi.fn(async(_board:string,_request:KanbanRequest)=>({revision:1}));
     const service={read:vi.fn(async()=>({revision:1,members:[{kind:'human',id:'owner',roles:['coordinator']}]})),
         currentPrincipal:async()=>({kind:'human',id:'owner'}),execute} as unknown as KanbanService;
     const target=vi.fn(async(_row:BatchVerificationWork):Promise<typeof candidate|undefined>=>candidate);
@@ -164,6 +164,34 @@ it('checks an unknown Harness receipt again before the next scheduled scan',asyn
     expect(verified.batches).toHaveLength(1);
     expect(verified.batches[0]).toMatchObject({id:pending.batches[0].id,items:[{title:'one',outcome:'passed'}]});
     expect(f.verify.mock.calls.map(([request])=>request.operationId)).toEqual([pending.batches[0].id,pending.batches[0].id]);
+});
+
+it('waives the latest failed check once and posts the original result and reason on the coordination task',async()=>{
+    const f=await fixture();
+    await f.batch.register(work('one'));
+    f.verify.mockRejectedValueOnce(Object.assign(new Error(),{code:'BATCH_VERIFICATION_SANDBOX_UNAVAILABLE'}));
+    await f.batch.scan();
+    const previous=await f.batch.capabilities.batchVerification('board');
+    const request={operationId:'waive-1',batchId:previous.batches[0].id,entryId:previous.entries[0].id,reason:'Fixture is unavailable'};
+    const waive=f.batch.capabilities.waiveBatchVerification;
+    await expect(waive('board',{...request,reason:' '})).rejects.toMatchObject({code:'BATCH_VERIFICATION_WAIVER_REASON_REQUIRED'});
+    await waive('board',request);
+    await waive('board',request);
+    await expect(waive('board',{...request,reason:'Different reason'})).rejects.toMatchObject({code:'IDEMPOTENCY_CONFLICT'});
+    await f.batch.scan();
+
+    const page=await f.batch.capabilities.batchVerification('board');
+    expect(page.entries).toEqual([]);
+    expect(page.batches[0].items[0]).toMatchObject({outcome:'manual',code:'BATCH_VERIFICATION_SANDBOX_UNAVAILABLE',
+        waiver:{reason:request.reason,actor:{kind:'human',id:'owner'}}});
+    expect((await f.batch.projectRecords('board',records('one'))).items[0].progress)
+        .toMatchObject({state:'completed',sourceDelivered:true,runtimeVerified:false,verification:[{state:'waived'}]});
+    expect(await f.batch.projectManagementTask('board','task-one',{phase:'completed',actions:[]}))
+        .toMatchObject({phase:'completed',verification:[{state:'waived',waiver:{reason:request.reason}}]});
+    const notes=f.execute.mock.calls.map(([,call])=>call.command).filter(command=>command.type==='message');
+    expect(notes.filter(note=>note.message.includes(request.reason))).toEqual([
+        expect.objectContaining({itemId:'task-one',message:expect.stringContaining(candidate.version)}),
+    ]);
 });
 
 it('rechecks a waiting entry immediately on a new deployment without repeating that wake',async()=>{
