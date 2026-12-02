@@ -22,7 +22,14 @@ export default defineConfig({
                 .replace('src/styles/index.css', './src/style.css')
                 .replace(/\s*<link rel="(?:manifest|apple-touch-icon)"[^>]+>/g, '');
         } },
-    }, firstPaintStyles(), preloadShell('/client/hosted-application.ts'), httpBuildGraph()],
+    }, firstPaintStyles(), preloadShell({
+        defaultSlug: 'start',
+        fallback: ['/client/hosted-application.ts'],
+        routes: {
+            start: ['/client/direct-page.ts', '/navigation/http-start-page.ts', '/web-app/src/config/modules.ts'],
+            emails: ['/client/direct-page.ts', '/mail/http-page.ts'],
+        },
+    }), httpBuildGraph()],
     resolve: {
         alias: workspaceAliases(__dirname),
         dedupe: ['@codemirror/state', '@codemirror/view'],

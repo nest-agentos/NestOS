@@ -8,8 +8,8 @@ import { openLocalFSBackend, type LocalFSBackend } from '@nestos/vfsdriver-local
 import { createApplicationApi } from '@nestos/node-host/http';
 import { createCertificates } from '@nestos/node-host/http';
 import { NodeSqliteSidecarDb } from '@nestos/node-host/storage';
-import { HttpViewClient, SnapshotCache, ViewExpiredError } from '@nestos/app-transport/http';
-import {PreparedHttpBootstrap} from '@nestos/app-transport/http/startup';
+import { HttpViewClient, SnapshotCache, ViewExpiredError, createNestosAppBusClient, overlayAppBusKanban } from '@nestos/app-transport/http';
+import {PreparedHttpBootstrap, readPageStartup} from '@nestos/app-transport/http/startup';
 import { authenticatedFetch, close, secureServers } from './tls-fixture';
 import {ArtifactCommand, FlowLibraryCommand, InputAssetCommand, type ExecutionArtifactPage, type ExecutionArtifactChunk} from '@nestos/app-contracts';
 import {FlowCommand, validFlowImages, type FlowDraft, type FlowRevision, type DurableFlowSnapshot} from '@nestos/llm-flow/contracts';
@@ -32,19 +32,17 @@ beforeEach(async () => {
 afterEach(async () => { await Promise.all(clients.splice(0).map(client => client.close())); await api.close(); auth.close(); await close(server.server); await backend.close(); await rm(directory, { recursive: true, force: true }); });
 async function client(id: string) { const peer = new HttpViewClient(id, server.origin + '/api/application', auth.fetcher); clients.push(peer); return peer.start(); }
 
-it('adopts an authenticated bootstrap prepared before RPC and SSE without repeating the startup read', async () => {
+it('adopts an authenticated bootstrap prepared before RPC and SSE without repeating the binding', async () => {
     const posts: string[] = [], url = server.origin + '/api/application';
     const fetcher: typeof fetch = async (input, init) => {
         if (init?.method === 'POST') posts.push(JSON.parse(String(init.body)).kind);
         return auth.fetcher(input, init);
     };
-    const prepared = new PreparedHttpBootstrap({clientId:'early-authenticated', url, fetcher,
-        initialRead:{documents:['theme'],eventBaseline:true}});
+    const prepared = new PreparedHttpBootstrap({clientId:'early-authenticated', url, fetcher});
     await prepared.packet; expect(posts).toEqual(['bootstrap']);
     const http = new HttpViewClient('early-authenticated', url, fetcher); clients.push(http);
     const root = await http.start({prepared});
-    expect(root.initialRead?.documents).toHaveProperty('value');
-    expect(root.initialRead?.eventBaseline?.value?.sequence).toEqual(expect.any(Number));
+    expect(root.backend).toBeDefined();
     expect(posts).toEqual(['bootstrap']);
 });
 
@@ -297,7 +295,7 @@ it('repairs a missing cached DTO by reading the prepared handshake without reope
 it('rejects incompatible protocols, forged capabilities and cross-origin commands', async () => {
     const post = (body: object, headers: object = {}) => auth.fetcher(server.origin + '/api/application', { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body) });
     expect((await post({ kind: 'bootstrap', clientId: 'bad', version: 999 })).status).toBe(400);
-    expect((await post({ kind: 'bootstrap', clientId: 'old', version: 2 })).status).toBe(400);
+    expect((await post({ kind: 'bootstrap', clientId: 'old', version: RPC_VERSION - 1 })).status).toBe(400);
     expect((await post({ kind: 'bootstrap', clientId: 'bad', version: RPC_VERSION }, { Origin: 'https://evil.example' })).status).toBe(403);
     const result = await post({ kind: 'call', clientId: 'bad', version: RPC_VERSION, call: { target: 'server:99999', method: 'execute', args: [] } });
     expect(await result.json()).toHaveProperty('error.code', 'ECAPABILITY');
@@ -722,20 +720,18 @@ it('preserves navigation trace through authenticated RPC audit and business fail
     await vi.waitFor(()=>expect(server.events.find(value=>value.event==='request.complete'&&value.requestId===failure.requestId)).toMatchObject({traceId:failure.traceId}));
     expect(JSON.stringify(auditEvents)).not.toContain('not.a.registered.command');
 });
-it('returns declared startup reads in the authenticated bootstrap without follow-up queries and isolates a failed section',async()=>{
- const posts:string[]=[];
+it('returns declared REST startup reads in one request and isolates a failed section',async()=>{
+ const calls:string[]=[];
  const fetcher:typeof fetch=async(input,init)=>{
-  if(init?.method==='POST')posts.push(JSON.parse(String(init.body)).kind);
-  return auth.fetcher(input,init);
+  calls.push(new URL(String(input), server.origin).pathname);
+  return auth.fetcher(new URL(String(input), server.origin), init);
  };
- const http=new HttpViewClient('startup-read',server.origin+'/api/application',fetcher);clients.push(http);
  const request={documents:['theme'],eventBaseline:true,decision:{boardId:'missing-startup-board',query:{sections:['page'] as Array<'page'>}}};
- const root=await http.start({initialRead:request});
- expect(posts).toEqual(['bootstrap']);expect(root.initialRead?.request).toEqual(request);
- expect(root.initialRead?.documents).toHaveProperty('value');expect(root.initialRead?.eventBaseline?.value?.sequence).toEqual(expect.any(Number));
- expect(root.initialRead?.decision?.code).toEqual(expect.any(String));expect(root.initialRead?.decision?.value).toBeUndefined();
- const next=await root.backend.readStartup!({documents:['theme']});expect(next.documents).toHaveProperty('value');expect(next.eventBaseline).toBeUndefined();
- expect(posts).toEqual(['bootstrap','queries']);
+ const bus=createNestosAppBusClient({baseUrl:server.origin,fetcher});
+ const page=await readPageStartup(bus,'kanban',request,new AbortController().signal).finally(() => bus.close());
+ expect(calls).toEqual(['/api/v1/bus/pages/kanban']);expect(page.request).toEqual(request);
+ expect(page.documents).toHaveProperty('value');expect(page.eventBaseline?.value?.sequence).toEqual(expect.any(Number));
+ expect(page.decision?.code).toEqual(expect.any(String));expect(page.decision?.value).toBeUndefined();
 });
 
 it('opens the selected task with its child progress through the authenticated startup response',async()=>{
@@ -744,23 +740,31 @@ it('opens the selected task with its child progress through the authenticated st
  await service.create({id:'other-view',title:'Other view',scope:{kind:'system'},members:[{kind:'human',id:'admin',responsibility:'Manage',roles:['coordinator']}]});
  await service.execute(board.id,{operationId:'seed-manager',expectedRevision:board.revision,command:{type:'create-item',item:{id:'manager',taskType:'coordination',title:'Manage',responsibility:'Coordinate',acceptance:'Verify'}}});
  const posts:string[]=[];
- const streams:string[]=[],identities:(string|null)[]=[];
+ const streams:string[]=[],reads:string[]=[],identities:(string|null)[]=[];
  const fetcher:typeof fetch=async(input,init)=>{
-    if(String(input).includes('/api/application/events'))streams.push(String(input));
+    const path=new URL(String(input),server.origin).pathname;
+    if(path==='/api/application/events')streams.push(path);
+    if(init?.method==='GET'&&path.startsWith('/api/v1/bus/'))reads.push(path);
     const response=await auth.fetcher(input,init);
     if(init?.method==='POST'){posts.push(JSON.parse(String(init.body)).kind);identities.push(response.headers.get('X-NestOS-Authenticated-User'));}
     return response;
  };
  const peer=new HttpViewClient('task-snapshot',server.origin+'/api/application',fetcher);clients.push(peer);
- const task={boardId:board.id,itemId:'manager',includeSidebar:false},opened=await peer.start({initialRead:{task,eventBaseline:true},deferEvents:true});
- const snapshot=opened.initialRead?.task?.value;
- expect(snapshot).toMatchObject({detail:{item:{id:'manager'}},actor:{id:'admin'},children:{value:{total:0}}});
- expect(snapshot?.sidebarIncluded).toBe(false);expect(snapshot?.boards.map(row=>row.id)).toEqual([board.id]);
- expect(opened.initialRead?.eventBaseline?.value?.sequence).toBeTypeOf('number');
- expect(opened.initialRead?.unreadNotifications?.value).toBeTypeOf('number');
- expect(posts).toEqual(['bootstrap']);expect(identities).toEqual(['admin']);expect(streams).toEqual([]);
- expect(await opened.services.kanban?.taskSnapshot?.(board.id,'manager')).toMatchObject({detail:{item:{id:'manager'}},sidebarIncluded:true,boards:expect.arrayContaining([expect.objectContaining({id:'other-view'})])});
- expect(posts).toEqual(['bootstrap','queries']);
+ const task={boardId:board.id,itemId:'manager',includeSidebar:false};
+ const bus=createNestosAppBusClient({baseUrl:server.origin,fetcher});
+ try {
+    const [opened,initial]=await Promise.all([peer.start({deferEvents:true}),readPageStartup(bus,'kanban',{task,eventBaseline:true},new AbortController().signal)]);
+    expect(initial.task?.value).toMatchObject({detail:{item:{id:'manager'}},actor:{id:'admin'},children:{value:{total:0}},sidebarIncluded:false,boards:[{id:board.id}]});
+    expect(initial.eventBaseline?.value?.sequence).toBeTypeOf('number');
+    expect(initial.unreadNotifications?.value).toBeTypeOf('number');
+    expect(streams).toEqual([]);
+    const kanban=opened.services.kanban!;
+    expect(kanban.taskSnapshot).toBeUndefined();
+    const restored=await overlayAppBusKanban(kanban,bus).taskSnapshot!(board.id,'manager');
+    expect(restored).toMatchObject({detail:{item:{id:'manager'}},sidebarIncluded:true,boards:expect.arrayContaining([expect.objectContaining({id:'other-view'})])});
+    expect(reads).toEqual(['/api/v1/bus/pages/kanban','/api/v1/bus/kanban/task-view/tasks/manager']);
+    expect(posts).toEqual(['bootstrap']);expect(identities).toEqual(['admin']);
+ } finally {await bus.close();}
  await Promise.all([peer.startDeferredEvents(),peer.startDeferredEvents()]);expect(streams).toHaveLength(1);
 });
 

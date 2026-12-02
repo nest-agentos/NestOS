@@ -5,6 +5,9 @@ export interface StartupReadRequest {
     eventBaseline?: boolean;
     task?: {boardId:string;itemId:string}&KanbanTaskSnapshotOptions;
     decision?: {boardId:string;query:KanbanDecisionQuery};
+    inbox?: true;
+    inboxPreview?: true;
+    inboxThreadId?: string;
 }
 export type StartupReadSection<T>={value:T;code?:never}|{value?:never;code:string};
 /** A single-use route response, not a cross-request cache or a command receipt. */
@@ -15,4 +18,6 @@ export interface StartupReadResult {
     unreadNotifications?:StartupReadSection<number>;
     task?:StartupReadSection<KanbanTaskSnapshot>;
     decision?:StartupReadSection<KanbanDecisionSnapshot>;
+    inbox?:StartupReadSection<import('@nestos/mail/contracts').MailPage>;
+    inboxThread?:StartupReadSection<import('@nestos/mail/contracts').MailThreadPage>;
 }

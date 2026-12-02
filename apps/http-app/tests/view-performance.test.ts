@@ -1,7 +1,8 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { RpcPeer } from '@nestos/app-transport/application';
 import { installViewProjections } from '@nestos/app-transport/application';
-import { QueryBatcher } from '@nestos/app-transport/http';
+import { APPBUS_KANBAN_DECISION_QUERY, createNestosAppBusClient, overlayAppBusKanban, QueryBatcher } from '@nestos/app-transport/http';
+import type { KanbanDecisionQuery } from '@nestos/kanban/contracts';
 import { ViewNotifications } from '@nestos/node-host/http';
 import type { ServerResponse } from 'node:http';
 import type { Call, Reply, WireValue } from '@nestos/app-transport/rpc';
@@ -417,18 +418,33 @@ it('waits for the opening reply when SSE patches for a new view arrive first', a
     await vi.waitFor(() => expect(received).toHaveBeenCalledWith(events[0])); stop();
 });
 
-it('transports one scoped decision query while another independent query is still pending', async () => {
-    let finish!:()=>void; const slow = new Promise<void>(resolve=>{finish=resolve;});
-    const service={overview:vi.fn(),related:vi.fn(),scan:vi.fn(),execute:vi.fn(),
-        decisionSnapshot:vi.fn(async(_board:string,query:any)=>{if(query.cursor==='slow')await slow;return {page:{revision:1,total:0,items:[],decisionRows:[]},observedAt:1};})};
-    const {root,calls,client}=await pair(service);
-    const first=root.decisionSnapshot('b',{sections:['page'],cursor:'slow'});
+it('transports one scoped AppBus decision query while another independent query is still pending', async () => {
+    let finish!: () => void;
+    const slow = new Promise<void>(resolve => {finish = resolve;});
+    const decisionSnapshot = vi.fn(async (_board: string, query: KanbanDecisionQuery) => {
+        if (query.cursor === 'slow') await slow;
+        return {page: query.sections?.includes('page') ? {revision: 1, total: 0, items: [], decisionRows: []} : undefined, observedAt: 1};
+    });
+    const service = {overview: vi.fn(), related: vi.fn(), scan: vi.fn(), execute: vi.fn(), decisionSnapshot};
+    const {root, calls} = await pair(service);
+    expect(root.decisionSnapshot).toBeUndefined();
+    const fetcher = vi.fn<typeof fetch>(async (input, init) => {
+        expect(new URL(String(input)).pathname).toBe(APPBUS_KANBAN_DECISION_QUERY);
+        expect(init?.method).toBe('POST');
+        expect(new Headers(init?.headers).get('Idempotency-Key')).toBeNull();
+        const {boardId, query} = JSON.parse(String(init?.body));
+        return Response.json(await decisionSnapshot(boardId, query));
+    });
+    const bus = createNestosAppBusClient({baseUrl: 'https://nestos.test', fetcher});
+    const kanban = overlayAppBusKanban(root, bus);
+    const first = kanban.decisionSnapshot!('b', {sections: ['page'], cursor: 'slow'});
     try {
-        await vi.waitFor(()=>expect(service.decisionSnapshot).toHaveBeenCalledOnce());
-        expect((await root.decisionSnapshot('b',{sections:['catalog']})).page.total).toBe(0);
-        expect(calls.filter(call=>call.method==='decisionSnapshot')).toHaveLength(2);
-        expect(client.remoteQuery(calls.find(call=>call.method==='decisionSnapshot')!)).toBe(true);expect(service.execute).not.toHaveBeenCalled();
-    } finally {finish();await first;}
+        await vi.waitFor(() => expect(decisionSnapshot).toHaveBeenCalledOnce());
+        expect((await kanban.decisionSnapshot!('b', {sections: ['catalog']})).page).toBeUndefined();
+        expect(fetcher).toHaveBeenCalledTimes(2);
+        expect(calls).toHaveLength(0);
+        expect(service.execute).not.toHaveBeenCalled();
+    } finally {finish(); await first; await bus.close();}
 });
 
 it('retires obsolete selector arguments without poisoning mutation receipts or rereading unchanged selectors', async () => {

@@ -1,6 +1,6 @@
 import {SseParser, computeEqualJitterDelayMs, type SseFrame} from '@nestos/appbus/client';
 import {BusError} from '@nestos/appbus/core';
-import type {ApplicationViewEvent, OpenViewRequest, StartupReadRequest} from '@nestos/app-contracts/services';
+import type {ApplicationViewEvent, OpenViewRequest} from '@nestos/app-contracts/services';
 import {SnapshotCache, type CachedReply} from './snapshot-cache';
 import {ApplicationObservation} from './application-observation';
 import type { HostedApplicationClient } from '@nestos/app-contracts/services';
@@ -19,7 +19,7 @@ type NotificationPacket = Partial<CallbackRequest> & Pick<Reply, 'updates'> & { 
 const maxNotificationCount = 256;
 const maxEventBytes = 2 * 1024 * 1024;
 const snapshotOrderingGraceMs = 1000;
-export interface HttpViewStartOptions {initialRead?:StartupReadRequest; initialView?: OpenViewRequest; snapshots?: SnapshotCache; prepared?: PreparedHttpBootstrap; deferEvents?:boolean;}
+export interface HttpViewStartOptions {initialView?: OpenViewRequest; snapshots?: SnapshotCache; prepared?: PreparedHttpBootstrap; deferEvents?:boolean; eventsOnDemand?: boolean;}
 
 /** HTTP commands are never automatically replayed after an unknown outcome. */
 export class HttpViewClient {
@@ -56,14 +56,20 @@ export class HttpViewClient {
     private readonly ready = new Promise<void>(resolve => { this.initialized = resolve; });
     private readonly queries: QueryBatcher;
     private readonly bindings: QueryBatcher;
+    private eventsOnDemand = false;
     constructor(private readonly clientId: string, private readonly url = '/api/application', private readonly fetcher = globalThis.fetch.bind(globalThis), private readonly onDisconnected?: (error: unknown) => void,
         private readonly onUpdateError?: (error: unknown) => void, private readonly onReconnected?: () => void, private readonly onDiagnostic?: (error: unknown) => void,
         private readonly canReconnect: () => boolean = () => true) {
         this.queries = this.batcher('queries'); this.bindings = this.batcher('bindings');
-        this.peer = new RpcPeer('client', call => this.peer.remoteQuery(call) ? this.queries.query(call)
-            : this.peer.remoteBinding(call) ? this.bindings.query(call) : this.post({ kind: 'call', call }),
+        this.peer = new RpcPeer('client', call => this.sendCall(call),
             error => this.reportPeer(error), installViewProjections);
         installFileTransport(this.peer, this.url, this.clientId, this.abort.signal, (input, init) => this.request(input, init));
+    }
+    private sendCall(call: Call): Promise<Reply> {
+        if (this.eventsOnDemand && !this.deferredEventStart && this.peer.needsCallbackTransport(call))
+            return this.startDeferredEvents().then(() => this.sendCall(call));
+        return this.peer.remoteQuery(call) ? this.queries.query(call)
+            : this.peer.remoteBinding(call) ? this.bindings.query(call) : this.post({kind: 'call', call});
     }
     private reportPeer(error: unknown): void {
         if (this.expired && error === this.expired) return;
@@ -90,11 +96,12 @@ export class HttpViewClient {
         }), async updates => { this.peer.applyUpdates(updates); await this.peer.waitUpdates(updates); });
     }
     async start(options: HttpViewStartOptions = {}): Promise<HostedApplicationClient> {
+        this.eventsOnDemand = options.eventsOnDemand === true;
         const snapshots = options.prepared?.snapshots ?? options.snapshots ?? new SnapshotCache();
         const prepared = options.prepared?.claim(this.clientId, this.url, this.abort.signal);
         if (!options.prepared) await snapshots.load();
         const stream = options.deferEvents?undefined:this.startEventStream(); void stream?.catch(() => {});
-        const packet = await (prepared ?? this.post({kind: 'bootstrap', initialView: options.initialView, initialRead: options.initialRead, knownSnapshots: snapshots.known()}));
+        const packet = await (prepared ?? this.post({kind: 'bootstrap', initialView: options.initialView, knownSnapshots: snapshots.known()}));
         const reply = await this.expandBootstrap(packet, snapshots);
         if (reply.error) throw new Error(reply.error.message);
         this.peer.applyUpdates(reply.updates);
@@ -412,13 +419,26 @@ export class HttpViewClient {
         if (this.abort.signal.aborted) return;
         if (packet.updatesRead !== undefined) packet = await this.readNotification(packet.updatesRead);
         if (this.abort.signal.aborted) return;
-        this.peer.applyUpdates(packet.updates);
+        await this.applyNotificationUpdates(packet.updates);
         await this.waitNotificationUpdates(packet.updates);
         for (const event of packet.viewEvents ?? []) this.applicationObservation.receive(event);
         for (const call of packet.calls ?? (packet.call ? [packet.call] : [])) {
             const reply = await this.peer.handle(call);
             if (packet.id) await this.post({ kind: 'reply', id: packet.id, reply });
             else if (reply.error) throw Object.assign(new Error(reply.error.message), reply.error);
+        }
+    }
+    private async applyNotificationUpdates(updates: WireValue[] | undefined): Promise<void> {
+        try {this.peer.applyUpdates(updates);}
+        catch (error) {
+            if ((error as {remoteCode?: string})?.remoteCode !== 'RPC_CAPABILITY_REFERENCE_UNKNOWN') throw error;
+            const targets = this.peer.missingUpdateIds(updates);
+            if (!targets.length || targets.length > 64) throw error;
+            this.abort.signal.throwIfAborted();
+            // A concurrent HTTP reply may have published a child the stream references first.
+            await this.syncSnapshots(targets, updates, 'RPC_CAPABILITY_REFERENCE_UNKNOWN');
+            this.abort.signal.throwIfAborted();
+            this.peer.applyUpdates(updates);
         }
     }
     private async waitNotificationUpdates(updates: WireValue[] | undefined): Promise<void> {
@@ -430,9 +450,9 @@ export class HttpViewClient {
             if (targets.length) await this.syncSnapshots(targets, updates);
         }
     }
-    private async syncSnapshots(targets: string[], updates: WireValue[] | undefined): Promise<void> {
+    private async syncSnapshots(targets: string[], updates: WireValue[] | undefined, reason = 'RPC_VIEW_UPDATE_MISSING'): Promise<void> {
         const started = Date.now();
-        const context = {operation:'view.update', stage:'snapshot.sync', clientId:this.clientId, lastEventId:this.lastEventId, targetCount:targets.length};
+        const context = {operation:'view.update', stage:'snapshot.sync', clientId:this.clientId, lastEventId:this.lastEventId, targetCount:targets.length, reason};
         for (let attempt = 0; ; attempt++) {
             try {
                 const reply = await this.post({kind:'updates-sync', targets});

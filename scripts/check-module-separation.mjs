@@ -100,6 +100,7 @@ export function moduleRole(path, root = repository) {
     const installed = /(?:^|\/)node_modules\/@nestos\/([^/]+)\/dist\/(.*)$/.exec(file);
     if (installed) {
         if (['kanban', 'mail'].includes(installed[1]) && /(?:^|\/)chunk-[\w-]+\.(?:cjs|js)$/.test(installed[2])) return splitLibraryChunkRole(path, root, installed[1]);
+        if (installed[1] === 'mail' && /^reader-[\w-]+\.(?:cjs|js)$/.test(installed[2])) return splitLibraryChunkRole(path, root, installed[1]);
         const tail = installed[2].replace(/^(processing|policy|validation|contracts)-[\w-]+\./, '$1.').replace(/\.(?:cjs|js)$/, '.ts');
         return moduleRole(resolve(root, 'libraries', installed[1], 'src', tail), root);
     }

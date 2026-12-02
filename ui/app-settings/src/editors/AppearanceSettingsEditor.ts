@@ -9,8 +9,14 @@ const THEME_PATH = '/ui/theme.json';
 const THEME_CHANGE_EVENT = 'app:theme-change';
 
 export class AppearanceSettingsEditor extends BaseSettingsEditor<SettingsService> {
+    protected override supportsFormRecovery = true;
+
     constructor(container: HTMLElement, service: SettingsService, options: EditorOptions,
         private readonly saveLanguage?: (locale: Locale) => Promise<void>) {super(container, service, options);}
+
+    protected override afterRestoreRecovery(): void {
+        this.container.querySelector('#appearance-language')?.dispatchEvent(new Event('change'));
+    }
 
     async render() {
         const current = await this.loadMode();

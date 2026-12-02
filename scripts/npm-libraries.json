@@ -142,5 +142,11 @@
     "name": "@nestos/usermanagement-ui",
     "version": "0.1.1",
     "workspace": true
+  },
+  {
+    "directory": "appbus",
+    "name": "@nestos/appbus",
+    "version": "0.1.0",
+    "workspace": true
   }
 ]

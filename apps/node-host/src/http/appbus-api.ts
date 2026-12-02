@@ -5,21 +5,37 @@ import {
   InMemoryEventHub,
   InMemoryOperationStore,
   type AuthContext,
+  type OperationStore,
   type SseWritableSink,
 } from '@nestos/appbus/server';
 import { BusError } from '@nestos/appbus/core';
 import type { ApplicationRuntime } from '@nestos/app-core';
-import { bindApplicationBackend, bindLocalApplicationServices } from '@nestos/app-core/host';
-import { APPLICATION_WORKSPACES } from '@nestos/app-contracts';
+import { bindApplicationBackend, bindLocalApplicationServices, ViewScope } from '@nestos/app-core/host';
+import { APPLICATION_WORKSPACES, projectRelativePath, resolveBrowserTarget } from '@nestos/app-contracts';
 import type { ApplicationBackend } from '@nestos/app-contracts/services';
-import { APPBUS_API_PREFIX, NESTOS_APPBUS_CONTRACT, parentOfPath, type ResourceChangePayload } from '@nestos/app-transport/http';
+import { APPBUS_API_PREFIX, APPBUS_FILE_RESOURCE, NESTOS_APPBUS_CONTRACT, parentOfPath, type ResourceChangePayload } from '@nestos/app-transport/http';
 import { MAX_BODY_BYTES } from '@nestos/app-transport/rpc';
 import type { AuditPort } from '../logging/audit-log';
 import { compressedJson, readBytes } from './http-response';
 import { responseOpen, startViewHeartbeat } from './view-heartbeat';
+import {registerWorkbenchBus, workbenchBusRoute} from './appbus-workbench';
+import {mailBusRoute, registerMailBus, type AppBusMailClient} from './appbus-mail';
 
 const ALLOWED_VFS_ROOTS = ['/etc', '/home/admin', ...APPLICATION_WORKSPACES.map((n) => `/home/admin/${n}`)];
-const PROJECT_FILE_ROUTE = /^\/folder:([^/]+)\/@files(?:\/(.*))?$/;
+const PROJECT_FILE_ROUTE = /^\/folder:[^/]+(?:\/folder:[^/]+)*\/@files(?:\/|$)/;
+
+function projectFileTarget(path: string) {
+  if (!PROJECT_FILE_ROUTE.test(path)) return undefined;
+  try {
+    const target = resolveBrowserTarget(path);
+    if (target.kind !== 'project-files') throw new Error();
+    const segments = target.folder.split('/').slice(1);
+    if (segments.some(segment => segment === '.' || segment === '..' || /[\\\0]/.test(segment))) throw new Error();
+    return { folder: target.folder, path: projectRelativePath(target.path) };
+  } catch {
+    throw new BusError({ code: 'INVALID_ARGUMENT', message: 'Invalid project file path' });
+  }
+}
 
 export function isAppBusRoute(pathname: string): boolean {
   return (
@@ -32,7 +48,7 @@ export function isAppBusRoute(pathname: string): boolean {
 function normalizeSafePath(raw: string): string {
   const normalized = raw.startsWith('/') ? raw : `/${raw}`;
   const segments = normalized.split('/');
-  if (segments.some((seg) => seg === '..' || seg === '\0' || seg.includes('\\'))) {
+  if (segments.some((seg) => seg === '..' || seg.includes('\0') || seg.includes('\\'))) {
     throw new BusError({ code: 'FORBIDDEN', message: 'Invalid file path traversal' });
   }
   return normalized;
@@ -42,32 +58,69 @@ function isAllowedVfsPath(p: string): boolean {
   return ALLOWED_VFS_ROOTS.some((root) => p === root || p.startsWith(`${root}/`));
 }
 
+function decodeFileText(bytes: ArrayBuffer): string {
+  if (bytes.byteLength > MAX_BODY_BYTES)
+    throw new BusError({ code: 'INVALID_ARGUMENT', httpStatus: 413, message: 'File is too large for text read' });
+  try {
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    if (!text.includes('\0')) return text;
+  } catch { /* Binary content is served by the file preview. */ }
+  throw new BusError({ code: 'INVALID_ARGUMENT', httpStatus: 415, message: 'File is not UTF-8 text' });
+}
+
+function fileFailure(error: unknown, requestId: string): BusError {
+  if (error instanceof BusError) return new BusError({...error, message: error.message, requestId});
+  const failure = (error ?? {}) as {code?: string; outcome?: string};
+  const fsCode = failure.code && /^[A-Z][A-Z0-9_]{0,63}$/.test(failure.code) ? failure.code : undefined;
+  const code = fsCode === 'ENOENT' ? 'NOT_FOUND' : fsCode === 'ECONFLICT' || fsCode === 'EBUSY' ? 'CONFLICT'
+    : fsCode === 'EACCES' || fsCode === 'EROFS' ? 'FORBIDDEN'
+    : fsCode === 'ECAPABILITY' || fsCode === 'EINVAL' ? 'INVALID_ARGUMENT' : 'INTERNAL_ERROR';
+  return new BusError({code, requestId, message: fsCode ? `File operation failed (${fsCode})` : 'File operation failed',
+    outcome: failure.outcome === 'unknown' || failure.outcome === 'partial' ? 'unknown' : 'failed',
+    details: fsCode ? {fsCode} : undefined});
+}
+
 /**
  * Stateless mTLS-protected AppBus server adapter for NestOS.
  * Reuses ApplicationRuntime services directly without creating a second View or preloading snapshots.
  */
 export class AppBusApi {
-  private readonly operationStore = new InMemoryOperationStore({ durable: false });
   private readonly eventHub = new InMemoryEventHub({ maxJournalSize: 2048 });
   private readonly router: AppBusServerRouter<typeof NESTOS_APPBUS_CONTRACT>;
   private readonly activeStreams = new Set<EventStreamSession>();
+  private stopApplicationEvents?: () => void;
+  private applicationHint?: ReturnType<typeof setImmediate>;
   private backendPromise?: Promise<ApplicationBackend>;
+  private readonly backendScope = new ViewScope();
+  private mailPromise?: Promise<AppBusMailClient>;
 
   constructor(
     private readonly runtime: Promise<ApplicationRuntime>,
     private readonly audit?: AuditPort,
     private readonly configurationReadonly = false,
     private readonly userId = 'admin',
+    operationStore: OperationStore = new InMemoryOperationStore({durable: false}),
   ) {
     this.router = new AppBusServerRouter({
       contract: NESTOS_APPBUS_CONTRACT,
       apiPrefix: APPBUS_API_PREFIX,
-      operationStore: this.operationStore,
+      operationStore,
       eventSource: this.eventHub,
       maxBodyBytes: MAX_BODY_BYTES,
       maxConcurrentRequestsPerUser: 64,
     });
     this.registerHandlers();
+    const mail = () => this.mailPromise ??= this.getBackend().then(backend => backend.mailView())
+      .catch(error => {this.mailPromise = undefined; throw error;});
+    registerWorkbenchBus(this.router, runtime, () => this.getBackend(), mail);
+    registerMailBus(this.router, mail, operationId => this.publishMailRead(operationId));
+  }
+
+  private publishMailRead(operationId: string): void {
+    const started = performance.now();
+    void this.runtime.then(runtime => runtime.events.journal.append('mail-read:' + operationId, {type: 'mail.read.changed'}))
+      .catch(() => this.audit?.write({event: 'appbus.mail', operation: 'mail.markRead', stage: 'notification',
+        result: 'failure', code: 'MAIL_NOTIFICATION_FAILED', durationMs: performance.now() - started}));
   }
 
   private getBackend(): Promise<ApplicationBackend> {
@@ -75,7 +128,7 @@ export class AppBusApi {
       bindApplicationBackend(bindLocalApplicationServices(rt), {
         preload: false,
         configurationReadonly: this.configurationReadonly,
-      }),
+      }, this.backendScope),
     );
     return this.backendPromise;
   }
@@ -90,20 +143,22 @@ export class AppBusApi {
     const safePath = normalizeSafePath(rawPath);
     const rt = await this.runtime;
 
-    const projectMatch = safePath.match(PROJECT_FILE_ROUTE);
-    if (projectMatch) {
-      const projectId = decodeURIComponent(projectMatch[1]);
-      const relPath = projectMatch[2] ? `/${projectMatch[2]}` : '/';
-      const owner = await rt.projects.openFiles(projectId);
+    const project = projectFileTarget(safePath);
+    if (project) {
+      const owner = await rt.projects.openFiles(project.folder);
       try {
-        return await fn(owner.fs.driver, relPath, safePath);
+        return await fn(owner.fs.driver, project.path, safePath);
       } finally {
-        await owner.dispose();
+        const started = performance.now();
+        await owner.dispose().catch(() => {
+          this.audit?.write({event: 'appbus.file', operation: 'project.file', stage: 'release', result: 'failure',
+            code: 'FILE_VIEW_RELEASE_FAILED', durationMs: performance.now() - started});
+        });
       }
     }
 
     if (!isAllowedVfsPath(safePath)) {
-      throw new BusError({ code: 'FORBIDDEN', message: `Access denied to path: ${safePath}` });
+      throw new BusError({ code: 'FORBIDDEN', message: 'Access denied to file path' });
     }
     const fs = await rt.vfs.openFileSystem('/');
     return await fn(fs.driver, safePath, safePath);
@@ -119,16 +174,19 @@ export class AppBusApi {
     return this.withPathDriver(rawPath, async (driver, relPath, safePath) => {
       const node = await driver.getNode(relPath);
       if (!node || node.type !== 'file') {
-        throw new BusError({ code: 'NOT_FOUND', message: `File not found: ${safePath}` });
+        throw new BusError({ code: 'NOT_FOUND', message: 'File not found' });
+      }
+      if (node.size !== undefined && node.size > MAX_BODY_BYTES) {
+        throw new BusError({ code: 'INVALID_ARGUMENT', httpStatus: 413, message: 'File is too large for text read' });
       }
       let revision: string | undefined;
-      const content = await driver.readContent(relPath, {
-        encoding: 'utf-8',
+      const bytes = await driver.readContent(relPath, {
+        encoding: 'binary',
         onRevision: (rev: string | undefined) => {
           revision = rev;
         },
       });
-      const text = typeof content === 'string' ? content : new TextDecoder().decode(content as ArrayBuffer);
+      const text = decodeFileText(bytes);
       return {
         path: safePath,
         content: text,
@@ -136,6 +194,35 @@ export class AppBusApi {
         size: Buffer.byteLength(text, 'utf8'),
         mtime: node.modifiedAt,
       };
+    });
+  }
+
+  private async fileOperation<T>(operation: 'files.read' | 'files.write', requestId: string,
+    run: () => Promise<T>, operationId?: string): Promise<T> {
+    const started = performance.now();
+    const context = {event: 'appbus.file', operation, stage: 'vfs', requestId,
+      operationId: operationId && /^[a-zA-Z0-9_-]{1,128}$/.test(operationId) ? operationId : undefined};
+    let failure: BusError | undefined;
+    try { return await run(); }
+    catch (error) { failure = fileFailure(error, requestId); throw failure; }
+    finally {
+      this.audit?.write({...context, result: failure?.outcome ?? 'success',
+        code: failure ? String(failure.details?.fsCode ?? failure.code) : undefined, durationMs: performance.now() - started});
+    }
+  }
+
+  private async writeProjectFile({path, content, ifRevision}: {path: string; content: string; ifRevision?: string}) {
+    const project = projectFileTarget(normalizeSafePath(path));
+    if (!project) throw new BusError({code: 'FORBIDDEN', message: 'File writes require a project workspace'});
+    return this.withPathDriver(path, async (driver, relativePath, safePath) => {
+      const node = await driver.getNode(relativePath);
+      if (node?.type !== 'file') throw new BusError({code: 'NOT_FOUND', message: 'File not found'});
+      let revision: string | undefined;
+      await driver.writeContent(relativePath, content, {ifRevision, onRevision: value => {revision = value;}});
+      this.notifyResourceChanged(project.folder, {
+        action: 'updated', resourceId: safePath, parentPath: parentOfPath(safePath), kind: 'file',
+      });
+      return {revision};
     });
   }
 
@@ -187,13 +274,16 @@ export class AppBusApi {
   }
 
   private registerHandlers(): void {
-    this.router.registerQuery('files.read', async ({ path }) => this.readFileStateless(path));
+    this.router.registerQuery('files.read', ({path}, ctx) =>
+      this.fileOperation('files.read', ctx.requestId, () => this.readFileStateless(path)));
+    this.router.registerCommand('files.write', (input, ctx) =>
+      this.fileOperation('files.write', ctx.requestId, () => this.writeProjectFile(input), ctx.operationId));
     this.router.registerQuery('sidebar.read', async ({ path }) => this.readSidebarStateless(path));
     this.router.registerQuery('workbench.open', async ({ path }) => this.openWorkbenchStateless(path));
     this.router.registerCommand('files.delete', async ({ path }) => {
       return this.withPathDriver(path, async (driver, relPath, safePath) => {
         await driver.delete([relPath]);
-        const scope = safePath.match(PROJECT_FILE_ROUTE)?.[1] ?? 'vfs';
+        const scope = projectFileTarget(safePath)?.folder ?? 'vfs';
         this.notifyResourceChanged(scope, {
           action: 'deleted',
           resourceId: safePath,
@@ -206,10 +296,12 @@ export class AppBusApi {
     this.router.registerCommand('files.rename', async ({ path, nextPath }) => {
       const safeNext = normalizeSafePath(nextPath);
       return this.withPathDriver(path, async (driver, relPath, safePath) => {
-        const nextMatch = safeNext.match(PROJECT_FILE_ROUTE);
-        const targetRel = nextMatch ? (nextMatch[2] ? `/${nextMatch[2]}` : '/') : safeNext;
+        const source = projectFileTarget(safePath), next = projectFileTarget(safeNext);
+        if (source?.folder !== next?.folder || !next && !isAllowedVfsPath(safeNext))
+          throw new BusError({ code: 'FORBIDDEN', message: 'Rename target is outside the source workspace' });
+        const targetRel = next?.path ?? safeNext;
         await driver.move([relPath], targetRel);
-        const scope = safePath.match(PROJECT_FILE_ROUTE)?.[1] ?? 'vfs';
+        const scope = source?.folder ?? 'vfs';
         this.notifyResourceChanged(scope, {
           action: 'renamed',
           resourceId: safePath,
@@ -246,20 +338,11 @@ export class AppBusApi {
       if (!backend.readRoom) throw new BusError({ code: 'UNAVAILABLE', message: 'Rooms service unavailable' });
       return backend.readRoom(req);
     });
-    this.router.registerCommand('rooms.change', async (req) => {
+    this.router.registerCommand('rooms.change', async (req, ctx) => {
+      if (req.operationId !== ctx.operationId) throw new BusError({code: 'INVALID_ARGUMENT', message: 'Room operation ID does not match its receipt'});
       const backend = await this.getBackend();
       if (!backend.changeRoom) throw new BusError({ code: 'UNAVAILABLE', message: 'Rooms service unavailable' });
-      const view = await backend.changeRoom(req);
-      const scopeId = (req as { projectId?: string }).projectId ?? 'default';
-      const roomId = (req as { roomId?: string }).roomId;
-      this.eventHub.publish({
-        type: 'rooms.changed',
-        scope: `project:${scopeId}`,
-        resourceId: roomId,
-        reliability: 'invalidation',
-        payload: { projectId: scopeId, roomId },
-      });
-      return view;
+      return backend.changeRoom(req);
     });
 
     this.router.registerQuery('uiDocuments.read', async ({ names }) => {
@@ -341,23 +424,18 @@ export class AppBusApi {
 
     const url = new URL(request.url ?? '/', 'https://localhost');
     const auth: AuthContext = { userId: this.userId };
+    const fileRead = url.pathname === APPBUS_FILE_RESOURCE && request.method === 'GET';
+    const fileWrite = url.pathname === APPBUS_FILE_RESOURCE && request.method === 'PUT';
 
-    // Single-request stateless REST reads: files, sidebar, and merged workbench-open (sidebar + file in 1 RTT).
+    // Read the sidebar and workbench projections without preparing a View.
     if (
       request.method === 'GET' &&
-      (url.pathname === `${APPBUS_API_PREFIX}/bus/files` ||
-        url.pathname === `${APPBUS_API_PREFIX}/bus/sidebar` ||
+      (url.pathname === `${APPBUS_API_PREFIX}/bus/sidebar` ||
         url.pathname === `${APPBUS_API_PREFIX}/bus/workbench-open`)
     ) {
       try {
         const targetPath = url.searchParams.get('path') ?? '';
-        if (url.pathname === `${APPBUS_API_PREFIX}/bus/files`) {
-          const result = await this.readFileStateless(targetPath);
-          if (result.revision) {
-            response.setHeader('X-File-Revision', encodeURIComponent(result.revision));
-          }
-          await compressedJson(response, 200, result);
-        } else if (url.pathname === `${APPBUS_API_PREFIX}/bus/sidebar`) {
+        if (url.pathname === `${APPBUS_API_PREFIX}/bus/sidebar`) {
           const result = await this.readSidebarStateless(targetPath);
           await compressedJson(response, 200, result);
         } else {
@@ -382,8 +460,17 @@ export class AppBusApi {
       return;
     }
 
+    let workbench: ReturnType<typeof workbenchBusRoute>;
+    try {workbench = workbenchBusRoute(request.method, url) ?? mailBusRoute(request.method, url);}
+    catch {
+      const error = new BusError({code: 'INVALID_ARGUMENT', message: 'Malformed resource URL'});
+      await compressedJson(response, error.httpStatus, error.toWire());
+      return;
+    }
+
     let rawBodyBytes = 0;
-    let body: unknown;
+    if (workbench && request.method === 'GET') response.setHeader('Cache-Control', 'no-store');
+    let body: unknown = fileRead ? {path: url.searchParams.get('path') ?? ''} : workbench?.body;
     if (request.method !== 'GET' && request.method !== 'HEAD') {
       const bytes = await readBytes(request);
       rawBodyBytes = bytes.byteLength;
@@ -402,25 +489,40 @@ export class AppBusApi {
     for (const [k, v] of Object.entries(request.headers)) {
       headers[k.toLowerCase()] = Array.isArray(v) ? v[0] : v;
     }
+    headers['x-request-id'] = String(response.getHeader('X-Request-ID') ?? '') || undefined;
     const query: Record<string, string | undefined> = {};
     for (const [k, v] of url.searchParams.entries()) {
       query[k] = v;
     }
 
+    const started = performance.now();
     const res = await this.router.handle({
-      method: request.method ?? 'GET',
-      path: url.pathname,
+      method: fileRead || fileWrite || workbench ? 'POST' : request.method ?? 'GET',
+      path: fileRead ? `${APPBUS_API_PREFIX}/bus/query/files.read`
+        : fileWrite ? `${APPBUS_API_PREFIX}/bus/command/files.write` : workbench?.path ?? url.pathname,
       query,
       headers,
       body,
       rawBodyBytes,
       auth,
     });
+    if (workbench) {
+      const reply = res.body as {status?: string; error?: {code?: string; outcome?: string}};
+      const operationId = headers['idempotency-key'];
+      this.audit?.write({event: 'appbus.workbench', operation: workbench.path.split('/').at(-1),
+        stage: 'dispatch', result: reply.error?.outcome ?? reply.status ?? (res.status < 400 ? 'success' : 'failure'),
+        code: reply.error?.code, requestId: res.headers['x-request-id'], durationMs: performance.now() - started,
+        operationId: operationId && /^[a-zA-Z0-9_.:-]{1,128}$/.test(operationId) ? operationId : undefined});
+    }
 
     for (const [k, v] of Object.entries(res.headers)) {
       if (k.toLowerCase() !== 'content-type') {
         response.setHeader(k, v);
       }
+    }
+    if (fileRead && res.status === 200) {
+      const revision = (res.body as {revision?: string}).revision;
+      if (revision) response.setHeader('X-File-Revision', encodeURIComponent(revision));
     }
     await compressedJson(response, res.status, res.body);
   }
@@ -431,13 +533,16 @@ export class AppBusApi {
     auth: AuthContext,
     authorize?: () => Promise<boolean>,
   ): Promise<void> {
+    const runtime = await this.runtime;
     if (!responseOpen(response)) return;
+    this.stopApplicationEvents ??= runtime.events.onChange(() => this.scheduleApplicationHint());
 
     response.writeHead(200, {
       'Content-Type': 'text/event-stream',
       'Cache-Control': 'no-store',
       Connection: 'keep-alive',
     });
+    response.flushHeaders();
 
     let active = true;
     const sink: SseWritableSink = {
@@ -460,6 +565,7 @@ export class AppBusApi {
       auth,
       sink,
       after,
+      streamEpoch: url.searchParams.get('epoch') ?? undefined,
       scopes,
       heartbeatIntervalMs: 15_000,
     });
@@ -499,9 +605,22 @@ export class AppBusApi {
       session.close();
     }
     this.activeStreams.clear();
+    this.stopApplicationEvents?.();
+    this.stopApplicationEvents = undefined;
+    clearImmediate(this.applicationHint);
+    this.applicationHint = undefined;
+  }
+
+  private scheduleApplicationHint(): void {
+    this.applicationHint ??= setImmediate(() => {
+      this.applicationHint = undefined;
+      this.eventHub.publish({type: 'application.changed', scope: 'application', reliability: 'invalidation', payload: {}});
+    });
   }
 
   async close(): Promise<void> {
     this.endStreams();
+    await this.backendPromise?.catch(() => {});
+    await this.backendScope.close();
   }
 }

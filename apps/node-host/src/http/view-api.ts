@@ -56,7 +56,7 @@ export class ViewApi {
         if (request.headers['content-type']?.split(';')[0].trim() !== 'application/json') throw new FSError('EINVAL', 'Expected application/json');
         const body = await readApplicationBody(request, response) as ApplicationRequest;
         const identity = this.identity(request, body.clientId);
-        if (body.version !== RPC_VERSION) throw new FSError('ECAPABILITY', 'Unsupported view protocol version');
+        if (body.version !== RPC_VERSION) this.expire(response, 'VIEW_PROTOCOL_MISMATCH', 'Unsupported view protocol version', identity);
         if (body.kind === 'close') { await this.release(identity); json(response, 200, {}); return; }
         const preparing = Date.now();
         const client = await (body.kind === 'bootstrap' ? this.client(identity) : this.requireClient(identity, response)); client.lastSeen = Date.now();
@@ -131,8 +131,8 @@ export class ViewApi {
             client.active--; client.lastSeen = Date.now();
             recordRequestPhase(response, 'rpcMs', Date.now() - started);
             this.audit?.write({...diagnosticContext(),event: 'application.complete', requestId: String(response.getHeader('X-Request-ID') ?? ''),
-                rpcKind: 'bootstrap', rpcBatchSize: Number(!!body.initialView)+Number(!!body.initialRead),
-                rpcOperations: [...(body.initialView?['ApplicationBackend.openView']:[]),...(body.initialRead?['ApplicationBackend.readStartup']:[])], durationMs: Date.now() - started});
+                rpcKind: 'bootstrap', rpcBatchSize: Number(!!body.initialView),
+                rpcOperations: [...(body.initialView?['ApplicationBackend.openView']:[])], durationMs: Date.now() - started});
         }
     }
     private async respondCatalogs(client: Client, response: ServerResponse): Promise<void> {

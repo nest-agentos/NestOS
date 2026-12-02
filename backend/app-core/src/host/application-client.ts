@@ -1,6 +1,5 @@
 import {RoomService} from '../rooms/service';
 import {listGameSaves, readGameSave, writeGameSave} from './game-archive';
-import {readStartup} from './startup-read';
 import {projectDiagnosticAccess} from './project-diagnostic-access';
 import {agentProjectScopes} from '../configuration/agent-project-scope';
 import {mailView} from './mail-view';
@@ -92,7 +91,6 @@ export function bindApplicationBackend(services: LocalApplicationServices, optio
         ...services.dreamHarnessDefaults,
         events: services.events,
         superadmin: services.superadmin,
-        readStartup: request => readStartup(backend,services,request),
         diagnostics: services.diagnostics,
         projectDiagnosticAccess: options.configurationReadonly?undefined:projectDiagnosticAccess(services,options.diagnosticProjects),
         flowInstallations: services.flowInstallations,

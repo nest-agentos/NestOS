@@ -1,6 +1,6 @@
 import {createModuleLogger, randomUUID} from '@nestos/common';
 import {ApplicationEventFeed} from '@nestos/app-transport/application';
-import type {ApplicationEvents, ApplicationEventFact} from '@nestos/app-contracts/services';
+import type {ApplicationEventFact, ApplicationEvents} from '@nestos/app-contracts/services';
 import type {EventCursor} from '@nestos/vfs-core';
 
 const log = createModuleLogger('shell-events');
@@ -30,7 +30,7 @@ export class ShellApplicationEvents {
         if (this.unread !== undefined) listener(this.unread);
         return () => {this.badgeListeners.delete(listener);};
     }
-    constructor(private readonly source: ApplicationEvents,
+    constructor(private readonly source: Pick<ApplicationEvents, 'eventBaseline' | 'readEvents' | 'onChange'>,
         private readonly invalidate: (event: ApplicationEventFact) => void | Promise<void>,
         private readonly visible: () => boolean) {}
 
@@ -104,6 +104,7 @@ export function workspaceConsumesEvent(kind: string | undefined, event: Applicat
     if (event.type === 'runtime.reset' || event.type === 'source.reset') return true;
     if (kind === 'chat') return /^(?:session\.|task\.|repository\.|room\.|node:)/.test(event.type);
     if (kind === 'kanban') return event.type.startsWith('kanban.');
+    if (kind === 'mail' && event.type === 'mail.read.changed') return true;
     if (kind === 'twin') return event.type === 'scanner.changed';
     return kind !== 'toolbox' && event.type.startsWith('node:');
 }

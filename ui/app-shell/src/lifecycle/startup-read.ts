@@ -6,6 +6,14 @@ import {toolboxSettingsRoute} from '../toolbox/routes';
 
 export function initialReadRequest(route:{slug:string;resource?:string}):StartupReadRequest {
     const request:StartupReadRequest={documents:APPLICATION_UI_DOCUMENTS,eventBaseline:true};
+    if (route.slug === 'start') request.documents = ['theme', UI_LOCALE_DOCUMENT];
+    if (route.slug === 'emails') {
+        const mobile = globalThis.matchMedia?.(MOBILE_NAVIGATION_QUERY).matches === true;
+        request.documents = ['theme', UI_LOCALE_DOCUMENT];
+        if (route.resource && route.resource !== '/') request.inboxThreadId = route.resource;
+        if (!mobile || !request.inboxThreadId) request.inbox = true;
+        if (!route.resource && !mobile) request.inboxPreview = true;
+    }
     if (route.slug === 'settings' && !toolboxSettingsRoute(route.resource))
         request.documents = [...APPLICATION_UI_DOCUMENTS, `${SETTINGS_UI_SCOPE}.ui`, `${SETTINGS_UI_SCOPE}.workbench`];
     const parts=route.resource?.split('/')??[];

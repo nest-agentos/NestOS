@@ -1,10 +1,16 @@
 import {afterEach, expect, it, vi} from 'vitest';
+import {mkdtemp, mkdir, rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import {MemoryBackend, createVFS,SeqEventJournal} from '@nestos/vfs-core';
 import {UserEventService} from '../../../backend/app-core/src/events/service';
 import {projectKernelEvents} from '../../../backend/app-core/src/events/kernel-source';
 import {ApplicationEventFeed, RpcPeer, installViewProjections} from '@nestos/app-transport/application';
 import {createApplicationRuntime} from '@nestos/app-core';
-import {createHostedView} from '@nestos/node-host/http';
+import {createCertificates, createHostedView} from '@nestos/node-host/http';
+import {appBusApplicationEvents, createNestosAppBusClient, HttpViewClient} from '@nestos/app-transport/http';
+import {RuntimeApi} from '../../../apps/node-host/src/http/runtime-api';
+import {authenticatedFetch, close, secureServers} from './tls-fixture';
 
 const cleanup: Array<() => Promise<void>> = [];
 afterEach(async () => {for (const close of cleanup.splice(0).reverse()) await close();});
@@ -89,7 +95,7 @@ it('reloads snapshots after cursor expiration and resumes without consuming othe
     expect(receive).toHaveBeenCalledOnce(); expect(failure).not.toHaveBeenCalled();
 });
 
-it('shares read state across real RPC views while keeping publication and storage host-only', async () => {
+it('keeps notification operations out of the legacy capability registry', async () => {
     const runtime = await createApplicationRuntime({backend: new MemoryBackend(), ownerKind: 'web', digitalTwinAutoStart: false});
     cleanup.push(() => runtime.dispose());
     const connect = async () => {
@@ -102,17 +108,42 @@ it('shares read state across real RPC views while keeping publication and storag
         const root = client.decode(await server.expose(view.root)); client.applyUpdates(await server.refresh());
         return {root, client};
     };
-    const a = await connect(), b = await connect(), changed = vi.fn();
+    const a = await connect();
     expect(a.root.services.events).toBeUndefined();
-    expect(a.root.backend.events.journal).toBeUndefined(); expect(a.root.backend.events.append).toBeUndefined();
-    const stop = b.root.backend.events.onChange(changed); await b.client.whenIdle();
-    await runtime.events.journal.append('rpc-notice', {type: 'task.failed', notification: 'error'});
-    await vi.waitFor(() => expect(changed).toHaveBeenCalled());
-    const count = changed.mock.calls.length;
-    await a.root.backend.events.setNotificationRead('rpc-notice', true);
-    await vi.waitFor(() => expect(changed.mock.calls.length).toBeGreaterThan(count));
-    expect((await b.root.backend.events.listNotifications()).items[0].read).toBe(true);
-    stop(); await b.client.whenIdle();
+    expect(a.root.backend.events).toBeUndefined();
+    expect(a.root.backend.listRooms).toBeUndefined();
+    expect(a.root.backend.assistantOverview).toBeUndefined();
+});
+
+it('updates same-account notification state through REST and lets SSE consumers catch up independently', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'nestos-appbus-notification-'));
+    cleanup.push(() => rm(directory, {recursive: true, force: true}));
+    const certificates = join(directory, 'certs'), ui = join(directory, 'ui'), storage = new MemoryBackend();
+    await Promise.all([createCertificates(certificates, ['127.0.0.1']), mkdir(ui)]);
+    const runtime = await createApplicationRuntime({backend: storage, ownerKind: 'web', digitalTwinAutoStart: false});
+    const api = new RuntimeApi(Promise.resolve(runtime)); cleanup.push(() => api.close());
+    const host = await secureServers(storage, directory, ui, certificates, api);
+    cleanup.push(async () => {api.endStreams(); await close(host.server);});
+    const identities = await Promise.all([authenticatedFetch(certificates), authenticatedFetch(certificates)]);
+    const clients = identities.map(auth => createNestosAppBusClient({baseUrl: host.origin, fetcher: auth.fetcher}));
+    cleanup.push(async () => {await Promise.all(clients.map(client => client.close())); for (const auth of identities) auth.close();});
+    const legacy = new HttpViewClient('notification-legacy', host.origin + '/api/application', identities[0].fetcher);
+    cleanup.push(() => legacy.close());
+    expect((await legacy.start({deferEvents: true})).backend.events).toBeUndefined();
+    const [a, b] = clients.map(bus => appBusApplicationEvents(bus));
+    await runtime.events.journal.append('notice', {type: 'task.failed', notification: 'error'});
+    const first = await a.notificationSummary!(), second = await b.eventBaseline(), hint = vi.fn();
+    const off = b.onChange(hint);
+    try {
+        await vi.waitFor(() => expect(clients[1].getEventConnectionState()).toBe('Live'));
+        await a.setNotificationRead('notice', true);
+        await vi.waitFor(() => expect(hint).toHaveBeenCalled());
+        const page = await b.readEvents(second, 20, true);
+        expect(page.unreadNotifications).toBe(first.unread - 1);
+        expect(page.events).toEqual(expect.arrayContaining([expect.objectContaining({value: {type: 'notification.read.changed'}})]));
+        expect((await b.listNotifications()).items.find(item => item.event.id === 'notice')?.read).toBe(true);
+        expect(await a.readEvents(first.head, 20, true)).toEqual(page);
+    } finally {off();}
 });
 
 it('keeps the browser cursor before a failed callback so a later refresh can retry processing', async () => {

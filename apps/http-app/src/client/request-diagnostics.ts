@@ -2,8 +2,11 @@ import type {ClientDiagnostic} from '@nestos/app-contracts/services';
 type Http = NonNullable<ClientDiagnostic['http']>;
 const routes = new Set(['/api/application','/api/application/events','/api/application/files','/api/health','/api/identity']);
 const kinds = new Set(['bootstrap','bootstrap-data','updates-read','updates-sync','queries','bindings','call','callback','reply','close']);
-export function requestMetadata(input: RequestInfo | URL, init: RequestInit | undefined, headers: Headers): Pick<Http,'route'|'method'|'rpcKind'|'rpcMethod'|'rpcMethods'|'rpcBatchSize'|'rpcAttempt'|'requestBytes'> {
-    let path = ''; try {path = new URL(typeof input === 'string' || input instanceof URL ? input : input.url, 'https://localhost').pathname;} catch { /* Never log a caller URL. */ }
+export function requestPath(input: RequestInfo | URL): string {
+    try {return new URL(typeof input === 'string' || input instanceof URL ? input : input.url, 'https://localhost').pathname;}
+    catch {return '';}
+}
+export function requestMetadata(input: RequestInfo | URL, init: RequestInit | undefined, headers: Headers, path = requestPath(input)): Pick<Http,'route'|'method'|'rpcKind'|'rpcMethod'|'rpcMethods'|'rpcBatchSize'|'rpcAttempt'|'requestBytes'> {
     const method = init?.method ?? (typeof input === 'object' && 'method' in input ? input.method : 'GET');
     const kind = headers.get('X-NestOS-RPC-Kind'), rpcMethod = headers.get('X-NestOS-RPC-Method');
     const methods=(headers.get('X-NestOS-RPC-Methods')??'').split(',').filter(name=>/^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(name)).slice(0,32);

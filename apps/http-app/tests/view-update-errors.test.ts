@@ -11,10 +11,15 @@ async function connection(resumable = false, value: unknown = {title: 'Test'}) {
     const bootstrap = await server.bootstrap(value);
     let stream!: ReadableStreamDefaultController<Uint8Array>;
     const body = new ReadableStream<Uint8Array>({ start(controller) { stream = controller; } });
+    const snapshotRequests: string[][] = [];
     const fetcher: typeof fetch = async (_input, init) => {
         if (!init?.method) return new Response(body, {headers: resumable ? {'X-NestOS-View-Resume': '1'} : {}});
         init.signal?.throwIfAborted();
         const request = JSON.parse(String(init.body));
+        if (request.kind === 'updates-sync') {
+            snapshotRequests.push(request.targets);
+            return Response.json({updates: server.publishedUpdates(request.targets)});
+        }
         if (request.kind === 'call') return Response.json(await server.handle(request.call));
         return Response.json(request.kind === 'bootstrap' ? bootstrap : {});
     };
@@ -24,7 +29,7 @@ async function connection(resumable = false, value: unknown = {title: 'Test'}) {
     const root = await client.start();
     const frame = (text: string) => stream.enqueue(new TextEncoder().encode(text));
     const send = (text: string) => frame(`data: ${text}\n\n`);
-    return { client, server, root, stream, send, frame, disconnected, updateError };
+    return { client, server, root, stream, send, frame, disconnected, updateError, snapshotRequests };
 }
 
 it('reports a snapshot application failure without declaring the HTTP connection lost', async () => {
@@ -110,6 +115,29 @@ it('applies a late workbench update after its previous conversation has closed',
     cursor++; invalidate();
     send(JSON.stringify({updates: await server.refresh()}));
     await vi.waitFor(() => expect(remote.native?.conversation.snapshot()).toEqual({messages: []}));
+    expect(updateError).not.toHaveBeenCalled();
+});
+
+it('repairs a view update referencing a conversation first published by an undelivered HTTP reply', async () => {
+    let invalidate = () => {};
+    const conversation = {snapshot: () => ({messages: ['new conversation']}), respond: async () => {},
+        subscribe: () => () => {}, close: async () => {}};
+    const workbench = {
+        native: undefined as {conversation: typeof conversation} | undefined, cursor: 0,
+        eventSnapshot: () => ({cursor: 0, firstSequence: 1, events: []}),
+        subscribe: async (listener: () => void) => {invalidate = listener; return () => {};},
+        readNavigation: async () => ({}), openConversation: async () => {}, dispose: async () => {},
+        setVisible: async () => {},
+    };
+    const {server, root, send, updateError, snapshotRequests} = await connection(false, workbench);
+    await server.expose(conversation);
+    expect(await server.refresh()).not.toEqual([]); // The HTTP response containing this descriptor is still in flight.
+    workbench.native = {conversation};
+    invalidate();
+    send(JSON.stringify({updates: await server.refresh()}));
+    const remote = root as unknown as typeof workbench;
+    await vi.waitFor(() => expect(remote.native?.conversation.snapshot()).toEqual({messages: ['new conversation']}));
+    expect(snapshotRequests).toHaveLength(1);
     expect(updateError).not.toHaveBeenCalled();
 });
 

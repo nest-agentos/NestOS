@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import {afterEach, expect, it, vi} from 'vitest';
 import {RpcPeer} from '@nestos/app-transport/application';
-import {RPC_VERSION, SnapshotCache} from '@nestos/app-transport/http/startup';
+import {RPC_VERSION, SnapshotCache, readPageStartup} from '@nestos/app-transport/http/startup';
+import {createNestosAppBusClient} from '@nestos/app-transport/http';
 
 const cleanup: Array<() => unknown> = [];
 afterEach(async () => {
@@ -19,6 +20,12 @@ async function blockedClient() {
     const packet = await server.bootstrap({services:{projects:{}}, backend:{}, marker:'early'}), kinds: string[] = [];
     vi.stubGlobal('fetch', vi.fn(async (_url, init?: RequestInit) => {
         if (String(_url) === '/api/identity') {kinds.push('identity'); return Response.json({userId:'admin'});}
+        if (new URL(String(_url), location.origin).pathname.startsWith('/api/v1/bus/pages/')) {
+            kinds.push('page');
+            const read = new URL(String(_url), location.origin).searchParams.get('read');
+            expect(new Headers(init?.headers).get('X-NestOS-User')).toBe('admin');
+            return Response.json({request: JSON.parse(read!), documents: {value: {}}});
+        }
         if (!init?.method) {kinds.push('events'); return new Response(new ReadableStream());}
         const body = JSON.parse(String(init.body)); kinds.push(body.kind);
         expect(new Headers(init.headers).get('X-NestOS-User')).toBe('admin');
@@ -32,8 +39,8 @@ async function blockedClient() {
 
 it('sends authenticated bootstrap while the RPC module remains blocked', async () => {
     const fixture = await blockedClient();
-    await vi.waitFor(() => expect(fixture.kinds).toEqual(['identity','bootstrap']));
-    fixture.unblock(); expect(await fixture.connection.ready).toMatchObject({marker:'early'});
+    await vi.waitFor(() => expect(fixture.kinds).toEqual(['identity','page','bootstrap']));
+    fixture.unblock(); expect(await fixture.connection.ready).toMatchObject({marker:'early', initialRead: {documents: {value: {theme: undefined}}}});
     expect(fixture.kinds.filter(kind => kind === 'bootstrap')).toHaveLength(1);
     expect(fixture.kinds.filter(kind => kind === 'events')).toHaveLength(1);
 });
@@ -41,7 +48,7 @@ it('sends authenticated bootstrap while the RPC module remains blocked', async (
 it('releases a prepared view when loading is cancelled and never adopts it later', async () => {
     const fixture = await blockedClient();
     await vi.waitFor(() => expect(fixture.kinds).toContain('bootstrap'));
-    await fixture.connection.close(); expect(fixture.kinds).toEqual(['identity','bootstrap','close']);
+    await fixture.connection.close(); expect(fixture.kinds).toEqual(['identity','page','bootstrap','close']);
     fixture.unblock(); await expect(fixture.connection.ready).rejects.toMatchObject({name:'AbortError'});
     expect(fixture.kinds).not.toContain('events');
 });
@@ -56,6 +63,38 @@ it('pins a cached identity hint and clears it if the certificate user changes', 
     expect(pin).not.toHaveBeenCalled();
     expect(new Headers(fetcher.mock.calls[0][1]?.headers).get('X-NestOS-User')).toBe('admin');
     expect(authenticatedUserHint()).toBeUndefined();
+});
+
+it('rejects a concurrent page or bootstrap response authenticated as a different user', async () => {
+    const {authenticatedStartupFetch} = await import('../src/client/application-connection');
+    const respond: Array<(response: Response) => void> = [];
+    vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>(resolve => respond.push(resolve))));
+    const pin = vi.fn(), fetcher = authenticatedStartupFetch(pin);
+    const page = fetcher('/api/v1/bus/pages/kanban');
+    const bootstrap = fetcher('/api/application');
+    respond[0](Response.json({}, {headers: {'X-NestOS-Authenticated-User': 'admin'}}));
+    await page;
+    respond[1](Response.json({}, {headers: {'X-NestOS-Authenticated-User': 'other'}}));
+    await expect(bootstrap).rejects.toMatchObject({code: 'STARTUP_USER_CHANGED'});
+    expect(pin).toHaveBeenCalledExactlyOnceWith('admin');
+});
+
+it('retries a proxy interruption through AppBus with the same request ID and one page selector', async () => {
+    const selector = {documents: ['theme'], eventBaseline: true};
+    const calls: Array<{id: string | null; url: string}> = [];
+    const bus = createNestosAppBusClient({fetcher: async (input, init) => {
+        expect(init?.method).toBe('GET');
+        calls.push({id: new Headers(init?.headers).get('x-request-id'), url: String(input)});
+        if (calls.length === 1) return new Response('<h1>Gateway unavailable</h1>', {status: 503, headers: {'Retry-After': '0'}});
+        return Response.json({request: selector, documents: {value: {}}});
+    }});
+    try {
+        const result = await readPageStartup(bus, 'start', selector, new AbortController().signal);
+        expect(result.documents?.value).toHaveProperty('theme', undefined);
+        expect(calls).toHaveLength(2);
+        expect(calls[0].id).toEqual(expect.any(String));
+        expect(calls[0]).toEqual(calls[1]);
+    } finally {await bus.close();}
 });
 
 it('reuses the authenticated snapshot cache on a native deep link without an identity round trip', async () => {

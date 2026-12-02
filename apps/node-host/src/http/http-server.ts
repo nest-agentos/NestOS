@@ -16,6 +16,7 @@ export interface HostedApi { handle(request: ApplicationRequest, response: Appli
 import { json } from './http-response';
 import {channelRoute} from './channel';
 import {isAppBusRoute} from './appbus-api';
+import {APPBUS_PAGES} from '@nestos/app-transport/http';
 import type {UserPermissionsApi} from './user-permissions-api';
 
 export interface HttpServerOptions {
@@ -108,7 +109,8 @@ async function serve(request: IncomingMessage, response: ServerResponse, options
             response.setHeader(USER_PERMISSIONS_HEADER, 'cells');
             if (options.accountManagement && userId === 'admin') response.setHeader(ACCOUNT_MANAGEMENT_HEADER, 'enabled');
         }
-        if(!options.multiUser&&pathname==='/api/application'&&request.method==='POST')response.setHeader('X-NestOS-Authenticated-User',userId??'admin');
+        if (!options.multiUser && (pathname === '/api/application' && request.method === 'POST'
+            || pathname.startsWith(APPBUS_PAGES + '/'))) response.setHeader('X-NestOS-Authenticated-User', userId ?? 'admin');
         await traceAuthenticatedUser(userId??'admin',()=>options.application!.handle(request,response,
             ()=>options.certificates.accepts(request.socket as TLSSocket))); return;
     }

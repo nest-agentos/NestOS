@@ -3,16 +3,34 @@ import {afterEach, expect, it, vi} from 'vitest';
 import {MemoryBackend} from '@nestos/vfs-core';
 import {sessionDirectoryStorage} from '@nestos/llm-session';
 import type {DurableTaskProgram} from '@nestos/durable-kernel';
-import type {LocalApplicationServices} from '@nestos/app-contracts/services';
+import type {ApplicationBackend,ApplicationServices,LocalApplicationServices} from '@nestos/app-contracts/services';
 import {createApplicationRuntime} from '../../src/runtime/create-application-runtime';
 import {openApplicationView} from '../../src/host/application-view';
 import {openSessionView} from '../../src/host/session-view';
+import {readStartup} from '../../src/host/startup-read';
 import {createLocalKanbanSessionSource} from '../../src/kanban/session-source';
 import {coldQuery} from '../helpers/cold-query';
 
 const cleanup: Array<() => Promise<void>> = [];
 afterEach(async () => {vi.restoreAllMocks(); for (const close of cleanup.splice(0).reverse()) await close();});
 function deferred<T>() {let resolve!: (value: T) => void; const promise = new Promise<T>(done => {resolve = done;}); return {promise, resolve};}
+
+it('overlaps independent startup documents with the event baseline and then reads the requested task', async () => {
+    const baseline=deferred<{head:{streamId:string;sequence:number};unread:number}>();
+    const documents=deferred<Record<string,unknown>>();
+    const readUiDocuments=vi.fn(()=>documents.promise), notificationSummary=vi.fn(()=>baseline.promise);
+    const taskSnapshot=vi.fn(async()=>({}));
+    const opening=readStartup({readUiDocuments,events:{notificationSummary}} as unknown as ApplicationBackend,
+        {kanban:{taskSnapshot} as unknown as ApplicationServices['kanban']},
+        {documents:['layout'],eventBaseline:true,task:{boardId:'board',itemId:'task',includeSidebar:false}});
+    expect(readUiDocuments).toHaveBeenCalledOnce();
+    expect(notificationSummary).toHaveBeenCalledOnce();
+    expect(taskSnapshot).not.toHaveBeenCalled();
+    baseline.resolve({head:{streamId:'events',sequence:7},unread:2});
+    await vi.waitFor(()=>expect(taskSnapshot).toHaveBeenCalledExactlyOnceWith('board','task',{includeSidebar:false}));
+    documents.resolve({layout:{}});
+    expect(await opening).toMatchObject({eventBaseline:{value:{streamId:'events',sequence:7}},unreadNotifications:{value:2},documents:{value:{layout:{}}}});
+});
 async function fixture() {
     const runtime = await createApplicationRuntime({backend: new MemoryBackend(), ownerKind: 'cli', digitalTwinAutoStart: false});
     cleanup.push(() => runtime.dispose());

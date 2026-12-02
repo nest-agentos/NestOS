@@ -49,7 +49,8 @@ it('exposes independently authorized Twin workspace handles and scanner catalogs
         expect(await personal.triggerScanPlan(id, 'rpc-event')).toBe(run); await personal.waitScanRun(run);
         expect(invoke).toHaveBeenCalledTimes(1);
         expect((await personal.snapshot()).scans.runs.find((item: any) => item.id === run).data.state).toBe('succeeded');
-        const summary = await root.backend.assistantOverview();
+        expect(root.backend.assistantOverview).toBeUndefined();
+        const summary = await view.root.backend.assistantOverview!();
         expect(summary.unavailable).toEqual([]);
         expect(summary.scanners).toContainEqual({id, name: 'RPC collector', workspaceId: 'personal', workspaceName: 'Personal'});
         expect(summary.events).toContainEqual(expect.objectContaining({kind: 'scanCompletion', target: {target: 'twin', resourceId: '/workspace/personal/runs/' + encodeURIComponent(run)}}));

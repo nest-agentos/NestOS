@@ -157,6 +157,9 @@ export class RpcPeer {
         const kind = this.descriptors.get(call.target)?.kind;
         return !!kind && isViewQuery(this.schemas, call, kind, this.schemas[kind]?.methods[call.method]);
     }
+    needsCallbackTransport(call: Call): boolean {
+        return this.remoteBinding(call) || this.argumentCallbacks(call.args).size > 0;
+    }
     binding(call: Call): boolean { return subscriptionMode(this.handles.get(call.target)?.schema.methods[call.method]); }
     /** Diagnostics contain only registered public names, never caller-supplied arguments. */
     operationName(call: Call): string {
@@ -503,12 +506,13 @@ export class RpcPeer {
     }
     /** Read the last published state without invoking or refreshing any capability. */
     publishedUpdates(ids: readonly string[]): WireValue[] {
-        return ids.map((id): WireValue => {
+        const updates = ids.map((id): WireValue => {
             const handle = this.handles.get(id), descriptor = this.emitted.get(id);
             if (handle?.retired || this.localRetirements.has(id)) return {$retired: id};
             if (!descriptor) throw new FSError('ENOENT', 'Published view snapshot is unavailable');
             return {$capability: descriptor as unknown as WireValue};
         });
+        return this.includeResultCapabilities(updates, [{value: ids.map(id => ({$ref: id}))}]);
     }
     missingUpdateIds(updates: WireValue[] = []): string[] {
         return [...new Set(this.pendingUpdateVersions(updates).map(item => item.id))];

@@ -13,6 +13,9 @@
       "default": "./src/index.ts"
     },
     "./startup": "./src/startup.ts",
+    "./http-mail": "./src/mail/http-page.ts",
+    "./http-start": "./src/navigation/http-start-page.ts",
+    "./document-selection": "./src/browser/document-chat.ts",
     "./navigation.css": "./src/styles/navigation.css",
     "./workspaces": {
       "types": "./src/workspaces/index.ts",

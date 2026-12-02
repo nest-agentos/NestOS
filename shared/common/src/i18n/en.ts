@@ -3298,6 +3298,7 @@ export const en: LocaleStrings = {
     "httpApp.viewRecovering": "The connection expired. Restoring page content and keeping your input.",
     "httpApp.recoveryDraftChanged": "The draft was submitted or replaced in another view. Its recovery copy is retained; check the draft identity before retrying.",
     "httpApp.recoveryBusy": "Editing, uploading or submission is still in progress. Try reconnecting again shortly.",
+    "httpApp.recoveryNavigationChanged": "The page changed during recovery. Retry recovery for the current page.",
     "httpApp.recoveryUnsupported": "This editor does not support automatic recovery yet. Your page is retained. Save or copy your edits before reloading.",
     "httpApp.recoverySettings": "Unsaved changes are still in the form. Reloading content will discard them.",
     "httpApp.recoveryContentUnsupported": "Some open content cannot be safely restored. Save or close the affected editor, then retry.",

@@ -136,6 +136,7 @@ export interface AppOptions {
     userPermissions?: import('@nestos/app-contracts').CellsIdentityManagement;
     studyGeneration?: StudyCreationOptions;
     recovery?: import('./workbench/recovery').AppRecoveryState;
+    applicationEventSource?: import('@nestos/app-contracts/services').ApplicationEvents;
     initialRead?:import('@nestos/app-contracts/services').StartupReadResult;
     initialView?: import('@nestos/app-contracts/services').OpenedApplicationView;
     fileTypes?: import('./config/file-registry').AppFileTypeConfig[];

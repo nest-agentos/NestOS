@@ -3299,6 +3299,7 @@ export const zhCN = {
     "httpApp.viewRecovering": "连接已过期，正在恢复页面内容。当前输入已保留。",
     "httpApp.recoveryDraftChanged": "草稿已在其他页面提交或替换，恢复副本已保留，请确认草稿归属后重试。",
     "httpApp.recoveryBusy": "当前仍有编辑、上传或提交正在处理，请稍后重试恢复连接。",
+    "httpApp.recoveryNavigationChanged": "恢复期间切换了页面，请重试恢复当前页面。",
     "httpApp.recoveryUnsupported": "当前编辑器暂不支持自动恢复，页面内容已保留。请先保存或复制编辑内容后重新加载。",
     "httpApp.recoverySettings": "检测到未保存的修改，当前输入已保留。重新加载内容将放弃这些修改。",
     "httpApp.recoveryContentUnsupported": "有打开的内容无法安全恢复。请先保存或关闭相关编辑器，再重试。",

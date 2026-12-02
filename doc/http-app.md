@@ -414,6 +414,8 @@ C4Component
 
 客户端诊断携带安全方法名、批次大小及尝试次数，不记录参数。`rpc.decode` 诊断包含能力种类与方法名，回执缺少能力描述符时另记录 `RPC_CAPABILITY_REFERENCE_UNKNOWN`、HTTP 请求 ID 和耗时。TLS 连接分配 `connectionId`，与请求审计关联；握手失败和请求到达前断开分别记录，包含阶段、错误码与耗时。没有对应 `request.received` 时，不能将浏览器 fetch 失败直接归因为 Cells 或业务读取失败。
 
+SSE 更新早于声明能力的 HTTP 回执时，客户端通过 `updates-sync` 补读已发布的快照及依赖，应用成功后再推进事件游标。恢复准备期间切换路由时，释放过时的连接，并为当前路由重新准备一次。连续切换导致无法恢复时记录 `RECOVERY_NAVIGATION_CHANGED`，保留现有页面及草稿。
+
 浏览器启动先加载独立的轻入口，认证身份后立即通过 `@nestos/app-transport/http/startup` 的 `PreparedHttpBootstrap` 发送首屏数据请求；Shell、当前编辑器与完整 RPC 实现并行加载。`HttpViewClient.start({prepared})` 一次性接管相同 clientId、URL 和快照上下文，不重复 bootstrap；接管后建立 SSE 并消费服务端已有的有界事件日志。准备期间取消或模块加载失败会释放尚未接管的视图，写命令不重放。路由通过 `@nestos/app-contracts/routing`、`@nestos/vfs-core/protocol` 和 `/path` 轻入口解析，不引入 VFS 引擎、完整词典或 YAML；认证账号钉住及授权检查保持原链路。`http.bootstrap` 客户端日志区分响应解码成功与具体失败码，`nestos:bootstrap-received` 标记数据到达，不代表界面已可操作。
 
 ```bash

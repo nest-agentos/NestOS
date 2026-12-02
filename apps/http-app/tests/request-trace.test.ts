@@ -124,13 +124,17 @@ it('distinguishes interrupted response bytes from malformed JSON',async()=>{
     browser.setReporter(async event=>{reportClientDiagnostic(event);records.push(event);});await vi.waitFor(()=>expect(records).toHaveLength(1));
     expect(records[0]).toMatchObject({stage:'response.body',code:'HTTP_RESPONSE_READ_FAILED'});expect(JSON.stringify(records)).not.toContain('PRIVATE');
 });
-it('does not recursively queue failures of diagnostic reports or replay the failed application request',async()=>{
+it.each([
+    {url:'/api/application', headers:{'X-NestOS-Diagnostic':'1'}},
+    {url:'/api/v1/bus/query/diagnostics.report', headers:{}},
+])('does not recursively queue failures of diagnostic reports from $url', async ({url, headers}) => {
     const browser=new BrowserRequestTrace(),fetch=vi.fn().mockRejectedValueOnce(new TypeError('PRIVATE_INITIAL'))
         .mockRejectedValueOnce(new TypeError('PRIVATE_REPORT')).mockImplementation(async()=>new Response('{}'));
     const wrapped=browser.wrap(fetch);await expect(wrapped('/api/application')).rejects.toBeInstanceOf(TypeError);
-    const report=vi.fn(async()=>{await wrapped('/api/application',{headers:{'X-NestOS-Diagnostic':'1'}});});browser.setReporter(report);
+    const report=vi.fn(async()=>{await wrapped(url,{headers: headers as Record<string,string>});});browser.setReporter(report);
     await vi.waitFor(()=>expect(report).toHaveBeenCalledOnce());await new Promise(resolve=>setTimeout(resolve,10));expect(fetch).toHaveBeenCalledTimes(2);
     await wrapped('/api/health');await vi.waitFor(()=>expect(report).toHaveBeenCalledTimes(2));expect(fetch).toHaveBeenCalledTimes(4);
+    await wrapped('/api/health');await new Promise(resolve=>setTimeout(resolve,10));expect(report).toHaveBeenCalledTimes(2);
 });
 
 it('reports bounded method batches, retry attempts and safe network codes without logging arguments',async()=>{

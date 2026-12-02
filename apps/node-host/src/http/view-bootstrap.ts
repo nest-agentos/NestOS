@@ -2,7 +2,7 @@ import {FSError} from '@nestos/vfs-core';
 import {SnapshotCache} from '@nestos/app-transport/http';
 import type {Reply, WireValue} from '@nestos/app-transport/rpc';
 import type {RpcPeer} from '@nestos/app-transport/application';
-import type {OpenViewRequest,StartupReadRequest} from '@nestos/app-contracts/services';
+import type {OpenViewRequest} from '@nestos/app-contracts/services';
 import type {HostedView} from './view-services';
 import type {ViewNotifications} from './view-notifications';
 
@@ -11,7 +11,7 @@ export interface BootstrapClient {
     bootstrap?: Promise<Reply>; stopObservation?: () => void;
     catalogs?: Promise<{updates: WireValue[]}>;
 }
-export interface BootstrapRequest {initialView?: OpenViewRequest; initialRead?: StartupReadRequest; knownSnapshots?: string[]; deferCatalogs?: boolean;}
+export interface BootstrapRequest {initialView?: OpenViewRequest; knownSnapshots?: string[]; deferCatalogs?: boolean;}
 
 const catalogMethods = ['listAgents', 'getDefaultAgents', 'getDefaultConnections', 'getProviders', 'getProviderReferences',
     'getProviderDefaults', 'getPricingConfig', 'getPricingDefaults'];
@@ -29,12 +29,12 @@ export async function bootstrapView(client: BootstrapClient, request: BootstrapR
     client.initialized = true;
     return request.knownSnapshots ? cache.pack(reply as unknown as WireValue, request.knownSnapshots) : reply;
 }
-async function prepareBootstrap(client: BootstrapClient, {initialView: request, initialRead: read, deferCatalogs}: BootstrapRequest): Promise<Reply> {
-    const [initialView,initialRead]=await Promise.all([request?client.view.root.backend.openView(request):undefined,read?client.view.root.backend.readStartup?.(read):undefined]);
+async function prepareBootstrap(client: BootstrapClient, {initialView: request, deferCatalogs}: BootstrapRequest): Promise<Reply> {
+    const initialView = request ? await client.view.root.backend.openView(request) : undefined;
     if (initialView) client.stopObservation = await initialView.observation.observeView(initialView.cursor, event => client.notifications.enqueueView(event));
     const deferred = deferCatalogs === true;
     if (deferred) client.peer.deferSnapshots(deferredCatalogs);
-    return client.peer.bootstrap({...client.view.root, ...(initialView ? {initialView} : {}),...(initialRead?{initialRead}:{}),
+    return client.peer.bootstrap({...client.view.root, ...(initialView ? {initialView} : {}),
         ...(deferred ? {deferredCatalogs: true} : {})});
 }
 

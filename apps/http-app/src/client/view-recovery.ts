@@ -1,4 +1,4 @@
-import {randomUUID} from '@nestos/common';
+import {randomUUID, t} from '@nestos/common';
 
 export interface RecoverableView<T> {
     captureRecovery(): T;
@@ -8,6 +8,25 @@ export interface RecoverableView<T> {
 export interface PreparedRecovery<T, V> {
     open(state: T): Promise<V>;
     close(): Promise<void>;
+}
+
+/** A route may change while the replacement is loading. Close it and prepare the latest route once. */
+export async function prepareRecoveryRoute<P extends {close(): Promise<void>}>(signal: AbortSignal,
+    readRoute: () => string, prepare: () => Promise<P>): Promise<P> {
+    const operationId = randomUUID(), started = performance.now();
+    for (let attempt = 1; attempt <= 2; attempt++) {
+        signal.throwIfAborted();
+        const route = readRoute();
+        let prepared: P | undefined;
+        try {prepared = await prepare();}
+        catch (error) {if (signal.aborted || readRoute() === route) throw error;}
+        if (prepared && !signal.aborted && readRoute() === route) return prepared;
+        await prepared?.close().catch(() => {});
+        signal.throwIfAborted();
+        console.info('http.view.recovery', {operationId, stage: 'prepare', outcome: 'superseded',
+            code: 'RECOVERY_NAVIGATION_CHANGED', attempt, durationMs: Math.round(performance.now() - started)});
+    }
+    throw Object.assign(new Error(t('httpApp.recoveryNavigationChanged')), {code: 'RECOVERY_NAVIGATION_CHANGED'});
 }
 
 /** Keep the checkpoint in memory across failed reconstruction, without replaying writes. */
@@ -51,7 +70,8 @@ export class ViewRecovery<T, V extends RecoverableView<T>> {
         } catch (error) {
             const detail = error as {code?: unknown; viewReason?: unknown};
             const code = detail?.viewReason ?? detail?.code;
-            const outcome = code === 'RECOVERY_SETTINGS_FORM' || code === 'RECOVERY_BUSY' ? 'blocked' : 'failure';
+            const outcome = code === 'RECOVERY_NAVIGATION_CHANGED' ? 'superseded'
+                : code === 'RECOVERY_SETTINGS_FORM' || code === 'RECOVERY_BUSY' ? 'blocked' : 'failure';
             console.warn('http.view.recovery', {operationId, stage, outcome,
                 code: typeof code === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(code) ? code : 'RECOVERY_FAILED', durationMs: Math.round(performance.now() - started)});
             throw error;

@@ -1,12 +1,59 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {runInNewContext} from 'node:vm';
 import {preloadShell} from '../preload-shell.mjs';
-test('preloads only the unconditional shell and static dependencies across shared cycles', () => {
-    const chunk = (fileName, imports = [], dynamicImports = []) => ({type: 'chunk', fileName, imports, dynamicImports});
-    const shell = {...chunk('shell.js', ['shared.js'], ['chat.js', 'settings.js']), viteMetadata: {importedCss: new Set(['shell.css'])}, facadeModuleId: null, modules: {'/client/shell.ts': {}} };
-    const bundle = {'shell.js': shell, 'shared.js': chunk('shared.js', ['shell.js']), 'chat.js': chunk('chat.js'), 'settings.js': chunk('settings.js')};
-    const handler = preloadShell('/client/shell.ts').transformIndexHtml.handler;
-    assert.deepEqual(handler('', {bundle}).map(tag => tag.attrs.href), ['./shell.js', './shell.css', './shared.js']);
+
+const handler = preloadShell({
+    defaultSlug: 'start',
+    fallback: ['/client/shell.ts'],
+    routes: {start: ['/client/direct.ts', '/client/start.ts'], emails: ['/client/direct.ts', '/client/mail.ts']},
+}).transformIndexHtml.handler;
+
+function chunk(fileName, facadeModuleId, imports = [], dynamicImports = []) {
+    return {type: 'chunk', fileName, facadeModuleId, imports, dynamicImports};
+}
+
+const shared = chunk('shared.js', null, ['direct.js']);
+const direct = {
+    ...chunk('direct.js', '/client/direct.ts', ['appbus.js', 'shared.js'], ['start.js', 'mail.js']),
+    viteMetadata: {importedCss: new Set(['direct.css'])},
+};
+const bundle = {
+    'entry.js': {...chunk('entry.js', '/entry.ts', ['appbus.js']), isEntry: true},
+    'appbus.js': chunk('appbus.js', null),
+    'shell.js': {...chunk('shell.js', null, ['appbus.js', 'rpc.js'], ['editor.js']),
+        modules: {'/client/shell.ts': {}}, viteMetadata: {importedCss: new Set(['shell.css'])}},
+    'rpc.js': chunk('rpc.js', null),
+    'editor.js': chunk('editor.js', null),
+    'shared.js': shared,
+    'direct.js': direct,
+    'start.js': chunk('start.js', '/client/start.ts', ['shared.js']),
+    'mail.js': chunk('mail.js', '/client/mail.ts', ['shared.js']),
+};
+
+function preloaded(hash, context = {bundle}) {
+    const script = handler('', context)?.[0];
+    assert.equal(script?.tag, 'script');
+    const links = [];
+    const document = {
+        createElement: () => ({}), createDocumentFragment: () => ({append: link => links.push(link)}), head: {append() {}},
+    };
+    runInNewContext(script.children, {location: {hash}, document});
+    return links.map(({href, rel, as}) => [href, rel, as]);
+}
+
+test('selects the default page and avoids entry duplicates, dynamic modules and import cycles', () => {
+    const home = [['./direct.js', 'modulepreload', undefined],
+        ['./shared.js', 'modulepreload', undefined], ['./start.js', 'modulepreload', undefined]];
+    assert.deepEqual(preloaded(''), home);
+    assert.deepEqual(preloaded('#/start'), home);
     assert.equal(handler('', {}), undefined);
-    assert.equal(handler('', {bundle: {}}), undefined);
+});
+
+test('selects mail on deep links and preserves the workspace shell for other routes', () => {
+    assert.deepEqual(preloaded('#/emails/first'), [['./direct.js', 'modulepreload', undefined],
+        ['./shared.js', 'modulepreload', undefined], ['./mail.js', 'modulepreload', undefined]]);
+    const fullShell = [['./shell.js', 'modulepreload', undefined], ['./shell.css', 'preload', 'style'], ['./rpc.js', 'modulepreload', undefined]];
+    assert.deepEqual(preloaded('#/workbench/item'), fullShell);
+    assert.deepEqual(preloaded('#/constructor'), fullShell);
 });

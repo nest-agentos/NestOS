@@ -1,6 +1,7 @@
 import { createSettingsFactory, createSettingsNavigation } from '@nestos/app-settings';
 import type { SettingsFactoryOptions } from '@nestos/app-settings';
 import type { ApplicationBackend } from '@nestos/app-contracts/services';
+import { APPLICATION_WORKSPACES } from '@nestos/app-contracts';
 import type { SettingsWorkspaceSource } from '@nestos/app-contracts/settings';
 import type { EditorFactory } from '@nestos/ui-common-adapter';
 import type { IFileSystem } from '@nestos/vfs-core';
@@ -27,7 +28,9 @@ export function createSettingsAccess(backend: ApplicationBackend, workspaces: ()
         close: async () => { await Promise.all([service.close(), initial.close()]); } };
 }
 function settingsSources(workspaces: readonly WorkspaceConfig[]): SettingsWorkspaceSource[] {
-    return workspaces.filter(workspace => !['settings', 'skills', 'toolbox', 'twin', 'kanban'].includes(workspace.type ?? ''))
+    const fileWorkspaces = new Set<string>(APPLICATION_WORKSPACES);
+    return workspaces.filter(workspace => (workspace.files || fileWorkspaces.has(workspace.workspaceName))
+        && !['settings', 'skills', 'toolbox', 'twin', 'kanban'].includes(workspace.type ?? ''))
         .map(workspace => ({ name: workspace.workspaceName, description: workspace.title,
             ...(workspace.files ? { fs: workspace.files.fs } : { workspace: workspace.workspaceName }) }));
 }

@@ -54,6 +54,7 @@ import { VfsUIPersistence } from './persistence/vfs-ui-state-store';
 import { VfsJsonStore } from './persistence/vfs-json-store';
 import { setupHitlVfsBridge } from './workspaces/hitl-bridge';
 import { createWorkspaceModule, initialWorkspaceResource, restoreWorkspaceResource, type WorkspaceHandle } from './workspaces/module';
+import { mountWorkspaceLayout } from './workspaces/layout';
 import { workspaceRoot, type WorkspaceController, type WorkspaceCreation } from '@nestos/app-contracts';
 import { parseWorkspaceHash, resolveLegacyProjectResource } from './navigation/workspace-route';
 import type { VFSNodeUI } from '@nestos/vfs-ui';
@@ -137,9 +138,9 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
 
     if (!options.services || !options.backend) throw new Error('AppOptions.services and AppOptions.backend are required');
     let services = options.services, backend = options.backend;
-    const eventSource = backend.events;
+    const eventSource = options.applicationEventSource ?? backend.events;
     const applicationEvents = eventSource ? new ShellApplicationEvents(overlay(eventSource, {
-        onChange: listener => (backend.events ?? eventSource).onChange(listener),
+        onChange: listener => (options.applicationEventSource ?? backend.events ?? eventSource).onChange(listener),
     }), event => {
         for (const [id, manager] of managerCache) {
             const kind = workspaces.find(workspace => workspace.elementId === id)?.type;
@@ -149,11 +150,13 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
     cleanupFns.push(() => applicationEvents?.close());
     const startupRoute = parseWorkspaceHash(location.hash, resolvedDefault);
     const startupWorkspace = workspaces.find(ws => ws.elementId === routeMap[startupRoute.slug]);
+    let startupInbox = startupWorkspace?.type === 'mail' ? options.initialRead?.inbox?.value : undefined;
+    let startupThread = startupInbox ? options.initialRead?.inboxThread?.value : undefined;
     const initialDocuments = startupWorkspace?.type === 'chat'
         ? INITIAL_CHAT_DOCUMENTS : APPLICATION_UI_DOCUMENTS;
     const prefetchedDocuments = !options.initialRead?.documents?.value && !options.initialView && startupWorkspace?.type !== 'chat' ? new VfsJsonStore(backend) : undefined;
     const eventPreparation = applicationEvents?.prepare(!!options.initialView,options.initialView?.eventBaseline??options.initialRead?.eventBaseline?.value,
-        options.initialView?.initialUnreadNotifications);
+        options.initialView?.initialUnreadNotifications ?? options.initialRead?.unreadNotifications?.value);
     prefetchedDocuments?.prefetch(initialDocuments);
     await eventPreparation;
     const opened = options.initialView ?? (startupWorkspace?.type === 'chat' && typeof backend.openView === 'function' ? await openInitialView(backend, initialDocuments, startupRoute.resource) : undefined);
@@ -376,23 +379,7 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
             return undefined;
         }
 
-        container.querySelectorAll(':scope > :not(.workspace-status)').forEach(node => node.remove());
-
-        // Create layout DOM (previously in memory-manager's Layout.ts).
-        // Workbench no longer owns DOM — consumers create their own containers.
-        const layoutEl = document.createElement('div');
-        layoutEl.className = 'mm-layout';
-        if (initialResource) layoutEl.dataset.workspaceOpening = 'true';
-
-        const sidebarEl = document.createElement('div');
-        sidebarEl.className = 'mm-sidebar';
-
-        const editorEl = document.createElement('div');
-        editorEl.className = 'mm-editor-area';
-
-        layoutEl.appendChild(sidebarEl);
-        layoutEl.appendChild(editorEl);
-        container.appendChild(layoutEl);
+        const {layout: layoutEl, sidebar: sidebarEl, editor: editorEl} = mountWorkspaceLayout(container, !!initialResource);
         if (visibleWorkspaceId === elementId) options.onWorkspaceMounted?.({ editor: editorEl });
         const hasDetail = wsConfig.type === 'mail' || wsConfig.type === 'kanban' || wsConfig.type === 'superadmin' ? () => {
             const resource = managerCache.get(elementId)?.getActiveResourceId();
@@ -404,8 +391,9 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
         const factory = factories[strategyType] ?? defaultEditorFactory;
 
         if (strategyType === 'mail') {
-            const {createMailModule} = await import('./mail');
-            const module = createMailModule({client: await backend.mailView(),
+            const {createMailModule, mailStartupClient} = await import('./mail');
+            const inbox = startupInbox, thread = startupThread; startupInbox = undefined; startupThread = undefined;
+            const module = createMailModule({client: inbox ? mailStartupClient(() => backend.mailView(), inbox, thread) : await backend.mailView(),
                 mountTitleBar: (container, parts) => mountContentTitleBar(container, parts, () => () => {}).destroy,
                 onContentSelection: options.ui.prepareChatSubmission ? createContentSelectionChat(services, backend, options.ui.prepareChatSubmission, handleNavigationRequest) : undefined,
                 sidebar: sidebarEl, editor: editorEl, selected: path => selectionHistory(elementId, path, 'push'),
@@ -973,7 +961,10 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
     document.addEventListener('visibilitychange', () => {
         for (const [id, workbench] of managerCache)
             void Promise.resolve(workbench.setVisible?.(id === visibleWorkspaceId && !document.hidden))
-                .catch(error => console.error('[Shell] Workspace visibility failed', error));
+                .catch(error => {
+                    if ((error as {code?: string})?.code !== 'HTTP_VIEW_UPDATE_FAILED')
+                        console.error('[Shell] Workspace visibility failed', error);
+                });
     }, {signal: navigationSignal});
     const entryResource = (id: string) => isProjectWorkspace(id)
         ? '/' : managerCache.get(id)?.getActiveResourceId() ?? null;
@@ -1042,7 +1033,7 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
     await initialLoad;
     const notificationBadge = backend.events?.notificationSummary
         ? {unread: opened?.initialUnreadNotifications ?? options.initialRead?.unreadNotifications?.value, read: backend.events.notificationSummary.bind(backend.events),
-            subscribe: opened?.sharedEventHints && applicationEvents
+            subscribe: (opened?.sharedEventHints || options.applicationEventSource) && applicationEvents
                 ? applicationEvents.subscribeNotificationCount.bind(applicationEvents) : undefined} : undefined;
     cleanupFns.push(installAssistantMenu({services, backend, events:applicationEvents, notificationBadge, documents: uiDocs, signal: navigationSignal,
         current: () => {
@@ -1105,7 +1096,10 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
         if(options.startRemoteEvents) {
             let timer:ReturnType<typeof setTimeout>|undefined;
             const frame=requestAnimationFrame(()=>{
-                timer=setTimeout(()=>{void options.startRemoteEvents!().then(()=>applicationEvents.start()).catch(error=>{
+                timer=setTimeout(()=>{void (async () => {
+                    if (options.applicationEventSource) await Promise.all([options.startRemoteEvents!(), applicationEvents.start()]);
+                    else {await options.startRemoteEvents!(); await applicationEvents.start();}
+                })().catch(error=>{
                     console.warn('[Boot] Deferred event connection failed', {code:(error as {code?:string})?.code??'EVENT_FEED_FAILED'});
                 });},0);
             });

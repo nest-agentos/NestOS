@@ -74,10 +74,12 @@ it('recovers a toolbox connection deep link and its unsaved name after restartin
     await recovery.close();
 });
 
-it('recovers clean settings after an HTTPS restart and reloads changed content only with consent', async () => {
+it('recovers clean appearance settings and preserves an unapplied language selection after an HTTPS restart', async () => {
     const f = await fixture('settings/appearance'), app = await f.open();
     const select = () => document.querySelector<HTMLSelectElement>('#appearance-language')!;
-    await vi.waitFor(() => expect(select()).not.toBeNull());
+    await vi.waitFor(() => expect(select(), JSON.stringify({hash: location.hash,
+        alert: document.querySelector('#settings-workspace [role=alert]')?.textContent,
+        active: document.querySelector('.workspace-view.active')?.id})).not.toBeNull());
     const language = select().value, recovery = new ViewRecovery(app, state => f.open(state));
     select().focus();
     await f.restart();
@@ -86,13 +88,9 @@ it('recovers clean settings after an HTTPS restart and reloads changed content o
     select().value = language === 'en' ? 'zh-CN' : 'en';
     const draft = select().value, previous = select();
     await f.restart();
-    const blocked = await recovery.recover().catch(error => error);
-    expect(blocked).toMatchObject({code: 'RECOVERY_SETTINGS_FORM'});
-    expect(select()).toBe(previous);
-    expect(select().value).toBe(draft);
-    blocked.approveContentReload();
     await expect(recovery.recover()).resolves.toBeUndefined();
     expect(select()).not.toBe(previous);
-    expect(select().value).toBe(language);
+    expect(select().value).toBe(draft);
+    expect(document.querySelector<HTMLButtonElement>('.st-appearance__language button')?.disabled).toBe(false);
     await recovery.close();
 });

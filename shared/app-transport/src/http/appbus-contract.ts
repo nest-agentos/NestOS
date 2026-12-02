@@ -5,7 +5,11 @@ import {
 } from '@nestos/appbus/core';
 import type {
   ApplicationBackend,
+  ApplicationEvents,
+  ApplicationServices,
   ClientDiagnostic,
+  StartupReadRequest,
+  StartupReadResult,
 } from '@nestos/app-contracts/services';
 import type { ResourceChangePayload } from './resource-events';
 
@@ -33,10 +37,66 @@ function emptyOrObjectSchema<T = Record<string, never>>() {
 }
 
 export const APPBUS_API_PREFIX = '/api/v1';
+export const APPBUS_FILE_RESOURCE = `${APPBUS_API_PREFIX}/bus/files`;
+export const APPBUS_EVENT_RESOURCE = `${APPBUS_API_PREFIX}/bus/application-events`;
+export const APPBUS_NOTIFICATION_RESOURCE = `${APPBUS_API_PREFIX}/bus/notifications`;
+export const APPBUS_KANBAN_RESOURCE = `${APPBUS_API_PREFIX}/bus/kanban`;
+export const APPBUS_KANBAN_DECISION_QUERY = `${APPBUS_KANBAN_RESOURCE}/decisions/query`;
+
+type Kanban = NonNullable<ApplicationServices['kanban']>;
+type TaskSnapshot = NonNullable<Kanban['taskSnapshot']>;
+type DecisionSnapshot = NonNullable<Kanban['decisionSnapshot']>;
+type Mail = Awaited<ReturnType<ApplicationBackend['mailView']>>;
+export const APPBUS_MAIL_RESOURCE = `${APPBUS_API_PREFIX}/bus/mail`;
 
 export const NESTOS_APPBUS_CONTRACT = {
   protocolVersion: APPBUS_PROTOCOL_VERSION,
   queries: {
+    'pages.open': {
+      input: objectSchema<{page: string; read: StartupReadRequest}>('pages.open'),
+      output: passThrough<StartupReadResult>(),
+      safeToRetry: true,
+    },
+    'mail.list': {
+      input: emptyOrObjectSchema<NonNullable<Parameters<Mail['queryMail']>[0]>>(),
+      output: passThrough<Awaited<ReturnType<Mail['queryMail']>>>(),
+      safeToRetry: true,
+    },
+    'mail.thread': {
+      input: objectSchema<Parameters<Mail['readThread']>[0]>('mail.thread'),
+      output: passThrough<Awaited<ReturnType<Mail['readThread']>>>(),
+      safeToRetry: true,
+    },
+    'applicationEvents.baseline': {
+      input: emptyOrObjectSchema(),
+      output: passThrough<Awaited<ReturnType<ApplicationEvents['eventBaseline']>>>(),
+      safeToRetry: true,
+    },
+    'applicationEvents.read': {
+      input: objectSchema<{after: Parameters<ApplicationEvents['readEvents']>[0]; limit?: number; includeNotifications?: true}>('applicationEvents.read'),
+      output: passThrough<Awaited<ReturnType<ApplicationEvents['readEvents']>>>(),
+      safeToRetry: true,
+    },
+    'notifications.summary': {
+      input: emptyOrObjectSchema(),
+      output: passThrough<Awaited<ReturnType<NonNullable<ApplicationEvents['notificationSummary']>>>>(),
+      safeToRetry: true,
+    },
+    'notifications.list': {
+      input: objectSchema<{limit?: number}>('notifications.list'),
+      output: passThrough<Awaited<ReturnType<ApplicationEvents['listNotifications']>>>(),
+      safeToRetry: true,
+    },
+    'kanban.taskSnapshot': {
+      input: objectSchema<{boardId: string; itemId: string; options?: Parameters<TaskSnapshot>[2]}>('kanban.taskSnapshot'),
+      output: passThrough<Awaited<ReturnType<TaskSnapshot>>>(),
+      safeToRetry: true,
+    },
+    'kanban.decisionSnapshot': {
+      input: objectSchema<{boardId: string; query?: Parameters<DecisionSnapshot>[1]}>('kanban.decisionSnapshot'),
+      output: passThrough<Awaited<ReturnType<DecisionSnapshot>>>(),
+      safeToRetry: true,
+    },
     'files.read': {
       input: objectSchema<{ path: string }>('files.read'),
       output: passThrough<{
@@ -159,6 +219,32 @@ export const NESTOS_APPBUS_CONTRACT = {
     },
   },
   commands: {
+    'mail.markRead': {
+      input: objectSchema<Parameters<Mail['confirmThreadRead']>[0]>('mail.markRead'),
+      output: passThrough<{ok: true}>(),
+      idempotency: 'L1_CONFIG' as const,
+    },
+    'mail.refresh': {
+      input: emptyOrObjectSchema(),
+      output: passThrough<{ok: true}>(),
+      idempotency: 'L1_CONFIG' as const,
+    },
+    'kanban.execute': {
+      input: objectSchema<{boardId: string; request: Parameters<Kanban['execute']>[1]}>('kanban.execute'),
+      output: passThrough<Awaited<ReturnType<Kanban['execute']>>>(),
+      idempotency: 'L2_RECORD' as const,
+    },
+    'files.write': {
+      input: createSchema<{path: string; content: string; ifRevision?: string}>(input => {
+        const value = input as {path?: unknown; content?: unknown; ifRevision?: unknown} | null;
+        if (!value || typeof value !== 'object' || Array.isArray(value)
+          || typeof value.path !== 'string' || typeof value.content !== 'string'
+          || (value.ifRevision !== undefined && typeof value.ifRevision !== 'string')) throw new Error('Invalid file write');
+        return {path: value.path, content: value.content, ifRevision: value.ifRevision};
+      }),
+      output: passThrough<{revision?: string}>(),
+      idempotency: 'L2_RECORD' as const,
+    },
     'files.delete': {
       input: objectSchema<{ path: string }>('files.delete'),
       output: passThrough<{ ok: boolean; path: string }>(),
@@ -172,6 +258,11 @@ export const NESTOS_APPBUS_CONTRACT = {
     'rooms.change': {
       input: objectSchema<Parameters<NonNullable<ApplicationBackend['changeRoom']>>[0]>('rooms.change'),
       output: passThrough<Awaited<ReturnType<NonNullable<ApplicationBackend['changeRoom']>>>>(),
+      idempotency: 'L2_RECORD' as const,
+    },
+    'notifications.setRead': {
+      input: objectSchema<{eventId: string; read: boolean}>('notifications.setRead'),
+      output: passThrough<{ok: true}>(),
       idempotency: 'L2_RECORD' as const,
     },
     'uiDocuments.write': {
@@ -205,10 +296,6 @@ export const NESTOS_APPBUS_CONTRACT = {
     },
     'application.changed': {
       payload: passThrough<Record<string, unknown>>(),
-      reliability: 'invalidation' as const,
-    },
-    'rooms.changed': {
-      payload: passThrough<{ projectId?: string; roomId?: string }>(),
       reliability: 'invalidation' as const,
     },
   },

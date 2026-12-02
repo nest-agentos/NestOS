@@ -1,5 +1,5 @@
 import {expect, it, vi} from 'vitest';
-import {ViewRecovery} from '../src/client/view-recovery';
+import {prepareRecoveryRoute, ViewRecovery} from '../src/client/view-recovery';
 
 function view() {
     return {captureRecovery: vi.fn(() => ({text: 'Unsent draft', attachments: ['local-file']})),
@@ -49,6 +49,39 @@ it('retains the current UI when preparing the replacement fails', async () => {
     expect(previous.destroy).not.toHaveBeenCalled();
     expect(open).not.toHaveBeenCalled();
     await recovery.close();
+});
+
+it('prepares the latest route after navigation and preserves input added during recovery', async () => {
+    const previous = view(), next = view(), open = vi.fn(async () => next);
+    const stale = {open: vi.fn(), close: vi.fn(async () => {})};
+    const current = {open, close: vi.fn(async () => {})};
+    let route = '#/workbench/claude';
+    const prepare = vi.fn(async () => {
+        if (route === '#/workbench/claude') {
+            route = '#/workbench/codex';
+            previous.captureRecovery.mockReturnValue({text: 'Still editing', attachments: []});
+            return stale;
+        }
+        return current;
+    });
+    const recovery = new ViewRecovery(previous, vi.fn(),
+        signal => prepareRecoveryRoute(signal, () => route, prepare));
+    await recovery.recover();
+    expect(prepare).toHaveBeenCalledTimes(2);
+    expect(stale.close).toHaveBeenCalledOnce();
+    expect(stale.open).not.toHaveBeenCalled();
+    expect(open).toHaveBeenCalledWith({text: 'Still editing', attachments: []});
+    await recovery.close();
+});
+
+it('classifies repeated navigation separately from an editor blocking recovery', async () => {
+    const close = vi.fn(async () => {});
+    let route = 0;
+    const prepare = vi.fn(async () => {route++; return {close};});
+    await expect(prepareRecoveryRoute(new AbortController().signal, () => String(route), prepare))
+        .rejects.toMatchObject({code: 'RECOVERY_NAVIGATION_CHANGED'});
+    expect(prepare).toHaveBeenCalledTimes(2);
+    expect(close).toHaveBeenCalledTimes(2);
 });
 
 it('keeps the checkpoint across failed reopening and never recaptures a disposed editor', async () => {

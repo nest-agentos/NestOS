@@ -4,8 +4,9 @@ import {openApplicationView} from '@nestos/app-core/host';
 import {MemoryBackend} from '@nestos/vfs-core';
 import {RpcPeer, installViewProjections} from '@nestos/app-transport/application';
 import {executionSessionReference} from '@nestos/app-contracts';
+import {kanbanReference} from '@nestos/kanban/contracts';
 
-it('exposes user-bound Kanban commands, queries and system notifications through real RPC', async () => {
+it('publishes system notifications from user-bound Kanban commands over RPC', async () => {
     const runtime = await createApplicationRuntime({backend: new MemoryBackend(), ownerKind: 'web', startupMode: 'interactive', digitalTwinAutoStart: false});
     const operationView = {revision: 'snapshot', operations: [{id: 'merge', label: 'Merge', state: 'waiting-confirmation', enabled: true, fields: [{id: 'file', label: 'File', choices: [{id: 'keep', label: 'Keep'}]}]}]};
     const operationPorts = {itemOperations: vi.fn(async () => operationView), runItemOperation: vi.fn(async () => operationView), bindItemOperation: vi.fn(async () => operationView)};
@@ -35,20 +36,28 @@ it('exposes user-bound Kanban commands, queries and system notifications through
         expect(automation).toMatchObject({coordinator: {kind: 'service', id: 'kanban-planner'}, worker: {kind: 'service', id: 'kanban-worker'}});
         expect(Array.isArray(automation.targets)).toBe(true);
         const board = await kanban.create({id: 'board', title: 'Work', scope: {kind: 'system'}, members: [{...actor, responsibility: 'Work', roles: ['worker','coordinator','reviewer']}], policy: {requireEstimate: false, review: 'assignee'}, notifications: {rules: {'create-item': 'info'}}});
-        await kanban.execute(board.id, {operationId: 'create-card', expectedRevision: board.revision, command: {type: 'create-item', item: {id: 'card', title: 'PRIVATE_CARD_TITLE', responsibility: 'PRIVATE_BODY', acceptance: 'Verified'}}});
+        const parent = await kanban.execute(board.id, {operationId: 'create-parent', expectedRevision: board.revision, command: {
+            type: 'create-item', item: {id: 'parent', taskType: 'coordination', title: 'Coordinate', responsibility: 'Manage', acceptance: 'Verified'},
+        }});
+        await kanban.execute(board.id, {operationId: 'create-card', expectedRevision: parent.revision, command: {type: 'create-item',
+            item: {id: 'card', taskType: 'execution', title: 'PRIVATE_CARD_TITLE', responsibility: 'PRIVATE_BODY', acceptance: 'Verified'},
+            planning: {kind: 'task', parentId: 'parent', priority: 2, dependencies: [], references: []},
+        }});
         const directory = await kanban.catalog();
-        expect(directory.find((entry: {id: string}) => entry.id === board.id).items).toEqual([{id:'card',title:'PRIVATE_CARD_TITLE',number:1,taskType:'execution'}]);
+        const card = directory.find((entry: {id: string}) => entry.id === board.id).items.find((item: {id: string}) => item.id === 'card');
+        expect(card).toEqual({id:'card',title:'PRIVATE_CARD_TITLE',number:1,taskType:'execution'});
         expect(JSON.stringify(directory)).not.toContain('PRIVATE_BODY');
-        const page = await kanban.query(board.id, {view: 'backlog'}); expect(page.items).toHaveLength(1);
+        const page = await kanban.query(board.id, {view: 'backlog'}); expect(page.items.some((entry: {item?: {id: string}; id?: string}) => (entry.item?.id ?? entry.id) === 'card')).toBe(true);
         const candidates = await kanban.suggest(board.id, {kind: 'item', search: 'PRIVATE_CARD_TITLE'});
         expect(candidates.items[0]).toMatchObject({id: 'card', label: 'PRIVATE_CARD_TITLE'}); expect(JSON.stringify(candidates)).not.toContain('PRIVATE_BODY');
-        expect(await kanban.resolve(`KB-${board.number}#1`)).toMatchObject({boardId:board.id,itemId:'card'});
         const read = await kanban.item(board.id, 'card'); expect(read.item.status).toBe('backlog');
+        expect(await kanban.resolve(kanbanReference(board, read.item))).toMatchObject({boardId:board.id,itemId:'card'});
         expect(read.task.phase).toBe('waiting-start');expect(read.task.startAt-read.item.createdAt).toBe(300000);
-        expect((await kanban.query(board.id,{view:'all',phase:'waiting-start'})).items[0].task).toMatchObject(read.task);
+        expect((await kanban.query(board.id,{view:'all',phase:'waiting-start'})).items.find((item:{id:string})=>item.id==='card')?.task).toMatchObject(read.task);
         expect(await kanban.analysisStatus(board.id, 'card')).toBeNull();
-        const notifications = await remote.backend.events.listNotifications(); expect(notifications.items).toHaveLength(1);
-        expect(notifications.items[0].event.value.type).toBe('kanban.create-item'); expect(JSON.stringify(notifications)).not.toContain('PRIVATE_');
+        const notifications = await runtime.events.listNotifications();
+        expect(notifications.items.some(({event}) => event.value.type === 'kanban.create-item' && event.value.operationId === 'create-card')).toBe(true);
+        expect(JSON.stringify(notifications)).not.toContain('PRIVATE_');
         await kanban.execute(board.id,{operationId:'archive-fixture-create',expectedRevision:(await kanban.read(board.id)).revision,command:{type:'append-record',record:{id:'archive-fixture',kind:'decision',title:'Closed proposal',content:'Scope',rationale:'Done',itemIds:[],sources:[]}}});
         await kanban.execute(board.id,{operationId:'archive-fixture-reject',expectedRevision:(await kanban.read(board.id)).revision,command:{type:'review-record',recordId:'archive-fixture',accept:false}});
         const archiveRevision=(await kanban.record(board.id,'archive-fixture')).revision;
@@ -80,10 +89,10 @@ it('exposes user-bound Kanban commands, queries and system notifications through
         await kanban.execute(board.id, {operationId: 'record-log', expectedRevision: current.revision, command: {type: 'append-record', record: {id: 'log', kind: 'log', title: 'Work evidence', content: 'PRIVATE_LOG_BODY', itemIds: ['card'], sources: []}}});
         expect((await kanban.records(board.id, {itemId: 'card'})).items).toEqual(expect.arrayContaining([expect.objectContaining({id: 'log', kind: 'log'})]));
         expect((await kanban.record(board.id, 'log')).content).toBe('PRIVATE_LOG_BODY');
-        expect(JSON.stringify(await remote.backend.events.listNotifications())).not.toContain('PRIVATE_LOG_BODY');
+        expect(JSON.stringify(await runtime.events.listNotifications())).not.toContain('PRIVATE_LOG_BODY');
         expect((await kanban.workflow(board.id)).ready).toEqual([]);
         const resources=await kanban.itemResources(board.id);expect(Array.isArray(resources.resources)).toBe(true);
-        await kanban.execute(board.id,{operationId:'publish-work',expectedRevision:(await kanban.read(board.id)).revision,command:{type:'publish-plan',plan:{schema:'kanban.plan/1',id:'work',revision:1,sealed:true,items:[{id:'action',title:'Action',responsibility:'Build',acceptance:'Verified',assignee:actor,dependsOn:[]}]}}});
+        await kanban.execute(board.id,{operationId:'publish-work',expectedRevision:(await kanban.read(board.id)).revision,command:{type:'publish-plan',plan:{schema:'kanban.plan/1',rootItemId:'parent',id:'work',revision:1,sealed:true,items:[{id:'action',title:'Action',responsibility:'Build',acceptance:'Verified',assignee:actor,dependsOn:[]}]}}});
         expect((await kanban.workflow(board.id)).ready).toEqual(['action']);
         await kanban.execute(board.id,{operationId:'dispatch-work',expectedRevision:(await kanban.read(board.id)).revision,command:{type:'prepare-dispatch',itemId:'action',dispatchId:'dispatch'}});
         const dispatch=(await kanban.workflow(board.id)).dispatches.dispatch;

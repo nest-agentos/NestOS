@@ -1,10 +1,12 @@
 import {sha256HexSync} from '@nestos/common';
-import {FSError,type JournalEvent,type JournalTransaction} from '@nestos/vfs-core';
+import {FSError,type JournalEvent,type JournalReadSnapshot,type JournalTransaction} from '@nestos/vfs-core';
 import type {ApplicationEventFact} from '@nestos/app-contracts/services';
 
 const countKey='notification-unread-v1';
 export const readKey='notification-read';
+export const notificationSummaryKeys = [countKey] as const;
 type Tx=JournalTransaction<ApplicationEventFact>;
+type ReadTx=JournalReadSnapshot<ApplicationEventFact>;
 type Notice=JournalEvent<ApplicationEventFact>;
 interface Count {sequence:number;unread:number;readDigest:string}
 
@@ -34,23 +36,24 @@ export async function projectNotification(tx:Tx,added:Notice,removed:readonly No
     await writeCount(tx,unread,readDigest);
 }
 
-export async function markNotification(tx:Tx,id:string,read:boolean):Promise<void> {
+export async function markNotification(tx:Tx,id:string,read:boolean):Promise<boolean> {
     const event=await tx.find(id);
     if(!event?.value.notification)throw new FSError('ENOENT','Notification expired or unavailable');
     const flags=new Set(decodeRead(await tx.getState(readKey)));
-    if(read===flags.has(id))return;
+    if(read===flags.has(id))return false;
     const count=await requireCount(tx);
     if(read)flags.add(id);else flags.delete(id);
     const raw=JSON.stringify([...flags]);
     await tx.setState(readKey,raw);
     await writeCount(tx,count.unread+(read?-1:1),digest(raw));
+    return true;
 }
 
-export async function notificationSummary(tx:Tx) {
+export async function notificationSummary(tx:ReadTx) {
     const count=await requireCount(tx);
     return {head:tx.baseline(),unread:count.unread};
 }
-async function notificationCount(tx:Tx):Promise<Count|undefined> {
+async function notificationCount(tx:ReadTx):Promise<Count|undefined> {
     const raw=await tx.getState(countKey);
     if(raw===null)return;
     const value=JSON.parse(raw) as Count;
@@ -58,7 +61,7 @@ async function notificationCount(tx:Tx):Promise<Count|undefined> {
         throw new FSError('EINVAL','Invalid notification index');
     return value;
 }
-async function requireCount(tx:Tx):Promise<Count> {
+async function requireCount(tx:ReadTx):Promise<Count> {
     const value=await notificationCount(tx);
     if(!value)throw new FSError('ECONFLICT','Notification index unavailable');
     return value;
@@ -69,7 +72,7 @@ function writeCount(tx:Tx,unread:number,readDigest:string):Promise<void> {
     return tx.setState(countKey,JSON.stringify({sequence:tx.baseline().sequence,unread,readDigest}));
 }
 
-export async function retainedEvents(tx:Tx):Promise<Notice[]> {
+export async function retainedEvents(tx:ReadTx):Promise<Notice[]> {
     let page=await tx.read(undefined,200);
     const events=[...page.events];
     while(page.more){page=await tx.read(page.cursor,200);events.push(...page.events);}

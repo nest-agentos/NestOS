@@ -1,6 +1,6 @@
 import {createModuleLogger, randomUUID, NAVIGATION_EVENTS} from '@nestos/common/startup';
 import type {ClientDiagnostic} from '@nestos/app-contracts/services';
-import {RequestDiagnostics, requestMetadata, responseMetadata} from './request-diagnostics';
+import {RequestDiagnostics, requestMetadata, requestPath, responseMetadata} from './request-diagnostics';
 const log = createModuleLogger('http-client');
 const traceId = () => randomUUID().replaceAll('-', '');
 /** A navigation owns a trace; each fetch captures its own immutable child span. */
@@ -60,7 +60,9 @@ export class BrowserRequestTrace {
             headers.set('traceparent', `00-${traceId}-${spanId}-01`);
             headers.set('X-NestOS-Browser-Session-ID', this.browserSessionId);
             headers.set('X-NestOS-Client-Request-ID',operationId);
-            const metadata = requestMetadata(input,init,headers), diagnostic = headers.get('X-NestOS-Diagnostic') === '1' || metadata.rpcMethod === 'reportClientDiagnostic';
+            const path = requestPath(input), metadata = requestMetadata(input,init,headers,path);
+            const diagnostic = headers.get('X-NestOS-Diagnostic') === '1' || metadata.rpcMethod === 'reportClientDiagnostic'
+                || path === '/api/v1/bus/query/diagnostics.report';
             const context = {traceId,spanId,browserSessionId:this.browserSessionId,operation:'http.request',operationId};
             const http = {...metadata,traceId,spanId,browserSessionId:this.browserSessionId,occurredAt:started,
                 ...(typeof navigator === 'undefined' ? {} : {online:navigator.onLine})};

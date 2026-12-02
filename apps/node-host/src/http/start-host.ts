@@ -4,6 +4,7 @@ import type { Server } from 'node:http';
 import { closeHostResources, namedCleanup, type HostCleanup } from '../runtime/host-runtime';
 import { openNodeApplication } from '../runtime/application';
 import {RuntimeApi} from './runtime-api';
+import {SqliteOperationStore} from '../storage/appbus-operations';
 import { createHttpServer } from './http-server';
 import type { loadCertificates } from './certificates';
 import {NodeEditorSwapStore} from '../storage/editor-swaps';
@@ -51,7 +52,9 @@ export async function startHost(options: HttpHostOptions) {
         audit.write({event: 'server.mode', userId: 'admin', operation: 'server.start', stage: 'mode', result: 'single-user', code: 'SINGLE_USER_ADMIN'});
         if (options.signal?.aborted) await host.runtime.quiesce();
         const ssh = new SshStore(path.join(options.authDir, 'ssh-terminal'));
-        const application = new RuntimeApi(Promise.resolve(host.runtime), audit, false, false, path.join(options.authDir, 'terminal'), ssh, true);
+        const operations = await SqliteOperationStore.open(options.authDir);
+        cleanup.push(namedCleanup('appbus.operations.close', () => operations.close()));
+        const application = new RuntimeApi(Promise.resolve(host.runtime), audit, false, false, path.join(options.authDir, 'terminal'), ssh, true, undefined, undefined, operations);
         cleanup.push(namedCleanup('views.close', () => application.close()));
         const server = createHttpServer({ certificates: options.certificates, staticDir: options.staticDir, audit, application,
             build: { mode: options.logMode ?? process.env.NESTOS_HTTPD_MODE ?? 'standalone', version:process.env.NESTOS_HTTPD_VERSION,serviceId:process.env.NESTOS_HTTPD_SERVICE_ID } });

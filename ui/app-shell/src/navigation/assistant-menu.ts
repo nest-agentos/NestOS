@@ -22,7 +22,9 @@ function redact(value: string): string {
         .replace(/\b(sk|pk)-[A-Za-z0-9_-]{8,}/g, '[redacted]').slice(0, 160);
 }
 interface Options {
-    services: ApplicationServices; backend: ApplicationBackend; documents: Pick<VfsJsonStore, 'read' | 'write' | 'flush'>;
+    services: ApplicationServices | (() => Promise<ApplicationServices>);
+    backend: Pick<ApplicationBackend, 'assistantOverview'> & {events?: Pick<ApplicationEvents, 'listNotifications' | 'setNotificationRead'>};
+    documents: Pick<VfsJsonStore, 'read' | 'write' | 'flush'>;
     current(): {workspace: string; resource: string; title: string}; navigate(target: {target: string; resourceId?: string}): Promise<void>;
     events?:{subscribe(listener:(events:readonly ApplicationEventFact[])=>void):()=>void};
     notificationBadge?: {unread?: number; read?: () => Promise<{unread: number}>; subscribe?: (listener: (count: number) => void) => () => void};
@@ -68,7 +70,7 @@ class AssistantMenu {
             if(events.some(event=>!!event.notification || (this.options.notificationBadge&&!this.dialog.open
                 ? event.type==='runtime.reset'||event.type==='source.reset':assistantConsumesEvent(event))))this.schedule();
         }));
-        else this.releases.push(services.sessionRepository.subscribe?.(event => {if(event?.kind!=='ui-state')this.schedule();}) ?? (() => {}),
+        else if (typeof services !== 'function') this.releases.push(services.sessionRepository.subscribe?.(event => {if(event?.kind!=='ui-state')this.schedule();}) ?? (() => {}),
             services.kernel?.kernel?.onChanged?.(event => {if (event.reason === 'structure') this.schedule();}) ?? (() => {}),
             services.digitalTwin?.onChange(() => this.schedule()) ?? (() => {}));
         if (!this.options.backend.assistantOverview) {this.stale = true; this.error = label('eventsUnavailable');}
@@ -293,8 +295,9 @@ class AssistantMenu {
         if (!id && this.state.shortcuts.length >= 50) {this.error = label('shortcutLimit'); this.render(); return;}
         this.busy = true; const started = performance.now();
         try {
-            const repository = this.options.services.sessionRepository;
-            const [projects, sessions] = await Promise.all([this.options.services.projects.list(), repository.listSummaries?.() ?? repository.list()]);
+            const services = await this.services();
+            const repository = services.sessionRepository;
+            const [projects, sessions] = await Promise.all([services.projects.list(), repository.listSummaries?.() ?? repository.list()]);
             if (this.closed) return;
             this.choices = {projects, sessions: [...sessions].sort((a, b) => b.updatedAt - a.updatedAt), scanners: this.overview.scanners};
             const current = this.options.current(); this.editing = this.state.shortcuts.find(item => item.id === id) ?? {id: randomUUID(), ...(requested ?? {title: current.title, target: {kind: 'resource' as const, workspace: current.workspace, resource: current.resource}})};
@@ -358,7 +361,11 @@ class AssistantMenu {
         } finally {this.busy = false; this.render();}
     }
     private async openEvent(item: AssistantEvent): Promise<void> {await this.navigate(async () => {await this.options.navigate(item.target); return item.requiresAction ? undefined : this.markRead(item);});}
-    private async openShortcut(item: AssistantShortcut): Promise<void> {await this.navigate(async () => this.options.navigate(await shortcutNavigation(item.target, this.options.services.projects)));}
+    private async services(): Promise<ApplicationServices> {
+        const services = this.options.services;
+        return typeof services === 'function' ? services() : services;
+    }
+    private async openShortcut(item: AssistantShortcut): Promise<void> {await this.navigate(async () => this.options.navigate(await shortcutNavigation(item.target, (await this.services()).projects)));}
     private async navigate(action: () => Promise<void | boolean>): Promise<void> {
         this.busy = true;
         const started = performance.now();
@@ -385,5 +392,5 @@ class AssistantMenu {
 
 /** Global assistant reads are invalidated by semantic hints, never by document/UI writes. */
 export function assistantConsumesEvent(event:ApplicationEventFact):boolean {
-    return /^(?:session\.|task\.|repository\.|scanner\.)/.test(event.type)||['runtime.reset','source.reset'].includes(event.type);
+    return /^(?:session\.|task\.|repository\.|scanner\.|notification\.)/.test(event.type)||['runtime.reset','source.reset'].includes(event.type);
 }

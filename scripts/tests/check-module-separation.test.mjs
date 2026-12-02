@@ -183,3 +183,14 @@ test('bundler guard accepts neutral split artifacts and rejects backend or mixed
     assert.throws(() => frontend.buildEnd.call(context), /frontend bundle loads backend/);
     assert.throws(() => backend.buildEnd.call(context), /backend bundle loads frontend/);
 });
+
+test('a split mail reader requires frontend source evidence', t => {
+    const {root} = fixture(t), directory = join(root, 'node_modules/@nestos/mail/dist');
+    mkdirSync(directory, {recursive: true});
+    const reader = join(directory, 'reader-ABC.js');
+    assert.equal(moduleRole(reader, root), 'backend');
+    writeFileSync(reader + '.map', JSON.stringify({version: 3, sources: ['../src/ui/reader.ts', '../src/ui/message.ts']}));
+    assert.equal(moduleRole(reader, root), 'frontend');
+    writeFileSync(reader + '.map', JSON.stringify({version: 3, sources: ['../src/ui/reader.ts', '../src/store.ts']}));
+    assert.equal(moduleRole(reader, root), 'mixed');
+});

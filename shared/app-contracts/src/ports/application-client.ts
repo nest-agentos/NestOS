@@ -48,8 +48,9 @@ export interface ToolboxView {
 }
 /** Boundary operations are asynchronous; synchronous selectors belong to loaded snapshots. */
 export interface ApplicationBackend {
-    readStartup?(request:import('./startup-read').StartupReadRequest):Promise<import('./startup-read').StartupReadResult>;
     readStatelessFile?(path: string, signal?: AbortSignal): Promise<{path: string; content: string; revision?: string; size: number; mtime?: number}>;
+    /** Returns undefined if the content requires the large-file transfer. */
+    writeStatelessFile?(path: string, content: string, ifRevision?: string): Promise<{revision?: string} | undefined>;
     remoteTerminals?: import('./server-terminal').RemoteTerminals;
     serverTerminals?: import('./server-terminal').ServerTerminals;
     events?: import('./events').ApplicationEvents;

@@ -9,9 +9,9 @@ interface StatusOptions {
 }
 
 /** Present transport recovery without discarding potentially unsaved input. */
-export function installHttpStatus(options: StatusOptions = {}): () => void {
+export function installHttpStatus(options: StatusOptions = {}) {
     const status = new HttpStatusBanner(options);
-    return () => status.dispose();
+    return Object.assign(() => status.dispose(), {reportRecoveryFailure: (error: unknown) => status.reportRecoveryFailure(error)});
 }
 
 class HttpStatusBanner {
@@ -93,6 +93,11 @@ class HttpStatusBanner {
             if (!this.abort.signal.aborted && this.state === state) this.recoveryFailed(error);
         }).finally(() => {this.recovering = undefined; this.action.disabled = false;});
     }
+    reportRecoveryFailure(error: unknown): void {
+        if (this.abort.signal.aborted || this.state === 'update') return;
+        this.state ??= 'expired';
+        this.recoveryFailed(error);
+    }
     private recoveryFailed(error: unknown): void {
         const failure = error as {code?: string; viewReason?: string; approveContentReload?: () => void};
         const code = failure?.code;
@@ -101,10 +106,11 @@ class HttpStatusBanner {
             || code === 'ECAPABILITY' && /^(?:\[ECAPABILITY\] fs: )?Unsupported view protocol version$/.test(reason);
         const unsupported = code === 'RECOVERY_UNSUPPORTED_EDITOR' || code === 'RECOVERY_UNSUPPORTED_WORKSPACE';
         this.requiresDocumentReload = incompatible;
-        if (code === 'RECOVERY_SETTINGS_FORM') this.approveContentReload = failure.approveContentReload;
+        this.approveContentReload = code === 'RECOVERY_SETTINGS_FORM' ? failure.approveContentReload : undefined;
         this.text.textContent = incompatible ? t('httpApp.clientUpdateRequired')
             : unsupported ? t('httpApp.recoveryContentUnsupported')
-            : code === 'RECOVERY_SETTINGS_FORM' || code === 'RECOVERY_BUSY' ? reason : t('httpApp.autoRecoveryFailed', {reason});
+            : code === 'RECOVERY_SETTINGS_FORM' || code === 'RECOVERY_BUSY' || code === 'RECOVERY_NAVIGATION_CHANGED'
+                ? reason : t('httpApp.autoRecoveryFailed', {reason});
         this.action.textContent = t(incompatible ? 'httpApp.reload'
             : this.approveContentReload ? 'httpApp.discardAndReloadContent' : 'httpApp.retryContent');
         this.banner.hidden = false;

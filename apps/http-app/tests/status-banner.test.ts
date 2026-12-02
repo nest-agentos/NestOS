@@ -202,6 +202,21 @@ it.each(['expired', 'view-error'])('keeps unsaved form input until the user choo
     expect(reload).not.toHaveBeenCalled();
 });
 
+it('shows deferred navigation recovery in the connection banner and approves only on click', async () => {
+    const recover = vi.fn(async () => {}), approveContentReload = vi.fn();
+    const status = installHttpStatus({recover, deferExpired: () => true});
+    dispose = status;
+    window.dispatchEvent(new CustomEvent('nestos:http-disconnected', {detail: {state: 'expired'}}));
+    status.reportRecoveryFailure(Object.assign(new Error(t('httpApp.recoverySettings')), {
+        code: 'RECOVERY_SETTINGS_FORM', approveContentReload,
+    }));
+    expect(approveContentReload).not.toHaveBeenCalled();
+    expect(document.querySelector('.http-status span')?.textContent).toBe(t('httpApp.recoverySettings'));
+    document.querySelector<HTMLButtonElement>('.http-status button')!.click();
+    await vi.waitFor(() => expect(recover).toHaveBeenCalledOnce());
+    expect(approveContentReload).toHaveBeenCalledOnce();
+});
+
 it('rebuilds content silently after a terminal update failure when the tab returns to the foreground', async () => {
     let hidden = true;
     vi.spyOn(document, 'hidden', 'get').mockImplementation(() => hidden);

@@ -1,26 +1,52 @@
 import {randomUUID} from '@nestos/common';
 import {FSError} from '@nestos/vfs-core';
 import type {ApplicationBackend,ApplicationServices,StartupReadRequest,StartupReadResult,StartupReadSection} from '@nestos/app-contracts/services';
+import type {MailClient} from '@nestos/mail/contracts';
+type MailReads = Pick<MailClient, 'queryMail' | 'readThread'>;
 /** Compose only requested reads through their existing authorized domain ports. */
-export async function readStartup(backend:ApplicationBackend,services:Pick<ApplicationServices,'kanban'>,request:StartupReadRequest):Promise<StartupReadResult> {
+export async function readStartup(backend:ApplicationBackend,services:Pick<ApplicationServices,'kanban'>,request:StartupReadRequest,
+    mail?: () => Promise<MailReads>):Promise<StartupReadResult> {
     validateRequest(request);
     const operationId=randomUUID();
-    const notifications=request.task&&request.eventBaseline&&backend.events?.notificationSummary?
-        await readSection(operationId,'notifications',()=>backend.events!.notificationSummary!()):undefined;
-    const eventBaseline=notifications?.value?{value:notifications.value.head}:
-        request.eventBaseline?await readSection(operationId,'events',()=>backend.events?backend.events.eventBaseline():unavailable()):undefined;
-    const [documents,decision,task]=await Promise.all([
-        request.documents?readSection(operationId,'documents',()=>backend.readUiDocuments(request.documents!)):undefined,
+    const documentsRead=request.documents?readSection(operationId,'documents',()=>backend.readUiDocuments(request.documents!)):undefined;
+    const {eventBaseline,unreadNotifications}=await readStartupEvents(backend,request,operationId);
+    const [documents,decision,task,inbox]=await Promise.all([
+        documentsRead,
         request.decision?readSection(operationId,'decision',()=>services.kanban?.decisionSnapshot?services.kanban.decisionSnapshot(request.decision!.boardId,request.decision!.query):unavailable()):undefined,
         request.task?readSection(operationId,'task',()=>services.kanban?.taskSnapshot?services.kanban.taskSnapshot(request.task!.boardId,request.task!.itemId,
             request.task!.includeSidebar===undefined?undefined:{includeSidebar:request.task!.includeSidebar}):unavailable()):undefined,
+        request.inbox||request.inboxThreadId?readInbox(operationId, request, mail):undefined,
     ]);
+    return {request,eventBaseline,documents,decision,...(task?{task}:{}),...inbox,...(unreadNotifications?{unreadNotifications}:{})};
+}
+
+async function readInbox(operationId: string, request: StartupReadRequest, open?: () => Promise<MailReads>) {
+    const mail = open?.();
+    const thread = (id: string) => readSection(operationId, 'inbox.thread', async () => mail ? (await mail).readThread({id}) : unavailable());
+    const [inbox, selected] = await Promise.all([
+        request.inbox ? readSection(operationId, 'inbox', async () => mail ? (await mail).queryMail({page: 1}) : unavailable()) : undefined,
+        request.inboxThreadId ? thread(request.inboxThreadId) : undefined,
+    ]);
+    const first = request.inboxPreview ? inbox?.value?.threads[0]?.id : undefined;
+    const inboxThread = selected ?? (first ? await thread(first) : undefined);
+    return {inbox, ...(inboxThread && {inboxThread})};
+}
+
+/** Capture an event boundary before reading the target so concurrent writes can be caught up. */
+async function readStartupEvents(backend:ApplicationBackend,request:StartupReadRequest,operationId:string) {
+    const notifications=request.eventBaseline&&backend.events?.notificationSummary?
+        await readSection(operationId,'notifications',()=>backend.events!.notificationSummary!()):undefined;
+    const eventBaseline=notifications?.value?{value:notifications.value.head}:
+        request.eventBaseline?await readSection(operationId,'events',()=>backend.events?backend.events.eventBaseline():unavailable()):undefined;
     const unreadNotifications=notifications?.value?{value:notifications.value.unread}:notifications?.code?{code:notifications.code}:undefined;
-    return {request,eventBaseline,documents,decision,...(task?{task}:{}),...(unreadNotifications?{unreadNotifications}:{})};
+    return {eventBaseline,unreadNotifications};
 }
 function validateRequest(request:StartupReadRequest):void {
-    if(!request||typeof request!=='object'||Array.isArray(request)||Object.keys(request).some(key=>!['documents','eventBaseline','decision','task'].includes(key)))throw new FSError('EINVAL','Invalid startup read');
+    if(!request||typeof request!=='object'||Array.isArray(request)||Object.keys(request).some(key=>!['documents','eventBaseline','decision','task','inbox','inboxPreview','inboxThreadId'].includes(key)))throw new FSError('EINVAL','Invalid startup read');
     if(request.eventBaseline!==undefined&&typeof request.eventBaseline!=='boolean')throw new FSError('EINVAL','Invalid event baseline request');
+    if(request.inbox!==undefined&&request.inbox!==true)throw new FSError('EINVAL','Invalid inbox request');
+    if(request.inboxPreview!==undefined&&(request.inboxPreview!==true||request.inbox!==true))throw new FSError('EINVAL','Invalid inbox preview');
+    if(request.inboxThreadId!==undefined&&(typeof request.inboxThreadId!=='string'||!request.inboxThreadId||request.inboxThreadId.length>1024||request.inboxPreview))throw new FSError('EINVAL','Invalid inbox thread');
     validateDocuments(request.documents);validateDecision(request.decision);
     if(request.task!==undefined&&(!request.task||request.decision||typeof request.task.boardId!=='string'||!request.task.boardId||typeof request.task.itemId!=='string'||!request.task.itemId
         ||(request.task.includeSidebar!==undefined&&typeof request.task.includeSidebar!=='boolean')))throw new FSError('EINVAL','Invalid task read');

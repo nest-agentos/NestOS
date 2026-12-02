@@ -2324,11 +2324,14 @@ export class SessionWorkbench implements WorkspaceController {
             opening.claimed = true;
             if (this.pendingTarget?.options.systemPathOpening === opening) this.pendingTarget.options.systemPathOpening = undefined;
         }
-        const fastRoute = `${folderBrowserPath(target.folder)}/@files${target.path.startsWith('/') ? target.path : '/' + target.path}`;
+        const fileRoute = (path: string) => folderBrowserPath(target.folder) + '/@files' + projectRelativePath(path);
         const opened = await openProjectFileEditor(this.projects, target, load, {
             prepared: opening?.value.workspace,
             fastRead: this.backend.readStatelessFile
-                ? (signal) => this.backend.readStatelessFile!(fastRoute, signal).catch(() => undefined)
+                ? (signal) => this.backend.readStatelessFile!(fileRoute(target.path), signal)
+                : undefined,
+            fastWrite: this.backend.writeStatelessFile
+                ? (path, text, revision) => this.backend.writeStatelessFile!(fileRoute(path), text, revision)
                 : undefined,
             mountTitleBar: (container, parts) => this.tabs.mountTitleBar(container, parts, () => this.toggleSidebar()),
             mountWindowList: container => this.tabs.mountWindowList(container),

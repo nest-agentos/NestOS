@@ -3,6 +3,7 @@ import type {SshStore} from '../terminal/ssh-store';
 import type {IncomingMessage, ServerResponse} from 'node:http';
 import type {ApplicationRuntime} from '@nestos/app-core';
 import type {AuditPort} from '../logging/audit-log';
+import type {OperationStore} from '@nestos/appbus/server';
 import {ViewApi} from './view-api';
 import {AppBusApi, isAppBusRoute} from './appbus-api';
 import {isSessionRecoveryRequest, SessionRecoveryApi} from './session-recovery-api';
@@ -11,9 +12,9 @@ export class RuntimeApi {
     private readonly views: ViewApi;
     private readonly appBus: AppBusApi;
     private readonly recovery: SessionRecoveryApi;
-    constructor(runtime: Promise<ApplicationRuntime>, audit?: AuditPort, ownsRuntime = true, configurationReadonly = false, terminalDirectory?: string, remoteStore?: SshStore, allowHostTerminals = !remoteStore, userId?: string, modules?: UserModuleGate) {
+    constructor(runtime: Promise<ApplicationRuntime>, audit?: AuditPort, ownsRuntime = true, configurationReadonly = false, terminalDirectory?: string, remoteStore?: SshStore, allowHostTerminals = !remoteStore, userId?: string, modules?: UserModuleGate, operationStore?: OperationStore) {
         this.views = new ViewApi(runtime, audit, ownsRuntime, configurationReadonly, terminalDirectory, remoteStore, allowHostTerminals, userId, modules);
-        this.appBus = new AppBusApi(runtime, audit, configurationReadonly, userId ?? 'admin');
+        this.appBus = new AppBusApi(runtime, audit, configurationReadonly, userId ?? 'admin', operationStore);
         const service = runtime.then(value => value.sessionRecovery);
         void service.catch(() => {});
         this.recovery = new SessionRecoveryApi(service, audit);

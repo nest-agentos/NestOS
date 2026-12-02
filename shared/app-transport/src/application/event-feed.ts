@@ -9,6 +9,7 @@ export interface EventFeedHandlers {
     reset(): void | Promise<void>;
     failure(error: unknown): void;
 }
+export type ApplicationEventSource = Pick<ApplicationEvents, 'eventBaseline' | 'readEvents' | 'onChange'>;
 
 interface EventHintPolicy {delayMs: number; visible(): boolean}
 
@@ -20,7 +21,7 @@ export class ApplicationEventFeed {
     private hintTimer?: ReturnType<typeof setTimeout>;
     private dirty = false;
     private closed = false;
-    constructor(private readonly source: ApplicationEvents, after: EventCursor, private readonly handlers: EventFeedHandlers,
+    constructor(private readonly source: ApplicationEventSource, after: EventCursor, private readonly handlers: EventFeedHandlers,
         private readonly hints?: EventHintPolicy) {
         this.cursor = {...after};
     }
