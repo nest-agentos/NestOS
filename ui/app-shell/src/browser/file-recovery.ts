@@ -17,7 +17,11 @@ export async function createRecoverableFileEditor(factory: EditorFactory, panel:
         editor.suspendForRecovery = () => {editor.flushPendingSave = async () => {}; recovery.release();};
     }
     const rename = editor.updateNodeId?.bind(editor);
-    if (rename) editor.updateNodeId = next => {rename(next); recovery.move(next);};
+    let path = options.target.path;
+    if (rename) editor.updateNodeId = next => {
+        if (path === next) return;
+        rename(next); path = next; recovery.move(next);
+    };
     const destroy = editor.destroy.bind(editor);
     editor.destroy = async () => { await destroy(); recovery.release(); };
     return editor;

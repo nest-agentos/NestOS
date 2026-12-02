@@ -1,5 +1,5 @@
 import {buildRenamedFilename, createModuleLogger, randomUUID, sha256HexSync, traceBoot, t} from '@nestos/common';
-import {DOCUMENT_CHAT_META_KEY, resolveBrowserTarget} from '@nestos/app-contracts';
+import {resolveBrowserTarget} from '@nestos/app-contracts';
 import type {ProjectFileAccess, ProjectFileRead} from '@nestos/app-contracts/services';
 import type {EditorFileResource, IEditor} from '@nestos/ui-common-adapter';
 import {createRecoverableFileEditor} from '../browser/file-recovery';
@@ -74,7 +74,7 @@ async function mountResourceEditor(files: ProjectFileAccess, mount: HTMLElement,
             ...fileContentFormat(path), target: {kind: 'file', path}, initialContent: data.content,
             readOnly: data.readonly, title: buildRenamedFilename(filename, filename).title, signal: load.signal,
             fileResource: editorFileResource(files, options.route, data),
-            defaultPluginOptions: {'interaction:ai-chat': {storedAnchors: Boolean(data.node.metadata?.[DOCUMENT_CHAT_META_KEY])}},
+            defaultPluginOptions: {'interaction:ai-chat': {storedAnchors: data.storedAnchors, savedContent: () => document.content}},
             mountWindowList: options.mountWindowList, mountTitleBar: options.mountTitleBar,
             hostContext: {...options.host, reloadRecovery: {
                 canPreserve: canPreserveRefreshBackup,
@@ -94,6 +94,8 @@ class ProjectTextDocument {
     private pending?: {id: string; path: string; content: string; revision?: string};
     constructor(private readonly files: ProjectFileAccess, private readonly route: ResourceEditorOptions['route'],
         private loadedPath: string, private base: {content: string; revision?: string}, private readonly signal: AbortSignal) {}
+
+    get content(): string {return this.base.content;}
 
     private async read(path: string) {
         const value = await readProjectText(this.files, this.route(path), this.signal);

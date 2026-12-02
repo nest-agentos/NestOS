@@ -2,26 +2,8 @@ import {expect, it, vi} from 'vitest';
 import {createApplicationRuntime} from '@nestos/app-core';
 import {MemoryBackend} from '@nestos/vfs-core';
 import {RpcPeer} from '@nestos/app-transport/application';
-import {bindLocalApplicationServices, createApplicationClient} from '@nestos/app-core/host';
 import {createHostedView} from '@nestos/node-host/http';
 import type {ProjectRemoteMount,ServiceDiagnosticAccess} from '@nestos/app-contracts/services';
-
-it('transports prepared file metadata with the workspace lease and preserves release ownership', async () => {
-    const runtime = await createApplicationRuntime({backend: new MemoryBackend(), ownerKind: 'cli', startupMode: 'interactive', digitalTwinAutoStart: false});
-    const report = vi.fn(), server = new RpcPeer('server', async () => ({value: null}), report);
-    const client = new RpcPeer('client', call => server.handle(call), report);
-    let source: Awaited<ReturnType<typeof runtime.projects.openWorkspace>> | undefined;
-    try {
-        const project = await runtime.projects.create('RPC workspace');
-        source = await runtime.projects.openWorkspace(project.path, {initialPath: '/workspace'});
-        const dispose = vi.spyOn(source, 'dispose'), boot = await server.bootstrap(source);
-        client.applyUpdates(boot.updates); const remote = client.decode(boot.value!);
-        expect(remote.initialFile).toMatchObject({node: {path: '/workspace', type: 'directory'}, readonly: false});
-        expect(remote.fs.viewId).toBe(source.fs.viewId); expect(dispose).not.toHaveBeenCalled();
-        await remote.dispose(); expect(dispose).toHaveBeenCalledOnce(); source = undefined;
-        expect(report).not.toHaveBeenCalled();
-    } finally {await client.close(); await server.close(); await source?.dispose(); await runtime.dispose();}
-}, 15000);
 
 it('exports the scoped log settings RPC only to administrator views',async()=>{
     const current:ServiceDiagnosticAccess={revision:'initial',sources:[]};
@@ -57,38 +39,19 @@ it('exports the scoped log settings RPC only to administrator views',async()=>{
     }finally{await client.close();await server.close();await runtime.dispose();}
 },15000);
 
-it('transports a prepared system-path opening and releases the nested workspace once', async () => {
-    const runtime = await createApplicationRuntime({backend:new MemoryBackend(),ownerKind:'cli',startupMode:'interactive',digitalTwinAutoStart:false});
-    const server = new RpcPeer('server',async () => ({value:null})), client = new RpcPeer('client',call => server.handle(call));
-    let workspace: Awaited<ReturnType<typeof runtime.projects.openWorkspace>> | undefined;
+it('keeps raw project workspace handles out of the hosted protocol', async () => {
+    const runtime = await createApplicationRuntime({backend: new MemoryBackend(), ownerKind: 'httpd', digitalTwinAutoStart: false});
+    const server = new RpcPeer('server', async () => ({value: null}));
+    const client = new RpcPeer('client', call => server.handle(call));
     try {
-        const project = await runtime.projects.create('Path RPC');
-        workspace = await runtime.projects.openWorkspace(project.path,{initialPath:'/workspace'});
-        const dispose = vi.spyOn(workspace,'dispose');
-        const boot = await server.bootstrap({project,path:'file.rs',workspace}); client.applyUpdates(boot.updates);
-        const opening = client.decode(boot.value!);
-        expect(opening.project.project.id).toBe(project.project.id);
-        expect(opening.workspace.initialFile.node.path).toBe('/workspace');
-        expect(opening.workspace.fs.viewId).toBe(workspace.fs.viewId);
-        await opening.workspace.dispose(); expect(dispose).toHaveBeenCalledOnce(); workspace = undefined;
-    } finally {await client.close(); await server.close(); await workspace?.dispose(); await runtime.dispose();}
-},15000);
-
-it('returns an owned file workspace from the aggregate path query without invalidating project snapshots', async () => {
-    const runtime = await createApplicationRuntime({backend:new MemoryBackend(),ownerKind:'cli',startupMode:'interactive',digitalTwinAutoStart:false});
-    const report = vi.fn(), server = new RpcPeer('server',async () => ({value:null}),report), client = new RpcPeer('client',call => server.handle(call),report);
-    let workspace: Awaited<ReturnType<typeof runtime.projects.openWorkspace>> | undefined;
-    try {
-        const project = await runtime.projects.create('Aggregate RPC');
-        workspace = await runtime.projects.openWorkspace(project.path,{initialPath:'/workspace'});
-        const dispose = vi.spyOn(workspace,'dispose');
-        vi.spyOn(runtime.projects,'openSystemPath').mockResolvedValue({project,path:'file.rs',workspace});
-        const application = createApplicationClient(bindLocalApplicationServices(runtime));
-        const boot = await server.bootstrap(application.backend); client.applyUpdates(boot.updates);
-        const remote = client.decode(boot.value!);
-        const opening = await remote.openSystemPath(project.project.id,'/workspace/file.rs','operation');
-        expect(opening.workspace.initialFile.node.path).toBe('/workspace');
-        await application.close(); expect(dispose).toHaveBeenCalledOnce(); workspace = undefined;
-        expect(report).not.toHaveBeenCalled();
-    } finally {await client.close(); await server.close(); await workspace?.dispose(); await runtime.dispose();}
-},15000);
+        const hosted = await createHostedView(runtime);
+        try {
+            const boot = await server.bootstrap(hosted.root);
+            client.applyUpdates(boot.updates);
+            const remote = client.decode(boot.value!);
+            expect(remote.services.projects.workspaceReadOnly).toBeTypeOf('function');
+            expect(remote.services.projects.openWorkspace).toBeUndefined();
+            expect(remote.backend.openSystemPath).toBeUndefined();
+        } finally {await hosted.close();}
+    } finally {await client.close(); await server.close(); await runtime.dispose();}
+}, 15000);

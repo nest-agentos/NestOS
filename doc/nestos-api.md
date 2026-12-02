@@ -124,7 +124,7 @@
 | `toolboxView` | 工具箱视图 | — → `ToolboxView` | async | `AC:108` |
 | `archiveExporter` / `archiveImporter` | 归档导出/导入 | — → `WorkbenchArchiveExporter/Importer` | async | `AC:109-110` |
 | `exportSession` / `exportRemoteSession` | 导出会话 | `sessionId` / `folder,profileId,sessionId,options?` → `SessionExport` | query | `AC:111-112` |
-| `openSystemPath` | 打开系统路径 | `projectId,path,operationId` → ? | query | `AC:113` |
+| `projectFiles.resolveSystemPath` | 解析系统路径 | `projectId,path,operationId` → 项目和相对路径 | AppBus query | `apps/node-host/src/http/appbus-project-document.ts` |
 | `resolveFavorite` | 解析收藏 | `folder,favoriteId` → `ResolvedProjectFavorite` | query | `AC:114` |
 | `manageRemoteSession` | 管理远程会话 | `folder,profileId,sessionId,NativeSessionCommand,options?` → `HarnessConversationSnapshot` | async | `AC:115` |
 | `unmountProject` | 卸载项目 | `projectId` → void | async | `AC:116` |

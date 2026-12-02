@@ -28,7 +28,7 @@ export interface ProjectFileAsset {
 
 /** A path is a canonical project browser path. This port does not own any remote handle. */
 export interface ProjectFileAccess {
-    read(path: string, signal?: AbortSignal): Promise<ProjectFileRead>;
+    read(path: string, signal?: AbortSignal, options?: {includeEntries?: true}): Promise<ProjectFileRead>;
     stat(path: string, signal?: AbortSignal): Promise<ProjectFileStat>;
     readBytes(path: string, options?: ProjectFileRange): Promise<ArrayBuffer>;
     write(path: string, content: string, revision?: string, operationId?: string): Promise<{revision?: string}>;

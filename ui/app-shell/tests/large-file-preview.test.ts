@@ -3,6 +3,8 @@ import { it, expect, vi } from 'vitest';
 import type { ProjectService } from '@nestos/app-core';
 import { FSError } from '@nestos/vfs-core';
 import { openProjectFileEditor } from '../src/projects/project-file-editor';
+import {openProjectFileResourceEditor} from '../src/projects/project-file-resource-editor';
+import type {ProjectFileAccess, ProjectFileRead} from '@nestos/app-contracts/services';
 import { ViewLoad } from '../src/lifecycle/view-load';
 
 it.each([true, false])('opens a read-only bounded preview with known size=%s and never creates a writable editor', async known => {
@@ -52,47 +54,58 @@ it('uses prepared metadata and releases the source when the selected file has di
     expect(factory).not.toHaveBeenCalled(); expect(dispose).toHaveBeenCalledOnce();
 });
 
-it('reloads and saves AppBus text using the current path and last accepted revision', async () => {
-    const readContent = vi.fn(), writeContent = vi.fn();
-    const projects = {openWorkspace: async () => ({
-        initialFile: {node: {type: 'file', size: 7}, readonly: false}, dispose: async () => {},
-        fs: {driver: {readContent, writeContent}},
-    })} as unknown as ProjectService;
+const route = (file: string) => '/folder:project/@files' + file.slice('/workspace'.length);
+type TextFile = Extract<ProjectFileRead, {kind:'text'}>;
+const textFile = (path: string, content: string, revision: string): TextFile => ({
+    kind: 'text', path, content, revision, readonly: false, assetSupport: false,
+    node: {path, name: 'a.md', parentPath: '/folder:project/@files', type: 'file', size: content.length,
+        createdAt: 0, modifiedAt: 0, version: 1, tags: [], metadata: {}},
+});
+function resourceEditor(files: Pick<ProjectFileAccess, 'read' | 'write'>) {
     const factory = vi.fn<Parameters<typeof openProjectFileEditor>[3]['factory']>().mockResolvedValue({} as never);
-    const fastRead = vi.fn(async () => ({content: 'server', size: 6, revision: 'v2'}))
-        .mockResolvedValueOnce({content: 'initial', size: 7, revision: 'v1'});
-    const fastWrite = vi.fn(async () => ({revision: 'saved'}));
-    const controller = new AbortController();
-    const opened = await openProjectFileEditor(projects, {folder: '/project', path: '/workspace/a.md'}, new ViewLoad(controller.signal), {
-        factory, fastRead, fastWrite, recoveryScope: 'project-test', mount: async () => document.createElement('div'),
-        showBinary: vi.fn(), deferCleanup() {}, changed() {}, host: {},
-    });
-    const options = factory.mock.calls[0][1];
-    expect(options.initialContent).toBe('initial');
-    controller.abort(); // The retained editor remains usable after the opening navigation has ended.
-    const host = options.hostContext!;
-    await host.reloadContent!('/workspace/b.md', async text => {expect(text).toBe('server'); return false;});
-    await host.saveContent!('/workspace/b.md', 'local');
-    expect(fastWrite).toHaveBeenLastCalledWith('/workspace/b.md', 'local', 'v1');
-    await host.reloadContent!('/workspace/b.md', async () => true);
-    await host.saveContent!('/workspace/b.md', 'new edit');
-    expect(fastRead).toHaveBeenLastCalledWith('/workspace/b.md');
-    expect(fastWrite).toHaveBeenLastCalledWith('/workspace/b.md', 'new edit', 'v2');
-    expect(readContent).not.toHaveBeenCalled();
-    expect(writeContent).not.toHaveBeenCalled();
-    await opened.context.release();
+    const mount = vi.fn(async () => document.createElement('div'));
+    return {factory, mount, opened: openProjectFileResourceEditor(files as ProjectFileAccess, '/workspace/a.md',
+        new ViewLoad(new AbortController().signal), {factory, route, recoveryScope: async () => 'project-test', mount,
+            showBinary: vi.fn(), deferCleanup() {}, changed() {}, host: {}})};
+}
+
+it('loads text and revision with one request and accepts a reload revision only when the editor accepts the content', async () => {
+    const path = route('/workspace/a.md');
+    const read = vi.fn(async () => textFile(path, 'server', 'v2')).mockResolvedValueOnce(textFile(path, 'initial', 'v1'));
+    const write = vi.fn(async () => ({revision: 'saved'}));
+    const {opened, factory} = resourceEditor({read, write});
+    await opened;
+    expect(read).toHaveBeenCalledExactlyOnceWith(path, expect.any(AbortSignal));
+    expect(factory.mock.calls[0][1]).toMatchObject({initialContent: 'initial', fileResource: {stat: expect.any(Function)}});
+    const host = factory.mock.calls[0][1].hostContext!;
+    await host.reloadContent!('/workspace/a.md', async text => {expect(text).toBe('server'); return false;});
+    await host.saveContent!('/workspace/a.md', 'local');
+    expect(write).toHaveBeenLastCalledWith(path, 'local', 'v1', expect.any(String));
+    await host.reloadContent!('/workspace/a.md', async () => true);
+    await host.saveContent!('/workspace/a.md', 'new edit');
+    expect(write).toHaveBeenLastCalledWith(path, 'new edit', 'v2', expect.any(String));
 });
 
-it('keeps an exhausted AppBus read failure and releases the workspace without a legacy body read', async () => {
-    const readContent = vi.fn(), dispose = vi.fn(async () => {});
-    const projects = {openWorkspace: async () => ({dispose, fs: {driver: {readContent}}})} as unknown as ProjectService;
+it('recovers the original save receipt and validates the new path before saving after a rename', async () => {
+    const source = route('/workspace/a.md'), target = route('/workspace/b.md');
+    const read = vi.fn(async () => textFile(target, 'first edit', 'new-path')).mockResolvedValueOnce(textFile(source, 'initial', 'v1'));
+    const timeout = Object.assign(new Error('Network lost'), {outcome: 'unknown'});
+    const write = vi.fn(async () => ({revision: 'saved'})).mockRejectedValueOnce(timeout);
+    const {opened, factory} = resourceEditor({read, write});
+    await opened;
+    const host = factory.mock.calls[0][1].hostContext!;
+    await expect(host.saveContent!('/workspace/a.md', 'first edit')).rejects.toMatchObject({outcome: 'unknown'});
+    await host.saveContent!('/workspace/b.md', 'second edit');
+    expect(write.mock.calls[1]).toEqual(write.mock.calls[0]);
+    expect(read).toHaveBeenLastCalledWith(target, expect.any(AbortSignal));
+    expect(write).toHaveBeenLastCalledWith(target, 'second edit', 'new-path', expect.any(String));
+});
+
+it('keeps an exhausted AppBus read failure before mounting', async () => {
     const failure = Object.assign(new Error('Offline'), {code: 'CONNECTION_LOST', httpStatus: 503, requestId: 'file-read'});
-    const mount = vi.fn();
-    await expect(openProjectFileEditor(projects, {folder: '/project', path: '/workspace/a.md'}, new ViewLoad(new AbortController().signal), {
-        factory: vi.fn(), fastRead: async () => {throw failure;}, mount,
-        showBinary: vi.fn(), deferCleanup() {}, changed() {}, host: {},
-    })).rejects.toBe(failure);
-    expect(dispose).toHaveBeenCalledOnce();
+    const write = vi.fn();
+    const {opened, mount} = resourceEditor({read: async () => {throw failure;}, write});
+    await expect(opened).rejects.toBe(failure);
     expect(mount).not.toHaveBeenCalled();
-    expect(readContent).not.toHaveBeenCalled();
+    expect(write).not.toHaveBeenCalled();
 });

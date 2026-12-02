@@ -23,7 +23,9 @@ export function createDocumentChatFactory(factory: EditorFactory, services: Appl
         const isSession = target?.kind === 'session';
         if (!prepare || !target || !isSession && (target.kind !== 'file' || options.contentFormat === 'text' || !/\.(md|mdx|markdown)$/i.test(target.path))) return factory(container, options);
         let documentPath = target.kind === 'file' ? target.path : `session:${target.kind === 'session' ? target.sessionId : ''}`, editor: IEditor | undefined;
-        const supplied = options.defaultPluginOptions?.['interaction:ai-chat'] as {association?: Association; host?: AiChatHost; storedAnchors?: boolean} | undefined;
+        const supplied = options.defaultPluginOptions?.['interaction:ai-chat'] as {
+            association?: Association; host?: AiChatHost; storedAnchors?: boolean; savedContent?: () => string;
+        } | undefined;
         if (supplied?.host) return factory(container, options);
         const association = supplied?.association ?? ('sessionId' in target && target.sessionId ? {sessionId: target.sessionId} : undefined);
         const scope = () => documentReferenceScope(services, association, isSession ? target.sessionId : undefined);
@@ -154,7 +156,7 @@ export function createDocumentChatFactory(factory: EditorFactory, services: Appl
                 hadAnchors = ids.length > 0;
             };
             const stop = editor.on('saved', () => {
-                const markdown = editor!.getText();
+                const markdown = supplied?.savedContent?.() ?? editor!.getText();
                 synchronizing = synchronizing.then(() => reconcile(markdown)).catch(error => trace('metadata', 'reconcile-document', Date.now(), error));
             });
             editor.destroy = async () => {

@@ -324,9 +324,14 @@ describe('AppBus mTLS protection and stateless API migration', () => {
         node: {metadata: {title: 'Original title'}, size: 8}});
       expect(initial.node.metadata).toEqual({title: 'Original title'});
       expect(calls).toEqual(['GET ' + APPBUS_PROJECT_FILES]);
+      await expect(files.write(route, 'unconditional save', undefined, 'project-file-unconditional'))
+        .rejects.toMatchObject({code: 'ECONFLICT', outcome: 'failed'});
       const same = await secondFiles.read(route);
       expect(same.revision).toBe(initial.revision);
       const baseline = await second.request('applicationEvents.baseline', {});
+      const hint = vi.fn();
+      const subscription = second.subscribe('application.changed', hint, {scopes: ['application']});
+      await vi.waitFor(() => expect(second.getEventConnectionState()).toBe('Live'));
       const changes = await Promise.allSettled([
         files.write(route, 'first save', initial.revision, 'project-file-a'),
         secondFiles.write(route, 'second save', same.revision, 'project-file-b'),
@@ -343,6 +348,7 @@ describe('AppBus mTLS protection and stateless API migration', () => {
       expect(await files.write(route, body, initial.revision, token)).toMatchObject({revision: saved.revision});
       await expect(secondFiles.write(route, stale.body, initial.revision, stale.token))
         .rejects.toMatchObject({code: 'ECONFLICT', outcome: 'failed', operationId: stale.token});
+      await vi.waitFor(() => expect(hint).toHaveBeenCalled());
       const eventPage = await second.request('applicationEvents.read', {after: baseline});
       expect(eventPage.events.filter(event => event.value.type === 'project.file.changed').map(event => event.value))
         .toEqual([{type: 'project.file.changed', resourceId: route, operationId: token, projectFile: {projectId, action: 'updated'}}]);
@@ -351,6 +357,7 @@ describe('AppBus mTLS protection and stateless API migration', () => {
       expect(await files.write(route, 'reply dropped', saved.revision, 'project-file-drop')).toHaveProperty('revision');
       expect(droppedReplies).toBe(1);
       expect(await secondFiles.read(route)).toMatchObject({content: 'reply dropped'});
+      subscription.close();
       await expect(files.read(root + '/../outside')).rejects.toMatchObject({code: 'EINVAL'});
       expect(calls.every(call => call.startsWith('GET /api/v1/') || call.startsWith('PUT /api/v1/'))).toBe(true);
     } finally {await Promise.allSettled([bus.close(), second.close()]); other.close();}
@@ -361,7 +368,8 @@ describe('AppBus mTLS protection and stateless API migration', () => {
     const bus = createNestosAppBusClient({baseUrl: origin(), fetcher: clientAuth.fetcher});
     const files = appBusProjectFiles(bus);
     try {
-      expect(await files.read(root + '/folder')).toMatchObject({kind: 'directory', entries: []});
+      expect(await files.read(root + '/folder')).not.toHaveProperty('entries');
+      expect(await files.read(root + '/folder', undefined, {includeEntries: true})).toMatchObject({kind: 'directory', entries: []});
       expect(await files.read(root + '/binary')).toMatchObject({kind: 'binary'});
       expect(new Uint8Array(await files.readBytes(root + '/binary', {offset: 1, length: 3}))).toEqual(Uint8Array.of(2));
       const raw = await clientAuth.fetcher(origin() + APPBUS_PROJECT_FILES + '/bytes?' + new URLSearchParams({path: root + '/binary'}));
@@ -387,6 +395,23 @@ describe('AppBus mTLS protection and stateless API migration', () => {
       await expect(files.read(target)).rejects.toMatchObject({code: 'ENOENT'});
     } finally {await bus.close();}
   }, 15000);
+});
+
+it('opens existing document chat anchors across independent stateless requests', async () => {
+  const {route} = await seedProjectFiles('appbus-document-chat');
+  const bus = createNestosAppBusClient({baseUrl: origin(), fetcher: clientAuth.fetcher});
+  const backend = overlayAppBusBackend({} as Parameters<typeof overlayAppBusBackend>[0], bus);
+  const writer = backend.projectDocumentChat!(route), reader = backend.projectDocumentChat!(route);
+  try {
+    expect(await reader.get('anchor')).toEqual({});
+    const link = await writer.create('anchor', 'A selected passage', 'Question about the passage');
+    expect(link).toMatchObject({anchorId: 'anchor', status: 'unbound'});
+    expect((await reader.get('anchor')).link?.id).toBe(link.id);
+    expect(await backend.projectFiles!.read(route)).toMatchObject({storedAnchors: true, content: 'original',
+      node: {metadata: {title: 'Original title'}}});
+    await writer.reconcile([]);
+    expect((await reader.get('anchor')).link?.status).toBe('detached');
+  } finally {await writer.dispose(); await reader.dispose(); await bus.close();}
 });
 
 async function seedProjectFiles(projectId = 'appbus-project') {

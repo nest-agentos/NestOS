@@ -252,7 +252,7 @@ export function appBusProjectFiles(bus: NestosAppBusClient): ProjectFileAccess {
     await command(operationId => bus.command('projectFiles.deleteAssets', {path, names}, {operationId}), id);
   };
   return {
-    read: (path, signal) => bus.request('projectFiles.read', {path}, {signal}).catch(restoreFileError),
+    read: (path, signal, options) => bus.request('projectFiles.read', {path, includeEntries: options?.includeEntries}, {signal}).catch(restoreFileError),
     stat: (path, signal) => bus.request('projectFiles.stat', {path}, {signal}).catch(restoreFileError),
     readBytes: (path, {offset, length, signal} = {}) =>
       bus.request('projectFiles.readBytes', {path, offset, length}, {signal}).then(value => value.data).catch(restoreFileError),

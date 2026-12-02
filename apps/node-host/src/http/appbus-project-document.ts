@@ -12,8 +12,16 @@ export function registerProjectDocumentBus(router: AppBusServerRouter<NestosAppB
     runtime: Promise<ApplicationRuntime>, audit?: AuditPort): void {
     router.registerQuery('projectDocumentChat.read', ({path, anchorId, includeResponse}, ctx) =>
         withDocument(runtime, path, 'read', ctx.requestId, audit, file => file.get(anchorId, includeResponse === true)));
-    router.registerCommand('projectDocumentChat.change', ({path, change}, ctx) =>
-        withDocument(runtime, path, 'change', ctx.requestId, audit, file => changeDocument(file, change), ctx.operationId));
+    router.registerCommand('projectDocumentChat.change', async ({path, change}, ctx) => {
+        const result = await withDocument(runtime, path, 'change', ctx.requestId, audit, file => changeDocument(file, change), ctx.operationId);
+        const started = performance.now();
+        await (await runtime).events.journal.append('project-document:' + ctx.operationId,
+            {type: 'project.document.changed', resourceId: path, operationId: ctx.operationId}).catch(() =>
+                audit?.write({event: 'appbus.project.document', operation: 'projectDocumentChat.change', stage: 'journal',
+                    requestId: ctx.requestId, operationId: ctx.operationId, result: 'failure', code: 'DOCUMENT_EVENT_APPEND_FAILED',
+                    durationMs: performance.now() - started}));
+        return result;
+    });
     router.registerQuery('projectFiles.resolveSystemPath', async ({projectId, path, operationId}, ctx) => {
         try {return await (await runtime).projects.resolveSystemPath(projectId, path, operationId);}
         catch (error) {
@@ -36,10 +44,16 @@ async function withDocument<T>(runtime: Promise<ApplicationRuntime>, path: strin
             files: owner.fs, path: workspacePath(target.path), projectFolder: target.folder,
         });
         try {return await run(file);}
-        finally {try {await file.dispose();} finally {await owner.dispose();}}
+        finally {
+            try {await file.dispose();} finally {
+                await owner.dispose().catch(() => audit?.write({event: 'appbus.project.document',
+                    operation: 'projectDocumentChat.' + stage, stage: 'release', requestId, operationId,
+                    result: 'failure', code: 'DOCUMENT_SCOPE_RELEASE_FAILED', durationMs: performance.now() - started}));
+            }
+        }
     } catch (error) {failure = fileFailure(error, requestId); throw failure;}
     finally {audit?.write({event: 'appbus.project.document', operation: 'projectDocumentChat.' + stage, stage: 'vfs',
-        requestId, operationId, result: failure?.outcome ?? 'success', code: failure?.details?.fsCode ?? failure?.code,
+        requestId, operationId, result: failure?.outcome ?? 'success', code: failure && String(failure.details?.fsCode ?? failure.code),
         durationMs: performance.now() - started});}
 }
 

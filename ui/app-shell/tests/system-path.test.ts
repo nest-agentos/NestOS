@@ -30,4 +30,13 @@ describe('system paths', () => {
         await resolveSystemPath({openSystemPath} as unknown as ApplicationBackend, 'a', '/workspace/file:26');
         expect(openSystemPath).toHaveBeenCalledExactlyOnceWith('a','/workspace/file',expect.any(String));
     });
+    it('resolves an HTTP system path without opening a workspace handle', async () => {
+        const openSystemPath = vi.fn();
+        const resolveProjectSystemPath = vi.fn(async () => ({project: {path: '/a'}, path: 'file'}));
+        const backend = {openSystemPath, resolveProjectSystemPath} as unknown as ApplicationBackend;
+        await expect(resolveSystemPath(backend, 'a', '/workspace/file:26'))
+            .resolves.toMatchObject({project: {path: '/a'}, path: 'file', line: 26, workspace: undefined});
+        expect(resolveProjectSystemPath).toHaveBeenCalledExactlyOnceWith('a', '/workspace/file', expect.any(String));
+        expect(openSystemPath).not.toHaveBeenCalled();
+    });
 });

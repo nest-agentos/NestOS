@@ -1356,14 +1356,16 @@ export class SessionWorkbench implements WorkspaceController {
                 return;
             }
             if (target.kind === 'project-files') {
+                let reconcileEvents: (() => void) | undefined;
                 if (options.directory || target.path === WORKSPACE_PATH || this.sidebarUI?.getNode(path)?.type === 'directory')
                     await load.read(() => this.showDirectory(path, {signal: load.signal}));
-                else await this.openProjectFile(path, target, load, options.systemPathOpening);
+                else reconcileEvents = await this.openProjectFile(path, target, load, options.systemPathOpening);
                 load.check();
                 if (this.closed) throw new Error('Session workspace closed');
                 this.active = path; this.activeBranch = undefined;
                 await finishFile();
                 if (current()) {this.onSelect(path); this.scheduleFileNavigation(path, options.fileNavigation);}
+                reconcileEvents?.();
                 return;
             }
             if (target.kind === 'remote') {
@@ -2408,7 +2410,7 @@ export class SessionWorkbench implements WorkspaceController {
         if (sessionId && manifest) this.tabs.title(this.tabs.current!.id, manifest.title);
         this.tabs.content.append(mount); return mount;
     }
-    private async openProjectFile(_path: string, target: { folder: string; path: string }, load: ViewLoad, opening?: OpenResourceOptions['systemPathOpening']): Promise<void> {
+    private async openProjectFile(resource: string, target: { folder: string; path: string }, load: ViewLoad, opening?: OpenResourceOptions['systemPathOpening']) {
         if (!this.projects) throw new Error('Projects unavailable');
         const project = this.projectForOpen(target.folder);
         const scope = async () => 'project:' + ((await project)?.project.id ?? target.folder);
@@ -2417,26 +2419,13 @@ export class SessionWorkbench implements WorkspaceController {
             opening.claimed = true;
             if (this.pendingTarget?.options.systemPathOpening === opening) this.pendingTarget.options.systemPathOpening = undefined;
         }
-        if (this.backend.projectFiles && !opening?.value.workspace) {
-            const route = (file: string) => folderBrowserPath(target.folder) + '/@files' + projectRelativePath(file);
-            const [opened, info] = await Promise.all([
-                openProjectFileResourceEditor(this.backend.projectFiles, target.path, load, {...options, route, recoveryScope: scope}),
-                project,
-            ]);
-            if (opened.data.kind === 'directory') {
-                await load.read(() => this.showDirectory(_path, {signal: load.signal})); return;
-            }
-            this.editor = opened.editor; this.previewCleanup = opened.previewCleanup;
-            this.describeProjectFile(target.path, opened.data.node);
-            this.trackProjectFileChanges(target.folder, target.path, info?.project.id ?? target.folder, changes =>
-                this.listenProjectFileEvents(target.folder, changes));
-            return;
-        }
+        if (this.backend.projectFiles && !opening?.value.workspace)
+            return this.openAppBusProjectFile(resource, target, project, load, {...options, recoveryScope: scope});
         const opened = await openProjectFileEditor(this.projects, target, load, {
             ...options, prepared: opening?.value.workspace, recoveryScope: await scope(),
         });
         if (opened.node.type === 'directory') {
-            const read = this.showDirectory(_path, {fs: opened.context.context.fs, node: opened.node, signal: load.signal})
+            const read = this.showDirectory(resource, {fs: opened.context.context.fs, node: opened.node, signal: load.signal})
                 .finally(() => opened.context.release());
             await load.read(() => read); load.check(); return;
         }
@@ -2452,6 +2441,34 @@ export class SessionWorkbench implements WorkspaceController {
             })];
             return () => stops.forEach(stop => stop());
         });
+    }
+
+    private async openAppBusProjectFile(resource: string, target: {folder: string; path: string},
+        project: Promise<ProjectFolder | null | undefined>, load: ViewLoad,
+        options: Omit<ProjectFileEditorOptions, 'recoveryScope'> & {recoveryScope(): Promise<string>}) {
+        const buffered: Array<[string, string?]> = [];
+        let handleEvent: ((path: string, next?: string) => void) | undefined;
+        let ready = false;
+        const stop = this.listenProjectFileEvents(target.folder, (path, next) => {
+            if (ready) handleEvent?.(path, next);
+            else if (target.path === path || target.path.startsWith(path + '/') || buffered.length) buffered.push([path, next]);
+        });
+        try {
+            const route = (path: string) => folderBrowserPath(target.folder) + '/@files' + projectRelativePath(path);
+            const [opened, info] = await Promise.all([
+                openProjectFileResourceEditor(this.backend.projectFiles!, target.path, load, {...options, route}), project,
+            ]);
+            if (opened.data.kind === 'directory') {
+                stop(); await load.read(() => this.showDirectory(resource, {signal: load.signal})); return;
+            }
+            this.editor = opened.editor; this.previewCleanup = opened.previewCleanup;
+            this.describeProjectFile(target.path, opened.data.node);
+            this.trackProjectFileChanges(target.folder, target.path, info?.project.id, handler => {handleEvent = handler; return stop;});
+            return () => {
+                ready = true;
+                for (const args of buffered.splice(0)) handleEvent?.(...args);
+            };
+        } catch (error) {stop(); throw error;}
     }
 
     private projectFileEditorOptions(folder: string, project: Promise<ProjectFolder | null | undefined>, load: ViewLoad): ProjectFileEditorOptions {
@@ -2568,22 +2585,22 @@ export class SessionWorkbench implements WorkspaceController {
         observe: (changed: (path: string, nextPath?: string) => void) => () => void): void {
         const editor = this.editor, tab = this.tabs.current!;
         this.fileRenameCleanup = observe((oldPath, newPath) => {
-                if (path !== oldPath && !path.startsWith(oldPath + '/')) return;
-                if (newPath === undefined) {
-                    if (!editor?.isDirty()) void this.tabs.close(tab.id, false).catch(error => this.report(error));
-                    return;
-                }
-                path = newPath + path.slice(oldPath.length);
-                const filename = path.split('/').pop()!;
-                editor?.updateNodeId?.(path);
-                editor?.setTitle?.(buildRenamedFilename(filename, filename).title);
-                const next = folderBrowserPath(folder) + '/@files' + projectRelativePath(path);
-                const selected = this.tabs.current === tab;
-                this.tabs.location(tab.id, path);
-                this.tabs.rename(tab.id, next, filename, tab.defaultLabel ? fileWindowLabel(path, projectId) : undefined);
-                if (tab.value) tab.value.active = next;
-                if (selected) { this.active = next; if (this.visible) this.onSelect(next, 'replace'); }
-                this.scheduleRefresh('file-rename');
+            if (path !== oldPath && !path.startsWith(oldPath + '/')) return;
+            if (newPath === undefined) {
+                if (!editor?.isDirty()) void this.tabs.close(tab.id, false).catch(error => this.report(error));
+                return;
+            }
+            path = newPath + path.slice(oldPath.length);
+            const filename = path.split('/').pop()!;
+            editor?.updateNodeId?.(path);
+            editor?.setTitle?.(buildRenamedFilename(filename, filename).title);
+            const next = folderBrowserPath(folder) + '/@files' + projectRelativePath(path);
+            const selected = this.tabs.current === tab;
+            this.tabs.location(tab.id, path);
+            this.tabs.rename(tab.id, next, filename, tab.defaultLabel ? fileWindowLabel(path, projectId) : undefined);
+            if (tab.value) tab.value.active = next;
+            if (selected) { this.active = next; if (this.visible) this.onSelect(next, 'replace'); }
+            this.scheduleRefresh('file-rename');
         });
     }
 

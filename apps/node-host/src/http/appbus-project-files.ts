@@ -23,9 +23,14 @@ export function projectFileBusRoute(method: string | undefined, url: URL): {path
     const params = url.searchParams;
     return {path, body: {
         path: params.get('path'), name: params.get('name'), reference: params.get('reference'),
-        offset: params.has('offset') ? Number(params.get('offset')) : undefined,
-        length: params.has('length') ? Number(params.get('length')) : undefined,
+        offset: rangeValue(params.get('offset')),
+        length: rangeValue(params.get('length')),
+        includeEntries: params.get('includeEntries') === 'true' ? true : undefined,
     }};
+}
+
+function rangeValue(value: string | null): number | undefined {
+    return value === null ? undefined : /^[0-9]+$/.test(value) ? Number(value) : NaN;
 }
 
 export function projectFileBinaryResponse(response: ServerResponse, status: number, value: unknown): boolean {
@@ -103,11 +108,11 @@ function fileText(bytes: ArrayBuffer): string | undefined {
     } catch { /* The caller offers a binary preview. */ }
 }
 
-export async function readProjectFile(fs: IFileSystem, target: ProjectFileTarget, signal?: AbortSignal): Promise<ProjectFileRead> {
+export async function readProjectFile(fs: IFileSystem, target: ProjectFileTarget, signal?: AbortSignal, includeEntries = false): Promise<ProjectFileRead> {
     const stat = await statProjectFile(fs, target, signal), node = stat.node;
     if (node.type === 'directory') {
-        const entries = await fs.driver.getChildren(target.path, {fields: 'entry', signal});
-        return {...stat, kind: 'directory', node, entries: entries.map(entry => ({...entry, path: stat.path + '/' + entry.name}))};
+        const entries = includeEntries ? await fs.driver.getChildren(target.path, {fields: 'entry', signal}) : undefined;
+        return {...stat, kind: 'directory', node, entries: entries?.map(entry => ({...entry, path: stat.path + '/' + entry.name}))};
     }
     if (node.size > textLimit) return {...stat, kind: 'large', node};
     const mimeType = node.mimeType ?? guessMimeType(node.name);
@@ -143,7 +148,7 @@ function boundedBytes(data: ArrayBuffer | Uint8Array | string): ArrayBuffer {
 
 function fileRange(offset: number | undefined, length: number | undefined) {
     if (offset !== undefined && (!Number.isSafeInteger(offset) || offset < 0)
-        || length !== undefined && (!Number.isSafeInteger(length) || length < 1 || length > MAX_BODY_BYTES || !Number.isSafeInteger((offset ?? 0) + length)))
+        || length !== undefined && (!Number.isSafeInteger(length) || length < 0 || length > MAX_BODY_BYTES || !Number.isSafeInteger((offset ?? 0) + length)))
         throw new FSError('EINVAL', 'Invalid file range');
     return {offset, length};
 }
@@ -152,7 +157,7 @@ async function readBytes(scope: ProjectFileScope, offset?: number, length?: numb
     const range = fileRange(offset, length);
     const node = await requireFile(scope);
     const remaining = typeof node.size === 'number' ? Math.max(0, node.size - (offset ?? 0)) : undefined;
-    if (remaining === 0) return {data: new ArrayBuffer(0)};
+    if (remaining === 0 || length === 0) return {data: new ArrayBuffer(0)};
     if (range.length === undefined && remaining !== undefined && remaining > MAX_BODY_BYTES) throw new BusError({code: 'INVALID_ARGUMENT', httpStatus: 413,
         message: 'File payload is too large; use a smaller range', details: {fsCode: 'EFBIG'}});
     if (length !== undefined && remaining !== undefined) range.length = Math.min(length, remaining);
@@ -209,8 +214,7 @@ async function readAsset(scope: ProjectFileScope, input: string) {
     const directory = await scope.fs.meta.assets.getAssetDirPath(scope.path);
     if (!directory) return null;
     try {
-        const data = await scope.fs.driver.readContent(pathUtils.join(directory, name), {encoding: 'binary', signal: scope.signal});
-        return {data: boundedBytes(data)};
+        return await readBytes({...scope, path: pathUtils.join(directory, name)});
     } catch (error) {
         if ((error as {code?: string})?.code === 'ENOENT') return null;
         throw error;
@@ -247,7 +251,8 @@ async function deleteAssets(scope: ProjectFileScope, values: readonly string[]) 
 async function writeFile(scope: ProjectFileScope, content: string, ifRevision: string | undefined) {
     if (typeof content !== 'string' || ifRevision !== undefined && (typeof ifRevision !== 'string' || !ifRevision || ifRevision.length > 1024))
         throw new FSError('EINVAL', 'Invalid file write');
-    await requireFile(scope, true);
+    const node = await requireFile(scope, true);
+    if (node.revision !== undefined && ifRevision === undefined) throw new FSError('ECONFLICT', 'The file revision is required');
     let revision: string | undefined;
     await scope.fs.driver.writeContent(scope.path, content, {ifRevision, onRevision: value => {revision = value;}});
     return {revision};
@@ -298,8 +303,8 @@ class ProjectFileBus {
     constructor(private readonly runtime: Promise<ApplicationRuntime>, private readonly audit?: AuditPort) {}
 
     register(router: ProjectFileRouter): void {
-        router.registerQuery('projectFiles.read', ({path}, ctx) =>
-            this.run('read', path, ctx, scope => readProjectFile(scope.fs, scope, scope.signal)));
+        router.registerQuery('projectFiles.read', ({path, includeEntries}, ctx) =>
+            this.run('read', path, ctx, scope => readProjectFile(scope.fs, scope, scope.signal, includeEntries === true)));
         router.registerQuery('projectFiles.stat', ({path}, ctx) =>
             this.run('stat', path, ctx, scope => statProjectFile(scope.fs, scope, scope.signal)));
         router.registerQuery('projectFiles.readBytes', ({path, offset, length}, ctx) =>

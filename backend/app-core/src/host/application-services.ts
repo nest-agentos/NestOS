@@ -7,6 +7,7 @@ export function bindLocalApplicationServices(runtime: ApplicationRuntime): Local
         directoryMounts, projects, projectSync, digitalTwin, dream, superadmin, kanban, kanbanHarnessDefaults, dreamHarnessDefaults, kernel, sessionManager, commandBus } = runtime;
     return { roomExecution: runtime.roomExecution, events: runtime.events, diagnostics: runtime.diagnostics, serviceControl:runtime.serviceControl,editorSwapStore: runtime.editorSwapStore, vfs, llmDriver, agentService, configuration, sessionRepository, flowEngine, sessionFiles, flowInstallations, toolPackages,
         directoryMounts, projects, projectSync, digitalTwin, dream, superadmin, kanban, kanbanHarnessDefaults, dreamHarnessDefaults, kernel, sessionManager, commandBus,
+        recordProjectFileChange: (...args) => projects.recordBrowserFileChange(...args),
         acquireConversation: id => runtime.openConversation(id),
         prepareSession: async id => {
             const conversation = await runtime.openConversation(id);

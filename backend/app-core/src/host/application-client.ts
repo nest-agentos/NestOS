@@ -134,7 +134,8 @@ export function bindApplicationBackend(services: LocalApplicationServices, optio
         workbenchView: async settings => {
             const owned = new ViewScope();
             try {
-                const view = await prepareWorkbenchView({ ...settings, repository, files: services.sessionFiles, kernel: kernel.kernel, projects, listProjectRooms },
+                const view = await prepareWorkbenchView({ ...settings, repository, files: services.sessionFiles, kernel: kernel.kernel, projects, listProjectRooms,
+                    recordProjectFileChange: services.recordProjectFileChange },
                     !!options.preload, settings?.initialNavigation !== false,
                     settings?.initialSessionId ? () => prepareInitialSession(services, settings.initialSessionId!) : undefined);
                 const browser = await owned.own(view.browser);

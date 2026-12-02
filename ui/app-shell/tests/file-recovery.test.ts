@@ -61,6 +61,7 @@ it('recognizes a successful save whose response was lost and does not restore or
 
 it('moves recovery identity with the file instead of leaving its edits under the old name', async () => {
     const first = await file(); first.editor.setText('Rename without losing edits'); first.editor.updateNodeId!('/renamed.md');
+    first.editor.updateNodeId!('/renamed.md');
     const renamed = new FileRecoveryStore('documents', '/renamed.md');
     await vi.waitFor(async () => expect((await renamed.read())?.text).toBe('Rename without losing edits'));
     await vi.waitFor(async () => expect(await first.store.read()).toBeUndefined());

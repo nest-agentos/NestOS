@@ -70,6 +70,7 @@ export interface SessionBrowserDependencies {
     lifecycle?: import('@nestos/app-contracts/services').SessionLifecycleService;
     /** Optional host presentation policy. Raw project/Session file APIs are unaffected. */
     filterDisplayedFiles?(fs: IFileSystem, nodes: FSNode[], signal?: AbortSignal): Promise<FSNode[]>;
+    recordProjectFileChange?: import('@nestos/app-contracts/services').LocalApplicationServices['recordProjectFileChange'];
 }
 interface FileDirectoryOptions extends OperationOptions { fs?: IFileSystem; node?: FSNode; limit?: number }
 class BrowserBackend implements IStorageBackend {
@@ -613,7 +614,7 @@ class BrowserBackend implements IStorageBackend {
             if (target.path === '/' || target.kind === 'project-files' && target.path === WORKSPACE_PATH) throw new FSError('EACCES', 'Cannot delete a file root');
             const projectId = await this.assertOrdinaryFile(target);
             await this.withFiles(target, fs => fs.driver.delete([target.path], { recursive: true }));
-            if (target.kind === 'project-files') await this.deps.projects?.recordBrowserFileChange(projectId, path, 'deleted');
+            if (target.kind === 'project-files' && projectId) await this.deps.recordProjectFileChange?.(projectId, path, 'deleted');
             return;
         }
         throw new FSError('EROFS', 'Tasks are read-only');
@@ -669,7 +670,7 @@ class BrowserBackend implements IStorageBackend {
                     await fs.driver.move([source.path], parentBrowserPath(destination.path));
                 }
             });
-            if (source.kind === 'project-files') await this.deps.projects?.recordBrowserFileChange(projectId, from, 'renamed', targetPath);
+            if (source.kind === 'project-files' && projectId) await this.deps.recordProjectFileChange?.(projectId, from, 'renamed', targetPath);
             return;
         }
         throw new FSError('EROFS', 'Unsupported browser rename');
@@ -694,7 +695,7 @@ class BrowserBackend implements IStorageBackend {
                 await this.withFiles(destination, target => transferFileSystemEntry(fs, source.path,
                     target, destination.path, { move: mode === 'move', sameNamespace }));
             });
-            if (mode === 'move' && source.kind === 'project-files') await this.deps.projects?.recordBrowserFileChange(projectId, id,
+            if (mode === 'move' && source.kind === 'project-files' && projectId) await this.deps.recordProjectFileChange?.(projectId, id,
                 sameNamespace ? 'renamed' : 'deleted', sameNamespace ? destinationPath + '/' + browserName(id) : undefined);
         }
     }

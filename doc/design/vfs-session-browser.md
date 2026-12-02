@@ -21,7 +21,7 @@ Web 与 Tauri 的 Chat／项目导航统一为“工作台”，由 `ProjectServ
         文档与目录
 ```
 
-浏览器路径为 `folder:<encoded name>/…/folder:%40sessions/<sessionId>`；项目文件使用 `folder:<encoded name>/…/@files/<file path>`。`BrowserTarget` 新增 `project-files`，宿主通过 `ProjectService.openWorkspace()` 取得以 `/workspace` 为规范路径的项目编辑视图，`openFiles()` 保留为内部 source view。此视图属于用户的导航能力，不会自动扩大任意 Session 的授权。
+浏览器路径为 `folder:<encoded name>/…/folder:%40sessions/<sessionId>`，项目文件使用 `folder:<encoded name>/…/@files/<file path>`。HTTP 编辑器通过 AppBus 项目文件资源读写，宿主用 `openFiles()` 按请求解析驱动。浏览器本地和桌面编辑器通过 `ProjectService.openWorkspace()` 取得以 `/workspace` 为规范路径的本地视图。项目导航权限与 Session 文件授权独立。
 
 工作台是项目索引，不是所有项目共享的文件根。`SessionFolder.project.source.kind` 明确区分 local 与 remote：本地项目的兼容字段 `directory` 是独立文件根；远程项目的该字段为 `project:<projectId>` 逻辑引用，连接、export alias、远程 root 与访问权限仍由项目远程授权 catalog 唯一保存。新建远程项目不创建 `/home/admin/projects/<projectId>` 正文目录；会话、收藏和本机控制记录继续以 projectId 归属独立控制存储。
 

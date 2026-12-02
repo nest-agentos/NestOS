@@ -115,7 +115,7 @@ export const NESTOS_APPBUS_CONTRACT = {
       safeToRetry: true,
     },
     'projectFiles.read': {
-      input: objectSchema<ProjectFilePath>('projectFiles.read'),
+      input: objectSchema<ProjectFilePath & {includeEntries?: true}>('projectFiles.read'),
       output: passThrough<ProjectFileRead>(),
       safeToRetry: true,
     },

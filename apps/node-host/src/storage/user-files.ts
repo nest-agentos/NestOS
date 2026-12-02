@@ -28,6 +28,9 @@ export class UserFiles implements IFsOps {
     async fileRevision(value: string): Promise<string | null> {
         return this.nodeFiles.fileRevision(await this.resolve(value));
     }
+    async statWithRevision(value: string): Promise<StatResult | null> {
+        return this.nodeFiles.statWithRevision(await this.resolve(value));
+    }
     async readFileVersion(value: string, offset?: number, length?: number) {
         return this.nodeFiles.readFileVersion(await this.resolve(value), offset, length);
     }
