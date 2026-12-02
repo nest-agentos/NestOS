@@ -43,8 +43,10 @@ it('uses each project identity for loaded sessions in the all-project view', () 
     const session = (folder: string) => ({id: remoteSessionPath(folder, 'codex', 'same'), metadata: {custom: {remoteStatus: 'notLoaded', remoteObservedAt: Date.now()}}});
     const rows = view.items([{id: '/folder:A', metadata: {custom: {projectId: 'a'}}, children: [session('/A')]},
         {id: '/folder:B', metadata: {custom: {projectId: 'b'}}, children: [session('/B')]}] as never);
-    expect(rows[0].children![0].presentation!.badges![0]).toContain(t('harness.state.waiting-approval'));
-    expect(rows[1].children![0].presentation!.badges![0]).toContain(t('harness.state.idle'));
+    expect(rows[0].children![0].presentation!.rowStatus!.tooltip).toContain(t('harness.state.waiting-approval'));
+    expect(rows[0].children![0].presentation!.rowStatus!.kind).toBe('blocked');
+    expect(rows[1].children![0].presentation!.rowStatus!.kind).toBeUndefined();
+    expect(rows[1].children![0].presentation!.rowStatus!.tooltip).toContain(t('harness.state.idle'));
     expect(status.subscribe.mock.calls.map(([id]) => id)).toEqual(['a', 'b']); view.destroy();
 });
 
@@ -92,12 +94,12 @@ it('expires inferred tree and tab hints without a server event and releases refr
         const view = new RemoteSessionStatusView(observeHarness, projects, changed, tabStatus);
         const tab = remoteSessionPath('/P', 'codex', 's'); view.project('project'); view.attach(tab, 'project');
         const items = [{id: tab, metadata: {lastModified: new Date(now - 119_000).toISOString(), custom: {remoteStatus: 'notLoaded'}}}];
-        expect(view.items(items as never)[0].presentation!.badges![0]).toContain(t('harness.activity.recent')); callback!();
+        expect(view.items(items as never)[0].presentation!.rowStatus!.tooltip).toContain(t('harness.activity.recent')); callback!();
         expect(vi.getTimerCount()).toBe(1); changed.mockClear();
         vi.advanceTimersByTime(1000); expect(changed).not.toHaveBeenCalled();
         vi.advanceTimersByTime(1); expect(changed).toHaveBeenCalledOnce();
         expect(tabStatus.mock.lastCall![2]).toContain(t('harness.activity.updated', {time: formatDateTime(new Date(observation.updatedAt!))}));
-        expect(view.items(items as never)[0].presentation!.badges![0]).toContain(t('harness.activity.updated', {time: formatDateTime(new Date(observation.updatedAt!))}));
+        expect(view.items(items as never)[0].presentation!.rowStatus!.tooltip).toContain(t('harness.activity.updated', {time: formatDateTime(new Date(observation.updatedAt!))}));
         expect(vi.getTimerCount()).toBe(0);
         observation.updatedAt = Date.now(); view.items(items as never); expect(vi.getTimerCount()).toBe(1);
         view.setVisible(false); expect(vi.getTimerCount()).toBe(0);
@@ -109,7 +111,7 @@ it('expires inferred tree and tab hints without a server event and releases refr
 it('uses native modification time from unopened tree rows when no observer snapshot exists', () => {
     const view = new RemoteSessionStatusView(observeHarness, undefined, vi.fn(), vi.fn());
     const items = [{id: remoteSessionPath('/P', 'codex', 's'), metadata: {lastModified: new Date().toISOString(), custom: {remoteStatus: 'notLoaded'}}}];
-    expect(view.items(items as never)[0].presentation!.badges![0]).toContain(t('harness.activity.recent'));
+    expect(view.items(items as never)[0].presentation!.rowStatus!.tooltip).toContain(t('harness.activity.recent'));
     view.destroy();
 });
 

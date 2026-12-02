@@ -1,3 +1,4 @@
+import {harnessSessionDisplayTitle} from '@nestos/common';
 import {conversationStatus} from '@nestos/llm-ui-adapter/presentation';
 import { harnessObservation as observeHarness } from '@nestos/app-contracts';
 
@@ -99,22 +100,31 @@ export class RemoteSessionStatusView {
             try { target = resolveBrowserTarget(item.id); } catch { return item; }
             let presentation = item.presentation;
             const local = localSessionStatus(item.metadata.custom.sessionActivity);
-            if (local) presentation = {...presentation, subtitle: [local.text, presentation?.subtitle].filter(Boolean).join('\n'), attention: local.attention};
+            if (target.kind === 'session' || local) {
+                const kind = local?.kind === 'completed' && !presentation?.unread ? undefined : local?.kind;
+                const tooltip = [local?.text, presentation?.subtitle].filter(Boolean).join('\n');
+                presentation = {...presentation, subtitle: undefined, rowStatus: {kind, tooltip}};
+            }
             if (target.kind === 'remote' && target.profileId && target.nativeSessionId) {
                 const raw = item.metadata.custom;
                 if (projectId && this.loadedProjects.size < 16) this.loadedProjects.add(projectId);
                 const observation = projectId && this.projects?.remoteMounts?.sessionStatus?.get(projectId, target.profileId, target.nativeSessionId);
-                const view = conversationStatus(observation || this.harnessObservation({id: target.nativeSessionId, title: '', cwd: null,
+                const state = observation || this.harnessObservation({id: target.nativeSessionId, title: '', cwd: null,
                     status: typeof raw.remoteStatus === 'string' ? raw.remoteStatus : null,
                     updatedAt: Date.parse(item.metadata.lastModified) || null, resumable: false,
                     statusDetails: raw.remoteStatusDetails as never, lastTurnResult: raw.remoteLastResult as never}, [],
-                {source: 'list', observedAt: Number(raw.remoteObservedAt) || 0, stale: Date.now() - Number(raw.remoteObservedAt) > 30_000}));
-                presentation = {...presentation, badges: [view.icon + ' ' + view.text], attention: view.tooltip};
+                {source: 'list', observedAt: Number(raw.remoteObservedAt) || 0, stale: Date.now() - Number(raw.remoteObservedAt) > 30_000});
+                const view = conversationStatus(state);
+                const kind = view.indicator === 'waiting' ? 'blocked' : view.indicator === 'running' ? 'running'
+                    : state.nativeError || state.lastResult === 'failed' ? 'failed'
+                    : state.lastResult === 'completed' && presentation?.unread ? 'completed' : undefined;
+                presentation = {...presentation, subtitle: undefined, rowStatus: {kind, tooltip: view.tooltip}};
                 this.deadline('tree:' + projectId + ':' + item.id, view.refreshAt);
             }
             const record = target.kind === 'remote' && target.profileId && target.nativeSessionId && projectId
                 ? this.projects?.remoteMounts?.sessionStatus?.record(projectId, target.profileId, target.nativeSessionId) : undefined;
-            return {...item, metadata: record?.title ? {...item.metadata, title: record.title} : item.metadata, presentation, children: item.children && this.projectItems(item.children, projectId)};
+            const subagent = item.metadata.custom.remoteSubagent as Parameters<typeof harnessSessionDisplayTitle>[0]['subagent'];
+            return {...item, metadata: record?.title ? {...item.metadata, title: harnessSessionDisplayTitle({title: record.title, subagent})} : item.metadata, presentation, children: item.children && this.projectItems(item.children, projectId)};
         });
     }
     async destroy(): Promise<void> {

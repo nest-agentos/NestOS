@@ -26,9 +26,9 @@ it('projects both loaded tree children and aliased recent Session rows through p
     const parent = {id: '/', metadata: {custom: {}}, children: [child]} as unknown as VFSNodeUI;
     const view = new RemoteSessionStatusView(harnessObservation, undefined, () => {}, () => {});
     try {
-        const rows = view.items([parent]); expect(rows[0]?.children?.[0]?.presentation?.subtitle).toBe(localSessionStatus(activity())?.text);
-        expect(rows[0]?.children?.[0]?.presentation?.attention).toBeTruthy();
+        const rows = view.items([parent]); expect(rows[0]?.children?.[0]?.presentation?.subtitle).toBeUndefined();
+        expect(rows[0]?.children?.[0]?.presentation?.rowStatus).toEqual({kind: 'blocked', tooltip: localSessionStatus(activity())?.text});
         child.metadata.custom.sessionActivity = activity(0, 0);
-        expect(view.items([child])[0]?.presentation?.attention).toBeUndefined();
+        expect(view.items([child])[0]?.presentation?.rowStatus?.kind).toBe('running');
     } finally {await view.destroy();}
 });

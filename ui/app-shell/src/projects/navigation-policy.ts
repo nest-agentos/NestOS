@@ -56,7 +56,7 @@ function datedItem(item: VFSNodeUI, conversation = false): VFSNodeUI {
         ? responseAt.getTime() > 0 ? `${t('project.lastResponseAt')} ${workbenchTimestamp(responseAt).text}` : undefined
         : [modified && `${t('workbench.modified')} ${modified.text}`, created && `${t('workbench.created')} ${created.text}`].filter(Boolean).join(' · ');
     const subtitleDetails = conversation ? [
-        ...(modified ? [{...modified, label: t('workbench.modified'), icon: ACTION_ICONS.clock}] : []),
+        ...(modified ? [{...modified, relative: true, label: t('workbench.modified'), icon: ACTION_ICONS.clock}] : []),
         ...(created ? [{...created, label: t('workbench.created'), icon: ACTION_ICONS.calendarView}] : []),
     ] : undefined;
     return {...item, presentation: {...item.presentation, subtitle, subtitleDetails}, metadata: {...item.metadata, createdAt, lastModified}};

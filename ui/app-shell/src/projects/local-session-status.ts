@@ -1,8 +1,9 @@
 import {t} from '@nestos/common';
+import type {VFSNodeUI} from '@nestos/vfs-ui';
 import type {SessionActivity} from '@nestos/durable-kernel/contracts';
 
 /** Presentation only: Session lifecycle and individual Task states remain distinct. */
-export function localSessionStatus(raw: unknown): {text: string; attention?: string} | undefined {
+export function localSessionStatus(raw: unknown): {text: string; attention?: string; kind?: NonNullable<NonNullable<VFSNodeUI['presentation']>['rowStatus']>['kind']} | undefined {
     if (!raw || typeof raw !== 'object') return;
     if ('unknown' in raw) return {text: t('session.activity.unknown')};
     const activity = raw as SessionActivity;
@@ -18,7 +19,9 @@ export function localSessionStatus(raw: unknown): {text: string; attention?: str
     if (!parts.length) add('session.activity.waiting', activity.counts.waiting);
     const attention = needsAttention(activity);
     const text = parts.join(' · ') || idleText(activity);
-    return {text, ...(attention ? {attention: text} : {})};
+    const kind = attention ? 'blocked' : activity.counts.running > 0 ? 'running'
+        : activity.latestExit?.status === 'failed' ? 'failed' : activity.latestExit?.status === 'succeeded' ? 'completed' : undefined;
+    return {text, kind, ...(attention ? {attention: text} : {})};
 }
 
 function needsAttention(activity: SessionActivity): boolean {
