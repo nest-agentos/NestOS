@@ -2,13 +2,14 @@ import {createModuleLogger} from '@nestos/common';
 import {FSError} from '@nestos/vfs-core';
 
 const log = createModuleLogger('terminal-output');
-type Listener = (cursor: number, ended: boolean) => void;
+const MAX_INLINE_CHUNK_CHARS = 8192;
+type Listener = (cursor: number, ended: boolean, startOffset?: number, chunk?: string) => void;
 
-/** Coalesce PTY writes into wake-ups. Output is still fetched by cursor. */
+/** Coalesce PTY writes and inline small chunks directly into the wake-up to eliminate extra readOutput RTTs. */
 export class TerminalOutputNotifier {
     private readonly listeners = new Set<Listener>();
     private timer?: ReturnType<typeof setTimeout>;
-    private pending?: {cursor: number; ended: boolean};
+    private pending?: {cursor: number; ended: boolean; startOffset?: number; chunk?: string; inlineValid: boolean};
     private sending = false;
 
     constructor(private readonly operationId: string) {}
@@ -22,9 +23,35 @@ export class TerminalOutputNotifier {
         };
     }
 
-    changed(cursor: number, ended = false): void {
+    changed(cursor: number, ended = false, startOffset?: number, chunk?: string): void {
         if (!this.listeners.size) return;
-        this.pending = {cursor, ended: ended || this.pending?.ended === true};
+        const prev = this.pending;
+        if (!prev) {
+            const canInline = chunk !== undefined && startOffset !== undefined && chunk.length <= MAX_INLINE_CHUNK_CHARS;
+            this.pending = {
+                cursor,
+                ended,
+                startOffset: canInline ? startOffset : undefined,
+                chunk: canInline ? chunk : undefined,
+                inlineValid: canInline,
+            };
+        } else {
+            let nextChunk = prev.chunk;
+            let inlineValid = prev.inlineValid;
+            if (inlineValid && chunk !== undefined && startOffset === prev.cursor && nextChunk !== undefined && nextChunk.length + chunk.length <= MAX_INLINE_CHUNK_CHARS) {
+                nextChunk += chunk;
+            } else if (chunk !== undefined || startOffset !== undefined) {
+                inlineValid = false;
+                nextChunk = undefined;
+            }
+            this.pending = {
+                cursor,
+                ended: ended || prev.ended,
+                startOffset: inlineValid ? prev.startOffset : undefined,
+                chunk: inlineValid ? nextChunk : undefined,
+                inlineValid,
+            };
+        }
         this.schedule();
     }
 
@@ -41,7 +68,8 @@ export class TerminalOutputNotifier {
         this.sending = true;
         const started = Date.now();
         try {
-            const results = await Promise.allSettled([...this.listeners].map(async listener => listener(update.cursor, update.ended)));
+            const results = await Promise.allSettled([...this.listeners].map(async listener =>
+                listener(update.cursor, update.ended, update.startOffset, update.chunk)));
             if (results.some(result => result.status === 'rejected')) {
                 log.warn('terminal.output.notify', {operationId: this.operationId, stage: 'notify', result: 'failure',
                     code: 'TERMINAL_OUTPUT_NOTIFY_FAILED', durationMs: Date.now() - started});

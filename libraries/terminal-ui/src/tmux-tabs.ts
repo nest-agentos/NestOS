@@ -84,7 +84,7 @@ export class TmuxTabs {
             if (this.visible && pending !== undefined) void this.refresh(pending);
             else {
                 this.selection?.finish(this.visible && selected); this.selection = undefined;
-                if (this.visible) this.timer = setTimeout(() => void this.refresh(), 3000);
+                if (this.visible) this.timer = setTimeout(() => void this.refresh(), 15000);
             }
         }
     }

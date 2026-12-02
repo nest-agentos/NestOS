@@ -128,13 +128,14 @@ class LiveTerminal implements ServerTerminal {
         })];
     }
     private append(data: string): void {
+        const startOffset = this.offset + this.buffer.length;
         this.buffer += data;
-        this.output.changed(this.offset + this.buffer.length);
+        this.output.changed(startOffset + data.length, false, startOffset, data);
         if (this.buffer.length <= BUFFER_LIMIT) return;
         const removed = this.buffer.length - BUFFER_LIMIT;
         this.buffer = this.buffer.slice(removed); this.offset += removed;
     }
-    async onOutput(listener: (cursor: number, ended: boolean) => void): Promise<() => void> {
+    async onOutput(listener: (cursor: number, ended: boolean, startOffset?: number, chunk?: string) => void): Promise<() => void> {
         if (this.disposed) throw new FSError('EIO', 'Server terminal has exited; open a new terminal');
         return this.output.subscribe(listener);
     }

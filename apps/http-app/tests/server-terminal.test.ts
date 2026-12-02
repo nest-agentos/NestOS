@@ -112,7 +112,7 @@ describe('server Bash terminal', () => {
             await session.sendInput("cd /tmp; export NESTOS_TERMINAL_TEST=state; printf '\\nREADY_MARKER\\n'\r");
             let page = await outputUntil(session, /\r?\nREADY_MARKER\r?\n/);
             await expect.poll(() => wake.mock.calls.length).toBeGreaterThan(0);
-            expect(wake).toHaveBeenLastCalledWith(expect.any(Number), false);
+            expect(wake).toHaveBeenLastCalledWith(expect.any(Number), false, expect.any(Number), expect.any(String));
             stop();
             await client.whenIdle();
             const seen = wake.mock.calls.length;

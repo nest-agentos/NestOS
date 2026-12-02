@@ -3,8 +3,8 @@ export interface ServerTerminal {
     readonly id: string;
     readonly tmux?: TmuxWindows;
     readonly inputHistory?: TerminalInputHistory;
-    /** Wake the terminal view when its output cursor might advance or the process exits. */
-    onOutput?(listener: (cursor: number, ended: boolean) => void): Promise<() => void>;
+    /** Wake the terminal view when its output cursor advances (optionally inlining small chunks to avoid extra RTTs). */
+    onOutput?(listener: (cursor: number, ended: boolean, startOffset?: number, chunk?: string) => void): Promise<() => void>;
     readOutput(cursor: number): Promise<{output: string; cursor: number; truncated: boolean; exited: boolean; exitCode: number | null}>;
     sendInput(data: string): Promise<void>;
     resizeTerminal(cols: number, rows: number): Promise<void>;

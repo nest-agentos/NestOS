@@ -39,12 +39,13 @@ export class SshTerminal implements ServerTerminal {
     }
 
     private append(data: string): void {
+        const startOffset = this.offset + this.buffer.length;
         this.buffer += data;
-        this.output.changed(this.offset + this.buffer.length);
+        this.output.changed(startOffset + data.length, false, startOffset, data);
         const discard = Math.max(0, this.buffer.length - BUFFER_LIMIT);
         if (discard) { this.buffer = this.buffer.slice(discard); this.offset += discard; }
     }
-    async onOutput(listener: (cursor: number, ended: boolean) => void): Promise<() => void> {
+    async onOutput(listener: (cursor: number, ended: boolean, startOffset?: number, chunk?: string) => void): Promise<() => void> {
         this.authorize?.();
         if (this.disposed) throw new SshError('SSH_DISCONNECTED');
         return this.output.subscribe(listener);

@@ -13,7 +13,8 @@ export function initialView(hash: string) {
     const isRemoteChat = Boolean(resourceId) && resolveBrowserTarget(resourceId!).kind === 'remote';
     const isFileOrLightweightRoute =
         (chat && Boolean(route.resource) && editor !== 'chat') ||
-        LIGHTWEIGHT_DEFERRED_SLUGS.has(route.slug);
+        LIGHTWEIGHT_DEFERRED_SLUGS.has(route.slug) ||
+        (route.slug === 'settings' && route.resource === 'terminal');
     const deferEvents = Boolean(resourceId) || isFileOrLightweightRoute;
     const deferCatalogs = isRemoteChat || isFileOrLightweightRoute;
     if (request && isRemoteChat) request.documents = INITIAL_NATIVE_CHAT_DOCUMENTS;

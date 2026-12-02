@@ -13,7 +13,7 @@ import {attachSmartCopyPasteKeys, bindContextCopyPaste, bindTerminalFocus, bindT
 export interface TerminalSession {
     readonly tmux?: TmuxPort;
     readonly inputHistory?: InputHistory;
-    onOutput?(listener: (cursor: number, ended: boolean) => void): Promise<() => void>;
+    onOutput?(listener: (cursor: number, ended: boolean, startOffset?: number, chunk?: string) => void): Promise<() => void>;
     readOutput(cursor: number): Promise<{output:string;cursor:number;truncated:boolean;exited:boolean;exitCode:number|null}>;
     sendInput(data:string): Promise<void>;
     resizeTerminal(cols:number, rows:number): Promise<void>;
@@ -72,6 +72,7 @@ export class TerminalWidget {
     private session?: TerminalSession;
     private observer?: ResizeObserver;
     private timer?: ReturnType<typeof setTimeout>;
+    private resizeTimer?: ReturnType<typeof setTimeout>;
     private inputFlush?: object;
     private pendingInput = '';
     private inputTail = Promise.resolve();
@@ -434,8 +435,17 @@ export class TerminalWidget {
         const watch: {stop?: () => void} = {};
         this.outputWatch = watch;
         const started = performance.now(), operationId = this.newId?.();
-        void session.onOutput((cursor, ended) => {
-            if (this.outputWatch === watch && watch.stop) this.wakeOutput({cursor, ended});
+        void session.onOutput((cursor, ended, startOffset, chunk) => {
+            if (this.outputWatch !== watch || !watch.stop) return;
+            if (!ended && chunk !== undefined && startOffset === this.cursor && this.reading !== session && this.isVisible()) {
+                this.finishOutputRecovery();
+                this.cursor = cursor;
+                if (chunk && this.terminal) this.terminal.write(chunk);
+                if (chunk) this.reportFirstOutput();
+                this.schedulePoll(10000);
+                return;
+            }
+            this.wakeOutput({cursor, ended});
         }).then(stop => {
             if (this.outputWatch !== watch) { stop(); return; }
             watch.stop = stop;
@@ -456,6 +466,8 @@ export class TerminalWidget {
         this.outputHint = undefined;
         clearTimeout(this.timer);
         this.timer = undefined;
+        clearTimeout(this.resizeTimer);
+        this.resizeTimer = undefined;
         watch?.stop?.();
     }
     private wakeOutput(hint = {cursor: this.cursor, ended: true}): void {
@@ -624,11 +636,18 @@ export class TerminalWidget {
         this.resizePending = false;
         this.terminal.resize(cols, rows);
         const session = this.session;
-        void session.resizeTerminal(cols, rows).catch(error => {
+        clearTimeout(this.resizeTimer);
+        const sendResize = () => {
+            this.resizeTimer = undefined;
             if (this.session !== session || !this.active || cols !== this.terminal?.cols || rows !== this.terminal.rows) return;
-            if (isTransportInterrupted(error) && !retry) { this.resizePending = true; this.retryOutput(error, 'resize'); }
-            else this.fail(error);
-        });
+            void session.resizeTerminal(cols, rows).catch(error => {
+                if (this.session !== session || !this.active || cols !== this.terminal?.cols || rows !== this.terminal.rows) return;
+                if (isTransportInterrupted(error) && !retry) { this.resizePending = true; this.retryOutput(error, 'resize'); }
+                else this.fail(error);
+            });
+        };
+        if (retry) sendResize();
+        else this.resizeTimer = setTimeout(sendResize, 180);
     }
     private async submitInput(value: string, remember: boolean): Promise<void> {
         if (/[\x00-\x08\x0b-\x1f\x7f]/.test(value)) throw this.inputError('terminal.inputInvalid', 'TERMINAL_INPUT_INVALID');
@@ -738,7 +757,7 @@ export class TerminalWidget {
     private scheduleOutputRead(length: number): void {
         const hint = this.outputHint;
         const hasMore = length >= 32768 || !!hint && (hint.cursor > this.cursor || hint.ended);
-        const delay = hasMore ? 0 : this.outputWatch?.stop ? 2000 : 150;
+        const delay = hasMore ? 0 : this.outputWatch?.stop ? 10000 : 150;
         this.schedulePoll(delay);
     }
     private schedulePoll(delay: number): void {
