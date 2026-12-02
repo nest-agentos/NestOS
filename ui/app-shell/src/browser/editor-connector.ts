@@ -5,9 +5,9 @@ import { createModuleLogger, t, FILE_BROWSER_ICONS, FILE_ICONS, randomUUID, type
 import { directoryBulkActions } from '../workbench/vfs-actions';
 import { watchDirectoryList } from '../workbench/directory-watch';
 import type { EditorFactory, IEditor, EditorHostContext } from '@nestos/ui-common-adapter';
-import type { IFileSystem, FileSystemContext } from '@nestos/vfs-core';
+import type { IFileSystem, FileSystemContext, FSNode } from '@nestos/vfs-core';
 import { FSError, guessMimeType } from '@nestos/vfs-core';
-import { allowsRowAction, filterGitignoredFiles, type VFSUIShell, type VFSNodeUI } from '@nestos/vfs-ui';
+import { allowsRowAction, describeErrorReason, filterGitignoredFiles, type VFSUIShell, type VFSNodeUI } from '@nestos/vfs-ui';
 import { EditorLease } from './editor-lease';
 import { fileContentFormat } from './file-format';
 import { parseFileInfo, extractTaskCounts } from './parser';
@@ -50,6 +50,20 @@ export type VirtualView = { id: string; title: string; icon: string; preview?: b
     | { mount(container: HTMLElement, signal: AbortSignal): Promise<MountedView> }
 );
 const fileOpenLog = createModuleLogger('file-window');
+async function runEntryStage<T>(operationId: string, stage: 'create' | 'open' | 'refresh', action: () => Promise<T>): Promise<T> {
+    const started = performance.now();
+    const fields = () => ({operationId, stage, durationMs: Math.round(performance.now() - started)});
+    try {
+        const result = await action();
+        fileOpenLog.info('file.entry.create', {...fields(), result: 'success'});
+        return result;
+    } catch (error) {
+        const code = (error as {code?: unknown})?.code;
+        fileOpenLog.warn('file.entry.create', {...fields(), result: 'failure', code: typeof code === 'string' && /^[A-Z][A-Z_0-9_]{0,79}$/.test(code)
+            ? code : `ENTRY_${stage.toUpperCase()}_FAILED`});
+        throw new Error(`${t(stage === 'create' ? 'project.createEntryFailed' : 'project.createdFollowupFailed')} ${describeErrorReason(error)}`);
+    }
+}
 function logFileOpen(trace: {operationId: string; started: number}, stage: 'flush' | 'editor', failure?: {error: unknown}): void {
     const fields = {operationId: trace.operationId, stage, durationMs: Math.round(performance.now() - trace.started)};
     if (!failure) {
@@ -61,11 +75,25 @@ function logFileOpen(trace: {operationId: string; started: number}, stage: 'flus
         ? code : stage === 'flush' ? 'FILE_SAVE_FAILED' : 'FILE_EDITOR_OPEN_FAILED'});
 }
 interface OpenView { node: VFSNodeUI; editor?: IEditor; mounted?: MountedView; lease?: EditorLease; cancel?: () => void }
+interface EditorLifecycle {
+    (): Promise<void>;
+    whenReady(): Promise<void>;
+    refreshDirectory(): Promise<void>;
+    setVisible(visible: boolean): Promise<void>;
+    createEntry(path: string, type: 'file' | 'directory'): Promise<void>;
+    openDirectory(path: string): Promise<void>;
+    openResource(path: string, mode?: 'edit' | 'render'): Promise<void>;
+    getActiveResourceId(): string | null;
+    assertRecovery(): void;
+    captureRecovery(): unknown;
+    restoreRecovery(state: unknown): void;
+    suspendForRecovery(): void;
+}
 const replacePrefix = (path: string, old: string, next: string) => path === old || path.startsWith(old + '/') ? next + path.slice(old.length) : path;
 
 /** Each open file owns its editor and save coordinator independently of navigation. */
 export function connectEditorLifecycle(vfs: VFSUIShell, engine: IFileSystem, container: HTMLElement,
-    factory?: EditorFactory, options: ConnectOptions = {}): (() => Promise<void>) & { whenReady(): Promise<void>; refreshDirectory(): Promise<void>; setVisible(visible: boolean): Promise<void>; openDirectory(path: string): Promise<void>; openResource(path: string, mode?: 'edit' | 'render'): Promise<void>; getActiveResourceId(): string | null; assertRecovery(): void; captureRecovery(): unknown; restoreRecovery(state: unknown): void; suspendForRecovery(): void } {
+    factory?: EditorFactory, options: ConnectOptions = {}): EditorLifecycle {
     const { resolveEditor, onEditorCreated, files = { fs: engine, cwd: '/' }, sidebarContainer, workbenchState, windows, emptyMessage, defaultWindowId, navigationLabel, onBeforeNavigate, saveDebounceMs: _debounce, ...extra } = options;
     if (files.fs !== engine) throw new Error('Editor file context differs from its file tree');
     const revisions = new Map<string, string | undefined>();
@@ -85,7 +113,7 @@ export function connectEditorLifecycle(vfs: VFSUIShell, engine: IFileSystem, con
         },
         describe: async tab => ({ location: tab.id }),
         activate: async id => { if (id === '/') await openDirectory(id); else await openResource(id); }, dispose: disposeTab,
-        empty: () => { placeholder(); onEditorCreated?.(null); options.onResourceActivated?.(null); }, error: report,
+        empty: () => { placeholder(); onEditorCreated?.(null); if (defaultWindowId) options.onResourceActivated?.(null); }, error: report,
         changed: () => {if (sidebar) {sidebar.save(tabs.snapshot()); syncMountedView();}},
     }, workbenchState?.load()?.tabs, windows);
     if (sidebarContainer) sidebar = new WorkbenchSidebar(sidebarContainer, tabs.opened, workbenchState, navigationLabel, tabs.windowManagement);
@@ -139,14 +167,38 @@ export function connectEditorLifecycle(vfs: VFSUIShell, engine: IFileSystem, con
         const nodes = await filterGitignoredFiles(engine, await engine.driver.getChildren(path));
         return nodes.map(node => ({ id: node.path, name: node.name, type: node.type, icon: vfs.getResourceIcon(node), created: node.createdAt, modified: node.modifiedAt, size: node.type === 'file' ? node.size : undefined }));
     }
-    async function createEntry(path: string, type: 'file' | 'directory'): Promise<void> {
-        await showNameDialog(t(type === 'file' ? 'project.createFile' : 'project.createFolder'), t('project.newFileName'), lifetime.signal, async name => {
-            if (type === 'file') await vfs.sessionService.createFile({ title: name, parentPath: path });
-            else await vfs.sessionService.createDirectory({ title: name, parentPath: path });
-            await vfs.refresh(); await openDirectory(path);
-        });
-    }
     const lifetime = new AbortController();
+    const filesBeingOpened = new Set<string>();
+    async function createEntry(path: string, type: 'file' | 'directory'): Promise<void> {
+        const operationId = randomUUID(), nameInput = document.createElement('input');
+        let created: FSNode | undefined;
+        const run = <T>(stage: Parameters<typeof runEntryStage>[1], action: () => Promise<T>) => runEntryStage(operationId, stage, action);
+        try {
+            await showNameDialog(t(type === 'file' ? 'project.createFile' : 'project.createFolder'), t('project.newFileName'), lifetime.signal, async name => {
+                const node = created ??= await run('create', () => {
+                    const args = {title: name, parentPath: path};
+                    return type === 'file' ? vfs.sessionService.createFile(args) : vfs.sessionService.createDirectory(args);
+                });
+                nameInput.readOnly = true;
+                if (!nameInput.isConnected) return;
+                if (type === 'file') {
+                    filesBeingOpened.add(node.path);
+                    await run('open', () => openCreatedFile(node));
+                } else {
+                    await run('refresh', () => vfs.refresh());
+                    await run('open', () => openDirectory(path, true));
+                    if (!defaultWindowId && tabs.current?.id === path) options.onResourceActivated?.(path);
+                }
+            }, undefined, {nameInput});
+        } finally { if (created) filesBeingOpened.delete(created.path); }
+    }
+    async function openCreatedFile(node: FSNode): Promise<void> {
+        selectionWork = openSelection(resourceItem(node), true);
+        await selectionWork;
+        if (tabs.current?.value?.node.id !== node.path) return;
+        vfs.setSelection([node.path]);
+        if (!defaultWindowId) options.onResourceActivated?.(node.path);
+    }
     async function directory(tab: WorkbenchTab<OpenView>, item: VFSNodeUI, load: ViewLoad): Promise<void> {
         tabs.setIcon(tab.id, item.icon ?? FILE_ICONS.folder);
         const nodes = await filterGitignoredFiles(engine, await engine.driver.getChildren(item.id, { signal: load.signal }), load.signal); load.check();
@@ -210,9 +262,9 @@ export function connectEditorLifecycle(vfs: VFSUIShell, engine: IFileSystem, con
         load.check(); view.cancel = loads.detach(load); tab.value = view; bind(tab, view); syncMountedView();
     }
     let openingTail = Promise.resolve();
-    function openSelection(item?: VFSNodeUI): Promise<void> {
+    function openSelection(item?: VFSNodeUI, strict = false): Promise<void> {
         const replace = item && options.beforeResourceNavigation?.(item.id);
-        return replace ? replace.then(replaced => {if (!replaced) return select({item});}) : select({item});
+        return replace ? replace.then(replaced => {if (!replaced) return select({item}, strict);}) : select({item}, strict);
     }
     function select({item}: {item?: VFSNodeUI}, strict = false): Promise<void> {
         pendingItem = item;
@@ -220,7 +272,7 @@ export function connectEditorLifecycle(vfs: VFSUIShell, engine: IFileSystem, con
         onBeforeNavigate?.();
         const load = loads.begin();
         if (!defaultWindowId) {
-            const opening = openItem(item, load);
+            const opening = openItem(item, load, strict);
             return strict ? opening : opening.catch(report);
         }
         const work = openingTail.then(async () => {
@@ -233,7 +285,7 @@ export function connectEditorLifecycle(vfs: VFSUIShell, engine: IFileSystem, con
         openingTail = work.catch(() => {});
         return work;
     }
-    async function openItem(item: VFSNodeUI | undefined, load: ViewLoad): Promise<void> {
+    async function openItem(item: VFSNodeUI | undefined, load: ViewLoad, retainOrigin = false): Promise<void> {
         if (!loads.isCurrent(load)) return;
         const origin = tabs.current;
         const trace = {operationId: randomUUID(), started: performance.now()};
@@ -259,18 +311,20 @@ export function connectEditorLifecycle(vfs: VFSUIShell, engine: IFileSystem, con
         }
         const replaceDirectory = origin && item.type === 'directory' && origin.value?.node.type === 'directory'
             && !origin.pinned && !origin.dirty;
-        const tab = await tabs.open(item.id, item.metadata.title || item.id, virtual?.preview ?? !replaceDirectory, !!label || !!replaceDirectory);
-        const task = prepareItem(tab, item, load, trace, origin, label, !!replaceDirectory);
+        const candidate = !!label || !!replaceDirectory || retainOrigin && !virtual && item.type === 'file';
+        const tab = await tabs.open(item.id, item.metadata.title || item.id, virtual?.preview ?? !replaceDirectory, candidate);
+        const task = prepareItem(tab, item, load, trace, origin, {label, replaceDirectory: !!replaceDirectory, candidate});
         pending.add(task); try { await task; } finally { pending.delete(task); }
     }
     async function prepareItem(tab: WorkbenchTab<OpenView>, item: VFSNodeUI, load: ViewLoad, trace: {operationId: string; started: number},
-        origin?: WorkbenchTab<OpenView>, label?: string, replaceDirectory = false): Promise<void> {
+        origin: WorkbenchTab<OpenView> | undefined, {label, replaceDirectory, candidate}: {label?: string; replaceDirectory: boolean; candidate: boolean}): Promise<void> {
         try {
             await create(tab, item, load);
             if (!tab.value) { await tabs.discardCandidate(tab, origin); return; }
             if (label) await tabs.commitDefault(tab, label);
-            if (replaceDirectory && origin) {
-                await tabs.close(origin.id, false);
+            else if (candidate) {
+                const previous = replaceDirectory ? origin : tabs.values().find(entry => entry !== tab && entry.preview && !entry.defaultLabel);
+                if (previous) await tabs.close(previous.id, false);
                 tabs.publishCandidate(tab);
             }
             onEditorCreated?.(tab.value?.editor ?? null);
@@ -280,7 +334,7 @@ export function connectEditorLifecycle(vfs: VFSUIShell, engine: IFileSystem, con
             await tabs.discardCandidate(tab, origin);
             if (cancelled || closed) return;
             logFileOpen(trace, 'editor', {error});
-            if (!label && !replaceDirectory) tab.panel.replaceChildren();
+            if (!candidate) tab.panel.replaceChildren();
             else if (pendingItem === item) pendingItem = origin?.value?.node;
             throw error;
         }
@@ -308,7 +362,12 @@ export function connectEditorLifecycle(vfs: VFSUIShell, engine: IFileSystem, con
         if (count) console.debug('[EditorConnector]', {operationId, operation: 'resource.relocate', stage: 'views', result: 'success', count, durationMs: Date.now() - started});
         if (active && active !== tabs.current?.id && tabs.current) options.onResourceRelocated?.(tabs.current.id);
     }
-    const unsubscribe = [vfs.on('sessionSelected', event => { selectionWork = openSelection(event.item).catch(report); }),
+    const unsubscribe = [vfs.on('sessionSelected', ({item}) => {
+        // The sidebar also observes the create event. Let the dialog own this open attempt.
+        if (item && filesBeingOpened.has(item.id)) return;
+        selectionWork = openSelection(item).catch(report);
+        if (!defaultWindowId) options.onResourceActivated?.(item?.id ?? null);
+    }),
         vfs.on('navigateToHeading', ({ elementId }) => tabs.current?.value?.editor?.navigateTo({ elementId })),
         vfs.on('fileRenamed', ({ oldId, newId }) => relocate(oldId, newId))];
     if (typeof engine.on === 'function') unsubscribe.push(engine.on('node:moved', event => {
@@ -324,11 +383,17 @@ export function connectEditorLifecycle(vfs: VFSUIShell, engine: IFileSystem, con
         closed = true; lifetime.abort(); loads.cancel(); unsubscribe.forEach(fn => fn()); await openingTail; await Promise.allSettled(pending);
         sidebar?.save(tabs.snapshot()); await tabs.destroy(); sidebar?.destroy();
     };
-    async function openDirectory(path: string): Promise<void> {
+    async function openDirectory(path: string, strict = false): Promise<void> {
         const node = await engine.driver.getNode(path);
         if (path !== '/' && (!node || node.type !== 'directory')) return;
         await select({ item: { id: path, type: 'directory', icon: node ? vfs.getResourceIcon(node) : FILE_ICONS.folder, version: '1', metadata: { title: node?.name || t('project.files'), path,
-            parentPath: node?.parentPath ?? null, tags: [], createdAt: new Date(node?.createdAt ?? 0).toISOString(), lastModified: new Date(node?.modifiedAt ?? 0).toISOString(), custom: node?.metadata ?? {} } } });
+            parentPath: node?.parentPath ?? null, tags: [], createdAt: new Date(node?.createdAt ?? 0).toISOString(), lastModified: new Date(node?.modifiedAt ?? 0).toISOString(), custom: node?.metadata ?? {} } } }, strict);
+    }
+    function resourceItem(node: FSNode): VFSNodeUI {
+        return {id: node.path, type: node.type === 'directory' ? 'directory' : 'file', icon: vfs.getResourceIcon(node), version: String(node.version),
+            metadata: {title: node.name, path: node.path, parentPath: node.parentPath, tags: [],
+                createdAt: new Date(node.createdAt).toISOString(), lastModified: new Date(node.modifiedAt).toISOString(),
+                custom: {...node.metadata, _extension: node.name.includes('.') ? '.' + node.name.split('.').pop() : ''}}};
     }
     async function openResource(path: string, mode?: 'edit' | 'render'): Promise<void> {
         const virtual = options.virtualViews?.find(view => view.id === path);
@@ -339,15 +404,11 @@ export function connectEditorLifecycle(vfs: VFSUIShell, engine: IFileSystem, con
         }
         const node = await engine.driver.getNode(path);
         if (!node) throw new FSError('ENOENT', 'File not found', 'open', path);
-        const item: VFSNodeUI = {id: path, type: node.type === 'directory' ? 'directory' : 'file', icon: vfs.getResourceIcon(node), version: String(node.version),
-            metadata: {title: node.name, path, parentPath: node.parentPath, tags: [],
-                createdAt: new Date(node.createdAt).toISOString(), lastModified: new Date(node.modifiedAt).toISOString(),
-                custom: {...node.metadata, _extension: node.name.includes('.') ? '.' + node.name.split('.').pop() : ''}}};
-        selectionWork = openSelection(item); await selectionWork;
+        selectionWork = openSelection(resourceItem(node)); await selectionWork;
         if (mode && tabs.current?.id === path) {await tabs.current.value?.editor?.switchToMode(mode); tabs.current.value?.editor?.focus();}
     }
     const refreshDirectory = async () => {if (!closed && visible && tabs.current) await refreshDirectoryList(tabs.current.panel);};
-    return Object.assign(dispose, {refreshDirectory, assertRecovery: () => tabs.assertRecovery(), captureRecovery: () => tabs.captureRecovery(), restoreRecovery: (state: unknown) => tabs.restoreRecovery(state), suspendForRecovery: () => {recovering = true; tabs.suspendForRecovery();}, openDirectory, openResource, getActiveResourceId: () => tabs.current?.value?.node.id ?? null, async whenReady(): Promise<void> { await selectionWork; }, async setVisible(next: boolean): Promise<void> {
+    return Object.assign(dispose, {refreshDirectory, assertRecovery: () => tabs.assertRecovery(), captureRecovery: () => tabs.captureRecovery(), restoreRecovery: (state: unknown) => tabs.restoreRecovery(state), suspendForRecovery: () => {recovering = true; tabs.suspendForRecovery();}, createEntry, openDirectory, openResource, getActiveResourceId: () => tabs.current?.value?.node.id ?? null, async whenReady(): Promise<void> { await selectionWork; }, async setVisible(next: boolean): Promise<void> {
         if (visible === next) return; visible = next; syncMountedView();
         if (!next) { loads.cancel(); await Promise.all(tabs.values().map(tab => flush(tab.value?.editor))); }
         else if (pendingItem && (tabs.current?.id !== pendingItem.id || !tabs.current?.value)) await select({ item: pendingItem });

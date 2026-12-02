@@ -60,6 +60,11 @@ it('creates files and conversations with styled icon buttons on fixed directory 
             document.querySelector<HTMLInputElement>('dialog input')!.value = name;
             document.querySelector('dialog form')!.dispatchEvent(new Event('submit', {bubbles: true, cancelable: true}));
             await vi.waitFor(() => expect(document.querySelector('dialog')).toBeNull());
+            if (action === 'create-file') {
+                expect(workbench.getActiveResourceId()).toBe(`${path}/@files/${name}`);
+                expect(panel().querySelector('.session-editor-mount')).not.toBeNull();
+                await workbench.openResource(path + '/@files');
+            }
             expect(panel().querySelector(`[data-resource-id="${path}/@files/${name}"]`)).not.toBeNull();
         }
         const more = panel().querySelector<HTMLButtonElement>('.workbench-directory__row-action')!;
@@ -80,7 +85,7 @@ it('creates files and conversations with styled icon buttons on fixed directory 
         expect(main.querySelector(`[data-tab-id="${filesPath}"]`)).not.toBeNull();
         expect(workbench.getActiveResourceId()).toBe(filePath);
         await workbench.openResource(filesPath + '/child', browse);
-        expect(main.querySelector(`[data-tab-id="${filePath}"]`)).not.toBeNull();
+        expect(main.querySelector(`.workbench-tabs__tab[data-resource="${filePath}"]`)).not.toBeNull();
         await workbench.openResource(projectConversationsPath(project.path));
         const create = panel().querySelector<HTMLButtonElement>('[data-action="create-session"]')!;
         expect(create.disabled).toBe(false); expect(create.children).toHaveLength(1); create.click();

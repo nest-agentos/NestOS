@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { expect, it, vi } from 'vitest';
+import { getLogger } from '@nestos/common';
 import { createVFS, MemoryBackend } from '@nestos/vfs-core';
+import type { EditorOptions } from '@nestos/ui-common-adapter';
 import { Workbench } from '../src/core/Workbench';
 
 it('keeps the shared sidebar file and directory creation actions usable', async () => {
@@ -31,7 +33,58 @@ it('keeps the shared sidebar file and directory creation actions usable', async 
         await vi.waitFor(() => expect(createFile).toHaveBeenCalledOnce());
         const created = await createFile.mock.results[0]!.value;
         expect(await fs.driver.readContent(created.path, { encoding: 'utf-8' })).toBe('created from sidebar');
+        await vi.waitFor(() => expect(workbench.getActiveFilePath()).toBe(created.path));
     } finally { await workbench.destroy(); sidebar.remove(); main.remove(); await manager.dispose(); }
+});
+
+it.each(['directory page', 'sidebar directory row'])('opens the created file from the %s and retries only the editor', async source => {
+    const {manager} = await createVFS({rootBackend: new MemoryBackend()});
+    const fs = await manager.openFileSystem('/');
+    await fs.driver.createDirectory({parentPath: '/', name: 'notes'});
+    const createFile = vi.spyOn(fs.driver, 'createFile');
+    const sidebar = document.createElement('aside'), main = document.createElement('main'); document.body.append(sidebar, main);
+    const prototype = HTMLDialogElement.prototype;
+    const showModal = Object.getOwnPropertyDescriptor(prototype, 'showModal'), close = Object.getOwnPropertyDescriptor(prototype, 'close');
+    Object.defineProperty(prototype, 'showModal', {configurable: true, value() {this.open = true;}});
+    Object.defineProperty(prototype, 'close', {configurable: true, value() {this.open = false;}});
+    const select = vi.fn();
+    const factory = vi.fn(async (mount: HTMLElement, options: EditorOptions) => {
+        mount.textContent = options.initialContent ?? '';
+        return {destroy() {}} as never;
+    }).mockRejectedValueOnce(Object.assign(new Error('Editor unavailable'), {code: 'EDITOR_UNAVAILABLE'}));
+    const workbench = new Workbench({files: {fs, cwd: '/'}, sidebarContainer: sidebar, editorContainer: main,
+        defaultWindowId: source === 'directory page' ? 'notebook' : undefined, onSessionChange: select,
+        uiOptions: {fileCreation: {content: 'New file body'}}, editorFactory: factory});
+    const dialog = () => document.querySelector<HTMLDialogElement>('.project-dialog');
+    const submit = () => dialog()!.querySelector('form')!.dispatchEvent(new Event('submit', {cancelable: true}));
+    const panel = () => main.querySelector('.workbench-tabs__panel:not([hidden])');
+    try {
+        await workbench.start(); await workbench.openFile('/notes');
+        const create = source === 'directory page' ? panel()!.querySelector<HTMLButtonElement>('[aria-label="新建文件"]')
+            : sidebar.querySelector<HTMLButtonElement>('[data-item-id="/notes"] [data-row-create="file"]');
+        create!.click(); await vi.waitFor(() => expect(dialog()).not.toBeNull());
+        dialog()!.querySelector('input')!.value = 'created'; submit();
+        await vi.waitFor(() => expect(dialog()?.querySelector('[role="alert"]')?.textContent).toContain('Editor unavailable'));
+        expect(dialog()!.querySelector('input')!.readOnly).toBe(true);
+        await vi.waitFor(() => expect(sidebar.textContent).toContain('created.md'));
+        expect(workbench.getActiveFilePath()).toBe('/notes');
+        expect(select).not.toHaveBeenCalledWith('/notes/created.md');
+        const logs = getLogger().query({modules: ['file-window']});
+        expect(logs).toContainEqual(expect.objectContaining({message: 'file.entry.create', data: expect.objectContaining({
+            stage: 'open', result: 'failure', code: 'EDITOR_UNAVAILABLE', operationId: expect.any(String), durationMs: expect.any(Number)})}));
+        submit(); await vi.waitFor(() => expect(dialog()).toBeNull());
+        expect(createFile).toHaveBeenCalledOnce(); expect(factory).toHaveBeenCalledTimes(2);
+        expect(workbench.getActiveFilePath()).toBe('/notes/created.md');
+        expect(select).toHaveBeenLastCalledWith('/notes/created.md');
+        expect(panel()?.textContent).toContain('New file body');
+        await workbench.openFile('/notes');
+        expect(panel()?.querySelector('[data-resource-id="/notes/created.md"]')).not.toBeNull();
+    } finally {
+        await workbench.destroy(); sidebar.remove(); main.remove(); dialog()?.remove();
+        if (showModal) Object.defineProperty(prototype, 'showModal', showModal); else Reflect.deleteProperty(prototype, 'showModal');
+        if (close) Object.defineProperty(prototype, 'close', close); else Reflect.deleteProperty(prototype, 'close');
+        await manager.dispose();
+    }
 });
 
 it.each(['create-file', 'create-directory'] as const)('respects an explicit host override hiding %s', async action => {

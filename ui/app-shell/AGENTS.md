@@ -259,6 +259,8 @@ browser/study-sources 将可引用工作区和项目文件视图适配为独立�
 
 文件工作区（笔记、私密、设置）通过 toolbarOptions 只将新建文件、新建目录及 `/` 设为 inlineActions，刷新、Anki 与传输进入更多菜单。只读设置导航隐藏创建和导入，保留 `/` 与更多菜单，不提供无效写入动作。
 
+文件工作区的目录页和侧栏目录行共用创建弹窗。文件写入后按回执路径打开正文，回到父目录时更新列表。若打开失败，弹窗保留已创建文件并允许重试打开。新建目录后刷新并打开父目录。
+
 WorkbenchSidebar 只适配 WorkbenchSnapshot 与 vfs-ui SidebarState，页签 DOM、宽度拖拽和对应样式归 vfs-ui.Sidebar。NavigationFilters 只注入文案、图标与业务 content 槽样式，弹窗和筛选标签交互归 vfs-ui.FilterPanel；不在宿主复制公共控件样式。
 
 看板侧栏不挂按编号打开入口。会话链接由 kanban/links 适配 NestOS 路由：执行会话用稳定 ID，原生会话按引用所属 projectId/profileId 解析；普通点击保留应用路由，浏览器修饰键及显式新标签入口不被 click 委托拦截。

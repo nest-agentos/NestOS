@@ -95,12 +95,12 @@ it('creates a project file beside the activated file, not at the Files root', as
             document.querySelector<HTMLFormElement>('.project-dialog form')!.dispatchEvent(new Event('submit', {cancelable: true}));
         };
         submit('retry.md');
-        await vi.waitFor(() => expect(document.querySelector('[role="alert"]')?.textContent).toContain('storage unavailable'));
-        expect(document.querySelector('[role="alert"]')?.textContent).toContain('创建失败');
+        await vi.waitFor(() => expect(document.querySelector('.project-dialog [role="alert"]')?.textContent).toContain('storage unavailable'));
+        expect(document.querySelector('.project-dialog [role="alert"]')?.textContent).toContain('创建失败');
         const open = vi.spyOn(workbench, 'openResource').mockRejectedValueOnce(new Error('editor unavailable'));
         submit('retry.md');
-        await vi.waitFor(() => expect(document.querySelector('[role="alert"]')?.textContent).toContain('editor unavailable'));
-        expect(document.querySelector('[role="alert"]')?.textContent).toContain('已创建');
+        await vi.waitFor(() => expect(document.querySelector('.project-dialog [role="alert"]')?.textContent).toContain('editor unavailable'));
+        expect(document.querySelector('.project-dialog [role="alert"]')?.textContent).toContain('已创建');
         expect(document.querySelector<HTMLInputElement>('.project-dialog input')!.readOnly).toBe(true);
         const logs = getLogger().query({modules: ['workbench-sidebar']}).filter(entry => entry.message === 'project.entry.create');
         expect(logs).toContainEqual(expect.objectContaining({data: expect.objectContaining({stage: 'create', result: 'failure', code: 'STORAGE_FULL', operationId: expect.any(String), durationMs: expect.any(Number)})}));

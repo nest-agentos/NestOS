@@ -17,7 +17,6 @@ import { EditorOptions, IEditor, EditorHostContext } from '@nestos/ui-common-ada
 import {FSError} from '@nestos/vfs-core';
 import type {StudyDraft} from '@nestos/mdxeditor';
 import type { IFileSystem } from '@nestos/vfs-core';
-import { showNameDialog } from '../files/project-dialog';
 import { presentationPersistence } from '../persistence/initial-navigation';
 import {ViewRefresh} from '../lifecycle/view-refresh';
 
@@ -86,7 +85,7 @@ export class Workbench {
                     root: { label: '/', title: `${t('workbench.directoryPath')}: /`, run: () => this.openDirectory('/') } },
                 deferExpansion: config.uiOptions?.deferExpansion ?? true,
                 listItems: config.uiOptions?.listItems,
-                rowCreation: config.uiOptions?.rowCreation ?? { visible: () => config.uiOptions?.readOnly !== true, run: (node, type) => this.createInDirectory(node.id, type) },
+                rowCreation: config.uiOptions?.rowCreation ?? { visible: () => config.uiOptions?.readOnly !== true, run: (node, type) => this.lifecycleUnsubscribe.createEntry(node.id, type) },
             },
             this.engine
         ) as VFSUIShell;
@@ -126,7 +125,7 @@ export class Workbench {
                 navigationLabel: config.uiOptions?.title ?? t('project.files'),
                 onBeforeNavigate: config.onBeforeNavigate,
                 beforeResourceNavigation: config.beforeResourceNavigation,
-                onResourceActivated: config.defaultWindowId ? config.onSessionChange : undefined,
+                onResourceActivated: config.onSessionChange,
                 onResourceRelocated: path => (config.onResourceRelocated ?? config.onSessionChange)?.(path),
                 fileTypes: config.fileTypes,
                 resolveEditor: resolveFileEditor(config.fileTypes, config.customEditorResolver),
@@ -185,13 +184,6 @@ export class Workbench {
     private bindEvents() {
         const unsubSidebar = this.vfsUI.on('sidebarStateChanged', ({ isCollapsed }) => {
             this.config.onSidebarToggle?.(isCollapsed);
-        });
-
-        this.vfsUI.on('sessionSelected', (payload: { item?: { id: string } }) => {
-            const sessionId = payload.item?.id ?? null;
-            if (!this.config.defaultWindowId && this.config.onSessionChange) {
-                this.config.onSessionChange(sessionId);
-            }
         });
 
         const originalDestroy = this.destroy.bind(this);
@@ -290,13 +282,6 @@ export class Workbench {
     private async openDirectory(path: string): Promise<void> {
         await this.lifecycleUnsubscribe.openDirectory(path);
         if (!this.config.defaultWindowId) this.config.onSessionChange?.(path);
-    }
-    private async createInDirectory(path: string, type: 'file' | 'directory'): Promise<void> {
-        await showNameDialog(t(type === 'file' ? 'project.createFile' : 'project.createFolder'), t('project.newFileName'), this.dialogs.signal, async name => {
-            if (type === 'file') await this.vfsUI.sessionService.createFile({ title: name, parentPath: path });
-            else await this.vfsUI.sessionService.createDirectory({ title: name, parentPath: path });
-            await this.vfsUI.refresh(); await this.openDirectory(path);
-        });
     }
     private async openStudy(): Promise<void> {
         const operationId = randomUUID(), started = Date.now(), log = createModuleLogger('study-navigation');
