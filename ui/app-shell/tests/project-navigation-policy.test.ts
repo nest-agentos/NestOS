@@ -61,11 +61,12 @@ it('shows every related local conversation directly with the same timestamps as 
     expect(rows.map(row => row.id)).toEqual([parent.id, child.id, native.id]);
     expect(rows[0].metadata.title).toBe('Parent');
     expect(rows[1].metadata.custom.navigationDescription).toContain('Parent');
-    expect(rows[1].presentation?.subtitle).toBe(rows[2].presentation?.subtitle);
-    const dates = rows[1].presentation?.subtitle?.split('\n');
-    expect(dates).toHaveLength(2);
-    expect(dates?.[0]).toContain(t('workbench.modified'));
-    expect(dates?.[1]).toContain(t('workbench.created'));
+    const dates = rows[1].presentation?.subtitleDetails;
+    expect(dates).toEqual(rows[2].presentation?.subtitleDetails);
+    expect(dates?.map(date => [date.label, date.icon])).toEqual([
+        [t('workbench.modified'), ACTION_ICONS.clock],
+        [t('workbench.created'), ACTION_ICONS.calendarView],
+    ]);
     child.metadata.custom.lastResponseAt = Date.parse(lastModified);
     expect(projectItems([child])[0].presentation?.subtitle).toContain(t('project.lastResponseAt'));
     expect(projectItems([child], 'Child')).toHaveLength(1);

@@ -1,8 +1,15 @@
 import {afterEach, expect, it} from 'vitest';
 import {getLogger, LogLevel} from '@nestos/common';
-import {directoryPresentation} from '../src/workbench/directory-presentation';
+import {directoryPresentation, workbenchTimestamp} from '../src/workbench/directory-presentation';
 
 afterEach(() => {getLogger().clear(); getLogger().setLevel('directory-view', LogLevel.INFO);});
+it('shows local hours and minutes today and adds only the date needed to identify earlier activity', () => {
+    const today = new Date(2026, 11, 2, 19);
+    expect(workbenchTimestamp(new Date(2026, 11, 2, 14, 35, 42), 'zh-CN', today))
+        .toEqual({text: '14:35', title: '2026年12月2日 14:35'});
+    expect(workbenchTimestamp(new Date(2026, 10, 28, 14, 35), 'zh-CN', today).text).toBe('11月28日 14:35');
+    expect(workbenchTimestamp(new Date(2025, 10, 28, 14, 35), 'zh-CN', today).text).toBe('2025年11月28日 14:35');
+});
 it('correlates successful and failed directory operations without logging private error messages', async () => {
     getLogger().setLevel('directory-view', LogLevel.DEBUG);
     const trace = directoryPresentation().trace!;

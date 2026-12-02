@@ -1,5 +1,5 @@
-import {formatDateTime} from '@nestos/ui-common';
-import { ACTION_ICONS, FILE_ICONS, getLocale, t } from '@nestos/common';
+import { ACTION_ICONS, FILE_ICONS, t } from '@nestos/common';
+import {workbenchTimestamp} from '../workbench/directory-presentation';
 import { resolveBrowserTarget, roomRoute, WORKSPACE_PATH } from '@nestos/app-contracts';
 import type { VFSNodeUI } from '@nestos/vfs-ui';
 
@@ -50,16 +50,16 @@ function datedItem(item: VFSNodeUI, conversation = false): VFSNodeUI {
     const createdAt = known(item.metadata.createdAt), lastModified = known(item.metadata.lastModified);
     const response = item.metadata.custom.lastResponseAt;
     const responseAt = new Date(typeof response === 'number' ? response : NaN);
-    const subtitle = [
-        lastModified && dateLabel(t('workbench.modified'), new Date(lastModified)),
-        createdAt && dateLabel(t('workbench.created'), new Date(createdAt)),
-        conversation && responseAt.getTime() > 0 && dateLabel(t('project.lastResponseAt'), responseAt),
-    ]
-        .filter(Boolean).join(conversation ? '\n' : ' · ');
-    return {...item, presentation: {...item.presentation, subtitle}, metadata: {...item.metadata, createdAt, lastModified}};
-}
-function dateLabel(label: string, date: Date): string {
-    return `${label} ${formatDateTime(date, getLocale())}`;
+    const modified = lastModified ? workbenchTimestamp(new Date(lastModified)) : undefined;
+    const created = createdAt ? workbenchTimestamp(new Date(createdAt)) : undefined;
+    const subtitle = conversation
+        ? responseAt.getTime() > 0 ? `${t('project.lastResponseAt')} ${workbenchTimestamp(responseAt).text}` : undefined
+        : [modified && `${t('workbench.modified')} ${modified.text}`, created && `${t('workbench.created')} ${created.text}`].filter(Boolean).join(' · ');
+    const subtitleDetails = conversation ? [
+        ...(modified ? [{...modified, label: t('workbench.modified'), icon: ACTION_ICONS.clock}] : []),
+        ...(created ? [{...created, label: t('workbench.created'), icon: ACTION_ICONS.calendarView}] : []),
+    ] : undefined;
+    return {...item, presentation: {...item.presentation, subtitle, subtitleDetails}, metadata: {...item.metadata, createdAt, lastModified}};
 }
 export function projectItems(items: VFSNodeUI[], query = ''): VFSNodeUI[] {
     return items.flatMap(item => {

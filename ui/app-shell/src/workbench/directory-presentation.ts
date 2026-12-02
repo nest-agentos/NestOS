@@ -1,5 +1,14 @@
 import { t, getLocale, ACTION_ICONS, FILE_BROWSER_ICONS, FILE_ICONS, PROJECT_ACTION_ICONS, VFS_TOOLBAR_ICONS, fileTypeIcon, createModuleLogger, randomUUID } from '@nestos/common';
 import type { DirectoryPresentationOptions } from '@nestos/vfs-ui';
+import {formatCalendarDate} from '@nestos/ui-common';
+
+export function workbenchTimestamp(date: Date, locale: string = getLocale(), today = new Date()) {
+    const clock: Intl.DateTimeFormatOptions = {hour: '2-digit', minute: '2-digit', hourCycle: 'h23'};
+    const day: Intl.DateTimeFormatOptions = {month: 'short', day: 'numeric', ...clock};
+    const full: Intl.DateTimeFormatOptions = {year: 'numeric', ...day};
+    const fields = date.toDateString() === today.toDateString() ? clock : date.getFullYear() === today.getFullYear() ? day : full;
+    return {text: formatCalendarDate(date, locale, fields), title: formatCalendarDate(date, locale, full)};
+}
 
 /** Translate and classify business resources without adding application dependencies to vfs-ui. */
 export function directoryPresentation(): DirectoryPresentationOptions {
