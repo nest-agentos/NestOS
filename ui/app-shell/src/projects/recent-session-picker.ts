@@ -1,29 +1,35 @@
 import {resolveBrowserTarget, sessionMonitorLimit} from '@nestos/app-contracts';
-import type {ProjectFolder, RecentProjectSessions, SessionMonitorInterest, SessionMonitorResult} from '@nestos/app-contracts/services';
-import {t} from '@nestos/common';
-import {mountSessionMonitor} from './session-monitor';
+import type {ProjectFolder, RecentProjectSession, RecentProjectSessions, SessionMonitorInterest, SessionMonitorResult} from '@nestos/app-contracts/services';
+import {ACTION_ICONS, FILE_BROWSER_ICONS, t} from '@nestos/common';
+import {workbenchTimestamp} from '../workbench/directory-presentation';
+import {mountSessionMonitor, type MonitoredSession} from './session-monitor';
+import type {SendMonitorInstruction} from './session-monitor-send';
+import {isActiveMonitorPhase, monitorPhaseGlyph, monitorPhaseGroup, monitorPhaseLabel, monitorPhasePriority} from './session-monitor-status';
 
 type Options = {
     projects: ProjectFolder[];
+    initialProjectIds?: string[];
     signal: AbortSignal;
     read(ids: string[]): Promise<RecentProjectSessions>;
     transcript(interests: SessionMonitorInterest[]): Promise<SessionMonitorResult[]>;
     observe(listener: (id?: string) => void): () => void;
+    send?: SendMonitorInstruction;
     open(path: string): Promise<void>;
     report(error: unknown): void;
 };
 
-function button(label: string, run: () => void) {
+function button(label: string, run: () => void, className?: string) {
     const element = document.createElement('button');
-    element.type = 'button'; element.textContent = label; element.onclick = run;
+    element.type = 'button';
+    element.textContent = label;
+    if (className) element.className = className;
+    element.onclick = run;
     return element;
 }
 
-function checkbox(name: string, checked: boolean, change: (checked: boolean) => void) {
-    const label = document.createElement('label'), input = document.createElement('input');
-    input.type = 'checkbox'; input.checked = checked; input.onchange = () => change(input.checked);
-    label.append(input, document.createTextNode(name));
-    return label;
+function sessionIdOf(path: string): string {
+    const target = resolveBrowserTarget(path);
+    return target.kind === 'session' ? target.sessionId : path;
 }
 
 export function showRecentSessionPicker(options: Options): void {
@@ -32,96 +38,410 @@ export function showRecentSessionPicker(options: Options): void {
 
 class RecentSessionPicker {
     private readonly dialog = document.createElement('dialog');
-    private readonly projects = document.createElement('fieldset');
+    private readonly pickerView = document.createElement('div');
+    private readonly monitorHost = document.createElement('div');
+    private readonly projectsField = document.createElement('fieldset');
+    private readonly projectInputs = new Map<string, HTMLInputElement>();
+    private readonly projectToggle = button('', () => this.toggleAllProjects(), 'recent-session-picker__link');
+    private readonly load = button(t('workbench.monitor.listRecent'), () => {void this.loadRecent();}, 'recent-session-picker__refresh');
+    private readonly tools = document.createElement('div');
+    private readonly search = document.createElement('input');
+    private readonly monitorActiveBtn = button('', () => this.monitorActive(), 'recent-session-picker__quick-primary');
+    private readonly selectQuickBtn = button('', () => this.selectQuick(), 'recent-session-picker__quick');
+    private readonly clearSelBtn = button(t('workbench.monitor.clearSessions'), () => this.clearSelected(), 'recent-session-picker__link');
     private readonly results = document.createElement('div');
     private readonly status = document.createElement('p');
+    private readonly monitor = button('', () => this.showMonitor(), 'recent-session-picker__start');
     private readonly chosen = new Set<string>();
-    private readonly selected = new Map<string, {sessionId: string; path: string; title: string; activityAt: number}>();
+    private readonly selected = new Map<string, RecentProjectSession>();
+    private readonly rowCheckboxes = new Map<string, HTMLInputElement>();
     private readonly names: Map<string, string>;
-    private readonly load = button(t('workbench.monitor.listRecent'), () => {void this.loadRecent();});
-    private readonly monitor = button(t('workbench.monitor.heading'), () => this.showMonitor());
+    private sessions: RecentProjectSession[] = [];
+    private filterQuery = '';
     private stop?: () => void;
+    private debounceTimer?: ReturnType<typeof setTimeout>;
     private revision = 0;
 
     constructor(private readonly options: Options) {
         this.names = new Map(options.projects.map(project => [project.project.id, project.displayName ?? project.name]));
+        for (const id of options.initialProjectIds ?? []) {
+            if (this.names.has(id)) this.chosen.add(id);
+        }
     }
+
     show() {
         const title = t('workbench.monitor.recentProjects');
-        this.dialog.className = 'project-dialog recent-session-picker';
+        this.dialog.className = 'recent-session-picker';
+        this.dialog.dataset.mode = 'picker';
         this.dialog.setAttribute('aria-label', title);
         this.dialog.oncancel = event => {event.preventDefault(); this.close();};
-        const heading = document.createElement('h2'), legend = document.createElement('legend');
-        heading.textContent = title; legend.textContent = t('workbench.monitor.chooseProjects');
-        this.projects.className = 'recent-session-picker__projects';
-        this.projects.append(legend, ...Array.from(this.names, ([id, name]) => checkbox(name, false, checked => this.chooseProject(id, checked))));
-        this.status.setAttribute('role', 'status');
-        this.chooseProject('', false);
-        this.dialog.append(heading, button(t('action.close'), this.close), this.projects, this.load, this.status, this.results);
+
+        this.pickerView.className = 'recent-session-picker__picker';
+        this.monitorHost.className = 'recent-session-picker__monitor-host';
+        this.monitorHost.hidden = true;
+
+        this.pickerView.append(this.buildHeader(title), this.buildProjectPicker(), this.buildTools(), this.results, this.buildFooter());
+        this.dialog.append(this.pickerView, this.monitorHost);
         this.options.signal.addEventListener('abort', this.close, {once: true});
         document.body.append(this.dialog);
         this.dialog.showModal();
+        this.syncProjectControls();
+        this.updateSelectionControls();
+        if (this.chosen.size) void this.loadRecent();
+        else this.status.textContent = t('workbench.monitor.chooseProjectHint');
     }
-    private chooseProject(id: string, checked: boolean) {
-        if (checked) this.chosen.add(id); else this.chosen.delete(id);
-        this.stop?.();
-        ++this.revision;
+
+    private buildHeader(title: string) {
+        const header = document.createElement('header');
+        header.className = 'recent-session-picker__header';
+        const heading = document.createElement('h2');
+        heading.textContent = title;
+        const close = button(ACTION_ICONS.close, this.close, 'recent-session-picker__close');
+        close.title = t('action.close');
+        close.setAttribute('aria-label', t('action.close'));
+        header.append(heading, close);
+        return header;
+    }
+
+    private buildProjectPicker() {
+        this.projectsField.className = 'recent-session-picker__projects';
+        const legend = document.createElement('legend');
+        legend.textContent = t('workbench.monitor.chooseProjects');
+        const bar = document.createElement('div');
+        bar.className = 'recent-session-picker__projects-bar';
+        const chips = document.createElement('div');
+        chips.className = 'recent-session-picker__chips';
+        for (const [id, name] of this.names) {
+            const label = document.createElement('label');
+            label.className = 'recent-session-picker__chip';
+            const input = document.createElement('input');
+            input.type = 'checkbox';
+            input.checked = this.chosen.has(id);
+            input.onchange = () => this.toggleProject(id, input.checked);
+            const caption = document.createElement('span');
+            caption.textContent = name;
+            label.append(input, caption);
+            this.projectInputs.set(id, input);
+            chips.append(label);
+        }
+        this.load.innerHTML = `${FILE_BROWSER_ICONS.refresh}<span>${t('workbench.monitor.listRecent')}</span>`;
+        this.load.dataset.action = 'list-recent';
+        const actions = document.createElement('div');
+        actions.className = 'recent-session-picker__projects-actions';
+        if (this.names.size > 1) actions.append(this.projectToggle);
+        actions.append(this.load);
+        bar.append(chips, actions);
+        this.projectsField.append(legend, bar);
+        return this.projectsField;
+    }
+
+    private buildTools() {
+        this.tools.className = 'recent-session-picker__tools';
+        this.tools.hidden = true;
+        this.search.type = 'search';
+        this.search.className = 'recent-session-picker__search';
+        this.search.placeholder = t('workbench.monitor.searchSessions');
+        this.search.setAttribute('aria-label', t('workbench.monitor.searchSessions'));
+        this.search.oninput = () => {
+            this.filterQuery = this.search.value.trim().toLowerCase();
+            this.renderList();
+        };
+        const quick = document.createElement('div');
+        quick.className = 'recent-session-picker__quick-actions';
+        this.monitorActiveBtn.dataset.action = 'monitor-active';
+        this.selectQuickBtn.dataset.action = 'select-quick';
+        this.clearSelBtn.dataset.action = 'clear-selection';
+        quick.append(this.monitorActiveBtn, this.selectQuickBtn, this.clearSelBtn);
+        this.tools.append(this.search, quick);
+        this.results.className = 'recent-session-picker__results';
+        return this.tools;
+    }
+
+    private buildFooter() {
+        const footer = document.createElement('footer');
+        footer.className = 'recent-session-picker__footer';
+        this.status.className = 'recent-session-picker__status';
+        this.status.setAttribute('role', 'status');
+        this.monitor.dataset.action = 'start-monitor';
+        footer.append(this.status, this.monitor);
+        return footer;
+    }
+
+    private syncProjectControls() {
         this.load.disabled = !this.chosen.size;
-        this.status.textContent = '';
-        this.results.replaceChildren();
-        this.selected.clear();
+        const allChosen = this.names.size > 0 && this.chosen.size === this.names.size;
+        this.projectToggle.textContent = t(allChosen ? 'workbench.monitor.clearProjects' : 'workbench.monitor.selectAllProjects');
     }
+
+    private toggleAllProjects() {
+        const selectAll = this.chosen.size < this.names.size;
+        this.chosen.clear();
+        for (const [id, input] of this.projectInputs) {
+            input.checked = selectAll;
+            if (selectAll) this.chosen.add(id);
+        }
+        this.onProjectsChanged(true);
+    }
+
+    private toggleProject(id: string, checked: boolean) {
+        if (checked) this.chosen.add(id);
+        else this.chosen.delete(id);
+        this.onProjectsChanged(false);
+    }
+
+    private onProjectsChanged(immediate: boolean) {
+        this.cancelDebounce();
+        ++this.revision;
+        this.syncProjectControls();
+        if (!this.chosen.size) {
+            this.sessions = [];
+            this.selected.clear();
+            this.tools.hidden = true;
+            this.results.replaceChildren();
+            this.status.textContent = t('workbench.monitor.chooseProjectHint');
+            this.updateSelectionControls();
+            return;
+        }
+        if (immediate) void this.loadRecent();
+        else this.debounceTimer = setTimeout(() => {this.debounceTimer = undefined; void this.loadRecent();}, 280);
+    }
+
+    private cancelDebounce() {
+        if (this.debounceTimer !== undefined) {
+            clearTimeout(this.debounceTimer);
+            this.debounceTimer = undefined;
+        }
+    }
+
     private async loadRecent() {
-        this.stop?.();
+        this.cancelDebounce();
+        if (!this.chosen.size) return;
         const revision = ++this.revision;
         this.load.disabled = true;
         this.status.textContent = t('workbench.monitor.loading');
         try {
             const value = await this.options.read([...this.chosen]);
-            if (revision === this.revision) this.render(value);
+            if (revision === this.revision) this.applyLoaded(value);
         } catch (error) {
-            if (revision === this.revision) this.status.textContent = t('workbench.monitor.failedRead', {code: String((error as {code?: string})?.code ?? 'RECENT_SESSIONS_READ_FAILED')});
-        } finally {if (revision === this.revision) this.load.disabled = false;}
+            if (revision === this.revision) {
+                const code = String((error as {code?: string})?.code ?? 'RECENT_SESSIONS_READ_FAILED');
+                this.status.textContent = t('workbench.monitor.failedRead', {code});
+            }
+        } finally {
+            if (revision === this.revision) this.syncProjectControls();
+        }
     }
-    private render(value: RecentProjectSessions) {
-        this.selected.clear();
-        this.updateLimit();
-        const list = document.createElement('ol');
-        list.className = 'recent-session-picker__list';
-        list.append(...value.sessions.map(session => this.row(session)));
-        this.results.replaceChildren(this.monitor, list);
-        this.monitor.hidden = !value.sessions.length;
+
+    private applyLoaded(value: RecentProjectSessions) {
+        this.sessions = value.sessions;
+        const nextByPath = new Map(value.sessions.map(session => [session.path, session]));
+        for (const path of [...this.selected.keys()]) {
+            const updated = nextByPath.get(path);
+            if (updated) this.selected.set(path, updated);
+            else this.selected.delete(path);
+        }
+        this.tools.hidden = !value.sessions.length;
         this.status.textContent = value.failures.map(({projectId, code}) => `${this.names.get(projectId) ?? projectId} (${code})`).join(' · ')
             || (!value.sessions.length ? t('workbench.monitor.noRecent') : '');
+        this.renderList();
+        this.updateSelectionControls();
     }
-    private row(session: RecentProjectSessions['sessions'][number]) {
-        const row = document.createElement('li'), target = resolveBrowserTarget(session.path);
-        const caption = [session.title, this.names.get(session.projectId), session.activityAt ? new Date(session.activityAt).toLocaleString() : ''].filter(Boolean).join(' · ');
-        row.append(checkbox(caption, false, checked => {
-            if (checked) this.selected.set(session.path, {...session, sessionId: target.kind === 'session' ? target.sessionId : session.path});
-            else this.selected.delete(session.path);
-            this.updateLimit();
-        }));
-        row.append(button(t('workbench.monitor.openSession'), () => {void this.open(session.path);}));
+
+    private visibleSessions(): RecentProjectSession[] {
+        if (!this.filterQuery) return this.sessions;
+        return this.sessions.filter(session => {
+            const project = this.names.get(session.projectId) ?? '';
+            return `${session.title} ${project} ${session.harnessLabel ?? ''}`.toLowerCase().includes(this.filterQuery);
+        });
+    }
+
+    private renderList() {
+        this.rowCheckboxes.clear();
+        const visible = this.visibleSessions();
+        if (!visible.length) {
+            this.results.replaceChildren();
+            if (this.sessions.length) {
+                const empty = document.createElement('p');
+                empty.className = 'recent-session-picker__empty';
+                empty.textContent = t('workbench.monitor.noMatches');
+                this.results.append(empty);
+            }
+            return;
+        }
+        const list = document.createElement('ol');
+        list.className = 'recent-session-picker__list';
+        const showProject = this.chosen.size > 1;
+        list.append(...visible.map(session => this.row(session, showProject)));
+        this.results.replaceChildren(list);
+    }
+
+    private row(session: RecentProjectSession, showProject: boolean) {
+        const row = document.createElement('li');
+        row.className = 'recent-session-picker__row';
+        if (session.phase) {
+            row.dataset.phase = session.phase;
+            row.dataset.group = monitorPhaseGroup(session.phase);
+        }
+        const label = document.createElement('label');
+        label.className = 'recent-session-picker__row-main';
+        const input = document.createElement('input');
+        input.type = 'checkbox';
+        input.checked = this.selected.has(session.path);
+        input.onchange = () => this.toggleSession(session, input.checked);
+        this.rowCheckboxes.set(session.path, input);
+
+        const info = document.createElement('span');
+        info.className = 'recent-session-picker__row-info';
+        const titleLine = document.createElement('span');
+        titleLine.className = 'recent-session-picker__row-title-line';
+        const title = document.createElement('span');
+        title.className = 'recent-session-picker__row-title';
+        title.textContent = session.title;
+        titleLine.append(title);
+        if (session.phase) titleLine.append(this.phaseBadge(session.phase));
+
+        const meta = document.createElement('span');
+        meta.className = 'recent-session-picker__row-meta';
+        const parts: HTMLElement[] = [];
+        if (showProject) parts.push(this.metaTag(this.names.get(session.projectId) ?? session.projectId, 'recent-session-picker__project-tag'));
+        if (session.harnessLabel) parts.push(this.metaTag(session.harnessLabel, 'recent-session-picker__source-tag'));
+        if (session.activityAt) {
+            const stamp = workbenchTimestamp(new Date(session.activityAt));
+            const time = document.createElement('time');
+            time.textContent = stamp.text;
+            time.title = stamp.title;
+            parts.push(time);
+        }
+        meta.append(...parts);
+        info.append(titleLine, ...(parts.length ? [meta] : []));
+        label.append(input, info);
+
+        const open = button(t('workbench.monitor.openSession'), () => {void this.open(session.path);}, 'recent-session-picker__open');
+        row.append(label, open);
         return row;
     }
-    private updateLimit() {
-        this.monitor.disabled = this.selected.size < 1 || this.selected.size > sessionMonitorLimit;
-        this.monitor.textContent = t('workbench.monitor.showSelected', {limit: sessionMonitorLimit});
+
+    private phaseBadge(phase: NonNullable<RecentProjectSession['phase']>) {
+        const badge = document.createElement('span');
+        badge.className = 'session-monitor__status';
+        badge.dataset.phase = phase;
+        const dot = document.createElement('span');
+        dot.className = 'session-monitor__status-dot';
+        dot.setAttribute('aria-hidden', 'true');
+        dot.textContent = monitorPhaseGlyph(phase);
+        const text = document.createElement('span');
+        text.className = 'session-monitor__status-label';
+        text.textContent = monitorPhaseLabel(phase);
+        badge.append(dot, text);
+        return badge;
     }
+
+    private metaTag(text: string, className: string) {
+        const span = document.createElement('span');
+        span.className = className;
+        span.textContent = text;
+        return span;
+    }
+
+    private toggleSession(session: RecentProjectSession, checked: boolean) {
+        if (checked) this.selected.set(session.path, session);
+        else this.selected.delete(session.path);
+        this.updateSelectionControls();
+    }
+
+    private activeSessions(): RecentProjectSession[] {
+        return this.sessions.filter(session => isActiveMonitorPhase(session.phase))
+            .sort((a, b) => monitorPhasePriority(a.phase ?? 'idle') - monitorPhasePriority(b.phase ?? 'idle') || b.activityAt - a.activityAt);
+    }
+
+    private monitorActive() {
+        const active = this.activeSessions().slice(0, sessionMonitorLimit);
+        if (!active.length) return;
+        this.applySelection(active);
+        this.showMonitor();
+    }
+
+    private selectQuick() {
+        const active = this.activeSessions();
+        const targets = (active.length ? active : this.visibleSessions()).slice(0, Math.min(sessionMonitorLimit, active.length || 6));
+        this.applySelection(targets);
+    }
+
+    private clearSelected() {
+        this.applySelection([]);
+    }
+
+    private applySelection(items: RecentProjectSession[]) {
+        this.selected.clear();
+        for (const item of items) this.selected.set(item.path, item);
+        for (const [path, input] of this.rowCheckboxes) input.checked = this.selected.has(path);
+        this.updateSelectionControls();
+    }
+
+    private updateSelectionControls() {
+        const count = this.selected.size;
+        const activeCount = Math.min(this.activeSessions().length, sessionMonitorLimit);
+        const visibleCount = Math.min(this.visibleSessions().length, 6);
+
+        this.monitorActiveBtn.hidden = activeCount === 0;
+        this.monitorActiveBtn.textContent = t('workbench.monitor.monitorActive', {count: activeCount});
+        this.selectQuickBtn.hidden = !this.sessions.length;
+        this.selectQuickBtn.textContent = activeCount > 0
+            ? t('workbench.monitor.selectActive', {count: activeCount})
+            : t('workbench.monitor.selectTop', {count: visibleCount});
+        this.clearSelBtn.hidden = count === 0;
+
+        this.monitor.disabled = count < 1 || count > sessionMonitorLimit;
+        this.monitor.textContent = count > sessionMonitorLimit
+            ? t('workbench.monitor.startMonitorLimit', {limit: sessionMonitorLimit, count})
+            : count > 0
+                ? t('workbench.monitor.startMonitor', {count})
+                : t('workbench.monitor.showSelected', {limit: sessionMonitorLimit});
+    }
+
     private showMonitor() {
         this.stop?.();
-        const sessions = [...this.selected.values()].sort((a, b) => b.activityAt - a.activityAt || a.path.localeCompare(b.path));
-        this.stop = mountSessionMonitor(this.results, sessions, this.options.transcript,
-            path => this.open(path), () => this.dialog.open, this.options.observe);
+        const sessions: MonitoredSession[] = [...this.selected.values()]
+            .sort((a, b) => monitorPhasePriority(a.phase ?? 'idle') - monitorPhasePriority(b.phase ?? 'idle')
+                || b.activityAt - a.activityAt || a.path.localeCompare(b.path))
+            .map(session => ({
+                sessionId: sessionIdOf(session.path),
+                path: session.path,
+                title: session.title,
+                projectName: this.names.get(session.projectId),
+                harnessLabel: session.harnessLabel,
+                phase: session.phase,
+                activityAt: session.activityAt,
+            }));
+        this.pickerView.hidden = true;
+        this.monitorHost.hidden = false;
+        this.dialog.dataset.mode = 'monitor';
+        const anchor = document.createElement('div');
+        this.monitorHost.replaceChildren(anchor);
+        this.stop = mountSessionMonitor(anchor, sessions, this.options.transcript,
+            path => this.open(path), () => this.dialog.open && this.dialog.dataset.mode === 'monitor',
+            this.options.observe, {onBack: () => this.returnToPicker(), onClose: this.close, send: this.options.send});
     }
+
+    private returnToPicker() {
+        this.stop = undefined;
+        this.monitorHost.replaceChildren();
+        this.monitorHost.hidden = true;
+        this.pickerView.hidden = false;
+        this.dialog.dataset.mode = 'picker';
+        this.monitor.focus();
+    }
+
     private async open(path: string) {
         this.close();
         try {await this.options.open(path);} catch (error) {this.options.report(error);}
     }
+
     private readonly close = () => {
+        this.cancelDebounce();
         ++this.revision;
         this.stop?.();
+        this.stop = undefined;
         this.options.signal.removeEventListener('abort', this.close);
         this.dialog.close();
         this.dialog.remove();

@@ -7,12 +7,26 @@ export interface SessionMonitorInterest {
     branch?: string;
 }
 
+export type SessionMonitorPhase =
+    | 'waiting-approval'
+    | 'waiting-input'
+    | 'blocked'
+    | 'waiting'
+    | 'running'
+    | 'paused'
+    | 'failed'
+    | 'completed'
+    | 'cancelled'
+    | 'idle';
+
 export interface SessionMonitorPage {
     title: string;
     branch: string;
     output: {id: string; text: string}[];
     before?: string;
-    phase: 'running' | 'waiting' | 'failed' | 'idle';
+    phase: SessionMonitorPhase;
+    activityAt?: number;
+    pending?: {approval?: number; input?: number; blocked?: number};
 }
 
 export type SessionMonitorResult = {sessionId: string} & ({page: SessionMonitorPage} | {code: string});
@@ -22,6 +36,8 @@ export interface RecentProjectSession {
     title: string;
     projectId: string;
     activityAt: number;
+    phase?: SessionMonitorPhase;
+    harnessLabel?: string;
 }
 
 export interface RecentProjectSessions {

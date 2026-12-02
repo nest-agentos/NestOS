@@ -14,6 +14,7 @@ export interface PreparedConversation {
     resourceId: string;
     project: ProjectFolder;
     conversation: ProjectConversationPort;
+    connection?: {id: string; name?: string};
     draft?: Awaited<ReturnType<NonNullable<ProjectConversationPort['readComposerDraft']>>>;
     models?: Awaited<ReturnType<NonNullable<ProjectConversationPort['models']>>>;
     commands?: Awaited<ReturnType<NonNullable<ProjectConversationPort['commands']>>>;
@@ -25,6 +26,7 @@ export interface WorkbenchOpenRequest {
     documents: string[];
     displayedFilesPolicy?: 'gitignore' | 'all';
     trace?: ConversationOpenTrace;
+    /** composer requests model and slash-command catalogs before paint; writable views can load them afterwards. */
     initialPage?: { sidebar: boolean; composer: boolean; sidebarDocument?: string };
 }
 export interface WorkbenchNavigationRequest {

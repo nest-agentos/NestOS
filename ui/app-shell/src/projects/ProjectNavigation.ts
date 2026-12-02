@@ -5,7 +5,7 @@ import {projectStatusLabel} from '../diagnostics/presentation';
 import { sessionCreationReason } from './session-creation-policy';
 import { fileFirst, projectDreamItem, projectItems } from './navigation-policy';
 import { remapProjectPath } from './project-paths';
-import { t, FILE_BROWSER_ICONS, VFS_TOOLBAR_ICONS, ENTITY_ICONS, FEEDBACK_ICONS, PROJECT_ACTION_ICONS } from '@nestos/common';
+import { t, ACTION_ICONS, FILE_BROWSER_ICONS, VFS_TOOLBAR_ICONS, ENTITY_ICONS, FEEDBACK_ICONS, PROJECT_ACTION_ICONS } from '@nestos/common';
 import { ProjectSyncStatusIndicator, projectSyncIcon } from './sync/indicator';
 import type { ProjectSyncIndicator } from './sync/presentation';
 import { browserTargetFolder, folderBrowserPath, resolveBrowserTarget } from '@nestos/app-contracts';
@@ -52,7 +52,6 @@ export class ProjectNavigation {
     private readonly menuContent = document.createElement('div');
     readonly overflow = {root: this.menu, content: this.menuContent};
     private readonly settings = document.createElement('button');
-    private readonly overflowSettings = document.createElement('button');
     private settingsPending = false;
     private defaultProjectId?: string;
     private readonly menuEvents = new AbortController();
@@ -85,11 +84,6 @@ export class ProjectNavigation {
             navigationToolbarOptions: { variant: 'plain', iconOnlyActions: ['create-project'], definitions: [
                 { id: 'create-project', label: t('project.create'), iconHTML: FILE_BROWSER_ICONS.addFolder, placement: () => this.project ? 'hidden' : 'toolbar',
                     run: async () => { await this.actions.createProject('/'); } },
-                { id: 'refresh', label: t('action.refresh'), iconHTML: FILE_BROWSER_ICONS.refresh, placement: 'toolbar',
-                    run: async () => {
-                        if (this.actions.refresh) await this.actions.refresh();
-                        else { await this.ui()?.refresh(); await this.refresh(); }
-                    } },
                 this.transferAction('import', context => this.actions.importItems(context)),
                 this.transferAction('export', context => this.actions.exportItems(context)),
             ] },
@@ -120,24 +114,41 @@ export class ProjectNavigation {
         this.toolbarContainer.append(this.menu);
         this.button(this.settings, t('project.default.settings'), () => this.configureSettings());
         this.settings.dataset.projectAction = 'settings';
-        decorateButton(this.settings, PROJECT_ACTION_ICONS.settings, t('project.default.settings'), true);
-        this.button(this.overflowSettings,t('project.settings'),() => this.configureSettings());
-        this.overflowSettings.dataset.projectAction = 'settings';
-        this.menuContent.append(this.overflowSettings, this.retry);
+        const refresh = document.createElement('button');
+        refresh.dataset.projectAction = 'refresh';
+        this.button(refresh, t('action.refresh'), () => this.refreshFromMenu(refresh));
+        decorateButton(refresh, FILE_BROWSER_ICONS.refresh, t('action.refresh'));
+        this.menuContent.append(this.settings, refresh, this.retry);
+        const monitorButtons: HTMLButtonElement[] = [];
         if (this.actions.recentSessions) {
             const recent = document.createElement('button');
             recent.dataset.projectAction = 'recent-sessions';
             this.button(recent, t('workbench.monitor.recentProjects'), () => {this.menu.open = false; return this.actions.recentSessions!();});
-            this.menuContent.append(recent);
+            decorateButton(recent, ACTION_ICONS.keypad, t('workbench.monitor.recentProjects'));
+            this.menuContent.prepend(recent);
+            const quickMonitor = document.createElement('button');
+            quickMonitor.dataset.projectAction = 'monitor-sessions';
+            this.button(quickMonitor, t('workbench.monitor.heading'), () => {this.menu.open = false; return this.actions.recentSessions!();});
+            decorateButton(quickMonitor, ACTION_ICONS.keypad, t('workbench.monitor.recentProjects'), true);
+            monitorButtons.push(quickMonitor);
         }
         this.button(this.remoteState, t('diagnostics.projectStatus'), async () => {if (this.project) await this.actions.projectStatus?.(this.project.project.id);});
         this.remoteState.className = 'project-remote-status'; this.remoteState.hidden = true;
         this.context.append(this.selector.element);
-        this.header.append(this.up, this.create, this.settings, this.toolbarContainer);
+        this.header.append(this.up, this.create, ...monitorButtons, this.toolbarContainer);
+    }
+    private async refreshFromMenu(button: HTMLButtonElement): Promise<void> {
+        if (button.disabled) return;
+        button.disabled = true;
+        this.menu.open = false;
+        try {
+            if (this.actions.refresh) await this.actions.refresh();
+            else {await this.ui()?.refresh(); await this.refresh();}
+        } finally {button.disabled = false;}
     }
     private async configureSettings(): Promise<void> {
         if (this.settingsPending) return;
-        this.settingsPending = true; this.settings.disabled = this.overflowSettings.disabled = true;
+        this.settingsPending = true; this.settings.disabled = true;
         const selected = this.project; this.menu.open = false;
         const changed = async () => {await this.refresh(); await this.actions.refresh?.();};
         try {
@@ -147,7 +158,7 @@ export class ProjectNavigation {
             });
             else await showProjectDefaultSettings(this.projects,this.menuEvents.signal,changed);
         }
-        finally { this.settingsPending = false; this.settings.disabled = this.overflowSettings.disabled = false; }
+        finally { this.settingsPending = false; this.settings.disabled = false; }
     }
     private buildMenu(): void {
         this.menu.className = 'workbench-project-navigation__menu';
@@ -255,8 +266,7 @@ export class ProjectNavigation {
         this.pendingDeletions = pending;
         this.projectChoices = [...projects].sort((a, b) => Number(b.project.id === this.defaultProjectId) - Number(a.project.id === this.defaultProjectId));
         const project = this.project;
-        this.settings.hidden = !project;
-        for (const button of [this.settings,this.overflowSettings]) decorateButton(button,PROJECT_ACTION_ICONS.settings,t(project ? 'project.settings' : 'project.default.settings'),button === this.settings);
+        decorateButton(this.settings, PROJECT_ACTION_ICONS.settings, t(project ? 'project.settings' : 'project.default.settings'));
         this.syncStatus.update(project && this.actions.syncIndicator?.(project.project.id));
         delete this.settings.dataset.status;
         this.updateRemoteStatus();
@@ -276,7 +286,7 @@ export class ProjectNavigation {
             : states.includes('checking') ? 'checking' : states.every(state => state === 'online') ? 'online' : 'unknown';
         this.settings.dataset.status = status;
         const label = t('project.settings') + ' · ' + t('diagnostics.projectState', {state: projectStatusLabel({status})});
-        decorateButton(this.settings, status === 'offline' || status === 'degraded' ? PROJECT_ACTION_ICONS.warning : PROJECT_ACTION_ICONS.settings, label, true);
+        decorateButton(this.settings, status === 'offline' || status === 'degraded' ? PROJECT_ACTION_ICONS.warning : PROJECT_ACTION_ICONS.settings, label);
         this.settings.title = label;
     }
     private async createSession(): Promise<unknown> {

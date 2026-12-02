@@ -95,6 +95,14 @@ export async function createNativeChatBinding(options: NativeChatBindingOptions)
     const loadCapabilities = async (state: NativeSnapshot, force = false) => {
         if (metadataReady && (!deferred || active) && await capabilities.load(state, force) && !closed && native) publish(options.controls.snapshot?.() ?? native);
     };
+    const startMetadata = async () => {
+        if (closed) return;
+        if (!metadataReady) {
+            metadataReady = true;
+            metrics.setActive(active);
+        }
+        if (native) await loadCapabilities(native);
+    };
     const refresh = async (initial = false, forceCapabilities = true) => {
         if (forceCapabilities) preparedNotice = undefined;
         const captured = ++generation, started = Date.now(), operationId = randomUUID(), stage = initial ? 'history' : 'events';
@@ -156,6 +164,10 @@ export async function createNativeChatBinding(options: NativeChatBindingOptions)
         async send(input, context) {
             if (!valid(context.viewId)) return { status: 'rejected', operationId: context.operationId, code: 'STALE_VIEW', message: 'Observation binding expired' };
             if (input.input) return reject(context, 'UNSUPPORTED_INPUT', 'Native message input has no declared structured argument binding');
+            if (deferred && (input.selection?.modelId || input.selection?.reasoningEffort)) {
+                await startMetadata();
+                if (!valid(context.viewId)) return reject(context, 'STALE_VIEW', 'Observation binding expired');
+            }
             const policy = nativeInputPolicy(native!, options.controls, capabilities.canSteerSelection(input.selection));
             if (policy.route === 'blocked') return reject(context, 'EBUSY', 'Native input is not available');
             const steeringTurn = policy.turnId;
@@ -267,12 +279,7 @@ export async function createNativeChatBinding(options: NativeChatBindingOptions)
             publishResponse(state, captured); return state;
         }),
         resolveSubmissionMode: (values?: Readonly<Record<string, string>>) => native ? capabilities.submissionMode(native, values) : 'send' as const,
-        startMetadata: () => {
-            if (closed || metadataReady) return;
-            metadataReady = true;
-            metrics.setActive(active);
-            if (native) void loadCapabilities(native).catch(error => options.onError?.(error));
-        },
+        startMetadata: () => {void startMetadata().catch(error => options.onError?.(error));},
         setActive: (value: boolean) => {
             active = value;
             metrics.setActive(value && metadataReady);

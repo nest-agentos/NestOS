@@ -1,8 +1,9 @@
 import {projectConversationsPath, resolveBrowserTarget} from '@nestos/app-contracts';
-import type {LocalApplicationServices, RecentProjectSession, RecentProjectSessions, ProjectFolder} from '@nestos/app-contracts/services';
+import type {LocalApplicationServices, RecentProjectSession, RecentProjectSessions, ProjectFolder, SessionMonitorPhase} from '@nestos/app-contracts/services';
 import {createModuleLogger, randomUUID} from '@nestos/common';
-import {FSError, type IFileSystem} from '@nestos/vfs-core';
+import {FSError, type FSNode, type IFileSystem} from '@nestos/vfs-core';
 import {createSessionBrowser} from '../session/session-browser';
+import {phaseFromLocalActivity, phaseFromNativeSession} from './session-monitor';
 
 const log = createModuleLogger('recent-project-sessions');
 const resultLimit = 50;
@@ -35,6 +36,20 @@ function newest(rows: RecentProjectSession[]): RecentProjectSession[] {
     return [...unique.values()].slice(0, resultLimit);
 }
 
+function rowPhase(row: FSNode, kind: 'session' | 'remote'): SessionMonitorPhase | undefined {
+    const meta = row.metadata;
+    if (kind === 'session') {
+        if (!meta.sessionActivity) return undefined;
+        return phaseFromLocalActivity(meta.sessionActivity);
+    }
+    if (meta.remoteStatus === undefined && meta.remoteLastResult === undefined && meta.remoteStatusDetails === undefined) return undefined;
+    return phaseFromNativeSession({
+        status: typeof meta.remoteStatus === 'string' ? meta.remoteStatus : null,
+        lastTurnResult: typeof meta.remoteLastResult === 'string' ? meta.remoteLastResult : null,
+        statusDetails: meta.remoteStatusDetails as {activeFlags?: readonly string[]} | null | undefined,
+    });
+}
+
 async function readProject(fs: IFileSystem, projectId: string, project?: ProjectFolder): Promise<RecentProjectSessions> {
     const operationId = randomUUID(), started = performance.now();
     try {
@@ -45,7 +60,10 @@ async function readProject(fs: IFileSystem, projectId: string, project?: Project
             if (typeof path !== 'string' || row.metadata._disabled) return [];
             const target = resolveBrowserTarget(path);
             if (target.kind !== 'session' && !(target.kind === 'remote' && target.nativeSessionId)) return [];
-            return [{path, title: String(row.metadata.title ?? row.name), projectId, activityAt: row.modifiedAt}];
+            const phase = rowPhase(row, target.kind);
+            const harnessLabel = target.kind === 'remote' && typeof row.metadata.harnessLabel === 'string' ? row.metadata.harnessLabel : undefined;
+            return [{path, title: String(row.metadata.title ?? row.name), projectId, activityAt: row.modifiedAt,
+                ...(phase ? {phase} : {}), ...(harnessLabel ? {harnessLabel} : {})}];
         });
         const partial = rows.some(row => row.metadata._disabled);
         const code = 'CONVERSATION_SOURCE_UNAVAILABLE';

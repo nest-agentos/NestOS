@@ -12,12 +12,16 @@ export async function openView(services: LocalApplicationServices, backend: Appl
         throw new FSError('EBUSY', 'Cold view opening requires an unbound client');
     const sharedEventHints = services.events ? true : undefined;
     if (request.resourceId) {
-        const [eventBaseline, view] = await Promise.all([
-            services.events?.eventBaseline(),
+        const [events, view] = await Promise.allSettled([
+            resourceEventBaseline(services),
             openResourceView(services, backend, request, createWorkbench),
         ]);
-        const initialUnreadNotifications = await notificationBaseline(services, eventBaseline);
-        return {...view, eventBaseline, sharedEventHints, initialUnreadNotifications};
+        if (view.status === 'rejected') throw view.reason;
+        if (events.status === 'rejected') {
+            await view.value.dispose();
+            throw events.reason;
+        }
+        return {...view.value, ...events.value, sharedEventHints};
     }
     const eventBaseline = await services.events?.eventBaseline();
     const observation = new ViewObservation(services);
@@ -47,15 +51,17 @@ export async function openView(services: LocalApplicationServices, backend: Appl
     }
 }
 
-async function notificationBaseline(services: LocalApplicationServices, baseline?: OpenedApplicationView['eventBaseline']) {
-    if (!baseline) return;
+async function resourceEventBaseline(services: LocalApplicationServices): Promise<Pick<OpenedApplicationView, 'eventBaseline' | 'initialUnreadNotifications'>> {
+    const events = services.events;
+    if (!events?.notificationSummary) return {eventBaseline: await events?.eventBaseline()};
     try {
-        const summary = await services.events?.notificationSummary?.();
-        if (summary?.head.streamId === baseline.streamId && summary.head.sequence === baseline.sequence) return summary.unread;
+        const summary = await events.notificationSummary();
+        return {eventBaseline: summary.head, initialUnreadNotifications: summary.unread};
     } catch (error) {
         const code = error instanceof FSError ? error.code : 'EVENT_BASELINE_SUMMARY_FAILED';
         console.warn('[workbench.events]', {operation: 'workbench.open', stage: 'event-summary', result: 'failure', code});
     }
+    return {eventBaseline: await events.eventBaseline()};
 }
 
 function alignSnapshot(services: LocalApplicationServices, initial: NonNullable<OpenedApplicationView['initial']>): void {

@@ -533,10 +533,10 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
             const opening = initialOpening && (initialOpening.resourceId ?? initialOpening.native?.resourceId ?? initialOpening.failure?.resourceId) === (resourcePath ?? initialResource) ? initialOpening
                 : target && !preparedLocal && backend.openWorkbench
                 ? await backend.openWorkbench({resourceId: resourcePath!, documents: [`${SESSION_BROWSER_SCOPE}.ui`, `${SESSION_BROWSER_SCOPE}.workbench`], displayedFilesPolicy: 'gitignore',
-                    ...(target.kind === 'remote' && target.nativeSessionId && {initialPage: {sidebar: contentFirst, composer: !target.archived, sidebarDocument: `${SESSION_BROWSER_SCOPE}.ui`}}), ...(trace ? {trace} : {})})
+                    ...(target.kind === 'remote' && target.nativeSessionId && {initialPage: {sidebar: contentFirst, composer: contentFirst && !target.archived, sidebarDocument: `${SESSION_BROWSER_SCOPE}.ui`}}), ...(trace ? {trace} : {})})
                 : target && target.kind === 'remote' && target.nativeSessionId && backend.openConversationWorkbench
                 ? await backend.openConversationWorkbench({resourceId: initialResource!, documents: [`${SESSION_BROWSER_SCOPE}.ui`, `${SESSION_BROWSER_SCOPE}.workbench`], displayedFilesPolicy: 'gitignore',
-                    initialPage: {sidebar: contentFirst, composer: !target.archived, sidebarDocument: `${SESSION_BROWSER_SCOPE}.ui`}, ...(trace ? {trace} : {})}) : undefined;
+                    initialPage: {sidebar: contentFirst, composer: contentFirst && !target.archived, sidebarDocument: `${SESSION_BROWSER_SCOPE}.ui`}, ...(trace ? {trace} : {})}) : undefined;
             if (opening) uiDocs.seed(opening.documents);
             const [uiPersistence, workbenchState] = await traceBoot('workspace.chatState (parallel)', () => Promise.all([
                 uiState.port(SESSION_BROWSER_SCOPE), uiState.workbenchPort(SESSION_BROWSER_SCOPE),

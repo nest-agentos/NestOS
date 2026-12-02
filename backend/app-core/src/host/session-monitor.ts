@@ -1,5 +1,6 @@
 import {resolveBrowserTarget, sessionMonitorBatchSize} from '@nestos/app-contracts';
-import type {LocalApplicationServices, SessionMonitorInterest, SessionMonitorPage, SessionMonitorResult} from '@nestos/app-contracts/services';
+import type {LocalApplicationServices, SessionMonitorInterest, SessionMonitorPage, SessionMonitorPhase, SessionMonitorResult} from '@nestos/app-contracts/services';
+import type {SessionActivity} from '@nestos/durable-kernel/contracts';
 import {createModuleLogger, randomUUID} from '@nestos/common';
 import {RoundLog} from '@nestos/llm-session';
 import {assistantResponseText, type Round} from '@nestos/llm-session/contracts';
@@ -51,6 +52,50 @@ async function readCard(services: LocalApplicationServices, interest: SessionMon
     }
 }
 
+export function phaseFromNativeSession(session: {
+    status?: string | null;
+    activeTurnId?: string | null;
+    lastTurnResult?: string | null;
+    statusDetails?: {activeFlags?: readonly string[]} | null;
+}): SessionMonitorPhase {
+    const flags = session.statusDetails?.activeFlags ?? [];
+    if (flags.some(flag => /approval/i.test(flag))) return 'waiting-approval';
+    if (flags.some(flag => /input/i.test(flag))) return 'waiting-input';
+    if (flags.some(flag => /block/i.test(flag))) return 'blocked';
+    if (session.activeTurnId || session.status === 'active') return 'running';
+    if (session.status === 'systemError' || session.lastTurnResult === 'failed') return 'failed';
+    if (session.lastTurnResult === 'completed' || session.lastTurnResult === 'succeeded') return 'completed';
+    if (session.lastTurnResult === 'cancelled' || session.lastTurnResult === 'interrupted') return 'cancelled';
+    return 'idle';
+}
+
+export function phaseFromLocalActivity(raw: unknown, fallbackRoundStatus?: string): SessionMonitorPhase {
+    const activity = raw && typeof raw === 'object' && 'counts' in raw && 'pending' in raw ? raw as SessionActivity : undefined;
+    if (activity) {
+        if (activity.pending.approval > 0) return 'waiting-approval';
+        if (activity.pending.input > 0) return 'waiting-input';
+        if (activity.counts.blocked > 0) return 'blocked';
+        if (activity.counts.running > 0 || activity.counts.queued > 0 || activity.counts.created > 0) return 'running';
+        if (activity.counts.paused > 0 || activity.sessionStatus === 'suspended') return 'paused';
+        if (activity.counts.waiting > 0) return 'waiting';
+        if (activity.latestExit?.status === 'failed') return 'failed';
+        if (activity.latestExit?.status === 'succeeded') return 'completed';
+        if (activity.latestExit?.status === 'cancelled') return 'cancelled';
+    }
+    if (fallbackRoundStatus === 'running' || fallbackRoundStatus === 'waiting' || fallbackRoundStatus === 'failed'
+        || fallbackRoundStatus === 'completed' || fallbackRoundStatus === 'cancelled') return fallbackRoundStatus;
+    return 'idle';
+}
+
+function pendingSummary(activity?: SessionActivity): SessionMonitorPage['pending'] {
+    if (!activity) return undefined;
+    const pending: NonNullable<SessionMonitorPage['pending']> = {};
+    if (activity.pending.approval > 0) pending.approval = activity.pending.approval;
+    if (activity.pending.input > 0) pending.input = activity.pending.input;
+    if (activity.counts.blocked > 0) pending.blocked = activity.counts.blocked;
+    return Object.keys(pending).length ? pending : undefined;
+}
+
 async function readNativePage(services: LocalApplicationServices, target: NonNullable<ReturnType<typeof nativeTarget>>,
     before?: string): Promise<SessionMonitorPage> {
     const project = await services.projects.forFolder(target.folder), remote = services.projects.remoteMounts;
@@ -59,10 +104,10 @@ async function readNativePage(services: LocalApplicationServices, target: NonNul
     try {
         if (!client.digest) throw new FSError('ECAPABILITY', 'Native output preview unavailable');
         const {session, messages, nextCursor} = await client.digest(target.profileId, target.sessionId, {cursor: before, timeoutMs: 8000});
-        const flags = session.statusDetails?.activeFlags ?? [];
-        const phase = flags.some(flag => /approval|input/i.test(flag)) ? 'waiting'
-            : session.activeTurnId ? 'running' : session.lastTurnResult === 'failed' ? 'failed' : 'idle';
+        const phase = phaseFromNativeSession(session);
+        const activityAt = typeof session.updatedAt === 'number' && session.updatedAt > 0 ? session.updatedAt : undefined;
         return {title: session.title, branch: session.branchName ?? 'native', phase, before: nextCursor ?? undefined,
+            ...(activityAt ? {activityAt} : {}),
             output: messages.filter(item => item.role === 'assistant').map(item => ({id: item.id, text: clip(item.text)}))};
     } finally {await client.close();}
 }
@@ -73,35 +118,37 @@ async function readPage(services: LocalApplicationServices, interest: SessionMon
     if (isSuperadminSessionFolder(manifest.folder)) throw new FSError('EACCES', 'Session monitor requires a project session');
     const branch = manifest.currentBranch;
     if (before && branch !== interest.branch) throw new FSError('EINVAL', 'Session branch changed');
-    const [{headRound, ...history}, activity] = await Promise.all([
+    const [{headRound, headStatus, ...history}, activity] = await Promise.all([
         readOutput(new RoundLog(repository, sessionId), manifest, before),
         before ? undefined : readActivity(services.kernel.kernel, sessionId),
     ]);
-    const phase = activity?.pending.approval || activity?.pending.input ? 'waiting'
-        : activity?.counts.running || activity?.counts.queued ? 'running' : activity?.latestExit?.status === 'failed' ? 'failed' : 'idle';
+    const phase = phaseFromLocalActivity(activity, headStatus);
     if (headRound && !before) {
         const text = await readLiveOutput(services.kernel.kernel, sessionId, headRound);
         if (text) history.output.push({id: headRound.id, text});
     }
-    return {title: manifest.title, branch, ...history, phase};
+    const activityAt = activity?.lastActivityAt || manifest.updatedAt || undefined;
+    const pending = pendingSummary(activity);
+    return {title: manifest.title, branch, ...history, phase, ...(activityAt ? {activityAt} : {}), ...(pending ? {pending} : {})};
 }
 
 async function readOutput(log: RoundLog, manifest: Awaited<ReturnType<LocalApplicationServices['sessionRepository']['getManifest']>>, before?: string) {
     const branch = manifest.currentBranch;
     const seen = new Set<string>(), output: SessionMonitorPage['output'] = [];
-    let current = before ?? manifest.currentHead, headRound: Round | undefined;
+    let current = before ?? manifest.currentHead, headRound: Round | undefined, headStatus: string | undefined;
     while (current && seen.size < pageSize && !seen.has(current)) {
         seen.add(current);
         const round = await log.readRound(current, branch, manifest);
         if (!round) break;
         if (!round._deleted && round.exposure !== 'internal') {
+            if (!headStatus && !before) headStatus = round.status;
             const text = assistantResponseText(round);
             if (text) output.unshift({id: round.id, text: clip(text)});
             else if (seen.size === 1 && (round.status === 'running' || round.status === 'waiting')) headRound = round;
         }
         current = round.historyParentIds[0] ?? null;
     }
-    return {output, headRound, before: current && !seen.has(current) ? current : undefined};
+    return {output, headRound, headStatus, before: current && !seen.has(current) ? current : undefined};
 }
 
 type Kernel = LocalApplicationServices['kernel']['kernel'];

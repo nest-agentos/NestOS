@@ -16,6 +16,7 @@ const icons: Record<string, string> = {
     'project-sync-conflicts': PROJECT_ACTION_ICONS.warning, 'project-sync-directory': TOOLBOX_ICONS.files,
     'project-sync-unbind': PROJECT_ACTION_ICONS.disconnect,
     'create-project': FILE_BROWSER_ICONS.addFolder,
+    'recent-sessions': ACTION_ICONS.keypad,
     'create-session': FILE_BROWSER_ICONS.newSession, 'reset-project-draft': ACTION_ICONS.rerun,
     'create-file': FILE_BROWSER_ICONS.addFile, 'create-folder': FILE_BROWSER_ICONS.addFolder,
     'enter-project': PROJECT_ACTION_ICONS.enter, 'remount-project': TOOLBOX_ICONS.connections, 'unmount-project': PROJECT_ACTION_ICONS.disconnect,

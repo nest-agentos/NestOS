@@ -23,11 +23,11 @@ function fixture(remote: boolean) {
         navigation:async () => ({project,projects:[project],path:project.path,pendingDeletions:0,offlineProjectIds:[],loadPaths:[]})};
     return {projects,id,executionSettings,setExecution,localExecutionSettings,setLocalExecution,personal};
 }
-it('opens the selected remote project from both header and overflow without reading local defaults',async () => {
+it('opens the selected remote project from the overflow without reading local defaults',async () => {
     const f = fixture(true), report = vi.fn();
     const navigation = new ProjectNavigation(f.projects as never,() => undefined,{report} as never); cleanup.push(() => navigation.destroy());
     document.body.append(navigation.header); await navigation.sync('/x1');
-    const buttons = navigation.header.querySelectorAll<HTMLButtonElement>('[data-project-action="settings"]'); expect(buttons.length).toBe(2);
+    const buttons = navigation.header.querySelectorAll<HTMLButtonElement>('[data-project-action="settings"]'); expect(buttons.length).toBe(1);
     for (const button of buttons) {
         button.click(); await vi.waitFor(() => expect(document.querySelector('dialog')).not.toBeNull());
         expect(document.querySelector('dialog')!.getAttribute('aria-label')).toContain('r1:x1');
@@ -35,7 +35,7 @@ it('opens the selected remote project from both header and overflow without read
         document.querySelector<HTMLButtonElement>('dialog button[type="button"]')!.click();
         await vi.waitFor(() => expect(button.disabled).toBe(false));
     }
-    expect(f.executionSettings).toHaveBeenCalledTimes(2); expect(f.executionSettings).toHaveBeenCalledWith('x1',expect.any(Object));
+    expect(f.executionSettings).toHaveBeenCalledOnce(); expect(f.executionSettings).toHaveBeenCalledWith('x1',expect.any(Object));
     expect(f.personal).not.toHaveBeenCalled(); expect(f.localExecutionSettings).not.toHaveBeenCalled(); expect(report).not.toHaveBeenCalled();
 });
 it('saves only the selected local environment and name while leaving the ID read-only',async () => {

@@ -15,9 +15,10 @@ export function initialViewRequest(documents: string[], resource?: string): Open
         const target = route && resolveBrowserTarget(route.path);
         if (target && (target.kind === 'remote' && target.nativeSessionId || ['project-draft', 'project-files', 'favorites', 'favorite', 'folder'].includes(target.kind))) initialResource = route!.path;
         if (target?.kind === 'session') {initialSessionId = target.sessionId; branch = route?.branch;}
-        if (target?.kind === 'remote' && target.nativeSessionId) initialPage = {
-            sidebar: !globalThis.matchMedia?.(MOBILE_NAVIGATION_QUERY).matches, composer: !target.archived, sidebarDocument: `${SESSION_BROWSER_SCOPE}.ui`,
-        };
+        if (target?.kind === 'remote' && target.nativeSessionId) {
+            const compact = globalThis.matchMedia?.(MOBILE_NAVIGATION_QUERY).matches;
+            initialPage = {sidebar: !compact, composer: !compact && !target.archived, sidebarDocument: `${SESSION_BROWSER_SCOPE}.ui`};
+        }
     } catch { /* The normal resource loader owns malformed-route diagnostics. */ }
     return {documents, resourceId: initialResource, branch, taskAttachmentKey: 'ui.privileged.active-task', ...(initialPage && {initialPage}),
         workbench: {chatControls: true, initialNavigation: !resource, initialSessionId, displayedFilesPolicy: 'gitignore' as const}};

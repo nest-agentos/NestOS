@@ -90,7 +90,7 @@ import { showMountDialog } from '../files/mount-dialog';
 import { localizeMountError } from '../files/localize-mount-error';
 
 import type {IEditor, EditorHostContext, ContextMenuConfig, MenuItem} from '@nestos/ui-common-adapter';
-import type { ISessionRepository } from '@nestos/llm-session/contracts';
+import type { ICommandBus, ISessionRepository } from '@nestos/llm-session/contracts';
 import type { KernelViewPort as Kernel } from '@nestos/durable-kernel/contracts';
 import { describeErrorReason, describeCauseChain, type VFSToolbarContext, type VFSUIShell, type VFSNodeUI, type UIPersistencePort } from '@nestos/vfs-ui';
 import { FSError, createFileSystemView, searchKeywords, type FSNode, type IFileSystem, type FileSystemContextOwner, type FileSystemView } from '@nestos/vfs-core';
@@ -141,11 +141,12 @@ function monitorSessionId(path: string): string | undefined {
     try {
         const target = resolveBrowserTarget(path);
         if (target.kind === 'session') return target.sessionId;
+        if (target.kind === 'remote' && target.nativeSessionId) return path;
     } catch { /* Non-session directory rows have no monitor action. */ }
 }
 
 function canMonitorSessions(paths: string[]): boolean {
-    return paths.length >= 2 && paths.length <= sessionMonitorLimit && paths.every(path => !!monitorSessionId(path));
+    return paths.length >= 1 && paths.length <= sessionMonitorLimit && paths.every(path => !!monitorSessionId(path));
 }
 
 /** File column behavior for a resolved favorite target. */
@@ -185,6 +186,7 @@ export interface SessionWorkbenchOptions {
     sidebar: HTMLElement;
     container: HTMLElement;
     repository: ISessionRepository;
+    commandBus?: ICommandBus;
     files: SessionFilesPort;
     factory?: EditorFactory;
     createFactory?(controls?: WorkbenchChatControls): EditorFactory;
@@ -311,6 +313,7 @@ export class SessionWorkbench implements WorkspaceController {
     private readonly sidebar: SessionWorkbenchOptions['sidebar'];
     private readonly container: SessionWorkbenchOptions['container'];
     private readonly repository: SessionWorkbenchOptions['repository'];
+    private readonly commandBus?: ICommandBus;
     private readonly files: SessionWorkbenchOptions['files'];
     private factory!: EditorFactory;
     private readonly createFactory: SessionWorkbenchOptions['createFactory'];
@@ -377,6 +380,7 @@ export class SessionWorkbench implements WorkspaceController {
         this.sidebar = options.sidebar;
         this.container = options.container;
         this.repository = options.repository;
+        this.commandBus = options.commandBus;
         this.files = options.files;
         if (!options.factory && !options.createFactory) throw new Error('Session workspace requires an editor factory');
         if (options.factory) this.factory = options.factory;
@@ -582,7 +586,7 @@ export class SessionWorkbench implements WorkspaceController {
                 items: projectIconMenu(withAssistantShortcut((item, defaults) => {
                     if (isProjectDreamResource(item.id) || roomRoute(item.id)) return [];
                     if (item.id === '/' && this.projects) return [
-                        {id: 'create-project', label: t('project.create'), onClick: () => this.createProject('/')}, ...this.recentSessionMenu(),
+                        ...this.recentSessionMenu(), {id: 'create-project', label: t('project.create'), onClick: () => this.createProject('/')},
                     ];
                     if (isFlowPath(item.id)) return this.flows?.menu.items?.(item,
                         item.id === '/@flows' ? [] : defaults.filter(entry => 'id' in entry && entry.id === 'delete')) ?? [];
@@ -632,7 +636,7 @@ export class SessionWorkbench implements WorkspaceController {
                         return [...(target.kind === 'project-files' && target.path === WORKSPACE_PATH ? twin : defaults.filter(entry => !('id' in entry) || !['create-in-folder-session', 'create-in-folder-folder'].includes(entry.id))), ...entries, {id: 'upload-file', label: t('project.uploadFile'), disabled: item.metadata.custom._readOnly === true || item.metadata.custom._disabled === true, onClick: () => this.uploadProjectFiles(item.id)}];
                     }
                     if (this.projects && item.metadata?.custom?.projectId)
-                        return [...this.projectEntryMenu(item, defaults), ...this.recentSessionMenu()];
+                        return [...this.recentSessionMenu(), ...this.projectEntryMenu(item, defaults)];
                     if (target.kind === 'folder' && item.metadata.custom.navigationTransparent === true)
                         return defaults.filter(entry => !('id' in entry) || !['delete', 'rename'].includes(entry.id));
                     if (target.kind === 'task') {
@@ -1387,8 +1391,11 @@ export class SessionWorkbench implements WorkspaceController {
                     const tab = this.tabs.get(tabId)!;
                     tab.conversationId = controls.conversationId;
                     if (controls.conversationId) {tab.panel.dataset.conversationId = controls.conversationId; mount.dataset.conversationId = controls.conversationId;}
-                    const root = this.projects!.remoteMounts!.list(project.project.id).find(m => m.at === '/')!;
-                    const serverName = this.projects!.remoteMounts!.connectionName(root.connectionId!) ?? project.displayName ?? project.name;
+                    const mounts = this.projects!.remoteMounts!;
+                    const connectionId = prepared
+                        ? prepared.connection?.id : mounts.list(project.project.id).find(mount => mount.at === '/')?.connectionId;
+                    const connectionName = prepared ? prepared.connection?.name : connectionId && mounts.connectionName(connectionId);
+                    const serverName = connectionName ?? project.displayName ?? project.name;
                     remoteEditor = await this.factory(mount, {conversation: controls, conversationInitial: prepared, signal: load.signal,
                         onConversationTitle: title => {if (this.tabs.get(tabId) === tab && !load.signal.aborted) this.tabs.title(tabId, title);},
                         mountMoreMenu: this.createLoopFromSession && target.nativeSessionId ? container => this.mountLoopSourceAction(container,
@@ -1418,7 +1425,8 @@ export class SessionWorkbench implements WorkspaceController {
                             setTimeout(() => { if (this.active === path && !this.closed) void this.openResource(next).then(async () => {
                                 await this.tabs.close(tabId, false); await this.sidebarUI?.refresh();
                             }).catch(error => this.report(error)); }, 0);
-                        }, initialInputState: {...options.initialInputState, agentId: 'remote:' + JSON.stringify([root.connectionId, target.profileId])}});
+                        }, initialInputState: {...options.initialInputState,
+                            ...(connectionId && {agentId: 'remote:' + JSON.stringify([connectionId, target.profileId])})}});
                     load.check(); this.editor = remoteEditor;
                 } catch (error) { if (remoteEditor) await remoteEditor.destroy(); else await controls.close(); throw error; }
                 this.tabs.setIcon(tabId, ENTITY_ICONS.remoteSession);
@@ -2141,13 +2149,27 @@ export class SessionWorkbench implements WorkspaceController {
         return this.backend.readRecentProjectSessions && this.backend.readSessionMonitor
             ? [{id: 'recent-sessions', label: t('workbench.monitor.recentProjects'), onClick: () => this.showRecentSessions()}] : [];
     }
+    private monitorSender() {
+        return import('./session-monitor-send').then(({createMonitorSender}) => createMonitorSender({
+            backend: this.backend,
+            repository: this.repository,
+            commandBus: this.commandBus,
+            projects: this.projects,
+            opening: this.opening,
+        }));
+    }
     private async showRecentSessions(): Promise<void> {
-        const [{showRecentSessionPicker}, projects] = await Promise.all([import('./recent-session-picker'), this.projects!.list()]);
+        const [{showRecentSessionPicker}, projects, send] = await Promise.all([
+            import('./recent-session-picker'), this.projects!.list(), this.monitorSender(),
+        ]);
         if (!this.visible || this.closed) return;
-        showRecentSessionPicker({projects, signal: this.dialogs.signal,
+        const currentId = this.projectNavigation?.currentProject()?.project.id;
+        const initialProjectIds = currentId ? [currentId] : projects.slice(0, 8).map(project => project.project.id);
+        showRecentSessionPicker({projects, initialProjectIds, signal: this.dialogs.signal,
             read: ids => this.backend.readRecentProjectSessions!(ids),
             transcript: requests => this.backend.readSessionMonitor!(requests),
             observe: changed => this.observeMonitor(changed),
+            send,
             open: path => this.openResource(path, {newTab: true, fromSidebar: true}), report: error => this.report(error)});
     }
     private directoryMonitorAction(): NonNullable<import('../workbench/directory-list').DirectoryListOptions['bulkActions']>[number] | undefined {
@@ -2156,20 +2178,23 @@ export class SessionWorkbench implements WorkspaceController {
         let stop: (() => void) | undefined;
         owner.subscriptions.push(() => stop?.());
         return {id: 'monitor', label: t('workbench.monitor.title'), allows: canMonitorSessions, run: async paths => {
-            const {mountSessionMonitor} = await import('./session-monitor');
+            const [{mountSessionMonitor}, send] = await Promise.all([import('./session-monitor'), this.monitorSender()]);
             const list = owner.panel.querySelector<HTMLElement>('.workbench-directory');
             if (this.tabs.current !== owner || this.closed || !list) return;
             stop?.();
             ++this.contentVersion;
             const sessions = [...new Map(paths.map(path => {
                 const sessionId = monitorSessionId(path)!;
-                const title = this.sidebarUI?.getNode(path)?.metadata.title ?? t('workbench.monitor.session');
-                return [sessionId, {sessionId, path, title}];
+                const node = this.sidebarUI?.getNode(path);
+                const title = node?.metadata.title ?? t('workbench.monitor.session');
+                const harnessLabel = typeof node?.metadata.custom?.harnessLabel === 'string' ? node.metadata.custom.harnessLabel : undefined;
+                const activityAt = node?.metadata.lastModified ? Date.parse(node.metadata.lastModified) || undefined : undefined;
+                return [sessionId, {sessionId, path, title, ...(harnessLabel ? {harnessLabel} : {}), ...(activityAt ? {activityAt} : {})}];
             })).values()];
             stop = mountSessionMonitor(list, sessions, read,
                 path => this.openResource(path, {newTab: true, fromSidebar: true}),
                 () => this.visible && !this.closed && this.tabs.current === owner,
-                changed => this.observeMonitor(changed));
+                changed => this.observeMonitor(changed), {send});
         }};
     }
     private observeMonitor(changed: (sessionId?: string) => void): () => void {

@@ -66,3 +66,104 @@ it('renders 24 cards and reads visible cards in batches of six', async () => {
     } finally {dispose(); list.remove(); vi.unstubAllGlobals();}
     expect(disconnect).toHaveBeenCalledOnce();
 });
+
+it('filters by phase group, sorts attention cards first, retries failed cards, and dismisses cards', async () => {
+    const list = document.createElement('div');
+    document.body.append(list);
+    const sessions = [
+        {sessionId: 'done', path: '/done', title: 'Done Session', projectName: 'Alpha'},
+        {sessionId: 'blocked', path: '/blocked', title: 'Blocked Session', projectName: 'Beta'},
+        {sessionId: 'broken', path: '/broken', title: 'Broken Session', projectName: 'Alpha'},
+    ];
+    let failBroken = true;
+    const open = vi.fn(async () => {});
+    const read = vi.fn(async (interests: SessionMonitorInterest[]) => interests.map(({sessionId}) => {
+        if (sessionId === 'broken' && failBroken) return {sessionId, code: 'EIO'};
+        const phase = sessionId === 'blocked' ? 'waiting-approval' as const : 'completed' as const;
+        return {sessionId, page: {title: sessionId, phase, branch: 'main', output: [{id: '1', text: `Out ${sessionId}`}]}};
+    }));
+    const dispose = mountSessionMonitor(list, sessions, read, open, () => true, () => () => {});
+    try {
+        await vi.waitFor(() => expect(document.querySelector('[data-filter="attention"]')?.textContent).toContain('1'));
+        const cards = () => Array.from(document.querySelectorAll<HTMLElement>('.session-monitor__card'));
+        const blockedCard = cards().find(card => card.dataset.phase === 'waiting-approval')!;
+        expect(blockedCard.dataset.attention).toBe('true');
+
+        const handleBtn = blockedCard.querySelector<HTMLButtonElement>('.session-monitor__action')!;
+        expect(handleBtn.hidden).toBe(false);
+        handleBtn.click();
+        expect(open).toHaveBeenCalledWith('/blocked');
+
+        document.querySelector<HTMLButtonElement>('[data-action="sort-attention"]')!.click();
+        expect(Number(blockedCard.style.order)).toBeLessThan(Number(cards().find(card => card.dataset.phase === 'completed')!.style.order));
+
+        document.querySelector<HTMLButtonElement>('[data-filter="attention"]')!.click();
+        expect(cards().filter(card => !card.hidden)).toHaveLength(1);
+        document.querySelector<HTMLButtonElement>('[data-filter="all"]')!.click();
+        expect(cards().filter(card => !card.hidden)).toHaveLength(3);
+
+        const brokenCard = cards().find(card => card.dataset.phase === 'error')!;
+        failBroken = false;
+        brokenCard.querySelector<HTMLButtonElement>('.session-monitor__retry')!.click();
+        await vi.waitFor(() => expect(brokenCard.dataset.phase).toBe('completed'));
+
+        cards()[0].querySelector<HTMLButtonElement>('.session-monitor__dismiss')!.click();
+        expect(cards()).toHaveLength(2);
+    } finally {dispose(); list.remove();}
+});
+
+it('shows the embedded LLMChatInput dock when a card is selected, preserves per-session drafts, and submits with stable operationId', async () => {
+    const list = document.createElement('div');
+    document.body.append(list);
+    const sessions = [
+        {sessionId: 'alpha', path: '/alpha', title: 'Alpha Chat', projectName: 'Core'},
+        {sessionId: 'beta', path: '/beta', title: 'Beta Chat', projectName: 'Core'},
+    ];
+    let failNext = true;
+    const send = vi.fn(async (_target, _text: string, _operationId: string) => {
+        if (failNext) throw new Error('Transient error');
+    });
+    const read = vi.fn(async (interests: SessionMonitorInterest[]) => interests.map(({sessionId}) => ({
+        sessionId, page: {title: sessionId === 'alpha' ? 'Alpha Chat' : 'Beta Chat', phase: 'idle' as const, branch: 'main', output: []},
+    })));
+    const dispose = mountSessionMonitor(list, sessions, read, async () => {}, () => true, () => () => {}, {send});
+    try {
+        await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+        expect(document.querySelector('textarea')).toBeNull();
+        const [alphaCard, betaCard] = Array.from(document.querySelectorAll<HTMLElement>('.session-monitor__card'));
+
+        alphaCard.querySelector<HTMLElement>('.session-monitor__body')!.click();
+        expect(alphaCard.dataset.selected).toBe('true');
+        const textarea = document.querySelector<HTMLTextAreaElement>('.session-monitor__composer textarea.llm-chat__input')!;
+        expect(textarea).not.toBeNull();
+        expect(document.querySelector('.session-monitor__composer-name')?.textContent).toContain('Alpha Chat');
+
+        textarea.value = 'Check build logs';
+        textarea.dispatchEvent(new Event('input', {bubbles: true}));
+
+        betaCard.querySelector<HTMLElement>('.session-monitor__body')!.click();
+        expect(betaCard.dataset.selected).toBe('true');
+        expect(alphaCard.dataset.selected).toBe('false');
+        expect(textarea.value).toBe('');
+
+        alphaCard.querySelector<HTMLElement>('.session-monitor__body')!.click();
+        expect(textarea.value).toBe('Check build logs');
+
+        const sendBtn = document.querySelector<HTMLButtonElement>('.session-monitor__composer button[type="submit"]')!;
+        sendBtn.click();
+        await vi.waitFor(() => expect(document.querySelector('.session-monitor__composer')?.textContent).toContain('Transient error'));
+        expect(textarea.value).toBe('Check build logs');
+
+        const firstOpId = send.mock.calls[0][2];
+        failNext = false;
+        sendBtn.click();
+        await vi.waitFor(() => expect(textarea.value).toBe(''));
+        expect(send).toHaveBeenCalledTimes(2);
+        expect(send.mock.calls[1]).toEqual([{sessionId: 'alpha', path: '/alpha', branch: 'main'}, 'Check build logs', firstOpId]);
+        await vi.waitFor(() => expect(read).toHaveBeenLastCalledWith([{sessionId: 'alpha'}]));
+
+        document.querySelector<HTMLButtonElement>('.session-monitor__composer-close')!.click();
+        expect(document.querySelector<HTMLElement>('.session-monitor__composer')!.hidden).toBe(true);
+        expect(alphaCard.dataset.selected).toBe('false');
+    } finally {dispose(); list.remove();}
+});

@@ -25,6 +25,7 @@ export function directoryBulkIcon(id: string): string | undefined {
     if (id === 'move') return FILE_BROWSER_ICONS.move;
     if (id === 'delete') return FILE_BROWSER_ICONS.delete;
     if (id === 'archive') return PROJECT_ACTION_ICONS.archive;
+    if (id === 'monitor') return ACTION_ICONS.keypad;
     return undefined;
 }
 

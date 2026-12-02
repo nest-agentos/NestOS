@@ -35,6 +35,8 @@ export class WorkbenchSources {
             this.on('repository', event => {if (event?.kind !== 'ui-state') changed(event?.sessionId);}),
             this.on('kernel', event => changed(event.sessionId)),
             this.on('global', event => changed(event.payload.sessionId)),
+            this.on('remoteStatus', () => changed()),
+            this.on('conversation', event => changed(event.resourceId)),
         ];
         return () => stops.forEach(stop => stop());
     }

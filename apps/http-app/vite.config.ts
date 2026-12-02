@@ -25,6 +25,7 @@ export default defineConfig({
     }, firstPaintStyles(), preloadShell({
         defaultSlug: 'start',
         fallback: ['/client/hosted-application.ts'],
+        nativeConversation: ['/llm-ui-adapter/src/conversation.ts', '/app-shell/src/projects/index.ts'],
         routes: {
             start: ['/client/direct-page.ts', '/navigation/http-start-page.ts', '/web-app/src/config/modules.ts'],
             emails: ['/client/direct-page.ts', '/mail/http-page.ts'],

@@ -263,6 +263,25 @@ it('projects model capabilities and forwards validated selections without using 
     expect(invalid).toMatchObject({status: 'rejected', code: 'INVALID_SELECTION'}); expect(host.controls.send).toHaveBeenCalledOnce(); binding.dispose();
 });
 
+it('validates a restored model selection when sending before deferred catalogs finish', async () => {
+    const host = fixture();
+    host.emit({supportsModels: true});
+    const models = deferred<Awaited<ReturnType<NonNullable<ConversationControls['models']>>>>();
+    host.controls.models = vi.fn(() => models.promise);
+    host.controls.send = vi.fn(async () => ({...host.state(), submittedTurnId: 'turn'}));
+    const binding = await createNativeChatBinding({...host.options, initial: {deferredMetadata: true, issues: {}}});
+    const context = {operationId: 'send-with-model', viewId: binding.source.getSnapshot().viewId};
+    const sending = binding.actions.send!({text: 'Prompt', attachments: [], selection: {modelId: 'native'}}, context);
+    try {
+        binding.startMetadata();
+        expect(host.controls.models).toHaveBeenCalledOnce();
+        expect(host.controls.send).not.toHaveBeenCalled();
+        models.resolve({models: [{id: 'native', label: 'Native', reasoningEfforts: []}]});
+        expect(await sending).toMatchObject({status: 'accepted'});
+        expect(host.controls.send).toHaveBeenCalledExactlyOnceWith('Prompt', [], {modelId: 'native'}, context.operationId);
+    } finally {binding.dispose();}
+});
+
 it('retries failed metadata with bounded backoff while keeping repeated snapshots quiet', async () => {
     vi.useFakeTimers();
     const host = fixture(); host.emit({supportsSlashCommands: true});

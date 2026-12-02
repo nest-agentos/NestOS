@@ -17,12 +17,12 @@ it('includes draft preferences in the resource bootstrap and defers the event st
     expect(view.request?.resourceId).toBe(path);
     expect(view.request?.documents).toEqual(INITIAL_CHAT_DOCUMENTS);
 });
-it('requests the native composer but skips the hidden compact sidebar', () => {
+it('defers native catalogs and the hidden sidebar on a compact deep link', () => {
     vi.stubGlobal('matchMedia', vi.fn(() => ({matches: true})));
     try {
         const view = initialView('#/workbench/' + encodeURIComponent('/folder:x1/@harness/codex/s1'));
         expect(view.editor).toBe('native');
-        expect(view.request?.initialPage).toMatchObject({sidebar: false, composer: true});
+        expect(view.request?.initialPage).toMatchObject({sidebar: false, composer: false});
     } finally {vi.unstubAllGlobals();}
 });
 it('retains flow preloading and skips chat on the workspace landing page', () => {

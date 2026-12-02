@@ -40,12 +40,15 @@ export class ResourceWorkbench implements ConversationWorkbenchView {
             const native = target.kind === 'remote' && !!target.nativeSessionId;
             const chatControls = !room && !native && !['project-files', 'files', 'folder', 'favorites', 'favorite'].includes(target.kind);
             const folder = 'folder' in target ? target.folder : target.kind === 'folder' ? folderPathFromBrowserPath(target.path) : undefined;
-            const [view, project] = await Promise.allSettled([this.prepareView(backend, request, chatControls),
-                folder && target.kind !== 'project-draft' ? this.services.projects.forFolder(folder) : null]);
-            if (view.status === 'rejected') throw view.reason;
+            const view = this.prepareView(backend, request, chatControls);
+            const projectReady = folder && target.kind !== 'project-draft' ? this.services.projects.forFolder(folder) : Promise.resolve(null);
+            const [viewResult, project, nativeResult] = await Promise.allSettled([view, projectReady, native
+                ? this.prepareNativeTarget(request.resourceId, projectReady, view, request.initialPage) : undefined]);
+            if (viewResult.status === 'rejected') throw viewResult.reason;
             if (project.status === 'rejected') throw project.reason;
+            if (nativeResult.status === 'rejected') throw nativeResult.reason;
             if (target.kind === 'project-draft') await this.prepareDraft(backend, request.resourceId);
-            else await this.prepareTarget(request.resourceId, project.value, native, request.initialPage);
+            else if (!native && project.value) await this.updateProjectInterest(project.value.project.id);
             await this.eventSource.addChat(this.workbench);
             if (this.closed) throw new FSError('EIO', 'Workbench closed');
             this.cursor = this.eventSource.getViewCursor();
@@ -65,21 +68,26 @@ export class ResourceWorkbench implements ConversationWorkbenchView {
         }
         if (this.draft) await this.updateProjectInterest(this.draft.project.project.id);
     }
-    private async prepareTarget(resourceId: string, project: ProjectFolder | null | undefined, native: boolean, initialPage: ConversationWorkbenchRequest['initialPage']): Promise<void> {
-        if (project) await this.updateProjectInterest(project.project.id);
-        if (native) {
+    private async prepareNativeTarget(resourceId: string, projectReady: Promise<ProjectFolder | null | undefined>,
+        view: Promise<void>, initialPage: ConversationWorkbenchRequest['initialPage']): Promise<void> {
+        const project = await projectReady;
+        const sidebar = view.then(async () => {
+            if (!project) return;
+            await this.updateProjectInterest(project.project.id);
+            if (!this.shouldPrepareSidebar(initialPage)) return;
             const cursor = this.eventSource.getViewCursor();
-            const [, navigation] = await Promise.all([
-                this.openNativeConversation(resourceId, project ?? null, initialPage?.composer).catch(error => this.failedOpening(resourceId, error)),
-                project && this.shouldPrepareSidebar(initialPage) ? this.readNavigation({resourceId, projectId: project.project.id}).catch(() => undefined) : undefined,
-            ]);
-            if (navigation && !navigation.directories.some(directory => directory.stale)
-                && !this.navigationChangedSince(cursor)) {
+            const navigation = await this.readNavigation({resourceId, projectId: project.project.id}).catch(() => undefined);
+            if (navigation && !navigation.directories.some(directory => directory.stale) && !this.navigationChangedSince(cursor)) {
                 for (const id of Object.keys(navigation.statuses))
                     navigation.statuses[id] = this.services.projects.remoteMounts?.sessionStatus.records?.(id) ?? [];
                 this.initialNavigation = navigation;
             }
-        }
+        });
+        const [, navigation] = await Promise.allSettled([
+            this.openNativeConversation(resourceId, project ?? null, initialPage?.composer).catch(error => this.failedOpening(resourceId, error)),
+            sidebar,
+        ]);
+        if (navigation.status === 'rejected') throw navigation.reason;
     }
     private shouldPrepareSidebar(page: ConversationWorkbenchRequest['initialPage']): boolean {
         if (page?.sidebar !== true) return false;

@@ -21,7 +21,7 @@ export function createProjectModule(options: ProjectModuleOptions): WorkspaceMod
     const services = sources ? sources.services(options.services as ApplicationServices) : options.services, {sessionManager} = services;
     const workbench = new SessionWorkbench({ ...options, sources, repository: services.sessionRepository,
         files: services.sessionFiles, kernel: services.kernel.kernel, directoryMounts: services.directoryMounts,
-        prepareSession: services.prepareSession,
+        commandBus: services.commandBus, prepareSession: services.prepareSession,
         projects: services.projects, digitalTwin: services.digitalTwin, projectSync: services.projectSync,
         agents: {resourceId: id => services.agentService.getAgentResourceId?.(id), usage: options.executorUsage,
             read: id => services.agentService.getAgentConfig(id), createEditor: options.agentFactory,

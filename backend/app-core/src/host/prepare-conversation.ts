@@ -10,20 +10,23 @@ export async function prepareConversation(projects: ProjectService, resourceId: 
     if (target.kind !== 'remote' || !target.profileId || !target.nativeSessionId) throw new FSError('EINVAL', 'Existing native conversation required');
     const project = resolvedProject === undefined ? await projects.forFolder(target.folder) : resolvedProject;
     if (!project || project.path !== target.folder) throw Object.assign(new FSError('ENOENT', 'Conversation project missing'), {reason: 'REMOTE_PROJECT_MISSING'});
-    if (!projects.remoteMounts) throw new FSError('ECAPABILITY', 'Remote conversations unavailable');
+    const mounts = projects.remoteMounts;
+    if (!mounts) throw new FSError('ECAPABILITY', 'Remote conversations unavailable');
     let conversation: ProjectConversationPort | undefined, stage = 'binding';
     try {
-        conversation = await projects.remoteMounts.projectConversation(project.project.id, target.profileId, target.nativeSessionId, {timeoutMs: 3000}, target.archived);
+        conversation = await mounts.projectConversation(project.project.id, target.profileId, target.nativeSessionId, {timeoutMs: 3000}, target.archived);
         const boundAt = performance.now();
         stage = 'snapshot';
-        const deferredMetadata = !target.archived && (prepareInput === undefined || target.profileId === 'agy' && prepareInput);
+        const deferredMetadata = !target.archived && (prepareInput !== true || target.profileId === 'agy');
         const composer = prepareInput && !deferredMetadata && !target.archived ? prepareComposer(conversation, operationId) : undefined;
         const [snapshot, draft, input] = await Promise.all([conversation.read({includeUsage: false}),
             conversation.readComposerDraft?.(), composer]);
         log.info('conversation.open', {operation: 'workbench.conversation', operationId, stage: 'prepare', result: 'success',
             messageCount: snapshot.messages.length, bindingMs: Math.round(boundAt - started), snapshotMs: Math.round(performance.now() - boundAt),
             durationMs: Math.round(performance.now() - started)});
-        return {resourceId, project, conversation, draft, issues: {}, deferredMetadata, ...input};
+        const connectionId = mounts.list(project.project.id).find(mount => mount.at === '/')?.connectionId;
+        const connection = connectionId ? {id: connectionId, name: mounts.connectionName(connectionId)} : undefined;
+        return {resourceId, project, conversation, connection, draft, issues: {}, deferredMetadata, ...input};
     } catch (error) {
         log.warn('conversation.open', {operation: 'workbench.conversation', operationId, stage, result: 'failure', code: safeCode(error), durationMs: Math.round(performance.now() - started)});
         if (conversation) await Promise.allSettled([conversation.close()]);

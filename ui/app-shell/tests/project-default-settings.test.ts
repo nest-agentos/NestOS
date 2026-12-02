@@ -28,7 +28,7 @@ it('selects the default from sidebar settings and pins it before other project r
     await vi.waitFor(() => expect(document.querySelector('#project-default-select')).not.toBeNull());
     const select = document.querySelector<HTMLSelectElement>('#project-default-select')!; select.value = chosen.project.id;
     document.querySelector<HTMLButtonElement>('.settings-modal-confirm')!.click();
-    await vi.waitFor(() => expect(f.navigation.header.querySelector('select option:nth-child(2)')?.textContent).toContain('ZZZ chosen'));
+    await vi.waitFor(() => expect(f.navigation.context.querySelector('select option:nth-child(2)')?.textContent).toContain('ZZZ chosen'));
     expect((await f.projects.getDefaultProject())?.project.id).toBe(chosen.project.id);
     const node = (project: typeof other): VFSNodeUI => ({id: folderBrowserPath(project.path), type: 'directory', kind: 'folder',
         metadata: {path: folderBrowserPath(project.path), title: project.name, parentPath: null, tags: [], custom: {projectId: project.project.id}}} as VFSNodeUI);
@@ -74,8 +74,7 @@ it('keeps creation scoped to the sidebar and moves default settings into its ove
     await f.navigation.sync(project.path + '/existing-session', {preserveProject: true});
     const create = f.navigation.header.querySelector<HTMLButtonElement>('.workbench-project-navigation__create')!;
     expect(create.hidden).toBe(true); create.click(); expect(f.createSession).not.toHaveBeenCalled();
-    const directSettings = f.navigation.header.querySelector<HTMLButtonElement>(':scope > [data-project-action="settings"]')!;
-    expect(directSettings.hidden).toBe(true);
+    expect(f.navigation.header.querySelector(':scope > [data-project-action="settings"]')).toBeNull();
     const menuSettings = f.navigation.overflow.content.querySelector<HTMLButtonElement>('[data-project-action="settings"]')!;
     expect(menuSettings.hidden).toBe(false); expect(menuSettings.title).toBe(t('project.default.settings'));
     f.navigation.overflow.root.open = true; menuSettings.click();

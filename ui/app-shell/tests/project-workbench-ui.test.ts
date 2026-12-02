@@ -75,9 +75,11 @@ it('creates project Sessions from the selected project and edits its files in th
             expect(selector.value).toBe(projectPath);
             expect(header.querySelector<HTMLButtonElement>('[data-action=project-up]')?.hidden).toBe(false);
             expect(header.querySelector<HTMLButtonElement>('.workbench-project-navigation__create')?.hidden).toBe(false);
-            expect(header.querySelector<HTMLButtonElement>(':scope > [data-project-action=settings]')?.hidden).toBe(false);
+            expect(header.querySelector(':scope > [data-project-action=settings]')).toBeNull();
+            expect(header.querySelector('details [data-project-action=settings]')).not.toBeNull();
         });
-        expect(header.querySelector('[data-action=refresh]')).not.toBeNull();
+        expect(header.querySelector('[data-action=refresh]')).toBeNull();
+        expect(header.querySelector('details [data-project-action=refresh]')).not.toBeNull();
         expect(header.querySelector<HTMLButtonElement>('[data-action=create-project]')?.hidden ?? true).toBe(true);
         expect(navigation.querySelector('[data-directory-action]')).toBeNull();
         const imported = vi.spyOn(workbench as any, 'importSelection').mockResolvedValue(undefined);
@@ -139,7 +141,7 @@ it('creates project Sessions from the selected project and edits its files in th
         const options = file.mock.calls.at(-1)![1];
         const activeBeforeRefresh = workbench.getActiveResourceId();
         const filePanel = main.querySelector('.workbench-tabs__panel:not([hidden])');
-        const refreshButton = header.querySelector<HTMLButtonElement>('[data-action="refresh"]')!;
+        const refreshButton = header.querySelector<HTMLButtonElement>('details [data-project-action="refresh"]')!;
         const refreshed = vi.spyOn(workbench as any, 'refresh');
         refreshButton.click(); refreshButton.click();
         await vi.waitFor(() => expect(refreshed).toHaveBeenCalledOnce());

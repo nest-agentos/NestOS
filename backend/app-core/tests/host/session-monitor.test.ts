@@ -73,3 +73,28 @@ it('previews a native session through its registered project without attaching t
     expect(digest).toHaveBeenCalledExactlyOnceWith('profile', 'native-id', {cursor: undefined, timeoutMs: 8000});
     expect(close).toHaveBeenCalledOnce();
 });
+
+it('classifies blocked, waiting-approval, waiting-input, completed, and failed phases accurately', async () => {
+    const {phaseFromLocalActivity, phaseFromNativeSession} = await import('../../src/host/session-monitor');
+    const baseCounts = {running: 0, queued: 0, created: 0, waiting: 0, paused: 0, blocked: 0, succeeded: 0, failed: 0, cancelled: 0};
+    const base = {sessionId: 's', sessionStatus: 'open' as const, revision: 1, asOfSequence: 1, counts: baseCounts, pending: {approval: 0, input: 0, cleanup: 0}};
+
+    expect(phaseFromLocalActivity({...base, pending: {approval: 2, input: 0, cleanup: 0}})).toBe('waiting-approval');
+    expect(phaseFromLocalActivity({...base, pending: {approval: 0, input: 1, cleanup: 0}})).toBe('waiting-input');
+    expect(phaseFromLocalActivity({...base, counts: {...baseCounts, blocked: 1}})).toBe('blocked');
+    expect(phaseFromLocalActivity({...base, counts: {...baseCounts, running: 1}})).toBe('running');
+    expect(phaseFromLocalActivity({...base, counts: {...baseCounts, paused: 1}})).toBe('paused');
+    expect(phaseFromLocalActivity({...base, latestExit: {status: 'succeeded', at: 10}})).toBe('completed');
+    expect(phaseFromLocalActivity({...base, latestExit: {status: 'failed', at: 10}})).toBe('failed');
+    expect(phaseFromLocalActivity({...base, latestExit: {status: 'cancelled', at: 10}})).toBe('cancelled');
+    expect(phaseFromLocalActivity(undefined, 'completed')).toBe('completed');
+    expect(phaseFromLocalActivity(undefined)).toBe('idle');
+
+    expect(phaseFromNativeSession({statusDetails: {activeFlags: ['waitingOnApproval']}})).toBe('waiting-approval');
+    expect(phaseFromNativeSession({statusDetails: {activeFlags: ['waitingOnUserInput']}})).toBe('waiting-input');
+    expect(phaseFromNativeSession({status: 'active'})).toBe('running');
+    expect(phaseFromNativeSession({status: 'systemError'})).toBe('failed');
+    expect(phaseFromNativeSession({status: 'idle', lastTurnResult: 'completed'})).toBe('completed');
+    expect(phaseFromNativeSession({status: 'idle', lastTurnResult: 'interrupted'})).toBe('cancelled');
+    expect(phaseFromNativeSession({status: 'idle'})).toBe('idle');
+});

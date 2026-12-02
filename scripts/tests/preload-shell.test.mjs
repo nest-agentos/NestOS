@@ -6,6 +6,7 @@ import {preloadShell} from '../preload-shell.mjs';
 const handler = preloadShell({
     defaultSlug: 'start',
     fallback: ['/client/shell.ts'],
+    nativeConversation: ['/client/conversation.ts'],
     routes: {start: ['/client/direct.ts', '/client/start.ts'], emails: ['/client/direct.ts', '/client/mail.ts']},
 }).transformIndexHtml.handler;
 
@@ -24,7 +25,7 @@ const bundle = {
     'shell.js': {...chunk('shell.js', null, ['appbus.js', 'rpc.js'], ['editor.js']),
         modules: {'/client/shell.ts': {}}, viteMetadata: {importedCss: new Set(['shell.css'])}},
     'rpc.js': chunk('rpc.js', null),
-    'editor.js': chunk('editor.js', null),
+    'editor.js': chunk('editor.js', '/client/conversation.ts', ['rpc.js']),
     'shared.js': shared,
     'direct.js': direct,
     'start.js': chunk('start.js', '/client/start.ts', ['shared.js']),
@@ -56,4 +57,13 @@ test('selects mail on deep links and preserves the workspace shell for other rou
     const fullShell = [['./shell.js', 'modulepreload', undefined], ['./shell.css', 'preload', 'style'], ['./rpc.js', 'modulepreload', undefined]];
     assert.deepEqual(preloaded('#/workbench/item'), fullShell);
     assert.deepEqual(preloaded('#/constructor'), fullShell);
+});
+
+test('preloads the conversation module only for existing native conversation links', () => {
+    const conversation = path => preloaded('#/workbench/' + encodeURIComponent(path)).filter(([href]) => href === './editor.js');
+    assert.equal(conversation('/folder:x1/@harness/codex/native').length, 1);
+    assert.equal(conversation('/folder:x1/@harness/codex/@archived/native').length, 1);
+    assert.equal(conversation('/folder:x1/@harness/codex').length, 0);
+    assert.equal(conversation('/folder:x1/@harness/codex/@new').length, 0);
+    assert.equal(preloaded('#/workbench/%zz').some(([href]) => href === './editor.js'), false);
 });

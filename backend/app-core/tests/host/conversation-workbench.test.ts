@@ -58,7 +58,8 @@ it('prepares fresh read models, observes once and releases all owned resources',
 it('returns the cold native sidebar, conversation and composer with one opening', async () => {
     const f = fixture();
     const baseline = {streamId: 'journal', sequence: 4};
-    Object.assign(f.services, {events: {onChange: () => () => {}, eventBaseline: async () => baseline,
+    const eventBaseline = vi.fn(async () => baseline);
+    Object.assign(f.services, {events: {onChange: () => () => {}, eventBaseline,
         notificationSummary: async () => ({head: baseline, unread: 2})}});
     let finishHistory!: () => void;
     f.conversation.read.mockImplementationOnce(() => new Promise(resolve => {finishHistory = () => resolve(f.conversation.snapshot());}));
@@ -74,6 +75,8 @@ it('returns the cold native sidebar, conversation and composer with one opening'
     const opened = await opening;
     try {
         expect(opened.initialUnreadNotifications).toBe(2);
+        expect(opened.eventBaseline).toEqual(baseline);
+        expect(eventBaseline).not.toHaveBeenCalled();
         expect(opened.conversationWorkbench).toMatchObject({native: {models: {models: []}, commands: [], deferredMetadata: false},
             initialNavigation: {statuses: {}}});
         expect(f.browser.readDirectory).toHaveBeenCalledExactlyOnceWith('/folder:P', expect.objectContaining({projectId: 'p'}));
@@ -81,6 +84,24 @@ it('returns the cold native sidebar, conversation and composer with one opening'
         expect(f.conversation.commands).toHaveBeenCalledOnce();
         expect(f.conversation.refreshMetrics).not.toHaveBeenCalled();
     } finally {await opened.dispose();}
+});
+it('starts compact conversation history while documents load and keeps catalogs out of the opening', async () => {
+    const f = fixture();
+    Object.assign(f.projects.remoteMounts, {list: () => [{at: '/', connectionId: 'node'}], connectionName: () => 'Project node'});
+    let release!: () => void;
+    vi.mocked(f.backend.readUiDocuments).mockImplementationOnce(() => new Promise(resolve => {release = () => resolve({});}));
+    const opening = new ConversationWorkbench(f.services).initialize(f.backend, {...request,
+        resourceId: '/folder:P/@harness/codex/native', initialPage: {sidebar: false, composer: false}});
+    try {
+        await vi.waitFor(() => expect(f.conversation.read).toHaveBeenCalledExactlyOnceWith({includeUsage: false}));
+        expect(f.conversation.readComposerDraft).toHaveBeenCalledOnce();
+        expect(f.conversation.models).not.toHaveBeenCalled();
+        expect(f.conversation.commands).not.toHaveBeenCalled();
+        expect(f.browser.readDirectory).not.toHaveBeenCalled();
+        release();
+        expect((await opening).native).toMatchObject({deferredMetadata: true, issues: {}, draft: {revision: 'r1'},
+            connection: {id: 'node', name: 'Project node'}});
+    } finally {release(); await (await opening).dispose();}
 });
 it('keeps the native view usable if the sidebar or composer read fails', async () => {
     const f = fixture();
