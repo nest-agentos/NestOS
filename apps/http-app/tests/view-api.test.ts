@@ -738,7 +738,11 @@ it('opens the selected task with its child progress through the authenticated st
  const root=await client('seed-task-snapshot'),service=root.services.kanban!;
  const board=await service.create({id:'task-view',title:'Task view',scope:{kind:'system'},members:[{kind:'human',id:'admin',responsibility:'Manage',roles:['coordinator']}]});
  await service.create({id:'other-view',title:'Other view',scope:{kind:'system'},members:[{kind:'human',id:'admin',responsibility:'Manage',roles:['coordinator']}]});
- await service.execute(board.id,{operationId:'seed-manager',expectedRevision:board.revision,command:{type:'create-item',item:{id:'manager',taskType:'coordination',title:'Manage',responsibility:'Coordinate',acceptance:'Verify'}}});
+ const seedBus=createNestosAppBusClient({baseUrl:server.origin,fetcher:auth.fetcher});
+ try {
+    await overlayAppBusKanban(service,seedBus).execute(board.id,{operationId:'seed-manager',expectedRevision:board.revision,
+        command:{type:'create-item',item:{id:'manager',taskType:'coordination',title:'Manage',responsibility:'Coordinate',acceptance:'Verify'}}});
+ } finally {await seedBus.close();}
  const posts:string[]=[];
  const streams:string[]=[],reads:string[]=[],identities:(string|null)[]=[];
  const fetcher:typeof fetch=async(input,init)=>{

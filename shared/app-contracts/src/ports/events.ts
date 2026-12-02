@@ -7,6 +7,7 @@ export interface ApplicationEventFact {
     operationId?: string;
     sourceSequence?: number;
     notification?: 'info' | 'error';
+    projectFile?: {projectId: string; action: 'updated' | 'renamed' | 'deleted'; nextPath?: string};
 }
 export interface ApplicationEventPage extends JournalPage<ApplicationEventFact> {
     unreadNotifications?: number;

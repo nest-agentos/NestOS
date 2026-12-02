@@ -53,3 +53,8 @@ export interface DocumentChatFile {
     dispose(): Promise<void>;
 }
 export interface DocumentChatFileRequest {files: IFileSystem; path: string; projectFolder?: string}
+export type DocumentChatFileChange =
+    | {kind: 'create'; anchorId: string; selection: string; prompt?: string}
+    | {kind: 'reserve'; anchorId: string; submissionId: string}
+    | {kind: 'prepare' | 'bind'; anchorId: string; request: SubmissionRequest}
+    | {kind: 'reconcile'; anchorIds: string[]};

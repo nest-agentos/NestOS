@@ -39,7 +39,8 @@ class FileRecoveryBinding {
         private readonly scope: string, original: string, private readonly readOnly: boolean, private draft?: FileRecovery, unavailable = false) {
         this.base = sha256HexSync(original); this.failed = unavailable;
         this.pendingOperation=draft?.pendingOperation;
-        this.stops = [editor.on('change', () => this.capture()), editor.on('saveError', error => this.saveFailed(error)), editor.on('saved', () => this.saved()), editor.on('contentLoaded', () => this.saved())];
+        this.stops = [editor.on('change', () => this.capture()), editor.on('saveError', error => this.saveFailed(error)),
+            editor.on('saved', () => {this.pendingOperation = undefined; this.saved();}), editor.on('contentLoaded', () => this.saved())];
         window.addEventListener('beforeunload', this.guard);
         if (unavailable) this.failure();
         if (draft && (draft.text !== original || draft.pendingOperation)) {

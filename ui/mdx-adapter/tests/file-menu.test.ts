@@ -6,13 +6,14 @@ import {mountFileMenu} from '../src/file-menu';
 const cleanups: Array<() => void> = [];
 beforeEach(() => {HTMLDialogElement.prototype.showModal = function () {this.open = true;};});
 afterEach(() => {cleanups.splice(0).forEach(stop => stop()); document.body.replaceChildren(); vi.restoreAllMocks();});
-function fixture() {
+function fixture(remote = false) {
     let text = 'Current content', dirty = false, disk = 'Disk content', committed = 0;
     const backup: string[] = [], read = vi.fn(async () => ({createdAt: 1_700_000_000_000, modifiedAt: 1_700_000_100_000}));
     const editor = {getText: () => text, isDirty: () => dirty,
         replaceLoadedContent: vi.fn((value: string, expected: string) => {expect(text).toBe(expected); text = value; dirty = false;})};
     const container = document.createElement('div'), primary = document.createElement('header'); document.body.append(primary, container);
-    const stop = mountFileMenu(container, editor as unknown as MDxEditor, {target: {kind: 'file', path: '/note.md'}, files: {fs: {driver: {getNode: read}}} as any,
+    const storage = remote ? {fileResource: {stat: read}} : {files: {fs: {driver: {getNode: read}}} as any};
+    const stop = mountFileMenu(container, editor as unknown as MDxEditor, {target: {kind: 'file', path: '/note.md'}, ...storage,
         hostContext: {reloadContent: async (_path, accept) => {if (await accept(disk)) committed++;},
             reloadRecovery: {preserve: async value => {backup.push(value);}, read: async () => backup.at(-1)}} as any}, () => '/note.md');
     cleanups.push(stop);
@@ -25,6 +26,19 @@ it('reads file times only when information expands and does not poll or read AI 
     await vi.waitFor(() => expect(f.read).toHaveBeenCalledOnce());
     expect(f.container.querySelectorAll('dd')).toHaveLength(2);
     expect(f.container.querySelector('dd')!.textContent).not.toBe('Unknown');
+});
+
+it('loads remote file details on demand and retains refresh without a filesystem view', async () => {
+    const f = fixture(true);
+    expect(f.read).not.toHaveBeenCalled();
+    f.container.querySelector('details')!.open = true;
+    await vi.waitFor(() => expect(f.container.querySelectorAll('dd')).toHaveLength(2));
+    expect(f.read).toHaveBeenCalledWith('/note.md', expect.any(AbortSignal));
+    f.refresh();
+    await vi.waitFor(() => expect(document.querySelector('dialog')).not.toBeNull());
+    document.querySelector<HTMLButtonElement>('[data-compare-keep]')!.click();
+    await vi.waitFor(() => expect(f.container.textContent).toContain('已保留当前'));
+    expect(f.text()).toBe('Current content'); expect(f.committed()).toBe(0);
 });
 it('compares changes, preserves current on cancel, and advances the host revision only on acceptance', async () => {
     const f = fixture(); f.refresh();

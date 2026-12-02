@@ -6,6 +6,7 @@
 
 import type { NavigationRequest, Heading } from '@nestos/common';
 import type { FileSystemContext } from '@nestos/vfs-core';
+import type { EditorFileResource } from './EditorFileResource';
 
 export type EditorTarget =
     | { kind: 'file'; path: string; namespaceId?: string; sessionId?: string }
@@ -152,6 +153,8 @@ export interface EditorOptions<TSubmission = unknown, TInitial = unknown> {
     signal?: AbortSignal;
     target?: EditorTarget;
     files?: FileSystemContext;
+    /** Explicit file operations in the target's path namespace. */
+    fileResource?: EditorFileResource;
     /** Explicit attachment directory; independent of a document owner. */
     assets?: import('@nestos/vfs-core').IFileSystem;
     /** 初始 Markdown 内容 */

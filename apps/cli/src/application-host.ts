@@ -22,7 +22,7 @@ export async function openLocalApplication(options: CommandOptions, initializeWo
 /** Transport selection belongs to the CLI host; commands consume only ApplicationClient. */
 export async function openCliApplication(options: CommandOptions, observeRequest?: (input: RequestInfo | URL, init?: RequestInit) => void): Promise<{client: ApplicationClient; close(): Promise<void>}> {
     if (options.connect) {
-        const [{HttpViewClient, createNestosAppBusClient, appBusApplicationEvents}, {openNodeHttpClient}] = await Promise.all([import('@nestos/app-transport/http'), import('@nestos/node-host/client')]);
+        const [{HttpViewClient, createNestosAppBusClient, appBusApplicationEvents, overlayAppBusKanban}, {openNodeHttpClient}] = await Promise.all([import('@nestos/app-transport/http'), import('@nestos/node-host/client')]);
         const endpoint = new URL(options.connect);
         if (endpoint.protocol !== 'https:' || endpoint.username || endpoint.password || endpoint.search || endpoint.hash) throw new Error('--connect requires an HTTPS endpoint without embedded credentials');
         const transport = await openNodeHttpClient(options);
@@ -32,7 +32,9 @@ export async function openCliApplication(options: CommandOptions, observeRequest
         try {
             const root = await view.start(); let closing: Promise<void> | undefined;
             const events = appBusApplicationEvents(bus);
-            const client = {...root, backend: new Proxy(root.backend, {get: (target, key) => key === 'events' ? events : Reflect.get(target, key)})};
+            const kanban = root.services.kanban;
+            const client = {...root, backend: new Proxy(root.backend, {get: (target, key) => key === 'events' ? events : Reflect.get(target, key)}),
+                services: kanban ? {...root.services, kanban: overlayAppBusKanban(kanban, bus)} : root.services};
             return {client, close: () => closing ??= (async () => {try {await Promise.all([view.close(), bus.close()]);} finally {transport.close();}})()};
         }
         catch (error) {await Promise.allSettled([view.close(), bus.close()]); transport.close(); throw error;}

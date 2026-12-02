@@ -4,11 +4,13 @@ import {promises as fs} from 'node:fs';
 import {randomUUID} from 'node:crypto';
 import {FSError} from '@nestos/vfs-core';
 import type {IFsOps, StatResult} from '@nestos/vfsdriver-local';
+import {NodeFsOps} from '@nestos/vfsdriver-local/node';
 import {within} from '../runtime/paths';
 
 /** Keep logical record keys unchanged while user documents live directly in the portable home. */
 export class UserFiles implements IFsOps {
     private readonly checks = new PathChecks();
+    private readonly nodeFiles = new NodeFsOps();
     constructor(private readonly state: string, private readonly home: string, private readonly strictPathChecks = true) {}
     private target(value: string): string {
         const prefix = path.join(this.state, 'home', 'admin');
@@ -22,6 +24,12 @@ export class UserFiles implements IFsOps {
         const target = this.target(value);
         if (this.strictPathChecks) await this.checks.check(this.home, target);
         return target;
+    }
+    async fileRevision(value: string): Promise<string | null> {
+        return this.nodeFiles.fileRevision(await this.resolve(value));
+    }
+    async readFileVersion(value: string, offset?: number, length?: number) {
+        return this.nodeFiles.readFileVersion(await this.resolve(value), offset, length);
     }
     async readFile(value: string): Promise<ArrayBuffer | null> {
         try {const data = await fs.readFile(await this.resolve(value)); return data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) as ArrayBuffer;}

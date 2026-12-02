@@ -7,8 +7,8 @@ import type {EditorOptions} from '@nestos/ui-common-adapter';
 const log = createModuleLogger('file-menu');
 /** Read file details only when requested; explicit reload never writes or replaces a dirty draft. */
 export function mountFileMenu(container: HTMLElement, editor: MDxEditor, options: EditorOptions, getPath: () => string | undefined): () => void {
-    const fs = options.files?.fs;
-    if (options.target?.kind !== 'file' || !fs) return () => {};
+    const {fileResource, files} = options;
+    if (options.target?.kind !== 'file' || !(fileResource || files)) return () => {};
     const lifetime = new AbortController(); let busy = false, generation = 0;
     container.dataset.mdxMenuKeepOpen = '';
     const info = document.createElement('details'), summary = document.createElement('summary');
@@ -27,7 +27,7 @@ export function mountFileMenu(container: HTMLElement, editor: MDxEditor, options
     const details = async () => {
         const path = getPath(), read = ++generation, operationId = randomUUID(), started = Date.now(); if (!path) return;
         try {
-            const node = await fs.driver.getNode(path);
+            const node = await (fileResource ? fileResource.stat(path, lifetime.signal) : files!.fs.driver.getNode(path));
             if (lifetime.signal.aborted || read !== generation || path !== getPath()) return;
             if (!node) throw Object.assign(new Error(t('editor.file.missing')), {code: 'ENOENT'});
             values.replaceChildren();

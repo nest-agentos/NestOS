@@ -2,11 +2,13 @@ import {createModuleLogger, randomUUID, t} from '@nestos/common';
 import type {ApplicationBackend} from '@nestos/app-contracts/services';
 
 const log = createModuleLogger('system-path');
-export async function resolveSystemPath(backend: Pick<ApplicationBackend, 'openSystemPath'>, projectId: string, input: string) {
+export async function resolveSystemPath(backend: Pick<ApplicationBackend, 'openSystemPath' | 'resolveProjectSystemPath'>, projectId: string, input: string) {
     const operationId = randomUUID(), started = performance.now();
     try {
         const {path, line} = parseSystemPath(input);
-        const opening = await backend.openSystemPath(projectId, path, operationId);
+        const opening = backend.resolveProjectSystemPath
+            ? {...await backend.resolveProjectSystemPath(projectId, path, operationId), workspace: undefined}
+            : await backend.openSystemPath(projectId, path, operationId);
         log.info('system.path.resolve', {operation:'system.path.resolve', operationId, stage:'resolve.open', result:'success', durationMs:performance.now()-started});
         return {...opening, line};
     } catch (error) {

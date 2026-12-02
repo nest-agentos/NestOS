@@ -16,6 +16,7 @@ import { decorateButton } from '../workbench/controls';
 import { showProjectDefaultSettings } from './project-default-settings';
 
 interface Actions {
+    recentSessions?(): Promise<void>;
     scopeChanged?(projectId?: string): void;
     refresh?(): Promise<void>;
     projectRenamed?(from: ProjectFolder, to: ProjectFolder): void;
@@ -123,6 +124,12 @@ export class ProjectNavigation {
         this.button(this.overflowSettings,t('project.settings'),() => this.configureSettings());
         this.overflowSettings.dataset.projectAction = 'settings';
         this.menuContent.append(this.overflowSettings, this.retry);
+        if (this.actions.recentSessions) {
+            const recent = document.createElement('button');
+            recent.dataset.projectAction = 'recent-sessions';
+            this.button(recent, t('workbench.monitor.recentProjects'), () => {this.menu.open = false; return this.actions.recentSessions!();});
+            this.menuContent.append(recent);
+        }
         this.button(this.remoteState, t('diagnostics.projectStatus'), async () => {if (this.project) await this.actions.projectStatus?.(this.project.project.id);});
         this.remoteState.className = 'project-remote-status'; this.remoteState.hidden = true;
         this.context.append(this.selector.element);

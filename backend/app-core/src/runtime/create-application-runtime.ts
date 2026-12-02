@@ -768,6 +768,7 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
 
         const runCatalog = new RunCatalog(sessionRepository, kernel.kernel);
         const events = await UserEventService.open(systemFS);
+        projects.setFileChangeSink(async fact => {await events.journal.append('project-file-browser:' + fact.operationId, fact);});
         superadmin = new SuperadminService({
             systemFS,
             projects,

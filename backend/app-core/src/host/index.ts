@@ -5,3 +5,4 @@ export {readStartup} from './startup-read';
 export type { ApplicationViewOptions } from './application-client';
 export { restrictApplicationFiles } from './application-access';
 export { openApplicationView } from './application-view';
+export { DocumentChatFileView } from '../document-chat/file';

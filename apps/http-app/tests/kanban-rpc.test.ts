@@ -6,7 +6,7 @@ import {RpcPeer, installViewProjections} from '@nestos/app-transport/application
 import {executionSessionReference} from '@nestos/app-contracts';
 import {kanbanReference} from '@nestos/kanban/contracts';
 
-it('publishes system notifications from user-bound Kanban commands over RPC', async () => {
+it('reads Kanban state over RPC after user-bound domain commands', async () => {
     const runtime = await createApplicationRuntime({backend: new MemoryBackend(), ownerKind: 'web', startupMode: 'interactive', digitalTwinAutoStart: false});
     const operationView = {revision: 'snapshot', operations: [{id: 'merge', label: 'Merge', state: 'waiting-confirmation', enabled: true, fields: [{id: 'file', label: 'File', choices: [{id: 'keep', label: 'Keep'}]}]}]};
     const operationPorts = {itemOperations: vi.fn(async () => operationView), runItemOperation: vi.fn(async () => operationView), bindItemOperation: vi.fn(async () => operationView)};
@@ -19,6 +19,7 @@ it('publishes system notifications from user-bound Kanban commands over RPC', as
     try {
         const boot = await server.bootstrap({services: view.services, backend: view.backend}); client.applyUpdates(boot.updates);
         const remote = client.decode(boot.value!), kanban = remote.services.kanban;
+        expect(kanban.execute).toBeUndefined();
         expect(await kanban.taskRecovery('rpc-board','card')).toMatchObject({itemId:'card',canRetry:true});
         expect(await kanban.recoverTask('rpc-board',{operationId:'retry',itemId:'card',action:'retry',expectedRevision:'r'})).toMatchObject({state:'pending'});
         expect(await kanban.startRecordConversation('rpc-board',{operationId:'discussion'})).toMatchObject({resourceId:'/native/original'});
@@ -36,10 +37,10 @@ it('publishes system notifications from user-bound Kanban commands over RPC', as
         expect(automation).toMatchObject({coordinator: {kind: 'service', id: 'kanban-planner'}, worker: {kind: 'service', id: 'kanban-worker'}});
         expect(Array.isArray(automation.targets)).toBe(true);
         const board = await kanban.create({id: 'board', title: 'Work', scope: {kind: 'system'}, members: [{...actor, responsibility: 'Work', roles: ['worker','coordinator','reviewer']}], policy: {requireEstimate: false, review: 'assignee'}, notifications: {rules: {'create-item': 'info'}}});
-        const parent = await kanban.execute(board.id, {operationId: 'create-parent', expectedRevision: board.revision, command: {
+        const parent = await runtime.kanban!.execute(board.id, {operationId: 'create-parent', expectedRevision: board.revision, command: {
             type: 'create-item', item: {id: 'parent', taskType: 'coordination', title: 'Coordinate', responsibility: 'Manage', acceptance: 'Verified'},
         }});
-        await kanban.execute(board.id, {operationId: 'create-card', expectedRevision: parent.revision, command: {type: 'create-item',
+        await runtime.kanban!.execute(board.id, {operationId: 'create-card', expectedRevision: parent.revision, command: {type: 'create-item',
             item: {id: 'card', taskType: 'execution', title: 'PRIVATE_CARD_TITLE', responsibility: 'PRIVATE_BODY', acceptance: 'Verified'},
             planning: {kind: 'task', parentId: 'parent', priority: 2, dependencies: [], references: []},
         }});
@@ -58,8 +59,8 @@ it('publishes system notifications from user-bound Kanban commands over RPC', as
         const notifications = await runtime.events.listNotifications();
         expect(notifications.items.some(({event}) => event.value.type === 'kanban.create-item' && event.value.operationId === 'create-card')).toBe(true);
         expect(JSON.stringify(notifications)).not.toContain('PRIVATE_');
-        await kanban.execute(board.id,{operationId:'archive-fixture-create',expectedRevision:(await kanban.read(board.id)).revision,command:{type:'append-record',record:{id:'archive-fixture',kind:'decision',title:'Closed proposal',content:'Scope',rationale:'Done',itemIds:[],sources:[]}}});
-        await kanban.execute(board.id,{operationId:'archive-fixture-reject',expectedRevision:(await kanban.read(board.id)).revision,command:{type:'review-record',recordId:'archive-fixture',accept:false}});
+        await runtime.kanban!.execute(board.id,{operationId:'archive-fixture-create',expectedRevision:(await kanban.read(board.id)).revision,command:{type:'append-record',record:{id:'archive-fixture',kind:'decision',title:'Closed proposal',content:'Scope',rationale:'Done',itemIds:[],sources:[]}}});
+        await runtime.kanban!.execute(board.id,{operationId:'archive-fixture-reject',expectedRevision:(await kanban.read(board.id)).revision,command:{type:'review-record',recordId:'archive-fixture',accept:false}});
         const archiveRevision=(await kanban.record(board.id,'archive-fixture')).revision;
         expect(await kanban.archiveRecords(board.id,{operationId:'archive-rpc',records:[{recordId:'archive-fixture',expectedRevision:archiveRevision}]})).toMatchObject({items:[{recordId:'archive-fixture',outcome:'archived'}]});
         expect((await kanban.records(board.id)).items.some((row:{id:string})=>row.id==='archive-fixture')).toBe(false);
@@ -69,7 +70,7 @@ it('publishes system notifications from user-bound Kanban commands over RPC', as
         const sessionId = await runtime.sessionRepository.createSession('Autocomplete planning session');
         const sessions = await kanban.suggest(board.id, {kind: 'session', search: 'Autocomplete planning'});
         expect(sessions.items[0]).toMatchObject({id: sessionId, label: 'Autocomplete planning session'});
-        await kanban.execute(board.id,{operationId:'bind-execution-session',expectedRevision:(await kanban.read(board.id)).revision,command:{type:'link-reference',itemId:'card',reference:executionSessionReference(sessionId,'binding-one')}});
+        await runtime.kanban!.execute(board.id,{operationId:'bind-execution-session',expectedRevision:(await kanban.read(board.id)).revision,command:{type:'link-reference',itemId:'card',reference:executionSessionReference(sessionId,'binding-one')}});
         const execution=await kanban.executionSession(board.id,'card');expect(execution.current.sessionId).toBe(sessionId);
         expect(execution.history).toEqual([{sessionId,bindingId:'binding-one',current:true}]);
         const related = await kanban.executionSession(board.id,'card',{includeRelated:true});
@@ -86,17 +87,17 @@ it('publishes system notifications from user-bound Kanban commands over RPC', as
         const binding = {operationId: 'bind-review', itemId: 'card', action: 'merge', expectedRevision: 'snapshot', target: {system: 'nestos-published-flow', id: 'merge-project', revision: '1'}};
         expect(await kanban.bindItemOperation(board.id, binding)).toEqual(operationView); expect(operationPorts.bindItemOperation).toHaveBeenCalledWith(board.id, binding);
         const current = await kanban.read(board.id);
-        await kanban.execute(board.id, {operationId: 'record-log', expectedRevision: current.revision, command: {type: 'append-record', record: {id: 'log', kind: 'log', title: 'Work evidence', content: 'PRIVATE_LOG_BODY', itemIds: ['card'], sources: []}}});
+        await runtime.kanban!.execute(board.id, {operationId: 'record-log', expectedRevision: current.revision, command: {type: 'append-record', record: {id: 'log', kind: 'log', title: 'Work evidence', content: 'PRIVATE_LOG_BODY', itemIds: ['card'], sources: []}}});
         expect((await kanban.records(board.id, {itemId: 'card'})).items).toEqual(expect.arrayContaining([expect.objectContaining({id: 'log', kind: 'log'})]));
         expect((await kanban.record(board.id, 'log')).content).toBe('PRIVATE_LOG_BODY');
         expect(JSON.stringify(await runtime.events.listNotifications())).not.toContain('PRIVATE_LOG_BODY');
         expect((await kanban.workflow(board.id)).ready).toEqual([]);
         const resources=await kanban.itemResources(board.id);expect(Array.isArray(resources.resources)).toBe(true);
-        await kanban.execute(board.id,{operationId:'publish-work',expectedRevision:(await kanban.read(board.id)).revision,command:{type:'publish-plan',plan:{schema:'kanban.plan/1',rootItemId:'parent',id:'work',revision:1,sealed:true,items:[{id:'action',title:'Action',responsibility:'Build',acceptance:'Verified',assignee:actor,dependsOn:[]}]}}});
+        await runtime.kanban!.execute(board.id,{operationId:'publish-work',expectedRevision:(await kanban.read(board.id)).revision,command:{type:'publish-plan',plan:{schema:'kanban.plan/1',rootItemId:'parent',id:'work',revision:1,sealed:true,items:[{id:'action',title:'Action',responsibility:'Build',acceptance:'Verified',assignee:actor,dependsOn:[]}]}}});
         expect((await kanban.workflow(board.id)).ready).toEqual(['action']);
-        await kanban.execute(board.id,{operationId:'dispatch-work',expectedRevision:(await kanban.read(board.id)).revision,command:{type:'prepare-dispatch',itemId:'action',dispatchId:'dispatch'}});
+        await runtime.kanban!.execute(board.id,{operationId:'dispatch-work',expectedRevision:(await kanban.read(board.id)).revision,command:{type:'prepare-dispatch',itemId:'action',dispatchId:'dispatch'}});
         const dispatch=(await kanban.workflow(board.id)).dispatches.dispatch;
-        await kanban.execute(board.id,{operationId:'observe-work',expectedRevision:(await kanban.read(board.id)).revision,command:{type:'observe-execution',dispatchId:dispatch.id,fence:dispatch.fence,outcome:'succeeded'}});
+        await runtime.kanban!.execute(board.id,{operationId:'observe-work',expectedRevision:(await kanban.read(board.id)).revision,command:{type:'observe-execution',dispatchId:dispatch.id,fence:dispatch.fence,outcome:'succeeded'}});
         expect((await kanban.workflow(board.id)).completedPlans).toEqual(['work']);
         await expect(kanban.create({id: 'wrong-store', title: 'Project', scope: {kind: 'project', projectId: 'other'}, members: [{...actor, responsibility: 'Work'}]})).rejects.toMatchObject({code: 'PROJECT_STORE_REQUIRED'});
         const disposable = await kanban.create({id: 'delete-fixture', title: 'Delete fixture', scope: {kind: 'system'}, members: [{...actor, responsibility: 'Manage', roles: ['coordinator', 'worker']}]});
@@ -121,7 +122,7 @@ it('keeps fix and linked reply mutations callable through the declared Kanban RP
     }finally{await client.close();await server.close();}
 });
 
-it('round-trips board settings through the declared RPC capability with revision and retry identity',async()=>{
+it('reads board settings over RPC and reflects domain writes with stable operation identity',async()=>{
     const runtime=await createApplicationRuntime({backend:new MemoryBackend(),ownerKind:'web',startupMode:'interactive',digitalTwinAutoStart:false});
     const boardSettings=vi.fn(async()=>({fields:[{name:'harness-execution',label:'Execution',choices:[{value:'',label:'Default'},{value:'codex',label:'Codex'}]}]}));
     Object.assign(runtime.kanban!,{boardSettings});const view=await openApplicationView(runtime),report=vi.fn();let server!:RpcPeer;
@@ -131,10 +132,10 @@ it('round-trips board settings through the declared RPC capability with revision
         const boot=await server.bootstrap({services:view.services,backend:view.backend});client.applyUpdates(boot.updates);const remote=client.decode(boot.value!).services.kanban;
         const actor=await remote.currentPrincipal();const board=await remote.create({id:'settings-rpc',title:'Settings',scope:{kind:'system'},members:[{...actor,responsibility:'Manage',roles:['coordinator','reviewer','worker']}]});
         expect((await remote.boardSettings(board.id)).fields[0].name).toBe('harness-execution');expect(boardSettings).toHaveBeenCalledWith(board.id);
-        const request={operationId:'settings-save',expectedRevision:board.revision,command:{type:'configure-board-settings',settings:{'harness-execution':'codex'}}};
-        await remote.execute(board.id,request);await remote.execute(board.id,request);
+        const request={operationId:'settings-save',expectedRevision:board.revision,command:{type:'configure-board-settings' as const,settings:{'harness-execution':'codex'}}};
+        await runtime.kanban!.execute(board.id,request);await runtime.kanban!.execute(board.id,request);
         expect((await remote.read(board.id)).settings).toEqual({'harness-execution':'codex'});
-        await expect(remote.execute(board.id,{...request,operationId:'stale-save'})).rejects.toMatchObject({code:'REVISION_CONFLICT'});expect(report).not.toHaveBeenCalled();
+        await expect(runtime.kanban!.execute(board.id,{...request,operationId:'stale-save'})).rejects.toMatchObject({code:'REVISION_CONFLICT'});expect(report).not.toHaveBeenCalled();
     }finally{await client.close();await server.close();await view.close();await runtime.dispose();}
 },15000);
 

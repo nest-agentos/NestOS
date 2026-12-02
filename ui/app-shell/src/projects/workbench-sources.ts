@@ -30,6 +30,14 @@ export class WorkbenchSources {
         if (!listeners) this.listeners.set(topic, listeners = new Set());
         listeners.add(listener); return () => {listeners.delete(listener);};
     }
+    observeSessionMonitor(changed: (sessionId?: string) => void): () => void {
+        const stops = [
+            this.on('repository', event => {if (event?.kind !== 'ui-state') changed(event?.sessionId);}),
+            this.on('kernel', event => changed(event.sessionId)),
+            this.on('global', event => changed(event.payload.sessionId)),
+        ];
+        return () => stops.forEach(stop => stop());
+    }
     private deliver(event: ApplicationViewEvent): void {
         if (this.closed) return;
         if (event.sequence > 0) {if (event.sequence <= this.cursor) return; this.cursor = event.sequence;}

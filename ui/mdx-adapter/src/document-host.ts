@@ -18,9 +18,12 @@ export async function renameDocument(fs: IFileSystem, path: string, requested: s
 }
 
 export function createDocumentHost(options: EditorOptions): EditorHost {
+    const {fileResource, files} = options;
     return {
         openDocument: options.hostContext?.openFile,
-        renameDocument: options.files ? (path, title) => renameDocument(options.files!.fs, path, title) : undefined,
+        renameDocument: fileResource
+            ? fileResource.rename && ((path, title) => fileResource.rename!(path, title))
+            : files && ((path, title) => renameDocument(files.fs, path, title)),
         notify: (message, level) => Toast[level](message),
     };
 }

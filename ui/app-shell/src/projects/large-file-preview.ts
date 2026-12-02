@@ -9,14 +9,19 @@ const BINARY_EXTENSION = /\.(pdf|zip|gz|tar|7z|rar|png|jpe?g|gif|webp|avif|ico|b
 /** A plain read-only fragment never enters an editor or acquires a save command. */
 export async function showLargeFilePreview(owner: FileSystemContextOwner, path: string,
     size: number | undefined, mount: HTMLElement, load: ViewLoad): Promise<() => void> {
+    return showBoundedFilePreview(path, size, mount, load, (length, signal) =>
+        owner.context.fs.driver.readContent(path, {encoding: 'binary', offset: 0, length, signal}));
+}
+
+export async function showBoundedFilePreview(path: string, size: number | undefined, mount: HTMLElement, load: ViewLoad,
+    read: (length: number, signal: AbortSignal) => Promise<ArrayBuffer>): Promise<() => void> {
     const panel = document.createElement('section'); panel.className = 'project-file-preview';
     const heading = document.createElement('h2'); heading.textContent = path.split('/').pop() ?? path;
     const notice = document.createElement('p'); notice.setAttribute('role', 'status');
     notice.textContent = t('project.largeFile', { size: size === undefined ? t('project.unknownSize') : `${(size / 1024 / 1024).toFixed(1)} MiB` });
     panel.append(heading, notice);
     if (!BINARY_EXTENSION.test(path)) {
-        const bytes = await load.read(() => owner.context.fs.driver.readContent(path, { encoding: 'binary',
-            offset: 0, length: PREVIEW_BYTES, signal: load.signal }));
+        const bytes = await load.read(() => read(PREVIEW_BYTES, load.signal));
         load.check();
         const content = previewText(bytes);
         if (content !== undefined) {

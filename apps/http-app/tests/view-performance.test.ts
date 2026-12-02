@@ -461,3 +461,25 @@ it('retires obsolete selector arguments without poisoning mutation receipts or r
     server.replaceLookups(service, 'connection', [['two']]); expect(await server.refresh()).toEqual([]);
     expect(service.connection).not.toHaveBeenCalled();
 });
+
+it('reads a multi-session monitor in one logical query', async () => {
+    const interests = [{sessionId: 'first'}, {sessionId: 'second'}];
+    const results = interests.map(({sessionId}) => ({sessionId, page: {title: sessionId, phase: 'idle', branch: 'main', output: []}}));
+    const backend = {workbenchView() {}, toolboxView() {}, taskDetails() {}, readSessionMonitor: vi.fn(async () => results)};
+    const {client, root, calls} = await pair({backend});
+    expect(await root.backend.readSessionMonitor(interests)).toEqual(results);
+    expect(backend.readSessionMonitor).toHaveBeenCalledExactlyOnceWith(interests);
+    expect(calls.map(call => call.method)).toEqual(['readSessionMonitor']);
+    expect(client.remoteQuery(calls[0])).toBe(true);
+});
+
+it('requests recent timelines for selected projects in one logical query', async () => {
+    const ids = ['first', 'second'];
+    const results = {sessions: [], failures: []};
+    const backend = {workbenchView() {}, toolboxView() {}, taskDetails() {}, readRecentProjectSessions: vi.fn(async () => results)};
+    const {client, root, calls} = await pair({backend});
+    expect(await root.backend.readRecentProjectSessions(ids)).toEqual(results);
+    expect(backend.readRecentProjectSessions).toHaveBeenCalledExactlyOnceWith(ids);
+    expect(calls.map(call => call.method)).toEqual(['readRecentProjectSessions']);
+    expect(client.remoteQuery(calls[0])).toBe(true);
+});

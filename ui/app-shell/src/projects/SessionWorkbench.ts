@@ -1,5 +1,5 @@
 import {ACTION_ICONS} from '@nestos/common';
-import {roomPath, roomRoute, type RoomRoute} from '@nestos/app-contracts';
+import {roomPath, roomRoute, sessionMonitorLimit, type RoomRoute} from '@nestos/app-contracts';
 import type {RoomSummary} from '@nestos/app-contracts/services';
 import type {RoomBackend, RoomPage} from '../rooms/page';
 import {roomDirectoryEntries} from '../rooms/sidebar';
@@ -72,7 +72,8 @@ import {remoteDraftCatalog} from './remote-draft-catalog';
 import type { SessionOpenView, WorkbenchChatControls, ProjectFolder, ProjectNavigationView, SessionDirectoryView, WorkbenchRefreshView } from '@nestos/app-contracts/services';
 import type { ConversationManifest } from '@nestos/llm-session/contracts';
 import { EditorLease } from '../browser/editor-lease';
-import { openProjectFileEditor, localizeRemoteWriteError } from './project-file-editor';
+import { openProjectFileEditor, localizeRemoteWriteError, type ProjectFileEditorOptions } from './project-file-editor';
+import { openProjectFileResourceEditor } from './project-file-resource-editor';
 import { fileContentFormat } from '../browser/file-format';
 import { ViewLoad, ViewLoadCancelled, LatestViewLoad } from '../lifecycle/view-load';
 import { SubscriptionScope } from '../lifecycle/subscription-scope';
@@ -133,7 +134,18 @@ export interface OpenResourceOptions extends WorkspaceOpenOptions {
     /** A listing hint; the source still validates that the target is a directory. */
     directory?: boolean;
     /** Owned only by the current path-opening attempt. */
-    systemPathOpening?: {value: Awaited<ReturnType<ProjectService['openSystemPath']>>; claimed: boolean};
+    systemPathOpening?: {value: Awaited<ReturnType<typeof resolveSystemPath>>; claimed: boolean};
+}
+
+function monitorSessionId(path: string): string | undefined {
+    try {
+        const target = resolveBrowserTarget(path);
+        if (target.kind === 'session') return target.sessionId;
+    } catch { /* Non-session directory rows have no monitor action. */ }
+}
+
+function canMonitorSessions(paths: string[]): boolean {
+    return paths.length >= 2 && paths.length <= sessionMonitorLimit && paths.every(path => !!monitorSessionId(path));
 }
 
 /** File column behavior for a resolved favorite target. */
@@ -254,6 +266,7 @@ export class SessionWorkbench implements WorkspaceController {
     private editorLease?: EditorLease;
     private previewCleanup?: () => void;
     private fileRenameCleanup?: () => void;
+    private readonly projectFileListeners = new Set<(event: ApplicationEventFact) => void>();
     private context?: FileSystemContextOwner;
     private assets?: FileSystemView;
     private browser?: Awaited<ReturnType<ApplicationBackend['workbenchView']>>['browser'];
@@ -568,7 +581,9 @@ export class SessionWorkbench implements WorkspaceController {
                 },
                 items: projectIconMenu(withAssistantShortcut((item, defaults) => {
                     if (isProjectDreamResource(item.id) || roomRoute(item.id)) return [];
-                    if (item.id === '/' && this.projects) return [{id: 'create-project', label: t('project.create'), onClick: () => this.createProject('/')}];
+                    if (item.id === '/' && this.projects) return [
+                        {id: 'create-project', label: t('project.create'), onClick: () => this.createProject('/')}, ...this.recentSessionMenu(),
+                    ];
                     if (isFlowPath(item.id)) return this.flows?.menu.items?.(item,
                         item.id === '/@flows' ? [] : defaults.filter(entry => 'id' in entry && entry.id === 'delete')) ?? [];
                     const target = resolveBrowserTarget(item.id);
@@ -617,7 +632,7 @@ export class SessionWorkbench implements WorkspaceController {
                         return [...(target.kind === 'project-files' && target.path === WORKSPACE_PATH ? twin : defaults.filter(entry => !('id' in entry) || !['create-in-folder-session', 'create-in-folder-folder'].includes(entry.id))), ...entries, {id: 'upload-file', label: t('project.uploadFile'), disabled: item.metadata.custom._readOnly === true || item.metadata.custom._disabled === true, onClick: () => this.uploadProjectFiles(item.id)}];
                     }
                     if (this.projects && item.metadata?.custom?.projectId)
-                        return this.projectEntryMenu(item, defaults);
+                        return [...this.projectEntryMenu(item, defaults), ...this.recentSessionMenu()];
                     if (target.kind === 'folder' && item.metadata.custom.navigationTransparent === true)
                         return defaults.filter(entry => !('id' in entry) || !['delete', 'rename'].includes(entry.id));
                     if (target.kind === 'task') {
@@ -943,6 +958,11 @@ export class SessionWorkbench implements WorkspaceController {
     }
     invalidateFromEvents(event?: ApplicationEventFact): void {
         if (this.closed) return;
+        if (event?.type === 'project.file.changed' && event.projectFile) {
+            for (const listener of this.projectFileListeners) listener(event);
+            if (event.projectFile.action !== 'updated') this.scheduleRefresh('events:project-file');
+            return;
+        }
         if (event?.type === 'room.changed') {
             const route = event.resourceId && roomRoute(event.resourceId);
             if (route && !route.roomId) this.invalidateRoomIndex(route.projectId);
@@ -992,7 +1012,8 @@ export class SessionWorkbench implements WorkspaceController {
             const target = resolveBrowserTarget(this.active);
             if (target.kind === 'task') await this.showTask(this.active);
             else if (target.kind === 'tasks' || target.kind === 'remote' && !target.nativeSessionId && !target.draft
-                || refreshNavigation && ['folder', 'favorites', 'project-conversations'].includes(target.kind))
+                || refreshNavigation && ['folder', 'favorites', 'project-conversations'].includes(target.kind)
+                    && !this.tabs.content.querySelector('.session-monitor'))
                 await this.showDirectory(this.active, undefined, prepared?.path === this.active ? prepared.view : undefined);
         }
     }
@@ -1768,6 +1789,7 @@ export class SessionWorkbench implements WorkspaceController {
         const favorites = this.projects ? directoryFavoriteAction(this.projects, this.repository, nodes) : undefined;
         const breadcrumbs = directoryBreadcrumbs(path, heading.textContent);
         const openDirectory = (id: string) => { void this.openResource(id, {directory: true, fromSidebar: true}).catch(error => this.report(error)); };
+        const monitorAction = this.directoryMonitorAction();
         const conversationList = target.kind === 'project-conversations' || !!project && path === folderBrowserPath(project.path);
         const list = createDirectoryList({ title: heading.textContent || t('project.workspace'), path,
             breadcrumbs, openDirectory,
@@ -1783,7 +1805,7 @@ export class SessionWorkbench implements WorkspaceController {
             select: ids => this.selectDirectoryItems(ids),
             selectedIds: () => this.sidebarUI?.getSnapshot().selectedIds ?? [],
             bulkActions: this.sidebarUI && (target.kind === 'project-files' || target.kind === 'files')
-                ? directoryBulkActions(this.sidebarUI, ids => this.selectDirectoryItems(ids)) : this.remoteDirectoryBulkActions(),
+                ? directoryBulkActions(this.sidebarUI, ids => this.selectDirectoryItems(ids)) : [...this.remoteDirectoryBulkActions(), ...(monitorAction ? [monitorAction] : [])],
             favorite: favorites, search,
             actions });
         list.dataset.compactPath = 'true';
@@ -2113,6 +2135,47 @@ export class SessionWorkbench implements WorkspaceController {
         button.onclick = () => { button.disabled = true; void action().catch(error => this.report(error)).finally(() => { button.disabled = false; }); };
         parent.append(button); return button;
     }
+    private recentSessionMenu() {
+        return this.backend.readRecentProjectSessions && this.backend.readSessionMonitor
+            ? [{id: 'recent-sessions', label: t('workbench.monitor.recentProjects'), onClick: () => this.showRecentSessions()}] : [];
+    }
+    private async showRecentSessions(): Promise<void> {
+        const [{showRecentSessionPicker}, projects] = await Promise.all([import('./recent-session-picker'), this.projects!.list()]);
+        if (!this.visible || this.closed) return;
+        showRecentSessionPicker({projects, signal: this.dialogs.signal,
+            read: ids => this.backend.readRecentProjectSessions!(ids),
+            transcript: requests => this.backend.readSessionMonitor!(requests),
+            observe: changed => this.observeMonitor(changed),
+            open: path => this.openResource(path, {newTab: true, fromSidebar: true}), report: error => this.report(error)});
+    }
+    private directoryMonitorAction(): NonNullable<import('../workbench/directory-list').DirectoryListOptions['bulkActions']>[number] | undefined {
+        const owner = this.tabs.current, read = this.backend.readSessionMonitor?.bind(this.backend);
+        if (!owner || !read) return;
+        let stop: (() => void) | undefined;
+        owner.subscriptions.push(() => stop?.());
+        return {id: 'monitor', label: t('workbench.monitor.title'), allows: canMonitorSessions, run: async paths => {
+            const {mountSessionMonitor} = await import('./session-monitor');
+            const list = owner.panel.querySelector<HTMLElement>('.workbench-directory');
+            if (this.tabs.current !== owner || this.closed || !list) return;
+            stop?.();
+            ++this.contentVersion;
+            const sessions = [...new Map(paths.map(path => {
+                const sessionId = monitorSessionId(path)!;
+                const title = this.sidebarUI?.getNode(path)?.metadata.title ?? t('workbench.monitor.session');
+                return [sessionId, {sessionId, path, title}];
+            })).values()];
+            stop = mountSessionMonitor(list, sessions, read,
+                path => this.openResource(path, {newTab: true, fromSidebar: true}),
+                () => this.visible && !this.closed && this.tabs.current === owner,
+                changed => this.observeMonitor(changed));
+        }};
+    }
+    private observeMonitor(changed: (sessionId?: string) => void): () => void {
+        if (this.sources) return this.sources.observeSessionMonitor(changed);
+        const repository = this.repository.subscribe(event => {if (event?.kind !== 'ui-state') changed(event?.sessionId);});
+        const kernel = this.kernel.onChanged(event => changed(event.sessionId));
+        return () => {repository(); kernel();};
+    }
     private remoteDirectoryBulkActions(): NonNullable<import('../workbench/directory-list').DirectoryListOptions['bulkActions']> {
         const resolveItems = async (ids: string[]) => {
             const nodes = await Promise.all(ids.map(id => this.navigationFiles!.driver.getNode(id)));
@@ -2232,6 +2295,7 @@ export class SessionWorkbench implements WorkspaceController {
             },
             contentChanged: () => {}, importItems: context => this.importSelection(context), exportItems: context => this.exportSelection(context),
             createProject: path => this.createProject(path), report: error => this.report(error),
+            recentSessions: this.backend.readRecentProjectSessions && this.backend.readSessionMonitor ? () => this.showRecentSessions() : undefined,
         });
         this.sidebarLayout.mountContext(this.projectNavigation.context);
     }
@@ -2346,32 +2410,30 @@ export class SessionWorkbench implements WorkspaceController {
     }
     private async openProjectFile(_path: string, target: { folder: string; path: string }, load: ViewLoad, opening?: OpenResourceOptions['systemPathOpening']): Promise<void> {
         if (!this.projects) throw new Error('Projects unavailable');
-        const project = await this.projectForOpen(target.folder); load.check();
+        const project = this.projectForOpen(target.folder);
+        const scope = async () => 'project:' + ((await project)?.project.id ?? target.folder);
+        const options = this.projectFileEditorOptions(target.folder, project, load);
         if (opening) {
             opening.claimed = true;
             if (this.pendingTarget?.options.systemPathOpening === opening) this.pendingTarget.options.systemPathOpening = undefined;
         }
-        const fileRoute = (path: string) => folderBrowserPath(target.folder) + '/@files' + projectRelativePath(path);
+        if (this.backend.projectFiles && !opening?.value.workspace) {
+            const route = (file: string) => folderBrowserPath(target.folder) + '/@files' + projectRelativePath(file);
+            const [opened, info] = await Promise.all([
+                openProjectFileResourceEditor(this.backend.projectFiles, target.path, load, {...options, route, recoveryScope: scope}),
+                project,
+            ]);
+            if (opened.data.kind === 'directory') {
+                await load.read(() => this.showDirectory(_path, {signal: load.signal})); return;
+            }
+            this.editor = opened.editor; this.previewCleanup = opened.previewCleanup;
+            this.describeProjectFile(target.path, opened.data.node);
+            this.trackProjectFileChanges(target.folder, target.path, info?.project.id ?? target.folder, changes =>
+                this.listenProjectFileEvents(target.folder, changes));
+            return;
+        }
         const opened = await openProjectFileEditor(this.projects, target, load, {
-            prepared: opening?.value.workspace,
-            fastRead: this.backend.readStatelessFile
-                ? (signal) => this.backend.readStatelessFile!(fileRoute(target.path), signal)
-                : undefined,
-            fastWrite: this.backend.writeStatelessFile
-                ? (path, text, revision) => this.backend.writeStatelessFile!(fileRoute(path), text, revision)
-                : undefined,
-            mountTitleBar: (container, parts) => this.tabs.mountTitleBar(container, parts, () => this.toggleSidebar()),
-            mountWindowList: container => this.tabs.mountWindowList(container),
-            factory: (mount, options) => this.fileFactory(mount, {...options, defaultPluginOptions: {...options.defaultPluginOptions,
-                'interaction:ai-chat': {association: {projectFolder: target.folder}}}}), recoveryScope: 'project:' + (project?.project.id ?? target.folder), mount: () => this.editorMount(target.folder),
-            showBinary: (mount, path, bytes) => this.showBinary(mount, path, bytes),
-            deferCleanup: cleanup => this.finishReads(cleanup),
-            changed: () => this.refresh(),
-            host: { chatFromFile: this.hostContext?.chatFromFile
-                ? reference => this.hostContext!.chatFromFile!(reference, { projectFolder: target.folder }) : undefined,
-                openFile: (file, anchor) => this.openLinkedFile(folderBrowserPath(target.folder) + '/@files' + projectRelativePath(file), anchor),
-                toggleSidebar: () => this.toggleSidebar(),
-                navigate: request => this.hostContext?.navigate(request) ?? Promise.resolve() },
+            ...options, prepared: opening?.value.workspace, recoveryScope: await scope(),
         });
         if (opened.node.type === 'directory') {
             const read = this.showDirectory(_path, {fs: opened.context.context.fs, node: opened.node, signal: load.signal})
@@ -2379,9 +2441,45 @@ export class SessionWorkbench implements WorkspaceController {
             await load.read(() => read); load.check(); return;
         }
         this.editor = opened.editor; this.context = opened.context; this.previewCleanup = opened.previewCleanup;
-        this.tabs.setIcon(this.tabs.current!.id, this.sidebarUI!.getResourceIcon(opened.node));
-        this.tabs.title(this.tabs.current!.id, target.path.split('/').pop() || target.path);
-        if (opened.editor) this.trackProjectFileRenames(opened.context.context.fs, target.folder, target.path, project?.project.id);
+        this.describeProjectFile(target.path, opened.node);
+        if (opened.editor) this.trackProjectFileChanges(target.folder, target.path, (await project)?.project.id, changes => {
+            const fs = opened.context.context.fs;
+            const move = (event: {payload: {nodes: readonly {oldPath: string; newPath: string}[]}}) => {
+                for (const node of event.payload.nodes) changes(node.oldPath, node.newPath);
+            };
+            const stops = [fs.on('node:renamed', move), fs.on('node:moved', move), fs.on('node:deleted', event => {
+                for (const path of event.payload.requestedPaths) changes(path);
+            })];
+            return () => stops.forEach(stop => stop());
+        });
+    }
+
+    private projectFileEditorOptions(folder: string, project: Promise<ProjectFolder | null | undefined>, load: ViewLoad): ProjectFileEditorOptions {
+        return {
+            mountTitleBar: (container, parts) => this.tabs.mountTitleBar(container, parts, () => this.toggleSidebar()),
+            mountWindowList: container => this.tabs.mountWindowList(container),
+            factory: (mount, options) => this.fileFactory(mount, {...options, defaultPluginOptions: {...options.defaultPluginOptions,
+                'interaction:ai-chat': {...options.defaultPluginOptions?.['interaction:ai-chat'] as object,
+                    association: {projectFolder: folder}}}}),
+            mount: async () => {
+                const selected = await project;
+                load.check();
+                return this.editorMount(folder, undefined, {project: selected ?? null});
+            },
+            showBinary: (mount, path, bytes) => this.showBinary(mount, path, bytes),
+            deferCleanup: cleanup => this.finishReads(cleanup),
+            changed: () => this.refresh(),
+            host: { chatFromFile: this.hostContext?.chatFromFile
+                ? reference => this.hostContext!.chatFromFile!(reference, {projectFolder: folder}) : undefined,
+                openFile: (file, anchor) => this.openLinkedFile(folderBrowserPath(folder) + '/@files' + projectRelativePath(file), anchor),
+                toggleSidebar: () => this.toggleSidebar(),
+                navigate: request => this.hostContext?.navigate(request) ?? Promise.resolve() },
+        };
+    }
+
+    private describeProjectFile(path: string, node: FSNode): void {
+        this.tabs.setIcon(this.tabs.current!.id, this.sidebarUI!.getResourceIcon(node));
+        this.tabs.title(this.tabs.current!.id, path.split('/').pop() || path);
     }
 
     private async openSystemPath(projectId: string, value: string): Promise<void> {
@@ -2404,7 +2502,7 @@ export class SessionWorkbench implements WorkspaceController {
         } finally {
             if (opening && !opening.claimed) {
                 if (this.pendingTarget?.options.systemPathOpening === opening) this.pendingTarget.options.systemPathOpening = undefined;
-                await opening.value.workspace.dispose();
+                await opening.value.workspace?.dispose();
             }
         }
     }
@@ -2452,11 +2550,29 @@ export class SessionWorkbench implements WorkspaceController {
         return fileWindowLabel(target.path, project?.project.id ?? (target.kind === 'files' ? target.sessionId : undefined));
     }
 
-    private trackProjectFileRenames(fs: IFileSystem, folder: string, path: string, projectId?: string): void {
+    private listenProjectFileEvents(folder: string, changed: (path: string, nextPath?: string) => void): () => void {
+        const listener = ({resourceId, projectFile}: ApplicationEventFact) => {
+            if (!resourceId || !projectFile || projectFile.action === 'updated') return;
+            const old = resolveBrowserTarget(resourceId);
+            if (old.kind !== 'project-files' || old.folder !== folder) return;
+            if (projectFile.action === 'deleted') {changed(old.path); return;}
+            if (!projectFile.nextPath) return;
+            const next = resolveBrowserTarget(projectFile.nextPath);
+            if (next.kind === 'project-files' && next.folder === folder) changed(old.path, next.path);
+        };
+        this.projectFileListeners.add(listener);
+        return () => this.projectFileListeners.delete(listener);
+    }
+
+    private trackProjectFileChanges(folder: string, path: string, projectId: string | undefined,
+        observe: (changed: (path: string, nextPath?: string) => void) => () => void): void {
         const editor = this.editor, tab = this.tabs.current!;
-        const remap = (event: { payload: { nodes: { oldPath: string; newPath: string }[] } }) => {
-            for (const { oldPath, newPath } of event.payload.nodes) {
-                if (path !== oldPath && !path.startsWith(oldPath + '/')) continue;
+        this.fileRenameCleanup = observe((oldPath, newPath) => {
+                if (path !== oldPath && !path.startsWith(oldPath + '/')) return;
+                if (newPath === undefined) {
+                    if (!editor?.isDirty()) void this.tabs.close(tab.id, false).catch(error => this.report(error));
+                    return;
+                }
                 path = newPath + path.slice(oldPath.length);
                 const filename = path.split('/').pop()!;
                 editor?.updateNodeId?.(path);
@@ -2468,13 +2584,7 @@ export class SessionWorkbench implements WorkspaceController {
                 if (tab.value) tab.value.active = next;
                 if (selected) { this.active = next; if (this.visible) this.onSelect(next, 'replace'); }
                 this.scheduleRefresh('file-rename');
-            }
-        };
-        const stops = [fs.on('node:renamed', remap), fs.on('node:moved', remap), fs.on('node:deleted', event => {
-            if (event.payload.requestedPaths.some(deleted => path === deleted || path.startsWith(deleted + '/')))
-                void this.tabs.close(tab.id, false).catch(error => this.report(error));
-        })];
-        this.fileRenameCleanup = () => stops.forEach(stop => stop());
+        });
     }
 
     private remoteAgentControls(folder?: string | null, initialProject?: SessionOpenView['project']): import('@nestos/llm-ui-adapter/contracts').RemoteAgentControls | undefined {

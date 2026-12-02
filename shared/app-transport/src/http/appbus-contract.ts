@@ -8,10 +8,14 @@ import type {
   ApplicationEvents,
   ApplicationServices,
   ClientDiagnostic,
+  DocumentChatFile,
+  DocumentChatFileChange,
+  ProjectFileAsset,
+  ProjectFileRead,
+  ProjectFileStat,
   StartupReadRequest,
   StartupReadResult,
 } from '@nestos/app-contracts/services';
-import type { ResourceChangePayload } from './resource-events';
 
 function passThrough<T>() {
   return createSchema<T>((input) => input as T);
@@ -37,7 +41,6 @@ function emptyOrObjectSchema<T = Record<string, never>>() {
 }
 
 export const APPBUS_API_PREFIX = '/api/v1';
-export const APPBUS_FILE_RESOURCE = `${APPBUS_API_PREFIX}/bus/files`;
 export const APPBUS_EVENT_RESOURCE = `${APPBUS_API_PREFIX}/bus/application-events`;
 export const APPBUS_NOTIFICATION_RESOURCE = `${APPBUS_API_PREFIX}/bus/notifications`;
 export const APPBUS_KANBAN_RESOURCE = `${APPBUS_API_PREFIX}/bus/kanban`;
@@ -49,9 +52,23 @@ type DecisionSnapshot = NonNullable<Kanban['decisionSnapshot']>;
 type Mail = Awaited<ReturnType<ApplicationBackend['mailView']>>;
 export const APPBUS_MAIL_RESOURCE = `${APPBUS_API_PREFIX}/bus/mail`;
 
+type ProjectFilePath = {path: string};
+type ProjectFileAssetPath = ProjectFilePath & {name: string};
+type ProjectFileBytes = {data: ArrayBuffer};
+
 export const NESTOS_APPBUS_CONTRACT = {
   protocolVersion: APPBUS_PROTOCOL_VERSION,
   queries: {
+    'projectDocumentChat.read': {
+      input: objectSchema<{path: string; anchorId: string; includeResponse?: boolean}>('projectDocumentChat.read'),
+      output: passThrough<Awaited<ReturnType<DocumentChatFile['get']>>>(),
+      safeToRetry: false,
+    },
+    'projectFiles.resolveSystemPath': {
+      input: objectSchema<{projectId: string; path: string; operationId: string}>('projectFiles.resolveSystemPath'),
+      output: passThrough<Awaited<ReturnType<NonNullable<ApplicationBackend['resolveProjectSystemPath']>>>>(),
+      safeToRetry: true,
+    },
     'pages.open': {
       input: objectSchema<{page: string; read: StartupReadRequest}>('pages.open'),
       output: passThrough<StartupReadResult>(),
@@ -97,54 +114,34 @@ export const NESTOS_APPBUS_CONTRACT = {
       output: passThrough<Awaited<ReturnType<DecisionSnapshot>>>(),
       safeToRetry: true,
     },
-    'files.read': {
-      input: objectSchema<{ path: string }>('files.read'),
-      output: passThrough<{
-        path: string;
-        content: string;
-        revision?: string;
-        size: number;
-        mtime?: number;
-      }>(),
+    'projectFiles.read': {
+      input: objectSchema<ProjectFilePath>('projectFiles.read'),
+      output: passThrough<ProjectFileRead>(),
       safeToRetry: true,
     },
-    'sidebar.read': {
-      input: objectSchema<{ path: string }>('sidebar.read'),
-      output: passThrough<{
-        path: string;
-        entries: Array<{
-          name: string;
-          path: string;
-          type: 'file' | 'directory';
-          size?: number;
-          mtime?: number;
-        }>;
-      }>(),
+    'projectFiles.stat': {
+      input: objectSchema<ProjectFilePath>('projectFiles.stat'),
+      output: passThrough<ProjectFileStat>(),
       safeToRetry: true,
     },
-    'workbench.open': {
-      input: objectSchema<{ path: string }>('workbench.open'),
-      output: passThrough<{
-        path: string;
-        parentPath: string;
-        sidebar: {
-          path: string;
-          entries: Array<{
-            name: string;
-            path: string;
-            type: 'file' | 'directory';
-            size?: number;
-            mtime?: number;
-          }>;
-        };
-        file?: {
-          path: string;
-          content: string;
-          revision?: string;
-          size: number;
-          mtime?: number;
-        };
-      }>(),
+    'projectFiles.readBytes': {
+      input: objectSchema<ProjectFilePath & {offset?: number; length?: number}>('projectFiles.readBytes'),
+      output: passThrough<ProjectFileBytes>(),
+      safeToRetry: true,
+    },
+    'projectFiles.readAsset': {
+      input: objectSchema<ProjectFileAssetPath>('projectFiles.readAsset'),
+      output: passThrough<ProjectFileBytes | null>(),
+      safeToRetry: true,
+    },
+    'projectFiles.listAssets': {
+      input: objectSchema<ProjectFilePath>('projectFiles.listAssets'),
+      output: passThrough<readonly ProjectFileAsset[]>(),
+      safeToRetry: true,
+    },
+    'projectFiles.readImage': {
+      input: objectSchema<ProjectFilePath & {reference: string}>('projectFiles.readImage'),
+      output: passThrough<ProjectFileBytes & {mimeType: string}>(),
       safeToRetry: true,
     },
     'rooms.list': {
@@ -219,6 +216,11 @@ export const NESTOS_APPBUS_CONTRACT = {
     },
   },
   commands: {
+    'projectDocumentChat.change': {
+      input: objectSchema<{path: string; change: DocumentChatFileChange}>('projectDocumentChat.change'),
+      output: passThrough<Awaited<ReturnType<DocumentChatFile['create']>> | null>(),
+      idempotency: 'L2_RECORD' as const,
+    },
     'mail.markRead': {
       input: objectSchema<Parameters<Mail['confirmThreadRead']>[0]>('mail.markRead'),
       output: passThrough<{ok: true}>(),
@@ -234,25 +236,34 @@ export const NESTOS_APPBUS_CONTRACT = {
       output: passThrough<Awaited<ReturnType<Kanban['execute']>>>(),
       idempotency: 'L2_RECORD' as const,
     },
-    'files.write': {
-      input: createSchema<{path: string; content: string; ifRevision?: string}>(input => {
-        const value = input as {path?: unknown; content?: unknown; ifRevision?: unknown} | null;
-        if (!value || typeof value !== 'object' || Array.isArray(value)
-          || typeof value.path !== 'string' || typeof value.content !== 'string'
-          || (value.ifRevision !== undefined && typeof value.ifRevision !== 'string')) throw new Error('Invalid file write');
-        return {path: value.path, content: value.content, ifRevision: value.ifRevision};
-      }),
+    'projectFiles.write': {
+      input: objectSchema<ProjectFilePath & {content: string; ifRevision?: string}>('projectFiles.write'),
       output: passThrough<{revision?: string}>(),
       idempotency: 'L2_RECORD' as const,
     },
-    'files.delete': {
-      input: objectSchema<{ path: string }>('files.delete'),
-      output: passThrough<{ ok: boolean; path: string }>(),
+    'projectFiles.rename': {
+      input: objectSchema<ProjectFilePath & {title: string}>('projectFiles.rename'),
+      output: passThrough<{path: string; title: string}>(),
       idempotency: 'L2_RECORD' as const,
     },
-    'files.rename': {
-      input: objectSchema<{ path: string; nextPath: string }>('files.rename'),
-      output: passThrough<{ ok: boolean; path: string; nextPath: string }>(),
+    'projectFiles.delete': {
+      input: objectSchema<ProjectFilePath>('projectFiles.delete'),
+      output: passThrough<{ok: true}>(),
+      idempotency: 'L2_RECORD' as const,
+    },
+    'projectFiles.writeAsset': {
+      input: objectSchema<ProjectFileAssetPath & {data: string}>('projectFiles.writeAsset'),
+      output: passThrough<{name: string}>(),
+      idempotency: 'L2_RECORD' as const,
+    },
+    'projectFiles.deleteAssets': {
+      input: objectSchema<ProjectFilePath & {names: readonly string[]}>('projectFiles.deleteAssets'),
+      output: passThrough<{ok: true}>(),
+      idempotency: 'L2_RECORD' as const,
+    },
+    'projectFiles.pruneUnusedAssets': {
+      input: objectSchema<ProjectFilePath>('projectFiles.pruneUnusedAssets'),
+      output: passThrough<{count: number}>(),
       idempotency: 'L2_RECORD' as const,
     },
     'rooms.change': {
@@ -290,10 +301,6 @@ export const NESTOS_APPBUS_CONTRACT = {
     },
   },
   topics: {
-    'resource.changed': {
-      payload: passThrough<ResourceChangePayload>(),
-      reliability: 'invalidation' as const,
-    },
     'application.changed': {
       payload: passThrough<Record<string, unknown>>(),
       reliability: 'invalidation' as const,

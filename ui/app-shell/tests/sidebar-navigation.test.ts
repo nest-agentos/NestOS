@@ -8,7 +8,7 @@ import {randomUUID} from '@nestos/common';
 import {SessionWorkbench} from '../src/projects/SessionWorkbench';
 import {observeNavigationVisibility} from '../src/navigation/navigation-visibility';
 import {FlowCommand, createFlowRevision} from '@nestos/llm-flow';
-import {sessionDirectoryStorage} from '@nestos/llm-session';
+import {RoundLog, sessionDirectoryStorage} from '@nestos/llm-session';
 import type {VFSUIShell} from '@nestos/vfs-ui';
 import type {WorkbenchSnapshot} from '../src/workbench/state';
 
@@ -126,6 +126,7 @@ it('projects a real Flow run activity without reloading the sidebar tree and ret
     expect(f.sidebar.textContent).toContain('New structural session');
 });
 
+
 it('shows a recently active room ahead of an older session in the project conversation list', async () => {
     const f = await setup('navigation'), project = await f.runtime.projects.create('Activity order fixture');
     const folder = await f.runtime.projects.sessionFolder(project);
@@ -143,4 +144,33 @@ it('shows a recently active room ahead of an older session in the project conver
     await vi.waitFor(() => expect(order()).toHaveLength(2));
     expect(order()[0]).toBe(roomPath(projectId, roomId));
     expect(order()[1]).toContain(encodeURIComponent(olderId));
+});
+
+it('monitors selected project sessions from the directory and returns to the same grid after opening a chat', async () => {
+    const f = await setup('navigation');
+    const project = await f.runtime.projects.create('Monitor fixture'), folder = await f.runtime.projects.sessionFolder(project);
+    const titles = Array.from({length: 24}, (_, index) => `Session ${String(index).padStart(2, '0')}`);
+    const ids = await Promise.all(titles.map(title => f.runtime.projects.sessions.create(title, folder)));
+    await Promise.all(ids.map((sessionId, index) => new RoundLog(f.runtime.sessionRepository, sessionId).append('main', {
+        id: 'first-answer', sessionId, historyParentIds: [], status: 'completed', origin: 'user',
+        executions: [], createdAt: 1, input: [], output: [{role: 'assistant', content: `Fixture answer ${index}`}],
+    })));
+    await Promise.all(ids.map(id => f.runtime.kernel.kernel.createSession({id, storage: sessionDirectoryStorage(id)})));
+    const directory = projectConversationsPath(project.path);
+    await f.workbench.openResource(directory);
+    const selection = () => Array.from(f.main.querySelectorAll<HTMLInputElement>('[data-selection-id]'));
+    await vi.waitFor(() => expect(selection()).toHaveLength(24));
+    f.main.querySelector<HTMLInputElement>('thead input[type="checkbox"]')!.click();
+    const start = performance.now();
+    f.main.querySelector<HTMLButtonElement>('[data-action="bulk-monitor"]')!.click();
+    const grid = () => f.main.querySelector('.session-monitor__grid');
+    await vi.waitFor(() => expect(grid()?.textContent ?? '').toContain('Fixture answer 1'), {timeout: 5_000});
+    expect(performance.now() - start).toBeLessThan(5_000);
+    expect(grid()?.querySelectorAll('.llm-output-view')).toHaveLength(24);
+    const original = grid();
+    original!.querySelector<HTMLButtonElement>('header button')!.click();
+    await vi.waitFor(() => expect(f.main.querySelector('.workbench-tabs__panel:not([hidden]) textarea')).not.toBeNull());
+    await f.workbench.openResource(directory);
+    expect(grid()).toBe(original);
+    expect(grid()?.closest('.workbench-tabs__panel')?.hasAttribute('hidden')).toBe(false);
 });

@@ -6,7 +6,7 @@ import { createMDxEditor as createEditor, defaultEditorFactory as createDefaultE
 import { t, createModuleLogger, randomUUID } from '@nestos/common';
 import { installNavigationButtonPresentation, editorFilePath, normalizeEditorOptions, type EditorOptions } from '@nestos/ui-common-adapter';
 import { createAdapterStore } from './srs-store';
-import { createAssetProvider } from './assets';
+import { createAssetProvider, createFileResourceAssetProvider } from './assets';
 import { createDocumentHost } from './document-host';
 import { AssetManagerPlugin } from './asset-manager.plugin';
 
@@ -79,10 +79,15 @@ export function adaptEditorOptions(options: MDxAdapterOptions): MDxEditorFactory
     };
     const defaults = pluginDefaults(options, path, () => path);
     const titlebar = defaults['core:titlebar']!;
-    const assets = createAssetProvider(options.files?.fs, () => path, options.assets);
+    const fileAssets = options.fileResource?.assets;
+    const assets = options.fileResource
+        ? createFileResourceAssetProvider(options.fileResource, () => path, options.signal)
+        : createAssetProvider(options.files?.fs, () => path, options.assets);
     const plugins = (options.plugins ?? []).filter(isPluginConfig);
     if (options.files && path && !options.readOnly && plugins.some(plugin => plugin === 'cloze:cloze' || Array.isArray(plugin) && plugin[0] === 'cloze:cloze')) plugins.push(new StudyTrackingPlugin(options.files.fs));
-    if (assets && titlebar.enableAssetManager !== false && !plugins.includes('-ui:asset-manager')) plugins.push(new AssetManagerPlugin(options.files?.fs, () => path, options.assets, defaults['ui:asset-manager']));
+    if ((options.fileResource ? fileAssets : assets) && titlebar.enableAssetManager !== false && !plugins.includes('-ui:asset-manager')) {
+        plugins.push(new AssetManagerPlugin(options.files?.fs, () => path, options.assets, defaults['ui:asset-manager'], fileAssets));
+    }
     const save = options.onSave ?? (path && options.hostContext?.saveContent ? (content: string) => options.hostContext!.saveContent!(path!, content) : undefined);
     return { htmlPolicy: options.htmlPolicy, scrollMode: options.scrollMode, signal: options.signal, documentPath: path, title: options.title, language: options.language,
         initialContent: options.initialContent, initialMode: options.initialMode, contentFormat: options.contentFormat, resolveContentFormat: options.resolveContentFormat,
@@ -102,7 +107,12 @@ export function adaptEditorOptions(options: MDxAdapterOptions): MDxEditorFactory
 async function construct(container: HTMLElement, options: MDxAdapterOptions, standard: boolean): Promise<AdaptedMDxEditor> {
     const config = adaptEditorOptions(options);
     const editor = await (standard ? createDefaultEditor : createEditor)(container, config) as AdaptedMDxEditor;
-    editor.updateNodeId = path => editor.updateDocumentPath(path);
+    const updatePath = editor.updateDocumentPath.bind(editor);
+    editor.updateNodeId = updatePath;
+    // Native title-bar renames go through the host's path listeners too.
+    editor.updateDocumentPath = path => {
+        if (path && path !== editor.config.documentPath) editor.updateNodeId(path);
+    };
     return editor;
 }
 export const createMDxEditor = (container: HTMLElement, options: MDxAdapterOptions = {}) => construct(container, options, false);

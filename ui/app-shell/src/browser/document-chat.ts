@@ -1,6 +1,6 @@
 import {bindSessionReferenceInput, sessionReferenceCandidates} from '@nestos/llm-ui-adapter/independent';
 import type {AiChatPluginOptions} from '@nestos/mdxeditor';
-import {sessionRoute, DOCUMENT_CHAT_META_KEY} from '@nestos/app-contracts';
+import {folderBrowserPath, projectRelativePath, sessionRoute, DOCUMENT_CHAT_META_KEY} from '@nestos/app-contracts';
 import {createModuleLogger, randomUUID, t, type NavigationRequest} from '@nestos/common';
 import {SessionCommand, type RootCallTarget, type RootTargetCatalog, type SubmissionRequest, type SubmissionReceipt} from '@nestos/llm-session/contracts';
 import type {AiChatHost, AiChatSubmitRequest, ContentSelection} from '@nestos/mdxeditor';
@@ -23,7 +23,7 @@ export function createDocumentChatFactory(factory: EditorFactory, services: Appl
         const isSession = target?.kind === 'session';
         if (!prepare || !target || !isSession && (target.kind !== 'file' || options.contentFormat === 'text' || !/\.(md|mdx|markdown)$/i.test(target.path))) return factory(container, options);
         let documentPath = target.kind === 'file' ? target.path : `session:${target.kind === 'session' ? target.sessionId : ''}`, editor: IEditor | undefined;
-        const supplied = options.defaultPluginOptions?.['interaction:ai-chat'] as {association?: Association; host?: AiChatHost} | undefined;
+        const supplied = options.defaultPluginOptions?.['interaction:ai-chat'] as {association?: Association; host?: AiChatHost; storedAnchors?: boolean} | undefined;
         if (supplied?.host) return factory(container, options);
         const association = supplied?.association ?? ('sessionId' in target && target.sessionId ? {sessionId: target.sessionId} : undefined);
         const scope = () => documentReferenceScope(services, association, isSession ? target.sessionId : undefined);
@@ -35,14 +35,19 @@ export function createDocumentChatFactory(factory: EditorFactory, services: Appl
             .finally(() => {reading = undefined;});
         const defaultTarget = async (branch?: string) => preferredTarget(await catalog(), services, target.kind === 'session' ? target.sessionId : association?.sessionId, branch);
         let links: Promise<DocumentChatFile> | undefined;
-        const fileLinks = () => links ??= backend.documentChatFile({files: options.files!.fs, path: documentPath, projectFolder: association?.projectFolder});
+        const folder = association?.projectFolder;
+        const projectDocument = options.fileResource && folder && backend.projectDocumentChat;
+        const anchorsEnabled = target.kind === 'file' && (options.files || projectDocument);
+        const fileLinks = () => links ??= projectDocument
+            ? Promise.resolve(projectDocument(folderBrowserPath(folder) + '/@files' + projectRelativePath(documentPath)))
+            : backend.documentChatFile({files: options.files!.fs, path: documentPath, projectFolder: folder});
         const host: AiChatHost = {
             listTargets: async ({signal}) => {
                 const choices = await catalog(); signal.throwIfAborted();
                 return choices.entries.map(choice => ({kind: choice.target.kind, id: JSON.stringify(choice.target), label: choice.name}));
             },
             getDefaultTarget: async ({source, signal}) => {
-                const linked = source.anchorId && target.kind === 'file' && options.files ? (await (await fileLinks()).get(source.anchorId)).link : undefined;
+                const linked = source.anchorId && anchorsEnabled ? (await (await fileLinks()).get(source.anchorId)).link : undefined;
                 const frozenTarget = linked?.pending?.expectedTarget;
                 if (frozenTarget) {
                     const choice = (await catalog()).entries.find(entry => entry.target.kind === frozenTarget.kind && entry.target.id === frozenTarget.id && entry.target.digest === frozenTarget.digest);
@@ -63,7 +68,7 @@ export function createDocumentChatFactory(factory: EditorFactory, services: Appl
                     if (operation && operation.documentPath !== input.source.documentPath) throw failure('DOCUMENT_CHANGED', 'Submission belongs to another document');
                     if (!operation) {
                         let linked: DocumentChatLink | undefined;
-                        if (input.source.anchorId && target.kind === 'file' && options.files) {
+                        if (input.source.anchorId && anchorsEnabled) {
                             const port = await fileLinks();
                             const observed = await port.get(input.source.anchorId);
                             if (!observed.link) await port.create(input.source.anchorId, '', input.source.defaultPrompt);
@@ -102,7 +107,7 @@ export function createDocumentChatFactory(factory: EditorFactory, services: Appl
                 } catch (error) {trace(input.operationId, stage, started, error); throw error;}
             },
         };
-        if (target.kind === 'file' && options.files) {
+        if (anchorsEnabled) {
             host.createAnchor = async ({source, selection, signal}) => {
                 signal.throwIfAborted(); await (await fileLinks()).create(source.anchorId, selection, source.defaultPrompt);
             };
@@ -136,15 +141,17 @@ export function createDocumentChatFactory(factory: EditorFactory, services: Appl
             documentPath = path; const previous = links; links = undefined;
             void previous?.then(port => port.dispose()).catch(() => {}); rename(path);
         };
-        if (target.kind === 'file' && options.files) {
+        if (anchorsEnabled) {
             const destroy = editor.destroy.bind(editor);
             let synchronizing: Promise<void> = Promise.resolve();
+            let hadAnchors = supplied?.storedAnchors || options.initialContent?.includes('::@');
             const reconcile = async (markdown: string) => {
-                const stored = (await options.files!.fs.driver.getNode(documentPath))?.metadata[DOCUMENT_CHAT_META_KEY];
-                if (!links && !stored && !markdown.includes('::@')) return;
+                const stored = options.files && (await options.files.fs.driver.getNode(documentPath))?.metadata[DOCUMENT_CHAT_META_KEY];
+                if (!links && !stored && !hadAnchors && !markdown.includes('::@')) return;
                 const {aiChatAnchorIds} = await import('@nestos/mdxeditor');
                 const ids = aiChatAnchorIds(markdown);
-                if (links || ids.length || stored) await (await fileLinks()).reconcile(ids);
+                if (links || ids.length || stored || hadAnchors) await (await fileLinks()).reconcile(ids);
+                hadAnchors = ids.length > 0;
             };
             const stop = editor.on('saved', () => {
                 const markdown = editor!.getText();
@@ -249,8 +256,12 @@ function requestOf(input: AiChatSubmitRequest, operation: Pending, choice: RootC
         submission: {id, source: {kind: 'conversation', ownerId: operation.sessionId, id}}};
 }
 async function attachments(input: AiChatSubmitRequest, options: Parameters<EditorFactory>[1]): Promise<File[]> {
-    const {createAssetProvider} = await import('@nestos/mdx-adapter');
-    const provider = createAssetProvider(options.files?.fs, () => input.source.documentPath, options.assets), files: File[] = [];
+    const {createAssetProvider, createFileResourceAssetProvider} = await import('@nestos/mdx-adapter');
+    const path = () => input.source.documentPath;
+    const provider = options.fileResource
+        ? createFileResourceAssetProvider(options.fileResource, path, input.signal)
+        : createAssetProvider(options.files?.fs, path, options.assets);
+    const files: File[] = [];
     for (const item of input.attachments) {
         input.signal.throwIfAborted();
         if (item.kind === 'file') files.push(item.file);

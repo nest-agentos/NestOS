@@ -5,6 +5,7 @@ export type * from './ports/tool-connections';
 export type * from './ports/configuration';
 export type * from './ports/projects';
 export type * from './ports/files';
+export type * from './ports/project-files';
 export type * from './ports/session';
 export type * from './ports/sync';
 export type * from './ports/local';
@@ -42,3 +43,4 @@ export type * from './ports/startup-read';
 
 export type * from './ports/game-archive';
 export type {RoomArtifact, RoomChange, RoomConclusionPolicy, RoomMember, RoomMemberRole, RoomMemberTier, RoomMessage, RoomMention, RoomReferencePreview, RoomReason, RoomScope, RoomSettings, RoomSpeakingMode, RoomSummary, RoomTarget, RoomTargetModel, RoomView} from './ports/rooms';
+export type * from './session/monitor';

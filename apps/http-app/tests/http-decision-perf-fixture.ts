@@ -1,20 +1,20 @@
 import {mkdir,writeFile,access} from 'node:fs/promises';
 import path from 'node:path';
 import {openLocalFSBackend} from '@nestos/vfsdriver-local';
-import {createApplicationApi,createCertificates} from '@nestos/node-host/http';
+import {createCertificates} from '@nestos/node-host/http';
 import {NodeSqliteSidecarDb} from '@nestos/node-host/storage';
-import {HttpViewClient} from '@nestos/app-transport/http';
-import {authenticatedFetch,secureServers,close} from './tls-fixture';
+import {RuntimeApi} from '../../node-host/src/http/runtime-api';
+import {createNodeRuntime} from '../../node-host/src/runtime/application';
+import {secureServers,close} from './tls-fixture';
 
 const [directory,ui]=process.argv.slice(2),certs=path.join(directory,'certs'),data=path.join(directory,'data');
 await mkdir(directory,{recursive:true});
 await createCertificates(certs,['127.0.0.1']);
 const backend=await openLocalFSBackend({rootDir:data,sidecarDir:path.join(directory,'meta'),createDb:NodeSqliteSidecarDb.open});
-const api=await createApplicationApi(backend,data,{write:()=>{},close:async()=>{}});
-const server=await secureServers(backend,data,ui,certs,api),auth=await authenticatedFetch(certs);
-const peer=new HttpViewClient('fixture-seed',server.origin+'/api/application',auth.fetcher);
-const root=await peer.start(),kanban=root.services.kanban!,actor=await kanban.currentPrincipal();
-await Promise.all([root.services.projects.create('Project A'),root.services.projects.create('Project B')]);
+const audit={write:()=>{},close:async()=>{}};
+const runtime=await createNodeRuntime(backend,data,{startupMode:'server',ownerKind:'httpd'},undefined,true,audit);
+const kanban=runtime.kanban!,actor=await kanban.currentPrincipal();
+await Promise.all([runtime.projects.create('Project A'),runtime.projects.create('Project B')]);
 const board=await kanban.create({id:'perf-board',title:'Performance board',scope:{kind:'system'},members:[{...actor,responsibility:'Review',roles:['coordinator','reviewer']}],policy:{requireEstimate:false,review:'assignee'}});
 let revision=board.revision;
 for(let i=0;i<100;i++){
@@ -23,7 +23,8 @@ for(let i=0;i<100;i++){
  await kanban.execute(board.id,{operationId:'confirm-'+i,expectedRevision:revision,command:{type:'review-record',recordId:'decision-'+i,accept:true}});
  revision=(await kanban.read(board.id)).revision;
 }
-await peer.close();auth.close();
+const api=new RuntimeApi(Promise.resolve(runtime),audit);
+const server=await secureServers(backend,data,ui,certs,api);
 await writeFile(path.join(directory,'ready.json'),JSON.stringify({origin:server.origin,certs,decisions:100,projects:2}));
 let stopping=false;
 async function stop(){if(stopping)return;stopping=true;await api.close();await close(server.server);await backend.close();process.exit(0);}

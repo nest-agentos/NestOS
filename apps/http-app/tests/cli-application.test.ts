@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { startHost, createCertificates, loadCertificates } from '@nestos/node-host/http';
@@ -35,6 +35,28 @@ it('reads and updates identical persisted application models over direct API and
     expect(await remote.client.services.projects.sessions.get(id)).toMatchObject({id, title: 'Shared session'});
     await remote.client.services.projects.sessions.rename(id, 'Renamed over HTTP');
     expect((await remote.client.services.sessionRepository.getManifest(id)).title).toBe('Renamed over HTTP');
+});
+it('executes a frozen remote Kanban command through AppBus with one durable result', async () => {
+    const {local, start} = await setup(), direct = await openCliApplication(local);
+    const kanban = direct.client.services.kanban!;
+    const board = await kanban.create({id: 'cli-bus', title: 'CLI board', scope: {kind: 'system'},
+        members: [{...await kanban.currentPrincipal(), responsibility: 'Manage', roles: ['worker', 'coordinator', 'reviewer']}]});
+    await direct.close();
+    const options = await start(), paths: string[] = [];
+    const remote = await openCliApplication(options, input => {paths.push(new URL(String(input)).pathname);});
+    cleanup.push(() => remote.close());
+    const file = path.join(local.profile, 'kanban-operation.json');
+    await writeFile(file, JSON.stringify({operationId: 'cli-frozen-write', expectedRevision: board.revision,
+        command: {type: 'create-item', item: {id: 'cli-task', title: 'CLI task', responsibility: 'Work', acceptance: 'Verified'}}}));
+    paths.length = 0;
+    const submit = () => executeApplicationCommand(remote.client, 'kanban', ['execute', board.id], {...options, file});
+    const first = await submit();
+    expect(first).toMatchObject({revision: board.revision + 1});
+    expect(await submit()).toEqual(first);
+    expect(paths).toEqual(Array(2).fill('/api/v1/bus/kanban/operations'));
+    const current = await remote.client.services.kanban!.read(board.id);
+    expect(current.revision).toBe(board.revision + 1);
+    expect(current.items.map(item => item.id)).toEqual(['cli-task']);
 });
 it('prepares and activates the current Session through CLI over HTTPS and observes aggregate configuration changes', async () => {
     const {local, start} = await setup(), direct = await openCliApplication(local);

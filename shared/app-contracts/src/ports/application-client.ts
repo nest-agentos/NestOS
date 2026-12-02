@@ -1,3 +1,4 @@
+import type {RecentProjectSessions, SessionMonitorInterest, SessionMonitorResult} from '../session/monitor';
 import type { IFileSystem, OperationOptions } from '@nestos/vfs-core';
 import type { ConfigurationImportPort, IConnectionService, IAgentManagementService } from '@nestos/kernel-adapters/contracts';
 import type { ISessionRepository, SessionManagementPort, ICommandBus } from '@nestos/llm-session/contracts';
@@ -5,7 +6,7 @@ import type { KernelViewPort } from '@nestos/durable-kernel/contracts';
 import type { IToolService } from '@nestos/tools/contracts';
 import type { HarnessSession, HarnessConversationSnapshot } from '@nestos/cells-driver/harness';
 import type { SessionFilesPort, DirectoryMountPort, FileSystemsPort } from './files';
-import type { ProjectService, ProjectSessions, NativeSessionCommand, ResolvedProjectFavorite } from './projects';
+import type { ProjectFolder, ProjectService, ProjectSessions, NativeSessionCommand, ResolvedProjectFavorite } from './projects';
 import type { ProjectDraftOpening } from './conversation-workbench';
 import type { SessionExport, WorkbenchView, SessionOpenView, WorkbenchArchiveExporter, WorkbenchArchiveImporter, NestosInitialFiles } from './session';
 import type { SettingsPort, SettingsWorkspaceSource } from '../settings';
@@ -48,9 +49,9 @@ export interface ToolboxView {
 }
 /** Boundary operations are asynchronous; synchronous selectors belong to loaded snapshots. */
 export interface ApplicationBackend {
-    readStatelessFile?(path: string, signal?: AbortSignal): Promise<{path: string; content: string; revision?: string; size: number; mtime?: number}>;
-    /** Returns undefined if the content requires the large-file transfer. */
-    writeStatelessFile?(path: string, content: string, ifRevision?: string): Promise<{revision?: string} | undefined>;
+    projectFiles?: import('./project-files').ProjectFileAccess;
+    projectDocumentChat?(path: string): import('./document-chat').DocumentChatFile;
+    resolveProjectSystemPath?(projectId: string, path: string, operationId: string): Promise<{project: ProjectFolder; path: string}>;
     remoteTerminals?: import('./server-terminal').RemoteTerminals;
     serverTerminals?: import('./server-terminal').ServerTerminals;
     events?: import('./events').ApplicationEvents;
@@ -59,6 +60,8 @@ export interface ApplicationBackend {
     projectDiagnosticAccess?: import('./service-control').ProjectDiagnosticAccess;
     flowInstallations?: import('./flow-installation').FlowInstallations;
     reportClientDiagnostic?(diagnostic: ClientDiagnostic): Promise<void>;
+    readRecentProjectSessions?(projectIds: string[]): Promise<RecentProjectSessions>;
+    readSessionMonitor?(interests: SessionMonitorInterest[]): Promise<SessionMonitorResult[]>;
     sessionResponse(sessionId: string, query?: SessionResponseQuery): Promise<SessionResponse | undefined>;
     studyPromptPresets(): Promise<Array<{id: string; name: string; content: string}>>;
     listTextModels(options?: {configuredConnectionsOnly?: true}): Promise<Array<{id: string; name: string; model?: string; models: Array<{id: string; name: string}>; available: boolean; reason?: string; default: boolean; thinkingOffAvailable?: boolean}>>;

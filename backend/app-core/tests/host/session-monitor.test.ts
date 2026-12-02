@@ -1,0 +1,75 @@
+import {expect, it, vi} from 'vitest';
+import {MemoryBackend} from '@nestos/vfs-core';
+import {RoundLog} from '@nestos/llm-session';
+import {createApplicationRuntime} from '../../src/runtime/create-application-runtime';
+import {bindLocalApplicationServices} from '../../src/host/application-services';
+import {createApplicationClient} from '../../src/host/application-client';
+
+it('reads multiple paginated transcripts without binding a session or preparing execution', async () => {
+    const runtime = await createApplicationRuntime({backend: new MemoryBackend(), ownerKind: 'cli', digitalTwinAutoStart: false});
+    const services = bindLocalApplicationServices(runtime);
+    const prepare = vi.fn(), acquire = vi.fn();
+    const client = createApplicationClient({...services, prepareSession: prepare, acquireConversation: acquire});
+    try {
+        const ids = await Promise.all(['First', 'Second'].map(title => runtime.projects.sessions.create(title, null)));
+        const log = new RoundLog(runtime.sessionRepository, ids[0]);
+        for (let n = 1; n <= 13; n++) {
+            await log.append('main', {id: `round-${n}`, sessionId: ids[0], historyParentIds: n > 1 ? [`round-${n - 1}`] : [],
+                status: 'completed', origin: 'user', executions: [], createdAt: n,
+                input: [{role: 'user', content: 'private prompt'}], output: [{role: 'assistant', content: `answer ${n}`}],
+                ...(n === 12 ? {exposure: 'internal'} : {})});
+        }
+        const before = runtime.sessionManager.getSnapshot().sessionId;
+        const results = await client.backend.readSessionMonitor!([...ids, 'missing'].map(sessionId => ({sessionId})));
+        const first = results[0];
+        expect(first).toMatchObject({sessionId: ids[0], page: {before: 'round-1', branch: 'main'}});
+        expect(results[1]).toMatchObject({sessionId: ids[1], page: {title: 'Second', output: []}});
+        expect(results[2]).toMatchObject({sessionId: 'missing', code: 'ENOENT'});
+        expect(JSON.stringify(results)).not.toMatch(/private prompt|answer 12"/);
+        await expect(client.backend.readSessionMonitor!([{sessionId: ids[0], branch: 'main', before: 'round-1'}]))
+            .resolves.toMatchObject([{page: {output: [{id: 'round-1', text: 'answer 1'}]}}]);
+        expect(runtime.sessionManager.getSnapshot().sessionId).toBe(before);
+        expect(prepare).not.toHaveBeenCalled();
+        expect(acquire).not.toHaveBeenCalled();
+    } finally {await client.close(); await runtime.dispose();}
+});
+
+it('projects recent assistant deltas for the active round and discards retried output', async () => {
+    const runtime = await createApplicationRuntime({backend: new MemoryBackend(), ownerKind: 'cli', digitalTwinAutoStart: false});
+    const client = createApplicationClient(bindLocalApplicationServices(runtime));
+    try {
+        const sessionId = await runtime.projects.sessions.create('Streaming', null);
+        const log = new RoundLog(runtime.sessionRepository, sessionId);
+        await log.append('main', {id: 'active', sessionId, historyParentIds: [], status: 'running', origin: 'user',
+            executions: [{taskId: 'task', role: 'primary'}], createdAt: 1, input: [], output: []});
+        const events = vi.spyOn(runtime.kernel.kernel, 'taskEventPage')
+            .mockResolvedValueOnce({throughIndex: 800, items: []})
+            .mockResolvedValueOnce({throughIndex: 800, items: [
+                {type: 'agent.event', payload: {type: 'stream:content', delta: 'stale'}},
+                {type: 'effect.retry.scheduled', payload: {effectId: 'llm-retry'}},
+                {type: 'agent.event', payload: {type: 'stream:thinking', delta: 'private reasoning'}},
+                {type: 'agent.event', payload: {type: 'stream:content', delta: 'new response'}},
+            ]} as unknown as Awaited<ReturnType<typeof runtime.kernel.kernel.taskEventPage>>);
+        await expect(client.backend.readSessionMonitor!([{sessionId}]))
+            .resolves.toMatchObject([{page: {output: [{id: 'active', text: '…new response'}]}}]);
+        expect(events).toHaveBeenLastCalledWith(sessionId, 'task', {afterIndex: 672, throughIndex: 800, limit: 128});
+    } finally {await client.close(); await runtime.dispose();}
+});
+
+it('previews a native session through its registered project without attaching to it', async () => {
+    const digest = vi.fn(async () => ({session: {title: 'Native', activeTurnId: 'turn'}, nextCursor: 'older', messages: [
+        {id: 'question', role: 'user', text: 'private prompt'}, {id: 'answer', role: 'assistant', text: 'Visible output'},
+    ]}));
+    const close = vi.fn(async () => {});
+    const projectHarness = vi.fn(async () => ({digest, close}));
+    const services = {projects: {forFolder: async () => ({path: '/P', project: {id: 'p'}}), remoteMounts: {projectHarness}}};
+    const {readSessionMonitor} = await import('../../src/host/session-monitor');
+    const {remoteSessionPath} = await import('@nestos/app-contracts');
+    const sessionId = remoteSessionPath('/P', 'profile', 'native-id');
+    await expect(readSessionMonitor(services as unknown as Parameters<typeof readSessionMonitor>[0], [{sessionId}])).resolves.toEqual([{
+        sessionId, page: {title: 'Native', branch: 'native', phase: 'running', before: 'older', output: [{id: 'answer', text: 'Visible output'}]},
+    }]);
+    expect(projectHarness).toHaveBeenCalledExactlyOnceWith('p', {requireRegistered: true, timeoutMs: 8000});
+    expect(digest).toHaveBeenCalledExactlyOnceWith('profile', 'native-id', {cursor: undefined, timeoutMs: 8000});
+    expect(close).toHaveBeenCalledOnce();
+});

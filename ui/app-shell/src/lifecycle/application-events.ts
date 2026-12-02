@@ -102,7 +102,7 @@ export class ShellApplicationEvents {
 /** Route hints to the workspace that owns the corresponding snapshots. */
 export function workspaceConsumesEvent(kind: string | undefined, event: ApplicationEventFact): boolean {
     if (event.type === 'runtime.reset' || event.type === 'source.reset') return true;
-    if (kind === 'chat') return /^(?:session\.|task\.|repository\.|room\.|node:)/.test(event.type);
+    if (kind === 'chat') return /^(?:session\.|task\.|repository\.|room\.|project\.file\.|node:)/.test(event.type);
     if (kind === 'kanban') return event.type.startsWith('kanban.');
     if (kind === 'mail' && event.type === 'mail.read.changed') return true;
     if (kind === 'twin') return event.type === 'scanner.changed';

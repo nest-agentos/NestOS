@@ -20,6 +20,7 @@ export {
     type CollapseExpandResult
 } from './interfaces/IEditor';
 export { type EditorFactory } from './interfaces/IEditorFactory';
+export type {EditorFileAsset, EditorFileAssets, EditorFileResource} from './interfaces/EditorFileResource';
 
 // ── UI components ──
 export * from './components/BaseSettingsEditor';

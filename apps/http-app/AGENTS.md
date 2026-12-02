@@ -6,7 +6,7 @@ HTTP 应用薄入口；Node 能力统一位于 apps/node-host，传输统一位�
 - `src/server/` 仅委托 node-host/http；node-host 装配 LocalFS、Node SQLite、静态 UI 与应用 Runtime（默认一个；--users-dir 时每用户一个）；浏览器不能再装配另一套执行 Runtime。
 - `src/client/` 不导入 Node、LocalFS、Tauri。Web UI 经 nestos-web 的公开入口导入。
 - 对外 API 暴露应用查询、命令、确认和事件，不提供 SQL、任意宿主路径、原始托管状态写入或 Tauri invoke；没有原始 VFS 存储 HTTP 协议。
-- app-transport/application 绑定应用能力描述与共享 selector；app-transport/rpc 通过注入获得描述，不导入业务模块。协议 v19 拒绝旧客户端。首屏页面读取复用工作台 AppBus 和只读重试预算；看板任务与决策快照、通知、助手概览及房间经过 AppBus。生产宿主在用户私有 SQLite 保存操作回执。
+- app-transport/application 绑定应用能力描述与共享 selector；app-transport/rpc 通过注入获得描述，不导入业务模块。协议 v20 拒绝旧客户端。首屏页面读取复用工作台 AppBus 和只读重试预算；看板通用命令、任务与决策快照、通知、助手概览及房间经过 AppBus。生产宿主在用户私有 SQLite 保存操作回执。
 - HTTP 首屏用内联样式先显示主导航；手机直接进入内容时，保留详情加载占位直到该路由完成。完整路由接管前，导航点击从所选路由重新启动，正文显示加载状态；编辑器预加载独立于导航启动。
 - 原生会话深链用一次认证 bootstrap 准备目标正文和草稿。首屏完成后按游标接入 SSE，再补读事件；模型列表、命令目录和用量由可见编辑器在挂载后读取，本地聊天配置等到打开本地会话或草稿时加载。
 - bootstrap 不预开文件系统，主题与 UI 状态经文档端口读取；OCR、设置、恢复与聊天能力按消费创建。设置工作区以声明身份传递，后端按需解析并保持写权限保护，不能通过延迟视图绕过托管状态命令。

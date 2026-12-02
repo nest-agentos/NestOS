@@ -1,5 +1,6 @@
 import { createMDXFile, FSError, guessMimeType, pathUtils, type IFileSystem } from '@nestos/vfs-core';
 import type { AssetProvider } from '@nestos/mdxeditor';
+import type { EditorFileResource } from '@nestos/ui-common-adapter';
 
 /** Reject traversal before forwarding a relative attachment name to a granted view. */
 function assetName(name: string): string {
@@ -51,6 +52,24 @@ export function createAssetProvider(fs?: IFileSystem, documentPath: () => string
             return { name: node.name };
         },
         prune: () => fs && documentPath() ? createMDXFile(fs, documentPath()!).pruneUnusedAssets() : Promise.resolve(0),
+        mimeType: guessMimeType,
+    };
+}
+
+export function createFileResourceAssetProvider(resource: EditorFileResource, documentPath: () => string | undefined,
+    signal?: AbortSignal): AssetProvider | undefined {
+    const {assets} = resource;
+    if (!assets && !resource.readDocumentImage) return undefined;
+    const path = () => {
+        const current = documentPath();
+        if (!current) throw new FSError('ENOENT', 'Document path is unavailable');
+        return current;
+    };
+    return {
+        readDocumentImage: resource.readDocumentImage && ((reference, readSignal) => resource.readDocumentImage!(path(), reference, readSignal)),
+        read: name => assets?.read(path(), assetName(name), signal) ?? Promise.resolve(null),
+        upload: assets?.upload && ((name, content) => assets.upload!(path(), assetName(name), content)),
+        prune: assets?.prune && (() => assets.prune!(path())),
         mimeType: guessMimeType,
     };
 }

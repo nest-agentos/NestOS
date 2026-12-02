@@ -611,8 +611,9 @@ class BrowserBackend implements IStorageBackend {
         }
         if (isFileTarget(target)) {
             if (target.path === '/' || target.kind === 'project-files' && target.path === WORKSPACE_PATH) throw new FSError('EACCES', 'Cannot delete a file root');
-            await this.assertOrdinaryFile(target);
+            const projectId = await this.assertOrdinaryFile(target);
             await this.withFiles(target, fs => fs.driver.delete([target.path], { recursive: true }));
+            if (target.kind === 'project-files') await this.deps.projects?.recordBrowserFileChange(projectId, path, 'deleted');
             return;
         }
         throw new FSError('EROFS', 'Tasks are read-only');
@@ -651,7 +652,7 @@ class BrowserBackend implements IStorageBackend {
             return;
         }
         if (isFileTarget(source)) {
-            await this.assertOrdinaryFile(source);
+            const projectId = await this.assertOrdinaryFile(source);
             const destination = resolveBrowserTarget(targetPath);
             if (!isFileTarget(destination)) throw new FSError('EACCES', 'Files require a file directory destination');
             if (filesBrowserPrefix(from) !== filesBrowserPrefix(targetPath)) {
@@ -668,6 +669,7 @@ class BrowserBackend implements IStorageBackend {
                     await fs.driver.move([source.path], parentBrowserPath(destination.path));
                 }
             });
+            if (source.kind === 'project-files') await this.deps.projects?.recordBrowserFileChange(projectId, from, 'renamed', targetPath);
             return;
         }
         throw new FSError('EROFS', 'Unsupported browser rename');
@@ -681,7 +683,7 @@ class BrowserBackend implements IStorageBackend {
             const source = resolveBrowserTarget(id);
             if (!isFileTarget(source) || source.path === '/' || source.kind === 'project-files' && source.path === WORKSPACE_PATH)
                 throw new FSError('EACCES', 'Cannot transfer a browser navigation entry');
-            await this.assertOrdinaryFile(source);
+            const projectId = await this.assertOrdinaryFile(source);
             await this.assertTransferPaths(source, destination);
             const sameNamespace = filesBrowserPrefix(id) === filesBrowserPrefix(destinationPath);
             await this.withFiles(source, async fs => {
@@ -692,6 +694,8 @@ class BrowserBackend implements IStorageBackend {
                 await this.withFiles(destination, target => transferFileSystemEntry(fs, source.path,
                     target, destination.path, { move: mode === 'move', sameNamespace }));
             });
+            if (mode === 'move' && source.kind === 'project-files') await this.deps.projects?.recordBrowserFileChange(projectId, id,
+                sameNamespace ? 'renamed' : 'deleted', sameNamespace ? destinationPath + '/' + browserName(id) : undefined);
         }
     }
     private async assertTransferPaths(source: FileTarget, destination: FileTarget): Promise<void> {
@@ -706,12 +710,12 @@ class BrowserBackend implements IStorageBackend {
                 { sourceProjectId: from.project.id, targetProjectId: to.project.id, sourceLocation: origin, targetLocation: target });
         }
     }
-    private async assertOrdinaryFile(target: FileTarget): Promise<void> {
+    private async assertOrdinaryFile(target: FileTarget): Promise<string | undefined> {
         if (!this.deps.projects || !(target.path === WORKSPACE_PATH || target.path.startsWith(WORKSPACE_PATH + '/'))) return;
         const projection = await this.fileProjection(await this.filesFolder(target), false);
         if (!projection) return;
         const location = projection.location(target.path), protectedRoots = containedProjectRoots(location, projection.roots);
-        if (!protectedRoots.length) return;
+        if (!protectedRoots.length) return projection.projectId;
         throw Object.assign(new FSError('EBUSY', t('project.error.storageRoot', { projects: protectedRoots.map(root => root.name).join(', ') })),
             { sourceLocation: location, protectedProjects: protectedRoots });
     }

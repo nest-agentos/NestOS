@@ -3,10 +3,10 @@ import {
   type AppBusClientOptions,
 } from '@nestos/appbus/client';
 import { BusError, createUuidV4, type Operation } from '@nestos/appbus/core';
-import type { ApplicationBackend, ApplicationEvents, ApplicationServices, ClientDiagnostic } from '@nestos/app-contracts/services';
-import { APPBUS_API_PREFIX, APPBUS_EVENT_RESOURCE, APPBUS_FILE_RESOURCE, APPBUS_KANBAN_DECISION_QUERY, APPBUS_KANBAN_RESOURCE, APPBUS_MAIL_RESOURCE, APPBUS_NOTIFICATION_RESOURCE, NESTOS_APPBUS_CONTRACT, type NestosAppBusContract } from './appbus-contract';
-import { MAX_BODY_BYTES } from '../rpc/protocol';
+import type { ApplicationBackend, ApplicationEvents, ApplicationServices, ClientDiagnostic, DocumentChatFile, DocumentChatFileChange, ProjectFileAccess } from '@nestos/app-contracts/services';
+import { APPBUS_API_PREFIX, APPBUS_EVENT_RESOURCE, APPBUS_KANBAN_DECISION_QUERY, APPBUS_KANBAN_RESOURCE, APPBUS_MAIL_RESOURCE, APPBUS_NOTIFICATION_RESOURCE, NESTOS_APPBUS_CONTRACT, type NestosAppBusContract } from './appbus-contract';
 import {APPBUS_PAGES} from './page-startup';
+import {projectFileRequest} from './project-file-routes';
 
 export type NestosAppBusClient = ReturnType<typeof createAppBusClient<NestosAppBusContract>>;
 
@@ -38,11 +38,7 @@ export function createNestosAppBusClient(options: CreateNestosAppBusOptions): Ne
 /** Bind file queries and commands to the resource while retaining AppBus request semantics. */
 function resourceFetch(fetcher: typeof fetch, baseUrl: string): typeof fetch {
   const origin = baseUrl.replace(/\/+$/, '');
-  const file = origin + APPBUS_FILE_RESOURCE;
-  const read = origin + APPBUS_API_PREFIX + '/bus/query/files.read';
-  const write = origin + APPBUS_API_PREFIX + '/bus/command/files.write';
   return (input, init) => {
-    if (input === write) return fetcher(file, {...init, method: 'PUT'});
     if (typeof init?.body !== 'string' || typeof input !== 'string') return fetcher(input, init);
     const resource = appResource(input.slice(origin.length), init.body);
     if (resource) {
@@ -50,11 +46,7 @@ function resourceFetch(fetcher: typeof fetch, baseUrl: string): typeof fetch {
       return method === 'GET' ? getResource(fetcher, origin + resource.path, init)
         : fetcher(origin + resource.path, {...init, method});
     }
-    if (input !== read) return fetcher(input, init);
-    const {path} = JSON.parse(init.body) as {path: string};
-    const url = new URL(file);
-    url.searchParams.set('path', path);
-    return getResource(fetcher, url, init);
+    return fetcher(input, init);
   };
 }
 
@@ -66,6 +58,8 @@ function getResource(fetcher: typeof fetch, url: string | URL, init: RequestInit
 
 function appResource(route: string, body: string): {path: string; method?: 'POST' | 'PUT'} | undefined {
   const operation = route.slice((APPBUS_API_PREFIX + '/bus/').length);
+  const projectFile = projectFileRequest(operation, body);
+  if (projectFile) return projectFile;
   if (operation === 'query/pages.open') {
     const {page, read} = JSON.parse(body);
     return {path: APPBUS_PAGES + '/' + encodeURIComponent(page) + '?' + new URLSearchParams({read: JSON.stringify(read)})};
@@ -200,29 +194,85 @@ function unwrapCommandResult<T>(op: Operation<T>, operationName: string): T {
   throw op.error ?? new BusError({ code: 'INTERNAL_ERROR', message: `${operationName} failed (${op.status})` });
 }
 
-async function writeFile(bus: NestosAppBusClient, path: string, content: string, ifRevision?: string) {
-  const input = { path, content, ifRevision };
-  const maxEncodedBytes = 64 + 6 * (path.length + content.length + (ifRevision?.length ?? 0));
-  if (maxEncodedBytes > MAX_BODY_BYTES && new TextEncoder().encode(JSON.stringify(input)).length > MAX_BODY_BYTES) return;
-  const operationId = createUuidV4();
-  try {
-    return unwrapCommandResult(await bus.command('files.write', input, { operationId }), 'files.write');
-  } catch (error) {
-    if (!(error instanceof BusError)) throw error;
-    const code = error.details?.fsCode;
-    throw Object.assign(new Error(error.message, {cause: error}), {
-      code: typeof code === 'string' ? code : error.code, outcome: error.outcome,
-      operationId: error.operationId ?? operationId, requestId: error.requestId,
-    });
-  }
-}
-
 function restoreRoomFailure(error: unknown): never {
   const failure = error as Partial<BusError> | undefined;
   const code = failure?.details?.roomCode;
   if (typeof code !== 'string' || !/^ROOM_[A-Z0-9_]{1,64}$/.test(code)) throw error;
   throw Object.assign(new Error(code, {cause: error}), {code, outcome: failure?.outcome,
     operationId: failure?.operationId, requestId: failure?.requestId});
+}
+
+function encodeFileBytes(value: ArrayBuffer): string {
+  const bytes = new Uint8Array(value);
+  const parts: string[] = [];
+  for (let offset = 0; offset < bytes.length; offset += 24576) {
+    parts.push(btoa(String.fromCharCode(...bytes.subarray(offset, offset + 24576))));
+  }
+  return parts.join('');
+}
+
+function restoreFileError(error: unknown, operationId?: string): never {
+  const failure = error as Partial<BusError> | undefined;
+  const code = failure?.details?.fsCode;
+  if (typeof code !== 'string' || !/^[A-Z][A-Z0-9_]{0,63}$/.test(code)) throw error;
+  throw Object.assign(new Error(failure?.message ?? `File operation failed (${code})`, {cause: error}), {code, details: failure?.details,
+    outcome: failure?.outcome, operationId: failure?.operationId ?? operationId, requestId: failure?.requestId, httpStatus: failure?.httpStatus});
+}
+
+function projectDocumentChat(path: string, bus: NestosAppBusClient, events: ApplicationEvents): DocumentChatFile {
+  const observers = new Set<() => void>();
+  async function change(action: DocumentChatFileChange) {
+    try {
+      const operation = await bus.command('projectDocumentChat.change', {path, change: action}, {operationId: createUuidV4()});
+      return unwrapCommandResult(operation, 'Document chat action')!;
+    } catch (error) {restoreFileError(error);}
+  }
+  return {
+    get: (anchorId, includeResponse) => bus.request('projectDocumentChat.read', {path, anchorId, includeResponse}).catch(restoreFileError),
+    create: (anchorId, selection, prompt) => change({kind: 'create', anchorId, selection, prompt}),
+    reserve: (anchorId, submissionId) => change({kind: 'reserve', anchorId, submissionId}),
+    async prepare(anchorId, request) {await change({kind: 'prepare', anchorId, request});},
+    bind: (anchorId, request) => change({kind: 'bind', anchorId, request}),
+    async reconcile(anchorIds) {await change({kind: 'reconcile', anchorIds});},
+    subscribe(listener) {
+      const stop = events.onChange(listener);
+      observers.add(stop);
+      return () => {if (observers.delete(stop)) stop();};
+    },
+    async dispose() {for (const stop of observers) stop(); observers.clear();},
+  };
+}
+
+export function appBusProjectFiles(bus: NestosAppBusClient): ProjectFileAccess {
+  async function command<T>(submit: (operationId: string) => Promise<Operation<T>>, operationId = createUuidV4()) {
+    try {return unwrapCommandResult(await submit(operationId), 'Project file operation');}
+    catch (error) {restoreFileError(error, operationId);}
+  }
+  const deleteAssets: ProjectFileAccess['deleteAssets'] = async (path, names, id) => {
+    await command(operationId => bus.command('projectFiles.deleteAssets', {path, names}, {operationId}), id);
+  };
+  return {
+    read: (path, signal) => bus.request('projectFiles.read', {path}, {signal}).catch(restoreFileError),
+    stat: (path, signal) => bus.request('projectFiles.stat', {path}, {signal}).catch(restoreFileError),
+    readBytes: (path, {offset, length, signal} = {}) =>
+      bus.request('projectFiles.readBytes', {path, offset, length}, {signal}).then(value => value.data).catch(restoreFileError),
+    write: (path, content, ifRevision, id) =>
+      command(operationId => bus.command('projectFiles.write', {path, content, ifRevision}, {operationId}), id),
+    rename: (path, title, id) =>
+      command(operationId => bus.command('projectFiles.rename', {path, title}, {operationId}), id),
+    async delete(path, id) {await command(operationId => bus.command('projectFiles.delete', {path}, {operationId}), id);},
+    listAssets: (path, signal) => bus.request('projectFiles.listAssets', {path}, {signal}).catch(restoreFileError),
+    readAsset: (path, name, signal) =>
+      bus.request('projectFiles.readAsset', {path, name}, {signal}).then(value => value?.data ?? null).catch(restoreFileError),
+    writeAsset: (path, name, content, id) =>
+      command(operationId => bus.command('projectFiles.writeAsset', {path, name, data: encodeFileBytes(content)}, {operationId}), id),
+    deleteAssets,
+    deleteAsset: (path, name, id) => deleteAssets(path, [name], id),
+    pruneUnusedAssets: (path, id) =>
+      command(operationId => bus.command('projectFiles.pruneUnusedAssets', {path}, {operationId}), id).then(value => value.count),
+    readImage: (path, reference, signal) => bus.request('projectFiles.readImage', {path, reference}, {signal})
+      .catch(restoreFileError),
+  };
 }
 
 /**
@@ -236,10 +286,16 @@ export function overlayAppBusBackend(
 ): ApplicationBackend {
   const overrides: Partial<ApplicationBackend> = {
     events,
+    projectFiles: appBusProjectFiles(bus),
+    projectDocumentChat: path => projectDocumentChat(path, bus, events),
+    resolveProjectSystemPath: (projectId, path, operationId) => bus.request('projectFiles.resolveSystemPath', {projectId, path, operationId})
+      .catch(error => {
+        const pathCode = error instanceof BusError && error.details?.pathCode;
+        if (typeof pathCode === 'string') throw Object.assign(new Error(error.message, {cause: error}), {code: pathCode});
+        restoreFileError(error);
+      }),
     assistantOverview: () => bus.request('assistant.overview', {}),
     mailView: async () => appBusMailClient(bus),
-    readStatelessFile: (path, signal) => bus.request('files.read', { path }, { signal, deadlineMs: 1500 }),
-    writeStatelessFile: (path, content, ifRevision) => writeFile(bus, path, content, ifRevision),
     listRooms: projectId => bus.request('rooms.list', {projectId}).catch(restoreRoomFailure),
     roomTargets: projectId => bus.request('rooms.targets', {projectId}).catch(restoreRoomFailure),
     roomMentions: request => bus.request('rooms.mentions', request).catch(restoreRoomFailure),

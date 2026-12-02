@@ -31,6 +31,20 @@ export type ProjectFileSource = { kind: 'local'; directory: string } | { kind: '
 
 /** Project identity and file roots survive navigation-folder renames and moves. */
 export class ProjectService {
+    private fileChangeSink?: (fact: import('@nestos/app-contracts/services').ApplicationEventFact) => Promise<void>;
+
+    setFileChangeSink(sink: NonNullable<ProjectService['fileChangeSink']>): void {this.fileChangeSink = sink;}
+
+    async recordBrowserFileChange(projectId: string | undefined, resourceId: string, action: 'renamed' | 'deleted', nextPath?: string): Promise<void> {
+        if (!projectId || !this.fileChangeSink) return;
+        const operationId = randomUUID(), started = performance.now();
+        try {await this.fileChangeSink({type: 'project.file.changed', resourceId, operationId, projectFile: {projectId, action, nextPath}});}
+        catch (error) {
+            createModuleLogger('project-file').warn('project.file.change', {operation: 'project.file.' + action, operationId,
+                stage: 'journal', result: 'failure', code: (error as {code?: string})?.code ?? 'EVENT_APPEND_FAILED',
+                durationMs: performance.now() - started});
+        }
+    }
     async navigation(request: import('@nestos/app-contracts/services').ProjectNavigationRequest) {
         return readProjectNavigation(this, this.repository, request, await this.defaultProjects.getId());
     }
@@ -497,7 +511,8 @@ export class ProjectService {
     async openFiles(folder: string) {
         const catalog = await this.list(), project = catalog.find(item => item.path === folder);
         if (!project) throw new FSError('ENOENT', 'Project not found');
-        return this.openProjectFiles(project, catalog);
+        const owner = await this.openProjectFiles(project, catalog);
+        return {...owner, projectId: project.project.id};
     }
     private async openProjectFiles(project: ProjectFolder, catalog: readonly ProjectFolder[]) {
         await this.assertIndependent(project, this.remoteMounts?.list(project.project.id) ?? [], catalog);
@@ -531,17 +546,39 @@ export class ProjectService {
         const source = await this.openFiles(folder);
         try { return (await source.fs.capabilitiesAt('/')).readonly; } finally { await source.dispose(); }
     }
-    /** The editor and tools share canonical project paths; openFiles remains a source view. */
+    /** The document chat registry uses the same namespace identity as the editor. */
+    async openWorkspaceFileScope(folder: string) {
+        const source = await this.openFiles(folder);
+        return this.workspaceFileScope(source);
+    }
+    private workspaceFileScope(source: Awaited<ReturnType<ProjectService['openFiles']>>) {
+        const fs = createFileSystemView({viewId: `project-workspace:${source.fs.viewId}`, mounts: [
+            {mountId: 'workspace', at: WORKSPACE_PATH, fs: source.fs, access: 'rw'},
+        ]});
+        return {fs, async dispose() {try {await fs.dispose();} finally {await source.dispose();}}};
+    }
+
     async openSystemPath(projectId: string, path: string, operationId: string) {
+        return this.withSystemPath(projectId, path, operationId, async (selected, catalog) => {
+            const workspace = await this.openWorkspaceFor(selected.project, catalog, {initialPath: WORKSPACE_PATH + '/' + selected.path});
+            return {...selected, workspace};
+        }, opening => opening.workspace.dispose());
+    }
+    async resolveSystemPath(projectId: string, path: string, operationId: string) {
+        return this.withSystemPath(projectId, path, operationId, async selected => selected);
+    }
+    private async withSystemPath<T>(projectId: string, path: string, operationId: string,
+        prepare: (selected: Awaited<ReturnType<typeof chooseSystemPath>>, catalog: readonly ProjectFolder[]) => Promise<T>,
+        release?: (prepared: T) => Promise<void>): Promise<T> {
         const started = performance.now(), log = createModuleLogger('project-system-path');
         if (!/^[a-zA-Z0-9_-]{1,128}$/.test(operationId)) throw new FSError('EINVAL', 'INVALID_OPERATION_ID');
         try {
             const catalog = await this.list(), before = this.systemPathBindings(catalog);
             const selected = await chooseSystemPath(catalog, this.remote, projectId, path, operationId);
-            const workspace = await this.openWorkspaceFor(selected.project, catalog, {initialPath: WORKSPACE_PATH + '/' + selected.path});
-            if (before !== this.systemPathBindings(catalog)) {await workspace.dispose(); throw new FSError('ECONFLICT', 'PROJECT_AUTHORIZATION_CHANGED');}
+            const prepared = await prepare(selected, catalog);
+            if (before !== this.systemPathBindings(catalog)) {await release?.(prepared); throw new FSError('ECONFLICT', 'PROJECT_AUTHORIZATION_CHANGED');}
             log.info('project.system-path.open', {operation:'project.system-path.open',operationId,stage:'resolve.prepare',result:'success',durationMs:performance.now()-started});
-            return {...selected, workspace};
+            return prepared;
         } catch (error) {
             const code = (error as {remoteCode?: string; code?: string}).remoteCode ?? (error as {code?: string}).code;
             log.warn('project.system-path.open', {operation:'project.system-path.open',operationId,stage:'resolve.prepare',result:'failure',code:typeof code === 'string' && /^[A-Z_]{1,80}$/.test(code) ? code : 'SYSTEM_PATH_OPEN_FAILED',durationMs:performance.now()-started});
@@ -559,9 +596,8 @@ export class ProjectService {
     private async openWorkspaceFor(project: ProjectFolder, catalog: readonly ProjectFolder[], options?: {initialPath?: string}) {
         const source = await this.openProjectFiles(project, catalog);
         try {
-            const fs = createFileSystemView({ viewId: `project-workspace:${source.fs.viewId}`, mounts: [
-                { mountId: 'workspace', at: WORKSPACE_PATH, fs: source.fs, access: 'rw' },
-            ] });
+            const workspace = this.workspaceFileScope({...source, projectId: project.project.id});
+            const {fs} = workspace;
             let initialFile: {node: import('@nestos/vfs-core').FSNode | null; readonly: boolean} | undefined;
             try {
                 if (options?.initialPath !== undefined) {
@@ -570,7 +606,7 @@ export class ProjectService {
                 }
             } catch (error) {await fs.dispose(); throw error;}
             const stop = trackFavoriteFiles(this.favorites, project.project.id, fs);
-            return { fs, initialFile, async dispose() { try { await stop(); } finally { try { await fs.dispose(); } finally { await source.dispose(); } } } };
+            return { fs, initialFile, async dispose() { try { await stop(); } finally { await workspace.dispose(); } } };
         } catch (error) { await source.dispose(); throw error; }
     }
     async assertMove(from: string | null, to: string | null, projectRoot = false): Promise<void> {

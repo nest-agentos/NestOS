@@ -4,6 +4,9 @@ import { createVFS, MemoryBackend } from '@nestos/vfs-core';
 import type {EditorOptions} from '@nestos/ui-common-adapter';
 import { adaptEditorOptions } from '../src/factory';
 import { createAssetProvider } from '../src/assets';
+import { AssetManagerPlugin } from '../src/asset-manager.plugin';
+import { AssetManagerUI } from '../src/asset-manager.ui';
+import type {MDxEditor, PluginContext} from '@nestos/mdxeditor';
 
 it('rejects mismatched namespace and session contexts before touching storage', () => {
     const fs = { viewId: 'granted', driver: new Proxy({}, { get() { throw new Error('storage touched'); } }) };
@@ -66,4 +69,90 @@ it('passes public embedding options through without assigning conversation polic
     expect(embedded.scrollMode).toBe('host'); expect(embedded.htmlPolicy).toBe('literal');
     const defaults = adaptEditorOptions({});
     expect(defaults.scrollMode).toBeUndefined(); expect(defaults.htmlPolicy).toBeUndefined();
+});
+
+it('uses the host file resource for rename and subsequent document and attachment operations', async () => {
+    const path = '/folder:mine/@files/notes.md', moved = '/folder:mine/@files/moved.md';
+    const data = new Uint8Array([1, 2]).buffer, signal = new AbortController().signal;
+    const rename = vi.fn(async () => ({path: moved, title: 'moved'}));
+    const stat = vi.fn(async () => ({createdAt: 1, modifiedAt: 2}));
+    const readDocumentImage = vi.fn(async () => ({data, mimeType: 'image/png'}));
+    const assets = {read: vi.fn(async () => data),
+        upload: vi.fn(async () => ({name: 'attached.png'})), list: vi.fn(async () => []), prune: vi.fn(async () => 1)};
+    const saveContent = vi.fn(async () => {});
+    const config = adaptEditorOptions({target: {kind: 'file', path}, signal, fileResource: {stat, rename, readDocumentImage, assets},
+        hostContext: {saveContent, toggleSidebar() {}, navigate: async () => {}}});
+    expect(stat).not.toHaveBeenCalled(); expect(assets.list).not.toHaveBeenCalled();
+    expect(config.storeFactory).toBeUndefined();
+    await expect(config.host!.renameDocument!(path, 'moved')).resolves.toEqual({path: moved, title: 'moved'});
+    expect(rename).toHaveBeenCalledWith(path, 'moved');
+    await config.onSave!('updated'); expect(saveContent).toHaveBeenCalledWith(moved, 'updated');
+    await config.assets!.readDocumentImage!('../image.png', signal);
+    expect(readDocumentImage).toHaveBeenCalledWith(moved, '../image.png', signal);
+    await config.assets!.upload!('attached.png', data); expect(assets.upload).toHaveBeenCalledWith(moved, 'attached.png', data);
+    await config.assets!.read('attached.png'); expect(assets.read).toHaveBeenCalledWith(moved, 'attached.png', signal);
+    await config.assets!.prune!(); expect(assets.prune).toHaveBeenCalledWith(moved);
+    expect(() => config.assets!.read('../secret')).toThrow('Invalid attachment name');
+    expect(assets.read).toHaveBeenCalledTimes(1);
+});
+
+it('resolves relative images for files on mounts that do not support attachments', async () => {
+    const path = '/folder:mine/@files/notes.md', signal = new AbortController().signal;
+    const readDocumentImage = vi.fn(async () => ({data: new ArrayBuffer(0), mimeType: 'image/png'}));
+    const config = adaptEditorOptions({target: {kind: 'file', path}, fileResource: {stat: async () => null, readDocumentImage}});
+    await config.assets?.readDocumentImage?.('image.png', signal);
+    expect(readDocumentImage).toHaveBeenCalledWith(path, 'image.png', signal);
+    expect(config.plugins).toEqual([]);
+    expect(config.assets?.upload).toBeUndefined();
+    await expect(config.assets?.read('image.png')).resolves.toBeNull();
+});
+
+it('loads attachment metadata and batches explicit deletes through a resource port', async () => {
+    const path = '/folder:mine/@files/notes.md';
+    let names = ['notes.pdf', 'draft.pdf'];
+    const list = vi.fn(async (_path: string, _signal?: AbortSignal) => names.map(name => ({name, size: 1024, createdAt: 1_700_000_000_000})));
+    const read = vi.fn(async () => new ArrayBuffer(0));
+    const remove = vi.fn(async (_path: string, removed: readonly string[]) => { names = names.filter(name => !removed.includes(name)); });
+    const plugin = new AssetManagerPlugin(undefined, () => path, undefined, {}, {list, read, remove});
+    const registerCommand = vi.fn(), editor = {getText: () => '![](related.png)'} as MDxEditor;
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    try {
+        plugin.install({registerCommand, pluginManager: {editorInstance: editor}} as unknown as PluginContext);
+        expect(list).not.toHaveBeenCalled();
+        await registerCommand.mock.calls[0]![1]();
+        const signal = list.mock.calls[0]?.[1];
+        expect(list).toHaveBeenCalledWith(path, expect.any(AbortSignal));
+        expect(document.querySelectorAll('.mdx-asset-item')).toHaveLength(2);
+        expect(read).not.toHaveBeenCalled();
+        document.querySelector<HTMLButtonElement>('.mdx-clean-btn')!.click();
+        await vi.waitFor(() => expect(document.querySelector('.mdx-asset-list')?.textContent).toContain('暂无附件'));
+        expect(remove).toHaveBeenCalledOnce(); expect(remove).toHaveBeenCalledWith(path, ['notes.pdf', 'draft.pdf']);
+        expect(signal?.aborted).toBe(true);
+    } finally { plugin.destroy(); confirm.mockRestore(); }
+});
+
+it('reads attachment previews only when visible and cancels pending reads on close', async () => {
+    const observe = vi.fn(), disconnect = vi.fn();
+    let notify!: IntersectionObserverCallback;
+    vi.stubGlobal('IntersectionObserver', class {
+        observe = observe;
+        unobserve() {}
+        disconnect = disconnect;
+        constructor(callback: IntersectionObserverCallback) {notify = callback;}
+    });
+    const read = vi.fn((_name: string, signal?: AbortSignal) => new Promise<ArrayBuffer | null>((_resolve, reject) => {
+        signal?.addEventListener('abort', () => reject(signal.reason), {once: true});
+    }));
+    const ui = new AssetManagerUI({list: async () => [{name: 'preview.png', createdAt: 1}], read}, null);
+    try {
+        await ui.show();
+        expect(read).not.toHaveBeenCalled();
+        const image = observe.mock.calls[0]![0] as HTMLImageElement;
+        notify([{target: image, isIntersecting: true} as IntersectionObserverEntry], {} as IntersectionObserver);
+        expect(read).toHaveBeenCalledWith('preview.png', expect.any(AbortSignal));
+        ui.close();
+        expect(read.mock.calls[0]?.[1]?.aborted).toBe(true);
+        expect(disconnect).toHaveBeenCalledOnce();
+        expect(document.querySelector('.mdx-asset-modal')).toBeNull();
+    } finally {ui.close(); vi.unstubAllGlobals();}
 });

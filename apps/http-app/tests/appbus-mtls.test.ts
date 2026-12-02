@@ -3,7 +3,7 @@ import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createCertificates, loadCertificates, startHost } from '@nestos/node-host/http';
-import { APPBUS_KANBAN_DECISION_QUERY, createNestosAppBusClient, HttpViewClient, matchResourceChange, overlayAppBusBackend, overlayAppBusKanban } from '@nestos/app-transport/http';
+import { APPBUS_KANBAN_DECISION_QUERY, APPBUS_PROJECT_FILES, appBusProjectFiles, createNestosAppBusClient, HttpViewClient, overlayAppBusBackend, overlayAppBusKanban } from '@nestos/app-transport/http';
 import type { KanbanDecisionQuery } from '@nestos/kanban/contracts';
 import { folderBrowserPath } from '@nestos/app-contracts';
 import { authenticatedFetch } from './tls-fixture';
@@ -72,13 +72,15 @@ describe('AppBus mTLS protection and stateless API migration', () => {
   }, 30000);
   it('reads authorized page data directly without preparing a View', async () => {
     const setup = new HttpViewClient('page-fixture', origin() + '/api/application', clientAuth.fetcher);
+    const bus = createNestosAppBusClient({baseUrl: origin(), fetcher: clientAuth.fetcher});
     try {
       const {services} = await setup.start();
-      const board = await services.kanban!.create({id: 'page-fixture', title: 'Page fixture', scope: {kind: 'system'},
+      const kanban = overlayAppBusKanban(services.kanban!, bus);
+      const board = await kanban.create({id: 'page-fixture', title: 'Page fixture', scope: {kind: 'system'},
         members: [{kind: 'human', id: 'admin', responsibility: 'Manage', roles: ['worker', 'reviewer', 'coordinator']}]});
-      await services.kanban!.execute(board.id, {operationId: 'page-seed', expectedRevision: board.revision,
+      await kanban.execute(board.id, {operationId: 'page-seed', expectedRevision: board.revision,
         command: {type: 'create-item', item: {id: 'guide', title: 'Guide', responsibility: 'Guide', acceptance: 'Verified'}}});
-    } finally {await setup.close();}
+    } finally {await Promise.all([setup.close(), bus.close()]);}
     const read = {documents: ['theme', 'locale'], eventBaseline: true,
       task: {boardId: 'page-fixture', itemId: 'guide', includeSidebar: false}};
     const url = (page: string, request: unknown) => origin() + '/api/v1/bus/pages/' + page +
@@ -239,47 +241,6 @@ describe('AppBus mTLS protection and stateless API migration', () => {
         ),
       ).rejects.toMatchObject({ code: 'IDEMPOTENCY_MISMATCH' });
 
-      // Single-request stateless REST file read rejects path traversal with 403.
-      const traversal = await pinnedFetcher(
-        `${origin()}/api/v1/bus/files?path=${encodeURIComponent('/home/admin/../../etc/passwd')}`,
-      );
-      expect(traversal.status).toBe(403);
-
-      // Single-request stateless REST sidebar read returns directory summary entries without View/clientId.
-      const restSidebar = await pinnedFetcher(
-        `${origin()}/api/v1/bus/sidebar?path=${encodeURIComponent('/home/admin')}`,
-      );
-      expect(restSidebar.status).toBe(200);
-      const sidebarBody = (await restSidebar.json()) as { path: string; entries: unknown[] };
-      expect(sidebarBody.path).toBe('/home/admin');
-      expect(Array.isArray(sidebarBody.entries)).toBe(true);
-
-      // Merged single-request workbench-open reads sidebar + file in 1 mTLS GET without View/clientId.
-      const mergedOpen = await pinnedFetcher(
-        `${origin()}/api/v1/bus/workbench-open?path=${encodeURIComponent('/home/admin')}`,
-      );
-      expect(mergedOpen.status).toBe(200);
-      const mergedBody = (await mergedOpen.json()) as {
-        path: string;
-        sidebar: { path: string; entries: unknown[] };
-      };
-      expect(mergedBody.path).toBe('/home/admin');
-      expect(Array.isArray(mergedBody.sidebar.entries)).toBe(true);
-
-      // O(1) lightweight resource.changed ID matching ignores unrelated paths and matches active/sidebar IDs.
-      const ignored = matchResourceChange(
-        { action: 'deleted', resourceId: '/folder:other/@files/a.md', parentPath: '/folder:other/@files' },
-        { activeResourceId: '/folder:x1/@files/doc/nestos-api.md', expandedParents: new Set(['/folder:x1/@files/doc']) },
-      );
-      expect(ignored.matched).toBe(false);
-
-      const hit = matchResourceChange(
-        { action: 'renamed', resourceId: '/folder:x1/@files/doc/nestos-api.md', nextPath: '/folder:x1/@files/doc/api.md' },
-        { activeResourceId: '/folder:x1/@files/doc/nestos-api.md', expandedParents: new Set(['/folder:x1/@files/doc']) },
-      );
-      expect(hit.matched).toBe(true);
-      expect(hit.affectsActive).toBe(true);
-      expect(hit.affectsSidebar).toBe(true);
     } finally {
       await bus.close();
     }
@@ -320,10 +281,11 @@ describe('AppBus mTLS protection and stateless API migration', () => {
       expect(page.events.some(event => event.value.type === 'kanban.create-item' && event.value.operationId === 'client-a')).toBe(true);
       subscription.close();
       const before = hints;
-      await kanban.execute(board.id, {operationId: 'legacy-client', expectedRevision: saved.result!.revision,
-        command: {...command, item: {...command.item, id: 'legacy-card'}}});
-      const legacy = await a.request('applicationEvents.read', {after: page.cursor});
-      expect(legacy.events.some(event => event.value.operationId === 'legacy-client')).toBe(true);
+      expect(kanban.execute).toBeUndefined();
+      await overlayAppBusKanban(kanban, a).execute(board.id, {operationId: 'after-unsubscribe', expectedRevision: saved.result!.revision,
+        command: {...command, item: {...command.item, id: 'next-card'}}});
+      const later = await a.request('applicationEvents.read', {after: page.cursor});
+      expect(later.events.some(event => event.value.operationId === 'after-unsubscribe')).toBe(true);
       expect(hints).toBe(before);
       const revision = (await kanban.read(board.id)).revision;
       const simultaneous = await Promise.allSettled([a, b].map((bus, index) => {
@@ -337,51 +299,110 @@ describe('AppBus mTLS protection and stateless API migration', () => {
     } finally {await Promise.allSettled([a.close(), b.close(), trace.close(), seed.close()]); other.close();}
   });
 
-  it('reads and saves real project files without a View and preserves write receipts', async () => {
-    const view = new HttpViewClient('project-file-seed', origin() + '/api/application', clientAuth.fetcher);
-    let route: string;
-    try {
-      const {services} = await view.start();
-      await services.sessionRepository.createFolder('/文件分组');
-      const project = await services.projects.create('笔记项目', '/文件分组', undefined, 'appbus-project');
-      const source = await services.projects.openFiles(project.path);
-      try { await source.fs.driver.createFile({parentPath: '/', name: 'note.md', content: 'original'}); }
-      finally { await source.dispose(); }
-      route = folderBrowserPath(project.path) + '/@files/note.md';
-    } finally { await view.close(); }
-
-    let dropWriteReply = false, writesDuringRecovery = 0;
+  it('reads and saves real project files with REST, revision checks and durable receipts', async () => {
+    const {route, root, projectId} = await seedProjectFiles();
+    const calls: string[] = [];
+    let dropWriteReply = false, droppedReplies = 0;
     const fetcher: typeof fetch = async (input, init) => {
+      const url = new URL(String(input));
+      calls.push(`${init?.method} ${url.pathname}`);
       const response = await clientAuth.fetcher(input, init);
-      if (dropWriteReply && init?.method === 'PUT' && String(input).endsWith('/bus/files')) {
-        writesDuringRecovery++;
+      if (dropWriteReply && init?.method === 'PUT' && url.pathname === APPBUS_PROJECT_FILES) {
+        droppedReplies++;
         await response.body?.cancel();
         throw new TypeError('fetch failed');
       }
       return response;
     };
     const bus = createNestosAppBusClient({baseUrl: origin(), fetcher});
+    const other = await authenticatedFetch(path.join(temp, 'certs'));
+    const second = createNestosAppBusClient({baseUrl: origin(), fetcher: other.fetcher});
+    const files = appBusProjectFiles(bus), secondFiles = appBusProjectFiles(second);
     try {
-      const http = await clientAuth.fetcher(`${origin()}/api/v1/bus/files?path=${encodeURIComponent(route)}`);
-      expect(http.status).toBe(200);
-      expect(await http.json()).toMatchObject({path: route, content: 'original', size: 8});
-      const backend = overlayAppBusBackend({} as Parameters<typeof overlayAppBusBackend>[0], bus);
-      const initial = await backend.readStatelessFile!(route);
-      const receipt = {operationId: 'project-file-receipt'};
-      const firstWrite = {path: route, content: 'first save', ifRevision: initial.revision};
-      expect(await bus.command('files.write', firstWrite, receipt)).toMatchObject({status: 'succeeded'});
-      const saved = await backend.writeStatelessFile!(route, 'modified', initial.revision);
-      expect(saved).toBeDefined();
-      expect(await bus.getOperation(receipt.operationId)).toMatchObject({status: 'succeeded'});
-      expect(await bus.command('files.write', firstWrite, receipt)).toMatchObject({status: 'succeeded'});
-      expect(await bus.request('files.read', {path: route})).toMatchObject({content: 'modified'});
-      await expect(backend.writeStatelessFile!(route, 'stale', 'unsupported-local-revision'))
-        .rejects.toMatchObject({code: 'ECAPABILITY', outcome: 'failed', operationId: expect.any(String)});
-      expect(await bus.request('files.read', {path: route})).toMatchObject({content: 'modified'});
+      const initial = await files.read(route);
+      expect(initial).toMatchObject({path: route, kind: 'text', content: 'original', readonly: false, revision: expect.any(String),
+        node: {metadata: {title: 'Original title'}, size: 8}});
+      expect(initial.node.metadata).toEqual({title: 'Original title'});
+      expect(calls).toEqual(['GET ' + APPBUS_PROJECT_FILES]);
+      const same = await secondFiles.read(route);
+      expect(same.revision).toBe(initial.revision);
+      const baseline = await second.request('applicationEvents.baseline', {});
+      const changes = await Promise.allSettled([
+        files.write(route, 'first save', initial.revision, 'project-file-a'),
+        secondFiles.write(route, 'second save', same.revision, 'project-file-b'),
+      ]);
+      const winner = changes.findIndex(result => result.status === 'fulfilled');
+      expect(winner).toBeGreaterThanOrEqual(0);
+      expect(changes[1 - winner]).toMatchObject({status: 'rejected', reason: {code: 'ECONFLICT', outcome: 'failed'}});
+      const saved = await files.read(route);
+      const token = winner === 0 ? 'project-file-a' : 'project-file-b';
+      const body = winner === 0 ? 'first save' : 'second save';
+      const stale = winner === 0 ? {token: 'project-file-b', body: 'second save'} : {token: 'project-file-a', body: 'first save'};
+      expect(saved).toMatchObject({content: body, revision: expect.any(String)});
+      expect(saved.revision).not.toBe(initial.revision);
+      expect(await files.write(route, body, initial.revision, token)).toMatchObject({revision: saved.revision});
+      await expect(secondFiles.write(route, stale.body, initial.revision, stale.token))
+        .rejects.toMatchObject({code: 'ECONFLICT', outcome: 'failed', operationId: stale.token});
+      const eventPage = await second.request('applicationEvents.read', {after: baseline});
+      expect(eventPage.events.filter(event => event.value.type === 'project.file.changed').map(event => event.value))
+        .toEqual([{type: 'project.file.changed', resourceId: route, operationId: token, projectFile: {projectId, action: 'updated'}}]);
+
       dropWriteReply = true;
-      expect(await backend.writeStatelessFile!(route, 'reply dropped')).toBeDefined();
-      expect(writesDuringRecovery).toBe(1);
-      expect(await bus.request('files.read', {path: route})).toMatchObject({content: 'reply dropped'});
-    } finally { await bus.close(); }
-  });
+      expect(await files.write(route, 'reply dropped', saved.revision, 'project-file-drop')).toHaveProperty('revision');
+      expect(droppedReplies).toBe(1);
+      expect(await secondFiles.read(route)).toMatchObject({content: 'reply dropped'});
+      await expect(files.read(root + '/../outside')).rejects.toMatchObject({code: 'EINVAL'});
+      expect(calls.every(call => call.startsWith('GET /api/v1/') || call.startsWith('PUT /api/v1/'))).toBe(true);
+    } finally {await Promise.allSettled([bus.close(), second.close()]); other.close();}
+  }, 15000);
+
+  it('loads directory metadata and binary resources, and operates on document attachments without a View', async () => {
+    const {route, root} = await seedProjectFiles('appbus-project-assets');
+    const bus = createNestosAppBusClient({baseUrl: origin(), fetcher: clientAuth.fetcher});
+    const files = appBusProjectFiles(bus);
+    try {
+      expect(await files.read(root + '/folder')).toMatchObject({kind: 'directory', entries: []});
+      expect(await files.read(root + '/binary')).toMatchObject({kind: 'binary'});
+      expect(new Uint8Array(await files.readBytes(root + '/binary', {offset: 1, length: 3}))).toEqual(Uint8Array.of(2));
+      const raw = await clientAuth.fetcher(origin() + APPBUS_PROJECT_FILES + '/bytes?' + new URLSearchParams({path: root + '/binary'}));
+      expect(raw.headers.get('content-type')).toBe('application/octet-stream');
+      expect(new Uint8Array(await raw.arrayBuffer())).toEqual(Uint8Array.of(255, 2));
+      const image = await files.readImage(route, './picture.png?ignored=yes');
+      expect(image.mimeType).toBe('image/png');
+      expect(new Uint8Array(image.data)).toEqual(Uint8Array.of(3, 4));
+      await expect(files.readImage(route, '../outside.png')).rejects.toMatchObject({code: 'EACCES'});
+      await expect(files.readAsset(route, '../binary')).rejects.toMatchObject({code: 'EINVAL'});
+
+      expect(await files.listAssets(route)).toEqual([]);
+      expect(await files.writeAsset(route, 'picture.png', Uint8Array.of(5, 6).buffer)).toEqual({name: 'picture.png'});
+      expect(await files.listAssets(route)).toMatchObject([{name: 'picture.png', size: 2}]);
+      expect(new Uint8Array((await files.readAsset(route, 'picture.png'))!)).toEqual(Uint8Array.of(5, 6));
+      const target = root + '/renamed.md';
+      expect(await files.rename(route, 'renamed', 'project-files-rename')).toEqual({path: target, title: 'renamed'});
+      expect(await files.stat(target)).toMatchObject({path: target, node: {metadata: {title: 'renamed'}}});
+      expect(await files.listAssets(target)).toMatchObject([{name: 'picture.png', size: 2}]);
+      await files.deleteAssets(target, ['picture.png']);
+      expect(await files.readAsset(target, 'picture.png')).toBeNull();
+      await files.delete(target);
+      await expect(files.read(target)).rejects.toMatchObject({code: 'ENOENT'});
+    } finally {await bus.close();}
+  }, 15000);
 });
+
+async function seedProjectFiles(projectId = 'appbus-project') {
+  const view = new HttpViewClient('project-file-seed-' + projectId, origin() + '/api/application', clientAuth.fetcher);
+  try {
+    const {services} = await view.start();
+    if (projectId === 'appbus-project') await services.sessionRepository.createFolder('/文件分组');
+    const project = await services.projects.create('笔记-' + projectId, projectId === 'appbus-project' ? '/文件分组' : null, undefined, projectId);
+    const source = await services.projects.openFiles(project.path);
+    try {
+      await source.fs.driver.createFile({parentPath: '/', name: 'note.md', content: 'original', metadata: {title: 'Original title', privateField: true}});
+      await source.fs.driver.createDirectory({parentPath: '/', name: 'folder'});
+      await source.fs.driver.createFile({parentPath: '/', name: 'binary', content: Uint8Array.of(255, 2).buffer});
+      await source.fs.driver.createFile({parentPath: '/', name: 'picture.png', content: Uint8Array.of(3, 4).buffer});
+    } finally {await source.dispose();}
+    const root = folderBrowserPath(project.path) + '/@files';
+    return {root, route: root + '/note.md', projectId};
+  } finally {await view.close();}
+}

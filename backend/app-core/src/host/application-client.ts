@@ -9,6 +9,8 @@ import {KanbanExamples} from '../presets/kanban-examples';
 import {openPersonalKanbanStore} from '../kanban/store';
 import {studyPrompts} from '../resources/catalog';
 import {createTextGeneration, listTextModels} from '../configuration/text-generation';
+import {readRecentProjectSessions} from './recent-project-sessions';
+import {readSessionMonitor} from './session-monitor';
 import {sessionResponse} from '../session/session-response';
 import {reportClientDiagnostic} from './client-diagnostic';
 import {assistantOverview} from '../assistant/overview';
@@ -99,6 +101,8 @@ export function bindApplicationBackend(services: LocalApplicationServices, optio
         projectDiagnosticAccess: options.configurationReadonly?undefined:projectDiagnosticAccess(services,options.diagnosticProjects),
         flowInstallations: services.flowInstallations,
         assistantOverview: () => assistantOverview(services),
+        readRecentProjectSessions: ids => readRecentProjectSessions(services, ids),
+        readSessionMonitor: interests => readSessionMonitor(services, interests),
         sessionResponse: (id, query) => sessionResponse(repository, id, query),
         reportClientDiagnostic: async diagnostic => {
             reportClientDiagnostic(diagnostic);

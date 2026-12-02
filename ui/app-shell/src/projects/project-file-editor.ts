@@ -1,16 +1,13 @@
 import {createRecoverableFileEditor} from '../browser/file-recovery';
 import { PROJECT_EDITOR_MAX_BYTES, showLargeFilePreview } from './large-file-preview';
 import type { ProjectService } from '@nestos/app-contracts/services';
-import { buildRenamedFilename, createModuleLogger, randomUUID, traceBoot, t } from '@nestos/common';
+import { buildRenamedFilename, traceBoot, t } from '@nestos/common';
 import type { EditorFactory, EditorHostContext, EditorOptions, IEditor } from '@nestos/ui-common-adapter';
 import { FSError, type FSNode, type FileSystemContextOwner } from '@nestos/vfs-core';
 import { fileContentFormat } from '../browser/file-format';
 import { ViewLoad, ViewLoadCancelled } from '../lifecycle/view-load';
 
-interface ProjectFileOptions {
-    prepared?: Awaited<ReturnType<ProjectService['openWorkspace']>>;
-    fastRead?: (signal?: AbortSignal) => Promise<{content: string; revision?: string; size: number} | undefined>;
-    fastWrite?: (path: string, text: string, revision?: string) => Promise<{revision?: string} | undefined>;
+export interface ProjectFileEditorOptions {
     factory: EditorFactory;
     mount(): Promise<HTMLElement>;
     showBinary(mount: HTMLElement, path: string, bytes: ArrayBuffer): () => void;
@@ -21,27 +18,12 @@ interface ProjectFileOptions {
     mountWindowList?: EditorOptions['mountWindowList'];
     mountTitleBar?: EditorOptions['mountTitleBar'];
 }
+interface ProjectFileOptions extends ProjectFileEditorOptions {
+    prepared?: Awaited<ReturnType<ProjectService['openWorkspace']>>;
+}
 interface OpenedProjectFile { node: FSNode; editor?: IEditor; context: FileSystemContextOwner; previewCleanup?: () => void }
 
 const BINARY_EXT_PATTERN = /\.(pdf|zip|gz|tar|7z|rar|png|jpe?g|gif|webp|avif|ico|mp[34]|wav|ogg|webm|mov|woff2?|ttf|bin|sqlite|db|docx?|xlsx?|pptx?)$/i;
-const log = createModuleLogger('project-file');
-
-async function readFastFile(read: NonNullable<ProjectFileOptions['fastRead']>, signal: AbortSignal) {
-    const operationId = randomUUID(), started = performance.now();
-    const fields = {operation: 'project.file.read', stage: 'appbus', operationId};
-    try {
-        const result = await read(signal);
-        log.debug('project.file.read', {...fields, result: 'success', bytes: result?.size, durationMs: performance.now() - started});
-        return result;
-    } catch (error) {
-        if (signal.aborted) return;
-        const {code, requestId} = (error ?? {}) as {code?: string; requestId?: string};
-        log.debug('project.file.read', {...fields, result: 'fallback',
-            code: code && /^[A-Z][A-Z0-9_]{0,63}$/.test(code) ? code : 'APPBUS_READ_FAILED',
-            requestId: requestId && /^[a-zA-Z0-9-]{1,64}$/.test(requestId) ? requestId : undefined,
-            durationMs: performance.now() - started});
-    }
-}
 
 export async function openProjectFileEditor(projects: ProjectService, target: { folder: string; path: string },
     load: ViewLoad, options: ProjectFileOptions): Promise<OpenedProjectFile> {
@@ -50,12 +32,8 @@ export async function openProjectFileEditor(projects: ProjectService, target: { 
     let mount: HTMLElement | undefined;
     let previewCleanup: (() => void) | undefined;
     try {
-        const shouldFastRead = Boolean(options.fastRead && !BINARY_EXT_PATTERN.test(target.path));
-        const fastReadPromise = shouldFastRead ? load.read(() => readFastFile(options.fastRead!, load.signal)) : Promise.resolve(undefined);
-        const sourcePromise = owner
-            ? Promise.resolve(owner)
-            : load.read(async () => owner = await traceBoot('projectFile.source', () => projects.openWorkspace(target.folder, {initialPath: target.path})));
-        const [source, fastResult] = await Promise.all([sourcePromise, fastReadPromise]);
+        const source = owner ?? await load.read(async () => owner = await traceBoot('projectFile.source',
+            () => projects.openWorkspace(target.folder, {initialPath: target.path})));
         load.check();
         const context: FileSystemContextOwner = { context: { fs: source.fs, cwd: target.path.slice(0, target.path.lastIndexOf('/')) || '/' }, release: () => source.dispose() };
         const driver = source.fs.driver;
@@ -69,11 +47,6 @@ export async function openProjectFileEditor(projects: ProjectService, target: { 
             return { node, context, previewCleanup };
         };
         if (node.type === 'file' && node.size !== undefined && node.size > PROJECT_EDITOR_MAX_BYTES) return await large();
-        if (fastResult && fastResult.size <= PROJECT_EDITOR_MAX_BYTES && !fastResult.content.includes('\0')) {
-            editor = await load.read(async () => editor = await createTextEditor(context, target.path, fastResult.content, mount!, load, options, fastResult.revision, source.initialFile?.readonly, options.fastWrite));
-            load.check();
-            return { node, editor, context, previewCleanup };
-        }
         let revision: string | undefined;
         let bytes: ArrayBuffer;
         try { bytes = await load.read(() => traceBoot('projectFile.read', () => driver.readContent(target.path, { encoding: 'binary', signal: load.signal, onRevision: value => { revision = value; } }))); }
@@ -98,8 +71,7 @@ function decodeFile(path: string, bytes: ArrayBuffer): string | undefined {
 }
 
 async function createTextEditor(context: FileSystemContextOwner, path: string, content: string,
-    mount: HTMLElement, load: ViewLoad, options: ProjectFileOptions, revision?: string, preparedReadOnly?: boolean,
-    fastWrite?: ProjectFileOptions['fastWrite']): Promise<IEditor> {
+    mount: HTMLElement, load: ViewLoad, options: ProjectFileOptions, revision?: string, preparedReadOnly?: boolean): Promise<IEditor> {
     const { fs } = context.context;
     const readOnly = preparedReadOnly ?? (await fs.capabilitiesAt(path)).readonly;
     load.check();
@@ -111,15 +83,12 @@ async function createTextEditor(context: FileSystemContextOwner, path: string, c
         initialContent: content, readOnly, signal: load.signal, title: buildRenamedFilename(filename, filename).title,
         hostContext: { ...options.host,
             reloadContent: async (file, accept) => {
-                let nextRevision: string | undefined;
-                const bytes = await fs.driver.readContent(file, {encoding: 'binary', onRevision: value => {nextRevision = value;}});
-                if (await accept(new TextDecoder().decode(bytes))) revision = nextRevision;
+                const latest = await readWorkspaceText(fs.driver, file);
+                if (await accept(latest.content)) revision = latest.revision;
             },
             saveContent: readOnly ? undefined : async (file, text) => {
                 try {
-                    const saved = await fastWrite?.(file, text, revision);
-                    if (saved) revision = saved.revision;
-                    else await fs.driver.writeContent(file, text, {ifRevision: revision, onRevision: value => {revision = value;}});
+                    await fs.driver.writeContent(file, text, {ifRevision: revision, onRevision: value => {revision = value;}});
                     options.changed();
                 } catch (error) {
                     throw localizeRemoteWriteError(error);
@@ -127,6 +96,12 @@ async function createTextEditor(context: FileSystemContextOwner, path: string, c
             },
         },
     }, options.recoveryScope ?? context.context.fs.viewId));
+}
+
+async function readWorkspaceText(driver: FileSystemContextOwner['context']['fs']['driver'], path: string) {
+    let revision: string | undefined;
+    const bytes = await driver.readContent(path, {encoding: 'binary', onRevision: value => {revision = value;}});
+    return {content: new TextDecoder().decode(bytes), revision};
 }
 
 export function localizeRemoteWriteError(error: unknown): unknown {
