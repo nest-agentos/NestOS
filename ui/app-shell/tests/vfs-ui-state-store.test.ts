@@ -117,6 +117,30 @@ it('never retries failed presentation writes after suspending an expired view', 
     store.suspend(); store.write('layout', {selected: 'closing'}); await store.flush();
     expect(writeUiDocuments).toHaveBeenCalledOnce();
 });
+it('retries transient transport failures for ui-state writes before surfacing them', async () => {
+    const writeUiDocuments = vi.fn()
+        .mockRejectedValueOnce(Object.assign(new Error('lost'), {code: 'HTTP_CONNECTION_LOST'}))
+        .mockRejectedValueOnce(Object.assign(new Error('lost'), {code: 'HTTP_RESPONSE_READ_FAILED'}))
+        .mockResolvedValueOnce(undefined);
+    const store = new VfsJsonStore({readUiDocuments: async () => ({}), writeUiDocuments});
+    store.write('layout', {selected: 'draft'});
+    await store.flush();
+    expect(writeUiDocuments).toHaveBeenCalledTimes(3);
+    expect(writeUiDocuments).toHaveBeenLastCalledWith({layout: {selected: 'draft'}});
+});
+
+it('keeps a batch that fails past the transient retry budget for a later flush', async () => {
+    const lost = Object.assign(new Error('lost'), {code: 'HTTP_CONNECTION_LOST'});
+    const writeUiDocuments = vi.fn(async () => { throw lost; });
+    const store = new VfsJsonStore({readUiDocuments: async () => ({}), writeUiDocuments});
+    store.write('layout', {selected: 'draft'});
+    await expect(store.flush()).rejects.toThrow('lost');
+    expect(writeUiDocuments.mock.calls.length).toBeGreaterThan(1);
+    writeUiDocuments.mockResolvedValueOnce(undefined);
+    await store.flush();
+    expect(writeUiDocuments).toHaveBeenLastCalledWith({layout: {selected: 'draft'}});
+});
+
 it('persists only the final workbench layout within a nested opening scope', async () => {
     const readUiDocuments = vi.fn(async () => ({})), writeUiDocuments = vi.fn(async () => {});
     const documents = new VfsJsonStore({readUiDocuments, writeUiDocuments}), store = new VfsUIPersistence(documents);

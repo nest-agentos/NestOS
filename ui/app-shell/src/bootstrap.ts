@@ -1127,8 +1127,14 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
                 throw Object.assign(new Error(translate('httpApp.recoveryBusy')), {code: 'RECOVERY_BUSY'});
             const workspaces = new Map(options.recovery?.workspaces);
             for (const [id, manager] of managerCache) {
-                if (!manager.captureRecovery) throw Object.assign(new Error(translate('httpApp.recoveryUnsupported')), {code: 'RECOVERY_UNSUPPORTED_WORKSPACE'});
-                workspaces.set(id, manager.captureRecovery());
+                // A workspace that cannot snapshot must not block recovery of the rest; it rebuilds fresh instead.
+                if (!manager.captureRecovery) { workspaces.delete(id); continue; }
+                try { workspaces.set(id, manager.captureRecovery()); }
+                catch (error) {
+                    const code = (error as {code?: string})?.code;
+                    if (code !== 'RECOVERY_UNSUPPORTED_EDITOR' && code !== 'RECOVERY_UNSUPPORTED_WORKSPACE') throw error;
+                    workspaces.delete(id);
+                }
             }
             rememberCurrentPage();
             const id = visibleWorkspaceId;

@@ -111,26 +111,29 @@ export class HttpViewClient {
         }).catch(error => {this.catalogs = undefined; throw error;});
     }
     startDeferredEvents():Promise<void> {
-        return this.deferredEventStart??=this.attachDeferredEvents();
-    }
-    private async attachDeferredEvents():Promise<void> {
-        if(this.closing||this.abort.signal.aborted)return;
-        try{await this.startEventStream(true);}
-        catch(error){
-            if(this.closing||this.abort.signal.aborted)return;
-            this.showDisconnected(error,'events');
-            const response=await this.reconnect();
-            if(!response?.body)return;
-            this.resumable=true;
-            this.listening=this.listen(response.body);
-            void this.listening.catch(failure=>this.showUpdateError(failure));
-        }
+        return this.deferredEventStart??=this.startEventStream(true);
     }
     private async startEventStream(resume=false): Promise<void> {
-        const response = await this.subscribe(resume);
+        let response: Response;
+        try { response = await this.subscribe(resume); }
+        catch (error) {
+            // Bootstrap data is already usable; a transient failure to open the stream must not fail startup.
+            if (this.closing || this.abort.signal.aborted) return;
+            this.showDisconnected(error, 'events');
+            void this.recoverStream();
+            return;
+        }
         this.resumable = (response.headers.get('X-NestOS-View-Resume') ?? response.headers.get('X-MindOS-View-Resume')) === '1';
         this.listening = this.listen(response.body!);
         void this.listening.catch(error => this.showUpdateError(error));
+    }
+    /** Reconnect in the background with backoff + resume so reads keep flowing while the stream recovers. */
+    private async recoverStream(): Promise<void> {
+        const response = await this.reconnect();
+        if (!response?.body) return;
+        this.resumable = true;
+        this.listening = this.listen(response.body);
+        void this.listening.catch(failure => this.showUpdateError(failure));
     }
     private async expandBootstrap(packet: Reply, snapshots: SnapshotCache): Promise<Reply> {
         if (!('payload' in packet)) return packet;
@@ -416,15 +419,27 @@ export class HttpViewClient {
     private async syncSnapshots(targets: string[], updates: WireValue[] | undefined): Promise<void> {
         const started = Date.now();
         const context = {operation:'view.update', stage:'snapshot.sync', clientId:this.clientId, lastEventId:this.lastEventId, targetCount:targets.length};
-        try {
-            const reply = await this.post({kind:'updates-sync', targets});
-            if (!Array.isArray(reply.updates)) throw viewUpdateFailure('VIEW_SNAPSHOT_SYNC_INVALID', 'Invalid view snapshot recovery response');
-            this.peer.applyUpdates(reply.updates);
-            if (this.peer.missingUpdateIds(updates).length) throw viewUpdateFailure('VIEW_SNAPSHOT_SYNC_INCOMPLETE', 'View snapshot recovery did not fill the gap');
-            console.info('[View] Snapshot gap repaired', {...context, result:'success', durationMs:Date.now() - started});
-        } catch (error) {
-            console.warn('[View] Snapshot gap repair failed', {...context, ...safeFailure(error), result:'failure', durationMs:Date.now() - started});
-            throw error;
+        for (let attempt = 0; ; attempt++) {
+            try {
+                const reply = await this.post({kind:'updates-sync', targets});
+                if (!Array.isArray(reply.updates)) throw viewUpdateFailure('VIEW_SNAPSHOT_SYNC_INVALID', 'Invalid view snapshot recovery response');
+                this.peer.applyUpdates(reply.updates);
+                if (this.peer.missingUpdateIds(updates).length) throw viewUpdateFailure('VIEW_SNAPSHOT_SYNC_INCOMPLETE', 'View snapshot recovery did not fill the gap');
+                console.info('[View] Snapshot gap repaired', {...context, result:'success', durationMs:Date.now() - started});
+                return;
+            } catch (error) {
+                // Re-fetching immutable snapshots is idempotent; a transient transport blip must not stop the view.
+                const code = (error as {code?:string})?.code;
+                if ((code === 'HTTP_CONNECTION_LOST' || code === 'HTTP_RESPONSE_READ_FAILED') && attempt < 3) {
+                    const delayMs = Math.min(2000, 250 * 2 ** attempt);
+                    console.warn('[View] Snapshot gap repair retry', {...context, ...safeFailure(error), result:'retrying', attempt: attempt + 1, delayMs, durationMs:Date.now() - started});
+                    await pauseFor(this.abort.signal, delayMs);
+                    if (this.abort.signal.aborted) return;
+                    continue;
+                }
+                console.warn('[View] Snapshot gap repair failed', {...context, ...safeFailure(error), result:'failure', durationMs:Date.now() - started});
+                throw error;
+            }
         }
     }
     private async readNotification(id: string): Promise<NotificationPacket> {
@@ -485,6 +500,14 @@ function viewExpired(response: Response): boolean {
 }
 function viewUpdateFailure(remoteCode: string, message: string, code: 'EIO' | 'EBUSY' = 'EIO'): Error {
     return Object.assign(new FSError(code, message), {remoteCode});
+}
+/** Resolve after `delayMs`, or immediately when the signal aborts (caller re-checks the signal). */
+function pauseFor(signal: AbortSignal, delayMs: number): Promise<void> {
+    return new Promise(resolve => {
+        const done = () => { clearTimeout(timer); signal.removeEventListener('abort', done); resolve(); };
+        const timer = setTimeout(done, delayMs);
+        signal.addEventListener('abort', done, {once: true});
+    });
 }
 function safeFailure(error: unknown): Record<string, unknown> {
     const value = error as {code?:unknown;name?:unknown;stage?:unknown;clientRequestId?:unknown;requestId?:unknown;capabilityKind?:unknown;rpcMethod?:unknown;remoteCode?:unknown;reason?:unknown};

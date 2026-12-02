@@ -4,6 +4,9 @@ type DocumentPort = Pick<ApplicationBackend, 'readUiDocuments' | 'writeUiDocumen
 
 /** Coalesce presentation changes; persistence and upsert stay behind the backend port. */
 export class VfsJsonStore {
+    private static readonly transientCodes = new Set(['HTTP_CONNECTION_LOST', 'HTTP_RESPONSE_READ_FAILED']);
+    private static readonly maxTransientRetries = 3;
+    private static readonly retryBaseMs = 100;
     private readonly pending = new Map<string, string>();
     private readonly saved = new Map<string, string>();
     private readonly reads = new Map<string, Array<(value: unknown) => void>>();
@@ -79,20 +82,31 @@ export class VfsJsonStore {
     }
     private async drain(): Promise<void> {
         try {
-            while (this.pending.size && !this.transactionDepth) {
+            while (this.pending.size && !this.transactionDepth && !this.suspended) {
                 const batch = this.nextBatch();
                 if (!batch.length) continue;
-                try {await this.backend.writeUiDocuments(Object.fromEntries(batch.map(([name, content]) => [name, JSON.parse(content)])));}
-                catch (error) {
-                    for (const [name] of batch) this.saved.delete(name);
-                    throw error;
-                }
+                await this.writeBatch(batch);
                 for (const [name, content] of batch) {
                     this.saved.set(name, content);
                     if (this.pending.get(name) === content) this.pending.delete(name);
                 }
             }
         } finally { this.writing = undefined; }
+    }
+    /** UI-state writes are keyed last-writer-wins, so re-sending a batch is safe; ride out brief transport blips. */
+    private async writeBatch(batch: Array<[string, string]>): Promise<void> {
+        const payload = Object.fromEntries(batch.map(([name, content]) => [name, JSON.parse(content)]));
+        for (let attempt = 0; ; attempt++) {
+            try { await this.backend.writeUiDocuments(payload); return; }
+            catch (error) {
+                const transient = VfsJsonStore.transientCodes.has((error as {code?: string})?.code ?? '');
+                if (!transient || this.suspended || attempt >= VfsJsonStore.maxTransientRetries) {
+                    for (const [name] of batch) this.saved.delete(name);
+                    throw error;
+                }
+                await new Promise<void>(resolve => setTimeout(resolve, VfsJsonStore.retryBaseMs * 2 ** attempt));
+            }
+        }
     }
     private nextBatch(): Array<[string, string]> {
         const batch: Array<[string, string]> = [];

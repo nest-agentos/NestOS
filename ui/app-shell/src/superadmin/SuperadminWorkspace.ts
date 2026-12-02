@@ -135,6 +135,21 @@ export class SuperadminWorkspace implements WorkspaceHandle {
         return this.activeTab === 'sessions' ? this.activeSessionId : this.activeTab;
     }
 
+    captureRecovery(): { tab: SuperadminTab; sessionId: string | null } {
+        return {tab: this.activeTab, sessionId: this.activeSessionId};
+    }
+
+    restoreRecovery(snapshot: unknown): void {
+        const state = snapshot as {tab?: SuperadminTab; sessionId?: string | null} | undefined;
+        const resource = state?.tab === 'resources' || state?.tab === 'schedules' ? state.tab : state?.sessionId;
+        if (resource) void this.openResource(resource).catch(() => {});
+    }
+
+    suspendForRecovery(): void {
+        this.unsubscribe?.();
+        this.unsubscribe = undefined;
+    }
+
     async destroy(): Promise<void> {
         this.destroyed = true;
         this.abort.abort();

@@ -234,3 +234,38 @@ it.each(['missing from overview', 'deleted after overview', 'deleted before acti
         expect(dispose).toHaveBeenCalledTimes(scenario === 'deleted before activation' ? 1 : 0);
     },
 );
+
+it('captures the active superadmin route and restores it during view recovery', async () => {
+    const { sidebar, editor } = createContainers();
+    const sessions = [
+        { sessionId: 'sa-1', ownerId: 'admin', title: 'One', createdAt: 1, updatedAt: 1, lastResponseAt: 1, isDraft: false },
+        { sessionId: 'sa-2', ownerId: 'admin', title: 'Two', createdAt: 2, updatedAt: 2, lastResponseAt: 2, isDraft: false },
+    ];
+    const overview = vi.fn(async (): Promise<SuperadminOverview> => ({
+        capabilities: { canView: true, canOperate: true, isAdmin: true, authorizationRevision: 1 },
+        health: { ready: true, mode: 'multi-user', version: 'v', uptimeMs: 1 },
+        sessions: [...sessions],
+        resources: { items: [], totalCount: 0, countExact: true, scanned: 0, complete: true, authorizationRevision: 1 },
+        schedules: [], recentRuns: [], pendingConfirmations: [],
+    }));
+    const superadmin = { overview, listSessions: vi.fn(async () => [...sessions]), onChange: vi.fn(() => () => {}) } as unknown as SuperadminPort;
+    const backend = { openSessionView: vi.fn(async () => ({
+        manifest: { id: 'sa-1', title: 'One', currentBranch: 'main' },
+        context: { fs: { capabilities: { readonly: false }, driver: {}, meta: {}, capabilitiesAt: async () => ({ readonly: false }) }, cwd: '/', sessionId: 'sa-1' },
+        activate: async () => ({}), dispose: async () => {},
+    })) } as unknown as ApplicationBackend;
+    workspace = new SuperadminWorkspace({ sidebar, editor, superadmin, backend, createChatEditor: vi.fn(async () => ({ destroy: async () => {} } as never)) });
+    await workspace.start();
+    await workspace.openResource('sa-2');
+    expect(workspace.captureRecovery()).toEqual({ tab: 'sessions', sessionId: 'sa-2' });
+
+    const open = vi.spyOn(workspace, 'openResource').mockResolvedValue(undefined);
+    workspace.restoreRecovery({ tab: 'sessions', sessionId: 'sa-2' });
+    expect(open).toHaveBeenCalledWith('sa-2');
+    open.mockClear();
+    workspace.restoreRecovery({ tab: 'resources', sessionId: 'sa-2' });
+    expect(open).toHaveBeenCalledWith('resources');
+    open.mockClear();
+    workspace.restoreRecovery(undefined);
+    expect(open).not.toHaveBeenCalled();
+});

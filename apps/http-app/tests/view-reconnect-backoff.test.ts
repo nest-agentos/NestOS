@@ -133,3 +133,33 @@ it('fails the view when the replay baseline cannot reach the advertised head', a
     expect(current.updateError).toHaveBeenCalledWith(expect.objectContaining({remoteCode: 'VIEW_RESUME_REPLAY_INCOMPLETE'}));
     expect(current.reconnected).not.toHaveBeenCalled();
 });
+
+it('loads through a transient failure to open the initial event stream and recovers it in the background', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const server = new RpcPeer('server', async () => ({}));
+    const bootstrap = await server.bootstrap({title: 'Test'});
+    let subscriptions = 0;
+    const fetcher: typeof fetch = async (_input, init) => {
+        if (init?.method) {
+            const {kind} = JSON.parse(String(init.body));
+            return Response.json(kind === 'bootstrap' ? bootstrap : {});
+        }
+        subscriptions++;
+        if (subscriptions === 1) throw new TypeError('fetch failed'); // ERR_SSL_PROTOCOL_ERROR at load
+        const body = new ReadableStream<Uint8Array>({start(controller) {
+            controller.enqueue(new TextEncoder().encode(': connected\n\n'));
+        }});
+        return new Response(body, {headers: {'X-NestOS-View-Resume': '1'}});
+    };
+    const disconnected = vi.fn(), updateError = vi.fn(), reconnected = vi.fn();
+    const client = new HttpViewClient('initial-retry', '/api/application', fetcher, disconnected, updateError, reconnected);
+    releases.push(async () => {await client.close(); await server.close();});
+    const root = await client.start();
+    expect(root).toBeTruthy();
+    expect(disconnected).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(subscriptions).toBe(2);
+    expect(updateError).not.toHaveBeenCalled();
+});

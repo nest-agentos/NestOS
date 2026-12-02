@@ -168,3 +168,35 @@ it('still rejects a wire frame larger than two MiB, including multibyte text', a
     await vi.waitFor(() => expect(updateError).toHaveBeenCalledWith(expect.objectContaining({code: 'EBUSY', message: expect.stringContaining('event is too large')})));
     expect(apply).not.toHaveBeenCalled();
 });
+
+it('retries an idempotent snapshot-gap repair across a transient transport interruption', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const server = new RpcPeer('server', async () => ({}));
+    const bootstrap = await server.bootstrap({title: 'Test'});
+    let stream!: ReadableStreamDefaultController<Uint8Array>;
+    const body = new ReadableStream<Uint8Array>({start(controller) {stream = controller;}});
+    let syncAttempts = 0;
+    const fetcher: typeof fetch = async (_input, init) => {
+        if (!init?.method) return new Response(body, {});
+        init.signal?.throwIfAborted();
+        const request = JSON.parse(String(init.body));
+        if (request.kind === 'updates-sync') {
+            syncAttempts++;
+            if (syncAttempts === 1) throw new TypeError('Failed to fetch'); // ERR_SSL_PROTOCOL_ERROR → HTTP_CONNECTION_LOST
+            return Response.json({updates: []});
+        }
+        if (request.kind === 'call') return Response.json(await server.handle(request.call));
+        return Response.json(request.kind === 'bootstrap' ? bootstrap : {});
+    };
+    const updateError = vi.fn();
+    const client = new HttpViewClient('retry', '/api/application', fetcher, undefined, updateError);
+    releases.push(async () => {await client.close(); await server.close();});
+    await client.start();
+    vi.spyOn(client.peer, 'waitUpdates').mockRejectedValueOnce(Object.assign(new Error('missing update'), {remoteCode: 'RPC_VIEW_UPDATE_MISSING'}));
+    let missingChecks = 0;
+    vi.spyOn(client.peer, 'missingUpdateIds').mockImplementation(() => (missingChecks++ === 0 ? ['snap-1'] : []));
+    stream.enqueue(new TextEncoder().encode('data: {"updates":[]}\n\n'));
+    await vi.waitFor(() => expect(syncAttempts).toBe(2));
+    expect(updateError).not.toHaveBeenCalled();
+});
