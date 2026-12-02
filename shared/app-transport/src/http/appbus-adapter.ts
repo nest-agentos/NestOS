@@ -52,6 +52,7 @@ export function overlayAppBusBackend(
   bus: NestosAppBusClient,
 ): ApplicationBackend {
   const overrides: Partial<ApplicationBackend> = {
+    readStatelessFile: (path, signal) => bus.request('files.read', { path }, { signal }),
     listRooms: backend.listRooms
       ? (projectId) => bus.request('rooms.list', { projectId })
       : undefined,

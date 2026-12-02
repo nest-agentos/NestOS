@@ -9,6 +9,7 @@ import { ViewLoad, ViewLoadCancelled } from '../lifecycle/view-load';
 
 interface ProjectFileOptions {
     prepared?: Awaited<ReturnType<ProjectService['openWorkspace']>>;
+    fastRead?: (signal?: AbortSignal) => Promise<{content: string; revision?: string; size: number} | undefined>;
     factory: EditorFactory;
     mount(): Promise<HTMLElement>;
     showBinary(mount: HTMLElement, path: string, bytes: ArrayBuffer): () => void;
@@ -21,6 +22,8 @@ interface ProjectFileOptions {
 }
 interface OpenedProjectFile { node: FSNode; editor?: IEditor; context: FileSystemContextOwner; previewCleanup?: () => void }
 
+const BINARY_EXT_PATTERN = /\.(pdf|zip|gz|tar|7z|rar|png|jpe?g|gif|webp|avif|ico|mp[34]|wav|ogg|webm|mov|woff2?|ttf|bin|sqlite|db|docx?|xlsx?|pptx?)$/i;
+
 export async function openProjectFileEditor(projects: ProjectService, target: { folder: string; path: string },
     load: ViewLoad, options: ProjectFileOptions): Promise<OpenedProjectFile> {
     let owner: Awaited<ReturnType<ProjectService['openWorkspace']>> | undefined = options.prepared;
@@ -28,7 +31,12 @@ export async function openProjectFileEditor(projects: ProjectService, target: { 
     let mount: HTMLElement | undefined;
     let previewCleanup: (() => void) | undefined;
     try {
-        const source = owner ?? await load.read(async () => owner = await traceBoot('projectFile.source', () => projects.openWorkspace(target.folder, {initialPath: target.path})));
+        const shouldFastRead = Boolean(options.fastRead && !BINARY_EXT_PATTERN.test(target.path));
+        const fastReadPromise = shouldFastRead ? options.fastRead!(load.signal) : Promise.resolve(undefined);
+        const sourcePromise = owner
+            ? Promise.resolve(owner)
+            : load.read(async () => owner = await traceBoot('projectFile.source', () => projects.openWorkspace(target.folder, {initialPath: target.path})));
+        const [source, fastResult] = await Promise.all([sourcePromise, fastReadPromise]);
         load.check();
         const context: FileSystemContextOwner = { context: { fs: source.fs, cwd: target.path.slice(0, target.path.lastIndexOf('/')) || '/' }, release: () => source.dispose() };
         const driver = source.fs.driver;
@@ -42,6 +50,11 @@ export async function openProjectFileEditor(projects: ProjectService, target: { 
             return { node, context, previewCleanup };
         };
         if (node.type === 'file' && node.size !== undefined && node.size > PROJECT_EDITOR_MAX_BYTES) return await large();
+        if (fastResult && fastResult.size <= PROJECT_EDITOR_MAX_BYTES && !fastResult.content.includes('\0')) {
+            editor = await load.read(async () => editor = await createTextEditor(context, target.path, fastResult.content, mount!, load, options, fastResult.revision, source.initialFile?.readonly));
+            load.check();
+            return { node, editor, context, previewCleanup };
+        }
         let revision: string | undefined;
         let bytes: ArrayBuffer;
         try { bytes = await load.read(() => traceBoot('projectFile.read', () => driver.readContent(target.path, { encoding: 'binary', signal: load.signal, onRevision: value => { revision = value; } }))); }
@@ -60,7 +73,7 @@ export async function openProjectFileEditor(projects: ProjectService, target: { 
 }
 
 function decodeFile(path: string, bytes: ArrayBuffer): string | undefined {
-    if (/\.(pdf|zip|gz|tar|7z|rar|png|jpe?g|gif|webp|avif|ico|mp[34]|wav|ogg|webm|mov|woff2?|ttf|bin|sqlite|db|docx?|xlsx?|pptx?)$/i.test(path)) return;
+    if (BINARY_EXT_PATTERN.test(path)) return;
     try { const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes); if (!text.includes('\0')) return text; }
     catch { /* Binary files are previewed or downloaded. */ }
 }

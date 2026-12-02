@@ -1110,10 +1110,18 @@ export class SessionWorkbench implements WorkspaceController {
         void tracked.finally(() => this.readCleanup.delete(tracked));
     }
     private openIntent = 0;
-    /** Share project metadata only within one serialized open; the next navigation reads it afresh. */
+    /** Share project metadata only within one serialized open; hit already-loaded ProjectNavigation first to avoid redundant forFolder RPCs. */
     private projectForOpen(folder?: string | null): Promise<ProjectFolder | null | undefined> {
         const cached = this.openingProjects?.get(folder);
         if (cached) return cached;
+        if (folder) {
+            const known = this.projectNavigation?.registeredProjects().find(item => item.path === folder);
+            if (known) {
+                const resolved = Promise.resolve(known);
+                this.openingProjects?.set(folder, resolved);
+                return resolved;
+            }
+        }
         const read = this.projects?.forFolder(folder) ?? Promise.resolve(undefined);
         this.openingProjects?.set(folder, read);
         return read;
@@ -1938,7 +1946,8 @@ export class SessionWorkbench implements WorkspaceController {
     private scheduleFileNavigation(path: string, mode?: ProjectFileView): void {
         const target = resolveBrowserTarget(path);
         const project = this.projectNavigation?.currentProject();
-        const reuseScope = mode === 'preserve' && target.kind === 'project-files' && (!project || project.path === target.folder);
+        const sameProject = target.kind === 'project-files' && Boolean(project && project.path === target.folder);
+        const reuseScope = sameProject || (mode === 'preserve' && target.kind === 'project-files' && !project);
         this.scheduleNavigation(path, {reveal: true, fileView: mode, preserveProject: true, reuseScope}, mode !== 'preserve');
     }
     private scheduleNavigation(path: string, options: ProjectNavigationOptions, select = true, prepared?: ProjectNavigationView): void {
@@ -2315,8 +2324,12 @@ export class SessionWorkbench implements WorkspaceController {
             opening.claimed = true;
             if (this.pendingTarget?.options.systemPathOpening === opening) this.pendingTarget.options.systemPathOpening = undefined;
         }
+        const fastRoute = `${folderBrowserPath(target.folder)}/@files${target.path.startsWith('/') ? target.path : '/' + target.path}`;
         const opened = await openProjectFileEditor(this.projects, target, load, {
             prepared: opening?.value.workspace,
+            fastRead: this.backend.readStatelessFile
+                ? (signal) => this.backend.readStatelessFile!(fastRoute, signal).catch(() => undefined)
+                : undefined,
             mountTitleBar: (container, parts) => this.tabs.mountTitleBar(container, parts, () => this.toggleSidebar()),
             mountWindowList: container => this.tabs.mountWindowList(container),
             factory: (mount, options) => this.fileFactory(mount, {...options, defaultPluginOptions: {...options.defaultPluginOptions,
