@@ -2,16 +2,23 @@ import {initialReadRequest, initialViewRequest, INITIAL_CHAT_DOCUMENTS, INITIAL_
 import {ROUTE_ALIASES} from 'nestos-web/routes';
 import {parseSessionRoute, resolveBrowserTarget} from '@nestos/app-contracts/routing';
 
+const LIGHTWEIGHT_DEFERRED_SLUGS = new Set(['notes', 'kanban', 'dream', 'rooms']);
+
 export function initialView(hash: string) {
     const route = parseWorkspaceHash(hash, 'start');
     const chat = route.slug === 'chat' || Object.hasOwn(ROUTE_ALIASES, route.slug);
     const editor = chat ? chatEditor(route.resource) : route.slug;
     const request = chat ? initialViewRequest(INITIAL_CHAT_DOCUMENTS, route.resource) : undefined;
     const resourceId = editor === 'chat' ? request?.resourceId : undefined;
-    const deferEvents = !!resourceId;
-    const deferCatalogs = !!resourceId && resolveBrowserTarget(resourceId).kind === 'remote';
+    const isFileOrLightweightRoute =
+        (chat && Boolean(route.resource) && editor !== 'chat') ||
+        LIGHTWEIGHT_DEFERRED_SLUGS.has(route.slug);
+    const deferEvents = Boolean(resourceId) || isFileOrLightweightRoute;
+    const deferCatalogs =
+        (Boolean(resourceId) && resolveBrowserTarget(resourceId!).kind === 'remote') ||
+        isFileOrLightweightRoute;
     if (request && deferCatalogs) request.documents = INITIAL_NATIVE_CHAT_DOCUMENTS;
-    return {deferEvents, deferCatalogs, initialRead:chat?undefined:initialReadRequest(route),request,editor:deferCatalogs?'native':editor};
+    return {deferEvents, deferCatalogs, initialRead:chat?undefined:initialReadRequest(route),request,editor:deferCatalogs && resourceId?'native':editor};
 }
 
 function chatEditor(resource?: string): 'chat' | undefined {

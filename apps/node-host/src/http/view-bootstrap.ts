@@ -32,7 +32,7 @@ export async function bootstrapView(client: BootstrapClient, request: BootstrapR
 async function prepareBootstrap(client: BootstrapClient, {initialView: request, initialRead: read, deferCatalogs}: BootstrapRequest): Promise<Reply> {
     const [initialView,initialRead]=await Promise.all([request?client.view.root.backend.openView(request):undefined,read?client.view.root.backend.readStartup?.(read):undefined]);
     if (initialView) client.stopObservation = await initialView.observation.observeView(initialView.cursor, event => client.notifications.enqueueView(event));
-    const deferred = deferCatalogs === true && !!initialView?.conversationWorkbench?.native;
+    const deferred = deferCatalogs === true;
     if (deferred) client.peer.deferSnapshots(deferredCatalogs);
     return client.peer.bootstrap({...client.view.root, ...(initialView ? {initialView} : {}),...(initialRead?{initialRead}:{}),
         ...(deferred ? {deferredCatalogs: true} : {})});

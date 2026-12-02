@@ -173,9 +173,23 @@ export class AppBusApi {
     });
   }
 
+  private async openWorkbenchStateless(rawPath: string) {
+    const safePath = normalizeSafePath(rawPath);
+    const parentPath = parentOfPath(safePath);
+    const [sidebar, file] = await Promise.all([
+      this.readSidebarStateless(parentPath).catch(async () => this.readSidebarStateless(safePath)),
+      this.readFileStateless(safePath).catch((err) => {
+        if (err instanceof BusError && err.code === 'NOT_FOUND') return undefined;
+        throw err;
+      }),
+    ]);
+    return { path: safePath, parentPath: sidebar.path, sidebar, file };
+  }
+
   private registerHandlers(): void {
     this.router.registerQuery('files.read', async ({ path }) => this.readFileStateless(path));
     this.router.registerQuery('sidebar.read', async ({ path }) => this.readSidebarStateless(path));
+    this.router.registerQuery('workbench.open', async ({ path }) => this.openWorkbenchStateless(path));
     this.router.registerCommand('files.delete', async ({ path }) => {
       return this.withPathDriver(path, async (driver, relPath, safePath) => {
         await driver.delete([relPath]);
@@ -328,8 +342,13 @@ export class AppBusApi {
     const url = new URL(request.url ?? '/', 'https://localhost');
     const auth: AuthContext = { userId: this.userId };
 
-    // Single-request stateless REST file & sidebar reads: GET /api/v1/bus/files?path=... and /api/v1/bus/sidebar?path=...
-    if (request.method === 'GET' && (url.pathname === `${APPBUS_API_PREFIX}/bus/files` || url.pathname === `${APPBUS_API_PREFIX}/bus/sidebar`)) {
+    // Single-request stateless REST reads: files, sidebar, and merged workbench-open (sidebar + file in 1 RTT).
+    if (
+      request.method === 'GET' &&
+      (url.pathname === `${APPBUS_API_PREFIX}/bus/files` ||
+        url.pathname === `${APPBUS_API_PREFIX}/bus/sidebar` ||
+        url.pathname === `${APPBUS_API_PREFIX}/bus/workbench-open`)
+    ) {
       try {
         const targetPath = url.searchParams.get('path') ?? '';
         if (url.pathname === `${APPBUS_API_PREFIX}/bus/files`) {
@@ -338,8 +357,11 @@ export class AppBusApi {
             response.setHeader('X-File-Revision', encodeURIComponent(result.revision));
           }
           await compressedJson(response, 200, result);
-        } else {
+        } else if (url.pathname === `${APPBUS_API_PREFIX}/bus/sidebar`) {
           const result = await this.readSidebarStateless(targetPath);
+          await compressedJson(response, 200, result);
+        } else {
+          const result = await this.openWorkbenchStateless(targetPath);
           await compressedJson(response, 200, result);
         }
       } catch (rawErr) {

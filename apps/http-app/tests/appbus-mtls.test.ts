@@ -124,6 +124,18 @@ describe('AppBus mTLS protection and stateless API migration', () => {
       expect(sidebarBody.path).toBe('/home/admin');
       expect(Array.isArray(sidebarBody.entries)).toBe(true);
 
+      // Merged single-request workbench-open reads sidebar + file in 1 mTLS GET without View/clientId.
+      const mergedOpen = await pinnedFetcher(
+        `${origin()}/api/v1/bus/workbench-open?path=${encodeURIComponent('/home/admin')}`,
+      );
+      expect(mergedOpen.status).toBe(200);
+      const mergedBody = (await mergedOpen.json()) as {
+        path: string;
+        sidebar: { path: string; entries: unknown[] };
+      };
+      expect(mergedBody.path).toBe('/home/admin');
+      expect(Array.isArray(mergedBody.sidebar.entries)).toBe(true);
+
       // Single-request stateless REST file read returns persisted UI document in 1 GET without View/clientId.
       const restFile = await pinnedFetcher(
         `${origin()}/api/v1/bus/files?path=${encodeURIComponent('/home/admin/settings/appbus-test.json')}`,

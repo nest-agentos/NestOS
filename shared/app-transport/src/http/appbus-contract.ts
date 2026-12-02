@@ -62,6 +62,31 @@ export const NESTOS_APPBUS_CONTRACT = {
       }>(),
       safeToRetry: true,
     },
+    'workbench.open': {
+      input: objectSchema<{ path: string }>('workbench.open'),
+      output: passThrough<{
+        path: string;
+        parentPath: string;
+        sidebar: {
+          path: string;
+          entries: Array<{
+            name: string;
+            path: string;
+            type: 'file' | 'directory';
+            size?: number;
+            mtime?: number;
+          }>;
+        };
+        file?: {
+          path: string;
+          content: string;
+          revision?: string;
+          size: number;
+          mtime?: number;
+        };
+      }>(),
+      safeToRetry: true,
+    },
     'rooms.list': {
       input: objectSchema<{ projectId: string }>('rooms.list'),
       output: passThrough<Awaited<ReturnType<NonNullable<ApplicationBackend['listRooms']>>>>(),
