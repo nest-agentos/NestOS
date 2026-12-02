@@ -1,42 +1,71 @@
-import {ResourceCommand} from '@nestos/app-contracts';
+import {folderBrowserPath, projectConversationsPath, ResourceCommand} from '@nestos/app-contracts';
+import {mkdir, mkdtemp, rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import {expect, it, vi} from 'vitest';
 import {randomUUID} from '@nestos/common';
-import {RpcPeer, installViewProjections} from '@nestos/app-transport/application';
-import type {ApplicationBackend} from '@nestos/app-contracts/services';
-import type {Call} from '@nestos/app-transport/rpc';
+import {createNestosAppBusClient, HttpViewClient, overlayAppBusBackend} from '@nestos/app-transport/http';
+import {createCertificates} from '@nestos/node-host/http';
+import {MemoryBackend} from '@nestos/vfs-core';
+import {RuntimeApi} from '../../../apps/node-host/src/http/runtime-api';
 import {textRuntime} from '../../../backend/app-core/tests/helpers/text-runtime';
+import {authenticatedFetch, secureServers, close} from './tls-fixture';
 
-it('opens a project-isolated Room over the application transport using its summary and detail queries', async () => {
+it('opens a project-isolated Room over AppBus and lists its summary in project directories', async () => {
     const fixture = await textRuntime();
-    const calls: Call[] = [];
-    const server = new RpcPeer('server', async () => ({value: null}));
-    const client = new RpcPeer('client', call => {calls.push(call); return server.handle(call);}, undefined, installViewProjections);
+    const directoryRoot = await mkdtemp(join(tmpdir(), 'room-rpc-'));
+    const certificates = join(directoryRoot, 'certs');
+    const ui = join(directoryRoot, 'ui');
+    const api = new RuntimeApi(Promise.resolve(fixture.runtime), undefined, false);
+    await Promise.all([createCertificates(certificates, ['127.0.0.1']), mkdir(ui)]);
+    const {origin, server} = await secureServers(new MemoryBackend(), directoryRoot, ui, certificates, api);
+    const auth = await authenticatedFetch(certificates), calls: string[] = [];
+    const bus = createNestosAppBusClient({baseUrl: origin, fetcher: (input, init) => {
+        calls.push(new URL(String(input)).pathname);
+        return auth.fetcher(input, init);
+    }});
+    const client = new HttpViewClient('room-fixture', origin + '/api/application', auth.fetcher);
     try {
         const baseline = await fixture.runtime.events.eventBaseline();
-        const projectId = (await fixture.runtime.projects.personal()).project.id, roomId = randomUUID();
-        const boot = await server.bootstrap(fixture.view.backend);
-        client.applyUpdates(boot.updates);
-        const remote = client.decode(boot.value!) as ApplicationBackend;
+        const project = await fixture.runtime.projects.personal(), projectId = project.project.id, roomId = randomUUID();
+        const {backend} = await client.start();
+        const remote = overlayAppBusBackend(backend, bus);
         const scope = () => ({projectId, roomId, operationId: randomUUID()});
         expect(calls).toEqual([]);
         const targets = await remote.roomTargets!(projectId);
         const target = targets.find(item => item.kind === 'connection');
         expect(target).toBeDefined();
-        await remote.changeRoom!({...scope(), kind: 'save', revision: 0, settings: {
+        const created = await remote.changeRoom!({...scope(), kind: 'save', revision: 0, settings: {
             title: 'Review room', rules: 'Stay on scope', maxTurns: 8, tokenBudget: 32_000,
             members: [{alias: 'review', instructions: 'Check decisions', target: {kind: target!.kind, id: target!.id}}],
         }});
         calls.length = 0;
-        expect(await remote.listRooms!(projectId)).toEqual([{id: roomId, title: 'Review room'}]);
+        expect(await remote.listRooms!(projectId)).toEqual([{id: roomId, title: 'Review room', updatedAt: created.updatedAt}]);
         expect(await remote.readRoom!(scope())).toMatchObject({id: roomId, messages: [], artifacts: [], reason: 'ready'});
-        expect(calls.map(call => call.method)).toEqual(['listRooms', 'readRoom']);
-        expect(calls.every(call => client.remoteQuery(call))).toBe(true);
+        expect(calls).toEqual(['/api/v1/bus/query/rooms.list', '/api/v1/bus/query/rooms.read']);
+        const browser = (await remote.workbenchView({initialNavigation: false})).browser;
+        const other = await fixture.runtime.projects.create('Other room project');
+        const directory = projectConversationsPath(project.path);
+        for (const path of [folderBrowserPath(project.path), directory]) {
+            expect((await browser.readDirectory!(path)).rooms?.items).toEqual([{id: roomId, title: 'Review room', updatedAt: created.updatedAt}]);
+        }
+        expect((await browser.readDirectory!(projectConversationsPath(other.path))).rooms?.items).toEqual([]);
+        expect((await browser.readDirectory!(projectConversationsPath(project.path, {recent: true}))).rooms).toBeUndefined();
+        await expect(remote.readRoom!({...scope(), projectId: other.project.id})).rejects.toMatchObject({code: 'ROOM_NOT_FOUND'});
+        await expect(remote.changeRoom!({...scope(), kind: 'send', text: '@missing Check this'}))
+            .rejects.toMatchObject({code: 'ROOM_MENTION_UNKNOWN', outcome: 'failed'});
+        await remote.changeRoom!({...scope(), kind: 'save', revision: created.revision, settings: {...created.settings, title: 'Updated review'}});
+        expect((await browser.readDirectory!(directory)).rooms?.items).toEqual([{id: roomId, title: 'Updated review', updatedAt: created.updatedAt}]);
         expect(fixture.fetch).not.toHaveBeenCalled();
         await vi.waitFor(async () => {
             const page = await fixture.runtime.events.readEvents(baseline, 100);
             expect(page.events.map(event => event.value)).toContainEqual({type: 'room.changed', resourceId: `@room/${projectId}/${roomId}`});
         });
-    } finally {await client.close(); await server.close(); await fixture.close();}
+    } finally {
+        await Promise.allSettled([client.close(), bus.close()]);
+        auth.close(); await close(server); await api.close(); await fixture.close();
+        await rm(directoryRoot, {recursive: true, force: true});
+    }
 }, 15000);
 
 it('freezes public Session Markdown, files and blackboard items before dispatch and rejects stale previews', async () => {

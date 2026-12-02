@@ -1,8 +1,9 @@
-import {createModuleLogger} from '@nestos/common';
+import {ROOM_MAX_OUTPUT_TOKENS} from '@nestos/app-contracts';
+import {createModuleLogger, randomUUID} from '@nestos/common';
 import {getProviderDefaultProtocol, modelReasoning, resolveModelProtocol, type LLMConnection, type LLMProvider} from '@nestos/driver-llm/contracts';
-import type {LocalApplicationServices, ProjectConversationPort, ProjectConversationSnapshot, RoomMember, RoomReferencePreview, RoomTarget, RoomTargetModel, RoomView} from '@nestos/app-contracts/services';
-import {hasConnectionCredentials, resolveChatModelForTier} from '@nestos/kernel-adapters/contracts';
-import {setRoomFailure, type RoomTurnResult} from './turn-result';
+import type {LocalApplicationServices, ProjectConversationPort, ProjectConversationSnapshot, RoomMember, RoomMemberTier, RoomReferencePreview, RoomTarget, RoomTargetModel, RoomView} from '@nestos/app-contracts/services';
+import {hasConnectionCredentials, resolveChatModelForTier, resolveChatModelTiers, type ConnectionMeta} from '@nestos/kernel-adapters/contracts';
+import {roomErrorCode, setRoomFailure, type RoomTurnResult} from './turn-result';
 import type {RoomModelExecution, RoomModelResult} from './model-execution';
 import type {NativeReceipt} from './store';
 import {fail, textSize, turnPrompt} from './rules';
@@ -30,15 +31,23 @@ async function harnesses(services: Services, projectId: string) {
         && item.nodeConnectionId === root.connectionId && (!item.directory || item.directory === '/'));
 }
 
-function connectionModels(connection: LLMConnection, provider: LLMProvider): RoomTargetModel[] {
+const connectionTiers = ['standard', 'fast', 'optimal'] as const;
+type TierBinding = Pick<ConnectionMeta, 'model' | 'tiers'>;
+function resolveRoomTier(connection: TierBinding, provider: LLMProvider, tier: RoomMemberTier) {
+    return resolveChatModelForTier(connection, provider, tier) ?? resolveChatModelForTier(connection, provider, 'standard');
+}
+
+function connectionModels(connection: LLMConnection, provider: LLMProvider, loadModels: boolean): RoomTargetModel[] {
     return (provider.models ?? [])
         .filter(model => (model.category ?? 'chat') === 'chat')
         .map(model => {
+            const identity = {id: model.id, label: model.name || model.id};
+            if (!loadModels) return {...identity, reasoningEfforts: []};
             const protocol = resolveModelProtocol(connection, provider, model.id) ?? getProviderDefaultProtocol(provider);
             const caps = modelReasoning(model, protocol);
             const efforts = (caps?.efforts ?? []).map(item => ({id: item.id, label: item.label ?? item.id}));
             if (caps?.canDisable && !efforts.some(item => item.id === 'off')) efforts.unshift({id: 'off', label: 'Off'});
-            return {id: model.id, label: model.name || model.id, reasoningEfforts: efforts};
+            return {...identity, reasoningEfforts: efforts};
         });
 }
 
@@ -52,43 +61,58 @@ async function harnessModelCatalog(services: Services, projectId: string, profil
     const remote = services.projects.remoteMounts;
     if (!remote?.projectHarness || !profileIds.length) return map;
     const unique = [...new Set(profileIds)];
+    const started = performance.now(), operationId = randomUUID();
+    const report = (error: unknown) => log.warn('room.targets', {operationId, projectId, stage: 'harness-models',
+        result: 'failure', code: roomErrorCode(error), durationMs: Math.round(performance.now() - started)});
     try {
         const client = await remote.projectHarness(projectId, {requireRegistered: true});
         try {
-            await Promise.all(unique.map(async profileId => {
+            const results = await Promise.allSettled(unique.map(async profileId => {
                 if (!client.models) return;
                 const {models} = await client.models(profileId);
                 map.set(profileId, models.map(({id, label, reasoningEfforts}) => ({id, label, reasoningEfforts})));
             }));
+            for (const result of results) if (result.status === 'rejected') report(result.reason);
         } finally {await client.close();}
     } catch (error) {
-        log.warn('room.targets.harnessModels', {projectId, result: 'failure', error: error instanceof Error ? error.message : String(error)});
+        report(error);
     }
     return map;
 }
 
-export async function listTargets(services: Services, projectId: string): Promise<RoomTarget[]> {
-    const [models, native] = await Promise.all([services.agentService.getConnections(), harnesses(services, projectId)]);
-    const nativeCatalog = await harnessModelCatalog(services, projectId, native.map(item => item.profileId));
+export async function listTargets(services: Services, projectId: string, loadModels = false): Promise<RoomTarget[]> {
+    const [models, native, defaultConnection] = await Promise.all([services.agentService.getConnections(),
+        harnesses(services, projectId), loadModels ? services.agentService.getDefaultConnection?.('chat') : undefined]);
+    const nativeCatalog = loadModels ? await harnessModelCatalog(services, projectId, native.map(item => item.profileId)) : undefined;
     const connectionTargets: RoomTarget[] = [];
     for (const item of models) {
         const provider = services.agentService.getProvider(item.providerId);
         const standard = provider && resolveChatModelForTier(item, provider, 'standard');
         if (item.enabled === false || !hasConnectionCredentials(item) || !provider || provider.enabled === false || !standard) continue;
         connectionTargets.push({
-            kind: 'connection', id: item.id, name: item.name,
-            models: connectionModels(item, provider),
+            kind: 'connection', id: item.id, name: item.name, providerId: item.providerId,
+            ...(loadModels ? {isDefault: item.id === (defaultConnection?.id ?? 'default')} : {}),
+            models: connectionModels(item, provider, loadModels),
             defaultModelId: standard.id,
             defaultReasoningEffort: defaultConnectionEffort(item, standard.id),
+            ...(loadModels ? connectionTierChoices(item, provider) : {}),
         });
     }
     const harnessTargets: RoomTarget[] = native.map(item => ({
         kind: 'harness', id: item.id, name: item.name,
-        models: nativeCatalog.get(item.profileId) ?? [],
+        ...(nativeCatalog ? {models: nativeCatalog.get(item.profileId) ?? []} : {}),
         defaultModelId: item.selection?.modelId,
         defaultReasoningEffort: item.selection?.reasoningEffort,
     }));
     return [...connectionTargets, ...harnessTargets];
+}
+
+function connectionTierChoices(connection: TierBinding, provider: LLMProvider) {
+    const configured = resolveChatModelTiers(connection, provider);
+    return {
+        tierModelIds: Object.fromEntries(connectionTiers.map(tier => [tier, resolveRoomTier(connection, provider, tier)?.id])),
+        configuredTiers: connectionTiers.filter(tier => !!configured[tier]),
+    };
 }
 
 export async function executeTurn(services: Services, projectId: string, room: RoomView, member: RoomMember,
@@ -112,12 +136,12 @@ async function connectionTurn(services: Services, member: RoomMember, system: st
     const explicitModel = member.modelId
         ? provider?.models?.find(item => item.id === member.modelId && (item.category ?? 'chat') === 'chat')
         : undefined;
-    const model = explicitModel ?? (provider && connection
-        && (resolveChatModelForTier(connection, provider, member.tier ?? 'standard')
-            ?? resolveChatModelForTier(connection, provider, 'standard')));
+    const model = member.modelId ? explicitModel
+        : provider && connection && resolveRoomTier(connection, provider, member.tier ?? 'standard');
     if (!connection || connection.enabled === false || !hasConnectionCredentials(connection) || !provider
-        || provider.enabled === false || !model || (member.modelId && !explicitModel)) return {reason: 'target-unavailable', tokens: 0};
-    const outputCap = member.maxOutputTokens ?? 2048;
+        || provider.enabled === false) return {reason: 'target-unavailable', tokens: 0, code: 'ROOM_TARGET_UNAVAILABLE'};
+    if (!model) return {reason: 'target-unavailable', tokens: 0, code: 'ROOM_MODEL_UNAVAILABLE'};
+    const outputCap = member.maxOutputTokens ?? ROOM_MAX_OUTPUT_TOKENS;
     const maxTokens = Math.min(outputCap, available - input, model.maxOutput ?? 2048, (model.contextWindow ?? 16_384) - input);
     if (maxTokens < 128) return {reason: 'budget', tokens: 0};
     if (signal.aborted) return {reason: 'paused', tokens: 0};

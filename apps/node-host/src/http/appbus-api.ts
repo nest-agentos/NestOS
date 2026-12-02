@@ -80,6 +80,15 @@ function fileFailure(error: unknown, requestId: string): BusError {
     details: fsCode ? {fsCode} : undefined});
 }
 
+function roomFailure(error: unknown): never {
+  const {code: roomCode} = (error ?? {}) as {code?: string};
+  if (typeof roomCode !== 'string' || !/^ROOM_[A-Z0-9_]{1,64}$/.test(roomCode)) throw error;
+  const code = roomCode === 'ROOM_NOT_FOUND' ? 'NOT_FOUND'
+    : ['ROOM_CONFLICT', 'ROOM_BUSY', 'ROOM_UNVERIFIED', 'ROOM_REFERENCE_CHANGED'].includes(roomCode) ? 'CONFLICT'
+    : ['ROOM_EXECUTION_UNAVAILABLE', 'ROOM_FAILED'].includes(roomCode) ? 'UNAVAILABLE' : 'INVALID_ARGUMENT';
+  throw new BusError({code, message: roomCode, details: {roomCode}});
+}
+
 /**
  * Stateless mTLS-protected AppBus server adapter for NestOS.
  * Reuses ApplicationRuntime services directly without creating a second View or preloading snapshots.
@@ -316,33 +325,33 @@ export class AppBusApi {
     this.router.registerQuery('rooms.list', async ({ projectId }) => {
       const backend = await this.getBackend();
       if (!backend.listRooms) throw new BusError({ code: 'UNAVAILABLE', message: 'Rooms service unavailable' });
-      return backend.listRooms(projectId);
+      return backend.listRooms(projectId).catch(roomFailure);
     });
     this.router.registerQuery('rooms.targets', async ({ projectId }) => {
       const backend = await this.getBackend();
       if (!backend.roomTargets) throw new BusError({ code: 'UNAVAILABLE', message: 'Rooms service unavailable' });
-      return backend.roomTargets(projectId);
+      return backend.roomTargets(projectId).catch(roomFailure);
     });
     this.router.registerQuery('rooms.mentions', async (req) => {
       const backend = await this.getBackend();
       if (!backend.roomMentions) throw new BusError({ code: 'UNAVAILABLE', message: 'Rooms service unavailable' });
-      return backend.roomMentions(req);
+      return backend.roomMentions(req).catch(roomFailure);
     });
     this.router.registerQuery('rooms.previewReferences', async (req) => {
       const backend = await this.getBackend();
       if (!backend.previewRoomReferences) throw new BusError({ code: 'UNAVAILABLE', message: 'Rooms service unavailable' });
-      return backend.previewRoomReferences(req);
+      return backend.previewRoomReferences(req).catch(roomFailure);
     });
     this.router.registerQuery('rooms.read', async (req) => {
       const backend = await this.getBackend();
       if (!backend.readRoom) throw new BusError({ code: 'UNAVAILABLE', message: 'Rooms service unavailable' });
-      return backend.readRoom(req);
+      return backend.readRoom(req).catch(roomFailure);
     });
     this.router.registerCommand('rooms.change', async (req, ctx) => {
       if (req.operationId !== ctx.operationId) throw new BusError({code: 'INVALID_ARGUMENT', message: 'Room operation ID does not match its receipt'});
       const backend = await this.getBackend();
       if (!backend.changeRoom) throw new BusError({ code: 'UNAVAILABLE', message: 'Rooms service unavailable' });
-      return backend.changeRoom(req);
+      return backend.changeRoom(req).catch(roomFailure);
     });
 
     this.router.registerQuery('uiDocuments.read', async ({ names }) => {

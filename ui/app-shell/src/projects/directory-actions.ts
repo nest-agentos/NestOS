@@ -29,9 +29,11 @@ export async function projectDirectoryActions(path: string, node: FSNode | null,
             if (path === folderBrowserPath(project.path)) {
                 if (commands.conversations) actions.push({id: 'project-conversations', label: t('project.sessions'),
                     icon: ENTITY_ICONS.chat, iconOnly: false, run: run(() => commands.conversations!(projectConversationsPath(project.path)))});
-                if (commands.rooms) actions.push({id: 'project-rooms', label: t('room.list'), icon: ACTION_ICONS.room, iconOnly: false,
-                    run: run(() => commands.rooms!(project.project.id))});
             }
+            if (commands.rooms && (path === folderBrowserPath(project.path)
+                || target.kind === 'project-conversations' && !target.cursor && !target.recent && target.folder === project.path))
+                actions.push({id: 'project-rooms', label: t('room.new'), icon: ACTION_ICONS.room, iconOnly: false,
+                    run: run(() => commands.rooms!(project.project.id))});
             if(commands.decisions&&project.project.source?.kind==='remote')actions.push({id:'project-decisions',label:t('kanban.projectDecisions'),icon:ACTION_ICONS.kanbanView,primary:true,run:run(()=>commands.decisions!(project.project.id))});
             const reason = sessionCreationReason(projects, project.project.id);
             actions.push({id: 'create-session', label: t('project.createSession'), icon: FILE_BROWSER_ICONS.newSession, primary: true,

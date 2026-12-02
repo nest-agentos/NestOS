@@ -163,6 +163,7 @@ export interface SessionDirectoryView {
     node: FSNode;
     nodes: FSNode[];
     project: import('./projects').ProjectFolder | null;
+    rooms?: {items: import('./rooms').RoomSummary[]; errorCode?: string};
     navigation?: import('./projects').ProjectNavigationView;
     directories: SessionDirectorySeed[];
 }

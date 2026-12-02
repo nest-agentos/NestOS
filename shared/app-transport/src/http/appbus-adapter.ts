@@ -217,6 +217,14 @@ async function writeFile(bus: NestosAppBusClient, path: string, content: string,
   }
 }
 
+function restoreRoomFailure(error: unknown): never {
+  const failure = error as Partial<BusError> | undefined;
+  const code = failure?.details?.roomCode;
+  if (typeof code !== 'string' || !/^ROOM_[A-Z0-9_]{1,64}$/.test(code)) throw error;
+  throw Object.assign(new Error(code, {cause: error}), {code, outcome: failure?.outcome,
+    operationId: failure?.operationId, requestId: failure?.requestId});
+}
+
 /**
  * Overlays stateless ApplicationBackend endpoints (Rooms + idempotent commands) onto AppBus.
  * Deliberately avoids splitting small startup read queries that are already coalesced by QueryBatcher.
@@ -232,14 +240,15 @@ export function overlayAppBusBackend(
     mailView: async () => appBusMailClient(bus),
     readStatelessFile: (path, signal) => bus.request('files.read', { path }, { signal, deadlineMs: 1500 }),
     writeStatelessFile: (path, content, ifRevision) => writeFile(bus, path, content, ifRevision),
-    listRooms: projectId => bus.request('rooms.list', {projectId}),
-    roomTargets: projectId => bus.request('rooms.targets', {projectId}),
-    roomMentions: request => bus.request('rooms.mentions', request),
-    previewRoomReferences: request => bus.request('rooms.previewReferences', request),
-    readRoom: request => bus.request('rooms.read', request),
-    changeRoom: async request => {
+    listRooms: projectId => bus.request('rooms.list', {projectId}).catch(restoreRoomFailure),
+    roomTargets: projectId => bus.request('rooms.targets', {projectId}).catch(restoreRoomFailure),
+    roomMentions: request => bus.request('rooms.mentions', request).catch(restoreRoomFailure),
+    previewRoomReferences: request => bus.request('rooms.previewReferences', request).catch(restoreRoomFailure),
+    readRoom: request => bus.request('rooms.read', request).catch(restoreRoomFailure),
+    changeRoom: request => {
       const operationId = request.operationId ?? createUuidV4();
-      return unwrapCommandResult(await bus.command('rooms.change', {...request, operationId}, {operationId}), 'rooms.change');
+      return bus.command('rooms.change', {...request, operationId}, {operationId})
+        .then(op => unwrapCommandResult(op, 'rooms.change')).catch(restoreRoomFailure);
     },
     writeUiDocuments: appBusUiDocuments(bus).writeUiDocuments,
     setPinnedWindow: backend.setPinnedWindow

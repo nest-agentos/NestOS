@@ -34,11 +34,15 @@ export function fileFirst(a: VFSNodeUI, b: VFSNodeUI): number | undefined {
     const priority = navigationPriority(a.id) - navigationPriority(b.id);
     if (priority) return priority;
     const session = (item: VFSNodeUI) => {
-        if (isProjectDreamResource(item.id) || roomRoute(item.id)) return false;
+        const room = roomRoute(item.id);
+        if (room) return !!room.roomId;
+        if (isProjectDreamResource(item.id) || item.id.startsWith('/@flows')) return false;
         const target = resolveBrowserTarget(item.id);
         return target.kind === 'session' || target.kind === 'remote' && !!target.nativeSessionId;
     };
-    if (session(a) && session(b)) return ((Date.parse(b.metadata.lastModified) || 0) - (Date.parse(a.metadata.lastModified) || 0)) || a.id.localeCompare(b.id);
+    const aSession = session(a), bSession = session(b);
+    if (aSession !== bSession) return aSession ? 1 : -1;
+    if (aSession) return ((Date.parse(b.metadata.lastModified) || 0) - (Date.parse(a.metadata.lastModified) || 0)) || a.id.localeCompare(b.id);
     return undefined;
 }
 function datedItem(item: VFSNodeUI, conversation = false): VFSNodeUI {

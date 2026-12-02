@@ -53,6 +53,7 @@ export type {ClozeDocumentRecord} from './presets/cloze-storage';
 export {KANBAN_EXECUTION_SESSION, executionSessionReference} from './presets/kanban-execution';
 export {NATIVE_SESSION_RECOVERY_ENDPOINT, NATIVE_SESSION_RECOVERY_VERSION} from './session/recovery';
 export {roomPath, roomRoute, type RoomRoute} from './session/room-route';
+export {ROOM_MAX_OUTPUT_TOKENS} from './ports/rooms';
 export {chatReferenceToken, chatReferences, type ChatReference, type ChatReferenceItem, type ChatMention} from './session/chat-references';
 export {CELLS_IDENTITY_ENDPOINT, CELLS_PROJECT_ACCESS_ENDPOINT, PERSONAL_MODELS_ENDPOINT, GLOBAL_MODEL_BUDGETS_ENDPOINT, USER_MODULE_PERMISSIONS_ENDPOINT, USER_PERMISSIONS_HEADER} from './user-permissions';
 export type * from './user-permissions';

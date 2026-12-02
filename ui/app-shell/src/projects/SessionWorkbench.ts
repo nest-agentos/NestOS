@@ -2,6 +2,7 @@ import {ACTION_ICONS} from '@nestos/common';
 import {roomPath, roomRoute, type RoomRoute} from '@nestos/app-contracts';
 import type {RoomSummary} from '@nestos/app-contracts/services';
 import type {RoomBackend, RoomPage} from '../rooms/page';
+import {roomDirectoryEntries} from '../rooms/sidebar';
 import { fileWindowLabel } from '../workbench/window-identity';
 import {resolveSystemPath, systemLineOffset} from './system-path';
 import type {KanbanDecisionSourceSession} from '@nestos/kanban/contracts';
@@ -325,6 +326,9 @@ export class SessionWorkbench implements WorkspaceController {
     private readonly roomPages = new Map<string, RoomPage>();
     private readonly roomLists = new Map<string, RoomSummary[]>();
     private readonly roomListPending = new Set<string>();
+    private readonly roomListDirty = new Set<string>();
+    private roomIndexRevision = 0;
+    private readonly roomDirectories = new WeakMap<HTMLElement, string>();
     private readonly initialResource?: string;
     private readonly presentationState?: WorkbenchStatePort;
     private readonly opening?: import('@nestos/app-contracts/services').ConversationWorkbenchView;
@@ -708,6 +712,7 @@ export class SessionWorkbench implements WorkspaceController {
         }
         if (this.closed || !this.resourceNavigationVisible || !this.visible) return;
         const project = this.projectNavigation?.currentProject();
+        if (project && this.roomListDirty.has(project.project.id)) this.refreshRoomList(project.project.id);
         if (project && this.sidebarUI?.getNode(folderBrowserPath(project.path))?.children === undefined) {
             await this.refreshResourceNavigation(['visibility']);
             if (this.closed || !this.resourceNavigationVisible || !this.visible) return;
@@ -940,13 +945,17 @@ export class SessionWorkbench implements WorkspaceController {
         if (this.closed) return;
         if (event?.type === 'room.changed') {
             const route = event.resourceId && roomRoute(event.resourceId);
-            if (route && !route.roomId && this.projectNavigation?.currentProject()?.project.id === route.projectId) this.refreshRoomList(route.projectId);
+            if (route && !route.roomId) this.invalidateRoomIndex(route.projectId);
             if (this.visible && event.resourceId === this.active) this.roomPages.get(event.resourceId!)?.invalidate();
             return;
         }
         if (event?.type === 'runtime.reset' || event?.type === 'source.reset') {
+            ++this.roomIndexRevision;
             const route = this.active && roomRoute(this.active);
             if (route && this.visible) this.roomPages.get(this.active!)?.invalidate();
+            for (const id of new Set([...this.roomLists.keys(), ...this.roomListPending])) this.roomListDirty.add(id);
+            const id = this.projectNavigation?.currentProject()?.project.id;
+            if (id) this.refreshRoomList(id);
         }
         if (event && event.type !== 'runtime.reset' && event.type !== 'source.reset') {
             if (this.sources) return;
@@ -1679,10 +1688,13 @@ export class SessionWorkbench implements WorkspaceController {
     private async readDirectoryData(path: string, source?: {fs?: IFileSystem; node?: FSNode; signal?: AbortSignal}, refresh = false) {
         const target = resolveBrowserTarget(path), tab = this.tabs.current;
         const revision = this.navigationFiles?.revision;
+        const roomRevision = this.roomIndexRevision;
         if (this.projects && this.browser?.readDirectory && !['project-files', 'files'].includes(target.kind)) {
             const data = await this.browser.readDirectory(path, {refresh});
             if (!this.closed && this.tabs.current === tab && tab) {
                 this.directoryNavigation.set(tab.panel, {view: data, revision: this.navigationFiles!.revision});
+                if (revision === this.navigationFiles?.revision && roomRevision === this.roomIndexRevision) this.acceptRoomSummaries(data);
+                else if (data.rooms) this.scheduleRefresh('room-index');
                 this.directorySeeds?.seed(data.directories.map(directory => ({...directory,
                     nodes: directory.nodes ?? (directory.entryIndices ?? []).map(index => data.nodes[index]), revision: this.navigationFiles!.revision,
                     stale: directory.stale || revision !== this.navigationFiles?.revision})));
@@ -1697,7 +1709,7 @@ export class SessionWorkbench implements WorkspaceController {
                 .then(([nodes, node]) => ({nodes, node})),
             folder && this.projects ? this.projectForOpen(folder) : undefined,
         ]);
-        return {...directory, project: project ?? null};
+        return {...directory, project: project ?? null, rooms: undefined};
     }
     private async showDirectory(path: string, source?: {fs?: IFileSystem; node?: FSNode; signal?: AbortSignal},
         prepared?: Awaited<ReturnType<SessionWorkbench['readDirectoryData']>>): Promise<void> {
@@ -1705,7 +1717,7 @@ export class SessionWorkbench implements WorkspaceController {
         const target = resolveBrowserTarget(path);
         if (target.kind === 'tasks') return this.showTasks(target.sessionId);
         const generation = ++this.contentVersion;
-        const {nodes, node: directoryNode, project} = prepared ?? await traceBoot('projectDirectory.read', () => this.readDirectoryData(path, source));
+        const {nodes, node: directoryNode, project, rooms} = prepared ?? await traceBoot('projectDirectory.read', () => this.readDirectoryData(path, source));
         if (this.closed || generation !== this.contentVersion) return;
         const panel = document.createElement('div'); panel.className = 'session-detail session-detail--directory';
         const heading = document.createElement('h2');
@@ -1756,16 +1768,16 @@ export class SessionWorkbench implements WorkspaceController {
         const favorites = this.projects ? directoryFavoriteAction(this.projects, this.repository, nodes) : undefined;
         const breadcrumbs = directoryBreadcrumbs(path, heading.textContent);
         const openDirectory = (id: string) => { void this.openResource(id, {directory: true, fromSidebar: true}).catch(error => this.report(error)); };
+        const conversationList = target.kind === 'project-conversations' || !!project && path === folderBrowserPath(project.path);
         const list = createDirectoryList({ title: heading.textContent || t('project.workspace'), path,
             breadcrumbs, openDirectory,
-            entries: nodes.map(node => this.directoryEntry(node)),
-            compactActivity: target.kind === 'project-conversations' || project && path === folderBrowserPath(project.path)
-                ? {icon: ACTION_ICONS.clock} : undefined,
-            initialSort: target.kind === 'project-conversations' || target.kind === 'folder' && nodes.some(node => node.metadata.harnessKind)
+            entries: this.directoryRows(nodes, project, rooms),
+            compactActivity: conversationList ? {icon: ACTION_ICONS.clock} : undefined,
+            initialSort: conversationList || target.kind === 'folder' && nodes.some(node => node.metadata.harnessKind)
                 || target.kind === 'remote' && target.profileId ? {key: 'modified', ascending: false} : undefined,
             open: id => { void this.openResource(id, {directory: nodes.find(node => node.path === id)?.type === 'directory', fromSidebar: true}).catch(error => this.report(error)); },
             parent: path === '/' ? undefined : () => openDirectory(parent),
-            refresh: () => this.directoryEntries(path, favorites?.update),
+            refresh: () => this.directoryEntries(path, favorites?.update, data => this.showRoomListError(roomError, data)),
             menu: event => { void this.showDirectoryMenu(event, target.kind === 'project-conversations' ? folderBrowserPath(target.folder) : path).catch(error => this.report(error)); },
             contextMenu: (event, id) => { void this.showDirectoryMenu(event, id).catch(error => this.report(error)); },
             select: ids => this.selectDirectoryItems(ids),
@@ -1776,28 +1788,41 @@ export class SessionWorkbench implements WorkspaceController {
             actions });
         list.dataset.compactPath = 'true';
         this.tabs.setNavigationLabel(this.tabs.current!.id, createDirectoryBreadcrumbs(breadcrumbs, openDirectory));
-        heading.remove(); panel.append(list); this.tabs.title(this.tabs.current!.id, list.querySelector('h2')!.textContent!);
+        const roomError = document.createElement('p');
+        roomError.className = 'session-detail__error'; roomError.setAttribute('role', 'alert');
+        this.showRoomListError(roomError, rooms);
+        heading.remove(); panel.append(roomError, list); this.tabs.title(this.tabs.current!.id, list.querySelector('h2')!.textContent!);
         if (this.sidebarUI) this.tabs.current!.subscriptions.push(watchDirectorySelection(panel, this.sidebarUI));
         this.tabs.setIcon(this.tabs.current!.id, this.sidebarUI?.getNode(path)?.icon ?? FILE_ICONS.folder);
         if (!this.closed) this.tabs.content.replaceChildren(panel);
         const owner = this.tabs.current;
+        if (project && rooms) this.roomDirectories.set(owner!.panel, project.project.id);
+        else this.roomDirectories.delete(owner!.panel);
         if (this.navigationFiles?.on && target.kind !== 'files' && target.kind !== 'project-files')
             owner!.subscriptions.push(watchDirectoryList(this.navigationFiles, panel, error => this.report(error), () => this.visible && !this.closed && this.tabs.current === owner));
     }
     private readonly backgroundDirectoryRefreshes = new Map<string, {generation: number; operationId: string}>();
-    private async directoryEntries(path: string, update?: (nodes: FSNode[]) => void) {
-        const {nodes, node} = await this.readDirectoryData(path, undefined, true);
+    private async directoryEntries(path: string, update?: (nodes: FSNode[]) => void, roomError?: (data: SessionDirectoryView['rooms']) => void) {
+        const {nodes, node, project, rooms} = await this.readDirectoryData(path, undefined, true);
         update?.(nodes);
+        roomError?.(rooms);
         const target = resolveBrowserTarget(path), files = target.kind === 'project-files' || target.kind === 'files';
         if (files && node && this.navigationFiles) {
             this.directorySeeds?.seed([{path, node, nodes, revision: this.navigationFiles.revision}]);
             if (this.active === path && this.resourceNavigationVisible && this.navigationReady && !this.backgroundDirectoryRefreshes.has(path))
                 await this.sidebarUI?.refresh();
-        } else if (this.active === path) {
+        } else if (this.active === path && this.resourceNavigationVisible) {
             await this.sidebarUI?.refresh();
             if (this.active === path) await this.projectNavigation?.refresh();
         }
-        return nodes.map(node => this.directoryEntry(node));
+        return this.directoryRows(nodes, project, rooms);
+    }
+    private directoryRows(nodes: FSNode[], project: ProjectFolder | null, rooms: SessionDirectoryView['rooms']): DirectoryEntry[] {
+        return [...nodes.map(node => this.directoryEntry(node)), ...(project && rooms ? roomDirectoryEntries(project.project.id, rooms.items) : [])];
+    }
+    private showRoomListError(element: HTMLElement, rooms: SessionDirectoryView['rooms']): void {
+        element.hidden = !rooms?.errorCode;
+        element.textContent = rooms?.errorCode ? t('room.directoryError', {code: rooms.errorCode}) : '';
     }
     private async showDirectoryMenu(event: MouseEvent, id: string): Promise<void> {
         const path = conversationResourcePath(id);
@@ -2004,6 +2029,7 @@ export class SessionWorkbench implements WorkspaceController {
     }
     private async readNavigationSnapshot(path: string, refresh = false, reads?: RefreshReads): Promise<SessionDirectoryView | undefined> {
         const started = performance.now(), operationId = randomUUID(), revision = this.navigationFiles!.revision, active = this.active;
+        const roomRevision = this.roomIndexRevision;
         const generation = this.directorySeeds?.generation, selected = this.projectNavigation?.currentProject()?.project.id;
         const project = this.projectNavigation?.currentProject() ?? (!this.navigationReady
             ? this.opening?.draft?.project ?? this.preparedDirectoryNavigation(path, {})?.project : undefined);
@@ -2019,9 +2045,10 @@ export class SessionWorkbench implements WorkspaceController {
             const data = response?.navigation ?? initial ?? await this.opening!.readNavigation(request);
             const stale = this.closed || active !== this.active || revision !== this.navigationFiles!.revision
                 || generation !== this.directorySeeds?.generation || selected !== this.projectNavigation?.currentProject()?.project.id
-                || data.directories.some(directory => directory.stale);
+                || !!data.rooms && roomRevision !== this.roomIndexRevision || data.directories.some(directory => directory.stale);
             if (!stale) {
                 this.sources!.navigation(data);
+                this.acceptRoomSummaries(data);
                 this.directorySeeds?.seed(data.directories.map(directory => ({...directory, revision,
                     nodes:directory.nodes ?? (directory.entryIndices ?? []).map(index => data.nodes[index])})));
             }
@@ -2181,7 +2208,7 @@ export class SessionWorkbench implements WorkspaceController {
         this.projectNavigation = new ProjectNavigation(this.projects!, () => this.sidebarUI, {
             scopeChanged: id => {
                 if (this.agentProjectId !== id) {this.agentProjectId = id; this.agentDrawer?.invalidate();}
-                if (id && !this.roomLists.has(id)) this.refreshRoomList(id);
+                if (id && (!this.roomLists.has(id) || this.roomListDirty.has(id))) this.refreshRoomList(id);
             },
             rooms: this.backend.listRooms && (id => this.roomLists.get(id) ?? []),
             refresh: () => this.refresh(),
@@ -2328,7 +2355,7 @@ export class SessionWorkbench implements WorkspaceController {
         const opened = await openProjectFileEditor(this.projects, target, load, {
             prepared: opening?.value.workspace,
             fastRead: this.backend.readStatelessFile
-                ? (signal) => this.backend.readStatelessFile!(fileRoute(target.path), signal)
+                ? (path, signal) => this.backend.readStatelessFile!(fileRoute(path), signal)
                 : undefined,
             fastWrite: this.backend.writeStatelessFile
                 ? (path, text, revision) => this.backend.writeStatelessFile!(fileRoute(path), text, revision)
@@ -2470,12 +2497,32 @@ export class SessionWorkbench implements WorkspaceController {
         return project.project.source?.kind === 'remote' || !!this.projects?.remoteMounts?.list(project.project.id).some(mount => mount.at === '/');
     }
     private refreshRoomList(projectId: string): void {
-        if (!this.backend.listRooms || !this.resourceNavigationVisible) return;
+        if (!this.backend.listRooms || !this.resourceNavigationVisible || !this.visible || this.closed) return;
         if (this.roomListPending.has(projectId)) return;
         this.roomListPending.add(projectId);
+        this.roomListDirty.delete(projectId);
+        const before = this.roomLists.get(projectId);
         void this.backend.listRooms(projectId).then(rooms => {
-            if (!this.closed) {this.roomLists.set(projectId, rooms); this.sidebarUI?.refreshList();}
-        }, error => {if (!this.closed) this.report(error);}).finally(() => this.roomListPending.delete(projectId));
+            if (!this.closed && this.roomLists.get(projectId) === before && !this.roomListDirty.has(projectId)) {
+                this.roomLists.set(projectId, rooms); this.sidebarUI?.refreshList();
+            }
+        }, error => {if (!this.closed) this.report(error);}).finally(() => {
+            this.roomListPending.delete(projectId);
+            if (this.roomListDirty.has(projectId) && this.projectNavigation?.currentProject()?.project.id === projectId) this.refreshRoomList(projectId);
+        });
+    }
+    private acceptRoomSummaries({project, rooms}: SessionDirectoryView): void {
+        if (!project || !rooms || rooms.errorCode) return;
+        this.roomListDirty.delete(project.project.id);
+        this.roomLists.set(project.project.id, rooms.items);
+        this.sidebarUI?.refreshList();
+    }
+    private invalidateRoomIndex(projectId: string): void {
+        ++this.roomIndexRevision;
+        if (this.roomLists.has(projectId) || this.roomListPending.has(projectId)) this.roomListDirty.add(projectId);
+        const tab = this.tabs.current;
+        if (tab && this.roomDirectories.get(tab.panel) === projectId && this.active === tab.id) this.scheduleRefresh('room-index');
+        else if (this.projectNavigation?.currentProject()?.project.id === projectId) this.refreshRoomList(projectId);
     }
 
     private async openRoom(id: string, route: RoomRoute): Promise<void> {
@@ -2515,9 +2562,7 @@ export class SessionWorkbench implements WorkspaceController {
             openNative: (profile, session) => this.openResource(remoteSessionPath(owner.path, profile, session)),
             changed: room => {
                 this.tabs.title(roomPath(route.projectId, room.id), room.settings.title);
-                const rooms = this.roomLists.get(route.projectId) ?? [];
-                this.roomLists.set(route.projectId, [...rooms.filter(item => item.id !== room.id), {id: room.id, title: room.settings.title}]);
-                this.sidebarUI?.refreshList();
+                this.acceptRoomSummary(route.projectId, {id: room.id, title: room.settings.title, updatedAt: room.updatedAt});
             }});
         this.roomPages.set(tab.id, page);
         this.active = tab.id;
@@ -2527,6 +2572,14 @@ export class SessionWorkbench implements WorkspaceController {
         this.tabs.location(tab.id, owner.path);
         this.retainEditor();
         await load.read(() => page.mount(tab.panel));
+    }
+    private acceptRoomSummary(projectId: string, room: RoomSummary): void {
+        const current = this.roomLists.get(projectId);
+        if (current?.some(item => item.id === room.id && item.title === room.title && item.updatedAt === room.updatedAt)) return;
+        ++this.roomIndexRevision;
+        if (!current) this.roomListDirty.add(projectId);
+        this.roomLists.set(projectId, [...(current ?? []).filter(item => item.id !== room.id), room]);
+        this.sidebarUI?.refreshList();
     }
 
     private async openProjectDream(id: string): Promise<void> {

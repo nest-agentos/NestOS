@@ -63,6 +63,7 @@ export interface SessionBrowserDependencies {
     displayedFilesPolicy?: 'gitignore' | 'all';
     repository: ISessionRepository;
     projects?: ProjectService;
+    listProjectRooms?: import('./directory-view').ListProjectRooms;
     files: SessionFilesService;
     kernel: import('@nestos/durable-kernel/contracts').KernelViewPort;
     /** Defaults to a service over `repository` and `kernel`. */
@@ -757,7 +758,8 @@ export async function createSessionBrowser(deps: SessionBrowserDependencies): Pr
     return Object.assign(owner, { transferItems: (mode: 'copy' | 'move', ids: string[], destination: string) => backend.transfer(mode, ids, destination),
         readDirectory: (path: string, options?: {projectId?: string | null; refresh?: boolean;includeAncestors?:boolean}) => {
             if (options?.refresh) backend.refreshNavigation();
-            return backend.readQuery(path, options ?? {}, (_backend, fs, context) => readDirectoryView(fs, deps.projects, path, options, () => context.navigation(), context.operationId));
+            return backend.readQuery(path, options ?? {}, (_backend, fs, context) =>
+                readDirectoryView(fs, deps.projects, path, options, () => context.navigation(), context.operationId, deps.listProjectRooms));
         },
         readFileDirectory: (path: string, options?: FileDirectoryOptions) => backend.readQuery(path, {}, scoped => scoped.readFileDirectory(path, options)),
         invalidateNavigation: async (options?: {activity?: boolean}) => { backend.refreshNavigation(options); },

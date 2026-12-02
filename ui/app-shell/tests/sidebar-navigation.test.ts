@@ -3,7 +3,8 @@ import {afterEach, expect, it, vi} from 'vitest';
 import {MemoryBackend} from '@nestos/vfs-core';
 import {createApplicationRuntime} from '@nestos/app-core';
 import {bindApplicationBackend} from '@nestos/app-core/host';
-import {folderBrowserPath, projectConversationsPath, projectConversationEntryPath} from '@nestos/app-contracts';
+import {folderBrowserPath, projectConversationsPath, projectConversationEntryPath, roomPath} from '@nestos/app-contracts';
+import {randomUUID} from '@nestos/common';
 import {SessionWorkbench} from '../src/projects/SessionWorkbench';
 import {observeNavigationVisibility} from '../src/navigation/navigation-visibility';
 import {FlowCommand, createFlowRevision} from '@nestos/llm-flow';
@@ -123,4 +124,23 @@ it('projects a real Flow run activity without reloading the sidebar tree and ret
     await f.runtime.sessionRepository.createSession('New structural session', folder);
     await vi.waitFor(() => expect(reload).toHaveBeenCalled());
     expect(f.sidebar.textContent).toContain('New structural session');
+});
+
+it('shows a recently active room ahead of an older session in the project conversation list', async () => {
+    const f = await setup('navigation'), project = await f.runtime.projects.create('Activity order fixture');
+    const folder = await f.runtime.projects.sessionFolder(project);
+    const olderId = await f.runtime.projects.sessions.create('A · Older chat', folder);
+    const older = await f.runtime.sessionRepository.getManifest(olderId);
+    const roomId = randomUUID(), projectId = project.project.id;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(older.updatedAt + 1000);
+    try {
+        await bindApplicationBackend(f.runtime).changeRoom!({projectId, roomId, operationId: randomUUID(), kind: 'save', revision: 0,
+            settings: {title: 'Z · Recent room', rules: '', maxTurns: 4, tokenBudget: 200_000,
+                members: [{alias: 'reviewer', instructions: '', target: {kind: 'connection', id: 'default'}, maxOutputTokens: 16_384}]}});
+    } finally {clock.mockRestore();}
+    await f.workbench.openResource(projectConversationsPath(project.path));
+    const order = () => [...f.main.querySelectorAll<HTMLInputElement>('[data-selection-id]')].map(item => item.dataset.selectionId);
+    await vi.waitFor(() => expect(order()).toHaveLength(2));
+    expect(order()[0]).toBe(roomPath(projectId, roomId));
+    expect(order()[1]).toContain(encodeURIComponent(olderId));
 });

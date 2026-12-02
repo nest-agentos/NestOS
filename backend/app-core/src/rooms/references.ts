@@ -3,7 +3,7 @@ import {createModuleLogger, sha256Hex} from '@nestos/common';
 import type {LocalApplicationServices, ProjectFolder, RoomMention, RoomReferencePreview, RoomScope} from '@nestos/app-contracts/services';
 import {ProjectSearch} from '../projects/project-search';
 import {decodeResourceText} from '../host/resource-media';
-import {fail} from './rules';
+import {fail, roomModelUnavailable} from './rules';
 import {clipMarkdown, readSessionReference, searchSessionReferences} from '../session/chat-reference';
 import type {RoomRecord} from './store';
 import {listTargets} from './targets';
@@ -25,9 +25,10 @@ export async function searchRoomMentions(services: Services, project: ProjectFol
     ]);
     const targets = result(targetRead, category === 'target') ?? [];
     const files = result(fileRead, category === 'file'), sessions = result(sessionRead, category === 'session');
-    const handlers = room.settings.members.flatMap(({alias, target}) => {
+    const handlers = room.settings.members.flatMap(({alias, displayName, target, modelId}) => {
         const known = targets.find(item => item.kind === target.kind && item.id === target.id);
-        return known && (alias.toLowerCase().includes(query) || known.name.toLowerCase().includes(query))
+        if (!known || roomModelUnavailable(known, modelId)) return [];
+        return [alias, displayName, known.name].some(value => value?.toLowerCase().includes(query))
             ? [{kind: known.kind, id: alias, label: '@' + alias, insertText: '@' + alias + ' '}] : [];
     });
     const artifacts = category === '' || category === 'artifact' ? room.artifacts.filter(item => item.name.toLowerCase().includes(query))

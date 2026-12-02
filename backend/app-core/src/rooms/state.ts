@@ -1,7 +1,7 @@
 import type {RoomChange, RoomReferencePreview, RoomScope, RoomTarget, RoomView} from '@nestos/app-contracts/services';
 import {
     artifact, canConclude, conclusionPolicyOf, fail, findMember, findModerator,
-    humanSpeakers, key, normalizeSettings, putArtifact, readReply, recoverReplyText, roomContext, roomSynthesisContext, speakingModeOf,
+    humanSpeakers, key, normalizeSettings, putArtifact, readReply, recoverReplyText, roomContext, roomModelUnavailable, roomSynthesisContext, speakingModeOf,
 } from './rules';
 import type {RoomRecord, RoomRun} from './store';
 import type {RoomTurnResult} from './turn-result';
@@ -51,8 +51,11 @@ function applyCommand(request: Exclude<RoomChange, {kind: 'save'}>, room: RoomRe
 function admitMessage(request: Extract<RoomChange, {kind: 'send'}>, room: RoomRecord, targets: RoomTarget[], references?: RoomReferencePreview): RoomRecord {
     const {members: speakers, explicit, synthesizer} = humanSpeakers(room.settings, request.text, request.speaker);
     const required = synthesizer ? [...speakers, synthesizer] : speakers;
-    if (required.some(({target}) => !targets.some(item => item.kind === target.kind && item.id === target.id)))
-        return fail('ROOM_TARGET_UNAVAILABLE');
+    for (const member of required) {
+        const target = targets.find(item => item.kind === member.target.kind && item.id === member.target.id);
+        if (!target) return fail('ROOM_TARGET_UNAVAILABLE');
+        if (roomModelUnavailable(target, member.modelId)) return fail('ROOM_MODEL_UNAVAILABLE');
+    }
     const [speaker, ...remaining] = speakers.map(item => item.alias);
     const updated = addMessage(room, request.operationId, 'user', request.text.trim());
     const useBatch = explicit || speakingModeOf(room.settings) === 'parallel';

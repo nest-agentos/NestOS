@@ -1,4 +1,5 @@
 import {RoomService} from '../rooms/service';
+import {RoomStore} from '../rooms/store';
 import {listGameSaves, readGameSave, writeGameSave} from './game-archive';
 import {projectDiagnosticAccess} from './project-diagnostic-access';
 import {agentProjectScopes} from '../configuration/agent-project-scope';
@@ -82,6 +83,9 @@ export function bindApplicationBackend(services: LocalApplicationServices, optio
         const configuration = await createChatConfigurationView(agentService, listener => agentProjectScopes(vfs, projects).subscribe(listener));
         return owned ? owned.own(configuration) : configuration;
     };
+    const listProjectRooms = projects && vfs
+        ? async (project: import('@nestos/app-contracts/services').ProjectFolder) => new RoomStore(await vfs.openFileSystem('/')).list(project.project.id)
+        : undefined;
     const createWorkbench = (request: Parameters<NonNullable<ApplicationBackend['openWorkbench']>>[0]) =>
         new ResourceWorkbench(services, () => prepareChat()).initialize(backend, request);
     const openWorkbench: NonNullable<ApplicationBackend['openWorkbench']> = async request => scope.own(await createWorkbench(request));
@@ -126,7 +130,8 @@ export function bindApplicationBackend(services: LocalApplicationServices, optio
         workbenchView: async settings => {
             const owned = new ViewScope();
             try {
-                const view = await prepareWorkbenchView({ ...settings, repository, files: services.sessionFiles, kernel: kernel.kernel, projects }, !!options.preload, settings?.initialNavigation !== false,
+                const view = await prepareWorkbenchView({ ...settings, repository, files: services.sessionFiles, kernel: kernel.kernel, projects, listProjectRooms },
+                    !!options.preload, settings?.initialNavigation !== false,
                     settings?.initialSessionId ? () => prepareInitialSession(services, settings.initialSessionId!) : undefined);
                 const browser = await owned.own(view.browser);
                 const initialSession = view.initialSession ? await owned.own(view.initialSession) : undefined;

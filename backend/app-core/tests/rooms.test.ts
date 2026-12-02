@@ -43,7 +43,7 @@ async function fixture(chat: Chat, remoteMounts?: unknown) {
     const services = {projects, vfs: manager, agentService: {
         getConnections: async () => members.map(member => connection(member.target.id)),
         getConnection: async (id: string) => connection(id),
-        getProvider: () => ({id: 'provider', models: [{id: 'model', name: 'Model', maxOutput: 8192}]}),
+        getProvider: () => ({id: 'provider', models: [{id: 'model', name: 'Model', maxOutput: 16_384, contextWindow: 64_000}]}),
         getHarnessConnections: async () => [{id: 'local-harness', projectId: 'work', name: 'Harness', profileId: 'test', nodeConnectionId: 'node'}],
     }, kernel: {llmService: {chat}}} as unknown as LocalApplicationServices;
     const stopExecution = await startExecution(services);
@@ -60,8 +60,9 @@ it('persists a project room, follows explicit handoff, filters model internals a
     const {a, b, scope, close} = await fixture(chat);
     try {
         const created = await a.changeRoom({...scope(), kind: 'save', settings, revision: 0});
-        expect(await b.listRooms('work')).toEqual([{id: created.id, title: 'Planning'}]);
+        expect(await b.listRooms('work')).toEqual([{id: created.id, title: 'Planning', updatedAt: created.updatedAt}]);
         expect(await b.listRooms('other')).toEqual([]);
+        const second = await a.changeRoom({...scope(), roomId: randomUUID(), kind: 'save', settings, revision: 0});
         await expect(b.readRoom({...scope(), projectId: 'unknown'})).rejects.toMatchObject({code: 'ENOENT'});
         await expect(b.readRoom({...scope(), projectId: 'other'})).rejects.toMatchObject({code: 'ROOM_NOT_FOUND'});
         const command = {...scope(), kind: 'send' as const, text: 'Propose a plan'};
@@ -72,6 +73,8 @@ it('persists a project room, follows explicit handoff, filters model internals a
         expect(room.messages.map(message => message.speaker)).toEqual(['user', 'alpha', 'review']);
         expect(room.artifacts).toEqual([{name: 'Plan', author: 'alpha', content: 'Latest draft'}]);
         expect(room.usedTokens).toBe(600);
+        expect(room.updatedAt).toBeGreaterThan(second.updatedAt!);
+        expect((await b.listRooms('work')).map(item => item.id)).toEqual([created.id, second.id]);
         expect(chat.mock.calls[1][1].messages[0].content).toContain('Role for review');
         expect(chat.mock.calls[1][1].messages[1].content).toContain('Latest draft');
         expect(JSON.stringify(room)).not.toContain('isolated reasoning');
@@ -183,7 +186,15 @@ it('dispatches only valid explicit recipients in order with a single frozen hist
     const {a, scope, close} = await fixture(chat);
     try {
         const offline = {alias: 'broken', target: {kind: 'connection' as const, id: 'removed'}, instructions: ''};
-        await a.changeRoom({...scope(), kind: 'save', revision: 0, settings: {...settings, members: [...members, offline]}});
+        const retired = {...members[0], alias: 'retired', modelId: 'removed-model'};
+        const named = {...members[2], displayName: 'Policy reviewer'};
+        await a.changeRoom({...scope(), kind: 'save', revision: 0, settings: {
+            ...settings, members: [members[0], members[1], named, offline, retired],
+        }});
+        await expect(a.changeRoom({...scope(), kind: 'send', text: '@beta @retired Check this'}))
+            .rejects.toMatchObject({code: 'ROOM_MODEL_UNAVAILABLE'});
+        expect(await a.roomMentions({...scope(), query: 'target:retired'})).toEqual([]);
+        expect(await a.roomMentions({...scope(), query: 'target:Policy reviewer'})).toMatchObject([{id: 'review'}]);
         await expect(a.changeRoom({...scope(), kind: 'send', text: '@beta @broken Check this'}))
             .rejects.toMatchObject({code: 'ROOM_TARGET_UNAVAILABLE'});
         await expect(a.changeRoom({...scope(), kind: 'send', text: '@beta @missing Check this'}))
@@ -252,7 +263,9 @@ it('runs blind parallel mode with frozen context followed by moderator synthesis
         const context = JSON.parse(String(chat.mock.calls[2][1].messages[1].content));
         expect(context.messages).toEqual([expect.objectContaining({speaker: 'user', text: 'Evaluate PR'})]);
         expect(context.reviewContributions.map((message: {text: string}) => message.text)).toEqual(['Opinion A', 'Opinion B']);
-        expect(chat.mock.calls[2][1].messages[0].content).toContain('unverified claims');
+        const instructions = String(chat.mock.calls[2][1].messages[0].content);
+        expect(instructions).toContain('unverified claims');
+        expect(instructions.indexOf('Do not use next.')).toBeGreaterThan(instructions.indexOf('Your assignment:'));
     } finally {await close();}
 });
 
@@ -270,18 +283,20 @@ it('shows multiline model text even when its JSON has literal newlines and ignor
 });
 
 it.each([
-    ['length', '{"text":"interrupted', 'ROOM_OUTPUT_LIMIT'],
-    ['stop', '', 'ROOM_OUTPUT_EMPTY'],
-])('allows an 8192-token turn and classifies a %s response without publishing it', async (finishReason, content, code) => {
+    ['length', '{"text":"interrupted', 'ROOM_OUTPUT_LIMIT', 16_384],
+    ['stop', '', 'ROOM_OUTPUT_EMPTY', undefined],
+])('allows a 16K-token turn and classifies a %s response without publishing it', async (finishReason, content, code, maxOutputTokens) => {
     const result = completion(content);
     const chat = vi.fn<Chat>().mockResolvedValueOnce({...result, choices: [{...result.choices[0], finish_reason: finishReason}]} as never);
     const {a, scope, close} = await fixture(chat);
     try {
+        await expect(a.changeRoom({...scope(), kind: 'save', revision: 0,
+            settings: {...settings, members: [{...members[0], maxOutputTokens: 16_385}]}})).rejects.toMatchObject({code: 'ROOM_MEMBER_INVALID'});
         await a.changeRoom({...scope(), kind: 'save', revision: 0,
-            settings: {...settings, members: [{...members[0], maxOutputTokens: 8192}]}});
+            settings: {...settings, members: [{...members[0], maxOutputTokens}]}});
         await a.changeRoom({...scope(), kind: 'send', text: 'Review the issue'});
         await waitFor(async () => expect((await a.readRoom(scope())).errorCode).toBe(code));
-        expect(chat.mock.calls[0][1].maxTokens).toBe(8192);
+        expect(chat.mock.calls[0][1].maxTokens).toBe(16_384);
         expect((await a.readRoom(scope())).messages.map(message => message.speaker)).toEqual(['user']);
     } finally {await close();}
 });
@@ -307,8 +322,9 @@ it('exposes target model catalogs and forwards member modelId and reasoningEffor
         projects: {get: async () => ({project: {id: 'work'}}), remoteMounts: mounts},
         vfs: manager,
         agentService: {
-            getConnections: async () => [{id: 'alpha', name: 'Alpha', providerId: 'provider', credentialsReady: true, tiers: {standard: 'model-std'}}],
-            getConnection: async () => ({id: 'alpha', name: 'Alpha', providerId: 'provider', credentialsReady: true, tiers: {standard: 'model-std'}}),
+            getConnections: async () => [{id: 'alpha', name: 'Alpha', providerId: 'provider', credentialsReady: true, tiers: {standard: 'model-std', optimal: 'model-deep'}}],
+            getConnection: async () => ({id: 'alpha', name: 'Alpha', providerId: 'provider', credentialsReady: true, tiers: {standard: 'model-std', optimal: 'model-deep'}}),
+            getDefaultConnection: vi.fn(async () => ({id: 'alpha'})),
             getProvider: () => ({id: 'provider', models: [
                 {id: 'model-std', name: 'Standard', reasoning: {efforts: [{id: 'low', label: 'Low'}, {id: 'high', label: 'High'}], canDisable: true}},
                 {id: 'model-deep', name: 'Deep', reasoning: {efforts: [{id: 'medium', label: 'Medium'}, {id: 'high', label: 'High'}]}},
@@ -325,7 +341,11 @@ it('exposes target model catalogs and forwards member modelId and reasoningEffor
         const targets = await service.roomTargets('work');
         const connTarget = targets.find(item => item.kind === 'connection')!;
         const harnessTarget = targets.find(item => item.kind === 'harness')!;
+        expect(connTarget.isDefault).toBe(true);
+        expect(services.agentService.getDefaultConnection).toHaveBeenCalledWith('chat');
         expect(connTarget.models?.map(m => m.id)).toEqual(['model-std', 'model-deep']);
+        expect(connTarget.tierModelIds).toEqual({standard: 'model-std', fast: 'model-deep', optimal: 'model-deep'});
+        expect(connTarget.configuredTiers).toEqual(['standard', 'optimal']);
         expect(connTarget.models?.[0].reasoningEfforts.map(e => e.id)).toEqual(['off', 'low', 'high']);
         expect(harnessTarget.models?.[0]).toEqual({id: 'codex-max', label: 'Codex Max', reasoningEfforts: [{id: 'low', label: 'Low'}, {id: 'high', label: 'High'}]});
         await service.changeRoom({...scope(), kind: 'save', revision: 0, settings: {
@@ -339,5 +359,14 @@ it('exposes target model catalogs and forwards member modelId and reasoningEffor
         await waitFor(async () => expect((await service.readRoom(scope())).reason).toBe('concluded'));
         expect(chat.mock.calls[0][1]).toMatchObject({model: 'model-deep', thinking: true, reasoningEffort: 'high'});
         expect(port.send.mock.calls[0][2]).toEqual({modelId: 'codex-max', reasoningEffort: 'high'});
+        const completed = await service.readRoom(scope());
+        const [planner, coder] = completed.settings.members;
+        await service.changeRoom({...scope(), kind: 'save', revision: completed.revision, settings: {
+            ...completed.settings, members: [{...planner, modelId: undefined, tier: 'fast'}, coder],
+        }});
+        chat.mockResolvedValueOnce(completion('Fast-tier reply') as never);
+        await service.changeRoom({...scope(), kind: 'send', text: '@planner Check again'});
+        await waitFor(async () => expect((await service.readRoom(scope())).reason).toBe('concluded'));
+        expect(chat.mock.calls[1][1]).toMatchObject({model: connTarget.tierModelIds?.fast});
     } finally {service.dispose(); await stopExecution(); await manager.dispose();}
 });

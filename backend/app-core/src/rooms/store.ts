@@ -38,7 +38,8 @@ export class RoomStore {
     async list(projectId: string): Promise<RoomSummary[]> {
         const path = this.path(projectId);
         if (!await this.fs.driver.exists(path)) return [];
-        return decode<RoomSummary[]>(await this.fs.meta.seq!.getEntry(path, 'index')) ?? [];
+        const index = decode<RoomSummary[]>(await this.fs.meta.seq!.getEntry(path, 'index')) ?? [];
+        return index.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0) || a.id.localeCompare(b.id));
     }
     async read({projectId, roomId}: RoomScope): Promise<RoomRecord> {
         const path = this.path(projectId);
@@ -53,11 +54,12 @@ export class RoomStore {
             const before = decode<RoomRecord>(await tx.getEntry(path, scope.roomId));
             const after = mutate(before);
             if (after === before) return after;
-            if (before?.settings.title !== after.settings.title) {
+            if (before?.messages !== after.messages || before?.artifacts !== after.artifacts) after.updatedAt = Date.now();
+            if (before?.settings.title !== after.settings.title || before?.updatedAt !== after.updatedAt) {
                 const index = decode<RoomSummary[]>(await tx.getEntry(path, 'index')) ?? [];
                 const next = index.filter(item => item.id !== scope.roomId);
                 if (next.length >= 100) fail('ROOM_COUNT_LIMIT');
-                await tx.setEntry(path, 'index', JSON.stringify([...next, {id: scope.roomId, title: after.settings.title}]));
+                await tx.setEntry(path, 'index', JSON.stringify([...next, {id: scope.roomId, title: after.settings.title, updatedAt: after.updatedAt}]));
             }
             after.revision = (before?.revision ?? 0) + 1;
             await tx.setEntry(path, scope.roomId, JSON.stringify(after));

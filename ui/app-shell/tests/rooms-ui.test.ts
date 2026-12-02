@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import {expect, it, vi} from 'vitest';
 import type {ProjectFolder, ProjectService, RoomView} from '@nestos/app-contracts/services';
-import {folderBrowserPath, projectConversationsPath, roomPath} from '@nestos/app-contracts';
+import {folderBrowserPath, projectConversationsPath, remoteSessionPath, roomPath} from '@nestos/app-contracts';
 import {RoomChat, newSettings, settingsForm} from '@nestos/llm-ui/rooms';
 import {roomPresentation} from '../src/rooms/presentation';
 import {RoomPage} from '../src/rooms/page';
@@ -48,10 +48,14 @@ it('reuses ChatView to submit while running and forwards its operation identity 
 });
 
 it('keeps Rooms at project level and sorts them alongside session resources', () => {
-    const [entry, row] = roomItems('planning', null, [{id: room.id, title: room.settings.title}]);
+    const [entry, row] = roomItems('planning', null, [{id: room.id, title: room.settings.title, updatedAt: 2000}]);
     expect(row.id).toBe(roomPath('planning', room.id));
     expect(row.parentId).toBe(entry.parentId);
-    expect(() => fileFirst(row, {...row, id: '/test-session'})).not.toThrow();
+    const local = {...row, id: '/test-session', metadata: {...row.metadata, lastModified: new Date(1000).toISOString()}};
+    const remote = {...row, id: remoteSessionPath('/planning', 'codex', 'remote-test'),
+        metadata: {...row.metadata, lastModified: new Date(3000).toISOString()}};
+    expect([local, row, remote, entry].sort((a, b) => fileFirst(a, b) ?? 0).map(item => item.id))
+        .toEqual([entry.id, remote.id, row.id, local.id]);
 });
 
 it('opens the selected project’s full conversation list and Room entry from its directory', async () => {
@@ -202,6 +206,89 @@ it('opens the new room form directly when RoomPage has no roomId', async () => {
         expect(panel.querySelectorAll('.room__member')).toHaveLength(1);
         expect(panel.querySelector('.room__presets')).not.toBeNull();
     } finally {await page.destroy(); panel.remove();}
+});
+
+it('prepares a compact public-issue team using the default connection and the two budget limits', async () => {
+    const save = vi.fn(async (_settings: RoomView['settings']) => {});
+    const targets = ['a', 'a-second', 'b', 'c'].map(id => ({kind: 'connection' as const, id, name: id,
+        isDefault: id === 'b', providerId: id[0], defaultModelId: `standard-${id[0]}`,
+        models: [{id: `standard-${id[0]}`, label: `Standard ${id[0]}`, reasoningEfforts: []}],
+    }));
+    const form = settingsForm(roomPresentation(), newSettings(), targets, save, undefined, true);
+    form.querySelector<HTMLButtonElement>('[data-template="public-issue"]')!.click();
+    const rows = [...form.querySelectorAll<HTMLDetailsElement>('.room__member')];
+    expect(rows).toHaveLength(4);
+    expect(rows.every(row => !row.open)).toBe(true);
+    expect(rows[0].querySelector('summary')!.textContent).toContain('@evidence');
+    expect(rows[0].querySelector('summary')!.textContent).toContain('Standard b');
+    form.dispatchEvent(new Event('submit', {cancelable: true}));
+    await vi.waitFor(() => expect(save).toHaveBeenCalledOnce());
+    const settings = save.mock.calls[0][0];
+    expect(settings.speakingMode).toBe('parallel');
+    expect(settings.maxTurns).toBe(4);
+    expect(settings.tokenBudget).toBe(200_000);
+    expect(settings.members.map(({alias}) => alias)).toEqual(['evidence', 'policy', 'distribution', 'lead']);
+    expect(settings.members.map(member => member.target.id)).toEqual(['b', 'b', 'b', 'b']);
+    expect(settings.members.every(member => member.displayName && member.tier === undefined)).toBe(true);
+    expect(settings.members.map(member => member.maxOutputTokens)).toEqual([16_384, 16_384, 16_384, 16_384]);
+    expect(settings.members[3].role).toBe('moderator');
+    expect(settings.members[3].instructions).toContain('综合已提供的独立意见');
+});
+
+it('reconciles an unknown room save and uses a new room identity for the next creation', async () => {
+    const panel = document.createElement('main');
+    document.body.append(panel);
+    const open = vi.fn(async (_id: string) => {});
+    const roomTargets = async () => [{kind: 'connection' as const, id: 'model', name: 'Model'}];
+    const changeRoom = vi.fn<NonNullable<import('@nestos/app-contracts/services').ApplicationBackend['changeRoom']>>()
+        .mockRejectedValueOnce(Object.assign(new Error('lost receipt'), {outcome: 'unknown'}))
+        .mockImplementation(async request => ({...room, id: request.roomId}));
+    const readRoom = vi.fn(async ({roomId}: import('@nestos/app-contracts/services').RoomScope) => ({...room, id: roomId, operationAccepted: true}));
+    const page = new RoomPage({projectId: 'planning', open, openNative: vi.fn(), changed: vi.fn(),
+        backend: {listRooms: vi.fn(), readRoom, changeRoom, roomTargets, roomMentions: vi.fn(), previewRoomReferences: vi.fn()}});
+    const submit = () => {
+        panel.querySelector<HTMLInputElement>('.room__form input')!.value = 'Saved room';
+        panel.querySelector('form')!.dispatchEvent(new Event('submit', {cancelable: true}));
+    };
+    try {
+        await page.mount(panel);
+        submit();
+        await vi.waitFor(() => expect(panel.querySelector('.room__error button')).not.toBeNull());
+        panel.querySelector<HTMLButtonElement>('.room__error button')!.click();
+        await vi.waitFor(() => expect(panel.querySelector('form')).toBeNull());
+        const first = changeRoom.mock.calls[0][0];
+        expect(readRoom).toHaveBeenCalledWith({projectId: 'planning', roomId: first.roomId, operationId: first.operationId});
+        expect(open).toHaveBeenCalledWith(first.roomId);
+        await page.activate();
+        submit();
+        await vi.waitFor(() => expect(open).toHaveBeenCalledTimes(2));
+        const second = changeRoom.mock.calls[1][0];
+        expect(second.roomId).not.toBe(first.roomId);
+        expect(second.operationId).not.toBe(first.operationId);
+    } finally {await page.destroy(); panel.remove();}
+});
+
+it('shows and replaces a retired explicit model using the effective tier fallback', () => {
+    const save = vi.fn(async (_settings: RoomView['settings']) => {});
+    const form = settingsForm(roomPresentation(), {
+        ...room.settings, members: [{...room.settings.members[0], modelId: 'old-model', tier: 'fast'}],
+    }, [{
+        kind: 'connection', id: 'model', name: 'Connection', defaultModelId: 'standard',
+        tierModelIds: {standard: 'standard', fast: 'deep', optimal: 'deep'}, configuredTiers: ['standard', 'optimal'],
+        models: [{id: 'standard', label: 'Standard', reasoningEfforts: []}, {id: 'deep', label: 'Deep', reasoningEfforts: []}],
+    }], save);
+    const summary = form.querySelector('summary')!;
+    const submit = form.querySelector<HTMLButtonElement>('button[type=submit]')!;
+    expect(summary.textContent).toContain('old-model（已不可用）');
+    expect(submit.disabled).toBe(true);
+    const model = form.querySelector<HTMLOptionElement>('option[value="old-model"]')!.parentElement as HTMLSelectElement;
+    model.value = '';
+    model.dispatchEvent(new Event('change'));
+    expect(summary.textContent).toContain('Deep');
+    expect(submit.disabled).toBe(false);
+    form.dispatchEvent(new Event('submit', {cancelable: true}));
+    expect(save.mock.calls[0][0].members[0]).toMatchObject({tier: 'fast'});
+    expect(save.mock.calls[0][0].members[0]).not.toHaveProperty('modelId');
 });
 
 it('provides builtin saved roles and lets users save and reuse custom member profiles', async () => {

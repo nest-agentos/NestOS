@@ -1,5 +1,5 @@
-import type { SessionBrowserDependencies, SessionOpenView, WorkbenchView } from '@nestos/app-contracts/services';
-import { createSessionBrowser } from '../session/session-browser';
+import type { SessionOpenView, WorkbenchView } from '@nestos/app-contracts/services';
+import { createSessionBrowser, type SessionBrowserDependencies } from '../session/session-browser';
 import { SessionLifecycleService } from '../session/session-lifecycle';
 import { ProjectSearch } from '../projects/project-search';
 

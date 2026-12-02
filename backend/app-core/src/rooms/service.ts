@@ -21,7 +21,7 @@ export class RoomService implements RoomBackend {
     }
     async roomTargets(projectId: string) {
         await this.authorize(projectId);
-        return listTargets(this.services, projectId);
+        return listTargets(this.services, projectId, true);
     }
     async roomMentions(request: RoomScope & {query: string}) {
         this.validateScope(request);
