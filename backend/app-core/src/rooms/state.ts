@@ -1,7 +1,7 @@
 import type {RoomChange, RoomReferencePreview, RoomScope, RoomTarget, RoomView} from '@nestos/app-contracts/services';
 import {
     artifact, canConclude, conclusionPolicyOf, fail, findMember, findModerator,
-    humanSpeakers, key, normalizeSettings, putArtifact, readReply, roomContext, speakingModeOf,
+    humanSpeakers, key, normalizeSettings, putArtifact, readReply, recoverReplyText, roomContext, roomSynthesisContext, speakingModeOf,
 } from './rules';
 import type {RoomRecord, RoomRun} from './store';
 import type {RoomTurnResult} from './turn-result';
@@ -11,7 +11,11 @@ export const turnDeadline = (): number => Date.now() + 150_000;
 export function view(room: RoomRecord, operationId?: string): RoomView {
     const {active, next: _next, receipts: _receipts, nativeReceipt: _nativeReceipt,
         nativeDispatch: _nativeDispatch, modelTask: _modelTask, ...result} = room;
-    return {...result, reason: active && active.deadline <= Date.now() ? 'unverified' : result.reason,
+    const messages = result.messages.map(message => {
+        const text = message.speaker === 'user' ? undefined : recoverReplyText(message.text);
+        return text ? {...message, text: text.slice(0, 6000)} : message;
+    });
+    return {...result, messages, reason: active && active.deadline <= Date.now() ? 'unverified' : result.reason,
         activeOperationId: active?.id, ...(operationId ? {operationAccepted: room.receipts.includes(operationId)} : {})};
 }
 
@@ -97,7 +101,8 @@ function continueBatch(room: RoomRecord, run: RoomRun, batch: NonNullable<RoomRu
     if (!speaker) {
         if (!batch.synthesizer) return stop(room, 'concluded');
         if (room.turns >= room.settings.maxTurns) return stop(room, 'turn-limit');
-        return start(room, {...run, speaker: batch.synthesizer, batch: undefined, synthesizing: true}, room.turns);
+        const context = roomSynthesisContext(room, batch.context, run.id);
+        return start(room, {...run, speaker: batch.synthesizer, batch: {remaining: [], context}, synthesizing: true}, room.turns);
     }
     if (room.turns >= room.settings.maxTurns) return stop(room, 'turn-limit');
     return start(room, {...run, speaker, batch: {...batch, remaining}}, room.turns);

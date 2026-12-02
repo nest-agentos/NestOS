@@ -707,6 +707,11 @@ export class SessionWorkbench implements WorkspaceController {
             prepared = await this.navigationTask;
         }
         if (this.closed || !this.resourceNavigationVisible || !this.visible) return;
+        const project = this.projectNavigation?.currentProject();
+        if (project && this.sidebarUI?.getNode(folderBrowserPath(project.path))?.children === undefined) {
+            await this.refreshResourceNavigation(['visibility']);
+            if (this.closed || !this.resourceNavigationVisible || !this.visible) return;
+        }
         const pending = this.pendingNavigation;
         if (pending) this.scheduleNavigation(pending.path, pending.options, pending.select, prepared?.path === pending.path ? prepared : undefined);
         else {
@@ -1728,6 +1733,8 @@ export class SessionWorkbench implements WorkspaceController {
         const parent = path.slice(0, path.lastIndexOf('/')) || '/';
         const actions = await projectDirectoryActions(path, directoryNode, this.projects, {
             decisions:this.openProjectDecisions,
+            rooms: this.backend.listRooms && (id => this.openResource(roomPath(id))),
+            conversations: path => this.openResource(path),
             session: parent => this.openResource(`${parent}/@new`), project: () => this.createProject('/'),
             entry: (directory, type) => this.createDirectoryEntry(directory, type), report: error => this.report(error),
         }, project);
@@ -1744,6 +1751,8 @@ export class SessionWorkbench implements WorkspaceController {
         const list = createDirectoryList({ title: heading.textContent || t('project.workspace'), path,
             breadcrumbs, openDirectory,
             entries: nodes.map(node => this.directoryEntry(node)),
+            compactActivity: target.kind === 'project-conversations' || project && path === folderBrowserPath(project.path)
+                ? {icon: ACTION_ICONS.clock} : undefined,
             initialSort: target.kind === 'project-conversations' || target.kind === 'folder' && nodes.some(node => node.metadata.harnessKind)
                 || target.kind === 'remote' && target.profileId ? {key: 'modified', ascending: false} : undefined,
             open: id => { void this.openResource(id, {directory: nodes.find(node => node.path === id)?.type === 'directory', fromSidebar: true}).catch(error => this.report(error)); },
@@ -1968,12 +1977,14 @@ export class SessionWorkbench implements WorkspaceController {
         const path=this.pendingNavigation?.path??this.active??this.initialResource;
         if(!path||!path.startsWith('/')||!this.browser?.readDirectory||!this.projects)return;
         const target=resolveBrowserTarget(path);
-        if(target.kind!=='project-files'&&target.kind!=='project-draft'&&(target.kind!=='remote'||!target.nativeSessionId))return;
+        const directory = target.kind === 'project-conversations' || target.kind === 'folder' && path !== '/';
+        if(!directory&&target.kind!=='project-files'&&target.kind!=='project-draft'&&(target.kind!=='remote'||!target.nativeSessionId))return;
         if (this.opening && this.sources) return (await this.readNavigationSnapshot(path))?.navigation;
         const started=performance.now(),operationId=randomUUID(),revision=this.navigationFiles!.revision;
         try{
             const projectId=this.projectNavigation?.currentProject()?.project.id??null;
-            const data=await this.browser.readDirectory(folderBrowserPath(target.folder),{projectId,includeAncestors:true});
+            const directoryPath = directory ? path : folderBrowserPath(browserTargetFolder(target, path));
+            const data=await this.browser.readDirectory(directoryPath,{projectId,includeAncestors:true});
             if(this.closed||(this.pendingNavigation?.path??this.active??this.initialResource)!==path)return;
             const stale=revision!==this.navigationFiles!.revision||data.directories.some(directory=>directory.stale);
             this.directorySeeds?.seed(data.directories.map(directory=>({...directory,nodes:directory.nodes??(directory.entryIndices??[]).map(index=>data.nodes[index]),revision:this.navigationFiles!.revision,stale:stale||directory.stale})));
@@ -1985,7 +1996,8 @@ export class SessionWorkbench implements WorkspaceController {
     private async readNavigationSnapshot(path: string, refresh = false, reads?: RefreshReads): Promise<SessionDirectoryView | undefined> {
         const started = performance.now(), operationId = randomUUID(), revision = this.navigationFiles!.revision, active = this.active;
         const generation = this.directorySeeds?.generation, selected = this.projectNavigation?.currentProject()?.project.id;
-        const project = this.projectNavigation?.currentProject() ?? (!this.navigationReady ? this.opening?.draft?.project : undefined);
+        const project = this.projectNavigation?.currentProject() ?? (!this.navigationReady
+            ? this.opening?.draft?.project ?? this.preparedDirectoryNavigation(path, {})?.project : undefined);
         const scope = project ? [folderBrowserPath(project.path)] : [];
         const expanded = this.sidebarUI?.getSnapshot().expandedIds ?? this.uiPersistence?.load?.()?.expandedFolderIds ?? [];
         const expandedPaths = [...new Set([...scope, ...expanded.filter(isExpandableDirectory)])].slice(0, 64);

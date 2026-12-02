@@ -1,3 +1,5 @@
+import {isTransportInterrupted} from './transport-error';
+
 export interface TmuxWindow { id: string; index: number; name: string; active: boolean }
 export interface TmuxPaneSnapshot {text: string; top: number; truncated: boolean}
 export interface TmuxPaneHistoryPage extends TmuxPaneSnapshot {before?: string; alternateScreen?: 'application'}
@@ -13,6 +15,7 @@ export class TmuxTabs {
     private timer?: ReturnType<typeof setTimeout>;
     private visible = false;
     private busy = false;
+    private readInterrupted = false;
     private selected?: string;
     private pending?: string;
     private selection?: {result: Promise<boolean>; finish: (ok: boolean) => void};
@@ -72,7 +75,7 @@ export class TmuxTabs {
                 await this.beforeSelect?.();
                 if (this.visible) {await this.service.selectWindow(target); selected = true;}
             }
-            if (this.visible) this.render(await this.service.listWindows());
+            if (this.visible) await this.refreshWindows();
         } catch (error) { if (this.visible) this.error(error); }
         finally {
             this.busy = false;
@@ -83,6 +86,21 @@ export class TmuxTabs {
                 this.selection?.finish(this.visible && selected); this.selection = undefined;
                 if (this.visible) this.timer = setTimeout(() => void this.refresh(), 3000);
             }
+        }
+    }
+
+    private async refreshWindows(): Promise<void> {
+        const started = performance.now();
+        try {
+            this.render(await this.service.listWindows());
+            this.readInterrupted = false;
+        } catch (error) {
+            if (!isTransportInterrupted(error)) throw error;
+            if (this.readInterrupted || !this.visible) return;
+            this.readInterrupted = true;
+            const {code, clientRequestId, requestId} = error as {code?: string; clientRequestId?: string; requestId?: string};
+            console.warn('terminal.tmux.windows', {stage: 'list', result: 'retrying', code, clientRequestId, requestId,
+                durationMs: Math.round(performance.now() - started)});
         }
     }
 

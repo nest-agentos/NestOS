@@ -46,10 +46,11 @@ function datedItem(item: VFSNodeUI, conversation = false): VFSNodeUI {
     const createdAt = known(item.metadata.createdAt), lastModified = known(item.metadata.lastModified);
     const response = item.metadata.custom.lastResponseAt;
     const responseAt = new Date(typeof response === 'number' ? response : NaN);
-    const first = conversation ? responseAt.getTime() > 0
-        ? dateLabel(t('project.lastResponseAt'), responseAt) : t('project.lastResponseUnavailable')
-        : lastModified && dateLabel(t('workbench.modified'), new Date(lastModified));
-    const subtitle = [first, createdAt && dateLabel(t('workbench.created'), new Date(createdAt))]
+    const subtitle = [
+        lastModified && dateLabel(t('workbench.modified'), new Date(lastModified)),
+        createdAt && dateLabel(t('workbench.created'), new Date(createdAt)),
+        conversation && responseAt.getTime() > 0 && dateLabel(t('project.lastResponseAt'), responseAt),
+    ]
         .filter(Boolean).join(conversation ? '\n' : ' · ');
     return {...item, presentation: {...item.presentation, subtitle}, metadata: {...item.metadata, createdAt, lastModified}};
 }

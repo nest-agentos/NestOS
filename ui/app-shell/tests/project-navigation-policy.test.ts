@@ -62,7 +62,12 @@ it('shows every related local conversation directly with the same timestamps as 
     expect(rows[0].metadata.title).toBe('Parent');
     expect(rows[1].metadata.custom.navigationDescription).toContain('Parent');
     expect(rows[1].presentation?.subtitle).toBe(rows[2].presentation?.subtitle);
-    expect(rows[1].presentation?.subtitle).toContain('2026');
+    const dates = rows[1].presentation?.subtitle?.split('\n');
+    expect(dates).toHaveLength(2);
+    expect(dates?.[0]).toContain(t('workbench.modified'));
+    expect(dates?.[1]).toContain(t('workbench.created'));
+    child.metadata.custom.lastResponseAt = Date.parse(lastModified);
+    expect(projectItems([child])[0].presentation?.subtitle).toContain(t('project.lastResponseAt'));
     expect(projectItems([child], 'Child')).toHaveLength(1);
 });
 

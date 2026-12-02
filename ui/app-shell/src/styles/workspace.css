@@ -566,6 +566,9 @@
     .project-search__scope-menu > summary { width: 44px; height: 44px; box-sizing: border-box; }
     .session-detail--directory { padding: 0; }
     .session-detail--directory .workbench-directory { padding: 12px; }
+    .workbench-directory__toolbar[data-overflow="true"][data-searching="false"] > :is([data-action="project-conversations"], [data-action="project-rooms"]) {
+        display: inline-flex; flex-basis: auto; white-space: nowrap;
+    }
     .workbench-directory__search .project-search__controls { gap: 4px; }
     .workbench-directory__search .project-search__controls select { max-width: 112px; padding-inline: 6px; }
     .workbench-directory__search .project-search__controls label { max-width: 90px; white-space: normal; font-size: 11px; }

@@ -52,7 +52,7 @@ function normalizeMember(member: RoomMember, aliases: Set<string>): RoomMember {
     if (member.modelId !== undefined && (!bounded(modelId, 256, true))) fail('ROOM_MEMBER_INVALID');
     const reasoningEffort = member.reasoningEffort?.trim();
     if (member.reasoningEffort !== undefined && (!reasoningEffort || !effortPattern.test(reasoningEffort))) fail('ROOM_MEMBER_INVALID');
-    if (member.maxOutputTokens !== undefined && !between(member.maxOutputTokens, 256, 4096)) fail('ROOM_MEMBER_INVALID');
+    if (member.maxOutputTokens !== undefined && !between(member.maxOutputTokens, 256, 8192)) fail('ROOM_MEMBER_INVALID');
     aliases.add(key(member.alias));
     return {
         alias: member.alias,
@@ -129,12 +129,16 @@ export function putArtifact(items: RoomArtifact[], item: RoomArtifact): RoomArti
 }
 
 function routingInstructions(room: RoomView, member: RoomMember, frozenContext?: string, synthesizing?: boolean): string[] {
-    if (frozenContext) return ['Answer independently. Other members will receive the same context.'];
+    if (synthesizing) return [
+        'Use the latest user message as the question. Review the independent analyses in reviewContributions, or in messages if that field is absent.',
+        'Check factual claims against the supplied material. Distinguish reported observations, unverified claims, and inferences.',
+        'Summarize agreement and meaningful differences, resolve factual errors, and give a prioritized next step or open question. Do not use next.',
+    ];
+    if (frozenContext) return ['Answer the latest user message independently from your assignment. Preserve concrete facts and identify uncertainty.'];
     const mode = speakingModeOf(room.settings);
     const allowedDone = canConclude(room.settings, member.alias);
     const lines: string[] = [];
-    if (synthesizing) lines.push('Synthesize the independent contributions above into clear decisions and open questions.');
-    else if (mode === 'round-robin') lines.push('Speaking order is fixed by the room host. Do not use next.');
+    if (mode === 'round-robin') lines.push('Speaking order is fixed by the room host. Do not use next.');
     else if (mode === 'moderator') {
         lines.push(member.role === 'moderator'
             ? 'You moderate this room. Use next: "@alias" to invite a member, or done: true when ready.'
@@ -174,11 +178,21 @@ export function roomContext(room: RoomView, references?: RoomReferencePreview['i
         artifacts: room.artifacts.map(({name, content}) => ({name, content}))});
 }
 
+export function roomSynthesisContext(room: RoomView, baseline: string, operationId: string): string {
+    const reviewContributions = room.messages.filter(message => message.id.startsWith(operationId + '-'));
+    return JSON.stringify({...JSON.parse(baseline), reviewContributions,
+        artifacts: room.artifacts.map(({name, content}) => ({name, content}))});
+}
+
 export function readReply(raw: string, speaker: string): {text: string; next?: string; done: boolean; artifact?: RoomArtifact} {
     const input = raw.trim();
     const json = input.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i)?.[1] ?? input;
     let reply: {text?: unknown; next?: unknown; done?: unknown; artifact?: {name: string; content: string}} | undefined;
-    try {reply = JSON.parse(json);} catch { /* Plain text is a valid contribution. */ }
+    try {reply = JSON.parse(json);}
+    catch {
+        const text = recoverReplyText(json);
+        if (text) return {text: text.slice(0, 6000), done: false};
+    }
     if (typeof reply?.text === 'string' && reply.text.trim()) {
         const next = typeof reply.next === 'string' ? reply.next.replace(/^@/, '') : undefined;
         let change: RoomArtifact | undefined;
@@ -190,4 +204,15 @@ export function readReply(raw: string, speaker: string): {text: string; next?: s
     const directive = input.match(/(?:^|\n)\s*(?:@([\p{L}\p{N}_-]+)|(DONE|CONCLUDE|LGTM))\s*$/iu);
     return {text: (directive ? input.slice(0, directive.index).trim() : input).slice(0, 6000),
         next: directive?.[1], done: /^(DONE|CONCLUDE)$/i.test(directive?.[2] ?? '')};
+}
+
+export function recoverReplyText(json: string): string | undefined {
+    if (!/^\{\s*"text"\s*:/.test(json)) return;
+    const escaped = json.replace(/"(?:[^"\\]|\\[\s\S])*"/g, value =>
+        value.replace(/[\u0000-\u001f]/g, char => JSON.stringify(char).slice(1, -1)));
+    if (escaped === json) return;
+    try {
+        const reply = JSON.parse(escaped);
+        return typeof reply.text === 'string' ? reply.text.trim() : undefined;
+    } catch {return undefined;}
 }

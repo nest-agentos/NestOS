@@ -1,12 +1,13 @@
 // @vitest-environment jsdom
 import {expect, it, vi} from 'vitest';
-import type {RoomView} from '@nestos/app-contracts/services';
-import {roomPath} from '@nestos/app-contracts';
+import type {ProjectFolder, ProjectService, RoomView} from '@nestos/app-contracts/services';
+import {folderBrowserPath, projectConversationsPath, roomPath} from '@nestos/app-contracts';
 import {RoomChat, newSettings, settingsForm} from '@nestos/llm-ui/rooms';
 import {roomPresentation} from '../src/rooms/presentation';
 import {RoomPage} from '../src/rooms/page';
 import {roomItems} from '../src/rooms/sidebar';
 import {fileFirst} from '../src/projects/navigation-policy';
+import {projectDirectoryActions} from '../src/projects/directory-actions';
 
 const room: RoomView = {
     id: '8b1ca542-eefa-4df1-b021-8227a58bc6cd', revision: 1, reason: 'ready', artifacts: [], messages: [],
@@ -51,6 +52,42 @@ it('keeps Rooms at project level and sorts them alongside session resources', ()
     expect(row.id).toBe(roomPath('planning', room.id));
     expect(row.parentId).toBe(entry.parentId);
     expect(() => fileFirst(row, {...row, id: '/test-session'})).not.toThrow();
+});
+
+it('opens the selected project’s full conversation list and Room entry from its directory', async () => {
+    const project = {path: '/Projects/x1', project: {id: 'x1'}} as ProjectFolder;
+    const projects = {forFolder: vi.fn()} as unknown as ProjectService;
+    const rooms = vi.fn(async () => {});
+    const conversations = vi.fn(async () => {});
+    const commands = {rooms, conversations, session: vi.fn(), project: vi.fn(), entry: vi.fn(), report: vi.fn()};
+    const path = folderBrowserPath(project.path);
+    const actions = await projectDirectoryActions(path, null, projects, commands, project);
+    const action = actions.find(item => item.id === 'project-rooms');
+    expect(action?.iconOnly).toBe(false);
+    action!.run();
+    expect(rooms).toHaveBeenCalledExactlyOnceWith('x1');
+    actions.find(item => item.id === 'project-conversations')!.run();
+    expect(conversations).toHaveBeenCalledExactlyOnceWith(projectConversationsPath(project.path));
+    expect(projects.forFolder).not.toHaveBeenCalled();
+    const subfolder = await projectDirectoryActions(path + '/subfolder', null, projects, commands, project);
+    expect(subfolder.some(item => item.id === 'project-conversations' || item.id === 'project-rooms')).toBe(false);
+});
+
+it('shows the provider authorization error and exposes room settings for recovery', async () => {
+    const panel = document.createElement('main');
+    document.body.append(panel);
+    const readRoom = vi.fn(async () => ({...room, reason: 'failed' as const, errorCode: 'UNAUTHORIZED'}));
+    const targets = vi.fn(async () => [{kind: 'connection' as const, id: 'model', name: 'Model'}]);
+    const page = new RoomPage({projectId: 'planning', roomId: room.id, open: vi.fn(), openNative: vi.fn(), changed: vi.fn(),
+        backend: {listRooms: vi.fn(), readRoom, changeRoom: vi.fn(), roomTargets: targets, roomMentions: vi.fn(), previewRoomReferences: vi.fn()}});
+    try {
+        await page.mount(panel);
+        expect(panel.querySelector('.room__status')?.textContent).toContain('发言连接未通过授权');
+        expect(panel.querySelector('.room__status')?.textContent).toContain('UNAUTHORIZED');
+        panel.querySelector<HTMLButtonElement>('.room__actions button')!.click();
+        await vi.waitFor(() => expect(panel.querySelector('.room__form')).not.toBeNull());
+        expect(targets).toHaveBeenCalledOnce();
+    } finally {await page.destroy(); panel.remove();}
 });
 
 it('offers only live @ candidates and refreshes their validity on the next lookup', async () => {

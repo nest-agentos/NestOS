@@ -66,6 +66,8 @@ function modelResult(output: DurableChatOutput, reserve: number): RoomTurnResult
     const text = typeof output.message.content === 'string' ? output.message.content.trim() : undefined;
     const {total_tokens: total, prompt_tokens: input, completion_tokens: completion} = output.usage;
     const count = total ?? (input !== undefined && completion !== undefined ? input + completion : 0);
-    if (!Number.isSafeInteger(count) || count <= 0) return {text, reason: 'usage-unavailable', tokens: reserve};
-    return text ? {text, tokens: count} : {reason: 'failed', tokens: count};
+    const measured = Number.isSafeInteger(count) && count > 0;
+    if (output.finishReason === 'length') return {reason: 'failed', code: 'ROOM_OUTPUT_LIMIT', tokens: measured ? count : reserve};
+    if (!measured) return {text, reason: 'usage-unavailable', tokens: reserve};
+    return text ? {text, tokens: count} : {reason: 'failed', code: 'ROOM_OUTPUT_EMPTY', tokens: count};
 }

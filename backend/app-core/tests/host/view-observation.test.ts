@@ -4,12 +4,25 @@ import {ViewObservation} from '../../src/host/view-observation';
 function fixture() {
     const sources = new Set<(value?: unknown) => void>(), stop = vi.fn();
     const subscribe = (listener: (value?: unknown) => void) => {sources.add(listener); return () => {sources.delete(listener); stop();};};
-    let session!: (value: unknown) => void, files!: (value: unknown) => void;
-    const services = {sessionRepository: {subscribe}, sessionFiles: {subscribe: (listener: typeof files) => {files = listener; return subscribe(listener);}}, kernel: {kernel: {onChanged: subscribe}},
+    let session!: (value: unknown) => void, files!: (value: unknown) => void, kernel!: (value: unknown) => void;
+    const services = {sessionRepository: {subscribe}, sessionFiles: {subscribe: (listener: typeof files) => {files = listener; return subscribe(listener);}},
+        kernel: {kernel: {onChanged: (listener: typeof kernel) => {kernel = listener; return subscribe(listener);}}},
         sessionManager: {onEvent: (listener: typeof session) => {session = listener; return subscribe(listener);}, onGlobalEvent: subscribe},
         agentService: {onChange: subscribe}};
-    return {view: new ViewObservation(services as never), sources, emit: (event: unknown) => session(event), files: (value: unknown) => files(value)};
+    return {view: new ViewObservation(services as never), sources, emit: (event: unknown) => session(event),
+        files: (value: unknown) => files(value), kernel: (value: unknown) => kernel(value)};
 }
+
+it('keeps internal Room work out of the workbench observation cursor', async () => {
+    const f = fixture();
+    try {
+        f.kernel({sessionId: 'room-execution-' + 'a'.repeat(64), reason: 'content'});
+        expect(f.view.getViewCursor()).toBe(0);
+        f.kernel({sessionId: 'workbench-session', reason: 'content'});
+        expect(f.view.getViewCursor()).toBe(1);
+        expect(f.view.changedSince(0, ['kernel'], 'workbench-session')).toBe(true);
+    } finally {await f.view.dispose();}
+});
 it('keeps replay payloads detached and stops every source when disposed', async () => {
     const f = fixture(), payload = {type: 'stream:content', payload: {delta: 'first'}};
     f.emit(payload); payload.payload.delta = 'mutated';

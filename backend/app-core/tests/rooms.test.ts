@@ -1,9 +1,10 @@
 import {expect, it, vi} from 'vitest';
 import {createVFS, MemoryBackend} from '@nestos/vfs-core';
 import {randomUUID} from '@nestos/common';
-import type {LocalApplicationServices, ProjectConversationSnapshot, RoomScope, RoomSettings} from '@nestos/app-contracts/services';
+import type {LocalApplicationServices, ProjectConversationSnapshot, RoomScope, RoomSettings, RoomView} from '@nestos/app-contracts/services';
 import {RoomService} from '../src/rooms/service';
 import {RoomExecution} from '../src/rooms/execution';
+import {readReply, roomSynthesisContext} from '../src/rooms/rules';
 import {Kernel} from '@nestos/durable-kernel';
 import {SessionDirectoryStorageResolver} from '@nestos/llm-session';
 import {DurableChatProgram} from '@nestos/llm-tasks';
@@ -42,7 +43,7 @@ async function fixture(chat: Chat, remoteMounts?: unknown) {
     const services = {projects, vfs: manager, agentService: {
         getConnections: async () => members.map(member => connection(member.target.id)),
         getConnection: async (id: string) => connection(id),
-        getProvider: () => ({id: 'provider', models: [{id: 'model', name: 'Model'}]}),
+        getProvider: () => ({id: 'provider', models: [{id: 'model', name: 'Model', maxOutput: 8192}]}),
         getHarnessConnections: async () => [{id: 'local-harness', projectId: 'work', name: 'Harness', profileId: 'test', nodeConnectionId: 'node'}],
     }, kernel: {llmService: {chat}}} as unknown as LocalApplicationServices;
     const stopExecution = await startExecution(services);
@@ -230,7 +231,7 @@ it('runs blind parallel mode with frozen context followed by moderator synthesis
     const chat = vi.fn<Chat>()
         .mockResolvedValueOnce(completion('Opinion A') as never)
         .mockResolvedValueOnce(completion('Opinion B') as never)
-        .mockResolvedValueOnce(completion('Synthesized verdict') as never);
+        .mockResolvedValueOnce(completion('{"text":"Synthesized verdict","next":"@rev_a"}') as never);
     const {a, scope, close} = await fixture(chat);
     try {
         const panel: RoomSettings = {
@@ -248,8 +249,40 @@ it('runs blind parallel mode with frozen context followed by moderator synthesis
         const room = await a.readRoom(scope());
         expect(room.messages.map(m => m.speaker)).toEqual(['user', 'rev_a', 'rev_b', 'chair']);
         expect(chat.mock.calls[1][1].messages[1].content).not.toContain('Opinion A');
-        expect(chat.mock.calls[2][1].messages[1].content).toContain('Opinion A');
-        expect(chat.mock.calls[2][1].messages[1].content).toContain('Opinion B');
+        const context = JSON.parse(String(chat.mock.calls[2][1].messages[1].content));
+        expect(context.messages).toEqual([expect.objectContaining({speaker: 'user', text: 'Evaluate PR'})]);
+        expect(context.reviewContributions.map((message: {text: string}) => message.text)).toEqual(['Opinion A', 'Opinion B']);
+        expect(chat.mock.calls[2][1].messages[0].content).toContain('unverified claims');
+    } finally {await close();}
+});
+
+it('keeps the original references and all current-panel replies for synthesis beyond the recent history window', () => {
+    const original = {messages: [{speaker: 'user', text: 'Check the original'}], references: [{markdown: 'Original evidence'}]};
+    const replies = Array.from({length: 11}, (_, index) => ({id: 'current-' + index, speaker: 'reviewer' + index, text: 'Opinion ' + index}));
+    const room = {messages: [{id: 'old-0', speaker: 'reviewer0', text: 'Earlier opinion'}, ...replies], artifacts: []} as RoomView;
+    const summary = JSON.parse(roomSynthesisContext(room, JSON.stringify(original), 'current'));
+    expect(summary).toEqual({...original, artifacts: [], reviewContributions: replies});
+});
+
+it('shows multiline model text even when its JSON has literal newlines and ignores unvalidated controls', () => {
+    const raw = '{"text":"First line\nSecond line","next":"@beta","done":true,"artifact":{"name":"Plan","content":"Draft"}}';
+    expect(readReply(raw, 'alpha')).toEqual({text: 'First line\nSecond line', done: false});
+});
+
+it.each([
+    ['length', '{"text":"interrupted', 'ROOM_OUTPUT_LIMIT'],
+    ['stop', '', 'ROOM_OUTPUT_EMPTY'],
+])('allows an 8192-token turn and classifies a %s response without publishing it', async (finishReason, content, code) => {
+    const result = completion(content);
+    const chat = vi.fn<Chat>().mockResolvedValueOnce({...result, choices: [{...result.choices[0], finish_reason: finishReason}]} as never);
+    const {a, scope, close} = await fixture(chat);
+    try {
+        await a.changeRoom({...scope(), kind: 'save', revision: 0,
+            settings: {...settings, members: [{...members[0], maxOutputTokens: 8192}]}});
+        await a.changeRoom({...scope(), kind: 'send', text: 'Review the issue'});
+        await waitFor(async () => expect((await a.readRoom(scope())).errorCode).toBe(code));
+        expect(chat.mock.calls[0][1].maxTokens).toBe(8192);
+        expect((await a.readRoom(scope())).messages.map(message => message.speaker)).toEqual(['user']);
     } finally {await close();}
 });
 

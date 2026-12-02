@@ -5,6 +5,7 @@ import type {ApplicationRuntime} from '../runtime/create-application-runtime';
 import {UserEventService} from './service';
 import {projectKernelEvents} from './kernel-source';
 import {startAssistantSessions} from '../assistant/session-projection';
+import {isRoomExecutionSession} from '../rooms/execution-session';
 
 type Sources = Pick<ApplicationRuntime, 'kernel' | 'sessionRepository' | 'digitalTwin'>;
 
@@ -20,7 +21,9 @@ class RuntimeEventProjection {
     constructor(private readonly service: UserEventService, private readonly sources: Sources) {}
     attach(files: IFileSystem, internal?: IFileSystem): void {
         this.releases.push(this.sources.kernel.kernel.onChanged(event => {
-            if (!this.closed && event.reason !== 'content') {this.dirty.add(event.sessionId); this.scheduleKernel();}
+            if (!this.closed && event.reason !== 'content' && !isRoomExecutionSession(event.sessionId)) {
+                this.dirty.add(event.sessionId); this.scheduleKernel();
+            }
         }));
         this.releases.push(this.sources.sessionRepository.subscribe?.(change => {
             if (!this.closed&&change?.kind!=='ui-state') this.enqueue('repository', () => this.service.journal.append(randomUUID(),
@@ -44,7 +47,9 @@ class RuntimeEventProjection {
         const started = Date.now(), operationId = randomUUID();
         try {
             if (typeof this.sources.kernel.kernel.sessionActivity === 'function') this.stopAssistant = await startAssistantSessions(this.sources);
-            for await (const session of this.sources.kernel.kernel.listSessions()) this.dirty.add(session.id);
+            // Room updates are published by the room store after each committed state change.
+            for await (const session of this.sources.kernel.kernel.listSessions())
+                if (!isRoomExecutionSession(session.id)) this.dirty.add(session.id);
             await this.pending; await this.drain();
             await this.service.journal.append(randomUUID(), {type: 'runtime.reset'});
             console.info('[ApplicationEvents]', {operation: 'events.recover', operationId, stage: 'ready', result: 'success', durationMs: Date.now() - started});

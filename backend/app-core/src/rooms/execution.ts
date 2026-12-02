@@ -109,6 +109,7 @@ export class RoomExecution {
             return settle(current, request, result);
         });
         log.info('room.turn', {operationId: id, stage: 'settle', result: result.reason ?? 'success',
+            phase: room.active?.synthesizing ? 'synthesis' : 'member',
             code: result.code, tokens: result.tokens, durationMs: Math.round(performance.now() - started)});
         return {kind: 'next'};
     }

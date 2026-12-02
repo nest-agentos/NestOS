@@ -1,4 +1,4 @@
-import {randomUUID, t} from '@nestos/common';
+import {createModuleLogger, randomUUID, t} from '@nestos/common';
 import type {ApplicationBackend, RoomScope, RoomView} from '@nestos/app-contracts/services';
 import {RoomPage as RoomViewPage} from '@nestos/llm-ui/rooms';
 import '@nestos/llm-ui/rooms.css';
@@ -6,6 +6,7 @@ import {presentChatMention} from '@nestos/llm-ui-adapter/independent';
 import {roomPresentation} from './presentation';
 
 export type RoomBackend = Required<Pick<ApplicationBackend, 'listRooms' | 'roomTargets' | 'roomMentions' | 'previewRoomReferences' | 'readRoom' | 'changeRoom'>>;
+const log = createModuleLogger('workbench-room');
 
 interface PageOptions {
     backend: RoomBackend;
@@ -20,8 +21,8 @@ export class RoomPage extends RoomViewPage {
     constructor({backend, projectId, roomId, ...options}: PageOptions) {
         const scope = (operationId = randomUUID()): RoomScope => ({projectId, roomId: roomId!, operationId});
         super({...options, roomId, presentation: roomPresentation(),
-            targets: () => backend.roomTargets(projectId),
-            read: operationId => backend.readRoom(scope(operationId)),
+            targets: () => readRoomData('targets', randomUUID(), () => backend.roomTargets(projectId)),
+            read: operationId => readRoomData('detail', operationId, () => backend.readRoom(scope(operationId))),
             change: (action, operationId, id) => backend.changeRoom({...action, projectId, roomId: id, operationId}),
             mentions: async query => {
                 const candidates = await backend.roomMentions({...scope(), query});
@@ -29,6 +30,20 @@ export class RoomPage extends RoomViewPage {
             },
             preview: text => backend.previewRoomReferences({...scope(), text}),
         });
+    }
+}
+
+async function readRoomData<T>(stage: 'targets' | 'detail', operationId: string, read: () => Promise<T>): Promise<T> {
+    const started = performance.now();
+    try {
+        const data = await read();
+        log.debug('room.read', {operationId, stage, result: 'success', durationMs: Math.round(performance.now() - started)});
+        return data;
+    } catch (error) {
+        const raw = (error as {code?: unknown})?.code;
+        const code = typeof raw === 'string' && /^[A-Z][A-Z_0-9]{0,79}$/.test(raw) ? raw : 'ROOM_READ_FAILED';
+        log.warn('room.read', {operationId, stage, result: 'failure', code, durationMs: Math.round(performance.now() - started)});
+        throw error;
     }
 }
 

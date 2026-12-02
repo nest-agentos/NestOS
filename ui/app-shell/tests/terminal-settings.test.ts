@@ -509,6 +509,40 @@ it('disposes a terminal that finishes opening after the editor was destroyed', a
     const dispose = vi.fn(async () => {}); resolve({dispose} as never); await rendering;
     expect(dispose).toHaveBeenCalledOnce();
 });
+it('recovers a temporary output read failure on the existing terminal without reopening it', async () => {
+    const page = {output: 'read after interruption', cursor: 22, truncated: false, exited: false, exitCode: null};
+    const interruption = Object.assign(new Error('Application connection interrupted'), {code: 'HTTP_CONNECTION_LOST'});
+    const readOutput = vi.fn().mockRejectedValueOnce(interruption).mockResolvedValue(page);
+    const listWindows = vi.fn().mockRejectedValueOnce(interruption).mockResolvedValue([]);
+    const session = {tmux: {listWindows}, readOutput, sendInput: vi.fn(async () => {}),
+        resizeTerminal: vi.fn(async () => {}), dispose: vi.fn(async () => {})};
+    const openTerminal = vi.fn(async () => session);
+    const {editor, container} = fixture({openTerminal});
+    await editor.render();
+    const title = container.querySelector<HTMLButtonElement>('.terminal-widget__status')!;
+    expect(title.dataset.state).toBe('connecting');
+    expect(container.textContent).not.toContain('Application connection interrupted');
+    await vi.waitFor(() => expect(title.dataset.state).toBe('connected'));
+    expect(state.write).toHaveBeenCalledWith(page.output);
+    expect(readOutput.mock.calls.slice(0, 2)).toEqual([[0], [0]]);
+    expect(openTerminal).toHaveBeenCalledOnce();
+    expect(session.dispose).not.toHaveBeenCalled();
+});
+it('keeps an unconfirmed input from replaying after a transport failure', async () => {
+    const failure = Object.assign(new Error('Application connection interrupted'), {code: 'HTTP_CONNECTION_LOST', outcome: 'unknown'});
+    const sendInput = vi.fn().mockRejectedValue(failure);
+    const session = {sendInput, readOutput: vi.fn(async () => ({output: '', cursor: 0, truncated: false, exited: false, exitCode: null})),
+        resizeTerminal: vi.fn(async () => {}), dispose: vi.fn(async () => {})};
+    const {editor, container} = fixture({openTerminal: async () => session});
+    await editor.render();
+    state.data!('possibly sent');
+    const title = container.querySelector<HTMLButtonElement>('.terminal-widget__status')!;
+    await vi.waitFor(() => expect(title.dataset.state).toBe('expired'));
+    expect(title.disabled).toBe(false);
+    expect(title.title).toContain(t('terminal.inputUnconfirmed'));
+    state.data!('not sent');
+    expect(sendInput).toHaveBeenCalledExactlyOnceWith('possibly sent');
+});
 it('stops sending after an input failure and shows the actionable server error', async () => {
     const session = {id: 'failed-terminal', readOutput: vi.fn(async () => ({output: '', cursor: 0, truncated: false, exited: false, exitCode: null})),
         sendInput: vi.fn(async (_data: string) => {

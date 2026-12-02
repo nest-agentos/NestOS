@@ -1,5 +1,6 @@
 import {FSError} from '@nestos/vfs-core';
 import type {ApplicationViewEvent, ApplicationViewSources, ApplicationViewObservation, LocalApplicationServices, WorkbenchView} from '@nestos/app-contracts/services';
+import {isRoomExecutionSession} from '../rooms/execution-session';
 
 /** One browser owns this bounded journal; source subscriptions precede initial reads. */
 export class ViewObservation implements ApplicationViewObservation {
@@ -21,7 +22,9 @@ export class ViewObservation implements ApplicationViewObservation {
     private attachSources(services: LocalApplicationServices): void {
         this.releases.push(services.sessionRepository.subscribe?.(event => this.publish('repository', event)) ?? (() => {}));
         this.releases.push(services.sessionFiles.subscribe(change => this.publish('files', change)));
-        this.releases.push(services.kernel.kernel.onChanged(event => this.publish('kernel', event)));
+        this.releases.push(services.kernel.kernel.onChanged(event => {
+            if (!isRoomExecutionSession(event.sessionId)) this.publish('kernel', event);
+        }));
         this.releases.push(services.sessionManager.onEvent(event => this.publish('session', event)));
         this.releases.push(services.sessionManager.onGlobalEvent(event => this.publish('global', event)));
         this.releases.push(services.agentService.onChange(() => this.publish('agents', undefined)));

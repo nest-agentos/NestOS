@@ -7,6 +7,7 @@ import {TmuxHistory} from './tmux-history';
 import {TerminalSearch} from './search';
 import {TerminalCopyOutput} from './copy-output';
 import {TerminalPaneHistory, TOUCH_HISTORY_ROWS} from './pane-history';
+import {isTransportInterrupted} from './transport-error';
 import {attachSmartCopyPasteKeys, bindContextCopyPaste, bindTerminalFocus, bindTmuxTouchScroll, forwardTerminalWheel, readClipboardText, readStoredNumber, registerWebLinks, writeStoredValue} from './addons';
 
 export interface TerminalSession {
@@ -85,6 +86,8 @@ export class TerminalWidget {
     private outputWatch?: {stop?: () => void};
     private outputWatchFailed?: TerminalSession;
     private outputHint?: {cursor: number; ended: boolean};
+    private outputRecovery?: {attempts: number; started: number; operationId?: string};
+    private resizePending = false;
     private firstOutput?: {operationId?: string; started: number};
     private tmuxTabs?: TmuxTabs;
     private tmuxHistory?: TmuxHistory;
@@ -616,10 +619,16 @@ export class TerminalWidget {
         const size = this.fit?.proposeDimensions();
         if (!size || size.cols < 2 || size.rows < 2) return;
         const cols = Math.min(500, size.cols), rows = Math.min(500, size.rows);
-        if (cols === this.terminal.cols && rows === this.terminal.rows) return;
+        const retry = cols === this.terminal.cols && rows === this.terminal.rows;
+        if (retry && (!this.resizePending || this.outputRecovery)) return;
+        this.resizePending = false;
         this.terminal.resize(cols, rows);
         const session = this.session;
-        void session.resizeTerminal(cols, rows).catch(error => { if (this.session === session && this.active) this.fail(error); });
+        void session.resizeTerminal(cols, rows).catch(error => {
+            if (this.session !== session || !this.active || cols !== this.terminal?.cols || rows !== this.terminal.rows) return;
+            if (isTransportInterrupted(error) && !retry) { this.resizePending = true; this.retryOutput(error, 'resize'); }
+            else this.fail(error);
+        });
     }
     private async submitInput(value: string, remember: boolean): Promise<void> {
         if (/[\x00-\x08\x0b-\x1f\x7f]/.test(value)) throw this.inputError('terminal.inputInvalid', 'TERMINAL_INPUT_INVALID');
@@ -701,6 +710,7 @@ export class TerminalWidget {
         try {
             const page = await session.readOutput(this.cursor);
             if (this.session !== session || !this.active || this.closed) return;
+            this.finishOutputRecovery();
             this.cursor = page.cursor;
             if (page.truncated) {
                 this.terminal?.reset();
@@ -714,15 +724,51 @@ export class TerminalWidget {
                 this.active = false; this.tmuxTabs?.setVisible(false); this.buttons(false);
                 this.status(`${this.translate('terminal.exited')}: ${page.exitCode ?? '—'}`, 'closed'); return;
             }
-            if (this.isVisible()) this.scheduleOutputRead(page.output.length);
-        } catch (error) { if (this.session === session && this.active && !this.closed) this.fail(error); }
+            if (this.isVisible()) {
+                if (this.resizePending) this.resize();
+                this.scheduleOutputRead(page.output.length);
+            }
+        } catch (error) {
+            if (this.session !== session || !this.active || this.closed) return;
+            if (isTransportInterrupted(error)) this.retryOutput(error, 'read');
+            else this.fail(error);
+        }
         finally { if (this.reading === session) this.reading = undefined; }
     }
     private scheduleOutputRead(length: number): void {
         const hint = this.outputHint;
         const hasMore = length >= 32768 || !!hint && (hint.cursor > this.cursor || hint.ended);
         const delay = hasMore ? 0 : this.outputWatch?.stop ? 2000 : 150;
+        this.schedulePoll(delay);
+    }
+    private schedulePoll(delay: number): void {
+        clearTimeout(this.timer);
         this.timer = setTimeout(() => { this.timer = undefined; void this.poll(); }, delay);
+    }
+    private retryOutput(error: unknown, stage: 'read' | 'resize'): void {
+        const recovery = this.outputRecovery ??= {attempts: 0, started: performance.now(), operationId: this.newId?.()};
+        const elapsed = () => Math.round(performance.now() - recovery.started);
+        const failure = error as {code?: string; clientRequestId?: string; requestId?: string};
+        const fields = {operationId: recovery.operationId, stage, code: failure.code,
+            clientRequestId: failure.clientRequestId, requestId: failure.requestId};
+        const attempt = recovery.attempts++;
+        if (!attempt) {
+            this.status(this.translate('terminal.transportReconnecting'), 'connecting');
+            console.warn('terminal.output.recovery', {...fields, result: 'retrying', durationMs: elapsed()});
+        }
+        if (attempt >= 5) {
+            console.warn('terminal.output.recovery', {...fields, result: 'failure', durationMs: elapsed()});
+            this.fail(error); return;
+        }
+        if (this.isVisible()) this.schedulePoll(250 * 2 ** attempt);
+    }
+    private finishOutputRecovery(): void {
+        const recovery = this.outputRecovery;
+        if (!recovery) return;
+        this.outputRecovery = undefined;
+        this.status(this.translate('terminal.connected'), 'connected');
+        console.debug('terminal.output.recovery', {operationId: recovery.operationId, stage: 'read',
+            result: 'success', attempts: recovery.attempts, durationMs: Math.round(performance.now() - recovery.started)});
     }
     private reportFirstOutput(): void {
         if (!this.firstOutput) return;
@@ -758,15 +804,20 @@ export class TerminalWidget {
         if (reconnect) {
             this.lastAutoReconnect = performance.now();
             void this.open('automatic');
-        } else if (expired) this.status(this.translate('terminal.connectionInactive'), 'expired');
-        else this.status(`${this.translate('terminal.failed')}: ${this.errorMessage(error)}`, 'error');
+        } else if (expired || isTransportInterrupted(error) && !this.active) {
+            this.status(this.translate('terminal.connectionInactive'), 'expired', expired ? undefined : this.errorMessage(error));
+        } else this.status(`${this.translate('terminal.failed')}: ${this.errorMessage(error)}`, 'error');
     }
     private canAutoReconnect(error: unknown): boolean {
         return this.active && !this.opening && !!this.session?.tmux && this.isVisible()
             && (error as {viewReason?: string}).viewReason !== 'VIEW_PROTOCOL_MISMATCH'
             && performance.now() - this.lastAutoReconnect >= AUTO_RECONNECT_COOLDOWN_MS;
     }
-    private errorMessage(error: unknown): string { return error instanceof Error ? error.message : String(error); }
+    private errorMessage(error: unknown): string {
+        if (isTransportInterrupted(error)) return this.translate((error as {outcome?: string}).outcome === 'unknown'
+            ? 'terminal.inputUnconfirmed' : 'terminal.transportInterrupted');
+        return error instanceof Error ? error.message : String(error);
+    }
     private fail(error: unknown): void { this.showError(error, true); }
     private status(message: string, state: 'connected' | 'connecting' | 'error' | 'closed' | 'expired' = 'closed', detail?: string): void {
         const status = this.statusEl;
@@ -820,6 +871,7 @@ export class TerminalWidget {
     private async releaseSession(): Promise<void> {
         this.active = false; this.stopOutputWatch();
         this.firstOutput = undefined; this.outputWatchFailed = undefined;
+        this.outputRecovery = undefined; this.resizePending = false;
         this.copyOutput?.hide();
         this.paneHistory?.destroy(); this.paneHistory = undefined;
         this.tmuxHistory?.destroy(); this.tmuxHistory = undefined;

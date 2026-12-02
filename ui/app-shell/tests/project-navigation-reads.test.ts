@@ -42,6 +42,8 @@ it('keeps all-project sidebar sessions after refresh and shares project rows wit
         expect(sidebar.querySelector<HTMLSelectElement>('select.vfs-scope-selector')!.value).toBe('/');
         await workbench.openResource(path); await (workbench as unknown as { fileNavigation: Promise<void> }).fileNavigation;
         const panel = main.querySelector<HTMLElement>('.workbench-tabs__panel:not([hidden])')!;
+        expect(panel.querySelector('.workbench-directory')?.hasAttribute('data-compact-activity')).toBe(true);
+        expect(panel.querySelector('.workbench-directory__activity-time > span > svg')).not.toBeNull();
         await projects.sessions.create('Fresh conversation', await projects.sessionFolder(project));
         await refreshDirectoryList(panel);
         const expected = projectItems(ui.getNode(path)!.children ?? []).map(node => conversationResourcePath(node.id)).sort();
