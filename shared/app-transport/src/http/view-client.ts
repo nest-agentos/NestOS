@@ -1,3 +1,5 @@
+import {SseParser, computeEqualJitterDelayMs, type SseFrame} from '@nestos/appbus/client';
+import {BusError} from '@nestos/appbus/core';
 import type {ApplicationViewEvent, OpenViewRequest, StartupReadRequest} from '@nestos/app-contracts/services';
 import {SnapshotCache, type CachedReply} from './snapshot-cache';
 import {ApplicationObservation} from './application-observation';
@@ -37,7 +39,7 @@ export class HttpViewClient {
     private readonly appliedAhead = new Set<number>();
     private resumeBoundary?: {head: number; frameSeen: boolean};
     private resumable = false;
-    private reconnectDelay = 0;
+    private reconnectAttempt = 0;
     private lastStreamActivity = 0;
     private streamConnected = false;
     private expired?: ViewExpiredError;
@@ -123,7 +125,7 @@ export class HttpViewClient {
             void this.recoverStream();
             return;
         }
-        this.resumable = (response.headers.get('X-NestOS-View-Resume') ?? response.headers.get('X-MindOS-View-Resume')) === '1';
+        this.resumable = response.headers.get('X-NestOS-View-Resume') === '1';
         this.listening = this.listen(response.body!);
         void this.listening.catch(error => this.showUpdateError(error));
     }
@@ -238,7 +240,7 @@ export class HttpViewClient {
                 signal: AbortSignal.any([this.abort.signal, this.streamAbort.signal]), cache: 'no-store', redirect: 'error' });
             if (viewExpired(response)) this.rejectExpired(response, 'events');
             if (!response.ok || !response.body) { await response.body?.cancel(); throw new FSError('EIO', `View subscription failed (${response.status})`); }
-            if (resume && (response.headers.get('X-NestOS-View-Resume') ?? response.headers.get('X-MindOS-View-Resume')) !== '1')
+            if (resume && response.headers.get('X-NestOS-View-Resume') !== '1')
                 this.rejectExpired(response, 'events', 'VIEW_RESUME_UNSUPPORTED');
             this.resumeBoundary = resume ? this.readResumeBoundary(response, after) : undefined;
             this.streamConnected = true; this.lastStreamActivity = Date.now();
@@ -263,7 +265,7 @@ export class HttpViewClient {
             if (!this.resumable || this.abort.signal.aborted || this.updateFailed || this.closing) return;
             this.streamConnected = false;
             // Headers alone do not prove a healthy stream; reset only after a stable connection.
-            if (Date.now() - connectedAt >= 15000) this.reconnectDelay = 0;
+            if (Date.now() - connectedAt >= 15000) this.reconnectAttempt = 0;
             await this.ready;
             const response = await this.reconnect(); if (!response?.body) return;
             body = response.body;
@@ -272,10 +274,13 @@ export class HttpViewClient {
     private async reconnect(): Promise<Response | undefined> {
         while (!this.abort.signal.aborted && !this.updateFailed && !this.closing) {
             if (!this.canReconnect()) await this.pause();
-            else if (this.reconnectDelay) await this.pause(this.reconnectDelay);
+            else if (this.reconnectAttempt > 0) {
+                const delay = computeEqualJitterDelayMs({attempt: this.reconnectAttempt - 1, baseMs: 1000, maxMs: 15000});
+                await this.pause(delay);
+            }
             if (this.abort.signal.aborted || this.updateFailed || this.closing) return;
             if (!this.canReconnect()) continue;
-            this.reconnectDelay = this.reconnectDelay ? Math.min(this.reconnectDelay * 2, 15000) : 1000;
+            this.reconnectAttempt += 1;
             try { return await this.subscribe(true); } catch {
                 if (this.abort.signal.aborted) return;
             }
@@ -295,10 +300,15 @@ export class HttpViewClient {
         });
     }
     private async consume(body: ReadableStream<Uint8Array>): Promise<void> {
-        const reader = body.getReader(), decoder = new TextDecoder(); let buffer = '';
+        const reader = body.getReader();
         const signal = AbortSignal.any([this.abort.signal, this.streamAbort.signal]);
         const cancel = () => { void reader.cancel().catch(() => {}); };
         signal.addEventListener('abort', cancel, {once: true});
+        const pending: Array<{kind: 'comment'; text: string} | {kind: 'frame'; frame: SseFrame}> = [];
+        const parser = new SseParser({
+            onFrame: frame => pending.push({kind: 'frame', frame}),
+            onComment: text => pending.push({kind: 'comment', text}),
+        }, {maxFrameBytes: maxEventBytes});
         let idle: ReturnType<typeof setTimeout> | undefined;
         try {
             while (!signal.aborted) {
@@ -306,47 +316,51 @@ export class HttpViewClient {
                 const chunk = await reader.read(); if (chunk.done) throw new FSError('EIO', 'View stream disconnected');
                 this.lastStreamActivity = Date.now();
                 clearTimeout(idle);
-                buffer += decoder.decode(chunk.value, { stream: true });
-                const remaining = await this.consumeFrames(buffer, signal);
-                if (remaining === undefined) return; buffer = remaining;
+                try { parser.feed(chunk.value); } catch (error) {
+                    if (error instanceof BusError && error.code === 'BACKPRESSURE_OVERFLOW') {
+                        this.showUpdateError(viewUpdateFailure('VIEW_EVENT_TOO_LARGE', 'View event is too large', 'EBUSY'));
+                        return;
+                    }
+                    throw error;
+                }
+                while (pending.length > 0 && !signal.aborted) {
+                    const item = pending.shift()!;
+                    if (!await this.handleParsedItem(item) || signal.aborted) return;
+                }
             }
         } finally { clearTimeout(idle); signal.removeEventListener('abort', cancel); await reader.cancel().catch(() => {}); reader.releaseLock(); }
     }
-    private async consumeFrames(buffer: string, signal: AbortSignal): Promise<string | undefined> {
-        let end: number;
-        while ((end = buffer.indexOf('\n\n')) >= 0) {
-            const frame = buffer.slice(0, end); buffer = buffer.slice(end + 2);
-            if (!await this.consumeFrame(frame) || signal.aborted) return;
+    private async handleParsedItem(item: {kind: 'comment'; text: string} | {kind: 'frame'; frame: SseFrame}): Promise<boolean> {
+        if (item.kind === 'comment') {
             const boundary = this.resumeBoundary;
             if (boundary) {
-                if (frame === ': connected' && this.lastEventId < boundary.head) {
+                if (item.text === 'connected' && this.lastEventId < boundary.head) {
                     this.showUpdateError(viewUpdateFailure('VIEW_RESUME_REPLAY_INCOMPLETE', 'View replay ended before the advertised sequence'));
-                    return;
+                    return false;
                 }
                 boundary.frameSeen = true;
             }
             this.showReconnected();
+            return true;
         }
-        if (new TextEncoder().encode(buffer).byteLength > maxEventBytes) {
-            this.showUpdateError(viewUpdateFailure('VIEW_EVENT_TOO_LARGE', 'View event is too large', 'EBUSY')); return;
-        }
-        return buffer;
+        const ok = await this.consumeSseFrame(item.frame);
+        if (!ok) return false;
+        if (this.resumeBoundary) this.resumeBoundary.frameSeen = true;
+        this.showReconnected();
+        return true;
     }
-    private async consumeFrame(frame: string): Promise<boolean> {
-        const bytes = new TextEncoder().encode(frame).byteLength;
+    private async consumeSseFrame(frame: SseFrame): Promise<boolean> {
+        const bytes = new TextEncoder().encode(frame.data).byteLength;
         if (bytes > maxEventBytes) {this.showUpdateError(viewUpdateFailure('VIEW_EVENT_TOO_LARGE', 'View event is too large', 'EBUSY')); return false;}
-        const lines = frame.split('\n'), data = lines.find(line => line.startsWith('data: '));
-        if (!data) return true;
         try {
-            const sequence = lines.find(line => line.startsWith('id: '));
-            if (this.resumable && !sequence) throw viewUpdateFailure('VIEW_EVENT_SEQUENCE_MISSING', 'View event sequence is missing');
-            const id = sequence ? Number(sequence.slice(4)) : undefined;
+            if (this.resumable && frame.id === undefined) throw viewUpdateFailure('VIEW_EVENT_SEQUENCE_MISSING', 'View event sequence is missing');
+            const id = frame.id !== undefined ? Number(frame.id) : undefined;
             if (id !== undefined) {
                 if (!Number.isSafeInteger(id) || id < 1 || id > this.lastEventId + 1) throw viewUpdateFailure('VIEW_EVENT_SEQUENCE_GAP', 'View event sequence gap');
                 if (id <= this.lastEventId) return true;
                 this.lastEventId = id;
             }
-            const packet = JSON.parse(data.slice(6));
+            const packet = JSON.parse(frame.data);
             if (!packet || typeof packet !== 'object' || Array.isArray(packet)) throw viewUpdateFailure('VIEW_EVENT_INVALID', 'Invalid view event');
             // Blocking replies remain independent of notification delivery.
             if (packet.id) void this.applyEvent(packet, id).catch(error => this.showUpdateError(error));
@@ -431,7 +445,7 @@ export class HttpViewClient {
                 // Re-fetching immutable snapshots is idempotent; a transient transport blip must not stop the view.
                 const code = (error as {code?:string})?.code;
                 if ((code === 'HTTP_CONNECTION_LOST' || code === 'HTTP_RESPONSE_READ_FAILED') && attempt < 3) {
-                    const delayMs = Math.min(2000, 250 * 2 ** attempt);
+                    const delayMs = computeEqualJitterDelayMs({attempt, baseMs: 250, maxMs: 2000});
                     console.warn('[View] Snapshot gap repair retry', {...context, ...safeFailure(error), result:'retrying', attempt: attempt + 1, delayMs, durationMs:Date.now() - started});
                     await pauseFor(this.abort.signal, delayMs);
                     if (this.abort.signal.aborted) return;
@@ -496,7 +510,7 @@ export class HttpViewClient {
     }
 }
 function viewExpired(response: Response): boolean {
-    return (response.headers.get('X-NestOS-View-Expired') ?? response.headers.get('X-MindOS-View-Expired')) === '1';
+    return response.headers.get('X-NestOS-View-Expired') === '1';
 }
 function viewUpdateFailure(remoteCode: string, message: string, code: 'EIO' | 'EBUSY' = 'EIO'): Error {
     return Object.assign(new FSError(code, message), {remoteCode});

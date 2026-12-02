@@ -59,3 +59,4 @@ overrides:
   "@nestos/usermanagement-ui": "workspace:*"
   "@nestos/workbench": "workspace:*"
   "@nestos/workbench-ui": "workspace:*"
+  "@nestos/appbus": "workspace:*"

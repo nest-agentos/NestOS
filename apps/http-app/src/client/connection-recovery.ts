@@ -1,3 +1,5 @@
+import {computeEqualJitterDelayMs} from '@nestos/appbus/client';
+
 /** Probe only after a disconnect; never replay application calls. */
 export class ConnectionRecovery {
     private readonly abort = new AbortController();
@@ -14,7 +16,7 @@ export class ConnectionRecovery {
     retry(): void { if (this.running && this.canProbe()) this.wake?.(); }
     stop(): void { this.abort.abort(); this.wake?.(); }
     private async run(): Promise<void> {
-        for (let delay = 1000; !this.abort.signal.aborted; delay = Math.min(delay * 2, 15000)) {
+        for (let attempt = 0; !this.abort.signal.aborted; attempt++) {
             while (!this.canProbe() && !this.abort.signal.aborted) await this.pause();
             if (this.abort.signal.aborted) return;
             let ready = false;
@@ -22,6 +24,7 @@ export class ConnectionRecovery {
             if (this.abort.signal.aborted) return;
             if (!this.canProbe()) continue;
             if (ready) { this.completed = true; this.ready(); return; }
+            const delay = computeEqualJitterDelayMs({attempt, baseMs: 1000, maxMs: 15000});
             await this.pause(delay);
         }
     }

@@ -238,7 +238,7 @@ export class ViewApi {
         return client;
     }
     private expire(response: ServerResponse, code: string, message: string, identity?: string): never {
-        response.setHeader('X-NestOS-View-Expired', '1'); response.setHeader('X-MindOS-View-Expired', '1');
+        response.setHeader('X-NestOS-View-Expired', '1');
         response.setHeader('X-NestOS-View-Expiry-Code', code);
         this.audit?.write({...diagnosticContext(),event: 'view.expired', requestId: String(response.getHeader('X-Request-ID') ?? ''),
             operation: 'view.resume', stage: 'validate', result: 'failure', code, durationMs: 0,
@@ -254,7 +254,8 @@ export class ViewApi {
             if (client.pending.size >= 128) throw new FSError('EBUSY', 'Too many active view callbacks');
             const id = randomUUID(), updates: Reply['updates'] = [];
             return new Promise<Reply>((resolve, reject) => {
-                const timer = setTimeout(() => { client.pending.delete(id); client.events.end(); reject(new FSError('EIO', 'View callback timed out')); }, 30000);
+                // Isolate slow callback timeouts to the callback itself; never terminate the shared SSE stream.
+                const timer = setTimeout(() => { client.pending.delete(id); reject(new FSError('EIO', 'View callback timed out')); }, 30000);
                 client.pending.set(id, { resolve, reject, timer });
                 client.events.write(`data: ${JSON.stringify({ id, call, updates })}\n\n`);
             });
@@ -290,7 +291,7 @@ export class ViewApi {
         response.once('close', detach);
         response.once('finish', detach);
         response.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive',
-            'X-NestOS-View-Resume': '1', 'X-MindOS-View-Resume': '1', ...(resume ? {'X-NestOS-View-Head': String(client.events.head)} : {})});
+            'X-NestOS-View-Resume': '1', ...(resume ? {'X-NestOS-View-Head': String(client.events.head)} : {})});
         client.events.attach(response, after, resume || url.searchParams.get('resume') === '1');
         if(responseOpen(response))response.write(': connected\n\n');
     }

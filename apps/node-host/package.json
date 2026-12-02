@@ -17,6 +17,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@nestos/appbus": "workspace:*",
     "@nestos/tools": "workspace:*",
     "zod": "^4.4.2",
     "@nestos/app-core": "workspace:*",

@@ -41,7 +41,8 @@ async function connection(mode: 'eof' | 'headers' | 'open' | 'silent', head?: nu
         failReads: () => {failReads = true;}, disconnect: () => streams.at(-1)!.close(), subscriptions: () => subscriptions};
 }
 
-it.each(['eof', 'headers'] as const)('backs off repeated %s failures up to 15 seconds without replaying bootstrap', async mode => {
+it.each(['eof', 'headers'] as const)('backs off repeated %s failures with Equal Jitter up to 15 seconds without replaying bootstrap', async mode => {
+    vi.spyOn(Math, 'random').mockReturnValue(1);
     const current = await connection(mode);
     current.disconnect(); await vi.advanceTimersByTimeAsync(0);
     expect(current.subscriptions()).toBe(2);
@@ -54,6 +55,7 @@ it.each(['eof', 'headers'] as const)('backs off repeated %s failures up to 15 se
 });
 
 it('resets backoff after a stable stream instead of after successful headers', async () => {
+    vi.spyOn(Math, 'random').mockReturnValue(1);
     const current = await connection('open');
     current.disconnect(); await vi.advanceTimersByTimeAsync(0); expect(current.subscriptions()).toBe(2);
     current.disconnect(); await vi.advanceTimersByTimeAsync(1000); expect(current.subscriptions()).toBe(3);

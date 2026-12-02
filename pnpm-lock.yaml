@@ -51,6 +51,7 @@ overrides:
   '@nestos/usermanagement-ui': workspace:*
   '@nestos/workbench': workspace:*
   '@nestos/workbench-ui': workspace:*
+  '@nestos/appbus': workspace:*
 
 pnpmfileChecksum: sha256-uQ0d3PQ0+pbddyWXfxfVRlNdIWzrxNYCQkNeykIDrrU=
 
@@ -274,6 +275,9 @@ importers:
       '@nestos/app-transport':
         specifier: workspace:*
         version: link:../../shared/app-transport
+      '@nestos/appbus':
+        specifier: workspace:*
+        version: link:../../libraries/appbus
       '@nestos/cells-driver':
         specifier: workspace:*
         version: link:../../libraries/cells-driver
@@ -359,6 +363,9 @@ importers:
       '@nestos/app-transport':
         specifier: workspace:*
         version: link:../../shared/app-transport
+      '@nestos/appbus':
+        specifier: workspace:*
+        version: link:../../libraries/appbus
       '@nestos/cells-driver':
         specifier: workspace:*
         version: link:../../libraries/cells-driver
@@ -1057,6 +1064,21 @@ importers:
         specifier: ^1.6.0
         version: 1.6.1(@types/node@20.19.43)(jsdom@27.4.0)
 
+  libraries/appbus:
+    devDependencies:
+      '@types/node':
+        specifier: ^22.10.2
+        version: 22.20.5
+      tsup:
+        specifier: ^8.5.1
+        version: 8.5.1(@microsoft/api-extractor@7.55.1(@types/node@22.20.5))(jiti@1.21.7)(postcss@8.5.16)(tsx@4.20.6)(typescript@5.9.3)(yaml@2.8.2)
+      typescript:
+        specifier: ^5.9.3
+        version: 5.9.3
+      vitest:
+        specifier: ^3.2.4
+        version: 3.2.4(@types/debug@4.1.13)(@types/node@22.20.5)(jiti@1.21.7)(jsdom@27.4.0)(tsx@4.20.6)(yaml@2.8.2)
+
   libraries/cchess:
     devDependencies:
       '@nestos/entertainment-ui':
@@ -1625,6 +1647,9 @@ importers:
       '@nestos/app-contracts':
         specifier: workspace:*
         version: link:../app-contracts
+      '@nestos/appbus':
+        specifier: workspace:*
+        version: link:../../libraries/appbus
       '@nestos/vfs-core':
         specifier: workspace:*
         version: link:../../libraries/vfs-core

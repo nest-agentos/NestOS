@@ -13,6 +13,7 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@nestos/appbus": "workspace:*",
     "better-sqlite3": "^13.0.3",
     "node-pty": "^1.1.0",
     "ssh2": "^1.17.0",

@@ -8,6 +8,7 @@ export type { CertificateAuth } from './certificates';
 export { createHostedView } from './view-services';
 export type { HostedView } from './view-services';
 export { ViewApi } from './view-api';
+export { AppBusApi, isAppBusRoute } from './appbus-api';
 export { options } from './options';
 export { ViewNotifications } from './view-notifications';
 export { startHost } from './start-host';

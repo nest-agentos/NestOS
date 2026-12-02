@@ -119,3 +119,7 @@
 	path = libraries/workbench-ui
 	url = git@github.com:mushuanli/workbench-ui.git
 	branch = main
+[submodule "libraries/appbus"]
+	path = libraries/appbus
+	url = git@github.com:mushuanli/appbus.git
+	branch = main

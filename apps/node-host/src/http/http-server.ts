@@ -15,6 +15,7 @@ import type { IncomingMessage as ApplicationRequest, ServerResponse as Applicati
 export interface HostedApi { handle(request: ApplicationRequest, response: ApplicationResponse, authorize?: () => Promise<boolean>): Promise<void> }
 import { json } from './http-response';
 import {channelRoute} from './channel';
+import {isAppBusRoute} from './appbus-api';
 import type {UserPermissionsApi} from './user-permissions-api';
 
 export interface HttpServerOptions {
@@ -68,10 +69,11 @@ async function serve(request: IncomingMessage, response: ServerResponse, options
     }
     const pathname = new URL(request.url ?? '/', 'https://localhost').pathname;
     const channel = channelRoute(pathname);
-    const route = channel ? '/api/channel' : isUserPermissionsRoute(pathname) ? pathname : ['/api/identity', '/api/vfs', '/api/health', '/api/application', '/api/application/events', '/api/application/files', NATIVE_SESSION_RECOVERY_ENDPOINT, '/api/tool-connections/callback', '/api/tool-connections/result'].includes(pathname) ? pathname : pathname.startsWith('/api/') ? '/api/unknown' : '/ui';
+    const appBus = isAppBusRoute(pathname);
+    const route = channel ? '/api/channel' : appBus ? '/api/v1/bus' : isUserPermissionsRoute(pathname) ? pathname : ['/api/identity', '/api/vfs', '/api/health', '/api/application', '/api/application/events', '/api/application/files', NATIVE_SESSION_RECOVERY_ENDPOINT, '/api/tool-connections/callback', '/api/tool-connections/result'].includes(pathname) ? pathname : pathname.startsWith('/api/') ? '/api/unknown' : '/ui';
     const userId = auth.userId;
     if (userId && userId !== 'admin' && !options.multiUser) throw new FSError('EACCES', 'User mappings require multi-user hosting');
-    if ((pathname.startsWith('/api/application') || isUserPermissionsRoute(pathname) || channel) && request.headers['x-nestos-user'] !== undefined
+    if ((pathname.startsWith('/api/application') || appBus || isUserPermissionsRoute(pathname) || channel) && request.headers['x-nestos-user'] !== undefined
         && request.headers['x-nestos-user'] !== (userId ?? 'admin')) {
         options.audit.write({event: 'auth.rejected', operation: 'certificate.authenticate', stage: 'user-pin', result: 'failure',
             connectionId: connectionId(request), remoteAddress: request.socket.remoteAddress, userId, certificate: auth.fingerprint,
@@ -89,7 +91,7 @@ async function serve(request: IncomingMessage, response: ServerResponse, options
         if (request.method !== 'GET') throw new FSError('EINVAL', 'Identity requires GET');
         json(response, 200, {userId: userId ?? 'admin'}); return;
     }
-    if (request.method === 'POST' || pathname.startsWith('/api/application') || channel) validateOrigin(request);
+    if (request.method === 'POST' || pathname.startsWith('/api/application') || appBus || channel) validateOrigin(request);
     if (isUserPermissionsRoute(pathname) && options.userPermissions && userId) {
         const authorize = async () => await options.certificates.identity?.(request.socket as TLSSocket) === userId;
         await traceAuthenticatedUser(userId, () => options.userPermissions!(request, response, userId, authorize));
@@ -100,7 +102,7 @@ async function serve(request: IncomingMessage, response: ServerResponse, options
         await traceAuthenticatedUser(userId ?? 'admin', () => options.application!.handle(request, response));
         return;
     }
-    if (['/api/application', '/api/application/events', '/api/application/files', NATIVE_SESSION_RECOVERY_ENDPOINT].includes(pathname)) {
+    if (appBus || ['/api/application', '/api/application/events', '/api/application/files', NATIVE_SESSION_RECOVERY_ENDPOINT].includes(pathname)) {
         if (!options.application) throw new FSError('ECAPABILITY', 'Application hosting is disabled');
         if (pathname === '/api/application' && options.userPermissions) {
             response.setHeader(USER_PERMISSIONS_HEADER, 'cells');
