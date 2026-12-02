@@ -96,6 +96,7 @@ export class MDxController implements IStreamableEditor {
                     'ui:formatting',
                     'mathjax',
                     'mermaid',
+                    'plantuml',
                     'codeblock-controls',
                     'task-list',
                     'media',
