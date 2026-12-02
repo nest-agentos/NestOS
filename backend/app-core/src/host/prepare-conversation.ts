@@ -5,7 +5,8 @@ import type {PreparedConversation, ProjectConversationPort, ProjectFolder, Proje
 
 const log = createModuleLogger('conversation-workbench');
 /** Opening existing history never adopts, sends, responds or creates a Session. */
-export async function prepareConversation(projects: ProjectService, resourceId: string, resolvedProject?: ProjectFolder | null, prepareInput?: boolean): Promise<PreparedConversation> {
+export async function prepareConversation(projects: ProjectService, resourceId: string, resolvedProject?: ProjectFolder | null,
+    prepareInput?: boolean, historyWindow?: 'compact'): Promise<PreparedConversation> {
     const started = performance.now(), operationId = randomUUID(), target = resolveBrowserTarget(resourceId);
     if (target.kind !== 'remote' || !target.profileId || !target.nativeSessionId) throw new FSError('EINVAL', 'Existing native conversation required');
     const project = resolvedProject === undefined ? await projects.forFolder(target.folder) : resolvedProject;
@@ -19,7 +20,8 @@ export async function prepareConversation(projects: ProjectService, resourceId: 
         stage = 'snapshot';
         const deferredMetadata = !target.archived && (prepareInput !== true || target.profileId === 'agy');
         const composer = prepareInput && !deferredMetadata && !target.archived ? prepareComposer(conversation, operationId) : undefined;
-        const [snapshot, draft, input] = await Promise.all([conversation.read({includeUsage: false}),
+        const readOptions = {includeUsage: false as const, ...(target.profileId === 'codex' && {historyWindow: historyWindow ?? 'standard' as const})};
+        const [snapshot, draft, input] = await Promise.all([conversation.read(readOptions),
             conversation.readComposerDraft?.(), composer]);
         log.info('conversation.open', {operation: 'workbench.conversation', operationId, stage: 'prepare', result: 'success',
             messageCount: snapshot.messages.length, bindingMs: Math.round(boundAt - started), snapshotMs: Math.round(performance.now() - boundAt),

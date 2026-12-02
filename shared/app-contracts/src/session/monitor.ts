@@ -19,12 +19,15 @@ export type SessionMonitorPhase =
     | 'cancelled'
     | 'idle';
 
+export type SessionMonitorActivity = 'working' | 'reasoning' | 'tool' | 'responding' | 'compacting';
+
 export interface SessionMonitorPage {
     title: string;
     branch: string;
     output: {id: string; text: string}[];
     before?: string;
     phase: SessionMonitorPhase;
+    activity?: SessionMonitorActivity;
     activityAt?: number;
     pending?: {approval?: number; input?: number; blocked?: number};
 }

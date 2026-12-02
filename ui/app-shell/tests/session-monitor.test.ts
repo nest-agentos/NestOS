@@ -167,3 +167,40 @@ it('shows the embedded LLMChatInput dock when a card is selected, preserves per-
         expect(alphaCard.dataset.selected).toBe('false');
     } finally {dispose(); list.remove();}
 });
+
+it('displays live activity on running cards and polls running cards until they settle', async () => {
+    vi.useFakeTimers();
+    const list = document.createElement('div');
+    document.body.append(list);
+    let step = 0;
+    const read = vi.fn(async (interests: SessionMonitorInterest[]) => {
+        step++;
+        return interests.map(({sessionId}) => ({
+            sessionId,
+            page: step === 1
+                ? {title: 'Worker', phase: 'running' as const, activity: 'tool' as const, branch: 'main', output: [{id: '1', text: 'Running tool'}]}
+                : {title: 'Worker', phase: 'completed' as const, branch: 'main', output: [{id: '1', text: 'All done'}]},
+        }));
+    });
+    const dispose = mountSessionMonitor(list, [{sessionId: 'w1', path: '/w1', title: 'Worker'}], read, async () => {}, () => true, () => () => {});
+    try {
+        await vi.advanceTimersByTimeAsync(10);
+        const card = document.querySelector<HTMLElement>('.session-monitor__card')!;
+        expect(card.dataset.phase).toBe('running');
+        expect(card.querySelector('.session-monitor__status-label')?.textContent).toBeTruthy();
+        expect(read).toHaveBeenCalledTimes(1);
+
+        await vi.advanceTimersByTimeAsync(2_600);
+        expect(read).toHaveBeenCalledTimes(2);
+        expect(card.dataset.phase).toBe('completed');
+        expect(card.textContent).toContain('All done');
+
+        // Once settled, the 2.5s fast live timer stops firing
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(read).toHaveBeenCalledTimes(2);
+    } finally {
+        dispose();
+        list.remove();
+        vi.useRealTimers();
+    }
+});

@@ -84,7 +84,7 @@ export class ResourceWorkbench implements ConversationWorkbenchView {
             }
         });
         const [, navigation] = await Promise.allSettled([
-            this.openNativeConversation(resourceId, project ?? null, initialPage?.composer).catch(error => this.failedOpening(resourceId, error)),
+            this.openNativeConversation(resourceId, project ?? null, initialPage?.composer, initialPage?.historyWindow).catch(error => this.failedOpening(resourceId, error)),
             sidebar,
         ]);
         if (navigation.status === 'rejected') throw navigation.reason;
@@ -167,10 +167,10 @@ export class ResourceWorkbench implements ConversationWorkbenchView {
     openConversation(resourceId: string): Promise<PreparedConversation> {
         return this.openNativeConversation(resourceId);
     }
-    private async openNativeConversation(resourceId: string, project?: ProjectFolder | null, prepareInput?: boolean): Promise<PreparedConversation> {
+    private async openNativeConversation(resourceId: string, project?: ProjectFolder | null, prepareInput?: boolean, historyWindow?: 'compact'): Promise<PreparedConversation> {
         if (this.closed) throw new FSError('EIO', 'Workbench closed');
         const revision = ++this.conversationRevision;
-        const prepared = await prepareConversation(this.services.projects, resourceId, project, prepareInput);
+        const prepared = await prepareConversation(this.services.projects, resourceId, project, prepareInput, historyWindow);
         if (this.closed) {await prepared.conversation.close(); throw new FSError('EIO', 'Workbench closed');}
         const owned = await this.ownConversation(prepared);
         if (this.closed) {await owned.conversation.close(); throw new FSError('EIO', 'Workbench closed');}

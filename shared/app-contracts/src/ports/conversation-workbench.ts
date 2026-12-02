@@ -27,7 +27,7 @@ export interface WorkbenchOpenRequest {
     displayedFilesPolicy?: 'gitignore' | 'all';
     trace?: ConversationOpenTrace;
     /** composer requests model and slash-command catalogs before paint; writable views can load them afterwards. */
-    initialPage?: { sidebar: boolean; composer: boolean; sidebarDocument?: string };
+    initialPage?: { sidebar: boolean; composer: boolean; sidebarDocument?: string; historyWindow?: 'compact' };
 }
 export interface WorkbenchNavigationRequest {
     projectId?: string | null;

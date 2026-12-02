@@ -4,11 +4,15 @@ import {ACTION_ICONS, FILE_BROWSER_ICONS, t} from '@nestos/common';
 import {workbenchTimestamp} from '../workbench/directory-presentation';
 import {mountSessionMonitor, type MonitoredSession} from './session-monitor';
 import type {SendMonitorInstruction} from './session-monitor-send';
+import type {SavedMonitoredSession, SessionMonitorState} from './session-monitor-state';
 import {isActiveMonitorPhase, monitorPhaseGlyph, monitorPhaseGroup, monitorPhaseLabel, monitorPhasePriority} from './session-monitor-status';
 
 type Options = {
     projects: ProjectFolder[];
     initialProjectIds?: string[];
+    initialState?: SessionMonitorState;
+    onStateChange?(state: SessionMonitorState): void;
+    onClose?(): void;
     signal: AbortSignal;
     read(ids: string[]): Promise<RecentProjectSessions>;
     transcript(interests: SessionMonitorInterest[]): Promise<SessionMonitorResult[]>;
@@ -17,6 +21,12 @@ type Options = {
     open(path: string): Promise<void>;
     report(error: unknown): void;
 };
+
+export interface RecentSessionPickerHandle {
+    readonly open: boolean;
+    focus(): void;
+    close(): void;
+}
 
 function button(label: string, run: () => void, className?: string) {
     const element = document.createElement('button');
@@ -32,8 +42,33 @@ function sessionIdOf(path: string): string {
     return target.kind === 'session' ? target.sessionId : path;
 }
 
-export function showRecentSessionPicker(options: Options): void {
-    if (!options.signal.aborted) new RecentSessionPicker(options).show();
+function toSaved(session: RecentProjectSession, names: Map<string, string>): SavedMonitoredSession {
+    return {
+        sessionId: sessionIdOf(session.path),
+        path: session.path,
+        title: session.title,
+        projectId: session.projectId,
+        projectName: names.get(session.projectId),
+        ...(session.harnessLabel ? {harnessLabel: session.harnessLabel} : {}),
+        ...(session.activityAt ? {activityAt: session.activityAt} : {}),
+    };
+}
+
+function fromSaved(session: SavedMonitoredSession): RecentProjectSession {
+    return {
+        path: session.path,
+        title: session.title,
+        projectId: session.projectId ?? '',
+        activityAt: session.activityAt ?? 0,
+        ...(session.harnessLabel ? {harnessLabel: session.harnessLabel} : {}),
+    };
+}
+
+export function showRecentSessionPicker(options: Options): RecentSessionPickerHandle | undefined {
+    if (options.signal.aborted) return;
+    const picker = new RecentSessionPicker(options);
+    picker.show();
+    return picker.handle();
 }
 
 class RecentSessionPicker {
@@ -56,7 +91,11 @@ class RecentSessionPicker {
     private readonly selected = new Map<string, RecentProjectSession>();
     private readonly rowCheckboxes = new Map<string, HTMLInputElement>();
     private readonly names: Map<string, string>;
+    private monitored: SavedMonitoredSession[];
+    private dense: boolean;
+    private attentionFirst: boolean;
     private sessions: RecentProjectSession[] = [];
+    private loadedOnce = false;
     private filterQuery = '';
     private stop?: () => void;
     private debounceTimer?: ReturnType<typeof setTimeout>;
@@ -64,9 +103,27 @@ class RecentSessionPicker {
 
     constructor(private readonly options: Options) {
         this.names = new Map(options.projects.map(project => [project.project.id, project.displayName ?? project.name]));
-        for (const id of options.initialProjectIds ?? []) {
-            if (this.names.has(id)) this.chosen.add(id);
+        const saved = options.initialState;
+        this.monitored = [...(saved?.sessions ?? [])];
+        this.dense = !!saved?.dense;
+        this.attentionFirst = !!saved?.attentionFirst;
+
+        const savedProjects = (saved?.projectIds ?? []).filter(id => this.names.has(id));
+        const projectSeed = savedProjects.length ? savedProjects : (options.initialProjectIds ?? []);
+        for (const id of projectSeed) if (this.names.has(id)) this.chosen.add(id);
+        for (const item of this.monitored) {
+            if (item.projectId && this.names.has(item.projectId)) this.chosen.add(item.projectId);
+            this.selected.set(item.path, fromSaved(item));
         }
+    }
+
+    handle(): RecentSessionPickerHandle {
+        const dialog = this.dialog, close = this.close;
+        return {
+            get open() {return dialog.open;},
+            focus: () => dialog.focus(),
+            close,
+        };
     }
 
     show() {
@@ -87,8 +144,14 @@ class RecentSessionPicker {
         this.dialog.showModal();
         this.syncProjectControls();
         this.updateSelectionControls();
-        if (this.chosen.size) void this.loadRecent();
-        else this.status.textContent = t('workbench.monitor.chooseProjectHint');
+
+        if (this.monitored.length > 0) {
+            this.mountMonitor(this.monitored);
+        } else if (this.chosen.size) {
+            void this.loadRecent();
+        } else {
+            this.status.textContent = t('workbench.monitor.chooseProjectHint');
+        }
     }
 
     private buildHeader(title: string) {
@@ -221,7 +284,10 @@ class RecentSessionPicker {
         this.status.textContent = t('workbench.monitor.loading');
         try {
             const value = await this.options.read([...this.chosen]);
-            if (revision === this.revision) this.applyLoaded(value);
+            if (revision === this.revision) {
+                this.loadedOnce = true;
+                this.applyLoaded(value);
+            }
         } catch (error) {
             if (revision === this.revision) {
                 const code = String((error as {code?: string})?.code ?? 'RECENT_SESSIONS_READ_FAILED');
@@ -233,16 +299,22 @@ class RecentSessionPicker {
     }
 
     private applyLoaded(value: RecentProjectSessions) {
-        this.sessions = value.sessions;
         const nextByPath = new Map(value.sessions.map(session => [session.path, session]));
-        for (const path of [...this.selected.keys()]) {
+        const retained: RecentProjectSession[] = [];
+        for (const [path, existing] of [...this.selected.entries()]) {
             const updated = nextByPath.get(path);
-            if (updated) this.selected.set(path, updated);
-            else this.selected.delete(path);
+            if (updated) {
+                this.selected.set(path, updated);
+            } else if (!existing.projectId || this.chosen.has(existing.projectId)) {
+                retained.push(existing);
+            } else {
+                this.selected.delete(path);
+            }
         }
-        this.tools.hidden = !value.sessions.length;
+        this.sessions = [...value.sessions, ...retained];
+        this.tools.hidden = !this.sessions.length;
         this.status.textContent = value.failures.map(({projectId, code}) => `${this.names.get(projectId) ?? projectId} (${code})`).join(' · ')
-            || (!value.sessions.length ? t('workbench.monitor.noRecent') : '');
+            || (!this.sessions.length ? t('workbench.monitor.noRecent') : '');
         this.renderList();
         this.updateSelectionControls();
     }
@@ -303,7 +375,7 @@ class RecentSessionPicker {
         const meta = document.createElement('span');
         meta.className = 'recent-session-picker__row-meta';
         const parts: HTMLElement[] = [];
-        if (showProject) parts.push(this.metaTag(this.names.get(session.projectId) ?? session.projectId, 'recent-session-picker__project-tag'));
+        if (showProject && session.projectId) parts.push(this.metaTag(this.names.get(session.projectId) ?? session.projectId, 'recent-session-picker__project-tag'));
         if (session.harnessLabel) parts.push(this.metaTag(session.harnessLabel, 'recent-session-picker__source-tag'));
         if (session.activityAt) {
             const stamp = workbenchTimestamp(new Date(session.activityAt));
@@ -399,20 +471,40 @@ class RecentSessionPicker {
                 : t('workbench.monitor.showSelected', {limit: sessionMonitorLimit});
     }
 
+    private emitState() {
+        this.options.onStateChange?.({
+            projectIds: [...this.chosen],
+            sessions: [...this.monitored],
+            dense: this.dense,
+            attentionFirst: this.attentionFirst,
+        });
+    }
+
     private showMonitor() {
-        this.stop?.();
-        const sessions: MonitoredSession[] = [...this.selected.values()]
+        const ordered = [...this.selected.values()]
             .sort((a, b) => monitorPhasePriority(a.phase ?? 'idle') - monitorPhasePriority(b.phase ?? 'idle')
-                || b.activityAt - a.activityAt || a.path.localeCompare(b.path))
-            .map(session => ({
-                sessionId: sessionIdOf(session.path),
-                path: session.path,
-                title: session.title,
-                projectName: this.names.get(session.projectId),
-                harnessLabel: session.harnessLabel,
-                phase: session.phase,
-                activityAt: session.activityAt,
-            }));
+                || b.activityAt - a.activityAt || a.path.localeCompare(b.path));
+        this.monitored = ordered.map(session => toSaved(session, this.names));
+        this.emitState();
+        this.mountMonitor(this.monitored, ordered);
+    }
+
+    private mountMonitor(saved: SavedMonitoredSession[], live?: RecentProjectSession[]) {
+        this.stop?.();
+        const byPath = new Map((live ?? []).map(item => [item.path, item]));
+        const sessions: MonitoredSession[] = saved.map(item => {
+            const fresh = byPath.get(item.path);
+            return {
+                sessionId: item.sessionId,
+                path: item.path,
+                title: fresh?.title ?? item.title,
+                projectId: fresh?.projectId ?? item.projectId,
+                projectName: (item.projectId && this.names.get(item.projectId)) ?? item.projectName,
+                harnessLabel: fresh?.harnessLabel ?? item.harnessLabel,
+                phase: fresh?.phase,
+                activityAt: fresh?.activityAt ?? item.activityAt,
+            };
+        });
         this.pickerView.hidden = true;
         this.monitorHost.hidden = false;
         this.dialog.dataset.mode = 'monitor';
@@ -420,7 +512,36 @@ class RecentSessionPicker {
         this.monitorHost.replaceChildren(anchor);
         this.stop = mountSessionMonitor(anchor, sessions, this.options.transcript,
             path => this.open(path), () => this.dialog.open && this.dialog.dataset.mode === 'monitor',
-            this.options.observe, {onBack: () => this.returnToPicker(), onClose: this.close, send: this.options.send});
+            this.options.observe, {
+                onBack: () => this.returnToPicker(),
+                onClose: this.close,
+                send: this.options.send,
+                initialDense: this.dense,
+                initialAttentionFirst: this.attentionFirst,
+                onSessionsChange: remaining => this.handleSessionsChanged(remaining),
+                onPreferencesChange: prefs => {
+                    this.dense = prefs.dense;
+                    this.attentionFirst = prefs.attentionFirst;
+                    this.emitState();
+                },
+            });
+    }
+
+    private handleSessionsChanged(remaining: MonitoredSession[]) {
+        this.monitored = remaining.map(item => ({
+            sessionId: item.sessionId,
+            path: item.path,
+            title: item.title,
+            ...(item.projectId ? {projectId: item.projectId} : {}),
+            ...(item.projectName ? {projectName: item.projectName} : {}),
+            ...(item.harnessLabel ? {harnessLabel: item.harnessLabel} : {}),
+            ...(item.activityAt ? {activityAt: item.activityAt} : {}),
+        }));
+        const keepPaths = new Set(this.monitored.map(item => item.path));
+        for (const path of [...this.selected.keys()]) {
+            if (!keepPaths.has(path)) this.selected.delete(path);
+        }
+        this.emitState();
     }
 
     private returnToPicker() {
@@ -429,6 +550,12 @@ class RecentSessionPicker {
         this.monitorHost.hidden = true;
         this.pickerView.hidden = false;
         this.dialog.dataset.mode = 'picker';
+        this.selected.clear();
+        for (const item of this.monitored) this.selected.set(item.path, fromSaved(item));
+        for (const [path, input] of this.rowCheckboxes) input.checked = this.selected.has(path);
+        this.updateSelectionControls();
+        if (!this.loadedOnce && this.chosen.size > 0) void this.loadRecent();
+        else if (!this.chosen.size) this.status.textContent = t('workbench.monitor.chooseProjectHint');
         this.monitor.focus();
     }
 
@@ -445,5 +572,6 @@ class RecentSessionPicker {
         this.options.signal.removeEventListener('abort', this.close);
         this.dialog.close();
         this.dialog.remove();
+        this.options.onClose?.();
     };
 }

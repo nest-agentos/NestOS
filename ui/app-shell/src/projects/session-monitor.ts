@@ -5,7 +5,7 @@ import {createChatComposerInput, createOutputView, type ComposerInputHandle} fro
 import {workbenchTimestamp} from '../workbench/directory-presentation';
 import type {SendMonitorInstruction} from './session-monitor-send';
 import {
-    isAttentionPhase, monitorPhaseGlyph, monitorPhaseGroup, monitorPhaseLabel, monitorPhasePriority,
+    isActiveMonitorPhase, isAttentionPhase, monitorPhaseGlyph, monitorPhaseGroup, monitorPhaseLabel, monitorPhasePriority,
     type MonitorCardPhase, type MonitorFilterGroup,
 } from './session-monitor-status';
 
@@ -16,6 +16,7 @@ export interface MonitoredSession {
     sessionId: string;
     path: string;
     title: string;
+    projectId?: string;
     projectName?: string;
     harnessLabel?: string;
     phase?: SessionMonitorPhase;
@@ -26,6 +27,10 @@ export interface SessionMonitorOptions {
     onBack?: () => void;
     onClose?: () => void;
     send?: SendMonitorInstruction;
+    initialDense?: boolean;
+    initialAttentionFirst?: boolean;
+    onSessionsChange?(sessions: MonitoredSession[]): void;
+    onPreferencesChange?(prefs: {dense: boolean; attentionFirst: boolean}): void;
 }
 
 const log = createModuleLogger('session-monitor');
@@ -124,10 +129,14 @@ class MonitorCard {
         }
         this._branch = page.branch;
         this._title = page.title;
+        this.session.title = page.title;
+        if (page.activityAt) this.session.activityAt = page.activityAt;
         this.title.textContent = page.title;
         this.title.title = `${page.title} · ${t('workbench.monitor.openSession')}`;
         this.setTimestamp(page.activityAt ?? this.session.activityAt);
-        this.applyPhase(page.phase, monitorPhaseLabel(page.phase, page.pending));
+        const label = monitorPhaseLabel(page.phase, page.pending, page.activity);
+        const tip = page.phase === 'running' && page.activity ? `${t('workbench.monitor.running')} · ${label}` : label;
+        this.applyPhase(page.phase, label, tip);
         this.output.setEmptyText(page.phase === 'running' ? t('workbench.monitor.waitingOutput') : t('workbench.monitor.emptyOutput'));
         if (previous === 'running' && (isAttentionPhase(page.phase) || page.phase === 'completed')) this.flash();
         this.render();
@@ -223,14 +232,14 @@ class MonitorCard {
         this.meta.hidden = false;
     }
 
-    private applyPhase(phase: MonitorCardPhase, label: string) {
+    private applyPhase(phase: MonitorCardPhase, label: string, tooltip = label) {
         this._phase = phase;
         const group = monitorPhaseGroup(phase);
         this.element.dataset.phase = phase;
         this.element.dataset.group = group;
         this.element.dataset.attention = isAttentionPhase(phase) ? 'true' : 'false';
         this.status.dataset.phase = phase;
-        this.status.title = label;
+        this.status.title = tooltip;
         this.statusDot.textContent = monitorPhaseGlyph(phase);
         this.statusText.textContent = label;
         this.handleAction.hidden = group !== 'attention' && phase !== 'failed';
@@ -298,16 +307,19 @@ class SessionMonitor {
     private closed = false;
     private running = false;
     private timer?: ReturnType<typeof setTimeout>;
+    private liveTimer?: ReturnType<typeof setTimeout>;
 
     constructor(private readonly list: HTMLElement, sessions: MonitoredSession[], private readonly read: Read,
         private readonly openSession: (path: string) => Promise<void>, private readonly visible: () => boolean, observe: Observe,
         private readonly options: SessionMonitorOptions) {
+        this.attentionFirst = !!options.initialAttentionFirst;
+        this.dense = !!options.initialDense;
         this.sortButton = button(t('workbench.monitor.sortAttention'), () => this.toggleAttentionSort(), 'session-monitor__tool');
         this.sortButton.dataset.action = 'sort-attention';
-        this.sortButton.setAttribute('aria-pressed', 'false');
+        this.sortButton.setAttribute('aria-pressed', String(this.attentionFirst));
         this.densityButton = button(t('workbench.monitor.denseLayout'), () => this.toggleDensity(), 'session-monitor__tool');
         this.densityButton.dataset.action = 'density';
-        this.densityButton.setAttribute('aria-pressed', 'false');
+        this.densityButton.setAttribute('aria-pressed', String(this.dense));
         const selectable = !!options.send;
         this.cards = new Map(sessions.map(session => [session.sessionId, new MonitorCard(session, read, {
             open: () => openSession(session.path),
@@ -332,7 +344,7 @@ class SessionMonitor {
 
     private mount() {
         this.panel.className = 'session-monitor';
-        this.panel.dataset.density = 'normal';
+        this.panel.dataset.density = this.dense ? 'compact' : 'normal';
         const toolbar = document.createElement('header');
         toolbar.className = 'session-monitor__toolbar';
         const left = document.createElement('div');
@@ -497,6 +509,7 @@ class SessionMonitor {
     private toggleAttentionSort() {
         this.attentionFirst = !this.attentionFirst;
         this.sortButton.setAttribute('aria-pressed', String(this.attentionFirst));
+        this.options.onPreferencesChange?.({dense: this.dense, attentionFirst: this.attentionFirst});
         this.syncPresentation();
     }
 
@@ -504,6 +517,7 @@ class SessionMonitor {
         this.dense = !this.dense;
         this.panel.dataset.density = this.dense ? 'compact' : 'normal';
         this.densityButton.setAttribute('aria-pressed', String(this.dense));
+        this.options.onPreferencesChange?.({dense: this.dense, attentionFirst: this.attentionFirst});
     }
 
     private retryCard(sessionId: string) {
@@ -515,7 +529,9 @@ class SessionMonitor {
 
     private dismissCard(sessionId: string) {
         const card = this.cards.get(sessionId);
-        if (!card || this.cards.size <= 1) return;
+        if (!card) return;
+        const allowEmpty = !!this.options.onSessionsChange || !!this.options.onBack;
+        if (!allowEmpty && this.cards.size <= 1) return;
         this.intersection?.unobserve?.(card.element);
         card.dispose();
         card.element.remove();
@@ -525,13 +541,20 @@ class SessionMonitor {
         this.drafts.delete(sessionId);
         this.pendingOps.delete(sessionId);
         if (this.selectedId === sessionId) this.clearSelection();
+        this.options.onSessionsChange?.(Array.from(this.cards.values(), item => item.session));
+        if (this.cards.size === 0) {
+            const onBack = this.options.onBack;
+            this.dispose();
+            onBack?.();
+            return;
+        }
         this.syncPresentation();
     }
 
     private syncPresentation() {
         const counts: Record<'all' | MonitorFilterGroup, number> = {all: this.cards.size, attention: 0, running: 0, failed: 0, completed: 0, idle: 0};
         let shown = 0;
-        const canDismiss = this.cards.size > 1;
+        const canDismiss = this.cards.size > 1 || !!this.options.onSessionsChange || !!this.options.onBack;
         for (const card of this.cards.values()) {
             const group = monitorPhaseGroup(card.phase);
             counts[group]++;
@@ -555,6 +578,34 @@ class SessionMonitor {
             const selected = this.cards.get(this.selectedId);
             if (selected) this.syncComposerTarget(selected);
         }
+        this.syncLiveRefresh();
+    }
+
+    private isLiveCard(card: MonitorCard): boolean {
+        return card.phase === 'running' || (card.phase !== 'loading' && card.phase !== 'error' && isActiveMonitorPhase(card.phase) && card.phase !== 'failed');
+    }
+
+    private visibleLiveIds(): string[] {
+        return Array.from(this.inView).filter(id => {
+            const card = this.cards.get(id);
+            return !!card && !card.element.hidden && this.isLiveCard(card);
+        });
+    }
+
+    private syncLiveRefresh() {
+        const ids = this.active() ? this.visibleLiveIds() : [];
+        if (!ids.length) {
+            if (this.liveTimer !== undefined) {clearTimeout(this.liveTimer); this.liveTimer = undefined;}
+            return;
+        }
+        if (this.liveTimer !== undefined) return;
+        this.liveTimer = setTimeout(() => {
+            this.liveTimer = undefined;
+            if (!this.active()) return;
+            for (const id of this.visibleLiveIds()) this.dirty.add(id);
+            this.schedule(0);
+            this.syncLiveRefresh();
+        }, 2_500);
     }
 
     private observeCards(): IntersectionObserver | undefined {
@@ -573,6 +624,7 @@ class SessionMonitor {
                 } else this.inView.delete(id);
             }
             this.schedule(0);
+            this.syncLiveRefresh();
         });
         for (const element of ids.keys()) observer.observe(element);
         return observer;
@@ -621,12 +673,21 @@ class SessionMonitor {
     }
 
     private invalidate(sessionId?: string) {
-        if (sessionId === undefined) for (const id of this.cards.keys()) this.dirty.add(id);
-        else if (this.cards.has(sessionId)) this.dirty.add(sessionId);
+        if (sessionId === undefined) {
+            for (const id of this.cards.keys()) this.dirty.add(id);
+        } else if (this.cards.has(sessionId)) {
+            this.dirty.add(sessionId);
+        } else {
+            const suffix = '/' + encodeURIComponent(sessionId);
+            for (const [id, card] of this.cards) {
+                if (id.endsWith(suffix) || card.session.path.endsWith(suffix)) this.dirty.add(id);
+            }
+        }
         this.schedule();
     }
 
     private readonly reconcile = () => {
+        this.syncLiveRefresh();
         if (!this.active()) return;
         for (const id of this.cards.keys()) this.dirty.add(id);
         this.schedule(0);
@@ -636,6 +697,7 @@ class SessionMonitor {
         if (this.closed) return;
         this.closed = true;
         if (this.timer !== undefined) clearTimeout(this.timer);
+        if (this.liveTimer !== undefined) clearTimeout(this.liveTimer);
         clearInterval(this.recovery);
         this.visibility.disconnect();
         this.intersection?.disconnect();

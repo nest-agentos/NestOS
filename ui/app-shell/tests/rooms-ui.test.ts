@@ -2,7 +2,7 @@
 import {expect, it, vi} from 'vitest';
 import type {ProjectFolder, ProjectService, RoomView} from '@nestos/app-contracts/services';
 import {folderBrowserPath, projectConversationsPath, remoteSessionPath, roomPath} from '@nestos/app-contracts';
-import {RoomChat, newSettings, settingsForm} from '@nestos/llm-ui/rooms';
+import {RoomChat, RoomPage as RoomViewPage, newSettings, settingsForm} from '@nestos/llm-ui/rooms';
 import {roomPresentation} from '../src/rooms/presentation';
 import {RoomPage} from '../src/rooms/page';
 import {roomItems} from '../src/rooms/sidebar';
@@ -18,7 +18,7 @@ const room: RoomView = {
 it('reuses ChatView to submit while running and forwards its operation identity to Room', async () => {
     const panel = document.createElement('main');
     document.body.append(panel);
-    const report = vi.fn(), chat = new RoomChat(roomPresentation(), room.id, async () => {}, report);
+    const report = vi.fn(), chat = new RoomChat({...roomPresentation(), showDictation: false}, room.id, async () => {}, report);
     const activeOperationId = 'existing-turn';
     const updating = {...room, revision: 2, reason: 'running' as const, activeOperationId,
         messages: [{id: 'reply', speaker: 'review', text: '**A decision**'}]};
@@ -33,7 +33,8 @@ it('reuses ChatView to submit while running and forwards its operation identity 
         chat.update(updating);
         const input = panel.querySelector('textarea')!;
         const sendButton = panel.querySelector<HTMLButtonElement>('[data-chat-action="send"]')!;
-        expect(sendButton).toBeDefined();
+        expect(sendButton.querySelector('svg')).not.toBeNull();
+        expect(panel.querySelector<HTMLButtonElement>('[data-chat-action="dictation"]')?.hidden).toBe(true);
         input.value = '@review Follow this';
         input.dispatchEvent(new Event('input', {bubbles: true}));
         expect(sendButton.disabled).toBe(false);
@@ -315,4 +316,105 @@ it('provides builtin saved roles and lets users save and reuse custom member pro
         saveProfileBtn.click();
         expect(form.querySelectorAll('.room__profile-chip')[1].textContent).toContain('opus');
     } finally {form.remove();}
+});
+
+it('loads blackboard Markdown on demand and keeps editor text after a rejected save', async () => {
+    const panel = document.createElement('main');
+    const artifact = {name: 'Plan', content: '# Plan', author: 'review'};
+    const snapshot = {...room, artifacts: [artifact]};
+    const destroy = vi.fn(), markdown = vi.fn(async () => ({getText: () => '# Edited', destroy, focus: vi.fn()}));
+    const copyMarkdown = vi.fn().mockRejectedValueOnce(new Error('clipboard denied')).mockResolvedValueOnce(undefined);
+    const change = vi.fn().mockRejectedValueOnce(Object.assign(new Error('conflict'), {code: 'ROOM_CONFLICT'}))
+        .mockResolvedValueOnce({...snapshot, revision: 2, artifacts: [{...artifact, content: '# Edited'}]});
+    const page = new RoomViewPage({roomId: room.id, read: async () => snapshot, change, targets: async () => [],
+        open: vi.fn(), openNative: vi.fn(), changed: vi.fn(), mentions: async () => [],
+        preview: async () => ({items: [], digest: 'fixture'}), presentation: {...roomPresentation(), markdown, copyMarkdown}});
+    document.body.append(panel);
+    try {
+        await page.mount(panel);
+        const row = panel.querySelector<HTMLDetailsElement>('.room__blackboard details')!;
+        expect(markdown).not.toHaveBeenCalled();
+        row.open = true;
+        await vi.waitFor(() => expect(markdown).toHaveBeenCalledWith(expect.any(HTMLElement), artifact.content, false));
+        const copy = row.querySelector<HTMLButtonElement>('.room__copy-markdown')!;
+        copy.click();
+        await vi.waitFor(() => expect(row.querySelector('[role=status]')?.textContent).toContain('无法访问剪贴板'));
+        copy.click();
+        await vi.waitFor(() => expect(row.querySelector('[role=status]')?.textContent).toBe('已复制'));
+        expect(copyMarkdown.mock.calls).toEqual([[artifact.content], [artifact.content]]);
+        row.querySelectorAll('button')[1]!.click();
+        const submit = panel.querySelector<HTMLButtonElement>('.room__blackboard button:not([type])')!;
+        await vi.waitFor(() => expect(submit.disabled).toBe(false));
+        submit.click();
+        await vi.waitFor(() => expect(panel.querySelector('.room__error')?.textContent).toBeTruthy());
+        expect(submit.isConnected).toBe(true);
+        submit.click();
+        await vi.waitFor(() => expect(submit.isConnected).toBe(false));
+        expect(change.mock.calls[1]?.[1]).toBe(change.mock.calls[0]?.[1]);
+        expect(change).toHaveBeenLastCalledWith({kind: 'artifact', name: artifact.name, content: '# Edited', revision: 1}, expect.any(String), room.id);
+        expect(panel.querySelector<HTMLDetailsElement>('.room__blackboard details')?.open).toBe(true);
+    } finally {await page.destroy(); panel.remove();}
+    expect(destroy.mock.calls.length).toBeGreaterThanOrEqual(2);
+});
+
+it('lists human and LLM/Harness participants, highlights active speaker, supports click-to-mention and focuses settings', async () => {
+    const panel = document.createElement('main');
+    document.body.append(panel);
+    const snapshot: RoomView = {
+        ...room,
+        revision: 3,
+        reason: 'running',
+        speaker: 'arch',
+        artifacts: [{name: 'Decision', content: 'Use option A', author: 'arch'}],
+        settings: {
+            ...room.settings,
+            speakingMode: 'moderator',
+            rules: 'Compare trade-offs and log consensus.',
+            members: [
+                {alias: 'lead', displayName: '主持', role: 'moderator', target: {kind: 'connection', id: 'c1'}, modelId: 'opus', instructions: ''},
+                {alias: 'arch', displayName: '架构', target: {kind: 'harness', id: 'h1'}, reasoningEffort: 'high', instructions: ''},
+            ],
+        },
+    };
+    const page = new RoomViewPage({
+        roomId: room.id,
+        read: async () => snapshot,
+        change: async () => snapshot,
+        targets: async () => [{kind: 'connection', id: 'c1', name: 'Claude'}],
+        open: vi.fn(),
+        openNative: vi.fn(),
+        changed: vi.fn(),
+        mentions: async () => [],
+        preview: async () => ({items: [], digest: 'fixture'}),
+        presentation: roomPresentation(),
+    });
+    try {
+        await page.mount(panel);
+        expect(panel.querySelector('.room')?.classList.contains('room--conversation')).toBe(true);
+        const participants = panel.querySelectorAll('.room__participant');
+        expect(participants).toHaveLength(3);
+        expect(participants[0].getAttribute('data-kind')).toBe('human');
+        expect(participants[1].textContent).toContain('主持');
+        expect(participants[1].textContent).toContain('opus');
+        expect(participants[2].getAttribute('data-speaking')).toBe('true');
+        expect(participants[2].textContent).toContain('Harness');
+        expect(panel.querySelector('.room__rules')?.textContent).toContain('Compare trade-offs');
+        expect(panel.querySelector('.room__artifact-author')?.textContent).toBe('架构');
+
+        (participants[1] as HTMLButtonElement).click();
+        const input = panel.querySelector<HTMLTextAreaElement>('textarea')!;
+        expect(input.value).toBe('@lead ');
+        (participants[1] as HTMLButtonElement).click();
+        expect(input.value).toBe('@lead ');
+
+        const asideToggle = panel.querySelector<HTMLButtonElement>('.room__aside-toggle')!;
+        asideToggle.click();
+        expect(panel.querySelector<HTMLElement>('.room__aside')?.hidden).toBe(true);
+        asideToggle.click();
+        expect(panel.querySelector<HTMLElement>('.room__aside')?.hidden).toBe(false);
+
+        panel.querySelector<HTMLButtonElement>('.room__actions button')!.click();
+        await vi.waitFor(() => expect(panel.querySelector('.room__form')).not.toBeNull());
+        expect(panel.querySelector<HTMLElement>('.room__body')?.hidden).toBe(true);
+    } finally {await page.destroy(); panel.remove();}
 });

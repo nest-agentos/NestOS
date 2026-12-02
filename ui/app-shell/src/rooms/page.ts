@@ -1,7 +1,9 @@
 import {createModuleLogger, randomUUID, t} from '@nestos/common';
 import type {ApplicationBackend, RoomScope, RoomView} from '@nestos/app-contracts/services';
 import {RoomPage as RoomViewPage} from '@nestos/llm-ui/rooms';
+import '@nestos/llm-ui/style.css';
 import '@nestos/llm-ui/rooms.css';
+import '@nestos/mdxeditor/style.css';
 import {presentChatMention} from '@nestos/llm-ui-adapter/independent';
 import {roomPresentation} from './presentation';
 

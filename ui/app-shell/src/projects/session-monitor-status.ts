@@ -1,4 +1,4 @@
-import type {SessionMonitorPage, SessionMonitorPhase} from '@nestos/app-contracts/services';
+import type {SessionMonitorActivity, SessionMonitorPage, SessionMonitorPhase} from '@nestos/app-contracts/services';
 import {HARNESS_STATE_ICONS, t} from '@nestos/common';
 
 export type MonitorCardPhase = SessionMonitorPhase | 'loading' | 'error';
@@ -63,7 +63,12 @@ export function monitorPhaseGlyph(phase: MonitorCardPhase): string {
     return HARNESS_STATE_ICONS.idle;
 }
 
-export function monitorPhaseLabel(phase: SessionMonitorPhase, pending?: SessionMonitorPage['pending']): string {
+export function monitorPhaseLabel(
+    phase: SessionMonitorPhase,
+    pending?: SessionMonitorPage['pending'],
+    activity?: SessionMonitorActivity,
+): string {
+    if (phase === 'running' && activity) return t(`harness.activity.${activity}`);
     const base = t(`workbench.monitor.${phase}`);
     const count = phase === 'waiting-approval' ? pending?.approval
         : phase === 'waiting-input' ? pending?.input

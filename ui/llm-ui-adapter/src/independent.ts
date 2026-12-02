@@ -22,9 +22,12 @@ export {bindSessionReferenceInput, presentChatMention, sessionReferenceCandidate
 
 export {createOutputView, type OutputEntry, type OutputViewOptions} from '@nestos/llm-ui';
 import {createComposerInput, type ComposerInputHandle, type ComposerInputOptions} from '@nestos/llm-ui';
+export {presentChatButton} from './independent/button-presentation';
 import {presentChatButton} from './independent/button-presentation';
 
 export type {ComposerInputHandle, ComposerInputOptions};
 export function createChatComposerInput(container: HTMLElement, options: Omit<ComposerInputOptions, 'presentButton'>): ComposerInputHandle {
     return createComposerInput(container, {...options, presentButton: presentChatButton});
 }
+
+export {diagnoseDictation} from './shell/dictation-diagnostics';

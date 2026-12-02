@@ -17,7 +17,8 @@ export function initialViewRequest(documents: string[], resource?: string): Open
         if (target?.kind === 'session') {initialSessionId = target.sessionId; branch = route?.branch;}
         if (target?.kind === 'remote' && target.nativeSessionId) {
             const compact = globalThis.matchMedia?.(MOBILE_NAVIGATION_QUERY).matches;
-            initialPage = {sidebar: !compact, composer: !compact && !target.archived, sidebarDocument: `${SESSION_BROWSER_SCOPE}.ui`};
+            initialPage = {sidebar: !compact, composer: !compact && !target.archived, sidebarDocument: `${SESSION_BROWSER_SCOPE}.ui`,
+                ...(compact && {historyWindow: 'compact' as const})};
         }
     } catch { /* The normal resource loader owns malformed-route diagnostics. */ }
     return {documents, resourceId: initialResource, branch, taskAttachmentKey: 'ui.privileged.active-task', ...(initialPage && {initialPage}),

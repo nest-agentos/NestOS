@@ -20,7 +20,7 @@ export interface ProjectConversationPort extends HarnessConversationPort {
     /** Stable host identity retained when a project draft becomes a native conversation. */
     readonly conversationId?: string;
     snapshot(): ProjectConversationSnapshot;
-    read(options?: {includeUsage?: false}): Promise<ProjectConversationSnapshot>;
+    read(options?: Parameters<HarnessConversationPort['read']>[0]): Promise<ProjectConversationSnapshot>;
     refresh(): Promise<ProjectConversationSnapshot>;
     send(text: string, attachments?: HarnessContracts.HarnessAttachment[], selection?: HarnessContracts.HarnessModelSelection, submissionId?: string): Promise<ProjectConversationSnapshot>;
     command?(...args: Parameters<NonNullable<HarnessConversationPort['command']>>): Promise<ProjectConversationSnapshot>;
@@ -435,6 +435,7 @@ export interface RemoteSessionStatus {
     record(projectId: string, profileId: string, sessionId: string): HarnessStatusRow | undefined;
     fileVersion(projectId: string): string | undefined;
     subscribe(projectId: string, listener: () => void): () => void;
+    read?(projectId: string): Promise<void>;
     refresh(projectId: string): Promise<void>;
 }
 

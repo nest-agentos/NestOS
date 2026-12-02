@@ -91,9 +91,9 @@ it('starts compact conversation history while documents load and keeps catalogs 
     let release!: () => void;
     vi.mocked(f.backend.readUiDocuments).mockImplementationOnce(() => new Promise(resolve => {release = () => resolve({});}));
     const opening = new ConversationWorkbench(f.services).initialize(f.backend, {...request,
-        resourceId: '/folder:P/@harness/codex/native', initialPage: {sidebar: false, composer: false}});
+        resourceId: '/folder:P/@harness/codex/native', initialPage: {sidebar: false, composer: false, historyWindow: 'compact'}});
     try {
-        await vi.waitFor(() => expect(f.conversation.read).toHaveBeenCalledExactlyOnceWith({includeUsage: false}));
+        await vi.waitFor(() => expect(f.conversation.read).toHaveBeenCalledExactlyOnceWith({includeUsage: false, historyWindow: 'compact'}));
         expect(f.conversation.readComposerDraft).toHaveBeenCalledOnce();
         expect(f.conversation.models).not.toHaveBeenCalled();
         expect(f.conversation.commands).not.toHaveBeenCalled();

@@ -98,3 +98,70 @@ it('classifies blocked, waiting-approval, waiting-input, completed, and failed p
     expect(phaseFromNativeSession({status: 'idle', lastTurnResult: 'interrupted'})).toBe('cancelled');
     expect(phaseFromNativeSession({status: 'idle'})).toBe('idle');
 });
+
+it('merges live remote sessionStatus observation with digest metadata when a native session is running', async () => {
+    const digest = vi.fn(async () => ({
+        session: {id: 'native-1', title: 'Live Native', status: 'notLoaded', updatedAt: 1000},
+        nextCursor: null,
+        messages: [{id: 'm1', role: 'assistant', text: 'Working...'}],
+    }));
+    const close = vi.fn(async () => {});
+    const projectHarness = vi.fn(async () => ({digest, close}));
+    const observation = {
+        execution: 'running' as const,
+        activeTurnId: 'turn-2',
+        activity: {turnId: 'turn-2', phase: 'tool' as const, updatedAt: 5000},
+        rawStatus: 'active',
+        nativeError: false,
+        owned: true,
+        observedAt: Date.now(),
+        source: 'events' as const,
+        connection: 'online' as const,
+        stale: false,
+        receiptUnknown: false,
+        canInterrupt: true,
+        canRespond: false,
+    };
+    const sessionStatus = {
+        get: vi.fn(() => observation),
+        read: vi.fn(async () => {}),
+    };
+    const services = {projects: {forFolder: async () => ({path: '/P', project: {id: 'p'}}), remoteMounts: {projectHarness, sessionStatus}}};
+    const {readSessionMonitor} = await import('../../src/host/session-monitor');
+    const {remoteSessionPath} = await import('@nestos/app-contracts');
+    const sessionId = remoteSessionPath('/P', 'codex', 'native-1');
+    await expect(readSessionMonitor(services as unknown as Parameters<typeof readSessionMonitor>[0], [{sessionId}])).resolves.toEqual([{
+        sessionId,
+        page: {
+            title: 'Live Native',
+            branch: 'native',
+            phase: 'running',
+            activity: 'tool',
+            activityAt: 5000,
+            before: undefined,
+            output: [{id: 'm1', text: 'Working...'}],
+        },
+    }]);
+});
+
+it('streams live updates and activity even when a running local round already has partial output', async () => {
+    const runtime = await createApplicationRuntime({backend: new MemoryBackend(), ownerKind: 'cli', digitalTwinAutoStart: false});
+    const client = createApplicationClient(bindLocalApplicationServices(runtime));
+    try {
+        const sessionId = await runtime.projects.sessions.create('Live Local', null);
+        const log = new RoundLog(runtime.sessionRepository, sessionId);
+        await log.append('main', {id: 'r1', sessionId, historyParentIds: [], status: 'running', origin: 'user',
+            executions: [{taskId: 't1', role: 'primary'}], createdAt: 1, input: [],
+            output: [{role: 'assistant', content: 'Initial step'}]});
+        vi.spyOn(runtime.kernel.kernel, 'taskEventPage')
+            .mockResolvedValueOnce({throughIndex: 3, items: []})
+            .mockResolvedValueOnce({throughIndex: 3, items: [
+                {type: 'agent.event', occurredAt: 9000, payload: {type: 'tool:start'}},
+                {type: 'agent.event', occurredAt: 9500, payload: {type: 'stream:content', delta: 'Live final chunk'}},
+            ]} as unknown as Awaited<ReturnType<typeof runtime.kernel.kernel.taskEventPage>>);
+        await expect(client.backend.readSessionMonitor!([{sessionId}])).resolves.toMatchObject([{
+            sessionId,
+            page: {phase: 'running', activity: 'responding', output: [{id: 'r1', text: 'Live final chunk'}]},
+        }]);
+    } finally {await client.close(); await runtime.dispose();}
+});

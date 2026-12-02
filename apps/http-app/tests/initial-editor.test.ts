@@ -22,7 +22,7 @@ it('defers native catalogs and the hidden sidebar on a compact deep link', () =>
     try {
         const view = initialView('#/workbench/' + encodeURIComponent('/folder:x1/@harness/codex/s1'));
         expect(view.editor).toBe('native');
-        expect(view.request?.initialPage).toMatchObject({sidebar: false, composer: false});
+        expect(view.request?.initialPage).toMatchObject({sidebar: false, composer: false, historyWindow: 'compact'});
     } finally {vi.unstubAllGlobals();}
 });
 it('retains flow preloading and skips chat on the workspace landing page', () => {

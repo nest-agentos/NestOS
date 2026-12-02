@@ -260,6 +260,8 @@ export class SessionWorkbench implements WorkspaceController {
     private readonly agentDrawer?: AgentDrawer;
     private agentProjectId?: string;
     private readonly agentProjects: AgentProjectPreferences;
+    private monitorStateStore?: import('./session-monitor-state').SessionMonitorStateStore;
+    private monitorDialog?: import('./recent-session-picker').RecentSessionPickerHandle;
     private readonly agentOptions?: SessionWorkbenchOptions['agents'];
     private readonly agentCatalog;
     private agentFilter?: string;
@@ -2159,18 +2161,25 @@ export class SessionWorkbench implements WorkspaceController {
         }));
     }
     private async showRecentSessions(): Promise<void> {
-        const [{showRecentSessionPicker}, projects, send] = await Promise.all([
-            import('./recent-session-picker'), this.projects!.list(), this.monitorSender(),
+        if (this.monitorDialog?.open) {this.monitorDialog.focus(); return;}
+        const [{showRecentSessionPicker}, {SessionMonitorStateStore}, projects, send] = await Promise.all([
+            import('./recent-session-picker'), import('./session-monitor-state'), this.projects!.list(), this.monitorSender(),
         ]);
-        if (!this.visible || this.closed) return;
+        const store = this.monitorStateStore ??= new SessionMonitorStateStore(this.backend);
+        const initialState = await store.load();
+        if (!this.visible || this.closed || this.monitorDialog?.open) return;
         const currentId = this.projectNavigation?.currentProject()?.project.id;
         const initialProjectIds = currentId ? [currentId] : projects.slice(0, 8).map(project => project.project.id);
-        showRecentSessionPicker({projects, initialProjectIds, signal: this.dialogs.signal,
+        this.monitorDialog = showRecentSessionPicker({
+            projects, initialProjectIds, initialState, signal: this.dialogs.signal,
+            onStateChange: next => {void store.save(next);},
+            onClose: () => {this.monitorDialog = undefined;},
             read: ids => this.backend.readRecentProjectSessions!(ids),
             transcript: requests => this.backend.readSessionMonitor!(requests),
             observe: changed => this.observeMonitor(changed),
             send,
-            open: path => this.openResource(path, {newTab: true, fromSidebar: true}), report: error => this.report(error)});
+            open: path => this.openResource(path, {newTab: true, fromSidebar: true}), report: error => this.report(error),
+        });
     }
     private directoryMonitorAction(): NonNullable<import('../workbench/directory-list').DirectoryListOptions['bulkActions']>[number] | undefined {
         const owner = this.tabs.current, read = this.backend.readSessionMonitor?.bind(this.backend);
@@ -2199,9 +2208,23 @@ export class SessionWorkbench implements WorkspaceController {
     }
     private observeMonitor(changed: (sessionId?: string) => void): () => void {
         if (this.sources) return this.sources.observeSessionMonitor(changed);
-        const repository = this.repository.subscribe(event => {if (event?.kind !== 'ui-state') changed(event?.sessionId);});
-        const kernel = this.kernel.onChanged(event => changed(event.sessionId));
-        return () => {repository(); kernel();};
+        const stops = [
+            this.repository.subscribe(event => {if (event?.kind !== 'ui-state') changed(event?.sessionId);}),
+            this.kernel.onChanged(event => changed(event.sessionId)),
+        ];
+        const remote = this.projects?.remoteMounts;
+        if (remote) {
+            stops.push(remote.onChange(() => changed()));
+            const status = remote.sessionStatus;
+            if (status) {
+                for (const project of this.projectNavigation?.registeredProjects() ?? []) {
+                    if (remote.list(project.project.id).some(mount => mount.at === '/' && mount.serverProjectId)) {
+                        stops.push(status.subscribe(project.project.id, () => changed()));
+                    }
+                }
+            }
+        }
+        return () => stops.forEach(stop => stop());
     }
     private remoteDirectoryBulkActions(): NonNullable<import('../workbench/directory-list').DirectoryListOptions['bulkActions']> {
         const resolveItems = async (ids: string[]) => {

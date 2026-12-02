@@ -76,3 +76,74 @@ it('auto-loads initial projects, displays phase badges, supports one-click activ
         controller.abort();
     }
 }));
+
+it('restores directly to monitor mode when saved sessions exist, and returns to picker when cleared', () => withDialogMock(async () => {
+    const controller = new AbortController();
+    const projects = ['Alpha', 'Beta'].map(name => ({name, project: {id: name}} as ProjectFolder));
+    const read = vi.fn(async () => ({failures: [], sessions: [
+        {path: '/s1', title: 'Saved 1', projectId: 'Alpha', activityAt: 300, phase: 'running' as const},
+        {path: '/s2', title: 'Other 2', projectId: 'Alpha', activityAt: 200, phase: 'idle' as const},
+    ]}));
+    const transcript = vi.fn(async (interests: SessionMonitorInterest[]) => interests.map(({sessionId}) => ({
+        sessionId, page: {title: sessionId, phase: 'running' as const, branch: 'main', output: [{id: '1', text: `Live ${sessionId}`}]},
+    })));
+    const states: Array<{sessions: Array<{sessionId: string}>; dense?: boolean}> = [];
+    const handle = showRecentSessionPicker({
+        projects,
+        initialState: {
+            projectIds: ['Alpha'],
+            sessions: [{sessionId: 's1', path: '/s1', title: 'Saved 1', projectId: 'Alpha', projectName: 'Alpha'}],
+            dense: true,
+        },
+        onStateChange: state => states.push(state),
+        signal: controller.signal,
+        read, transcript, observe: () => () => {}, open: async () => {}, report: vi.fn(),
+    });
+    try {
+        const dialog = document.querySelector('dialog')!;
+        expect(dialog.dataset.mode).toBe('monitor');
+        expect(read).not.toHaveBeenCalled();
+        await vi.waitFor(() => expect(transcript).toHaveBeenCalledExactlyOnceWith([{sessionId: 's1'}]));
+        expect(dialog.querySelector<HTMLElement>('.session-monitor')?.dataset.density).toBe('compact');
+
+        // Dismissing the last monitored card persists an empty list and transitions to picker mode
+        dialog.querySelector<HTMLButtonElement>('.session-monitor__dismiss')!.click();
+        expect(states.at(-1)?.sessions).toEqual([]);
+        expect(dialog.dataset.mode).toBe('picker');
+        await vi.waitFor(() => expect(read).toHaveBeenCalledExactlyOnceWith(['Alpha']));
+        await vi.waitFor(() => expect(dialog.querySelectorAll('ol li')).toHaveLength(2));
+        expect(dialog.querySelectorAll('ol input:checked')).toHaveLength(0);
+        handle?.close();
+    } finally {
+        controller.abort();
+    }
+}));
+
+it('persists and sanitizes monitor state lazily via SessionMonitorStateStore', async () => {
+    const {SessionMonitorStateStore, SESSION_MONITOR_STATE_DOCUMENT} = await import('../src/projects/session-monitor-state');
+    const docs: Record<string, unknown> = {
+        [SESSION_MONITOR_STATE_DOCUMENT]: {
+            projectIds: ['p1', 'p1', ''],
+            sessions: [
+                {sessionId: 'a', path: '/a', title: 'A', projectId: 'p1'},
+                {sessionId: 'a', path: '/a', title: 'Duplicate'},
+                {bad: true},
+            ],
+            dense: true,
+        },
+    };
+    const readUiDocuments = vi.fn(async () => docs);
+    const writeUiDocuments = vi.fn(async (patch: Record<string, unknown>) => Object.assign(docs, patch));
+    const store = new SessionMonitorStateStore({readUiDocuments, writeUiDocuments});
+
+    const first = await store.load();
+    expect(first).toEqual({projectIds: ['p1'], sessions: [{sessionId: 'a', path: '/a', title: 'A', projectId: 'p1'}], dense: true});
+    await store.load();
+    expect(readUiDocuments).toHaveBeenCalledTimes(1);
+
+    await store.save({projectIds: ['p1'], sessions: [], dense: false, attentionFirst: true});
+    expect(writeUiDocuments).toHaveBeenCalledExactlyOnceWith({
+        [SESSION_MONITOR_STATE_DOCUMENT]: {projectIds: ['p1'], sessions: [], dense: false, attentionFirst: true},
+    });
+    expect(await store.load()).toEqual({projectIds: ['p1'], sessions: [], dense: false, attentionFirst: true});
+});

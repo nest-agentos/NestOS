@@ -1,9 +1,10 @@
 import {projectConversationsPath, resolveBrowserTarget} from '@nestos/app-contracts';
 import type {LocalApplicationServices, RecentProjectSession, RecentProjectSessions, ProjectFolder, SessionMonitorPhase} from '@nestos/app-contracts/services';
+import type {HarnessObservation} from '@nestos/cells-driver';
 import {createModuleLogger, randomUUID} from '@nestos/common';
 import {FSError, type FSNode, type IFileSystem} from '@nestos/vfs-core';
 import {createSessionBrowser} from '../session/session-browser';
-import {phaseFromLocalActivity, phaseFromNativeSession} from './session-monitor';
+import {mergeNativeMonitorState, phaseFromLocalActivity} from './session-monitor';
 
 const log = createModuleLogger('recent-project-sessions');
 const resultLimit = 50;
@@ -18,7 +19,7 @@ export async function readRecentProjectSessions(services: LocalApplicationServic
         const result: RecentProjectSessions = {sessions: [], failures: []};
         const selected = [...new Set(projectIds)];
         for (let start = 0; start < selected.length; start += 4) {
-            const pages = await Promise.all(selected.slice(start, start + 4).map(id => readProject(browser.fs, id, projects.get(id))));
+            const pages = await Promise.all(selected.slice(start, start + 4).map(id => readProject(services, browser.fs, id, projects.get(id))));
             for (const page of pages) {
                 result.sessions.push(...page.sessions);
                 result.failures.push(...page.failures);
@@ -36,33 +37,43 @@ function newest(rows: RecentProjectSession[]): RecentProjectSession[] {
     return [...unique.values()].slice(0, resultLimit);
 }
 
-function rowPhase(row: FSNode, kind: 'session' | 'remote'): SessionMonitorPhase | undefined {
+function rowPhase(row: FSNode, kind: 'session' | 'remote', observation?: HarnessObservation): {phase?: SessionMonitorPhase; activityAt: number} {
     const meta = row.metadata;
     if (kind === 'session') {
-        if (!meta.sessionActivity) return undefined;
-        return phaseFromLocalActivity(meta.sessionActivity);
+        return {phase: meta.sessionActivity ? phaseFromLocalActivity(meta.sessionActivity) : undefined, activityAt: row.modifiedAt};
     }
-    if (meta.remoteStatus === undefined && meta.remoteLastResult === undefined && meta.remoteStatusDetails === undefined) return undefined;
-    return phaseFromNativeSession({
+    if (!observation && meta.remoteStatus === undefined && meta.remoteLastResult === undefined && meta.remoteStatusDetails === undefined) {
+        return {activityAt: row.modifiedAt};
+    }
+    const merged = mergeNativeMonitorState({
         status: typeof meta.remoteStatus === 'string' ? meta.remoteStatus : null,
         lastTurnResult: typeof meta.remoteLastResult === 'string' ? meta.remoteLastResult : null,
+        updatedAt: row.modifiedAt,
         statusDetails: meta.remoteStatusDetails as {activeFlags?: readonly string[]} | null | undefined,
-    });
+    }, observation);
+    return {phase: merged.phase, activityAt: merged.activityAt ?? row.modifiedAt};
 }
 
-async function readProject(fs: IFileSystem, projectId: string, project?: ProjectFolder): Promise<RecentProjectSessions> {
+async function readProject(services: LocalApplicationServices, fs: IFileSystem, projectId: string, project?: ProjectFolder): Promise<RecentProjectSessions> {
     const operationId = randomUUID(), started = performance.now();
     try {
         if (!project) throw new FSError('ENOENT', 'Project unavailable');
-        const rows = await fs.driver.getChildren(projectConversationsPath(project.path));
+        const status = services.projects.remoteMounts?.sessionStatus;
+        const hasRemote = !!status && (services.projects.remoteMounts?.list(projectId) ?? []).some(mount => mount.at === '/' && mount.serverProjectId);
+        const [rows] = await Promise.all([
+            fs.driver.getChildren(projectConversationsPath(project.path)),
+            hasRemote ? status.read?.(projectId).catch(() => {}) : Promise.resolve(),
+        ]);
         const sessions = rows.flatMap(row => {
             const path = row.metadata.navigationTarget;
             if (typeof path !== 'string' || row.metadata._disabled) return [];
             const target = resolveBrowserTarget(path);
             if (target.kind !== 'session' && !(target.kind === 'remote' && target.nativeSessionId)) return [];
-            const phase = rowPhase(row, target.kind);
+            const observation = target.kind === 'remote' && target.profileId && target.nativeSessionId
+                ? status?.get(projectId, target.profileId, target.nativeSessionId) : undefined;
+            const {phase, activityAt} = rowPhase(row, target.kind, observation);
             const harnessLabel = target.kind === 'remote' && typeof row.metadata.harnessLabel === 'string' ? row.metadata.harnessLabel : undefined;
-            return [{path, title: String(row.metadata.title ?? row.name), projectId, activityAt: row.modifiedAt,
+            return [{path, title: String(row.metadata.title ?? row.name), projectId, activityAt,
                 ...(phase ? {phase} : {}), ...(harnessLabel ? {harnessLabel} : {})}];
         });
         const partial = rows.some(row => row.metadata._disabled);

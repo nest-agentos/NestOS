@@ -6,6 +6,7 @@ import { OcrService, SettingsService, type ApplicationRuntime } from '@nestos/ap
 import { bindApplicationBackend } from '@nestos/app-core/host';
 import { themeService } from '../src/ThemeService';
 import type { WorkspaceConfig } from '../src/types';
+import type { EditorFactory } from '@nestos/ui-common-adapter';
 import { fileContentFormat } from '../src/browser/file-format';
 import {createVFS, MemoryBackend} from '@nestos/vfs-core';
 import {UserEventService} from '../../../backend/app-core/src/events/service';
@@ -13,6 +14,7 @@ import {UserEventService} from '../../../backend/app-core/src/events/service';
 const kanbanSession = vi.hoisted(() => ({open: undefined as ((id: string) => Promise<void>) | undefined, destroy: vi.fn(async () => {})}));
 const visibility = vi.hoisted(() => vi.fn());
 const invalidateEvents = vi.hoisted(() => vi.fn());
+const projectEditor = vi.hoisted(() => ({factory: undefined as EditorFactory | undefined}));
 const lifecycle = vi.hoisted(() => ({ start: vi.fn(async () => {}), open: vi.fn(async (_id: string) => {}),
     destroy: vi.fn(async () => {}), first: vi.fn<() => string | undefined>(), expand: vi.fn(), active: null as string | null, scope: '/', restoreScope: vi.fn(async (_scope: string) => {}), before: undefined as (() => void) | undefined, configure: vi.fn(), selection: undefined as ((id: string) => void) | undefined }));
 
@@ -55,7 +57,10 @@ vi.mock('../src/core/Workbench', () => ({
 vi.mock('../src/projects/SessionWorkbench', () => ({
     SESSION_BROWSER_SCOPE: 'sessions-v2',
     SessionWorkbench: class {
-        constructor(config: any) {lifecycle.selection = config.onSelect; lifecycle.before = config.onBeforeNavigate;}
+        constructor(config: any) {
+            lifecycle.selection = config.onSelect; lifecycle.before = config.onBeforeNavigate;
+            projectEditor.factory = config.createFactory();
+        }
         getNavigationScope = () => lifecycle.scope;
         invalidateFromEvents = invalidateEvents;
         restoreNavigationScope = lifecycle.restoreScope;
@@ -215,6 +220,26 @@ function navigationDOM(other = false) {
         <main class="main-content-area"><div id="settings-workspace" class="workspace-view"></div>
         ${other ? '<div id="other-workspace" class="workspace-view"></div>' : ''}</main>`;
 }
+
+it('prepares deferred catalogs when the project workbench opens a local editor directly', async () => {
+    navigationDOM();
+    history.replaceState(null, '', '/#/workbench');
+    const chat = {...workspace, type: 'chat' as const, slug: 'workbench'};
+    const prepareCatalogs = vi.fn().mockRejectedValueOnce(new Error('Catalog request failed')).mockResolvedValue(undefined);
+    const editor = uiFactory();
+    const app = await initTestApp({services: makeRuntime(), workspaces: [chat], prepareCatalogs,
+        ui: {...testUI(), createChatEditor: () => editor}});
+    try {
+        const panel = document.createElement('div');
+        const open = () => projectEditor.factory!(panel, {target: {kind: 'session', sessionId: 's1'}});
+        expect(prepareCatalogs).not.toHaveBeenCalled();
+        await expect(open()).rejects.toThrow('Catalog request failed');
+        expect(editor).not.toHaveBeenCalled();
+        await open();
+        expect(prepareCatalogs).toHaveBeenCalledTimes(2);
+        expect(editor).toHaveBeenCalledOnce();
+    } finally {await app.destroy();}
+});
 
 it('starts at a lightweight page and loads a workspace only after choosing it', async () => {
     navigationDOM(); lifecycle.start.mockClear();
