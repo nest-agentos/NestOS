@@ -1,9 +1,10 @@
-import { ACTION_ICONS, FILE_BROWSER_ICONS, FILE_ICONS, VFS_TOOLBAR_ICONS, fileTypeIcon, t, traceBoot, type LocaleKey } from '@nestos/common';
+import { ACTION_ICONS, FILE_BROWSER_ICONS, FILE_ICONS, VFS_TOOLBAR_ICONS, fileTypeIcon, getLocale, t, traceBoot, type LocaleKey } from '@nestos/common';
 import { createVFSUI, type VFSUIOptions, type VFSPresentationOptions } from '@nestos/vfs-ui';
 import type { IFileSystem } from '@nestos/vfs-core';
 
 /** Keep NestOS presentation policies outside the independently usable browser. */
 export const nestOSVFSPresentation: VFSPresentationOptions = {
+    get locale() { return getLocale(); },
     translate: (key, params) => t(key as LocaleKey, params),
     fileIcon: fileTypeIcon,
     trace: traceBoot,
