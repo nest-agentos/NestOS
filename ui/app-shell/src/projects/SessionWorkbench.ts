@@ -2355,7 +2355,7 @@ export class SessionWorkbench implements WorkspaceController {
         const opened = await openProjectFileEditor(this.projects, target, load, {
             prepared: opening?.value.workspace,
             fastRead: this.backend.readStatelessFile
-                ? (path, signal) => this.backend.readStatelessFile!(fileRoute(path), signal)
+                ? (signal) => this.backend.readStatelessFile!(fileRoute(target.path), signal)
                 : undefined,
             fastWrite: this.backend.writeStatelessFile
                 ? (path, text, revision) => this.backend.writeStatelessFile!(fileRoute(path), text, revision)
