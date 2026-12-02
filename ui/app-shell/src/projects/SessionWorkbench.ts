@@ -1,4 +1,4 @@
-import {ACTION_ICONS} from '@nestos/common';
+import {ACTION_ICONS, harnessSessionDisplayTitle} from '@nestos/common';
 import {roomPath, roomRoute, sessionMonitorLimit, type RoomRoute} from '@nestos/app-contracts';
 import type {RoomSummary} from '@nestos/app-contracts/services';
 import type {RoomBackend, RoomPage} from '../rooms/page';
@@ -1423,7 +1423,7 @@ export class SessionWorkbench implements WorkspaceController {
                 } catch (error) { if (remoteEditor) await remoteEditor.destroy(); else await controls.close(); throw error; }
                 this.tabs.setIcon(tabId, ENTITY_ICONS.remoteSession);
                 this.remoteStatus.attach(tabId, project.project.id);
-                this.tabs.title(tabId, target.draft ? t('harness.create') : controls.snapshot().title);
+                this.tabs.title(tabId, target.draft ? t('harness.create') : harnessSessionDisplayTitle(controls.snapshot()));
                 this.active = path; this.activeBranch = undefined; this.onSelect(path);
                 this.scheduleNavigation(path, {reveal: true, preserveProject: true, reuseScope: true});
                 return;

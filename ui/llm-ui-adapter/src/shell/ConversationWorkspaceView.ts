@@ -53,6 +53,7 @@ export class ConversationWorkspaceView {
     private readonly indicator: StatusIndicatorView;
     private readonly renameButton: HTMLButtonElement;
     private renameDialog?: Modal;
+    private renameTitle?: string;
     constructor(private readonly container: HTMLElement, options: EditorOptions, actions: Actions, handoff?: WorkspaceHandoff) {
         container.classList.add('llm-ui-workspace');
         if (!handoff) container.innerHTML = LayoutTemplates.renderWorkspace(options.title ?? t('harness.remoteSessions'));
@@ -138,7 +139,8 @@ export class ConversationWorkspaceView {
         const button = document.createElement('button'); button.type = 'button'; button.className = 'llm-workspace-titlebar__btn llm-workspace-titlebar__btn--text';
         button.textContent = label; button.onclick = action; parent.append(button); return button;
     }
-    setTitle(title: string): void {
+    setTitle(title: string, renameTitle?: string): void {
+        this.renameTitle = renameTitle;
         const input = this.container.querySelectorAll<HTMLInputElement>('#llm-title-input')[0]!;
         if (document.activeElement !== input || input.readOnly) input.value = title;
     }
@@ -146,11 +148,11 @@ export class ConversationWorkspaceView {
         this.information.setSnapshot(snapshot);
     }
     setRenameAvailability(enabled: boolean): void {
-        this.container.querySelectorAll<HTMLInputElement>('#llm-title-input')[0]!.readOnly = !enabled;
+        this.container.querySelectorAll<HTMLInputElement>('#llm-title-input')[0]!.readOnly = !enabled || this.renameTitle !== undefined;
         this.renameButton.hidden = !enabled;
     }
     private rename(actions: Actions): void {
-        const title = this.container.querySelectorAll<HTMLInputElement>('#llm-title-input')[0]!.value;
+        const title = this.renameTitle ?? this.container.querySelectorAll<HTMLInputElement>('#llm-title-input')[0]!.value;
         this.renameDialog?.hide();
         this.renameDialog = new Modal(t('project.renameSession'), `<label class="settings-form__label">${escapeHTML(t('project.sessionName'))}
             <input class="settings-form__input" value="${escapeHTML(title)}" /></label>`, {

@@ -8,7 +8,7 @@ import {chatOcrPort} from './ocr-port';
 import {CHAT_SLOT_CLASSES} from '@nestos/llm-ui';
 import {presentHostControl} from '../independent/button-presentation';
 import {contentSelectionAction, messageMarkdown} from '../independent/message-markdown';
-import {ACTION_ICONS, CHAT_ICONS, createModuleLogger, escapeHTML, getLocale, randomUUID, t} from '@nestos/common';
+import {ACTION_ICONS, CHAT_ICONS, createModuleLogger, escapeHTML, getLocale, harnessSessionDisplayTitle, randomUUID, t} from '@nestos/common';
 import {BaseSettingsEditor, Toast, type EditorEvent, type EditorEventCallback, type EditorEventMap} from '@nestos/ui-common-adapter';
 import type {ChatView, OperationReceipt} from '@nestos/llm-ui';
 import {createNativeChatBinding, createNativeChatView} from '../independent/native';
@@ -123,7 +123,8 @@ export class IndependentConversationEditor extends BaseSettingsEditor<Conversati
         const state = this.service.snapshot?.();
         if (!state || this.closed) return;
         this.historyBranches?.update(state, !this.active);
-        if (state.title) this.options.onConversationTitle?.(state.title);
+        const title = harnessSessionDisplayTitle(state);
+        if (title) this.options.onConversationTitle?.(title);
         const id = state.sessionId;
         if (id && id !== this.announced && !this.closed) {this.announced = id; this.options.onConversationSession?.(id);}
     }

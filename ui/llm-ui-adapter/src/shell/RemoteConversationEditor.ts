@@ -9,7 +9,7 @@ import {LegacyPromptCommands} from './legacy-prompt-commands';
 import {revealLegacyMessage} from './legacy-message-location';
 interface SubmittedInput {text: string; files: File[]; revision: number; config: IChatInputConfig}
 import {BaseSettingsEditor, Toast, type EditorEvent, type EditorEventCallback, type EditorEventMap} from '@nestos/ui-common-adapter';
-import { createModuleLogger, escapeHTML, randomUUID, t } from '@nestos/common';
+import { createModuleLogger, escapeHTML, harnessSessionDisplayTitle, randomUUID, t } from '@nestos/common';
 import {renderConversationRequests, clearConversationRequests} from './remote-interactions';
 import { ConversationWorkspaceView } from './ConversationWorkspaceView';
 import { RemoteBranches } from './remote-branches';
@@ -184,8 +184,9 @@ export class RemoteConversationEditor extends BaseSettingsEditor<ConversationCon
             this.interactionKey = key;
             renderConversationRequests(this.view.interactions, snapshot.requests, async (id, response) => {await this.runControl(() => this.service.respond(id, response));}, !this.options.readOnly && !!snapshot.canRespond);
         }
-        this.view.setTitle(snapshot.title);
-        if (snapshot.title) this.options.onConversationTitle?.(snapshot.title);
+        const title = harnessSessionDisplayTitle(snapshot);
+        this.view.setTitle(title, snapshot.subagent ? snapshot.title : undefined);
+        if (title) this.options.onConversationTitle?.(title);
         this.view.setSessionTimes(snapshot.createdAt, snapshot.updatedAt);
         this.view.setInformation(snapshot);
         this.showStatus(snapshot);

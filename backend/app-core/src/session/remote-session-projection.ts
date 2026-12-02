@@ -1,5 +1,5 @@
 import type {BrowserReadContext} from './browser-read-context';
-import { ENTITY_ICONS, harnessPresentation, t } from '@nestos/common';
+import { ENTITY_ICONS, harnessPresentation, harnessSessionDisplayTitle, t } from '@nestos/common';
 import { FSError, type FSNode } from '@nestos/vfs-core';
 import type { SessionFolder } from '@nestos/llm-session/contracts';
 import type { HarnessSession, HarnessProfile } from '@nestos/cells-driver';
@@ -26,10 +26,10 @@ export class RemoteSessionProjection {
         return directory ? {...base, type: 'directory'} : {...base, type: 'file', size: 0};
     }
     private sessionNode(path: string, session: HarnessSession, favorite = false, management?: {rename: boolean; archive: boolean; unarchive: boolean}): FSNode {
-        const node = this.node(path, session.title.trim() || t('harness.untitledSession'), false, session);
+        const node = this.node(path, harnessSessionDisplayTitle(session).trim() || t('harness.untitledSession'), false, session);
         return {...node, metadata: {...node.metadata, remoteStatus: session.status, remoteStatusDetails: session.statusDetails,
             remoteLastResult: session.lastTurnResult, remoteOwned: session.owned, remoteParentSessionId: session.parentSessionId,
-            remoteBranchName: session.branchName, _favorite: favorite, nativeManagement: management, remoteObservedAt: session.status ? Date.now() : undefined}};
+            remoteBranchName: session.branchName, remoteSubagent: session.subagent, _favorite: favorite, nativeManagement: management, remoteObservedAt: session.status ? Date.now() : undefined}};
     }
     async root(folder: string, known?: SessionFolder | null): Promise<FSNode[]> {
         const project = known === undefined ? await this.projects?.forFolder(folder) : known;

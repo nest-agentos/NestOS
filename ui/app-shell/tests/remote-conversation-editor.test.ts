@@ -1052,6 +1052,28 @@ it('collapses only explicitly sourced context and keeps original references copy
     } finally { await editor.destroy(); print.mockRestore(); delete (navigator as any).clipboard; }
 });
 
+it('shows the current parent title for a subagent and edits its native name separately', async () => {
+    const onConversationTitle = vi.fn();
+    const {editor, peer, host} = setup({onConversationTitle});
+    const child = {...state, canRename: true, subagent: {parentSessionId: 'parent', nickname: 'Hooke', parentTitle: 'Parent thread'}};
+    peer.rename = vi.fn(async title => ({...child, title}));
+    vi.mocked(peer.read).mockResolvedValue(child);
+    await editor.init(host);
+    try {
+        const title = host.querySelector<HTMLInputElement>('#llm-title-input')!;
+        expect(title.value).toBe(`${t('harness.subagent')} Hooke · Parent thread`);
+        expect(onConversationTitle).toHaveBeenLastCalledWith(title.value);
+        expect(title.readOnly).toBe(true);
+        [...host.querySelectorAll<HTMLButtonElement>('.llm-workspace-titlebar__menu-actions button')]
+            .find(button => button.textContent === t('project.renameSession'))!.click();
+        const input = document.querySelector<HTMLInputElement>('.settings-modal input')!;
+        expect(input.value).toBe(child.title);
+        input.value = 'Child name';
+        document.querySelector<HTMLButtonElement>('.settings-modal-confirm')!.click();
+        await vi.waitFor(() => expect(peer.rename).toHaveBeenCalledExactlyOnceWith('Child name'));
+        expect(title.value).toBe(`${t('harness.subagent')} Hooke · Parent thread`);
+    } finally { await editor.destroy(); }
+});
 it('enables native title editing only when the injected port grants rename', async () => {
     const {editor, peer, host} = setup();
     peer.rename = vi.fn(async title => ({...state, title, canRename: true}));

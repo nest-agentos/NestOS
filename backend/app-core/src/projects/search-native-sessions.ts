@@ -1,3 +1,4 @@
+import { harnessSessionDisplayTitle } from '@nestos/common';
 import { checkOperation, operationScope, FSError, type OperationOptions } from '@nestos/vfs-core';
 import type { ProjectService, ProjectSearchQuery, ProjectSearchResult, ProjectSearchMatch } from '@nestos/app-contracts/services';
 import { mapConcurrent } from '../utils/map-concurrent';
@@ -23,7 +24,8 @@ export async function searchNativeSessions(remote: NonNullable<ProjectService['r
         if (fingerprint !== JSON.stringify(remote.list(projectId))) throw new FSError('ECONFLICT', 'Project authorization changed');
         const unavailableSources = profiles.filter((_, index) => !results[index]).map(profile => profile.id);
         if (unavailableSources.length === profiles.length) throw new FSError('ECAPABILITY', 'Native session search unavailable');
-        const matches: ProjectSearchMatch[] = results.flatMap((result, index) => result?.matches.map(row => ({...row, kind: 'remote-session' as const,
+        const matches: ProjectSearchMatch[] = results.flatMap((result, index) => result?.matches.map(({subagent, ...row}) => ({...row,
+            title: harnessSessionDisplayTitle({title: row.title, subagent}), kind: 'remote-session' as const,
             projectId, folder, profileId: profiles[index].id, bindingIdentity: fingerprint, archived: query.archived})) ?? []);
         const truncated = matches.length > 100 || results.some(result => result?.truncated);
         return {matches: matches.slice(0, 100), truncated: truncated || unavailableSources.length > 0, nextCursor: null,

@@ -24,6 +24,7 @@ export {
     blobToBase64, arrayBufferToBase64, base64ToArrayBuffer,
     calculateHash
 } from './utils/utils';
+export { harnessSessionDisplayTitle } from './utils/harness-session-title';
 export { buildRenamedFilename, formatDefaultFileTitle } from './utils/filename';
 export { sha256Hex, sha256HexSync, sha256Bytes, type DigestInput } from './utils/digest';
 export { randomUUID } from './utils/random';

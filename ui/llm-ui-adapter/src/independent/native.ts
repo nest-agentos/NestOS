@@ -22,7 +22,7 @@ import {nativeQueueMessages, nativeQueueNotice} from './native-queue-messages';
 import {nativeCatalogNotice} from './native-catalog';
 import { ChatProjection } from './projection';
 import {nativeInteraction, nativeResponse} from '../native-interactions';
-import {createModuleLogger, randomUUID} from '@nestos/common';
+import {createModuleLogger, harnessSessionDisplayTitle, randomUUID} from '@nestos/common';
 import {t} from '@nestos/common';
 import {NativeCommandOutput} from '../components/history/NativeCommandOutput';
 import {NativeExecutionNotice} from '../components/NativeExecutionNotice';
@@ -72,7 +72,7 @@ export async function createNativeChatBinding(options: NativeChatBindingOptions)
         const catalog = commands(state);
         source.publish({ composerIndicators: nativeComposerIndicators(state),
             canRefreshComposerIndicators: !!state.sessionId && !!state.supportsMetrics && !!options.controls.refreshMetrics && !state.disconnected,
-            title: state.title, selectors: capabilities.selectors(), error: nativeResultNotice(state) ?? nativeQueueNotice(state) ?? nativeCatalogNotice(state) ?? preparedNotice,
+            title: harnessSessionDisplayTitle(state), selectors: capabilities.selectors(), error: nativeResultNotice(state) ?? nativeQueueNotice(state) ?? nativeCatalogNotice(state) ?? preparedNotice,
             commands: state.supportsSlashCommands || options.commandProviders?.length ? catalog : undefined,
             operationReceipts: nativeReceipts(state, options.operations, options.conversationId),
             operationMessages: [...(nativeQueueMessages(state, options.operations, options.conversationId) ?? []), ...nativeSteeringPreviews(state, options.operations, options.conversationId)],
