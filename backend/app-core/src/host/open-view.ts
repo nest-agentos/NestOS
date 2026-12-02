@@ -10,13 +10,16 @@ import {taskAttachment} from './task-attachment';
 export async function openView(services: LocalApplicationServices, backend: ApplicationBackend, request: OpenViewRequest, createWorkbench?: WorkbenchOpener): Promise<OpenedApplicationView> {
     if (request.workbench.initialSessionId && services.sessionManager.getSnapshot().sessionId)
         throw new FSError('EBUSY', 'Cold view opening requires an unbound client');
-    const eventBaseline = await services.events?.eventBaseline();
     const sharedEventHints = services.events ? true : undefined;
     if (request.resourceId) {
-        const view = await openResourceView(services, backend, request, createWorkbench);
-        const initialUnreadNotifications = view.conversationWorkbench?.native ? await notificationBaseline(services, eventBaseline) : undefined;
+        const [eventBaseline, view] = await Promise.all([
+            services.events?.eventBaseline(),
+            openResourceView(services, backend, request, createWorkbench),
+        ]);
+        const initialUnreadNotifications = await notificationBaseline(services, eventBaseline);
         return {...view, eventBaseline, sharedEventHints, initialUnreadNotifications};
     }
+    const eventBaseline = await services.events?.eventBaseline();
     const observation = new ViewObservation(services);
     let workbench: WorkbenchView | undefined;
     try {

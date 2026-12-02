@@ -10,15 +10,14 @@ export function initialView(hash: string) {
     const editor = chat ? chatEditor(route.resource) : route.slug;
     const request = chat ? initialViewRequest(INITIAL_CHAT_DOCUMENTS, route.resource) : undefined;
     const resourceId = editor === 'chat' ? request?.resourceId : undefined;
+    const isRemoteChat = Boolean(resourceId) && resolveBrowserTarget(resourceId!).kind === 'remote';
     const isFileOrLightweightRoute =
         (chat && Boolean(route.resource) && editor !== 'chat') ||
         LIGHTWEIGHT_DEFERRED_SLUGS.has(route.slug);
     const deferEvents = Boolean(resourceId) || isFileOrLightweightRoute;
-    const deferCatalogs =
-        (Boolean(resourceId) && resolveBrowserTarget(resourceId!).kind === 'remote') ||
-        isFileOrLightweightRoute;
-    if (request && deferCatalogs) request.documents = INITIAL_NATIVE_CHAT_DOCUMENTS;
-    return {deferEvents, deferCatalogs, initialRead:chat?undefined:initialReadRequest(route),request,editor:deferCatalogs && resourceId?'native':editor};
+    const deferCatalogs = isRemoteChat || isFileOrLightweightRoute;
+    if (request && isRemoteChat) request.documents = INITIAL_NATIVE_CHAT_DOCUMENTS;
+    return {deferEvents, deferCatalogs, initialRead:chat?undefined:initialReadRequest(route),request,editor:isRemoteChat?'native':editor};
 }
 
 function chatEditor(resource?: string): 'chat' | undefined {

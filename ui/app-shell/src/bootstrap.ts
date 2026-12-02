@@ -1079,30 +1079,24 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
         cleanupFns.push(() => {cancelAnimationFrame(frame); clearTimeout(timer);});
     }
     if (backend.superadmin) {
+        let unsubSa: (() => void) | undefined;
         const syncSuperadminNav = () => {
             void backend.superadmin?.capabilities().then(caps => {
                 if (closed) return;
                 document.querySelectorAll<HTMLElement>('[data-superadmin-nav]').forEach(node => {
                     node.hidden = !caps.canView;
                 });
+                if (caps.canView && !unsubSa && !closed) {
+                    unsubSa = backend.superadmin?.onChange(event => {
+                        if (event.kind === 'permissions') syncSuperadminNav();
+                    });
+                }
             }).catch(() => {});
         };
-        let saTimer: ReturnType<typeof setTimeout> | undefined;
-        const saFrame = requestAnimationFrame(() => { saTimer = setTimeout(syncSuperadminNav, 0); });
-        const unsubSa = backend.superadmin.onChange(event => {
-            if (event.kind === 'permissions') syncSuperadminNav();
-        });
-        cleanupFns.push(() => { cancelAnimationFrame(saFrame); clearTimeout(saTimer); unsubSa(); });
+        const saTimer = setTimeout(syncSuperadminNav, 1500);
+        cleanupFns.push(() => { clearTimeout(saTimer); unsubSa?.(); });
     }
-    if (options.prepareCatalogs && !opened?.conversationWorkbench?.native) {
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        const frame = requestAnimationFrame(() => {timer = setTimeout(() => {
-            void options.prepareCatalogs!().catch(error => console.warn('[Boot] Deferred catalog load failed', {
-                code: (error as {code?: string})?.code ?? 'VIEW_CATALOG_LOAD_FAILED',
-            }));
-        }, 0);});
-        cleanupFns.push(() => {cancelAnimationFrame(frame); clearTimeout(timer);});
-    }
+    // Deferred catalogs are loaded on demand when navigating to chat/settings (see navigation hook above).
     if (applicationEvents) {
         const refresh = () => {if (!document.hidden) void applicationEvents.refresh();};
         window.addEventListener('online', refresh, {signal: navigationSignal});
