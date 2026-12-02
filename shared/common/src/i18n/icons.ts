@@ -206,6 +206,7 @@ export const ENTITY_ICONS = {
     project:      '▣',
     remoteSession: '🌐',
     remoteAgent: '📡',
+    subagent: '⬡',
     remoteProject: '🌐',
     agent:   '🤖',
     skill:   '⚡',

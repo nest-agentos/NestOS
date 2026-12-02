@@ -1061,7 +1061,7 @@ it('shows the current parent title for a subagent and edits its native name sepa
     await editor.init(host);
     try {
         const title = host.querySelector<HTMLInputElement>('#llm-title-input')!;
-        expect(title.value).toBe(`${t('harness.subagent')} Hooke · Parent thread`);
+        expect(title.value).toBe('⬡Parent thread· Hooke');
         expect(onConversationTitle).toHaveBeenLastCalledWith(title.value);
         expect(title.readOnly).toBe(true);
         [...host.querySelectorAll<HTMLButtonElement>('.llm-workspace-titlebar__menu-actions button')]
@@ -1071,7 +1071,7 @@ it('shows the current parent title for a subagent and edits its native name sepa
         input.value = 'Child name';
         document.querySelector<HTMLButtonElement>('.settings-modal-confirm')!.click();
         await vi.waitFor(() => expect(peer.rename).toHaveBeenCalledExactlyOnceWith('Child name'));
-        expect(title.value).toBe(`${t('harness.subagent')} Hooke · Parent thread`);
+        expect(title.value).toBe('⬡Parent thread· Hooke');
     } finally { await editor.destroy(); }
 });
 it('enables native title editing only when the injected port grants rename', async () => {

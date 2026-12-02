@@ -1,10 +1,11 @@
-import { t } from '../i18n';
+import { ENTITY_ICONS } from '../i18n/icons';
 
 export function harnessSessionDisplayTitle(session: {
     title: string;
     subagent?: {nickname: string | null; parentTitle?: string} | null;
 }): string {
     if (!session.subagent) return session.title;
-    const prefix = [t('harness.subagent'), session.subagent.nickname?.trim()].filter(Boolean).join(' ');
-    return [prefix, session.subagent.parentTitle?.trim()].filter(Boolean).join(' · ');
+    const { parentTitle, nickname } = session.subagent;
+    const title = [parentTitle?.trim(), nickname?.trim()].filter(Boolean).join('· ');
+    return ENTITY_ICONS.subagent + title;
 }

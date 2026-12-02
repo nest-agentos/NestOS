@@ -4165,7 +4165,6 @@ export const zhCN = {
     'harness.close': '关闭',
     'harness.earlierHistory': '加载更早的消息',
     'harness.loadingEarlier': '正在补齐历史，已加载 {count} 条消息…',
-    'harness.subagent': '子代理',
     'harness.untitledSession': '未命名会话',
     'harness.partialHistory': '已加载 {count} 条消息，还有更早的记录。',
     'harness.unnamedBranch': '未命名分支',

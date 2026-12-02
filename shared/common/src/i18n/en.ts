@@ -4164,7 +4164,6 @@ export const en: LocaleStrings = {
     'harness.close': 'Close',
     'harness.earlierHistory': 'Load earlier messages',
     'harness.loadingEarlier': 'Loading earlier history, {count} messages loaded…',
-    'harness.subagent': 'Subagent',
     'harness.untitledSession': 'Untitled session',
     'harness.partialHistory': '{count} messages loaded; earlier records are available.',
     'harness.unnamedBranch': 'Unnamed branch',
