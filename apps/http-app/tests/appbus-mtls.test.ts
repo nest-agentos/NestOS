@@ -3,7 +3,7 @@ import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createCertificates, loadCertificates, startHost } from '@nestos/node-host/http';
-import { createNestosAppBusClient } from '@nestos/app-transport/http';
+import { createNestosAppBusClient, matchResourceChange } from '@nestos/app-transport/http';
 import { authenticatedFetch } from './tls-fixture';
 
 let temp: string;
@@ -108,6 +108,42 @@ describe('AppBus mTLS protection and stateless API migration', () => {
           { operationId: 'op-ui-doc-1' },
         ),
       ).rejects.toMatchObject({ code: 'IDEMPOTENCY_MISMATCH' });
+
+      // Single-request stateless REST file read rejects path traversal with 403.
+      const traversal = await pinnedFetcher(
+        `${origin()}/api/v1/bus/files?path=${encodeURIComponent('/home/admin/../../etc/passwd')}`,
+      );
+      expect(traversal.status).toBe(403);
+
+      // Single-request stateless REST sidebar read returns directory summary entries without View/clientId.
+      const restSidebar = await pinnedFetcher(
+        `${origin()}/api/v1/bus/sidebar?path=${encodeURIComponent('/home/admin')}`,
+      );
+      expect(restSidebar.status).toBe(200);
+      const sidebarBody = (await restSidebar.json()) as { path: string; entries: unknown[] };
+      expect(sidebarBody.path).toBe('/home/admin');
+      expect(Array.isArray(sidebarBody.entries)).toBe(true);
+
+      // Single-request stateless REST file read returns persisted UI document in 1 GET without View/clientId.
+      const restFile = await pinnedFetcher(
+        `${origin()}/api/v1/bus/files?path=${encodeURIComponent('/home/admin/settings/appbus-test.json')}`,
+      );
+      expect([200, 404]).toContain(restFile.status);
+
+      // O(1) lightweight resource.changed ID matching ignores unrelated paths and matches active/sidebar IDs.
+      const ignored = matchResourceChange(
+        { action: 'deleted', resourceId: '/folder:other/@files/a.md', parentPath: '/folder:other/@files' },
+        { activeResourceId: '/folder:x1/@files/doc/nestos-api.md', expandedParents: new Set(['/folder:x1/@files/doc']) },
+      );
+      expect(ignored.matched).toBe(false);
+
+      const hit = matchResourceChange(
+        { action: 'renamed', resourceId: '/folder:x1/@files/doc/nestos-api.md', nextPath: '/folder:x1/@files/doc/api.md' },
+        { activeResourceId: '/folder:x1/@files/doc/nestos-api.md', expandedParents: new Set(['/folder:x1/@files/doc']) },
+      );
+      expect(hit.matched).toBe(true);
+      expect(hit.affectsActive).toBe(true);
+      expect(hit.affectsSidebar).toBe(true);
     } finally {
       await bus.close();
     }

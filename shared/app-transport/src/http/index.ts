@@ -7,3 +7,4 @@ export type {SnapshotStorage, CachedReply} from './snapshot-cache';
 export {createSessionRecoveryClient} from './session-recovery';
 export {APPBUS_API_PREFIX, NESTOS_APPBUS_CONTRACT, type NestosAppBusContract} from './appbus-contract';
 export {createNestosAppBusClient, overlayAppBusBackend, type NestosAppBusClient, type CreateNestosAppBusOptions} from './appbus-adapter';
+export {matchResourceChange, parentOfPath, type ResourceChangeAction, type ResourceChangeMatch, type ResourceChangePayload, type ResourceKind, type VisibleResourceScope} from './resource-events';

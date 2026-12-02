@@ -7,6 +7,7 @@ import type {
   ApplicationBackend,
   ClientDiagnostic,
 } from '@nestos/app-contracts/services';
+import type { ResourceChangePayload } from './resource-events';
 
 function passThrough<T>() {
   return createSchema<T>((input) => input as T);
@@ -36,6 +37,31 @@ export const APPBUS_API_PREFIX = '/api/v1';
 export const NESTOS_APPBUS_CONTRACT = {
   protocolVersion: APPBUS_PROTOCOL_VERSION,
   queries: {
+    'files.read': {
+      input: objectSchema<{ path: string }>('files.read'),
+      output: passThrough<{
+        path: string;
+        content: string;
+        revision?: string;
+        size: number;
+        mtime?: number;
+      }>(),
+      safeToRetry: true,
+    },
+    'sidebar.read': {
+      input: objectSchema<{ path: string }>('sidebar.read'),
+      output: passThrough<{
+        path: string;
+        entries: Array<{
+          name: string;
+          path: string;
+          type: 'file' | 'directory';
+          size?: number;
+          mtime?: number;
+        }>;
+      }>(),
+      safeToRetry: true,
+    },
     'rooms.list': {
       input: objectSchema<{ projectId: string }>('rooms.list'),
       output: passThrough<Awaited<ReturnType<NonNullable<ApplicationBackend['listRooms']>>>>(),
@@ -108,6 +134,16 @@ export const NESTOS_APPBUS_CONTRACT = {
     },
   },
   commands: {
+    'files.delete': {
+      input: objectSchema<{ path: string }>('files.delete'),
+      output: passThrough<{ ok: boolean; path: string }>(),
+      idempotency: 'L2_RECORD' as const,
+    },
+    'files.rename': {
+      input: objectSchema<{ path: string; nextPath: string }>('files.rename'),
+      output: passThrough<{ ok: boolean; path: string; nextPath: string }>(),
+      idempotency: 'L2_RECORD' as const,
+    },
     'rooms.change': {
       input: objectSchema<Parameters<NonNullable<ApplicationBackend['changeRoom']>>[0]>('rooms.change'),
       output: passThrough<Awaited<ReturnType<NonNullable<ApplicationBackend['changeRoom']>>>>(),
@@ -138,6 +174,10 @@ export const NESTOS_APPBUS_CONTRACT = {
     },
   },
   topics: {
+    'resource.changed': {
+      payload: passThrough<ResourceChangePayload>(),
+      reliability: 'invalidation' as const,
+    },
     'application.changed': {
       payload: passThrough<Record<string, unknown>>(),
       reliability: 'invalidation' as const,

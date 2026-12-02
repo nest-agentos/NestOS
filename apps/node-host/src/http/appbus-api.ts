@@ -9,13 +9,17 @@ import {
 } from '@nestos/appbus/server';
 import { BusError } from '@nestos/appbus/core';
 import type { ApplicationRuntime } from '@nestos/app-core';
-import { openApplicationView } from '@nestos/app-core/host';
+import { bindApplicationBackend, bindLocalApplicationServices } from '@nestos/app-core/host';
+import { APPLICATION_WORKSPACES } from '@nestos/app-contracts';
 import type { ApplicationBackend } from '@nestos/app-contracts/services';
-import { APPBUS_API_PREFIX, NESTOS_APPBUS_CONTRACT } from '@nestos/app-transport/http';
+import { APPBUS_API_PREFIX, NESTOS_APPBUS_CONTRACT, parentOfPath, type ResourceChangePayload } from '@nestos/app-transport/http';
 import { MAX_BODY_BYTES } from '@nestos/app-transport/rpc';
 import type { AuditPort } from '../logging/audit-log';
 import { compressedJson, readBytes } from './http-response';
 import { responseOpen, startViewHeartbeat } from './view-heartbeat';
+
+const ALLOWED_VFS_ROOTS = ['/etc', '/home/admin', ...APPLICATION_WORKSPACES.map((n) => `/home/admin/${n}`)];
+const PROJECT_FILE_ROUTE = /^\/folder:([^/]+)\/@files(?:\/(.*))?$/;
 
 export function isAppBusRoute(pathname: string): boolean {
   return (
@@ -25,16 +29,29 @@ export function isAppBusRoute(pathname: string): boolean {
   );
 }
 
+function normalizeSafePath(raw: string): string {
+  const normalized = raw.startsWith('/') ? raw : `/${raw}`;
+  const segments = normalized.split('/');
+  if (segments.some((seg) => seg === '..' || seg === '\0' || seg.includes('\\'))) {
+    throw new BusError({ code: 'FORBIDDEN', message: 'Invalid file path traversal' });
+  }
+  return normalized;
+}
+
+function isAllowedVfsPath(p: string): boolean {
+  return ALLOWED_VFS_ROOTS.some((root) => p === root || p.startsWith(`${root}/`));
+}
+
 /**
  * Stateless mTLS-protected AppBus server adapter for NestOS.
- * Borrows the user's ApplicationRuntime directly without binding business calls to View/clientId.
+ * Reuses ApplicationRuntime services directly without creating a second View or preloading snapshots.
  */
 export class AppBusApi {
   private readonly operationStore = new InMemoryOperationStore({ durable: false });
   private readonly eventHub = new InMemoryEventHub({ maxJournalSize: 2048 });
   private readonly router: AppBusServerRouter<typeof NESTOS_APPBUS_CONTRACT>;
   private readonly activeStreams = new Set<EventStreamSession>();
-  private backendPromise?: Promise<{ backend: ApplicationBackend; close(): Promise<void> }>;
+  private backendPromise?: Promise<ApplicationBackend>;
 
   constructor(
     private readonly runtime: Promise<ApplicationRuntime>,
@@ -54,17 +71,142 @@ export class AppBusApi {
   }
 
   private getBackend(): Promise<ApplicationBackend> {
-    this.backendPromise ??= this.runtime.then(async (rt) => {
-      const view = await openApplicationView(rt, {
+    this.backendPromise ??= this.runtime.then((rt) =>
+      bindApplicationBackend(bindLocalApplicationServices(rt), {
         preload: false,
         configurationReadonly: this.configurationReadonly,
+      }),
+    );
+    return this.backendPromise;
+  }
+
+  private async withPathDriver<T>(
+    rawPath: string,
+    fn: (driver: Awaited<ReturnType<ApplicationRuntime['vfs']['openFileSystem']>>['driver'], relPath: string, safePath: string) => Promise<T>,
+  ): Promise<T> {
+    if (!rawPath || typeof rawPath !== 'string') {
+      throw new BusError({ code: 'INVALID_ARGUMENT', message: 'path is required' });
+    }
+    const safePath = normalizeSafePath(rawPath);
+    const rt = await this.runtime;
+
+    const projectMatch = safePath.match(PROJECT_FILE_ROUTE);
+    if (projectMatch) {
+      const projectId = decodeURIComponent(projectMatch[1]);
+      const relPath = projectMatch[2] ? `/${projectMatch[2]}` : '/';
+      const owner = await rt.projects.openFiles(projectId);
+      try {
+        return await fn(owner.fs.driver, relPath, safePath);
+      } finally {
+        await owner.dispose();
+      }
+    }
+
+    if (!isAllowedVfsPath(safePath)) {
+      throw new BusError({ code: 'FORBIDDEN', message: `Access denied to path: ${safePath}` });
+    }
+    const fs = await rt.vfs.openFileSystem('/');
+    return await fn(fs.driver, safePath, safePath);
+  }
+
+  private async readFileStateless(rawPath: string): Promise<{
+    path: string;
+    content: string;
+    revision?: string;
+    size: number;
+    mtime?: number;
+  }> {
+    return this.withPathDriver(rawPath, async (driver, relPath, safePath) => {
+      const node = await driver.getNode(relPath);
+      if (!node || node.type !== 'file') {
+        throw new BusError({ code: 'NOT_FOUND', message: `File not found: ${safePath}` });
+      }
+      let revision: string | undefined;
+      const content = await driver.readContent(relPath, {
+        encoding: 'utf-8',
+        onRevision: (rev: string | undefined) => {
+          revision = rev;
+        },
       });
-      return { backend: view.backend, close: () => view.close() };
+      const text = typeof content === 'string' ? content : new TextDecoder().decode(content as ArrayBuffer);
+      return {
+        path: safePath,
+        content: text,
+        revision,
+        size: Buffer.byteLength(text, 'utf8'),
+        mtime: node.modifiedAt,
+      };
     });
-    return this.backendPromise.then((v) => v.backend);
+  }
+
+  private async readSidebarStateless(rawPath: string): Promise<{
+    path: string;
+    entries: Array<{
+      name: string;
+      path: string;
+      type: 'file' | 'directory';
+      size?: number;
+      mtime?: number;
+    }>;
+  }> {
+    return this.withPathDriver(rawPath, async (driver, relPath, safePath) => {
+      const children = await driver.getChildren(relPath);
+      const base = safePath.endsWith('/') ? safePath.slice(0, -1) : safePath;
+      const entries = children.map((child) => ({
+        name: child.name,
+        path: `${base}/${child.name}`,
+        type: (child.type === 'directory' ? 'directory' : 'file') as 'file' | 'directory',
+        size: child.type === 'file' ? child.size : undefined,
+        mtime: child.modifiedAt,
+      }));
+      return { path: safePath, entries };
+    });
+  }
+
+  notifyResourceChanged(scope: string, payload: ResourceChangePayload): void {
+    this.eventHub.publish({
+      type: 'resource.changed',
+      scope,
+      resourceId: payload.resourceId,
+      reliability: 'invalidation',
+      payload,
+    });
   }
 
   private registerHandlers(): void {
+    this.router.registerQuery('files.read', async ({ path }) => this.readFileStateless(path));
+    this.router.registerQuery('sidebar.read', async ({ path }) => this.readSidebarStateless(path));
+    this.router.registerCommand('files.delete', async ({ path }) => {
+      return this.withPathDriver(path, async (driver, relPath, safePath) => {
+        await driver.delete([relPath]);
+        const scope = safePath.match(PROJECT_FILE_ROUTE)?.[1] ?? 'vfs';
+        this.notifyResourceChanged(scope, {
+          action: 'deleted',
+          resourceId: safePath,
+          parentPath: parentOfPath(safePath),
+          kind: 'file',
+        });
+        return { ok: true, path: safePath };
+      });
+    });
+    this.router.registerCommand('files.rename', async ({ path, nextPath }) => {
+      const safeNext = normalizeSafePath(nextPath);
+      return this.withPathDriver(path, async (driver, relPath, safePath) => {
+        const nextMatch = safeNext.match(PROJECT_FILE_ROUTE);
+        const targetRel = nextMatch ? (nextMatch[2] ? `/${nextMatch[2]}` : '/') : safeNext;
+        await driver.move([relPath], targetRel);
+        const scope = safePath.match(PROJECT_FILE_ROUTE)?.[1] ?? 'vfs';
+        this.notifyResourceChanged(scope, {
+          action: 'renamed',
+          resourceId: safePath,
+          parentPath: parentOfPath(safePath),
+          nextPath: safeNext,
+          kind: 'file',
+        });
+        return { ok: true, path: safePath, nextPath: safeNext };
+      });
+    });
+
     this.router.registerQuery('rooms.list', async ({ projectId }) => {
       const backend = await this.getBackend();
       if (!backend.listRooms) throw new BusError({ code: 'UNAVAILABLE', message: 'Rooms service unavailable' });
@@ -185,6 +327,33 @@ export class AppBusApi {
 
     const url = new URL(request.url ?? '/', 'https://localhost');
     const auth: AuthContext = { userId: this.userId };
+
+    // Single-request stateless REST file & sidebar reads: GET /api/v1/bus/files?path=... and /api/v1/bus/sidebar?path=...
+    if (request.method === 'GET' && (url.pathname === `${APPBUS_API_PREFIX}/bus/files` || url.pathname === `${APPBUS_API_PREFIX}/bus/sidebar`)) {
+      try {
+        const targetPath = url.searchParams.get('path') ?? '';
+        if (url.pathname === `${APPBUS_API_PREFIX}/bus/files`) {
+          const result = await this.readFileStateless(targetPath);
+          if (result.revision) {
+            response.setHeader('X-File-Revision', encodeURIComponent(result.revision));
+          }
+          await compressedJson(response, 200, result);
+        } else {
+          const result = await this.readSidebarStateless(targetPath);
+          await compressedJson(response, 200, result);
+        }
+      } catch (rawErr) {
+        const err =
+          rawErr instanceof BusError
+            ? rawErr
+            : new BusError({
+                code: (rawErr as { code?: string })?.code === 'ENOENT' ? 'NOT_FOUND' : 'INTERNAL_ERROR',
+                message: rawErr instanceof Error ? rawErr.message : String(rawErr),
+              });
+        await compressedJson(response, err.httpStatus, err.toWire());
+      }
+      return;
+    }
 
     if (request.method === 'GET' && url.pathname === `${APPBUS_API_PREFIX}/bus/events`) {
       await this.handleEventStream(response, url, auth, authorize);
@@ -312,9 +481,5 @@ export class AppBusApi {
 
   async close(): Promise<void> {
     this.endStreams();
-    if (this.backendPromise) {
-      const opened = await this.backendPromise.catch(() => undefined);
-      await opened?.close();
-    }
   }
 }

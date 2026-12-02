@@ -52,7 +52,7 @@ it('repairs lost hints on the visible polling interval and leaves hidden windows
     const reads = vi.mocked(f.source.readEvents).mock.calls.length;
     await vi.advanceTimersByTimeAsync(30000);
     expect(f.source.readEvents).toHaveBeenCalledTimes(reads); expect(f.invalidate).not.toHaveBeenCalled();
-    f.visible.value = true; await vi.advanceTimersByTimeAsync(15000);
+    f.visible.value = true; await vi.advanceTimersByTimeAsync(60000);
     expect(f.invalidate).toHaveBeenCalledExactlyOnceWith({type: 'node:created', resourceId: '/note.md'});
     f.bridge.close(); await vi.advanceTimersByTimeAsync(30000);
     expect(vi.getTimerCount()).toBe(0);

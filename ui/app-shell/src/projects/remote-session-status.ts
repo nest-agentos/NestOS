@@ -95,8 +95,6 @@ export class RemoteSessionStatusView {
     private projectItems(items: VFSNodeUI[], inherited?: string): VFSNodeUI[] {
         return items.map(item => {
             const projectId = typeof item.metadata.custom.projectId === 'string' ? item.metadata.custom.projectId : inherited;
-            if (projectId && this.loadedProjects.size < 16 && this.projects?.remoteMounts?.list(projectId).length)
-                this.loadedProjects.add(projectId);
             let target;
             try { target = resolveBrowserTarget(item.id); } catch { return item; }
             let presentation = item.presentation;

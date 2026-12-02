@@ -46,7 +46,8 @@ export class ShellApplicationEvents {
     async start(): Promise<void> {
         if (this.closed || this.started) return;
         this.started = true;
-        this.timer = setInterval(() => {if (this.visible()) void this.refresh();}, 15000);
+        // Live updates arrive via source.onChange; keep a low-frequency 60s fallback poll only for missed hints.
+        this.timer = setInterval(() => {if (this.visible()) void this.refresh();}, 60000);
         await this.refresh();
     }
     refresh(): Promise<void> {

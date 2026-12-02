@@ -44,8 +44,8 @@ function unwrapCommandResult<T>(op: Operation<T>, operationName: string): T {
 }
 
 /**
- * Overlays stateless ApplicationBackend queries & idempotent commands onto AppBus,
- * decoupling them from View/clientId and SSE lifecycle while preserving dynamic capability handles.
+ * Overlays stateless ApplicationBackend endpoints (Rooms + idempotent commands) onto AppBus.
+ * Deliberately avoids splitting small startup read queries that are already coalesced by QueryBatcher.
  */
 export function overlayAppBusBackend(
   backend: ApplicationBackend,
@@ -74,26 +74,16 @@ export function overlayAppBusBackend(
           return unwrapCommandResult(op, 'rooms.change');
         }
       : undefined,
-    readUiDocuments: (names) => bus.request('uiDocuments.read', { names }),
     writeUiDocuments: async (documents) => {
       const op = await bus.command('uiDocuments.write', { documents }, { operationId: createUuidV4() });
       unwrapCommandResult(op, 'uiDocuments.write');
     },
-    listPinnedWindows: backend.listPinnedWindows
-      ? () => bus.request('pinnedWindows.list', {})
-      : undefined,
     setPinnedWindow: backend.setPinnedWindow
       ? async (change) => {
           const op = await bus.command('pinnedWindows.set', change, { operationId: createUuidV4() });
           unwrapCommandResult(op, 'pinnedWindows.set');
         }
       : undefined,
-    listTextModels: (options) => bus.request('models.listText', options ?? {}),
-    studyPromptPresets: () => bus.request('studyPromptPresets.list', {}),
-    assistantOverview: backend.assistantOverview
-      ? () => bus.request('assistant.overview', {})
-      : undefined,
-    readAgentProjectScopes: (ids) => bus.request('agentProjectScopes.read', { ids }),
     saveAgentProjectScope: async (id, scope) => {
       const op = await bus.command(
         'agentProjectScopes.save',
@@ -102,12 +92,6 @@ export function overlayAppBusBackend(
       );
       unwrapCommandResult(op, 'agentProjectScopes.save');
     },
-    listGameSaves: backend.listGameSaves
-      ? (request) => bus.request('gameSaves.list', request)
-      : undefined,
-    readGameSave: backend.readGameSave
-      ? (request) => bus.request('gameSaves.read', request)
-      : undefined,
     writeGameSave: backend.writeGameSave
       ? async (request) => {
           const op = await bus.command('gameSaves.write', request, { operationId: createUuidV4() });
