@@ -6,10 +6,10 @@ import {roomExecutionSession} from './execution-session';
 import {roomModelExecution, type RoomModelResult} from './model-execution';
 import {roomProgram, type RoomDiscussion, type RoomStep} from './program';
 import {fail, findMember} from './rules';
-import {settle} from './state';
-import {RoomStore, type NativeReceipt, type RoomRecord} from './store';
-import {executeTurn} from './targets';
-import {roomErrorCode, setRoomFailure} from './turn-result';
+import {settle, settleBatch, turnDeadline} from './state';
+import {RoomStore, type NativeReceipt, type RoomBatch, type RoomBatchEntry, type RoomBatchPlan, type RoomRecord} from './store';
+import {executeTurn, roomTurnBudget} from './targets';
+import {roomErrorCode, setRoomFailure, type RoomTurnResult} from './turn-result';
 
 type Services = Parameters<typeof executeTurn>[0] & Pick<LocalApplicationServices, 'vfs'>;
 const log = createModuleLogger('room');
@@ -96,6 +96,7 @@ export class RoomExecution {
     }
 
     private async runTurn(store: RoomStore, request: RoomDiscussion, room: RoomRecord, signal: AbortSignal): Promise<RoomStep> {
+        if (room.active?.batch && !room.active.synthesizing) return this.runBatchTurn(store, request, room, signal);
         const started = performance.now(), id = request.operationId + '-' + room.turns;
         const result = await this.executeTurn(store, request, room, id, signal);
         signal.throwIfAborted();
@@ -114,6 +115,100 @@ export class RoomExecution {
         return {kind: 'next'};
     }
 
+    private async runBatchTurn(store: RoomStore, request: RoomDiscussion, room: RoomRecord, signal: AbortSignal): Promise<RoomStep> {
+        const started = performance.now();
+        const complete = await this.executeBatch(store, request, room, signal);
+        signal.throwIfAborted();
+        if (!complete) return {kind: 'waiting', retryAt: Date.now() + 500};
+        const settled = await store.update(request, current => {
+            if (!current) return fail('ROOM_NOT_FOUND');
+            if (current.turns !== request.turn || current.active?.id !== request.operationId) return current;
+            return settleBatch(current);
+        });
+        log.info('room.batch', {operationId: request.operationId, stage: 'settle', result: settled.reason,
+            turns: settled.turns - room.turns, durationMs: Math.round(performance.now() - started)});
+        return {kind: 'next'};
+    }
+
+    private async executeBatch(store: RoomStore, request: RoomDiscussion, room: RoomRecord, signal: AbortSignal): Promise<boolean> {
+        const planned = await this.ensureBatchPlan(store, request, room);
+        const stop = new AbortController(), turnSignal = AbortSignal.any([signal, stop.signal]);
+        const check = async () => {
+            try {if ((await store.read(request)).reason === 'stopping') stop.abort();}
+            catch {stop.abort();}
+        };
+        const timer = setInterval(() => void check(), 250);
+        try {
+            await check();
+            return await this.executeBatchMembers(store, request, planned, turnSignal, signal);
+        } finally {clearInterval(timer);}
+    }
+
+    private async ensureBatchPlan(store: RoomStore, request: RoomDiscussion, room: RoomRecord): Promise<RoomRecord> {
+        if (room.active?.batch?.plan) return room;
+        const plan = createBatchPlan(room);
+        return store.update(request, current => {
+            if (!current?.active?.batch || current.active.id !== request.operationId || current.turns !== room.turns)
+                return current ?? fail('ROOM_NOT_FOUND');
+            if (current.active.batch.plan) return current;
+            const batch = {...current.active.batch, plan};
+            batch.active = activeBatchSpeakers(current, batch);
+            return {...current, active: {...current.active, batch}};
+        });
+    }
+
+    private async executeBatchMembers(store: RoomStore, request: RoomDiscussion, room: RoomRecord,
+        turnSignal: AbortSignal, lifetime: AbortSignal): Promise<boolean> {
+        const batch = room.active!.batch!, plan = batch.plan!;
+        const pending = plan.entries.filter(entry => !batch.results?.[entry.id]);
+        const connections = pending.filter(entry => findMember(room.settings, entry.speaker)?.target.kind === 'connection');
+        if (connections.length) {
+            await Promise.all(connections.map(entry => this.executeBatchConnection(store, request, room, entry, turnSignal, lifetime)));
+            return false;
+        }
+        const harness = pending[0];
+        if (!harness) return true;
+        await this.executeBatchHarness(store, request, room, harness, turnSignal, lifetime);
+        return false;
+    }
+
+    private async executeBatchConnection(store: RoomStore, request: RoomDiscussion, room: RoomRecord,
+        entry: RoomBatchEntry, turnSignal: AbortSignal, lifetime: AbortSignal): Promise<void> {
+        const started = performance.now();
+        const member = findMember(room.settings, entry.speaker);
+        const result = member
+            ? await this.executeMember(store, request, room, member, entry.id, turnSignal, lifetime, entry.budget, entry.id)
+            : {reason: 'target-unavailable' as const, tokens: 0};
+        if (result !== 'pending') await this.recordBatchResult(store, request, room.turns, entry, result, 'connection', started);
+    }
+
+    private async executeBatchHarness(store: RoomStore, request: RoomDiscussion, room: RoomRecord,
+        entry: RoomBatchEntry, turnSignal: AbortSignal, lifetime: AbortSignal): Promise<void> {
+        const started = performance.now();
+        const member = findMember(room.settings, entry.speaker);
+        const result = member
+            ? await this.executeMember(store, request, room, member, entry.id, turnSignal, lifetime, entry.budget)
+            : {reason: 'target-unavailable' as const, tokens: 0};
+        if (result !== 'pending') await this.recordBatchResult(store, request, room.turns, entry, result, 'harness', started);
+    }
+
+    private async recordBatchResult(store: RoomStore, request: RoomDiscussion, turn: number,
+        entry: RoomBatchEntry, result: RoomTurnResult, target: 'connection' | 'harness', started: number): Promise<void> {
+        await store.update(request, current => {
+            if (!current) return fail('ROOM_NOT_FOUND');
+            if (!current.active?.batch || current.active.id !== request.operationId || current.turns !== turn) return current;
+            const batch = current.active.batch;
+            if (batch.results?.[entry.id]) return current;
+            const next = {...batch, results: {...batch.results, [entry.id]: result}};
+            next.active = activeBatchSpeakers(current, next);
+            return {...current, nativeDispatch: current.nativeDispatch === entry.id ? undefined : current.nativeDispatch,
+                active: {...current.active, deadline: turnDeadline(), batch: next}};
+        });
+        log.info('room.batch.member', {operationId: request.operationId, childId: entry.id, stage: 'result',
+            result: result.reason ?? 'success', target, code: result.code, tokens: result.tokens,
+            durationMs: Math.round(performance.now() - started)});
+    }
+
     private async executeTurn(store: RoomStore, request: RoomDiscussion, room: RoomRecord, id: string, signal: AbortSignal): Promise<RoomModelResult> {
         const member = findMember(room.settings, room.active!.speaker);
         if (!member) return {reason: 'target-unavailable', tokens: 0};
@@ -130,11 +225,12 @@ export class RoomExecution {
     }
 
     private async executeMember(store: RoomStore, request: RoomDiscussion, room: RoomRecord, member: NonNullable<ReturnType<typeof findMember>>,
-        id: string, turnSignal: AbortSignal, lifetime: AbortSignal): Promise<RoomModelResult> {
-        const available = Math.max(0, room.settings.tokenBudget - room.usedTokens);
+        id: string, turnSignal: AbortSignal, lifetime: AbortSignal, budgetLimit?: number, childId?: string): Promise<RoomModelResult> {
+        const available = Math.min(Math.max(0, room.settings.tokenBudget - room.usedTokens), budgetLimit ?? Number.MAX_SAFE_INTEGER);
         try {
             lifetime.throwIfAborted();
-            const model = member.target.kind === 'connection' ? roomModelExecution(this.kernel, store, request, room.turns, lifetime) : undefined;
+            const model = member.target.kind === 'connection'
+                ? roomModelExecution(this.kernel, store, request, room.turns, lifetime, childId) : undefined;
             const resumed = await model?.resume(turnSignal);
             if (resumed) return resumed !== 'pending' && resumed.tokens > available && !resumed.reason ? {...resumed, reason: 'budget'} : resumed;
             if (room.nativeDispatch === id)
@@ -144,12 +240,13 @@ export class RoomExecution {
                 record: (receipt: NativeReceipt) => this.recordNative(store, request, room.turns, receipt)};
             const run = room.active!;
             return await executeTurn(this.services, request.projectId, room, member, id, turnSignal,
-                native, run.batch?.context, run.references, run.synthesizing, model);
+                native, run.batch?.context, run.references, run.synthesizing, model, budgetLimit);
         } catch (error) {
             lifetime.throwIfAborted();
             const latest = await store.read(request);
-            if (latest.modelTask || latest.nativeDispatch === id)
-                return setRoomFailure(error, 'unverified', latest.modelTask?.reserve ?? 0);
+            const marker = childId ? latest.modelTasks?.[childId] : latest.modelTask;
+            if (marker || latest.nativeDispatch === id)
+                return setRoomFailure(error, 'unverified', marker?.reserve ?? 0);
             return setRoomFailure(error, turnSignal.aborted ? 'paused' : 'failed', 0);
         }
     }
@@ -158,7 +255,7 @@ export class RoomExecution {
         await store.update(request, current => {
             if (!current || current.active?.id !== request.operationId || current.turns !== turn || current.nativeDispatch)
                 return fail('ROOM_CONFLICT');
-            return {...current, nativeDispatch: id};
+            return {...current, nativeDispatch: id, nativeReceipt: undefined, nativeSession: undefined};
         });
     }
 
@@ -168,4 +265,40 @@ export class RoomExecution {
             return {...current, nativeReceipt: receipt, nativeSession: {profileId: receipt.profileId, sessionId: receipt.sessionId}};
         });
     }
+}
+
+interface PlannedEntry extends RoomBatchEntry {desired: number}
+
+function createBatchPlan(room: RoomRecord): RoomBatchPlan {
+    const run = room.active!, batch = run.batch!;
+    const aliases = [run.speaker, ...batch.remaining];
+    const limited = aliases.slice(0, Math.max(0, room.settings.maxTurns - room.turns));
+    let available = Math.max(0, room.settings.tokenBudget - room.usedTokens);
+    const entries: PlannedEntry[] = [];
+    for (const [index, speaker] of limited.entries()) {
+        const member = findMember(room.settings, speaker) ?? fail('ROOM_TARGET_UNAVAILABLE');
+        const budget = roomTurnBudget(room, member, batch.context);
+        if (budget.minimum > available) break;
+        entries.push({id: `${run.id}-batch-${index}`, speaker, budget: budget.minimum, desired: budget.desired});
+        available -= budget.minimum;
+    }
+    distributeBatchBudget(entries, available);
+    const terminal = entries.length < limited.length ? 'budget'
+        : limited.length < aliases.length ? 'turn-limit' : undefined;
+    return {entries: entries.map(({desired: _desired, ...entry}) => entry), ...(terminal ? {terminal} : {})};
+}
+
+function distributeBatchBudget(entries: PlannedEntry[], available: number): void {
+    for (const entry of entries) {
+        if (available <= 0) return;
+        const extra = Math.min(available, Math.max(0, entry.desired - entry.budget));
+        entry.budget += extra;
+        available -= extra;
+    }
+}
+
+function activeBatchSpeakers(room: RoomRecord, batch: RoomBatch): string[] {
+    const pending = (batch.plan?.entries ?? []).filter(entry => !batch.results?.[entry.id]);
+    const connections = pending.filter(entry => findMember(room.settings, entry.speaker)?.target.kind === 'connection');
+    return (connections.length ? connections : pending.slice(0, 1)).map(entry => entry.speaker);
 }

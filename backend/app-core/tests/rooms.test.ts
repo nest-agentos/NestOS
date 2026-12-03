@@ -128,6 +128,36 @@ it('waits for cancellation before admitting a human override from another view',
     } finally {interrupt?.(); await close();}
 });
 
+it('cancels every in-flight model turn before pausing a concurrent batch', async () => {
+    const started = new Set<string>(), aborted = new Set<string>(), release = new Map<string, () => void>();
+    const chat = vi.fn<Chat>().mockImplementation(async (id, request) => {
+        started.add(id);
+        await new Promise<void>(resolve => {
+            release.set(id, resolve);
+            request.signal?.addEventListener('abort', () => {aborted.add(id); resolve();}, {once: true});
+        });
+        request.signal?.throwIfAborted();
+        return completion('Discarded') as never;
+    });
+    const {a, scope, close} = await fixture(chat);
+    try {
+        await a.changeRoom({...scope(), kind: 'save', revision: 0, settings});
+        await a.changeRoom({...scope(), kind: 'send', text: '@alpha @beta Check concurrently'});
+        await waitFor(() => expect([...started].sort()).toEqual(['alpha', 'beta']));
+        const running = await a.readRoom(scope());
+        expect(running.activeSpeakers?.sort()).toEqual(['alpha', 'beta']);
+        const stopping = await a.changeRoom({...scope(), kind: 'pause', expectedExecutionRef: running.activeOperationId});
+        expect(stopping.reason).toBe('stopping');
+        await waitFor(() => expect([...aborted].sort()).toEqual(['alpha', 'beta']));
+        await waitFor(async () => expect((await a.readRoom(scope())).reason).toBe('paused'));
+        expect((await a.readRoom(scope())).messages.map(message => message.speaker)).toEqual(['user']);
+        expect(chat).toHaveBeenCalledTimes(2);
+    } finally {
+        for (const resume of release.values()) resume();
+        await close();
+    }
+});
+
 it('does not rebroadcast native tool or reasoning messages and checks native usage', async () => {
     const idle = {execution: 'idle', lastResult: 'completed', owned: true};
     const state = {sessionId: 'native', canSend: true, requests: [], submittedTurnId: 'turn', observation: idle,
@@ -151,6 +181,55 @@ it('does not rebroadcast native tool or reasoning messages and checks native usa
         expect(port.send.mock.calls).toHaveLength(1);
         expect(port.close).toHaveBeenCalledOnce();
     } finally {await close();}
+});
+
+it('serializes Harness members inside a frozen batch', async () => {
+    let releaseFirst!: () => void, releaseSecond!: () => void;
+    const gates = [new Promise<void>(resolve => {releaseFirst = resolve;}),
+        new Promise<void>(resolve => {releaseSecond = resolve;})];
+    let active = 0, maxActive = 0, starts = 0;
+    const mounts = {
+        list: () => [{at: '/', serverProjectId: 'remote-work', connectionId: 'node', access: 'rw'}],
+        projectConversation: vi.fn(async () => {
+            const index = starts;
+            let state = {canSend: true, requests: [], observation: {execution: 'idle'}} as unknown as ProjectConversationSnapshot;
+            return {
+                snapshot: () => state,
+                send: async () => {
+                    starts++;
+                    active++;
+                    maxActive = Math.max(maxActive, active);
+                    await gates[index];
+                    active--;
+                    state = {sessionId: `native-${index}`, canSend: true, requests: [], submittedTurnId: `turn-${index}`,
+                        observation: {execution: 'idle', lastResult: 'completed', owned: true},
+                        messages: [{role: 'assistant', turnId: `turn-${index}`, text: `Harness ${index + 1}`}],
+                        usage: {complete: true, totals: {inputTokens: 20 + index, outputTokens: 20,
+                            cacheReadTokens: 0, cacheWriteTokens: 0}}} as unknown as ProjectConversationSnapshot;
+                    return state;
+                },
+                close: vi.fn(async () => {}),
+            };
+        }),
+    };
+    const {a, scope, close} = await fixture(vi.fn(), mounts);
+    try {
+        const harness = {instructions: '', target: {kind: 'harness' as const, id: 'local-harness'}};
+        await a.changeRoom({...scope(), kind: 'save', revision: 0, settings: {
+            ...settings, members: [{...harness, alias: 'h1'}, {...harness, alias: 'h2'}],
+        }});
+        await a.changeRoom({...scope(), kind: 'send', text: '@h1 @h2 Inspect workspace'});
+        await waitFor(() => expect(starts).toBe(1));
+        expect(maxActive).toBe(1);
+        releaseFirst();
+        await waitFor(() => expect(starts).toBe(2));
+        expect(maxActive).toBe(1);
+        releaseSecond();
+        await waitFor(async () => expect((await a.readRoom(scope())).reason).toBe('concluded'));
+        const result = await a.readRoom(scope());
+        expect(result.messages.map(message => message.speaker)).toEqual(['user', 'h1', 'h2']);
+        expect(result.usedTokens).toBe(81);
+    } finally {releaseFirst(); releaseSecond(); await close();}
 });
 
 it('holds a Room when native interruption cannot be verified', async () => {
@@ -203,14 +282,42 @@ it('dispatches only valid explicit recipients in order with a single frozen hist
         expect((await a.readRoom(scope())).messages).toEqual([]);
         await a.changeRoom({...scope(), kind: 'send', text: 'Check this with @beta、@review @BETA。'});
         await waitFor(async () => expect((await a.readRoom(scope())).reason).toBe('concluded'));
-        expect(chat.mock.calls.map(([id]) => id)).toEqual(['beta', 'review']);
-        expect(chat.mock.calls[1][1].messages[1]).toEqual(chat.mock.calls[0][1].messages[1]);
-        expect(chat.mock.calls[1][1].messages[1].content).not.toContain('First opinion');
+        expect(chat.mock.calls.map(([id]) => id).sort()).toEqual(['beta', 'review']);
+        const betaCall = chat.mock.calls.find(([id]) => id === 'beta')!;
+        const reviewCall = chat.mock.calls.find(([id]) => id === 'review')!;
+        expect(reviewCall[1].messages[1]).toEqual(betaCall[1].messages[1]);
+        expect(reviewCall[1].messages[1].content).not.toContain('First opinion');
         expect((await a.readRoom(scope())).messages.map(item => item.speaker)).toEqual(['user', 'beta', 'review']);
         await a.changeRoom({...scope(), kind: 'send', text: '@review Follow-up'});
         await waitFor(async () => expect((await a.readRoom(scope())).reason).toBe('concluded'));
-        expect(chat.mock.calls.map(([id]) => id)).toEqual(['beta', 'review', 'review']);
+        expect(chat.mock.calls.map(([id]) => id).sort()).toEqual(['beta', 'review', 'review']);
     } finally {await close();}
+});
+
+it('executes explicit multi-mention model members concurrently and publishes in mention order', async () => {
+    let releaseAlpha!: () => void, betaStarted = false;
+    const alphaGate = new Promise<void>(resolve => {releaseAlpha = resolve;});
+    const chat = vi.fn<Chat>().mockImplementation(async id => {
+        if (id === 'alpha') {
+            await alphaGate;
+            return completion('Alpha finished later', 70) as never;
+        }
+        betaStarted = true;
+        return completion('Beta finished first', 30) as never;
+    });
+    const {a, scope, close} = await fixture(chat);
+    try {
+        await a.changeRoom({...scope(), kind: 'save', revision: 0, settings});
+        await a.changeRoom({...scope(), kind: 'send', text: '@alpha @beta Compare'});
+        await waitFor(() => expect(betaStarted).toBe(true));
+        expect((await a.readRoom(scope())).messages.map(message => message.speaker)).toEqual(['user']);
+        releaseAlpha();
+        await waitFor(async () => expect((await a.readRoom(scope())).reason).toBe('concluded'));
+        const result = await a.readRoom(scope());
+        expect(result.messages.map(message => message.speaker)).toEqual(['user', 'alpha', 'beta']);
+        expect(result.usedTokens).toBe(100);
+        expect(chat).toHaveBeenCalledTimes(2);
+    } finally {releaseAlpha(); await close();}
 });
 
 it('enforces moderator-led routing, moderator-only conclusion, and member tier/output caps', async () => {
@@ -239,10 +346,19 @@ it('enforces moderator-led routing, moderator-only conclusion, and member tier/o
 });
 
 it('runs blind parallel mode with frozen context followed by moderator synthesis', async () => {
-    const chat = vi.fn<Chat>()
-        .mockResolvedValueOnce(completion('Opinion A') as never)
-        .mockResolvedValueOnce(completion('Opinion B') as never)
-        .mockResolvedValueOnce(completion('{"text":"Synthesized verdict","next":"@rev_a"}') as never);
+    let releaseFirst!: () => void, secondStarted = false;
+    const firstGate = new Promise<void>(resolve => {releaseFirst = resolve;});
+    const chat = vi.fn<Chat>().mockImplementation(async id => {
+        if (id === 'alpha') {
+            await firstGate;
+            return completion('{"text":"Opinion A","artifact":{"name":"Shared","content":"A"}}', 111) as never;
+        }
+        if (id === 'beta') {
+            secondStarted = true;
+            return completion('{"text":"Opinion B","artifact":{"name":"Shared","content":"B"}}', 222) as never;
+        }
+        return completion('{"text":"Synthesized verdict","next":"@rev_a"}', 333) as never;
+    });
     const {a, scope, close} = await fixture(chat);
     try {
         const panel: RoomSettings = {
@@ -256,17 +372,26 @@ it('runs blind parallel mode with frozen context followed by moderator synthesis
         };
         await a.changeRoom({...scope(), kind: 'save', revision: 0, settings: panel});
         await a.changeRoom({...scope(), kind: 'send', text: 'Evaluate PR'});
+        await waitFor(() => expect(secondStarted).toBe(true));
+        expect(chat.mock.calls.map(([id]) => id).sort()).toEqual(['alpha', 'beta']);
+        expect(chat.mock.calls.some(([id]) => id === 'review')).toBe(false);
+        releaseFirst();
         await waitFor(async () => expect((await a.readRoom(scope())).reason).toBe('concluded'));
         const room = await a.readRoom(scope());
         expect(room.messages.map(m => m.speaker)).toEqual(['user', 'rev_a', 'rev_b', 'chair']);
-        expect(chat.mock.calls[1][1].messages[1].content).not.toContain('Opinion A');
-        const context = JSON.parse(String(chat.mock.calls[2][1].messages[1].content));
+        expect(room.artifacts).toEqual([{name: 'Shared', content: 'B', author: 'rev_b'}]);
+        expect(room.usedTokens).toBe(666);
+        expect(chat.mock.calls.map(([id]) => id).sort()).toEqual(['alpha', 'beta', 'review']);
+        const betaCall = chat.mock.calls.find(([id]) => id === 'beta')!;
+        const synthesisCall = chat.mock.calls.find(([id]) => id === 'review')!;
+        expect(betaCall[1].messages[1].content).not.toContain('Opinion A');
+        const context = JSON.parse(String(synthesisCall[1].messages[1].content));
         expect(context.messages).toEqual([expect.objectContaining({speaker: 'user', text: 'Evaluate PR'})]);
         expect(context.reviewContributions.map((message: {text: string}) => message.text)).toEqual(['Opinion A', 'Opinion B']);
-        const instructions = String(chat.mock.calls[2][1].messages[0].content);
+        const instructions = String(synthesisCall[1].messages[0].content);
         expect(instructions).toContain('unverified claims');
         expect(instructions.indexOf('Do not use next.')).toBeGreaterThan(instructions.indexOf('Your assignment:'));
-    } finally {await close();}
+    } finally {releaseFirst(); await close();}
 });
 
 it('keeps the original references and all current-panel replies for synthesis beyond the recent history window', () => {

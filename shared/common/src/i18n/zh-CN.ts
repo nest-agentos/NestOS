@@ -241,6 +241,7 @@ export const zhCN = {
     "room.editArtifact": "编辑",
     "room.state.ready": "等待发言",
     "room.state.running": "@{speaker} 正在发言",
+    "room.state.runningMultiple": "{speakers} 正在并行发言",
     "room.state.stopping": "正在打断当前发言",
     "room.state.paused": "讨论已暂停",
     "room.state.concluded": "本轮讨论已结束",

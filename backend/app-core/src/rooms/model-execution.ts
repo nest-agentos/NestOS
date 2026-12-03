@@ -14,9 +14,13 @@ export interface RoomModelExecution {
     run(prompt: Prompt, reserve: number, signal: AbortSignal): Promise<RoomModelResult>;
 }
 
-export function roomModelExecution(kernel: Kernel, store: RoomStore, scope: RoomScope, turn: number, lifetime: AbortSignal): RoomModelExecution {
-    const sessionId = roomExecutionSession(scope), roundId = scope.operationId + '-' + turn;
-    const marker = () => store.read(scope).then(room => room.active?.id === scope.operationId && room.turns === turn ? room.modelTask : undefined);
+export function roomModelExecution(kernel: Kernel, store: RoomStore, scope: RoomScope, turn: number,
+    lifetime: AbortSignal, childId?: string): RoomModelExecution {
+    const sessionId = roomExecutionSession(scope), roundId = childId ?? scope.operationId + '-' + turn;
+    const marker = () => store.read(scope).then(room => {
+        if (room.active?.id !== scope.operationId || room.turns !== turn) return undefined;
+        return childId ? room.modelTasks?.[childId] : room.modelTask;
+    });
     return {
         async resume(signal) {
             const saved = await marker();
@@ -35,7 +39,10 @@ export function roomModelExecution(kernel: Kernel, store: RoomStore, scope: Room
             // Persist the task identity before granting the model capability.
             await store.update(scope, current => {
                 if (!current || current.active?.id !== scope.operationId || current.turns !== turn) throw new Error('ROOM_CONFLICT');
-                return current.modelTask ? current : {...current, modelTask: {id: task.id, connectionId: prompt.connectionId, reserve}};
+                const saved = {id: task.id, connectionId: prompt.connectionId, reserve};
+                if (!childId) return current.modelTask ? current : {...current, modelTask: saved};
+                if (current.modelTasks?.[childId]) return current;
+                return {...current, modelTasks: {...current.modelTasks, [childId]: saved}};
             });
             return execute(task, prompt.connectionId, reserve, signal, lifetime);
         },

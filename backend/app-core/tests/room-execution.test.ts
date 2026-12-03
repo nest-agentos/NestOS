@@ -70,6 +70,40 @@ it('dispatches a model task after admission and attaches the same result after a
     } finally {write.mockRestore(); await close(); await manager.dispose();}
 }, 15_000);
 
+it('reattaches concurrent batch child tasks after persisting one result is interrupted', async () => {
+    const {manager, scope, invoke, open} = await fixture();
+    const {kernel, rooms, close} = await open();
+    const update = RoomStore.prototype.update;
+    let failedResultWrite = false;
+    const write = vi.spyOn(RoomStore.prototype, 'update').mockImplementation(function (this: RoomStore, key, mutate, create) {
+        return update.call(this, key, before => {
+            const after = mutate(before);
+            const results = after.active?.batch?.results;
+            if (!failedResultWrite && results && Object.keys(results).length > 0) {
+                failedResultWrite = true;
+                throw new Error('Batch result write interrupted');
+            }
+            return after;
+        }, create);
+    });
+    try {
+        const batchSettings: RoomSettings = {...settings, members: [settings.members[0],
+            {alias: 'critic', instructions: '', target: {kind: 'connection', id: 'model'}}]};
+        await rooms.changeRoom({...scope, kind: 'save', revision: 0, settings: batchSettings});
+        const send = {...scope, operationId: randomUUID(), kind: 'send' as const, text: '@reviewer @critic Review'};
+        await rooms.changeRoom(send);
+        await vi.waitFor(async () => expect((await rooms.readRoom(send)).reason).toBe('concluded'), {timeout: 10_000});
+        await rooms.changeRoom(send);
+        const room = await rooms.readRoom(send);
+        expect(failedResultWrite).toBe(true);
+        expect(room.messages.map(item => item.speaker)).toEqual(['user', 'reviewer', 'critic']);
+        expect(room.usedTokens).toBe(50);
+        expect(invoke).toHaveBeenCalledTimes(2);
+        const tasks = await kernel.listSessionTasks(roomExecutionSession(scope));
+        expect(tasks.filter(task => task.program.kind === 'llm.chat')).toHaveLength(2);
+    } finally {write.mockRestore(); await close(); await manager.dispose();}
+}, 15_000);
+
 it('resumes an accepted discussion after Kernel restart with the original submission identity', async () => {
     const {manager, scope, invoke, open} = await fixture();
     let runtime = await open(0);

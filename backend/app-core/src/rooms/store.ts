@@ -1,6 +1,25 @@
 import type {RoomReferencePreview, RoomScope, RoomSummary, RoomView} from '@nestos/app-contracts/services';
 import type {IFileSystem} from '@nestos/vfs-core';
 import {fail} from './rules';
+import type {RoomTurnResult} from './turn-result';
+
+export interface RoomBatchEntry {
+    id: string;
+    speaker: string;
+    budget: number;
+}
+export interface RoomBatchPlan {
+    entries: RoomBatchEntry[];
+    terminal?: 'budget' | 'turn-limit';
+}
+export interface RoomBatch {
+    remaining: string[];
+    context: string;
+    synthesizer?: string;
+    plan?: RoomBatchPlan;
+    results?: Record<string, RoomTurnResult>;
+    active?: string[];
+}
 
 export interface RoomRun {
     id: string;
@@ -8,7 +27,7 @@ export interface RoomRun {
     visited: string[];
     deadline: number;
     references?: RoomReferencePreview['items'];
-    batch?: {remaining: string[]; context: string; synthesizer?: string};
+    batch?: RoomBatch;
     synthesizing?: boolean;
 }
 export interface NativeReceipt {
@@ -40,6 +59,7 @@ export interface RoomRecord extends RoomView {
     nativeReceipt?: NativeReceipt;
     nativeDispatch?: string;
     modelTask?: {id: string; connectionId: string; reserve: number};
+    modelTasks?: Record<string, {id: string; connectionId: string; reserve: number}>;
     receipts: string[];
 }
 

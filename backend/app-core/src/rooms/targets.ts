@@ -12,6 +12,7 @@ type Services = Pick<LocalApplicationServices, 'projects' | 'agentService'>;
 type NativeReference = NonNullable<RoomView['nativeSession']>;
 const nativeBudgetFloor = 4096;
 const log = createModuleLogger('room-targets');
+export interface RoomTurnBudget {minimum: number; desired: number}
 interface NativeExecution {
     prepare(): Promise<void>;
     record(receipt: NativeReceipt): Promise<void>;
@@ -117,16 +118,27 @@ function connectionTierChoices(connection: TierBinding, provider: LLMProvider) {
 
 export async function executeTurn(services: Services, projectId: string, room: RoomView, member: RoomMember,
     operationId: string, signal: AbortSignal, native: NativeExecution, frozenContext?: string,
-    references?: RoomReferencePreview['items'], synthesizing?: boolean, modelExecution?: RoomModelExecution): Promise<RoomModelResult> {
+    references?: RoomReferencePreview['items'], synthesizing?: boolean, modelExecution?: RoomModelExecution,
+    budgetLimit?: number): Promise<RoomModelResult> {
     const {system, context} = turnPrompt(room, member, frozenContext, references, synthesizing);
     const input = textSize(system) + textSize(context) + 128;
-    const available = room.settings.tokenBudget - room.usedTokens;
+    const roomAvailable = room.settings.tokenBudget - room.usedTokens;
+    const available = Math.min(roomAvailable, budgetLimit ?? roomAvailable);
     const reserve = member.target.kind === 'harness' ? nativeBudgetFloor : 128;
     if (available < input + reserve) return {reason: 'budget', tokens: 0};
     const timed = AbortSignal.any([signal, AbortSignal.timeout(120_000)]);
     return member.target.kind === 'harness'
         ? nativeTurn(services, projectId, room, member, `${system}\n\nRoom data (JSON):\n${context}`, available, operationId, timed, native)
         : connectionTurn(services, member, system, context, input, available, timed, modelExecution ?? fail('ROOM_EXECUTION_UNAVAILABLE'));
+}
+
+export function roomTurnBudget(room: RoomView, member: RoomMember, frozenContext?: string,
+    references?: RoomReferencePreview['items'], synthesizing?: boolean): RoomTurnBudget {
+    const {system, context} = turnPrompt(room, member, frozenContext, references, synthesizing);
+    const input = textSize(system) + textSize(context) + 128;
+    const floor = member.target.kind === 'harness' ? nativeBudgetFloor : 128;
+    const output = member.target.kind === 'harness' ? floor : member.maxOutputTokens ?? ROOM_MAX_OUTPUT_TOKENS;
+    return {minimum: input + floor, desired: input + output};
 }
 
 async function connectionTurn(services: Services, member: RoomMember, system: string, context: string,

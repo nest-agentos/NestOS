@@ -240,6 +240,7 @@ export const en: LocaleStrings = {
     "room.editArtifact": "Edit",
     "room.state.ready": "Waiting for a message",
     "room.state.running": "@{speaker} is speaking",
+    "room.state.runningMultiple": "{speakers} are speaking concurrently",
     "room.state.stopping": "Interrupting the current turn",
     "room.state.paused": "Discussion paused",
     "room.state.concluded": "Discussion concluded",

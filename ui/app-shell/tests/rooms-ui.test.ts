@@ -419,6 +419,44 @@ it('lists human and LLM/Harness participants, highlights active speaker, support
     } finally {await page.destroy(); panel.remove();}
 });
 
+it('highlights every concurrent active speaker and names them in room status', async () => {
+    const panel = document.createElement('main');
+    document.body.append(panel);
+    const snapshot: RoomView = {
+        ...room,
+        revision: 4,
+        reason: 'running',
+        speaker: 'review',
+        activeSpeakers: ['review', 'critic'],
+        settings: {...room.settings, members: [
+            room.settings.members[0],
+            {alias: 'critic', instructions: 'Challenge assumptions', target: {kind: 'connection', id: 'model'}},
+        ]},
+    };
+    const page = new RoomViewPage({
+        roomId: room.id,
+        read: async () => snapshot,
+        change: async () => snapshot,
+        targets: async () => [],
+        open: vi.fn(),
+        openNative: vi.fn(),
+        changed: vi.fn(),
+        mentions: async () => [],
+        preview: async () => ({items: [], digest: 'fixture'}),
+        presentation: roomPresentation(),
+    });
+    try {
+        await page.mount(panel);
+        const speaking = [...panel.querySelectorAll<HTMLElement>('.room__participant[data-speaking="true"]')];
+        expect(speaking.map(item => item.dataset.alias)).toEqual(['review', 'critic']);
+        expect(speaking.every(item => item.dataset.turnState === 'speaking')).toBe(true);
+        const status = panel.querySelector('.room__status')?.textContent ?? '';
+        expect(status).toContain('@review');
+        expect(status).toContain('@critic');
+        expect(status).toContain('并行');
+    } finally {await page.destroy(); panel.remove();}
+});
+
 it('renders branch switcher, live speaking progress, quick steering actions, message fork and adopt to blackboard', async () => {
     const panel = document.createElement('main');
     document.body.append(panel);

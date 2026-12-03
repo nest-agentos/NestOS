@@ -4,7 +4,7 @@ import {
     humanSpeakers, key, normalizeSettings, putArtifact, readReply, recoverReplyText, roomContext, roomModelUnavailable, roomSynthesisContext, speakingModeOf,
 } from './rules';
 import {DEFAULT_BRANCH_ID, normalizeBranches} from './branches';
-import type {RoomRecord, RoomRun} from './store';
+import type {RoomBatchEntry, RoomRecord, RoomRun} from './store';
 import type {RoomTurnResult} from './turn-result';
 
 export const turnDeadline = (): number => Date.now() + 150_000;
@@ -15,7 +15,7 @@ export function effectiveReason(room: RoomRecord): RoomReason {
 
 export function view(room: RoomRecord, operationId?: string): RoomView {
     const {active, next: _next, receipts: _receipts, nativeReceipt: _nativeReceipt,
-        nativeDispatch: _nativeDispatch, modelTask: _modelTask, ...result} = room;
+        nativeDispatch: _nativeDispatch, modelTask: _modelTask, modelTasks: _modelTasks, ...result} = room;
     const messages = result.messages.map(message => {
         const text = message.speaker === 'user' ? undefined : recoverReplyText(message.text);
         return text ? {...message, text: text.slice(0, 6000)} : message;
@@ -23,8 +23,11 @@ export function view(room: RoomRecord, operationId?: string): RoomView {
     const reason = effectiveReason(room);
     const {activeBranchId, branches} = normalizeBranches(room, reason);
     const progress = reason === 'running' || reason === 'stopping' ? computeProgress(room) : undefined;
+    const activeSpeakers = progress ? active?.batch?.active ?? (active ? [active.speaker] : []) : [];
     return {...result, messages, reason, activeBranchId, branches,
         ...(progress ? {progress} : {}),
+        speaker: activeSpeakers[0] ?? result.speaker,
+        ...(activeSpeakers.length ? {activeSpeakers} : {}),
         activeOperationId: active?.id, ...(operationId ? {operationAccepted: room.receipts.includes(operationId)} : {})};
 }
 
@@ -33,9 +36,15 @@ function computeProgress(room: RoomRecord): RoomProgress | undefined {
     if (!run) return undefined;
     const visited = [...run.visited];
     if (run.batch) {
+        const active = new Set((run.batch.active ?? [run.speaker]).map(key));
+        const completed = new Set((run.batch.plan?.entries ?? [])
+            .filter(entry => run.batch?.results?.[entry.id]).map(entry => key(entry.speaker)));
+        const queued = [run.speaker, ...run.batch.remaining]
+            .filter(alias => !active.has(key(alias)) && !completed.has(key(alias)));
         return {
-            visited,
-            queued: [...run.batch.remaining],
+            visited: [...visited, ...(run.batch.plan?.entries ?? [])
+                .filter(entry => completed.has(key(entry.speaker))).map(entry => entry.speaker)],
+            queued,
             ...(run.batch.synthesizer ? {synthesizer: run.batch.synthesizer} : {}),
             ...(run.synthesizing ? {synthesizing: true} : {}),
         };
@@ -152,13 +161,14 @@ function addMessage(room: RoomRecord, id: string, speaker: string, text: string)
 
 function start(room: RoomRecord, active: RoomRun, turns: number): RoomRecord {
     const reset = {...room, turns, next: undefined, nativeSession: undefined, nativeReceipt: undefined,
-        nativeDispatch: undefined, modelTask: undefined, errorCode: undefined};
+        nativeDispatch: undefined, modelTask: undefined, modelTasks: undefined, errorCode: undefined};
     if (room.usedTokens >= room.settings.tokenBudget) return stop(reset, 'budget');
     return {...reset, reason: 'running', active: {...active, deadline: turnDeadline()}, speaker: active.speaker};
 }
 
 function stop(room: RoomRecord, reason: RoomView['reason']): RoomRecord {
-    return {...room, active: undefined, next: undefined, speaker: undefined, modelTask: undefined, nativeDispatch: undefined, reason};
+    return {...room, active: undefined, next: undefined, speaker: undefined, modelTask: undefined,
+        modelTasks: undefined, nativeDispatch: undefined, reason};
 }
 
 export function settle(room: RoomRecord, scope: RoomScope, result: RoomTurnResult): RoomRecord {
@@ -178,6 +188,52 @@ export function settle(room: RoomRecord, scope: RoomScope, result: RoomTurnResul
     const visited = [...new Set([...run.visited, key(run.speaker)])];
     const next = nextSpeaker(room, run.speaker, reply ? reply.next : undefined, visited);
     return next ? start(published, {...run, speaker: next, visited, synthesizing: false}, published.turns) : stop(published, 'concluded');
+}
+
+export function settleBatch(room: RoomRecord): RoomRecord {
+    const run = room.active, batch = run?.batch, plan = batch?.plan;
+    if (!run || !batch || !plan) return room;
+    const results = plan.entries.map(entry => batch.results?.[entry.id]).filter((item): item is RoomTurnResult => !!item);
+    if (results.length !== plan.entries.length) return room;
+    const charged = chargeBatch(room, results);
+    const terminal = results.find(result => result.reason)?.reason;
+    if (terminal === 'unverified') return stop(charged, 'unverified');
+    if (room.reason === 'stopping') return room.next ? start(charged, room.next, 0) : stop(charged, 'paused');
+    const published = publishBatch(charged, plan.entries, results);
+    if (terminal) return stop(published, terminal);
+    if (published.usedTokens >= room.settings.tokenBudget) return stop(published, 'budget');
+    if (plan.terminal) return stop(published, plan.terminal);
+    return finishBatch(published, run, batch);
+}
+
+function chargeBatch(room: RoomRecord, results: RoomTurnResult[]): RoomRecord {
+    const native = [...results].reverse().find(result => result.nativeSession)?.nativeSession;
+    const failed = results.find(result => result.reason);
+    return {...room,
+        usedTokens: room.usedTokens + results.reduce((total, result) => total + result.tokens, 0),
+        turns: room.turns + results.length,
+        nativeSession: native ?? room.nativeSession,
+        errorCode: failed?.code,
+    };
+}
+
+function publishBatch(room: RoomRecord, entries: RoomBatchEntry[], results: RoomTurnResult[]): RoomRecord {
+    let published = room;
+    entries.forEach((entry, index) => {
+        const result = results[index], reply = result.text && readReply(result.text, entry.speaker);
+        if (reply && (reply.text || reply.artifact)) {
+            const turn = room.turns - entries.length + index + 1;
+            published = publish(published, entry.speaker, reply, `${room.active!.id}-${turn}`);
+        }
+    });
+    return published;
+}
+
+function finishBatch(room: RoomRecord, run: RoomRun, batch: NonNullable<RoomRun['batch']>): RoomRecord {
+    if (!batch.synthesizer) return stop(room, 'concluded');
+    if (room.turns >= room.settings.maxTurns) return stop(room, 'turn-limit');
+    const context = roomSynthesisContext(room, batch.context, run.id);
+    return start(room, {...run, speaker: batch.synthesizer, batch: {remaining: [], context}, synthesizing: true}, room.turns);
 }
 
 function continueBatch(room: RoomRecord, run: RoomRun, batch: NonNullable<RoomRun['batch']>): RoomRecord {
@@ -219,8 +275,8 @@ function nextModerator(room: RoomRecord, current: string, requested: string | un
     return unvisited?.alias;
 }
 
-function publish(room: RoomRecord, speaker: string, reply: ReturnType<typeof readReply>): RoomRecord {
-    const updated = reply.text ? addMessage(room, `${room.active!.id}-${room.turns}`, speaker, reply.text) : room;
+function publish(room: RoomRecord, speaker: string, reply: ReturnType<typeof readReply>, messageId?: string): RoomRecord {
+    const updated = reply.text ? addMessage(room, messageId ?? `${room.active!.id}-${room.turns}`, speaker, reply.text) : room;
     if (!reply.artifact) return updated;
     if (updated.artifacts.length >= 12 && !updated.artifacts.some(item => item.name === reply.artifact!.name)) return updated;
     return {...updated, artifacts: putArtifact(updated.artifacts, reply.artifact)};

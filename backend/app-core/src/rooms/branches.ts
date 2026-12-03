@@ -83,6 +83,7 @@ function applyBranchState(room: RoomRecord, target: RoomBranchState, branches: R
         next: undefined,
         speaker: undefined,
         modelTask: undefined,
+        modelTasks: undefined,
         nativeDispatch: undefined,
     };
 }
