@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import {expect, it, vi} from 'vitest';
+import {t} from '@nestos/common';
 import type {ProjectFolder, ProjectService, RoomView} from '@nestos/app-contracts/services';
 import {folderBrowserPath, projectConversationsPath, remoteSessionPath, roomPath} from '@nestos/app-contracts';
 import {RoomChat, RoomPage as RoomViewPage, newSettings, settingsForm} from '@nestos/llm-ui/rooms';
@@ -71,6 +72,9 @@ it('keeps Rooms at project level and sorts them alongside session resources', ()
     expect(roomDirectoryEntries('planning', [summary])[0]).toMatchObject({created: 1000, modified: 2000});
     const [, legacy] = roomItems('planning', null, [{...summary, createdAt: undefined}]);
     expect(legacy.presentation?.subtitleDetails?.map(({dateTime}) => dateTime)).toEqual([new Date(2000).toISOString()]);
+    const [, activity] = roomItems('planning', null, [{id: room.id, title: room.settings.title, activityAt: 3000}]);
+    expect(activity.metadata.createdAt).toBe('');
+    expect(activity.presentation?.subtitleDetails).toEqual([expect.objectContaining({label: t('project.lastActivity'), dateTime: new Date(3000).toISOString()})]);
     const local = {...row, id: '/test-session', metadata: {...row.metadata, lastModified: new Date(1000).toISOString()}};
     const remote = {...row, id: remoteSessionPath('/planning', 'codex', 'remote-test'),
         metadata: {...row.metadata, lastModified: new Date(3000).toISOString()}};

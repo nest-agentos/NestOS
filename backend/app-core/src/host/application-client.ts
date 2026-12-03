@@ -1,5 +1,6 @@
 import {RoomService} from '../rooms/service';
 import {RoomStore} from '../rooms/store';
+import {roomSummaries} from '../rooms/summaries';
 import {listGameSaves, readGameSave, writeGameSave} from './game-archive';
 import {projectDiagnosticAccess} from './project-diagnostic-access';
 import {agentProjectScopes} from '../configuration/agent-project-scope';
@@ -90,7 +91,8 @@ export function bindApplicationBackend(services: LocalApplicationServices, optio
         return owned ? owned.own(configuration) : configuration;
     };
     const listProjectRooms = projects && vfs
-        ? async (project: import('@nestos/app-contracts/services').ProjectFolder) => new RoomStore(await vfs.openFileSystem('/')).list(project.project.id)
+        ? async (project: import('@nestos/app-contracts/services').ProjectFolder) =>
+            roomSummaries(new RoomStore(await vfs.openFileSystem('/')), kernel.kernel, project.project.id)
         : undefined;
     const createWorkbench = (request: Parameters<NonNullable<ApplicationBackend['openWorkbench']>>[0]) =>
         new ResourceWorkbench(services, () => prepareChat()).initialize(backend, request);

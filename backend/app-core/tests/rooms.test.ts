@@ -4,6 +4,8 @@ import {randomUUID} from '@nestos/common';
 import type {LocalApplicationServices, ProjectConversationSnapshot, RoomScope, RoomSettings, RoomView} from '@nestos/app-contracts/services';
 import {RoomService} from '../src/rooms/service';
 import {RoomExecution} from '../src/rooms/execution';
+import {roomExecutionSession} from '../src/rooms/execution-session';
+import {roomSummaries} from '../src/rooms/summaries';
 import {readReply, roomSynthesisContext} from '../src/rooms/rules';
 import {Kernel} from '@nestos/durable-kernel';
 import {SessionDirectoryStorageResolver} from '@nestos/llm-session';
@@ -32,6 +34,29 @@ async function startExecution(services: LocalApplicationServices) {
 function waitFor(check: () => unknown | Promise<unknown>) {
     return vi.waitFor(check, {timeout: 4500});
 }
+
+it('projects indexed execution activity for legacy room summaries without inventing room creation or modification', async () => {
+    const projectId = 'work';
+    const store = {list: vi.fn(async () => [
+        {id: 'updated', title: 'Updated', createdAt: 500, updatedAt: 1000},
+        {id: 'legacy', title: 'Legacy'},
+        {id: 'unknown', title: 'Unknown'},
+    ])};
+    const sessionActivity = vi.fn<NonNullable<LocalApplicationServices['kernel']['kernel']['sessionActivity']>>(async sessionId => {
+        if (sessionId !== roomExecutionSession({projectId, roomId: 'legacy'})) {
+            throw Object.assign(new Error('No execution storage'), {code: 'SESSION_NOT_FOUND'});
+        }
+        return {sessionId, sessionStatus: 'closed', revision: 1, asOfSequence: 2, lastActivityAt: 2000,
+            counts: {running: 0, queued: 0, created: 0, waiting: 0, paused: 0, blocked: 0, succeeded: 1, failed: 0, cancelled: 0},
+            pending: {approval: 0, input: 0, cleanup: 0}};
+    });
+    await expect(roomSummaries(store, {sessionActivity}, projectId)).resolves.toEqual([
+        {id: 'legacy', title: 'Legacy', activityAt: 2000},
+        {id: 'updated', title: 'Updated', createdAt: 500, updatedAt: 1000},
+        {id: 'unknown', title: 'Unknown'},
+    ]);
+    expect(sessionActivity.mock.calls).toEqual(['legacy', 'unknown'].map(roomId => [roomExecutionSession({projectId, roomId})]));
+});
 
 async function fixture(chat: Chat, remoteMounts?: unknown) {
     const {manager} = await createVFS({rootBackend: new MemoryBackend()});

@@ -1,6 +1,5 @@
 import type {RoomReferencePreview, RoomScope, RoomSummary, RoomView} from '@nestos/app-contracts/services';
 import type {IFileSystem} from '@nestos/vfs-core';
-import {DEFAULT_BRANCH_ID} from './branches';
 import {fail} from './rules';
 import type {RoomTurnResult} from './turn-result';
 
@@ -70,12 +69,8 @@ function decode<T>(raw: string | null | undefined): T | undefined {
 
 const branchKey = (roomId: string, branchId: string): string => `branch:${roomId}:${branchId}`;
 
-export function roomCreatedAt(room: RoomRecord): number | undefined {
-    return room.createdAt ?? room.branches?.find(branch => branch.id === DEFAULT_BRANCH_ID)?.createdAt;
-}
-
 function setRoomTimes(after: RoomRecord, before?: RoomRecord): void {
-    after.createdAt = before ? roomCreatedAt(before) : roomCreatedAt(after) ?? Date.now();
+    after.createdAt = before ? before.createdAt : after.createdAt ?? Date.now();
     if (!before) after.updatedAt = after.createdAt;
     else if (before.settings !== after.settings || before.messages !== after.messages ||
         before.artifacts !== after.artifacts || before.branches !== after.branches || before.activeBranchId !== after.activeBranchId) {

@@ -1,6 +1,7 @@
 import {createModuleLogger} from '@nestos/common';
 import type {ApplicationBackend, LocalApplicationServices, RoomChange, RoomScope, RoomView} from '@nestos/app-contracts/services';
 import {RoomStore} from './store';
+import {roomSummaries} from './summaries';
 import {changeRoomRecord, effectiveReason, recordVerified, view} from './state';
 import {applyBranchChange, isBranchChange} from './branches';
 import {listTargets, verifyNative} from './targets';
@@ -23,7 +24,7 @@ export class RoomService implements RoomBackend {
     private disposed = false;
     constructor(private readonly services: Services) {}
     async listRooms(projectId: string) {
-        return (await this.store(projectId)).list(projectId);
+        return roomSummaries(await this.store(projectId), this.services.kernel.kernel, projectId);
     }
     async roomTargets(projectId: string) {
         await this.authorize(projectId);

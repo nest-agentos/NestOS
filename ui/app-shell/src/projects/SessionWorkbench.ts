@@ -2769,10 +2769,12 @@ export class SessionWorkbench implements WorkspaceController {
     }
     private acceptRoomSummary(projectId: string, room: RoomSummary): void {
         const current = this.roomLists.get(projectId);
-        if (current?.some(item => item.id === room.id && item.title === room.title && item.createdAt === room.createdAt && item.updatedAt === room.updatedAt)) return;
+        const previous = current?.find(item => item.id === room.id);
+        if (previous?.title === room.title && previous.createdAt === room.createdAt && previous.updatedAt === room.updatedAt) return;
         ++this.roomIndexRevision;
         if (!current) this.roomListDirty.add(projectId);
-        this.roomLists.set(projectId, [...(current ?? []).filter(item => item.id !== room.id), room]);
+        const activityAt = room.updatedAt ? undefined : previous?.activityAt;
+        this.roomLists.set(projectId, [...(current ?? []).filter(item => item.id !== room.id), {...room, activityAt}]);
         this.sidebarUI?.refreshList();
     }
 
