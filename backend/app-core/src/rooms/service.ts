@@ -1,7 +1,8 @@
 import {createModuleLogger} from '@nestos/common';
 import type {ApplicationBackend, LocalApplicationServices, RoomChange, RoomScope, RoomView} from '@nestos/app-contracts/services';
 import {RoomStore} from './store';
-import {changeRoomRecord, recordVerified, view} from './state';
+import {changeRoomRecord, effectiveReason, recordVerified, view} from './state';
+import {applyBranchChange, isBranchChange} from './branches';
 import {listTargets, verifyNative} from './targets';
 import {fail} from './rules';
 import {prepareRoomReferences, searchRoomMentions} from './references';
@@ -11,6 +12,10 @@ type RoomBackend = Required<Pick<ApplicationBackend, 'listRooms' | 'roomTargets'
 type Services = LocalApplicationServices;
 const projectPattern = /^[a-zA-Z0-9_-]{1,128}$/;
 const idPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+const allowedKinds = new Set([
+    'save', 'send', 'continue', 'summarize', 'pause', 'artifact', 'verify',
+    'branch.create', 'branch.switch', 'branch.rename', 'branch.delete',
+]);
 const log = createModuleLogger('room');
 
 export class RoomService implements RoomBackend {
@@ -45,7 +50,7 @@ export class RoomService implements RoomBackend {
         let stage = 'validate';
         try {
             this.validateScope(request);
-            if (this.disposed || !['save', 'send', 'pause', 'artifact', 'verify'].includes(request.kind)) fail('ROOM_REQUEST_INVALID');
+            if (this.disposed || !allowedKinds.has(request.kind)) fail('ROOM_REQUEST_INVALID');
             stage = 'authorize';
             const store = await this.store(request.projectId);
             stage = 'persist';
@@ -60,9 +65,18 @@ export class RoomService implements RoomBackend {
         }
     }
     private async commit(store: RoomStore, request: RoomChange): Promise<RoomView> {
-        const opening = request.kind === 'send' ? await this.prepareMessage(store, request) : undefined;
+        if (isBranchChange(request)) {
+            const room = await store.update(request, (before, io) => {
+                if (this.disposed) return fail('ROOM_REQUEST_INVALID');
+                if (!before) return fail('ROOM_NOT_FOUND');
+                return applyBranchChange(request, before, io, effectiveReason(before));
+            });
+            return view(room);
+        }
+        const startsExecution = request.kind === 'send' || request.kind === 'continue' || request.kind === 'summarize';
+        const opening = startsExecution ? await this.prepareExecution(store, request) : undefined;
         if (opening?.duplicate) return view(opening.duplicate);
-        if (request.kind === 'send') {
+        if (startsExecution) {
             const execution = this.services.roomExecution ?? fail('ROOM_EXECUTION_UNAVAILABLE');
             await execution.admit({projectId: request.projectId, roomId: request.roomId, operationId: request.operationId});
         }
@@ -72,11 +86,15 @@ export class RoomService implements RoomBackend {
         }, request.kind === 'save' && request.revision === 0);
         return view(room);
     }
-    private async prepareMessage(store: RoomStore, request: Extract<RoomChange, {kind: 'send'}>) {
+    private async prepareExecution(store: RoomStore, request: Extract<RoomChange, {kind: 'send' | 'continue' | 'summarize'}>) {
         const room = await store.read(request);
         if (room.receipts.includes(request.operationId)) return {duplicate: room};
-        if (typeof request.text !== 'string') return fail('ROOM_MESSAGE_INVALID');
         const targets = await listTargets(this.services, request.projectId);
+        if (request.kind !== 'send') {
+            changeRoomRecord(request, room, targets);
+            return {targets};
+        }
+        if (typeof request.text !== 'string') return fail('ROOM_MESSAGE_INVALID');
         if (!request.text.includes('@{') && request.referenceDigest === undefined) {
             changeRoomRecord(request, room, targets);
             return {targets};

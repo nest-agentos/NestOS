@@ -370,3 +370,96 @@ it('exposes target model catalogs and forwards member modelId and reasoningEffor
         expect(chat.mock.calls[1][1]).toMatchObject({model: connTarget.tierModelIds?.fast});
     } finally {service.dispose(); await stopExecution(); await manager.dispose();}
 });
+
+it('supports non-destructive room branches: restart blank, restart keeping blackboard, fork from message, switch, rename and delete', async () => {
+    const chat = vi.fn<Chat>()
+        .mockResolvedValueOnce(completion('{"text":"Initial proposal","artifact":{"name":"Spec","content":"v1"},"done":true}') as never)
+        .mockResolvedValueOnce(completion('{"text":"Forked take","done":true}') as never);
+    const {a, scope, close} = await fixture(chat);
+    try {
+        await a.changeRoom({...scope(), kind: 'save', revision: 0, settings});
+        await a.changeRoom({...scope(), kind: 'send', text: 'Design v1'});
+        await waitFor(async () => expect((await a.readRoom(scope())).reason).toBe('concluded'));
+        const main = await a.readRoom(scope());
+        expect(main.activeBranchId).toBe('main');
+        expect(main.branches).toHaveLength(1);
+        expect(main.messages).toHaveLength(2);
+        expect(main.artifacts).toHaveLength(1);
+        expect(main.usedTokens).toBeGreaterThan(0);
+
+        const kept = await a.changeRoom({...scope(), kind: 'branch.create', revision: main.revision, inheritArtifacts: true});
+        expect(kept.activeBranchId).not.toBe('main');
+        expect(kept.messages).toEqual([]);
+        expect(kept.artifacts).toEqual(main.artifacts);
+        expect(kept.usedTokens).toBe(0);
+        expect(kept.reason).toBe('ready');
+        expect(kept.branches).toHaveLength(2);
+
+        const blank = await a.changeRoom({...scope(), kind: 'branch.create', revision: kept.revision, name: 'clean-run', inheritArtifacts: false});
+        expect(blank.messages).toEqual([]);
+        expect(blank.artifacts).toEqual([]);
+        expect(blank.branches?.find(b => b.id === blank.activeBranchId)?.name).toBe('clean-run');
+
+        const backToMain = await a.changeRoom({...scope(), kind: 'branch.switch', revision: blank.revision, branchId: 'main'});
+        expect(backToMain.messages).toEqual(main.messages);
+        expect(backToMain.artifacts).toEqual(main.artifacts);
+        expect(backToMain.usedTokens).toBe(main.usedTokens);
+
+        const firstMsgId = backToMain.messages[0].id;
+        const forked = await a.changeRoom({...scope(), kind: 'branch.create', revision: backToMain.revision, forkMessageId: firstMsgId});
+        expect(forked.messages).toEqual([backToMain.messages[0]]);
+        expect(forked.artifacts).toEqual(main.artifacts);
+        expect(forked.branches?.find(b => b.id === forked.activeBranchId)).toMatchObject({parentBranchId: 'main', forkMessageId: firstMsgId});
+
+        await a.changeRoom({...scope(), kind: 'send', text: 'Try angle B'});
+        await waitFor(async () => expect((await a.readRoom(scope())).reason).toBe('concluded'));
+        const afterForkRun = await a.readRoom(scope());
+        expect(afterForkRun.messages.map(m => m.text)).toContain('Forked take');
+
+        const renamed = await a.changeRoom({...scope(), kind: 'branch.rename', revision: afterForkRun.revision, branchId: afterForkRun.activeBranchId!, name: 'angle-b'});
+        expect(renamed.branches?.find(b => b.id === renamed.activeBranchId)?.name).toBe('angle-b');
+
+        const afterDelete = await a.changeRoom({...scope(), kind: 'branch.delete', revision: renamed.revision, branchId: renamed.activeBranchId!});
+        expect(afterDelete.branches).toHaveLength(3);
+        expect(afterDelete.activeBranchId).not.toBe(renamed.activeBranchId);
+
+        const switchedMain = afterDelete.activeBranchId === 'main'
+            ? afterDelete
+            : await a.changeRoom({...scope(), kind: 'branch.switch', revision: afterDelete.revision, branchId: 'main'});
+        expect(switchedMain.messages.map(m => m.text)).toEqual(['Design v1', 'Initial proposal']);
+    } finally {await close();}
+});
+
+it('supports continuing after turn-limit, requesting moderator synthesis, and exposing live progress', async () => {
+    let releaseTurn!: () => void;
+    const gate = new Promise<void>(resolve => {releaseTurn = resolve;});
+    const chat = vi.fn<Chat>()
+        .mockImplementationOnce(async () => {await gate; return completion('{"text":"First pass"}') as never;})
+        .mockResolvedValueOnce(completion('{"text":"Second pass","done":true}') as never)
+        .mockResolvedValueOnce(completion('{"text":"Final synthesis","artifact":{"name":"Consensus","content":"Agreed"},"done":true}') as never);
+    const {a, scope, close} = await fixture(chat);
+    try {
+        const moderated = {
+            ...settings, maxTurns: 1, speakingMode: 'moderator' as const, conclusionPolicy: 'moderator-only' as const,
+            members: [
+                {alias: 'chair', role: 'moderator' as const, instructions: 'Lead', target: {kind: 'connection' as const, id: 'alpha'}},
+                {alias: 'arch', instructions: 'Design', target: {kind: 'connection' as const, id: 'beta'}},
+            ],
+        };
+        await a.changeRoom({...scope(), kind: 'save', revision: 0, settings: moderated});
+        await a.changeRoom({...scope(), kind: 'send', text: 'Evaluate options'});
+        await waitFor(async () => expect((await a.readRoom(scope())).progress?.queued).toEqual(['arch']));
+        releaseTurn();
+        await waitFor(async () => expect((await a.readRoom(scope())).reason).toBe('turn-limit'));
+
+        await a.changeRoom({...scope(), kind: 'continue'});
+        await waitFor(async () => expect((await a.readRoom(scope())).reason).toBe('turn-limit'));
+        expect((await a.readRoom(scope())).messages.map(m => m.speaker)).toEqual(['user', 'chair', 'arch']);
+
+        await a.changeRoom({...scope(), kind: 'summarize'});
+        await waitFor(async () => expect((await a.readRoom(scope())).reason).toBe('concluded'));
+        const final = await a.readRoom(scope());
+        expect(final.messages.at(-1)).toMatchObject({speaker: 'chair', text: 'Final synthesis'});
+        expect(final.artifacts).toEqual([{name: 'Consensus', content: 'Agreed', author: 'chair'}]);
+    } finally {releaseTurn(); await close();}
+});

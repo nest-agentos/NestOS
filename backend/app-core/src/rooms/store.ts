@@ -17,6 +17,23 @@ export interface NativeReceipt {
     turnId?: string;
     binding: string;
 }
+export interface RoomBranchState {
+    id: string;
+    messages: RoomView['messages'];
+    artifacts: RoomView['artifacts'];
+    usedTokens: number;
+    turns: number;
+    reason: RoomView['reason'];
+    errorCode?: string;
+    nativeSession?: {profileId: string; sessionId: string};
+    nativeReceipt?: NativeReceipt;
+    updatedAt: number;
+}
+export interface RoomBranchIO {
+    read(branchId: string): Promise<RoomBranchState | undefined>;
+    write(branchId: string, state: RoomBranchState): Promise<void>;
+    remove(branchId: string): Promise<void>;
+}
 export interface RoomRecord extends RoomView {
     active?: RoomRun;
     next?: RoomRun;
@@ -29,6 +46,8 @@ export interface RoomRecord extends RoomView {
 function decode<T>(raw: string | null | undefined): T | undefined {
     return raw == null ? undefined : JSON.parse(raw) as T;
 }
+
+const branchKey = (roomId: string, branchId: string): string => `branch:${roomId}:${branchId}`;
 
 export class RoomStore {
     constructor(private readonly fs: IFileSystem) {}
@@ -46,15 +65,22 @@ export class RoomStore {
         if (!await this.fs.driver.exists(path)) return fail('ROOM_NOT_FOUND');
         return decode<RoomRecord>(await this.fs.meta.seq!.getEntry(path, roomId)) ?? fail('ROOM_NOT_FOUND');
     }
-    async update(scope: RoomScope, mutate: (before?: RoomRecord) => RoomRecord, create = false): Promise<RoomRecord> {
+    async update(scope: RoomScope, mutate: (before: RoomRecord | undefined, branches: RoomBranchIO) => RoomRecord | Promise<RoomRecord>, create = false): Promise<RoomRecord> {
         const path = this.path(scope.projectId);
         if (create && !await this.fs.driver.exists(path)) await this.create(path);
         if (!await this.fs.driver.exists(path)) return fail('ROOM_NOT_FOUND');
         const result = await this.fs.meta.seq!.transaction!(async tx => {
             const before = decode<RoomRecord>(await tx.getEntry(path, scope.roomId));
-            const after = mutate(before);
+            const io: RoomBranchIO = {
+                read: async id => decode<RoomBranchState>(await tx.getEntry(path, branchKey(scope.roomId, id))),
+                write: async (id, state) => tx.setEntry(path, branchKey(scope.roomId, id), JSON.stringify(state)),
+                remove: async id => tx.deleteEntry(path, branchKey(scope.roomId, id)),
+            };
+            const after = await mutate(before, io);
             if (after === before) return after;
-            if (before?.messages !== after.messages || before?.artifacts !== after.artifacts) after.updatedAt = Date.now();
+            if (before?.messages !== after.messages || before?.artifacts !== after.artifacts || before?.activeBranchId !== after.activeBranchId) {
+                after.updatedAt = Date.now();
+            }
             if (before?.settings.title !== after.settings.title || before?.updatedAt !== after.updatedAt) {
                 const index = decode<RoomSummary[]>(await tx.getEntry(path, 'index')) ?? [];
                 const next = index.filter(item => item.id !== scope.roomId);

@@ -418,3 +418,102 @@ it('lists human and LLM/Harness participants, highlights active speaker, support
         expect(panel.querySelector<HTMLElement>('.room__body')?.hidden).toBe(true);
     } finally {await page.destroy(); panel.remove();}
 });
+
+it('renders branch switcher, live speaking progress, quick steering actions, message fork and adopt to blackboard', async () => {
+    const panel = document.createElement('main');
+    document.body.append(panel);
+    const base: RoomView = {
+        ...room,
+        revision: 4,
+        reason: 'running',
+        speaker: 'arch',
+        turns: 1,
+        activeBranchId: 'main',
+        branches: [
+            {id: 'main', name: 'main', createdAt: 1, updatedAt: 2, messageCount: 2, artifactCount: 1, usedTokens: 1200, reason: 'running'},
+            {id: 'b2', name: 'alt-plan', createdAt: 1, updatedAt: 1, messageCount: 0, artifactCount: 0, usedTokens: 0, reason: 'ready'},
+        ],
+        progress: {visited: ['lead'], queued: ['critic'], synthesizer: 'lead'},
+        messages: [
+            {id: 'm1', speaker: 'user', text: 'Compare architectures'},
+            {id: 'm2', speaker: 'arch', text: '# Architecture Plan\nUse modular store.'},
+        ],
+        artifacts: [{name: 'Notes', content: 'Initial', author: 'lead'}],
+        settings: {
+            ...room.settings,
+            speakingMode: 'parallel',
+            members: [
+                {alias: 'lead', displayName: '主持', role: 'moderator', target: {kind: 'connection', id: 'c1'}, instructions: ''},
+                {alias: 'arch', displayName: '架构', target: {kind: 'connection', id: 'c1'}, instructions: ''},
+                {alias: 'critic', displayName: '反方', target: {kind: 'connection', id: 'c1'}, instructions: ''},
+            ],
+        },
+    };
+    let current = base;
+    const change = vi.fn(async (action: import('@nestos/llm-ui/rooms').RoomAction) => {
+        if (action.kind === 'branch.switch') {
+            current = {...current, revision: current.revision + 1, activeBranchId: action.branchId};
+        } else if (action.kind === 'branch.create') {
+            current = {...current, revision: current.revision + 1, activeBranchId: 'b3',
+                branches: [...(current.branches ?? []), {id: 'b3', name: 'fork-3', createdAt: 3, updatedAt: 3, messageCount: 1, artifactCount: 1, usedTokens: 0, reason: 'ready'}]};
+        } else if (action.kind === 'continue' || action.kind === 'summarize') {
+            current = {...current, revision: current.revision + 1, reason: 'running', speaker: 'lead'};
+        }
+        return current;
+    });
+    const page = new RoomViewPage({
+        roomId: room.id,
+        read: async () => current,
+        change,
+        targets: async () => [{kind: 'connection', id: 'c1', name: 'Claude'}],
+        open: vi.fn(),
+        openNative: vi.fn(),
+        changed: vi.fn(),
+        mentions: async () => [],
+        preview: async () => ({items: [], digest: 'fixture'}),
+        presentation: roomPresentation(),
+    });
+    try {
+        await page.mount(panel);
+        expect(panel.querySelector('.room__progress')?.textContent).toContain('第 2/8 轮');
+        expect(panel.querySelector('[data-alias="lead"]')?.getAttribute('data-turn-state')).toBe('done');
+        expect(panel.querySelector('[data-alias="arch"]')?.getAttribute('data-turn-state')).toBe('speaking');
+        expect(panel.querySelector('[data-alias="critic"]')?.getAttribute('data-turn-state')).toBe('queued');
+
+        current = {...base, revision: 5, reason: 'turn-limit', speaker: undefined, activeOperationId: undefined, progress: undefined};
+        await page.activate();
+
+        const quickButtons = Array.from(panel.querySelectorAll<HTMLButtonElement>('.room__quick-action'));
+        expect(quickButtons.map(btn => btn.textContent)).toEqual(['继续讨论', '总结结论']);
+        quickButtons[1].click();
+        await vi.waitFor(() => expect(change).toHaveBeenCalledWith({kind: 'summarize'}, expect.any(String), room.id));
+
+        current = {...current, revision: 7, reason: 'paused', speaker: undefined, activeOperationId: undefined};
+        await page.activate();
+
+        const trigger = panel.querySelector<HTMLButtonElement>('.room__branch-trigger')!;
+        expect(trigger.textContent).toContain('main');
+        trigger.click();
+        expect(panel.querySelector<HTMLElement>('.room__branch-menu')?.hidden).toBe(false);
+        const branchItems = panel.querySelectorAll<HTMLButtonElement>('.room__branch-select');
+        branchItems[1].click();
+        await vi.waitFor(() => expect(change).toHaveBeenCalledWith({kind: 'branch.switch', revision: 7, branchId: 'b2'}, expect.any(String), room.id));
+
+        const asideToggle = panel.querySelector<HTMLButtonElement>('.room__aside-toggle')!;
+        asideToggle.click();
+        expect(panel.querySelector<HTMLElement>('.room__aside')?.hidden).toBe(true);
+        const adoptButtons = Array.from(panel.querySelectorAll<HTMLButtonElement>('button')).filter(btn => btn.textContent === '采纳到黑板');
+        expect(adoptButtons).toHaveLength(2);
+        adoptButtons[1].click();
+        expect(panel.querySelector<HTMLElement>('.room__aside')?.hidden).toBe(false);
+        expect(panel.querySelector<HTMLInputElement>('.room__blackboard .room__form input')?.value).toBe('Architecture Plan');
+
+        const forkBtn = Array.from(panel.querySelectorAll<HTMLButtonElement>('button')).find(btn => btn.textContent === '从此处分叉')!;
+        forkBtn.click();
+        await vi.waitFor(() => expect(change).toHaveBeenCalledWith(
+            {kind: 'branch.create', revision: 8, forkMessageId: 'm1', inheritArtifacts: true},
+            expect.any(String),
+            room.id,
+        ));
+    } finally {await page.destroy(); panel.remove();}
+});

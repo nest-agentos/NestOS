@@ -1,12 +1,17 @@
-import type {RoomChange, RoomReferencePreview, RoomScope, RoomTarget, RoomView} from '@nestos/app-contracts/services';
+import type {RoomChange, RoomMember, RoomProgress, RoomReason, RoomReferencePreview, RoomScope, RoomTarget, RoomView} from '@nestos/app-contracts/services';
 import {
     artifact, canConclude, conclusionPolicyOf, fail, findMember, findModerator,
     humanSpeakers, key, normalizeSettings, putArtifact, readReply, recoverReplyText, roomContext, roomModelUnavailable, roomSynthesisContext, speakingModeOf,
 } from './rules';
+import {DEFAULT_BRANCH_ID, normalizeBranches} from './branches';
 import type {RoomRecord, RoomRun} from './store';
 import type {RoomTurnResult} from './turn-result';
 
 export const turnDeadline = (): number => Date.now() + 150_000;
+
+export function effectiveReason(room: RoomRecord): RoomReason {
+    return room.active && room.active.deadline <= Date.now() ? 'unverified' : room.reason;
+}
 
 export function view(room: RoomRecord, operationId?: string): RoomView {
     const {active, next: _next, receipts: _receipts, nativeReceipt: _nativeReceipt,
@@ -15,8 +20,39 @@ export function view(room: RoomRecord, operationId?: string): RoomView {
         const text = message.speaker === 'user' ? undefined : recoverReplyText(message.text);
         return text ? {...message, text: text.slice(0, 6000)} : message;
     });
-    return {...result, messages, reason: active && active.deadline <= Date.now() ? 'unverified' : result.reason,
+    const reason = effectiveReason(room);
+    const {activeBranchId, branches} = normalizeBranches(room, reason);
+    const progress = reason === 'running' || reason === 'stopping' ? computeProgress(room) : undefined;
+    return {...result, messages, reason, activeBranchId, branches,
+        ...(progress ? {progress} : {}),
         activeOperationId: active?.id, ...(operationId ? {operationAccepted: room.receipts.includes(operationId)} : {})};
+}
+
+function computeProgress(room: RoomRecord): RoomProgress | undefined {
+    const run = room.active;
+    if (!run) return undefined;
+    const visited = [...run.visited];
+    if (run.batch) {
+        return {
+            visited,
+            queued: [...run.batch.remaining],
+            ...(run.batch.synthesizer ? {synthesizer: run.batch.synthesizer} : {}),
+            ...(run.synthesizing ? {synthesizing: true} : {}),
+        };
+    }
+    const mode = speakingModeOf(room.settings);
+    const seen = new Set([...run.visited.map(key), key(run.speaker)]);
+    if (mode === 'moderator') {
+        const moderator = findModerator(room.settings);
+        const unvisited = room.settings.members
+            .filter(member => (!moderator || key(member.alias) !== key(moderator.alias)) && !seen.has(key(member.alias)))
+            .map(member => member.alias);
+        const queued = moderator && key(run.speaker) !== key(moderator.alias)
+            ? [moderator.alias, ...unvisited] : unvisited;
+        return {visited, queued};
+    }
+    const queued = room.settings.members.filter(member => !seen.has(key(member.alias))).map(member => member.alias);
+    return {visited, queued};
 }
 
 export function changeRoomRecord(request: RoomChange, current?: RoomRecord, targets: RoomTarget[] = [], references?: RoomReferencePreview): RoomRecord {
@@ -31,8 +67,11 @@ function saveRoom(request: Extract<RoomChange, {kind: 'save'}>, room?: RoomRecor
     if (request.revision !== (room?.revision ?? 0)) return fail('ROOM_CONFLICT');
     if (room?.active) return fail('ROOM_BUSY');
     if (room && room.usedTokens > settings.tokenBudget) return fail('ROOM_BUDGET_BELOW_USAGE');
+    const now = Date.now();
     return {...(room ?? {id: request.roomId, revision: 0, messages: [], artifacts: [],
-        usedTokens: 0, turns: 0, reason: 'ready', receipts: []}), settings};
+        usedTokens: 0, turns: 0, reason: 'ready', receipts: [], activeBranchId: DEFAULT_BRANCH_ID,
+        branches: [{id: DEFAULT_BRANCH_ID, name: DEFAULT_BRANCH_ID, createdAt: now, updatedAt: now,
+            messageCount: 0, artifactCount: 0, usedTokens: 0, reason: 'ready'}]}), settings};
 }
 
 function applyCommand(request: Exclude<RoomChange, {kind: 'save'}>, room: RoomRecord, targets: RoomTarget[], references?: RoomReferencePreview): RoomRecord {
@@ -40,22 +79,28 @@ function applyCommand(request: Exclude<RoomChange, {kind: 'save'}>, room: RoomRe
         if (room.revision !== request.revision) return fail('ROOM_CONFLICT');
         return {...room, artifacts: putArtifact(room.artifacts, artifact(request.name, request.content, 'user'))};
     }
-    if (view(room).reason === 'unverified' || request.kind === 'verify') return fail('ROOM_UNVERIFIED');
+    if (effectiveReason(room) === 'unverified' || request.kind === 'verify') return fail('ROOM_UNVERIFIED');
     if (request.kind === 'pause') {
         if (request.expectedExecutionRef !== undefined && request.expectedExecutionRef !== room.active?.id) return fail('ROOM_CONFLICT');
         return {...room, next: undefined, reason: room.active ? 'stopping' : 'paused'};
     }
+    if (request.kind === 'continue') return continueRoom(request, room, targets);
+    if (request.kind === 'summarize') return summarizeRoom(request, room, targets);
+    if (request.kind !== 'send') return fail('ROOM_REQUEST_INVALID');
     return admitMessage(request, room, targets, references);
 }
 
-function admitMessage(request: Extract<RoomChange, {kind: 'send'}>, room: RoomRecord, targets: RoomTarget[], references?: RoomReferencePreview): RoomRecord {
-    const {members: speakers, explicit, synthesizer} = humanSpeakers(room.settings, request.text, request.speaker);
-    const required = synthesizer ? [...speakers, synthesizer] : speakers;
-    for (const member of required) {
+function verifySpeakers(members: RoomMember[], targets: RoomTarget[]): void {
+    for (const member of members) {
         const target = targets.find(item => item.kind === member.target.kind && item.id === member.target.id);
         if (!target) return fail('ROOM_TARGET_UNAVAILABLE');
         if (roomModelUnavailable(target, member.modelId)) return fail('ROOM_MODEL_UNAVAILABLE');
     }
+}
+
+function admitMessage(request: Extract<RoomChange, {kind: 'send'}>, room: RoomRecord, targets: RoomTarget[], references?: RoomReferencePreview): RoomRecord {
+    const {members: speakers, explicit, synthesizer} = humanSpeakers(room.settings, request.text, request.speaker);
+    verifySpeakers(synthesizer ? [...speakers, synthesizer] : speakers, targets);
     const [speaker, ...remaining] = speakers.map(item => item.alias);
     const updated = addMessage(room, request.operationId, 'user', request.text.trim());
     const useBatch = explicit || speakingModeOf(room.settings) === 'parallel';
@@ -63,6 +108,42 @@ function admitMessage(request: Extract<RoomChange, {kind: 'send'}>, room: RoomRe
     const next = {id: request.operationId, speaker, visited: [], deadline: 0, batch, references: batch ? undefined : references?.items};
     if (room.active) return {...updated, next, reason: 'stopping'};
     return start(updated, next, 0);
+}
+
+function continueRoom(request: Extract<RoomChange, {kind: 'continue'}>, room: RoomRecord, targets: RoomTarget[]): RoomRecord {
+    if (room.active) return fail('ROOM_BUSY');
+    if (!room.messages.length) return fail('ROOM_MESSAGE_INVALID');
+    let member = request.speaker ? findMember(room.settings, request.speaker) : undefined;
+    if (request.speaker && !member) return fail('ROOM_MENTION_UNKNOWN');
+    if (!member) {
+        const lastAi = [...room.messages].reverse().find(item => item.speaker !== 'user')?.speaker;
+        const candidate = lastAi ? nextSpeaker(room, lastAi, undefined, [key(lastAi)]) : undefined;
+        member = (candidate ? findMember(room.settings, candidate) : undefined)
+            ?? findModerator(room.settings)
+            ?? room.settings.members[0];
+    }
+    if (!member) return fail('ROOM_TARGET_UNAVAILABLE');
+    verifySpeakers([member], targets);
+    return start(room, {id: request.operationId, speaker: member.alias, visited: [], deadline: 0}, 0);
+}
+
+function summarizeRoom(request: Extract<RoomChange, {kind: 'summarize'}>, room: RoomRecord, targets: RoomTarget[]): RoomRecord {
+    if (room.active) return fail('ROOM_BUSY');
+    if (!room.messages.length) return fail('ROOM_MESSAGE_INVALID');
+    const member = request.speaker
+        ? (findMember(room.settings, request.speaker) ?? fail('ROOM_MENTION_UNKNOWN'))
+        : (findModerator(room.settings) ?? room.settings.members[0]);
+    if (!member) return fail('ROOM_TARGET_UNAVAILABLE');
+    verifySpeakers([member], targets);
+    const context = roomContext(room);
+    return start(room, {
+        id: request.operationId,
+        speaker: member.alias,
+        visited: [],
+        deadline: 0,
+        batch: {remaining: [], context},
+        synthesizing: true,
+    }, 0);
 }
 
 function addMessage(room: RoomRecord, id: string, speaker: string, text: string): RoomRecord {

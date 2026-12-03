@@ -48,6 +48,24 @@ export interface RoomMessage {id: string; speaker: string; text: string}
 export interface RoomArtifact {name: string; content: string; author: string}
 export type RoomReason = 'ready' | 'running' | 'stopping' | 'paused' | 'concluded' | 'turn-limit'
     | 'budget' | 'usage-unavailable' | 'target-unavailable' | 'interaction' | 'failed' | 'unverified';
+export interface RoomBranchSummary {
+    id: string;
+    name: string;
+    parentBranchId?: string;
+    forkMessageId?: string;
+    createdAt: number;
+    updatedAt: number;
+    messageCount: number;
+    artifactCount: number;
+    usedTokens: number;
+    reason: RoomReason;
+}
+export interface RoomProgress {
+    visited: string[];
+    queued: string[];
+    synthesizer?: string;
+    synthesizing?: boolean;
+}
 export interface RoomView {
     id: string;
     updatedAt?: number;
@@ -63,14 +81,23 @@ export interface RoomView {
     activeOperationId?: string;
     operationAccepted?: boolean;
     nativeSession?: {profileId: string; sessionId: string};
+    activeBranchId?: string;
+    branches?: RoomBranchSummary[];
+    progress?: RoomProgress;
 }
 export interface RoomScope {projectId: string; roomId: string; operationId: string}
 export type RoomChange = RoomScope & (
     | {kind: 'save'; revision: number; settings: RoomSettings}
     | {kind: 'send'; text: string; speaker?: string; referenceDigest?: string}
+    | {kind: 'continue'; speaker?: string}
+    | {kind: 'summarize'; speaker?: string}
     | {kind: 'pause'; expectedExecutionRef?: string}
     | {kind: 'verify'}
     | {kind: 'artifact'; revision: number; name: string; content: string}
+    | {kind: 'branch.create'; revision: number; name?: string; inheritArtifacts?: boolean; forkMessageId?: string}
+    | {kind: 'branch.switch'; revision: number; branchId: string}
+    | {kind: 'branch.rename'; revision: number; branchId: string; name: string}
+    | {kind: 'branch.delete'; revision: number; branchId: string}
 );
 
 export type RoomMention = import('../session/chat-references').ChatMention;
