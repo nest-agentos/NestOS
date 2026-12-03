@@ -28,22 +28,22 @@ function redditLinks(text) {
     return [...absolute, ...relative];
 }
 
-export function redditListing(value) {
+export function redditListing(value, defaultSort = 'new') {
     const bare = /^(?:r\/)?([a-z0-9_]{2,21})$/i.exec(value);
-    if (bare) return communityListing(bare[1]);
+    if (bare) return communityListing(bare[1], defaultSort);
     let url;
     try {url = new URL(value, HOST);} catch {throw failure('REDDIT_LISTING_INVALID');}
     if (!SOURCE_HOSTS.has(url.hostname) || url.protocol !== 'https:' || url.username || url.password || url.port)
         throw failure('REDDIT_LISTING_INVALID');
-    const community = /^\/r\/([a-z0-9_]{2,21})(?:\/(?:new|hot|top))?\/?$/i.exec(url.pathname)?.[1];
-    if (community) return communityListing(community);
+    const listing = /^\/r\/([a-z0-9_]{2,21})(?:\/(new|hot|top))?\/?$/i.exec(url.pathname);
+    if (listing) return communityListing(listing[1], listing[2]?.toLowerCase() ?? defaultSort);
     if (url.pathname === '/' && url.searchParams.get('feed') === 'home') return {url: HOST + '/?feed=home'};
     throw failure('REDDIT_LISTING_INVALID');
 }
 
-function communityListing(value) {
+function communityListing(value, sort) {
     const community = value.toLowerCase();
-    return {community, url: HOST + '/r/' + community + '/new/'};
+    return {community, url: HOST + '/r/' + community + '/' + sort + '/'};
 }
 
 async function discover(args, client) {
@@ -54,7 +54,8 @@ async function discover(args, client) {
         return {posts: unique(posts, args.limit)};
     }
     if (args.mode === 'search' && !args.query) throw failure('REDDIT_QUERY_REQUIRED');
-    const sources = [...new Map(args.sources.map(redditListing).map(source => [source.url, source])).values()];
+    const sort = args.mode === 'hot' ? 'hot' : 'new';
+    const sources = [...new Map(args.sources.map(value => redditListing(value, sort)).map(source => [source.url, source])).values()];
     const results = await Promise.allSettled(sources.map(source => sourcePosts(source, args, client)));
     const lists = results.flatMap(result => result.status === 'fulfilled' ? [result.value] : []);
     const interleaved = Array.from({length: args.limit}, (_, index) => lists.map(list => list[index])).flat();
@@ -66,7 +67,7 @@ async function sourcePosts(source, args, client) {
     const text = args.mode === 'search' ? await client.call('search', {query: 'site:' + scope + ' ' + args.query, limit: args.limit})
         : (await fetchPage(client, source.url)).text;
     const posts = unique(redditLinks(text).map(url => redditPost(url, source.community)), args.limit);
-    if (args.mode === 'latest' && !posts.length) throw failure('REDDIT_LISTING_EMPTY');
+    if (args.mode !== 'search' && !posts.length) throw failure('REDDIT_LISTING_EMPTY');
     return posts;
 }
 

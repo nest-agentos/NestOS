@@ -4,7 +4,7 @@ import {collectWeb} from './web-archive.mjs';
 export function createTools({buildTool, z}) {
     const reddit = z.strictObject({
         sources: z.array(z.string().trim().min(1).max(400)).min(1).max(5).default(['redditdev']),
-        mode: z.enum(['latest', 'search', 'links']).default('latest'),
+        mode: z.enum(['latest', 'hot', 'search', 'links']).default('latest'),
         query: z.string().trim().max(200).optional(),
         urls: z.array(z.string().url()).max(20).optional(),
         limit: z.number().int().min(1).max(20).default(10),

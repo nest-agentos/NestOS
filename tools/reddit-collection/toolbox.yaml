@@ -4,7 +4,7 @@ tools:
     label: Reddit 帖子采集
     parameters:
       - {name: sources, label: Reddit 来源, description: '可填多个板块或列表 URL，如 ["LocalLLaMA", "r/singularity", "https://www.reddit.com/?feed=home"]。'}
-      - {name: mode, label: 采集方式, optionLabels: {latest: 最新帖子, search: 关键词搜索, links: 指定帖子链接}}
+      - {name: mode, label: 采集方式, optionLabels: {latest: 最新帖子, hot: 热帖, search: 关键词搜索, links: 指定帖子链接}}
       - {name: query, label: 搜索关键词}
       - {name: urls, label: 帖子链接}
       - {name: limit, label: 每批帖子上限}

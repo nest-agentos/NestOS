@@ -11,6 +11,24 @@ test('keeps the public Reddit home and accepts multiple subreddit spellings', ()
     assert.equal(redditPost('https://example.org/r/singularity/comments/abc/'), undefined);
 });
 
+test('dispatches the hot listing while honoring an explicit source order', async () => {
+    const visited = [];
+    const files = new Map();
+    const vfs = {
+        async readFile(path) {if (files.has(path)) return files.get(path); throw Object.assign(new Error(), {code: 'ENOENT'});},
+        async writeFile(path, value) {files.set(path, value);},
+    };
+    const client = {async connect() {}, async call(_tool, {url}) {
+        visited.push(url);
+        if (url.endsWith('/hot/')) return url + '\n\n[Post](/r/LocalLLaMA/comments/abc/title/)';
+        if (url.endsWith('/top/')) return url + '\n\n[Post](/r/singularity/comments/xyz/title/)';
+        return '# A post\n' + url + '\n\nBody';
+    }};
+    const sources = ['LocalLLaMA', 'https://www.reddit.com/r/singularity/top/'];
+    assert.equal((await collectReddit({mode: 'hot', sources, limit: 2}, {operationId: 'hot', vfs}, client)).written, 2);
+    assert.deepEqual(visited.slice(0, 2), ['https://www.reddit.com/r/localllama/hot/', 'https://www.reddit.com/r/singularity/top/']);
+});
+
 test('archives relative Reddit links once across listings and repeated runs', async () => {
     const files = new Map(), requests = [];
     const vfs = {

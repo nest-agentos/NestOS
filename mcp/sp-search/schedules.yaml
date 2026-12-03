@@ -12,7 +12,19 @@ schedules:
         - LocalLLaMA
         - https://www.reddit.com/r/singularity/
         # - https://www.reddit.com/?feed=home
-      limit: 10
+      limit: 20
+  - name: Reddit 每日热帖
+    tool: reddit.collect
+    enabled: true
+    trigger: interval
+    intervalMinutes: 1440
+    destination: emails
+    parameters:
+      mode: hot
+      sources:
+        - LocalLLaMA
+        - r/singularity
+      limit: 20
   - name: Medium 采集
     tool: web.collect
     enabled: false
