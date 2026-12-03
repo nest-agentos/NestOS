@@ -1,0 +1,26 @@
+version: 1
+schedules:
+  - name: Reddit 采集
+    tool: reddit.collect
+    enabled: true
+    trigger: interval
+    intervalMinutes: 60
+    destination: emails
+    parameters:
+      mode: latest
+      sources:
+        - LocalLLaMA
+        - https://www.reddit.com/r/singularity/
+        # - https://www.reddit.com/?feed=home
+      limit: 10
+  - name: Medium 采集
+    tool: web.collect
+    enabled: false
+    trigger: interval
+    intervalMinutes: 60
+    destination: emails
+    parameters:
+      site: medium.com
+      mode: search
+      query: open source LLM
+      limit: 5

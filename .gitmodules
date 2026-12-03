@@ -123,3 +123,6 @@
 	path = libraries/appbus
 	url = git@github.com:mushuanli/appbus.git
 	branch = main
+[submodule "mcp/sharp-search"]
+	path = mcp/sharp-search
+	url = https://github.com/Belluxx/sharp-search.git

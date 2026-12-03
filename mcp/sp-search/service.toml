@@ -1,0 +1,32 @@
+id = "sp-search"
+profile = "services"
+working_directory = "/home/agent"
+command = ["{service_dir}/searxng/.venv/bin/python", "{service_dir}/launch.py"]
+ready_port = 8080
+startup_timeout_secs = 45
+
+[[files]]
+source = "launch.py"
+target = "launch.py"
+overwrite = true
+
+[[files]]
+source = "server.py"
+target = "server.py"
+overwrite = true
+
+[[files]]
+source = "fetch.py"
+target = "fetch.py"
+overwrite = true
+
+[[files]]
+source = "settings.yml"
+target = "settings.yml"
+overwrite = true
+
+[[publish]]
+listen = "127.0.0.1"
+host_port = 18881
+guest_port = 8080
+protocol = "tcp"

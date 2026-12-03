@@ -47,6 +47,7 @@ interface Options {
     uiPreferences?: ToolboxPreferencesPort;
     executorUsage?: import('@nestos/ui-common-adapter').EditorOptions['executorUsage'];
     agentsInWorkbench?: boolean;
+    scheduledTasksAvailable?: boolean;
     workbenchState?: import('../workbench/state').WorkbenchStatePort;
     windows?: import('../workbench/windows').WorkbenchWindowBinding;
 }
@@ -203,7 +204,15 @@ export class ToolboxWorkbench implements WorkspaceController {
     }
     private buildFilters(): void {
         this.searchFilters.className = 'toolbox-search-filters'; this.searchFilters.append(this.categories.element, this.filterPanel.summary);
+        if (this.options.scheduledTasksAvailable) this.categories.element.append(this.scheduledTasksButton());
         this.filterPanel.content.append(this.capabilities.root); this.updateScope();
+    }
+    private scheduledTasksButton(): HTMLButtonElement {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.textContent = t('toolbox.scheduledTasks');
+        button.addEventListener('click', () => {void this.options.navigate({target: 'twin', resourceId: '/sources/plans'});}, {signal: this.abort.signal});
+        return button;
     }
     private updateScope(): void {
         this.categories.update(this.prefs.filter);

@@ -1,0 +1,97 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {collectReddit, redditListing, redditPost} from './archive.mjs';
+import {articleUrl, collectWeb} from './web-archive.mjs';
+import {redditContent} from './reddit-content.mjs';
+
+test('keeps the public Reddit home and accepts multiple subreddit spellings', () => {
+    assert.deepEqual(redditListing('LocalLLaMA'), redditListing('https://www.reddit.com/r/LocalLLaMA/'));
+    assert.deepEqual(redditListing('https://www.reddit.com/?feed=home'), {url: 'https://www.reddit.com/?feed=home'});
+    assert.equal(redditPost('/r/singularity/comments/ABC/title/', 'singularity').id, 'abc');
+    assert.equal(redditPost('https://example.org/r/singularity/comments/abc/'), undefined);
+});
+
+test('archives relative Reddit links once across listings and repeated runs', async () => {
+    const files = new Map(), requests = [];
+    const vfs = {
+        async readFile(path) {if (files.has(path)) return files.get(path); throw Object.assign(new Error(), {code: 'ENOENT'});},
+        async writeFile(path, value) {files.set(path, value);},
+    };
+    const client = {async connect() {}, async call(_tool, {url}) {
+        if (url.includes('/comments/')) {requests.push(url); return '# A post\n' + url + '\n\nBody';}
+        return url + '\n\n[Post](/r/LocalLLaMA/comments/abc/title/)';
+    }};
+    const args = {mode: 'latest', sources: ['LocalLLaMA', 'https://www.reddit.com/?feed=home'], limit: 5};
+    assert.equal((await collectReddit(args, {operationId: 'first', vfs}, client)).written, 1);
+    assert.equal((await collectReddit(args, {operationId: 'second', vfs}, client)).skipped, 1);
+    assert.equal(requests.length, 1);
+    assert.match(files.get('reddit/abc.email'), /Message-ID: <abc@reddit\.com>/);
+    assert.match(files.get('reddit/abc.email'), /Body$/);
+});
+
+test('normalizes only known tracking fields and scopes articles to the selected domain', () => {
+    assert.equal(articleUrl('https://medium.com/@author/article?utm_test=a&view=2#part', 'medium.com'),
+        'https://medium.com/@author/article?view=2');
+    assert.equal(articleUrl('https://notmedium.com/@author/article', 'medium.com'), undefined);
+});
+
+test('repairs a crawler notice using the complete Reddit permalink and summarizes actual content', async () => {
+    const permalink = 'https://www.reddit.com/r/singularity/comments/abc/the_article/';
+    const filename = 'reddit/abc.email';
+    const files = new Map([[filename, ['Subject: Existing title', 'Date: 2026-12-03T04:00:00.000Z', 'Message-ID: <abc@reddit.com>',
+        '', 'Your user agent has been identified as a social crawler.'].join('\n')]]);
+    const vfs = {
+        async readFile(path) {if (files.has(path)) return files.get(path); throw Object.assign(new Error(), {code: 'ENOENT'});},
+        async writeFile(path, value) {files.set(path, value);},
+    };
+    const client = {async connect() {}, async call(_method, {url}) {
+        if (url.endsWith('/new/')) return url + '\n\n[An article](' + permalink + ')';
+        assert.equal(url, permalink);
+        return '# Reddit - The heart of the internet\n' + url + '\n\nSkip to main content\n\n# An article\n\nThe real excerpt.\n\n- [Home](/?feed=home)';
+    }};
+    const args = {mode: 'latest', sources: ['singularity'], limit: 1};
+    assert.equal((await collectReddit(args, {operationId: 'repair', vfs}, client)).written, 1);
+    const mail = files.get(filename);
+    assert.match(mail, /^Subject: Existing title\n/);
+    assert.match(mail, /Date: 2026-12-03T04:00:00\.000Z/);
+    assert.match(mail, /## 摘要\n\nThe real excerpt\./);
+    assert.doesNotMatch(mail, /social crawler|Skip to main content|feed=home/);
+});
+
+test('rejects an HTTP-success crawler page as an unavailable post', async () => {
+    const files = new Map();
+    const vfs = {
+        async readFile(path) {if (files.has(path)) return files.get(path); throw Object.assign(new Error(), {code: 'ENOENT'});},
+        async writeFile(path, value) {files.set(path, value);},
+    };
+    const url = 'https://www.reddit.com/r/singularity/comments/abc/the_article/';
+    const client = {async connect() {}, async call() {return url + '\n\nYour user agent has been identified as a social crawler.';}};
+    await assert.rejects(collectReddit({mode: 'links', urls: [url], limit: 1}, {operationId: 'blocked', vfs}, client), {code:'REDDIT_POST_BLOCKED'});
+    assert.ok(!files.has('reddit/abc.email'));
+});
+
+test('marks a valid title-only Reddit page without inventing an excerpt', () => {
+    const post = redditContent({title:'Reddit - The heart of the internet',
+        text:'# Image post\n\n[AI](/r/singularity/?f=flair_name%3A%22AI%22)\n\n- [Home](/?feed=home)'});
+    assert.equal(post.title, 'Image post');
+    assert.match(post.text, /未提供可提取的文字正文/);
+    assert.doesNotMatch(post.text, /摘要|feed=home/);
+});
+
+test('continues a web search after an article redirects out of scope', async () => {
+    const files = new Map();
+    const vfs = {
+        async readFile(path) {if (files.has(path)) return files.get(path); throw Object.assign(new Error(), {code: 'ENOENT'});},
+        async writeFile(path, value) {files.set(path, value);},
+    };
+    const client = {async connect() {}, async call(tool, {url}) {
+        if (tool === 'search') return 'https://medium.com/redirect\nhttps://medium.com/article';
+        const target = url.endsWith('/redirect') ? 'https://example.org/article' : url;
+        return '# An article\n' + target + '\n\nBody';
+    }};
+    const args = {site: 'medium.com', mode: 'search', query: 'example', limit: 1};
+    const result = await collectWeb(args, {operationId: 'search', vfs}, client);
+    assert.equal(result.written, 1);
+    assert.equal(result.unavailable, 1);
+    assert.equal([...files.keys()].filter(path => path.endsWith('.email')).length, 1);
+});

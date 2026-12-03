@@ -21,7 +21,7 @@ import type { MediaProbeExamples } from '@nestos/kernel-adapters/contracts';
 interface Options {
     backend: import('@nestos/app-contracts/services').ApplicationBackend;
     ocr?: import('../configuration/ocr-controls').OcrConfigurationControls;
-    services: Pick<ApplicationServices, 'vfs' | 'agentService' | 'commandBus' | 'kernel' | 'flowEngine' | 'configuration' | 'projects'>;
+    services: Pick<ApplicationServices, 'vfs' | 'agentService' | 'commandBus' | 'kernel' | 'flowEngine' | 'configuration' | 'projects' | 'digitalTwin'>;
     ui: Pick<AppUI, 'llmUiEditors' | 'createFlowContextMenu'>;
     sidebar: HTMLElement; editor: HTMLElement;
     factories: Record<'agents' | 'skills' | 'flows', EditorFactory>;
@@ -41,6 +41,7 @@ export async function createToolboxModule(options: Options): Promise<WorkspaceMo
         let workbench: ToolboxWorkbench;
         const factories = configurationFactories(options, inventory, resources, id => workbench.openCellsNode(id));
         workbench = new ToolboxWorkbench({ ...options, inventory, resources, files, initial: view.initial, factories, configuration: options.services.configuration, projects: options.services.projects,
+            scheduledTasksAvailable: !!options.services.digitalTwin,
             flowMenu: options.ui.createFlowContextMenu<VFSNodeUI>({ commands: commandBus,
                 navigate: id => options.navigate({ target: 'chat', resourceId: id }) }) });
         return createWorkspaceModule(workbench, async () => { try { await workbench.destroy(); } finally { await view.dispose(); } });

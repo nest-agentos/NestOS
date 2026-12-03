@@ -6402,6 +6402,7 @@ export const en: LocaleStrings = {
     'toolbox.itemMenu': 'More actions',
     'toolbox.cells': 'Cells',
     'toolbox.title': 'Toolbox',
+    'toolbox.scheduledTasks': 'Scheduled tasks',
     'toolbox.all': 'All',
     'toolbox.agents': 'Agents',
     'toolbox.skills': 'Skills',

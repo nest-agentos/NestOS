@@ -6415,6 +6415,7 @@ export const zhCN = {
     'toolbox.itemMenu': '更多操作',
     'toolbox.cells': 'Cells',
     'toolbox.title': '工具箱',
+    'toolbox.scheduledTasks': '定时任务',
     'toolbox.all': '全部',
     'toolbox.agents': '智能体',
     'toolbox.skills': '技能',

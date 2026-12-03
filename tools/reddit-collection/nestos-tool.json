@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "id": "reddit-collection",
+  "version": "0.1.5",
+  "name": "网页和 Reddit 采集",
+  "description": "通过 Sharp Search 将公开网页和 Reddit 帖子去重保存到邮箱。",
+  "module": "extension.mjs",
+  "files": ["extension.mjs", "archive.mjs", "reddit-content.mjs", "web-archive.mjs", "sharp-search.mjs"],
+  "tools": [{"id": "reddit.collect", "version": "1"}, {"id": "web.collect", "version": "1"}]
+}
