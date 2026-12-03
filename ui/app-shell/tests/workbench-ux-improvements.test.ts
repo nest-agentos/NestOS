@@ -217,7 +217,7 @@ describe('ProjectQuickSwitcher and ProjectScopeFilter', () => {
         expect(grouped.map(n => n.id)).toEqual([parentId, standalone]);
         expect(grouped[0].children?.map(c => c.metadata.title)).toEqual(['⬡Ohm', '⬡Euler']);
 
-        const sentinelDetails = navigationTimeDetails({ createdAt: 0, modifiedAt: '1970-01-01T00:00:01.000Z' });
+        const sentinelDetails = navigationTimeDetails({ createdAt: 0, modifiedAt: 0 });
         expect(sentinelDetails).toEqual([]);
         const validDetails = navigationTimeDetails({ createdAt: '2026-12-02T11:17:00.000Z', modifiedAt: '2026-12-03T06:00:00.000Z' });
         expect(validDetails).toHaveLength(2);

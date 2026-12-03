@@ -165,8 +165,13 @@ it('builds multi-agent room settings from presets, supports forking same connect
     document.body.append(form);
     try {
         const presetButtons = Array.from(form.querySelectorAll<HTMLButtonElement>('.room__preset'));
-        expect(presetButtons.length).toBeGreaterThanOrEqual(4);
-        presetButtons[0].click();
+        expect(presetButtons.length).toBeGreaterThanOrEqual(17);
+        expect(form.querySelectorAll('.room__preset-group')).toHaveLength(6);
+        form.querySelector<HTMLButtonElement>('.room__preset[data-template="cyber-incident"]')!.click();
+        expect(form.querySelectorAll('.room__member')).toHaveLength(4);
+        form.querySelector<HTMLButtonElement>('.room__preset[data-template="article-breakdown"]')!.click();
+        expect(form.querySelectorAll('.room__member')).toHaveLength(4);
+        form.querySelector<HTMLButtonElement>('.room__preset[data-template="review"]')!.click();
         expect(form.querySelectorAll('.room__member')).toHaveLength(3);
         const secondMemberSelects = form.querySelectorAll('.room__member')[1].querySelectorAll('select');
         // [role, verbosity, target, model, reasoningEffort]

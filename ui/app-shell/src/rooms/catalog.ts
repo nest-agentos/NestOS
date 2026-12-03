@@ -59,15 +59,24 @@ export function upgradeRoomRoles(value: unknown, defaults: readonly RoomRoleProf
     });
 }
 
-function template(id: 'review' | 'debate' | 'panel' | 'public-issue' | 'blank', speakingMode: RoomTemplate['settings']['speakingMode'],
+type PresetId = 'news-event' | 'cyber-incident' | 'life-decision' | 'public-issue'
+    | 'article-breakdown' | 'event-commentary' | 'style-imitation' | 'literary-creation'
+    | 'review' | 'code-security' | 'incident-postmortem'
+    | 'product-review' | 'deep-research' | 'brainstorm'
+    | 'debate' | 'panel' | 'blank';
+type PresetGroup = 'life' | 'writing' | 'eng' | 'product' | 'reasoning' | 'custom';
+
+function template(id: PresetId, group: PresetGroup, speakingMode: RoomTemplate['settings']['speakingMode'],
     maxTurns: number, tokenBudget: number, roles: readonly RoomRoleDefinition[]): RoomTemplate {
-    return {id, name: t(`room.preset.${id}`), description: t(`room.preset.${id}.desc`), roles, settings: {
+    return {id, group: t(`room.presetGroup.${group}`), name: t(`room.preset.${id}`), description: t(`room.preset.${id}.desc`), roles, settings: {
         rules: id === 'blank' ? '' : t(`room.preset.${id}.rules`), maxTurns, tokenBudget, speakingMode,
         conclusionPolicy: id === 'blank' ? 'any' : 'moderator-only',
     }};
 }
 
-type Perspective = 'pro' | 'con' | 'process' | 'impact' | 'evidence' | 'policy' | 'distribution';
+type Perspective = 'pro' | 'con' | 'process' | 'impact' | 'evidence' | 'policy' | 'distribution'
+    | 'factcheck' | 'motive' | 'trend' | 'threat' | 'mitigation' | 'cost' | 'pitfall' | 'wellbeing'
+    | 'structure' | 'rhetoric' | 'reader' | 'angle' | 'voice' | 'stylecheck' | 'plot' | 'character';
 function perspective(alias: Perspective, avatar: Avatar, tier: Tier = alias === 'impact' ? 'standard' : 'optimal'): RoomRoleDefinition {
     return {alias, displayName: t(`room.perspective.name.${alias}`), avatar, tier,
         maxOutputTokens: ROOM_MAX_OUTPUT_TOKENS,
@@ -79,13 +88,48 @@ export function roomTemplates(profiles: readonly RoomRoleProfile[]): RoomTemplat
     const moderator = role('lead');
     const synthesis = {...moderator, instructions: t('room.perspective.synthesis')};
     return [
-        template('review', 'moderator', 8, 48_000, [moderator, role('architect'), role('critic')]),
-        template('debate', 'moderator', 8, 32_000, [moderator, perspective('pro', 'spark'), perspective('con', 'critic')]),
-        template('panel', 'parallel', 4, 48_000, [perspective('process', 'lab'), perspective('impact', 'coach'), synthesis]),
-        template('public-issue', 'parallel', 4, 200_000, [
+        // Current events & life
+        template('news-event', 'life', 'parallel', 4, 64_000, [
+            perspective('factcheck', 'researcher', 'standard'), perspective('motive', 'strategist', 'standard'),
+            perspective('trend', 'analyst', 'standard'), {...synthesis, tier: 'standard'},
+        ]),
+        template('cyber-incident', 'life', 'moderator', 8, 64_000, [
+            moderator, perspective('threat', 'shield'), perspective('mitigation', 'architect', 'standard'), role('legal'),
+        ]),
+        template('life-decision', 'life', 'moderator', 8, 48_000, [
+            moderator, perspective('cost', 'finance', 'standard'), perspective('pitfall', 'critic'),
+            perspective('wellbeing', 'coach', 'standard'),
+        ]),
+        template('public-issue', 'life', 'parallel', 4, 200_000, [
             perspective('evidence', 'researcher', 'standard'), perspective('policy', 'strategist', 'standard'),
             perspective('distribution', 'analyst', 'standard'), {...synthesis, tier: 'standard'},
         ]),
-        template('blank', 'handoff', 8, 32_000, []),
+        // Writing & literature
+        template('article-breakdown', 'writing', 'parallel', 4, 64_000, [
+            perspective('structure', 'researcher', 'standard'), perspective('rhetoric', 'editor', 'standard'),
+            perspective('reader', 'coach', 'standard'), {...synthesis, tier: 'standard'},
+        ]),
+        template('event-commentary', 'writing', 'moderator', 6, 48_000, [
+            moderator, perspective('angle', 'researcher', 'standard'), perspective('voice', 'marketing', 'standard'), role('editor'),
+        ]),
+        template('style-imitation', 'writing', 'moderator', 8, 64_000, [
+            moderator, perspective('rhetoric', 'editor', 'standard'), role('creative'), perspective('stylecheck', 'critic'),
+        ]),
+        template('literary-creation', 'writing', 'moderator', 8, 64_000, [
+            moderator, perspective('plot', 'spark', 'standard'), perspective('character', 'coach', 'standard'), role('editor'),
+        ]),
+        // Engineering & tech
+        template('review', 'eng', 'moderator', 8, 48_000, [moderator, role('architect'), role('critic')]),
+        template('code-security', 'eng', 'moderator', 8, 64_000, [moderator, role('engineer'), role('security'), role('qa')]),
+        template('incident-postmortem', 'eng', 'moderator', 8, 64_000, [moderator, role('architect'), role('engineer'), role('qa')]),
+        // Product & content
+        template('product-review', 'product', 'moderator', 8, 64_000, [moderator, role('product'), role('designer'), role('engineer'), role('user_research')]),
+        template('deep-research', 'product', 'moderator', 8, 64_000, [moderator, role('researcher'), role('analyst'), role('editor')]),
+        template('brainstorm', 'product', 'moderator', 8, 48_000, [moderator, role('creative'), role('product'), role('critic')]),
+        // Debate & review
+        template('debate', 'reasoning', 'moderator', 8, 32_000, [moderator, perspective('pro', 'spark'), perspective('con', 'critic')]),
+        template('panel', 'reasoning', 'parallel', 4, 48_000, [perspective('process', 'lab'), perspective('impact', 'coach'), synthesis]),
+        // Custom
+        template('blank', 'custom', 'handoff', 8, 32_000, []),
     ];
 }
