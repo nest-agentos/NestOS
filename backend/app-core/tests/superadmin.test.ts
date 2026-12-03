@@ -604,6 +604,29 @@ it('runs the Kanban report as a read-only tool in a bound view-only superadmin s
     await expect(run(sessionId)).rejects.toMatchObject({code: 'EACCES'});
 });
 
+it('recovers a cross-board follow-up and sends the resolved ID for a named decision query', async () => {
+    const headers = [{id: 'development', title: '开发'}, {id: 'same-1', title: '同名'}, {id: 'same-2', title: '同名'}];
+    const snapshot = vi.fn(async () => ({page: {items: [], total: 0}}));
+    const {service, tools} = await setupFixture({kanban: {boardHeaders: async () => headers, decisionSnapshot: snapshot,
+        records: async () => ({items: [], total: 0, revision: 1}), query: async () => ({items: [], total: 0, revision: 1})} as unknown as KanbanClient});
+    const {sessionId} = await service.createSessionDraft();
+    const context = {sessionId, abortSignal: AbortSignal.timeout(5000)} as never;
+    const list = tools.find(tool => tool.meta.id === 'superadmin_list_resources')!;
+    const report = tools.find(tool => tool.meta.id === 'superadmin_kanban_activity')!;
+    const recovery = JSON.parse(await list.invoke({kind: 'kanban-decision', status: 'pending'}, context));
+    expect(recovery).toMatchObject({status: 'needs_board_selection', code: 'KANBAN_BOARD_REQUIRED', verificationQuery: {input: {focus: 'verification'}}});
+    expect(snapshot).not.toHaveBeenCalled();
+    const ambiguous = JSON.parse(await list.invoke({kind: 'kanban-decision', boardName: '同名'}, context));
+    expect(ambiguous).toMatchObject({code: 'KANBAN_BOARD_AMBIGUOUS', boards: headers.slice(1)});
+    expect(snapshot).not.toHaveBeenCalled();
+    expect(JSON.parse(await list.invoke({kind: 'kanban-decision', boardName: '开发', status: 'pending'}, context))).toMatchObject({code: 'KANBAN_DECISION_STATE_INVALID'});
+    expect(JSON.parse(await list.invoke({kind: 'kanban-decision', boardName: '开发', status: 'waiting-verification'}, context))).toMatchObject({items: []});
+    expect(snapshot).toHaveBeenCalledExactlyOnceWith('development', expect.objectContaining({states: ['waiting-verification']}));
+    const focused = JSON.parse(await report.invoke({focus: 'verification'}, context));
+    expect(focused).toMatchObject({boardCount: 3, verification: {decisionCount: 0, taskCount: 0, items: []}});
+    expect(focused).not.toHaveProperty('decisionHighlights');
+});
+
 it('filters scoped confirmation history before limiting it and preserves confirmed notification evidence', async () => {
     const {service, events} = await setupFixture();
     await events.journal.append('notice-1', {type: 'test.completed', notification: 'info'});

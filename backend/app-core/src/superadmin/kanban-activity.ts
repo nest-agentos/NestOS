@@ -3,6 +3,7 @@ import {FSError} from '@nestos/vfs-core';
 import {mapConcurrent} from '../utils/map-concurrent';
 import {auditErrorCode} from './audit';
 import {kanbanRef, kanbanUrl} from './kanban-resources';
+import {selectKanbanBoards, type KanbanBoardSelector} from './kanban-scope';
 
 const DAY_MS = 86_400_000;
 const BOARD_LIMIT = 32;
@@ -10,8 +11,9 @@ const PAGE_LIMIT = 5;
 const PAGE_SIZE = 100;
 const DECISION_HIGHLIGHTS = 24;
 const TASK_HIGHLIGHTS = 12;
+const VERIFICATION_HIGHLIGHTS = 12;
 
-export interface KanbanActivityQuery {days?: number; endUtc?: string; boardId?: string}
+export interface KanbanActivityQuery extends KanbanBoardSelector {days?: number; endUtc?: string}
 
 type Window = {start: number; end: number};
 type Page<T> = {items: T[]; total: number; revision: number; nextCursor?: string};
@@ -136,12 +138,36 @@ function compareHighlights(a: {activityAt: number; url: string}, b: {activityAt:
     return b.activityAt - a.activityAt || a.url.localeCompare(b.url);
 }
 
+type BoardReport = Awaited<ReturnType<typeof readBoard>>;
+
+function unfinishedChecks(row: KanbanRecordSummary) {
+    return (row.progress?.verification ?? []).filter(check => !['passed', 'waived', 'superseded'].includes(check.state));
+}
+
+function openVerification(reports: BoardReport[], window: Window, scope: string) {
+    const decisions = reports.flatMap(({board, decisions}) => decisions.flatMap(row => {
+        const state = decisionStatus(row), checks = unfinishedChecks(row);
+        if (row.archivedAt !== undefined || !checks.length && state !== 'checking' && state !== 'waiting-verification') return [];
+        return [{board: board.title.slice(0, 100), title: row.title.slice(0, 120), state,
+            ref: kanbanRef('kanban-decision', board.id, row, scope), url: kanbanUrl(board.id, row.id, 'decision'),
+            reason: reasonCode(row.progress?.reason ?? row.attentionCode), activityAt: lastInWindow(decisionTiming(row), window),
+            checks: checks.slice(0, 6).map(({projectId, state, code}) => ({projectId, state, code: reasonCode(code)})), checkCount: checks.length}];
+    }));
+    const tasks = reports.flatMap(({board, tasks}) => tasks.flatMap(row => {
+        const state = taskPhase(row);
+        if (row.archivedAt !== undefined || state !== 'waiting-verification' && state !== 'review') return [];
+        return [{board: board.title.slice(0, 100), title: row.title.slice(0, 120), state,
+            ref: kanbanRef('kanban-task', board.id, row, scope), url: kanbanUrl(board.id, row.id, 'task'),
+            reason: reasonCode(row.task?.reason), activityAt: lastInWindow(taskTiming(row), window)}];
+    }));
+    const items = [...decisions, ...tasks].sort(compareHighlights).slice(0, VERIFICATION_HIGHLIGHTS);
+    return {decisionCount: decisions.length, taskCount: tasks.length, items, omitted: decisions.length + tasks.length - items.length};
+}
+
 export async function readKanbanActivity(client: KanbanActivitySource, query: KanbanActivityQuery, scope: string, signal: AbortSignal, now = Date.now()) {
     const window = timeWindow(query, now);
     signal.throwIfAborted();
-    const boards = (await (client.boardHeaders?.() ?? client.catalog())).filter(board => !board.deletedAt);
-    const selected = query.boardId ? boards.filter(board => board.id === query.boardId) : boards;
-    if (query.boardId && !selected.length) throw new FSError('ENOENT', 'Kanban board not found or unavailable');
+    const selected = await selectKanbanBoards(client, query);
     const reports = await mapConcurrent(selected.slice(0, BOARD_LIMIT), 3, board => readBoard(client, board, window, signal));
     signal.throwIfAborted();
     const decisions = reports.flatMap(report => report.decisions), tasks = reports.flatMap(report => report.tasks);
@@ -149,6 +175,7 @@ export async function readKanbanActivity(client: KanbanActivitySource, query: Ka
         timeWindow: {fromUtc: new Date(window.start).toISOString(), toUtcExclusive: new Date(window.end).toISOString()},
         complete: selected.length === reports.length && reports.every(({coverage}) => !coverage.decisions.code && !coverage.tasks.code),
         boardCount: selected.length, scannedBoardCount: reports.length,
+        verification: openVerification(reports, window, scope),
         totals: {decisions: decisionCounts(decisions, window), tasks: taskCounts(tasks, window)},
         boards: reports.map(({board, decisions, tasks, coverage}) => ({id: board.id, title: board.title.slice(0, 160),
             url: kanbanUrl(board.id), decisions: decisionCounts(decisions, window), tasks: taskCounts(tasks, window), coverage})),

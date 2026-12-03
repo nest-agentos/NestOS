@@ -110,6 +110,8 @@ export interface SuperadminResourceQuery {
     projectId?: string;
     boardId?: string;
     parentTaskId?: string;
+    /** Exact title of one authorized board, as an alternative to boardId for Kanban reads. */
+    boardName?: string;
     profile?: string;
     status?: string;
     fromUtc?: string;

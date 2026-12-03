@@ -32,7 +32,9 @@ describe('Kanban activity report', () => {
             catalog: vi.fn(async () => [board('a')]),
             records: vi.fn(async () => page([
                 decision('finished', {state: 'completed', lastActivityAt: past, finishedAt: recent}),
-                decision('verify', {state: 'waiting-verification', lastActivityAt: recent, finishedAt: recent, reason: 'BATCH_VERIFICATION_PENDING'}),
+                decision('verify', {state: 'waiting-verification', lastActivityAt: recent, finishedAt: recent, reason: 'BATCH_VERIFICATION_PENDING',
+                    verification: [{boardId: 'a', projectId: 'p1', state: 'retry', code: 'PROJECT_VERIFICATION_INPUT_INVALID'},
+                        {boardId: 'a', projectId: 'p2', state: 'passed'}]}),
                 decision('old', {state: 'completed', lastActivityAt: past, finishedAt: past}),
             ])),
             query: vi.fn(async () => page([
@@ -50,8 +52,19 @@ describe('Kanban activity report', () => {
             expect.objectContaining({title: 'verify', reason: 'BATCH_VERIFICATION_PENDING', url: '#/kanban/%2Fboard%2Fa%2F%40record%2Fverify',
                 ref: {kind: 'kanban-decision', id: 'verify', parentId: 'a', scope, revision: '1'}}),
         ]));
+        expect(report.verification).toMatchObject({decisionCount: 1, taskCount: 0, omitted: 0,
+            items: [{title: 'verify', checkCount: 1, checks: [{projectId: 'p1', state: 'retry', code: 'PROJECT_VERIFICATION_INPUT_INVALID'}]}]});
         expect(source.records).toHaveBeenCalledWith('a', expect.objectContaining({kind: 'decision', includeArchived: true}));
         expect(source.query).toHaveBeenCalledWith('a', expect.objectContaining({view: 'all'}));
+    });
+
+    it('reads only the exact named board and preserves cross-board reports when none is specified', async () => {
+        const source = {catalog: vi.fn(async () => [board('other'), {...board('dev'), title: '开发'}]),
+            records: vi.fn(async () => page([])), query: vi.fn(async () => page([]))};
+        const selected = await readKanbanActivity(source, {boardName: '开发'}, scope, signal(), end);
+        expect(selected.boards.map(row => row.id)).toEqual(['dev']);
+        expect(source.records).toHaveBeenCalledExactlyOnceWith('dev', expect.any(Object));
+        expect((await readKanbanActivity(source, {}, scope, signal(), end)).boards.map(row => row.id)).toEqual(['other', 'dev']);
     });
 
     it('reports partial coverage when a source fails or exhausts its page budget', async () => {

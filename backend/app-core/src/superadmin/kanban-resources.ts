@@ -6,6 +6,7 @@ import type {
     SuperadminResourcePage, SuperadminResourceQuery, SuperadminResourceSummary,
 } from '@nestos/app-contracts/superadmin';
 import {PRIMARY_PROJECT_REFERENCE, REMOTE_PROJECT_REFERENCE} from '../kanban/resource-catalog';
+import {kanbanQueryError, selectKanbanBoards} from './kanban-scope';
 
 export function kanbanUrl(boardId: string, id?: string, kind?: 'decision' | 'task'): string {
     const leaf = !id ? '/@decision' : (kind === 'decision' ? '/@record/' : '/') + encodeURIComponent(id);
@@ -14,18 +15,19 @@ export function kanbanUrl(boardId: string, id?: string, kind?: 'decision' | 'tas
 
 export async function listKanbanResources(client: KanbanClient, scope: string, canOperate: boolean,
     query: SuperadminResourceQuery, revision: number, limit: number): Promise<SuperadminResourcePage> {
-    const boardId = query.boardId;
-    if (!boardId) throw new FSError('EINVAL', 'Select a Kanban board and supply boardId');
+    const boardId = query.boardName?.trim() ? (await selectKanbanBoards(client, query))[0].id : query.boardId?.trim();
+    if (!boardId) throw kanbanQueryError('KANBAN_BOARD_REQUIRED', 'Provide a board ID or an exact board title for the item list');
     if (query.kind === 'kanban-decision') {
         const state = decisionFilterStates.find(value => value === query.status);
-        if (query.status && (!state || !client.decisionSnapshot)) throw new FSError('EINVAL', 'Unsupported Kanban decision state filter');
+        if (query.status && !state) throw kanbanQueryError('KANBAN_DECISION_STATE_INVALID', 'Unsupported Kanban decision state filter');
+        if (state && !client.decisionSnapshot) throw new FSError('ECAPABILITY', 'This board does not support decision state filters');
         const result = await client.decisionSnapshot?.(boardId, {sections: ['page'], search: query.query, limit, cursor: query.cursor,
             ...(state ? {states: [state]} : {})});
         const page = result?.page ?? await client.records(boardId, {kind: 'decision', search: query.query, limit, cursor: query.cursor});
         return kanbanPage(page, revision, row => decisionSummary(row, boardId, scope, canOperate, Boolean(client.runRecord)));
     }
     const phase = taskPhases.find(value => value === query.status);
-    if (query.status && !phase) throw new FSError('EINVAL', 'Unsupported Kanban task phase filter');
+    if (query.status && !phase) throw kanbanQueryError('KANBAN_TASK_PHASE_INVALID', 'Unsupported Kanban task phase filter');
     const page = await client.query(boardId, {view: 'all', excludeArchived: true, search: query.query, limit, cursor: query.cursor, phase,
         parentId: query.parentTaskId});
     return kanbanPage(page, revision, row => taskSummary(row, boardId, scope, canOperate));

@@ -14,6 +14,7 @@ import type {
 import type { SuperadminService } from './service';
 import {auditErrorCode} from './audit';
 import {DEFAULT_SESSION_HISTORY_LIMIT, SESSION_HISTORY_LIMIT} from './session-history';
+import {recoverKanbanQuery} from './kanban-scope';
 
 const log = createModuleLogger('superadmin-tools');
 
@@ -84,7 +85,7 @@ export function createSuperadminTools(getService: () => SuperadminService | unde
     return [
         toolDef(
             'superadmin_list_resources',
-            'List authorized resources. Use kind=host for health or version. With kind=session use createdWithinHours for creation or activeWithinHours for activity (24 for the last day). Omit projectId for all visible projects. Use returned ref, url, timeWindow and coverage. For Kanban pass boardId; filter notifications with status=unread.',
+            'List authorized resources. Use kind=host for health. For sessions use createdWithinHours or activeWithinHours. For Kanban decisions and tasks supply the exact boardId or boardName and a known state. Use the activity report for cross-board verification. Filter notifications with status=unread.',
             {
                 type: 'object',
                 additionalProperties: false,
@@ -93,7 +94,8 @@ export function createSuperadminTools(getService: () => SuperadminService | unde
                     activeWithinHours: {type: 'integer', minimum: 1, maximum: 168, description: 'Rolling hours on the host clock, for kind=session only. Do not combine with fromUtc or toUtc.'},
                     createdWithinHours: {type: 'integer', minimum: 1, maximum: 168, description: 'Creation time for kind=session only. Use one time selector.'},
                     projectId: { type: 'string' },
-                    boardId: {type: 'string'},
+                    boardId: {type: 'string', description: 'Exact Kanban board ID from a previous result'},
+                    boardName: {type: 'string', description: 'Exact title of one board, instead of boardId'},
                     parentTaskId: {type: 'string'},
                     profile: { type: 'string' },
                     status: { type: 'string' },
@@ -107,10 +109,11 @@ export function createSuperadminTools(getService: () => SuperadminService | unde
             },
             async (args, svc, sessionId) => listResourcesForModel(svc, parseResourceQuery(args), sessionId),
             getService,
+            (error, code) => recoverKanbanQuery(error, code) ?? recoverMissingResource(error, code),
         ),
         toolDef(
             'superadmin_kanban_activity',
-            'Summarize Kanban work over a rolling window (default 7 days). Includes archived records, current states, timed closures and links. Check the reported coverage and keep task completion distinct from decision verification.',
+            'Summarize Kanban work over a rolling window (default 7 days). Omit board selection for cross-board reports. Use focus=verification for unfinished checks and reasons. Reuse the report’s exact refs and links for follow-ups.',
             {
                 type: 'object',
                 additionalProperties: false,
@@ -118,14 +121,13 @@ export function createSuperadminTools(getService: () => SuperadminService | unde
                     days: {type: 'integer', minimum: 1, maximum: 31},
                     endUtc: {type: 'string', description: 'Optional exclusive window end as an ISO UTC timestamp'},
                     boardId: {type: 'string', description: 'Omit for all authorized boards'},
+                    boardName: {type: 'string', description: 'Exact title of one board, instead of boardId'},
+                    focus: {type: 'string', enum: ['verification'], description: 'Return only unfinished verification and its coverage'},
                 },
             },
-            async (args, svc, _sessionId, signal) => svc.kanbanActivity({
-                days: optionalInt(args.days, 'days', 1, 31),
-                endUtc: optionalString(args.endUtc, 'endUtc', 30),
-                boardId: optionalString(args.boardId, 'boardId', 160),
-            }, signal),
+            readKanbanActivityForModel,
             getService,
+            recoverKanbanQuery,
         ),
         toolDef(
             'superadmin_inspect_resource',
@@ -138,7 +140,7 @@ export function createSuperadminTools(getService: () => SuperadminService | unde
             },
             async (args, svc) => svc.inspectResource(parseRef(args.ref)),
             getService,
-            true,
+            recoverMissingResource,
         ),
         toolDef(
             'superadmin_read_session_history',
@@ -149,7 +151,7 @@ export function createSuperadminTools(getService: () => SuperadminService | unde
             async (args, svc, requester, signal) => svc.readSessionHistory(requireString(args.sessionId, 'sessionId', 200),
                 optionalInt(args.limit, 'limit', 1, SESSION_HISTORY_LIMIT) ?? DEFAULT_SESSION_HISTORY_LIMIT, signal, requester),
             getService,
-            true,
+            recoverMissingResource,
         ),
         toolDef(
             'superadmin_read_project_file',
@@ -302,7 +304,7 @@ function toolDef(
     parameters: Record<string, unknown>,
     run: (args: Record<string, unknown>, service: SuperadminService, sessionId: string, signal: AbortSignal) => Promise<unknown>,
     getService: () => SuperadminService | undefined,
-    recoverMissingResource = false,
+    recoverError?: (error: unknown, code: string) => unknown,
 ): EffectTool {
     return {
         meta: { id, name: id, description, sideEffect: 'none', timeoutMs: 30_000, type: 'builtin', enabled: true },
@@ -355,14 +357,30 @@ function toolDef(
                     code,
                     durationMs: Date.now() - started,
                 });
-                const fsCode = (error as {code?: string})?.code;
-                if (recoverMissingResource && (fsCode === 'ENOENT' || fsCode === 'EACCES' || fsCode === 'ECAPABILITY')) {
-                    return JSON.stringify({status: 'unavailable', code});
-                }
+                const recovery = recoverError?.(error, code);
+                if (recovery !== undefined) return JSON.stringify(recovery);
                 throw error;
             }
         },
     };
+}
+
+function recoverMissingResource(error: unknown, code: string) {
+    const fsCode = (error as {code?: string})?.code;
+    if (fsCode && ['ENOENT', 'EACCES', 'ECAPABILITY'].includes(fsCode)) return {status: 'unavailable', code};
+}
+
+async function readKanbanActivityForModel(args: Record<string, unknown>, service: SuperadminService, _sessionId: string, signal: AbortSignal) {
+    const focus = optionalEnum(args.focus, new Set(['verification']), 'focus');
+    const report = await service.kanbanActivity({days: optionalInt(args.days, 'days', 1, 31),
+        endUtc: optionalString(args.endUtc, 'endUtc', 30), boardId: optionalString(args.boardId, 'boardId', 160),
+        boardName: optionalString(args.boardName, 'boardName', 160)}, signal);
+    if (!focus) return report;
+    const {timeWindow, complete, boardCount, scannedBoardCount, verification} = report;
+    const partialBoards = report.boards.filter(({coverage}) => coverage.decisions.code || coverage.tasks.code)
+        .map(({id, title, coverage}) => ({id, title, coverage}));
+    return {timeWindow, complete, boardCount, scannedBoardCount, verification, ...(partialBoards.length ? {partialBoards} : {}),
+        basis: 'Current unfinished checks and reviews on non-archived work active during the reported window.'};
 }
 
 function parseRef(raw: unknown): ResourceRef {
@@ -397,6 +415,7 @@ function parseResourceQuery(args: Record<string, unknown>): SuperadminResourceQu
         createdWithinHours: optionalInt(args.createdWithinHours, 'createdWithinHours', 1, 168),
         projectId: optionalString(args.projectId, 'projectId', 160),
         boardId: optionalString(args.boardId, 'boardId', 200),
+        boardName: optionalString(args.boardName, 'boardName', 160),
         parentTaskId: optionalString(args.parentTaskId, 'parentTaskId', 200),
         profile: optionalString(args.profile, 'profile', 160),
         status: optionalString(args.status, 'status', 80),

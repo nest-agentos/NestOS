@@ -100,7 +100,9 @@ export class SuperadminCatalogService {
         if (query.activeWithinHours !== undefined || query.createdWithinHours !== undefined)
             return this.listSessionActivity(query, authRevision, limit, requestingSessionId);
         if (query.kind === 'kanban-decision' || query.kind === 'kanban-task') {
-            return listKanbanResources(this.kanban(), this.userScope(), this.deps.authorizer.capabilities().canOperate, query, authRevision, limit);
+            const page = await listKanbanResources(this.kanban(), this.userScope(), this.deps.authorizer.capabilities().canOperate, query, authRevision, limit);
+            if (authRevision !== this.deps.hostPort.authorizationRevision()) throw new FSError('ECONFLICT', 'Permission changed during Kanban lookup');
+            return page;
         }
         const queryHash = queryDigest(query);
         const offset = query.cursor ? decodeCursor(query.cursor, queryHash, authRevision).offset : 0;
