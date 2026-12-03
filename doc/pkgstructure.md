@@ -6,7 +6,7 @@ pnpm monorepo：前端包位于 `ui/`，后端包位于 `backend/`，共享应�
 | 目录 | 模块 |
 |---|---|
 | `ui/` | app-shell、app-settings、llm-ui-adapter、mdx-adapter、ui-common-adapter |
-| `backend/` | app-core、kanban-development、git-delivery、llm-context、llm-session、llm-flow、llm-tasks、kernel-adapters、tools、sanbox、sync-adapters |
+| `backend/` | app-core、superadmin、kanban-development、git-delivery、llm-context、llm-session、llm-flow、llm-tasks、kernel-adapters、tools、sanbox、sync-adapters |
 | `shared/` | app-contracts、common、app-transport |
 | `libraries/` | driver-llm、cells-driver、vfs-core、vfs-sync、vfsdriver-indexeddb、vfsdriver-local、vfs-ui、mdxeditor、llm-ui、image-parser、durable-kernel、device-tty、kanban、kanban-ui、dream-ui、mail、ui-common、terminal-ui 等 |
 | `apps/` | web-app、tauri-app、cli、http-app、demo、node-host（共享 Node 宿主适配包） |
@@ -60,6 +60,7 @@ llm-session ──▶ llm-flow ──▶ llm-tasks ──▶ durable-kernel ─�
 | `@nestos/app-transport` | 平台中立的 HTTP/SSE 与能力 RPC，应用描述/selector 注入机制，不加载 Node 或 UI。 |
 | `@nestos/kanban-development` | 软件开发操作插件：构建、部署、验收、合并分析、合并及清理；向 Kanban 注册插件，接收已授权的 Session/Git/部署端口，不依赖 app-core 或 Kernel。 |
 | `@nestos/git-delivery` | Git 交付领域：工作树、源与批次快照、提交来源、合并与 gitlink 核验、归档及清理回执；仅消费进程/日志/VFS 端口，不依赖 app-core 或执行运行时。 |
+| `@nestos/superadmin` | 总管内部插件契约与注册、活动时间窗口、基于授权 VFS 的笔记活动投影；由应用宿主接入资源与权限。 |
 | `@nestos/dream` | 位于 `libraries/dream` 的独立库。主入口提供零运行时依赖的有界扫描、授权复验和证据校验；`/vfs` 依赖 vfs-core 的 SeqFile 事务，原子保存证据、游标和回执。项目来源、配置、调度和看板接入由 app-core 装配，项目工作台提供「梦境」入口。 |
 | `@nestos/dream-ui` | 位于 `libraries/dream-ui` 的独立 DOM 界面，包含梦境配置、运行历史、发现与记忆处理。app-shell 注入服务、文案、导航和操作 ID。 |
 | `@nestos/usermanagement-ui` | 位于 `libraries/usermanagement-ui` 的独立 DOM 多用户管理界面，将账号与证书、模块与工具权限、模型权限与额度、个人模型连接、Cells 权限与认证日志整合为统一工作台；零内部包依赖，由 app-settings 注入服务、文案、日志与 ID 生成器。 |

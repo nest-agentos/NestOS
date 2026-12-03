@@ -9,7 +9,7 @@ import { WORKSPACE_GROUPS } from './workspace-packages.mjs';
 
 const application = new Set(['@nestos/app-core', '@nestos/app-shell', '@nestos/app-settings']);
 const coreDependencies = new Set(['app-contracts', 'common', 'llm-context', 'vfs-core', 'durable-kernel', 'kernel-adapters',
-    'llm-flow', 'llm-session', 'llm-tasks', 'tools', 'driver-llm', 'vfs-sync', 'cells-driver', 'kanban', 'kanban-development', 'mail', 'git-delivery', 'dream'].map(name => '@nestos/' + name));
+    'llm-flow', 'llm-session', 'llm-tasks', 'tools', 'driver-llm', 'vfs-sync', 'cells-driver', 'kanban', 'kanban-development', 'mail', 'git-delivery', 'dream', 'superadmin'].map(name => '@nestos/' + name));
 // Portable codecs are allowed explicitly; native I/O still requires host ports.
 coreDependencies.add('js-yaml');
 const browserGlobals = new Set(['window', 'document', 'localStorage', 'sessionStorage', 'navigator',
@@ -24,8 +24,9 @@ export function dependencyError(source, target) {
     if (source === '@nestos/usermanagement-ui') return 'usermanagement-ui must receive all host capabilities through its view ports';
     if (source === '@nestos/dream' && target.startsWith('@nestos/') && target !== '@nestos/vfs-core') return 'dream must receive host capabilities through its own ports';
     if (['@nestos/durable-kernel','@nestos/kernel-adapters','@nestos/llm-tasks','@nestos/llm-flow','@nestos/llm-session'].includes(source)
-        && ['@nestos/kanban','@nestos/kanban-ui','@nestos/git-delivery'].includes(target)) return 'execution mechanisms must not depend on Kanban or delivery policy';
+        && ['@nestos/kanban','@nestos/kanban-ui','@nestos/git-delivery','@nestos/superadmin'].includes(target)) return 'execution mechanisms must not depend on application domain policy';
     if (source === '@nestos/git-delivery' && !['@nestos/common','@nestos/vfs-core','@nestos/tools'].includes(target)) return 'git-delivery owns Git rules and receives execution through ports; it must not depend on application or execution runtimes';
+    if (source === '@nestos/superadmin' && target !== '@nestos/vfs-core') return 'superadmin only depends on VFS; application capabilities require host ports';
     if (source === '@nestos/device-tty' && target.startsWith('@nestos/')) return 'device-tty must use owned contracts and must not depend on application packages';
     if (source === '@nestos/image-parser' && target.startsWith('@nestos/') && target !== '@nestos/vfs-core') return 'image-parser only accepts optional VFS host adaptation';
     if (source === '@nestos/ui-common') return 'ui-common must remain dependency-free; host capabilities require generic ports';
@@ -83,6 +84,8 @@ export function importError(source, file, specifier, packages) {
         return 'image-parser VFS types and runtime stay in the optional vfs entry';
     if (source.name === '@nestos/llm-ui' && !specifier.startsWith('.') && !['@nestos/mdxeditor', '@nestos/ui-common', '@nestos/ui-common/navigation.css'].includes(specifier))
         return 'independent llm-ui may only import mdxeditor and ui-common';
+    if (source.name === '@nestos/superadmin' && !specifier.startsWith('.') && !/^@nestos\/vfs-core(?:\/|$)/.test(specifier))
+        return 'superadmin only imports VFS; application capabilities require host ports';
     if (source.name === '@nestos/mail' && specifier.startsWith('@nestos/ui-common') && !file.startsWith(resolve(source.dir, 'src/ui') + sep))
         return 'mail backend must not load UI';
     if (source.name === '@nestos/kanban-ui' && (specifier === '@nestos/kanban' || specifier.startsWith('@nestos/kanban/')) && specifier !== '@nestos/kanban/contracts')

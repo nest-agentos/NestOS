@@ -1,0 +1,48 @@
+import {SUPERADMIN_ACTIONS, type PendingConfirmationRecord, type ResourceRef, type SuperadminActionName,
+    type SuperadminBatchItemRecord} from '@nestos/app-contracts/superadmin';
+import type {LocalApplicationServices} from '@nestos/app-contracts/services';
+import {SuperadminPluginRegistry, type SuperadminActionHandler} from '@nestos/superadmin';
+import {FSError} from '@nestos/vfs-core';
+import type {UserEventService} from '../events/service';
+import {applyKanbanAction, kanbanActionTarget} from './kanban-resources';
+import {notificationResource} from './notification-resources';
+
+export type SuperadminManagedAction = SuperadminActionHandler<SuperadminActionName, ResourceRef, PendingConfirmationRecord, SuperadminBatchItemRecord>;
+interface Sources {actorId: string; kanban?: () => LocalApplicationServices['kanban']; events?: UserEventService}
+
+export function createSuperadminActionModules(sources: Sources) {
+    const scope = `user:${sources.actorId}`;
+    return new SuperadminPluginRegistry<never, SuperadminManagedAction>([
+        {id: 'kanban', actions: kanbanActions(sources.kanban, scope)},
+        {id: 'notifications', actions: notificationActions(sources.events, scope)},
+    ]);
+}
+
+function kanbanActions(open: Sources['kanban'], scope: string): SuperadminManagedAction[] {
+    const source = (target: ResourceRef) => {
+        const client = open?.();
+        if (!client) throw new FSError('ECAPABILITY', 'Kanban unavailable');
+        if (target.scope !== scope) throw new FSError('EACCES', 'Kanban belongs to another user scope');
+        return client;
+    };
+    return SUPERADMIN_ACTIONS.filter(id => id.startsWith('kanban.')).map(id => ({id,
+        inspect: target => kanbanActionTarget(source(target), target, id),
+        apply: (proposal, item) => applyKanbanAction(source(item.target), proposal, item),
+    }));
+}
+
+function notificationActions(events: Sources['events'], scope: string): SuperadminManagedAction[] {
+    return (['notification.mark_read', 'notification.mark_unread'] as const).map(id => ({id,
+        async inspect(target) {
+            const row = await notificationResource(events, scope, target);
+            return {revision: String(row.read), title: row.event.value.type};
+        },
+        async apply(_proposal, item) {
+            if (item.target.kind !== 'notification' || item.target.scope !== scope) throw new FSError('EACCES', 'Notification belongs to another user scope');
+            if (!events) throw new FSError('ECAPABILITY', 'Notification journal unavailable');
+            const read = id === 'notification.mark_read';
+            await events.setNotificationRead(item.target.id, read, item.expectedRevisions.controlRevision === 'true', item.operationId);
+            return {...item, status: 'succeeded', resultRef: {...item.target, revision: String(read)}};
+        },
+    }));
+}

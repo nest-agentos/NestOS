@@ -1,8 +1,6 @@
 import type {FileSystemsPort} from '@nestos/app-contracts/services';
+import {activityWindow, type MailArchiveRequest} from '@nestos/superadmin';
 import {mailView} from '../host/mail-view';
-import {activityWindow, type ActivityWindowQuery} from './activity-time-window';
-
-export interface MailArchiveRequest extends ActivityWindowQuery {sourceId?: string; search?: string; page?: number}
 
 function mailWindow(request: MailArchiveRequest, now: number) {
     if (request.days === undefined && request.endUtc === undefined) return;

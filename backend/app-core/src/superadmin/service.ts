@@ -46,9 +46,11 @@ import { isSuperadminToolId, isSuperadminWriteToolId, SUPERADMIN_READ_TOOL_IDS, 
 import {auditSessionChange, recordSuperadminAudit, auditErrorCode} from './audit';
 import type {SuperadminAuditEntry} from './host-port';
 import {containsLegacyProjectContent} from './model-data';
-import {queryMailArchive, type MailArchiveRequest} from './mail-archive';
+import {readNoteActivity, type NoteActivityQuery, type MailArchiveRequest} from '@nestos/superadmin';
+import {queryMailArchive} from './mail-archive';
+import {superadminModuleInstructions} from './modules';
+import {createSuperadminActionModules} from './action-modules';
 import type {KanbanActivityQuery} from './kanban-activity';
-import {readNoteActivity, type NoteActivityQuery} from './note-activity';
 
 import { isSuperadminSessionFolder, LEGACY_SUPERADMIN_TITLE, SUPERADMIN_INSTRUCTIONS, SUPERADMIN_SESSIONS_FOLDER } from './session-context';
 import {readSessionHistory, SESSION_HISTORY_LIMIT} from './session-history';
@@ -144,9 +146,8 @@ export class SuperadminService implements SuperadminPort {
             projects: deps.projects,
             dispatcher: this.dispatcher,
             schedules: () => this.scheduler,
-            kanban: () => deps.localServices().kanban,
+            actions: createSuperadminActionModules({actorId: this.hostPort.actorId, kanban: () => deps.localServices().kanban, events: deps.events}),
             sessions: deps.sessionRepository,
-            events: deps.events,
             stopSession: deps.kernel ? sessionId => new SessionLifecycleService({
                 repository: deps.sessionRepository, kernel: deps.kernel!,
             }).closeSession(sessionId) : undefined,
@@ -218,27 +219,33 @@ export class SuperadminService implements SuperadminPort {
         return this.catalog.kanbanActivity(query, signal);
     }
 
-    async noteActivity(query: NoteActivityQuery, sessionId: string, signal: AbortSignal) {
-        const operation = 'superadmin.notes.activity', operationId = randomUUID(), started = Date.now();
+    async readModule<T>(toolId: string, sessionId: string, signal: AbortSignal, read: () => Promise<T>): Promise<T> {
+        const operation = 'superadmin.module.read', operationId = randomUUID(), started = Date.now();
         const authorize = () => {
-            this.deps.moduleAuthorization?.('tools.use', 'superadmin_note_activity');
+            this.deps.moduleAuthorization?.('tools.use', toolId);
             return this.authorizer.require({capability: 'view', sessionId, operation});
         };
         let stage = 'authorize';
         try {
             const revision = await authorize();
             stage = 'read';
-            if (!this.deps.notesFiles) throw new FSError('ECAPABILITY', 'The notes navigation is unavailable');
-            const report = await readNoteActivity(this.deps.notesFiles, query, signal);
+            signal.throwIfAborted();
+            const result = await read();
+            signal.throwIfAborted();
             stage = 'revalidate';
-            if (revision !== await authorize()) throw new FSError('ECONFLICT', 'Notes permissions changed during the query');
-            log.info(operation, {...diagnosticContext(), operationId, sessionId, stage: 'complete', result: report.complete ? 'success' : 'partial',
-                count: report.count, ...report.coverage, durationMs: Date.now() - started});
-            return report;
+            if (revision !== await authorize()) throw new FSError('ECONFLICT', 'Permissions changed during the query');
+            log.info(operation, {...diagnosticContext(), operationId, sessionId, toolId, stage: 'complete', result: 'success', durationMs: Date.now() - started});
+            return result;
         } catch (error) {
-            log.warn(operation, {...diagnosticContext(), operationId, sessionId, stage, result: 'failure', code: auditErrorCode(error), durationMs: Date.now() - started});
+            log.warn(operation, {...diagnosticContext(), operationId, sessionId, toolId, stage, result: 'failure', code: auditErrorCode(error), durationMs: Date.now() - started});
             throw error;
         }
+    }
+
+    async noteActivity(query: NoteActivityQuery, signal: AbortSignal) {
+        if (!this.deps.notesFiles) throw new FSError('ECAPABILITY', 'The notes navigation is unavailable');
+        const report = await readNoteActivity(this.deps.notesFiles, query, signal);
+        return {...report, navigation: 'notes', items: report.items.map(note => ({...note, url: '#/notes/' + encodeURIComponent(note.path)}))};
     }
 
     async inspectResource(ref: ResourceRef): Promise<SuperadminResourceDetail> {
@@ -265,16 +272,8 @@ export class SuperadminService implements SuperadminPort {
         return {ref, title, url, ...history};
     }
 
-    async readMailArchive(request: MailArchiveRequest, sessionId: string, signal: AbortSignal) {
-        const operation = 'superadmin.mail.query';
-        const authorize = async () => {
-            this.deps.moduleAuthorization?.('tools.use', 'superadmin_query_mail');
-            return this.authorizer.require({capability: 'view', sessionId, operation});
-        };
-        const revision = await authorize();
-        const result = await queryMailArchive(this.deps.localServices().vfs, request, signal);
-        if (revision !== await authorize()) throw new FSError('ECONFLICT', 'Mail permissions changed during the read');
-        return result;
+    readMailArchive(request: MailArchiveRequest, signal: AbortSignal) {
+        return queryMailArchive(this.deps.localServices().vfs, request, signal);
     }
 
     readProjectFile(request: SuperadminProjectFileReadRequest): Promise<SuperadminProjectFileReadResult> {
@@ -605,8 +604,9 @@ export class SuperadminService implements SuperadminPort {
     async conversationContext(sessionId: string) {
         if (!await this.isSuperadminSession(sessionId)) return undefined;
         await this.requireSessionView(sessionId);
+        const managedToolIds = await this.allowedToolIdsForSession(sessionId);
         return {projectInstructions: '', skillInstructions: '', skillIndex: '',
-            hostInstructions: SUPERADMIN_INSTRUCTIONS, managedToolIds: await this.allowedToolIdsForSession(sessionId)};
+            hostInstructions: [SUPERADMIN_INSTRUCTIONS, ...superadminModuleInstructions(managedToolIds)].join('\n'), managedToolIds};
     }
 
     private async restoreSessionMetadata(): Promise<void> {

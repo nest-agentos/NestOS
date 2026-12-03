@@ -20,11 +20,8 @@ import type { SuperadminDispatcher } from './dispatcher';
 import type { SuperadminHostPort } from './host-port';
 import type { SuperadminStore } from './store';
 import {requireDispatchEnvironment, resolveProjectTarget} from './project-target';
-import type {LocalApplicationServices} from '@nestos/app-contracts/services';
 import type {ISessionRepository} from '@nestos/llm-session/contracts';
-import type {UserEventService} from '../events/service';
-import {applyKanbanAction, kanbanActionTarget} from './kanban-resources';
-import {notificationResource} from './notification-resources';
+import type {SuperadminManagedAction} from './action-modules';
 import {auditErrorCode, auditTarget, recordSuperadminAudit} from './audit';
 
 const log = createModuleLogger('superadmin-confirm');
@@ -50,9 +47,8 @@ export interface SuperadminConfirmationDeps {
     projects: ProjectService;
     dispatcher: SuperadminDispatcher;
     schedules: () => SuperadminScheduleController;
-    kanban?: () => LocalApplicationServices['kanban'];
+    actions: {getAction(id: string): SuperadminManagedAction | undefined};
     sessions?: Pick<ISessionRepository, 'getManifest'>;
-    events?: UserEventService;
     stopSession?: (id: string) => Promise<void>;
     onChanged?: (kind: 'confirmation', resourceId: string) => void;
 }
@@ -415,7 +411,8 @@ export class SuperadminConfirmationService {
         authRevision: number,
     ): Promise<SuperadminBatchItemRecord> {
         const params = record.params;
-        if (record.action.startsWith('kanban.')) return applyKanbanAction(this.kanban(item.target), record, item);
+        const handler = this.deps.actions.getAction(record.action);
+        if (handler) return handler.apply(record, item);
         switch (record.action) {
             case 'session.create': {
                 const run = await this.deps.dispatcher.dispatchSession({
@@ -484,13 +481,6 @@ export class SuperadminConfirmationService {
                 const run = await this.deps.dispatcher.abandonRun(item.target.id, String(params.reason ?? 'Node unreachable; abandoned by administrator'));
                 return { ...item, status: 'succeeded', runId: run.runId };
             }
-            case 'notification.mark_read':
-            case 'notification.mark_unread': {
-                const read = record.action === 'notification.mark_read';
-                if (!this.deps.events) throw new FSError('ECAPABILITY', 'Notification journal unavailable');
-                await this.deps.events.setNotificationRead(item.target.id, read, item.expectedRevisions.controlRevision === 'true', item.operationId);
-                return {...item, status: 'succeeded', resultRef: {...item.target, revision: String(read)}};
-            }
             default: throw new FSError('EINVAL', 'Unsupported action');
         }
     }
@@ -519,13 +509,10 @@ export class SuperadminConfirmationService {
                 ...(schedule.mountRevision ? { mountRevision: schedule.mountRevision } : {}),
             };
         }
-        if (action.startsWith('kanban.')) {
-            const current = await kanbanActionTarget(this.kanban(target), target, action);
+        const handler = this.deps.actions.getAction(action);
+        if (handler) {
+            const current = await handler.inspect(target);
             return {authorizationRevision: authRevision, controlRevision: current.revision, targetTitle: current.title};
-        }
-        if (action.startsWith('notification.')) {
-            const row = await this.notification(target);
-            return {authorizationRevision: authRevision, controlRevision: String(row.read), targetTitle: row.event.value.type};
         }
         if (action === 'session.stop') return {authorizationRevision: authRevision, controlRevision: await this.sessionRevision(target)};
         if (target.kind !== 'run') throw new FSError('EINVAL', `Action ${action} requires a run target`);
@@ -563,18 +550,17 @@ export class SuperadminConfirmationService {
                 return `Schedule ${schedule.title} was modified (revision ${schedule.controlRevision})`;
             }
         }
-        if (action.startsWith('kanban.') || action.startsWith('notification.')) return this.checkManagedResourceDrift(action, item);
+        const handler = this.deps.actions.getAction(action);
+        if (handler) return this.checkManagedResourceDrift(handler, item);
         if (action === 'session.stop' && await this.sessionRevision(item.target) !== item.expectedRevisions.controlRevision) {
             return 'Session changed; preview again';
         }
         return undefined;
     }
 
-    private async checkManagedResourceDrift(action: SuperadminActionName, item: SuperadminBatchItemRecord) {
+    private async checkManagedResourceDrift(handler: SuperadminManagedAction, item: SuperadminBatchItemRecord) {
         try {
-            const current = action.startsWith('kanban.')
-                ? (await kanbanActionTarget(this.kanban(item.target), item.target, action)).revision
-                : String((await this.notification(item.target)).read);
+            const current = (await handler.inspect(item.target)).revision;
             return current === item.expectedRevisions.controlRevision ? undefined : 'Target state changed; preview again';
         } catch (error) {
             if (error instanceof FSError && ['ENOENT', 'ECONFLICT'].includes(error.code)) return error.message;
@@ -589,17 +575,6 @@ export class SuperadminConfirmationService {
         const manifest = await this.deps.sessions.getManifest(target.id);
         if (manifest.folder === '/@superadmin/@sessions') throw new FSError('EACCES', 'Use the management session controls');
         return sha256HexSync(JSON.stringify([manifest.folder ?? null, manifest.currentBranch, manifest.currentHead, manifest.branches]));
-    }
-
-    private kanban(target: ResourceRef) {
-        const kanban = this.deps.kanban?.();
-        if (!kanban) throw new FSError('ECAPABILITY', 'Kanban unavailable');
-        if (target.scope !== `user:${this.deps.hostPort.actorId}`) throw new FSError('EACCES', 'Kanban belongs to another user scope');
-        return kanban;
-    }
-
-    private notification(target: ResourceRef) {
-        return notificationResource(this.deps.events, `user:${this.deps.hostPort.actorId}`, target);
     }
 
     private assertActorAllowed(record: PendingConfirmationRecord): void {

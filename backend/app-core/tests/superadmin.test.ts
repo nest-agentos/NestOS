@@ -268,7 +268,7 @@ describe('SuperadminService core workflows & security boundaries', () => {
             items: [{subject: 'Current report', unread: true, url: expect.stringMatching(/^#\/emails\//)}]});
         expect(JSON.parse(await invoke({sourceId: '/missing'}) as string)).toMatchObject({status: 'source_not_found', complete: false});
         f.setPermissions(false, false);
-        await expect(f.service.readMailArchive({days: 7}, session.sessionId, AbortSignal.timeout(1000))).rejects.toMatchObject({code: 'EACCES'});
+        expect(JSON.parse(await invoke({days: 7}) as string)).toMatchObject({status: 'unavailable', code: 'SUPERADMIN_PERMISSION_DENIED'});
     });
 
     it('isolates superadmin tools to bound superadmin sessions and respects view/operate/tool-whitelist intersection', async () => {

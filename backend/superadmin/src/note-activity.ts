@@ -6,7 +6,7 @@ const DIRECTORY_LIMIT = 512;
 const RESULT_LIMIT = 50;
 
 export interface NoteActivityQuery extends ActivityWindowQuery {query?: string}
-type Note = {title: string; path: string; url: string; createdAt?: number; updatedAt?: number;
+type Note = {title: string; path: string; createdAt?: number; updatedAt?: number;
     createdInWindow: boolean; updatedInWindow: boolean; activityAt: number};
 
 export async function readNoteActivity(files: IFileSystem, query: NoteActivityQuery, signal: AbortSignal, now = Date.now()) {
@@ -21,12 +21,11 @@ export async function readNoteActivity(files: IFileSystem, query: NoteActivityQu
         if (createdAt === undefined || updatedAt === undefined) missingTimestamps++;
         const createdInWindow = within(interval, createdAt), updatedInWindow = within(interval, updatedAt) && updatedAt !== createdAt;
         const activityAt = Math.max(createdInWindow ? createdAt ?? 0 : 0, updatedInWindow ? updatedAt ?? 0 : 0);
-        if (activityAt) notes.push({title, path: node.path, url: '#/notes/' + encodeURIComponent(node.path),
-            createdAt, updatedAt, createdInWindow, updatedInWindow, activityAt});
+        if (activityAt) notes.push({title, path: node.path, createdAt, updatedAt, createdInWindow, updatedInWindow, activityAt});
     });
     notes.sort((a, b) => b.activityAt - a.activityAt || a.path.localeCompare(b.path));
     return {
-        navigation: 'notes', timeWindow: {fromUtc: new Date(interval.start).toISOString(), toUtc: new Date(interval.end).toISOString()},
+        timeWindow: {fromUtc: new Date(interval.start).toISOString(), toUtc: new Date(interval.end).toISOString()},
         items: notes.slice(0, RESULT_LIMIT), count: notes.length, omitted: Math.max(0, notes.length - RESULT_LIMIT),
         created: notes.filter(note => note.createdInWindow).length, updated: notes.filter(note => note.updatedInWindow).length,
         complete: coverage.complete && missingTimestamps === 0, coverage: {...coverage, missingTimestamps},

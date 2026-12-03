@@ -15,20 +15,19 @@ import type { SuperadminService } from './service';
 import {auditErrorCode} from './audit';
 import {DEFAULT_SESSION_HISTORY_LIMIT, SESSION_HISTORY_LIMIT} from './session-history';
 import {recoverKanbanQuery} from './kanban-scope';
+import {superadminModuleTools} from './modules';
 
 const log = createModuleLogger('superadmin-tools');
 
 export const SUPERADMIN_READ_TOOL_IDS = [
     'superadmin_list_resources',
-    'superadmin_kanban_activity',
-    'superadmin_note_activity',
     'superadmin_inspect_resource',
-    'superadmin_query_mail',
     'superadmin_read_session_history',
     'superadmin_read_project_file',
     'superadmin_list_schedules',
     'superadmin_list_runs',
     'superadmin_check_receipt',
+    ...superadminModuleTools.map(tool => tool.id),
 ] as const;
 
 export const SUPERADMIN_WRITE_TOOL_IDS = [
@@ -42,6 +41,9 @@ export const SUPERADMIN_TOOL_IDS = [
 ] as const;
 
 const READ_SET = new Set<string>(SUPERADMIN_READ_TOOL_IDS);
+if (new Set(SUPERADMIN_TOOL_IDS).size !== SUPERADMIN_TOOL_IDS.length) {
+    throw new FSError('EINVAL', 'Duplicate Superadmin tool identity');
+}
 const WRITE_SET = new Set<string>(SUPERADMIN_WRITE_TOOL_IDS);
 
 export function isSuperadminToolId(id: string): boolean {
@@ -85,6 +87,9 @@ export function createSuperadminTools(getService: () => SuperadminService | unde
     };
 
     return [
+        ...superadminModuleTools.map(tool => toolDef(tool.id, tool.description, tool.parameters,
+            (args, service, sessionId, signal) => service.readModule(tool.id, sessionId, signal, () => tool.read(args, service, signal)),
+            getService, tool.recover)),
         toolDef(
             'superadmin_list_resources',
             'List authorized resources. Use kind=host for health. For sessions use createdWithinHours or activeWithinHours. For Kanban decisions and tasks supply the exact boardId or boardName and a known state. Use the activity report for cross-board verification. Filter notifications with status=unread.',
@@ -114,37 +119,6 @@ export function createSuperadminTools(getService: () => SuperadminService | unde
             (error, code) => recoverKanbanQuery(error, code) ?? recoverMissingResource(error, code),
         ),
         toolDef(
-            'superadmin_kanban_activity',
-            'Summarize Kanban work over a rolling window (default 7 days). Omit board selection for cross-board reports. Use focus=verification for unfinished checks and reasons. Reuse the report’s exact refs and links for follow-ups.',
-            {
-                type: 'object',
-                additionalProperties: false,
-                properties: {
-                    days: {type: 'integer', minimum: 1, maximum: 31},
-                    endUtc: {type: 'string', description: 'Optional exclusive window end as an ISO UTC timestamp'},
-                    boardId: {type: 'string', description: 'Omit for all authorized boards'},
-                    boardName: {type: 'string', description: 'Exact title of one board, instead of boardId'},
-                    focus: {type: 'string', enum: ['verification'], description: 'Return only unfinished verification and its coverage'},
-                },
-            },
-            readKanbanActivityForModel,
-            getService,
-            recoverKanbanQuery,
-        ),
-        toolDef(
-            'superadmin_note_activity',
-            'List notes created or edited in the signed-in user’s Notes navigation. Use for recent or weekly notes. Returns titles, links, timestamps and coverage. Defaults to the last seven days.',
-            {type: 'object', additionalProperties: false, properties: {
-                days: {type: 'integer', minimum: 1, maximum: 31},
-                endUtc: {type: 'string', description: 'Optional exclusive window end as an ISO UTC timestamp'},
-                query: {type: 'string', description: 'Optional title or path contains filter'},
-            }},
-            async (args, svc, sessionId, signal) => svc.noteActivity({days: optionalInt(args.days, 'days', 1, 31),
-                endUtc: optionalString(args.endUtc, 'endUtc', 30), query: optionalString(args.query, 'query', 200)}, sessionId, signal),
-            getService,
-            recoverMissingResource,
-        ),
-        toolDef(
             'superadmin_inspect_resource',
             'Inspect metadata and status using the exact ref returned by a resource query. For what happened in a session, read its history instead.',
             {
@@ -165,20 +139,6 @@ export function createSuperadminTools(getService: () => SuperadminService | unde
             }},
             async (args, svc, requester, signal) => svc.readSessionHistory(requireString(args.sessionId, 'sessionId', 200),
                 optionalInt(args.limit, 'limit', 1, SESSION_HISTORY_LIMIT) ?? DEFAULT_SESSION_HISTORY_LIMIT, signal, requester),
-            getService,
-            recoverMissingResource,
-        ),
-        toolDef(
-            'superadmin_query_mail',
-            'Search the signed-in user’s Mail navigation archive by subject, sender, or account. Omit sourceId to search all archived sources. Use days=7 for the past week and reuse timeWindow.toUtc as endUtc on the next page. Lists return headers and links; they do not synchronize providers or mark mail as read.',
-            {type: 'object', additionalProperties: false, properties: {
-                sourceId: {type: 'string', description: 'Exact source ID from a previous result'}, search: {type: 'string'}, days: {type: 'integer', minimum: 1, maximum: 31},
-                endUtc: {type: 'string', description: 'Optional exclusive window end as an ISO UTC timestamp'},
-                page: {type: 'integer', minimum: 1, maximum: 1000},
-            }},
-            async (args, svc, sessionId, signal) => svc.readMailArchive({sourceId: optionalString(args.sourceId, 'sourceId', 2048),
-                search: optionalString(args.search, 'search', 200), days: optionalInt(args.days, 'days', 1, 31),
-                endUtc: optionalString(args.endUtc, 'endUtc', 30), page: optionalInt(args.page, 'page', 1, 1000)}, sessionId, signal),
             getService,
             recoverMissingResource,
         ),
@@ -397,19 +357,6 @@ function toolDef(
 function recoverMissingResource(error: unknown, code: string) {
     const fsCode = (error as {code?: string})?.code;
     if (fsCode && ['ENOENT', 'EACCES', 'ECAPABILITY'].includes(fsCode)) return {status: 'unavailable', code};
-}
-
-async function readKanbanActivityForModel(args: Record<string, unknown>, service: SuperadminService, _sessionId: string, signal: AbortSignal) {
-    const focus = optionalEnum(args.focus, new Set(['verification']), 'focus');
-    const report = await service.kanbanActivity({days: optionalInt(args.days, 'days', 1, 31),
-        endUtc: optionalString(args.endUtc, 'endUtc', 30), boardId: optionalString(args.boardId, 'boardId', 160),
-        boardName: optionalString(args.boardName, 'boardName', 160)}, signal);
-    if (!focus) return report;
-    const {timeWindow, complete, boardCount, scannedBoardCount, verification} = report;
-    const partialBoards = report.boards.filter(({coverage}) => coverage.decisions.code || coverage.tasks.code)
-        .map(({id, title, coverage}) => ({id, title, coverage}));
-    return {timeWindow, complete, boardCount, scannedBoardCount, verification, ...(partialBoards.length ? {partialBoards} : {}),
-        basis: 'Current unfinished checks and reviews on non-archived work active during the reported window.'};
 }
 
 function parseRef(raw: unknown): ResourceRef {

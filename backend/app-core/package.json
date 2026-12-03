@@ -55,6 +55,7 @@
     "js-yaml": "^4.1.1",
     "@nestos/kanban": "workspace:*",
     "@nestos/mail": "workspace:*",
+    "@nestos/superadmin": "workspace:*",
     "@nestos/git-delivery": "workspace:*",
     "@nestos/kanban-development": "workspace:*"
   },

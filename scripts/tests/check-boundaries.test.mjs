@@ -15,7 +15,7 @@ test('Kanban consumes Session observations and execution mechanisms reject busin
         assert.match(inspect(core,text,file)[0],/Session execution observations/);
     assert.equal(inspect(core,"import type {IndependentCallExecutionReader} from '@nestos/llm-session'",file).length,0);
     for(const source of ['durable-kernel','kernel-adapters','llm-session','llm-flow','llm-tasks'])
-        for(const target of ['kanban','kanban-ui','git-delivery'])
+        for(const target of ['kanban','kanban-ui','git-delivery','superadmin'])
             assert.match(dependencyError('@nestos/'+source,'@nestos/'+target),/execution mechanisms/);
     assert.equal(dependencyError('@nestos/kanban','@nestos/vfs-core'),undefined);
 });
@@ -49,6 +49,10 @@ test('dependency direction keeps domain capabilities independent of applications
     assert.equal(dependencyError(shell.name, core.name), undefined);
     assert.equal(dependencyError(core.name, '@nestos/llm-session'), undefined);
     assert.equal(dependencyError(core.name, '@nestos/dream'), undefined);
+    assert.equal(dependencyError(core.name, '@nestos/superadmin'), undefined);
+    assert.equal(dependencyError('@nestos/superadmin', '@nestos/vfs-core'), undefined);
+    assert.match(dependencyError('@nestos/superadmin', '@nestos/app-contracts'), /host ports/);
+    assert.match(inspect(pkg('superadmin'), "import 'node:fs'")[0], /host ports/);
     assert.match(dependencyError('@nestos/dream', core.name), /own ports/);
     assert.match(dependencyError(vfs.name, shell.name), /must not depend/);
     assert.match(dependencyError(core.name, vfs.name), /platform-neutral/);
