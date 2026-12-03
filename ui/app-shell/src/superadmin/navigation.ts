@@ -30,7 +30,9 @@ export class SuperadminNavigation {
     }
 
     start(): void {
-        if (this.canView === undefined && !this.workspace) void this.refresh();
+        if (this.closed || this.workspace) return;
+        if (this.canView) this.ensureObservation();
+        void this.refresh();
     }
 
     close(): void {

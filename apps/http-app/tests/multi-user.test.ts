@@ -913,7 +913,7 @@ it('loads a scoped superadmin startup snapshot and catches changes made before o
         }});
         return readPageStartup(bus, page, request, new AbortController().signal).finally(() => bus.close());
     };
-    for (const page of ['start', 'emails']) {
+    for (const page of ['start', 'emails', 'workbench']) {
         const navigation = {superadminNavigation: true as const};
         const [allowed, hidden] = await Promise.all([readPage(admin.fetcher, 'admin', page, navigation), readPage(alice.fetcher, 'alice', page, navigation)]);
         expect(allowed.superadminNavigation).toEqual({value: true});

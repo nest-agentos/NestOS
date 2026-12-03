@@ -167,6 +167,8 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
         await projection.start(); services = projection.services; backend = projection.backend;
     }
     const superadminNav = backend.superadmin && new SuperadminNavigation(document, backend.superadmin);
+    const initialSuperadminVisibility = options.initialRead?.superadminNavigation?.value;
+    if (initialSuperadminVisibility !== undefined) superadminNav?.setCanView(initialSuperadminVisibility);
     cleanupFns.push(() => superadminNav?.close());
     let startupSuperadmin = startupWorkspace?.type === 'superadmin' ? options.initialRead?.superadmin : undefined;
     cleanupFns.push(installMobileViewport());

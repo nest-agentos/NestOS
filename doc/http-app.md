@@ -339,7 +339,7 @@ C4Component
 
 HTTP 页面现在由轻入口同时启动数据连接、Shell 模块和当前编辑器代码加载。聊天目标及 UI 文档名称通过 app-shell/startup 的纯函数构造，当前路由之外的工作区保持延迟创建。SSE 建连和初始 POST 并行，不再先等待 SSE 响应头才发送 bootstrap。
 
-首页和邮件使用 `pages.open` 初始化轻量页面与公共导航。共用导航从同一请求取得当前认证身份的总管入口可见性；会话、资源和日程在进入总管后按当前页读取。
+HTTP 页面从 `pages.open` 取得当前认证身份的总管入口可见性，首页和邮件直接使用首屏结果，完整工作台在初次渲染后延续权限观察。会话、资源和日程在进入总管后按当前页读取。
 
 初始 `POST /api/application` 的 `kind=bootstrap` 可以携带 `initialView: OpenViewRequest` 与 `knownSnapshots: string[]`。后端在本客户端中完成 openView、注册初始观察，再导出服务图和 `initialView`。初始连接兴趣在 openView 内建立，前端按单调 revision 更新：只有已确认相同集合才省略请求；在途或失败时不能按旧集合去重，较早响应不能覆盖较新确认。装配期间只保留最高 revision。普通的无目标 bootstrap 与后续 openView 接口继续可用；已有编辑器切换仍保存后激活。
 
