@@ -20,11 +20,11 @@ export function loadOverview(options: TwinWorkbenchOptions, signal: AbortSignal,
     const configuration = !request || request.page === 'sources';
     return bounded(() => Promise.all([
         read('snapshot', () => request && options.service.readView ? options.service.readView(request) : options.service.snapshot(name => stage('snapshot', name))),
-        read('connections.list', () => configuration ? options.connections() : Promise.resolve([])),
+        read('connections.list', () => configuration && !options.scheduledTasks ? options.connections() : Promise.resolve([])),
         read('scanner.targets', () => configuration ? (options.service.scannerTargets?.() ?? Promise.resolve([])) : Promise.resolve([])),
         read('twin.workspaces', () => options.service.workspaces?.() ?? Promise.resolve([])),
         read('collection.tools', () => configuration ? (options.service.collectionTools?.() ?? Promise.resolve([])) : Promise.resolve([])),
-        read('source.connections', () => configuration ? (options.service.listSourceConnections?.() ?? Promise.resolve({types: [], connections: []})) : Promise.resolve({types: [], connections: []})),
+        read('source.connections', () => configuration && !options.scheduledTasks ? (options.service.listSourceConnections?.() ?? Promise.resolve({types: [], connections: []})) : Promise.resolve({types: [], connections: []})),
         read('scanner.packages', () => configuration ? (options.packages?.list() ?? Promise.resolve([])) : Promise.resolve([])),
         read('scanner.projects', () => configuration ? (options.projects?.() ?? Promise.resolve([])) : Promise.resolve([])),
     ]), signal, diagnostic);

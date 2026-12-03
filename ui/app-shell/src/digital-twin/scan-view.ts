@@ -18,15 +18,31 @@ import { scanListFilters, scanListPagination } from './scan-list';
 export {scanRunState} from './scan-history';
 
 export type TwinSourcesTab = 'sources' | 'plans' | 'runs';
+type ScanTab = {id: TwinSourcesTab; title: string; count?: number; body: string};
+
 export function scanPage(snapshot: TwinSnapshot, connections: Array<{ id: string; name: string }>, tab: TwinSourcesTab, targets: RootCallTarget[] = [], tools: TwinScannerTool[] = [], projects: CollectionProject[] = []): string {
-    const tabs = [['plans', 'scanPlans', snapshot.scans.plans.length], ['sources', 'scanTargets', snapshot.pagination?.sources.all ?? snapshot.pagination?.sources.total ?? snapshot.sources.length], ['runs', 'scanRuns', snapshot.pagination?.runs.total ?? snapshot.scans.runs.length]] as const;
     const configured = connections.some(connection => connection.id === snapshot.settings.data.connectionId);
     return scanSummary(snapshot)
         + `<details class="twin__panel" data-scan-settings data-configured="${configured}"${configured ? '' : ' open'}><summary>${escapeHTML(label('updateSettings'))}</summary>${updateSettings(snapshot, connections)}</details>`
-        + `<nav class="twin__scan-tabs" role="tablist" aria-label="${escapeAttr(label('sources'))}">${tabs.map(([id, title, count]) => `<button type="button" role="tab" id="twin-scan-tab-${id}" data-action="scanTab" data-id="${id}" aria-controls="twin-scan-panel-${id}" aria-selected="${tab === id}" tabindex="${tab === id ? 0 : -1}">${escapeHTML(label(title))}<span class="twin__count">${count}</span></button>`).join('')}</nav>`
-        + `<section class="twin__scan-panel" id="twin-scan-panel-plans" role="tabpanel" aria-labelledby="twin-scan-tab-plans"${tab !== 'plans' ? ' hidden' : ''}>${plans(snapshot, connections, targets, tools, projects)}</section>`
-        + `<section class="twin__scan-panel" id="twin-scan-panel-sources" role="tabpanel" aria-labelledby="twin-scan-tab-sources"${tab !== 'sources' ? ' hidden' : ''}><h3>${escapeHTML(label('scanTargets'))}</h3><p class="twin__help">${escapeHTML(label('scanTargetsHelp'))}</p>${sources(snapshot, connections)}</section>`
-        + `<section class="twin__scan-panel" id="twin-scan-panel-runs" role="tabpanel" aria-labelledby="twin-scan-tab-runs"${tab !== 'runs' ? ' hidden' : ''}>${scanRunPage(snapshot)}</section>`;
+        + scanTabs('twin-scan', label('sources'), tab, [
+            {id: 'plans', title: label('scanPlans'), count: snapshot.scans.plans.length, body: plans(snapshot, targets, tools, projects)},
+            {id: 'sources', title: label('scanTargets'), count: snapshot.pagination?.sources.all ?? snapshot.pagination?.sources.total ?? snapshot.sources.length,
+                body: `<h3>${escapeHTML(label('scanTargets'))}</h3><p class="twin__help">${escapeHTML(label('scanTargetsHelp'))}</p>${sources(snapshot, connections)}`},
+            {id: 'runs', title: label('scanRuns'), count: snapshot.pagination?.runs.total ?? snapshot.scans.runs.length, body: scanRunPage(snapshot)},
+        ]);
+}
+
+export function scheduledTasksPage(snapshot: TwinSnapshot, tab: TwinSourcesTab, targets: RootCallTarget[], tools: TwinScannerTool[], projects: CollectionProject[]): string {
+    return scanTabs('toolbox-schedule', t('toolbox.scheduledTasks'), tab, [
+        {id: 'plans', title: t('toolbox.scheduledTaskList'), body: plans(snapshot, targets, tools, projects, true)},
+        {id: 'runs', title: label('scanRuns'), body: scanRunPage(snapshot)},
+    ]);
+}
+
+function scanTabs(prefix: string, title: string, active: TwinSourcesTab, tabs: ScanTab[]): string {
+    const buttons = tabs.map(({id, title, count}) => `<button type="button" role="tab" id="${prefix}-tab-${id}" data-action="scanTab" data-id="${id}" aria-controls="${prefix}-panel-${id}" aria-selected="${active === id}" tabindex="${active === id ? 0 : -1}">${escapeHTML(title)}${count === undefined ? '' : `<span class="twin__count">${count}</span>`}</button>`).join('');
+    return `<nav class="twin__scan-tabs" role="tablist" aria-label="${escapeAttr(title)}">${buttons}</nav>`
+        + tabs.map(({id, body}) => `<section class="twin__scan-panel" id="${prefix}-panel-${id}" data-scan-panel="${id}" role="tabpanel" aria-labelledby="${prefix}-tab-${id}"${active !== id ? ' hidden' : ''}>${body}</section>`).join('');
 }
 
 function scanSummary(snapshot: TwinSnapshot): string {
@@ -38,16 +54,16 @@ function scanSummary(snapshot: TwinSnapshot): string {
         <div class="twin__metrics">${metrics.map(([key, value]) => `<div class="twin__metric"><strong>${value}</strong><span>${escapeHTML(label(key))}</span></div>`).join('')}</div>`;
 }
 
-function plans(snapshot: TwinSnapshot, connections: Array<{ id: string; name: string }>, targets: RootCallTarget[], tools: TwinScannerTool[], projects: CollectionProject[] = []): string {
-    return `<section class="twin__rules" data-scan-list="plans"><header class="twin__section-header"><div><h3>${escapeHTML(label('updateRules'))}</h3><p>${escapeHTML(label('scanRulesHelp'))}</p></div></header>
-        <p class="twin__help">${escapeHTML(label('updateAvailability'))}</p>
-
-        <details class="twin__panel"><summary>${escapeHTML(label('addScanPlan'))}</summary><p class="twin__help">${escapeHTML(label('scanPlanHelp'))}</p>${planForm(snapshot, connections, undefined, targets, tools, projects)}</details>
+function plans(snapshot: TwinSnapshot, targets: RootCallTarget[], tools: TwinScannerTool[], projects: CollectionProject[], scheduled = false): string {
+    const intro = scheduled ? '' : `<header class="twin__section-header"><div><h3>${escapeHTML(label('updateRules'))}</h3><p>${escapeHTML(label('scanRulesHelp'))}</p></div></header>
+        <p class="twin__help">${escapeHTML(label('updateAvailability'))}</p>`;
+    const empty = scheduled ? `<p>${escapeHTML(t('toolbox.scheduledTasksEmpty'))}</p>` : `<div class="twin__empty"><strong>${escapeHTML(label('rulesEmpty'))}</strong><p>${escapeHTML(label('rulesEmptyHelp'))}</p></div>`;
+    return `<section class="twin__rules" data-scan-list="plans">${intro}
+        <details class="twin__panel"><summary>${escapeHTML(scheduled ? t('toolbox.addScheduledTask') : label('addScanPlan'))}</summary>${scheduled ? '' : `<p class="twin__help">${escapeHTML(label('scanPlanHelp'))}</p>`}${planForm(undefined, targets, tools, projects, scheduled ? 'interval' : 'manual')}</details>
         ${scanListFilters('plans')}
-        ${snapshot.scans.plans.length ? snapshot.scans.plans.map(plan => planCard(snapshot, connections, plan, targets, tools, projects)).join('')
-            : `<div class="twin__empty"><strong>${escapeHTML(label('rulesEmpty'))}</strong><p>${escapeHTML(label('rulesEmptyHelp'))}</p></div>`}${scanListPagination()}</section>`;
+        ${snapshot.scans.plans.length ? snapshot.scans.plans.map(plan => planCard(snapshot, plan, targets, tools, projects)).join('') : empty}${scanListPagination()}</section>`;
 }
-function planCard(snapshot: TwinSnapshot, connections: Array<{ id: string; name: string }>, plan: TwinDataRecord<TwinScanPlan>, targets: RootCallTarget[], tools: TwinScannerTool[], projects: CollectionProject[] = []): string {
+function planCard(snapshot: TwinSnapshot, plan: TwinDataRecord<TwinScanPlan>, targets: RootCallTarget[], tools: TwinScannerTool[], projects: CollectionProject[]): string {
     const latest = snapshot.scans.runs.filter(run => run.data.planId === plan.id).sort((a, b) => b.data.createdAt - a.data.createdAt)[0];
     const next = snapshot.scans.schedules.find(schedule => schedule.planId === plan.id)?.nextAt ?? 0;
     const query = [plan.data.name, plan.data.focus, ...(plan.data.rules?.include ?? []), ...(plan.data.rules?.exclude ?? []), ...plan.data.kinds].join(' ').toLocaleLowerCase();
@@ -63,13 +79,12 @@ function planCard(snapshot: TwinSnapshot, connections: Array<{ id: string; name:
         ${latest && plan.data.mode !== 'collect' ? `<p>${escapeHTML(label('updatedSources'))}: ${(latest.data.completedSourceCount ?? latest.data.completedSourceIds.length)}${snapshot.pagination ? '' : ' · ' + escapeHTML(label('newMemories')) + ': ' + snapshot.jobs.filter(job => job.data.scanScope?.runId === latest.id).reduce((sum, job) => sum + (job.data.addedMemories ?? 0), 0)}</p>` : ''}
         ${plan.data.enabled ? button('runScanPlan', 'scanNow', plan.id) + button('pauseScanPlan', 'pauseScanPlan', plan.id) : button('enableScanPlan', 'enableScanPlan', plan.id)}
         <button type="button" data-action="addShortcut" data-id="${escapeAttr(plan.id)}">${escapeHTML(t('assistant.addToShortcuts'))}</button>
-        ${button('removeScanPlan', 'removeScanPlan', plan.id)}<details><summary>${escapeHTML(label('editScanPlan'))}</summary>${planForm(snapshot, connections, plan, targets, tools, projects)}</details></article>`;
+        ${button('removeScanPlan', 'removeScanPlan', plan.id)}<details><summary>${escapeHTML(label('editScanPlan'))}</summary>${planForm(plan.data, targets, tools, projects, 'manual', plan.id)}</details></article>`;
 }
 
-function planForm(_snapshot: TwinSnapshot, _connections: Array<{ id: string; name: string }>, plan?: TwinDataRecord<TwinScanPlan>, targets: RootCallTarget[] = [], tools: TwinScannerTool[] = [], projects: CollectionProject[] = []): string {
-    const data = plan?.data;
-    return `<form class="twin__form" data-form="scanPlan" data-id="${escapeAttr(plan?.id ?? '')}">
-        ${input('name', 'scanName', data?.name ?? '')}${triggerFields(data)}${materialFields(data, targets, tools, projects)}${knowledgeFields(data, targets)}${scheduleFields(data)}
+function planForm(data: TwinScanPlan | undefined, targets: RootCallTarget[], tools: TwinScannerTool[], projects: CollectionProject[], trigger: 'manual' | 'interval', id = ''): string {
+    return `<form class="twin__form" data-form="scanPlan" data-id="${escapeAttr(id)}">
+        ${input('name', 'scanName', data?.name ?? '')}${triggerFields(data, trigger)}${materialFields(data, targets, tools, projects)}${knowledgeFields(data, targets)}${scheduleFields(data)}
         <button type="submit">${escapeHTML(label('save'))}</button>
         <button type="submit" data-run-scanner>${escapeHTML(label('saveAndRunScanner'))}</button></form>`;
 }
@@ -94,9 +109,9 @@ function knowledgeFields(data: TwinScanPlan | undefined, targets: RootCallTarget
         <label data-scanner-builtin${data?.executor ? ' hidden' : ''}>${escapeHTML(label('scanFocus'))}<textarea name="focus" maxlength="2000" placeholder="${escapeAttr(label('scanFocusPlaceholder'))}">${escapeHTML(data?.focus ?? '')}</textarea></label>
         <details><summary>${escapeHTML(label('advanced'))}</summary><fieldset class="twin__selection"><legend>${escapeHTML(label('scanKinds'))}</legend>${TWIN_KINDS.map(kind => check('kinds', kind, label(`kind.${kind}`), data?.kinds.includes(kind) ?? true)).join('')}</fieldset></details></fieldset>`;
 }
-function triggerFields(data?: TwinScanPlan): string {
+function triggerFields(data: TwinScanPlan | undefined, trigger: 'manual' | 'interval'): string {
     return `<fieldset class="twin__step"><legend>${escapeHTML(label('scannerStepTrigger'))}</legend>
-        ${select('trigger', ['manual', 'interval', 'changes', 'event'].map(id => ({id, name: label('scannerTrigger.' + id)})), data?.trigger ?? 'manual')}
+        ${select('trigger', ['manual', 'interval', 'changes', 'event'].map(id => ({id, name: label('scannerTrigger.' + id)})), data?.trigger ?? trigger)}
         <p class="twin__help">${escapeHTML(label('scannerTriggerHelp'))}</p>
         <div data-scanner-interval>${input('intervalMinutes', 'scanInterval', String(data?.intervalMinutes ?? 30), 'number')}</div>
         ${check('enabled', 'on', label('enabled'), data?.enabled ?? true)}</fieldset>`;

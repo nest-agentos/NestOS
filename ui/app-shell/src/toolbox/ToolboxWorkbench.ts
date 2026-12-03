@@ -7,6 +7,8 @@ import { directorySnapshot } from '../browser/directory-snapshot';
 import { ConfigurationDeletionDialog } from '../configuration/delete-dialog';
 import type { ModelConfigurationCommands } from '@nestos/app-contracts/services';
 import { connectEditorLifecycle } from '../browser/editor-connector';
+import type { VirtualView } from '../browser/editor-connector';
+import type { TwinWorkbench, TwinWorkbenchOptions } from '../digital-twin';
 import { DrawerActions } from './DrawerActions';
 import { DRAWER_KINDS, drawerKind, ungroupedId, type Drawer } from '@nestos/app-contracts';
 import { resourceDrawers } from './resource-drawers';
@@ -27,8 +29,8 @@ import { configureCreatedModel } from './creation-model-setup';
 import {showToolPackages} from './ToolPackagesDialog';
 import {showFlowDependencies} from '../configuration/flow-dependencies-dialog';
 import { chooseArchive, downloadArchive } from '../files/archive-transfer';
-import type { ToolboxResources } from '@nestos/app-contracts/services';
-import { TOOLBOX_KINDS, TOOLBOX_FILTERS, toolboxFilter, toolboxKind, toolboxSourcePath, type ToolboxKind, type ToolboxFilter } from './routes';
+import type { ApplicationEventFact, ToolboxResources } from '@nestos/app-contracts/services';
+import { SCHEDULED_TASKS_PATH, TOOLBOX_KINDS, TOOLBOX_FILTERS, toolboxFilter, toolboxKind, toolboxSourcePath, type ToolboxKind, type ToolboxFilter } from './routes';
 import type { ToolboxInventory } from '@nestos/app-contracts/services';
 import type { ToolboxNavigation } from '@nestos/app-contracts/services';
 
@@ -47,7 +49,7 @@ interface Options {
     uiPreferences?: ToolboxPreferencesPort;
     executorUsage?: import('@nestos/ui-common-adapter').EditorOptions['executorUsage'];
     agentsInWorkbench?: boolean;
-    scheduledTasksAvailable?: boolean;
+    scheduledTasks?: Pick<TwinWorkbenchOptions, 'service' | 'projects'>;
     workbenchState?: import('../workbench/state').WorkbenchStatePort;
     windows?: import('../workbench/windows').WorkbenchWindowBinding;
 }
@@ -91,6 +93,7 @@ export class ToolboxWorkbench implements WorkspaceController {
     });
     private descriptions = new Map<string, { name: string; description?: string }>();
     private editorLifecycle?: ReturnType<typeof connectEditorLifecycle>;
+    private scheduledTasks?: TwinWorkbench;
     private restoring = false;
     private cleanups: Array<() => void | Promise<void>> = [];
     private readonly loadedDirectories = TOOLBOX_KINDS.map(kind => '/' + kind);
@@ -167,6 +170,8 @@ export class ToolboxWorkbench implements WorkspaceController {
         this.selectionDeletion = new ToolboxDeletion({ resources, inventory: this.options.inventory, view: this.view, deletion: this.deletion,
             completed: async () => { if (!this.closed) { this.ui.setSelection([]); await this.refresh(); } } });
         this.cleanups.push(this.editorLifecycle = connectEditorLifecycle(this.ui, this.view, editor, undefined, { sidebarContainer: this.options.sidebar, workbenchState: this.options.workbenchState, windows: this.options.windows, navigationLabel: t('toolbox.title'), onBeforeNavigate: this.options.onBeforeNavigate, emptyMessage: t('toolbox.empty'), files: { fs: this.view, cwd: '/' }, resolveEditor: node => this.factory(toolboxKind(node.id)!),
+            virtualViews: this.options.scheduledTasks ? [this.scheduledTasksView(this.options.scheduledTasks)] : [],
+            onResourceActivated: path => {if (path === SCHEDULED_TASKS_PATH) this.selected(path);},
             hostContext: { navigate: this.options.navigate } }));
         this.cleanups.push(this.ui.on('sessionSelected', ({ item }) => this.selected(item?.id ?? null)));
         this.cleanups.push(this.ui.on('stateChanged', () => this.capabilities.sync()));
@@ -185,9 +190,9 @@ export class ToolboxWorkbench implements WorkspaceController {
     }
 
     assertRecovery(): void { this.editorLifecycle?.assertRecovery(); this.restoring = false; }
-    captureRecovery(): unknown { return this.editorLifecycle?.captureRecovery(); }
+    captureRecovery(): unknown { this.scheduledTasks?.captureRecovery(); return this.editorLifecycle?.captureRecovery(); }
     restoreRecovery(state: unknown): void { this.restoring = true; this.editorLifecycle?.restoreRecovery(state); }
-    suspendForRecovery(): void { this.editorLifecycle?.suspendForRecovery(); }
+    suspendForRecovery(): void { this.scheduledTasks?.suspendForRecovery(); this.editorLifecycle?.suspendForRecovery(); }
 
     private factory(kind: ToolboxKind): EditorFactory {
         return async (container, options) => {
@@ -204,15 +209,34 @@ export class ToolboxWorkbench implements WorkspaceController {
     }
     private buildFilters(): void {
         this.searchFilters.className = 'toolbox-search-filters'; this.searchFilters.append(this.categories.element, this.filterPanel.summary);
-        if (this.options.scheduledTasksAvailable) this.categories.element.append(this.scheduledTasksButton());
+        if (this.options.scheduledTasks) this.categories.element.append(this.scheduledTasksButton());
         this.filterPanel.content.append(this.capabilities.root); this.updateScope();
     }
     private scheduledTasksButton(): HTMLButtonElement {
         const button = document.createElement('button');
         button.type = 'button';
         button.textContent = t('toolbox.scheduledTasks');
-        button.addEventListener('click', () => {void this.options.navigate({target: 'twin', resourceId: '/sources/plans'});}, {signal: this.abort.signal});
+        button.addEventListener('click', () => {void this.options.navigate({target: 'toolbox', resourceId: SCHEDULED_TASKS_PATH});}, {signal: this.abort.signal});
         return button;
+    }
+    private scheduledTasksView(options: NonNullable<Options['scheduledTasks']>): VirtualView {
+        return {id: SCHEDULED_TASKS_PATH, title: t('toolbox.scheduledTasks'), icon: ACTION_ICONS.calendarView, preview: false,
+            mount: async (editor, signal) => {
+                const {TwinWorkbench} = await import('../digital-twin');
+                signal.throwIfAborted();
+                const workbench = new TwinWorkbench({...options, editor, scheduledTasks: true, connections: async () => [], selected: () => {}});
+                this.scheduledTasks = workbench;
+                let disposal: Promise<void> | undefined;
+                const dispose = () => {
+                    if (this.scheduledTasks === workbench) this.scheduledTasks = undefined;
+                    return disposal ??= workbench.destroy();
+                };
+                signal.addEventListener('abort', () => {void dispose();}, {once: true});
+                workbench.setVisible(false);
+                try {await workbench.start('/sources/plans');}
+                catch (error) {await dispose(); throw error;}
+                return {setVisible: visible => workbench.setVisible(visible && this.visible), dispose};
+            }};
     }
     private updateScope(): void {
         this.categories.update(this.prefs.filter);
@@ -370,7 +394,10 @@ export class ToolboxWorkbench implements WorkspaceController {
         if (!this.visible) return;
         clearTimeout(this.timer); this.timer = setTimeout(() => { void this.refresh().catch(error => alert(String(error))); }, 100);
     }
-    invalidateFromEvents(): void {this.scheduleRefresh();}
+    invalidateFromEvents(event?: ApplicationEventFact): void {
+        this.scheduledTasks?.invalidateFromEvents();
+        if (event?.type !== 'scanner.changed') this.scheduleRefresh();
+    }
     async openCellsNode(id?: string): Promise<void> {
         await this.refresh();
         await this.options.navigate({target: 'toolbox',resourceId: '/cells/' + (id ? encodeURIComponent(id) : 'manage')});
@@ -390,10 +417,12 @@ export class ToolboxWorkbench implements WorkspaceController {
     async setVisible(visible: boolean): Promise<void> {
         if (this.closed || this.visible === visible) return;
         this.visible = visible; this.ui?.setVisible?.(visible);
+        this.scheduledTasks?.setVisible(visible && this.getActiveResourceId() === SCHEDULED_TASKS_PATH);
         if (!visible) { clearTimeout(this.timer); if (this.refreshing) this.dirty = true; }
         else if (this.dirty) await this.refresh();
     }
     async openResource(path: string): Promise<void> {
+        if (path === SCHEDULED_TASKS_PATH && this.options.scheduledTasks) return this.editorLifecycle?.openResource(path);
         const kind = toolboxKind(path);
         if (!kind) throw new Error('Invalid toolbox resource');
         if (path === '/' + kind) {
@@ -467,7 +496,10 @@ export class ToolboxWorkbench implements WorkspaceController {
         if (this.ui.getSnapshot().activeId) return;
         return this.ui.getFirstNavigationResource(node => node.type === 'file', true);
     }
-    getActiveResourceId(): string | null { return this.ui?.getActiveSession()?.id ?? null; }
+    getActiveResourceId(): string | null {
+        if (this.editorLifecycle?.getActiveResourceId() === SCHEDULED_TASKS_PATH) return SCHEDULED_TASKS_PATH;
+        return this.ui?.getActiveSession()?.id ?? null;
+    }
     async destroy(): Promise<void> {
         this.closed = true; clearTimeout(this.timer); this.abort.abort();
         this.prefs.queries[this.prefs.filter] = this.ui?.getQuery() ?? ''; this.persist();

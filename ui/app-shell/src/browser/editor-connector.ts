@@ -43,7 +43,7 @@ export interface ConnectOptions<Node extends VFSNodeUI = VFSNodeUI> {
 }
 interface MountedView {
     setVisible(visible: boolean): void;
-    dispose(): void;
+    dispose(): void | Promise<void>;
 }
 export type VirtualView = { id: string; title: string; icon: string; preview?: boolean; floatingMobileWindows?: boolean } & (
     { create(container: HTMLElement): Promise<IEditor> }
@@ -132,7 +132,7 @@ export function connectEditorLifecycle(vfs: VFSUIShell, engine: IFileSystem, con
         if (!recovering) await flush(view.editor);
         view.lease ??= new EditorLease(view.editor, async () => { view.cancel?.(); });
         await view.lease.dispose(recovering);
-        view.mounted?.dispose();
+        await view.mounted?.dispose();
     }
     function placeholder(): void { tabs.content.textContent = emptyMessage ?? t('workbench.selectFile'); }
     let selectionWork: Promise<void> = Promise.resolve();
@@ -258,7 +258,7 @@ export function connectEditorLifecycle(vfs: VFSUIShell, engine: IFileSystem, con
             }
             if (!loads.isCurrent(load) || closed) { await view.editor?.destroy(); return; }
         }
-        if (!loads.isCurrent(load) || closed) { view.mounted?.dispose(); await view.editor?.destroy(); return; }
+        if (!loads.isCurrent(load) || closed) { await view.mounted?.dispose(); await view.editor?.destroy(); return; }
         load.check(); view.cancel = loads.detach(load); tab.value = view; bind(tab, view); syncMountedView();
     }
     let openingTail = Promise.resolve();
@@ -400,7 +400,9 @@ export function connectEditorLifecycle(vfs: VFSUIShell, engine: IFileSystem, con
         if (virtual) {
             selectionWork = select({ item: { id: path, type: 'file', icon: virtual.icon, version: '1',
                 metadata: { title: virtual.title, path, parentPath: null, tags: [], createdAt: '', lastModified: '', custom: {} } } }, 'mount' in virtual);
-            await selectionWork; return;
+            await selectionWork;
+            if (!defaultWindowId && tabs.current?.value?.node.id === path) options.onResourceActivated?.(path);
+            return;
         }
         const node = await engine.driver.getNode(path);
         if (!node) throw new FSError('ENOENT', 'File not found', 'open', path);

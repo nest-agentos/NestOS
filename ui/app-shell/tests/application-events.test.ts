@@ -133,7 +133,7 @@ it('routes execution and scanner facts to their owning workspaces and resets eve
     expect(workspaceConsumesEvent('standard', {type: 'task.failed'})).toBe(false);
     expect(workspaceConsumesEvent('standard', {type: 'node:created'})).toBe(true);
     expect(workspaceConsumesEvent('twin', {type: 'scanner.changed'})).toBe(true);
-    expect(workspaceConsumesEvent('toolbox', {type: 'scanner.changed'})).toBe(false);
+    expect(workspaceConsumesEvent('toolbox', {type: 'scanner.changed'})).toBe(true);
     for (const kind of ['chat', 'standard', 'toolbox', 'twin']) expect(workspaceConsumesEvent(kind, {type: 'runtime.reset'})).toBe(true);
 });
 

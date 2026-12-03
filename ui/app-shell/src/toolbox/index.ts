@@ -35,13 +35,13 @@ interface Options {
 }
 /** The toolbox owns its projection lifetime and editor wiring as one module. */
 export async function createToolboxModule(options: Options): Promise<WorkspaceModule> {
-    const { commandBus } = options.services;
+    const { commandBus, digitalTwin, projects } = options.services;
     const view = await options.backend.toolboxView(), { inventory, resources, files } = view;
     try {
         let workbench: ToolboxWorkbench;
         const factories = configurationFactories(options, inventory, resources, id => workbench.openCellsNode(id));
         workbench = new ToolboxWorkbench({ ...options, inventory, resources, files, initial: view.initial, factories, configuration: options.services.configuration, projects: options.services.projects,
-            scheduledTasksAvailable: !!options.services.digitalTwin,
+            scheduledTasks: digitalTwin && {service: digitalTwin, projects: async () => (await projects.list()).map(project => ({id: project.project.id, name: project.name}))},
             flowMenu: options.ui.createFlowContextMenu<VFSNodeUI>({ commands: commandBus,
                 navigate: id => options.navigate({ target: 'chat', resourceId: id }) }) });
         return createWorkspaceModule(workbench, async () => { try { await workbench.destroy(); } finally { await view.dispose(); } });

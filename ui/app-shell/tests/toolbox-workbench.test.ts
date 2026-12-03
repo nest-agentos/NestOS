@@ -21,7 +21,7 @@ import { createNestosProviderTemplates } from '@nestos/kernel-adapters/llm/prese
 import { createFlowContextMenuConfig } from '../../llm-ui-adapter/src/flows/context-menu';
 import { ToolboxWorkbench } from '../src/toolbox/ToolboxWorkbench';
 import { ToolDetailsEditor } from '../src/toolbox/ToolDetailsEditor';
-import { legacyToolboxRoute, TOOLBOX_KINDS } from '../src/toolbox/routes';
+import { legacyToolboxRoute, SCHEDULED_TASKS_PATH, TOOLBOX_KINDS } from '../src/toolbox/routes';
 import { MCPServerConnection } from '../../../backend/kernel-adapters/src/llm-management/skills/mcp-client';
 import { getLogger, t } from '@nestos/common';
 import mediaProbeExamples from '../src/config/media-probe-examples.json';
@@ -31,7 +31,7 @@ const cleanup: Array<() => unknown> = [];
 afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await close(); await runtime?.dispose(); document.body.replaceChildren(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 class Editor extends BaseSettingsEditor<object> { async render() { this.container.textContent = editorResourceId(this.options) ?? ''; } }
 async function setup(ocr?: import('../src/configuration/ocr-controls').OcrConfigurationControls,
-    uiPreferences?: import('../src/toolbox/ToolboxWorkbench').ToolboxPreferencesPort, executorUsage?: EditorOptions['executorUsage'], agentsInWorkbench = false, cells?: import('@nestos/app-contracts/services').ProjectRemoteMountPort) {
+    uiPreferences?: import('../src/toolbox/ToolboxWorkbench').ToolboxPreferencesPort, executorUsage?: EditorOptions['executorUsage'], agentsInWorkbench = false, cells?: import('@nestos/app-contracts/services').ProjectRemoteMountPort, withSchedules = false) {
     vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => setTimeout(() => callback(0), 0));
     vi.stubGlobal('cancelAnimationFrame', clearTimeout);
     HTMLDialogElement.prototype.showModal ??= function () { this.setAttribute('open', ''); };
@@ -57,10 +57,36 @@ async function setup(ocr?: import('../src/configuration/ocr-controls').OcrConfig
     cleanup.push(() => files.dispose());
     const flowMenu = createFlowContextMenuConfig({ commands: runtime.commandBus, navigate: vi.fn() });
     const navigate = vi.fn();
-    const workbench = new ToolboxWorkbench({ ocr, sidebar, editor: main, resources, inventory, files, configuration: runtime.configuration, projects: cells ? {remoteMounts: cells, list: () => runtime.projects!.list()} : runtime.projects, factories, flowMenu, navigate, selected: vi.fn(), uiPreferences, executorUsage, agentsInWorkbench });
+    const scheduledTasks = withSchedules ? {service: runtime.digitalTwin!} : undefined;
+    const workbench = new ToolboxWorkbench({ ocr, sidebar, editor: main, resources, inventory, files, configuration: runtime.configuration, projects: cells ? {remoteMounts: cells, list: () => runtime.projects!.list()} : runtime.projects, factories, flowMenu, navigate, selected: vi.fn(), uiPreferences, executorUsage, agentsInWorkbench, scheduledTasks });
     cleanup.push(() => workbench.destroy()); await workbench.start();
     return { workbench, sidebar, main, factory, resources, inventory, navigate };
 }
+it('opens scheduled tasks inside the toolbox and reads the shared plans and run history', async () => {
+    const {workbench, sidebar, main, navigate} = await setup(undefined, undefined, undefined, false, undefined, true);
+    const twin = runtime.digitalTwin!;
+    twin.setCollector({collect: async () => ({version: 1, complete: true, processed: 1}), validate: () => {}, cancelCollection: async () => {}});
+    const plan = await twin.saveScanRule(null, null, {name: 'Daily collection', mode: 'collect', include: [], exclude: [],
+        intervalMinutes: 1440, enabled: true, trigger: 'interval', collection: {target: {kind: 'tool', id: 'fixture', version: '1', digest: 'fixed'}}});
+    const run = await twin.runScanPlan(plan);
+    await twin.waitScanRun(run);
+    const readView = vi.spyOn(twin, 'readView'), connections = vi.spyOn(twin, 'listSourceConnections');
+    const entry = [...sidebar.querySelectorAll('button')].find(button => button.textContent === t('toolbox.scheduledTasks'))!;
+    expect(readView).not.toHaveBeenCalled();
+    entry.click();
+    expect(navigate).toHaveBeenCalledWith({target: 'toolbox', resourceId: SCHEDULED_TASKS_PATH});
+    await workbench.openResource(SCHEDULED_TASKS_PATH);
+    expect(workbench.getActiveResourceId()).toBe(SCHEDULED_TASKS_PATH);
+    expect(main.querySelector('h2')?.textContent).toBe(t('toolbox.scheduledTasks'));
+    expect(main.querySelector('[data-scan-row] h3')?.textContent).toBe('Daily collection');
+    expect(main.querySelector<HTMLSelectElement>('form[data-id=""] [name=trigger]')?.value).toBe('interval');
+    expect(main.querySelector('[data-scan-settings]')).toBeNull();
+    main.querySelector<HTMLButtonElement>('[role=tab][data-id=runs]')!.click();
+    await vi.waitFor(() => expect(main.querySelector('[data-scan-panel=runs]')?.hasAttribute('hidden')).toBe(false));
+    expect(main.querySelector(`[data-scan-panel=runs] [data-scan-run="${run}"] h3`)?.textContent).toBe('Daily collection');
+    expect(readView).toHaveBeenLastCalledWith(expect.objectContaining({page: 'sources', tab: 'runs'}));
+    expect(connections).not.toHaveBeenCalled();
+});
 it('shows explicitly grouped external Flows with the generic Flow context menu', async () => {
     const f = await setup(); f.workbench.setFilter('flows');
     await f.workbench.setVisible(false);

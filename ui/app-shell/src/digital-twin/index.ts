@@ -12,8 +12,8 @@ import {TWIN_KINDS} from '@nestos/app-contracts';
 import type { TwinSourceSpec } from '@nestos/app-contracts';
 import type { DigitalTwinService, TwinScanRuleInput, TwinViewRequest } from '@nestos/app-contracts/services';
 import { createWorkspaceModule } from '../workspaces/module';
-import { TWIN_PAGES, label, overview, memories, type TwinSnapshot, type TwinPage } from './view';
-import { scanPage, scanRunPage, type TwinSourcesTab } from './scan-view';
+import { TWIN_PAGES, button, label, overview, memories, type TwinSnapshot, type TwinPage } from './view';
+import { scanPage, scanRunPage, scheduledTasksPage, type TwinSourcesTab } from './scan-view';
 import { TwinSettingsAutosave, type TwinSettingsDraft } from './settings-autosave';
 import { TwinNavigation } from './navigation';
 import { TwinScanLists } from './scan-list';
@@ -21,8 +21,9 @@ import {scannerPackages, upgradeScannerPackage} from './package-upgrades';
 import type {ToolPackageInfo, ToolPackages} from '@nestos/app-contracts/services';
 
 export interface TwinWorkbenchOptions {
-    service: DigitalTwinService; sidebar: HTMLElement; editor: HTMLElement;
+    service: DigitalTwinService; sidebar?: HTMLElement; editor: HTMLElement;
     connections(): Promise<Array<{ id: string; name: string }>>;
+    scheduledTasks?: boolean;
     packages?: ToolPackages;
     showNavigationTitle?: boolean;
     projects?(): Promise<Array<{id: string; name: string}>>;
@@ -61,11 +62,11 @@ export class TwinWorkbench {
     private message = '';
     private autosave: TwinSettingsAutosave;
     private readonly contentReload = new ContentReloadGuard();
-    private readonly navigation: TwinNavigation;
+    private readonly navigation?: TwinNavigation;
     private readonly scanLists = new TwinScanLists();
     constructor(private readonly options: TwinWorkbenchOptions) {
         this.autosave = new TwinSettingsAutosave(options.service, () => this.renderSaveState());
-        this.navigation = new TwinNavigation(options.sidebar, path => this.openResource(path), error => {
+        if (options.sidebar) this.navigation = new TwinNavigation(options.sidebar, path => this.openResource(path), error => {
             if (this.abort.signal.aborted) return;
             this.error = label('loadError') + errorDetail(error); this.render();
         }, path => this.snapshot ? `/workspace/${encodeURIComponent(this.snapshot.workspace.id)}${path}` : path,
@@ -81,13 +82,13 @@ export class TwinWorkbench {
         editor.addEventListener('input', event => this.search(event), { signal });
         editor.addEventListener('change', event => { if (event.target instanceof HTMLSelectElement && event.target.hasAttribute('data-twin-workspace')) {void this.switchWorkspace(event.target); return;} if (event.target instanceof HTMLInputElement && event.target.name === 'connectionImport') {this.dirty = true; void importConnection(event.target).catch(error => {this.options.editor.querySelector('[role=alert]')!.textContent = error instanceof SyntaxError ? label('connectionImportInvalid') : errorText(error);}); return;} if (event.target instanceof HTMLInputElement && event.target.name === 'inputUpload') {void this.loadScannerUpload(event.target); return;} if (scannerFieldChange(event, this.targets, this.tools)) {this.dirty = true; return;} if (!this.handleViewPage(event) && !this.scanLists.handle(event)) this.settingsChanged(event, true); }, { signal });
         signal.addEventListener('abort', () => this.unsubscribePackages?.(), {once: true});
-        await Promise.all([this.navigation.start(), initialResource ? this.openResource(initialResource) : this.refresh()]);
-        await this.navigation.sync(this.navigationPath());
+        await Promise.all([this.navigation?.start(), initialResource ? this.openResource(initialResource) : this.refresh()]);
+        await this.navigation?.sync(this.navigationPath());
     }
     async openResource(path: string): Promise<void> {
         await this.autosave.flush();
         if (this.abort.signal.aborted) return;
-        if (this.autosave.pending) { await this.navigation.sync(this.navigationPath()); return; }
+        if (this.autosave.pending) { await this.navigation?.sync(this.navigationPath()); return; }
         if (path.startsWith('/workspace/')) {
             const parts = path.split('/'), id = decodeURIComponent(parts[2] ?? '');
             if (id !== this.snapshot?.workspace.id) {
@@ -115,7 +116,7 @@ export class TwinWorkbench {
             console.warn('[DigitalTwin] Focus target unavailable in the current list', {record: unlocated});
             this.message = label('scannerFocusUnavailable'); this.render();
         }
-        await this.navigation.sync(this.navigationPath());
+        await this.navigation?.sync(this.navigationPath());
     }
     private navigationPath(): string {return '/' + this.page;}
     getActiveResourceId(): string { return (this.workspaceRoute && this.snapshot ? '/workspace/' + encodeURIComponent(this.routeWorkspaceId || this.snapshot.workspace.id) : '') + this.navigationPath() + (this.selectedSession ? '/' + encodeURIComponent(this.selectedSession) : ''); }
@@ -149,7 +150,7 @@ export class TwinWorkbench {
             await this.autosave.flush();
             if (this.autosave.pending) throw new Error(this.autosave.error || 'TWIN_SETTINGS_UNSAVED');
         }
-        clearTimeout(this.filterTimer); this.generation++; this.abort.abort(); this.unsubscribe?.(); this.navigation.destroy();
+        clearTimeout(this.filterTimer); this.generation++; this.abort.abort(); this.unsubscribe?.(); this.navigation?.destroy();
     }
 
     private serviceChanged(): void {
@@ -183,14 +184,26 @@ export class TwinWorkbench {
             this.error = error instanceof Error && error.message === 'TWIN_LOAD_TIMEOUT' ? label('loadTimeout') : label('loadError') + errorDetail(error); this.render();
         }
     }
+    private viewBody(snapshot: TwinSnapshot): string {
+        const {connections, targets, tools, projects, sourcesTab} = this;
+        const back = this.options.scheduledTasks ? button('openUpdates', 'scanRuns', 'runs') : '';
+        if (this.page === 'sources') {
+            if (this.options.scheduledTasks) return scheduledTasksPage(snapshot, sourcesTab, targets, tools, projects);
+            return scannerPackages(this.packages, tools) + scanPage(snapshot, connections, sourcesTab, targets, tools, projects) + sourceConnectionSettings(this.sourceConnections);
+        }
+        if (this.page === 'overview') return overview(snapshot);
+        if (this.page === 'profile') return graphView(snapshot, this.selectedSession);
+        if (this.page === 'runs') return back + scanRunPage(snapshot, this.selectedSession);
+        return back + memories(snapshot, this.page, this.selectedSession.startsWith('scan:') ? this.selectedSession.slice(5) : undefined);
+    }
     private render(): void {
         if (this.abort.signal.aborted) return;
         const expandedHistory = new Set([...this.options.editor.querySelectorAll<HTMLDetailsElement>('[data-scanner-history][open]')].map(item => item.dataset.scannerHistory));
         const previousSettings = this.options.editor.querySelector<HTMLDetailsElement>('[data-scan-settings]');
         const snapshot = this.snapshot;
-        const body = !snapshot ? '' : this.page === 'overview' ? overview(snapshot)
-            : this.page === 'profile' ? graphView(snapshot, this.selectedSession) : this.page === 'runs' ? scanRunPage(snapshot, this.selectedSession) : this.page === 'sources' ? scannerPackages(this.packages, this.tools) + scanPage(snapshot, this.connections, this.sourcesTab, this.targets, this.tools, this.projects) + sourceConnectionSettings(this.sourceConnections) : memories(snapshot, this.page, this.selectedSession.startsWith('scan:') ? this.selectedSession.slice(5) : undefined);
-        this.options.editor.innerHTML = `<div class="twin__body">${this.workspaces.length ? `<label>${escapeHTML(label('workspace'))}<select data-twin-workspace ${this.busy ? 'disabled' : ''}>${this.workspaces.map(space => `<option value="${escapeAttr(space.id)}" ${space.id === snapshot?.workspace?.id ? 'selected' : ''}>${escapeHTML(space.name)} · ${escapeHTML(label('workspaceKind.' + space.kind))}</option>`).join('')}</select></label>` : ''}${snapshot?.workspace?.readOnly ? `<p>${escapeHTML(label('workspaceReadOnly'))}</p>` : ''}<h2>${escapeHTML(label(this.page))}</h2>
+        const body = snapshot ? this.viewBody(snapshot) : '';
+        const title = this.options.scheduledTasks ? t('toolbox.scheduledTasks') : label(this.page);
+        this.options.editor.innerHTML = `<div class="twin__body">${this.workspaces.length ? `<label>${escapeHTML(label('workspace'))}<select data-twin-workspace ${this.busy ? 'disabled' : ''}>${this.workspaces.map(space => `<option value="${escapeAttr(space.id)}" ${space.id === snapshot?.workspace?.id ? 'selected' : ''}>${escapeHTML(space.name)} · ${escapeHTML(label('workspaceKind.' + space.kind))}</option>`).join('')}</select></label>` : ''}${snapshot?.workspace?.readOnly ? `<p>${escapeHTML(label('workspaceReadOnly'))}</p>` : ''}<h2>${escapeHTML(title)}</h2>
             <p class="twin__status" role="status">${escapeHTML(this.loading ? t('status.loading') : this.busy ? label('busy') : this.message)}</p>
             <p class="twin__error" role="alert">${escapeHTML(this.error)}</p>${this.error ? `<button type="button" data-action="refresh">${escapeHTML(label('refresh'))}</button>` : ''}${body}</div>`;
         this.options.editor.querySelectorAll<HTMLButtonElement>('button').forEach(button => { button.disabled = this.busy; });
@@ -238,10 +251,14 @@ export class TwinWorkbench {
         this.busy = true; control.disabled = true;
         try {
             const next = await this.options.service.openWorkspace(control.value);
-            const [snapshot, targets, spaces, sourceConnections, tools] = await Promise.all([next.snapshot(), next.scannerTargets(), next.workspaces(), next.listSourceConnections(), next.collectionTools()]);
-            this.sourceConnections = sourceConnections;
+            const request: TwinViewRequest = {page: 'sources', tab: this.page === 'sources' ? this.sourcesTab : 'runs'};
+            const snapshotRead = this.options.scheduledTasks && next.readView ? next.readView(request) : next.snapshot();
+            const [snapshot, targets, spaces, sourceConnections, tools] = await Promise.all([snapshotRead, next.scannerTargets(), next.workspaces(),
+                this.options.scheduledTasks ? undefined : next.listSourceConnections(), next.collectionTools()]);
             if (this.abort.signal.aborted || generation !== this.generation) return;
+            if (sourceConnections) this.sourceConnections = sourceConnections;
             this.bindWorkspace(next); this.workspaceRoute = true;
+            if (this.options.scheduledTasks) {this.page = 'sources'; this.sourcesTab = request.tab!; this.viewOffset = 0; this.viewFilters = {};}
             this.tools = tools; this.snapshot = snapshot; this.routeWorkspaceId = snapshot.workspace.id; this.targets = targets; this.workspaces = spaces; this.error = ''; this.selectedSession = ''; this.options.selected(this.getActiveResourceId());
         } catch (error) {this.error = errorText(error);}
         finally {this.busy = false; if (!this.abort.signal.aborted) this.render();}
@@ -307,7 +324,7 @@ export class TwinWorkbench {
         if (action === 'openMemories') return this.openResource('/memories/' + id);
         if (action === 'openScanRun') return this.openResource('/runs/' + encodeURIComponent(id));
         if (action === 'openScanResults') return this.openResource('/memories/' + encodeURIComponent('scan:' + id));
-        if (action === 'openUpdates') return this.openResource('/sources');
+        if (action === 'openUpdates') return this.openResource(id === 'runs' ? '/sources/runs' : '/sources');
         if (action === 'openProfile') return this.openResource('/profile');
         if (action === 'scanTab') return this.switchScanTab(id as TwinSourcesTab);
         if (action === 'previewRule') return this.previewRule(target.closest('form')!);
@@ -337,7 +354,7 @@ export class TwinWorkbench {
             button.setAttribute('aria-selected', String(button.dataset.id === tab));
             button.tabIndex = button.dataset.id === tab ? 0 : -1;
         });
-        root.querySelectorAll<HTMLElement>('.twin__scan-panel').forEach(panel => { panel.hidden = panel.id !== 'twin-scan-panel-' + tab; });
+        root.querySelectorAll<HTMLElement>('[data-scan-panel]').forEach(panel => { panel.hidden = panel.dataset.scanPanel !== tab; });
         this.options.selected(this.getActiveResourceId());
     }
     private scanTabKey(event: KeyboardEvent): void {

@@ -105,6 +105,6 @@ export function workspaceConsumesEvent(kind: string | undefined, event: Applicat
     if (kind === 'chat') return /^(?:session\.|task\.|repository\.|room\.|project\.file\.|node:)/.test(event.type);
     if (kind === 'kanban') return event.type.startsWith('kanban.');
     if (kind === 'mail' && event.type === 'mail.read.changed') return true;
-    if (kind === 'twin') return event.type === 'scanner.changed';
+    if (kind === 'twin' || kind === 'toolbox') return event.type === 'scanner.changed';
     return kind !== 'toolbox' && event.type.startsWith('node:');
 }
