@@ -2,7 +2,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { t } from '@nestos/common';
 import type { ApplicationBackend } from '@nestos/app-contracts/services';
-import type { PendingConfirmationRecord, SuperadminOverview, SuperadminPort } from '@nestos/app-contracts/superadmin';
+import type { PendingConfirmationRecord, SuperadminOverview, SuperadminPort, SuperadminSessionSummary } from '@nestos/app-contracts/superadmin';
 import { SuperadminWorkspace } from '../src/superadmin/SuperadminWorkspace';
 import {SuperadminNavigation} from '../src/superadmin/navigation';
 
@@ -48,7 +48,7 @@ function makeConfirmation(status: PendingConfirmationRecord['status'] = 'pending
 
 it('loads overview once, supports multi-session CRUD, view switching, and confirmation cards', async () => {
     const { sidebar, editor } = createContainers();
-    const sessions = [
+    const sessions: SuperadminSessionSummary[] = [
         { sessionId: 'sa-1', ownerId: 'admin', title: 'Initial SA', createdAt: 100, updatedAt: 200, lastResponseAt: 200, isDraft: false },
     ];
     let pending = [makeConfirmation('pending')];
@@ -134,6 +134,11 @@ it('loads overview once, supports multi-session CRUD, view switching, and confir
             row.title = title;
             return row;
         }),
+        setSessionsArchived: vi.fn(async input => ({operationId: input.operationId, items: input.sessionIds.map(sessionId => {
+            const row = sessions.find(session => session.sessionId === sessionId)!;
+            row.archivedAt = input.archived ? Date.now() : undefined;
+            return {sessionId, status: 'succeeded' as const, archivedAt: row.archivedAt};
+        })})),
         deleteSession: vi.fn(async id => {
             const idx = sessions.findIndex(s => s.sessionId === id);
             if (idx >= 0) sessions.splice(idx, 1);
@@ -157,8 +162,9 @@ it('loads overview once, supports multi-session CRUD, view switching, and confir
     expect(overview).toHaveBeenCalledTimes(1);
     expect(sidebar.textContent).toContain('Initial SA');
     expect([...sidebar.querySelectorAll('time')].map(time => time.dateTime)).toEqual([
-        new Date(200).toISOString(), new Date(100).toISOString(),
+        new Date(100).toISOString(), new Date(200).toISOString(),
     ]);
+    expect(sidebar.querySelectorAll('.vfs-node-item__time-details svg')).toHaveLength(2);
     expect(editor.textContent).toContain('Pause API analysis');
 
     // Confirm pending card
@@ -188,6 +194,21 @@ it('loads overview once, supports multi-session CRUD, view switching, and confir
     selectionToggle.click();
     sidebar.querySelector<HTMLInputElement>('input[data-action="toggle-select-all"]')!.click();
     const bulk = '.vfs-node-list__footer [data-action="bulk-delete"]';
+    const archive = '.vfs-node-list__footer [data-action="bulk-archive"]';
+    expect(sidebar.querySelector<HTMLButtonElement>(archive)?.disabled).toBe(false);
+    sidebar.querySelector<HTMLButtonElement>(archive)!.click();
+    await vi.waitFor(() => expect(sidebar.querySelector(row)).toBeNull());
+    expect(superadmin.setSessionsArchived).toHaveBeenLastCalledWith(expect.objectContaining({archived: true, sessionIds: expect.arrayContaining([created, 'sa-1'])}));
+    sidebar.querySelector<HTMLButtonElement>('[data-action="show-archived-sessions"]')!.click();
+    await vi.waitFor(() => expect(sidebar.querySelector(row)).not.toBeNull());
+    sidebar.querySelector<HTMLButtonElement>('[data-action="select-items"]')!.click();
+    sidebar.querySelector<HTMLInputElement>('input[data-action="toggle-select-all"]')!.click();
+    sidebar.querySelector<HTMLButtonElement>('.vfs-node-list__footer [data-action="bulk-unarchive"]')!.click();
+    await vi.waitFor(() => expect(sidebar.querySelector(row)).toBeNull());
+    sidebar.querySelector<HTMLButtonElement>('[data-action="show-current-sessions"]')!.click();
+    await vi.waitFor(() => expect(sidebar.querySelector(row)).not.toBeNull());
+    sidebar.querySelector<HTMLButtonElement>('[data-action="select-items"]')!.click();
+    sidebar.querySelector<HTMLInputElement>('input[data-action="toggle-select-all"]')!.click();
     sidebar.querySelector<HTMLButtonElement>(bulk)!.click();
     await vi.waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
     expect(superadmin.deleteSession).not.toHaveBeenCalled();

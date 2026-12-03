@@ -64,8 +64,8 @@ it('shows every related local conversation directly with the same timestamps as 
     const dates = rows[1].presentation?.subtitleDetails;
     expect(dates).toEqual(rows[2].presentation?.subtitleDetails);
     expect(dates?.map(date => [date.label, date.icon])).toEqual([
-        [t('workbench.modified'), ACTION_ICONS.clock],
         [t('workbench.created'), ACTION_ICONS.calendarView],
+        [t('workbench.modified'), ACTION_ICONS.clock],
     ]);
     child.metadata.custom.lastResponseAt = Date.parse(lastModified);
     expect(projectItems([child])[0].presentation?.subtitle).toContain(t('project.lastResponseAt'));

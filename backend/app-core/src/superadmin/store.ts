@@ -71,6 +71,19 @@ export class SuperadminStore {
         await this.putJson(SESSION_PREFIX + session.sessionId, session);
     }
 
+    async updateSession(sessionId: string, ownerId: string, update: (current: SuperadminSessionBinding) => SuperadminSessionBinding): Promise<SuperadminSessionBinding> {
+        await this.ensureReady();
+        const key = SESSION_PREFIX + sessionId;
+        return this.fs.meta.seq!.transaction!(async tx => {
+            const raw = await tx.getEntry(SUPERADMIN_STATE_PATH, key);
+            const current = raw ? JSON.parse(raw) as SuperadminSessionBinding : undefined;
+            if (!current || current.ownerId !== ownerId) throw new FSError('ENOENT', `Superadmin session not found: ${sessionId}`);
+            const next = update(current);
+            if (next !== current) await tx.setEntry(SUPERADMIN_STATE_PATH, key, JSON.stringify(next));
+            return next;
+        });
+    }
+
     async deleteSession(sessionId: string): Promise<void> {
         await this.deleteKey(SESSION_PREFIX + sessionId);
     }

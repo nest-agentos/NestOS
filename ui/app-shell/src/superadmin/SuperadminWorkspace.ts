@@ -367,7 +367,8 @@ export class SuperadminWorkspace implements WorkspaceHandle {
         header.className = 'superadmin__sidebar-header';
         this.sidebarHeader = header;
         this.sessionList = new SuperadminSessionList({open: id => this.openResource(id), rename: id => this.renameSession(id),
-            remove: (ids, signal) => this.deleteSessions(ids, signal), report: error => this.reportError('session.navigation', error)});
+            remove: (ids, signal) => this.deleteSessions(ids, signal), archive: (ids, archived, signal) => this.archiveSessions(ids, archived, signal),
+            report: error => this.reportError('session.navigation', error)});
         shell.append(header, this.sessionList.element);
         this.options.sidebar.replaceChildren(shell);
     }
@@ -424,6 +425,28 @@ export class SuperadminWorkspace implements WorkspaceHandle {
         this.renderPendingConfirmations();
         this.options.selected?.(null);
         await this.renderMainContent();
+    }
+
+    private async archiveSessions(sessionIds: readonly string[], archived: boolean, signal: AbortSignal): Promise<void> {
+        const port = this.options.superadmin;
+        if (!port || !this.overviewData?.capabilities.canOperate || signal.aborted || !sessionIds.length) return;
+        const operationId = randomUUID(), started = performance.now();
+        const requested = this.overviewData.sessions.filter(row => sessionIds.includes(row.sessionId));
+        const receipt = await port.setSessionsArchived({sessionIds, archived, operationId});
+        const successes = new Map(receipt.items.filter(item => item.status === 'succeeded').map(item => [item.sessionId, item.archivedAt]));
+        const failures = receipt.items.filter(item => item.status === 'failed');
+        log.info('Superadmin session archive changed', {operation: archived ? 'superadmin.session.archive' : 'superadmin.session.restore',
+            operationId, stage: 'receipt', result: failures.length ? 'partial' : 'success', succeeded: successes.size,
+            codes: [...new Set(failures.map(item => item.code))], durationMs: Math.round(performance.now() - started)});
+        if (signal.aborted || !this.overviewData?.capabilities.canView) return;
+        const sessions = this.overviewData.sessions.map(row => successes.has(row.sessionId) ? {...row, archivedAt: successes.get(row.sessionId)} : row);
+        this.overviewData = {...this.overviewData, sessions};
+        this.renderSessionList();
+        if (failures.length) {
+            const details = failures.map(item => `${requested.find(row => row.sessionId === item.sessionId)?.title ?? t('superadmin.session.missing')} (${item.code})`);
+            throw Object.assign(new Error(t('superadmin.session.archivePartial', {count: successes.size, details: details.join(', ')})),
+                {code: 'SUPERADMIN_SESSION_ARCHIVE_PARTIAL'});
+        }
     }
 
     private async deleteSessions(ids: readonly string[], signal: AbortSignal): Promise<void> {

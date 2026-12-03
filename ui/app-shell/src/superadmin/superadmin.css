@@ -4,7 +4,8 @@
     gap: 10px;
     padding: 12px;
     height: 100%;
-    overflow: auto;
+    overflow: hidden;
+    box-sizing: border-box;
 }
 
 .superadmin__header {
@@ -51,10 +52,13 @@
 .superadmin__sidebar-header {
     display: flex;
     flex-direction: column;
+    flex-shrink: 0;
     gap: 10px;
 }
 
 .superadmin__session-browser {
+    display: flex;
+    flex-direction: column;
     flex: 1;
     min-height: 0;
 }

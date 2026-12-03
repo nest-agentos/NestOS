@@ -686,6 +686,7 @@ it('revalidates subscriptions after revocation and reserves session changes for 
     await expect(f.service.openSession(sessionId)).resolves.toMatchObject({sessionId});
     await expect(f.service.createSessionDraft()).rejects.toMatchObject({code: 'EACCES'});
     await expect(f.service.renameSession(sessionId, 'Read-only')).rejects.toMatchObject({code: 'EACCES'});
+    await expect(f.service.setSessionsArchived({operationId: 'denied', sessionIds: [sessionId], archived: true})).rejects.toMatchObject({code: 'EACCES'});
     await expect(f.service.deleteSession(sessionId)).rejects.toMatchObject({code: 'EACCES'});
     const changed = vi.fn();
     const stop = f.service.onChange(changed);
@@ -694,6 +695,24 @@ it('revalidates subscriptions after revocation and reserves session changes for 
     expect(changed.mock.calls.map(([event]) => event.kind)).toEqual(['permissions']);
     expect(changed.mock.calls[0][0].resourceId).toBeUndefined();
     stop();
+});
+
+it('archives and restores bound sessions while retaining session identity and reporting partial authorization failure', async () => {
+    const {service, repository} = await setupFixture();
+    const {sessionId} = await service.createSessionDraft({title: 'Keep history'});
+    const {updatedAt} = await repository.getManifest(sessionId);
+    const input = {operationId: 'archive-test', sessionIds: [sessionId, 'unbound', sessionId], archived: true};
+    const receipt = await service.setSessionsArchived(input);
+    expect(receipt).toMatchObject({operationId: input.operationId, items: [
+        {sessionId, status: 'succeeded', archivedAt: expect.any(Number)}, {sessionId: 'unbound', status: 'failed', code: 'SUPERADMIN_SESSION_REQUIRED'},
+    ]});
+    expect(await service.setSessionsArchived(input)).toEqual(receipt);
+    expect(await service.listSessions()).toMatchObject([{sessionId, archivedAt: expect.any(Number)}]);
+    expect((await repository.getManifest(sessionId)).updatedAt).toBe(updatedAt);
+    await service.renameSession(sessionId, 'Renamed archived session');
+    expect(await service.openSession(sessionId)).toMatchObject({title: 'Renamed archived session', archivedAt: expect.any(Number)});
+    await service.setSessionsArchived({operationId: 'restore-test', sessionIds: [sessionId], archived: false});
+    expect((await service.openSession(sessionId)).archivedAt).toBeUndefined();
 });
 
 it('keeps project body in the browser and blocks legacy file outputs from another model call', async () => {

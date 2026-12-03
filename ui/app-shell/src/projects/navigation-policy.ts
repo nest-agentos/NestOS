@@ -1,5 +1,7 @@
 import { ACTION_ICONS, FILE_ICONS, t } from '@nestos/common';
 import {workbenchTimestamp} from '../workbench/directory-presentation';
+import {navigationTimeDetails} from '@nestos/vfs-ui';
+import {nestOSVFSPresentation} from '../browser/vfs-presentation';
 import { resolveBrowserTarget, roomRoute, WORKSPACE_PATH } from '@nestos/app-contracts';
 import type { VFSNodeUI } from '@nestos/vfs-ui';
 
@@ -55,10 +57,7 @@ function datedItem(item: VFSNodeUI, conversation = false): VFSNodeUI {
     const subtitle = conversation
         ? responseAt.getTime() > 0 ? `${t('project.lastResponseAt')} ${workbenchTimestamp(responseAt).text}` : undefined
         : [modified && `${t('workbench.modified')} ${modified.text}`, created && `${t('workbench.created')} ${created.text}`].filter(Boolean).join(' · ');
-    const subtitleDetails = conversation ? [
-        ...(modified ? [{...modified, relative: true, label: t('workbench.modified'), icon: ACTION_ICONS.clock}] : []),
-        ...(created ? [{...created, label: t('workbench.created'), icon: ACTION_ICONS.calendarView}] : []),
-    ] : undefined;
+    const subtitleDetails = conversation ? navigationTimeDetails({createdAt, modifiedAt: lastModified}, nestOSVFSPresentation) : undefined;
     return {...item, presentation: {...item.presentation, subtitle, subtitleDetails}, metadata: {...item.metadata, createdAt, lastModified}};
 }
 export function projectItems(items: VFSNodeUI[], query = ''): VFSNodeUI[] {

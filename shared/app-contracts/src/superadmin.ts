@@ -375,6 +375,18 @@ export interface SuperadminSessionSummary {
     updatedAt: number;
     lastResponseAt?: number;
     isDraft?: boolean;
+    archivedAt?: number;
+}
+
+export interface SuperadminSessionArchiveRequest {
+    operationId: string;
+    sessionIds: readonly string[];
+    archived: boolean;
+}
+
+export interface SuperadminSessionArchiveResult {
+    operationId: string;
+    items: Array<{sessionId: string; status: 'succeeded'; archivedAt?: number} | {sessionId: string; status: 'failed'; code: string}>;
 }
 
 export interface SuperadminOverview {
@@ -429,6 +441,7 @@ export interface SuperadminPort {
     createSessionDraft(input?: { sessionId?: string; title?: string }): Promise<SuperadminSessionSummary>;
     openSession(sessionId: string): Promise<SuperadminSessionSummary>;
     renameSession(sessionId: string, title: string): Promise<SuperadminSessionSummary>;
+    setSessionsArchived(input: SuperadminSessionArchiveRequest): Promise<SuperadminSessionArchiveResult>;
     deleteSession(sessionId: string): Promise<void>;
     onChange(listener: (event: SuperadminChangeEvent) => void, after?: import('@nestos/vfs-core').EventCursor): () => void;
 }

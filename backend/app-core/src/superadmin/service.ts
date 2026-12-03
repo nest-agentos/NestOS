@@ -27,6 +27,8 @@ import type {
     SuperadminScheduleRecord,
     SuperadminScheduleStatus,
     SuperadminSessionSummary,
+    SuperadminSessionArchiveRequest,
+    SuperadminSessionArchiveResult,
 } from '@nestos/app-contracts/superadmin';
 import { FSError, type IFileSystem } from '@nestos/vfs-core';
 import type { UserEventService } from '../events/service';
@@ -438,10 +440,46 @@ export class SuperadminService implements SuperadminPort {
             throw new FSError('ENOENT', `Superadmin session not found: ${sessionId}`);
         }
         await this.deps.sessionRepository.updateManifest(sessionId, { title: cleanTitle, initialTitlePending: false });
-        const next = { ...binding, title: cleanTitle, updatedAt: Date.now(), isDraft: false };
-        await this.store.saveSession(next);
+        const next = await this.store.updateSession(sessionId, this.hostPort.actorId, current =>
+            ({...current, title: cleanTitle, updatedAt: Date.now(), isDraft: false}));
         this.emit('session', sessionId);
         return next;
+    }
+
+    async setSessionsArchived(input: SuperadminSessionArchiveRequest): Promise<SuperadminSessionArchiveResult> {
+        const started = Date.now(), operation = input?.archived === true ? 'superadmin.session.archive' : 'superadmin.session.restore';
+        await this.authorizer.require({capability: 'operate', operation});
+        const isId = (value: unknown) => typeof value === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(value);
+        if (!isId(input?.operationId) || typeof input.archived !== 'boolean' || !Array.isArray(input.sessionIds)
+            || !input.sessionIds.length || !input.sessionIds.every(isId)) {
+            throw new FSError('EINVAL', 'Invalid session archive request');
+        }
+        const items: SuperadminSessionArchiveResult['items'] = [];
+        for (const sessionId of new Set(input.sessionIds)) {
+            try {
+                const row = await this.setSessionArchiveState(sessionId, input.archived, operation);
+                items.push({sessionId, status: 'succeeded', archivedAt: row.archivedAt});
+            } catch (error) {
+                const code = auditErrorCode(error);
+                items.push({sessionId, status: 'failed', code});
+                await recordSuperadminAudit(this.hostPort, {event: 'superadmin.session', operation, operationId: input.operationId,
+                    sessionId, stage: 'archive-item', result: 'failure', code, durationMs: Date.now() - started});
+            }
+        }
+        const failures = items.filter(item => item.status === 'failed');
+        await recordSuperadminAudit(this.hostPort, {event: 'superadmin.session', operation, operationId: input.operationId,
+            stage: 'commit', result: failures.length === items.length ? 'failure' : failures.length ? 'partial' : 'success',
+            durationMs: Date.now() - started, count: items.length, code: failures[0]?.code});
+        if (items.length > failures.length) this.emit('session');
+        return {operationId: input.operationId, items};
+    }
+
+    private async setSessionArchiveState(sessionId: string, archive: boolean, operation: string) {
+        await this.authorizer.require({capability: 'operate', sessionId, operation});
+        return this.store.updateSession(sessionId, this.hostPort.actorId, current => {
+            if (archive === (current.archivedAt !== undefined)) return current;
+            return {...current, archivedAt: archive ? Date.now() : undefined};
+        });
     }
 
     async deleteSession(sessionId: string): Promise<void> {

@@ -927,6 +927,11 @@ it('loads a scoped superadmin startup snapshot and catches changes made before o
             expect(snapshot!.sessions.some(row => row.sessionId === session.sessionId)).toBe(false);
             await vi.waitFor(() => expect(changes).toHaveBeenCalledWith({kind: 'refresh', revision: expect.any(Number)}));
             expect((await port.overview(scope.superadmin)).sessions).toContainEqual(expect.objectContaining({sessionId: session.sessionId}));
+            const archive = {operationId: 'archive-transport-test', sessionIds: [session.sessionId], archived: true};
+            expect((await port.setSessionsArchived(archive)).items).toEqual([{sessionId: session.sessionId, status: 'succeeded', archivedAt: expect.any(Number)}]);
+            expect((await readPage(admin.fetcher, 'admin')).superadmin?.value?.sessions).toContainEqual(expect.objectContaining({sessionId: session.sessionId, archivedAt: expect.any(Number)}));
+            await port.setSessionsArchived({...archive, operationId: 'restore-transport-test', archived: false});
+            expect((await port.openSession(session.sessionId)).archivedAt).toBeUndefined();
         } finally {stop();}
     } finally {await port.deleteSession(session.sessionId);}
 }, 20000);
