@@ -102,16 +102,17 @@ export class RoomExecution {
         signal.throwIfAborted();
         // Let the child effect use the Kernel's execution slots while this program waits.
         if (result === 'pending') return {kind: 'waiting', retryAt: Date.now() + 500};
+        const measured = measureTurn(result, started);
         await store.update(request, current => {
             if (!current) return fail('ROOM_NOT_FOUND');
             if (current.turns !== request.turn || current.active?.id !== request.operationId) return current;
-            if (result.code === 'ROOM_NATIVE_UNVERIFIED' && current.nativeReceipt)
-                return {...current, reason: 'unverified', next: undefined, errorCode: result.code};
-            return settle(current, request, result);
+            if (measured.code === 'ROOM_NATIVE_UNVERIFIED' && current.nativeReceipt)
+                return {...current, reason: 'unverified', next: undefined, errorCode: measured.code};
+            return settle(current, request, measured);
         });
-        log.info('room.turn', {operationId: id, stage: 'settle', result: result.reason ?? 'success',
+        log.info('room.turn', {operationId: id, stage: 'settle', result: measured.reason ?? 'success',
             phase: room.active?.synthesizing ? 'synthesis' : 'member',
-            code: result.code, tokens: result.tokens, durationMs: Math.round(performance.now() - started)});
+            code: measured.code, tokens: measured.tokens, durationMs: measured.durationMs});
         return {kind: 'next'};
     }
 
@@ -194,19 +195,20 @@ export class RoomExecution {
 
     private async recordBatchResult(store: RoomStore, request: RoomDiscussion, turn: number,
         entry: RoomBatchEntry, result: RoomTurnResult, target: 'connection' | 'harness', started: number): Promise<void> {
+        const measured = measureTurn(result, started);
         await store.update(request, current => {
             if (!current) return fail('ROOM_NOT_FOUND');
             if (!current.active?.batch || current.active.id !== request.operationId || current.turns !== turn) return current;
             const batch = current.active.batch;
             if (batch.results?.[entry.id]) return current;
-            const next = {...batch, results: {...batch.results, [entry.id]: result}};
+            const next = {...batch, results: {...batch.results, [entry.id]: measured}};
             next.active = activeBatchSpeakers(current, next);
             return {...current, nativeDispatch: current.nativeDispatch === entry.id ? undefined : current.nativeDispatch,
                 active: {...current.active, deadline: turnDeadline(), batch: next}};
         });
         log.info('room.batch.member', {operationId: request.operationId, childId: entry.id, stage: 'result',
-            result: result.reason ?? 'success', target, code: result.code, tokens: result.tokens,
-            durationMs: Math.round(performance.now() - started)});
+            result: measured.reason ?? 'success', target, code: measured.code, tokens: measured.tokens,
+            durationMs: measured.durationMs});
     }
 
     private async executeTurn(store: RoomStore, request: RoomDiscussion, room: RoomRecord, id: string, signal: AbortSignal): Promise<RoomModelResult> {
@@ -265,6 +267,10 @@ export class RoomExecution {
             return {...current, nativeReceipt: receipt, nativeSession: {profileId: receipt.profileId, sessionId: receipt.sessionId}};
         });
     }
+}
+
+function measureTurn(result: RoomTurnResult, started: number): RoomTurnResult {
+    return {...result, durationMs: result.durationMs ?? Math.max(0, Math.round(performance.now() - started))};
 }
 
 interface PlannedEntry extends RoomBatchEntry {desired: number}

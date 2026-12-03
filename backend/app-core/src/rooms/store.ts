@@ -58,8 +58,8 @@ export interface RoomRecord extends RoomView {
     next?: RoomRun;
     nativeReceipt?: NativeReceipt;
     nativeDispatch?: string;
-    modelTask?: {id: string; connectionId: string; reserve: number};
-    modelTasks?: Record<string, {id: string; connectionId: string; reserve: number}>;
+    modelTask?: {id: string; connectionId: string; reserve: number; startedAt?: number};
+    modelTasks?: Record<string, {id: string; connectionId: string; reserve: number; startedAt?: number}>;
     receipts: string[];
 }
 
@@ -84,6 +84,16 @@ export class RoomStore {
         const path = this.path(projectId);
         if (!await this.fs.driver.exists(path)) return fail('ROOM_NOT_FOUND');
         return decode<RoomRecord>(await this.fs.meta.seq!.getEntry(path, roomId)) ?? fail('ROOM_NOT_FOUND');
+    }
+    async readBranch(scope: RoomScope, branchId: string): Promise<RoomRecord> {
+        const room = await this.read(scope);
+        const activeId = room.activeBranchId ?? 'main';
+        if (branchId === activeId) return room;
+        if (!room.branches?.some(branch => branch.id === branchId)) return fail('ROOM_BRANCH_NOT_FOUND');
+        const state = decode<RoomBranchState>(await this.fs.meta.seq!.getEntry(
+            this.path(scope.projectId), branchKey(scope.roomId, branchId),
+        ));
+        return state ? branchSnapshot(room, state) : fail('ROOM_BRANCH_NOT_FOUND');
     }
     async update(scope: RoomScope, mutate: (before: RoomRecord | undefined, branches: RoomBranchIO) => RoomRecord | Promise<RoomRecord>, create = false): Promise<RoomRecord> {
         const path = this.path(scope.projectId);
@@ -120,4 +130,12 @@ export class RoomStore {
             if ((error as {code?: string}).code !== 'EEXIST') throw error;
         }
     }
+}
+
+function branchSnapshot(room: RoomRecord, state: RoomBranchState): RoomRecord {
+    return {...room, activeBranchId: state.id, messages: state.messages, artifacts: state.artifacts,
+        usedTokens: state.usedTokens, turns: state.turns, reason: state.reason, updatedAt: state.updatedAt,
+        errorCode: state.errorCode, nativeSession: state.nativeSession, nativeReceipt: state.nativeReceipt,
+        active: undefined, next: undefined, speaker: undefined, modelTask: undefined, modelTasks: undefined,
+        nativeDispatch: undefined};
 }

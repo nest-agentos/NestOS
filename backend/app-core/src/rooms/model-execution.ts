@@ -26,47 +26,55 @@ export function roomModelExecution(kernel: Kernel, store: RoomStore, scope: Room
             const saved = await marker();
             if (!saved) return undefined;
             const task = await kernel.attachTask<DurableChatOutput>(sessionId, saved.id);
-            return execute(task, saved.connectionId, saved.reserve, signal, lifetime);
+            return execute(task, saved.connectionId, saved.reserve, saved.startedAt, signal, lifetime);
         },
         async run(prompt, reserve, signal) {
             signal.throwIfAborted();
             const session = await kernel.openSession(sessionId);
             const input: DurableProgramInput = {...prompt, sessionId, roundId, timeoutMs: 120_000, stream: false,
                 webSearch: false, llmRetry: {retries: 0, backoffMs: 0}};
+            const startedAt = Date.now();
             const task = await session.submit<DurableProgramInput, DurableChatOutput>({
                 program: {kind: 'llm.chat', version: '1'}, requestId: 'room-model-' + roundId, deferStart: true, input,
             });
             // Persist the task identity before granting the model capability.
             await store.update(scope, current => {
                 if (!current || current.active?.id !== scope.operationId || current.turns !== turn) throw new Error('ROOM_CONFLICT');
-                const saved = {id: task.id, connectionId: prompt.connectionId, reserve};
+                const saved = {id: task.id, connectionId: prompt.connectionId, reserve, startedAt};
                 if (!childId) return current.modelTask ? current : {...current, modelTask: saved};
                 if (current.modelTasks?.[childId]) return current;
                 return {...current, modelTasks: {...current.modelTasks, [childId]: saved}};
             });
-            return execute(task, prompt.connectionId, reserve, signal, lifetime);
+            return execute(task, prompt.connectionId, reserve, startedAt, signal, lifetime);
         },
     };
 }
 
-async function execute(task: Task, connectionId: string, reserve: number, signal: AbortSignal, lifetime: AbortSignal): Promise<RoomModelResult> {
+async function execute(task: Task, connectionId: string, reserve: number, startedAt: number | undefined,
+    signal: AbortSignal, lifetime: AbortSignal): Promise<RoomModelResult> {
     lifetime.throwIfAborted();
     const {task: snapshot} = await task.status();
     const effects = Object.values(snapshot.effects);
     if (effects.some(effect => effect.status === 'indeterminate'))
-        return {reason: 'unverified', code: 'ROOM_MODEL_UNVERIFIED', tokens: reserve};
+        return withMetrics({reason: 'unverified', code: 'ROOM_MODEL_UNVERIFIED', tokens: reserve}, startedAt);
     if (snapshot.exit) {
         if (effects.some(effect => effect.cleanupPending || effect.status === 'leased')) return 'pending';
-        if (snapshot.exit.status === 'cancelled') return {reason: 'paused', tokens: effects.length ? reserve : 0};
+        if (snapshot.exit.status === 'cancelled')
+            return withMetrics({reason: 'paused', tokens: effects.length ? reserve : 0}, startedAt);
         if (snapshot.exit.status === 'succeeded' && snapshot.exit.output)
-            return modelResult(snapshot.exit.output as DurableChatOutput, reserve);
-        return {reason: 'failed', code: snapshot.exit.error?.code ?? 'ROOM_MODEL_FAILED', tokens: effects.length ? reserve : 0};
+            return withMetrics(modelResult(snapshot.exit.output as DurableChatOutput, reserve), startedAt);
+        return withMetrics({reason: 'failed', code: snapshot.exit.error?.code ?? 'ROOM_MODEL_FAILED',
+            tokens: effects.length ? reserve : 0}, startedAt);
     }
     if (signal.aborted) await task.cancel(undefined, {requestId: 'room-pause'});
     else if (snapshot.status === 'created')
         await bindCapabilities(task, [{kind: 'llm', uri: 'llm://' + connectionId, rights: ['execute', 'write'], signalKey: 'llmHandleId'}],
             async () => signal.throwIfAborted());
     return 'pending';
+}
+
+function withMetrics(result: RoomTurnResult, startedAt = Date.now()): RoomTurnResult {
+    return {...result, durationMs: Math.max(0, Date.now() - startedAt)};
 }
 
 function modelResult(output: DurableChatOutput, reserve: number): RoomTurnResult {

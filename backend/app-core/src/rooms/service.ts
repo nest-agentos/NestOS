@@ -12,6 +12,7 @@ type RoomBackend = Required<Pick<ApplicationBackend, 'listRooms' | 'roomTargets'
 type Services = LocalApplicationServices;
 const projectPattern = /^[a-zA-Z0-9_-]{1,128}$/;
 const idPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+const branchPattern = /^[a-zA-Z0-9_-]{1,128}$/;
 const allowedKinds = new Set([
     'save', 'send', 'continue', 'summarize', 'pause', 'artifact', 'verify',
     'branch.create', 'branch.switch', 'branch.rename', 'branch.delete',
@@ -42,7 +43,8 @@ export class RoomService implements RoomBackend {
     }
     async readRoom(scope: RoomScope): Promise<RoomView> {
         this.validateScope(scope);
-        const room = await (await this.store(scope.projectId)).read(scope);
+        const store = await this.store(scope.projectId);
+        const room = scope.branchId ? await store.readBranch(scope, scope.branchId) : await store.read(scope);
         return view(room, scope.operationId);
     }
     async changeRoom(request: RoomChange): Promise<RoomView> {
@@ -119,7 +121,9 @@ export class RoomService implements RoomBackend {
     }
     private validateScope(scope: RoomScope): void {
         if (!scope || typeof scope.roomId !== 'string' || typeof scope.operationId !== 'string'
-            || !idPattern.test(scope.roomId) || !idPattern.test(scope.operationId)) fail('ROOM_REQUEST_INVALID');
+            || !idPattern.test(scope.roomId) || !idPattern.test(scope.operationId)
+            || scope.branchId !== undefined && (typeof scope.branchId !== 'string' || !branchPattern.test(scope.branchId)))
+            fail('ROOM_REQUEST_INVALID');
     }
     private async authorize(projectId: string) {
         if (typeof projectId !== 'string' || !projectPattern.test(projectId)) fail('ROOM_PROJECT_INVALID');

@@ -48,6 +48,19 @@ it('reuses ChatView to submit while running and forwards its operation identity 
     } finally {await chat.destroy(); panel.remove();}
 });
 
+it('renders compact duration and token metadata for AI room messages', async () => {
+    const panel = document.createElement('main');
+    document.body.append(panel);
+    const chat = new RoomChat(roomPresentation(), room.id, async () => {}, vi.fn());
+    try {
+        await chat.mount(panel, {send: async () => room, pause: async () => room, read: async () => room,
+            mentions: async () => [], preview: async () => ({items: [], digest: 'fixture'})});
+        chat.update({...room, revision: 2, messages: [{id: 'reply', speaker: 'review', text: 'Done',
+            durationMs: 1800, tokens: 420, createdAt: 1700000000000}]});
+        await vi.waitFor(() => expect(panel.querySelector('.room__message-metrics')?.textContent).toBe('1.8s · 420 tok'));
+    } finally {await chat.destroy(); panel.remove();}
+});
+
 it('keeps Rooms at project level and sorts them alongside session resources', () => {
     const [entry, row] = roomItems('planning', null, [{id: room.id, title: room.settings.title, updatedAt: 2000}]);
     expect(row.id).toBe(roomPath('planning', room.id));
@@ -419,6 +432,26 @@ it('lists human and LLM/Harness participants, highlights active speaker, support
     } finally {await page.destroy(); panel.remove();}
 });
 
+it('continues as a roster member without inserting an @mention', async () => {
+    const panel = document.createElement('main');
+    document.body.append(panel);
+    const snapshot: RoomView = {...room, reason: 'concluded', revision: 2,
+        messages: [{id: 'm1', speaker: 'user', text: 'Review'}, {id: 'm2', speaker: 'review', text: 'Done'}]};
+    const change = vi.fn(async () => ({...snapshot, revision: 3, reason: 'running' as const, activeOperationId: 'next'}));
+    const page = new RoomViewPage({roomId: room.id, read: async () => snapshot, change, targets: async () => [],
+        open: vi.fn(), openNative: vi.fn(), changed: vi.fn(), mentions: async () => [],
+        preview: async () => ({items: [], digest: 'fixture'}), presentation: roomPresentation()});
+    try {
+        await page.mount(panel);
+        const input = panel.querySelector<HTMLTextAreaElement>('textarea')!;
+        panel.querySelector<HTMLButtonElement>('.room__continue-as')!.click();
+        await vi.waitFor(() => expect(change).toHaveBeenCalledWith(
+            {kind: 'continue', speaker: 'review'}, expect.any(String), room.id,
+        ));
+        expect(input.value).toBe('');
+    } finally {await page.destroy(); panel.remove();}
+});
+
 it('highlights every concurrent active speaker and names them in room status', async () => {
     const panel = document.createElement('main');
     document.body.append(panel);
@@ -553,5 +586,45 @@ it('renders branch switcher, live speaking progress, quick steering actions, mes
             expect.any(String),
             room.id,
         ));
+    } finally {await page.destroy(); panel.remove();}
+});
+
+it('opens a read-only branch blackboard comparison with added, changed, removed and unchanged artifacts', async () => {
+    const panel = document.createElement('main');
+    document.body.append(panel);
+    const current: RoomView = {...room, revision: 6, reason: 'paused', activeBranchId: 'main',
+        branches: [
+            {id: 'main', name: 'main', createdAt: 1, updatedAt: 3, messageCount: 1, artifactCount: 3, usedTokens: 10, reason: 'paused'},
+            {id: 'alt', name: 'alternate', createdAt: 2, updatedAt: 2, messageCount: 1, artifactCount: 3, usedTokens: 10, reason: 'paused'},
+        ],
+        messages: [{id: 'm1', speaker: 'user', text: 'Compare'}],
+        artifacts: [
+            {name: 'Changed', content: 'before', author: 'review'},
+            {name: 'Removed', content: 'only current', author: 'review'},
+            {name: 'Same', content: 'stable', author: 'review'},
+        ]};
+    const target: RoomView = {...current, activeBranchId: 'alt', artifacts: [
+        {name: 'Added', content: 'only target', author: 'review'},
+        {name: 'Changed', content: 'after', author: 'review'},
+        {name: 'Same', content: 'stable', author: 'review'},
+    ]};
+    const read = vi.fn(async (_operationId: string, _roomId?: string, branchId?: string) => branchId === 'alt' ? target : current);
+    const page = new RoomViewPage({roomId: room.id, read, change: async () => current, targets: async () => [],
+        open: vi.fn(), openNative: vi.fn(), changed: vi.fn(), mentions: async () => [],
+        preview: async () => ({items: [], digest: 'fixture'}), presentation: roomPresentation()});
+    try {
+        await page.mount(panel);
+        panel.querySelector<HTMLButtonElement>('.room__branch-trigger')!.click();
+        const compare = Array.from(panel.querySelectorAll<HTMLButtonElement>('.room__branch-item-tools button'))
+            .find(button => button.textContent === '对比黑板')!;
+        compare.click();
+        await vi.waitFor(() => expect(panel.querySelector('.room-branch-diff')).not.toBeNull());
+        expect(read).toHaveBeenLastCalledWith(expect.any(String), undefined, 'alt');
+        expect(panel.querySelector('[data-status="added"]')?.textContent).toContain('Added');
+        expect(panel.querySelector('[data-status="changed"]')?.textContent).toContain('Changed');
+        expect(panel.querySelector('[data-status="removed"]')?.textContent).toContain('Removed');
+        expect(panel.querySelector('[data-status="unchanged"]')?.textContent).toContain('Same');
+        expect(panel.querySelector('.room-branch-diff')?.textContent).toContain('before');
+        expect(panel.querySelector('.room-branch-diff')?.textContent).toContain('after');
     } finally {await page.destroy(); panel.remove();}
 });

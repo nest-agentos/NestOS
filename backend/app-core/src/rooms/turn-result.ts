@@ -4,6 +4,7 @@ import type {RoomReason, RoomView} from '@nestos/app-contracts/services';
 export interface RoomTurnResult {
     tokens: number;
     text?: string;
+    durationMs?: number;
     reason?: RoomReason;
     nativeSession?: RoomView['nativeSession'];
     code?: string;

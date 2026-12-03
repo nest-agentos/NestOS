@@ -24,8 +24,9 @@ export class RoomPage extends RoomViewPage {
         const scope = (operationId = randomUUID()): RoomScope => ({projectId, roomId: roomId!, operationId});
         super({...options, roomId, presentation: roomPresentation(),
             targets: () => readRoomData('targets', randomUUID(), () => backend.roomTargets(projectId)),
-            read: (operationId, candidateId) => readRoomData('detail', operationId,
-                () => backend.readRoom(candidateId ? {...scope(operationId), roomId: candidateId} : scope(operationId))),
+            read: (operationId, candidateId, branchId) => readRoomData('detail', operationId, () => backend.readRoom({
+                ...scope(operationId), ...(candidateId ? {roomId: candidateId} : {}), ...(branchId ? {branchId} : {}),
+            })),
             change: (action, operationId, id) => backend.changeRoom({...action, projectId, roomId: id, operationId}),
             mentions: async query => {
                 const candidates = await backend.roomMentions({...scope(), query});

@@ -155,8 +155,12 @@ function summarizeRoom(request: Extract<RoomChange, {kind: 'summarize'}>, room: 
     }, 0);
 }
 
-function addMessage(room: RoomRecord, id: string, speaker: string, text: string): RoomRecord {
-    return {...room, messages: [...room.messages.slice(-79), {id, speaker, text}]};
+function addMessage(room: RoomRecord, id: string, speaker: string, text: string,
+    metrics?: Pick<RoomTurnResult, 'durationMs' | 'tokens'>): RoomRecord {
+    const message = {id, speaker, text, createdAt: Date.now(),
+        ...(metrics?.durationMs !== undefined ? {durationMs: metrics.durationMs} : {}),
+        ...(metrics?.tokens !== undefined ? {tokens: metrics.tokens} : {})};
+    return {...room, messages: [...room.messages.slice(-79), message]};
 }
 
 function start(room: RoomRecord, active: RoomRun, turns: number): RoomRecord {
@@ -178,7 +182,7 @@ export function settle(room: RoomRecord, scope: RoomScope, result: RoomTurnResul
     if (result.reason === 'unverified') return stop(updated, 'unverified');
     if (room.reason === 'stopping') return room.next ? start(updated, room.next, 0) : stop(updated, 'paused');
     const reply = result.text && readReply(result.text, run.speaker);
-    const published = reply && (reply.text || reply.artifact) ? publish(updated, run.speaker, reply) : updated;
+    const published = reply && (reply.text || reply.artifact) ? publish(updated, run.speaker, reply, result) : updated;
     if (result.reason) return stop(published, result.reason);
     if (published.usedTokens >= room.settings.tokenBudget) return stop(published, 'budget');
     if (run.batch) return continueBatch(published, run, run.batch);
@@ -223,7 +227,7 @@ function publishBatch(room: RoomRecord, entries: RoomBatchEntry[], results: Room
         const result = results[index], reply = result.text && readReply(result.text, entry.speaker);
         if (reply && (reply.text || reply.artifact)) {
             const turn = room.turns - entries.length + index + 1;
-            published = publish(published, entry.speaker, reply, `${room.active!.id}-${turn}`);
+            published = publish(published, entry.speaker, reply, result, `${room.active!.id}-${turn}`);
         }
     });
     return published;
@@ -275,8 +279,11 @@ function nextModerator(room: RoomRecord, current: string, requested: string | un
     return unvisited?.alias;
 }
 
-function publish(room: RoomRecord, speaker: string, reply: ReturnType<typeof readReply>, messageId?: string): RoomRecord {
-    const updated = reply.text ? addMessage(room, messageId ?? `${room.active!.id}-${room.turns}`, speaker, reply.text) : room;
+function publish(room: RoomRecord, speaker: string, reply: ReturnType<typeof readReply>, result: RoomTurnResult,
+    messageId?: string): RoomRecord {
+    const updated = reply.text
+        ? addMessage(room, messageId ?? `${room.active!.id}-${room.turns}`, speaker, reply.text, result)
+        : room;
     if (!reply.artifact) return updated;
     if (updated.artifacts.length >= 12 && !updated.artifacts.some(item => item.name === reply.artifact!.name)) return updated;
     return {...updated, artifacts: putArtifact(updated.artifacts, reply.artifact)};

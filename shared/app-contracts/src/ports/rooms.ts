@@ -44,7 +44,14 @@ export interface RoomSettings {
     conclusionPolicy?: RoomConclusionPolicy;
 }
 export interface RoomSummary {id: string; title: string; updatedAt?: number}
-export interface RoomMessage {id: string; speaker: string; text: string}
+export interface RoomMessage {
+    id: string;
+    speaker: string;
+    text: string;
+    durationMs?: number;
+    tokens?: number;
+    createdAt?: number;
+}
 export interface RoomArtifact {name: string; content: string; author: string}
 export type RoomReason = 'ready' | 'running' | 'stopping' | 'paused' | 'concluded' | 'turn-limit'
     | 'budget' | 'usage-unavailable' | 'target-unavailable' | 'interaction' | 'failed' | 'unverified';
@@ -86,7 +93,7 @@ export interface RoomView {
     branches?: RoomBranchSummary[];
     progress?: RoomProgress;
 }
-export interface RoomScope {projectId: string; roomId: string; operationId: string}
+export interface RoomScope {projectId: string; roomId: string; operationId: string; branchId?: string}
 export type RoomChange = RoomScope & (
     | {kind: 'save'; revision: number; settings: RoomSettings}
     | {kind: 'send'; text: string; speaker?: string; referenceDigest?: string}

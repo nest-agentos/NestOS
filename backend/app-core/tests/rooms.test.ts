@@ -71,6 +71,11 @@ it('persists a project room, follows explicit handoff, filters model internals a
         const room = await b.readRoom(scope());
         expect(chat.mock.calls.map(([id]) => id)).toEqual(['alpha', 'review']);
         expect(room.messages.map(message => message.speaker)).toEqual(['user', 'alpha', 'review']);
+        expect(room.messages[0].createdAt).toEqual(expect.any(Number));
+        expect(room.messages.slice(1)).toEqual(expect.arrayContaining([
+            expect.objectContaining({speaker: 'alpha', tokens: 300, durationMs: expect.any(Number), createdAt: expect.any(Number)}),
+            expect.objectContaining({speaker: 'review', tokens: 300, durationMs: expect.any(Number), createdAt: expect.any(Number)}),
+        ]));
         expect(room.artifacts).toEqual([{name: 'Plan', author: 'alpha', content: 'Latest draft'}]);
         expect(room.usedTokens).toBe(600);
         expect(room.updatedAt).toBeGreaterThan(second.updatedAt!);
@@ -315,6 +320,10 @@ it('executes explicit multi-mention model members concurrently and publishes in 
         await waitFor(async () => expect((await a.readRoom(scope())).reason).toBe('concluded'));
         const result = await a.readRoom(scope());
         expect(result.messages.map(message => message.speaker)).toEqual(['user', 'alpha', 'beta']);
+        expect(result.messages.slice(1)).toEqual([
+            expect.objectContaining({speaker: 'alpha', tokens: 70, durationMs: expect.any(Number), createdAt: expect.any(Number)}),
+            expect.objectContaining({speaker: 'beta', tokens: 30, durationMs: expect.any(Number), createdAt: expect.any(Number)}),
+        ]);
         expect(result.usedTokens).toBe(100);
         expect(chat).toHaveBeenCalledTimes(2);
     } finally {releaseAlpha(); await close();}
@@ -524,6 +533,17 @@ it('supports non-destructive room branches: restart blank, restart keeping black
         expect(blank.messages).toEqual([]);
         expect(blank.artifacts).toEqual([]);
         expect(blank.branches?.find(b => b.id === blank.activeBranchId)?.name).toBe('clean-run');
+
+        const beforeSnapshotRead = await a.readRoom(scope());
+        const inactiveMain = await a.readRoom({...scope(), branchId: 'main'});
+        expect(inactiveMain.messages).toEqual(main.messages);
+        expect(inactiveMain.artifacts).toEqual(main.artifacts);
+        expect(inactiveMain.activeBranchId).toBe('main');
+        expect(inactiveMain.revision).toBe(beforeSnapshotRead.revision);
+        const afterSnapshotRead = await a.readRoom(scope());
+        expect(afterSnapshotRead.activeBranchId).toBe(beforeSnapshotRead.activeBranchId);
+        expect(afterSnapshotRead.revision).toBe(beforeSnapshotRead.revision);
+        await expect(a.readRoom({...scope(), branchId: 'missing'})).rejects.toMatchObject({code: 'ROOM_BRANCH_NOT_FOUND'});
 
         const backToMain = await a.changeRoom({...scope(), kind: 'branch.switch', revision: blank.revision, branchId: 'main'});
         expect(backToMain.messages).toEqual(main.messages);
