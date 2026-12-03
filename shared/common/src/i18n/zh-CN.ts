@@ -3947,6 +3947,8 @@ export const zhCN = {
     'workbench.resizeColumn': '调整列宽',
     'workbench.select': '选择',
     'workbench.actions': '操作',
+    'workbench.expandChildren': '展开{name}',
+    'workbench.collapseChildren': '折叠{name}',
     'workbench.favorite': '收藏',
     'workbench.unfavorite': '取消收藏',
     'workbench.tabs': '已打开的标签',

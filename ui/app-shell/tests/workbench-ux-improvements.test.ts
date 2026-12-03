@@ -194,11 +194,12 @@ describe('ProjectQuickSwitcher and ProjectScopeFilter', () => {
         expect(changed).toHaveBeenCalledTimes(2);
     });
 
-    it('collapses sibling remote subagent sessions under their parent with compact names and keeps valid timestamps', () => {
+    it('groups spawned Codex sessions across multiple levels and keeps valid timestamps', () => {
         const folder = '/projects/x1';
         const parentId = remoteSessionPath(folder, 'codex', 'parent-1');
         const childEuler = remoteSessionPath(folder, 'codex', 'child-euler');
         const childOhm = remoteSessionPath(folder, 'codex', 'child-ohm');
+        const grandchild = remoteSessionPath(folder, 'codex', 'grandchild');
         const standalone = remoteSessionPath(folder, 'codex', 'other-1');
         const makeNode = (id: string, title: string, modified: string, custom: Record<string, unknown> = {}): VFSNodeUI => ({
             id, parentId: folderBrowserPath(folder), version: '1', kind: 'file', type: 'file',
@@ -207,15 +208,25 @@ describe('ProjectQuickSwitcher and ProjectScopeFilter', () => {
         const grouped = groupSiblingSessions([
             makeNode(parentId, '提交并部署代码', '2026-12-03T12:00:00.000Z'),
             makeNode(childEuler, '⬡ 提交并部署代码· Euler', '2026-12-03T11:50:00.000Z', {
-                remoteParentSessionId: 'parent-1', remoteSubagent: { nickname: 'Euler', parentTitle: '提交并部署代码' },
+                remoteParentSessionId: 'other-1', remoteSubagent: { parentSessionId: 'parent-1', nickname: 'Euler', parentTitle: '提交并部署代码' },
             }),
             makeNode(childOhm, '⬡ 提交并部署代码· Ohm', '2026-12-03T11:55:00.000Z', {
-                remoteParentSessionId: 'parent-1', remoteSubagent: { nickname: 'Ohm', parentTitle: '提交并部署代码' },
+                remoteSubagent: { parentSessionId: 'parent-1', nickname: 'Ohm', parentTitle: '提交并部署代码' },
+            }),
+            makeNode(grandchild, '⬡Gauss', '2026-12-03T11:57:00.000Z', {
+                remoteSubagent: { parentSessionId: 'child-euler', nickname: 'Gauss' },
             }),
             makeNode(standalone, '独立会话', '2026-12-03T10:00:00.000Z'),
         ]);
         expect(grouped.map(n => n.id)).toEqual([parentId, standalone]);
-        expect(grouped[0].children?.map(c => c.metadata.title)).toEqual(['⬡Ohm', '⬡Euler']);
+        expect(grouped[0].children?.map(c => c.metadata.title)).toEqual(['Ohm', 'Euler']);
+        expect(grouped[0].children?.[1].children?.map(c => [c.id, c.parentId, c.metadata.title])).toEqual([[grandchild, childEuler, 'Gauss']]);
+
+        const foreign = makeNode(remoteSessionPath('/projects/another', 'codex', 'foreign'), '⬡Foreign', '2026-12-03T11:57:00.000Z', {
+            remoteSubagent: {parentSessionId: 'parent-1', nickname: 'Foreign'},
+        });
+        const parent = makeNode(parentId, '提交并部署代码', '2026-12-03T12:00:00.000Z');
+        expect(groupSiblingSessions([parent, foreign])).toEqual([parent, foreign]);
 
         const sentinelDetails = navigationTimeDetails({ createdAt: 0, modifiedAt: 0 });
         expect(sentinelDetails).toEqual([]);

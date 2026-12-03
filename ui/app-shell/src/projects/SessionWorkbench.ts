@@ -63,6 +63,7 @@ import type { WorkbenchStatePort } from '../workbench/state';
 import { directoryFavoriteAction, projectFavoriteAction } from './project-favorites';
 import { FavoritesDrawer } from './FavoritesDrawer';
 import { directoryBreadcrumbs, directoryEntryName } from './directory-label';
+import {nestedSessionTitle, visibleSessionParents} from './session-grouping';
 import {localSessionStatus} from './local-session-status';
 import {LocalSessionActivityView} from './local-session-activity';
 import { projectDirectoryNodes } from './project-directory';
@@ -1876,7 +1877,15 @@ export class SessionWorkbench implements WorkspaceController {
         return this.directoryRows(nodes, project, rooms);
     }
     private directoryRows(nodes: FSNode[], project: ProjectFolder | null, rooms: SessionDirectoryView['rooms']): DirectoryEntry[] {
-        return [...nodes.map(node => this.directoryEntry(node)), ...(project && rooms ? roomDirectoryEntries(project.project.id, rooms.items) : [])];
+        const parents = visibleSessionParents(nodes.map(node => ({id: node.path, custom: node.metadata})));
+        const byPath = new Map(nodes.map(node => [node.path, node]));
+        const entries = nodes.map(node => {
+            const entry = this.directoryEntry(node);
+            const parentId = parents.get(node.path);
+            const parent = parentId && byPath.get(parentId);
+            return parent ? {...entry, parentId, nestedName: nestedSessionTitle(node.metadata, entry.name, directoryEntryName(parent))} : entry;
+        });
+        return [...entries, ...(project && rooms ? roomDirectoryEntries(project.project.id, rooms.items) : [])];
     }
     private showRoomListError(element: HTMLElement, rooms: SessionDirectoryView['rooms']): void {
         element.hidden = !rooms?.errorCode;

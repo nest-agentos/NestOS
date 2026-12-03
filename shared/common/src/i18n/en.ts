@@ -3946,6 +3946,8 @@ export const en: LocaleStrings = {
     'workbench.resizeColumn': 'Resize column',
     'workbench.select': 'Select',
     'workbench.actions': 'Actions',
+    'workbench.expandChildren': 'Expand {name}',
+    'workbench.collapseChildren': 'Collapse {name}',
     'workbench.favorite': 'Favorite',
     'workbench.unfavorite': 'Remove favorite',
     'workbench.tabs': 'Open tabs',

@@ -6,7 +6,7 @@ import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 import { randomUUID, t } from '@nestos/common';
 import { MemoryBackend, createFileSystemSource, FSError } from '@nestos/vfs-core';
 import { createApplicationRuntime, remoteSessionPath, folderBrowserPath } from '@nestos/app-core';
-import { HarnessConversation, type HarnessClient, type ProjectClient } from '@nestos/cells-driver';
+import { HarnessConversation, type HarnessClient, type HarnessSession, type ProjectClient } from '@nestos/cells-driver';
 import {createLLMFactory} from '../../llm-ui-adapter/src/chat';
 import type {EditorOptions} from '@nestos/ui-common-adapter';
 import type { VFSUIShell } from '@nestos/vfs-ui';
@@ -58,15 +58,18 @@ afterEach(() => {
 });
 
 it.each([
-    ['opens a cold native conversation once with no local chat configuration', true],
-    ['browses mounted native history pages, opens their conversations and routes a project draft remotely', false],
-] as const)('%s', async (_name, coldOpen) => {
+    ['opens a cold native conversation once with no local chat configuration', 'cold'],
+    ['browses mounted native history pages, opens their conversations and routes a project draft remotely', 'history'],
+    ['renders Codex spawn lineage in the sidebar and the complete conversation table', 'tree'],
+] as const)('%s', async (_name, mode) => {
     const files = new MemoryBackend(); await files.mkdir('/project');
     const fileSource = await createFileSystemSource({backend: files, viewId: 'server-files', access: 'rw'});
     const record = {id:'server-project',name:'Notes',alias:'docs',path:'project',access:'rw' as const,revision:1,mounts:[]};
     const profile = {id:'codex',kind:'codex',projectRuntime:true,workspaces:[{id:record.id}],capabilities:{history:true,create:true,resume:true,interrupt:true,interactions:true,fork:true,archive:true}};
     const native = {id:'native',title:'Native session',cwd:'/projects/server-project',status:'idle',createdAt:1791458500000,updatedAt:1791458565000,resumable:true,owned:true};
-    const sessionList=[{...native,id:'earlier-native',title:'A much older session',updatedAt:1791458500000}, native];
+    const sessionList: HarnessSession[] = [{...native,id:'earlier-native',title:'A much older session',updatedAt:1791458500000}, native];
+    if (mode === 'tree') sessionList.push({...native, id: 'spawned',
+        subagent: {parentSessionId: 'native', nickname: 'Euler', parentTitle: native.title}});
     const peer: HarnessClient = {subscribe:vi.fn(() => () => {}),profiles:vi.fn(async () => ({epoch:'e',profiles:[profile]})),list:vi.fn(async (_profile, query) => query?.cursor
         ? {sessions:[{...native,id:'older',title:'Older native session'}],nextCursor:null}
         : {sessions:[...sessionList],nextCursor:'older/before+='}),read:vi.fn(async () => ({session:{...native},turns:[{items:[{id:'a',type:'agentMessage',text:'Remote native history'}]}]})),
@@ -104,7 +107,7 @@ it.each([
     try {
         const remote=runtime.projects.remoteMounts!,connection=await remote.saveConnection({name:'Server',endpoint:'https://files.test',username:'u'},'secret');
         const project=await runtime.projects.createRemote('Notes',null,connection,'/docs/project','rw');
-        if (coldOpen) {
+        if (mode === 'cold') {
             const resourceId = remoteSessionPath(project.path, 'codex', 'native');
             const backgroundTab = remoteSessionPath(project.path, 'codex', 'earlier-native');
             const opening = await backend.openWorkbench!({resourceId, documents: []});
@@ -183,6 +186,34 @@ it.each([
         expect(sidebar.querySelector(`[data-item-id="${remoteSessionPath(project.path, 'codex')}"]`)).toBeNull();
         expect(sidebar.querySelector(`[data-item-id="${remoteSessionPath(project.path)}"]`)).toBeNull();
         expect(main.querySelector('.workbench-tabs__panel:not([hidden])')!.textContent).toContain('Native session');
+        if (mode === 'tree') {
+            const parentSessionPath = remoteSessionPath(project.path, 'codex', 'native');
+            const spawnedPath = remoteSessionPath(project.path, 'codex', 'spawned');
+            const sidebarParent = () => sidebar.querySelector(`[data-item-id="${preview(parentSessionPath)}"]`)!;
+            const sidebarToggle = sidebarParent().querySelector<HTMLButtonElement>('.vfs-node-item__children-toggle')!;
+            expect(sidebarToggle.getAttribute('aria-expanded')).toBe('false');
+            sidebarToggle.click();
+            await vi.waitFor(() => expect(sidebarParent().querySelector(`[data-item-id="${preview(spawnedPath)}"] .vfs-node-item__title`)?.textContent).toBe('Euler'));
+            const conversationsPath = projectConversationsPath(project.path);
+            await workbench.openResource(conversationsPath, {preserveProject: true});
+            const table = main.querySelector('.workbench-tabs__panel:not([hidden]) .workbench-directory__table')!;
+            const row = (path: string) => table.querySelector(`[data-resource-id="${projectConversationEntryPath(conversationsPath, path)}"]`);
+            const parentRow = () => row(parentSessionPath)!;
+            const childRow = () => row(spawnedPath);
+            const tableToggle = () => parentRow().querySelector<HTMLButtonElement>('.workbench-directory__tree-toggle')!;
+            expect(parentRow().nextElementSibling).toBe(childRow());
+            expect(childRow()?.querySelector('.workbench-directory__name')?.textContent).toContain('Euler');
+            expect(tableToggle().getAttribute('aria-expanded')).toBe('true');
+            const listCalls = vi.mocked(peer.list).mock.calls.length;
+            tableToggle().click();
+            expect(childRow()).toBeNull();
+            tableToggle().click();
+            expect(parentRow().nextElementSibling).toBe(childRow());
+            expect(peer.list).toHaveBeenCalledTimes(listCalls);
+            childRow()?.querySelector<HTMLButtonElement>('.workbench-directory__name')?.click();
+            await vi.waitFor(() => expect(workbench.getActiveResourceId()).toBe(spawnedPath));
+            return;
+        }
         expect(main.querySelector(`.workbench-tabs__panel:not([hidden]) [data-resource-id="${remoteSessionPath(project.path)}"]`)).toBeNull();
         selector.value = '/'; selector.dispatchEvent(new Event('change', {bubbles: true}));
         await vi.waitFor(() => expect(workbench.getActiveResourceId()).toBe('/'));
@@ -252,8 +283,8 @@ it.each([
         expect(paths.indexOf(remoteSessionPath(project.path,'codex','native'))).toBeLessThan(paths.indexOf(remoteSessionPath(project.path,'codex','earlier-native')));
         const nativeRow = list.querySelector<HTMLTableRowElement>(`[data-resource-id="${remoteSessionPath(project.path,'codex','native')}"]`)!;
         expect(nativeRow.cells[2].textContent).not.toContain('1970'); expect(nativeRow.cells[2].textContent).not.toBe('—');
-        expect(nativeRow.querySelector('button')!.title).toContain(t('workbench.created'));
-        expect(nativeRow.querySelector('button')!.title).toContain(t('workbench.modified'));
+        expect(nativeRow.querySelector<HTMLButtonElement>('.workbench-directory__name')!.title).toContain(t('workbench.created'));
+        expect(nativeRow.querySelector<HTMLButtonElement>('.workbench-directory__name')!.title).toContain(t('workbench.modified'));
         for (const id of ['native', 'earlier-native']) {
             const checkbox = list.querySelector<HTMLInputElement>(`[data-selection-id="${remoteSessionPath(project.path, 'codex', id)}"]`)!;
             checkbox.click();

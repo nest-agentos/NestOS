@@ -6,6 +6,7 @@ import { resolveBrowserTarget } from '@nestos/app-contracts';
 import type { ProjectService } from '@nestos/app-contracts/services';
 import type { VFSNodeUI } from '@nestos/vfs-ui';
 import {localSessionStatus} from './local-session-status';
+import {nestedSessionTitle} from './session-grouping';
 
 /** Host presentation over public tree ports; no access to the library's internal DOM. */
 export class RemoteSessionStatusView {
@@ -93,7 +94,7 @@ export class RemoteSessionStatusView {
         const projected = this.projectItems(items, this.current);
         this.sync(); this.scheduleRefresh(); return projected;
     }
-    private projectItems(items: VFSNodeUI[], inherited?: string): VFSNodeUI[] {
+    private projectItems(items: VFSNodeUI[], inherited?: string, parentTitle = ''): VFSNodeUI[] {
         return items.map(item => {
             const projectId = typeof item.metadata.custom.projectId === 'string' ? item.metadata.custom.projectId : inherited;
             let target;
@@ -124,11 +125,11 @@ export class RemoteSessionStatusView {
             const record = target.kind === 'remote' && target.profileId && target.nativeSessionId && projectId
                 ? this.projects?.remoteMounts?.sessionStatus?.record(projectId, target.profileId, target.nativeSessionId) : undefined;
             const subagent = item.metadata.custom.remoteSubagent as Parameters<typeof harnessSessionDisplayTitle>[0]['subagent'];
-            const groupedTitle = item.metadata.custom.groupedUnderParent === true && subagent?.nickname?.trim()
-                ? harnessSessionDisplayTitle({title: record?.title ?? item.metadata.title, subagent: {nickname: subagent.nickname}})
-                : undefined;
-            return {...item, metadata: groupedTitle ? {...item.metadata, title: groupedTitle}
-                : record?.title ? {...item.metadata, title: harnessSessionDisplayTitle({title: record.title, subagent})} : item.metadata, presentation, children: item.children && this.projectItems(item.children, projectId)};
+            const displayTitle = record?.title && harnessSessionDisplayTitle({title: record.title, subagent});
+            const title = !displayTitle ? item.metadata.title : item.metadata.custom.groupedUnderParent === true
+                ? nestedSessionTitle(item.metadata.custom, displayTitle, parentTitle) : displayTitle;
+            return {...item, metadata: title !== item.metadata.title ? {...item.metadata, title} : item.metadata, presentation,
+                children: item.children && this.projectItems(item.children, projectId, displayTitle || item.metadata.title)};
         });
     }
     async destroy(): Promise<void> {
