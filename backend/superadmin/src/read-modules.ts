@@ -39,7 +39,7 @@ export function createNoteModule<Context>(query: Read<Context, NoteActivityQuery
 }
 
 export function createMailModule<Context>(query: Read<Context, MailArchiveRequest>): ReadModule<Context> {
-    return {id: 'mail', instructions: ['For mail use the Mail archive query. Report its date interval, sources and coverage.'], tools: [{
+    return {id: 'mail', instructions: ['For mail use the Mail archive query. Report its date interval, sources and coverage. Use the first page’s counts for totals. Read later pages only when more individual results are requested.'], tools: [{
         id: 'superadmin_query_mail',
         description: 'Search the operator’s Mail navigation archive by subject, sender, or account. Omit sourceId for all archived sources. Use days=7 for the past week and reuse timeWindow.toUtc as endUtc on the next page. Returns headers and links without synchronizing or marking mail as read.',
         parameters: schema({...dateFields, sourceId: {type: 'string', description: 'Exact source ID from a previous result'},
