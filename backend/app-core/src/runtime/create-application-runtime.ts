@@ -774,6 +774,7 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
         projects.setFileChangeSink(async fact => {await events.journal.append('project-file-browser:' + fact.operationId, fact);});
         superadmin = new SuperadminService({
             systemFS,
+            notesFiles,
             projects,
             sessionRepository,
             agentService,

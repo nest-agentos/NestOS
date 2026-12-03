@@ -205,6 +205,7 @@ async function setupFixture(options: {
 
     const service = new SuperadminService({
         systemFS,
+        notesFiles: await manager.openFileSystem('/home/admin/notes'),
         projects,
         sessionRepository: repository,
         agentService: agentService as never,
@@ -218,6 +219,7 @@ async function setupFixture(options: {
         },
         localServices: () => ({
             commandBus,
+            vfs: manager,
             kanban: options.kanban,
             acquireConversation: async () => ({ commandBus, dispose: async () => {} }),
         } as never),
@@ -228,6 +230,7 @@ async function setupFixture(options: {
     return {
         service,
         tools,
+        vfs: manager,
         commandBus,
         repository,
         projects,
@@ -248,6 +251,26 @@ async function setupFixture(options: {
 }
 
 describe('SuperadminService core workflows & security boundaries', () => {
+    it('queries the operator mail archive with a time window and no body or read-state changes', async () => {
+        const f = await setupFixture();
+        const session = await f.service.createSessionDraft({title: 'Mail'});
+        const files = await f.vfs.openFileSystem('/home/admin/emails');
+        const write = (parentPath: string, name: string, subject: string, date: number) => files.driver.createFile({
+            parentPath, name, recursive: true, content: `Subject: ${subject}\nDate: ${new Date(date).toUTCString()}\n\nPRIVATE_BODY`,
+        });
+        await write('/first', 'now.email', 'Current report', Date.now() - 60_000);
+        await write('/second', 'old.email', 'Older report', Date.now() - 8 * 86_400_000);
+        const tool = f.tools.find(row => row.meta.id === 'superadmin_query_mail')!;
+        const invoke = (args: Record<string, unknown>) => tool.invoke(args, {sessionId: session.sessionId, abortSignal: new AbortController().signal} as never);
+        const output = await invoke({days: 7, search: 'report'});
+        expect(output).not.toContain('PRIVATE_BODY');
+        expect(JSON.parse(output as string)).toMatchObject({scope: 'emails', complete: true, totalThreads: 1, matchingMessages: 1,
+            items: [{subject: 'Current report', unread: true, url: expect.stringMatching(/^#\/emails\//)}]});
+        expect(JSON.parse(await invoke({sourceId: '/missing'}) as string)).toMatchObject({status: 'source_not_found', complete: false});
+        f.setPermissions(false, false);
+        await expect(f.service.readMailArchive({days: 7}, session.sessionId, AbortSignal.timeout(1000))).rejects.toMatchObject({code: 'EACCES'});
+    });
+
     it('isolates superadmin tools to bound superadmin sessions and respects view/operate/tool-whitelist intersection', async () => {
         const f = await setupFixture({
             toolAllowed: id => id !== 'superadmin_read_project_file',
@@ -602,6 +625,39 @@ it('runs the Kanban report as a read-only tool in a bound view-only superadmin s
     expect(JSON.parse(await run(sessionId) as string)).toMatchObject({complete: true, boardCount: 0});
     setPermissions(false, false);
     await expect(run(sessionId)).rejects.toMatchObject({code: 'EACCES'});
+});
+
+it('reports notes from the Notes navigation with independent creation and edit dates', async () => {
+    const {service, tools, vfs, repository, setPermissions} = await setupFixture();
+    const {sessionId} = await service.createSessionDraft();
+    const ordinary = await repository.createSession('Ordinary conversation');
+    const files = await vfs.openFileSystem('/home/admin/notes');
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-11-01T03:00:00Z'));
+    try {
+        await files.driver.createFile({parentPath: '/weekly', name: '已有.md', content: 'Older note body', recursive: true});
+        await files.driver.createFile({parentPath: '/', name: '未改.md', content: 'Inactive note body'});
+        clock.mockReturnValue(Date.parse('2026-12-03T02:00:00Z'));
+        await files.driver.writeContent('/weekly/已有.md', 'Edited note body');
+        await files.driver.createFile({parentPath: '/weekly', name: '新建.md', content: 'New note body', metadata: {title: '每周整理'}});
+        await files.driver.createFile({parentPath: '/weekly', name: '受保护.md', content: 'Protected note body', metadata: {isProtected: true}});
+        await files.driver.createFile({parentPath: '/.nestos', name: '内部.md', content: 'Internal note body', recursive: true});
+        const privateFiles = await vfs.openFileSystem('/home/admin/private');
+        await privateFiles.driver.createFile({parentPath: '/', name: '私密.md', content: 'Private nav body', recursive: true});
+        clock.mockReturnValue(Date.parse('2026-12-03T03:00:00Z'));
+        setPermissions(true, false);
+        const tool = tools.find(candidate => candidate.meta.id === 'superadmin_note_activity')!;
+        const run = (id: string) => tool.invoke({}, {sessionId: id, taskId: 'note-report', abortSignal: new AbortController().signal} as never);
+        expect((await service.conversationContext(sessionId))?.hostInstructions).toContain(tool.meta.id);
+        expect(await service.allowedToolIdsForSession(sessionId)).toContain(tool.meta.id);
+        await expect(run(ordinary)).rejects.toMatchObject({remoteCode: 'SUPERADMIN_SESSION_REQUIRED'});
+        const report = await run(sessionId) as string;
+        expect(report).not.toContain('note body');
+        expect(JSON.parse(report)).toMatchObject({navigation: 'notes', count: 2, created: 1, updated: 1, complete: true,
+            items: [{title: '已有.md', createdInWindow: false, updatedInWindow: true},
+                {title: '每周整理', url: '#/notes/%2Fweekly%2F%E6%96%B0%E5%BB%BA.md', createdInWindow: true, updatedInWindow: false}]});
+        setPermissions(false, false);
+        expect(JSON.parse(await run(sessionId) as string)).toMatchObject({status: 'unavailable'});
+    } finally {clock.mockRestore();}
 });
 
 it('recovers a cross-board follow-up and sends the resolved ID for a named decision query', async () => {

@@ -1,4 +1,4 @@
-import { createModuleLogger, formatDefaultFileTitle, randomUUID } from '@nestos/common';
+import { createModuleLogger, diagnosticContext, formatDefaultFileTitle, randomUUID } from '@nestos/common';
 import type { Kernel } from '@nestos/durable-kernel';
 import type { FlowDefinitionStore, ISessionRepository, VFSAgentService } from '@nestos/llm-session';
 import type { LocalApplicationServices } from '@nestos/app-contracts/services';
@@ -46,7 +46,9 @@ import { isSuperadminToolId, isSuperadminWriteToolId, SUPERADMIN_READ_TOOL_IDS, 
 import {auditSessionChange, recordSuperadminAudit, auditErrorCode} from './audit';
 import type {SuperadminAuditEntry} from './host-port';
 import {containsLegacyProjectContent} from './model-data';
+import {queryMailArchive, type MailArchiveRequest} from './mail-archive';
 import type {KanbanActivityQuery} from './kanban-activity';
+import {readNoteActivity, type NoteActivityQuery} from './note-activity';
 
 import { isSuperadminSessionFolder, LEGACY_SUPERADMIN_TITLE, SUPERADMIN_INSTRUCTIONS, SUPERADMIN_SESSIONS_FOLDER } from './session-context';
 import {readSessionHistory, SESSION_HISTORY_LIMIT} from './session-history';
@@ -57,6 +59,7 @@ const log = createModuleLogger('superadmin-sessions');
 
 export interface SuperadminServiceDeps {
     systemFS: IFileSystem;
+    notesFiles?: IFileSystem;
     projects: ProjectService;
     sessionRepository: ISessionRepository;
     agentService: VFSAgentService;
@@ -215,6 +218,29 @@ export class SuperadminService implements SuperadminPort {
         return this.catalog.kanbanActivity(query, signal);
     }
 
+    async noteActivity(query: NoteActivityQuery, sessionId: string, signal: AbortSignal) {
+        const operation = 'superadmin.notes.activity', operationId = randomUUID(), started = Date.now();
+        const authorize = () => {
+            this.deps.moduleAuthorization?.('tools.use', 'superadmin_note_activity');
+            return this.authorizer.require({capability: 'view', sessionId, operation});
+        };
+        let stage = 'authorize';
+        try {
+            const revision = await authorize();
+            stage = 'read';
+            if (!this.deps.notesFiles) throw new FSError('ECAPABILITY', 'The notes navigation is unavailable');
+            const report = await readNoteActivity(this.deps.notesFiles, query, signal);
+            stage = 'revalidate';
+            if (revision !== await authorize()) throw new FSError('ECONFLICT', 'Notes permissions changed during the query');
+            log.info(operation, {...diagnosticContext(), operationId, sessionId, stage: 'complete', result: report.complete ? 'success' : 'partial',
+                count: report.count, ...report.coverage, durationMs: Date.now() - started});
+            return report;
+        } catch (error) {
+            log.warn(operation, {...diagnosticContext(), operationId, sessionId, stage, result: 'failure', code: auditErrorCode(error), durationMs: Date.now() - started});
+            throw error;
+        }
+    }
+
     async inspectResource(ref: ResourceRef): Promise<SuperadminResourceDetail> {
         // Older activity results exposed a source label without the canonical reference.
         if (ref.kind === 'session' && ref.scope === 'superadmin' && await this.isSuperadminSession(ref.id)) {
@@ -237,6 +263,18 @@ export class SuperadminService implements SuperadminPort {
         }
         const {ref, title, url} = this.catalog.summarizeLocalSession(manifest);
         return {ref, title, url, ...history};
+    }
+
+    async readMailArchive(request: MailArchiveRequest, sessionId: string, signal: AbortSignal) {
+        const operation = 'superadmin.mail.query';
+        const authorize = async () => {
+            this.deps.moduleAuthorization?.('tools.use', 'superadmin_query_mail');
+            return this.authorizer.require({capability: 'view', sessionId, operation});
+        };
+        const revision = await authorize();
+        const result = await queryMailArchive(this.deps.localServices().vfs, request, signal);
+        if (revision !== await authorize()) throw new FSError('ECONFLICT', 'Mail permissions changed during the read');
+        return result;
     }
 
     readProjectFile(request: SuperadminProjectFileReadRequest): Promise<SuperadminProjectFileReadResult> {

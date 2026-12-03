@@ -4,8 +4,8 @@ import {mapConcurrent} from '../utils/map-concurrent';
 import {auditErrorCode} from './audit';
 import {kanbanRef, kanbanUrl} from './kanban-resources';
 import {selectKanbanBoards, type KanbanBoardSelector} from './kanban-scope';
+import {activityWindow as timeWindow, within, type ActivityWindow as Window, type ActivityWindowQuery} from './activity-time-window';
 
-const DAY_MS = 86_400_000;
 const BOARD_LIMIT = 32;
 const PAGE_LIMIT = 5;
 const PAGE_SIZE = 100;
@@ -13,24 +13,12 @@ const DECISION_HIGHLIGHTS = 24;
 const TASK_HIGHLIGHTS = 12;
 const VERIFICATION_HIGHLIGHTS = 12;
 
-export interface KanbanActivityQuery extends KanbanBoardSelector {days?: number; endUtc?: string}
+export type KanbanActivityQuery = KanbanBoardSelector & ActivityWindowQuery;
 
-type Window = {start: number; end: number};
 type Page<T> = {items: T[]; total: number; revision: number; nextCursor?: string};
 type Coverage = {scanned: number; available?: number; code?: string};
 type Board = {id: string; title: string; deletedAt?: number};
 type KanbanActivitySource = Pick<KanbanClient, 'boardHeaders' | 'catalog' | 'records' | 'query'>;
-
-function timeWindow(query: KanbanActivityQuery, now: number): Window {
-    const days = query.days ?? 7;
-    if (!Number.isSafeInteger(days) || days < 1 || days > 31) throw new FSError('EINVAL', 'Days must be an integer from 1 to 31');
-    const end = query.endUtc === undefined ? now : Date.parse(query.endUtc);
-    const canonical = query.endUtc?.replace(/(\d{2}:\d{2}:\d{2})Z$/, '$1.000Z');
-    if (!Number.isFinite(end) || end > now || canonical !== undefined && new Date(end).toISOString() !== canonical) {
-        throw new FSError('EINVAL', 'Provide an ISO UTC end time at or before the host clock');
-    }
-    return {start: end - days * DAY_MS, end};
-}
 
 async function readPages<T extends {id: string}>(read: (cursor?: string) => Promise<Page<T>>, signal: AbortSignal) {
     const rows = new Map<string, T>(), cursors = new Set<string>();
@@ -58,10 +46,6 @@ async function readPages<T extends {id: string}>(read: (cursor?: string) => Prom
         coverage.code = auditErrorCode(error);
     }
     return {rows: [...rows.values()], coverage};
-}
-
-function within(window: Window, at?: number): boolean {
-    return at !== undefined && at >= window.start && at < window.end;
 }
 
 function taskTiming(row: KanbanItemSummary): Array<number | undefined> {
