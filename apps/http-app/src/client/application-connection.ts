@@ -18,7 +18,7 @@ export function connectApplication(terminalUser?: string, demandEvents = false) 
     const tracing = new BrowserRequestTrace();
     if (!terminalOnly) tracing.bindNavigation(listeners.signal);
     const deferEvents=demandEvents || !!route.initialRead?.task || route.deferEvents;
-    const eventsOnDemand=demandEvents || !terminalOnly && useAppBusPageEvents(route.page);
+    const eventsOnDemand=demandEvents || !terminalOnly && (route.page === 'superadmin' || useAppBusPageEvents(route.page));
     let verifiedUser: string | undefined;
     const pinUser=(userId:string)=>{verifiedUser=userId;setFileRecoveryOwner(userId);tracing.restore(userId);};
     const hint = deferEvents ? authenticatedUserHint() : undefined;

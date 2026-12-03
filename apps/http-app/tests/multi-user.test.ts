@@ -10,7 +10,8 @@ import {createCertificates, loadCertificates, startHost, importLegacyUser, creat
 import {openLocalFSBackend} from '@nestos/vfsdriver-local';
 import {NodeSqliteSidecarDb} from '@nestos/node-host/storage';
 import {openUserApplication} from '../../node-host/src/http/user-application';
-import {HttpViewClient} from '@nestos/app-transport/http';
+import {createNestosAppBusClient, HttpViewClient} from '@nestos/app-transport/http';
+import {readPageStartup} from '@nestos/app-transport/http/startup';
 import {getLogger} from '@nestos/common';
 import type {UserModulePolicy} from '@nestos/app-contracts/user-permissions';
 import {managedCellsFixture} from './managed-cells-fixture';
@@ -641,10 +642,13 @@ it('wakes the authenticated terminal view over SSE and reads output by cursor', 
         wake.mockClear();
         const requests = http.length, started = performance.now();
         await terminal.sendInput("printf 'OUTPUT_%s\\n' WAKEUP_MARKER\r");
-        await vi.waitFor(() => expect(wake).toHaveBeenCalled(), {interval: 5, timeout: 3000});
+        await vi.waitFor(() => expect(wake.mock.calls.map(([, , , chunk]) => chunk ?? '').join(''))
+            .toMatch(/[\r\n]OUTPUT_WAKEUP_MARKER\r?\n/), {interval: 5, timeout: 3000});
         const page = await terminal.readOutput(baseline.cursor);
         expect(page.output).toMatch(/[\r\n]OUTPUT_WAKEUP_MARKER\r?\n/);
-        expect(wake).toHaveBeenLastCalledWith(expect.any(Number), false);
+        const [cursor, ended, startOffset, chunk] = wake.mock.calls.at(-1)!;
+        expect(ended).toBe(false);
+        expect(cursor).toBe(startOffset + chunk.length);
         expect(http.length - requests).toBe(2);
         console.info('Terminal mTLS input to output', {durationMs: Math.round(performance.now() - started), logicalCalls: 2, httpRequests: 2});
         stop();
@@ -841,3 +845,88 @@ it.skipIf(process.env.NESTOS_TEST_SSH_TMUX !== '1')('resumes real tmux over SSH 
         await Promise.allSettled(users.map(user => fixture.tmux(user, 'kill-server')));
     }
 }, 45000);
+
+it('isolates superadmin approvals and audit projections with two certificates and rechecks a live permission change', async () => {
+    const [a, b] = await Promise.all([view(admin.fetcher, 'superadmin-admin'), view(alice.fetcher, 'superadmin-alice')]);
+    const own = a.backend.superadmin!, other = b.backend.superadmin!;
+    const modules = origin() + '/api/user-permissions/modules';
+    const initial = await readModulePolicy(modules, 'alice');
+    const update = async (view: boolean, operate: boolean) => {
+        const policy = await readModulePolicy(modules, 'alice');
+        expect((await saveModulePolicy(modules, policy, {actions: {...policy.actions, 'superadmin.view': view, 'superadmin.operate': operate}})).status).toBe(200);
+    };
+    const marker = 'SUPERADMIN_PRIVATE_APPROVAL_TITLE';
+    await expect(other.overview()).rejects.toMatchObject({code: 'EACCES'});
+    try {
+        await update(true, true);
+        const [managed, aliceManaged] = await Promise.all([own.createSessionDraft({title: marker}), other.createSessionDraft()]);
+        const projectSession = await a.services.projects.sessions.create('Audit target Session', null);
+        const proposal = await own.proposeAction({action: 'session.stop', sessionId: managed.sessionId,
+            target: {kind: 'session', scope: 'user:admin', id: projectSession}});
+        expect((await other.listSessions()).map(row => row.sessionId)).toEqual([aliceManaged.sessionId]);
+        const activity = await other.listResources({kind: 'session', activeWithinHours: 24});
+        expect(activity.items).toContainEqual(expect.objectContaining({ref: expect.objectContaining({id: aliceManaged.sessionId, scope: 'user:alice'})}));
+        expect(activity.items.some(row => row.ref.id === managed.sessionId || row.ref.scope === 'user:admin')).toBe(false);
+        expect(await other.getConfirmation(proposal.requestId)).toBeUndefined();
+        await expect(other.confirmAction({requestId: proposal.requestId, expectedDigest: proposal.digest})).rejects.toMatchObject({code: 'ENOENT'});
+        const result = await own.confirmAction({requestId: proposal.requestId, expectedDigest: proposal.digest});
+        expect(result.status).toBe('succeeded');
+        await update(true, false);
+        await expect(other.createSessionDraft()).rejects.toMatchObject({code: 'EACCES'});
+        await expect(other.deleteSession(aliceManaged.sessionId)).rejects.toMatchObject({code: 'EACCES'});
+        await expect(b.services.projects.sessions.rename(aliceManaged.sessionId, 'Forbidden')).rejects.toMatchObject({code: 'EACCES'});
+        await expect(b.services.sessionRepository.updateManifest(aliceManaged.sessionId, {title: 'Forbidden'})).rejects.toMatchObject({code: 'EACCES'});
+        const changes = vi.fn(), release = await other.onChange(changes);
+        await update(false, false);
+        await vi.waitFor(() => expect(changes).toHaveBeenCalledWith(expect.objectContaining({kind: 'permissions'})));
+        await expect(other.listSessions()).rejects.toMatchObject({code: 'EACCES'});
+        await expect(other.listResources({kind: 'session', activeWithinHours: 24})).rejects.toMatchObject({code: 'EACCES'});
+        await expect(b.services.sessionRepository.getManifest(aliceManaged.sessionId)).rejects.toMatchObject({code: 'EACCES'});
+        await expect(b.backend.sessionResponse(aliceManaged.sessionId)).rejects.toMatchObject({code: 'EACCES'});
+        await expect(b.backend.exportSession(aliceManaged.sessionId)).rejects.toMatchObject({code: 'EACCES'});
+        await expect(b.backend.sessionTasks(aliceManaged.sessionId)).rejects.toMatchObject({code: 'EACCES'});
+        expect((await b.services.sessionRepository.list()).some(row => row.id === aliceManaged.sessionId)).toBe(false);
+        expect((await b.services.projects.sessions.navigation()).sessions.some(row => row.id === aliceManaged.sessionId)).toBe(false);
+        release();
+        const audit = await readFile(path.join(temp, 'audit.jsonl'), 'utf8');
+        expect(audit).not.toContain(marker);
+        const stages = audit.trim().split('\n').map(line => JSON.parse(line))
+            .filter(row => row.operationId === proposal.operationId && row.confirmationId === proposal.requestId);
+        expect(stages.map(row => row.stage)).toEqual(['preview', 'approve', 'execute', 'commit']);
+        expect(stages[2]).toMatchObject({userId: 'admin', initiatorId: 'admin', confirmedBy: 'admin', targetId: projectSession, result: 'succeeded'});
+        await update(true, false);
+        expect((await other.listResources({kind: 'audit'})).items.some(row => row.metadata?.operationId === proposal.operationId)).toBe(false);
+        expect((await own.listResources({kind: 'audit'})).items.filter(row => row.metadata?.operationId === proposal.operationId)).toHaveLength(4);
+    } finally {
+        const policy = await readModulePolicy(modules, 'alice');
+        await saveModulePolicy(modules, policy, {actions: initial.actions});
+    }
+}, 20000);
+
+it('loads a scoped superadmin startup snapshot and catches changes made before observing it', async () => {
+    const scope = {superadmin: {tab: 'sessions' as const}};
+    const readPage = async (fetcher: typeof fetch, actorId: string) => {
+        const bus = createNestosAppBusClient({baseUrl: origin(), fetcher: async (input, init) => {
+            const response = await fetcher(input, init);
+            expect(response.headers.get('X-NestOS-Authenticated-User')).toBe(actorId);
+            return response;
+        }});
+        return readPageStartup(bus, 'superadmin', scope, new AbortController().signal).finally(() => bus.close());
+    };
+    const denied = await readPage(alice.fetcher, 'alice');
+    expect(denied.superadmin).toEqual({code: 'EACCES'});
+    const snapshot = (await readPage(admin.fetcher, 'admin')).superadmin?.value;
+    expect(snapshot?.capabilities.canOperate).toBe(true);
+    expect(snapshot?.resources.items).toEqual([]);
+    expect(snapshot?.schedules).toEqual([]);
+    const port = (await view(admin.fetcher, 'superadmin-startup-observation')).backend.superadmin!;
+    const session = await port.createSessionDraft({title: 'Created between snapshot and subscription'});
+    try {
+        const changes = vi.fn(), stop = await port.onChange(changes, snapshot!.eventCursor);
+        try {
+            expect(snapshot!.sessions.some(row => row.sessionId === session.sessionId)).toBe(false);
+            await vi.waitFor(() => expect(changes).toHaveBeenCalledWith({kind: 'refresh', revision: expect.any(Number)}));
+            expect((await port.overview(scope.superadmin)).sessions).toContainEqual(expect.objectContaining({sessionId: session.sessionId}));
+        } finally {stop();}
+    } finally {await port.deleteSession(session.sessionId);}
+}, 20000);

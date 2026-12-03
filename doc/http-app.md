@@ -185,13 +185,13 @@ C4Component
 
 ## 存储路径强化检查
 
-`nestos.json` 的 `http.strictPathChecks` 控制 HTTP 宿主额外的物理路径逐级 `lstat` 检查，默认 `false`；设为 `true` 后开启，修改后需重启宿主。只接受布尔值，字符串等错误配置会拒绝启动。
+`nestos.json` 的 `http.strictPathChecks` 控制 HTTP 宿主额外的物理路径逐级 `lstat` 检查。多用户默认开启，单用户默认关闭。可显式设置布尔值，修改后需重启宿主。
 
 ```json
 {"http": {"strictPathChecks": true}}
 ```
 
-两种模式均保留路径规范化、VFS 挂载/读写授权、用户逻辑目录映射和私有路径隐藏；用户 bundle、凭据与数据库目录的启动校验不受开关影响。普通模式省去 PathGuard/UserFiles 的额外物理前缀走查，不能将其视为抵御宿主符号链接替换的隔离保证；严格模式的 `lstat` 同样不是原子路径解析。cells 的 `openat2` 约束保持独立。Firecracker 隔离尚未由此配置提供。CLI 和显式创建的 Node 宿主保持严格默认值，只有 HTTP 默认关闭额外检查。
+两种模式均保留路径规范化、VFS 挂载/读写授权、用户逻辑目录映射和私有路径隐藏。用户 bundle、凭据与数据库目录的启动校验不受开关影响。关闭额外检查时省去 PathGuard/UserFiles 的物理前缀走查。严格模式提供逐级检查，宿主符号链接替换仍需原子路径解析应对。Cells 沿用独立的 `openat2` 约束。
 
 启动审计 `storage.path-policy` 记录实际的 `strictPathChecks`。严格模式在批量 stat 中共享同一批的祖先检查结果；批次结束释放，普通独立操作仅共享仍在途的探测，不保留跨操作的路径判定。
 

@@ -43,11 +43,13 @@ export async function resolveHttpDirectories(configDir: string, cwd: string,
     if (http?.swapDir !== undefined && (typeof http.swapDir !== 'string' || !http.swapDir.trim())) throw new Error('Expected http.swapDir to be a non-empty path');
     if (http?.strictPathChecks !== undefined && typeof http.strictPathChecks !== 'boolean') throw new Error('Expected http.strictPathChecks to be a boolean');
     const swapDir = http?.swapDir ?? path.join(homedir(), 'swap');
+    const usersDir = overrides.usersDir !== undefined ? path.resolve(cwd, overrides.usersDir)
+        : http?.usersDir ? path.resolve(configDir, http.usersDir) : undefined;
     return {
-        strictPathChecks: http?.strictPathChecks === true,
+        strictPathChecks: http?.strictPathChecks ?? Boolean(usersDir),
         channel: channelSettings(http?.channel),
         authorizationRedirectUri: http?.publicOrigin === undefined ? undefined : authorizationRedirect(http.publicOrigin),
-        usersDir: overrides.usersDir !== undefined ? path.resolve(cwd, overrides.usersDir) : http?.usersDir ? path.resolve(configDir, http.usersDir) : undefined,
+        usersDir,
         certificateClients: http?.mtls !== undefined ? () => readCertificateClients(configDir) : undefined,
         editorSwap: {enabled: http?.editorSwap === true, directory: swapDir === '~' ? homedir()
             : swapDir.startsWith('~/') ? path.join(homedir(), swapDir.slice(2)) : path.resolve(configDir, swapDir)},

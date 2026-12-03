@@ -11,7 +11,7 @@ import {NodeEditorSwapStore} from '../storage/editor-swaps';
 import type {HttpChannelSettings} from '../runtime/profile';
 import {SshStore} from '../terminal/ssh-store';
 import {createDefaultSuperadminHostPort, type SuperadminHostPort} from '@nestos/app-core';
-import {readAuthActivity} from '../logging/auth-activity';
+import {readSuperadminAudit} from '../logging/superadmin-audit';
 
 export interface HttpHostOptions {
     signal?: AbortSignal;
@@ -26,7 +26,7 @@ export interface HttpHostOptions {
 
 /** Admit traffic only after the application's server readiness barrier succeeds. */
 export async function startHost(options: HttpHostOptions) {
-    if (options.usersDir) return startUserHost(options);
+    if (options.usersDir) return startUserHost({...options, strictPathChecks: options.strictPathChecks ?? true});
     if (options.channel?.wechat) throw new Error('WeChat Channel requires http.usersDir');
     if ((await options.certificates.users?.())?.some(user => user !== 'admin'))
         throw new Error('Certificate user mappings require --users-dir; single-user hosting only admits admin');
@@ -41,7 +41,7 @@ export async function startHost(options: HttpHostOptions) {
                 runningVersion: process.env.NESTOS_HTTPD_VERSION,
                 mode: options.logMode ?? process.env.NESTOS_HTTPD_MODE ?? 'standalone',
             }),
-            readAuditSummary: filter => readAuthActivity(options.auditFile, filter ?? {}),
+            readAuditSummary: filter => readSuperadminAudit(options.auditFile, filter),
         };
         const host = await openNodeApplication({...options, strictPathChecks: options.strictPathChecks ?? false, runtime: {startupMode: 'server', ownerKind: 'httpd', superadminHost}}); cleanup.push(namedCleanup('runtime.close', host.close));
         if (options.editorSwap?.enabled) {

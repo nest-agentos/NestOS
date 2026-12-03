@@ -19,6 +19,7 @@ import type { SuperadminHostPort } from './host-port';
 import type { SuperadminStore } from './store';
 import {requireDispatchEnvironment, resolveProjectTarget} from './project-target';
 import type {HarnessSession} from '@nestos/cells-driver';
+import {auditTarget, recordSuperadminAudit} from './audit';
 
 const log = createModuleLogger('superadmin-dispatch');
 
@@ -116,6 +117,7 @@ export class SuperadminDispatcher {
                 run = await this.dispatchLocalSession(run, project, params);
             }
             this.deps.onChanged?.('run', runId);
+            await this.auditDispatch(run, createdAt);
             return run;
         } catch (error) {
             const code = extractErrorCode(error, 'SUPERADMIN_DISPATCH_UNKNOWN');
@@ -130,6 +132,7 @@ export class SuperadminDispatcher {
                 updatedAt: Date.now(),
             }));
             this.deps.onChanged?.('run', runId);
+            await this.auditDispatch(updated, createdAt);
             log.warn('superadmin.dispatch.failed', {
                 ...diagnosticContext(),
                 operation: 'superadmin.dispatch',
@@ -144,6 +147,13 @@ export class SuperadminDispatcher {
         }
     }
 
+    private auditDispatch(run: SuperadminRunRecord, started: number): Promise<void> {
+        return recordSuperadminAudit(this.deps.hostPort, {event: 'superadmin.dispatch', operation: 'superadmin.dispatch',
+            operationId: run.operationId, runId: run.runId, scheduleId: run.scheduleId, sessionId: run.targetSessionId,
+            initiatorId: run.ownerId, ...auditTarget(run.target), stage: 'dispatch', result: run.stage, code: run.errorCode,
+            durationMs: Date.now() - started});
+    }
+
     private async checkDispatchAuthorization(params: DispatchSessionParams): Promise<void> {
         const revision = await this.deps.authorizer.require({capability: 'operate', target: params.target, operation: 'superadmin.dispatch'});
         if (params.expectedAuthorizationRevision !== undefined && revision !== params.expectedAuthorizationRevision) {
@@ -156,6 +166,22 @@ export class SuperadminDispatcher {
         project: ProjectFolder,
         params: DispatchSessionParams,
     ): Promise<SuperadminRunRecord> {
+        run = await this.prepareLocalSession(run, project, params);
+        const request = localSubmission(run, params, this.deps.hostPort.actorId);
+        await this.checkDispatchAuthorization(params);
+        await this.verifyRunTarget(run);
+        const receipt: SubmissionReceipt = await submitSession(this.deps.localServices(), request);
+        const accepted = receipt.status === 'accepted';
+        return this.deps.store.updateRun(run.runId, current => ({
+            ...(current ?? run),
+            stage: accepted ? 'accepted' : 'unknown',
+            errorCode: accepted ? undefined : 'SUBMISSION_STATUS_UNKNOWN',
+            slotHeld: true,
+            updatedAt: Date.now(),
+        }));
+    }
+
+    private async prepareLocalSession(run: SuperadminRunRecord, project: ProjectFolder, params: DispatchSessionParams) {
         const sessionId = run.reservedSessionId ?? randomUUID();
         const title = params.title?.trim() || `Superadmin: ${project.name}`;
         await createSessionDraft(this.deps.projects, this.deps.sessionRepository, {
@@ -166,37 +192,11 @@ export class SuperadminDispatcher {
             source: { projectFolder: project.path },
         });
         const manifest = await this.deps.sessionRepository.getManifest(sessionId);
-        const targetId = params.agentId || 'default';
-        const request: SubmissionRequest = {
-            expectedSessionId: sessionId,
-            expectedBranch: 'main',
-            target: { kind: 'agent', id: targetId },
-            source: {
-                kind: 'composer',
-                text: params.prompt,
-                attachments: [],
-                values: {},
-            },
-            presentation: { text: params.prompt },
-            submission: {
-                id: params.operationId,
-                source: { kind: 'superadmin', ownerId: this.deps.hostPort.actorId, id: project.project.id },
-            },
-            overrides: { executionMode: 'agent' },
-        };
-        await this.checkDispatchAuthorization(params);
-        await this.verifyRunTarget(run);
-        const receipt: SubmissionReceipt = await submitSession(this.deps.localServices(), request);
         const folder = manifest.folder ?? project.path + '/@sessions';
-        const sessionUrl = `#/workbench/${encodeURIComponent(`${folderBrowserPath(folder)}/${sessionId}`)}`;
-        const accepted = receipt.status === 'accepted';
         return this.deps.store.updateRun(run.runId, current => ({
             ...(current ?? run),
             targetSessionId: sessionId,
-            targetSessionUrl: sessionUrl,
-            stage: accepted ? 'accepted' : 'unknown',
-            errorCode: accepted ? undefined : 'SUBMISSION_STATUS_UNKNOWN',
-            slotHeld: true,
+            targetSessionUrl: `#/workbench/${encodeURIComponent(`${folderBrowserPath(folder)}/${sessionId}`)}`,
             updatedAt: Date.now(),
         }));
     }
@@ -484,6 +484,17 @@ function nativeStage(session: HarnessSession, turnId: string): SuperadminRunStag
 function approvalDeadline(run: SuperadminRunRecord, stage: SuperadminRunStage, now: number): number | undefined {
     if (stage !== 'waiting_approval') return undefined;
     return run.approvalDeadlineAt ?? Math.min(run.executionDeadlineAt ?? Infinity, now + 10 * 60_000);
+}
+
+function localSubmission(run: SuperadminRunRecord, params: DispatchSessionParams, actorId: string): SubmissionRequest {
+    return {
+        expectedSessionId: run.targetSessionId,
+        expectedBranch: 'main',
+        target: {kind: 'agent', id: params.agentId || 'default'},
+        source: {kind: 'composer', text: params.prompt, attachments: [], values: {}},
+        submission: {id: params.operationId, source: {kind: 'superadmin', ownerId: actorId, id: run.target.id}},
+        overrides: {executionMode: 'agent'},
+    };
 }
 
 function extractErrorCode(error: unknown, fallback: string): string {

@@ -36,10 +36,11 @@ export async function projectNotification(tx:Tx,added:Notice,removed:readonly No
     await writeCount(tx,unread,readDigest);
 }
 
-export async function markNotification(tx:Tx,id:string,read:boolean):Promise<boolean> {
+export async function markNotification(tx:Tx,id:string,read:boolean,expectedRead?:boolean):Promise<boolean> {
     const event=await tx.find(id);
     if(!event?.value.notification)throw new FSError('ENOENT','Notification expired or unavailable');
     const flags=new Set(decodeRead(await tx.getState(readKey)));
+    if(expectedRead!==undefined&&expectedRead!==flags.has(id))throw new FSError('ECONFLICT','Notification state changed; preview again');
     if(read===flags.has(id))return false;
     const count=await requireCount(tx);
     if(read)flags.add(id);else flags.delete(id);

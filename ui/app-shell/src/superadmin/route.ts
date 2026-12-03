@@ -1,0 +1,6 @@
+import type {SuperadminOverviewRequest} from '@nestos/app-contracts/superadmin';
+
+export function superadminOverviewRequest(resource?: string): SuperadminOverviewRequest {
+    if (resource === 'resources' || resource === 'schedules') return {tab: resource};
+    return {tab: 'sessions', ...(resource && resource.length <= 256 ? {sessionId: resource} : {})};
+}

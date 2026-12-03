@@ -39,8 +39,10 @@ export interface SessionBundle {
 export interface SessionExport { name: string; content: string; mimeType: string }
 
 /** Everything a Session owns: index, documents, settings and attachments. */
-export async function exportSessionBundle(repository: ISessionRepository, sessionId: string): Promise<SessionExport> {
+export async function exportSessionBundle(repository: ISessionRepository, sessionId: string,
+    authorize?: (manifest: ConversationManifest) => Promise<void>): Promise<SessionExport> {
     const manifest = await repository.getManifest(sessionId);
+    await authorize?.(manifest);
     const documents: Record<string, string> = {};
     for (const name of await repository.listHistory(sessionId)) {
         const content = await repository.readDocument(sessionId, name);

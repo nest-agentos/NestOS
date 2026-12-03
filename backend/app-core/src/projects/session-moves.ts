@@ -4,6 +4,7 @@ import type { DirectoryMountService } from '@nestos/app-contracts/services';
 import type { SessionFilesService } from '@nestos/app-contracts/services';
 import type { ProjectFavorite } from './favorites/contracts';
 import type { ProjectService } from '@nestos/app-contracts/services';
+import {assertProjectSessionFolder} from '../superadmin/session-access';
 
 const PATH = '/var/lib/projects/session-moves.seq';
 interface MoveRecord { version: 1; from?: string; to: string; favorite?: ProjectFavorite; access: 'ro' | 'rw' }
@@ -16,6 +17,7 @@ export class ProjectSessionMoves {
         private readonly projects: ProjectService) {}
     move(id: string, folder: string): Promise<void> {
         return this.serial(async () => {
+            assertProjectSessionFolder(folder);
             const target = await this.projects.forFolder(folder);
             if (!target) throw new FSError('EACCES', 'Sessions require a project destination');
             const members = await this.members(id);
@@ -40,7 +42,9 @@ export class ProjectSessionMoves {
     async ready(id: string): Promise<boolean> { return !await this.read(id); }
     private async members(id: string): Promise<string[]> {
         const sessions = await this.repository.list(), members = new Set([id]);
-        if (!sessions.some(item => item.id === id)) throw new FSError('ENOENT', 'Session not found');
+        const source = sessions.find(item => item.id === id);
+        if (!source) throw new FSError('ENOENT', 'Session not found');
+        assertProjectSessionFolder(source.folder);
         for (let size = -1; size !== members.size;) {
             size = members.size;
             for (const item of sessions) if (item.parentSessionId && members.has(item.parentSessionId)) members.add(item.id);

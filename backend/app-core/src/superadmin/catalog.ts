@@ -1,4 +1,5 @@
-import { sha256HexSync } from '@nestos/common';
+import {createModuleLogger, randomUUID, sha256HexSync} from '@nestos/common';
+import {folderBrowserPath, projectConversationsPath, resolveBrowserTarget} from '@nestos/app-contracts';
 import { FSError, normalizeVirtualPath } from '@nestos/vfs-core';
 import type { FlowDefinitionStore, ISessionRepository, VFSAgentService } from '@nestos/llm-session';
 import type {
@@ -21,10 +22,20 @@ import type { SuperadminHostPort } from './host-port';
 import type { SuperadminStore } from './store';
 import {identifyProject, resolveProjectTarget} from './project-target';
 import type {LocalApplicationServices} from '@nestos/app-contracts/services';
+import type {RecentProjectSessions} from '@nestos/app-contracts/services';
+import type {RecentNativeProjectSessions} from '../host/recent-project-sessions';
+import {mapConcurrent} from '../utils/map-concurrent';
+import type {UserEventService} from '../events/service';
+import {inspectKanbanResource, kanbanUrl, listKanbanResources} from './kanban-resources';
+import {readKanbanActivity, type KanbanActivityQuery} from './kanban-activity';
+import {notificationResource, notificationSummary} from './notification-resources';
 
 const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 100;
 const MAX_SCAN = 500;
+const MAX_ACTIVITY_REMOTE_PROJECTS = 24;
+const ACTIVITY_REMOTE_TIMEOUT_MS = 8000;
+const activityLog = createModuleLogger('superadmin-activity');
 const DEFAULT_FILE_BYTES = 32 * 1024;
 const MAX_FILE_BYTES = 128 * 1024;
 const CELLS_PROFILE_TIMEOUT_MS = 2500;
@@ -46,6 +57,9 @@ export interface SuperadminCatalogDependencies {
     agentService: VFSAgentService;
     flows?: Pick<FlowDefinitionStore, 'listDrafts'>;
     kanban?: () => LocalApplicationServices['kanban'];
+    events?: UserEventService;
+    recentProjectSessions?: (projectId: string) => Promise<RecentProjectSessions>;
+    recentNativeProjectSessions?: (project: ProjectFolder, minimumActivityAt: number, signal: AbortSignal) => Promise<RecentNativeProjectSessions>;
     inspectExecution?: (sessionId: string) => Promise<Record<string, unknown>>;
 }
 
@@ -53,26 +67,51 @@ interface CatalogCursorPayload {
     offset: number;
     queryHash: string;
     authRevision: number;
+    asOf?: number;
+    after?: [number, string];
 }
 
 /** Read-only authorized resource catalog and short-lived project document reader. */
 export class SuperadminCatalogService {
     constructor(private readonly deps: SuperadminCatalogDependencies) {}
 
-    async list(query: SuperadminResourceQuery = {}): Promise<SuperadminResourcePage> {
+    async kanbanActivity(query: KanbanActivityQuery, signal: AbortSignal) {
+        const operation = 'superadmin.kanban.activity', operationId = randomUUID(), started = Date.now();
+        const revision = await this.deps.authorizer.require({capability: 'view', operation});
+        const report = await readKanbanActivity(this.kanban(), query, this.userScope(), signal);
+        if (revision !== await this.deps.authorizer.require({capability: 'view', operation})) {
+            throw new FSError('ECONFLICT', 'Kanban report authorization changed during the query');
+        }
+        const coverage = report.boards.flatMap(board => [board.coverage.decisions, board.coverage.tasks]);
+        const codes = [...new Set(coverage.flatMap(source => source.code ? [source.code] : []))];
+        if (report.scannedBoardCount < report.boardCount) codes.push('KANBAN_ACTIVITY_BOARD_LIMIT');
+        activityLog.info('kanban.activity', {operation, operationId, stage: 'read', result: report.complete ? 'success' : 'partial',
+            codes, boards: report.scannedBoardCount, scanned: coverage.reduce((count, source) => count + source.scanned, 0),
+            durationMs: Date.now() - started});
+        return report;
+    }
+
+    async list(query: SuperadminResourceQuery = {}, requestingSessionId?: string): Promise<SuperadminResourcePage> {
         const authRevision = await this.deps.authorizer.require({ capability: 'view', operation: 'superadmin.catalog.list' });
         const limit = clampLimit(query.limit);
+        if (query.activeWithinHours !== undefined) return this.listSessionActivity(query, authRevision, limit, requestingSessionId);
+        if (query.kind === 'kanban-decision' || query.kind === 'kanban-task') {
+            return listKanbanResources(this.kanban(), this.userScope(), this.deps.authorizer.capabilities().canOperate, query, authRevision, limit);
+        }
         const queryHash = queryDigest(query);
-        const offset = query.cursor ? decodeCursor(query.cursor, queryHash, authRevision) : 0;
+        const offset = query.cursor ? decodeCursor(query.cursor, queryHash, authRevision).offset : 0;
 
         const degradedSources: SuperadminDegradedSource[] = [];
-        const collected = await this.collectByKind(query.kind, degradedSources);
+        const notifications = query.kind === 'notification' ? await this.collectNotifications(query.status) : undefined;
+        const collected = notifications?.items ?? await this.collectQuery(query, degradedSources);
         const filtered = applyFilters(collected, query);
         const sorted = sortSummaries(filtered, query.sortBy, query.sortOrder);
 
-        const scanned = collected.length;
+        const scanned = notifications?.scanned ?? collected.length;
         const bounded = sorted.slice(0, MAX_SCAN);
-        const complete = sorted.length <= MAX_SCAN && degradedSources.length === 0;
+        const boundedSource = Boolean(notifications?.bounded)
+            || query.kind === 'session' && !!query.projectId && scanned >= 50 && collected.some(item => item.source === 'cells');
+        const complete = sorted.length <= MAX_SCAN && degradedSources.length === 0 && !boundedSource;
         const pageItems = bounded.slice(offset, offset + limit);
         const hasMore = offset + pageItems.length < bounded.length;
 
@@ -83,15 +122,84 @@ export class SuperadminCatalogService {
             scanned,
             complete,
             ...(sorted.length > MAX_SCAN ? { incompleteReason: `Results capped at ${MAX_SCAN} items; narrow your filters` }
-                : degradedSources.length ? { incompleteReason: 'One or more Cells sources are degraded or offline' } : {}),
+                : degradedSources.length ? { incompleteReason: 'One or more Cells sources are degraded or offline' }
+                    : boundedSource ? {incompleteReason: 'The source returned its bounded recent window'} : {}),
             ...(hasMore ? { nextCursor: encodeCursor({ offset: offset + pageItems.length, queryHash, authRevision }) } : {}),
             authorizationRevision: authRevision,
             ...(degradedSources.length ? { degradedSources } : {}),
         };
     }
 
+    private async listSessionActivity(query: SuperadminResourceQuery, authRevision: number, limit: number,
+        requestingSessionId?: string): Promise<SuperadminResourcePage> {
+        const started = Date.now(), operationId = randomUUID();
+        let result: SuperadminResourcePage;
+        try {
+            result = await this.readSessionActivity(query, authRevision, limit, requestingSessionId, started);
+        } catch (error) {
+            activityLog.warn('superadmin.sessions.activity', {operationId, stage: 'read', result: 'failure',
+                code: activityError(error), durationMs: Date.now() - started});
+            throw error;
+        }
+        activityLog.info('superadmin.sessions.activity', {operationId, stage: 'read', result: result.complete ? 'success' : 'partial',
+            count: result.items.length, scanned: result.scanned, degradedCount: result.degradedSources?.length ?? 0, durationMs: Date.now() - started});
+        return result;
+    }
+
+    private async readSessionActivity(query: SuperadminResourceQuery, revision: number, limit: number,
+        requestingSessionId: string | undefined, now: number): Promise<SuperadminResourcePage> {
+        const queryHash = queryDigest(query, requestingSessionId);
+        const cursor = query.cursor ? decodeCursor(query.cursor, queryHash, revision) : undefined;
+        const timeWindow = activeSessionWindow(query, cursor?.asOf ?? now, now);
+        const projects = this.deps.projects.list();
+        const [local, native] = await Promise.all([this.collectSessions(projects),
+            projects.then(rows => this.collectNativeActivity(rows, Date.parse(timeWindow.fromUtc), query.projectId))]);
+        if (revision !== this.deps.hostPort.authorizationRevision()) throw new FSError('ECONFLICT', 'Permission changed during activity read; refresh the query');
+        const collected = [...local, ...native.items];
+        const visible = collected.filter(row => Number.isFinite(row.updatedAt)
+            && (!requestingSessionId || row.ref.scope !== this.userScope() || row.ref.id !== requestingSessionId));
+        const filtered = applyFilters(visible, {...query, ...timeWindow});
+        const sorted = sortSummaries(filtered, 'updatedAt', 'desc');
+        const {items, nextCursor} = activityPage(sorted, cursor, limit, queryHash, revision, Date.parse(timeWindow.toUtc));
+        const complete = sorted.length <= MAX_SCAN && !native.bounded && !native.degraded.length;
+        return {items, timeWindow, scanned: local.length + native.scanned, complete, countExact: complete, authorizationRevision: revision,
+            ...(complete ? {totalCount: sorted.length} : {incompleteReason: native.degraded.length ? 'One or more Cells project histories are unavailable'
+                : native.bounded ? 'Only the recent window of one or more Cells projects was read' : `Results capped at ${MAX_SCAN} items`}),
+            ...(native.degraded.length ? {degradedSources: native.degraded} : {}),
+            ...(nextCursor ? {nextCursor} : {}),
+        };
+    }
+
+    private async collectNativeActivity(projects: ProjectFolder[], minimumActivityAt: number, projectId?: string) {
+        const requested = projectId ? projects.filter(project => project.project.id === projectId) : projects;
+        if (projectId && !requested.length) throw new FSError('ENOENT', 'Project not found or unauthorized');
+        const sources = requested.map(project => identifyProject(this.deps.projects, project, this.deps.hostPort.actorId))
+            .filter(target => target.remote || target.root?.serverProjectId);
+        const deadline = AbortSignal.timeout(ACTIVITY_REMOTE_TIMEOUT_MS);
+        const pages = await mapConcurrent(sources.slice(0, MAX_ACTIVITY_REMOTE_PROJECTS), 4, target => this.readNativeActivity(target, minimumActivityAt, deadline));
+        return {items: pages.flatMap(page => page.items), degraded: pages.flatMap(page => page.degraded),
+            scanned: pages.reduce((sum, page) => sum + page.scanned, 0),
+            bounded: sources.length > MAX_ACTIVITY_REMOTE_PROJECTS || pages.some(page => page.hasMore)};
+    }
+
+    private async readNativeActivity({project, root}: ReturnType<typeof identifyProject>, minimumActivityAt: number, signal: AbortSignal) {
+        const scope = `cells:${root?.serverId ?? root?.connectionId ?? 'remote'}`;
+        const source = project.displayName ?? project.name;
+        const degraded = (code: string): SuperadminDegradedSource => ({scope, source, code, message: 'Project conversation source unavailable'});
+        try {
+            signal.throwIfAborted();
+            if (!root?.connectionId || !root.serverProjectId || !this.deps.recentNativeProjectSessions)
+                throw new FSError('ECAPABILITY', 'Native project history unavailable');
+            const page = await this.deps.recentNativeProjectSessions(project, minimumActivityAt, signal);
+            return {items: nativeSessionSummaries(page.sessions, scope, source), hasMore: page.hasMore, scanned: page.scanned,
+                degraded: page.failures.map(failure => degraded(failure.code))};
+        } catch (error) {return {items: [], hasMore: false, scanned: 0, degraded: [degraded(signal.aborted ? 'ETIMEDOUT' : activityError(error))]};}
+    }
+
     async inspect(ref: ResourceRef): Promise<SuperadminResourceDetail> {
         const authRevision = await this.deps.authorizer.require({ capability: 'view', target: ref, operation: 'superadmin.catalog.inspect' });
+        const special = await this.inspectScopedResource(ref);
+        if (special) return {...special, revisions: {authorizationRevision: authRevision, resourceRevision: special.summary.ref.revision ?? ''}};
         const degraded: SuperadminDegradedSource[] = [];
         const items = await this.collectByKind(ref.kind, degraded);
         const summary = items.find(item => item.ref.id === ref.id && (!ref.scope || item.ref.scope === ref.scope));
@@ -108,6 +216,32 @@ export class SuperadminCatalogService {
             },
             details,
         };
+    }
+
+    private async inspectScopedResource(ref: ResourceRef) {
+        const canOperate = this.deps.authorizer.capabilities().canOperate;
+        if (ref.kind === 'kanban-decision' || ref.kind === 'kanban-task') {
+            if (ref.scope !== this.userScope()) throw new FSError('EACCES', 'Kanban belongs to another user scope');
+            return inspectKanbanResource(this.kanban(), ref, canOperate);
+        }
+        if (ref.kind === 'notification') {
+            const row = await notificationResource(this.deps.events, this.userScope(), ref);
+            return {summary: notificationSummary(row, this.userScope(), canOperate), details: {}};
+        }
+        if (ref.kind === 'session' && ref.scope.startsWith('cells:') && ref.parentId) {
+            const summary = (await this.collectRemoteSessions(ref.parentId, [])).find(row => row.ref.id === ref.id && row.ref.scope === ref.scope
+                && row.ref.path === ref.path);
+            if (!summary) throw new FSError('ENOENT', 'Remote session unavailable in the recent project window');
+            return {summary, details: {...summary.metadata}};
+        }
+    }
+
+    private async collectQuery(query: SuperadminResourceQuery, degraded: SuperadminDegradedSource[]) {
+        if (query.kind === 'session' && query.projectId) {
+            const project = await this.deps.projects.get(query.projectId);
+            if (this.deps.projects.fileSource(project).kind === 'remote') return this.collectRemoteSessions(query.projectId, degraded, project);
+        }
+        return this.collectByKind(query.kind, degraded);
     }
 
     async readProjectFile(request: SuperadminProjectFileReadRequest): Promise<SuperadminProjectFileReadResult> {
@@ -150,6 +284,23 @@ export class SuperadminCatalogService {
         }
     }
 
+    async inspectProjectFile(request: SuperadminProjectFileReadRequest) {
+        const operation = 'superadmin.project.file.metadata';
+        await this.deps.authorizer.require({capability: 'view', target: request.projectRef, operation});
+        const path = sanitizeRelativeProjectPath(request.path);
+        const target = await resolveProjectTarget(this.deps.projects, request.projectRef, this.deps.hostPort.actorId);
+        const opened = await this.deps.projects.openFiles(target.project.path);
+        try {
+            const file = await opened.fs.driver.getNode(path);
+            if (!file || file.type !== 'file') throw new FSError('ENOENT', 'Project file unavailable');
+            const current = await resolveProjectTarget(this.deps.projects, request.projectRef, this.deps.hostPort.actorId);
+            if (current.binding !== target.binding) throw new FSError('ECONFLICT', 'Project binding changed during the lookup');
+            await this.deps.authorizer.require({capability: 'view', target: request.projectRef, operation});
+            return {projectId: target.ref.id, path, source: target.remote ? 'cells' : 'local',
+                version: String(file.modifiedAt), size: file.size, contentAccess: 'browser'};
+        } finally {await opened.dispose();}
+    }
+
     private async collectByKind(kind: SuperadminResourceKind | undefined, degraded: SuperadminDegradedSource[]): Promise<SuperadminResourceSummary[]> {
         if (!kind) {
             const groups = await Promise.all([
@@ -182,6 +333,9 @@ export class SuperadminCatalogService {
             case 'flow': return this.collectFlows();
             case 'audit': return this.collectAudit();
             case 'kanban-board': return this.collectKanban();
+            case 'notification':
+            case 'kanban-decision':
+            case 'kanban-task':
             case 'project-file': return [];
         }
     }
@@ -310,6 +464,7 @@ export class SuperadminCatalogService {
             status: offline ? 'offline' : mountDegraded ? 'degraded' : 'ready',
             source,
             projectId: project.project.id,
+            url: `#/workbench/${encodeURIComponent(projectConversationsPath(project.path))}`,
             mountId: rootMount?.mountId,
             serverId: rootMount?.serverId,
             profileId: profiles[0],
@@ -366,22 +521,51 @@ export class SuperadminCatalogService {
         }));
     }
 
-    private async collectSessions(): Promise<SuperadminResourceSummary[]> {
-        const sessions = await (this.deps.sessionRepository.listSummaries?.() ?? this.deps.sessionRepository.list());
+    private async collectSessions(projectReads = this.deps.projects.list()): Promise<SuperadminResourceSummary[]> {
+        const [sessions, projects] = await Promise.all([
+            this.deps.sessionRepository.listSummaries?.() ?? this.deps.sessionRepository.list(), projectReads,
+        ]);
+        const byPathLength = [...projects].sort((a, b) => b.path.length - a.path.length);
+        const canOperate = this.deps.authorizer.capabilities().canOperate;
         return sessions.map(session => {
             const rawUpdated = 'lastModified' in session ? session.lastModified : (session as { updatedAt?: number }).updatedAt;
+            const folder = session.folder ?? '';
+            const project = byPathLength.find(row => folder === row.path || folder.startsWith(row.path + '/'));
             return {
                 ref: { kind: 'session', scope: `user:${this.deps.hostPort.actorId}`, id: session.id },
                 title: session.title || session.id,
                 subtitle: session.folder ?? undefined,
+                projectId: project?.project.id,
+                projectName: project?.displayName ?? project?.name,
+                url: folder === '/@superadmin/@sessions' ? `#/superadmin/${encodeURIComponent(session.id)}`
+                    : `#/workbench/${encodeURIComponent(`${folderBrowserPath(folder)}/${session.id}`)}`,
                 status: 'ready',
                 source: 'local',
                 updatedAt: typeof rawUpdated === 'number' ? rawUpdated : undefined,
                 availableActions: session.folder !== '/@superadmin/@sessions'
-                    && this.deps.authorizer.capabilities().canOperate ? ['session.stop'] : [],
+                    && canOperate ? ['session.stop'] : [],
                 metadata: { folder: session.folder ?? null },
             };
         });
+    }
+
+    private async collectRemoteSessions(projectId: string, degraded: SuperadminDegradedSource[], known?: ProjectFolder): Promise<SuperadminResourceSummary[]> {
+        const project = known ?? await this.deps.projects.get(projectId);
+        const {ref} = identifyProject(this.deps.projects, project, this.deps.hostPort.actorId);
+        if (!ref.scope.startsWith('cells:') || !this.deps.recentProjectSessions) throw new FSError('ECAPABILITY', 'Remote session catalog unavailable');
+        const page = await this.deps.recentProjectSessions(projectId);
+        for (const failure of page.failures) degraded.push({scope: ref.scope, source: project.displayName ?? project.name,
+            code: failure.code, message: 'Project conversation source unavailable'});
+        return nativeSessionSummaries(page.sessions, ref.scope, project.displayName ?? project.name);
+    }
+
+    private async collectNotifications(status?: string) {
+        if (!this.deps.events) throw new FSError('ECAPABILITY', 'Notification journal unavailable');
+        if (status && status !== 'read' && status !== 'unread') throw new FSError('EINVAL', 'Notification status must be read or unread');
+        const page = await this.deps.events.queryNotifications(200, status ? status === 'read' : undefined);
+        const canOperate = this.deps.authorizer.capabilities().canOperate;
+        return {items: page.items.map(row => notificationSummary(row, this.userScope(), canOperate)),
+            scanned: page.scanned, bounded: page.matched > page.items.length};
     }
 
     private async collectSchedules(): Promise<SuperadminResourceSummary[]> {
@@ -400,7 +584,7 @@ export class SuperadminCatalogService {
             ? rows
             : rows.filter(row => row.userId === this.deps.hostPort.actorId);
         return visible.map((row, index) => ({
-            ref: { kind: 'audit', scope: 'httpd:audit', id: row.operationId ?? `${row.time}:${index}` },
+            ref: {kind: 'audit', scope: 'httpd:audit', id: row.eventId ?? `${row.time}:${index}`},
             title: row.event,
             subtitle: [row.userId, row.operation, row.code].filter(Boolean).join(' · '),
             status: row.result ?? 'info',
@@ -410,6 +594,18 @@ export class SuperadminCatalogService {
             metadata: {
                 userId: row.userId ?? null,
                 code: row.code ?? null,
+                stage: row.stage ?? null,
+                requestId: row.requestId ?? null,
+                operationId: row.operationId ?? null,
+                confirmationId: row.confirmationId ?? null,
+                sessionId: row.sessionId ?? null,
+                initiatorId: row.initiatorId ?? null,
+                confirmedBy: row.confirmedBy ?? null,
+                targetKind: row.targetKind ?? null,
+                targetScope: row.targetScope ?? null,
+                targetId: row.targetId ?? null,
+                runId: row.runId ?? null,
+                scheduleId: row.scheduleId ?? null,
                 durationMs: row.durationMs ?? null,
             },
         }));
@@ -421,10 +617,19 @@ export class SuperadminCatalogService {
         return boards.filter(board => !board.deletedAt).map(board => ({
             ref: {kind: 'kanban-board', scope: `user:${this.deps.hostPort.actorId}`, id: board.id, revision: String(board.revision)},
             title: board.title, source: 'local', status: board.executionControl?.paused ? 'paused' : 'active',
+            url: kanbanUrl(board.id),
             projectId: board.scope.kind === 'project' ? board.scope.projectId : undefined,
             metadata: {items: board.items.length},
-            availableActions: canOperate ? [board.executionControl?.paused ? 'kanban.resume' : 'kanban.pause'] : [],
+            availableActions: canOperate ? ['kanban.decision.create', board.executionControl?.paused ? 'kanban.resume' : 'kanban.pause'] : [],
         }));
+    }
+
+    private userScope(): string { return `user:${this.deps.hostPort.actorId}`; }
+
+    private kanban() {
+        const client = this.deps.kanban?.();
+        if (!client) throw new FSError('ECAPABILITY', 'Kanban unavailable');
+        return client;
     }
 
     private async loadDetailPayload(summary: SuperadminResourceSummary, authRevision: number): Promise<Record<string, unknown>> {
@@ -441,6 +646,46 @@ export class SuperadminCatalogService {
         }
         return { ...summary.metadata, authRevision };
     }
+}
+
+function activeSessionWindow(query: SuperadminResourceQuery, asOf: number, now: number) {
+    const hours = query.activeWithinHours;
+    if (query.kind !== 'session' || hours === undefined || !Number.isSafeInteger(hours) || hours < 1 || hours > 168
+        || query.fromUtc !== undefined || query.toUtc !== undefined) {
+        throw new FSError('EINVAL', 'Session activity hours must be 1–168 and cannot be combined with explicit timestamps');
+    }
+    if (!Number.isSafeInteger(asOf) || asOf > now || asOf < hours * 3_600_000)
+        throw new FSError('EINVAL', 'Invalid session activity cursor time');
+    return {fromUtc: new Date(asOf - hours * 3_600_000).toISOString(), toUtc: new Date(asOf).toISOString()};
+}
+
+function activityPage(rows: SuperadminResourceSummary[], cursor: CatalogCursorPayload | undefined, limit: number,
+    queryHash: string, authRevision: number, asOf: number) {
+    const offset = cursor?.offset ?? 0, after = cursor?.after;
+    const remaining = after ? rows.filter(row => row.updatedAt! < after[0]
+        || row.updatedAt === after[0] && resourceOrderKey(row).localeCompare(after[1]) > 0) : rows.slice(offset);
+    const maximum = Math.max(0, MAX_SCAN - offset);
+    const items = remaining.slice(0, Math.min(limit, maximum)), last = items.at(-1);
+    const nextCursor = last && items.length < Math.min(remaining.length, maximum)
+        ? encodeCursor({offset: offset + items.length, queryHash, authRevision, asOf, after: [last.updatedAt!, resourceOrderKey(last)]}) : undefined;
+    return {items, nextCursor};
+}
+
+function resourceOrderKey(row: SuperadminResourceSummary): string {return row.url ?? row.ref.id;}
+
+function activityError(error: unknown): string {
+    const code = (error as {code?: unknown} | undefined)?.code;
+    return typeof code === 'string' && /^[A-Z][A-Z0-9_]{0,79}$/.test(code) ? code : 'SESSION_ACTIVITY_READ_FAILED';
+}
+
+function nativeSessionSummaries(rows: RecentProjectSessions['sessions'], scope: string, projectName: string): SuperadminResourceSummary[] {
+    return rows.flatMap(row => {
+        const target = resolveBrowserTarget(row.path);
+        if (target.kind !== 'remote' || !target.nativeSessionId) return [];
+        return [{ref: {kind: 'session', scope, id: target.nativeSessionId, parentId: row.projectId, path: row.path},
+            title: row.title, projectId: row.projectId, projectName, url: `#/workbench/${encodeURIComponent(row.path)}`, source: 'cells',
+            status: row.phase, updatedAt: row.activityAt, availableActions: [], metadata: {harness: row.harnessLabel ?? null}}];
+    });
 }
 
 async function readRemoteProfilesBounded(
@@ -532,7 +777,7 @@ function applyFilters(items: SuperadminResourceSummary[], query: SuperadminResou
     if (query.toUtc && !Number.isFinite(toMs)) throw new FSError('EINVAL', 'Invalid toUtc timestamp');
 
     return items.filter(item => {
-        if (query.projectId && item.projectId !== query.projectId && item.ref.id !== query.projectId) return false;
+        if (query.projectId && item.projectId !== query.projectId) return false;
         if (query.profile && item.profileId !== query.profile) return false;
         if (query.status && item.status !== query.status) return false;
         if (query.errorCode && item.metadata?.errorCode !== query.errorCode && item.metadata?.lastErrorCode !== query.errorCode) return false;
@@ -555,7 +800,7 @@ function sortSummaries(
     return [...items].sort((a, b) => {
         if (sortBy === 'title') return dir * a.title.localeCompare(b.title);
         if (sortBy === 'status') return dir * (a.status ?? '').localeCompare(b.status ?? '');
-        return dir * ((a.updatedAt ?? 0) - (b.updatedAt ?? 0));
+        return dir * ((a.updatedAt ?? 0) - (b.updatedAt ?? 0)) || resourceOrderKey(a).localeCompare(resourceOrderKey(b));
     });
 }
 
@@ -592,27 +837,29 @@ function clampBytes(bytes?: number): number {
     return Math.min(bytes, MAX_FILE_BYTES);
 }
 
-function queryDigest(query: SuperadminResourceQuery): string {
+function queryDigest(query: SuperadminResourceQuery, requestingSessionId?: string): string {
     const { cursor: _cursor, ...rest } = query;
-    return sha256HexSync(JSON.stringify(rest));
+    return sha256HexSync(JSON.stringify({...rest, ...(requestingSessionId ? {requestingSessionId} : {})}));
 }
 
 function encodeCursor(payload: CatalogCursorPayload): string {
     return encodeURIComponent(JSON.stringify(payload));
 }
 
-function decodeCursor(cursor: string, queryHash: string, authRevision: number): number {
+function decodeCursor(cursor: string, queryHash: string, authRevision: number): CatalogCursorPayload {
     let parsed: CatalogCursorPayload;
     try {
         parsed = JSON.parse(decodeURIComponent(cursor)) as CatalogCursorPayload;
     } catch {
         throw new FSError('EINVAL', 'Invalid pagination cursor');
     }
-    if (!Number.isSafeInteger(parsed.offset) || parsed.offset < 0 || parsed.queryHash !== queryHash) {
+    if (!parsed || !Number.isSafeInteger(parsed.offset) || parsed.offset < 0 || parsed.queryHash !== queryHash) {
         throw new FSError('ECONFLICT', 'Pagination cursor does not match query filters');
     }
+    if (parsed.after !== undefined && (!Array.isArray(parsed.after) || parsed.after.length !== 2 || !Number.isSafeInteger(parsed.after[0])
+        || typeof parsed.after[1] !== 'string')) throw new FSError('EINVAL', 'Invalid session activity position');
     if (parsed.authRevision !== authRevision) {
         throw new FSError('ECONFLICT', 'Pagination cursor expired because permissions changed');
     }
-    return parsed.offset;
+    return parsed;
 }

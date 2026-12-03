@@ -1,6 +1,7 @@
 import { createModuleLogger, diagnosticContext, randomUUID } from '@nestos/common';
 import type { KernelAdaptersRuntimeOptions } from '@nestos/kernel-adapters';
 import { FSError } from '@nestos/vfs-core';
+import {SUPERADMIN_ACTIONS} from '@nestos/app-contracts/superadmin';
 import type {
     ResourceRef,
     SuperadminActionName,
@@ -11,11 +12,13 @@ import type {
     SuperadminScheduleStatus,
 } from '@nestos/app-contracts/superadmin';
 import type { SuperadminService } from './service';
+import {auditErrorCode} from './audit';
 
 const log = createModuleLogger('superadmin-tools');
 
 export const SUPERADMIN_READ_TOOL_IDS = [
     'superadmin_list_resources',
+    'superadmin_kanban_activity',
     'superadmin_inspect_resource',
     'superadmin_read_project_file',
     'superadmin_list_schedules',
@@ -46,15 +49,13 @@ export function isSuperadminWriteToolId(id: string): boolean {
 
 const RESOURCE_KINDS = [
     'host', 'account', 'cells-node', 'project', 'project-file', 'session', 'kanban-board',
-    'model-connection', 'model-budget', 'schedule', 'run', 'agent', 'flow', 'audit',
+    'model-connection', 'model-budget', 'schedule', 'run', 'agent', 'flow', 'audit', 'kanban-decision', 'kanban-task', 'notification',
 ] as const satisfies readonly SuperadminResourceKind[];
 
-const ACTION_NAMES = [
-    'session.create', 'session.stop', 'schedule.create', 'schedule.pause', 'schedule.resume',
-    'schedule.cancel', 'schedule.run_now', 'run.reconcile', 'run.cancel', 'run.abandon', 'kanban.pause', 'kanban.resume',
-] as const satisfies readonly SuperadminActionName[];
+const ACTION_NAMES = SUPERADMIN_ACTIONS;
 
 const RESOURCE_KIND_SET = new Set<string>(RESOURCE_KINDS);
+const MODEL_ACTIVITY_PAGE_LIMIT = 50;
 const ACTION_NAME_SET = new Set<string>(ACTION_NAMES);
 const SCHEDULE_STATUS_SET = new Set<string>(['active', 'paused', 'cancelled', 'completed', 'needs_reconfirmation', 'error']);
 const RUN_STAGE_SET = new Set<string>(['reserved', 'submitting', 'accepted', 'running', 'waiting_approval', 'succeeded', 'failed', 'cancelled', 'skipped', 'unknown']);
@@ -71,6 +72,7 @@ export function createSuperadminTools(getService: () => SuperadminService | unde
             kind: { type: 'string', enum: [...RESOURCE_KINDS] },
             scope: { type: 'string' },
             id: { type: 'string' },
+            parentId: {type: 'string'},
             path: { type: 'string' },
             mountId: { type: 'string' },
             revision: { type: 'string' },
@@ -80,13 +82,16 @@ export function createSuperadminTools(getService: () => SuperadminService | unde
     return [
         toolDef(
             'superadmin_list_resources',
-            'List authorized httpd resources, projects, Cells nodes, schedules, or runs with structured filters.',
+            'List authorized httpd resources. For sessions active in the last day use kind=session and activeWithinHours=24; omit projectId and limit to query all authorized projects with up to 50 compact rows. The host returns the UTC window and source coverage. For Kanban pass boardId; for notifications optionally use status=unread or read.',
             {
                 type: 'object',
                 additionalProperties: false,
                 properties: {
                     kind: { type: 'string', enum: [...RESOURCE_KINDS] },
+                    activeWithinHours: {type: 'integer', minimum: 1, maximum: 168, description: 'Rolling hours on the host clock, for kind=session only. Do not combine with fromUtc or toUtc.'},
                     projectId: { type: 'string' },
+                    boardId: {type: 'string'},
+                    parentTaskId: {type: 'string'},
                     profile: { type: 'string' },
                     status: { type: 'string' },
                     fromUtc: { type: 'string' },
@@ -97,7 +102,26 @@ export function createSuperadminTools(getService: () => SuperadminService | unde
                     limit: { type: 'integer', minimum: 1, maximum: 100 },
                 },
             },
-            async (args, svc) => svc.listResources(parseResourceQuery(args)),
+            async (args, svc, sessionId) => listResourcesForModel(svc, parseResourceQuery(args), sessionId),
+            getService,
+        ),
+        toolDef(
+            'superadmin_kanban_activity',
+            'Summarize Kanban work over a rolling window (default 7 days). Includes archived records, current states, timed closures and links. Check the reported coverage and keep task completion distinct from decision verification.',
+            {
+                type: 'object',
+                additionalProperties: false,
+                properties: {
+                    days: {type: 'integer', minimum: 1, maximum: 31},
+                    endUtc: {type: 'string', description: 'Optional exclusive window end as an ISO UTC timestamp'},
+                    boardId: {type: 'string', description: 'Omit for all authorized boards'},
+                },
+            },
+            async (args, svc, _sessionId, signal) => svc.kanbanActivity({
+                days: optionalInt(args.days, 'days', 1, 31),
+                endUtc: optionalString(args.endUtc, 'endUtc', 30),
+                boardId: optionalString(args.boardId, 'boardId', 160),
+            }, signal),
             getService,
         ),
         toolDef(
@@ -114,7 +138,7 @@ export function createSuperadminTools(getService: () => SuperadminService | unde
         ),
         toolDef(
             'superadmin_read_project_file',
-            'Read a bounded read-only slice of a non-sensitive file inside an authorized local or Cells project.',
+            'Inspect metadata of a file inside an authorized local or Cells project. Open the project in the browser to read its content.',
             {
                 type: 'object',
                 additionalProperties: false,
@@ -125,10 +149,9 @@ export function createSuperadminTools(getService: () => SuperadminService | unde
                     maxBytes: { type: 'integer', minimum: 1, maximum: 131072 },
                 },
             },
-            async (args, svc) => svc.readProjectFile({
+            async (args, svc) => svc.inspectProjectFile({
                 projectRef: parseRef(args.projectRef),
                 path: requireString(args.path, 'path', 512),
-                maxBytes: optionalInt(args.maxBytes, 'maxBytes', 1, 131072),
             }),
             getService,
         ),
@@ -198,7 +221,7 @@ export function createSuperadminTools(getService: () => SuperadminService | unde
         ),
         toolDef(
             'superadmin_propose_action',
-            'Create a pending human confirmation request for a state-changing superadmin action (never executes directly).',
+            'Propose one action from a resource availableActions for human confirmation. For kanban.decision.create use a board target with params.title, params.content and params.rationale (optional projectId for a Cells project). For kanban.decision.review use params.accept (boolean). For session.create use params.prompt and optional title.',
             {
                 type: 'object',
                 additionalProperties: false,
@@ -262,7 +285,7 @@ function toolDef(
     id: string,
     description: string,
     parameters: Record<string, unknown>,
-    run: (args: Record<string, unknown>, service: SuperadminService, sessionId: string) => Promise<unknown>,
+    run: (args: Record<string, unknown>, service: SuperadminService, sessionId: string, signal: AbortSignal) => Promise<unknown>,
     getService: () => SuperadminService | undefined,
 ): EffectTool {
     return {
@@ -288,8 +311,10 @@ function toolDef(
                 throw Object.assign(new FSError('EACCES', 'Superadmin tools require a superadmin session'), { remoteCode: 'SUPERADMIN_SESSION_REQUIRED' });
             }
             try {
-                const output = await run(args, service, context.sessionId);
+                const output = await run(args, service, context.sessionId, context.abortSignal);
                 context.abortSignal.throwIfAborted();
+                await service.auditTool({event: 'superadmin.tool', operation: id, operationId, sessionId: context.sessionId,
+                    stage: 'execute', result: 'success', durationMs: Date.now() - started});
                 log.info('superadmin.tool.ok', {
                     ...diagnosticContext(),
                     operation: id,
@@ -301,6 +326,8 @@ function toolDef(
                 });
                 return JSON.stringify(output ?? null);
             } catch (error) {
+                await service.auditTool({event: 'superadmin.tool', operation: id, operationId, sessionId: context.sessionId,
+                    stage: 'execute', result: 'failure', code: auditErrorCode(error), durationMs: Date.now() - started});
                 log.warn('superadmin.tool.failed', {
                     ...diagnosticContext(),
                     operation: id,
@@ -324,16 +351,28 @@ function parseRef(raw: unknown): ResourceRef {
         kind: requireEnum(obj.kind, RESOURCE_KIND_SET, 'ref.kind') as SuperadminResourceKind,
         scope: requireString(obj.scope, 'ref.scope', 160),
         id: requireString(obj.id, 'ref.id', 200),
+        parentId: optionalString(obj.parentId, 'ref.parentId', 200),
         path: optionalString(obj.path, 'ref.path', 512),
         mountId: optionalString(obj.mountId, 'ref.mountId', 160),
         revision: optionalString(obj.revision, 'ref.revision', 160),
     };
 }
 
+async function listResourcesForModel(service: SuperadminService, query: SuperadminResourceQuery, sessionId: string) {
+    if (query.activeWithinHours === undefined) return service.listResources(query);
+    const {items, degradedSources, ...page} = await service.listResources({...query, limit: Math.min(query.limit ?? MODEL_ACTIVITY_PAGE_LIMIT, MODEL_ACTIVITY_PAGE_LIMIT)}, sessionId);
+    return {...page, excludesQuerySession: true, ...(degradedSources ? {degradedSources: degradedSources.map(row => ({project: row.source, code: row.code}))} : {}),
+        items: items.map(row => ({title: row.title.slice(0, 140), url: row.url, activityAt: new Date(row.updatedAt!).toISOString(),
+            project: row.projectName, source: row.url?.startsWith('#/superadmin/') ? 'superadmin' : row.source}))};
+}
+
 function parseResourceQuery(args: Record<string, unknown>): SuperadminResourceQuery {
     return {
         kind: optionalEnum(args.kind, RESOURCE_KIND_SET, 'kind') as SuperadminResourceKind | undefined,
+        activeWithinHours: optionalInt(args.activeWithinHours, 'activeWithinHours', 1, 168),
         projectId: optionalString(args.projectId, 'projectId', 160),
+        boardId: optionalString(args.boardId, 'boardId', 200),
+        parentTaskId: optionalString(args.parentTaskId, 'parentTaskId', 200),
         profile: optionalString(args.profile, 'profile', 160),
         status: optionalString(args.status, 'status', 80),
         fromUtc: optionalString(args.fromUtc, 'fromUtc', 64),

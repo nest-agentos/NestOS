@@ -10,6 +10,7 @@ import { remoteSessionPath, type BrowserTarget } from './browser-routes';
 import type { ProjectRemoteMount } from '../projects/remote-mounts';
 import type { ConversationSource } from '../projects/conversation-page';
 type Target = Extract<BrowserTarget, {kind: 'remote'}>;
+interface TimelineOptions {includeControls?: boolean; signal?: AbortSignal}
 
 /** Only a complete project root binding can expose native conversation profiles. */
 export function remoteSessionRootPath(project: SessionFolder, mounts: readonly ProjectRemoteMount[]): string | undefined {
@@ -43,7 +44,8 @@ export class RemoteSessionProjection {
         return {...node, icon: source.icon, metadata: {...node.metadata, harnessKind: profile.kind, harnessLabel: source.label, harnessProfileId: profile.id,
             navigationDescription: source.label}};
     }
-    async timeline(project: SessionFolder & {project: {id: string}}, agentId?: string, limit = 51): Promise<{sources: ConversationSource[]; actions: FSNode[]; close(): Promise<void>}> {
+    async timeline(project: SessionFolder & {project: {id: string}}, agentId?: string, limit = 51,
+        options: TimelineOptions = {}): Promise<{sources: ConversationSource[]; actions: FSNode[]; close(): Promise<void>}> {
         const remote = this.projects?.remoteMounts, root = remote?.list(project.project.id).find(mount => mount.at === '/');
         if (!remote || !remoteSessionRootPath(project, remote.list(project.project.id)) || !root) return {sources: [], actions: [], async close() {}};
         let filterProfile: string | undefined;
@@ -56,25 +58,29 @@ export class RemoteSessionProjection {
             filterProfile = target[target.length - 1] as string;
         }
         let client: import('@nestos/cells-driver').HarnessClient | undefined;
+        const {includeControls = true, signal} = options, request = {timeoutMs: 3000, signal};
         try {
-            client = await remote.projectHarness(project.project.id, {timeoutMs: 3000});
-            const profiles = (await client.profiles({timeoutMs: 3000})).profiles.filter(profile => profile.projectRuntime && (!filterProfile || profile.id === filterProfile || profile.aliases?.includes(filterProfile)));
-            if (root.serverId) await (this.reads?.loadFavorites(project.project.id) ?? this.projects!.favorites.list(project.project.id));
+            signal?.throwIfAborted();
+            client = await remote.projectHarness(project.project.id, request);
+            const profiles = (await client.profiles(request)).profiles.filter(profile => profile.projectRuntime && (!filterProfile || profile.id === filterProfile || profile.aliases?.includes(filterProfile)));
+            if (includeControls && root.serverId) await (this.reads?.loadFavorites(project.project.id) ?? this.projects!.favorites.list(project.project.id));
             const active = client;
             return {sources: profiles.filter(profile => profile.capabilities.history).map(profile => ({id: 'remote:' + profile.id,
-                read: cursor => this.timelinePage(active, project, root, profile, cursor, limit)})),
-                actions: profiles.flatMap(profile => this.timelineActions(project.path, profile, root)), close: () => active.close()};
+                read: cursor => this.timelinePage(active, project, root, profile, cursor, {limit, ...options})})),
+                actions: includeControls ? profiles.flatMap(profile => this.timelineActions(project.path, profile, root)) : [], close: () => active.close()};
         } catch (error) {
             await client?.close(); reportRemoteFailure(error, {stage: 'session-list', projectId: project.project.id});
             return {sources: [{id: 'remote', async read() {throw error;}}], actions: [], async close() {}};
         }
     }
     private async timelinePage(client: import('@nestos/cells-driver').HarnessClient, project: SessionFolder & {project: {id: string}},
-        root: ProjectRemoteMount, profile: HarnessProfile, cursor?: string, limit = 51) {
+        root: ProjectRemoteMount, profile: HarnessProfile, cursor: string | undefined,
+        {limit, includeControls = true, signal}: TimelineOptions & {limit: number}) {
         try {
-            const page = await client.list(profile.id, {cursor, limit}, {timeoutMs: 3000});
+            const page = await client.list(profile.id, {cursor, limit}, {timeoutMs: 3000, signal});
             return {nodes: page.sessions.map(session => this.sourced(this.sessionNode(remoteSessionPath(project.path, profile.id, session.id), session,
-                this.favorite(project.project.id, root, profile.id, session.id), this.management(profile, root, session)), profile)), nextCursor: page.nextCursor ?? undefined};
+                includeControls && this.favorite(project.project.id, root, profile.id, session.id),
+                includeControls ? this.management(profile, root, session) : undefined), profile)), nextCursor: page.nextCursor ?? undefined};
         } catch (error) {reportRemoteFailure(error, {stage: 'session-list', projectId: project.project.id, profileId: profile.id}); throw error;}
     }
     private timelineActions(folder: string, profile: HarnessProfile, root: ProjectRemoteMount): FSNode[] {

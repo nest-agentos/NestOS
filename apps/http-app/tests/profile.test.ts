@@ -80,6 +80,7 @@ it('reads user storage and certificate mappings from JSON and keeps CLI director
     await writeFile(path.join(config, 'nestos.json'), JSON.stringify({http: {usersDir: './data/home', mtls: {clients: policy}}}));
     const settings = await resolveHttpDirectories(config, cwd);
     expect(settings.usersDir).toBe(path.join(config, 'data/home'));
+    expect(settings.strictPathChecks).toBe(true);
     expect(await settings.certificateClients!()).toEqual(policy);
     expect((await resolveHttpDirectories(config, cwd, {usersDir: './override'})).usersDir).toBe(path.join(cwd, 'override'));
     await writeFile(path.join(config, 'nestos.json'), JSON.stringify({http: {mtls: {clients: {}}}}));

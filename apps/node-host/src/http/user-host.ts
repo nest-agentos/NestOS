@@ -7,7 +7,7 @@ import {FSError} from '@nestos/vfs-core';
 import {AuditLog, type AuditPort} from '../logging/audit-log';
 import {acquireHostLock} from '../storage/host-lock';
 import {closeHostResources, namedCleanup, type HostCleanup} from '../runtime/host-runtime';
-import {createHttpServer, unavailableChannel} from './http-server';
+import {authenticatesStartup, createHttpServer, unavailableChannel} from './http-server';
 import {channelRoute, hasChannelState, loadChannelHost, type ChannelHost} from './channel';
 import {PERSONAL_MODELS_ENDPOINT, GLOBAL_MODEL_BUDGETS_ENDPOINT, USER_MODULE_PERMISSIONS_ENDPOINT} from '@nestos/app-contracts/user-permissions';
 import {UserModulePermissions} from '../storage/user-module-permissions';
@@ -91,9 +91,9 @@ export class UserApplications {
         if (!userId) throw new FSError('EACCES', 'Enrolled user certificate required');
         if (request.headers['x-nestos-user'] !== undefined && request.headers['x-nestos-user'] !== userId)
             throw new FSError('EACCES', 'Certificate user changed; reload this page');
-        if(request.method==='POST'&&new URL(request.url??'/','https://localhost').pathname==='/api/application')
-            response.setHeader('X-NestOS-Authenticated-User',userId);
-        const channel = channelRoute(new URL(request.url ?? '/', 'https://localhost').pathname);
+        const pathname = new URL(request.url ?? '/', 'https://localhost').pathname;
+        if (authenticatesStartup(pathname, request.method)) response.setHeader('X-NestOS-Authenticated-User', userId);
+        const channel = channelRoute(pathname);
         if (channel && !this.channelHost) return unavailableChannel(request, response);
         const app = await this.get(userId);
         if (channel) {
@@ -146,6 +146,7 @@ export async function startUserHost(options: HttpHostOptions) {
                 userId,
                 logMode: options.logMode,
                 auditFile: options.auditFile,
+                audit,
                 enrolledUsers,
                 modules,
                 gate,

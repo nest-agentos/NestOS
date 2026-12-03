@@ -109,8 +109,8 @@ async function serve(request: IncomingMessage, response: ServerResponse, options
             response.setHeader(USER_PERMISSIONS_HEADER, 'cells');
             if (options.accountManagement && userId === 'admin') response.setHeader(ACCOUNT_MANAGEMENT_HEADER, 'enabled');
         }
-        if (!options.multiUser && (pathname === '/api/application' && request.method === 'POST'
-            || pathname.startsWith(APPBUS_PAGES + '/'))) response.setHeader('X-NestOS-Authenticated-User', userId ?? 'admin');
+        if (!options.multiUser && authenticatesStartup(pathname, request.method))
+            response.setHeader('X-NestOS-Authenticated-User', userId ?? 'admin');
         await traceAuthenticatedUser(userId??'admin',()=>options.application!.handle(request,response,
             ()=>options.certificates.accepts(request.socket as TLSSocket))); return;
     }
@@ -119,6 +119,11 @@ async function serve(request: IncomingMessage, response: ServerResponse, options
     if (pathname.startsWith('/api/')) throw new FSError('ENOENT', 'Unknown API route');
     if (request.method !== 'GET' && request.method !== 'HEAD') { response.writeHead(405); response.end(); return; }
     await serveStatic(response, request.method, options.staticDir, pathname, request.headers['accept-encoding'] ?? false, request.headers['if-none-match']);
+}
+
+export function authenticatesStartup(pathname: string, method?: string): boolean {
+    return pathname === '/api/application' && method === 'POST'
+        || pathname.startsWith(APPBUS_PAGES + '/') && method === 'GET';
 }
 export function unavailableChannel(request: IncomingMessage, response: ServerResponse): void {
     if (request.method === 'GET' && new URL(request.url ?? '/', 'https://localhost').pathname === '/api/channel') {

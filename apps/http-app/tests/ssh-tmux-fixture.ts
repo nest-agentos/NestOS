@@ -8,7 +8,8 @@ import type {IPty} from 'node-pty';
 const exec = promisify(execFile);
 
 export function makeKey() {
-    const pair = ssh2.utils.generateKeyPairSync('ed25519');
+    // ssh2 strips leading zero bytes from generated Ed25519 public keys.
+    const pair = ssh2.utils.generateKeyPairSync('ecdsa', {bits: 256});
     const publicKey = ssh2.utils.parseKey(pair.public);
     if (publicKey instanceof Error || Array.isArray(publicKey)) throw new Error('Test public key could not be parsed');
     return {privateKey: pair.private, publicKey};

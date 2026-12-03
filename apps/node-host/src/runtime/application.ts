@@ -13,6 +13,7 @@ import { createCellsDriver } from '@nestos/cells-driver';
 import { guardHostStorage } from '../storage/host-storage';
 import type { IStorageBackend } from '@nestos/vfs-core';
 import type { AuditPort } from '../logging/audit-log';
+import {superadminAuditWriter} from '../logging/superadmin-audit';
 import { openHostRuntime, closeHostResources } from './host-runtime';
 import { createStandardNodeTools, loadNodeToolModules, mergeNodePackageTools } from './tool-modules';
 import {NodeToolPackages, type NodeToolPackageOptions} from './tool-packages';
@@ -40,7 +41,9 @@ export async function openNodeApplication(options: NodeApplicationOptions): Prom
             applications: new ToolOAuthApplications(applicationDirectory),
             manageApplications: options.runtime?.configurationReadonly !== true});
         const ownedConnections = connections;
-        const runtime = await createNodeRuntime(resources.backend, resources.root, {...options.runtime, providerAuthorization: resources.authorization, toolConnections: connections}, {preferencesFile: path.join(options.authDir, 'tool-preferences', 'preferences.json'), ...options.toolPackages}, options.strictPathChecks ?? true, resources.audit);
+        const management = options.runtime?.superadminHost;
+        const superadminHost = management && {...management, recordAudit: management.recordAudit ?? superadminAuditWriter(resources.audit, management.actorId)};
+        const runtime = await createNodeRuntime(resources.backend, resources.root, {...options.runtime, superadminHost, providerAuthorization: resources.authorization, toolConnections: connections}, {preferencesFile: path.join(options.authDir, 'tool-preferences', 'preferences.json'), ...options.toolPackages}, options.strictPathChecks ?? true, resources.audit);
         let closing: Promise<void> | undefined;
         return {runtime, audit: resources.audit, close: () => closing ??= closeHostResources([namedCleanup('resources.close', resources.close), namedCleanup('connections.close', () => ownedConnections.close()), namedCleanup('application.dispose', () => runtime.dispose())])};
     } catch (error) { await connections?.close(); await resources.close(); throw error; }

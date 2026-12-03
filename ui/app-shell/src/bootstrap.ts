@@ -46,7 +46,6 @@ import {createPageWindows} from './workspaces/page-windows';
 import {unavailableConversationCleanup} from './kanban/unavailable-conversation';
 import {sessionUrl, kanbanEntityPath, kanbanReferenceLink,projectDecisionsPath} from './kanban/links';
 import {sessionInteractionDialog} from './kanban/session-interactions';
-import {createKanbanWorkspace} from './kanban';
 import { TOOLBOX_SCOPE, TOOLBOX_PREFERENCES_DOC } from './toolbox/documents';
 import { TOOLBOX_KINDS, legacyToolboxRoute, toolboxSettingsRoute } from './toolbox/routes';
 import { SESSION_BROWSER_SCOPE } from './persistence/documents';
@@ -74,6 +73,8 @@ import {createContentSelectionChat, createDocumentChatFactory} from './browser/d
 import { lazyMdxEditorFactory as baseEditorFactory } from './browser/lazy-mdx';
 import { FILE_REGISTRY, EditorTypeKey } from './config/file-registry';
 import { themeService, ThemeMode } from './ThemeService';
+import {SuperadminNavigation} from './superadmin/navigation';
+import {superadminOverviewRequest} from './superadmin/route';
 
 function isNativeConversationRoute(resourceId?: string): boolean {
     const target = resourceId && resourceTarget(resourceId);
@@ -165,6 +166,9 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
         cleanupFns.push(() => projection.dispose());
         await projection.start(); services = projection.services; backend = projection.backend;
     }
+    const superadminNav = backend.superadmin && new SuperadminNavigation(document, backend.superadmin);
+    cleanupFns.push(() => superadminNav?.close());
+    let startupSuperadmin = startupWorkspace?.type === 'superadmin' ? options.initialRead?.superadmin : undefined;
     cleanupFns.push(installMobileViewport());
     cleanupFns.push(installMobileShellState());
     const { vfs, llmDriver, sessionRepository, flowEngine, sessionFiles,
@@ -426,6 +430,7 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
 
         if (strategyType === 'kanban') {
             const initial=options.initialRead;
+            const {createKanbanWorkspace} = await import('./kanban');
             const module = createKanbanWorkspace({initialDecision:initial?.request.decision?{...initial.request.decision,...initial.decision}:undefined,
                 initialTask:initial?.request.task&&initial.task?{...initial.request.task,...initial.task}:undefined,service: services.kanban,
                 sidebar: sidebarEl, editor: editorEl,
@@ -456,6 +461,8 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
                 superadmin: backend.superadmin,
                 backend,
                 createChatEditor: createChatFactory(),
+                observe: superadminNav?.observe.bind(superadminNav),
+                setCanView: superadminNav?.setCanView.bind(superadminNav),
                 selected: path => selectionHistory(elementId, path, 'push'),
                 missingSession: sessionId => {
                     const route = parseWorkspaceHash(location.hash, resolvedDefault);
@@ -469,7 +476,10 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
                 },
             });
             own(() => workspace.destroy());
-            await workspace.start(initialResource);
+            const requested = options.initialRead?.request.superadmin, expected = superadminOverviewRequest(initialResource);
+            const initial = requested?.tab === expected.tab && requested.sessionId === expected.sessionId ? startupSuperadmin : undefined;
+            startupSuperadmin = undefined;
+            await workspace.start(initialResource, initial);
             managerCache.set(elementId, workspace);
             if (visibleWorkspaceId !== elementId || document.hidden) await workspace.setVisible?.(false);
             else options.onWorkspaceReady?.({ editor: editorEl });
@@ -813,7 +823,7 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
         }
         const dismissLoading = workspaceId !== START_PAGE_ID ? workspaceStatus(container) : () => {};
         try {
-            if (revision !== 1 && options.prepareCatalogs && !(isProjectWorkspace(workspaceId) && isNativeConversationRoute(resourceId))) {
+            if (revision !== 1 && options.prepareCatalogs && workspaceId !== routeMap.superadmin && !(isProjectWorkspace(workspaceId) && isNativeConversationRoute(resourceId))) {
                 await options.prepareCatalogs();
                 if (closed || revision !== navigationRevision) return;
             }
@@ -1074,23 +1084,9 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
         const frame = requestAnimationFrame(() => {timer = setTimeout(finishInitialPresentation, 0);});
         cleanupFns.push(() => {cancelAnimationFrame(frame); clearTimeout(timer);});
     }
-    if (backend.superadmin) {
-        let unsubSa: (() => void) | undefined;
-        const syncSuperadminNav = () => {
-            void backend.superadmin?.capabilities().then(caps => {
-                if (closed) return;
-                document.querySelectorAll<HTMLElement>('[data-superadmin-nav]').forEach(node => {
-                    node.hidden = !caps.canView;
-                });
-                if (caps.canView && !unsubSa && !closed) {
-                    unsubSa = backend.superadmin?.onChange(event => {
-                        if (event.kind === 'permissions') syncSuperadminNav();
-                    });
-                }
-            }).catch(() => {});
-        };
-        const saTimer = setTimeout(syncSuperadminNav, 1500);
-        cleanupFns.push(() => { clearTimeout(saTimer); unsubSa?.(); });
+    if (superadminNav) {
+        const saTimer = setTimeout(() => superadminNav.start(), 1500);
+        cleanupFns.push(() => clearTimeout(saTimer));
     }
     // Deferred catalogs are loaded on demand when navigating to chat/settings (see navigation hook above).
     if (applicationEvents) {

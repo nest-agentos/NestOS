@@ -4,6 +4,7 @@ import { t } from '@nestos/common';
 import type { ApplicationBackend } from '@nestos/app-contracts/services';
 import type { PendingConfirmationRecord, SuperadminOverview, SuperadminPort } from '@nestos/app-contracts/superadmin';
 import { SuperadminWorkspace } from '../src/superadmin/SuperadminWorkspace';
+import {SuperadminNavigation} from '../src/superadmin/navigation';
 
 let workspace: SuperadminWorkspace | undefined;
 afterEach(async () => {
@@ -25,6 +26,7 @@ function makeConfirmation(status: PendingConfirmationRecord['status'] = 'pending
         operationId: 'op-1',
         action: 'schedule.pause',
         initiatorId: 'admin',
+        sessionId: 'sa-1',
         summary: 'Pause API analysis',
         impact: 'Pause schedule sched-1',
         digest: 'sha256',
@@ -34,7 +36,8 @@ function makeConfirmation(status: PendingConfirmationRecord['status'] = 'pending
             operationId: 'op-1',
             target: { kind: 'schedule', scope: 'user:admin', id: 'sched-1' },
             expectedRevisions: { controlRevision: 1, authorizationRevision: 1 },
-            status: 'pending',
+            status: status === 'confirmed' ? 'succeeded' : 'pending',
+            ...(status === 'confirmed' ? {targetSessionUrl: '#/workbench/target'} : {}),
         }],
         params: {},
         status,
@@ -49,6 +52,7 @@ it('loads overview once, supports multi-session CRUD, view switching, and confir
         { sessionId: 'sa-1', ownerId: 'admin', title: 'Initial SA', createdAt: 100, updatedAt: 200, lastResponseAt: 200, isDraft: false },
     ];
     let pending = [makeConfirmation('pending')];
+    let notice: Parameters<SuperadminPort['onChange']>[0] | undefined;
 
     const overview: SuperadminPort['overview'] = vi.fn(async (): Promise<SuperadminOverview> => ({
         capabilities: { canView: true, canOperate: true, isAdmin: true, authorizationRevision: 1 },
@@ -121,6 +125,7 @@ it('loads overview once, supports multi-session CRUD, view switching, and confir
         createSessionDraft: vi.fn(async input => {
             const created = { sessionId: input?.sessionId ?? 'sa-new', ownerId: 'admin', title: 'Superadmin', createdAt: 200, updatedAt: 200, isDraft: true };
             sessions.unshift(created);
+            notice?.({kind: 'session', resourceId: created.sessionId, revision: 1, created: true});
             return created;
         }),
         openSession: vi.fn(),
@@ -133,7 +138,7 @@ it('loads overview once, supports multi-session CRUD, view switching, and confir
             const idx = sessions.findIndex(s => s.sessionId === id);
             if (idx >= 0) sessions.splice(idx, 1);
         }),
-        onChange: vi.fn(() => () => {}),
+        onChange: vi.fn(listener => {notice = listener; return () => {notice = undefined;};}),
     };
 
     const backend = {
@@ -147,7 +152,7 @@ it('loads overview once, supports multi-session CRUD, view switching, and confir
 
     const createChatEditor = vi.fn(async () => ({ destroy: async () => {} } as never));
     workspace = new SuperadminWorkspace({ sidebar, editor, superadmin, backend, createChatEditor });
-    await workspace.start();
+    await workspace.start('sa-1');
 
     expect(overview).toHaveBeenCalledTimes(1);
     expect(sidebar.textContent).toContain('Initial SA');
@@ -159,21 +164,38 @@ it('loads overview once, supports multi-session CRUD, view switching, and confir
     // Confirm pending card
     editor.querySelector<HTMLButtonElement>('[data-confirm-approve="req-1"]')!.click();
     await vi.waitFor(() => expect(superadmin.confirmAction).toHaveBeenCalledWith({requestId: 'req-1', expectedDigest: makeConfirmation('pending').digest, expectedAuthorizationRevision: 1}));
+    await vi.waitFor(() => expect(editor.querySelector('[data-request-id="req-1"] a')?.getAttribute('href')).toBe('#/workbench/target'));
 
     // Create new session with stable ID
     sidebar.querySelector<HTMLButtonElement>('[data-sa-new-session]')!.click();
     await vi.waitFor(() => expect(superadmin.createSessionDraft).toHaveBeenCalled());
+    await vi.waitFor(() => expect(editor.querySelector('[data-request-id="req-1"]')).toBeNull());
     expect(sessions.length).toBe(2);
+    expect(superadmin.listSessions).not.toHaveBeenCalled();
 
-    // Rename & delete the newly created session
+    // Rename through the shared resource menu, then delete both through the shared bulk bar.
     vi.spyOn(globalThis, 'prompt').mockReturnValue('Renamed SA');
-    await vi.waitFor(() => expect(sidebar.querySelector(`[data-sa-rename-session="${sessions[0].sessionId}"]`)).not.toBeNull());
-    sidebar.querySelector<HTMLButtonElement>(`[data-sa-rename-session="${sessions[0].sessionId}"]`)!.click();
-    await vi.waitFor(() => expect(superadmin.renameSession).toHaveBeenCalledWith(sessions[0].sessionId, 'Renamed SA'));
-    await vi.waitFor(() => expect(sidebar.querySelector(`[data-sa-delete-session="${sessions[0].sessionId}"]`)).not.toBeNull());
-    sidebar.querySelector<HTMLButtonElement>(`[data-sa-delete-session="${sessions[0].sessionId}"]`)!.click();
-    await vi.waitFor(() => expect(superadmin.deleteSession).toHaveBeenCalled());
-    expect(sessions.length).toBe(1);
+    const created = sessions[0]!.sessionId;
+    const row = `[data-item-id="${created}"]`;
+    await vi.waitFor(() => expect(sidebar.querySelector(`${row} [data-action="item-menu"]`)).not.toBeNull());
+    sidebar.querySelector<HTMLButtonElement>(`${row} [data-action="item-menu"]`)!.click();
+    document.querySelector<HTMLButtonElement>('.vfs-context-menu [data-action="rename-session"]')!.click();
+    await vi.waitFor(() => expect(superadmin.renameSession).toHaveBeenCalledWith(created, 'Renamed SA'));
+    await vi.waitFor(() => expect(sidebar.textContent).toContain('Renamed SA'));
+    const confirm = vi.spyOn(globalThis, 'confirm').mockReturnValue(false);
+    sidebar.querySelector<HTMLButtonElement>('[data-action="select-items"]')!.click();
+    sidebar.querySelector<HTMLInputElement>('input[data-action="toggle-select-all"]')!.click();
+    const bulk = '.vfs-node-list__footer [data-action="bulk-delete"]';
+    sidebar.querySelector<HTMLButtonElement>(bulk)!.click();
+    await vi.waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
+    expect(superadmin.deleteSession).not.toHaveBeenCalled();
+    confirm.mockReturnValue(true);
+    vi.mocked(superadmin.deleteSession).mockRejectedValueOnce(Object.assign(new Error('Session is busy'), {code: 'EBUSY'}));
+    await vi.waitFor(() => expect(sidebar.querySelector<HTMLButtonElement>(bulk)?.disabled).toBe(false));
+    sidebar.querySelector<HTMLButtonElement>(bulk)!.click();
+    await vi.waitFor(() => expect(superadmin.deleteSession).toHaveBeenCalledTimes(2));
+    expect(sessions.map(session => session.sessionId)).toEqual([created]);
+    await vi.waitFor(() => expect(editor.querySelector('[data-superadmin-error]')?.textContent).toContain('Session is busy'));
 
     // Switch to resources & schedules tabs
     sidebar.querySelector<HTMLButtonElement>('[data-sa-tab="resources"]')!.click();
@@ -185,6 +207,7 @@ it('loads overview once, supports multi-session CRUD, view switching, and confir
 it('shows clear denied view when user lacks superadmin.view permission', async () => {
     const { sidebar, editor } = createContainers();
     const superadmin = {
+        onChange: () => () => {},
         overview: vi.fn(async () => {
             throw Object.assign(new Error('Missing superadmin.view permission'), { remoteCode: 'SUPERADMIN_PERMISSION_DENIED' });
         }),
@@ -200,6 +223,39 @@ it('shows clear denied view when user lacks superadmin.view permission', async (
     expect(editor.textContent).toContain(t('superadmin.denied'));
 });
 
+it('uses the authorized startup overview and shares one observer with navigation', async () => {
+    const {sidebar, editor} = createContainers();
+    const entry = document.createElement('button'); entry.dataset.superadminNav = ''; entry.hidden = true; document.body.append(entry);
+    const seed: SuperadminOverview = {
+        eventCursor: {streamId: 'superadmin-stream', sequence: 5},
+        capabilities: {canView: true, canOperate: true, isAdmin: true, authorizationRevision: 1},
+        health: {ready: true, mode: 'multi-user', uptimeMs: 1},
+        sessions: [], resources: {items: [], totalCount: 0, countExact: true, scanned: 0, complete: true, authorizationRevision: 1},
+        schedules: [], recentRuns: [], pendingConfirmations: [],
+    };
+    let notify!: Parameters<SuperadminPort['onChange']>[0];
+    const stop = vi.fn(), onChange = vi.fn((listener: typeof notify, _after?: SuperadminOverview['eventCursor']) => {notify = listener; return stop;});
+    const overview = vi.fn(async () => ({...seed, capabilities: {...seed.capabilities, canView: false, canOperate: false}}));
+    const capabilities = vi.fn(async () => seed.capabilities);
+    const port = {onChange, overview, capabilities} as unknown as SuperadminPort;
+    const navigation = new SuperadminNavigation(document, port);
+    try {
+        workspace = new SuperadminWorkspace({sidebar, editor, superadmin: port, backend: {} as ApplicationBackend,
+            observe: navigation.observe.bind(navigation), setCanView: navigation.setCanView.bind(navigation)});
+        await workspace.start(undefined, {value: seed});
+        navigation.start();
+        expect(sidebar.querySelector('[data-sa-new-session]')).not.toBeNull();
+        expect(entry.hidden).toBe(false);
+        expect(onChange).toHaveBeenCalledExactlyOnceWith(expect.any(Function), seed.eventCursor);
+        expect(capabilities).not.toHaveBeenCalled();
+        expect(overview).not.toHaveBeenCalled();
+        notify({kind: 'refresh', revision: 6});
+        await vi.waitFor(() => expect(entry.hidden).toBe(true));
+        expect(overview).toHaveBeenCalledOnce();
+    } finally {navigation.close();}
+    expect(stop).toHaveBeenCalledOnce();
+});
+
 it.each(['missing from overview', 'deleted after overview', 'deleted before activation'] as const)(
     'returns to the Superadmin home when the session is %s', async scenario => {
         const {sidebar, editor} = createContainers();
@@ -208,7 +264,7 @@ it.each(['missing from overview', 'deleted after overview', 'deleted before acti
             {sessionId: 'gone', title: 'Deleted', ownerId: 'admin', createdAt: 100, updatedAt: 100},
         ];
         const superadmin = {overview: async () => ({
-            capabilities: {canView: true}, health: {mode: 'dev'}, sessions, pendingConfirmations: [],
+            capabilities: {canView: true, canOperate: true}, health: {mode: 'dev'}, sessions, pendingConfirmations: [],
             resources: {items: []},
         }), onChange: () => () => {}} as unknown as SuperadminPort;
         const openSessionView = vi.fn(async () => {
@@ -229,7 +285,7 @@ it.each(['missing from overview', 'deleted after overview', 'deleted before acti
         expect(selected).not.toHaveBeenCalled();
         expect(sidebar.querySelector('[role=alert]')?.textContent).toBe(t('superadmin.session.missing'));
         expect(sidebar.querySelector('[data-sa-new-session]')).not.toBeNull();
-        expect(sidebar.querySelector('[data-sa-open-session="gone"]')).toBeNull();
+        expect(sidebar.querySelector('[data-item-id="gone"]')).toBeNull();
         expect(openSessionView).toHaveBeenCalledTimes(scenario === 'missing from overview' ? 0 : 1);
         expect(dispose).toHaveBeenCalledTimes(scenario === 'deleted before activation' ? 1 : 0);
     },
@@ -248,7 +304,8 @@ it('captures the active superadmin route and restores it during view recovery', 
         resources: { items: [], totalCount: 0, countExact: true, scanned: 0, complete: true, authorizationRevision: 1 },
         schedules: [], recentRuns: [], pendingConfirmations: [],
     }));
-    const superadmin = { overview, listSessions: vi.fn(async () => [...sessions]), onChange: vi.fn(() => () => {}) } as unknown as SuperadminPort;
+    const superadmin = {overview, listSessions: vi.fn(async () => [...sessions]), listConfirmations: async () => [],
+        onChange: vi.fn(() => () => {})} as unknown as SuperadminPort;
     const backend = { openSessionView: vi.fn(async () => ({
         manifest: { id: 'sa-1', title: 'One', currentBranch: 'main' },
         context: { fs: { capabilities: { readonly: false }, driver: {}, meta: {}, capabilitiesAt: async () => ({ readonly: false }) }, cwd: '/', sessionId: 'sa-1' },

@@ -56,6 +56,7 @@ import { createSessionDraft } from '../session/create-session-draft';
 import { createChatConfigurationView } from '../configuration/chat-configuration';
 import { taskAttachment } from './task-attachment';
 import {openView} from './open-view';
+import {authorizeManagementManifestRead, authorizeManagementSessionRead, protectManagementRepository} from '../superadmin/session-access';
 import type { ApplicationClient, ApplicationBackend, LocalApplicationServices, LocalBackendOptions, RuntimeServiceProject, ToolboxView } from '@nestos/app-contracts/services';
 
 export interface ApplicationViewOptions extends LocalBackendOptions { preload?: boolean; configurationReadonly?: boolean; diagnosticProjects?:readonly RuntimeServiceProject[] }
@@ -70,6 +71,9 @@ export function createApplicationClient(services: LocalApplicationServices, opti
         backend, close: () => scope.close() };
 }
 export function bindApplicationBackend(services: LocalApplicationServices, options: ApplicationViewOptions = {}, scope = new ViewScope()): ApplicationBackend {
+    const canReadSession = (id: string) => authorizeManagementSessionRead(services.sessionRepository, services.superadmin, id);
+    const canReadManifest = (manifest: Parameters<typeof authorizeManagementManifestRead>[1]) => authorizeManagementManifestRead(services.superadmin, manifest);
+    const guardedRepository = protectManagementRepository(services.sessionRepository, services.superadmin);
     const { vfs, agentService, sessionRepository: repository, projects, kernel, commandBus } = services;
     const lifecycle = () => new SessionLifecycleService({ repository, kernel: kernel.kernel });
     let rooms: Promise<RoomService> | undefined;
@@ -103,7 +107,7 @@ export function bindApplicationBackend(services: LocalApplicationServices, optio
         assistantOverview: () => assistantOverview(services),
         readRecentProjectSessions: ids => readRecentProjectSessions(services, ids),
         readSessionMonitor: interests => readSessionMonitor(services, interests),
-        sessionResponse: (id, query) => sessionResponse(repository, id, query),
+        sessionResponse: (id, query) => sessionResponse(repository, id, query, canReadManifest),
         reportClientDiagnostic: async diagnostic => {
             reportClientDiagnostic(diagnostic);
             services.diagnostics?.record?.({module: 'application', operation: diagnostic.operation, operationId: diagnostic.operationId,
@@ -134,7 +138,7 @@ export function bindApplicationBackend(services: LocalApplicationServices, optio
         workbenchView: async settings => {
             const owned = new ViewScope();
             try {
-                const view = await prepareWorkbenchView({ ...settings, repository, files: services.sessionFiles, kernel: kernel.kernel, projects, listProjectRooms,
+                const view = await prepareWorkbenchView({ ...settings, repository: guardedRepository, files: services.sessionFiles, kernel: kernel.kernel, projects, listProjectRooms,
                     recordProjectFileChange: services.recordProjectFileChange },
                     !!options.preload, settings?.initialNavigation !== false,
                     settings?.initialSessionId ? () => prepareInitialSession(services, settings.initialSessionId!) : undefined);
@@ -184,7 +188,7 @@ export function bindApplicationBackend(services: LocalApplicationServices, optio
         toolboxView: () => toolboxView(services, scope),
         archiveExporter: async () => new WorkbenchArchiveExporter(projects, repository),
         archiveImporter: async () => new WorkbenchArchiveImporter(projects, await lifecycle(), repository),
-        exportSession: (...args) => exportSessionBundle(repository, ...args),
+        exportSession: id => exportSessionBundle(repository, id, canReadManifest),
         exportRemoteSession: (...args) => exportRemoteSession(projects, ...args),
         openSystemPath: async (projectId, path, operationId) => {
             const opening = await projects.openSystemPath(projectId, path, operationId);
@@ -194,10 +198,10 @@ export function bindApplicationBackend(services: LocalApplicationServices, optio
         manageRemoteSession: (...args) => manageRemoteSession(projects, ...args),
         unmountProject: id => unmountRemoteProject(projects, lifecycle(), id),
         conversationBranches: (folder, profile, session, settings) => conversationFamily(services, folder, profile, session, settings),
-        taskDetails: (session, task) => taskDetails(kernel.kernel, session, task),
-        taskAttachment: (session, key) => taskAttachment(services, session, key),
-        sessionTasks: (session, settings) => sessionTasks(kernel.kernel, session, settings),
-        taskEvents: (session, task, settings) => taskEvents(kernel.kernel, session, task, settings),
+        taskDetails: async (session, task) => {await canReadSession(session); return taskDetails(kernel.kernel, session, task);},
+        taskAttachment: (session, key) => taskAttachment({...services, sessionRepository: guardedRepository}, session, key),
+        sessionTasks: async (session, settings) => {await canReadSession(session); return sessionTasks(kernel.kernel, session, settings);},
+        taskEvents: async (session, task, settings) => {await canReadSession(session); return taskEvents(kernel.kernel, session, task, settings);},
     };
     return backend;
 }

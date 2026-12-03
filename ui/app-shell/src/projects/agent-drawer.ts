@@ -1,5 +1,5 @@
 import {requestAssistantShortcut} from '../navigation/assistant-actions';
-import { Drawer, createVFSBrowser, createDeleteOperation, describeErrorReason, type VFSBrowser, type BrowserNode, type BrowserAction } from '@nestos/vfs-ui';
+import { Drawer, createVFSNavigation, createDeleteOperation, describeErrorReason, type VFSNavigation, type BrowserNode, type BrowserAction } from '@nestos/vfs-ui';
 import { FILE_BROWSER_ICONS, TOOLBOX_ICONS, createModuleLogger, randomUUID, t, type NavigationRequest } from '@nestos/common';
 import { toolboxPath, ungroupedId } from '@nestos/app-contracts';
 import type { ApplicationBackend } from '@nestos/app-contracts/services';
@@ -34,7 +34,7 @@ export class AgentDrawer {
     private readonly status = document.createElement('p');
     private readonly abort = new AbortController();
     private readonly view;
-    private browser?: VFSBrowser;
+    private browser?: VFSNavigation;
     private readonly cleanups: Array<() => void> = [];
     private entries: AgentEntry[] = [];
     private expanded = false;
@@ -53,7 +53,8 @@ export class AgentDrawer {
         this.element = this.drawer.element; this.element.classList.add('workbench-agents');
         this.rows.className = 'workbench-agents__list'; this.status.className = 'workbench-agents__status';
         this.status.setAttribute('role', 'status'); this.drawer.content.append(this.status, this.rows);
-        const stop = options.usage?.subscribe?.(() => {void this.browser?.refresh();}); if (stop) this.cleanups.push(stop);
+        const stop = options.usage?.subscribe?.(() => {void this.browser?.setItems(this.entries.map(agent => this.node(agent))).catch(error => this.report(error));});
+        if (stop) this.cleanups.push(stop);
     }
     setExpanded(expanded: boolean): void {this.expanded = expanded; if (expanded) void this.refresh();}
     setVisible(visible: boolean): void {this.visible = visible; if (visible && this.expanded) void this.refresh();}
@@ -92,15 +93,14 @@ export class AgentDrawer {
     }
     private async render(): Promise<void> {
         if (this.abort.signal.aborted) return;
-        if (this.browser) {await this.browser.refresh(); return;}
-        this.browser = createVFSBrowser({container: this.rows, title: t('toolbox.agents'), presentation: nestOSVFSPresentation,
+        const items = this.entries.map(agent => this.node(agent));
+        if (this.browser) {await this.browser.setItems(items); return;}
+        this.browser = createVFSNavigation({container: this.rows, items, title: t('toolbox.agents'), presentation: nestOSVFSPresentation,
             searchPlaceholder: t('workbench.findAgents'),
             navigationHeader: {layout: 'inline', searchLeading: this.manageButton()},
             appearance: {showTitle: false, showTimestamp: false, menuVisibility: 'always'},
             sort: {by: 'lastModified', direction: 'desc'}, selection: false,
-            source: {children: async parent => parent === null ? this.entries.map(agent => this.node(agent)) : [],
-                get: async id => {const agent = this.entries.find(entry => entry.id === id); return agent ? this.node(agent) : undefined;},
-                subscribe: () => () => {}}, actions: this.actions(), onError: error => this.report(error),
+            actions: this.actions(), onError: error => this.report(error),
             onActivate: node => {const agent = this.entries.find(entry => entry.id === node.id);
                 if (agent) void this.activate(agent);},
         });

@@ -4,10 +4,37 @@ import type {HarnessObservation} from '@nestos/cells-driver';
 import {createModuleLogger, randomUUID} from '@nestos/common';
 import {FSError, type FSNode, type IFileSystem} from '@nestos/vfs-core';
 import {createSessionBrowser} from '../session/session-browser';
+import {RemoteSessionProjection} from '../session/remote-session-projection';
+import {readConversationPage} from '../projects/conversation-page';
 import {mergeNativeMonitorState, phaseFromLocalActivity} from './session-monitor';
 
 const log = createModuleLogger('recent-project-sessions');
 const resultLimit = 50;
+const nativeActivityLimit = 200;
+
+export type RecentNativeProjectSessions = RecentProjectSessions & {hasMore: boolean; scanned: number};
+
+export async function readRecentNativeProjectSessions(projects: LocalApplicationServices['projects'], project: ProjectFolder,
+    minimumActivityAt: number, signal: AbortSignal): Promise<RecentNativeProjectSessions> {
+    const projection = new RemoteSessionProjection(projects);
+    const timeline = await projection.timeline(project, undefined, resultLimit + 1, {includeControls: false, signal});
+    try {
+        const page = await readConversationPage(timeline.sources, undefined, nativeActivityLimit, minimumActivityAt);
+        return {
+            sessions: page.nodes.map(row => ({path: row.path, title: String(row.metadata.title ?? row.name), projectId: project.project.id,
+                ...rowPhase(row, 'remote'), harnessLabel: typeof row.metadata.harnessLabel === 'string' ? row.metadata.harnessLabel : undefined})),
+            failures: page.errors.map(({error}) => ({projectId: project.project.id,
+                code: signal.aborted ? 'ETIMEDOUT' : recentSessionErrorCode(error)})),
+            hasMore: page.hasMore,
+            scanned: page.scanned,
+        };
+    } finally {await timeline.close();}
+}
+
+function recentSessionErrorCode(error: unknown): string {
+    const code = (error as {code?: unknown} | undefined)?.code;
+    return typeof code === 'string' && /^[A-Z][A-Z0-9_]{0,79}$/.test(code) ? code : 'RECENT_SESSIONS_READ_FAILED';
+}
 
 export async function readRecentProjectSessions(services: LocalApplicationServices, projectIds: string[]): Promise<RecentProjectSessions> {
     if (!Array.isArray(projectIds) || !projectIds.length || projectIds.some(id => typeof id !== 'string' || !id || id.length > 256))

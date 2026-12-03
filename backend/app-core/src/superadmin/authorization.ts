@@ -3,6 +3,7 @@ import { FSError } from '@nestos/vfs-core';
 import type { ResourceRef, SuperadminCapabilitySummary } from '@nestos/app-contracts/superadmin';
 import type { UserModuleAction } from '@nestos/app-contracts/user-permissions';
 import type { SuperadminHostPort } from './host-port';
+import {recordSuperadminAudit} from './audit';
 
 const log = createModuleLogger('superadmin-auth');
 
@@ -67,6 +68,7 @@ export class SuperadminAuthorizer {
     }
 
     async require(request: AuthorizationCheckRequest): Promise<number> {
+        const started = Date.now();
         const decision = await this.authorize(request);
         if (decision.allowed) return decision.revision;
         const operationId = randomUUID();
@@ -79,8 +81,12 @@ export class SuperadminAuthorizer {
             code: decision.code ?? 'SUPERADMIN_ACCESS_DENIED',
             actorId: this.options.hostPort.actorId,
             sessionId: request.sessionId,
-            durationMs: 0,
+            durationMs: Date.now() - started,
         });
+        await recordSuperadminAudit(this.options.hostPort, {event: 'superadmin.authorization', operationId,
+            operation: request.operation ?? `superadmin.${request.capability}`, stage: 'authorize',
+            result: 'failure', code: decision.code ?? 'SUPERADMIN_ACCESS_DENIED', sessionId: request.sessionId,
+            authorizationRevision: decision.revision, durationMs: Date.now() - started});
         throw Object.assign(
             new FSError('EACCES', decision.reason ?? 'Superadmin permission denied'),
             { remoteCode: decision.code ?? 'SUPERADMIN_ACCESS_DENIED' },

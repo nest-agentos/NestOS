@@ -1,10 +1,12 @@
 import { ACTION_ICONS, escapeHTML, t } from '@nestos/common';
+import {renderDetailList} from '@nestos/workbench-ui';
 import type {
     PendingConfirmationRecord,
     SuperadminPort,
     SuperadminResourceKind,
     SuperadminResourcePage,
     SuperadminResourceSummary,
+    SuperadminActionName,
 } from '@nestos/app-contracts/superadmin';
 
 const FILTER_KINDS: ReadonlyArray<SuperadminResourceKind | ''> = [
@@ -18,6 +20,7 @@ const FILTER_KINDS: ReadonlyArray<SuperadminResourceKind | ''> = [
     'account',
     'model-connection',
     'model-budget',
+    'notification',
     'agent',
     'flow',
     'kanban-board',
@@ -33,7 +36,9 @@ export interface ResourcesViewOptions {
 
 /** Renders the filterable, paginated superadmin resource catalog with degraded-source warnings. */
 export class ResourcesView {
-    private kind: SuperadminResourceKind | '' = '';
+    private kind: SuperadminResourceKind | '' = 'project';
+    private parent?: SuperadminResourceSummary;
+    private generation = 0;
     private query = '';
     private page: SuperadminResourcePage | undefined;
     private items: SuperadminResourceSummary[] = [];
@@ -46,21 +51,38 @@ export class ResourcesView {
         this.items = [...initialPage.items];
     }
 
-    async refresh(append = false): Promise<void> {
-        const cursor = append ? this.page?.nextCursor : undefined;
-        const page = await this.options.superadmin.listResources({
-            ...(this.kind ? { kind: this.kind } : {}),
-            ...(this.query.trim() ? { query: this.query.trim() } : {}),
-            ...(cursor ? { cursor } : {}),
-            limit: 40,
-        });
-        this.page = page;
-        this.items = append ? [...this.items, ...page.items] : [...page.items];
+    updateInitialPage(page: SuperadminResourcePage): void {
+        if (this.generation !== 0) return;
+        this.seed(page);
         this.render();
     }
 
+    async refresh(append = false): Promise<void> {
+        const cursor = append ? this.page?.nextCursor : undefined;
+        const generation = ++this.generation;
+        try {
+            const page = await this.options.superadmin.listResources({
+                ...(this.kind ? {kind: this.kind} : {}),
+                ...(this.parent?.ref.kind === 'project' ? {projectId: this.parent.ref.id} : {}),
+                ...(this.parent?.ref.kind === 'kanban-board' ? {boardId: this.parent.ref.id} : {}),
+                ...(this.query.trim() ? {query: this.query.trim()} : {}),
+                ...(cursor ? {cursor} : {}),
+                limit: 40,
+            });
+            if (generation !== this.generation) return;
+            this.error = undefined;
+            this.page = page;
+            this.items = append ? [...this.items, ...page.items] : [...page.items];
+            this.render();
+        } catch (error) {
+            if (generation === this.generation) this.showError(error);
+        }
+    }
+
     render(): void {
-        const kindsHtml = FILTER_KINDS.map(kind => {
+        const kinds = this.parent?.ref.kind === 'kanban-board'
+            ? [...FILTER_KINDS, 'kanban-decision', 'kanban-task'] : FILTER_KINDS;
+        const kindsHtml = kinds.map(kind => {
             const label = kind === '' ? t('superadmin.resources.filterAll') : kind;
             return `<option value="${escapeHTML(kind)}"${this.kind === kind ? ' selected' : ''}>${escapeHTML(label)}</option>`;
         }).join('');
@@ -89,6 +111,7 @@ export class ResourcesView {
                 <input type="search" class="superadmin__input" data-res-search value="${escapeHTML(this.query)}" placeholder="${escapeHTML(t('superadmin.resources.searchPlaceholder'))}">
                 <button type="button" class="superadmin__btn" data-res-refresh>${ACTION_ICONS.refreshView}<span>${escapeHTML(t('superadmin.resources.refresh'))}</span></button>
             </div>
+            ${this.parent ? `<button type="button" class="superadmin__btn" data-res-parent>${escapeHTML(this.parent.title)} · ${escapeHTML(t('superadmin.resources.back'))}</button>` : ''}
             ${degradedHtml}
             ${incompleteHtml}
             ${this.error ? `<p class="superadmin__error" role="alert">${escapeHTML(this.error)}</p>` : ''}
@@ -99,74 +122,111 @@ export class ResourcesView {
     }
 
     private renderRow(item: SuperadminResourceSummary): string {
-        const canOperate = this.options.canOperate();
-        const actionsHtml = item.ref.kind === 'project' && canOperate && item.availableActions.length > 0
-            ? `<div class="superadmin__row-actions">
-                ${item.availableActions.includes('session.create') ? `<button type="button" class="superadmin__btn" data-propose-session="${escapeHTML(item.ref.id)}">${escapeHTML(t('superadmin.resources.proposeSession'))}</button>` : ''}
-                ${item.availableActions.includes('schedule.create') ? `<button type="button" class="superadmin__btn" data-propose-schedule="${escapeHTML(item.ref.id)}">${escapeHTML(t('superadmin.resources.proposeSchedule'))}</button>` : ''}
-            </div>`
-            : '';
+        const index = this.items.indexOf(item);
+        const actionsHtml = this.rowActions(item, index);
         return `<li class="superadmin__row" data-resource-id="${escapeHTML(item.ref.id)}">
             <div class="superadmin__row-main">
                 <div class="superadmin__row-title">
-                    <span>${escapeHTML(item.title)}</span>
+                    ${item.url ? `<a class="superadmin__link" href="${escapeHTML(item.url)}">${escapeHTML(item.title)}</a>` : `<span>${escapeHTML(item.title)}</span>`}
                     <span class="superadmin__badge">${escapeHTML(item.ref.kind)}</span>
                     ${item.source ? `<span class="superadmin__badge">${escapeHTML(item.source)}</span>` : ''}
                     ${item.status ? `<span class="superadmin__badge">${escapeHTML(item.status)}</span>` : ''}
                 </div>
                 ${item.subtitle ? `<div class="superadmin__row-sub">${escapeHTML(item.subtitle)}</div>` : ''}
+                ${item.ref.kind === 'audit' ? renderAuditDetails(item) : ''}
             </div>
             ${actionsHtml}
         </li>`;
     }
 
+    private rowActions(item: SuperadminResourceSummary, index: number): string {
+        const children = item.ref.kind === 'project' ? ['session'] as const
+            : item.ref.kind === 'kanban-board' ? ['kanban-decision', 'kanban-task'] as const : [];
+        const browse = children.map(kind => `<button type="button" class="superadmin__btn" data-res-child="${kind}" data-res-index="${index}">${escapeHTML(t(`superadmin.resources.browse.${kind}`))}</button>`);
+        const actions = this.options.canOperate() ? item.availableActions.filter(hasManualAction)
+            .map(action => `<button type="button" class="superadmin__btn" data-res-action="${action}" data-res-index="${index}">${escapeHTML(t(`superadmin.action.${action}`))}</button>`) : [];
+        if (this.options.canOperate() && item.availableActions.includes('kanban.decision.review')) {
+            actions.push(...[true, false].map(accept => `<button type="button" class="superadmin__btn" data-res-action="kanban.decision.review" data-res-accept="${accept}" data-res-index="${index}">${escapeHTML(t(accept ? 'superadmin.action.decision.accept' : 'superadmin.action.decision.reject'))}</button>`));
+        }
+        return browse.length || actions.length ? `<div class="superadmin__row-actions">${[...browse, ...actions].join('')}</div>` : '';
+    }
+
     private bind(): void {
         this.root.querySelector<HTMLSelectElement>('[data-res-kind]')?.addEventListener('change', e => {
             this.kind = (e.currentTarget as HTMLSelectElement).value as SuperadminResourceKind | '';
+            if (!['kanban-decision', 'kanban-task'].includes(this.kind)) this.parent = undefined;
             void this.refresh();
         });
-        this.root.querySelector<HTMLInputElement>('[data-res-search]')?.addEventListener('input', e => {
+        this.root.querySelector<HTMLInputElement>('[data-res-search]')?.addEventListener('change', e => {
             this.query = (e.currentTarget as HTMLInputElement).value;
             void this.refresh();
         });
-        this.root.querySelector('[data-res-refresh]')?.addEventListener('click', () => {
-            void this.refresh();
+        this.root.querySelector('[data-res-refresh]')?.addEventListener('click', () => {void this.refresh();});
+        this.root.querySelector('[data-res-more]')?.addEventListener('click', () => {void this.refresh(true);});
+        this.root.querySelector('[data-res-parent]')?.addEventListener('click', () => this.browse(this.parent!.ref.kind));
+        this.root.querySelectorAll<HTMLButtonElement>('[data-res-index]').forEach(button => {
+            button.addEventListener('click', () => this.activate(button));
         });
-        this.root.querySelector('[data-res-more]')?.addEventListener('click', () => {
-            void this.refresh(true);
-        });
-        this.root.querySelectorAll<HTMLButtonElement>('[data-propose-session]').forEach(btn => {
-            btn.addEventListener('click', () => {
-                const item = this.items.find(row => row.ref.id === btn.dataset.proposeSession);
-                if (!item) return;
-                void this.options.superadmin.proposeAction({
-                    action: 'session.create',
-                    target: item.ref,
-                    params: { prompt: `Inspect ${item.title}`, ...(item.profileId ? {profileId: item.profileId} : {}) },
-                }).then(confirm => this.options.onProposed(confirm)).catch(error => this.showError(error));
-            });
-        });
-        this.root.querySelectorAll<HTMLButtonElement>('[data-propose-schedule]').forEach(btn => {
-            btn.addEventListener('click', () => {
-                const item = this.items.find(row => row.ref.id === btn.dataset.proposeSchedule);
-                if (!item) return;
-                const runAtUtc = new Date(Date.now() + 3600_000).toISOString();
-                void this.options.superadmin.proposeAction({
-                    action: 'schedule.create',
-                    target: item.ref,
-                    params: {
-                        title: `Scheduled ${item.title}`,
-                        trigger: { kind: 'once', runAtUtc },
-                        prompt: `Analyze ${item.title}`,
-                        unattended: true,
-                    },
-                }).then(confirm => this.options.onProposed(confirm)).catch(error => this.showError(error));
-            });
-        });
+    }
+
+    private activate(button: HTMLButtonElement): void {
+        const item = this.items[Number(button.dataset.resIndex)];
+        if (!item) return;
+        if (button.dataset.resChild) {
+            this.browse(button.dataset.resChild as SuperadminResourceKind, item);
+        } else {
+            const action = button.dataset.resAction as SuperadminActionName;
+            if (item.availableActions.includes(action)) this.propose(item, action, button);
+        }
+    }
+
+    private browse(kind: SuperadminResourceKind, parent?: SuperadminResourceSummary): void {
+        this.kind = kind;
+        this.parent = parent;
+        this.query = '';
+        void this.refresh();
+    }
+
+    private propose(item: SuperadminResourceSummary, action: SuperadminActionName, button: HTMLButtonElement): void {
+        const params = action === 'kanban.decision.review' ? {accept: button.dataset.resAccept === 'true'} : manualParams(action, item);
+        if (!params) return;
+        button.disabled = true;
+        void this.options.superadmin.proposeAction({action, target: item.ref, params})
+            .then(record => this.options.onProposed(record)).catch(error => this.showError(error))
+            .finally(() => {button.disabled = false;});
     }
 
     private showError(error: unknown): void {
         this.error = error instanceof Error ? error.message : String(error);
         this.render();
     }
+}
+
+function renderAuditDetails(item: SuperadminResourceSummary): string {
+    const fields = Object.entries(item.metadata ?? {}).flatMap(([key, value]) => value === null ? [] : [[key, String(value)] as [string, string]]);
+    if (!fields.length) return '';
+    return `<details><summary>${escapeHTML(t('superadmin.audit.details'))}</summary>${renderDetailList(fields)}</details>`;
+}
+
+function hasManualAction(action: SuperadminActionName): action is Exclude<SuperadminActionName,
+    'schedule.pause' | 'schedule.resume' | 'schedule.cancel' | 'schedule.run_now' | 'run.reconcile' | 'run.cancel' | 'run.abandon' | 'kanban.decision.review'> {
+    return !['schedule.pause', 'schedule.resume', 'schedule.cancel', 'schedule.run_now', 'run.reconcile', 'run.cancel', 'run.abandon', 'kanban.decision.review'].includes(action);
+}
+
+function manualParams(action: SuperadminActionName, item: SuperadminResourceSummary): Record<string, unknown> | undefined {
+    if (action === 'session.create' || action === 'schedule.create') {
+        const prompt = globalThis.prompt(t('superadmin.resources.enterPrompt'))?.trim();
+        if (!prompt) return;
+        if (action === 'session.create') return {prompt, ...(item.profileId ? {profileId: item.profileId} : {})};
+        return {title: item.title, trigger: {kind: 'once', runAtUtc: new Date(Date.now() + 3600_000).toISOString()}, prompt, unattended: true};
+    }
+    if (action === 'kanban.decision.create') {
+        const title = globalThis.prompt(t('superadmin.resources.decisionTitle'))?.trim();
+        if (!title) return;
+        const content = globalThis.prompt(t('superadmin.resources.decisionContent'))?.trim();
+        if (!content) return;
+        const rationale = globalThis.prompt(t('superadmin.resources.decisionRationale'))?.trim();
+        return rationale ? {title, content, rationale} : undefined;
+    }
+    return {};
 }

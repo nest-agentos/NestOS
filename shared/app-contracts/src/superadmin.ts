@@ -15,30 +15,46 @@ export type SuperadminResourceKind =
     | 'agent'
     | 'flow'
     | 'kanban-board'
+    | 'kanban-decision'
+    | 'kanban-task'
+    | 'notification'
     | 'audit';
 
 export interface ResourceRef {
     kind: SuperadminResourceKind;
     scope: string;
     id: string;
+    parentId?: string;
     path?: string;
     mountId?: string;
     revision?: string;
 }
 
-export type SuperadminActionName =
-    | 'session.create'
-    | 'session.stop'
-    | 'schedule.create'
-    | 'schedule.pause'
-    | 'schedule.resume'
-    | 'schedule.cancel'
-    | 'schedule.run_now'
-    | 'run.reconcile'
-    | 'run.cancel'
-    | 'run.abandon'
-    | 'kanban.pause'
-    | 'kanban.resume';
+export const SUPERADMIN_ACTIONS = [
+    'session.create',
+    'session.stop',
+    'schedule.create',
+    'schedule.pause',
+    'schedule.resume',
+    'schedule.cancel',
+    'schedule.run_now',
+    'run.reconcile',
+    'run.cancel',
+    'run.abandon',
+    'kanban.pause',
+    'kanban.resume',
+    'kanban.decision.create',
+    'kanban.decision.review',
+    'kanban.decision.run',
+    'kanban.task.run',
+    'kanban.task.pause',
+    'kanban.task.resume',
+    'kanban.task.cancel',
+    'notification.mark_read',
+    'notification.mark_unread',
+] as const;
+
+export type SuperadminActionName = (typeof SUPERADMIN_ACTIONS)[number];
 
 export interface SuperadminCapabilitySummary {
     canView: boolean;
@@ -59,10 +75,13 @@ export interface SuperadminHostHealth {
 export interface SuperadminResourceSummary {
     ref: ResourceRef;
     title: string;
+    url?: string;
     subtitle?: string;
     status?: string;
     source?: 'local' | 'cells' | 'host';
     projectId?: string;
+    projectName?: string;
+    boardId?: string;
     mountId?: string;
     serverId?: string;
     profileId?: string;
@@ -83,7 +102,11 @@ export interface SuperadminDegradedSource {
 
 export interface SuperadminResourceQuery {
     kind?: SuperadminResourceKind;
+    /** Host-relative activity window for sessions, including authorized Cells projects. */
+    activeWithinHours?: number;
     projectId?: string;
+    boardId?: string;
+    parentTaskId?: string;
     profile?: string;
     status?: string;
     fromUtc?: string;
@@ -98,6 +121,7 @@ export interface SuperadminResourceQuery {
 
 export interface SuperadminResourcePage<T = SuperadminResourceSummary> {
     items: T[];
+    timeWindow?: {fromUtc: string; toUtc: string};
     totalCount?: number;
     countExact: boolean;
     scanned: number;
@@ -181,12 +205,14 @@ export type SuperadminItemOutcome = 'pending' | 'succeeded' | 'failed' | 'confli
 export interface SuperadminBatchItemRecord {
     operationId: string;
     target: ResourceRef;
+    targetTitle?: string;
     expectedRevisions: Record<string, string | number>;
     status: SuperadminItemOutcome;
     dispatchStarted?: boolean;
     code?: string;
     message?: string;
     resultRef?: ResourceRef;
+    resultUrl?: string;
     targetSessionId?: string;
     targetSessionUrl?: string;
     runId?: string;
@@ -244,6 +270,8 @@ export interface SuperadminOperationReceipt {
     code?: string;
     message?: string;
     target?: ResourceRef;
+    resultRef?: ResourceRef;
+    resultUrl?: string;
     targetSessionId?: string;
     targetSessionUrl?: string;
     runId?: string;
@@ -350,6 +378,7 @@ export interface SuperadminSessionSummary {
 }
 
 export interface SuperadminOverview {
+    eventCursor?: import('@nestos/vfs-core').EventCursor;
     capabilities: SuperadminCapabilitySummary;
     health: SuperadminHostHealth;
     sessions: SuperadminSessionSummary[];
@@ -359,15 +388,29 @@ export interface SuperadminOverview {
     pendingConfirmations: PendingConfirmationRecord[];
 }
 
+export interface SuperadminOverviewRequest {
+    tab: 'sessions' | 'resources' | 'schedules';
+    /** A session is selected only when requested by the current route. */
+    sessionId?: string;
+}
+
+export interface SuperadminConfirmationFilter {
+    status?: PendingConfirmationStatus;
+    /** Null selects proposals made from the manual management views. */
+    sessionId?: string | null;
+    limit?: number;
+}
+
 export interface SuperadminChangeEvent {
-    kind: 'session' | 'confirmation' | 'schedule' | 'run' | 'permissions';
+    kind: 'session' | 'confirmation' | 'schedule' | 'run' | 'permissions' | 'refresh';
     resourceId?: string;
     revision: number;
+    created?: true;
 }
 
 export interface SuperadminPort {
     capabilities(): Promise<SuperadminCapabilitySummary>;
-    overview(): Promise<SuperadminOverview>;
+    overview(request?: SuperadminOverviewRequest): Promise<SuperadminOverview>;
     listResources(query: SuperadminResourceQuery): Promise<SuperadminResourcePage>;
     inspectResource(ref: ResourceRef): Promise<SuperadminResourceDetail>;
     readProjectFile(request: SuperadminProjectFileReadRequest): Promise<SuperadminProjectFileReadResult>;
@@ -376,7 +419,7 @@ export interface SuperadminPort {
     confirmAction(request: SuperadminConfirmRequest): Promise<SuperadminActionReceipt>;
     rejectAction(requestId: string, reason?: string): Promise<PendingConfirmationRecord>;
     getConfirmation(requestId: string): Promise<PendingConfirmationRecord | undefined>;
-    listConfirmations(filter?: { status?: PendingConfirmationStatus; sessionId?: string; limit?: number }): Promise<PendingConfirmationRecord[]>;
+    listConfirmations(filter?: SuperadminConfirmationFilter): Promise<PendingConfirmationRecord[]>;
     getOperationReceipt(operationId: string): Promise<SuperadminOperationReceipt | undefined>;
     listSchedules(filter?: { status?: SuperadminScheduleStatus; projectId?: string; limit?: number }): Promise<SuperadminScheduleRecord[]>;
     getSchedule(scheduleId: string): Promise<SuperadminScheduleRecord | undefined>;
@@ -387,5 +430,5 @@ export interface SuperadminPort {
     openSession(sessionId: string): Promise<SuperadminSessionSummary>;
     renameSession(sessionId: string, title: string): Promise<SuperadminSessionSummary>;
     deleteSession(sessionId: string): Promise<void>;
-    onChange(listener: (event: SuperadminChangeEvent) => void): () => void;
+    onChange(listener: (event: SuperadminChangeEvent) => void, after?: import('@nestos/vfs-core').EventCursor): () => void;
 }

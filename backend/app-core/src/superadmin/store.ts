@@ -103,9 +103,9 @@ export class SuperadminStore {
         });
     }
 
-    async listConfirmations(limit = 100): Promise<PendingConfirmationRecord[]> {
+    async listConfirmations(limit = 100, matches?: (record: PendingConfirmationRecord) => boolean): Promise<PendingConfirmationRecord[]> {
         const rows = await this.scanPrefix<PendingConfirmationRecord>(CONFIRM_PREFIX);
-        return rows.sort((a, b) => b.createdAt - a.createdAt).slice(0, limit);
+        return (matches ? rows.filter(matches) : rows).sort((a, b) => b.createdAt - a.createdAt).slice(0, limit);
     }
 
     async saveBatch(batch: SuperadminBatchRecord): Promise<void> {
@@ -211,7 +211,10 @@ export class SuperadminStore {
     async invalidateForRevocation(authRevision: number, reason = 'Permissions changed'): Promise<{ invalidatedConfirmations: number; pausedSchedules: number }> {
         await this.ensureReady();
         const now = Date.now();
-        const [confirmations, schedules] = await Promise.all([this.listConfirmations(500), this.listSchedules()]);
+        const [confirmations, schedules] = await Promise.all([
+            this.listConfirmations(Infinity, row => row.status === 'pending' && row.authorizationRevision < authRevision),
+            this.listSchedules(),
+        ]);
         let invalidatedConfirmations = 0;
         let pausedSchedules = 0;
         await this.fs.meta.seq!.transaction!(async tx => {
@@ -219,7 +222,7 @@ export class SuperadminStore {
                 const key = CONFIRM_PREFIX + row.requestId;
                 const raw = await tx.getEntry(SUPERADMIN_STATE_PATH, key);
                 const current = raw ? JSON.parse(raw) as PendingConfirmationRecord : undefined;
-                if (current?.status !== 'pending' || current.authorizationRevision === authRevision) continue;
+                if (current?.status !== 'pending' || current.authorizationRevision >= authRevision) continue;
                 invalidatedConfirmations++;
                 const next: PendingConfirmationRecord = {...current, status: 'invalidated', conflictReason: reason};
                 await tx.setEntry(SUPERADMIN_STATE_PATH, key, JSON.stringify(next));
@@ -228,7 +231,7 @@ export class SuperadminStore {
                 const key = SCHEDULE_PREFIX + schedule.scheduleId;
                 const raw = await tx.getEntry(SUPERADMIN_STATE_PATH, key);
                 const current = raw ? JSON.parse(raw) as SuperadminScheduleRecord : undefined;
-                if (current?.status !== 'active' || current.authorizationRevision === authRevision) continue;
+                if (current?.status !== 'active' || current.authorizationRevision >= authRevision) continue;
                 pausedSchedules++;
                 const next: SuperadminScheduleRecord = {
                     ...current,

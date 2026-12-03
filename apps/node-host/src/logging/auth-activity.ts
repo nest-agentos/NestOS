@@ -7,15 +7,22 @@ const fields = ['time', 'event', 'stage', 'result', 'userId', 'policyTargetId', 
 
 /** Project only authentication and account events from a bounded tail of the rotating audit files. */
 export async function readAuthActivity(file: string, filter: {failuresOnly?: boolean; userId?: string}): Promise<AuthActivity[]> {
-    const result: AuthActivity[] = [];
+    return readRecentAudit(file, line => {
+        const value = project(line);
+        if (!value || filter.userId && value.userId !== filter.userId && value.policyTargetId !== filter.userId) return;
+        return filter.failuresOnly && value.result !== 'failure' ? undefined : value;
+    }, limit);
+}
+
+export async function readRecentAudit<T>(file: string, select: (line: string) => T | undefined, maximum: number): Promise<T[]> {
+    const result: T[] = [];
     for (const name of [file, file + '.1', file + '.2', file + '.3']) {
         const rows = await recentLines(name);
         for (const line of rows) {
-            const value = project(line);
-            if (!value || filter.userId && value.userId !== filter.userId && value.policyTargetId !== filter.userId) continue;
-            if (filter.failuresOnly && value.result !== 'failure') continue;
+            const value = select(line);
+            if (value === undefined) continue;
             result.push(value);
-            if (result.length === limit) return result;
+            if (result.length === maximum) return result;
         }
     }
     return result;

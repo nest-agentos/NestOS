@@ -1,5 +1,6 @@
 import {workspaceRoot} from '@nestos/app-contracts';
 import {privateConfigurationFiles} from './configuration-access';
+import {protectManagementRepository} from '../superadmin/session-access';
 import { FSError, normalizeVirtualPath, type IFileSystem } from '@nestos/vfs-core';
 import type { ApplicationClient, FileSystemsPort } from '@nestos/app-contracts/services';
 
@@ -7,7 +8,8 @@ import type { ApplicationClient, FileSystemsPort } from '@nestos/app-contracts/s
 export function restrictApplicationFiles(client: ApplicationClient, roots: readonly string[], configurationReadonly = false, userId?: string): ApplicationClient {
     const resolveRoot = (path: string) => applicationRoot(path, roots, userId);
     const vfs = viewVfs(client.services.vfs, resolveRoot, configurationReadonly);
-    return { services: { ...client.services, vfs }, backend: { ...client.backend,
+    const sessionRepository = protectManagementRepository(client.services.sessionRepository, client.backend.superadmin);
+    return { services: { ...client.services, vfs, sessionRepository }, backend: { ...client.backend,
         mailView: async () => {resolveRoot(workspaceRoot('emails')); return client.backend.mailView();},
         navigationView: async options => {
             const root = resolveRoot(options.root);

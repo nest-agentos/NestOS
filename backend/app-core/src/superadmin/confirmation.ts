@@ -1,5 +1,6 @@
 import { createModuleLogger, diagnosticContext, randomUUID, sha256HexSync } from '@nestos/common';
 import { FSError } from '@nestos/vfs-core';
+import {SUPERADMIN_ACTIONS} from '@nestos/app-contracts/superadmin';
 import type {
     PendingConfirmationRecord,
     ResourceRef,
@@ -21,25 +22,16 @@ import type { SuperadminStore } from './store';
 import {requireDispatchEnvironment, resolveProjectTarget} from './project-target';
 import type {LocalApplicationServices} from '@nestos/app-contracts/services';
 import type {ISessionRepository} from '@nestos/llm-session/contracts';
+import type {UserEventService} from '../events/service';
+import {applyKanbanAction, kanbanActionTarget} from './kanban-resources';
+import {notificationResource} from './notification-resources';
+import {auditErrorCode, auditTarget, recordSuperadminAudit} from './audit';
 
 const log = createModuleLogger('superadmin-confirm');
 
 const CONFIRMATION_TTL_MS = 15 * 60 * 1000;
 const MAX_BATCH_SIZE = 50;
-const ALLOWED_ACTIONS = new Set<SuperadminActionName>([
-    'session.create',
-    'session.stop',
-    'schedule.create',
-    'schedule.pause',
-    'schedule.resume',
-    'schedule.cancel',
-    'schedule.run_now',
-    'run.reconcile',
-    'run.cancel',
-    'run.abandon',
-    'kanban.pause',
-    'kanban.resume',
-]);
+const ALLOWED_ACTIONS = new Set<SuperadminActionName>(SUPERADMIN_ACTIONS);
 
 const FORBIDDEN_PARAM_KEYS = new Set(['rpcMethod', 'rpcUrl', 'shell', 'command', 'argv', 'url', 'endpoint', 'credential', 'token']);
 
@@ -60,6 +52,7 @@ export interface SuperadminConfirmationDeps {
     schedules: () => SuperadminScheduleController;
     kanban?: () => LocalApplicationServices['kanban'];
     sessions?: Pick<ISessionRepository, 'getManifest'>;
+    events?: UserEventService;
     stopSession?: (id: string) => Promise<void>;
     onChanged?: (kind: 'confirmation', resourceId: string) => void;
 }
@@ -108,6 +101,21 @@ export class SuperadminConfirmationService {
     }
 
     async confirm(request: SuperadminConfirmRequest): Promise<SuperadminActionReceipt> {
+        const started = Date.now();
+        try { return await this.confirmRequested(request); }
+        catch (error) {
+            const known = await this.deps.store.getConfirmation(request.requestId).catch(() => undefined);
+            const record = known?.initiatorId === this.deps.hostPort.actorId ? known : undefined;
+            await recordSuperadminAudit(this.deps.hostPort, {event: 'superadmin.confirmation', operation: 'superadmin.confirm',
+                operationId: record?.operationId ?? randomUUID(), confirmationId: request.requestId, sessionId: record?.sessionId,
+                initiatorId: record?.initiatorId, ...auditTarget(record?.items.length === 1 ? record.items[0].target : undefined),
+                stage: 'approve', result: 'failure',
+                code: auditErrorCode(error), durationMs: Date.now() - started});
+            throw error;
+        }
+    }
+
+    private async confirmRequested(request: SuperadminConfirmRequest): Promise<SuperadminActionReceipt> {
         await this.deps.authorizer.require({capability: 'operate', operation: 'superadmin.confirm'});
         const record = await this.deps.store.getConfirmation(request.requestId);
         if (!record) throw new FSError('ENOENT', 'Confirmation request not found');
@@ -132,6 +140,7 @@ export class SuperadminConfirmationService {
     }
 
     async reject(requestId: string, reason?: string): Promise<PendingConfirmationRecord> {
+        const started = Date.now();
         await this.deps.authorizer.require({ capability: 'operate', operation: 'superadmin.confirm.reject' });
         const current = await this.deps.store.getConfirmation(requestId);
         if (!current) throw new FSError('ENOENT', `Confirmation request not found: ${requestId}`);
@@ -148,6 +157,7 @@ export class SuperadminConfirmationService {
                 rejectionReason: reason?.trim() || undefined,
             };
         });
+        await this.auditConfirmation(updated, 'reject', 'rejected', Date.now() - started);
         this.deps.onChanged?.('confirmation', requestId);
         return updated;
     }
@@ -160,22 +170,38 @@ export class SuperadminConfirmationService {
         summary?: string;
         isBatch: boolean;
     }): Promise<PendingConfirmationRecord> {
-        const capability = input.action === 'run.abandon' ? 'admin-host' : 'operate';
+        const started = Date.now();
+        try {
+            const proposal = await this.freezeProposal(input);
+            await this.auditConfirmation(proposal, 'preview', 'pending', Date.now() - started);
+            return proposal;
+        } catch (error) {
+            await recordSuperadminAudit(this.deps.hostPort, {event: 'superadmin.proposal', operation: 'superadmin.propose',
+                operationId: randomUUID(), sessionId: input.sessionId, stage: 'preview', result: 'failure',
+                code: auditErrorCode(error), durationMs: Date.now() - started});
+            throw error;
+        }
+    }
+
+    private async freezeProposal(input: {
+        action: SuperadminActionName; targets: ResourceRef[]; params?: Record<string, unknown>;
+        sessionId?: string; summary?: string; isBatch: boolean;
+    }): Promise<PendingConfirmationRecord> {
+        if (!ALLOWED_ACTIONS.has(input.action)) throw new FSError('EINVAL', 'Unsupported superadmin action');
+        const capability = actionCapability(input.action);
         const authRevision = await this.deps.authorizer.require({
             capability,
             sessionId: input.sessionId,
             operation: `superadmin.propose.${input.action}`,
         });
-        if (!ALLOWED_ACTIONS.has(input.action)) {
-            throw new FSError('EINVAL', `Unsupported superadmin action: ${input.action}`);
-        }
         const params = sanitizeParams(input.action, input.params ?? {});
         const items: SuperadminBatchItemRecord[] = [];
         for (const target of input.targets) {
-            const expectedRevisions = await this.snapshotTargetRevisions(input.action, target, authRevision, params);
+            const {targetTitle, ...expectedRevisions} = await this.snapshotTargetRevisions(input.action, target, authRevision, params);
             items.push({
                 operationId: randomUUID(),
                 target: structuredClone(target),
+                targetTitle,
                 expectedRevisions,
                 status: 'pending',
             });
@@ -239,6 +265,9 @@ export class SuperadminConfirmationService {
         if (current.status !== 'pending' && current.status !== 'confirmed') {
             throw new FSError('ECONFLICT', `Confirmation request is already ${current.status}`);
         }
+        if (current.status === 'pending' && current.sessionId) {
+            await this.deps.authorizer.require({capability: 'operate', sessionId: current.sessionId, operation: 'superadmin.confirm.source'});
+        }
         if (request.expectedAuthorizationRevision !== undefined && request.expectedAuthorizationRevision !== authRevision) {
             throw new FSError('ECONFLICT', 'Authorization revision changed; reload preview');
         }
@@ -258,18 +287,17 @@ export class SuperadminConfirmationService {
         }
 
         const confirmedAt = current.confirmedAt ?? Date.now();
-        if (current.status === 'pending') await this.deps.store.updateConfirmation(current.requestId, row => {
-            if (!row || row.status !== 'pending') throw new FSError('ECONFLICT', 'Confirmation state changed concurrently');
-            return {
-                ...row,
-                status: 'confirmed',
-                confirmedBy: this.deps.hostPort.actorId,
-                confirmedAt,
-            };
-        });
+        if (current.status === 'pending') {
+            const approved = await this.deps.store.updateConfirmation(current.requestId, row => {
+                if (!row || row.status !== 'pending') throw new FSError('ECONFLICT', 'Confirmation state changed concurrently');
+                return {...row, status: 'confirmed', confirmedBy: this.deps.hostPort.actorId, confirmedAt};
+            });
+            await this.auditConfirmation(approved, 'approve', 'approved', Date.now() - started);
+        }
 
         const results: SuperadminBatchItemRecord[] = [];
         for (const item of current.items) {
+            const itemStarted = Date.now();
             const outcome = await this.continueItem(current, item);
             results.push(outcome);
             const opReceipt: SuperadminOperationReceipt = {
@@ -280,6 +308,8 @@ export class SuperadminConfirmationService {
                 code: outcome.code,
                 message: outcome.message,
                 target: outcome.target,
+                resultRef: outcome.resultRef,
+                resultUrl: outcome.resultUrl,
                 targetSessionId: outcome.targetSessionId,
                 targetSessionUrl: outcome.targetSessionUrl,
                 runId: outcome.runId,
@@ -288,6 +318,12 @@ export class SuperadminConfirmationService {
             };
             await this.deps.store.saveReceipt(opReceipt);
             await this.persistItem(current.requestId, outcome);
+            await recordSuperadminAudit(this.deps.hostPort, {event: 'superadmin.item', operation: current.action,
+                operationId: outcome.operationId, confirmationId: current.requestId, sessionId: current.sessionId,
+                runId: outcome.runId, scheduleId: outcome.scheduleId,
+                initiatorId: current.initiatorId, confirmedBy: current.confirmedBy ?? this.deps.hostPort.actorId,
+                ...auditTarget(outcome.target), authorizationRevision: current.authorizationRevision,
+                stage: 'execute', result: outcome.status, code: outcome.code, durationMs: Date.now() - itemStarted});
         }
 
         const receipt: SuperadminActionReceipt = {
@@ -304,6 +340,7 @@ export class SuperadminConfirmationService {
             receipt,
         }));
         this.deps.onChanged?.('confirmation', current.requestId);
+        await this.auditConfirmation({...current, confirmedBy: receipt.confirmedBy}, 'commit', receipt.status, Date.now() - started);
         log.info('superadmin.confirm.executed', {
             ...diagnosticContext(),
             operation: `superadmin.confirm.${current.action}`,
@@ -317,12 +354,19 @@ export class SuperadminConfirmationService {
         return receipt;
     }
 
+    private auditConfirmation(record: PendingConfirmationRecord, stage: string, result: string, durationMs: number): Promise<void> {
+        return recordSuperadminAudit(this.deps.hostPort, {event: stage === 'preview' ? 'superadmin.proposal' : 'superadmin.confirmation',
+            operation: record.action, operationId: record.operationId, confirmationId: record.requestId, sessionId: record.sessionId,
+            initiatorId: record.initiatorId, confirmedBy: record.confirmedBy, authorizationRevision: record.authorizationRevision,
+            ...auditTarget(record.items.length === 1 ? record.items[0].target : undefined), stage, result, durationMs, count: record.items.length});
+    }
+
     private async continueItem(record: PendingConfirmationRecord, item: SuperadminBatchItemRecord): Promise<SuperadminBatchItemRecord> {
         if (item.status !== 'pending') return item;
         const receipt = await this.deps.store.getReceipt(item.operationId);
         if (receipt) {
-            const {status, code, message, runId, scheduleId, targetSessionId, targetSessionUrl} = receipt;
-            return {...item, status, code, message, runId, scheduleId, targetSessionId, targetSessionUrl};
+            const {status, code, message, runId, scheduleId, targetSessionId, targetSessionUrl, resultRef, resultUrl} = receipt;
+            return {...item, status, code, message, runId, scheduleId, targetSessionId, targetSessionUrl, resultRef, resultUrl};
         }
         if (item.dispatchStarted) {
             const run = await this.deps.store.getRunByOperation(item.operationId);
@@ -344,7 +388,8 @@ export class SuperadminConfirmationService {
         record: PendingConfirmationRecord,
         item: SuperadminBatchItemRecord,
     ): Promise<SuperadminBatchItemRecord> {
-        const capability = record.action === 'run.abandon' ? 'admin-host' : 'operate';
+        const capability = actionCapability(record.action);
+        const started = Date.now();
         try {
             const authRevision = await this.deps.authorizer.require({ capability, operation: `superadmin.exec.${record.action}` });
             if (authRevision !== record.authorizationRevision) {
@@ -358,6 +403,8 @@ export class SuperadminConfirmationService {
         } catch (error) {
             const code = (error as { remoteCode?: string; code?: string }).remoteCode ?? (error as { code?: string }).code ?? 'ACTION_FAILED';
             const status = code === 'ECONFLICT' || code === 'TARGET_REVISION_CONFLICT' ? 'conflict' : 'failed';
+            log.warn('superadmin.confirm.item_failed', {...diagnosticContext(), operation: record.action, operationId: item.operationId,
+                requestId: record.requestId, stage: 'execute', result: status, code, durationMs: Date.now() - started});
             return { ...item, status, code, message: error instanceof Error ? error.message : 'Execution failed' };
         }
     }
@@ -368,6 +415,7 @@ export class SuperadminConfirmationService {
         authRevision: number,
     ): Promise<SuperadminBatchItemRecord> {
         const params = record.params;
+        if (record.action.startsWith('kanban.')) return applyKanbanAction(this.kanban(item.target), record, item);
         switch (record.action) {
             case 'session.create': {
                 const run = await this.deps.dispatcher.dispatchSession({
@@ -436,15 +484,14 @@ export class SuperadminConfirmationService {
                 const run = await this.deps.dispatcher.abandonRun(item.target.id, String(params.reason ?? 'Node unreachable; abandoned by administrator'));
                 return { ...item, status: 'succeeded', runId: run.runId };
             }
-            case 'kanban.pause':
-            case 'kanban.resume': {
-                const client = this.deps.kanban?.();
-                if (!client) throw new FSError('ECAPABILITY', 'Kanban is unavailable');
-                await client.execute(item.target.id, {operationId: item.operationId,
-                    expectedRevision: Number(item.expectedRevisions.controlRevision),
-                    command: {type: 'set-board-control', paused: record.action === 'kanban.pause'}});
-                return {...item, status: 'succeeded'};
+            case 'notification.mark_read':
+            case 'notification.mark_unread': {
+                const read = record.action === 'notification.mark_read';
+                if (!this.deps.events) throw new FSError('ECAPABILITY', 'Notification journal unavailable');
+                await this.deps.events.setNotificationRead(item.target.id, read, item.expectedRevisions.controlRevision === 'true', item.operationId);
+                return {...item, status: 'succeeded', resultRef: {...item.target, revision: String(read)}};
             }
+            default: throw new FSError('EINVAL', 'Unsupported action');
         }
     }
 
@@ -453,11 +500,11 @@ export class SuperadminConfirmationService {
         target: ResourceRef,
         authRevision: number,
         params: Record<string, unknown>,
-    ): Promise<Record<string, string | number>> {
+    ): Promise<{targetTitle?: string; authorizationRevision: number; projectBinding?: string; controlRevision?: string | number; mountRevision?: string}> {
         if (action === 'session.create' || action === 'schedule.create') {
             const project = await resolveProjectTarget(this.deps.projects, target, this.deps.hostPort.actorId);
             requireDispatchEnvironment(project, action === 'schedule.create', typeof params.gitCommit === 'string' ? params.gitCommit : undefined);
-            return {authorizationRevision: authRevision, projectBinding: project.binding};
+            return {authorizationRevision: authRevision, projectBinding: project.binding, targetTitle: project.project.displayName};
         }
         if (action.startsWith('schedule.')) {
             if (target.kind !== 'schedule') throw new FSError('EINVAL', `Action ${action} requires a schedule target`);
@@ -467,11 +514,19 @@ export class SuperadminConfirmationService {
             }
             return {
                 authorizationRevision: authRevision,
+                targetTitle: schedule.title,
                 controlRevision: schedule.controlRevision,
                 ...(schedule.mountRevision ? { mountRevision: schedule.mountRevision } : {}),
             };
         }
-        if (action.startsWith('kanban.')) return {authorizationRevision: authRevision, controlRevision: await this.boardRevision(target)};
+        if (action.startsWith('kanban.')) {
+            const current = await kanbanActionTarget(this.kanban(target), target, action);
+            return {authorizationRevision: authRevision, controlRevision: current.revision, targetTitle: current.title};
+        }
+        if (action.startsWith('notification.')) {
+            const row = await this.notification(target);
+            return {authorizationRevision: authRevision, controlRevision: String(row.read), targetTitle: row.event.value.type};
+        }
         if (action === 'session.stop') return {authorizationRevision: authRevision, controlRevision: await this.sessionRevision(target)};
         if (target.kind !== 'run') throw new FSError('EINVAL', `Action ${action} requires a run target`);
         const run = await this.deps.store.getRun(target.id);
@@ -508,13 +563,23 @@ export class SuperadminConfirmationService {
                 return `Schedule ${schedule.title} was modified (revision ${schedule.controlRevision})`;
             }
         }
-        if (action.startsWith('kanban.') && await this.boardRevision(item.target) !== item.expectedRevisions.controlRevision) {
-            return 'Kanban board changed; preview again';
-        }
+        if (action.startsWith('kanban.') || action.startsWith('notification.')) return this.checkManagedResourceDrift(action, item);
         if (action === 'session.stop' && await this.sessionRevision(item.target) !== item.expectedRevisions.controlRevision) {
             return 'Session changed; preview again';
         }
         return undefined;
+    }
+
+    private async checkManagedResourceDrift(action: SuperadminActionName, item: SuperadminBatchItemRecord) {
+        try {
+            const current = action.startsWith('kanban.')
+                ? (await kanbanActionTarget(this.kanban(item.target), item.target, action)).revision
+                : String((await this.notification(item.target)).read);
+            return current === item.expectedRevisions.controlRevision ? undefined : 'Target state changed; preview again';
+        } catch (error) {
+            if (error instanceof FSError && ['ENOENT', 'ECONFLICT'].includes(error.code)) return error.message;
+            throw error;
+        }
     }
 
     private async sessionRevision(target: ResourceRef): Promise<number | string> {
@@ -526,14 +591,15 @@ export class SuperadminConfirmationService {
         return sha256HexSync(JSON.stringify([manifest.folder ?? null, manifest.currentBranch, manifest.currentHead, manifest.branches]));
     }
 
-    private async boardRevision(target: ResourceRef): Promise<number> {
+    private kanban(target: ResourceRef) {
         const kanban = this.deps.kanban?.();
-        if (!kanban || target.kind !== 'kanban-board' || target.scope !== `user:${this.deps.hostPort.actorId}`) {
-            throw new FSError('EACCES', 'Kanban board not available in this scope');
-        }
-        const board = (await kanban.catalog(target.id)).find(row => row.id === target.id && !row.deletedAt);
-        if (!board) throw new FSError('ENOENT', 'Kanban board not found or unauthorized');
-        return board.revision;
+        if (!kanban) throw new FSError('ECAPABILITY', 'Kanban unavailable');
+        if (target.scope !== `user:${this.deps.hostPort.actorId}`) throw new FSError('EACCES', 'Kanban belongs to another user scope');
+        return kanban;
+    }
+
+    private notification(target: ResourceRef) {
+        return notificationResource(this.deps.events, `user:${this.deps.hostPort.actorId}`, target);
     }
 
     private assertActorAllowed(record: PendingConfirmationRecord): void {
@@ -566,18 +632,31 @@ function sanitizeParams(action: SuperadminActionName, raw: Record<string, unknow
     const text = action === 'session.create' || action === 'schedule.create'
         ? new Set(['prompt', 'title', 'profileId', 'agentId', 'gitCommit']) : new Set(action === 'run.abandon' ? ['reason'] : []);
     for (const [key, value] of Object.entries(raw)) validateParameter(action, key, value, text);
+    if (action === 'session.create' && !String(raw.prompt ?? '').trim()) throw new FSError('EINVAL', 'Session creation needs a prompt');
+    if (action === 'kanban.decision.create' && ['title', 'content', 'rationale'].some(key => !String(raw[key] ?? '').trim())) {
+        throw new FSError('EINVAL', 'Kanban decision needs a title, content, and rationale');
+    }
+    if (action === 'kanban.decision.review' && typeof raw.accept !== 'boolean') throw new FSError('EINVAL', 'Decision review needs accept=true or false');
     return structuredClone(raw);
 }
 
 function validateParameter(action: SuperadminActionName, key: string, value: unknown, text: ReadonlySet<string>): void {
     if (FORBIDDEN_PARAM_KEYS.has(key)) throw new FSError('EACCES', `Forbidden parameter key: ${key}`);
     if (text.has(key) && typeof value === 'string' && value.length <= (key === 'prompt' ? 32_768 : 512)) return;
+    if (action === 'kanban.decision.create' && typeof value === 'string'
+        && (['title', 'content', 'rationale'].includes(key) && value.length <= 8000
+            || key === 'projectId' && value.length <= 64 && value.trim())) return;
+    if (action === 'kanban.decision.review' && key === 'accept' && typeof value === 'boolean') return;
     if (action === 'schedule.create') {
         if ((key === 'unattended' || key === 'readonlyIsolated') && typeof value === 'boolean') return;
         if ((key === 'executionTimeoutMs' || key === 'maxRuns') && typeof value === 'number' && Number.isSafeInteger(value) && value > 0) return;
         if (key === 'trigger' && validScheduleTrigger(value)) return;
     }
     throw new FSError('EINVAL', `Unsupported or invalid parameter: ${key}`);
+}
+
+function actionCapability(action: SuperadminActionName): 'admin-host' | 'operate' {
+    return action === 'run.abandon' ? 'admin-host' : 'operate';
 }
 
 function validScheduleTrigger(value: unknown): boolean {
@@ -606,7 +685,7 @@ function summarizeBatchStatus(items: SuperadminBatchItemRecord[]): SuperadminAct
 }
 
 function formatSummary(action: SuperadminActionName, items: SuperadminBatchItemRecord[]): string {
-    if (items.length === 1) return `${action} → ${items[0].target.id}`;
+    if (items.length === 1) return `${action} → ${items[0].targetTitle ?? items[0].target.id}`;
     return `${action} (${items.length} targets)`;
 }
 

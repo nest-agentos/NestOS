@@ -2,7 +2,7 @@ import {initialReadRequest, initialViewRequest, INITIAL_CHAT_DOCUMENTS, INITIAL_
 import {ROUTE_ALIASES} from 'nestos-web/routes';
 import {parseSessionRoute, resolveBrowserTarget} from '@nestos/app-contracts/routing';
 
-const LIGHTWEIGHT_DEFERRED_SLUGS = new Set(['notes', 'kanban', 'dream', 'rooms']);
+const LIGHTWEIGHT_DEFERRED_SLUGS = new Set(['notes', 'kanban', 'dream', 'rooms', 'superadmin']);
 export function useAppBusPageEvents(slug: string): boolean {return slug === 'kanban' || slug === 'emails';}
 
 export function initialView(hash: string) {
@@ -17,9 +17,11 @@ export function initialView(hash: string) {
         LIGHTWEIGHT_DEFERRED_SLUGS.has(route.slug) ||
         (route.slug === 'settings' && route.resource === 'terminal');
     const deferEvents = Boolean(resourceId) || isFileOrLightweightRoute || useAppBusPageEvents(route.slug);
-    const deferCatalogs = isRemoteChat || isFileOrLightweightRoute || useAppBusPageEvents(route.slug);
+    const initialRead = chat ? undefined : initialReadRequest(route);
+    const opensManagementSession = !!initialRead?.superadmin?.sessionId;
+    const deferCatalogs = !opensManagementSession && (isRemoteChat || isFileOrLightweightRoute || useAppBusPageEvents(route.slug));
     if (request && isRemoteChat) request.documents = INITIAL_NATIVE_CHAT_DOCUMENTS;
-    return {deferEvents, deferCatalogs, page: route.slug, initialRead:chat?undefined:initialReadRequest(route),request,editor:isRemoteChat?'native':editor};
+    return {deferEvents, deferCatalogs, page: route.slug, initialRead, request, editor: isRemoteChat ? 'native' : editor};
 }
 
 function chatEditor(resource?: string): 'chat' | undefined {

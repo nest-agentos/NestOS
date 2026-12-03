@@ -9,15 +9,18 @@ export async function readStartup(backend:ApplicationBackend,services:Pick<Appli
     validateRequest(request);
     const operationId=randomUUID();
     const documentsRead=request.documents?readSection(operationId,'documents',()=>backend.readUiDocuments(request.documents!)):undefined;
+    const superadminRead=request.superadmin?readSection(operationId,'superadmin',()=>backend.superadmin?.overview(request.superadmin!) ?? unavailable()):undefined;
     const {eventBaseline,unreadNotifications}=await readStartupEvents(backend,request,operationId);
-    const [documents,decision,task,inbox]=await Promise.all([
+    const [documents,decision,task,inbox,superadmin]=await Promise.all([
         documentsRead,
         request.decision?readSection(operationId,'decision',()=>services.kanban?.decisionSnapshot?services.kanban.decisionSnapshot(request.decision!.boardId,request.decision!.query):unavailable()):undefined,
         request.task?readSection(operationId,'task',()=>services.kanban?.taskSnapshot?services.kanban.taskSnapshot(request.task!.boardId,request.task!.itemId,
             request.task!.includeSidebar===undefined?undefined:{includeSidebar:request.task!.includeSidebar}):unavailable()):undefined,
         request.inbox||request.inboxThreadId?readInbox(operationId, request, mail):undefined,
+        superadminRead,
     ]);
-    return {request,eventBaseline,documents,decision,...(task?{task}:{}),...inbox,...(unreadNotifications?{unreadNotifications}:{})};
+    return {request,eventBaseline,documents,decision,...(task?{task}:{}),...inbox,
+        ...(unreadNotifications?{unreadNotifications}:{}),...(superadmin?{superadmin}:{})};
 }
 
 async function readInbox(operationId: string, request: StartupReadRequest, open?: () => Promise<MailReads>) {
@@ -42,14 +45,21 @@ async function readStartupEvents(backend:ApplicationBackend,request:StartupReadR
     return {eventBaseline,unreadNotifications};
 }
 function validateRequest(request:StartupReadRequest):void {
-    if(!request||typeof request!=='object'||Array.isArray(request)||Object.keys(request).some(key=>!['documents','eventBaseline','decision','task','inbox','inboxPreview','inboxThreadId'].includes(key)))throw new FSError('EINVAL','Invalid startup read');
+    if(!request||typeof request!=='object'||Array.isArray(request)||Object.keys(request).some(key=>!['documents','eventBaseline','decision','task','inbox','inboxPreview','inboxThreadId','superadmin'].includes(key)))throw new FSError('EINVAL','Invalid startup read');
     if(request.eventBaseline!==undefined&&typeof request.eventBaseline!=='boolean')throw new FSError('EINVAL','Invalid event baseline request');
     if(request.inbox!==undefined&&request.inbox!==true)throw new FSError('EINVAL','Invalid inbox request');
     if(request.inboxPreview!==undefined&&(request.inboxPreview!==true||request.inbox!==true))throw new FSError('EINVAL','Invalid inbox preview');
     if(request.inboxThreadId!==undefined&&(typeof request.inboxThreadId!=='string'||!request.inboxThreadId||request.inboxThreadId.length>1024||request.inboxPreview))throw new FSError('EINVAL','Invalid inbox thread');
     validateDocuments(request.documents);validateDecision(request.decision);
+    validateSuperadmin(request.superadmin);
     if(request.task!==undefined&&(!request.task||request.decision||typeof request.task.boardId!=='string'||!request.task.boardId||typeof request.task.itemId!=='string'||!request.task.itemId
         ||(request.task.includeSidebar!==undefined&&typeof request.task.includeSidebar!=='boolean')))throw new FSError('EINVAL','Invalid task read');
+}
+function validateSuperadmin(value: StartupReadRequest['superadmin']): void {
+    if (value === undefined) return;
+    if (!value || typeof value !== 'object' || Array.isArray(value) || !['sessions', 'resources', 'schedules'].includes(value.tab)
+        || value.sessionId !== undefined && (value.tab !== 'sessions' || typeof value.sessionId !== 'string' || !value.sessionId || value.sessionId.length > 256))
+        throw new FSError('EINVAL', 'Invalid superadmin startup selection');
 }
 function validateDocuments(documents:StartupReadRequest['documents']):void {
     if(documents!==undefined&&(!Array.isArray(documents)||documents.length>16||documents.some(name=>typeof name!=='string')))throw new FSError('EINVAL','Invalid startup documents');

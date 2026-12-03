@@ -20,17 +20,32 @@ export class UserEventService implements ApplicationEvents {
     }
     onChange(listener: () => void) {return this.journal.onChange(listener);}
     async listNotifications(limit = 100) {
+        const {items, head} = await this.queryNotifications(limit);
+        return {items, head};
+    }
+    async queryNotifications(limit: number, read?: boolean) {
         if (!Number.isSafeInteger(limit) || limit < 1 || limit > 200) throw new FSError('EINVAL', 'Invalid notification limit');
         return this.journal.readSnapshot(async tx=>{
             const events=await retainedEvents(tx),states=new Set(decodeRead(await tx.getState(readKey)));
-            return {items:events.filter(event=>event.value.notification).slice(-limit).reverse()
-                .map(event=>({event,read:states.has(event.id)})),head:tx.baseline()};
+            const matches = events.filter(event=>event.value.notification && (read === undefined || states.has(event.id) === read));
+            return {items:matches.slice(-limit).reverse().map(event=>({event,read:states.has(event.id)})),
+                head:tx.baseline(), scanned:events.length, matched:matches.length};
+        }, [readKey]);
+    }
+    async getNotification(eventId: string) {
+        return this.journal.readSnapshot(async tx => {
+            const event = await tx.find(eventId);
+            if (!event?.value.notification) return undefined;
+            const read = decodeRead(await tx.getState(readKey)).includes(eventId);
+            return {event, read};
         });
     }
-    async setNotificationRead(eventId: string, read: boolean): Promise<void> {
+    async setNotificationRead(eventId: string, read: boolean, expectedRead?: boolean, operationId?: string): Promise<void> {
         if (typeof eventId !== 'string' || eventId.length > 512 || typeof read !== 'boolean') throw new FSError('EINVAL', 'Invalid notification state');
         await this.journal.transaction(async tx => {
-            if (await markNotification(tx, eventId, read)) await tx.append(randomUUID(), {type: 'notification.read.changed'});
+            if (await markNotification(tx, eventId, read, expectedRead)) {
+                await tx.append(randomUUID(), {type: 'notification.read.changed', resourceId: eventId, operationId});
+            }
         });
     }
 }

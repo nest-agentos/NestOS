@@ -17,6 +17,7 @@ import type { SuperadminDispatcher } from './dispatcher';
 import type { SuperadminHostPort } from './host-port';
 import type { SuperadminStore } from './store';
 import {requireDispatchEnvironment, resolveProjectTarget} from './project-target';
+import {auditTarget, recordSuperadminAudit} from './audit';
 
 const log = createModuleLogger('superadmin-scheduler');
 
@@ -414,6 +415,7 @@ export class SuperadminScheduler implements SuperadminScheduleController {
         for (const run of held) {
             if (this.stopped) break;
             const observed = await this.deps.dispatcher.reconcileOwnedRun(run.runId).catch(() => run);
+            if (run.stage !== observed.stage && observed.scheduleId) await this.auditRun(observed, 'observe');
             const deadline = Math.min(observed.approvalDeadlineAt ?? Infinity, observed.executionDeadlineAt ?? Infinity);
             if (observed.slotHeld && deadline !== undefined && deadline <= Date.now() && !observed.cancelRequestedAt) {
                 await this.deps.dispatcher.cancelOwnedRun(observed.runId).catch(() => {});
@@ -458,6 +460,7 @@ export class SuperadminScheduler implements SuperadminScheduleController {
             slotHeld: false,
         };
         await this.deps.store.saveRun(run);
+        await this.auditRun(run, 'admission');
         await this.emitNotification(schedule.scheduleId, schedule.controlRevision, 'needs_reconfirmation', run.runId, 'error');
         this.deps.onChanged?.('schedule', schedule.scheduleId);
         this.deps.onChanged?.('run', run.runId);
@@ -489,6 +492,7 @@ export class SuperadminScheduler implements SuperadminScheduleController {
             slotHeld: false,
         };
         await this.deps.store.saveRun(run);
+        await this.auditRun(run, 'admission');
         const updated = await this.deps.store.updateSchedule(schedule.scheduleId, current => ({
             ...(current ?? schedule),
             consecutiveSkips: (current ?? schedule).consecutiveSkips + 1,
@@ -501,6 +505,12 @@ export class SuperadminScheduler implements SuperadminScheduleController {
         }
         this.deps.onChanged?.('run', run.runId);
         return run;
+    }
+
+    private auditRun(run: SuperadminRunRecord, stage: string): Promise<void> {
+        return recordSuperadminAudit(this.deps.hostPort, {event: 'superadmin.schedule', operation: 'superadmin.schedule.run',
+            operationId: run.operationId, runId: run.runId, scheduleId: run.scheduleId, initiatorId: run.ownerId,
+            ...auditTarget(run.target), stage, result: run.stage, code: run.errorCode, durationMs: Date.now() - run.createdAt});
     }
 
     private async checkMountRevision(schedule: SuperadminScheduleRecord): Promise<string | undefined> {

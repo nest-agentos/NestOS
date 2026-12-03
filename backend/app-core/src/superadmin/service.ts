@@ -5,16 +5,17 @@ import type { LocalApplicationServices } from '@nestos/app-contracts/services';
 import type { UserModuleAction } from '@nestos/app-contracts/user-permissions';
 import type {
     PendingConfirmationRecord,
-    PendingConfirmationStatus,
     ResourceRef,
     SuperadminActionProposalInput,
     SuperadminActionReceipt,
     SuperadminBatchProposalInput,
     SuperadminCapabilitySummary,
     SuperadminChangeEvent,
+    SuperadminConfirmationFilter,
     SuperadminConfirmRequest,
     SuperadminOperationReceipt,
     SuperadminOverview,
+    SuperadminOverviewRequest,
     SuperadminPort,
     SuperadminProjectFileReadRequest,
     SuperadminProjectFileReadResult,
@@ -29,6 +30,7 @@ import type {
 } from '@nestos/app-contracts/superadmin';
 import { FSError, type IFileSystem } from '@nestos/vfs-core';
 import type { UserEventService } from '../events/service';
+import {readRecentNativeProjectSessions, readRecentProjectSessions} from '../host/recent-project-sessions';
 import type { ProjectService } from '../projects/project-service';
 import { SuperadminAuthorizer } from './authorization';
 import {SessionLifecycleService} from '../session/session-lifecycle';
@@ -39,6 +41,10 @@ import { createDefaultSuperadminHostPort, type SuperadminHostPort } from './host
 import { SuperadminScheduler } from './scheduler';
 import { SuperadminStore } from './store';
 import { isSuperadminToolId, isSuperadminWriteToolId, SUPERADMIN_READ_TOOL_IDS, SUPERADMIN_WRITE_TOOL_IDS } from './tools';
+import {auditSessionChange, recordSuperadminAudit, auditErrorCode} from './audit';
+import type {SuperadminAuditEntry} from './host-port';
+import {containsLegacyProjectContent} from './model-data';
+import type {KanbanActivityQuery} from './kanban-activity';
 
 import { isSuperadminSessionFolder, LEGACY_SUPERADMIN_TITLE, SUPERADMIN_INSTRUCTIONS, SUPERADMIN_SESSIONS_FOLDER } from './session-context';
 
@@ -74,6 +80,7 @@ export class SuperadminService implements SuperadminPort {
     readonly scheduler: SuperadminScheduler;
 
     private readonly listeners = new Set<(event: SuperadminChangeEvent) => void>();
+    private readonly eventStreamId = randomUUID();
     private readonly unsubscribeHostPermissions?: () => void;
     private readonly unsubscribeSessionMetadata: () => void;
     private eventRevision = 0;
@@ -86,11 +93,7 @@ export class SuperadminService implements SuperadminPort {
             moduleAuthorization: deps.moduleAuthorization,
             ownsSession: (sessionId, actorId) => this.ownsSession(sessionId, actorId),
         });
-        const emit = (kind: SuperadminChangeEvent['kind'], resourceId?: string) => {
-            this.eventRevision++;
-            const event: SuperadminChangeEvent = { kind, resourceId, revision: this.eventRevision };
-            for (const listener of this.listeners) listener(event);
-        };
+        const emit = (kind: SuperadminChangeEvent['kind'], resourceId?: string) => this.emit(kind, resourceId);
         this.catalog = new SuperadminCatalogService({
             authorizer: this.authorizer,
             hostPort: this.hostPort,
@@ -100,6 +103,9 @@ export class SuperadminService implements SuperadminPort {
             agentService: deps.agentService,
             flows: deps.flows,
             kanban: () => deps.localServices().kanban,
+            events: deps.events,
+            recentProjectSessions: projectId => readRecentProjectSessions(deps.localServices(), [projectId]),
+            recentNativeProjectSessions: (project, minimumActivityAt, signal) => readRecentNativeProjectSessions(deps.projects, project, minimumActivityAt, signal),
             inspectExecution: deps.inspectExecution,
         });
         this.dispatcher = new SuperadminDispatcher({
@@ -134,6 +140,7 @@ export class SuperadminService implements SuperadminPort {
             schedules: () => this.scheduler,
             kanban: () => deps.localServices().kanban,
             sessions: deps.sessionRepository,
+            events: deps.events,
             stopSession: deps.kernel ? sessionId => new SessionLifecycleService({
                 repository: deps.sessionRepository, kernel: deps.kernel!,
             }).closeSession(sessionId) : undefined,
@@ -164,30 +171,45 @@ export class SuperadminService implements SuperadminPort {
         return this.authorizer.capabilities();
     }
 
-    async overview(): Promise<SuperadminOverview> {
-        await this.authorizer.require({ capability: 'view', operation: 'superadmin.overview' });
-        const [capabilities, health, sessions, resources, schedules, runsPage, pendingConfirmations] = await Promise.all([
-            this.capabilities(),
+    async overview(request?: SuperadminOverviewRequest): Promise<SuperadminOverview> {
+        const eventCursor = {streamId: this.eventStreamId, sequence: this.eventRevision};
+        const revision = await this.authorizer.require({ capability: 'view', operation: 'superadmin.overview' });
+        const sessionsRead = this.listSessions();
+        const emptyPage = {items: [], totalCount: 0, countExact: true, scanned: 0, complete: true, authorizationRevision: revision};
+        const [health, sessions, resources, schedules, runsPage, confirmations] = await Promise.all([
             this.hostPort.health(),
-            this.listSessions(),
-            this.catalog.list({ kind: 'project', limit: 50 }),
-            this.listSchedules({ limit: 50 }),
-            this.listRuns({ limit: 30 }),
-            this.listConfirmations({ status: 'pending', limit: 30 }),
+            sessionsRead,
+            !request || request.tab === 'resources' ? this.catalog.list({kind: 'project', limit: 50}) : emptyPage,
+            !request || request.tab === 'schedules' ? this.listSchedules({limit: 50}) : [],
+            !request || request.tab === 'schedules' ? this.listRuns({limit: 30}) : emptyPage,
+            this.overviewConfirmations(request),
         ]);
+        if (revision !== this.hostPort.authorizationRevision()) await this.authorizer.require({capability: 'view', operation: 'superadmin.overview'});
         return {
-            capabilities,
+            eventCursor,
+            capabilities: this.authorizer.capabilities(),
             health,
             sessions,
             resources,
             schedules,
             recentRuns: runsPage.items,
-            pendingConfirmations,
+            pendingConfirmations: confirmations,
         };
     }
 
-    listResources(query: SuperadminResourceQuery): Promise<SuperadminResourcePage> {
-        return this.catalog.list(query);
+    private async overviewConfirmations(request?: SuperadminOverviewRequest) {
+        if (!request) return this.listConfirmations({status: 'pending', limit: 30});
+        const sessionId = request.tab === 'sessions' ? request.sessionId : null;
+        return sessionId === undefined ? [] : this.listConfirmations({sessionId, limit: 30});
+    }
+
+    listResources(query: SuperadminResourceQuery, requestingSessionId?: string): Promise<SuperadminResourcePage> {
+        return this.catalog.list(query, requestingSessionId);
+    }
+
+    kanbanActivity(query: KanbanActivityQuery, signal: AbortSignal) {
+        this.deps.moduleAuthorization?.('tools.use', 'superadmin_list_resources');
+        return this.catalog.kanbanActivity(query, signal);
     }
 
     inspectResource(ref: ResourceRef): Promise<SuperadminResourceDetail> {
@@ -196,6 +218,25 @@ export class SuperadminService implements SuperadminPort {
 
     readProjectFile(request: SuperadminProjectFileReadRequest): Promise<SuperadminProjectFileReadResult> {
         return this.catalog.readProjectFile(request);
+    }
+
+    inspectProjectFile(request: SuperadminProjectFileReadRequest) {
+        return this.catalog.inspectProjectFile(request);
+    }
+
+    auditTool(event: SuperadminAuditEntry): Promise<void> {
+        return recordSuperadminAudit(this.hostPort, event);
+    }
+
+    async authorizeModelMessages(sessionId: string, messages: readonly {role: string; content?: unknown}[]): Promise<void> {
+        const hasBody = containsLegacyProjectContent(messages);
+        if (!hasBody && this.authorizer.capabilities().canView || !await this.isSuperadminSession(sessionId)) return;
+        await this.requireSessionView(sessionId);
+        if (!hasBody) return;
+        const code = 'SUPERADMIN_PROJECT_CONTENT_EGRESS_DENIED';
+        await recordSuperadminAudit(this.hostPort, {event: 'superadmin.authorization', operation: 'superadmin.model',
+            operationId: randomUUID(), sessionId, stage: 'egress', result: 'failure', code, durationMs: 0});
+        throw Object.assign(new FSError('EACCES', 'This management conversation contains project file content from an older tool. Start a new conversation to continue.'), {remoteCode: code, code});
     }
 
     proposeAction(input: SuperadminActionProposalInput): Promise<PendingConfirmationRecord> {
@@ -224,13 +265,13 @@ export class SuperadminService implements SuperadminPort {
         return record;
     }
 
-    async listConfirmations(filter?: { status?: PendingConfirmationStatus; sessionId?: string; limit?: number }): Promise<PendingConfirmationRecord[]> {
+    async listConfirmations(filter?: SuperadminConfirmationFilter): Promise<PendingConfirmationRecord[]> {
         await this.authorizer.require({ capability: 'view', operation: 'superadmin.confirmation.list' });
-        const all = await this.store.listConfirmations(filter?.limit ?? 100);
-        return all.filter(row =>
+        const matches = (row: PendingConfirmationRecord) =>
             (row.initiatorId === this.hostPort.actorId || this.hostPort.isAdmin)
             && (!filter?.status || row.status === filter.status)
-            && (!filter?.sessionId || row.sessionId === filter.sessionId));
+            && (filter?.sessionId === undefined || (row.sessionId ?? null) === filter.sessionId);
+        return this.store.listConfirmations(filter?.limit ?? 100, matches);
     }
 
     async getOperationReceipt(operationId: string): Promise<SuperadminOperationReceipt | undefined> {
@@ -324,8 +365,12 @@ export class SuperadminService implements SuperadminPort {
     }
 
     async createSessionDraft(input?: { sessionId?: string; title?: string }): Promise<SuperadminSessionSummary> {
-        await this.authorizer.require({ capability: 'view', operation: 'superadmin.session.create' });
         const sessionId = input?.sessionId?.trim() || randomUUID();
+        return auditSessionChange(this.hostPort, 'superadmin.session.create', sessionId, () => this.createBoundDraft(sessionId, input?.title));
+    }
+
+    private async createBoundDraft(sessionId: string, proposedTitle?: string): Promise<SuperadminSessionSummary> {
+        await this.authorizer.require({ capability: 'operate', operation: 'superadmin.session.create' });
         if (!/^[a-zA-Z0-9_-]{1,128}$/.test(sessionId)) {
             throw new FSError('EINVAL', 'Invalid superadmin session ID');
         }
@@ -337,7 +382,7 @@ export class SuperadminService implements SuperadminPort {
             return existing;
         }
         const now = Date.now();
-        const customTitle = input?.title?.trim();
+        const customTitle = proposedTitle?.trim();
         const title = customTitle || formatDefaultFileTitle(new Date(now));
         await this.deps.sessionRepository.createFolder('/@superadmin').catch(() => {});
         await this.deps.sessionRepository.createFolder(SUPERADMIN_SESSIONS_FOLDER).catch(() => {});
@@ -361,7 +406,7 @@ export class SuperadminService implements SuperadminPort {
             isDraft: true,
         };
         await this.store.saveSession(binding);
-        this.emit('session', sessionId);
+        this.emit('session', sessionId, true);
         return binding;
     }
 
@@ -381,7 +426,11 @@ export class SuperadminService implements SuperadminPort {
     }
 
     async renameSession(sessionId: string, title: string): Promise<SuperadminSessionSummary> {
-        await this.authorizer.require({ capability: 'view', sessionId, operation: 'superadmin.session.rename' });
+        return auditSessionChange(this.hostPort, 'superadmin.session.rename', sessionId, () => this.renameBoundSession(sessionId, title));
+    }
+
+    private async renameBoundSession(sessionId: string, title: string): Promise<SuperadminSessionSummary> {
+        await this.authorizer.require({ capability: 'operate', sessionId, operation: 'superadmin.session.rename' });
         const cleanTitle = title.trim();
         if (!cleanTitle) throw new FSError('EINVAL', 'Session title cannot be empty');
         const binding = await this.store.getSession(sessionId);
@@ -396,7 +445,11 @@ export class SuperadminService implements SuperadminPort {
     }
 
     async deleteSession(sessionId: string): Promise<void> {
-        await this.authorizer.require({ capability: 'view', sessionId, operation: 'superadmin.session.delete' });
+        return auditSessionChange(this.hostPort, 'superadmin.session.delete', sessionId, () => this.deleteBoundSession(sessionId));
+    }
+
+    private async deleteBoundSession(sessionId: string): Promise<void> {
+        await this.authorizer.require({ capability: 'operate', sessionId, operation: 'superadmin.session.delete' });
         const binding = await this.store.getSession(sessionId);
         if (!binding || binding.ownerId !== this.hostPort.actorId) {
             throw new FSError('ENOENT', `Superadmin session not found: ${sessionId}`);
@@ -407,8 +460,11 @@ export class SuperadminService implements SuperadminPort {
         this.emit('session', sessionId);
     }
 
-    onChange(listener: (event: SuperadminChangeEvent) => void): () => void {
+    onChange(listener: (event: SuperadminChangeEvent) => void, after?: NonNullable<SuperadminOverview['eventCursor']>): () => void {
         this.listeners.add(listener);
+        if (after && (after.streamId !== this.eventStreamId || after.sequence !== this.eventRevision)) {
+            try {listener({kind: 'refresh', revision: this.eventRevision});} catch { /* Release remains available to the caller. */ }
+        }
         return () => { this.listeners.delete(listener); };
     }
 
@@ -488,13 +544,23 @@ export class SuperadminService implements SuperadminPort {
 
     private async handlePermissionsChanged(): Promise<void> {
         const authRevision = this.hostPort.authorizationRevision();
-        await this.store.invalidateForRevocation(authRevision, 'Operator permissions updated').catch(() => {});
         this.emit('permissions');
+        const started = Date.now(), operationId = randomUUID();
+        try {
+            await this.store.invalidateForRevocation(authRevision, 'Operator permissions updated');
+        } catch (error) {
+            await recordSuperadminAudit(this.hostPort, {event: 'superadmin.authorization', operationId,
+                operation: 'superadmin.permissions.invalidate', stage: 'invalidate', result: 'failure',
+                code: auditErrorCode(error), authorizationRevision: authRevision, durationMs: Date.now() - started});
+        }
     }
 
-    private emit(kind: SuperadminChangeEvent['kind'], resourceId?: string): void {
+    private emit(kind: SuperadminChangeEvent['kind'], resourceId?: string, created?: true): void {
+        if (kind !== 'permissions' && !this.authorizer.capabilities().canView) return;
         this.eventRevision++;
-        const event: SuperadminChangeEvent = { kind, resourceId, revision: this.eventRevision };
-        for (const listener of this.listeners) listener(event);
+        const event: SuperadminChangeEvent = {kind, resourceId, revision: this.eventRevision, ...(created ? {created} : {})};
+        for (const listener of this.listeners) {
+            try {listener(event);} catch { /* Observers cannot change an operation receipt. */ }
+        }
     }
 }

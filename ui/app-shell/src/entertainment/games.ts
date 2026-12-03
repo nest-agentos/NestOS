@@ -1,4 +1,3 @@
-import {bindSessionReferenceInput, sessionReferenceCandidates, sessionReferenceExcerpt} from '@nestos/llm-ui-adapter/independent';
 import type {ICommandBus} from '@nestos/llm-session/contracts';
 import {ACTION_ICONS, CHAT_ICONS, TOOLBOX_ICONS, createModuleLogger, getLocale, randomUUID, t} from '@nestos/common';
 import {GAME_PLUGIN_API_VERSION, GamePluginRegistry} from '@nestos/entertainment-ui';
@@ -18,7 +17,9 @@ export function entertainmentGames(backend: ApplicationBackend, slug: string, na
         manifest: {id: 'xiangqi', version: '0.1.0', apiVersion: GAME_PLUGIN_API_VERSION,
             menu: {label: t('application.xiangqi')}, usesLlm: true, savesGame: true},
         async load() {
-            const [module] = await Promise.all([import('@nestos/cchess'), import('@nestos/cchess/style.css')]);
+            const [module, {bindSessionReferenceInput, sessionReferenceCandidates, sessionReferenceExcerpt}] = await Promise.all([
+                import('@nestos/cchess'), import('@nestos/llm-ui-adapter/independent'), import('@nestos/cchess/style.css'),
+            ]);
             const scope = {navigation: 'projects'};
             const commands = harness?.commandBus;
             return module.createXiangqiGame(input => bindSessionReferenceInput({...input, onSubmit: async () => {

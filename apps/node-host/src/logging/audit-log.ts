@@ -20,10 +20,13 @@ export interface AuditEvent {
     providerRequestId?: string;
     cellsServerId?: string; cellsPrincipalId?: string; cellsProjectId?: string;
     policyTargetId?: string; policyRevisionBefore?: number; policyRevisionAfter?: number;
+    eventId?: string; confirmationId?: string; sessionId?: string; initiatorId?: string; confirmedBy?: string;
+    targetKind?: string; targetScope?: string; targetId?: string; authorizationRevision?: number;
+    runId?: string; scheduleId?: string;
     bodyBytes?:number;bodyChunks?:number;bodyFirstByteMs?:number;bodyReceiveMs?:number;bodyParseMs?:number;
     bodyReadMs?: number; viewReadyMs?: number; rpcMs?: number; responseFlushMs?: number;
 }
-export interface AuditPort { write(event: AuditEvent): void; close(): Promise<void>; }
+export interface AuditPort { write(event: AuditEvent): void; writeBusiness?(event: AuditEvent): Promise<void>; close(): Promise<void>; }
 
 type RequestPhase = 'bodyReadMs' | 'viewReadyMs' | 'rpcMs' | 'bodyBytes' | 'bodyChunks' | 'bodyFirstByteMs' | 'bodyReceiveMs' | 'bodyParseMs';
 const requestTimings = new WeakMap<ServerResponse, { phases: Partial<Record<RequestPhase, number>>; queuedAt?: number }>();
@@ -50,16 +53,31 @@ export class AuditLog implements AuditPort {
     }
     write(event: AuditEvent): void {
         if (this.queued >= 1000) { this.dropped++; return; }
+        void this.enqueue(event, false).catch(() => {console.error('[Host] Audit log write failed');});
+    }
+    writeBusiness(event: AuditEvent): Promise<void> {
+        return this.enqueue(event, true).catch(error => {
+            console.error('[Audit]', JSON.stringify({operation: event.operation, operationId: event.operationId, userId: event.userId,
+                confirmationId: event.confirmationId, stage: 'persist', result: 'failure', code: 'BUSINESS_AUDIT_WRITE_FAILED'}));
+            throw error;
+        });
+    }
+    private enqueue(event: AuditEvent, durable: boolean): Promise<void> {
         this.queued++;
         const dropped = this.dropped; this.dropped = 0;
         const line = JSON.stringify({ time: new Date().toISOString(), ...diagnosticContext(), ...event, ...(dropped ? { droppedEvents: dropped } : {}) }) + '\n';
-        this.pending = this.pending.then(async () => {
+        const task = this.pending.then(async () => {
             await mkdir(path.dirname(this.file), { recursive: true, mode: 0o700 });
             const size = await stat(this.file).then(value => value.size).catch(() => 0);
             if (size + Buffer.byteLength(line) > this.maxBytes) await this.rotate();
             const handle = await open(this.file, 'a', 0o600);
-            try { await handle.chmod(0o600); await handle.write(line); } finally { await handle.close(); }
-        }).catch(() => { console.error('[Host] Audit log write failed'); }).finally(() => { this.queued--; });
+            try {
+                await handle.chmod(0o600); await handle.write(line);
+                if (durable) await handle.sync();
+            } finally { await handle.close(); }
+        }).finally(() => { this.queued--; });
+        this.pending = task.catch(() => {});
+        return task;
     }
     async close(): Promise<void> {
         await this.pending;

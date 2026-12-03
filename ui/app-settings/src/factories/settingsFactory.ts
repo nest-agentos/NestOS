@@ -1,5 +1,4 @@
 import {t} from '@nestos/common';
-import { TerminalSettingsEditor } from '../editors/TerminalSettingsEditor';
 import { ChannelSettingsEditor } from '../editors/ChannelSettingsEditor';
 import { CellsSettingsEditor } from '../editors/CellsSettingsEditor';
 import type { InitialFilesPort } from '../editors/initial-files';
@@ -85,7 +84,11 @@ export const createSettingsFactory = ({ settingsService, agentService, connectio
                 break;
             }
             case 'cells': editor = new CellsSettingsEditor(container, cells, options); break;
-            case 'terminal': editor = new TerminalSettingsEditor(container, serverTerminals, options, remoteTerminals); break;
+            case 'terminal': {
+                const {TerminalSettingsEditor} = await import('../editors/TerminalSettingsEditor');
+                editor = new TerminalSettingsEditor(container, serverTerminals, options, remoteTerminals);
+                break;
+            }
             case 'model-defaults': {
                 if (!modelDefaultsSection && !dreamDefaultsSection) { editor = new editors!.ModelDefaultsEditor(container, connectionService, options, ocr); break; }
                 return mountModelDefaults(container, editors!, connectionService, options, modelDefaultsSection, dreamDefaultsSection, ocr);

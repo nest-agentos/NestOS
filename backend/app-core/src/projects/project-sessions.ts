@@ -2,6 +2,7 @@ import { t } from '@nestos/common';
 import { FSError } from '@nestos/vfs-core';
 import type { ConversationManifest, SessionSummary, ISessionRepository, SessionFolder } from '@nestos/llm-session';
 import { sessionFamilyRoots } from './session-family';
+import {assertProjectSessionFolder, isManagementFolder} from '../superadmin/session-access';
 
 export interface ProjectNavigationSnapshot {
     sessions: readonly SessionSummary[];
@@ -21,7 +22,9 @@ export class ProjectSessions {
         const [sessions, folders, pending] = await Promise.all([
             options.includeSessions === false ? Promise.resolve([]) : this.summaries(), this.repository.listFolders(), this.repository.pendingSessionDeletions(),
         ]);
-        return { sessions, folders: await this.projectFolders(folders), pending, roots: sessionFamilyRoots(sessions) };
+        const visible = sessions.filter(session => !isManagementFolder(session.folder));
+        return {sessions: visible, folders: (await this.projectFolders(folders)).filter(folder => !isManagementFolder(folder.path)),
+            pending, roots: sessionFamilyRoots(visible)};
     }
     async family(id: string): Promise<{ root: string; members: SessionSummary[] }> {
         const snapshot = await this.navigation(), root = snapshot.roots.get(id);
@@ -40,16 +43,31 @@ export class ProjectSessions {
         }
         return sessions.filter(item => !excluded.has(item.id) && project && projectFor(folders, item.folder) === project);
     }
-    rename(id: string, title: string): Promise<void> { return this.repository.updateManifest(id, { title }); }
-    reparent(id: string, parentSessionId: string | null): Promise<void> { return this.repository.updateManifest(id, { parentSessionId }); }
-    create(title: string, folder: string | null): Promise<string> { return this.repository.createSession(title, folder); }
+    async rename(id: string, title: string): Promise<void> {
+        assertProjectSessionFolder((await this.repository.getManifest(id)).folder);
+        return this.repository.updateManifest(id, {title});
+    }
+    async reparent(id: string, parentSessionId: string | null): Promise<void> {
+        const rows = await Promise.all([this.repository.getManifest(id), parentSessionId ? this.repository.getManifest(parentSessionId) : undefined]);
+        for (const manifest of rows) assertProjectSessionFolder(manifest?.folder);
+        return this.repository.updateManifest(id, {parentSessionId});
+    }
+    create(title: string, folder: string | null): Promise<string> {
+        assertProjectSessionFolder(folder);
+        return this.repository.createSession(title, folder);
+    }
     async createChild(parentSessionId: string): Promise<string> {
         const parent = await this.repository.getManifest(parentSessionId);
+        assertProjectSessionFolder(parent.folder);
         const titles = new Set((await this.summaries()).filter(item => item.folder === parent.folder).map(item => item.title));
         let count = 1; while (titles.has(t('project.childName', { count }))) count++;
         return this.repository.createSession(t('project.childName', { count }), parent.folder, parentSessionId);
     }
-    get(id: string): Promise<ConversationManifest> { return this.repository.getManifest(id); }
+    async get(id: string): Promise<ConversationManifest> {
+        const manifest = await this.repository.getManifest(id);
+        assertProjectSessionFolder(manifest.folder);
+        return manifest;
+    }
 }
 function projectFor(folders: readonly SessionFolder[], path?: string | null): string | undefined {
     return folders.filter(item => item.project && path && (path === item.path || path.startsWith(item.path + '/')))

@@ -4,14 +4,14 @@ import { z } from 'zod';
 import { FSError } from '@nestos/vfs-core';
 import type {
     SuperadminHostAccountSummary,
-    SuperadminHostAuditSummary,
     SuperadminHostBudgetSummary,
     SuperadminHostPort,
 } from '@nestos/app-core';
 import { writePrivateJSON } from '../storage/private-json';
 import type { GlobalModelBudgets } from '../storage/global-model-budgets';
 import type { UserModuleGate, UserModulePermissions } from '../storage/user-module-permissions';
-import { readAuthActivity } from '../logging/auth-activity';
+import type {AuditPort} from '../logging/audit-log';
+import {readSuperadminAudit, superadminAuditWriter} from '../logging/superadmin-audit';
 import type { UserAccounts } from './user-accounts';
 
 const userEntrySchema = z.strictObject({
@@ -81,6 +81,7 @@ export interface MultiUserSuperadminHostOptions {
     userId: string;
     logMode?: string;
     auditFile: string;
+    audit?: AuditPort;
     enrolledUsers: () => Promise<string[]>;
     modules?: UserModulePermissions;
     gate?: UserModuleGate;
@@ -108,13 +109,11 @@ export function createMultiUserSuperadminHostPort(options: MultiUserSuperadminHo
         subscribePermissions: options.gate ? listener => options.gate!.subscribe(listener) : undefined,
         listAccounts: async () => buildAccountSummaries(options, isAdmin),
         listModelBudgets: async () => buildBudgetSummaries(options, isAdmin),
-        readAuditSummary: async filter => {
-            const rows = await readAuthActivity(options.auditFile, {
-                failuresOnly: filter?.failuresOnly,
+        recordAudit: options.audit && superadminAuditWriter(options.audit, options.userId),
+        readAuditSummary: filter => readSuperadminAudit(options.auditFile, {
+                ...filter,
                 userId: isAdmin ? filter?.userId : options.userId,
-            });
-            return rows.slice(0, filter?.limit ?? 100) as SuperadminHostAuditSummary[];
-        },
+        }),
         updateScheduleIndex: options.scheduleIndex
             ? (activeCount, pendingRuns) => options.scheduleIndex!.update(options.userId, activeCount, pendingRuns)
             : undefined,

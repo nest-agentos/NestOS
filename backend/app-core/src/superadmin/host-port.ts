@@ -28,7 +28,27 @@ export interface SuperadminHostAuditSummary {
     code?: string;
     operationId?: string;
     durationMs?: number;
+    eventId?: string;
+    requestId?: string;
+    confirmationId?: string;
+    sessionId?: string;
+    initiatorId?: string;
+    confirmedBy?: string;
+    targetKind?: string;
+    targetScope?: string;
+    targetId?: string;
+    stage?: string;
+    runId?: string;
+    scheduleId?: string;
 }
+
+export type SuperadminAuditEntry = Omit<SuperadminHostAuditSummary, 'time' | 'userId' | 'eventId' | 'requestId'> & {
+    operationId: string;
+    stage: string;
+    result: string;
+    authorizationRevision?: number;
+    count?: number;
+};
 
 export interface SuperadminHostLimits {
     maxActiveSchedulesPerUser?: number;
@@ -51,6 +71,7 @@ export interface SuperadminHostPort {
     listAccounts?(): Promise<SuperadminHostAccountSummary[]>;
     listModelBudgets?(): Promise<SuperadminHostBudgetSummary[]>;
     readAuditSummary?(filter?: { limit?: number; failuresOnly?: boolean; userId?: string }): Promise<SuperadminHostAuditSummary[]>;
+    recordAudit?(event: SuperadminAuditEntry): void | Promise<void>;
     updateScheduleIndex?(activeCount: number, pendingRuns: number): Promise<void>;
 }
 

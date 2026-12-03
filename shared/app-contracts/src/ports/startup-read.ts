@@ -1,5 +1,6 @@
 import type {EventCursor} from '@nestos/vfs-core';
 import type {KanbanDecisionQuery,KanbanDecisionSnapshot,KanbanTaskSnapshot,KanbanTaskSnapshotOptions} from '@nestos/kanban/contracts';
+import type {SuperadminOverview, SuperadminOverviewRequest} from '../superadmin';
 export interface StartupReadRequest {
     documents?: string[];
     eventBaseline?: boolean;
@@ -8,6 +9,7 @@ export interface StartupReadRequest {
     inbox?: true;
     inboxPreview?: true;
     inboxThreadId?: string;
+    superadmin?: SuperadminOverviewRequest;
 }
 export type StartupReadSection<T>={value:T;code?:never}|{value?:never;code:string};
 /** A single-use route response, not a cross-request cache or a command receipt. */
@@ -20,4 +22,5 @@ export interface StartupReadResult {
     decision?:StartupReadSection<KanbanDecisionSnapshot>;
     inbox?:StartupReadSection<import('@nestos/mail/contracts').MailPage>;
     inboxThread?:StartupReadSection<import('@nestos/mail/contracts').MailThreadPage>;
+    superadmin?:StartupReadSection<SuperadminOverview>;
 }

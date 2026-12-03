@@ -30,6 +30,16 @@ it('does not scan older pages just to produce a recent preview', async () => {
     expect(a.read).toHaveBeenCalledOnce(); expect(b.read).toHaveBeenCalledOnce();
 });
 
+it('reads through the activity boundary and ignores older continuation pages', async () => {
+    const a = source('a', [55, 53, 51, 49, 35, 34], 2), b = source('b', [56, 54, 52, 48, 47], 3);
+    const page = await readConversationPage([a, b], undefined, 50, 51);
+    expect(page.nodes.map(row => row.modifiedAt)).toEqual([56, 55, 54, 53, 52, 51]);
+    expect(page.hasMore).toBe(false);
+    expect(page.scanned).toBe(9);
+    expect(a.read).toHaveBeenCalledTimes(2);
+    expect(b.read).toHaveBeenCalledTimes(2);
+});
+
 it('retains healthy sources when another harness fails, and rejects malformed cursors', async () => {
     const healthy = source('local', [2, 1]), broken: ConversationSource = {id: 'remote', read: async () => {throw new Error('offline');}};
     const page = await readConversationPage([healthy, broken], undefined, 15);

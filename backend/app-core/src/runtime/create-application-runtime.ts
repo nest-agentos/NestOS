@@ -483,8 +483,11 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
                 await dreamHost?.authorizeScannerTool(context.sessionId);
                 return (await executionTwin(context.sessionId))?.authorizeTool(request, context);
             },
-            authorizeLlm: async (request, context) => isRoomExecutionSession(context.sessionId)
-                ? undefined : (await executionTwin(context.sessionId))?.authorizeLlm(request, context),
+            authorizeLlm: async (request, context) => {
+                if (isRoomExecutionSession(context.sessionId)) return;
+                await superadmin?.authorizeModelMessages(context.sessionId, request.request.messages);
+                return (await executionTwin(context.sessionId))?.authorizeLlm(request, context);
+            },
             authorizeMedia: async (request, context) => (await executionTwin(context.sessionId))?.authorizeMedia(request, context),
             storageResolver: new SessionDirectoryStorageResolver(systemFS),
             maxConcurrent: 20,

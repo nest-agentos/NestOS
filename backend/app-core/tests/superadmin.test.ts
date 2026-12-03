@@ -11,6 +11,8 @@ import { superadminInitialTitle } from '../src/superadmin/session-context';
 import { UserEventService } from '../src/events/service';
 import type { ProjectFolder, ProjectService } from '../src/projects/project-service';
 import type { ResourceRef } from '@nestos/app-contracts/superadmin';
+import {createKanbanModule, SeqKanbanStore} from '@nestos/kanban';
+import type {KanbanClient} from '@nestos/kanban/contracts';
 
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {
@@ -29,8 +31,10 @@ async function setupFixture(options: {
     remoteOffline?: boolean;
     remoteMountRevision?: number;
     remoteProfileFails?: boolean;
+    nativeSessions?: Array<{id: string; title: string; createdAt: number; updatedAt: number}>;
     localDraftFileContent?: string;
     toolAllowed?: (toolId: string) => boolean;
+    kanban?: KanbanClient;
 } = {}) {
     const { manager } = await createVFS({ rootBackend: new MemoryBackend() });
     cleanups.push(() => manager.dispose());
@@ -102,10 +106,12 @@ async function setupFixture(options: {
                 if (options.remoteProfileFails) throw new FSError('ETIMEDOUT', 'Cells profile timeout');
                 return {
                     epoch: '1',
-                    profiles: [{ id: 'dsh', projectRuntime: true, workspaces: [{ id: 'ws-1' }], capabilities: { create: true } }],
+                    profiles: [{id: 'dsh', kind: 'dsh', projectRuntime: true, workspaces: [{id: 'ws-1'}],
+                        capabilities: {create: true, history: options.nativeSessions !== undefined}}],
                 };
             },
             create: vi.fn(async () => ({ session: { id: 'native-sess-1', status: 'running' } })),
+            list: vi.fn(async () => ({sessions: options.nativeSessions ?? [], nextCursor: undefined})),
             turn: vi.fn(async (_profileId: string, _sessionId: string, _prompt: string, opts?: { requestId?: string }) => {
                 if (opts?.requestId) harnessOps.set(opts.requestId, { outcome: 'committed', status: 'idle' });
                 nativeState = {status: 'running', activeTurnId: 'turn-1'};
@@ -212,6 +218,7 @@ async function setupFixture(options: {
         },
         localServices: () => ({
             commandBus,
+            kanban: options.kanban,
             acquireConversation: async () => ({ commandBus, dispose: async () => {} }),
         } as never),
     });
@@ -221,6 +228,7 @@ async function setupFixture(options: {
     return {
         service,
         tools,
+        commandBus,
         repository,
         projects,
         events,
@@ -262,6 +270,7 @@ describe('SuperadminService core workflows & security boundaries', () => {
         // Superadmin session gets intersection with tool whitelist (excludes superadmin_read_project_file)
         const allowed = await f.service.allowedToolIdsForSession(saSession.sessionId);
         expect(allowed).toContain('superadmin_list_resources');
+        expect(allowed).toContain('superadmin_kanban_activity');
         expect(allowed).toContain('superadmin_propose_action');
         expect(allowed).not.toContain('superadmin_read_project_file');
 
@@ -283,8 +292,9 @@ describe('SuperadminService core workflows & security boundaries', () => {
     });
 
     it('projects the initial user prompt and actual response time from the owned Session', async () => {
-        const f = await setupFixture({canOperate: false});
+        const f = await setupFixture();
         const draft = await f.service.createSessionDraft();
+        f.setPermissions(true, false);
         const changes = vi.fn();
         const unsubscribe = f.service.onChange(changes);
         const policy = await f.service.conversationContext(draft.sessionId);
@@ -300,6 +310,7 @@ describe('SuperadminService core workflows & security boundaries', () => {
         expect(await f.service.listSessions()).toEqual([expect.objectContaining({sessionId: draft.sessionId,
             title: '当前工作台状态如何 给一个摘要', lastResponseAt: responseAt, isDraft: false})]);
         expect(changes).toHaveBeenCalledWith(expect.objectContaining({kind: 'session', resourceId: draft.sessionId}));
+        f.setPermissions(true, true);
         await f.service.renameSession(draft.sessionId, 'Operations');
         expect(await f.service.openSession(draft.sessionId)).toMatchObject({title: 'Operations', lastResponseAt: responseAt});
         f.setPermissions(false, false);
@@ -573,4 +584,174 @@ describe('SuperadminService core workflows & security boundaries', () => {
         expect(oldRun?.errorMessage).toBeUndefined();
         expect((await f.service.getRun('run-unknown-1'))?.pruned).toBeUndefined();
     });
+});
+
+it('runs the Kanban report as a read-only tool in a bound view-only superadmin session', async () => {
+    const {service, tools, setPermissions, repository} = await setupFixture({kanban: {
+        catalog: vi.fn(async () => []),
+    } as unknown as KanbanClient});
+    const {sessionId} = await service.createSessionDraft();
+    const ordinary = await repository.createSession('Ordinary conversation');
+    const tool = tools.find(candidate => candidate.meta.id === 'superadmin_kanban_activity')!;
+    const run = (id: string) => tool.invoke({days: 7}, {sessionId: id, taskId: 'kanban-report', abortSignal: new AbortController().signal} as never);
+    setPermissions(true, false);
+    const allowed = await service.allowedToolIdsForSession(sessionId);
+    expect(allowed).toContain(tool.meta.id);
+    expect(allowed).not.toContain('superadmin_propose_action');
+    await expect(run(ordinary)).rejects.toMatchObject({remoteCode: 'SUPERADMIN_SESSION_REQUIRED'});
+    expect(JSON.parse(await run(sessionId) as string)).toMatchObject({complete: true, boardCount: 0});
+    setPermissions(false, false);
+    await expect(run(sessionId)).rejects.toMatchObject({code: 'EACCES'});
+});
+
+it('filters scoped confirmation history before limiting it and preserves confirmed notification evidence', async () => {
+    const {service, events} = await setupFixture();
+    await events.journal.append('notice-1', {type: 'test.completed', notification: 'info'});
+    const session = await service.createSessionDraft();
+    const [item] = (await service.listResources({kind: 'notification', status: 'unread'})).items;
+    const proposal = await service.proposeAction({action: 'notification.mark_read', target: item.ref, sessionId: session.sessionId});
+    await service.proposeAction({action: 'notification.mark_read', target: item.ref});
+    expect(await events.getNotification('notice-1')).toMatchObject({read: false});
+    const receipt = await service.confirmAction({requestId: proposal.requestId, expectedDigest: proposal.digest});
+    expect(receipt).toMatchObject({status: 'succeeded', items: [{resultRef: {id: 'notice-1', revision: 'true'}}]});
+    expect(await service.listConfirmations({sessionId: session.sessionId, limit: 1})).toEqual([
+        expect.objectContaining({requestId: proposal.requestId, status: 'confirmed', receipt}),
+    ]);
+    expect(await service.listConfirmations({sessionId: null})).toHaveLength(1);
+    expect(await events.getNotification('notice-1')).toMatchObject({read: true});
+    expect(await service.confirmAction({requestId: proposal.requestId, expectedDigest: proposal.digest})).toEqual(receipt);
+    await expect(service.proposeAction({action: 'notification.mark_unread', target: {...item.ref, scope: 'user:other'}})).rejects.toMatchObject({code: 'EACCES'});
+});
+
+it('routes Kanban decision and task changes through the authorized board with stable operation IDs', async () => {
+    const {manager} = await createVFS({rootBackend: new MemoryBackend()});
+    cleanups.push(() => manager.dispose());
+    const actor = {kind: 'human', id: 'admin'} as const;
+    const kanban = createKanbanModule({store: await SeqKanbanStore.open(await manager.openFileSystem('/')), actor, authorize: async () => {}});
+    cleanups.push(() => kanban.dispose());
+    const created = await kanban.create({id: 'board-1', title: 'Acceptance board', scope: {kind: 'system'},
+        members: [{...actor, responsibility: 'Acceptance test', roles: ['coordinator', 'reviewer', 'worker']}]});
+    const parent = await kanban.execute(created.id, {operationId: 'seed-parent', expectedRevision: created.revision,
+        command: {type: 'create-item', item: {id: 'root-task', title: 'Coordinate', responsibility: 'Check', acceptance: 'Recorded'}}});
+    await kanban.execute(created.id, {operationId: 'seed-task', expectedRevision: parent.revision,
+        command: {type: 'create-item', item: {id: 'task-1', taskType: 'execution', title: 'Acceptance task', responsibility: 'Check', acceptance: 'Recorded'},
+            planning: {kind: 'task', parentId: 'root-task', execution: 'direct', priority: 2, dependencies: [], references: []}, launch: {mode: 'manual'}}});
+    const {service} = await setupFixture({kanban});
+    const board = {kind: 'kanban-board', id: 'board-1', scope: 'user:admin'} as const;
+    const params = {title: 'Draft', content: 'Review before starting'};
+    await expect(service.proposeAction({action: 'kanban.decision.create', target: board, params})).rejects.toMatchObject({code: 'EINVAL'});
+    const proposal = await service.proposeAction({action: 'kanban.decision.create', target: board, params: {...params, rationale: 'Verify the review flow'}});
+    await expect(kanban.record(board.id, proposal.operationId)).rejects.toBeDefined();
+    const result = await service.confirmAction({requestId: proposal.requestId, expectedDigest: proposal.digest});
+    expect(result.items[0].resultUrl).toContain('/kanban/');
+    expect(await kanban.record(board.id, proposal.operationId)).toMatchObject({manualStart: true, status: 'draft'});
+    const task = await service.proposeAction({action: 'kanban.task.run', target: {kind: 'kanban-task', id: 'task-1', parentId: board.id, scope: board.scope}});
+    const receipt = await service.confirmAction({requestId: task.requestId, expectedDigest: task.digest});
+    expect(receipt.status).toBe('succeeded');
+    expect((await kanban.events(board.id)).some(event => event.operationId === task.operationId)).toBe(true);
+    expect((await kanban.item(board.id, 'task-1')).item.launch?.requestedAt).toBeGreaterThan(0);
+
+});
+
+it('returns project-owned local session links when filtering by project', async () => {
+    const {service, repository} = await setupFixture();
+    await repository.createFolder('/local-proj');
+    await repository.createFolder('/local-proj/@sessions');
+    const id = await repository.createSession('Project acceptance', '/local-proj/@sessions');
+    await service.createSessionDraft();
+    const page = await service.listResources({kind: 'session', projectId: 'local'});
+    expect(page.items.map(row => row.ref.id)).toEqual([id]);
+    expect(page.items[0]).toMatchObject({projectId: 'local', url: expect.stringContaining(id)});
+});
+
+it('submits the first project turn as composer input and receipts the allocated Session', async () => {
+    const {service, repository, commandBus} = await setupFixture();
+    await repository.createFolder('/local-proj');
+    const target = {kind: 'project', id: 'local', scope: 'local:admin'} as const;
+    const proposal = await service.proposeAction({action: 'session.create', target, params: {prompt: 'Confirm the project session'}});
+    const receipt = await service.confirmAction({requestId: proposal.requestId, expectedDigest: proposal.digest});
+    expect(receipt.status).toBe('succeeded');
+    const item = receipt.items[0];
+    const request = commandBus.execute.mock.calls.find(([command]) => command === 'session.submit')?.[1];
+    expect(request).toMatchObject({expectedSessionId: item.targetSessionId, source: {kind: 'composer', text: 'Confirm the project session'},
+        submission: {id: item.operationId}});
+    expect(request).not.toHaveProperty('presentation');
+    expect(item.targetSessionUrl).toContain(item.targetSessionId);
+});
+
+it('revalidates subscriptions after revocation and reserves session changes for operators', async () => {
+    const f = await setupFixture();
+    const {sessionId} = await f.service.createSessionDraft();
+    f.setPermissions(true, false);
+    await expect(f.service.openSession(sessionId)).resolves.toMatchObject({sessionId});
+    await expect(f.service.createSessionDraft()).rejects.toMatchObject({code: 'EACCES'});
+    await expect(f.service.renameSession(sessionId, 'Read-only')).rejects.toMatchObject({code: 'EACCES'});
+    await expect(f.service.deleteSession(sessionId)).rejects.toMatchObject({code: 'EACCES'});
+    const changed = vi.fn();
+    const stop = f.service.onChange(changed);
+    f.setPermissions(false, false);
+    await f.repository.updateManifest(sessionId, {title: 'Host update'});
+    expect(changed.mock.calls.map(([event]) => event.kind)).toEqual(['permissions']);
+    expect(changed.mock.calls[0][0].resourceId).toBeUndefined();
+    stop();
+});
+
+it('keeps project body in the browser and blocks legacy file outputs from another model call', async () => {
+    const f = await setupFixture();
+    const {sessionId} = await f.service.createSessionDraft();
+    const context = {sessionId, abortSignal: new AbortController().signal} as never;
+    const tool = f.tools.find(row => row.meta.id === 'superadmin_read_project_file')!;
+    const request = {projectRef: {kind: 'project', scope: 'local:admin', id: 'local'} as const, path: 'README.md'};
+    const body = await f.service.readProjectFile(request);
+    const result = JSON.parse(await tool.invoke(request, context));
+    expect(body.content).toContain('Local Project API');
+    expect(result).toMatchObject({path: '/README.md', contentAccess: 'browser'});
+    expect(result).not.toHaveProperty('content');
+    await expect(f.service.authorizeModelMessages(sessionId, [{role: 'tool', content: JSON.stringify(body)}]))
+        .rejects.toMatchObject({code: 'SUPERADMIN_PROJECT_CONTENT_EGRESS_DENIED'});
+    await expect(f.service.authorizeModelMessages(sessionId, [{role: 'tool', content: JSON.stringify(result)}])).resolves.toBeUndefined();
+});
+
+it('lists local and Cells activity in one host-clock window and anchors continuation pages', async () => {
+    const hour = 3_600_000, now = Date.UTC(2026, 11, 3, 1);
+    vi.useFakeTimers({toFake: ['Date']});
+    vi.setSystemTime(now - 25 * hour);
+    try {
+        const native = {id: 'native-recent', title: 'Cells activity', createdAt: now - 3 * hour, updatedAt: now - hour / 2};
+        const f = await setupFixture({nativeSessions: [native]});
+        await f.repository.createFolder('/local-proj').catch(() => {});
+        await f.repository.createSession('Outside the window', '/local-proj');
+        vi.setSystemTime(now - 2 * hour);
+        const localId = await f.repository.createSession('Local activity', '/local-proj');
+        vi.setSystemTime(now);
+        const {sessionId} = await f.service.createSessionDraft({title: 'Current query session'});
+        const query = {kind: 'session', activeWithinHours: 24, limit: 1} as const;
+        const context = {sessionId, abortSignal: new AbortController().signal} as never;
+        const tool = f.tools.find(row => row.meta.id === 'superadmin_list_resources')!;
+        const first = JSON.parse(await tool.invoke(query, context));
+        expect(first).toMatchObject({countExact: true, totalCount: 2, scanned: 4,
+            timeWindow: {fromUtc: '2026-12-02T01:00:00.000Z', toUtc: '2026-12-03T01:00:00.000Z'},
+            items: [{title: 'Cells activity', project: 'cell-node:x1', activityAt: '2026-12-03T00:30:00.000Z', source: 'cells'}]});
+        expect(first.items[0].url).toContain(encodeURIComponent('/@harness/dsh/native-recent'));
+        expect(first.items[0]).not.toHaveProperty('metadata');
+        vi.setSystemTime(now + 25 * hour);
+        native.updatedAt = now + hour;
+        const next = JSON.parse(await tool.invoke({...query, cursor: first.nextCursor}, context));
+        expect(next).toMatchObject({timeWindow: first.timeWindow, items: [{title: 'Local activity', project: 'local-proj'}]});
+        expect(next.items[0].url).toContain(localId);
+        expect(next.nextCursor).toBeUndefined();
+        const empty = await f.service.listResources({kind: 'session', projectId: 'local', activeWithinHours: 24});
+        expect(empty).toMatchObject({items: [], totalCount: 0, complete: true});
+    } finally {vi.useRealTimers();}
+});
+
+it('reports an unavailable Cells source and rejects contradictory session activity windows', async () => {
+    const f = await setupFixture({remoteProfileFails: true});
+    const query = {kind: 'session', activeWithinHours: 24} as const;
+    const partial = await f.service.listResources(query);
+    expect(partial).toMatchObject({complete: false, countExact: false, degradedSources: [{source: 'cell-node:x1', code: 'ETIMEDOUT'}]});
+    expect(partial.totalCount).toBeUndefined();
+    await expect(f.service.listResources({...query, fromUtc: '2026-12-02T00:00:00.000Z'})).rejects.toMatchObject({code: 'EINVAL'});
+    f.setPermissions(false, false);
+    await expect(f.service.listResources(query)).rejects.toMatchObject({code: 'EACCES'});
 });

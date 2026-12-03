@@ -1,4 +1,3 @@
-import {bindSessionReferenceInput, sessionReferenceCandidates} from '@nestos/llm-ui-adapter/independent';
 import type {AiChatPluginOptions} from '@nestos/mdxeditor';
 import {folderBrowserPath, projectRelativePath, sessionRoute, DOCUMENT_CHAT_META_KEY} from '@nestos/app-contracts';
 import {createModuleLogger, randomUUID, t, type NavigationRequest} from '@nestos/common';
@@ -27,6 +26,7 @@ export function createDocumentChatFactory(factory: EditorFactory, services: Appl
             association?: Association; host?: AiChatHost; storedAnchors?: boolean; savedContent?: () => string;
         } | undefined;
         if (supplied?.host) return factory(container, options);
+        const {bindSessionReferenceInput, sessionReferenceCandidates} = await import('@nestos/llm-ui-adapter/independent');
         const association = supplied?.association ?? ('sessionId' in target && target.sessionId ? {sessionId: target.sessionId} : undefined);
         const scope = () => documentReferenceScope(services, association, isSession ? target.sessionId : undefined);
         const candidates = sessionReferenceCandidates(services.commandBus, scope, true);

@@ -48,61 +48,15 @@
     font-weight: 600;
 }
 
-.superadmin__session-list {
-    list-style: none;
-    margin: 0;
-    padding: 0;
+.superadmin__sidebar-header {
     display: flex;
     flex-direction: column;
-    gap: 4px;
+    gap: 10px;
 }
 
-.superadmin__session-item {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    padding: 6px 8px;
-    border-radius: 6px;
-}
-
-.superadmin__session-item.is-active {
-    background: var(--surface-active, rgba(59, 130, 246, 0.12));
-}
-
-.superadmin__session-open {
+.superadmin__session-browser {
     flex: 1;
-    min-width: 0;
-    display: grid;
-    gap: 3px;
-    text-align: left;
-    background: transparent;
-    border: none;
-    color: inherit;
-    cursor: pointer;
-}
-
-.superadmin__session-title {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-}
-
-.superadmin__session-time {
-    font-size: 0.75rem;
-    color: var(--text-secondary, #666);
-}
-
-.superadmin__session-actions {
-    display: flex;
-    gap: 4px;
-}
-
-.superadmin__icon-btn {
-    background: transparent;
-    border: none;
-    color: inherit;
-    cursor: pointer;
-    padding: 2px 4px;
+    min-height: 0;
 }
 
 .superadmin__workspace {
@@ -134,6 +88,17 @@
     border-top: 1px solid var(--border-color, #d0d5dd);
 }
 
+.superadmin__confirm-dock:empty,
+.superadmin__workspace-error:empty {
+    display: none;
+}
+
+.superadmin__workspace-error {
+    margin: 0;
+    padding: 8px 16px;
+    color: var(--text-primary, inherit);
+}
+
 .superadmin__confirm-card {
     border: 1px solid var(--border-color, #d0d5dd);
     border-radius: 8px;
@@ -160,7 +125,6 @@
     white-space: pre-wrap;
 }
 
-.superadmin__confirm-summary,
 .superadmin__confirm-impact,
 .superadmin__confirm-feedback {
     margin: 6px 0 0;
@@ -188,6 +152,7 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
+    flex-wrap: wrap;
     gap: 8px;
     font-size: 0.82rem;
     padding: 4px 6px;
