@@ -74,7 +74,7 @@ it('refreshes the bound transcript without replacing the editor or querying targ
     const session = {...host.options.session, getSessions: () => groups, refreshHistory: vi.fn(async () => {
         groups = [{id: 'latest-assistant', role: 'assistant', timestamp: 1,
             executionRoot: {id: 'latest', executorId: '', executorType: 'agent', name: 'Assistant',
-                status: 'success', startTime: 1, data: {output: 'Refreshed answer'}, children: []}}];
+                status: 'success', startTime: 1, endTime: 2, data: {output: 'Refreshed answer'}, children: []}}];
     })};
     const binding = createSessionChatBinding({...host.options, session, branch: () => 'main',
         targetSelection: true, initialTargets: {entries: [], issues: []}});
@@ -83,6 +83,11 @@ it('refreshes the bound transcript without replacing the editor or querying targ
     expect(session.refreshHistory).toHaveBeenCalledExactlyOnceWith('session', 'main');
     expect(host.execute).not.toHaveBeenCalled();
     expect(binding.source.getSnapshot()).toMatchObject({viewId, messages: [{role: 'assistant', parts: [{text: 'Refreshed answer'}]}]});
+    await binding.refreshCommittedResponse(2);
+    expect(session.refreshHistory).toHaveBeenCalledOnce();
+    groups = []; host.listeners.forEach(listener => listener());
+    await binding.refreshCommittedResponse(3);
+    expect(session.refreshHistory).toHaveBeenCalledTimes(2);
     binding.dispose();
 });
 

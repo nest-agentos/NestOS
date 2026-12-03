@@ -414,7 +414,7 @@ export class SessionManager implements ISession, SessionQuery {
         const started = Date.now(), operationId = ulid(), operation = 'session.history.refresh';
         try {
             await this.registry.refreshHistory(sessionId, branch,
-                () => !this.registry.isGenerating() && !this.runs.isActive(sessionId));
+                () => !this.registry.isGenerating() && !this.runs.isLocallyActive(sessionId));
             this.host.logger.info('Session history refreshed', {operation, operationId, stage: 'read',
                 result: 'success', durationMs: Date.now() - started});
         } catch (error) {

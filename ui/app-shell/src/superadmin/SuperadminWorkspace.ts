@@ -50,7 +50,7 @@ export class SuperadminWorkspace implements WorkspaceHandle {
     private creatingSessionId?: string;
     private unsubscribe?: () => void;
     private unbindCards?: () => void;
-    private activeEditor: { sessionId: string; editor: IEditor; context: FileSystemContextOwner; assets: ReturnType<typeof createFileSystemView> } | undefined;
+    private activeEditor: { sessionId: string; editor: IEditor; context: FileSystemContextOwner; assets: ReturnType<typeof createFileSystemView>; responseAt?: number } | undefined;
     private readonly abort = new AbortController();
     private sidebarHeader?: HTMLElement;
     private sessionList?: SuperadminSessionList;
@@ -303,6 +303,17 @@ export class SuperadminWorkspace implements WorkspaceHandle {
         this.renderSidebar();
         const current = this.overviewData?.sessions.find(row => row.sessionId === this.activeEditor?.sessionId);
         if (current) this.activeEditor?.editor.setTitle?.(current.title);
+        this.observeCommittedResponse(current?.lastResponseAt);
+    }
+
+    private observeCommittedResponse(responseAt?: number): void {
+        const active = this.activeEditor;
+        if (!active || !this.visible || this.getActiveResourceId() !== active.sessionId
+            || responseAt === undefined || responseAt <= (active.responseAt ?? 0)) return;
+        active.responseAt = responseAt;
+        void Promise.resolve(active.editor.commands?.refreshCommittedResponse?.(responseAt)).catch(error => {
+            if (this.activeEditor === active && this.visible && !this.destroyed) this.reportError('session.history.refresh', error);
+        });
     }
 
     private renderStatus(message: string): void {
@@ -580,7 +591,10 @@ export class SuperadminWorkspace implements WorkspaceHandle {
                 assets,
                 title: prepared.manifest.title,
             });
-            if (this.ownsMount(sessionId, mount)) this.activeEditor = {sessionId, editor, context, assets};
+            if (this.ownsMount(sessionId, mount)) {
+                this.activeEditor = {sessionId, editor, context, assets, responseAt: initialData.manifest?.lastResponseAt};
+                this.observeCommittedResponse(this.overviewData?.sessions.find(entry => entry.sessionId === sessionId)?.lastResponseAt);
+            }
             else {
                 await editor.destroy().catch(() => {});
                 await Promise.allSettled([assets.dispose(), context.release()]);

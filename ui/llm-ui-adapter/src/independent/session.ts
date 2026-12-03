@@ -440,6 +440,13 @@ class SessionChatBinding {
             .then(() => {if (this.active && this.current()) this.publish();})
             .finally(() => {this.historyRefresh = undefined;});
     }
+    async refreshCommittedResponse(completedAt: number): Promise<void> {
+        await this.historyRefresh;
+        if (!this.active || !this.current() || !this.source.refresh) return;
+        const current = this.source.getSnapshot().messages.some(message => message.role === 'assistant'
+            && message.state === 'complete' && (message.timing?.completedAt ?? 0) >= completedAt);
+        if (!current) await this.source.refresh();
+    }
     get outputsRenderer() {return this.options.openOutputs ? outputRenderer(async taskId => {if (this.current() && this.active) await this.options.openOutputs!(taskId);}) : undefined;}
     get instructionQueue() {
         if (!this.options.instructionQueue) return undefined;

@@ -20,6 +20,31 @@ function createContainers() {
     return { sidebar, editor };
 }
 
+it('signals committed history once for each newer response in the active management Session', async () => {
+    const row = {sessionId: 'sa-1', ownerId: 'admin', title: 'First Session', createdAt: 10, updatedAt: 20, lastResponseAt: 20};
+    const capabilities = {canView: true, canOperate: true, isAdmin: true, authorizationRevision: 1};
+    let listener: Parameters<SuperadminPort['onChange']>[0] | undefined;
+    const superadmin = {overview: async () => ({capabilities, health: {version: 'test'}, sessions: [{...row}], pendingConfirmations: []}),
+        listSessions: vi.fn(async () => [{...row}]), onChange: (next: typeof listener) => {listener = next; return () => {listener = undefined;};}};
+    const manifest = {id: row.sessionId, title: row.title, currentBranch: 'main', lastResponseAt: 20};
+    const backend = {openSessionView: vi.fn(async () => ({manifest, activate: async () => ({manifest}), dispose: async () => {},
+        context: {fs: {capabilities: {readonly: false}, driver: {}, meta: {}, capabilitiesAt: async () => ({readonly: false})}}}))};
+    const refreshCommittedResponse = vi.fn(async () => {});
+    const createChatEditor = vi.fn(async () => ({destroy: async () => {}, commands: {refreshCommittedResponse}} as never));
+    workspace = new SuperadminWorkspace({...createContainers(), superadmin: superadmin as unknown as SuperadminPort,
+        backend: backend as unknown as ApplicationBackend, createChatEditor});
+    await workspace.start(row.sessionId);
+    expect(refreshCommittedResponse).not.toHaveBeenCalled();
+    row.lastResponseAt = 30;
+    listener?.({kind: 'session', resourceId: row.sessionId, revision: 1});
+    await vi.waitFor(() => expect(refreshCommittedResponse).toHaveBeenCalledExactlyOnceWith(30));
+    listener?.({kind: 'session', resourceId: row.sessionId, revision: 2});
+    await vi.waitFor(() => expect(superadmin.listSessions).toHaveBeenCalledTimes(2));
+    expect(refreshCommittedResponse).toHaveBeenCalledOnce();
+    expect(createChatEditor).toHaveBeenCalledOnce();
+    expect(backend.openSessionView).toHaveBeenCalledOnce();
+});
+
 function makeConfirmation(status: PendingConfirmationRecord['status'] = 'pending'): PendingConfirmationRecord {
     return {
         requestId: 'req-1',

@@ -379,6 +379,7 @@ export class IndependentSessionEditor extends BaseSettingsEditor<LLMEditorOption
     }
     get commands() {return {prepareChatInput: (input: ChatSubmission, draft: ComposerDraft) => this.inputCommands?.direct(input, draft), getInputConfig: () => ({text: this.view?.getDraft().text ?? '',
         agentId: this.view?.getDraft().target?.id ?? 'default', settings: chatSettings(this.view?.getDraft().selection, this.settings)}), chatBindingIdentity: () => this.binding?.source.getSnapshot(), takeViewOwnership: () => {this.ownsView = true; this.handoff = undefined;},
+        refreshCommittedResponse: (completedAt: number) => this.binding?.refreshCommittedResponse(completedAt),
         preparedSubmission: () => this.resolveSubmission(),
         sendMessage: async (input: {text: string; files?: File[]; target?: import('@nestos/llm-flow/contracts').TargetRef}) => {
         if (!this.active || this.closed || this.config.readOnly) throw new Error('Session input unavailable');

@@ -263,7 +263,8 @@ export class SessionRunCoordinator {
         }
     }
 
-    isActive(sessionId: string): boolean { return this.admitting.has(sessionId) || this.active.has(sessionId) || !!this.activity?.isActive(sessionId); }
+    isLocallyActive(sessionId: string): boolean { return this.admitting.has(sessionId) || this.active.has(sessionId); }
+    isActive(sessionId: string): boolean { return this.isLocallyActive(sessionId) || !!this.activity?.isActive(sessionId); }
 
     respondToSignal(sessionId: string, signal: Signal): void {
         if (this.runs.signal(sessionId, signal)) return;
