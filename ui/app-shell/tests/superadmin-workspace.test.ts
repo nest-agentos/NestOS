@@ -183,7 +183,9 @@ it('loads overview once, supports multi-session CRUD, view switching, and confir
     await vi.waitFor(() => expect(superadmin.renameSession).toHaveBeenCalledWith(created, 'Renamed SA'));
     await vi.waitFor(() => expect(sidebar.textContent).toContain('Renamed SA'));
     const confirm = vi.spyOn(globalThis, 'confirm').mockReturnValue(false);
-    sidebar.querySelector<HTMLButtonElement>('[data-action="select-items"]')!.click();
+    const selectionToggle = sidebar.querySelector<HTMLButtonElement>('.vfs-node-list__header [data-action="select-items"]')!;
+    expect(selectionToggle).not.toBeNull();
+    selectionToggle.click();
     sidebar.querySelector<HTMLInputElement>('input[data-action="toggle-select-all"]')!.click();
     const bulk = '.vfs-node-list__footer [data-action="bulk-delete"]';
     sidebar.querySelector<HTMLButtonElement>(bulk)!.click();

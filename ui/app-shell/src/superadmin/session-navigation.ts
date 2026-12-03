@@ -23,6 +23,7 @@ export class SuperadminSessionList {
         this.empty.className = 'superadmin__empty';
         this.element.append(this.empty, list);
         this.browser = createVFSNavigation({container: list, presentation: nestOSVFSPresentation,
+            navigationHeader: {layout: 'inline'},
             searchPlaceholder: t('superadmin.session.search'), appearance: {showTitle: false, showTimestamp: false},
             sort: {by: 'lastModified', direction: 'desc'}, selection: () => this.canOperate,
             actions: this.actions(), onActivate: node => {void options.open(node.id).catch(options.report);}, onError: options.report});
