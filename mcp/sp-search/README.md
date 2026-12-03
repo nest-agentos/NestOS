@@ -1,8 +1,10 @@
 # SP Search
 
-Sharp Search 运行在 Firecracker 的 `sp-search` 服务中。宿主将 guest 的 8080 端口映射到 `127.0.0.1:18881`。NestOS 的工具箱 MCP 连接地址为 `http://127.0.0.1:18881/mcp`。
+Sharp Search 使用 Firecracker 的按需服务。工具箱 MCP 和定时采集共用 `http://127.0.0.1:18881/mcp`，首次请求由宿主入口启动 `sp-search`。VM 就绪后内部经 `127.0.0.1:18882` 转发到 guest 的 8080。guest 就绪超时设为 25 秒，给现有采集客户端的 35 秒 HTTP 超时留出转发时间。空闲 60 秒后 Firecracker 关闭实例，保留根盘和已安装依赖。
 
-将这里的 `service.toml`、`launch.py` 与上游 `src/server.py`、`src/fetch.py`、`searxng/settings.yml` 复制到管理员维护的服务源目录，用 `firecracker-server service install` 和 `service setup sp-search sp-search` 准备 guest。按上游 Dockerfile 对应的版本准备 SearXNG 和 Deno 辅助程序。将 SearXNG 源码解包到服务目录的 `searxng/`，在 `searxng/.venv` 安装上游 `requirements.txt` 和 Granian，将编译好的 `challenge` 放在 `fetch.py` 同目录。运行时使用 guest 的 Python。需要宿主代理时，在已授权的环境中将 `proxy = "clash"` 加到服务清单。通过 `firecracker-server service up sp-search sp-search --enable` 启动并启用开机恢复。
+将这里的 `service.toml`、`launch.py` 与上游 `src/server.py`、`src/fetch.py`、`searxng/settings.yml` 复制到管理员维护的服务源目录，用 `firecracker-server service install` 和 `service setup sp-search sp-search` 准备持久根盘。按上游 Dockerfile 对应的版本准备 SearXNG 和 Deno 辅助程序。将 SearXNG 源码解包到服务目录的 `searxng/`，在 `searxng/.venv` 安装上游 `requirements.txt` 和 Granian，将编译好的 `challenge` 放在 `fetch.py` 同目录。运行时使用 guest 的 Python。需要宿主代理时，将已授权的 `proxy = "clash"` 放在服务清单顶层。
+
+准备完根盘后执行 `firecracker-server service stop sp-search`，再执行 `firecracker-server service up sp-search sp-search --enable`。开机启动的是宿主 HTTP 入口。迁移已有部署时，在宿主安装支持该模式的 Firecracker 管理程序，将 `[on_demand]`、内部转发端口和启动时间配置合入现有服务清单，然后执行 `./tools/fc-server/vmm.sh update sp-search` 复用原根盘。将 NestOS 中这条 MCP 配置的「自动连接」关闭，避免 NestOS 启动时发现工具而提前唤醒 VM。用户主动测试连接和定时采集仍可唤醒服务。
 
 ## 定时采集
 

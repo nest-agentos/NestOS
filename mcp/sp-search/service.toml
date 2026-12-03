@@ -3,7 +3,11 @@ profile = "services"
 working_directory = "/home/agent"
 command = ["{service_dir}/searxng/.venv/bin/python", "{service_dir}/launch.py"]
 ready_port = 8080
-startup_timeout_secs = 45
+startup_timeout_secs = 25
+
+[on_demand]
+listen_port = 18881
+idle_timeout_secs = 60
 
 [[files]]
 source = "launch.py"
@@ -27,6 +31,6 @@ overwrite = true
 
 [[publish]]
 listen = "127.0.0.1"
-host_port = 18881
+host_port = 18882
 guest_port = 8080
 protocol = "tcp"
