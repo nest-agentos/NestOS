@@ -4,6 +4,7 @@ import {
     humanSpeakers, key, normalizeSettings, putArtifact, readReply, recoverReplyText, roomContext, roomModelUnavailable, roomSynthesisContext, speakingModeOf,
 } from './rules';
 import {DEFAULT_BRANCH_ID, normalizeBranches} from './branches';
+import {roomCreatedAt} from './store';
 import type {RoomBatchEntry, RoomRecord, RoomRun} from './store';
 import type {RoomTurnResult} from './turn-result';
 
@@ -24,7 +25,7 @@ export function view(room: RoomRecord, operationId?: string): RoomView {
     const {activeBranchId, branches} = normalizeBranches(room, reason);
     const progress = reason === 'running' || reason === 'stopping' ? computeProgress(room) : undefined;
     const activeSpeakers = progress ? active?.batch?.active ?? (active ? [active.speaker] : []) : [];
-    return {...result, messages, reason, activeBranchId, branches,
+    return {...result, createdAt: roomCreatedAt(room), messages, reason, activeBranchId, branches,
         ...(progress ? {progress} : {}),
         speaker: activeSpeakers[0] ?? result.speaker,
         ...(activeSpeakers.length ? {activeSpeakers} : {}),

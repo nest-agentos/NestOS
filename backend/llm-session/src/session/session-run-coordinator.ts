@@ -304,6 +304,7 @@ export class SessionRunCoordinator {
             this.active.delete(task.sessionId);
             runtime.currentTaskId = undefined;
             this.activity?.finish(task.sessionId, runtime.status, task.input.instructionId);
+            this.eventBus.emitSession(task.sessionId, {type: 'history:refreshed', payload: {}});
         }
     }
 

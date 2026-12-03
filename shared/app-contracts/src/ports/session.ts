@@ -146,6 +146,8 @@ export interface SessionLifecycleDependencies {
 
 export interface SessionBrowserPort extends VfsContracts.FileSystemSourceOwner {
     transferItems: (mode: "copy" | "move", ids: string[], destination: string) => Promise<void>;
+    /** Resolves titles for restored native-session tabs without opening the conversations. */
+    readRemoteSessionTitles?(paths: readonly string[], options?: VfsContracts.OperationOptions & {operationId?: string}): Promise<RemoteSessionTitle[]>;
     /** Current directory and project navigation prepared beside storage in one read. */
     readDirectory?(path: string, options?: {projectId?: string | null; refresh?: boolean;includeAncestors?:boolean; includePaths?: readonly string[]}): Promise<SessionDirectoryView>;
     readFileDirectory: (path: string, options?: FileDirectoryOptions) => Promise<{
@@ -157,6 +159,8 @@ export interface SessionBrowserPort extends VfsContracts.FileSystemSourceOwner {
     /** Per-view conversation filter; files and favorites retain their normal projection. */
     setSessionFilter?(agentId?: string): Promise<void>;
 }
+
+export interface RemoteSessionTitle {path: string; title: string}
 
 export interface SessionDirectoryView {
     directoryFailures?: Array<{path: string; code: string}>;

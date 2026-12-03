@@ -1,5 +1,6 @@
 import type {RoomReferencePreview, RoomScope, RoomSummary, RoomView} from '@nestos/app-contracts/services';
 import type {IFileSystem} from '@nestos/vfs-core';
+import {DEFAULT_BRANCH_ID} from './branches';
 import {fail} from './rules';
 import type {RoomTurnResult} from './turn-result';
 
@@ -69,6 +70,19 @@ function decode<T>(raw: string | null | undefined): T | undefined {
 
 const branchKey = (roomId: string, branchId: string): string => `branch:${roomId}:${branchId}`;
 
+export function roomCreatedAt(room: RoomRecord): number | undefined {
+    return room.createdAt ?? room.branches?.find(branch => branch.id === DEFAULT_BRANCH_ID)?.createdAt;
+}
+
+function setRoomTimes(after: RoomRecord, before?: RoomRecord): void {
+    after.createdAt = before ? roomCreatedAt(before) : roomCreatedAt(after) ?? Date.now();
+    if (!before) after.updatedAt = after.createdAt;
+    else if (before.settings !== after.settings || before.messages !== after.messages ||
+        before.artifacts !== after.artifacts || before.branches !== after.branches || before.activeBranchId !== after.activeBranchId) {
+        after.updatedAt = Math.max(Date.now(), before.updatedAt ?? 0);
+    }
+}
+
 export class RoomStore {
     constructor(private readonly fs: IFileSystem) {}
     private path(projectId: string): string {
@@ -108,14 +122,14 @@ export class RoomStore {
             };
             const after = await mutate(before, io);
             if (after === before) return after;
-            if (before?.messages !== after.messages || before?.artifacts !== after.artifacts || before?.activeBranchId !== after.activeBranchId) {
-                after.updatedAt = Date.now();
-            }
-            if (before?.settings.title !== after.settings.title || before?.updatedAt !== after.updatedAt) {
+            setRoomTimes(after, before);
+            if (before?.createdAt !== after.createdAt || before?.updatedAt !== after.updatedAt || before?.settings.title !== after.settings.title) {
                 const index = decode<RoomSummary[]>(await tx.getEntry(path, 'index')) ?? [];
                 const next = index.filter(item => item.id !== scope.roomId);
                 if (next.length >= 100) fail('ROOM_COUNT_LIMIT');
-                await tx.setEntry(path, 'index', JSON.stringify([...next, {id: scope.roomId, title: after.settings.title, updatedAt: after.updatedAt}]));
+                await tx.setEntry(path, 'index', JSON.stringify([...next, {
+                    id: scope.roomId, title: after.settings.title, createdAt: after.createdAt, updatedAt: after.updatedAt,
+                }]));
             }
             after.revision = (before?.revision ?? 0) + 1;
             await tx.setEntry(path, scope.roomId, JSON.stringify(after));

@@ -543,6 +543,7 @@ export type MessageProjectionEvent =
  */
 export type SessionStructuralEvent =
     | { type: 'instructions:changed'; payload: import('../contracts/instruction-queue').SessionInstructionQueue }
+    | { type: 'history:refreshed'; payload: Record<string, never> }
     | { type: 'messages:cleared'; payload: Record<string, never> }
     | { type: 'messages:deleted'; payload: { deletedIds: string[] } }
     | { type: 'message:edited';  payload: { messageId: string; newContent: string; newPersistedNodeId?: string } }

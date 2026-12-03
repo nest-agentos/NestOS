@@ -41,6 +41,7 @@ export class SessionRegistry {
 
     // === 当前视图绑定 ===
     private _boundSessionId: string | null = null;
+    private historyVersion = 0;
     /** Projection loaded with the head chain, reused by the editor while the binding stands. */
     private readonly views = new Map<string, SessionLoadState>();
     private bindingVersion = 0;
@@ -76,7 +77,10 @@ export class SessionRegistry {
             }
             this._boundSessionId = sessionId;
             this._activeSessionId = sessionId;
-            this.eventUnsubscribe = this._eventBus.onSession(sessionId, event => this.publishBoundEvent(event));
+            this.eventUnsubscribe = this._eventBus.onSession(sessionId, event => {
+                if (event.type !== 'instructions:changed') this.historyVersion++;
+                this.publishBoundEvent(event);
+            });
             const runtime = this.sessions.get(sessionId);
             if (runtime && runtime.unreadCount > 0) {
                 runtime.unreadCount = 0;
@@ -294,6 +298,25 @@ export class SessionRegistry {
         await this.diffAndApply(sessionId, state);
     }
 
+    async refreshHistory(sessionId: string, branch: string, canApply: () => boolean): Promise<void> {
+        const binding = this.bindingVersion, history = this.historyVersion;
+        const assertBound = () => {
+            if (this.boundSessionId !== sessionId || binding !== this.bindingVersion)
+                throw new ConversationError(ConversationErrorCode.ABORTED, 'Session binding changed during history refresh');
+        };
+        assertBound();
+        if (!canApply()) return;
+        const chain = await this.collectHeadChain(sessionId, false);
+        if (chain.branch !== branch)
+            throw new ConversationError(ConversationErrorCode.ABORTED, 'Session branch changed during history refresh');
+        const replacement = new SessionState(sessionId);
+        await this.loadRounds(replacement, chain.rounds);
+        assertBound();
+        if (this.historyVersion !== history || !canApply()) return;
+        this.states.set(sessionId, replacement);
+        this._eventBus.emitSession(sessionId, {type: 'history:refreshed', payload: {}});
+    }
+
     // ================================================================
     // 内部：会话注册
     // ================================================================
@@ -396,12 +419,12 @@ export class SessionRegistry {
         await this.populateFromRoundLog(state, sessionId);
     }
 
-    private async collectHeadChain(sessionId: string): Promise<SessionHistoryChain> {
+    private async collectHeadChain(sessionId: string, cacheView = true): Promise<SessionHistoryChain> {
         // One snapshot for the projection and the chain when the host can read both together;
         // the editor reuses this projection instead of reading the Session record again.
         if (this._engine.loadView) {
             const view = await this._engine.loadView(sessionId);
-            this.views.set(sessionId, { manifest: view.manifest, settings: view.settings });
+            if (cacheView) this.views.set(sessionId, { manifest: view.manifest, settings: view.settings });
             return view.chain;
         }
         if (this._engine.readHistoryChain) return this._engine.readHistoryChain(sessionId);
@@ -415,6 +438,10 @@ export class SessionRegistry {
         sessionId: string,
     ): Promise<void> {
         const { rounds } = await this.collectHeadChain(sessionId);
+        await this.loadRounds(state, rounds);
+    }
+
+    private async loadRounds(state: SessionState, rounds: SessionHistoryChain['rounds']): Promise<void> {
         for (const t of rounds) {
             if (!t || t._deleted) continue;
             state.loadFromProjection(roundToProjection(await this.restoreRound(t), t.id));

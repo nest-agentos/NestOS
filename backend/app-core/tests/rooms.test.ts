@@ -60,7 +60,9 @@ it('persists a project room, follows explicit handoff, filters model internals a
     const {a, b, scope, close} = await fixture(chat);
     try {
         const created = await a.changeRoom({...scope(), kind: 'save', settings, revision: 0});
-        expect(await b.listRooms('work')).toEqual([{id: created.id, title: 'Planning', updatedAt: created.updatedAt}]);
+        expect(created.createdAt).toBeGreaterThan(0);
+        expect(created.updatedAt).toBe(created.createdAt);
+        expect(await b.listRooms('work')).toEqual([{id: created.id, title: 'Planning', createdAt: created.createdAt, updatedAt: created.updatedAt}]);
         expect(await b.listRooms('other')).toEqual([]);
         const second = await a.changeRoom({...scope(), roomId: randomUUID(), kind: 'save', settings, revision: 0});
         await expect(b.readRoom({...scope(), projectId: 'unknown'})).rejects.toMatchObject({code: 'ENOENT'});
@@ -78,6 +80,7 @@ it('persists a project room, follows explicit handoff, filters model internals a
         ]));
         expect(room.artifacts).toEqual([{name: 'Plan', author: 'alpha', content: 'Latest draft'}]);
         expect(room.usedTokens).toBe(600);
+        expect(room.createdAt).toBe(created.createdAt);
         expect(room.updatedAt).toBeGreaterThan(second.updatedAt!);
         expect((await b.listRooms('work')).map(item => item.id)).toEqual([created.id, second.id]);
         expect(chat.mock.calls[1][1].messages[0].content).toContain('Role for review');

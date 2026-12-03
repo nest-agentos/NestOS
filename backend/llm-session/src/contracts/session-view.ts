@@ -14,6 +14,8 @@ export interface PromptHistoryPort {
 export interface SessionViewPort extends ISession {
     /** Latest observed memory projection; reading never binds or performs I/O. */
     getSnapshot?(): SessionSnapshot;
+    /** Re-read committed history of the current binding without acquiring execution resources. */
+    refreshHistory?(sessionId: string, branch: string): Promise<void>;
     getDirectAgentPolicy?(): import('./direct-agent-policy').ResolvedDirectAgentPolicy;
     getSessions(): SessionGroup[];
     getStatus(): SessionStatus | 'unbound';

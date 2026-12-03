@@ -106,16 +106,21 @@ it.each([
         const project=await runtime.projects.createRemote('Notes',null,connection,'/docs/project','rw');
         if (coldOpen) {
             const resourceId = remoteSessionPath(project.path, 'codex', 'native');
+            const backgroundTab = remoteSessionPath(project.path, 'codex', 'earlier-native');
             const opening = await backend.openWorkbench!({resourceId, documents: []});
             const sources = new WorkbenchSources(opening), prepareLocalChat = vi.spyOn(opening, 'prepareChat');
             const coldEditor = document.createElement('div'), coldSidebar = document.createElement('div');
             document.body.append(coldEditor, coldSidebar);
             const cold = new SessionWorkbench({backend, sidebar: coldSidebar, container: coldEditor,
                 repository: runtime.sessionRepository, files: runtime.sessionFiles, projects: runtime.projects, kernel: runtime.kernel.kernel,
-                createFactory: () => factory, onSelect() {}, initialResource: resourceId, deferNavigation: true, opening, sources});
+                createFactory: () => factory, onSelect() {}, initialResource: resourceId, deferNavigation: true, opening, sources,
+                workbenchState: {load: () => ({version: 1, tabs: [{id: backgroundTab, title: t('harness.remoteSessions'), pinned: false}]}), save() {}}});
             const nativeReads = vi.mocked(peer.read).mock.calls.length;
             try {
                 await cold.start();
+                await vi.waitFor(() => expect(coldEditor.querySelector(`[data-resource="${backgroundTab}"] .workbench-tabs__label`)?.textContent)
+                    .toContain('A much older session'));
+                expect(peer.read).toHaveBeenCalledTimes(nativeReads);
                 await cold.openResource(resourceId);
                 expect(coldEditor.textContent).toContain('Remote native history');
                 expect(prepareLocalChat).not.toHaveBeenCalled();

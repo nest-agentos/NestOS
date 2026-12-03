@@ -1,4 +1,5 @@
 import {afterEach, expect, it, vi} from 'vitest';
+import {RoundLog} from '@nestos/llm-session';
 import {openApplicationView} from '../src/host';
 import {textRuntime} from './helpers/text-runtime';
 const cleanup:Array<()=>Promise<void>>=[];
@@ -20,7 +21,8 @@ it('shows background generation thinking and content in a separately opened Sess
   expect(JSON.stringify(reader.services.sessionManager.getSnapshot())).toContain('Visible thinking');expect(events.length).toBeGreaterThan(0);
   send({},'stop');stream.enqueue(new TextEncoder().encode('data: [DONE]\n\n'));stream.close();
   expect(await pending).toBe('Visible partial draft');
-  await vi.waitFor(()=>expect(reader.services.sessionManager.getSnapshot().isRunning).toBe(false));
+  await vi.waitFor(()=>expect(events).toContainEqual({type: 'history:refreshed', payload: {}}));
+  expect(reader.services.sessionManager.getSnapshot().isRunning).toBe(false);
   await vi.waitFor(()=>expect(JSON.stringify(reader.services.sessionManager.getSnapshot())).toContain('Visible partial draft'));
  }finally{stop();await f.view.backend.cancelTextGeneration(f.input.operationId);await pending.catch(()=>{});}
 },20000);
@@ -35,5 +37,30 @@ it('isolates observed sessions and releases both subscriptions when the reader c
  remote('one',{type:'message:updated'},{...snapshot,isRunning:true,view:{manifest:{currentBranch:'other'}}});expect(listener).not.toHaveBeenCalled();
  remote('one',{type:'message:updated'},{...snapshot,isRunning:true});expect(observed.getSnapshot().isRunning).toBe(true);
  local({type:'session:bound'});expect(observed.getSnapshot().isRunning).toBe(false);
+ const complete={...snapshot,sessions:[{role:'assistant',content:'Completed while attaching'}]};
+ remote('one',{type:'instructions:changed'},complete);expect(observed.getSnapshot()).toBe(snapshot);
+ remote('one',{type:'message:appended'},complete);expect(observed.getSnapshot()).toBe(complete);
  stop();expect(localStop).toHaveBeenCalledOnce();expect(remoteStop).toHaveBeenCalledOnce();
+});
+
+it('refreshes committed history without reopening or rebinding the Session', async () => {
+    const f = await textRuntime(); cleanup.push(f.close);
+    const id = f.input.sessionId;
+    const reader = await openApplicationView(f.runtime); cleanup.push(() => reader.close());
+    const view = await reader.backend.openSessionView(id); cleanup.push(() => view.dispose()); await view.activate('main');
+    const manager = reader.services.sessionManager, events = vi.fn();
+    const unsubscribe = manager.onEvent(events);
+    try {
+        await new RoundLog(f.runtime.sessionRepository, id).append('main', {
+            id: 'committed', sessionId: id, historyParentIds: [], executions: [], status: 'completed', origin: 'user',
+            createdAt: 1, completedAt: 2, input: [{role: 'user', content: 'Question'}],
+            output: [{role: 'assistant', content: 'Committed answer'}],
+        });
+        expect(manager.getSessions()).toHaveLength(0);
+        await expect(manager.refreshHistory!(id, 'other')).rejects.toMatchObject({code: 'ABORTED'});
+        await manager.refreshHistory!(id, 'main');
+        expect(manager.id).toBe(id);
+        expect(JSON.stringify(manager.getSessions())).toContain('Committed answer');
+        expect(events).toHaveBeenCalledWith({type: 'history:refreshed', payload: {}});
+    } finally {unsubscribe();}
 });

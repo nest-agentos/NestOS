@@ -69,6 +69,7 @@ import { conversationResourcePath, projectConversationsPath } from '@nestos/app-
 import { WORKSPACE_PATH, projectRelativePath, reportRemoteFailure } from '@nestos/app-contracts';
 import { createProjectDraftControls } from './project-draft-editor';
 import {remoteDraftCatalog} from './remote-draft-catalog';
+import {restoreRemoteTabTitles} from './remote-tab-titles';
 import type { SessionOpenView, WorkbenchChatControls, ProjectFolder, ProjectNavigationView, SessionDirectoryView, WorkbenchRefreshView } from '@nestos/app-contracts/services';
 import type { ConversationManifest } from '@nestos/llm-session/contracts';
 import { EditorLease } from '../browser/editor-lease';
@@ -346,6 +347,7 @@ export class SessionWorkbench implements WorkspaceController {
     private readonly roomListPending = new Set<string>();
     private readonly roomListDirty = new Set<string>();
     private roomIndexRevision = 0;
+    private remoteTabTitleLoad?: AbortController;
     private readonly roomDirectories = new WeakMap<HTMLElement, string>();
     private readonly initialResource?: string;
     private readonly presentationState?: WorkbenchStatePort;
@@ -707,6 +709,21 @@ export class SessionWorkbench implements WorkspaceController {
         this.remoteStatus.setNavigationVisible(this.resourceNavigationVisible);
         if (this.navigationVisible) await this.setNavigationVisible(true);
         else this.sidebarUI.setVisible?.(false);
+        this.refreshRemoteTabTitles();
+    }
+    private refreshRemoteTabTitles(): void {
+        const browser = this.browser, read = browser?.readRemoteSessionTitles;
+        if (!read || !this.visible || this.closed || this.remoteTabTitleLoad) return;
+        const load = this.remoteTabTitleLoad = new AbortController();
+        void restoreRemoteTabTitles(this.tabs.values(), read.bind(browser), (tab, prior, title) => {
+            if (this.tabs.get(tab.id) === tab && tab.title === prior) this.tabs.title(tab.id, title);
+        }, load.signal, id => this.sidebarUI?.getNode(id)?.metadata.title).catch(error => {
+            if (!load.signal.aborted) this.report(error);
+        }).finally(() => {if (this.remoteTabTitleLoad === load) this.remoteTabTitleLoad = undefined;});
+    }
+    private pauseRemoteTabTitles(): void {
+        this.remoteTabTitleLoad?.abort();
+        this.remoteTabTitleLoad = undefined;
     }
     expandNavigation(): void {
         if (this.sidebar.classList.contains('is-collapsed')) this.sidebarUI?.toggleSidebar();
@@ -1119,6 +1136,7 @@ export class SessionWorkbench implements WorkspaceController {
         if (!visible) this.searchPanel?.cancel();
         this.sidebarUI?.setVisible?.(visible && this.resourceNavigationVisible);
         if (!visible) {
+            this.pauseRemoteTabTitles();
             ++this.openIntent;
             this.cancelViewLoad();
             this.viewRefresh.pause();
@@ -1130,6 +1148,7 @@ export class SessionWorkbench implements WorkspaceController {
         } else {
             await this.opening?.setVisible(true);
             if (!this.visible || this.closed) return;
+            this.refreshRemoteTabTitles();
             if (this.remoteAvailabilityDirty) {this.remoteAvailabilityDirty = false; this.updateRemoteAvailability();}
             void this.syncNavigationVisibility().catch(error => this.report(error));
             const pending = this.pendingTarget;
@@ -2737,7 +2756,7 @@ export class SessionWorkbench implements WorkspaceController {
             openNative: (profile, session) => this.openResource(remoteSessionPath(owner.path, profile, session)),
             changed: room => {
                 this.tabs.title(roomPath(route.projectId, room.id), room.settings.title);
-                this.acceptRoomSummary(route.projectId, {id: room.id, title: room.settings.title, updatedAt: room.updatedAt});
+                this.acceptRoomSummary(route.projectId, {id: room.id, title: room.settings.title, createdAt: room.createdAt, updatedAt: room.updatedAt});
             }});
         this.roomPages.set(tab.id, page);
         this.active = tab.id;
@@ -2750,7 +2769,7 @@ export class SessionWorkbench implements WorkspaceController {
     }
     private acceptRoomSummary(projectId: string, room: RoomSummary): void {
         const current = this.roomLists.get(projectId);
-        if (current?.some(item => item.id === room.id && item.title === room.title && item.updatedAt === room.updatedAt)) return;
+        if (current?.some(item => item.id === room.id && item.title === room.title && item.createdAt === room.createdAt && item.updatedAt === room.updatedAt)) return;
         ++this.roomIndexRevision;
         if (!current) this.roomListDirty.add(projectId);
         this.roomLists.set(projectId, [...(current ?? []).filter(item => item.id !== room.id), room]);
@@ -3218,8 +3237,12 @@ export class SessionWorkbench implements WorkspaceController {
     private recoveringView = false;
     assertRecovery(): void { this.tabs.assertRecovery(); }
     captureRecovery(): unknown { return this.tabs.captureRecovery(); }
-    restoreRecovery(state: unknown): void { this.tabs.restoreRecovery(state); }
-    suspendForRecovery(): void { this.recoveringView = true; this.tabs.suspendForRecovery(); }
+    restoreRecovery(state: unknown): void {
+        this.pauseRemoteTabTitles();
+        this.tabs.restoreRecovery(state);
+        this.refreshRemoteTabTitles();
+    }
+    suspendForRecovery(): void { this.recoveringView = true; this.pauseRemoteTabTitles(); this.tabs.suspendForRecovery(); }
 
     private clearEditorFields(): void {
         this.editor = undefined; this.context = undefined; this.assets = undefined; this.editorLease = undefined;
@@ -3295,6 +3318,7 @@ export class SessionWorkbench implements WorkspaceController {
     }
     async destroy(): Promise<void> {
         ++this.openIntent; this.cancelViewLoad(); this.closed = true; this.localActivity.close(); ++this.fileNavigationRevision;
+        this.pauseRemoteTabTitles();
         this.projectNavigation?.destroy(); this.searchPanel?.destroy(); this.navigationFilters.destroy();
         this.sidebarUI?.cancelPendingSelection?.(); this.dialogs.abort(); this.subscriptions.dispose();
         const steps: Array<() => void | Promise<unknown>> = [

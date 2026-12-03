@@ -22,6 +22,7 @@ import { exportSessionBundle, importSessionBundle, isSessionBundle } from './ses
 import type { ProjectRemoteMount } from '../projects/remote-mounts';
 import type { ProjectService } from '@nestos/app-contracts/services';
 import { SessionLifecycleService } from './session-lifecycle';
+import {readRemoteSessionTitles} from './remote-session-titles';
 
 /**
  * Project-owned state a file listing or file projection needs. Resolved once per call,
@@ -761,6 +762,8 @@ export async function createSessionBrowser(deps: SessionBrowserDependencies): Pr
         await rename(path, segment, options);
     };
     return Object.assign(owner, { transferItems: (mode: 'copy' | 'move', ids: string[], destination: string) => backend.transfer(mode, ids, destination),
+        readRemoteSessionTitles: (paths: readonly string[], options?: OperationOptions & {operationId?: string}) =>
+            readRemoteSessionTitles(deps, paths, options),
         readDirectory: (path: string, options?: {projectId?: string | null; refresh?: boolean;includeAncestors?:boolean}) => {
             if (options?.refresh) backend.refreshNavigation();
             return backend.readQuery(path, options ?? {}, (_backend, fs, context) =>

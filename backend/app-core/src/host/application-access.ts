@@ -1,6 +1,6 @@
 import {workspaceRoot} from '@nestos/app-contracts';
 import {privateConfigurationFiles} from './configuration-access';
-import {protectManagementRepository} from '../superadmin/session-access';
+import {authorizeManagementSessionRead, protectManagementRepository} from '../superadmin/session-access';
 import { FSError, normalizeVirtualPath, type IFileSystem } from '@nestos/vfs-core';
 import type { ApplicationClient, FileSystemsPort } from '@nestos/app-contracts/services';
 
@@ -9,7 +9,8 @@ export function restrictApplicationFiles(client: ApplicationClient, roots: reado
     const resolveRoot = (path: string) => applicationRoot(path, roots, userId);
     const vfs = viewVfs(client.services.vfs, resolveRoot, configurationReadonly);
     const sessionRepository = protectManagementRepository(client.services.sessionRepository, client.backend.superadmin);
-    return { services: { ...client.services, vfs, sessionRepository }, backend: { ...client.backend,
+    const sessionManager = guardHistoryRefresh(client);
+    return { services: { ...client.services, vfs, sessionRepository, sessionManager }, backend: { ...client.backend,
         mailView: async () => {resolveRoot(workspaceRoot('emails')); return client.backend.mailView();},
         navigationView: async options => {
             const root = resolveRoot(options.root);
@@ -41,6 +42,18 @@ export function restrictApplicationFiles(client: ApplicationClient, roots: reado
             } });
         },
     } };
+}
+function guardHistoryRefresh(client: ApplicationClient): ApplicationClient['services']['sessionManager'] {
+    const manager = client.services.sessionManager;
+    if (!manager.refreshHistory) return manager;
+    return new Proxy(manager, {get(target, key) {
+        if (key === 'refreshHistory') return async (id: string, branch: string) => {
+            await authorizeManagementSessionRead(client.services.sessionRepository, client.backend.superadmin, id);
+            await target.refreshHistory!(id, branch);
+        };
+        const value = Reflect.get(target, key, target);
+        return typeof value === 'function' ? value.bind(target) : value;
+    }});
 }
 function viewVfs(vfs: FileSystemsPort, resolveRoot: (path: string) => string, configurationReadonly: boolean): FileSystemsPort {
     const devices = { list: () => vfs.devices.list(), isFrozen: () => true, get: (id: string) => {

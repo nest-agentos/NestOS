@@ -352,7 +352,7 @@ export class SessionManager implements ISession, SessionQuery {
         this.durableProjectionUnsubscribe?.();
         this.durableProjectionUnsubscribe = this.registry.eventBus.onSession(sessionId, event => {
             // Queue observers do not own the running context's durable conversation projection.
-            if (event.type === 'instructions:changed') return;
+            if (event.type === 'instructions:changed' || event.type === 'history:refreshed') return;
             this.queueDurableProjection(sessionId);
         });
     }
@@ -409,6 +409,21 @@ export class SessionManager implements ISession, SessionQuery {
         const isRunning = snapshot.isRunning || this.runs.isActive(snapshot.sessionId);
         return { ...snapshot, isRunning, status: isRunning && !snapshot.isRunning ? 'running' : snapshot.status,
             instructionQueue: this.instructions.snapshot(snapshot.sessionId) };
+    }
+    async refreshHistory(sessionId: string, branch: string): Promise<void> {
+        const started = Date.now(), operationId = ulid(), operation = 'session.history.refresh';
+        try {
+            await this.registry.refreshHistory(sessionId, branch,
+                () => !this.registry.isGenerating() && !this.runs.isActive(sessionId));
+            this.host.logger.info('Session history refreshed', {operation, operationId, stage: 'read',
+                result: 'success', durationMs: Date.now() - started});
+        } catch (error) {
+            const code = (error as {code?: unknown})?.code;
+            this.host.logger.warn('Session history refresh failed', {operation, operationId, stage: 'read',
+                result: 'failure', durationMs: Date.now() - started,
+                code: typeof code === 'string' && /^[A-Z][A-Z0-9_]{0,79}$/.test(code) ? code : 'SESSION_HISTORY_REFRESH_FAILED'});
+            throw error;
+        }
     }
     /** Refresh an already open child after a host-owned invocation commits its result. */
     async refreshCommittedHistory(sessionId: string): Promise<void> {

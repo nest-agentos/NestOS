@@ -18,7 +18,8 @@ export function observeConversation<T extends ConversationClient['sessionManager
             const local = manager.onEvent(event => {if (event.type !== 'instructions:changed') mirrored = undefined; listener(event);});
             const remote = observation.subscribe((id, event, snapshot) => {
                 const current = manager.getSnapshot();
-                if (id !== current.sessionId || !matches(current, snapshot) || !snapshot.isRunning && !mirrored) return;
+                if (id !== current.sessionId || !matches(current, snapshot)) return;
+                if (event.type === 'instructions:changed' && !snapshot.isRunning && !mirrored) return;
                 mirrored = snapshot; listener(event);
             });
             return () => {local(); remote(); mirrored = undefined;};

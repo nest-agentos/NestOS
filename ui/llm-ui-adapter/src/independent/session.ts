@@ -89,6 +89,7 @@ class SessionChatBinding {
     private readonly checking = new Map<string, Promise<boolean>>();
     private readonly admissionChecks = new Map<string, Promise<boolean>>();
     private readonly requestingReceipt = new Set<string>();
+    private historyRefresh?: Promise<void>;
     private closed = false;
     private active = true;
     private presentation?: SessionCallPresentation;
@@ -104,7 +105,8 @@ class SessionChatBinding {
         this.operations = this.createLedger(options.operations);
         this.historyLimit = options.historyPageSize ?? Infinity;
         if (options.targetSelection) this.targets = new SessionCallTargets(options.commands, () => {options.onTargetsChanged?.(this.targets!.getSnapshot()); this.publish();}, options.autoSelectFirstTarget !== false, options.filterAgents, options.initialTargets);
-        this.source = new ChatProjection(this.sessionId, options.onError, this.targets ? () => this.refreshTargets() : undefined);
+        this.source = new ChatProjection(this.sessionId, options.onError,
+            this.branch && options.session.refreshHistory ? () => this.refreshHistory() : undefined);
         this.actions = {...options.history, send: (input, context) => this.send(input, context), reconcile: id => this.reconcile(id) };
         if (options.historyPageSize) {
             this.actions.loadEarlier = async ({signal}) => {
@@ -126,7 +128,10 @@ class SessionChatBinding {
         if (options.composerCommands) this.actions.command = (input, context) => this.command(input, context);
         this.releases = [options.session.onEvent(event => {
             if (this.current() && event?.type === 'instructions:changed') this.observeQueue(event.payload);
-            this.publish(); void this.execution?.refresh();
+            this.publish();
+            if (event?.type === 'stream:content' || event?.type === 'stream:thinking'
+                || event?.type === 'message:updated' && typeof event.payload.delta === 'string') return;
+            void this.execution?.refresh();
         }), options.operations.subscribe(() => {this.publish(); this.scheduleIndependentAdmission();})];
         if (options.composerCommands?.subscribe) this.releases.push(options.composerCommands.subscribe(() => this.publish()));
         if (options.subscribeInput) this.releases.push(options.subscribeInput(() => this.publish()));
@@ -428,6 +433,12 @@ class SessionChatBinding {
     async refreshTargets(force = true, refreshCalls = force): Promise<void> {
         if (force) await this.targets?.refreshCurrent(); else await this.targets?.refresh();
         if (refreshCalls) await this.presentation?.refresh();
+    }
+    private refreshHistory(): Promise<void> {
+        if (!this.active || !this.current() || !this.branch) return Promise.resolve();
+        return this.historyRefresh ??= this.options.session.refreshHistory!(this.sessionId, this.branch)
+            .then(() => {if (this.active && this.current()) this.publish();})
+            .finally(() => {this.historyRefresh = undefined;});
     }
     get outputsRenderer() {return this.options.openOutputs ? outputRenderer(async taskId => {if (this.current() && this.active) await this.options.openOutputs!(taskId);}) : undefined;}
     get instructionQueue() {

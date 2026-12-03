@@ -5,7 +5,7 @@ import {folderBrowserPath, projectConversationsPath, remoteSessionPath, roomPath
 import {RoomChat, RoomPage as RoomViewPage, newSettings, settingsForm} from '@nestos/llm-ui/rooms';
 import {roomPresentation} from '../src/rooms/presentation';
 import {RoomPage} from '../src/rooms/page';
-import {roomItems} from '../src/rooms/sidebar';
+import {roomDirectoryEntries, roomItems} from '../src/rooms/sidebar';
 import {fileFirst} from '../src/projects/navigation-policy';
 import {projectDirectoryActions} from '../src/projects/directory-actions';
 
@@ -62,9 +62,15 @@ it('renders compact duration and token metadata for AI room messages', async () 
 });
 
 it('keeps Rooms at project level and sorts them alongside session resources', () => {
-    const [entry, row] = roomItems('planning', null, [{id: room.id, title: room.settings.title, updatedAt: 2000}]);
+    const summary = {id: room.id, title: room.settings.title, createdAt: 1000, updatedAt: 2000};
+    const [entry, row] = roomItems('planning', null, [summary]);
     expect(row.id).toBe(roomPath('planning', room.id));
     expect(row.parentId).toBe(entry.parentId);
+    expect(entry.presentation?.subtitleDetails).toEqual([]);
+    expect(row.presentation?.subtitleDetails?.map(({dateTime}) => dateTime)).toEqual([1000, 2000].map(value => new Date(value).toISOString()));
+    expect(roomDirectoryEntries('planning', [summary])[0]).toMatchObject({created: 1000, modified: 2000});
+    const [, legacy] = roomItems('planning', null, [{...summary, createdAt: undefined}]);
+    expect(legacy.presentation?.subtitleDetails?.map(({dateTime}) => dateTime)).toEqual([new Date(2000).toISOString()]);
     const local = {...row, id: '/test-session', metadata: {...row.metadata, lastModified: new Date(1000).toISOString()}};
     const remote = {...row, id: remoteSessionPath('/planning', 'codex', 'remote-test'),
         metadata: {...row.metadata, lastModified: new Date(3000).toISOString()}};
