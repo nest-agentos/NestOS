@@ -298,7 +298,7 @@ describe('SuperadminService core workflows & security boundaries', () => {
         const changes = vi.fn();
         const unsubscribe = f.service.onChange(changes);
         const policy = await f.service.conversationContext(draft.sessionId);
-        expect(policy?.hostInstructions).toContain('Read session history');
+        expect(policy?.hostInstructions).toContain('read that session once');
         expect(policy?.managedToolIds).toContain('superadmin_list_resources');
         expect(policy?.managedToolIds).not.toContain('superadmin_propose_action');
 
