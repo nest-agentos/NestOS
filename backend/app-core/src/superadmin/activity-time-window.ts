@@ -15,6 +15,6 @@ export function activityWindow({days = 7, endUtc}: ActivityWindowQuery, now: num
     return {start: end - days * DAY_MS, end};
 }
 
-export function within(window: ActivityWindow, at?: number): boolean {
-    return at !== undefined && at >= window.start && at < window.end;
+export function within(interval: ActivityWindow, at?: number): boolean {
+    return at !== undefined && at >= interval.start && at < interval.end;
 }

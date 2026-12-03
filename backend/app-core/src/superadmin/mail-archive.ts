@@ -12,11 +12,11 @@ function mailWindow(request: MailArchiveRequest, now: number) {
 
 export async function queryMailArchive(vfs: FileSystemsPort, request: MailArchiveRequest, signal: AbortSignal, now = Date.now()) {
     signal.throwIfAborted();
-    const window = mailWindow(request, now);
+    const interval = mailWindow(request, now);
     const archive = await mailView(vfs);
     try {
         signal.throwIfAborted();
-        const page = await archive.queryMail({sourceId: request.sourceId, search: request.search, page: request.page, ...window});
+        const page = await archive.queryMail({sourceId: request.sourceId, search: request.search, page: request.page, ...interval});
         signal.throwIfAborted();
         if (request.sourceId && !page.sources.some(source => source.id === request.sourceId)) {
             return {scope: 'emails', status: 'source_not_found', code: 'MAIL_SOURCE_NOT_FOUND', complete: false, sources: mailSources(page.sources)};
@@ -24,7 +24,7 @@ export async function queryMailArchive(vfs: FileSystemsPort, request: MailArchiv
         const {threads, total, messageCount, warnings} = page;
         return {scope: 'emails', status: 'ok', complete: !warnings.length, warnings, totalThreads: total, matchingMessages: messageCount,
             page: page.page, nextPage: page.page * page.pageSize < total ? page.page + 1 : undefined,
-            timeWindow: window && {fromUtc: new Date(window.fromDate).toISOString(), toUtc: new Date(window.toDate).toISOString()},
+            timeWindow: interval && {fromUtc: new Date(interval.fromDate).toISOString(), toUtc: new Date(interval.toDate).toISOString()},
             sources: mailSources(page.sources), items: threads.map(thread => ({subject: thread.subject.slice(0, 240), from: thread.from.slice(0, 200),
                 date: thread.date ? new Date(thread.date).toISOString() : undefined, unread: thread.unread, sourceId: thread.sourceId,
                 url: '#/emails/' + encodeURIComponent(thread.id)}))};
