@@ -10,17 +10,20 @@ export async function readStartup(backend:ApplicationBackend,services:Pick<Appli
     const operationId=randomUUID();
     const documentsRead=request.documents?readSection(operationId,'documents',()=>backend.readUiDocuments(request.documents!)):undefined;
     const superadminRead=request.superadmin?readSection(operationId,'superadmin',()=>backend.superadmin?.overview(request.superadmin!) ?? unavailable()):undefined;
+    const superadminNavigationRead = request.superadminNavigation ? readSection(operationId, 'superadmin.navigation', async () =>
+        (await (backend.superadmin?.capabilities() ?? unavailable())).canView) : undefined;
     const {eventBaseline,unreadNotifications}=await readStartupEvents(backend,request,operationId);
-    const [documents,decision,task,inbox,superadmin]=await Promise.all([
+    const [documents,decision,task,inbox,superadmin,superadminNavigation]=await Promise.all([
         documentsRead,
         request.decision?readSection(operationId,'decision',()=>services.kanban?.decisionSnapshot?services.kanban.decisionSnapshot(request.decision!.boardId,request.decision!.query):unavailable()):undefined,
         request.task?readSection(operationId,'task',()=>services.kanban?.taskSnapshot?services.kanban.taskSnapshot(request.task!.boardId,request.task!.itemId,
             request.task!.includeSidebar===undefined?undefined:{includeSidebar:request.task!.includeSidebar}):unavailable()):undefined,
         request.inbox||request.inboxThreadId?readInbox(operationId, request, mail):undefined,
         superadminRead,
+        superadminNavigationRead,
     ]);
     return {request,eventBaseline,documents,decision,...(task?{task}:{}),...inbox,
-        ...(unreadNotifications?{unreadNotifications}:{}),...(superadmin?{superadmin}:{})};
+        ...(unreadNotifications?{unreadNotifications}:{}),...(superadmin?{superadmin}:{}),...(superadminNavigation?{superadminNavigation}:{})};
 }
 
 async function readInbox(operationId: string, request: StartupReadRequest, open?: () => Promise<MailReads>) {
@@ -45,7 +48,8 @@ async function readStartupEvents(backend:ApplicationBackend,request:StartupReadR
     return {eventBaseline,unreadNotifications};
 }
 function validateRequest(request:StartupReadRequest):void {
-    if(!request||typeof request!=='object'||Array.isArray(request)||Object.keys(request).some(key=>!['documents','eventBaseline','decision','task','inbox','inboxPreview','inboxThreadId','superadmin'].includes(key)))throw new FSError('EINVAL','Invalid startup read');
+    if(!request||typeof request!=='object'||Array.isArray(request)||Object.keys(request).some(key=>!['documents','eventBaseline','decision','task','inbox','inboxPreview','inboxThreadId','superadmin','superadminNavigation'].includes(key)))throw new FSError('EINVAL','Invalid startup read');
+    if(request.superadminNavigation!==undefined&&request.superadminNavigation!==true)throw new FSError('EINVAL','Invalid superadmin navigation selector');
     if(request.eventBaseline!==undefined&&typeof request.eventBaseline!=='boolean')throw new FSError('EINVAL','Invalid event baseline request');
     if(request.inbox!==undefined&&request.inbox!==true)throw new FSError('EINVAL','Invalid inbox request');
     if(request.inboxPreview!==undefined&&(request.inboxPreview!==true||request.inbox!==true))throw new FSError('EINVAL','Invalid inbox preview');

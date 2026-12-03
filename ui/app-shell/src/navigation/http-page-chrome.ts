@@ -11,6 +11,7 @@ import {installMobileNavigation} from './mobile-navigation';
 import {installMobileShellState} from './mobile-shell-state';
 import {installMobileViewport} from './mobile-viewport';
 import {installAssistantMenu} from './assistant-menu';
+import {setSuperadminNavigationVisible} from '../superadmin/navigation';
 
 export interface HttpPageOptions {
     startup: StartupReadResult;
@@ -25,6 +26,7 @@ export async function prepareHttpPage(options: HttpPageOptions) {
     const documents = new VfsJsonStore(options.documents), initial = options.startup.documents?.value;
     if (initial) documents.seed(initial);
     await Promise.all([applyInterfaceLanguage(initial?.[UI_LOCALE_DOCUMENT]), themeService.init(documents)]);
+    setSuperadminNavigationVisible(document, options.startup.superadminNavigation?.value === true);
     installMobileNavigation();
     for (const [target, icon] of Object.entries({kanban: ACTION_ICONS.kanbanView, calendar: ACTION_ICONS.calendarView, superadmin: ACTION_ICONS.superadminView}))
         document.querySelectorAll<HTMLElement>(`[data-${target}-icon]`).forEach(node => {node.innerHTML = icon;});

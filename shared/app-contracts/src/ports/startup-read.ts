@@ -9,6 +9,7 @@ export interface StartupReadRequest {
     inbox?: true;
     inboxPreview?: true;
     inboxThreadId?: string;
+    superadminNavigation?: true;
     superadmin?: SuperadminOverviewRequest;
 }
 export type StartupReadSection<T>={value:T;code?:never}|{value?:never;code:string};
@@ -22,5 +23,6 @@ export interface StartupReadResult {
     decision?:StartupReadSection<KanbanDecisionSnapshot>;
     inbox?:StartupReadSection<import('@nestos/mail/contracts').MailPage>;
     inboxThread?:StartupReadSection<import('@nestos/mail/contracts').MailThreadPage>;
+    superadminNavigation?: StartupReadSection<boolean>;
     superadmin?:StartupReadSection<SuperadminOverview>;
 }

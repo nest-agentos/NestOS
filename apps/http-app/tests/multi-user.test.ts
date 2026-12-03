@@ -905,14 +905,22 @@ it('isolates superadmin approvals and audit projections with two certificates an
 
 it('loads a scoped superadmin startup snapshot and catches changes made before observing it', async () => {
     const scope = {superadmin: {tab: 'sessions' as const}};
-    const readPage = async (fetcher: typeof fetch, actorId: string) => {
+    const readPage = async (fetcher: typeof fetch, actorId: string, page = 'superadmin', request: Parameters<typeof readPageStartup>[2] = scope) => {
         const bus = createNestosAppBusClient({baseUrl: origin(), fetcher: async (input, init) => {
             const response = await fetcher(input, init);
             expect(response.headers.get('X-NestOS-Authenticated-User')).toBe(actorId);
             return response;
         }});
-        return readPageStartup(bus, 'superadmin', scope, new AbortController().signal).finally(() => bus.close());
+        return readPageStartup(bus, page, request, new AbortController().signal).finally(() => bus.close());
     };
+    for (const page of ['start', 'emails']) {
+        const navigation = {superadminNavigation: true as const};
+        const [allowed, hidden] = await Promise.all([readPage(admin.fetcher, 'admin', page, navigation), readPage(alice.fetcher, 'alice', page, navigation)]);
+        expect(allowed.superadminNavigation).toEqual({value: true});
+        expect(hidden.superadminNavigation).toEqual({value: false});
+        expect(allowed.superadmin).toBeUndefined();
+        expect(hidden.superadmin).toBeUndefined();
+    }
     const denied = await readPage(alice.fetcher, 'alice');
     expect(denied.superadmin).toEqual({code: 'EACCES'});
     const snapshot = (await readPage(admin.fetcher, 'admin')).superadmin?.value;

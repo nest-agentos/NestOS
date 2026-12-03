@@ -2,6 +2,10 @@ import type {SuperadminChangeEvent, SuperadminOverview, SuperadminPort} from '@n
 
 type ChangeListener = Parameters<SuperadminPort['onChange']>[0];
 
+export function setSuperadminNavigationVisible(document: Document, visible: boolean): void {
+    document.querySelectorAll<HTMLElement>('[data-superadmin-nav]').forEach(node => {node.hidden = !visible;});
+}
+
 export class SuperadminNavigation {
     private workspace?: ChangeListener;
     private unsubscribe?: () => void;
@@ -22,7 +26,7 @@ export class SuperadminNavigation {
         if (this.closed) return;
         this.revision++;
         this.canView = value;
-        this.document.querySelectorAll<HTMLElement>('[data-superadmin-nav]').forEach(node => {node.hidden = !value;});
+        setSuperadminNavigationVisible(this.document, value);
     }
 
     start(): void {

@@ -22,3 +22,15 @@ it('preserves a denied section without hiding independent results or leaking pri
   expect(JSON.stringify(warn.mock.calls)).not.toContain('PRIVATE_BODY');expect(warn).toHaveBeenCalledWith('[ApplicationRead]',expect.objectContaining({operationId:expect.any(String),stage:'decision',result:'failure',code:'FORBIDDEN',durationMs:expect.any(Number)}));
  }finally{warn.mockRestore();}
 });
+
+it('returns the requested navigation permission without opening the management workspace', async () => {
+ const f = fixture();
+ const capabilities = vi.fn(async () => ({canView: false})), overview = vi.fn();
+ const backend = {...f.backend as object, superadmin: {capabilities, overview}} as Parameters<typeof readStartup>[0];
+ expect(await readStartup(backend, f.services, {documents: ['theme']})).not.toHaveProperty('superadminNavigation');
+ expect(capabilities).not.toHaveBeenCalled();
+ const result = await readStartup(backend, f.services, {documents: ['theme'], superadminNavigation: true});
+ expect(result).toMatchObject({documents: {value: {theme: 'dark'}}, superadminNavigation: {value: false}});
+ expect(capabilities).toHaveBeenCalledOnce();
+ expect(overview).not.toHaveBeenCalled();
+});

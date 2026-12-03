@@ -7,6 +7,7 @@ import {toolboxSettingsRoute} from '../toolbox/routes';
 
 export function initialReadRequest(route:{slug:string;resource?:string}):StartupReadRequest {
     const request:StartupReadRequest={documents:APPLICATION_UI_DOCUMENTS,eventBaseline:true};
+    if (route.slug === 'start' || route.slug === 'emails') request.superadminNavigation = true;
     if (route.slug === 'start') request.documents = ['theme', UI_LOCALE_DOCUMENT];
     if (route.slug === 'superadmin') request.superadmin = superadminOverviewRequest(route.resource);
     if (route.slug === 'emails') {
