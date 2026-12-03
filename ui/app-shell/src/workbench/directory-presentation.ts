@@ -33,7 +33,10 @@ async function traceDirectory<T>(operation: string, work: () => Promise<T>): Pro
         logger.debug(operation, {operationId, stage: 'complete', result: 'success', durationMs: Date.now() - started});
         return value;
     } catch (error) {
-        logger.warn(operation, {operationId, stage: 'complete', result: 'failure', durationMs: Date.now() - started, code: directoryErrorCode(error)});
+        const operationResult = {operationId, stage: 'complete', durationMs: Date.now() - started};
+        if (error instanceof Error && error.name === 'AbortError')
+            logger.debug(operation, {...operationResult, result: 'cancelled', code: 'DIRECTORY_OPERATION_ABORTED'});
+        else logger.warn(operation, {...operationResult, result: 'failure', code: directoryErrorCode(error)});
         throw error;
     }
 }

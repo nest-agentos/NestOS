@@ -194,6 +194,7 @@ it.each([
             expect(sidebarToggle.getAttribute('aria-expanded')).toBe('false');
             sidebarToggle.click();
             await vi.waitFor(() => expect(sidebarParent().querySelector(`[data-item-id="${preview(spawnedPath)}"] .vfs-node-item__title`)?.textContent).toBe('Euler'));
+            await workbench.setNavigationVisible(false);
             const conversationsPath = projectConversationsPath(project.path);
             await workbench.openResource(conversationsPath, {preserveProject: true});
             const table = main.querySelector('.workbench-tabs__panel:not([hidden]) .workbench-directory__table')!;
@@ -210,6 +211,14 @@ it.each([
             tableToggle().click();
             expect(parentRow().nextElementSibling).toBe(childRow());
             expect(peer.list).toHaveBeenCalledTimes(listCalls);
+            childRow()?.querySelector<HTMLInputElement>('input[type="checkbox"]')?.click();
+            const archive = table.closest('.workbench-directory')!.querySelector<HTMLButtonElement>('[data-action="bulk-archive"]')!;
+            expect(archive.disabled).toBe(false);
+            expect(peer.list).toHaveBeenCalledTimes(listCalls);
+            archive.click();
+            await vi.waitFor(() => expect(document.querySelector('dialog')?.textContent).toContain(t('harness.bulkArchivePrompt', {count: '1'})));
+            document.querySelector<HTMLButtonElement>('dialog button[type=button]')!.click();
+            await vi.waitFor(() => expect(document.querySelector('dialog')).toBeNull());
             childRow()?.querySelector<HTMLButtonElement>('.workbench-directory__name')?.click();
             await vi.waitFor(() => expect(workbench.getActiveResourceId()).toBe(spawnedPath));
             return;

@@ -13,7 +13,7 @@ import {conversationLifetime} from './conversation-lifetime';
 import {beginNavigationTiming} from '../navigation/navigation-timing';
 import {parseProjectAction, type ProjectActionRoute} from './project-action-route';
 import type {ChatEditorFactory as EditorFactory, ChatEditorOptions as EditorOptions} from '@nestos/llm-ui-adapter/contracts';
-import {confirmRemoteArchive, confirmRemoteRemoval, remoteRemovalItems, remoteRemovalTarget} from './remote-session-removal';
+import {canArchiveRemoteSessions, canRemoveRemoteSessions, confirmRemoteArchive, confirmRemoteRemoval, remoteRemovalItems, remoteSessionActionCapabilities} from './remote-session-removal';
 import { PROJECT_ACTION_ICONS } from '@nestos/common';
 import {projectFileSource, type ConversationOpenTrace, type WorkspaceOpenOptions} from '@nestos/app-contracts';
 import {showProjectSettings} from './project-settings';
@@ -54,11 +54,12 @@ import { ProjectSyncMenu } from './sync/menu';
 import { createNestOSVFSUI as createVFSUI } from '../browser/vfs-presentation';
 import { WorkbenchTabs, type WorkbenchTab } from '../workbench/tabs';
 import { WorkbenchSidebar } from '../workbench/sidebar';
-import { createDirectoryList, refreshDirectoryList, watchDirectorySelection, type DirectoryEntry } from '../workbench/directory-list';
+import { createDirectoryView, refreshDirectoryList, type DirectoryEntry } from '../workbench/directory-list';
 import { createDirectoryBreadcrumbs } from '../workbench/directory-breadcrumbs';
 import { directoryBulkActions } from '../workbench/vfs-actions';
 import { ENTITY_ICONS, FILE_BROWSER_ICONS, FILE_ICONS, harnessPresentation } from '@nestos/common';
-import { watchDirectoryList } from '../workbench/directory-watch';
+import type {BrowserAction} from '@nestos/vfs-ui';
+import { directoryObservation } from '../workbench/directory-watch';
 import type { WorkbenchStatePort } from '../workbench/state';
 import { directoryFavoriteAction, projectFavoriteAction } from './project-favorites';
 import { FavoritesDrawer } from './FavoritesDrawer';
@@ -580,8 +581,8 @@ export class SessionWorkbench implements WorkspaceController {
                     if (items.some(item => !item.id.startsWith('/'))) return [];
                     const remote = remoteRemovalItems(items);
                     if (remote) {
-                        const canArchive = remote.every(item => !item.target.archived && !!item.capability?.archive && !item.capability.archiveDisabled);
-                        const canDelete = remote.every(item => !!item.capability?.delete) || canArchive;
+                        const canArchive = canArchiveRemoteSessions(remote);
+                        const canDelete = canRemoveRemoteSessions(remote);
                         return [
                             ...defaults.filter(entry => !('id' in entry) || !['bulk-delete', 'bulk-move', 'bulk-copy', 'bulk-edit-tags'].includes(entry.id)),
                             ...(canDelete ? [{id: 'bulk-delete', label: t('harness.delete'), onClick: () => this.removeRemoteSessions(remote)}] : []),
@@ -1743,13 +1744,14 @@ export class SessionWorkbench implements WorkspaceController {
         mount.replaceChildren(panel);
         return () => URL.revokeObjectURL(url);
     }
-    private async readDirectoryData(path: string, source?: {fs?: IFileSystem; node?: FSNode; signal?: AbortSignal}, refresh = false) {
-        const target = resolveBrowserTarget(path), tab = this.tabs.current;
+    private async readDirectoryData(path: string, source?: {fs?: IFileSystem; node?: FSNode; signal?: AbortSignal},
+        refresh = false, tab = this.tabs.current) {
+        const target = resolveBrowserTarget(path);
         const revision = this.navigationFiles?.revision;
         const roomRevision = this.roomIndexRevision;
         if (this.projects && this.browser?.readDirectory && !['project-files', 'files'].includes(target.kind)) {
             const data = await this.browser.readDirectory(path, {refresh});
-            if (!this.closed && this.tabs.current === tab && tab) {
+            if (!source?.signal?.aborted && !this.closed && this.tabs.current === tab && tab) {
                 this.directoryNavigation.set(tab.panel, {view: data, revision: this.navigationFiles!.revision});
                 if (revision === this.navigationFiles?.revision && roomRevision === this.roomIndexRevision) this.acceptRoomSummaries(data);
                 else if (data.rooms) this.scheduleRefresh('room-index');
@@ -1828,51 +1830,55 @@ export class SessionWorkbench implements WorkspaceController {
         const openDirectory = (id: string) => { void this.openResource(id, {directory: true, fromSidebar: true}).catch(error => this.report(error)); };
         const monitorAction = this.directoryMonitorAction();
         const conversationList = target.kind === 'project-conversations' || !!project && path === folderBrowserPath(project.path);
-        const list = createDirectoryList({ title: heading.textContent || t('project.workspace'), path,
+        const owner = this.tabs.current!;
+        const files = target.kind === 'project-files' || target.kind === 'files';
+        const roomError = document.createElement('p');
+        roomError.className = 'session-detail__error'; roomError.setAttribute('role', 'alert');
+        this.showRoomListError(roomError, rooms);
+        const view = createDirectoryView({ title: heading.textContent || t('project.workspace'), path,
             breadcrumbs, openDirectory,
             entries: this.directoryRows(nodes, project, rooms),
             compactActivity: conversationList ? {icon: ACTION_ICONS.clock} : undefined,
             initialSort: conversationList || target.kind === 'folder' && nodes.some(node => node.metadata.harnessKind)
                 || target.kind === 'remote' && target.profileId ? {key: 'modified', ascending: false} : undefined,
-            open: id => { void this.openResource(id, {directory: nodes.find(node => node.path === id)?.type === 'directory', fromSidebar: true}).catch(error => this.report(error)); },
+            open: id => { void this.openResource(id, {fromSidebar: true}).catch(error => this.report(error)); },
+            activateEntry: entry => { void this.openResource(entry.id, {directory: entry.type === 'directory', fromSidebar: true}).catch(error => this.report(error)); },
             parent: path === '/' ? undefined : () => openDirectory(parent),
-            refresh: () => this.directoryEntries(path, favorites?.update, data => this.showRoomListError(roomError, data)),
+            refresh: (id, signal) => this.directoryEntries(owner, id, signal, favorites?.update, data => this.showRoomListError(roomError, data)),
             menu: event => { void this.showDirectoryMenu(event, target.kind === 'project-conversations' ? folderBrowserPath(target.folder) : path).catch(error => this.report(error)); },
             contextMenu: (event, id) => { void this.showDirectoryMenu(event, id).catch(error => this.report(error)); },
-            select: ids => this.selectDirectoryItems(ids),
-            selectedIds: () => this.sidebarUI?.getSnapshot().selectedIds ?? [],
-            bulkActions: this.sidebarUI && (target.kind === 'project-files' || target.kind === 'files')
-                ? directoryBulkActions(this.sidebarUI, ids => this.selectDirectoryItems(ids)) : [...this.remoteDirectoryBulkActions(), ...(monitorAction ? [monitorAction] : [])],
-            favorite: favorites, search,
-            actions });
+            selection: this.sidebarUI?.selectionPort(ids => this.selectDirectoryItems(ids)),
+            observation: this.navigationFiles?.on && !files
+                ? directoryObservation(this.navigationFiles, () => this.visible && !this.closed && this.tabs.current === owner, error => this.report(error)) : undefined,
+            bulkActions: this.sidebarUI && files ? directoryBulkActions(this.sidebarUI, ids => this.selectDirectoryItems(ids)) : monitorAction ? [monitorAction] : undefined,
+            selectionActions: files ? undefined : this.remoteDirectoryActions(),
+            favorite: favorites, search, actions });
+        const list = view.element;
         list.dataset.compactPath = 'true';
-        this.tabs.setNavigationLabel(this.tabs.current!.id, createDirectoryBreadcrumbs(breadcrumbs, openDirectory));
-        const roomError = document.createElement('p');
-        roomError.className = 'session-detail__error'; roomError.setAttribute('role', 'alert');
-        this.showRoomListError(roomError, rooms);
-        heading.remove(); panel.append(roomError, list); this.tabs.title(this.tabs.current!.id, list.querySelector('h2')!.textContent!);
-        if (this.sidebarUI) this.tabs.current!.subscriptions.push(watchDirectorySelection(panel, this.sidebarUI));
-        this.tabs.setIcon(this.tabs.current!.id, this.sidebarUI?.getNode(path)?.icon ?? FILE_ICONS.folder);
+        owner.subscriptions.push(view.destroy);
+        this.tabs.setNavigationLabel(owner.id, createDirectoryBreadcrumbs(breadcrumbs, openDirectory));
+        heading.remove(); panel.append(roomError, list); this.tabs.title(owner.id, list.querySelector('h2')!.textContent!);
+        this.tabs.setIcon(owner.id, this.sidebarUI?.getNode(path)?.icon ?? FILE_ICONS.folder);
         if (!this.closed) this.tabs.content.replaceChildren(panel);
-        const owner = this.tabs.current;
-        if (project && rooms) this.roomDirectories.set(owner!.panel, project.project.id);
-        else this.roomDirectories.delete(owner!.panel);
-        if (this.navigationFiles?.on && target.kind !== 'files' && target.kind !== 'project-files')
-            owner!.subscriptions.push(watchDirectoryList(this.navigationFiles, panel, error => this.report(error), () => this.visible && !this.closed && this.tabs.current === owner));
+        if (project && rooms) this.roomDirectories.set(owner.panel, project.project.id);
+        else this.roomDirectories.delete(owner.panel);
     }
     private readonly backgroundDirectoryRefreshes = new Map<string, {generation: number; operationId: string}>();
-    private async directoryEntries(path: string, update?: (nodes: FSNode[]) => void, roomError?: (data: SessionDirectoryView['rooms']) => void) {
-        const {nodes, node, project, rooms} = await this.readDirectoryData(path, undefined, true);
+    private async directoryEntries(owner: WorkbenchTab<RetainedEditor>, path: string, signal: AbortSignal,
+        update?: (nodes: FSNode[]) => void, roomError?: (data: SessionDirectoryView['rooms']) => void) {
+        const {nodes, node, project, rooms} = await this.readDirectoryData(path, {signal}, true, owner);
+        signal.throwIfAborted();
         update?.(nodes);
         roomError?.(rooms);
         const target = resolveBrowserTarget(path), files = target.kind === 'project-files' || target.kind === 'files';
+        const current = () => this.tabs.current === owner && this.active === path && this.resourceNavigationVisible && !signal.aborted;
         if (files && node && this.navigationFiles) {
             this.directorySeeds?.seed([{path, node, nodes, revision: this.navigationFiles.revision}]);
-            if (this.active === path && this.resourceNavigationVisible && this.navigationReady && !this.backgroundDirectoryRefreshes.has(path))
+            if (current() && this.navigationReady && !this.backgroundDirectoryRefreshes.has(path))
                 await this.sidebarUI?.refresh();
-        } else if (this.active === path && this.resourceNavigationVisible) {
+        } else if (current()) {
             await this.sidebarUI?.refresh();
-            if (this.active === path) await this.projectNavigation?.refresh();
+            if (current()) await this.projectNavigation?.refresh();
         }
         return this.directoryRows(nodes, project, rooms);
     }
@@ -1906,6 +1912,7 @@ export class SessionWorkbench implements WorkspaceController {
             icon: this.sidebarUI!.getResourceIcon(node), created: node.createdAt > 0 ? node.createdAt : undefined,
             modified: node.modifiedAt > 0 ? node.modifiedAt : undefined, size: !remote && node.type === 'file' ? node.size : undefined,
             priority: navigationPriority(node.path),
+            actionCapabilities: remote ? remoteSessionActionCapabilities({id: node.path, metadata: {custom: node.metadata}}) : undefined,
             disabled: node.metadata._disabled === true, description: localSessionStatus(node.metadata.sessionActivity)?.text
                 || String(node.metadata.navigationDescription ?? node.metadata.harnessLabel ?? '')};
     }
@@ -2259,29 +2266,22 @@ export class SessionWorkbench implements WorkspaceController {
         }
         return () => stops.forEach(stop => stop());
     }
-    private remoteDirectoryBulkActions(): NonNullable<import('../workbench/directory-list').DirectoryListOptions['bulkActions']> {
-        const resolveItems = async (ids: string[]) => {
-            const nodes = await Promise.all(ids.map(id => this.navigationFiles!.driver.getNode(id)));
-            if (nodes.some(node => !node)) throw new Error(t('harness.removalUnavailable'));
-            const items = remoteRemovalItems(nodes.map(node => ({id: node!.path, metadata: {custom: node!.metadata ?? {}}})));
-            if (!items) throw new Error(t('harness.removalUnavailable'));
-            return items;
-        };
-        const capabilityOf = (id: string) => this.sidebarUI?.getNode(id)?.metadata?.custom?.nativeManagement as {delete?: boolean; archive?: boolean; archiveDisabled?: boolean} | undefined;
-        const canArchiveIds = (ids: string[]) => !!ids.length && ids.every(id => {
-            const target = remoteRemovalTarget(id);
-            if (!target || target.archived) return false;
-            const cap = capabilityOf(id);
-            return !!cap?.archive && !cap.archiveDisabled;
-        });
-        const canDeleteIds = (ids: string[]) => !!ids.length && ids.every(id => !!remoteRemovalTarget(id))
-            && (ids.every(id => !!capabilityOf(id)?.delete) || canArchiveIds(ids));
-        return [
-            {id: 'delete', label: t('harness.delete'), allows: canDeleteIds,
-                run: async ids => this.removeRemoteSessions(await resolveItems(ids))},
-            {id: 'archive', label: t('harness.bulkArchive'), allows: canArchiveIds,
-                run: async ids => this.archiveRemoteSessions(await resolveItems(ids))},
-        ];
+    private remoteDirectoryActions(): BrowserAction[] {
+        return (['delete', 'archive'] as const).map(kind => ({
+            id: kind, label: t(kind === 'delete' ? 'harness.delete' : 'harness.bulkArchive'), placements: ['selection'],
+            state: ({selection}) => {
+                const visible = selection.some(row => row.actionCapabilities !== undefined);
+                const allAllow = (capability: string) => selection.length > 0 && selection.every(row => row.actionCapabilities?.includes(capability));
+                return {visible, enabled: allAllow(kind) || kind === 'delete' && allAllow('archive')};
+            },
+            run: async ({selection}, signal) => {
+                const nodes = await Promise.all(selection.map(row => this.navigationFiles!.driver.getNode(row.id, {signal})));
+                signal.throwIfAborted();
+                const items = remoteRemovalItems(nodes.flatMap(node => node ? [{id: node.path, metadata: {custom: node.metadata}}] : []));
+                if (!items || items.length !== selection.length) throw new Error(t('harness.removalUnavailable'));
+                await (kind === 'delete' ? this.removeRemoteSessions(items) : this.archiveRemoteSessions(items));
+            },
+        }));
     }
     private async applyRemoteSessionCommand(item: NonNullable<ReturnType<typeof remoteRemovalItems>>[number],
         command: {kind: 'delete' | 'archive'}, removed: Set<string>,

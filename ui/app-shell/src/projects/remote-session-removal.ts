@@ -31,6 +31,20 @@ export function remoteRemovalItems(items: readonly {id: string; metadata: {custo
     return result.length ? result : undefined;
 }
 
+export function canArchiveRemoteSessions(items: readonly RemoteRemovalItem[]): boolean {
+    return items.length > 0 && items.every(item => !item.target.archived && item.capability?.archive && !item.capability.archiveDisabled);
+}
+
+export function canRemoveRemoteSessions(items: readonly RemoteRemovalItem[]): boolean {
+    return items.length > 0 && (items.every(item => item.capability?.delete) || canArchiveRemoteSessions(items));
+}
+
+export function remoteSessionActionCapabilities(node: {id: string; metadata: {custom: Record<string, unknown>}}): string[] | undefined {
+    const items = remoteRemovalItems([node]);
+    if (!items) return;
+    return [...items[0].capability?.delete ? ['delete'] : [], ...canArchiveRemoteSessions(items) ? ['archive'] : []];
+}
+
 const BATCH_CONCURRENCY = 4;
 
 async function runBounded<T>(items: readonly T[], concurrency: number, signal: AbortSignal,
@@ -58,7 +72,7 @@ export async function confirmRemoteRemoval(items: readonly RemoteRemovalItem[], 
     apply: (item: RemoteRemovalItem, command: {kind: 'delete' | 'archive'}) => Promise<void>): Promise<void> {
     if (!items.length || signal.aborted) return;
     const archive = items.some(item => !item.capability?.delete);
-    if (archive && !items.every(item => !item.target.archived && item.capability?.archive && !item.capability.archiveDisabled))
+    if (archive && !canArchiveRemoteSessions(items))
         throw new Error(t('harness.removalUnavailable'));
     const detail = document.createElement('p');
     detail.textContent = t(archive ? 'harness.deleteToArchivePrompt' : 'harness.bulkDeletePrompt', {count: String(items.length)});
@@ -84,7 +98,7 @@ export async function confirmRemoteRemoval(items: readonly RemoteRemovalItem[], 
 export async function confirmRemoteArchive(items: readonly RemoteRemovalItem[], signal: AbortSignal,
     apply: (item: RemoteRemovalItem, command: {kind: 'archive'}) => Promise<void>): Promise<void> {
     if (!items.length || signal.aborted) return;
-    if (!items.every(item => !item.target.archived && item.capability?.archive && !item.capability.archiveDisabled))
+    if (!canArchiveRemoteSessions(items))
         throw new Error(t('harness.removalUnavailable'));
     const detail = document.createElement('p');
     detail.textContent = t('harness.bulkArchivePrompt', {count: String(items.length)});

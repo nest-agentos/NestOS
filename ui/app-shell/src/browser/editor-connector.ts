@@ -3,7 +3,7 @@ import {createRecoverableFileEditor} from './file-recovery';
 import { showNameDialog } from '../files/project-dialog';
 import { createModuleLogger, t, FILE_BROWSER_ICONS, FILE_ICONS, randomUUID, type NavigationRequest } from '@nestos/common';
 import { directoryBulkActions } from '../workbench/vfs-actions';
-import { watchDirectoryList } from '../workbench/directory-watch';
+import { directoryObservation } from '../workbench/directory-watch';
 import type { EditorFactory, IEditor, EditorHostContext } from '@nestos/ui-common-adapter';
 import type { IFileSystem, FileSystemContext, FSNode } from '@nestos/vfs-core';
 import { FSError, guessMimeType } from '@nestos/vfs-core';
@@ -15,7 +15,7 @@ import { MediaViewerEditor, isBinaryViewable } from './MediaViewerEditor';
 import { LatestViewLoad, type ViewLoad } from '../lifecycle/view-load';
 import { WorkbenchTabs, type WorkbenchTab } from '../workbench/tabs';
 import { WorkbenchSidebar } from '../workbench/sidebar';
-import { createDirectoryList, refreshDirectoryList, relocateDirectoryList, watchDirectorySelection } from '../workbench/directory-list';
+import { createDirectoryView, refreshDirectoryList, relocateDirectoryList } from '../workbench/directory-list';
 import type { WorkbenchStatePort } from '../workbench/state';
 import { fileWindowLabel } from '../workbench/window-identity';
 import { fileDirectoryBreadcrumbs } from '../workbench/directory-breadcrumbs';
@@ -163,8 +163,8 @@ export function connectEditorLifecycle(vfs: VFSUIShell, engine: IFileSystem, con
             vfs.updateNodeMetadata(view.node.id, { custom: { ...view.node.metadata.custom, taskCount: stats } });
         }));
     }
-    async function directoryEntries(path: string) {
-        const nodes = await filterGitignoredFiles(engine, await engine.driver.getChildren(path));
+    async function directoryEntries(path: string, signal: AbortSignal) {
+        const nodes = await filterGitignoredFiles(engine, await engine.driver.getChildren(path, {signal}), signal);
         return nodes.map(node => ({ id: node.path, name: node.name, type: node.type, icon: vfs.getResourceIcon(node), created: node.createdAt, modified: node.modifiedAt, size: node.type === 'file' ? node.size : undefined }));
     }
     const lifetime = new AbortController();
@@ -201,14 +201,15 @@ export function connectEditorLifecycle(vfs: VFSUIShell, engine: IFileSystem, con
     }
     async function directory(tab: WorkbenchTab<OpenView>, item: VFSNodeUI, load: ViewLoad): Promise<void> {
         tabs.setIcon(tab.id, item.icon ?? FILE_ICONS.folder);
-        const nodes = await filterGitignoredFiles(engine, await engine.driver.getChildren(item.id, { signal: load.signal }), load.signal); load.check();
+        const entries = await directoryEntries(item.id, load.signal); load.check();
         const readOnly = !allowsRowAction('create-in-folder-session', extra.readOnly === true, item) || (await engine.capabilitiesAt(item.id)).readonly; load.check();
-        tab.panel.replaceChildren(createDirectoryList({ title: item.metadata.title, path: item.id,
+        const view = createDirectoryView({ title: item.metadata.title, path: item.id,
             breadcrumbs: fileDirectoryBreadcrumbs(item.id, t('project.files')),
             openDirectory: id => { void (id === '/' ? openDirectory(id).then(() => vfs.setSelection([])) : openResource(id)).catch(report); },
-            entries: nodes.map(node => ({ id: node.path, name: node.name, type: node.type, icon: vfs.getResourceIcon(node), created: node.createdAt, modified: node.modifiedAt, size: node.type === 'file' ? node.size : undefined })),
-            contextMenu: (event, id) => { void vfs.showItemMenu(event, id).catch(report); }, select: ids => vfs.setSelection(ids),
-            selectedIds: () => vfs.getSnapshot().selectedIds,
+            entries,
+            contextMenu: (event, id) => { void vfs.showItemMenu(event, id).catch(report); },
+            selection: vfs.selectionPort(),
+            observation: directoryObservation(engine, () => visible && !closed && tabs.current === tab, report),
             bulkActions: directoryBulkActions(vfs),
             actions: [...(options.directoryActions ?? []).map(action => ({...action, run: () => {void Promise.resolve().then(() => action.run(item.id)).catch(report);}})),
                 ...(readOnly ? [] : [{ label: t('project.createFile'), icon: FILE_BROWSER_ICONS.addFile, disabled: options.canCreateEntries === false, run: () => { void createEntry(item.id, 'file').catch(report); } },
@@ -218,9 +219,12 @@ export function connectEditorLifecycle(vfs: VFSUIShell, engine: IFileSystem, con
                 const parent = item.id.slice(0, item.id.lastIndexOf('/')) || '/';
                 void (parent === '/' ? openDirectory(parent) : openResource(parent)).catch(report);
             },
-            refresh: () => directoryEntries(item.id).catch(error => { report(error); throw error; }) }));
-        tab.subscriptions.push(watchDirectoryList(engine, tab.panel, report, () => visible && !closed && tabs.current?.id === tab.id));
-        tab.subscriptions.push(watchDirectorySelection(tab.panel, vfs));
+            refresh: async (path, signal) => {
+                try {return await directoryEntries(path, signal);}
+                catch (error) {if (!signal.aborted) report(error); throw error;}
+            }});
+        tab.panel.replaceChildren(view.element);
+        tab.subscriptions.push(view.destroy);
     }
     async function create(tab: WorkbenchTab<OpenView>, item: VFSNodeUI, load: ViewLoad): Promise<void> {
         tabs.location(tab.id, item.id);
