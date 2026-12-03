@@ -12,12 +12,13 @@ import { recoverProjectDirectories } from './project-directory-recovery';
 import { ProjectRepository, type StoredProject } from './project-repository';
 import { ProjectDefaults } from './project-defaults';
 import { ProjectFavorites, SeqProjectFavoriteStore } from './favorites';
+import {readFavoriteSessionTitles} from './favorites/routes';
 import { WORKSPACE_PATH } from '../vfs/workspace-namespace';
 import type { ProjectExecutionService } from './execution/service';
 import { ProjectDraftStore } from './drafts/store';
 import { ProjectDraftService } from './drafts/service';
 import {RemoteDraftRecovery} from './drafts/remote-submission';
-import type { ProjectRemoteMountService } from '@nestos/app-contracts/services';
+import type { ProjectNavigationFavorites, ProjectRemoteMountService } from '@nestos/app-contracts/services';
 import { ProjectSessions } from './project-sessions';
 import { readProjectNavigation } from './navigation-view';
 import { createModuleLogger, randomUUID, t } from '@nestos/common';
@@ -28,6 +29,7 @@ import type { SessionFilesService } from '@nestos/app-contracts/services';
 
 export type ProjectFolder = SessionFolder & { displayName?: string; protected?: boolean } & { project: NonNullable<SessionFolder['project']> };
 export type ProjectFileSource = { kind: 'local'; directory: string } | { kind: 'remote'; reference: string };
+const favoritesLog = createModuleLogger('project-favorites');
 
 /** Project identity and file roots survive navigation-folder renames and moves. */
 export class ProjectService {
@@ -47,6 +49,22 @@ export class ProjectService {
     }
     async navigation(request: import('@nestos/app-contracts/services').ProjectNavigationRequest) {
         return readProjectNavigation(this, this.repository, request, await this.defaultProjects.getId());
+    }
+    async navigationFavorites(): Promise<ProjectNavigationFavorites[]> {
+        const operationId = randomUUID(), started = performance.now();
+        const projects = this.navigationFromIndex ? this.listNavigation(await this.repository.listFolders()) : await this.list();
+        return Promise.all(projects.map(async ({project, path, name, displayName}): Promise<ProjectNavigationFavorites> => {
+            const fields = {projectId: project.id, projectName: displayName ?? name, folder: path};
+            try {
+                const items = await this.favorites.readShortcuts(project.id);
+                return {...fields, favorites: await readFavoriteSessionTitles(items, path, this.repository)};
+            } catch (error) {
+                favoritesLog.warn('favorites.list', {operationId, stage: 'read-favorites', result: 'failure', projectId: project.id,
+                    durationMs: performance.now() - started, errorType: error instanceof Error ? error.name : typeof error,
+                    code: error instanceof FSError ? error.code : 'FAVORITES_READ_FAILED'});
+                return {...fields, error: 'read-failed'};
+            }
+        }));
     }
     harnessDraftConnection?: (projectId: string, target: import('./harness-draft-connection').DraftHarnessTarget) => Promise<string>;
     execution?: ProjectExecutionService;

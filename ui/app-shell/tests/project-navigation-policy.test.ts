@@ -36,10 +36,10 @@ it('removes the transparent remote container but keeps executor groups and unava
     group.children = [unavailable];
     expect(projectItems([group])[0].metadata.custom._disabled).toBe(true);
 });
-it('keeps the local draft after favorites/files and before real sessions', () => {
+it('keeps the local draft route while presenting creation outside the sidebar list', () => {
     const root = '/folder:Project', ids = [root + '/session', root + '/@new', root + '/@files', root + '/@favorites'];
     expect(projectItems(ids.map(item)).sort((a, b) => fileFirst(a, b) ?? 0).map(node => node.id))
-        .toEqual([root + '/@favorites', root + '/@files', root + '/@new', root + '/session']);
+        .toEqual([root + '/@favorites', root + '/@files', root + '/session']);
     expect(resolveBrowserTarget(root + '/@new')).toEqual({kind: 'project-draft', folder: '/Project'});
     expect(() => resolveBrowserTarget('/@new')).toThrow();
     expect(() => resolveBrowserTarget(root + '/@new/child')).toThrow();
@@ -65,7 +65,7 @@ it('shows every related local conversation directly with the same timestamps as 
     expect(dates).toEqual(rows[2].presentation?.subtitleDetails);
     expect(dates?.map(date => [date.label, date.icon])).toEqual([
         [t('workbench.created'), ACTION_ICONS.calendarView],
-        [t('workbench.modified'), ACTION_ICONS.clock],
+        [t('project.lastActivity'), ACTION_ICONS.clock],
     ]);
     child.metadata.custom.lastResponseAt = Date.parse(lastModified);
     expect(projectItems([child])[0].presentation?.subtitle).toContain(t('project.lastResponseAt'));
@@ -78,4 +78,14 @@ it('flattens backend-declared transparent groups without interpreting their dire
     expect(projectItems([group]).map(row => row.id)).toEqual([child.id]);
     const ordinary = item('/folder:Project/folder:%40sessions'); ordinary.children = [child];
     expect(projectItems([ordinary]).map(row => row.id)).toEqual([ordinary.id]);
+});
+
+it('keeps a known creation time when the last activity time is missing', () => {
+    const session = item('/folder:Project/session');
+    session.metadata.createdAt = '2026-10-01T10:00:00.000Z';
+    session.metadata.lastModified = new Date(0).toISOString();
+    expect(projectItems([session])[0].presentation?.subtitleDetails).toMatchObject([
+        {label: t('workbench.created'), dateTime: session.metadata.createdAt},
+        {label: t('project.lastActivity'), text: '—'},
+    ]);
 });

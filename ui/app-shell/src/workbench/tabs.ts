@@ -17,6 +17,7 @@ import type {WindowManagementOptions} from '@nestos/vfs-ui';
 import type { WorkbenchWindowBinding, WorkbenchWindow } from './windows';
 import type { PinnedWindow, WindowTimes } from '@nestos/app-contracts/services';
 import {captureEditor, restoreEditor, type EditorRecoveryState} from './recovery';
+import {bindOpenedKeyboardNavigation, captureFocus, restoreFocus, showTabContextMenu} from './tab-interactions';
 
 import {appendWindowTimes, compareWindows, readWindowTimes, windowTimeFields, type WindowTimeField} from './window-times';
 
@@ -116,7 +117,11 @@ export class WorkbenchTabs<T> {
         this.opened.className = 'workbench-tabs__opened'; this.opened.append(this.openedDrawer.element); this.body.append(this.emptyPanel);
         this.navigation.className = 'workbench-tabs__navigation';
         this.standalone = compactNavigation(this.navigation, '', () => {
-            navigateWorkspaceBack(container);
+            if (this.mobileViewport?.matches) {
+                try { revealWorkspaceNavigation(container); }
+                catch { navigateWorkspaceBack(container, this.actions.toggleSidebar); }
+            } else if (this.actions.toggleSidebar) this.actions.toggleSidebar();
+            else container.closest('.mm-layout')?.querySelector('.mm-sidebar')?.classList.toggle('is-collapsed');
         }, origin => this.showOpened(origin), this.navigationActions());
         const header = this.maximizedTitleBar.element;
         header.classList.add('workbench-tabs__maximized-titlebar'); header.hidden = true;
@@ -233,6 +238,7 @@ export class WorkbenchTabs<T> {
         const header = document.createElement('div'); header.className = 'workbench-opened-sheet__header'; header.append(heading, close);
         this.mountOpenedDialog(dialog, header, origin);
         dialog.showModal();
+        this.opened.querySelector<HTMLInputElement>('input[type="search"]')?.focus();
         if (this.windows) {
             this.windows.registry.describe();
             const registry = this.windows.registry;
@@ -247,8 +253,9 @@ export class WorkbenchTabs<T> {
         panel.setAttribute('aria-label', t('workbench.opened')); panel.append(header, this.opened);
         dialog.append(panel, footer); document.body.append(dialog); this.openedDialog = dialog;
         let released = false, releaseNavigation: (() => void) | undefined;
+        const releaseKeyboard = bindOpenedKeyboardNavigation(dialog, this.openedDrawer.content);
         const release = () => {
-            if (released) return; released = true; releaseNavigation?.();
+            if (released) return; released = true; releaseKeyboard(); releaseNavigation?.();
             this.openedDrawer.content.querySelectorAll('[data-opened-pin]').forEach(row => row.remove());
             placeholder.replaceWith(this.opened); dialog.remove(); this.openedDialog = undefined; this.closeOpenedDialog = undefined;
             const fallback = this.current?.panel.querySelector<HTMLButtonElement>('.workbench-window-list');
@@ -583,34 +590,42 @@ export class WorkbenchTabs<T> {
         for (const view of this.windowButtons) view.update(this.windowCount());
         for (const changed of this.windowSubscribers) changed();
         for (const [view, label] of this.compactViews) view.update(this.current?.title ?? '', this.windowCount(), undefined, label, this.canGoUp());
-        this.bar.replaceChildren(); this.openedDrawer.content.replaceChildren();
-        this.sidebarToggle.type = 'button'; this.sidebarToggle.className = 'workbench-tabs__sidebar-toggle';
-        this.sidebarToggle.innerHTML = ACTION_ICONS.sidebar; this.sidebarToggle.title = t('workspace.sidebar.toggle');
-        this.sidebarToggle.setAttribute('aria-label', this.sidebarToggle.title);
-        this.sidebarToggle.onclick = () => {
-            if (this.actions.toggleSidebar) this.actions.toggleSidebar();
-            else this.container.closest('.mm-layout')?.querySelector('.mm-sidebar')?.classList.toggle('is-collapsed');
-        };
-        this.bar.append(this.sidebarToggle);
-        if (this.windows?.registry.error) {
-            const notice = document.createElement('p'); notice.setAttribute('role', 'alert'); notice.className = 'workbench-tabs__error';
-            notice.textContent = this.windows.registry.error; notice.append(this.button(t('action.close'), () => this.windows?.registry.clearError()));
-            this.openedDrawer.content.append(notice);
-        }
-        const toolbar = this.openedToolbar();
-        toolbar.append(this.openedSortControl());
-        this.appendOpenedActions(toolbar);
-        this.openedDrawer.content.append(toolbar);
-        if (this.windows) this.renderWindows();
-        else {
-            const tabs = this.displayed().sort((a, b) => Number(b.pinned) - Number(a.pinned));
-            for (const tab of tabs) this.bar.append(this.tabHeader(tab));
-            tabs.sort((a, b) => compareWindows(a, b, this.openedSort));
-            for (const tab of tabs) this.openedDrawer.content.append(this.openedRow(tab));
-            this.filterOpened();
-        }
-        this.barWindows.button.classList.add('workbench-tabs__bar-windows');
-        this.barWindows.update(this.windowCount()); this.bar.append(this.barWindows.button);
+        const barFocus = captureFocus(this.bar);
+        const openedFocus = captureFocus(this.openedDrawer.content);
+        const openedScrollTop = this.openedDrawer.content.scrollTop;
+        this.tabViewport.preserveScroll(() => {
+            this.bar.replaceChildren(); this.openedDrawer.content.replaceChildren();
+            this.sidebarToggle.type = 'button'; this.sidebarToggle.className = 'workbench-tabs__sidebar-toggle';
+            this.sidebarToggle.innerHTML = ACTION_ICONS.sidebar; this.sidebarToggle.title = t('workspace.sidebar.toggle');
+            this.sidebarToggle.setAttribute('aria-label', this.sidebarToggle.title);
+            this.sidebarToggle.onclick = () => {
+                if (this.actions.toggleSidebar) this.actions.toggleSidebar();
+                else this.container.closest('.mm-layout')?.querySelector('.mm-sidebar')?.classList.toggle('is-collapsed');
+            };
+            this.bar.append(this.sidebarToggle);
+            if (this.windows?.registry.error) {
+                const notice = document.createElement('p'); notice.setAttribute('role', 'alert'); notice.className = 'workbench-tabs__error';
+                notice.textContent = this.windows.registry.error; notice.append(this.button(t('action.close'), () => this.windows?.registry.clearError()));
+                this.openedDrawer.content.append(notice);
+            }
+            const toolbar = this.openedToolbar();
+            toolbar.append(this.openedSortControl());
+            this.appendOpenedActions(toolbar);
+            this.openedDrawer.content.append(toolbar);
+            if (this.windows) this.renderWindows();
+            else {
+                const tabs = this.displayed().sort((a, b) => Number(b.pinned) - Number(a.pinned));
+                for (const tab of tabs) this.bar.append(this.tabHeader(tab));
+                tabs.sort((a, b) => compareWindows(a, b, this.openedSort));
+                for (const tab of tabs) this.openedDrawer.content.append(this.openedRow(tab));
+                this.filterOpened();
+            }
+            this.barWindows.button.classList.add('workbench-tabs__bar-windows');
+            this.barWindows.update(this.windowCount()); this.bar.append(this.barWindows.button);
+        });
+        if (openedScrollTop > 0) this.openedDrawer.content.scrollTop = openedScrollTop;
+        restoreFocus(this.bar, barFocus);
+        restoreFocus(this.openedDrawer.content, openedFocus);
         this.tabViewport.update();
     }
     private openedSortControl(): HTMLSelectElement {
@@ -732,7 +747,22 @@ export class WorkbenchTabs<T> {
         header.append(decorateButton(this.button(closeLabel, () => this.run(this.close(tab.id)), 'workbench-tabs__close'),
             FILE_BROWSER_ICONS.close, closeLabel, true));
         if (tab.preview) header.append(decorateButton(this.button(t('workbench.keep'), () => this.keep(tab.id), 'workbench-tabs__keep'), FILE_BROWSER_ICONS.keep, t('workbench.keep'), true));
+        header.addEventListener('auxclick', event => { if (event.button === 1) { event.preventDefault(); this.run(this.close(tab.id)); } });
+        header.addEventListener('contextmenu', event => this.openTabMenu(event, tab));
         return header;
+    }
+    private openTabMenu(event: MouseEvent, tab: WorkbenchTab<T>): void {
+        const others = this.displayed().some(entry => entry.id !== tab.id && !entry.pinned);
+        showTabContextMenu(event, [
+            {label: t(tab.pinned ? 'workbench.unpin' : 'workbench.pin'), run: () => this.pin(tab.id)},
+            ...(tab.preview ? [{label: t('workbench.keep'), run: () => this.keep(tab.id)}] : []),
+            {label: t('workbench.close'), run: () => this.run(this.close(tab.id))},
+            {label: t('workbench.closeOthers'), disabled: !others, run: () => this.run(this.closeOthers(tab.id))},
+            {label: t('workbench.closeSaved'), run: () => this.run(this.windows?.registry.closeSaved() ?? this.closeSaved())},
+        ]);
+    }
+    private async closeOthers(keepId: string): Promise<void> {
+        for (const tab of this.displayed()) if (tab.id !== keepId && !tab.pinned) await this.close(tab.id);
     }
     private maximizeButton(): HTMLButtonElement {
         const label = t('workbench.maximize');

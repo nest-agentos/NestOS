@@ -41,6 +41,17 @@ it('exposes pinned pages as one explicit query and sends pin changes as commands
     expect(client.remoteQuery(calls[0])).toBe(false);
     expect(client.remoteQuery(calls[1])).toBe(true);
 });
+it('loads cross-project favorite summaries through one explicit read query', async () => {
+    const groups = Array.from({length: 30}, (_, index) => ({
+        projectId: `project-${index}`, projectName: `Project ${index}`, folder: `/Project ${index}`, favorites: [],
+    }));
+    const projects = {workspaceReadOnly: vi.fn(), favorites: {}, navigationFavorites: vi.fn(async () => groups)};
+    const {client, root, calls} = await pair(projects);
+    expect(projects.navigationFavorites).not.toHaveBeenCalled();
+    expect(await root.navigationFavorites()).toEqual(groups);
+    expect(calls.map(call => call.method)).toEqual(['navigationFavorites']);
+    expect(client.remoteQuery(calls[0])).toBe(true);
+});
 it('does not recompute unrelated configuration snapshots for repeated reads or file writes', async () => {
     const model = models();
     const files = { getNode: async () => null, getChildren: async () => [], search: async () => [], writeContent: async () => {} };

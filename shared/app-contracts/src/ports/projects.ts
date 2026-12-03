@@ -103,6 +103,7 @@ export interface ProjectNavigationRequest { path: string; projectId?: string | n
 
 export interface ProjectService {
     navigation(request: ProjectNavigationRequest): Promise<ProjectNavigationView>;
+    navigationFavorites(): Promise<ProjectNavigationFavorites[]>;
     execution?: ProjectExecutionService;
     readonly remoteMounts: ProjectRemoteMountPort | undefined;
     readonly sessions: ProjectSessions;
@@ -244,6 +245,9 @@ export interface ProjectFavorite {
     title: string;
     target: ProjectFavoriteTarget;
 }
+
+export type ProjectNavigationFavorites = {projectId: string; projectName: string; folder: string} &
+    ({favorites: ProjectFavorite[]} | {error: 'read-failed'});
 
 export interface ProjectDraftService {
     open(projectId: string, folder: string): Promise<ProjectDraftComposer>;

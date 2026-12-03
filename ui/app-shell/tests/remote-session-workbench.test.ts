@@ -288,7 +288,7 @@ it.each([
         const nativePath = remoteSessionPath(project.path,'codex','native');
         await vi.waitFor(() => expect(sidebar.querySelector(`[data-item-id="${preview(nativePath)}"] .vfs-node-item__title`)?.textContent).toBe('Native session'));
         const nativeItem = sidebar.querySelector(`[data-item-id="${preview(nativePath)}"]`)!;
-        expect(nativeItem.textContent).toContain(t('workbench.modified')); expect(nativeItem.textContent).toContain(t('workbench.created'));
+        expect(nativeItem.textContent).toContain(t('project.lastActivity')); expect(nativeItem.textContent).toContain(t('workbench.created'));
         expect(nativeItem.textContent).not.toContain('1970');
         const visible = [...sidebar.querySelectorAll<HTMLElement>('[data-item-type="file"][data-item-id]')].map(item => item.dataset.itemId);
         expect(visible.indexOf(preview(nativePath))).toBeLessThan(visible.indexOf(preview(remoteSessionPath(project.path,'codex','earlier-native'))));

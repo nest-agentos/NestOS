@@ -2,6 +2,19 @@ import { resolveBrowserTarget } from '../src/session/session-browser';
 import { expect, it, vi } from 'vitest';
 import { createVFS, MemoryBackend } from '@nestos/vfs-core';
 import { ProjectFavorites, SeqProjectFavoriteStore } from '../src/projects/favorites';
+
+it('reads cross-project shortcut summaries without loading session catalogs or updating favorites', async () => {
+    const items = [{id: 'favorite', title: 'Conversation', target: {kind: 'session' as const, sessionId: 'session'}}];
+    const store = {read: vi.fn(async () => items), update: vi.fn()};
+    const catalog = vi.fn();
+    const favorites = new ProjectFavorites(store, catalog);
+    const changed = vi.fn(); favorites.subscribe(changed);
+    expect(await favorites.readShortcuts('p')).toEqual(items);
+    expect(store.read).toHaveBeenCalledExactlyOnceWith('p');
+    expect(store.update).not.toHaveBeenCalled();
+    expect(catalog).not.toHaveBeenCalled();
+    expect(changed).not.toHaveBeenCalled();
+});
 it('persists project-scoped shortcuts and removes only the shortcut', async () => {
     const { manager } = await createVFS({ rootBackend: new MemoryBackend() });
     try {

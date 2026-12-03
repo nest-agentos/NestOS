@@ -58,6 +58,7 @@ export class SuperadminWorkspace implements WorkspaceHandle {
 
     private resourcesView?: ResourcesView;
     private schedulesView?: SchedulesView;
+    private confirmCollapsed?: boolean;
 
     constructor(private readonly options: SuperadminWorkspaceOptions) {}
 
@@ -326,7 +327,11 @@ export class SuperadminWorkspace implements WorkspaceHandle {
         this.renderSidebar();
         this.options.editor.innerHTML = `<div class="superadmin__workspace">
             <p class="superadmin__workspace-error" role="alert" data-superadmin-error></p>
-            <div class="superadmin__main" data-superadmin-main></div>
+            <div class="superadmin__main" data-superadmin-main>
+                <div class="superadmin__pane" data-sa-pane="sessions"></div>
+                <div class="superadmin__pane" data-sa-pane="resources" hidden></div>
+                <div class="superadmin__pane" data-sa-pane="schedules" hidden></div>
+            </div>
             <div class="superadmin__confirm-dock" data-superadmin-confirmations></div>
         </div>`;
         const dock = this.options.editor.querySelector<HTMLElement>('[data-superadmin-confirmations]');
@@ -336,6 +341,7 @@ export class SuperadminWorkspace implements WorkspaceHandle {
                 superadmin: this.options.superadmin,
                 getRecord: id => this.overviewData?.pendingConfirmations.find(record => record.requestId === id),
                 onChanged: record => {
+                    this.confirmCollapsed = false;
                     this.prependConfirmation(record);
                     if (record.receipt && this.activeTab === 'resources') void this.resourcesView?.refresh();
                 },
@@ -502,34 +508,45 @@ export class SuperadminWorkspace implements WorkspaceHandle {
     private async renderMainContent(): Promise<void> {
         const main = this.options.editor.querySelector<HTMLElement>('[data-superadmin-main]');
         if (!main || !this.overviewData || !this.options.superadmin) return;
+        const sessionsPane = main.querySelector<HTMLElement>('[data-sa-pane="sessions"]');
+        const resourcesPane = main.querySelector<HTMLElement>('[data-sa-pane="resources"]');
+        const schedulesPane = main.querySelector<HTMLElement>('[data-sa-pane="schedules"]');
+        if (!sessionsPane || !resourcesPane || !schedulesPane) return;
+        sessionsPane.hidden = this.activeTab !== 'sessions';
+        resourcesPane.hidden = this.activeTab !== 'resources';
+        schedulesPane.hidden = this.activeTab !== 'schedules';
         const caps: SuperadminCapabilitySummary = this.overviewData.capabilities;
 
         if (this.activeTab === 'resources') {
-            await this.disposeEditor();
-            this.resourcesView = new ResourcesView(main, {
-                superadmin: this.options.superadmin,
-                canOperate: () => Boolean(this.overviewData?.capabilities.canOperate),
-                onProposed: record => {
-                    this.prependConfirmation(record);
-                },
-                onOpenRoute: this.options.openSessionUrl,
-            });
-            this.resourcesView.seed(this.overviewData.resources);
+            if (!this.resourcesView) {
+                this.resourcesView = new ResourcesView(resourcesPane, {
+                    superadmin: this.options.superadmin,
+                    canOperate: () => Boolean(this.overviewData?.capabilities.canOperate),
+                    onProposed: record => {
+                        this.confirmCollapsed = false;
+                        this.prependConfirmation(record);
+                    },
+                    onOpenRoute: this.options.openSessionUrl,
+                });
+                this.resourcesView.seed(this.overviewData.resources);
+            }
             this.resourcesView.render();
             return;
         }
 
         if (this.activeTab === 'schedules') {
-            await this.disposeEditor();
-            this.schedulesView = new SchedulesView(main, {
-                superadmin: this.options.superadmin,
-                canOperate: () => Boolean(this.overviewData?.capabilities.canOperate),
-                isAdmin: () => caps.isAdmin,
-                onProposed: record => {
-                    this.prependConfirmation(record);
-                },
-                onOpenSession: this.options.openSessionUrl,
-            });
+            if (!this.schedulesView) {
+                this.schedulesView = new SchedulesView(schedulesPane, {
+                    superadmin: this.options.superadmin,
+                    canOperate: () => Boolean(this.overviewData?.capabilities.canOperate),
+                    isAdmin: () => caps.isAdmin,
+                    onProposed: record => {
+                        this.confirmCollapsed = false;
+                        this.prependConfirmation(record);
+                    },
+                    onOpenSession: this.options.openSessionUrl,
+                });
+            }
             this.schedulesView.seed(this.overviewData.schedules, this.overviewData.recentRuns);
             this.schedulesView.render();
             return;
@@ -538,15 +555,15 @@ export class SuperadminWorkspace implements WorkspaceHandle {
         if (!this.activeSessionId) {
             await this.disposeEditor();
             const message = this.overviewData.sessions.length ? 'superadmin.session.select' : 'superadmin.session.empty';
-            main.innerHTML = `<div class="superadmin__empty-panel"><p>${escapeHTML(t(message))}</p></div>`;
+            sessionsPane.innerHTML = `<div class="superadmin__empty-panel"><p>${escapeHTML(t(message))}</p></div>`;
             return;
         }
 
         const sessionId = this.activeSessionId;
         if (this.activeEditor?.sessionId === sessionId) return;
         await this.disposeEditor();
-        main.innerHTML = '<div class="superadmin__session-mount" data-sa-chat-mount></div>';
-        const mount = main.querySelector<HTMLElement>('[data-sa-chat-mount]');
+        sessionsPane.innerHTML = '<div class="superadmin__session-mount" data-sa-chat-mount></div>';
+        const mount = sessionsPane.querySelector<HTMLElement>('[data-sa-chat-mount]');
         if (!mount || !this.options.createChatEditor) return;
 
         await this.openSessionEditor(sessionId, mount);
@@ -623,12 +640,27 @@ export class SuperadminWorkspace implements WorkspaceHandle {
         if (!dock || !this.overviewData) return;
         const scope = this.confirmationScope();
         const records = this.overviewData.pendingConfirmations.filter(record => (record.sessionId ?? null) === scope);
+        if (!records.length) { dock.replaceChildren(); return; }
         const pending = records.filter(record => record.status === 'pending' && record.expiresAt > Date.now());
         const latest = records.find(record => !pending.includes(record));
         const older = records.filter(record => record !== latest && !pending.includes(record));
         const historyWasOpen = dock.querySelector('details')?.open;
-        dock.innerHTML = [...pending, ...(latest ? [latest] : [])].map(renderConfirmationCard).join('')
-            + (older.length ? `<details${historyWasOpen ? ' open' : ''}><summary>${escapeHTML(t('superadmin.confirm.history'))}</summary>${older.map(renderConfirmationCard).join('')}</details>` : '');
+        const collapsed = this.confirmCollapsed ?? (pending.length === 0);
+        const label = pending.length
+            ? t('workbench.superadmin.confirmationsCount', {count: pending.length})
+            : t('workbench.superadmin.confirmationsHistory', {count: records.length});
+        dock.dataset.collapsed = String(collapsed);
+        dock.innerHTML = `<button type="button" class="superadmin__confirm-toggle" data-sa-confirm-toggle aria-expanded="${!collapsed}">
+                <span>${escapeHTML(label)}</span><span aria-hidden="true">${collapsed ? '▴' : '▾'}</span>
+            </button>
+            <div class="superadmin__confirm-body"${collapsed ? ' hidden' : ''}>
+                ${[...pending, ...(latest ? [latest] : [])].map(renderConfirmationCard).join('')}
+                ${older.length ? `<details${historyWasOpen ? ' open' : ''}><summary>${escapeHTML(t('superadmin.confirm.history'))}</summary>${older.map(renderConfirmationCard).join('')}</details>` : ''}
+            </div>`;
+        dock.querySelector<HTMLButtonElement>('[data-sa-confirm-toggle]')?.addEventListener('click', () => {
+            this.confirmCollapsed = !collapsed;
+            this.renderPendingConfirmations();
+        });
     }
 
     private async disposeEditor(): Promise<void> {

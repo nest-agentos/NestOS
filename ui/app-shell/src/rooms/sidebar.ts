@@ -13,8 +13,9 @@ export function roomDirectoryEntries(projectId: string, rooms: readonly RoomSumm
         ...(!room.updatedAt && room.activityAt ? {description: t('project.lastActivity') + ' ' + workbenchTimestamp(new Date(room.activityAt)).title} : {})}));
 }
 
-export function roomItems(projectId: string, parentId: string | null, rooms: RoomSummary[]): VFSNodeUI[] {
-    return [roomItem(roomPath(projectId), parentId, t('room.list')),
+export function roomItems(projectId: string, parentId: string | null, rooms: RoomSummary[],
+    options: {includeDirectory?: boolean} = {}): VFSNodeUI[] {
+    return [...(options.includeDirectory === false ? [] : [roomItem(roomPath(projectId), parentId, t('room.list'))]),
         ...rooms.map(room => roomItem(roomPath(projectId, room.id), parentId, room.title, room))];
 }
 

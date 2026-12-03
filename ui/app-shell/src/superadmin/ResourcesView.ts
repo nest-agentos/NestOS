@@ -27,6 +27,26 @@ const FILTER_KINDS: ReadonlyArray<SuperadminResourceKind | ''> = [
     'audit',
 ];
 
+const QUICK_KINDS: ReadonlyArray<SuperadminResourceKind | ''> = [
+    '',
+    'project',
+    'session',
+    'schedule',
+    'run',
+    'cells-node',
+    'notification',
+];
+
+function badgeTone(status?: string): string {
+    if (!status) return '';
+    const value = status.toLowerCase();
+    if (['ready', 'active', 'online', 'succeeded', 'completed', 'ok'].includes(value)) return ' data-tone="ok"';
+    if (['running', 'pending', 'waiting_approval', 'submitting', 'accepted', 'reserved'].includes(value)) return ' data-tone="info"';
+    if (['degraded', 'paused', 'needs_reconfirmation', 'unknown', 'expired', 'conflicted'].includes(value)) return ' data-tone="warn"';
+    if (['failed', 'error', 'offline', 'cancelled', 'rejected'].includes(value)) return ' data-tone="danger"';
+    return '';
+}
+
 export interface ResourcesViewOptions {
     superadmin: SuperadminPort;
     canOperate: () => boolean;
@@ -43,6 +63,7 @@ export class ResourcesView {
     private page: SuperadminResourcePage | undefined;
     private items: SuperadminResourceSummary[] = [];
     private error?: string;
+    private searchTimer?: ReturnType<typeof setTimeout>;
 
     constructor(private readonly root: HTMLElement, private readonly options: ResourcesViewOptions) {}
 
@@ -80,11 +101,18 @@ export class ResourcesView {
     }
 
     render(): void {
+        const scrollTop = this.root.parentElement?.scrollTop ?? this.root.scrollTop;
+        const activeSearch = document.activeElement instanceof HTMLInputElement && document.activeElement.matches('[data-res-search]')
+            ? {start: document.activeElement.selectionStart, end: document.activeElement.selectionEnd} : undefined;
         const kinds = this.parent?.ref.kind === 'kanban-board'
             ? [...FILTER_KINDS, 'kanban-decision', 'kanban-task'] : FILTER_KINDS;
         const kindsHtml = kinds.map(kind => {
             const label = kind === '' ? t('superadmin.resources.filterAll') : kind;
             return `<option value="${escapeHTML(kind)}"${this.kind === kind ? ' selected' : ''}>${escapeHTML(label)}</option>`;
+        }).join('');
+        const chipsHtml = QUICK_KINDS.map(kind => {
+            const label = kind === '' ? t('superadmin.resources.filterAll') : kind;
+            return `<button type="button" class="superadmin__chip${this.kind === kind ? ' is-active' : ''}" data-res-chip="${escapeHTML(kind)}" aria-pressed="${this.kind === kind}">${escapeHTML(label)}</button>`;
         }).join('');
 
         const degradedHtml = this.page?.degradedSources?.length
@@ -109,8 +137,10 @@ export class ResourcesView {
             <div class="superadmin__toolbar">
                 <select class="superadmin__select" data-res-kind aria-label="${escapeHTML(t('superadmin.resources.filterKind'))}">${kindsHtml}</select>
                 <input type="search" class="superadmin__input" data-res-search value="${escapeHTML(this.query)}" placeholder="${escapeHTML(t('superadmin.resources.searchPlaceholder'))}">
+                ${this.query ? `<button type="button" class="superadmin__btn" data-res-clear>${escapeHTML(t('workbench.superadmin.clearSearch'))}</button>` : ''}
                 <button type="button" class="superadmin__btn" data-res-refresh>${ACTION_ICONS.refreshView}<span>${escapeHTML(t('superadmin.resources.refresh'))}</span></button>
             </div>
+            <div class="superadmin__chips" role="group" aria-label="${escapeHTML(t('superadmin.resources.filterKind'))}">${chipsHtml}</div>
             ${this.parent ? `<button type="button" class="superadmin__btn" data-res-parent>${escapeHTML(this.parent.title)} · ${escapeHTML(t('superadmin.resources.back'))}</button>` : ''}
             ${degradedHtml}
             ${incompleteHtml}
@@ -119,6 +149,17 @@ export class ResourcesView {
             ${loadMoreHtml}
         </div>`;
         this.bind();
+        if (scrollTop > 0) {
+            if (this.root.parentElement) this.root.parentElement.scrollTop = scrollTop;
+            this.root.scrollTop = scrollTop;
+        }
+        if (activeSearch) {
+            const input = this.root.querySelector<HTMLInputElement>('[data-res-search]');
+            if (input) {
+                input.focus({preventScroll: true});
+                if (activeSearch.start !== null && activeSearch.end !== null) input.setSelectionRange(activeSearch.start, activeSearch.end);
+            }
+        }
     }
 
     private renderRow(item: SuperadminResourceSummary): string {
@@ -130,7 +171,7 @@ export class ResourcesView {
                     ${item.url ? `<a class="superadmin__link" href="${escapeHTML(item.url)}">${escapeHTML(item.title)}</a>` : `<span>${escapeHTML(item.title)}</span>`}
                     <span class="superadmin__badge">${escapeHTML(item.ref.kind)}</span>
                     ${item.source ? `<span class="superadmin__badge">${escapeHTML(item.source)}</span>` : ''}
-                    ${item.status ? `<span class="superadmin__badge">${escapeHTML(item.status)}</span>` : ''}
+                    ${item.status ? `<span class="superadmin__badge"${badgeTone(item.status)}>${escapeHTML(item.status)}</span>` : ''}
                 </div>
                 ${item.subtitle ? `<div class="superadmin__row-sub">${escapeHTML(item.subtitle)}</div>` : ''}
                 ${item.ref.kind === 'audit' ? renderAuditDetails(item) : ''}
@@ -153,12 +194,25 @@ export class ResourcesView {
 
     private bind(): void {
         this.root.querySelector<HTMLSelectElement>('[data-res-kind]')?.addEventListener('change', e => {
-            this.kind = (e.currentTarget as HTMLSelectElement).value as SuperadminResourceKind | '';
-            if (!['kanban-decision', 'kanban-task'].includes(this.kind)) this.parent = undefined;
+            this.selectKind((e.currentTarget as HTMLSelectElement).value as SuperadminResourceKind | '');
+        });
+        this.root.querySelectorAll<HTMLButtonElement>('[data-res-chip]').forEach(chip => {
+            chip.addEventListener('click', () => this.selectKind((chip.dataset.resChip ?? '') as SuperadminResourceKind | ''));
+        });
+        const search = this.root.querySelector<HTMLInputElement>('[data-res-search]');
+        search?.addEventListener('input', e => {
+            this.query = (e.currentTarget as HTMLInputElement).value;
+            if (this.searchTimer) clearTimeout(this.searchTimer);
+            this.searchTimer = setTimeout(() => { this.searchTimer = undefined; void this.refresh(); }, 250);
+        });
+        search?.addEventListener('change', e => {
+            if (this.searchTimer) { clearTimeout(this.searchTimer); this.searchTimer = undefined; }
+            this.query = (e.currentTarget as HTMLInputElement).value;
             void this.refresh();
         });
-        this.root.querySelector<HTMLInputElement>('[data-res-search]')?.addEventListener('change', e => {
-            this.query = (e.currentTarget as HTMLInputElement).value;
+        this.root.querySelector('[data-res-clear]')?.addEventListener('click', () => {
+            if (this.searchTimer) { clearTimeout(this.searchTimer); this.searchTimer = undefined; }
+            this.query = '';
             void this.refresh();
         });
         this.root.querySelector('[data-res-refresh]')?.addEventListener('click', () => {void this.refresh();});
@@ -167,6 +221,12 @@ export class ResourcesView {
         this.root.querySelectorAll<HTMLButtonElement>('[data-res-index]').forEach(button => {
             button.addEventListener('click', () => this.activate(button));
         });
+    }
+
+    private selectKind(kind: SuperadminResourceKind | ''): void {
+        this.kind = kind;
+        if (!['kanban-decision', 'kanban-task'].includes(this.kind)) this.parent = undefined;
+        void this.refresh();
     }
 
     private activate(button: HTMLButtonElement): void {

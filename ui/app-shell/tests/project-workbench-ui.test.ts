@@ -21,6 +21,7 @@ it('creates project Sessions from the selected project and edits its files in th
     const mounts = new DirectoryMountService(root, files); await mounts.init();
     const projects = new ProjectService(root, repository, mounts, files); await projects.ensureStartup();
     const other = await projects.create('Research');
+    const allFavorites = vi.spyOn(projects, 'navigationFavorites');
     const projectPath = folderBrowserPath(other.path);
     const owner = await projects.openFiles(other.path);
     await owner.fs.driver.createFile({ parentPath: '/', name: 'notes.md', content: 'research notes' }); await owner.dispose();
@@ -65,16 +66,19 @@ it('creates project Sessions from the selected project and edits its files in th
         await workbench.openResource(projectPath);
         const navigation = sidebar.querySelector('.vfs-sidebar__navigation')!;
         expect(navigation.textContent).toContain('Research');
-        for (const [segment, title] of [['@files', t('project.files')], ['@favorites', t('project.favorites')]]) {
-            const row = navigation.querySelector(`[data-item-id="${projectPath}/${segment}"]`)!;
-            expect(row.querySelector('.vfs-directory-item__title')?.textContent).toBe(title);
-            expect(row.querySelector('.vfs-directory-item__icon')?.innerHTML).toBeTruthy();
-        }
+        expect(navigation.querySelector(`[data-item-id="${projectPath}/@favorites"]`)).toBeNull();
+        expect(navigation.querySelector('[data-favorites-toggle]')).not.toBeNull();
+        navigation.querySelector<HTMLButtonElement>('[data-project-scope="files"]')!.click();
+        await vi.waitFor(() => {
+            const row = navigation.querySelector(`[data-item-id="${projectPath}/@files"]`);
+            expect(row?.querySelector('.vfs-directory-item__title')?.textContent).toBe(t('project.files'));
+            expect(row?.querySelector('.vfs-directory-item__icon')?.innerHTML).toBeTruthy();
+        });
         const header = navigation.querySelector('.workbench-project-navigation')!;
         await vi.waitFor(() => {
             expect(selector.value).toBe(projectPath);
             expect(header.querySelector<HTMLButtonElement>('[data-action=project-up]')?.hidden).toBe(false);
-            expect(header.querySelector<HTMLButtonElement>('.workbench-project-navigation__create')?.hidden).toBe(false);
+            expect(navigation.querySelector<HTMLButtonElement>('.workbench-project-resource-actions .workbench-project-navigation__create')?.hidden).toBe(false);
             expect(header.querySelector(':scope > [data-project-action=settings]')).toBeNull();
             expect(header.querySelector('details [data-project-action=settings]')).not.toBeNull();
         });
@@ -178,11 +182,28 @@ it('creates project Sessions from the selected project and edits its files in th
         expect(activePanel().textContent).toContain('收藏夹');
         await workbench.openResource(projectPath + '/@favorites/' + favorite.id);
         expect(workbench.getActiveResourceId()).toBe(projectPath + '/@files/renamed.txt');
+        expect(allFavorites).not.toHaveBeenCalled();
+        allFavorites.mockResolvedValueOnce([{projectId: other.project.id, projectName: 'Research', folder: other.path, error: 'read-failed'}]);
+        sidebar.querySelector<HTMLButtonElement>('[data-favorites-toggle]')!.click();
+        const retry = () => sidebar.querySelector<HTMLButtonElement>('[data-section="favorites"] .workbench-favorites button');
+        await vi.waitFor(() => expect(retry()?.textContent).toBe(t('workbench.favorites.retry', {project: 'Research'})));
+        retry()!.click();
+        const shortcut = () => sidebar.querySelector<HTMLButtonElement>('[data-section="favorites"] .workbench-favorites button[aria-label="renamed.txt · Research"]');
+        await vi.waitFor(() => expect(shortcut()?.textContent).toContain('Research'));
+        await workbench.openResource('/');
+        shortcut()!.click();
+        await vi.waitFor(() => expect(workbench.getActiveResourceId()).toBe(projectPath + '/@files/renamed.txt'));
+        sidebar.querySelector<HTMLButtonElement>('[data-favorites-toggle]')!.click();
         expect(file).toHaveBeenCalledOnce();
         const child = await workbench.createChild(session);
         const sibling = await workbench.createChild(session);
         expect((await repository.getManifest(child)).parentSessionId).toBe(session);
         expect((await repository.getManifest(sibling)).parentSessionId).toBe(session);
+        await workbench.openResource(projectPath);
+        navigation.querySelector<HTMLButtonElement>('[data-project-scope="sessions"]')!.click();
+        const parentPath = projectConversationEntryPath(projectConversationsPath(other.path, {recent: true}), folderBrowserPath((await repository.getManifest(session)).folder!) + '/' + session);
+        await vi.waitFor(() => expect(sidebar.querySelector(`[data-item-id="${parentPath}"] .vfs-node-item__children-toggle`)?.textContent).toContain('2'));
+        sidebar.querySelector<HTMLButtonElement>(`[data-item-id="${parentPath}"] .vfs-node-item__children-toggle`)!.click();
         for (const id of [session, child, sibling]) {
             const path = projectConversationEntryPath(projectConversationsPath(other.path, {recent: true}), folderBrowserPath((await repository.getManifest(id)).folder!) + '/' + id);
             await vi.waitFor(() => expect(sidebar.querySelector(`[data-item-id="${path}"]`)).not.toBeNull());

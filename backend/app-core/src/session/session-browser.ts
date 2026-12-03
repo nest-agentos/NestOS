@@ -231,10 +231,11 @@ class BrowserBackend implements IStorageBackend {
         // A shadowed or unavailable source is reported on the drawer instead of only inside the
         // mount dialog, so the workbench shows why a project is degraded.
         const degraded = !!folder.project && !!remote && remote.degraded(folder.project.id);
-        return { ...node, icon: remoteRoot ? ENTITY_ICONS.remoteProject : ENTITY_ICONS.project,
+        return { ...node, icon: remoteRoot || mounts.length ? ENTITY_ICONS.remoteProject : ENTITY_ICONS.project,
             metadata: { ...node.metadata, renameTitle: folder.name, protectedProject: (folder as {protected?: boolean}).protected === true, projectId: folder.project.id, directory: folder.project.directory, remoteProject: remoteRoot,
                 remoteOffline: offline, _disabled: false, _readOnly: offline,
-                navigationDescription: mounts.length ? t(offline ? 'remote.projectOffline' : degraded ? 'remote.degraded' : 'remote.projectRemote') : '' } };
+                ...(mounts.length ? {navigationIconLabel: t('remote.projectRemote')} : {}),
+                navigationDescription: offline ? t('remote.projectOffline') : degraded ? t('remote.degraded') : '' } };
     }
     private isFolderContainer(path: string): boolean {
         if (path === '/') return true;

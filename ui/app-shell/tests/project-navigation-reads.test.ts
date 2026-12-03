@@ -46,8 +46,9 @@ it('keeps all-project sidebar sessions after refresh and shares project rows wit
         expect(panel.querySelector('.workbench-directory__activity-time > span > svg')).not.toBeNull();
         await projects.sessions.create('Fresh conversation', await projects.sessionFolder(project));
         await refreshDirectoryList(panel);
-        const expected = projectItems(ui.getNode(path)!.children ?? []).map(node => conversationResourcePath(node.id)).sort();
-        expect([...panel.querySelectorAll<HTMLElement>('[data-resource-id]')].map(row => conversationResourcePath(row.dataset.resourceId!)).sort()).toEqual(expected);
+        const expected = projectItems(ui.getNode(path)!.children ?? []).map(node => conversationResourcePath(node.id));
+        expect([...panel.querySelectorAll<HTMLElement>('[data-resource-id]')].map(row => conversationResourcePath(row.dataset.resourceId!)).filter(id => !id.endsWith('/@favorites')).sort())
+            .toEqual([...expected, path + '/@new'].sort());
         expect(panel.textContent).toContain('Visible conversation');
         expect(panel.textContent).toContain('Fresh conversation');
         expect(sidebar.textContent).toContain('Fresh conversation');
@@ -95,9 +96,9 @@ it('resolves project folders from one organization snapshot per sync and refresh
         expect(navigation.currentProject()?.path).toBe('/Demo');
         expect(selector.value).toBe(folderBrowserPath('/Demo'));
         expect(navigationReads).not.toHaveBeenCalled();
-        expect(navigation.header.querySelector('.workbench-project-navigation__create')?.getAttribute('aria-current')).toBe('false');
+        expect(navigation.resourceActions.querySelector('.workbench-project-navigation__create')?.getAttribute('aria-current')).toBe('false');
         navigation.showDraft(project);
-        expect(navigation.header.querySelector('.workbench-project-navigation__create')?.getAttribute('aria-current')).toBe('page');
+        expect(navigation.resourceActions.querySelector('.workbench-project-navigation__create')?.getAttribute('aria-current')).toBe('page');
         expect(navigationReads).not.toHaveBeenCalled();
     } finally { navigation?.destroy(); await mounts.dispose(); await files.dispose(); await repository.dispose(); await manager.dispose(); }
 });
@@ -144,6 +145,7 @@ it('opens project files before blocked navigation and discards stale navigation 
     const projects = new ProjectService(root, repository, mounts, files); await projects.ensureStartup();
     const startupProject = (await projects.current())!;
     const startupPath = folderBrowserPath(startupProject.path);
+    const otherProject = await projects.create('Another project');
     const restored = { expandedFolderIds: [startupPath, startupPath + '/@files', startupPath + '/@files/old'], selectedItemIds: [] };
     const openFiles = vi.spyOn(projects, 'openWorkspace');
     const sidebar = document.createElement('div'), main = document.createElement('div'); document.body.append(sidebar, main);
@@ -169,6 +171,8 @@ it('opens project files before blocked navigation and discards stale navigation 
         const owner = await projects.openFiles(startup!.path);
         await owner.fs.driver.createFile({ parentPath: '/', name: 'notes.md', content: 'body before navigation' });
         await owner.dispose();
+        await workbench.openResource(folderBrowserPath(otherProject.path));
+        await (workbench as unknown as {fileNavigation: Promise<void>}).fileNavigation;
         const originalNavigation = projects.sessions.navigation.bind(projects.sessions);
         const navigation = vi.spyOn(projects.sessions, 'navigation');
         navigation.mockImplementationOnce(async options => {
@@ -185,7 +189,7 @@ it('opens project files before blocked navigation and discards stale navigation 
         await vi.waitFor(() => expect(navigation).toHaveBeenCalled());
         await workbench.openResource(folderBrowserPath(startup!.path));
         releaseNavigation();
-        await sync.mock.results[1]!.value;
+        await Promise.all(sync.mock.results.map(result => result.value));
         expect(workbench.getActiveResourceId()).toBe(folderBrowserPath(startup!.path));
         expect(sidebar.querySelector('.vfs-columns')).toBeNull();
         await projects.favorites.toggle(startup!.project.id, { kind: 'file', path: '/workspace/notes.md', nodeType: 'file' }, 'Notes');
@@ -446,9 +450,9 @@ it('places Dream between Favorites and Files and opens only the selected project
         await workbench.openResource(folderBrowserPath(first.path));
         const firstDream = projectDreamResource(first.project.id);
         const row = () => sidebar.querySelector<HTMLElement>(`[data-item-id="${firstDream}"]`)!;
+        expect(sidebar.querySelector(`[data-item-id="${firstDream}"]`)).toBeNull();
+        sidebar.querySelector<HTMLButtonElement>('[data-project-scope="dream"]')!.click();
         await vi.waitFor(() => expect(row().textContent).toContain(t('dream.title')));
-        expect(row().previousElementSibling?.getAttribute('data-item-id')).toMatch(/\/@favorites$/);
-        expect(row().nextElementSibling?.getAttribute('data-item-id')).toMatch(/\/@files(?:\/workspace)?$/);
         expect(list).not.toHaveBeenCalled();
         row().click();
         await vi.waitFor(() => expect(main.querySelector('[data-dream-page]')).not.toBeNull());

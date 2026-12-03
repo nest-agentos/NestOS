@@ -8,12 +8,14 @@ import { remapProjectPath } from './project-paths';
 import { t, ACTION_ICONS, FILE_BROWSER_ICONS, VFS_TOOLBAR_ICONS, ENTITY_ICONS, FEEDBACK_ICONS, PROJECT_ACTION_ICONS } from '@nestos/common';
 import { ProjectSyncStatusIndicator, projectSyncIcon } from './sync/indicator';
 import type { ProjectSyncIndicator } from './sync/presentation';
-import { browserTargetFolder, folderBrowserPath, resolveBrowserTarget } from '@nestos/app-contracts';
+import { browserTargetFolder, folderBrowserPath, resolveBrowserTarget, roomPath } from '@nestos/app-contracts';
 import type { ProjectFolder, ProjectNavigationView, ProjectService } from '@nestos/app-contracts/services';
 import { ScopeSelector } from '@nestos/vfs-ui';
 import type { VFSActionDefinition, VFSActionContext, VFSToolbarContext, VFSColumnsOptions, VFSNodeUI, VFSUIShell } from '@nestos/vfs-ui';
 import { decorateButton } from '../workbench/controls';
 import { showProjectDefaultSettings } from './project-default-settings';
+import { ProjectQuickSwitcher } from './project-switcher';
+import { ProjectScopeFilter } from './project-scope-filter';
 
 interface Actions {
     recentSessions?(): Promise<void>;
@@ -43,10 +45,15 @@ export class ProjectNavigation {
     readonly context = document.createElement('div');
     readonly header = document.createElement('div');
     readonly toolbarContainer = document.createElement('span');
+    readonly resourceActions = document.createElement('div');
+    readonly searchControls = document.createElement('div');
     readonly options: Pick<VFSColumnsOptions, 'navigationToolbarOptions'>;
     private readonly up = document.createElement('button');
     private readonly create = document.createElement('button');
+    private readonly rooms = document.createElement('button');
     private readonly selector: ScopeSelector;
+    private readonly switcher: ProjectQuickSwitcher;
+    private readonly scopeFilter: ProjectScopeFilter;
     private readonly retry = document.createElement('button');
     private readonly menu = document.createElement('details');
     private readonly menuContent = document.createElement('div');
@@ -77,6 +84,19 @@ export class ProjectNavigation {
                 if (value === '@new-project') await actions.createProject('/');
                 else await this.choose(value, signal);
             } });
+        this.switcher = new ProjectQuickSwitcher({
+            select: async path => { await this.choose(path, this.menuEvents.signal); },
+            createProject: async () => { await actions.createProject('/'); },
+            isOffline: id => !!this.projects.remoteMounts?.projectOffline(id),
+            label: project => this.projectLabel(project),
+        });
+        this.scopeFilter = new ProjectScopeFilter(scope => {
+            this.ui()?.refreshList();
+            if (scope === 'files' && this.project) {
+                const filesRoot = folderBrowserPath(this.project.path) + '/@files';
+                void this.ui()?.expandPath(filesRoot);
+            }
+        });
         this.buildHeader();
         this.stopRemote = this.projects.remoteMounts?.onChange(() => {void this.updateRemoteStatus();});
         this.updateHeader([], 0);
@@ -106,7 +126,15 @@ export class ProjectNavigation {
         decorateButton(this.up, FILE_BROWSER_ICONS.up, t('workbench.allProjects'), true);
         this.button(this.create, t('project.createSession'), () => this.createSession());
         this.create.className = 'workbench-project-navigation__create';
-        decorateButton(this.create, FILE_BROWSER_ICONS.newSession, t('project.createSession'), true);
+        decorateButton(this.create, FILE_BROWSER_ICONS.newSession, t('project.createSession'));
+        this.button(this.rooms, t('room.list'), async () => {
+            if (this.project) await this.actions.navigate?.(roomPath(this.project.project.id));
+        });
+        decorateButton(this.rooms, ACTION_ICONS.room, t('room.list'));
+        this.resourceActions.className = 'workbench-project-resource-actions';
+        this.resourceActions.append(this.create, this.rooms);
+        this.searchControls.className = 'workbench-project-search-controls';
+        this.searchControls.append(this.resourceActions, this.scopeFilter.element);
         this.button(this.retry, '', () => this.actions.retryDeletions()); this.retry.hidden = true;
         this.buildMenu();
         this.selector.element.oncontextmenu = event => { if (this.project) { event.preventDefault(); this.showMenu(event); } };
@@ -119,23 +147,19 @@ export class ProjectNavigation {
         this.button(refresh, t('action.refresh'), () => this.refreshFromMenu(refresh));
         decorateButton(refresh, FILE_BROWSER_ICONS.refresh, t('action.refresh'));
         this.menuContent.append(this.settings, refresh, this.retry);
-        const monitorButtons: HTMLButtonElement[] = [];
         if (this.actions.recentSessions) {
             const recent = document.createElement('button');
             recent.dataset.projectAction = 'recent-sessions';
             this.button(recent, t('workbench.monitor.recentProjects'), () => {this.menu.open = false; return this.actions.recentSessions!();});
             decorateButton(recent, ACTION_ICONS.keypad, t('workbench.monitor.recentProjects'));
             this.menuContent.prepend(recent);
-            const quickMonitor = document.createElement('button');
-            quickMonitor.dataset.projectAction = 'monitor-sessions';
-            this.button(quickMonitor, t('workbench.monitor.heading'), () => {this.menu.open = false; return this.actions.recentSessions!();});
-            decorateButton(quickMonitor, ACTION_ICONS.keypad, t('workbench.monitor.recentProjects'), true);
-            monitorButtons.push(quickMonitor);
         }
         this.button(this.remoteState, t('diagnostics.projectStatus'), async () => {if (this.project) await this.actions.projectStatus?.(this.project.project.id);});
         this.remoteState.className = 'project-remote-status'; this.remoteState.hidden = true;
-        this.context.append(this.selector.element);
-        this.header.append(this.up, this.create, ...monitorButtons, this.toolbarContainer);
+        this.context.className = 'workbench-project-context';
+        this.switcher.trigger.oncontextmenu = event => { if (this.project) { event.preventDefault(); this.showMenu(event); } };
+        this.context.append(this.selector.element, this.switcher.trigger);
+        this.header.append(this.up, this.toolbarContainer);
     }
     private async refreshFromMenu(button: HTMLButtonElement): Promise<void> {
         if (button.disabled) return;
@@ -225,7 +249,10 @@ export class ProjectNavigation {
         button.type = 'button'; button.textContent = label;
         button.onclick = () => { void action().catch(this.actions.report); };
     }
-    destroy(): void { this.stopRemote?.(); this.cancelPending(); this.selector.destroy(); this.menuEvents.abort(); }
+    mountFavorites(element: HTMLElement): void {
+        this.scopeFilter.element.before(element);
+    }
+    destroy(): void { this.stopRemote?.(); this.cancelPending(); this.selector.destroy(); this.switcher.destroy(); this.scopeFilter.destroy(); this.menuEvents.abort(); }
     cancelPending(): void { ++this.revision; ++this.scopeRevision; this.menu.open = false; }
     showDraft(project: ProjectFolder): void {
         this.cancelPending();
@@ -296,23 +323,32 @@ export class ProjectNavigation {
     private updateCreation(): void {
         const project = this.project;
         this.create.hidden = !project;
+        this.resourceActions.hidden = !project;
+        this.rooms.hidden = !this.actions.rooms || !this.actions.navigate;
         const reason = project ? sessionCreationReason(this.projects, project.project.id) : undefined;
         this.create.disabled = !!reason;
         this.create.title = reason ?? t('project.createSession');
         this.create.setAttribute('aria-current', this.draftActive ? 'page' : 'false');
     }
     private updateSelector(): void {
+        const current = this.project ? folderBrowserPath(this.project.path) : '/';
         this.selector.update([{ id: '/', label: t('workbench.allProjects') },
             ...this.projectChoices.map(item => ({ id: folderBrowserPath(item.path), label: this.projectLabel(item) })),
-            ...(!this.project ? [{ id: '@new-project', label: t('project.create') + '…' }] : [])], this.project ? folderBrowserPath(this.project.path) : '/');
+            ...(!this.project ? [{ id: '@new-project', label: t('project.create') + '…' }] : [])], current);
+        this.switcher.update(this.projectChoices, current, this.defaultProjectId);
+        this.scopeFilter.setVisible(!!this.project, !!this.actions.showDream);
     }
     navigationItems(items: VFSNodeUI[], query = ''): VFSNodeUI[] {
         this.updateCreation();
+        const showScope = !!this.project && !query.trim();
+        this.scopeFilter.setVisible(showScope, !!this.actions.showDream);
         const root = this.project ? findNode(items, folderBrowserPath(this.project.path)) : undefined;
         const nodes = projectItems(this.project ? root?.children ?? [] : items, query);
-        if (this.project && this.actions.rooms) nodes.push(...roomItems(this.project.project.id, null, this.actions.rooms(this.project.project.id)));
+        if (this.project && this.actions.rooms) nodes.push(...roomItems(this.project.project.id, null,
+            this.actions.rooms(this.project.project.id), {includeDirectory: !this.actions.navigate}));
         if (this.project && this.actions.showDream) nodes.push(projectDreamItem(this.project.project.id));
-        return this.syncItems(nodes).sort((a, b) => fileFirst(a, b) ?? 0);
+        const sorted = this.syncItems(nodes).sort((a, b) => fileFirst(a, b) ?? 0);
+        return showScope ? this.scopeFilter.filter(sorted) : sorted;
     }
     refreshSyncIndicators(): void {
         this.syncStatus.update(this.project && this.actions.syncIndicator?.(this.project.project.id));
@@ -330,10 +366,8 @@ export class ProjectNavigation {
             const isDefault = typeof id === 'string' && id === this.defaultProjectId;
             const indicator = typeof id === 'string' ? this.actions.syncIndicator?.(id) : undefined;
             const children = item.children && this.syncItems(item.children);
-            if (!this.project && this.actions.rooms && typeof id === 'string' && children) children.push(...roomItems(id, item.id, []));
-            if (!this.project && this.actions.showDream && typeof id === 'string' && children)
-                children.push(projectDreamItem(id, item.id));
-            return {...item, ...(indicator ? {icon: projectSyncIcon(item.metadata.custom.remoteProject === true, indicator)} : {}),
+            const remote = item.metadata.custom.remoteProject === true || !!item.metadata.custom.navigationIconLabel;
+            return {...item, ...(indicator ? {icon: projectSyncIcon(remote, indicator)} : {}),
                 metadata: {...item.metadata, title: item.metadata.title + (isDefault ? ` · ${t('project.default.badge')}` : ''),
                     custom: {...item.metadata.custom, defaultProject: isDefault}},
                 children};

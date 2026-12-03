@@ -17,6 +17,9 @@ export class ProjectFavorites {
     list(projectId: string): Promise<ProjectFavorite[]> {
         return this.serial(projectId, () => this.load(projectId));
     }
+    readShortcuts(projectId: string): Promise<ProjectFavorite[]> {
+        return this.serial(projectId, () => this.store.read(projectId));
+    }
     private async load(projectId: string): Promise<ProjectFavorite[]> {
         const items = await this.store.read(projectId);
         if (!this.sessionTitles || !items.some(item => item.target.kind === 'session'))

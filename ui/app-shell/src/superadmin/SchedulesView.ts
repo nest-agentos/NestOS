@@ -37,6 +37,7 @@ export class SchedulesView {
     }
 
     render(): void {
+        const scrollTop = this.root.parentElement?.scrollTop ?? this.root.scrollTop;
         const schedulesHtml = this.schedules.length
             ? this.schedules.map(schedule => this.renderSchedule(schedule)).join('')
             : `<p class="superadmin__empty">${escapeHTML(t('superadmin.schedules.empty'))}</p>`;
@@ -52,6 +53,10 @@ export class SchedulesView {
             <ul class="superadmin__list">${runsHtml}</ul>
         </div>`;
         this.bind();
+        if (scrollTop > 0) {
+            if (this.root.parentElement) this.root.parentElement.scrollTop = scrollTop;
+            this.root.scrollTop = scrollTop;
+        }
     }
 
     private renderSchedule(schedule: SuperadminScheduleRecord): string {

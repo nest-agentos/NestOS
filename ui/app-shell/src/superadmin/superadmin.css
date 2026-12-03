@@ -74,6 +74,19 @@
     flex: 1;
     min-height: 0;
     overflow: auto;
+    display: flex;
+    flex-direction: column;
+}
+
+.superadmin__pane {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+}
+
+.superadmin__pane[hidden] {
+    display: none;
 }
 
 .superadmin__session-mount {
@@ -87,9 +100,41 @@
     flex-direction: column;
     gap: 8px;
     padding: 8px 16px;
-    max-height: 40%;
+    max-height: 42%;
     overflow: auto;
     border-top: 1px solid var(--border-color, #d0d5dd);
+    background: var(--mm-sidebar-bg, rgba(0, 0, 0, 0.02));
+}
+
+.superadmin__confirm-dock[data-collapsed="true"] {
+    max-height: none;
+    overflow: visible;
+    padding-block: 4px;
+}
+
+.superadmin__confirm-toggle {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    width: 100%;
+    padding: 6px 4px;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    font-size: 0.85rem;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.superadmin__confirm-body {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.superadmin__confirm-body[hidden] {
+    display: none;
 }
 
 .superadmin__confirm-dock:empty,
@@ -278,6 +323,53 @@
     border-radius: 999px;
     font-size: 0.72rem;
     border: 1px solid var(--border-color, #d0d5dd);
+}
+
+.superadmin__badge[data-tone="ok"] {
+    border-color: #16a34a66;
+    background: #16a34a18;
+    color: #15803d;
+}
+
+.superadmin__badge[data-tone="info"] {
+    border-color: #2563eb66;
+    background: #2563eb18;
+    color: #1d4ed8;
+}
+
+.superadmin__badge[data-tone="warn"] {
+    border-color: #d9770666;
+    background: #d9770618;
+    color: #b45309;
+}
+
+.superadmin__badge[data-tone="danger"] {
+    border-color: #dc262666;
+    background: #dc262618;
+    color: #b91c1c;
+}
+
+.superadmin__chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.superadmin__chip {
+    padding: 4px 10px;
+    border-radius: 999px;
+    border: 1px solid var(--border-color, #d0d5dd);
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    font-size: 0.78rem;
+    cursor: pointer;
+}
+
+.superadmin__chip.is-active {
+    border-color: var(--accent-color, #3b82f6);
+    background: var(--accent-soft, rgba(59, 130, 246, 0.14));
+    font-weight: 600;
 }
 
 .superadmin__link {

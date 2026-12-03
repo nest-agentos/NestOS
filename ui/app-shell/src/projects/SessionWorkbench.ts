@@ -61,6 +61,7 @@ import { ENTITY_ICONS, FILE_BROWSER_ICONS, FILE_ICONS, harnessPresentation } fro
 import { watchDirectoryList } from '../workbench/directory-watch';
 import type { WorkbenchStatePort } from '../workbench/state';
 import { directoryFavoriteAction, projectFavoriteAction } from './project-favorites';
+import { FavoritesDrawer } from './FavoritesDrawer';
 import { directoryBreadcrumbs, directoryEntryName } from './directory-label';
 import {localSessionStatus} from './local-session-status';
 import {LocalSessionActivityView} from './local-session-activity';
@@ -254,6 +255,7 @@ export class SessionWorkbench implements WorkspaceController {
     private remoteStatus!: RemoteSessionStatusView;
     private searchPanel?: ProjectSearchPanel;
     private readonly navigationFilters = new NavigationFilters(undefined, {iconOnly: true});
+    private favoritesDrawer?: FavoritesDrawer;
     private search?: import('@nestos/app-contracts/services').ProjectSearch;
     private readonly dialogs = new AbortController();
     private readonly tabs: WorkbenchTabs<RetainedEditor>;
@@ -525,7 +527,8 @@ export class SessionWorkbench implements WorkspaceController {
             },
             titleHeader: this.projectNavigation?.header, toolbarContainer: this.projectNavigation?.toolbarContainer,
             toolbarOptions: this.projectNavigation?.options.navigationToolbarOptions,
-            navigationHeader: {layout: 'inline', primaryAction: 'create-project', searchLeading: this.searchPanel ? this.navigationFilters.trigger : undefined,
+            navigationHeader: {layout: 'inline', primaryAction: 'create-project', searchTrailing: this.searchPanel ? this.navigationFilters.trigger : undefined,
+                belowSearch: this.projectNavigation?.searchControls,
                 summary: this.navigationFilters.summary, results: this.searchPanel?.element, menu: this.projectNavigation?.overflow},
             rowCreation: { visible: node => node.id.startsWith('/') && !isFlowPath(node.id) && ['project-files', 'files'].includes(resolveBrowserTarget(node.id).kind),
                 run: (node, type) => this.createDirectoryEntry(node.id, type) },
@@ -736,6 +739,7 @@ export class SessionWorkbench implements WorkspaceController {
     }
     private async syncNavigationVisibility(): Promise<void> {
         const visible = this.resourceNavigationVisible && this.visible;
+        this.syncFavoritesVisibility();
         this.sidebarUI?.setVisible?.(visible);
         this.remoteStatus?.setNavigationVisible(visible);
         if (!visible || this.closed) {
@@ -1130,6 +1134,7 @@ export class SessionWorkbench implements WorkspaceController {
     async setVisible(visible: boolean): Promise<void> {
         if (this.visible === visible || this.closed) return;
         this.visible = visible;
+        this.syncFavoritesVisibility();
         if (this.active) this.roomPages.get(this.active)?.setVisible(visible);
         this.agentDrawer?.setVisible(visible && this.navigationVisible);
         this.remoteStatus?.setVisible(visible);
@@ -2327,6 +2332,9 @@ export class SessionWorkbench implements WorkspaceController {
     }
     private installProjectNavigation(): void {
         this.sidebar.classList.add('project-workbench');
+        const favorites = this.favoritesDrawer = new FavoritesDrawer(this.projects!,
+            path => this.openResource(path, {fromSidebar: true}), error => this.report(error));
+        this.subscriptions.add(() => favorites.destroy());
         this.familyActions = new SessionFamilyActions(this.projects!.sessions, this.dialogs.signal, {
             open: id => this.openResource(id, { reload: this.active === id }), child: id => this.createChild(id),
             remove: id => this.removeSession(id),
@@ -2356,7 +2364,10 @@ export class SessionWorkbench implements WorkspaceController {
             projectsChanged: projects => { for (const project of projects) void this.syncMenu.refresh(project.project.id)
                 .catch(error => reportRemoteFailure(error, {stage: 'sync-status', projectId: project.project.id})); },
             syncIndicator: id => this.syncMenu.indicator(id), syncStatus: id => this.syncMenu.openStatus(id),
-            navigate: path => this.openResource(path, {fromSidebar: true}),
+            navigate: path => {
+                this.sidebarLayout.selectView('navigation');
+                return this.openResource(path, {fromSidebar: true});
+            },
             createSession: path => this.startSessionDraft(path), createChild: id => this.createChild(id),
             retryDeletions: async () => {
                 for (const entry of await this.repository.pendingSessionDeletions()) await this.lifecycle.deleteSession(entry.id);
@@ -2366,7 +2377,12 @@ export class SessionWorkbench implements WorkspaceController {
             createProject: path => this.createProject(path), report: error => this.report(error),
             recentSessions: this.backend.readRecentProjectSessions && this.backend.readSessionMonitor ? () => this.showRecentSessions() : undefined,
         });
+        this.projectNavigation.mountFavorites(favorites.element);
         this.sidebarLayout.mountContext(this.projectNavigation.context);
+    }
+    private syncFavoritesVisibility(): void {
+        this.favoritesDrawer?.setHostVisible(!this.closed && this.visible && this.navigationVisible
+            && this.sidebarLayout.activeView === 'navigation');
     }
     private familyMenu(id: string) {
         const run = (action: () => Promise<unknown>) => () => { void action().catch(error => this.report(error)); };

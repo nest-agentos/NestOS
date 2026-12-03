@@ -124,7 +124,11 @@ export class RemoteSessionStatusView {
             const record = target.kind === 'remote' && target.profileId && target.nativeSessionId && projectId
                 ? this.projects?.remoteMounts?.sessionStatus?.record(projectId, target.profileId, target.nativeSessionId) : undefined;
             const subagent = item.metadata.custom.remoteSubagent as Parameters<typeof harnessSessionDisplayTitle>[0]['subagent'];
-            return {...item, metadata: record?.title ? {...item.metadata, title: harnessSessionDisplayTitle({title: record.title, subagent})} : item.metadata, presentation, children: item.children && this.projectItems(item.children, projectId)};
+            const groupedTitle = item.metadata.custom.groupedUnderParent === true && subagent?.nickname?.trim()
+                ? harnessSessionDisplayTitle({title: record?.title ?? item.metadata.title, subagent: {nickname: subagent.nickname}})
+                : undefined;
+            return {...item, metadata: groupedTitle ? {...item.metadata, title: groupedTitle}
+                : record?.title ? {...item.metadata, title: harnessSessionDisplayTitle({title: record.title, subagent})} : item.metadata, presentation, children: item.children && this.projectItems(item.children, projectId)};
         });
     }
     async destroy(): Promise<void> {

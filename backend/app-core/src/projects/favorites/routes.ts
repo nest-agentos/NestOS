@@ -2,9 +2,26 @@ import { FSError } from '@nestos/vfs-core';
 import { folderBrowserPath, remoteSessionPath } from '../../session/browser-routes';
 import { projectRelativePath } from '../../vfs/workspace-namespace';
 import type { ISessionRepository } from '@nestos/llm-session';
-import type { ProjectService } from '@nestos/app-contracts/services';
+import type { ProjectFavorite, ProjectService } from '@nestos/app-contracts/services';
+import {reconcileSessions} from './policy';
 
 export interface ResolvedProjectFavorite { path: string; kind: 'file' | 'directory' | 'session' }
+
+export async function readFavoriteSessionTitles(items: ProjectFavorite[], folder: string,
+    repository: Pick<ISessionRepository, 'getManifest'>): Promise<ProjectFavorite[]> {
+    const ids = new Set(items.flatMap(({target}) => target.kind === 'session' ? [target.sessionId] : []));
+    if (!ids.size) return items;
+    const titles = new Map<string, string>();
+    await Promise.all(Array.from(ids, async id => {
+        try {
+            const session = await repository.getManifest(id);
+            if (session.folder === folder || session.folder?.startsWith(folder + '/')) titles.set(id, session.title);
+        } catch (error) {
+            if (!(error instanceof FSError && error.code === 'ENOENT')) throw error;
+        }
+    }));
+    return reconcileSessions(items, titles);
+}
 
 export async function resolveProjectFavorite(projects: Pick<ProjectService, 'forFolder' | 'favorites' | 'remoteMounts'>, repository: Pick<ISessionRepository, 'getManifest'>,
     folder: string, id: string): Promise<ResolvedProjectFavorite> {

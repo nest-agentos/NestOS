@@ -4,6 +4,9 @@ import {navigationTimeDetails} from '@nestos/vfs-ui';
 import {nestOSVFSPresentation} from '../browser/vfs-presentation';
 import { resolveBrowserTarget, roomRoute, WORKSPACE_PATH } from '@nestos/app-contracts';
 import type { VFSNodeUI } from '@nestos/vfs-ui';
+import {groupSiblingSessions} from './session-grouping';
+
+const MIN_VALID_TIMESTAMP = Date.UTC(2000, 0, 1);
 
 /** Native routes are not directory trees; reveal known rows or their project ancestor. */
 export function navigationSelectionPath(path:string,projectRoot:string|undefined,known:boolean,alias?:string):string {
@@ -48,20 +51,21 @@ export function fileFirst(a: VFSNodeUI, b: VFSNodeUI): number | undefined {
     return undefined;
 }
 function datedItem(item: VFSNodeUI, conversation = false): VFSNodeUI {
-    const known = (value: string) => Date.parse(value) > 0 ? value : '';
+    const known = (value: string) => Date.parse(value) >= MIN_VALID_TIMESTAMP ? value : '';
     const createdAt = known(item.metadata.createdAt), lastModified = known(item.metadata.lastModified);
     const response = item.metadata.custom.lastResponseAt;
     const responseAt = new Date(typeof response === 'number' ? response : NaN);
     const modified = lastModified ? workbenchTimestamp(new Date(lastModified)) : undefined;
     const created = createdAt ? workbenchTimestamp(new Date(createdAt)) : undefined;
     const subtitle = conversation
-        ? responseAt.getTime() > 0 ? `${t('project.lastResponseAt')} ${workbenchTimestamp(responseAt).text}` : undefined
+        ? responseAt.getTime() >= MIN_VALID_TIMESTAMP ? `${t('project.lastResponseAt')} ${workbenchTimestamp(responseAt).text}` : undefined
         : [modified && `${t('workbench.modified')} ${modified.text}`, created && `${t('workbench.created')} ${created.text}`].filter(Boolean).join(' · ');
-    const subtitleDetails = conversation ? navigationTimeDetails({createdAt, modifiedAt: lastModified}, nestOSVFSPresentation) : undefined;
+    const subtitleDetails = conversation ? navigationTimeDetails({createdAt, modifiedAt: lastModified}, nestOSVFSPresentation,
+        {missingText: '—', modifiedLabel: t('project.lastActivity')}) : undefined;
     return {...item, presentation: {...item.presentation, subtitle, subtitleDetails}, metadata: {...item.metadata, createdAt, lastModified}};
 }
 export function projectItems(items: VFSNodeUI[], query = ''): VFSNodeUI[] {
-    return items.flatMap(item => {
+    const mapped = items.flatMap<VFSNodeUI>(item => {
         if (item.metadata.custom.navigationHidden === true) return [];
         if (item.metadata.custom.navigationTransparent === true) return projectItems(item.children ?? [], query);
         if (roomRoute(item.id)) return [item];
@@ -73,9 +77,9 @@ export function projectItems(items: VFSNodeUI[], query = ''): VFSNodeUI[] {
                     ? t('project.parentSession', { name: String(item.metadata.custom.parentTitle) }) : '' } } }];
         }
         if (kind === 'favorite') return [{ ...item, children: undefined }];
-        if (kind === 'project-draft') return [{...item, children: undefined}];
+        if (kind === 'project-draft') return [];
         if (kind === 'project-conversations') return [{...datedItem(item), kind: 'file', type: 'file', children: undefined}];
-        if (kind === 'favorites') return [navigationEntry(item, t('project.favorites'), ACTION_ICONS.favorite)];
+        if (kind === 'favorites') return [];
         if (kind === 'remote') return [{...datedItem(item, !!target.nativeSessionId), children: item.children && projectItems(item.children, query).sort((a, b) => fileFirst(a, b) ?? 0)}];
         if (target.kind === 'project-files') {
             const entry = target.path === WORKSPACE_PATH ? navigationEntry(item, t('project.files'), FILE_ICONS.folder) : item;
@@ -84,6 +88,7 @@ export function projectItems(items: VFSNodeUI[], query = ''): VFSNodeUI[] {
         if (kind !== 'folder') return [];
         return [{ ...item, children: item.children && projectItems(item.children, query) }];
     });
+    return groupSiblingSessions(mapped);
 }
 
 export function projectDreamItem(projectId: string, parentId: string | null = null): VFSNodeUI {
