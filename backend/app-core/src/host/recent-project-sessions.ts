@@ -22,6 +22,7 @@ export async function readRecentNativeProjectSessions(projects: LocalApplication
         const page = await readConversationPage(timeline.sources, undefined, nativeActivityLimit, minimumActivityAt);
         return {
             sessions: page.nodes.map(row => ({path: row.path, title: String(row.metadata.title ?? row.name), projectId: project.project.id,
+                createdAt: row.createdAt > 0 ? row.createdAt : undefined,
                 ...rowPhase(row, 'remote'), harnessLabel: typeof row.metadata.harnessLabel === 'string' ? row.metadata.harnessLabel : undefined})),
             failures: page.errors.map(({error}) => ({projectId: project.project.id,
                 code: signal.aborted ? 'ETIMEDOUT' : recentSessionErrorCode(error)})),
@@ -101,6 +102,7 @@ async function readProject(services: LocalApplicationServices, fs: IFileSystem, 
             const {phase, activityAt} = rowPhase(row, target.kind, observation);
             const harnessLabel = target.kind === 'remote' && typeof row.metadata.harnessLabel === 'string' ? row.metadata.harnessLabel : undefined;
             return [{path, title: String(row.metadata.title ?? row.name), projectId, activityAt,
+                ...(row.createdAt > 0 ? {createdAt: row.createdAt} : {}),
                 ...(phase ? {phase} : {}), ...(harnessLabel ? {harnessLabel} : {})}];
         });
         const partial = rows.some(row => row.metadata._disabled);

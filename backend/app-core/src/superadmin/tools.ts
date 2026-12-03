@@ -13,6 +13,7 @@ import type {
 } from '@nestos/app-contracts/superadmin';
 import type { SuperadminService } from './service';
 import {auditErrorCode} from './audit';
+import {DEFAULT_SESSION_HISTORY_LIMIT, SESSION_HISTORY_LIMIT} from './session-history';
 
 const log = createModuleLogger('superadmin-tools');
 
@@ -20,6 +21,7 @@ export const SUPERADMIN_READ_TOOL_IDS = [
     'superadmin_list_resources',
     'superadmin_kanban_activity',
     'superadmin_inspect_resource',
+    'superadmin_read_session_history',
     'superadmin_read_project_file',
     'superadmin_list_schedules',
     'superadmin_list_runs',
@@ -82,13 +84,14 @@ export function createSuperadminTools(getService: () => SuperadminService | unde
     return [
         toolDef(
             'superadmin_list_resources',
-            'List authorized httpd resources. For sessions active in the last day use kind=session and activeWithinHours=24; omit projectId and limit to query all authorized projects with up to 50 compact rows. The host returns the UTC window and source coverage. For Kanban pass boardId; for notifications optionally use status=unread or read.',
+            'List authorized resources. Use kind=host for health or version. With kind=session use createdWithinHours for creation or activeWithinHours for activity (24 for the last day). Omit projectId for all visible projects. Use returned ref, url, timeWindow and coverage. For Kanban pass boardId; filter notifications with status=unread.',
             {
                 type: 'object',
                 additionalProperties: false,
                 properties: {
                     kind: { type: 'string', enum: [...RESOURCE_KINDS] },
                     activeWithinHours: {type: 'integer', minimum: 1, maximum: 168, description: 'Rolling hours on the host clock, for kind=session only. Do not combine with fromUtc or toUtc.'},
+                    createdWithinHours: {type: 'integer', minimum: 1, maximum: 168, description: 'Creation time for kind=session only. Use one time selector.'},
                     projectId: { type: 'string' },
                     boardId: {type: 'string'},
                     parentTaskId: {type: 'string'},
@@ -126,7 +129,7 @@ export function createSuperadminTools(getService: () => SuperadminService | unde
         ),
         toolDef(
             'superadmin_inspect_resource',
-            'Inspect authorized metadata, status, and revisions of a single resource reference.',
+            'Inspect metadata and status using the exact ref returned by a resource query. For what happened in a session, read its history instead.',
             {
                 type: 'object',
                 additionalProperties: false,
@@ -135,6 +138,18 @@ export function createSuperadminTools(getService: () => SuperadminService | unde
             },
             async (args, svc) => svc.inspectResource(parseRef(args.ref)),
             getService,
+            true,
+        ),
+        toolDef(
+            'superadmin_read_session_history',
+            'Read recent user and assistant text from a named local or Superadmin session for summarizing outcomes or changes. Use the session ID from its exact ref or link. The returned scope and history limits apply to the summary.',
+            {type: 'object', additionalProperties: false, required: ['sessionId'], properties: {
+                sessionId: {type: 'string'}, limit: {type: 'integer', minimum: 1, maximum: SESSION_HISTORY_LIMIT},
+            }},
+            async (args, svc, requester, signal) => svc.readSessionHistory(requireString(args.sessionId, 'sessionId', 200),
+                optionalInt(args.limit, 'limit', 1, SESSION_HISTORY_LIMIT) ?? DEFAULT_SESSION_HISTORY_LIMIT, signal, requester),
+            getService,
+            true,
         ),
         toolDef(
             'superadmin_read_project_file',
@@ -287,6 +302,7 @@ function toolDef(
     parameters: Record<string, unknown>,
     run: (args: Record<string, unknown>, service: SuperadminService, sessionId: string, signal: AbortSignal) => Promise<unknown>,
     getService: () => SuperadminService | undefined,
+    recoverMissingResource = false,
 ): EffectTool {
     return {
         meta: { id, name: id, description, sideEffect: 'none', timeoutMs: 30_000, type: 'builtin', enabled: true },
@@ -326,8 +342,9 @@ function toolDef(
                 });
                 return JSON.stringify(output ?? null);
             } catch (error) {
+                const code = auditErrorCode(error);
                 await service.auditTool({event: 'superadmin.tool', operation: id, operationId, sessionId: context.sessionId,
-                    stage: 'execute', result: 'failure', code: auditErrorCode(error), durationMs: Date.now() - started});
+                    stage: 'execute', result: 'failure', code, durationMs: Date.now() - started});
                 log.warn('superadmin.tool.failed', {
                     ...diagnosticContext(),
                     operation: id,
@@ -335,9 +352,13 @@ function toolDef(
                     sessionId: context.sessionId,
                     stage: 'execute',
                     result: 'failure',
-                    code: (error as { remoteCode?: string; code?: string })?.remoteCode ?? (error as { code?: string })?.code ?? 'SUPERADMIN_TOOL_FAILED',
+                    code,
                     durationMs: Date.now() - started,
                 });
+                const fsCode = (error as {code?: string})?.code;
+                if (recoverMissingResource && (fsCode === 'ENOENT' || fsCode === 'EACCES' || fsCode === 'ECAPABILITY')) {
+                    return JSON.stringify({status: 'unavailable', code});
+                }
                 throw error;
             }
         },
@@ -359,10 +380,13 @@ function parseRef(raw: unknown): ResourceRef {
 }
 
 async function listResourcesForModel(service: SuperadminService, query: SuperadminResourceQuery, sessionId: string) {
-    if (query.activeWithinHours === undefined) return service.listResources(query);
+    if (query.activeWithinHours === undefined && query.createdWithinHours === undefined) return service.listResources(query);
     const {items, degradedSources, ...page} = await service.listResources({...query, limit: Math.min(query.limit ?? MODEL_ACTIVITY_PAGE_LIMIT, MODEL_ACTIVITY_PAGE_LIMIT)}, sessionId);
-    return {...page, excludesQuerySession: true, ...(degradedSources ? {degradedSources: degradedSources.map(row => ({project: row.source, code: row.code}))} : {}),
-        items: items.map(row => ({title: row.title.slice(0, 140), url: row.url, activityAt: new Date(row.updatedAt!).toISOString(),
+    return {...page, timeBasis: query.createdWithinHours === undefined ? 'activity' : 'creation', excludesQuerySession: true,
+        ...(degradedSources ? {degradedSources: degradedSources.map(row => ({project: row.source, code: row.code}))} : {}),
+        items: items.map(row => ({ref: row.ref, title: row.title.slice(0, 140), url: row.url,
+            createdAt: Number.isFinite(row.createdAt) ? new Date(row.createdAt!).toISOString() : undefined,
+            activityAt: Number.isFinite(row.updatedAt) ? new Date(row.updatedAt!).toISOString() : undefined,
             project: row.projectName, source: row.url?.startsWith('#/superadmin/') ? 'superadmin' : row.source}))};
 }
 
@@ -370,6 +394,7 @@ function parseResourceQuery(args: Record<string, unknown>): SuperadminResourceQu
     return {
         kind: optionalEnum(args.kind, RESOURCE_KIND_SET, 'kind') as SuperadminResourceKind | undefined,
         activeWithinHours: optionalInt(args.activeWithinHours, 'activeWithinHours', 1, 168),
+        createdWithinHours: optionalInt(args.createdWithinHours, 'createdWithinHours', 1, 168),
         projectId: optionalString(args.projectId, 'projectId', 160),
         boardId: optionalString(args.boardId, 'boardId', 200),
         parentTaskId: optionalString(args.parentTaskId, 'parentTaskId', 200),

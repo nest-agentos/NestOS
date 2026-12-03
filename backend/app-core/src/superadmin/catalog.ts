@@ -29,6 +29,8 @@ import type {UserEventService} from '../events/service';
 import {inspectKanbanResource, kanbanUrl, listKanbanResources} from './kanban-resources';
 import {readKanbanActivity, type KanbanActivityQuery} from './kanban-activity';
 import {notificationResource, notificationSummary} from './notification-resources';
+import {isManagementFolder} from './session-access';
+import {isSuperadminSessionFolder} from './session-context';
 
 const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 100;
@@ -39,6 +41,7 @@ const activityLog = createModuleLogger('superadmin-activity');
 const DEFAULT_FILE_BYTES = 32 * 1024;
 const MAX_FILE_BYTES = 128 * 1024;
 const CELLS_PROFILE_TIMEOUT_MS = 2500;
+type SessionTime = 'createdAt' | 'updatedAt';
 
 const BLOCKED_PATH_SEGMENTS = new Set(['.nestos', '.git', 'private', 'credentials', 'secrets']);
 const BLOCKED_FILE_PATTERNS = [
@@ -94,7 +97,8 @@ export class SuperadminCatalogService {
     async list(query: SuperadminResourceQuery = {}, requestingSessionId?: string): Promise<SuperadminResourcePage> {
         const authRevision = await this.deps.authorizer.require({ capability: 'view', operation: 'superadmin.catalog.list' });
         const limit = clampLimit(query.limit);
-        if (query.activeWithinHours !== undefined) return this.listSessionActivity(query, authRevision, limit, requestingSessionId);
+        if (query.activeWithinHours !== undefined || query.createdWithinHours !== undefined)
+            return this.listSessionActivity(query, authRevision, limit, requestingSessionId);
         if (query.kind === 'kanban-decision' || query.kind === 'kanban-task') {
             return listKanbanResources(this.kanban(), this.userScope(), this.deps.authorizer.capabilities().canOperate, query, authRevision, limit);
         }
@@ -150,21 +154,25 @@ export class SuperadminCatalogService {
         requestingSessionId: string | undefined, now: number): Promise<SuperadminResourcePage> {
         const queryHash = queryDigest(query, requestingSessionId);
         const cursor = query.cursor ? decodeCursor(query.cursor, queryHash, revision) : undefined;
-        const timeWindow = activeSessionWindow(query, cursor?.asOf ?? now, now);
+        const timeWindow = sessionWindow(query, cursor?.asOf ?? now, now);
+        const timeField: SessionTime = query.createdWithinHours === undefined ? 'updatedAt' : 'createdAt';
         const projects = this.deps.projects.list();
         const [local, native] = await Promise.all([this.collectSessions(projects),
             projects.then(rows => this.collectNativeActivity(rows, Date.parse(timeWindow.fromUtc), query.projectId))]);
         if (revision !== this.deps.hostPort.authorizationRevision()) throw new FSError('ECONFLICT', 'Permission changed during activity read; refresh the query');
         const collected = [...local, ...native.items];
-        const visible = collected.filter(row => Number.isFinite(row.updatedAt)
-            && (!requestingSessionId || row.ref.scope !== this.userScope() || row.ref.id !== requestingSessionId));
-        const filtered = applyFilters(visible, {...query, ...timeWindow});
-        const sorted = sortSummaries(filtered, 'updatedAt', 'desc');
-        const {items, nextCursor} = activityPage(sorted, cursor, limit, queryHash, revision, Date.parse(timeWindow.toUtc));
-        const complete = sorted.length <= MAX_SCAN && !native.bounded && !native.degraded.length;
+        const visible = collected.filter(row => !requestingSessionId || row.ref.scope !== this.userScope() || row.ref.id !== requestingSessionId);
+        const filtered = applyFilters(visible.filter(row => Number.isFinite(row[timeField])), {...query, ...timeWindow}, timeField);
+        const sorted = sortSummaries(filtered, timeField, 'desc');
+        const {items, nextCursor} = activityPage(sorted, cursor, limit, queryHash, revision, Date.parse(timeWindow.toUtc), timeField);
+        const missingDates = timeField === 'createdAt' && visible.some(row => !Number.isFinite(row.createdAt));
+        const incompleteReason = native.degraded.length ? 'One or more Cells project histories are unavailable'
+            : native.bounded ? 'Only the recent window of one or more Cells projects was read'
+            : missingDates ? 'Creation time is unavailable for some sessions'
+            : sorted.length > MAX_SCAN ? `Results capped at ${MAX_SCAN} items` : undefined;
+        const complete = !incompleteReason;
         return {items, timeWindow, scanned: local.length + native.scanned, complete, countExact: complete, authorizationRevision: revision,
-            ...(complete ? {totalCount: sorted.length} : {incompleteReason: native.degraded.length ? 'One or more Cells project histories are unavailable'
-                : native.bounded ? 'Only the recent window of one or more Cells projects was read' : `Results capped at ${MAX_SCAN} items`}),
+            ...(complete ? {totalCount: sorted.length} : {incompleteReason}),
             ...(native.degraded.length ? {degradedSources: native.degraded} : {}),
             ...(nextCursor ? {nextCursor} : {}),
         };
@@ -199,7 +207,11 @@ export class SuperadminCatalogService {
     async inspect(ref: ResourceRef): Promise<SuperadminResourceDetail> {
         const authRevision = await this.deps.authorizer.require({ capability: 'view', target: ref, operation: 'superadmin.catalog.inspect' });
         const special = await this.inspectScopedResource(ref);
-        if (special) return {...special, revisions: {authorizationRevision: authRevision, resourceRevision: special.summary.ref.revision ?? ''}};
+        if (special) {
+            if (authRevision !== this.deps.hostPort.authorizationRevision()) throw new FSError('ECONFLICT', 'Permission changed during resource lookup');
+            return {...special, revisions: {authorizationRevision: authRevision, resourceRevision: special.summary.ref.revision ?? ''}};
+        }
+        if (ref.kind === 'session') throw new FSError('ENOENT', 'Session reference unavailable');
         const degraded: SuperadminDegradedSource[] = [];
         const items = await this.collectByKind(ref.kind, degraded);
         const summary = items.find(item => item.ref.id === ref.id && (!ref.scope || item.ref.scope === ref.scope));
@@ -228,12 +240,28 @@ export class SuperadminCatalogService {
             const row = await notificationResource(this.deps.events, this.userScope(), ref);
             return {summary: notificationSummary(row, this.userScope(), canOperate), details: {}};
         }
+        if (ref.kind === 'session' && ref.scope === this.userScope()) {
+            const manifest = await this.readLocalSession(ref.id, 'superadmin.catalog.inspect');
+            const summary = this.summarizeLocalSession(manifest, await this.deps.projects.forFolder(manifest.folder));
+            return {summary, details: await this.loadDetailPayload(summary, this.deps.hostPort.authorizationRevision())};
+        }
         if (ref.kind === 'session' && ref.scope.startsWith('cells:') && ref.parentId) {
             const summary = (await this.collectRemoteSessions(ref.parentId, [])).find(row => row.ref.id === ref.id && row.ref.scope === ref.scope
                 && row.ref.path === ref.path);
             if (!summary) throw new FSError('ENOENT', 'Remote session unavailable in the recent project window');
             return {summary, details: {...summary.metadata}};
         }
+    }
+
+    async readLocalSession(id: string, operation: string) {
+        if (!/^[A-Za-z0-9_-]+$/.test(id)) throw new FSError('ENOENT', 'Session reference unavailable');
+        const repository = this.deps.sessionRepository;
+        const manifest = await repository.getManifest(id);
+        if (isManagementFolder(manifest.folder)) {
+            if (!isSuperadminSessionFolder(manifest.folder)) throw new FSError('ENOENT', 'Management session unavailable');
+            await this.deps.authorizer.require({capability: 'view', sessionId: id, operation});
+        }
+        return manifest;
     }
 
     private async collectQuery(query: SuperadminResourceQuery, degraded: SuperadminDegradedSource[]) {
@@ -522,31 +550,29 @@ export class SuperadminCatalogService {
     }
 
     private async collectSessions(projectReads = this.deps.projects.list()): Promise<SuperadminResourceSummary[]> {
-        const [sessions, projects] = await Promise.all([
+        const [sessions, projects, bindings] = await Promise.all([
             this.deps.sessionRepository.listSummaries?.() ?? this.deps.sessionRepository.list(), projectReads,
+            this.deps.store.listSessions(this.deps.hostPort.actorId),
         ]);
         const byPathLength = [...projects].sort((a, b) => b.path.length - a.path.length);
-        const canOperate = this.deps.authorizer.capabilities().canOperate;
-        return sessions.map(session => {
-            const rawUpdated = 'lastModified' in session ? session.lastModified : (session as { updatedAt?: number }).updatedAt;
+        const owned = new Set(bindings.map(row => row.sessionId));
+        return sessions.flatMap(session => {
+            if (isManagementFolder(session.folder) && !(owned.has(session.id) && isSuperadminSessionFolder(session.folder))) return [];
             const folder = session.folder ?? '';
             const project = byPathLength.find(row => folder === row.path || folder.startsWith(row.path + '/'));
-            return {
-                ref: { kind: 'session', scope: `user:${this.deps.hostPort.actorId}`, id: session.id },
-                title: session.title || session.id,
-                subtitle: session.folder ?? undefined,
-                projectId: project?.project.id,
-                projectName: project?.displayName ?? project?.name,
-                url: folder === '/@superadmin/@sessions' ? `#/superadmin/${encodeURIComponent(session.id)}`
-                    : `#/workbench/${encodeURIComponent(`${folderBrowserPath(folder)}/${session.id}`)}`,
-                status: 'ready',
-                source: 'local',
-                updatedAt: typeof rawUpdated === 'number' ? rawUpdated : undefined,
-                availableActions: session.folder !== '/@superadmin/@sessions'
-                    && canOperate ? ['session.stop'] : [],
-                metadata: { folder: session.folder ?? null },
-            };
+            return [this.summarizeLocalSession(session, project)];
         });
+    }
+
+    summarizeLocalSession(session: {id: string; title?: string; folder?: string | null; createdAt?: number; updatedAt?: number; lastModified?: number},
+        project?: ProjectFolder): SuperadminResourceSummary {
+        const folder = session.folder ?? '', managed = isSuperadminSessionFolder(folder);
+        return {ref: {kind: 'session', scope: this.userScope(), id: session.id}, title: session.title || session.id,
+            subtitle: session.folder ?? undefined, projectId: project?.project.id, projectName: project?.displayName ?? project?.name,
+            url: managed ? `#/superadmin/${encodeURIComponent(session.id)}`
+                : `#/workbench/${encodeURIComponent(`${folderBrowserPath(folder)}/${session.id}`)}`,
+            status: 'ready', source: 'local', createdAt: session.createdAt, updatedAt: session.lastModified ?? session.updatedAt,
+            availableActions: !managed && this.deps.authorizer.capabilities().canOperate ? ['session.stop'] : [], metadata: {folder: session.folder ?? null}};
     }
 
     private async collectRemoteSessions(projectId: string, degraded: SuperadminDegradedSource[], known?: ProjectFolder): Promise<SuperadminResourceSummary[]> {
@@ -648,11 +674,11 @@ export class SuperadminCatalogService {
     }
 }
 
-function activeSessionWindow(query: SuperadminResourceQuery, asOf: number, now: number) {
-    const hours = query.activeWithinHours;
+function sessionWindow(query: SuperadminResourceQuery, asOf: number, now: number) {
+    const hours = query.createdWithinHours ?? query.activeWithinHours;
     if (query.kind !== 'session' || hours === undefined || !Number.isSafeInteger(hours) || hours < 1 || hours > 168
-        || query.fromUtc !== undefined || query.toUtc !== undefined) {
-        throw new FSError('EINVAL', 'Session activity hours must be 1–168 and cannot be combined with explicit timestamps');
+        || query.fromUtc !== undefined || query.toUtc !== undefined || query.createdWithinHours !== undefined && query.activeWithinHours !== undefined) {
+        throw new FSError('EINVAL', 'Choose one session time window of 1–168 hours');
     }
     if (!Number.isSafeInteger(asOf) || asOf > now || asOf < hours * 3_600_000)
         throw new FSError('EINVAL', 'Invalid session activity cursor time');
@@ -660,14 +686,14 @@ function activeSessionWindow(query: SuperadminResourceQuery, asOf: number, now: 
 }
 
 function activityPage(rows: SuperadminResourceSummary[], cursor: CatalogCursorPayload | undefined, limit: number,
-    queryHash: string, authRevision: number, asOf: number) {
+    queryHash: string, authRevision: number, asOf: number, timeField: SessionTime) {
     const offset = cursor?.offset ?? 0, after = cursor?.after;
-    const remaining = after ? rows.filter(row => row.updatedAt! < after[0]
-        || row.updatedAt === after[0] && resourceOrderKey(row).localeCompare(after[1]) > 0) : rows.slice(offset);
+    const remaining = after ? rows.filter(row => row[timeField]! < after[0]
+        || row[timeField] === after[0] && resourceOrderKey(row).localeCompare(after[1]) > 0) : rows.slice(offset);
     const maximum = Math.max(0, MAX_SCAN - offset);
     const items = remaining.slice(0, Math.min(limit, maximum)), last = items.at(-1);
     const nextCursor = last && items.length < Math.min(remaining.length, maximum)
-        ? encodeCursor({offset: offset + items.length, queryHash, authRevision, asOf, after: [last.updatedAt!, resourceOrderKey(last)]}) : undefined;
+        ? encodeCursor({offset: offset + items.length, queryHash, authRevision, asOf, after: [last[timeField]!, resourceOrderKey(last)]}) : undefined;
     return {items, nextCursor};
 }
 
@@ -684,7 +710,7 @@ function nativeSessionSummaries(rows: RecentProjectSessions['sessions'], scope: 
         if (target.kind !== 'remote' || !target.nativeSessionId) return [];
         return [{ref: {kind: 'session', scope, id: target.nativeSessionId, parentId: row.projectId, path: row.path},
             title: row.title, projectId: row.projectId, projectName, url: `#/workbench/${encodeURIComponent(row.path)}`, source: 'cells',
-            status: row.phase, updatedAt: row.activityAt, availableActions: [], metadata: {harness: row.harnessLabel ?? null}}];
+            status: row.phase, createdAt: row.createdAt, updatedAt: row.activityAt, availableActions: [], metadata: {harness: row.harnessLabel ?? null}}];
     });
 }
 
@@ -769,7 +795,7 @@ export function runToSummary(run: SuperadminRunRecord): SuperadminResourceSummar
     };
 }
 
-function applyFilters(items: SuperadminResourceSummary[], query: SuperadminResourceQuery): SuperadminResourceSummary[] {
+function applyFilters(items: SuperadminResourceSummary[], query: SuperadminResourceQuery, timeField: SessionTime = 'updatedAt'): SuperadminResourceSummary[] {
     const keyword = query.query?.trim().toLowerCase();
     const fromMs = query.fromUtc ? Date.parse(query.fromUtc) : undefined;
     const toMs = query.toUtc ? Date.parse(query.toUtc) : undefined;
@@ -781,8 +807,8 @@ function applyFilters(items: SuperadminResourceSummary[], query: SuperadminResou
         if (query.profile && item.profileId !== query.profile) return false;
         if (query.status && item.status !== query.status) return false;
         if (query.errorCode && item.metadata?.errorCode !== query.errorCode && item.metadata?.lastErrorCode !== query.errorCode) return false;
-        if (fromMs !== undefined && (item.updatedAt ?? 0) < fromMs) return false;
-        if (toMs !== undefined && (item.updatedAt ?? 0) > toMs) return false;
+        if (fromMs !== undefined && (item[timeField] ?? 0) < fromMs) return false;
+        if (toMs !== undefined && (item[timeField] ?? 0) > toMs) return false;
         if (keyword) {
             const haystack = `${item.title} ${item.subtitle ?? ''} ${item.ref.id}`.toLowerCase();
             if (!haystack.includes(keyword)) return false;
@@ -800,7 +826,7 @@ function sortSummaries(
     return [...items].sort((a, b) => {
         if (sortBy === 'title') return dir * a.title.localeCompare(b.title);
         if (sortBy === 'status') return dir * (a.status ?? '').localeCompare(b.status ?? '');
-        return dir * ((a.updatedAt ?? 0) - (b.updatedAt ?? 0)) || resourceOrderKey(a).localeCompare(resourceOrderKey(b));
+        return dir * ((a[sortBy] ?? 0) - (b[sortBy] ?? 0)) || resourceOrderKey(a).localeCompare(resourceOrderKey(b));
     });
 }
 

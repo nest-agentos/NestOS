@@ -85,6 +85,7 @@ export interface SuperadminResourceSummary {
     mountId?: string;
     serverId?: string;
     profileId?: string;
+    createdAt?: number;
     updatedAt?: number;
     lastObservedAt?: number;
     degraded?: boolean;
@@ -104,6 +105,8 @@ export interface SuperadminResourceQuery {
     kind?: SuperadminResourceKind;
     /** Host-relative activity window for sessions, including authorized Cells projects. */
     activeWithinHours?: number;
+    /** Host-relative creation window for sessions, separate from last activity. */
+    createdWithinHours?: number;
     projectId?: string;
     boardId?: string;
     parentTaskId?: string;
@@ -115,7 +118,7 @@ export interface SuperadminResourceQuery {
     query?: string;
     cursor?: string;
     limit?: number;
-    sortBy?: 'updatedAt' | 'title' | 'status';
+    sortBy?: 'updatedAt' | 'createdAt' | 'title' | 'status';
     sortOrder?: 'asc' | 'desc';
 }
 

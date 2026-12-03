@@ -298,7 +298,7 @@ describe('SuperadminService core workflows & security boundaries', () => {
         const changes = vi.fn();
         const unsubscribe = f.service.onChange(changes);
         const policy = await f.service.conversationContext(draft.sessionId);
-        expect(policy?.hostInstructions).toContain('kind=host');
+        expect(policy?.hostInstructions).toContain('Read session history');
         expect(policy?.managedToolIds).toContain('superadmin_list_resources');
         expect(policy?.managedToolIds).not.toContain('superadmin_propose_action');
 
@@ -753,6 +753,7 @@ it('lists local and Cells activity in one host-clock window and anchors continua
             items: [{title: 'Cells activity', project: 'cell-node:x1', activityAt: '2026-12-03T00:30:00.000Z', source: 'cells'}]});
         expect(first.items[0].url).toContain(encodeURIComponent('/@harness/dsh/native-recent'));
         expect(first.items[0]).not.toHaveProperty('metadata');
+        expect(first.items[0].ref).toMatchObject({kind: 'session', scope: 'cells:srv-1', id: 'native-recent', parentId: 'x1'});
         vi.setSystemTime(now + 25 * hour);
         native.updatedAt = now + hour;
         const next = JSON.parse(await tool.invoke({...query, cursor: first.nextCursor}, context));
@@ -762,6 +763,61 @@ it('lists local and Cells activity in one host-clock window and anchors continua
         const empty = await f.service.listResources({kind: 'session', projectId: 'local', activeWithinHours: 24});
         expect(empty).toMatchObject({items: [], totalCount: 0, complete: true});
     } finally {vi.useRealTimers();}
+});
+
+it('filters and pages new sessions by creation even when old sessions were recently active', async () => {
+    const hour = 3_600_000, now = Date.UTC(2026, 11, 3, 1);
+    vi.useFakeTimers({toFake: ['Date']});
+    try {
+        vi.setSystemTime(now - 26 * hour);
+        const f = await setupFixture({nativeSessions: [
+            {id: 'remote-old', title: 'Old Cells', createdAt: now - 40 * hour, updatedAt: now - hour},
+            {id: 'remote-new', title: 'New Cells', createdAt: now - 2 * hour, updatedAt: now - 2 * hour},
+        ]});
+        const old = await f.service.createSessionDraft({title: 'Old total'});
+        vi.setSystemTime(now - hour);
+        const recent = await f.service.createSessionDraft({title: 'New total'});
+        vi.setSystemTime(now);
+        await f.service.renameSession(old.sessionId, 'Old but updated now');
+        const requester = await f.service.createSessionDraft({title: 'Query'});
+        const list = f.tools.find(row => row.meta.id === 'superadmin_list_resources')!;
+        const context = {sessionId: requester.sessionId, abortSignal: AbortSignal.timeout(5000)} as never;
+        const query = {kind: 'session', createdWithinHours: 24, limit: 1} as const;
+        const first = JSON.parse(await list.invoke(query, context));
+        expect(first).toMatchObject({timeBasis: 'creation', totalCount: 2, items: [{title: 'New total', ref: {kind: 'session', scope: 'user:admin', id: recent.sessionId}}]});
+        const second = JSON.parse(await list.invoke({...query, cursor: first.nextCursor}, context));
+        expect(second.items).toEqual([expect.objectContaining({title: 'New Cells', createdAt: new Date(now - 2 * hour).toISOString()})]);
+        const active = JSON.parse(await list.invoke({kind: 'session', activeWithinHours: 24}, context));
+        expect(active.items.map((row: {title: string}) => row.title)).toContain('Old but updated now');
+        await expect(f.service.listResources({...query, activeWithinHours: 24})).rejects.toMatchObject({code: 'EINVAL'});
+    } finally {vi.useRealTimers();}
+});
+
+it('reads only bounded visible text from an owned conversation and keeps missing references recoverable', async () => {
+    const f = await setupFixture();
+    const target = await f.service.createSessionDraft({title: 'Earlier conversation'});
+    const requester = await f.service.createSessionDraft({title: 'Summarize earlier work'});
+    const context = {sessionId: requester.sessionId, abortSignal: AbortSignal.timeout(5000)} as never;
+    const log = new RoundLog(f.repository, target.sessionId);
+    const times = {createdAt: Date.now(), completedAt: Date.now(), status: 'completed' as const, origin: 'user' as const, executions: []};
+    await log.append('main', {...times, id: 'first', sessionId: target.sessionId, historyParentIds: [],
+        input: [{role: 'user', content: 'Earlier request'}], output: []});
+    await log.append('main', {...times, id: 'second', sessionId: target.sessionId, historyParentIds: ['first'],
+        input: [{role: 'user', content: 'What was implemented?'}], output: [{role: 'assistant', content: 'Added a feature.'},
+            {role: 'tool', toolCallId: 'tool', content: 'PRIVATE_TOOL_OUTPUT'}]});
+    const read = f.tools.find(row => row.meta.id === 'superadmin_read_session_history')!;
+    const inspect = f.tools.find(row => row.meta.id === 'superadmin_inspect_resource')!;
+    const raw = await read.invoke({sessionId: target.sessionId, limit: 1}, context);
+    expect(raw).not.toContain('PRIVATE_TOOL_OUTPUT');
+    expect(raw).not.toContain('Earlier request');
+    expect(JSON.parse(raw)).toMatchObject({url: `#/superadmin/${target.sessionId}`, hasMore: true, scanned: 1,
+        rounds: [{request: 'What was implemented?', response: 'Added a feature.'}]});
+    const ref = {kind: 'session', scope: 'superadmin', id: target.sessionId};
+    expect(JSON.parse(await inspect.invoke({ref}, context))).toMatchObject({summary: {ref: {...ref, scope: 'user:admin'}}});
+    expect(JSON.parse(await inspect.invoke({ref: {...ref, scope: 'user:another'}}, context))).toMatchObject({status: 'unavailable'});
+    expect(JSON.parse(await read.invoke({sessionId: 'missing'}, context))).toMatchObject({status: 'unavailable', code: 'ENOENT'});
+    f.setPermissions(false, false);
+    expect(JSON.parse(await read.invoke({sessionId: target.sessionId}, context))).toMatchObject({status: 'unavailable'});
 });
 
 it('reports an unavailable Cells source and rejects contradictory session activity windows', async () => {

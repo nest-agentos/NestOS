@@ -49,6 +49,7 @@ import {containsLegacyProjectContent} from './model-data';
 import type {KanbanActivityQuery} from './kanban-activity';
 
 import { isSuperadminSessionFolder, LEGACY_SUPERADMIN_TITLE, SUPERADMIN_INSTRUCTIONS, SUPERADMIN_SESSIONS_FOLDER } from './session-context';
+import {readSessionHistory, SESSION_HISTORY_LIMIT} from './session-history';
 
 export { SUPERADMIN_SESSIONS_FOLDER } from './session-context';
 
@@ -214,8 +215,28 @@ export class SuperadminService implements SuperadminPort {
         return this.catalog.kanbanActivity(query, signal);
     }
 
-    inspectResource(ref: ResourceRef): Promise<SuperadminResourceDetail> {
+    async inspectResource(ref: ResourceRef): Promise<SuperadminResourceDetail> {
+        // Older activity results exposed a source label without the canonical reference.
+        if (ref.kind === 'session' && ref.scope === 'superadmin' && await this.isSuperadminSession(ref.id)) {
+            return this.catalog.inspect({...ref, scope: `user:${this.hostPort.actorId}`});
+        }
         return this.catalog.inspect(ref);
+    }
+
+    async readSessionHistory(sessionId: string, limit: number, signal: AbortSignal, requestingSessionId: string) {
+        const operation = 'superadmin.session.history';
+        this.deps.moduleAuthorization?.('tools.use', 'superadmin_read_session_history');
+        const revision = await this.authorizer.require({capability: 'view', sessionId: requestingSessionId, operation});
+        if (!Number.isSafeInteger(limit) || limit < 1 || limit > SESSION_HISTORY_LIMIT) {
+            throw new FSError('EINVAL', 'Invalid session history selection');
+        }
+        const manifest = await this.catalog.readLocalSession(sessionId, operation);
+        const history = await readSessionHistory(this.deps.sessionRepository, manifest, limit, signal);
+        if (revision !== await this.authorizer.require({capability: 'view', sessionId: requestingSessionId, operation})) {
+            throw new FSError('ECONFLICT', 'Session permissions changed during the read');
+        }
+        const {ref, title, url} = this.catalog.summarizeLocalSession(manifest);
+        return {ref, title, url, ...history};
     }
 
     readProjectFile(request: SuperadminProjectFileReadRequest): Promise<SuperadminProjectFileReadResult> {

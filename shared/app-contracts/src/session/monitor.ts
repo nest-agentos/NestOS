@@ -38,6 +38,7 @@ export interface RecentProjectSession {
     path: string;
     title: string;
     projectId: string;
+    createdAt?: number;
     activityAt: number;
     phase?: SessionMonitorPhase;
     harnessLabel?: string;

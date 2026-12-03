@@ -132,21 +132,30 @@ it.each([
     } finally { releaseSearch(); unsubscribe(); await runtime.dispose(); }
 });
 
-it('answers a superadmin status request through the real host tool with a chat-mode Session', async () => {
+it('answers host status and a follow-up about an older conversation through a chat-mode Superadmin Session', async () => {
     const requests: Array<{tools?: Array<{function: {name: string}}>; messages: Array<{role: string; content: string}>}> = [];
+    let earlierSessionId: string;
     vi.stubGlobal('fetch', vi.fn(async (_url, options) => {
         requests.push(JSON.parse(options.body));
-        const first = requests.length === 1;
-        const message = first ? {role: 'assistant', content: '', tool_calls: [{
-            id: 'read-host', type: 'function',
-            function: {name: 'superadmin_list_resources', arguments: JSON.stringify({kind: 'host'})},
+        const query = requests.length === 1 ? {name: 'superadmin_list_resources', parameters: {kind: 'host'}}
+            : requests.length === 3 ? {name: 'superadmin_read_session_history', parameters: {sessionId: earlierSessionId}} : undefined;
+        const message = query ? {role: 'assistant', content: '', tool_calls: [{
+            id: 'read-' + requests.length, type: 'function',
+            function: {name: query.name, arguments: JSON.stringify(query.parameters)},
         }]} : {role: 'assistant', content: 'NestOS is ready'};
         return Response.json({id: 'completion', object: 'chat.completion', created: 1, model: 'mock-model',
-            choices: [{index: 0, message, finish_reason: first ? 'tool_calls' : 'stop'}]});
+            choices: [{index: 0, message, finish_reason: query ? 'tool_calls' : 'stop'}]});
     }));
     const runtime = await createApplicationRuntime({backend: await backend(), ownerKind: 'tauri', digitalTwinAutoStart: false});
     try {
         const service = runtime.superadmin!;
+        const earlier = await service.createSessionDraft({title: 'Earlier work'});
+        earlierSessionId = earlier.sessionId;
+        await new RoundLog(runtime.sessionRepository, earlierSessionId).append('main', {
+            id: 'earlier-work', sessionId: earlierSessionId, historyParentIds: [], executions: [], origin: 'user',
+            input: [{role: 'user', content: '修复归档入口'}], output: [{role: 'assistant', content: '已统一归档入口'}],
+            status: 'completed', createdAt: Date.now(), completedAt: Date.now(),
+        });
         const {sessionId, title} = await service.createSessionDraft();
         expect(title).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}-\d{2}-\d{2}Z$/);
         await runtime.sessionRepository.saveSessionSettings(sessionId, {executionMode: 'chat', executionModeLocked: true});
@@ -159,10 +168,20 @@ it('answers a superadmin status request through the real host tool with a chat-m
         }), {timeout: 10_000});
         expect(requests).toHaveLength(2);
         expect(requests[0].messages).toContainEqual(expect.objectContaining({role: 'system',
-            content: expect.stringContaining('NestOS Superadmin workbench')}));
-        expect(requests[0].tools?.map(tool => tool.function.name)).toContain('superadmin_list_resources');
+            content: expect.stringContaining('NestOS management assistant')}));
+        expect(requests[0].tools?.map(tool => tool.function.name)).toEqual(expect.arrayContaining(['superadmin_list_resources', 'superadmin_read_session_history']));
         expect(requests[1].messages).toContainEqual(expect.objectContaining({role: 'tool',
             content: expect.stringContaining('"status":"ready"')}));
+        await vi.waitFor(async () => expect(await runtime.commandBus.execute(SessionCommand.IsGenerating)).toBe(false));
+        await runtime.commandBus.execute(SessionCommand.Send, {text: '列出上面会话内容要点和改动', files: [], agentId: 'default',
+            overrides: {executionMode: 'chat', streamMode: false}});
+        await vi.waitFor(async () => {
+            const tasks = await runtime.kernel.kernel.listSessionTasks(sessionId);
+            expect(tasks).toHaveLength(2);
+            expect(tasks.every(task => task.status === 'succeeded')).toBe(true);
+        }, {timeout: 10_000});
+        expect(requests[3].messages).toContainEqual(expect.objectContaining({role: 'tool',
+            content: expect.stringContaining('已统一归档入口')}));
     } finally {await runtime.dispose();}
 }, 18_000);
 
