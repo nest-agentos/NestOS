@@ -1,5 +1,6 @@
 import type { RpcPeer } from '../application/peer';
 import { RPC_VERSION, type Call, type Reply } from '../rpc/protocol';
+import {randomUUID} from '../rpc/random';
 import {ViewExpiredError} from './view-expired';
 
 type RefreshFileView = (updates: NonNullable<Reply['updates']>, requestId?: string) => void;
@@ -13,9 +14,11 @@ export function installFileTransport(peer: RpcPeer, url: string, clientId: strin
         const call: Call = { target, method, args: await Promise.all(args.map((arg, index) => write && index === 1
             ? Promise.resolve({ $binary: true }) : peer.expose(index === (write ? 2 : 1) && options ? { ...options, onRevision: undefined } : arg))) };
         const content = write ? fileBytes(args[1]) : undefined;
+        const signal = options?.signal ? AbortSignal.any([abort, options.signal]) : abort;
+        if (write && signal.aborted) throw writeNotStarted();
         const response = await fetcher(`${url}/files?clientId=${encodeURIComponent(clientId)}&version=${RPC_VERSION}`, {
             method: 'POST', headers: { 'Content-Type': 'application/octet-stream', 'X-View-Call': encodeURIComponent(JSON.stringify(call)) },
-            body: content, signal: options?.signal ? AbortSignal.any([abort, options.signal]) : abort }).catch(error => {
+            body: content, signal }).catch(error => {
                 if (write && error instanceof ViewExpiredError)
                     throw Object.assign(new ViewExpiredError(error.viewReason, error.requestId), {outcome: 'not-started'});
                 if (!abort.aborted && !options?.signal?.aborted) disconnected?.(error);
@@ -38,6 +41,14 @@ export function installFileTransport(peer: RpcPeer, url: string, clientId: strin
         await options?.onRevision?.(reply.fileRevision);
         if (reply.updates?.length) refreshFileView?.(reply.updates, response.headers.get('X-Request-ID') ?? undefined);
         return peer.decode(reply.value ?? null);
+    });
+}
+function writeNotStarted(): Error {
+    const operationId = randomUUID(), remoteCode = 'FILE_WRITE_NOT_STARTED';
+    console.debug('[FileTransport] Write canceled', {operation:'file.write', operationId, stage:'before-send',
+        result:'canceled', code:remoteCode, durationMs:0});
+    return Object.assign(new Error('File save canceled before sending; local changes are still unsaved'), {
+        code:'EIO', remoteCode, outcome:'not-started', operationId,
     });
 }
 function fileBytes(value: unknown): ArrayBuffer {
