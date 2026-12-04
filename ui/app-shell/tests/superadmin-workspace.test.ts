@@ -5,6 +5,7 @@ import type { ApplicationBackend } from '@nestos/app-contracts/services';
 import type { PendingConfirmationRecord, SuperadminOverview, SuperadminPort, SuperadminSessionSummary } from '@nestos/app-contracts/superadmin';
 import { SuperadminWorkspace } from '../src/superadmin/SuperadminWorkspace';
 import {SuperadminNavigation} from '../src/superadmin/navigation';
+import {WorkbenchWindows} from '../src/workbench/windows';
 
 let workspace: SuperadminWorkspace | undefined;
 afterEach(async () => {
@@ -287,18 +288,22 @@ it('uses the authorized startup overview and shares one observer with navigation
     const capabilities = vi.fn(async () => seed.capabilities);
     const port = {onChange, overview, capabilities} as unknown as SuperadminPort;
     const navigation = new SuperadminNavigation(document, port);
+    const registry = new WorkbenchWindows();
     try {
         workspace = new SuperadminWorkspace({sidebar, editor, superadmin: port, backend: {} as ApplicationBackend,
+            windows: {registry, id: 'superadmin', isActive: () => true, navigate: vi.fn(async () => {})},
             observe: navigation.observe.bind(navigation), setCanView: navigation.setCanView.bind(navigation)});
         await workspace.start(undefined, {value: seed});
         navigation.start();
         expect(sidebar.querySelector('[data-sa-new-session]')).not.toBeNull();
         expect(entry.hidden).toBe(false);
+        expect(registry.items().map(item => item.id)).toEqual(['sessions']);
         expect(onChange).toHaveBeenCalledExactlyOnceWith(expect.any(Function), seed.eventCursor);
         expect(capabilities).not.toHaveBeenCalled();
         expect(overview).not.toHaveBeenCalled();
         notify({kind: 'refresh', revision: 6});
         await vi.waitFor(() => expect(entry.hidden).toBe(true));
+        await vi.waitFor(() => expect(registry.items()).toHaveLength(0));
         expect(overview).toHaveBeenCalledOnce();
     } finally {navigation.close();}
     expect(stop).toHaveBeenCalledOnce();
@@ -356,9 +361,19 @@ it('captures the active superadmin route and restores it during view recovery', 
         onChange: vi.fn(() => () => {})} as unknown as SuperadminPort;
     const backend = {openManagementSession: vi.fn(async ({sessionId}: {sessionId: string}) =>
         fakeManagementSession({id: sessionId, title: 'One', currentBranch: 'main'}))} as unknown as ApplicationBackend;
-    workspace = new SuperadminWorkspace({ sidebar, editor, superadmin, backend, createChatEditor: vi.fn(async () => ({ destroy: async () => {} } as never)) });
-    await workspace.start();
+    const registry = new WorkbenchWindows(), navigate = vi.fn(async () => {});
+    const flush = vi.fn(async () => {});
+    workspace = new SuperadminWorkspace({sidebar, editor, superadmin, backend,
+        windows: {registry, id: 'superadmin', isActive: () => false, navigate},
+        createChatEditor: vi.fn(async () => ({destroy: async () => {}, flushPendingSave: flush} as never))});
+    await workspace.start('sa-1');
+    const panel = editor.querySelector('.workbench-tabs__panel:not([hidden])');
+    expect(panel?.querySelector('[data-sa-chat-mount]')).not.toBeNull();
     await workspace.openResource('sa-2');
+    expect(registry.items().map(item => item.id)).toEqual(['sessions']);
+    expect(editor.querySelector('.workbench-tabs__panel:not([hidden])')).toBe(panel);
+    await registry.items()[0]!.activate();
+    expect(navigate).toHaveBeenCalledExactlyOnceWith('sa-2');
     expect(workspace.captureRecovery()).toEqual({ tab: 'sessions', sessionId: 'sa-2' });
 
     const open = vi.spyOn(workspace, 'openResource').mockResolvedValue(undefined);
@@ -370,6 +385,18 @@ it('captures the active superadmin route and restores it during view recovery', 
     open.mockClear();
     workspace.restoreRecovery(undefined);
     expect(open).not.toHaveBeenCalled();
+    open.mockRestore();
+
+    flush.mockRejectedValueOnce(new Error('Unable to save'));
+    await expect(registry.items()[0]!.close()).rejects.toThrow('Unable to save');
+    expect(workspace.getActiveResourceId()).toBe('sa-2');
+    expect(editor.querySelector('.workbench-tabs__panel:not([hidden])')).toBe(panel);
+    await registry.items()[0]!.close();
+    expect(registry.items()).toHaveLength(0);
+    expect(workspace.getActiveResourceId()).toBeNull();
+    await workspace.openResource('sa-1');
+    expect(registry.items().map(item => item.id)).toEqual(['sessions']);
+    expect(editor.querySelector('.workbench-tabs__panel:not([hidden])')).not.toBe(panel);
 });
 
 it('opens the selected editor before reading a visible sidebar', async () => {

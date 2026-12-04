@@ -488,6 +488,7 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
             const workspace = new SuperadminWorkspace({
                 sidebar: sidebarEl,
                 editor: editorEl,
+                windows: windowBinding,
                 superadmin: backend.superadmin,
                 backend,
                 createChatEditor: createChatFactory(undefined, true),

@@ -11,7 +11,7 @@ import {openedButton} from './opened-button';
 import {compactNavigation} from './compact-navigation';
 import {mountContentTitleBar} from './content-titlebar';
 import type {ContentTitleBarParts} from '@nestos/ui-common-adapter';
-import {contentTitleBar, MOBILE_NAVIGATION_QUERY, navigationButton} from '@nestos/ui-common-adapter';
+import {contentTitleBar, createWindowTab, MOBILE_NAVIGATION_QUERY, navigationButton, type WindowTabAction} from '@nestos/ui-common-adapter';
 import { Drawer, formatDisplayLabel } from '@nestos/vfs-ui';
 import type {WindowManagementOptions} from '@nestos/vfs-ui';
 import type { WorkbenchWindowBinding, WorkbenchWindow } from './windows';
@@ -336,6 +336,7 @@ export class WorkbenchTabs<T> {
     }
     get content(): HTMLElement { return this.current?.panel ?? this.emptyPanel; }
     get(id: string): WorkbenchTab<T> | undefined { return this.entries.get(id); }
+    isClosing(id: string): boolean { return this.closing.has(id); }
     private isEmpty(tab: WorkbenchTab<T>): boolean { return tab.id === this.actions.defaultWindow?.id; }
     windowId(tab: WorkbenchTab<T>): string {
         const slot = this.actions.defaultWindow;
@@ -361,6 +362,8 @@ export class WorkbenchTabs<T> {
     async open(id: string, title: string, preview = true, candidate = false): Promise<WorkbenchTab<T>> {
         ++this.opening; this.syncViewState();
         try {
+            const closing = this.closing.get(id);
+            if (closing) await closing;
             const existing = this.get(id);
             if (existing) {
                 if (candidate && !existing.value) {
@@ -762,36 +765,34 @@ export class WorkbenchTabs<T> {
         bar.append(label, close); return bar;
     }
     private tabHeader(tab: WorkbenchTab<T>): HTMLElement {
-        const header = document.createElement('div'); header.className = 'workbench-tabs__tab'; header.dataset.tabId = this.windowId(tab); header.dataset.resource = tab.id;
-        header.classList.toggle('is-active', this.isCurrent(tab.id)); header.classList.toggle('is-preview', tab.preview);
-        const label = this.button(tab.title, () => this.run(this.requestActivate(tab.id)), 'workbench-tabs__label');
-        label.setAttribute('role', 'tab'); label.setAttribute('aria-selected', String(this.isCurrent(tab.id)));
-        decorateResourceButton(label, tab.icon ?? fileTypeIcon(tab.title), tab.title);
-        label.title = [tab.title, tab.statusTooltip].filter(Boolean).join('\n'); label.ondblclick = () => this.keep(tab.id);
-        const state = document.createElement('span'); state.className = 'workbench-tabs__state';
-        state.title = tab.failed ? t('workbench.saveFailed') : tab.dirty ? t('workbench.pending') : tab.preview ? t('workbench.preview') : '';
-        state.textContent = tab.failed ? '!' : tab.dirty ? '•' : '';
-        state.setAttribute('aria-label', state.title);
-        if (tab.statusIcon) {
-            const status = document.createElement('span'); status.className = 'workbench-tabs__state';
-            status.textContent = tab.statusIcon; status.title = tab.statusTooltip ?? ''; status.setAttribute('aria-label', status.title); header.append(status);
-        }
-        if (tab.context) header.append(this.contextLabel(tab.context));
-        const pinLabel = t(tab.pinned ? 'workbench.unpin' : 'workbench.pin');
-        const pin = decorateButton(this.button(pinLabel, () => this.pin(tab.id), 'workbench-tabs__pin'), FILE_ICONS.pin, pinLabel, true);
-        pin.setAttribute('aria-pressed', String(tab.pinned));
-        header.append(label, state, pin);
-        if (tab.preview) header.append(decorateButton(this.button(t('workbench.keep'), () => this.keep(tab.id), 'workbench-tabs__keep'), FILE_BROWSER_ICONS.keep, t('workbench.keep'), true));
-        if (this.isCurrent(tab.id) && !this.isEmpty(tab)) header.append(this.maximizeButton());
-        const closeLabel = t('workbench.close');
-        header.append(decorateButton(this.button(closeLabel, () => this.run(this.close(tab.id)), 'workbench-tabs__close'),
-            FILE_BROWSER_ICONS.close, closeLabel, true));
-        header.addEventListener('click', event => {
-            if (event.target instanceof Element && !event.target.closest('button')) this.run(this.requestActivate(tab.id));
+        const selected = this.isCurrent(tab.id);
+        const header = createWindowTab({
+            windowId: this.windowId(tab), title: tab.title, icon: tab.icon ?? fileTypeIcon(tab.title), selected,
+            preview: tab.preview, context: tab.context, tooltip: tab.statusTooltip,
+            status: tab.statusIcon ? {text: tab.statusIcon, label: tab.statusTooltip ?? ''} : undefined,
+            state: {
+                text: tab.failed ? '!' : tab.dirty ? '•' : '',
+                label: tab.failed ? t('workbench.saveFailed') : tab.dirty ? t('workbench.pending') : tab.preview ? t('workbench.preview') : '',
+            },
+            actions: this.tabActions(tab, selected),
+            classes: {root: 'workbench-tabs__tab', label: 'workbench-tabs__label', context: 'workbench-tabs__context',
+                indicator: 'workbench-tabs__state', icon: 'workbench-icon', resourceIcon: 'file-type-icon'},
+            activate: () => this.run(this.requestActivate(tab.id)), close: () => this.run(this.close(tab.id)),
+            keep: () => this.keep(tab.id), showMenu: (_windowId, event) => this.openTabMenu(event, tab),
         });
-        header.addEventListener('auxclick', event => { if (event.button === 1) { event.preventDefault(); this.run(this.close(tab.id)); } });
-        header.addEventListener('contextmenu', event => this.openTabMenu(event, tab));
+        header.dataset.resource = tab.id;
         return header;
+    }
+    private tabActions(tab: WorkbenchTab<T>, selected: boolean): WindowTabAction[] {
+        const actions: WindowTabAction[] = [{label: t(tab.pinned ? 'workbench.unpin' : 'workbench.pin'),
+            icon: FILE_ICONS.pin, className: 'workbench-tabs__pin', pressed: tab.pinned, run: () => this.pin(tab.id)}];
+        if (tab.preview) actions.push({label: t('workbench.keep'), icon: FILE_BROWSER_ICONS.keep,
+            className: 'workbench-tabs__keep', run: () => this.keep(tab.id)});
+        if (selected && !this.isEmpty(tab)) actions.push({label: t('workbench.maximize'), icon: FILE_BROWSER_ICONS.maximize,
+            className: 'workbench-tabs__maximize', run: () => this.setMaximized(true)});
+        actions.push({label: t('workbench.close'), icon: FILE_BROWSER_ICONS.close,
+            className: 'workbench-tabs__close', run: () => this.run(this.close(tab.id))});
+        return actions;
     }
     private openTabMenu(event: MouseEvent, tab: WorkbenchTab<T>): void {
         const others = this.displayed().some(entry => entry.id !== tab.id && !entry.pinned);
@@ -805,11 +806,6 @@ export class WorkbenchTabs<T> {
     }
     private async closeOthers(keepId: string): Promise<void> {
         for (const tab of this.displayed()) if (tab.id !== keepId && !tab.pinned) await this.close(tab.id);
-    }
-    private maximizeButton(): HTMLButtonElement {
-        const label = t('workbench.maximize');
-        return decorateButton(this.button(label, () => this.setMaximized(true), 'workbench-tabs__maximize'),
-            FILE_BROWSER_ICONS.maximize, label, true);
     }
     private updateTitleBars(): void {
         const state = this.titleBarState();
@@ -952,10 +948,6 @@ export class WorkbenchTabs<T> {
     private matchesOpened(tab: WorkbenchTab<T>): boolean {
         return [this.actions.navigation, tab.title, tab.context, tab.location].filter(Boolean).join('\n')
             .toLocaleLowerCase().includes(this.openedQuery.trim().toLocaleLowerCase());
-    }
-    private contextLabel(context: string): HTMLElement {
-        const label = document.createElement('span'); label.className = 'workbench-tabs__context';
-        label.textContent = context; label.title = context; return label;
     }
     private isOpening(): boolean { return this.opening > 0 || !!this.current && this.candidates.has(this.current); }
     private syncViewState(): void {

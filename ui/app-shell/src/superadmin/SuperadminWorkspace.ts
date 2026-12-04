@@ -1,4 +1,4 @@
-import { createModuleLogger, escapeHTML, randomUUID, t } from '@nestos/common';
+import { ACTION_ICONS, createModuleLogger, escapeHTML, randomUUID, t } from '@nestos/common';
 import type { ApplicationBackend, SessionEditorInitialData, SessionOpenView, StartupReadSection } from '@nestos/app-contracts/services';
 import type {
     PendingConfirmationRecord,
@@ -11,6 +11,8 @@ import { createFileSystemView, type FileSystemContextOwner } from '@nestos/vfs-c
 import {describeErrorReason} from '@nestos/vfs-ui';
 import type { EditorFactory, IEditor } from '@nestos/ui-common-adapter';
 import type { WorkspaceHandle } from '../workspaces/module';
+import {SinglePageWindow} from '../workspaces/single-page-window';
+import type {WorkbenchWindowBinding} from '../workbench/windows';
 import { bindConfirmationCards, renderConfirmationCard } from './ConfirmationCard';
 import { ResourcesView } from './ResourcesView';
 import { SchedulesView } from './SchedulesView';
@@ -25,6 +27,7 @@ export type SuperadminTab = 'sessions' | 'resources' | 'schedules';
 export interface SuperadminWorkspaceOptions {
     sidebar: HTMLElement;
     editor: HTMLElement;
+    windows?: WorkbenchWindowBinding;
     superadmin?: SuperadminPort;
     backend: ApplicationBackend;
     createChatEditor?: EditorFactory;
@@ -54,6 +57,8 @@ export class SuperadminWorkspace implements WorkspaceHandle {
     private creatingSessionId?: string;
     private unsubscribe?: () => void;
     private unbindCards?: () => void;
+    private unbindWindowList?: () => void;
+    private window?: SinglePageWindow;
     private activeEditor: { sessionId: string; editor: IEditor; prepared: SessionOpenView; context: FileSystemContextOwner; assets: ReturnType<typeof createFileSystemView>; responseAt?: number } | undefined;
     private editorSwitch = Promise.resolve();
     private readonly abort = new AbortController();
@@ -66,6 +71,50 @@ export class SuperadminWorkspace implements WorkspaceHandle {
     private confirmCollapsed?: boolean;
 
     constructor(private readonly options: SuperadminWorkspaceOptions) {}
+
+    private get content(): HTMLElement { return this.window?.content ?? this.options.editor; }
+
+    private async openWindow(): Promise<void> {
+        const binding = this.options.windows;
+        if (!binding) return;
+        if (!this.window) {
+            this.options.editor.replaceChildren();
+            this.window = new SinglePageWindow({container: this.options.editor, binding, windowId: 'sessions',
+                title: t('superadmin.title'), icon: ACTION_ICONS.superadminView, viewId: () => this.getActiveResourceId(),
+                release: () => this.releaseWindow(), closed: () => this.windowClosed()});
+        }
+        await this.window.open();
+    }
+
+    private async releaseWindow(): Promise<void> {
+        const operationId = randomUUID(), started = performance.now();
+        const release = this.editorSwitch.then(async () => {
+            if (!this.destroyed && this.overviewData?.capabilities.canView) await this.activeEditor?.editor.flushPendingSave?.();
+            this.activeTab = 'sessions';
+            this.activeSessionId = null;
+            await this.disposeEditor();
+            this.unbindCards?.();
+            this.unbindCards = undefined;
+            this.resourcesView = undefined;
+            this.schedulesView = undefined;
+        });
+        this.editorSwitch = release.catch(() => {});
+        try {
+            await release;
+            log.debug('Superadmin window closed', {operation: 'superadmin.window.close', operationId, stage: 'release',
+                result: 'success', durationMs: Math.round(performance.now() - started)});
+        } catch (error) {
+            log.warn('Superadmin window close failed', {operation: 'superadmin.window.close', operationId, stage: 'save',
+                result: 'failure', code: errorCode(error) ?? 'SUPERADMIN_WINDOW_SAVE_FAILED', durationMs: Math.round(performance.now() - started)});
+            throw error;
+        }
+    }
+
+    private windowClosed(): void {
+        if (this.destroyed || !this.overviewData?.capabilities.canView) return;
+        this.renderSidebar();
+        this.options.selected?.(null);
+    }
 
     async start(initialResource?: string, initial?: StartupReadSection<SuperadminOverview>, session?: PreparedManagementSession): Promise<void> {
         this.startupSession = session;
@@ -110,6 +159,8 @@ export class SuperadminWorkspace implements WorkspaceHandle {
     }
 
     private async renderInitial(initialResource?: string): Promise<void> {
+        await this.openWindow();
+        if (this.destroyed) return;
         this.renderShell();
         if (initialResource) await this.showResource(initialResource, true);
         else {
@@ -143,6 +194,11 @@ export class SuperadminWorkspace implements WorkspaceHandle {
             return;
         }
         this.missingSessionId = undefined;
+        if (this.options.windows && !this.window?.isOpen) {
+            await this.openWindow();
+            if (this.destroyed || !this.overviewData?.capabilities.canView) return;
+            if (!this.content.querySelector('[data-superadmin-main]')) this.renderShell();
+        }
         const changed = this.getActiveResourceId() !== id;
         if (id === 'sessions') {
             this.activeTab = id;
@@ -197,6 +253,7 @@ export class SuperadminWorkspace implements WorkspaceHandle {
     }
 
     captureRecovery(): { tab: SuperadminTab; sessionId: string | null } {
+        if (this.window?.isClosing) throw Object.assign(new Error(t('httpApp.recoveryBusy')), {code: 'RECOVERY_BUSY'});
         return {tab: this.activeTab, sessionId: this.activeSessionId};
     }
 
@@ -217,7 +274,8 @@ export class SuperadminWorkspace implements WorkspaceHandle {
         this.unsubscribe?.();
         this.unbindCards?.();
         await this.editorSwitch;
-        await this.disposeEditor();
+        if (this.window) await this.window.destroy();
+        else await this.disposeEditor();
         this.destroySidebar();
         this.options.sidebar.replaceChildren();
         this.options.editor.replaceChildren();
@@ -283,12 +341,14 @@ export class SuperadminWorkspace implements WorkspaceHandle {
             };
             this.options.setCanView?.(data.capabilities.canView);
             if (!this.overviewData.capabilities.canView) {
-                await this.disposeEditor();
+                if (this.window) await this.window.close();
+                else await this.disposeEditor();
                 this.renderStatus(t('superadmin.denied'));
                 return;
             }
             if (wasDenied) {await this.renderInitial(active ?? undefined); return;}
-            if (!this.options.editor.querySelector('[data-superadmin-main]')) this.renderShell();
+            if (this.window && !this.window.isOpen) {this.renderSidebar(); return;}
+            if (!this.content.querySelector('[data-superadmin-main]')) this.renderShell();
             this.renderSessionList();
             this.updateActivePanel();
         } catch (error) {
@@ -337,7 +397,7 @@ export class SuperadminWorkspace implements WorkspaceHandle {
             this.renderStatus(t('superadmin.denied'));
             return;
         }
-        const status = this.options.editor.querySelector('[data-superadmin-error]');
+        const status = this.content.querySelector('[data-superadmin-error]');
         if (status) status.textContent = error instanceof Error ? error.message : t('superadmin.unavailable');
     }
 
@@ -361,12 +421,12 @@ export class SuperadminWorkspace implements WorkspaceHandle {
     private renderStatus(message: string): void {
         this.destroySidebar();
         this.options.sidebar.innerHTML = `<div class="superadmin__sidebar"><div class="superadmin__header"><h2>${escapeHTML(t('superadmin.title'))}</h2></div></div>`;
-        this.options.editor.innerHTML = `<div class="superadmin__denied"><p>${escapeHTML(message)}</p></div>`;
+        this.content.innerHTML = `<div class="superadmin__denied"><p>${escapeHTML(message)}</p></div>`;
     }
 
     private renderShell(): void {
         this.renderSidebar();
-        this.options.editor.innerHTML = `<div class="superadmin__workspace">
+        this.content.innerHTML = `<div class="superadmin__workspace">
             <p class="superadmin__workspace-error" role="alert" data-superadmin-error></p>
             <div class="superadmin__main" data-superadmin-main>
                 <div class="superadmin__pane" data-sa-pane="sessions"></div>
@@ -375,7 +435,7 @@ export class SuperadminWorkspace implements WorkspaceHandle {
             </div>
             <div class="superadmin__confirm-dock" data-superadmin-confirmations></div>
         </div>`;
-        const dock = this.options.editor.querySelector<HTMLElement>('[data-superadmin-confirmations]');
+        const dock = this.content.querySelector<HTMLElement>('[data-superadmin-confirmations]');
         if (dock && this.options.superadmin) {
             this.unbindCards?.();
             this.unbindCards = bindConfirmationCards(dock, {
@@ -401,6 +461,7 @@ export class SuperadminWorkspace implements WorkspaceHandle {
             version: data.health.version ?? 'dev',
         });
 
+        this.unbindWindowList?.();
         this.sidebarHeader!.innerHTML = `
             <div class="superadmin__header">
                 <h2>${escapeHTML(t('superadmin.title'))}</h2>
@@ -414,6 +475,8 @@ export class SuperadminWorkspace implements WorkspaceHandle {
             </nav>
             ${this.missingSessionId ? `<p class="superadmin__warning" role="alert">${escapeHTML(t('superadmin.session.missing'))}</p>` : ''}`;
 
+        const header = this.sidebarHeader!.querySelector<HTMLElement>('.superadmin__header')!;
+        this.unbindWindowList = this.window?.mountWindowList(header);
         this.bindSidebar();
         const current = this.activeTab === 'sessions' ? this.activeSessionId : null;
         this.sidebarReady = this.sessionList!.update(data.sessions, current, data.capabilities.canOperate)
@@ -433,6 +496,8 @@ export class SuperadminWorkspace implements WorkspaceHandle {
     }
 
     private destroySidebar(): void {
+        this.unbindWindowList?.();
+        this.unbindWindowList = undefined;
         this.sessionList?.destroy();
         this.sessionList = undefined;
         this.sidebarHeader = undefined;
@@ -479,6 +544,10 @@ export class SuperadminWorkspace implements WorkspaceHandle {
     }
 
     private async showEmptySessions(): Promise<void> {
+        if (this.options.windows && !this.window?.isOpen) {
+            await this.showResource('sessions');
+            return;
+        }
         this.activeTab = 'sessions';
         this.renderSidebar();
         this.renderPendingConfirmations();
@@ -548,7 +617,7 @@ export class SuperadminWorkspace implements WorkspaceHandle {
     }
 
     private async renderMainContent(): Promise<void> {
-        const main = this.options.editor.querySelector<HTMLElement>('[data-superadmin-main]');
+        const main = this.content.querySelector<HTMLElement>('[data-superadmin-main]');
         if (!main || !this.overviewData || !this.options.superadmin) return;
         const sessionsPane = main.querySelector<HTMLElement>('[data-sa-pane="sessions"]');
         const resourcesPane = main.querySelector<HTMLElement>('[data-sa-pane="resources"]');
@@ -695,7 +764,7 @@ export class SuperadminWorkspace implements WorkspaceHandle {
     }
 
     private ownsMount(sessionId: string, mount: HTMLElement): boolean {
-        return !this.destroyed && this.getActiveResourceId() === sessionId && this.options.editor.contains(mount);
+        return !this.destroyed && this.getActiveResourceId() === sessionId && this.content.contains(mount);
     }
 
     private prependConfirmation(record: PendingConfirmationRecord): void {
@@ -708,7 +777,7 @@ export class SuperadminWorkspace implements WorkspaceHandle {
     }
 
     private renderPendingConfirmations(): void {
-        const dock = this.options.editor.querySelector<HTMLElement>('[data-superadmin-confirmations]');
+        const dock = this.content.querySelector<HTMLElement>('[data-superadmin-confirmations]');
         if (!dock || !this.overviewData) return;
         const scope = this.confirmationScope();
         const records = this.overviewData.pendingConfirmations.filter(record => (record.sessionId ?? null) === scope);

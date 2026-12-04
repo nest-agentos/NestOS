@@ -275,12 +275,12 @@ describe('SuperadminWorkspace UX improvements', () => {
         } as unknown as SuperadminPort;
         const { manager } = await createVFS({ rootBackend: new MemoryBackend() });
         const fs = await manager.openFileSystem('/');
+        const manifest = {id: 'sa-1', title: 'SA 1', currentBranch: 'main'};
         const backend = {
-            openSessionView: vi.fn(async () => ({
-                manifest: { title: 'SA 1', currentBranch: 'main' },
-                context: { fs },
-                activate: async () => ({}),
-                dispose: async () => {},
+            openManagementSession: vi.fn(async () => ({
+                view: {manifest, context: {fs}, dispose: async () => {}},
+                initial: {sessionId: manifest.id, manifest},
+                confirmations: [confirmation],
             })),
         } as unknown as ApplicationBackend;
 
