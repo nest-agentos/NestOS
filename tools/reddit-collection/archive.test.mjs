@@ -44,7 +44,7 @@ test('archives relative Reddit links once across listings and repeated runs', as
     assert.equal((await collectReddit(args, {operationId: 'second', vfs}, client)).skipped, 1);
     assert.equal(requests.length, 1);
     assert.match(files.get('reddit/abc.email'), /Message-ID: <abc@reddit\.com>/);
-    assert.match(files.get('reddit/abc.email'), /Body$/);
+    assert.match(files.get('reddit/abc.email'), /## 帖子正文\n\nBody/);
 });
 
 test('normalizes only known tracking fields and scopes articles to the selected domain', () => {
@@ -53,19 +53,19 @@ test('normalizes only known tracking fields and scopes articles to the selected 
     assert.equal(articleUrl('https://notmedium.com/@author/article', 'medium.com'), undefined);
 });
 
-test('repairs a crawler notice using the complete Reddit permalink and summarizes actual content', async () => {
+test('upgrades a body-only archive using the full permalink and preserves popular comments', async () => {
     const permalink = 'https://www.reddit.com/r/singularity/comments/abc/the_article/';
     const filename = 'reddit/abc.email';
     const files = new Map([[filename, ['Subject: Existing title', 'Date: 2026-12-03T04:00:00.000Z', 'Message-ID: <abc@reddit.com>',
-        '', 'Your user agent has been identified as a social crawler.'].join('\n')]]);
+        '', '## 帖子正文', '', 'Old excerpt.'].join('\n')]]);
     const vfs = {
         async readFile(path) {if (files.has(path)) return files.get(path); throw Object.assign(new Error(), {code: 'ENOENT'});},
         async writeFile(path, value) {files.set(path, value);},
     };
     const client = {async connect() {}, async call(_method, {url}) {
         if (url.endsWith('/new/')) return url + '\n\n[An article](' + permalink + ')';
-        assert.equal(url, permalink);
-        return '# Reddit - The heart of the internet\n' + url + '\n\nSkip to main content\n\n# An article\n\nThe real excerpt.\n\n- [Home](/?feed=home)';
+        assert.equal(url, permalink + '?sort=top');
+        return '# Reddit - The heart of the internet\n' + url + '\n\nSkip to main content\n\n# An article\n\nThe real excerpt.\n\n## Comments Section\n\nOpen comment sort options\n\n[u/example](/user/example/)\n\nA popular reply.\n\n- [Home](/?feed=home)';
     }};
     const args = {mode: 'latest', sources: ['singularity'], limit: 1};
     assert.equal((await collectReddit(args, {operationId: 'repair', vfs}, client)).written, 1);
@@ -73,7 +73,8 @@ test('repairs a crawler notice using the complete Reddit permalink and summarize
     assert.match(mail, /^Subject: Existing title\n/);
     assert.match(mail, /Date: 2026-12-03T04:00:00\.000Z/);
     assert.match(mail, /## 摘要\n\nThe real excerpt\./);
-    assert.doesNotMatch(mail, /social crawler|Skip to main content|feed=home/);
+    assert.match(mail, /## 热门讨论\n\n\[u\/example\]\(\/user\/example\/\)\n\nA popular reply\./);
+    assert.doesNotMatch(mail, /Open comment sort options|Old excerpt|Skip to main content|feed=home/);
 });
 
 test('rejects an HTTP-success crawler page as an unavailable post', async () => {

@@ -1,3 +1,4 @@
+import {composerNavigation} from './composer-navigation';
 import {sessionReferenceCandidates} from '../independent/session-references';
 import {resolveChatImageResize} from '../components/input/image-processing-session';
 import {mountEditorTitleBar} from './content-titlebar';
@@ -204,8 +205,8 @@ export class IndependentSessionEditor extends BaseSettingsEditor<LLMEditorOption
         }, resize => {const view = this.view; if (!view) return; const current = view.getDraft();
             view.configureInput({selection: {...current.selection, imageResize: JSON.stringify(resize)}}, current.revision);});
         const ocr = chatOcrPort(this.config.ocr, (ref, signal) => images.read(ref, {signal}));
-        return {images, searchResources: sessionReferenceCandidates(this.config.commandBus, {navigation: 'projects', sessionId: this.config.sessionId}), savedPrompts: this.config.savedPrompts ?? this.config.sessionManager.promptHistory, inputPresentation: 'host', attachmentMenu: chatAttachmentMenu(true), plugins: workspaceInputPlugins(this.config.commandBus, {navigation: 'projects', sessionId: this.config.sessionId},
-            () => this.view?.getDraft().target?.id ?? 'default', this.config.sessionManager.promptHistory), ocr, setActive: active => {history?.setActive(active); taskPanel?.setActive(active); if (active) void inputCommands?.restore().catch(error => this.fail(error));},
+        return {images, searchResources: sessionReferenceCandidates(this.config.commandBus, {navigation: 'projects', sessionId: this.config.sessionId}), savedPrompts: this.config.savedPrompts ?? this.config.sessionManager.promptHistory, inputPresentation: 'host', attachmentMenu: chatAttachmentMenu(true), plugins: [...composerNavigation(this.config.composerNavigation), ...workspaceInputPlugins(this.config.commandBus, {navigation: 'projects', sessionId: this.config.sessionId},
+            () => this.view?.getDraft().target?.id ?? 'default', this.config.sessionManager.promptHistory)], ocr, setActive: active => {history?.setActive(active); taskPanel?.setActive(active); if (active) void inputCommands?.restore().catch(error => this.fail(error));},
             release: () => disposeEditorResources([releaseUsage, () => history?.destroy(), () => inputCommands?.destroy(), () => taskPanel?.destroy()]),messageActions: context => history?.messageActions(context) ?? [], locale: getLocale(), initialDraft: draft, onContentSelection: contentSelectionAction(this.config), onOpenSystemPath: this.config.hostContext?.openSystemPath, markdown: messageMarkdown(this.config, id => this.messageAnchor(id)),
             assets: createAssetProvider(undefined, undefined, this.config.assets), upload: this.config.assets ? store.upload.bind(store) : undefined,
             saveDraft: value => this.save(store, value), onDraftChange: value => {this.emit('interactiveChange', undefined); const next = JSON.stringify([value.target, value.selection]);

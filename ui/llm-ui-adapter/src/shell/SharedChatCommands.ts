@@ -1,3 +1,4 @@
+import {navigationCommandEntries} from './composer-navigation';
 import {resolveChatModelTiers} from '@nestos/kernel-adapters/contracts';
 import {chatFollowups} from './chat-followups';
 import {createAgentSendIntent} from '@nestos/llm-flow/contracts';
@@ -60,12 +61,19 @@ export class SharedChatCommands {
         }
     }
     getSnapshot() {
-        return composeCommandCatalogs([{source: {id: 'nestos', label: 'NestOS'}, commands: [...this.definitions, ...this.skillCommands()].flatMap(item =>
-            [item.name, ...item.aliases ?? []].map(name => ({id: name, name, revision: 0, description: item.description, kind: 'action' as const, ...(item.name === 'run' ? {dispatch: 'send' as const} : {}),
-                argumentHint: item.argsPlaceholder})))}]);
+        const navigation = navigationCommandEntries(this.options.config.composerNavigation);
+        const reserved = new Set(navigation.map(command => command.name));
+        const commands = [...this.definitions, ...this.skillCommands()].flatMap(item =>
+            [item.name, ...item.aliases ?? []].filter(name => !reserved.has(name)).map(name =>
+                ({id: name, name, revision: 0, description: item.description, kind: 'action' as const,
+                    ...(item.name === 'run' ? {dispatch: 'send' as const} : {}), argumentHint: item.argsPlaceholder})));
+        return composeCommandCatalogs([{source: {id: 'nestos', label: 'NestOS'}, commands},
+            ...(navigation.length ? [{source: {id: 'nestos-navigation', label: 'NestOS'}, commands: navigation}] : [])]);
     }
     async execute(input: CommandSubmission, context: OperationContext): Promise<OperationReceipt> {
-        this.check(); const name = this.getSnapshot().find(item => item.id === input.target.id)?.commandId ?? '';
+        this.check();
+        const entry = this.getSnapshot().find(item => item.id === input.target.id);
+        const name = entry?.source.id === 'nestos' ? entry.commandId : '';
         const definitions = createSlashCommandCatalog(this.callbacks(context), name => {throw new Error(`${name}: ${t('toolbox.unavailable')}`);});
         const command = [...definitions, ...this.skillCommands()].find(item => item.name === name || item.aliases?.includes(name));
         if (!command || input.target.expectedRevision !== 0) return {status: 'rejected', operationId: context.operationId, code: 'STALE_COMMAND', message: t('slash.error.failed', {name})};

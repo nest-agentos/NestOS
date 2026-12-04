@@ -8,6 +8,7 @@ import {TwinDiagnosticError} from './diagnostics';
 import {collectionProgress} from './collection-progress';
 import {TwinSafePoint} from './analysis-lifecycle';
 import {waitCollection} from './collection-wait';
+import {t} from '@nestos/common';
 export interface ToolCollectorOptions {
     kernel: Kernel; repository: SessionRepository; tools: CollectionToolCatalog;
     prepareSession(id: string): Promise<void>;
@@ -17,8 +18,9 @@ export async function collectWithTool(options: ToolCollectorOptions, request: Tw
     attached: (id: string) => Promise<void>, bind: (id: string) => Promise<void>): Promise<import('@nestos/app-contracts').TwinCollectionProgress | undefined> {
     validateCollectionTool(options.tools, request.executor);
     const child = request.sessionId + '-tool';
+    const title = t('twin.sourceCollectionSession');
     for (const id of [request.sessionId, child]) {
-        await options.repository.ensureSession(id, 'Source collection'); await options.prepareSession(id);
+        await options.repository.ensureSession(id, title); await options.prepareSession(id);
     }
     await bind(child);
     request.signal?.throwIfAborted();

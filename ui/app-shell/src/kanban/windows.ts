@@ -213,7 +213,7 @@ export class KanbanWindowWorkbench {
         await tab.value?.view.destroy();
     }
     openLoopCreation(source: KanbanDecisionSourceSession): Promise<void> {return this.navigation.openLoopCreation(source);}
-    private async openDecisionCreation(boardId: string, recurringOnly: boolean, source?: KanbanDecisionSourceSession): Promise<void> {
+    async openDecisionCreation(boardId: string, recurringOnly: boolean, source?: KanbanDecisionSourceSession): Promise<void> {
         const path = recurringOnly ? LOOP_BOARD_PATH : `/board/${encodeURIComponent(boardId)}/@decision`;
         if (this.tabs.current?.id !== path) await this.navigate(path);
         const page = this.tabs.get(path)?.value;

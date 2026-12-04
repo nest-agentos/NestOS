@@ -5,6 +5,7 @@ import {buildTool, TaskListTool, type Tool} from '@nestos/tools';
 import {afterEach, expect, it, vi} from 'vitest';
 import {MemoryBackend} from '@nestos/vfs-core';
 import {FlowLibraryCommand} from '@nestos/app-contracts';
+import {t} from '@nestos/common';
 import type {FlowDraft} from '@nestos/llm-flow/contracts';
 import {createApplicationRuntime} from '../src/runtime/create-application-runtime';
 const cleanup: Array<() => Promise<void>> = [];
@@ -225,7 +226,10 @@ it.each([false, true])('collects with a direct Tool without a Flow or model conn
     const snapshot = await twin.snapshot();
     expect(snapshot.jobs).toHaveLength(0); expect(snapshot.memories).toHaveLength(0);
     expect(snapshot.scans.runs.find(item => item.id === first)!.data).toMatchObject({state: 'succeeded', mode: 'collect', spentTokens: 0});
-    const tasks = await runtime.kernel.kernel.listSessionTasks('twin-collection-' + first + '-tool');
+    const collectionSession = 'twin-collection-' + first;
+    const tasks = await runtime.kernel.kernel.listSessionTasks(collectionSession + '-tool');
+    for (const sessionId of [collectionSession, collectionSession + '-tool'])
+        expect((await runtime.sessionRepository.getManifest(sessionId)).title).toBe(t('twin.sourceCollectionSession'));
     expect(tasks.some(task => task.program.kind === 'kernel-adapters.tool')).toBe(true);
     expect(tasks.some(task => task.program.kind === 'flow.aggregate')).toBe(false);
     expect((await runtime.digitalTwin!.snapshot()).scans.runs.some(item => item.id === first)).toBe(!organization);

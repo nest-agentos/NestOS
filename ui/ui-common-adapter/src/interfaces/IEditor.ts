@@ -126,6 +126,13 @@ export interface EditorOptions<TSubmission = unknown, TInitial = unknown> {
     mountWindowList?(container: HTMLElement): () => void;
     /** Mount a host-owned related-conversation switcher in the existing title bar. */
     mountConversationNavigation?(container: HTMLElement): () => void;
+    /** Mount host navigation actions in the current conversation header. */
+    mountConversationActions?(container: HTMLElement): () => void;
+    /** Consume a host navigation command before a conversation submission. */
+    composerNavigation?: {
+        commands: readonly {name: string; description: string}[];
+        resolve(text: string): ((signal: AbortSignal, consume: () => void) => Promise<void>) | undefined;
+    };
     /** Mount host-owned resource actions in the editor's More menu; return its cleanup. */
     mountMoreMenu?(container: HTMLElement): () => void;
     /** Host-owned presentation history; viewing or editing an executor does not record usage. */

@@ -32,7 +32,8 @@ export interface SuperadminWorkspaceOptions {
     setCanView?: (value: boolean) => void;
     selected?: (resourceId: string | null) => void;
     missingSession?: (sessionId: string) => void;
-    openSessionUrl?: (url: string) => void;
+    openSessionUrl?: (url: string, signal: AbortSignal) => void;
+    startDecision?: (boardId: string, signal: AbortSignal) => Promise<void>;
 }
 
 /** Superadmin workspace: single overview() load, multi-session sidebar, chat + confirmation cards, resources, and schedules. */
@@ -137,7 +138,10 @@ export class SuperadminWorkspace implements WorkspaceHandle {
         }
         this.missingSessionId = undefined;
         const changed = this.getActiveResourceId() !== id;
-        if (id === 'resources' || id === 'schedules') {
+        if (id === 'sessions') {
+            this.activeTab = id;
+            this.activeSessionId = null;
+        } else if (id === 'resources' || id === 'schedules') {
             this.activeTab = id;
         } else {
             if (!this.overviewData.sessions.some(session => session.sessionId === id)) {
@@ -356,6 +360,7 @@ export class SuperadminWorkspace implements WorkspaceHandle {
             this.unbindCards?.();
             this.unbindCards = bindConfirmationCards(dock, {
                 superadmin: this.options.superadmin,
+                onOpenSession: this.options.openSessionUrl && (url => this.options.openSessionUrl!(url, this.abort.signal)),
                 getRecord: id => this.overviewData?.pendingConfirmations.find(record => record.requestId === id),
                 onChanged: record => {
                     this.confirmCollapsed = false;
@@ -543,7 +548,8 @@ export class SuperadminWorkspace implements WorkspaceHandle {
                         this.confirmCollapsed = false;
                         this.prependConfirmation(record);
                     },
-                    onOpenRoute: this.options.openSessionUrl,
+                    onOpenRoute: this.options.openSessionUrl && (url => this.options.openSessionUrl!(url, this.abort.signal)),
+                    onStartDecision: this.options.startDecision && (id => this.options.startDecision!(id, this.abort.signal)),
                 });
                 this.resourcesView.seed(this.overviewData.resources);
             }
@@ -561,7 +567,7 @@ export class SuperadminWorkspace implements WorkspaceHandle {
                         this.confirmCollapsed = false;
                         this.prependConfirmation(record);
                     },
-                    onOpenSession: this.options.openSessionUrl,
+                    onOpenSession: this.options.openSessionUrl && (url => this.options.openSessionUrl!(url, this.abort.signal)),
                 });
             }
             this.schedulesView.seed(this.overviewData.schedules, this.overviewData.recentRuns);

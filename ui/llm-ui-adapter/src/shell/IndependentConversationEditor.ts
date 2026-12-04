@@ -1,3 +1,5 @@
+import {composerNavigation, navigationCommandEntries} from './composer-navigation';
+import type {NativeCommandProvider} from '../independent/native-composer';
 import {type ConversationControls, type EditorOptions} from '../contracts';
 import {resolveChatImageResize} from '../components/input/image-processing-session';
 import {mountNativeRecovery} from '../independent/native-recovery';
@@ -53,10 +55,13 @@ export class IndependentConversationEditor extends BaseSettingsEditor<Conversati
         const sessionId = this.store.identity(this.handoff?.conversationId ?? this.service.snapshot?.()?.sessionId ?? '');
         if (!sessionId) throw new Error('Native ChatView requires a formal conversation identity');
         this.options.signal?.throwIfAborted();
-        const owner = this;
+        const owner = this, navigation = navigationCommandEntries(this.options.composerNavigation);
+        const hostCommands: NativeCommandProvider = {source: {id: 'nestos-navigation', label: 'NestOS'}, commands: () => navigation,
+            execute: async (_input, context) => ({status: 'rejected', operationId: context.operationId,
+                code: 'INVALID_NAVIGATION_COMMAND', message: t('harness.commandUnavailable')})};
         this.historyBranches = new RemoteHistoryBranches(this.container, this.service, this.options, action => this.runBranch(action), error => this.fail(error));
         this.binding = await createNativeChatBinding({conversationId: sessionId, controls: this.service, initial: this.prepared,
-            get readOnly() {return !!owner.options.readOnly;}, reservedNativeCommands: ['branch', 'branches'],
+            get readOnly() {return !!owner.options.readOnly;}, reservedNativeCommands: ['branch', 'branches', ...navigation.map(command => command.name)],
             commandProviders: [{source: {id: 'nestos-branches', label: t('harness.branches')},
                 commands: state => [{id: 'branch', name: 'branch', description: t('branch.create'), revision: 0, kind: 'action', disabled: !state.canFork},
                     {id: 'branches', name: 'branches', description: t('harness.branches'), revision: 0, kind: 'action'}],
@@ -66,7 +71,7 @@ export class IndependentConversationEditor extends BaseSettingsEditor<Conversati
                     else if (input.target.id === 'branches' && !input.arguments.trim()) await this.branches.open();
                     else return {status: 'rejected', operationId: context.operationId, code: 'INVALID_BRANCH_COMMAND', message: t('harness.commandUnavailable')};
                     return {status: 'accepted', operationId: context.operationId};
-                }}], operations: this.operations,
+                }}, ...(navigation.length ? [hostCommands] : [])], operations: this.operations,
             readAttachment: this.store.read.bind(this.store), reconcile: id => this.receipt(id), onError: error => this.fail(error)});
         const initial = this.service.snapshot?.(); if (initial) this.historyBranches.update(initial, false);
         const options = this.viewOptions(sessionId);
@@ -110,7 +115,7 @@ export class IndependentConversationEditor extends BaseSettingsEditor<Conversati
             view.configureInput({selection: {...draft.selection, imageResize: JSON.stringify(resize)}}, draft.revision);});
         const ocr = chatOcrPort(this.ocrControls, (ref, signal) => images.read(ref, {signal}));
         return {promptHistoryPages: 3, savedPrompts: this.savedPrompts, images, ocr,
-            plugins: [{id: 'native-composer-metadata', activate() {}, deactivate() {}, onFocus: () => this.binding?.startMetadata()}],
+            plugins: [...composerNavigation(this.options.composerNavigation), {id: 'native-composer-metadata', activate() {}, deactivate() {}, onFocus: () => this.binding?.startMetadata()}],
              messageActions: ({message}) => this.historyBranches?.actions(message.id) ?? [], locale: getLocale(), initialDraft: this.store.draft, onContentSelection: contentSelectionAction(this.options), onOpenSystemPath: this.options.hostContext?.openSystemPath, markdown: messageMarkdown(this.options),
             upload: this.options.readOnly ? undefined : this.store.upload.bind(this.store),
             assets: {read: async id => (await this.store.read({id, name: id}, {signal: this.lifetime.signal})).arrayBuffer()},

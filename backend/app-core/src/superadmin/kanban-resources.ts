@@ -51,7 +51,7 @@ function decisionSummary(row: KanbanRecordSummary, boardId: string, scope: strin
         availableActions: canOperate ? decisionActions(row, canRun) : [],
         metadata: {recordStatus: row.status, phase: row.progress?.phase ?? null,
             reason: row.progress?.reason ?? row.attentionCode ?? null,
-            activeSessionId: row.progress?.sessionId ?? row.discussionSessionId ?? null},
+            discussionSessionId: row.discussionSessionId ?? null, activeSessionId: row.progress?.sessionId ?? row.discussionSessionId ?? null},
     };
 }
 

@@ -96,27 +96,28 @@ export function header(value) {
     return String(value ?? '').replace(/[\r\n\x00-\x1f\x7f]/g, ' ').trim().slice(0, 900);
 }
 
-export function archiveEmail(post, page, sender, account, date = new Date().toISOString()) {
+export function archiveEmail(post, page, sender, account, date = new Date().toISOString(), extraHeaders = []) {
     const subject = header(page.title || post.url);
     return ['Subject: ' + subject, 'From: ' + header(sender), 'To: ' + header(account),
-        'Date: ' + header(date), 'Message-ID: <' + post.id + '@' + post.site + '>', '', post.url, '', page.text].join('\n');
+        'Date: ' + header(date), 'Message-ID: <' + post.id + '@' + post.site + '>', ...extraHeaders, '', post.url, '', page.text].join('\n');
 }
 
 async function savePost(post, client, vfs, signal) {
     const path = DIRECTORY + '/' + post.id + '.email';
     signal?.throwIfAborted();
     const existing = await readExisting(vfs, path, 512 * 1024);
-    if (existing && (/^## 帖子正文$/m.test(existing) || !existing.includes('Message-ID: <' + post.id + '@reddit.com>'))) return false;
-    const page = await fetchPage(client, post.url);
+    const headers = existing?.split(/\r?\n\r?\n/, 1)[0];
+    if (headers && (/^X-NestOS-Reddit-Format: 2$/mi.test(headers) ||
+        !headers.includes('Message-ID: <' + post.id + '@reddit.com>'))) return false;
+    const page = await fetchPage(client, post.url + '?sort=top');
     if (isRedditGate(page.text)) throw failure('REDDIT_POST_BLOCKED');
     if (redditPost(page.url, post.community)?.id !== post.id) throw failure('REDDIT_POST_ID_MISMATCH');
     const content = redditContent(page);
     if (!content) throw failure('REDDIT_POST_BODY_UNAVAILABLE');
-    const headers = existing?.split(/\r?\n\r?\n/, 1)[0];
     const subject = /^Subject: (.*)$/mi.exec(headers ?? '')?.[1] || content.title;
     const date = /^Date: (.*)$/mi.exec(headers ?? '')?.[1];
     signal?.throwIfAborted();
-    await writeArchive(vfs, path, archiveEmail({...post, site: 'reddit.com'}, {...content, title: subject}, 'r/' + post.community, 'Reddit', date));
+    await writeArchive(vfs, path, archiveEmail({...post, site: 'reddit.com'}, {...content, title: subject}, 'r/' + post.community, 'Reddit', date, ['X-NestOS-Reddit-Format: 2']));
     return true;
 }
 

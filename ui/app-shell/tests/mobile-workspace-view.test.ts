@@ -30,6 +30,23 @@ it('keeps bottom navigation on the kanban catalog and restores it after leaving 
     } finally {disposeShell(); disposeView(); await tabs.destroy();}
 });
 
+it('keeps the mobile composer at its current position when a tap blurs the textarea before click', async () => {
+    document.body.innerHTML = '<section class="workspace-view active"><form data-editor-composing="true"><textarea></textarea><button type="button">Send</button></form></section>';
+    const form = document.querySelector('form')!, input = form.querySelector('textarea')!, button = form.querySelector('button')!;
+    const stop = installMobileShellState();
+    const pointer = (type: string) => button.dispatchEvent(Object.assign(new Event(type, {bubbles: true}), {pointerId: 1}));
+    try {
+        input.focus();
+        expect(document.body.dataset.mobileNavigation).toBe('composing');
+        pointer('pointerdown'); pointer('pointerup');
+        input.blur(); delete form.dataset.editorComposing;
+        await Promise.resolve();
+        expect(document.body.dataset.mobileNavigation).toBe('composing');
+        button.click();
+        await vi.waitFor(() => expect(document.body.dataset.mobileNavigation).toBe('standard'));
+    } finally {stop();}
+});
+
 it('switches a narrow workspace between the file list and the active editor', async () => {
     const layout = document.createElement('div');
     const sidebar = document.createElement('div');

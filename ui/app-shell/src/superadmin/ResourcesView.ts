@@ -1,4 +1,5 @@
 import { ACTION_ICONS, escapeHTML, t } from '@nestos/common';
+import {workbenchHash} from '@nestos/app-contracts/routing';
 import {renderDetailList} from '@nestos/workbench-ui';
 import type {
     PendingConfirmationRecord,
@@ -52,6 +53,7 @@ export interface ResourcesViewOptions {
     canOperate: () => boolean;
     onProposed: (confirmation: PendingConfirmationRecord) => void;
     onOpenRoute?: (url: string) => void;
+    onStartDecision?: (boardId: string) => Promise<void>;
 }
 
 /** Renders the filterable, paginated superadmin resource catalog with degraded-source warnings. */
@@ -165,6 +167,9 @@ export class ResourcesView {
     private renderRow(item: SuperadminResourceSummary): string {
         const index = this.items.indexOf(item);
         const actionsHtml = this.rowActions(item, index);
+        const discussion = item.metadata?.discussionSessionId;
+        const sessionUrl = item.ref.kind === 'kanban-decision' && typeof discussion === 'string' && discussion
+            ? workbenchHash(discussion) : undefined;
         return `<li class="superadmin__row" data-resource-id="${escapeHTML(item.ref.id)}">
             <div class="superadmin__row-main">
                 <div class="superadmin__row-title">
@@ -173,6 +178,7 @@ export class ResourcesView {
                     ${item.source ? `<span class="superadmin__badge">${escapeHTML(item.source)}</span>` : ''}
                     ${item.status ? `<span class="superadmin__badge"${badgeTone(item.status)}>${escapeHTML(item.status)}</span>` : ''}
                 </div>
+                ${sessionUrl ? `<a class="superadmin__link" href="${escapeHTML(sessionUrl)}" data-res-session>${escapeHTML(t('kanban.enterDecisionSession'))}</a>` : ''}
                 ${item.subtitle ? `<div class="superadmin__row-sub">${escapeHTML(item.subtitle)}</div>` : ''}
                 ${item.ref.kind === 'audit' ? renderAuditDetails(item) : ''}
             </div>
@@ -186,6 +192,9 @@ export class ResourcesView {
         const browse = children.map(kind => `<button type="button" class="superadmin__btn" data-res-child="${kind}" data-res-index="${index}">${escapeHTML(t(`superadmin.resources.browse.${kind}`))}</button>`);
         const actions = this.options.canOperate() ? item.availableActions.filter(hasManualAction)
             .map(action => `<button type="button" class="superadmin__btn" data-res-action="${action}" data-res-index="${index}">${escapeHTML(t(`superadmin.action.${action}`))}</button>`) : [];
+        if (this.options.canOperate() && this.options.onStartDecision && item.ref.kind === 'kanban-board' && item.availableActions.includes('kanban.decision.create')) {
+            actions.push(`<button type="button" class="superadmin__btn" data-res-start-decision data-res-index="${index}">${escapeHTML(t('conversationNavigation.startDecision'))}</button>`);
+        }
         if (this.options.canOperate() && item.availableActions.includes('kanban.decision.review')) {
             actions.push(...[true, false].map(accept => `<button type="button" class="superadmin__btn" data-res-action="kanban.decision.review" data-res-accept="${accept}" data-res-index="${index}">${escapeHTML(t(accept ? 'superadmin.action.decision.accept' : 'superadmin.action.decision.reject'))}</button>`));
         }
@@ -218,6 +227,12 @@ export class ResourcesView {
         this.root.querySelector('[data-res-refresh]')?.addEventListener('click', () => {void this.refresh();});
         this.root.querySelector('[data-res-more]')?.addEventListener('click', () => {void this.refresh(true);});
         this.root.querySelector('[data-res-parent]')?.addEventListener('click', () => this.browse(this.parent!.ref.kind));
+        if (this.options.onOpenRoute) this.root.querySelectorAll<HTMLAnchorElement>('[data-res-session]').forEach(link => {
+            link.onclick = event => {
+                if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+                event.preventDefault(); this.options.onOpenRoute!(link.hash);
+            };
+        });
         this.root.querySelectorAll<HTMLButtonElement>('[data-res-index]').forEach(button => {
             button.addEventListener('click', () => this.activate(button));
         });
@@ -232,12 +247,20 @@ export class ResourcesView {
     private activate(button: HTMLButtonElement): void {
         const item = this.items[Number(button.dataset.resIndex)];
         if (!item) return;
-        if (button.dataset.resChild) {
+        if (button.hasAttribute('data-res-start-decision')) {
+            this.startDecision(button, item);
+        } else if (button.dataset.resChild) {
             this.browse(button.dataset.resChild as SuperadminResourceKind, item);
         } else {
             const action = button.dataset.resAction as SuperadminActionName;
             if (item.availableActions.includes(action)) this.propose(item, action, button);
         }
+    }
+
+    private startDecision(button: HTMLButtonElement, item: SuperadminResourceSummary): void {
+        if (!this.options.canOperate() || !this.options.onStartDecision || !item.availableActions.includes('kanban.decision.create')) return;
+        button.disabled = true;
+        void this.options.onStartDecision(item.ref.id).catch(error => this.showError(error)).finally(() => {button.disabled = false;});
     }
 
     private browse(kind: SuperadminResourceKind, parent?: SuperadminResourceSummary): void {

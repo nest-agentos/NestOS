@@ -13,7 +13,8 @@ export class SuperadminNavigation {
     private revision = 0;
     private closed = false;
 
-    constructor(private readonly document: Document, private readonly port: SuperadminPort) {}
+    constructor(private readonly document: Document, private readonly port: SuperadminPort,
+        private readonly visibilityChanged?: (visible: boolean) => void) {}
 
     observe(listener: ChangeListener, after?: SuperadminOverview['eventCursor']): () => void {
         this.workspace = listener;
@@ -26,6 +27,7 @@ export class SuperadminNavigation {
         if (this.closed) return;
         this.revision++;
         this.canView = value;
+        this.visibilityChanged?.(value);
         setSuperadminNavigationVisible(this.document, value);
     }
 

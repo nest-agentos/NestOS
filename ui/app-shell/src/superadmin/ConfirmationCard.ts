@@ -10,6 +10,7 @@ export interface ConfirmationCardOptions {
     superadmin: SuperadminPort;
     getRecord: (requestId: string) => PendingConfirmationRecord | undefined;
     onChanged: (record: PendingConfirmationRecord) => void;
+    onOpenSession?: (url: string) => void;
 }
 
 /** Renders a structured pending confirmation card and handles idempotent confirm/reject actions. */
@@ -40,7 +41,7 @@ function renderItem(item: SuperadminBatchItemRecord): string {
             <span class="superadmin__confirm-target">${escapeHTML(item.targetTitle ?? item.target.id)}</span>
             <span>${escapeHTML(item.target.scope)}</span>
             <span class="superadmin__confirm-outcome">${escapeHTML(t(`superadmin.confirm.status.${item.status}`))}${item.code ? ` · ${escapeHTML(item.code)}` : ''}</span>
-            ${item.targetSessionUrl ? `<a class="superadmin__link" href="${escapeHTML(item.targetSessionUrl)}">${escapeHTML(t('superadmin.runs.openSession'))}</a>` : ''}
+            ${item.targetSessionUrl ? `<a class="superadmin__link" href="${escapeHTML(item.targetSessionUrl)}" data-confirm-session>${escapeHTML(t('superadmin.runs.openSession'))}</a>` : ''}
             ${item.resultUrl ? `<a class="superadmin__link" href="${escapeHTML(item.resultUrl)}">${escapeHTML(t('superadmin.resources.open'))}</a>` : ''}
             ${item.message ? `<span>${escapeHTML(item.message)}</span>` : ''}
         </li>`;
@@ -61,7 +62,11 @@ function renderActions(record: PendingConfirmationRecord, status: PendingConfirm
 
 export function bindConfirmationCards(container: HTMLElement, options: ConfirmationCardOptions): () => void {
     const inflight = new Set<string>();
-    const onClick = async (event: Event) => {
+    const onClick = async (event: MouseEvent) => {
+        const link = (event.target as HTMLElement | null)?.closest<HTMLAnchorElement>('[data-confirm-session]');
+        if (link && options.onOpenSession && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
+            event.preventDefault(); options.onOpenSession(link.hash); return;
+        }
         const target = (event.target as HTMLElement | null)?.closest<HTMLButtonElement>('button');
         if (!target || !container.contains(target)) return;
         const approveId = target.dataset.confirmApprove;

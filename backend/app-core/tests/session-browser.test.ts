@@ -4,6 +4,7 @@ import { SessionRepository } from '@nestos/llm-session';
 import { createSessionBrowser, resolveBrowserTarget } from '../src/session/session-browser';
 import { SessionLifecycleService } from '../src/session/session-lifecycle';
 import { SessionFilesService } from '../src/vfs/session-files';
+import { t } from '@nestos/common';
 let cleanup: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const close of cleanup.reverse()) await close(); cleanup = []; });
 async function setup(kernelOverrides: Record<string, unknown> = {}) {
@@ -27,6 +28,15 @@ async function setup(kernelOverrides: Record<string, unknown> = {}) {
     return { a, b, files, repository, browser, kernel, lifecycle };
 }
 describe('Session browser projection', () => {
+    it('identifies legacy digital twin collection sessions without renaming unrelated sessions or stored history', async () => {
+        const {repository, browser} = await setup();
+        const collection = await repository.ensureSession('twin-collection-example-tool', 'Source collection');
+        const unrelated = await repository.createSession('Source collection');
+        const rows = await browser.fs.driver.getChildren('/');
+        expect(rows.find(row => row.path === '/' + collection)?.metadata.title).toBe(t('twin.sourceCollectionSession'));
+        expect(rows.find(row => row.path === '/' + unrelated)?.metadata.title).toBe('Source collection');
+        expect((await repository.getManifest(collection)).title).toBe('Source collection');
+    });
     it('refreshes Task activity without discarding the cached Session directory', async () => {
         let changed!: (event: {sessionId: string; taskId?: string; reason: string}) => void;
         const activity = vi.fn(async () => ({revision: 1}));

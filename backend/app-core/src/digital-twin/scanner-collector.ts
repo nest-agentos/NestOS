@@ -8,6 +8,7 @@ import {KernelError, KernelErrorCode, type Kernel, type TaskCallResult} from '@n
 import type {DagRunSpec} from '@nestos/llm-flow/contracts';
 import {traceAnalysis, TwinDiagnosticError} from './diagnostics';
 import {collectionProgress} from './collection-progress';
+import {t} from '@nestos/common';
 type Progress = import('@nestos/app-contracts').TwinCollectionProgress;
 
 export interface TwinCollectionRequest {runId: string; sessionId: string; executor: TwinCollectionExecutor; signal?: AbortSignal}
@@ -60,8 +61,9 @@ export class PublishedScannerCollector implements TwinCollectionPort {
     private async execute(request: TwinCollectionRequest, attached: (taskId: string) => Promise<void>, bind: (sessionId: string) => Promise<void>): Promise<Progress | undefined> {
         if (request.executor.target.kind !== 'flow') throw new Error('TWIN_COLLECTION_TARGET_INVALID');
         const {repository, kernel} = this.options, calls = this.options.ready().calls;
-        await repository.ensureSession(request.sessionId, 'Source collection');
-        const input = {title: 'Source collection', request: {expectedSessionId: request.sessionId, expectedBranch: 'main', expectedTarget: request.executor.target,
+        const title = t('twin.sourceCollectionSession');
+        await repository.ensureSession(request.sessionId, title);
+        const input = {title, request: {expectedSessionId: request.sessionId, expectedBranch: 'main', expectedTarget: request.executor.target,
             target: {kind: request.executor.target.kind, id: request.executor.target.id, version: request.executor.target.version},
             source: {kind: 'composer' as const, text: '', attachments: [], values: request.executor.values ?? {}},
             submission: {id: 'collect', source: {kind: 'conversation' as const, ownerId: request.sessionId, id: 'collect'}}}};

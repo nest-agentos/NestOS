@@ -1,3 +1,4 @@
+import {composerNavigation} from '../composer-navigation';
 import {sessionReferenceCandidates} from '../../independent/session-references';
 import {type EditorOptions} from '../../contracts';
 import {mountDraftHeader} from './draft-header';
@@ -155,8 +156,8 @@ export class ChatDraftEditor extends BaseSettingsEditor<IAgentConfigService> {
             view.configureInput({selection: {...draft.selection, imageResize: JSON.stringify(resize)}}, draft.revision);});
         const images = this.imageHost;
         const ocr = chatOcrPort(this.controls.ocr, (ref, signal) => images.read(ref, {signal}));
-        return prepareImageChatOptions({searchResources: sessionReferenceCandidates(this.controls.commands, {navigation: 'projects', projectId: this.config.sessionDraft?.scope?.id}), savedPrompts: this.config.savedPrompts, inputPresentation: 'host', attachmentMenu: chatAttachmentMenu(true), plugins: workspaceInputPlugins(this.controls.commands, {navigation: 'projects', projectId: this.config.sessionDraft?.scope?.id},
-            () => this.store.preferences(this.view?.getDraft()).agentId), ocr,
+        return prepareImageChatOptions({searchResources: sessionReferenceCandidates(this.controls.commands, {navigation: 'projects', projectId: this.config.sessionDraft?.scope?.id}), savedPrompts: this.config.savedPrompts, inputPresentation: 'host', attachmentMenu: chatAttachmentMenu(true), plugins: [...composerNavigation(this.config.composerNavigation), ...workspaceInputPlugins(this.controls.commands, {navigation: 'projects', projectId: this.config.sessionDraft?.scope?.id},
+            () => this.store.preferences(this.view?.getDraft()).agentId)], ocr,
             source: this.source, operations: this.ledger, locale: getLocale(), initialDraft: restoreDraftTarget(this.store.draft, this.callTargets(), undefined, this.preferredAgent(store.draft)),
             actions: {send: async () => {throw new Error('Draft must materialize before dispatch');}, prepareSend: (input, draft) => this.prepare(input, draft),
                 reconcile: async operationId => ({status: 'unknown', operationId, message: t('chat.submission.unconfirmed')})},
@@ -381,14 +382,14 @@ export class ChatDraftEditor extends BaseSettingsEditor<IAgentConfigService> {
                 this.config.sessionDraft?.presentation?.titleChanged(title);},
             changeProject: id => this.changeProject(id), report: error => this.report(error)});
         this.draftHeader = header;
+        const release = mountEditorTitleBar(root, this.config, context, header.label);
         if (this.config.mountTitleBar) {
-            const release = mountEditorTitleBar(root, this.config, context, header.label);
             return {update: header.update, destroy: () => {release(); header.destroy(); if (this.draftHeader === header) this.draftHeader = undefined;}};
         }
         const slot = document.createElement('div'); slot.className = 'llm-workspace-titlebar__compact-navigation'; slot.dataset.editorMobileNavigation = 'embedded'; root.append(slot);
         const cleanup = this.config.mountCompactNavigation?.(slot, header.label);
         if (!cleanup) slot.remove();
-        return {destroy: () => {cleanup?.(); slot.remove(); header.destroy(); if (this.draftHeader === header) this.draftHeader = undefined;}};
+        return {destroy: () => {cleanup?.(); release(); slot.remove(); header.destroy(); if (this.draftHeader === header) this.draftHeader = undefined;}};
     }
     private async changeProject(id: string): Promise<void> {
         if (this.config.sessionDraft?.locked || this.submissionStarted || this.view.inputBusy || this.preparing || this.transferred || this.prepared || !this.config.sessionDraft?.scope?.move)
@@ -399,6 +400,8 @@ export class ChatDraftEditor extends BaseSettingsEditor<IAgentConfigService> {
     }
     private draftActions(root: HTMLElement) {
         const cleanups: (() => void)[] = [];
+        const release = this.config.mountMoreMenu?.(root);
+        if (release) cleanups.push(release);
         const discard = document.createElement('button'); discard.type = 'button'; discard.textContent = t('project.draftDiscard');
         if (this.config.hostContext?.navigate) {
             const flows = document.createElement('button'); flows.type = 'button'; flows.dataset.action = 'open-flows'; flows.textContent = t('chatInput.target.flow');
