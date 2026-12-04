@@ -1,3 +1,4 @@
+import {workbenchHash} from '@nestos/app-contracts/routing';
 import {appBusApplicationEvents, appBusMailClient, appBusUiDocuments} from '@nestos/app-transport/http';
 import type {ApplicationClient, StartupReadResult} from '@nestos/app-contracts/services';
 import type {BrowserAppBus} from './browser-appbus';
@@ -59,7 +60,7 @@ function selectionHandler(get: () => Promise<ApplicationClient>) {
             get(), import('@nestos/app-shell/document-selection'), import('@nestos/llm-ui-adapter/independent'),
         ]);
         return createContentSelectionChat(services, backend, prepareSessionChatRequest, async request => {
-            navigate('#/workbench/' + encodeURIComponent(request.resourceId!));
+            navigate(workbenchHash(request.resourceId));
         });
     }
     return async (...args: Parameters<Handler>) => (await (pending ??= prepare().catch(error => {pending = undefined; throw error;})))(...args);

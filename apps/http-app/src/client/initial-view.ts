@@ -1,6 +1,6 @@
 import {initialReadRequest, initialViewRequest, INITIAL_CHAT_DOCUMENTS, INITIAL_NATIVE_CHAT_DOCUMENTS, parseWorkspaceHash} from '@nestos/app-shell/startup';
 import {ROUTE_ALIASES} from 'nestos-web/routes';
-import {parseSessionRoute, resolveBrowserTarget} from '@nestos/app-contracts/routing';
+import {parseSessionRoute, resolveBrowserTarget, workbenchHarnessTarget} from '@nestos/app-contracts/routing';
 
 const LIGHTWEIGHT_DEFERRED_SLUGS = new Set(['notes', 'kanban', 'dream', 'rooms', 'superadmin']);
 export function useAppBusPageEvents(slug: string): boolean {return slug === 'kanban' || slug === 'emails';}
@@ -11,7 +11,7 @@ export function initialView(hash: string) {
     const editor = chat ? chatEditor(route.resource) : route.slug;
     const request = chat ? initialViewRequest(INITIAL_CHAT_DOCUMENTS, route.resource) : undefined;
     const resourceId = editor === 'chat' ? request?.resourceId : undefined;
-    const isRemoteChat = Boolean(resourceId) && resolveBrowserTarget(resourceId!).kind === 'remote';
+    const isRemoteChat = Boolean(resourceId && (workbenchHarnessTarget(resourceId) || resolveBrowserTarget(resourceId).kind === 'remote'));
     const isFileOrLightweightRoute =
         (chat && Boolean(route.resource) && editor !== 'chat') ||
         LIGHTWEIGHT_DEFERRED_SLUGS.has(route.slug) ||
@@ -26,6 +26,7 @@ export function initialView(hash: string) {
 
 function chatEditor(resource?: string): 'chat' | undefined {
     if (!resource) return;
+    if (workbenchHarnessTarget(resource)) return 'chat';
     if (resource.replace(/^\//, '').startsWith('draft:')) return 'chat';
     try {
         const target = resolveBrowserTarget(parseSessionRoute(resource).path);

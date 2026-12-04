@@ -1,3 +1,4 @@
+import {workbenchHash} from '@nestos/app-contracts/routing';
 import { initTestApp } from './helpers/application';
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -192,4 +193,17 @@ it.each(['chat', 'workbench'])('opens legacy and canonical workspace links throu
         expect(parseWorkspaceHash(location.hash, 'workbench')).toEqual({slug: 'workbench', resource: '/'});
         await app.navigate('chat'); expect(parseWorkspaceHash(location.hash, 'workbench').slug).toBe('workbench');
     } finally {await app.destroy(); await f.dispose();}
+});
+
+it('serializes typed workbench URLs without changing internal resource identities', () => {
+    const room = '@room/x1/390d4633-f53b-42c0-b7ac-3e671ff190fe';
+    const roomHash = workbenchHash(room);
+    expect(roomHash).toBe('#/workbench/x1/rooms/390d4633-f53b-42c0-b7ac-3e671ff190fe');
+    expect(parseWorkspaceHash(roomHash, 'start').resource).toBe(room);
+    const sessionHash = workbenchHash('/folder:Project/s1?branch=try%2Fagain%26review', 'x1');
+    expect(sessionHash).toBe('#/workbench/x1/sessions/s1?branch=try%2Fagain%26review');
+    expect(parseWorkspaceHash(sessionHash, 'start').resource).toBe('/s1?branch=try%2Fagain%26review');
+    const nativeHash = workbenchHash('/folder:Project/@harness/codex/@archived/id%3F%23', 'x1');
+    expect(nativeHash).toBe('#/workbench/x1/harness/codex/archived-sessions/id%3F%23');
+    expect(workbenchHash(parseWorkspaceHash(nativeHash, 'start').resource)).toBe(nativeHash);
 });

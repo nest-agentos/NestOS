@@ -2,7 +2,7 @@ import {createModuleLogger, randomUUID} from '@nestos/common';
 import {MOBILE_NAVIGATION_QUERY} from '@nestos/ui-common';
 const log = createModuleLogger('navigation-history');
 export interface PagePresentation { mobileView?: string; navigationScope?: string }
-interface PageState extends PagePresentation { workspaceId: string; resourceId: string | null; nestosPage: number }
+interface PageState extends PagePresentation { hash: string; workspaceId: string; resourceId: string | null; nestosPage: number }
 
 /** Capture the page being left before opening a resource changes its sidebar or editor. */
 export function rememberPagePresentation(presentation: PagePresentation): void {
@@ -27,7 +27,7 @@ export function writePageHistory(workspaceId: string, resourceId: string | null,
         && (mobileView === undefined || current.mobileView === mobileView);
     if (same && current?.nestosPage !== undefined) return;
     const push = mode === 'push' && !same && current?.nestosPage !== undefined;
-    const state: PageState = {workspaceId, resourceId, nestosPage: page + Number(push), mobileView};
+    const state: PageState = {hash, workspaceId, resourceId, nestosPage: page + Number(push), mobileView};
     const operationId=randomUUID(), started=performance.now(), stage=push?'push':'replace';
     try {
         if (push) history.pushState(state, '', hash); else history.replaceState(state, '', hash);

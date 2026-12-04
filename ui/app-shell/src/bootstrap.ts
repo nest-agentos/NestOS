@@ -1,3 +1,4 @@
+import {remoteSessionPath, workbenchHash, workbenchHarnessTarget} from '@nestos/app-contracts/routing';
 import {LOOP_BOARD_PATH} from '@nestos/kanban-ui';
 import {renderEntertainmentNavigation} from '@nestos/entertainment-ui';
 import {openTaskDiscussion} from './kanban/task-discussion';
@@ -77,6 +78,7 @@ import {SuperadminNavigation} from './superadmin/navigation';
 import {superadminOverviewRequest} from './superadmin/route';
 
 function isNativeConversationRoute(resourceId?: string): boolean {
+    if (workbenchHarnessTarget(resourceId)) return true;
     const target = resourceId && resourceTarget(resourceId);
     return !!target && target.kind === 'remote' && !!target.nativeSessionId;
 }
@@ -756,7 +758,9 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
         if (closed) return;
         const slug = reverseRouteMap[wsId] ?? wsId;
         const path = resourceId && slug === 'entertainment' && isGameResource(resourceId) ? resourceId : resourceId && encodeURIComponent(resourceId);
-        const hash = path ? `#/${slug}/${path}` : `#/${slug}`;
+        const manager = managerCache.get(wsId);
+        const projectId = resourceId && manager ? manager.projectIdForResource?.(resourceId) : undefined;
+        const hash = slug === 'workbench' ? workbenchHash(resourceId, projectId) : path ? `#/${slug}/${path}` : `#/${slug}`;
         const view = mobileView ?? (mode === 'replace' && visibleWorkspaceId === wsId
             ? document.getElementById(wsId)?.querySelector<HTMLElement>('.mm-layout')?.dataset.mobileView : resourceId ? 'detail' : 'list');
         writePageHistory(wsId, resourceId, hash, mode, view);
@@ -780,6 +784,7 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
     const performNavigation = async (workspaceId: string, resourceId?: string, sourceSlug?: string, historyReplay?: symbol, openOptions?: import('@nestos/app-contracts').WorkspaceOpenOptions, failOnError = false, openSource?: import('@nestos/app-contracts').ConversationOpenSource): Promise<void> => {
         if (replayingHistory !== historyReplay) replayingHistory = undefined;
         const revision = ++navigationRevision;
+        const requestedResource = resourceId;
         if (closed) return;
         let projectRouteError: FSError | undefined;
         const movedSettings = toolboxId && (sourceSlug === 'settings' || workspaceId === routeMap.settings) ? toolboxSettingsRoute(resourceId) : undefined;
@@ -839,6 +844,13 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
                 }
             }
             if (closed || revision !== navigationRevision) return;
+            const harness = isProjectWorkspace(workspaceId) && workbenchHarnessTarget(resourceId);
+            if (harness) {
+                const prepared = revision === 1 && resourceId === startupRoute.resource ? opened?.conversationWorkbench : undefined;
+                resourceId = prepared?.resourceId ?? remoteSessionPath((await services.projects.get(harness.projectId)).path,
+                    harness.profileId, harness.sessionId, harness.archived);
+                if (closed || revision !== navigationRevision) return;
+            }
             const wsConfig = workspaces.find(w => w.elementId === workspaceId);
             const navigation = {operationId:completeNavigation.operationId, source:openSource??(historyReplay?'history-restore' as const:'navigation' as const)};
             const mgr = wsConfig ? await loadWorkspace(wsConfig, resourceId, navigation) : undefined;
@@ -897,6 +909,11 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
         if (closed || revision !== navigationRevision) return;
         requestAnimationFrame(() => { if (!closed) services.startBackground?.(); });
         if (movedSettings || legacyToolbox) updateHistory(workspaceId, resourceId ?? null, 'replace');
+        if (!historyReplay && !navigationFailure && revision !== 1 && requestedResource && isProjectWorkspace(workspaceId)
+            && history.state?.workspaceId === workspaceId && history.state.resourceId === requestedResource) {
+            const active = managerCache.get(workspaceId)?.getActiveResourceId();
+            if (active) updateHistory(workspaceId, active, 'replace');
+        }
         if (!historyReplay) rememberCurrentPage();
         if (projectRouteError) {
             const workspace = document.getElementById(workspaceId);

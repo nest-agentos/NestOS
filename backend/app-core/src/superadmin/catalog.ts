@@ -1,5 +1,6 @@
+import {workbenchHash} from '@nestos/app-contracts/routing';
 import {createModuleLogger, randomUUID, sha256HexSync} from '@nestos/common';
-import {folderBrowserPath, projectConversationsPath, resolveBrowserTarget} from '@nestos/app-contracts';
+import {projectConversationsPath, resolveBrowserTarget} from '@nestos/app-contracts';
 import { FSError, normalizeVirtualPath } from '@nestos/vfs-core';
 import type { FlowDefinitionStore, ISessionRepository, VFSAgentService } from '@nestos/llm-session';
 import type {
@@ -494,7 +495,7 @@ export class SuperadminCatalogService {
             status: offline ? 'offline' : mountDegraded ? 'degraded' : 'ready',
             source,
             projectId: project.project.id,
-            url: `#/workbench/${encodeURIComponent(projectConversationsPath(project.path))}`,
+            url: workbenchHash(projectConversationsPath(project.path)),
             mountId: rootMount?.mountId,
             serverId: rootMount?.serverId,
             profileId: profiles[0],
@@ -572,7 +573,7 @@ export class SuperadminCatalogService {
         return {ref: {kind: 'session', scope: this.userScope(), id: session.id}, title: session.title || session.id,
             subtitle: session.folder ?? undefined, projectId: project?.project.id, projectName: project?.displayName ?? project?.name,
             url: managed ? `#/superadmin/${encodeURIComponent(session.id)}`
-                : `#/workbench/${encodeURIComponent(`${folderBrowserPath(folder)}/${session.id}`)}`,
+                : workbenchHash(session.id, project?.project.id),
             status: 'ready', source: 'local', createdAt: session.createdAt, updatedAt: session.lastModified ?? session.updatedAt,
             availableActions: !managed && this.deps.authorizer.capabilities().canOperate ? ['session.stop'] : [], metadata: {folder: session.folder ?? null}};
     }
@@ -711,7 +712,7 @@ function nativeSessionSummaries(rows: RecentProjectSessions['sessions'], scope: 
         const target = resolveBrowserTarget(row.path);
         if (target.kind !== 'remote' || !target.nativeSessionId) return [];
         return [{ref: {kind: 'session', scope, id: target.nativeSessionId, parentId: row.projectId, path: row.path},
-            title: row.title, projectId: row.projectId, projectName, url: `#/workbench/${encodeURIComponent(row.path)}`, source: 'cells',
+            title: row.title, projectId: row.projectId, projectName, url: workbenchHash(row.path, row.projectId), source: 'cells',
             status: row.phase, createdAt: row.createdAt, updatedAt: row.activityAt, availableActions: [], metadata: {harness: row.harnessLabel ?? null}}];
     });
 }

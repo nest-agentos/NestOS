@@ -1415,7 +1415,7 @@ export class SessionWorkbench implements WorkspaceController {
                 unopenedConversation = undefined;
                 let remoteEditor: IEditor | undefined;
                 try {
-                    const mount = await this.editorMount(target.folder); load.check();
+                    const mount = await this.editorMount(target.folder, undefined, {project}); load.check();
                     const tab = this.tabs.get(tabId)!;
                     tab.conversationId = controls.conversationId;
                     if (controls.conversationId) {tab.panel.dataset.conversationId = controls.conversationId; mount.dataset.conversationId = controls.conversationId;}
@@ -2494,6 +2494,7 @@ export class SessionWorkbench implements WorkspaceController {
         const manifest = prepared?.manifest ?? (sessionId ? await this.sessions.get(sessionId) : undefined);
         this.tabs.content.replaceChildren();
         if (this.tabs.current) {
+            this.tabs.current.projectId = project?.project.id;
             this.tabs.context(this.tabs.current.id, project?.displayName ?? project?.name);
             const target = this.tabs.current.id.startsWith('draft:') ? undefined : resolveBrowserTarget(parseSessionRoute(this.tabs.current.id).path);
             this.tabs.location(this.tabs.current.id, target?.kind === 'files' || target?.kind === 'project-files'
@@ -3240,6 +3241,10 @@ export class SessionWorkbench implements WorkspaceController {
         if (!this.resourceNavigationVisible || this.openIntent) return;
         return this.sidebarUI?.getFirstNavigationResource(node => node.type === 'directory'
             && (!this.projects || typeof node.metadata.custom.projectId === 'string'));
+    }
+    projectIdForResource(resource: string): string | undefined {
+        try { return this.tabs.get(parseSessionRoute(resource).path)?.projectId; }
+        catch { return undefined; }
     }
     getActiveResourceId(): string | null {
         return this.active && this.activeBranch !== undefined ? sessionRoute(this.active, this.activeBranch) : this.active;

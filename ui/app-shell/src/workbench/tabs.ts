@@ -30,6 +30,7 @@ interface TabsRecovery {
 
 export interface WorkbenchTab<T> extends WindowTimes {
     conversationId?: string;
+    projectId?: string;
     defaultLabel?: string;
     context?: string;
     navigationLabel?: HTMLElement;

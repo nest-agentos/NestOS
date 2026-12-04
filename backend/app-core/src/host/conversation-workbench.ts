@@ -1,5 +1,6 @@
 import {FSError} from '@nestos/vfs-core';
 import {folderBrowserPath, folderPathFromBrowserPath, resolveBrowserTarget, roomRoute} from '@nestos/app-contracts';
+import {remoteSessionPath, workbenchHarnessTarget} from '@nestos/app-contracts/routing';
 import {createModuleLogger, randomUUID} from '@nestos/common';
 import type {ApplicationBackend, ConversationWorkbenchRequest, ConversationWorkbenchView, LocalApplicationServices, PreparedConversation, ProjectFolder, WorkbenchNavigationRequest, WorkbenchNavigationView, WorkbenchRefreshRequest, WorkbenchRefreshView, WorkbenchView} from '@nestos/app-contracts/services';
 import {ViewScope} from './view-scope';
@@ -34,6 +35,10 @@ export class ResourceWorkbench implements ConversationWorkbenchView {
     async initialize(backend: ApplicationBackend, request: ConversationWorkbenchRequest): Promise<this> {
         const started = performance.now(), operationId = randomUUID();
         try {
+            const harness = workbenchHarnessTarget(request.resourceId);
+            const owner = harness ? await this.services.projects.get(harness.projectId) : undefined;
+            if (harness && owner) request = {...request,
+                resourceId: remoteSessionPath(owner.path, harness.profileId, harness.sessionId, harness.archived)};
             this.resourceId = request.resourceId;
             const room = roomRoute(request.resourceId);
             const target = resolveBrowserTarget(room ? '/' : request.resourceId);
@@ -41,7 +46,7 @@ export class ResourceWorkbench implements ConversationWorkbenchView {
             const chatControls = !room && !native && !['project-files', 'files', 'folder', 'favorites', 'favorite'].includes(target.kind);
             const folder = 'folder' in target ? target.folder : target.kind === 'folder' ? folderPathFromBrowserPath(target.path) : undefined;
             const view = this.prepareView(backend, request, chatControls);
-            const projectReady = folder && target.kind !== 'project-draft' ? this.services.projects.forFolder(folder) : Promise.resolve(null);
+            const projectReady = owner ? Promise.resolve(owner) : folder && target.kind !== 'project-draft' ? this.services.projects.forFolder(folder) : Promise.resolve(null);
             const [viewResult, project, nativeResult] = await Promise.allSettled([view, projectReady, native
                 ? this.prepareNativeTarget(request.resourceId, projectReady, view, request.initialPage) : undefined]);
             if (viewResult.status === 'rejected') throw viewResult.reason;

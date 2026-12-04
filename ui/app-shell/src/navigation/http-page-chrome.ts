@@ -1,3 +1,4 @@
+import {workbenchHash} from '@nestos/app-contracts/routing';
 import '../styles/workspace.css';
 import {ACTION_ICONS, t} from '@nestos/common';
 import {renderEntertainmentNavigation} from '@nestos/entertainment-ui';
@@ -42,7 +43,8 @@ export function activateHttpPage(workspace: HTMLElement): void {
 }
 
 export function httpPageHash(target: string, resourceId?: string): string {
-    return '#/' + encodeURIComponent(target === 'chat' ? 'workbench' : target) + (resourceId ? '/' + encodeURIComponent(resourceId) : '');
+    return target === 'chat' || target === 'workbench' ? workbenchHash(resourceId)
+        : '#/' + encodeURIComponent(target) + (resourceId ? '/' + encodeURIComponent(resourceId) : '');
 }
 
 export function observeHttpPage(options: HttpPageOptions, documents: VfsJsonStore,

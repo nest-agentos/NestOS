@@ -4,6 +4,7 @@ import type { WorkspaceController, WorkspaceCreation, WorkspaceOpenOptions } fro
 
 /** Route recovery is a shell capability; ordinary resource operations remain strict. */
 export type WorkspaceHandle = WorkspaceController & Partial<WorkspaceCreation> & RecoveryParticipant & {
+    projectIdForResource?(resource: string): string | undefined;
     invalidateFromEvents?(event?:ApplicationEventFact): void;
     restoreResource?(id: string, options?: WorkspaceOpenOptions): Promise<void>;
     /** Read the first available sidebar target from the current projection. */

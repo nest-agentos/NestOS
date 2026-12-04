@@ -414,6 +414,8 @@ C4Component
 
 ## 启动与认证
 
+工作台分享地址按项目和资源类型生成，例如 `#/workbench/x1/sessions/<sessionId>`、`#/workbench/x1/rooms/<roomId>` 和 `#/workbench/x1/harness/<profileId>/sessions/<nativeSessionId>`。归档的原生会话使用 `archived-sessions`，本地会话分支使用 `?branch=<branch>`。缺少项目归属信息的链接使用 `#/workbench/~/sessions/<sessionId>`，打开后按宿主给出的真实归属生成地址。原生会话在首屏应用用例中按项目 ID 解析授权项目，继续复用原有准备和观察握手。
+
 能力解码允许服务端增加客户端尚未注册的方法：忽略新增方法并记录一次 `RPC_METHOD_UNSUPPORTED`，不会授予调用权限；非法能力声明仍拒绝。必须更新客户端才能恢复的 `ECAPABILITY` 错误显示重新加载入口。仅分类为只读的查询批次在 `HTTP_CONNECTION_LOST` 后重试一次；命令、绑定和初始化不自动重放，命令响应丢失继续按结果未知处理。
 
 客户端诊断携带安全方法名、批次大小及尝试次数，不记录参数。`rpc.decode` 诊断包含能力种类与方法名，回执缺少能力描述符时另记录 `RPC_CAPABILITY_REFERENCE_UNKNOWN`、HTTP 请求 ID 和耗时。TLS 连接分配 `connectionId`，与请求审计关联；握手失败和请求到达前断开分别记录，包含阶段、错误码与耗时。没有对应 `request.received` 时，不能将浏览器 fetch 失败直接归因为 Cells 或业务读取失败。

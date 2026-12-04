@@ -1,3 +1,4 @@
+import {workbenchHash} from '@nestos/app-contracts/routing';
 import {folderBrowserPath,folderPathFromBrowserPath,remoteSessionPath} from '@nestos/app-contracts';
 import type {ProjectService} from '@nestos/app-contracts/services';
 import type {KanbanExternalReference,KanbanRecordResource} from '@nestos/kanban/contracts';
@@ -40,7 +41,7 @@ export function kanbanReferenceLink(projects: Pick<ProjectService, 'get'>) {
         if (typeof scope.projectId !== 'string' || typeof scope.profileId !== 'string') return;
         const project = projectLinkResource(scope.projectId,resources)??await projects.get(scope.projectId);
         const resource = remoteSessionPath(project.path, scope.profileId, reference.id);
-        return {href: workbenchUrl(resource), label: `${t(reference.system === 'nestos-decision-source-session' ? 'kanban.loopSourceSession' : 'kanban.nativeSession')} · ${scope.profileId} · ${reference.id}`, sessionId: resource};
+        return {href: workbenchUrl(resource, scope.projectId), label: `${t(reference.system === 'nestos-decision-source-session' ? 'kanban.loopSourceSession' : 'kanban.nativeSession')} · ${scope.profileId} · ${reference.id}`, sessionId: resource};
     };
 }
 function projectLinkResource(id:string,resources?:readonly KanbanRecordResource[]):{path:string;name:string;displayName?:string}|undefined {
@@ -51,7 +52,7 @@ function projectLinkResource(id:string,resources?:readonly KanbanRecordResource[
         if(path&&folderBrowserPath(path)===row.resourceId)return {path,name:row.label};
     }catch{/* Older or invalid projections use the authorized project lookup. */}
 }
-function workbenchUrl(resource: string): string {return `${location.href.split('#')[0]}#/workbench/${encodeURIComponent(resource)}`;}
+function workbenchUrl(resource: string, projectId?: string): string {return location.href.split('#')[0] + workbenchHash(resource, projectId);}
 
 function directoryScope(revision:string|undefined):{projectId:string;directory:string}|undefined {
     try {

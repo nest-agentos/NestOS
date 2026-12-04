@@ -53,3 +53,18 @@ it('omits sidebar catalog data when opening a task from a compact viewport',()=>
  try{expect(initialView('#/kanban/'+encodeURIComponent('/board/development/task-1')).initialRead?.task).toEqual({boardId:'development',itemId:'task-1',includeSidebar:false});}
  finally{vi.unstubAllGlobals();}
 });
+
+it('keeps the project-qualified session, room and native addresses on their own startup paths', () => {
+    const roomId = '390d4633-f53b-42c0-b7ac-3e671ff190fe';
+    const local = initialView('#/workbench/x1/sessions/' + roomId + '?branch=main');
+    expect(local.editor).toBe('chat');
+    expect(local.request).toMatchObject({branch: 'main', workbench: {initialSessionId: roomId}});
+    const room = initialView('#/workbench/x1/rooms/' + roomId);
+    expect(room.editor).toBeUndefined();
+    expect(room.request?.workbench.initialSessionId).toBeUndefined();
+    const native = initialView('#/workbench/x1/harness/codex/archived-sessions/s1');
+    expect(native.editor).toBe('native');
+    expect(native.request).toMatchObject({
+        resourceId: '@workbench-harness/x1/codex/archived-sessions/s1', initialPage: {composer: false},
+    });
+});

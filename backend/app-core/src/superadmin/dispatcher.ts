@@ -1,7 +1,8 @@
+import {workbenchHash} from '@nestos/app-contracts/routing';
 import { createModuleLogger, diagnosticContext, randomUUID } from '@nestos/common';
 import { FSError } from '@nestos/vfs-core';
 import {taskExecutionStat} from '@nestos/durable-kernel';
-import {folderBrowserPath, remoteSessionPath} from '@nestos/app-contracts';
+import {remoteSessionPath} from '@nestos/app-contracts';
 import type { ISessionRepository, SubmissionReceipt, SubmissionRequest } from '@nestos/llm-session/contracts';
 import type { KernelViewPort } from '@nestos/durable-kernel/contracts';
 import type {
@@ -191,12 +192,10 @@ export class SuperadminDispatcher {
             inputText: params.prompt,
             source: { projectFolder: project.path },
         });
-        const manifest = await this.deps.sessionRepository.getManifest(sessionId);
-        const folder = manifest.folder ?? project.path + '/@sessions';
         return this.deps.store.updateRun(run.runId, current => ({
             ...(current ?? run),
             targetSessionId: sessionId,
-            targetSessionUrl: `#/workbench/${encodeURIComponent(`${folderBrowserPath(folder)}/${sessionId}`)}`,
+            targetSessionUrl: workbenchHash(sessionId, project.project.id),
             updatedAt: Date.now(),
         }));
     }
@@ -224,7 +223,7 @@ export class SuperadminDispatcher {
                 requestId: `${params.operationId}:create`,
                 timeoutMs: 10000,
             });
-            const sessionUrl = `#/workbench/${encodeURIComponent(remoteSessionPath(project.path, profile.id, created.session.id))}`;
+            const sessionUrl = workbenchHash(remoteSessionPath(project.path, profile.id, created.session.id), project.project.id);
             await this.deps.store.updateRun(run.runId, current => ({
                 ...(current ?? run), profileId: profile.id, targetSessionId: created.session.id, targetSessionUrl: sessionUrl,
             }));
@@ -349,7 +348,7 @@ export class SuperadminDispatcher {
             if (current && !current.slotHeld) return current;
             return {...(current ?? run), stage, slotHeld: !['succeeded', 'failed', 'cancelled'].includes(stage),
                 targetSessionId: sessionId ?? run.targetSessionId, targetTurnId: turnId ?? run.targetTurnId,
-                targetSessionUrl: sessionId && run.profileId ? `#/workbench/${encodeURIComponent(remoteSessionPath(target.project.path, run.profileId, sessionId))}` : run.targetSessionUrl,
+                targetSessionUrl: sessionId && run.profileId ? workbenchHash(remoteSessionPath(target.project.path, run.profileId, sessionId), target.project.project.id) : run.targetSessionUrl,
                 approvalDeadlineAt: approvalDeadline(current ?? run, stage, now),
                 errorCode: code ?? (stage === 'unknown' ? 'REMOTE_TURN_UNCONFIRMED' : undefined), lastReconciledAt: now, updatedAt: now};
         });

@@ -549,7 +549,7 @@ describe('SuperadminService core workflows & security boundaries', () => {
         const parameters = {operationId:'manual-remote-test', target:{kind:'project', scope:'cells:srv-1', id:'x1'} as const, profileId:'dsh', prompt:'Inspect project'};
         const run1 = await f.service.dispatcher.dispatchSession(parameters);
         expect(run1.stage).toBe('accepted');
-        expect(run1.targetSessionUrl).toContain(encodeURIComponent('/folder:x1/@harness/dsh/native-sess-1'));
+        expect(run1.targetSessionUrl).toBe('#/workbench/x1/harness/dsh/sessions/native-sess-1');
         expect((await f.service.dispatcher.dispatchSession(parameters)).runId).toBe(run1.runId);
 
         f.setNativeState({status:'idle'});
