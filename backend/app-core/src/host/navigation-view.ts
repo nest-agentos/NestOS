@@ -48,7 +48,7 @@ async function readIgnore(fs: IFileSystem): Promise<NonNullable<NavigationDirect
 }
 export async function navigationView(vfs: IVFSManager, options: { root: string; scope: string }): Promise<NavigationView> {
     const [snapshot, documents] = await Promise.all([navigationDirectory(vfs, options.root),
-        readUiDocuments(vfs, [`${options.scope}.ui`, `${options.scope}.workbench`])]);
+        readUiDocuments(vfs, [`${options.scope}.ui`])]);
     if (!snapshot.current()) snapshot.directory.stale = true;
     return { files: { fs: snapshot.fs, cwd: '/' }, directory: snapshot.directory, documents };
 }

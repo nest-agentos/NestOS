@@ -5,6 +5,7 @@ import { bindApplicationBackend } from '@nestos/app-core/host';
 import type { LocalApplicationServices } from '@nestos/app-contracts/services';
 import { Workbench } from '../src/core/Workbench';
 import { withInitialDirectory } from '../src/browser/initial-directory';
+import {ClientWorkbenchState} from '../src/persistence/client-workbench-state';
 import { VfsJsonStore } from '../src/persistence/vfs-json-store';
 import { VfsUIPersistence } from '../src/persistence/vfs-ui-state-store';
 
@@ -27,7 +28,7 @@ it('consumes one aggregated root and UI snapshot without secondary reads or crea
     const fs = withInitialDirectory(view.files.fs, view.directory), reads = vi.spyOn(f.fs.driver, 'readContent'), listing = vi.spyOn(f.fs.driver, 'getChildren'), type = vi.spyOn(f.fs.driver, 'getNodeType');
     const uiRead = vi.spyOn(f.backend, 'readUiDocuments'), store = new VfsJsonStore(f.backend); store.seed(view.documents);
     const state = new VfsUIPersistence(store), sidebar = document.createElement('div'), editor = document.createElement('div'); document.body.append(sidebar, editor);
-    const [uiPersistence, workbenchState] = await Promise.all([state.port('notes'), state.workbenchPort('notes')]);
+    const [uiPersistence, workbenchState] = await Promise.all([state.port('notes'), new ClientWorkbenchState('test').port('notes')]);
     const factory = vi.fn();
     const workbench = new Workbench({ files: { fs, cwd: '/' }, sidebarContainer: sidebar, editorContainer: editor, editorFactory: factory,
         fileTypes: [{ extensions: ['.md', '.log'] }], uiPersistence, workbenchState }); cleanup.push(() => workbench.destroy());

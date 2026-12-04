@@ -141,25 +141,14 @@ it('keeps a batch that fails past the transient retry budget for a later flush',
     expect(writeUiDocuments).toHaveBeenLastCalledWith({layout: {selected: 'draft'}});
 });
 
-it('persists only the final workbench layout within a nested opening scope', async () => {
-    const readUiDocuments = vi.fn(async () => ({})), writeUiDocuments = vi.fn(async () => {});
-    const documents = new VfsJsonStore({readUiDocuments, writeUiDocuments}), store = new VfsUIPersistence(documents);
-    const port = await store.workbenchPort('opening'), outer = port.begin!(), inner = port.begin!();
-    port.save({version: 1, tabs: [{id: 'native', title: 'Loading', pinned: false}]});
-    inner(); inner(); await documents.flush(); expect(writeUiDocuments).not.toHaveBeenCalled();
-    port.save({version: 1, tabs: [{id: 'native', title: 'Original conversation', pinned: false}]});
-    outer(); outer(); await documents.flush();
-    expect(writeUiDocuments).toHaveBeenCalledExactlyOnceWith({'opening.workbench': {version: 1, tabs: [{id: 'native', title: 'Original conversation', pinned: false}]}});
-});
-
 it('groups restored navigation and final selection into one presentation write', async () => {
     const writeUiDocuments = vi.fn(async (_values: Record<string, unknown>) => {}), documents = new VfsJsonStore({readUiDocuments: async () => ({}), writeUiDocuments});
-    const state = new VfsUIPersistence(documents), navigation = await state.port('opening'), layout = await state.workbenchPort('opening');
+    const navigation = await new VfsUIPersistence(documents).port('opening');
     const end = navigation.begin!();
     navigation.save({version: 1, activeId: null, expandedFolderIds: ['/project']});
     await Promise.resolve(); expect(writeUiDocuments).not.toHaveBeenCalled();
-    layout.save({version: 1, tabs: []}); navigation.save({version: 1, activeId: '/project/session', expandedFolderIds: ['/project']});
+    navigation.save({version: 1, activeId: '/project/session', expandedFolderIds: ['/project']});
     end(); await documents.flush();
     expect(writeUiDocuments).toHaveBeenCalledOnce();
-    expect(writeUiDocuments.mock.calls[0][0]).toMatchObject({'opening.ui': {activeId: '/project/session'}, 'opening.workbench': {tabs: []}});
+    expect(writeUiDocuments.mock.calls[0][0]).toMatchObject({'opening.ui': {activeId: '/project/session'}});
 });

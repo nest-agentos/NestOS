@@ -44,7 +44,7 @@ Web 入口的图标与各工作区 CSS 由 HTML 引用的首批样式提供；`l
 
 普通 Workbench、SessionWorkbench 与工具箱连接器共用 `src/workbench/tabs.ts` 的标签机制。项目和普通文件工作区由 `src/workbench/sidebar.ts` 提供一个可调侧栏，上区导航、下区已打开；主区域的目录详情在 `src/workbench/directory-list.ts`。工具箱保留其资源导航，避免宿主覆盖连接器拥有的标签 DOM；释放连接器后再释放其文件视图。
 
-bootstrap 为普通工作区和 Session 浏览器注入 VfsUIPersistence.workbenchPort，与浏览器的 uiPersistence 分开存储。恢复的标签先展示入口，活动资源只由明确 URL 或用户点击打开；后台标签首次选择时才装配编辑器。
+bootstrap 为普通工作区和 Session 浏览器注入 ClientWorkbenchState，窗口布局按标签页、账号和工作区保存到 sessionStorage。应用初始化时清理三天未访问的布局。固定窗口通过宿主按账号共享。恢复的标签先展示入口，活动资源只由明确 URL 或用户点击打开；后台标签首次选择时才装配编辑器。
 
 项目选择器替换浏览器标题行，集合当前项目、所有项目及新建项目；目录和文件保留在同一侧栏树。目录行通过 rowCreation 提供悬停新建图标，主区域列表通过 directory-selection 管理全选和批量操作，复用 vfs-ui 菜单权限与命令。已打开区用关闭/Pin 图标并提供保留固定项的批量关闭。
 

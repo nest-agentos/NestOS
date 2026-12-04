@@ -1,4 +1,5 @@
 import {remoteSessionPath, workbenchHash, workbenchHarnessTarget, workbenchSessionProject} from '@nestos/app-contracts/routing';
+import {ClientWorkbenchState} from './persistence/client-workbench-state';
 import {LOOP_BOARD_PATH} from '@nestos/kanban-ui';
 import {renderEntertainmentNavigation} from '@nestos/entertainment-ui';
 import {openTaskDiscussion} from './kanban/task-discussion';
@@ -180,8 +181,7 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
     const { vfs, llmDriver, sessionRepository, flowEngine, sessionFiles,
         kernel, sessionManager, commandBus } = services;
     const agentService = services.agentService;
-    // UI state lives beside the theme in `etc:/ui`, so Web and Tauri share one
-    // inspectable store instead of the webview's localStorage.
+    // Shared UI preferences live beside the theme in `etc:/ui`.
     const uiDocs = prefetchedDocuments ?? new VfsJsonStore(backend);
     if(options.initialRead?.documents?.value)uiDocs.seed(options.initialRead.documents.value);
     if (opened) uiDocs.seed(opened.documents);
@@ -193,6 +193,7 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
     const themeReady = themeService.init(uiDocs);
     cleanupFns.push(async () => { await themeReady.catch(() => {}); themeService.destroy(); });
     const uiState = new VfsUIPersistence(uiDocs);
+    const windowState = new ClientWorkbenchState(getFileRecoveryOwner(), () => uiDocs.begin());
     cleanupFns.push(() => uiState.flush());
     logStep('初始化界面服务…');
     const preparedDocuments = options.initialRead?.documents?.value ?? opened?.documents;
@@ -519,7 +520,7 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
             const {createToolboxModule} = await import('./toolbox');
             await executorUsage.load();
             const [storedPreferences, uiPersistence, workbenchState] = await Promise.all([
-                uiDocs.read(TOOLBOX_PREFERENCES_DOC), uiState.port(TOOLBOX_SCOPE), uiState.workbenchPort(TOOLBOX_SCOPE),
+                uiDocs.read(TOOLBOX_PREFERENCES_DOC), uiState.port(TOOLBOX_SCOPE), windowState.port(TOOLBOX_SCOPE),
             ]);
             const module = await createToolboxModule({ services, backend, ocr, ui: options.ui, sidebar: sidebarEl, editor: editorEl,
                 factories: { agents: agentFactory, skills: skillsFactory, flows: flowsFactory },
@@ -557,14 +558,14 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
                 ? {...openingTrace,operationId:randomUUID(),parentOperationId:openingTrace.operationId}:undefined;
             const opening = initialOpening && (initialOpening.resourceId ?? initialOpening.native?.resourceId ?? initialOpening.failure?.resourceId) === (resourcePath ?? initialResource) ? initialOpening
                 : target && !preparedLocal && backend.openWorkbench
-                ? await backend.openWorkbench({resourceId: resourcePath!, documents: [`${SESSION_BROWSER_SCOPE}.ui`, `${SESSION_BROWSER_SCOPE}.workbench`], displayedFilesPolicy: 'gitignore',
+                ? await backend.openWorkbench({resourceId: resourcePath!, documents: [`${SESSION_BROWSER_SCOPE}.ui`], displayedFilesPolicy: 'gitignore',
                     ...(target.kind === 'remote' && target.nativeSessionId && {initialPage: {sidebar: contentFirst, composer: false, sidebarDocument: `${SESSION_BROWSER_SCOPE}.ui`, ...(!contentFirst && {historyWindow: 'compact' as const})}}), ...(trace ? {trace} : {})})
                 : target && target.kind === 'remote' && target.nativeSessionId && backend.openConversationWorkbench
-                ? await backend.openConversationWorkbench({resourceId: initialResource!, documents: [`${SESSION_BROWSER_SCOPE}.ui`, `${SESSION_BROWSER_SCOPE}.workbench`], displayedFilesPolicy: 'gitignore',
+                ? await backend.openConversationWorkbench({resourceId: initialResource!, documents: [`${SESSION_BROWSER_SCOPE}.ui`], displayedFilesPolicy: 'gitignore',
                     initialPage: {sidebar: contentFirst, composer: false, sidebarDocument: `${SESSION_BROWSER_SCOPE}.ui`, ...(!contentFirst && {historyWindow: 'compact' as const})}, ...(trace ? {trace} : {})}) : undefined;
             if (opening) uiDocs.seed(opening.documents);
             const [uiPersistence, workbenchState] = await traceBoot('workspace.chatState (parallel)', () => Promise.all([
-                uiState.port(SESSION_BROWSER_SCOPE), uiState.workbenchPort(SESSION_BROWSER_SCOPE),
+                uiState.port(SESSION_BROWSER_SCOPE), windowState.port(SESSION_BROWSER_SCOPE),
             ]));
             const module = createProjectModule({ services, backend, opening, createFactory: createChatFactory, initialResource, deferNavigation: !!initialResource, projectSyncSetup: options.projectSyncSetup, projectSyncDirectory: options.projectSyncDirectory, sidebar: sidebarEl, container: editorEl,
                 onUnavailableResource:services.kanban?unavailableConversationCleanup(services.kanban):undefined,
@@ -648,7 +649,7 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
         if (navigation) uiDocs.seed(navigation.documents);
         const [files, uiPersistence, workbenchState] = await Promise.all([
             navigation ? {...navigation.files, fs: withInitialDirectory(navigation.files.fs, navigation.directory)} : filesForWorkspace(wsConfig),
-            uiState.port(elementId), uiState.workbenchPort(elementId),
+            uiState.port(elementId), windowState.port(elementId),
         ]);
         const games = wsConfig.slug === 'entertainment'
             ? entertainmentGames(backend, wsConfig.slug, resourceId => handleNavigationRequest({target: wsConfig.slug, resourceId}), services)

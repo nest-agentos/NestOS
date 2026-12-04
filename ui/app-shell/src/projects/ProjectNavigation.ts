@@ -126,11 +126,15 @@ export class ProjectNavigation {
         decorateButton(this.up, FILE_BROWSER_ICONS.up, t('workbench.allProjects'), true);
         this.button(this.create, t('project.createSession'), () => this.createSession());
         this.create.className = 'workbench-project-navigation__create';
-        decorateButton(this.create, FILE_BROWSER_ICONS.newSession, t('project.createSession'));
-        this.button(this.rooms, t('room.list'), async () => {
+        decorateButton(this.create, FILE_BROWSER_ICONS.newSession, t('workbench.action.newSession'));
+        this.create.title = t('project.createSession');
+        this.create.setAttribute('aria-label', t('project.createSession'));
+        this.button(this.rooms, t('room.new'), async () => {
             if (this.project) await this.actions.navigate?.(roomPath(this.project.project.id));
         });
-        decorateButton(this.rooms, ACTION_ICONS.room, t('room.list'));
+        decorateButton(this.rooms, ACTION_ICONS.room, t('workbench.action.newSwarm'));
+        this.rooms.title = t('room.new');
+        this.rooms.setAttribute('aria-label', t('room.new'));
         this.resourceActions.className = 'workbench-project-resource-actions';
         this.resourceActions.append(this.create, this.rooms);
         this.searchControls.className = 'workbench-project-search-controls';
@@ -336,12 +340,12 @@ export class ProjectNavigation {
             ...this.projectChoices.map(item => ({ id: folderBrowserPath(item.path), label: this.projectLabel(item) })),
             ...(!this.project ? [{ id: '@new-project', label: t('project.create') + '…' }] : [])], current);
         this.switcher.update(this.projectChoices, current, this.defaultProjectId);
-        this.scopeFilter.setVisible(!!this.project, !!this.actions.showDream);
+        this.scopeFilter.setVisible(!!this.project, !!this.actions.showDream, !!this.actions.rooms);
     }
     navigationItems(items: VFSNodeUI[], query = ''): VFSNodeUI[] {
         this.updateCreation();
         const showScope = !!this.project && !query.trim();
-        this.scopeFilter.setVisible(showScope, !!this.actions.showDream);
+        this.scopeFilter.setVisible(showScope, !!this.actions.showDream, !!this.actions.rooms);
         const root = this.project ? findNode(items, folderBrowserPath(this.project.path)) : undefined;
         const nodes = projectItems(this.project ? root?.children ?? [] : items, query);
         if (this.project && this.actions.rooms) nodes.push(...roomItems(this.project.project.id, null,

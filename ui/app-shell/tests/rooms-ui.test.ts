@@ -643,3 +643,64 @@ it('opens a read-only branch blackboard comparison with added, changed, removed 
         expect(panel.querySelector('.room-branch-diff')?.textContent).toContain('after');
     } finally {await page.destroy(); panel.remove();}
 });
+
+it('focuses new room creation with tabbed templates, collapsible saved roles and summarized advanced settings', () => {
+    const targets = [{
+        kind: 'connection' as const, id: 'conn-1', name: 'Claude', defaultModelId: 'sonnet',
+        models: [{id: 'sonnet', label: 'Sonnet', reasoningEfforts: []}],
+    }];
+    const form = settingsForm(roomPresentation(), newSettings(), targets, async () => {}, undefined, true);
+    document.body.append(form);
+    try {
+        const tabs = form.querySelectorAll<HTMLButtonElement>('.room__preset-tab');
+        const groups = form.querySelectorAll<HTMLElement>('.room__preset-group');
+        expect(tabs.length).toBe(6);
+        expect(groups[0].hidden).toBe(false);
+        expect(groups[1].hidden).toBe(true);
+        tabs[1].click();
+        expect(groups[0].hidden).toBe(true);
+        expect(groups[1].hidden).toBe(false);
+
+        const profiles = form.querySelector<HTMLElement>('.room__profiles')!;
+        expect(profiles.hidden).toBe(true);
+        const toggleProfiles = form.querySelector<HTMLButtonElement>('.room__section-actions .room__pill')!;
+        toggleProfiles.click();
+        expect(profiles.hidden).toBe(false);
+        expect(toggleProfiles.getAttribute('aria-expanded')).toBe('true');
+
+        const advanced = form.querySelector<HTMLDetailsElement>('.room__advanced')!;
+        expect(advanced.open).toBe(false);
+        const advancedMeta = form.querySelector('.room__advanced-meta')!;
+        expect(advancedMeta.textContent).toContain('自主接力');
+        expect(advancedMeta.textContent).toContain('32k');
+
+        form.querySelector<HTMLButtonElement>('.room__preset[data-template="review"]')!.click();
+        expect(profiles.hidden).toBe(true);
+        expect(advancedMeta.textContent).toContain('主持人调度');
+        expect(advancedMeta.textContent).toContain('48k');
+        expect(advancedMeta.textContent).toContain('已设规则');
+        expect(form.querySelector('.room__member-summary-avatar')?.textContent).toBeTruthy();
+        expect(form.querySelector('.room__footer-meta')?.textContent).toContain('3');
+    } finally {form.remove();}
+});
+
+it('distinguishes room token budget meter from compact turn count in composer indicators', async () => {
+    const panel = document.createElement('main');
+    document.body.append(panel);
+    const chat = new RoomChat(roomPresentation(), room.id, async () => {}, vi.fn());
+    try {
+        await chat.mount(panel, {send: async () => room, pause: async () => room, read: async () => room,
+            mentions: async () => [], preview: async () => ({items: [], digest: 'fixture'})});
+        chat.update({...room, revision: 2, usedTokens: 15_170, turns: 2,
+            settings: {...room.settings, tokenBudget: 64_000, maxTurns: 8}});
+        await vi.waitFor(() => expect(panel.querySelectorAll('.llm-chat__input-meter')).toHaveLength(1));
+        expect(panel.querySelector('.llm-chat__input-meter')?.getAttribute('aria-label')).toBe('Token 预算');
+        expect(panel.querySelector('.llm-chat__input-meter-value')?.textContent).toBe('24%');
+        expect(panel.querySelector('.llm-chat__input-status-value')?.textContent).toBe('2/8 轮');
+        expect(panel.querySelector('.llm-chat__input-status-details')?.textContent).toContain('24%');
+
+        chat.update({...room, revision: 3, usedTokens: 58_000, turns: 8,
+            settings: {...room.settings, tokenBudget: 64_000, maxTurns: 8}});
+        await vi.waitFor(() => expect(panel.querySelectorAll('.llm-chat__input-status-item[data-tone="warning"]')).toHaveLength(2));
+    } finally {await chat.destroy(); panel.remove();}
+});

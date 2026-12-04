@@ -39,7 +39,7 @@ it('aggregates preferences and root metadata without reading file bodies and sha
     const views = await Promise.all([f.backend.navigationView({ root: '/home/admin/notes', scope: 'notes-workspace' }),
         another.navigationView({ root: '/home/admin/notes', scope: 'notes-workspace' })]);
     expect(listing).toHaveBeenCalledOnce(); expect(read).not.toHaveBeenCalled();
-    expect(views[0].documents['notes-workspace.ui']).toEqual({ version: 1 });
+    expect(views[0].documents).toEqual({'notes-workspace.ui': {version: 1}});
     expect(views[0].directory.nodes.map(node => node.name)).toContain('note.md');
     views[0].directory.nodes.splice(0); expect(views[1].directory.nodes.length).toBeGreaterThan(0);
 });

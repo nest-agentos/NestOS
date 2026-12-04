@@ -7,7 +7,7 @@ import { ProjectScopeFilter } from '../src/projects/project-scope-filter';
 import { projectDreamResource } from '../src/projects/navigation-policy';
 import { groupSiblingSessions } from '../src/projects/session-grouping';
 import { SuperadminWorkspace } from '../src/superadmin/SuperadminWorkspace';
-import { folderBrowserPath, remoteSessionPath } from '@nestos/app-contracts';
+import { folderBrowserPath, remoteSessionPath, roomPath } from '@nestos/app-contracts';
 import { createVFS, MemoryBackend } from '@nestos/vfs-core';
 import type { ApplicationBackend, ProjectFolder } from '@nestos/app-contracts/services';
 import type { PendingConfirmationRecord, SuperadminOverview, SuperadminPort } from '@nestos/app-contracts/superadmin';
@@ -155,27 +155,29 @@ describe('ProjectQuickSwitcher and ProjectScopeFilter', () => {
         section.destroy();
 
         const switched = vi.fn();
-        const seg = new SegmentedControl<'sessions' | 'files' | 'dream'>({
+        const seg = new SegmentedControl<'sessions' | 'swarms' | 'files' | 'dream'>({
             label: 'Views',
             value: 'sessions',
-            items: [{ id: 'sessions', label: '会话' }, { id: 'files', label: '文件' }, { id: 'dream', label: '梦境' }],
+            items: [{ id: 'sessions', label: '会话' }, { id: 'swarms', label: '蜂群' }, { id: 'files', label: '文件' }, { id: 'dream', label: '梦境' }],
             onChange: switched,
         });
         document.body.append(seg.element);
         const buttons = seg.element.querySelectorAll<HTMLButtonElement>('button');
         expect(buttons[0].getAttribute('aria-pressed')).toBe('true');
         buttons[1].click();
-        expect(seg.value).toBe('files');
-        expect(switched).toHaveBeenCalledWith('files');
+        expect(seg.value).toBe('swarms');
+        expect(switched).toHaveBeenCalledWith('swarms');
         seg.destroy();
     });
 
-    it('filters project navigation nodes by sessions, files and dream scopes (defaulting to sessions)', () => {
+    it('filters project navigation nodes by sessions, swarms, files and dream scopes (defaulting to sessions)', () => {
         const changed = vi.fn();
         const filter = new ProjectScopeFilter(changed);
-        filter.setVisible(true, true);
+        filter.setVisible(true, true, true);
+        expect([...filter.element.querySelectorAll('button')].map(btn => btn.textContent)).toEqual(['会话', '蜂群', '文件', '梦境']);
         const root = folderBrowserPath('/projects/x1');
         const dreamId = projectDreamResource('x1');
+        const swarmId = roomPath('x1', '00000000-0000-4000-8000-000000000001');
         const node = (id: string): VFSNodeUI => ({
             id, parentId: root, version: '1', kind: 'file', type: 'file',
             metadata: { path: id, parentPath: root, title: id, tags: [], createdAt: '', lastModified: '', custom: {} },
@@ -183,15 +185,22 @@ describe('ProjectQuickSwitcher and ProjectScopeFilter', () => {
         const items = [
             node(`${root}/@files`),
             node(`${root}/folder:%40sessions/s1`),
+            node(swarmId),
             node(dreamId),
         ];
         expect(filter.value).toBe('sessions');
         expect(filter.filter(items).map(i => i.id)).toEqual([`${root}/folder:%40sessions/s1`]);
+        filter.select('swarms');
+        expect(filter.filter(items).map(i => i.id)).toEqual([swarmId]);
         filter.select('files');
         expect(filter.filter(items).map(i => i.id)).toEqual([`${root}/@files`]);
         filter.select('dream');
         expect(filter.filter(items).map(i => i.id)).toEqual([dreamId]);
-        expect(changed).toHaveBeenCalledTimes(2);
+        expect(changed).toHaveBeenCalledTimes(3);
+        filter.select('swarms');
+        filter.setVisible(true, true, false);
+        expect(filter.value).toBe('sessions');
+        expect(filter.element.querySelector<HTMLButtonElement>('[data-project-scope="swarms"]')?.hidden).toBe(true);
     });
 
     it('groups spawned Codex sessions across multiple levels and keeps valid timestamps', () => {
