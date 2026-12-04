@@ -7,6 +7,7 @@ const handler = preloadShell({
     defaultSlug: 'start',
     fallback: ['/client/shell.ts'],
     nativeConversation: ['/client/conversation.ts'],
+    workbenchRoot: ['/client/workbench.ts'],
     routes: {start: ['/client/direct.ts', '/client/start.ts'], emails: ['/client/direct.ts', '/client/mail.ts']},
 }).transformIndexHtml.handler;
 
@@ -26,6 +27,7 @@ const bundle = {
         modules: {'/client/shell.ts': {}}, viteMetadata: {importedCss: new Set(['shell.css'])}},
     'rpc.js': chunk('rpc.js', null),
     'editor.js': chunk('editor.js', '/client/conversation.ts', ['rpc.js']),
+    'workbench.js': chunk('workbench.js', '/client/workbench.ts', ['rpc.js']),
     'shared.js': shared,
     'direct.js': direct,
     'start.js': chunk('start.js', '/client/start.ts', ['shared.js']),
@@ -66,4 +68,14 @@ test('preloads the conversation module only for existing native conversation lin
     assert.equal(conversation('/folder:x1/@harness/codex').length, 0);
     assert.equal(conversation('/folder:x1/@harness/codex/@new').length, 0);
     assert.equal(preloaded('#/workbench/%zz').some(([href]) => href === './editor.js'), false);
+});
+
+test('preloads the project workbench for an explicit root route without loading conversation code', () => {
+    for (const hash of ['#/workbench/%2F', '#/chat/%2F', '#/home/%2F']) {
+        const links = preloaded(hash).map(([href]) => href);
+        assert.ok(links.includes('./workbench.js'));
+        assert.equal(links.filter(href => href === './rpc.js').length, 1);
+        assert.ok(!links.includes('./editor.js'));
+    }
+    assert.ok(!preloaded('#/workbench/item').some(([href]) => href === './workbench.js'));
 });

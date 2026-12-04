@@ -58,6 +58,7 @@ export class ResourceWorkbench implements ConversationWorkbenchView {
             if (target.kind === 'project-draft') await this.prepareDraft(backend, request.resourceId);
             else if (!native && project.value) await this.updateProjectInterest(project.value.project.id);
             await this.eventSource.addChat(this.workbench);
+            if (request.resourceId === '/') await this.prepareInitialNavigation('/');
             if (this.closed) throw new FSError('EIO', 'Workbench closed');
             this.cursor = this.eventSource.getViewCursor();
             log.info('resource.open', {operation: 'workbench.open', operationId, stage: 'prepare', result: 'success', resourceKind: target.kind, durationMs: Math.round(performance.now() - started)});
@@ -83,13 +84,7 @@ export class ResourceWorkbench implements ConversationWorkbenchView {
             if (!project) return;
             await this.updateProjectInterest(project.project.id);
             if (!this.shouldPrepareSidebar(initialPage)) return;
-            const cursor = this.eventSource.getViewCursor();
-            const navigation = await this.readNavigation({resourceId, projectId: project.project.id}).catch(() => undefined);
-            if (navigation && !navigation.directories.some(directory => directory.stale) && !this.navigationChangedSince(cursor)) {
-                for (const id of Object.keys(navigation.statuses))
-                    navigation.statuses[id] = this.services.projects.remoteMounts?.sessionStatus.records?.(id) ?? [];
-                this.initialNavigation = navigation;
-            }
+            await this.prepareInitialNavigation(resourceId, project.project.id);
         });
         const [, navigation] = await Promise.allSettled([
             this.openNativeConversation(resourceId, project ?? null, initialPage?.composer, initialPage?.historyWindow)
@@ -97,6 +92,14 @@ export class ResourceWorkbench implements ConversationWorkbenchView {
             sidebar,
         ]);
         if (navigation.status === 'rejected') throw navigation.reason;
+    }
+    private async prepareInitialNavigation(resourceId: string, projectId: string | null = null): Promise<void> {
+        const cursor = this.eventSource.getViewCursor();
+        const navigation = await this.readNavigation({resourceId, projectId}).catch(() => undefined);
+        if (!navigation || navigation.directories.some(directory => directory.stale) || this.navigationChangedSince(cursor)) return;
+        for (const id of Object.keys(navigation.statuses))
+            navigation.statuses[id] = this.services.projects.remoteMounts?.sessionStatus.records?.(id) ?? [];
+        this.initialNavigation = navigation;
     }
     private shouldPrepareSidebar(page: ConversationWorkbenchRequest['initialPage']): boolean {
         if (page?.sidebar !== true) return false;

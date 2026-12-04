@@ -11,7 +11,7 @@ import { NodeSqliteSidecarDb } from '@nestos/node-host/storage';
 import { HttpViewClient, SnapshotCache, ViewExpiredError, createNestosAppBusClient, overlayAppBusKanban } from '@nestos/app-transport/http';
 import {PreparedHttpBootstrap, readPageStartup} from '@nestos/app-transport/http/startup';
 import { authenticatedFetch, close, secureServers } from './tls-fixture';
-import {ArtifactCommand, FlowLibraryCommand, InputAssetCommand, type ExecutionArtifactPage, type ExecutionArtifactChunk} from '@nestos/app-contracts';
+import {ArtifactCommand, FlowLibraryCommand, InputAssetCommand, workspaceRoot, type ExecutionArtifactPage, type ExecutionArtifactChunk} from '@nestos/app-contracts';
 import {FlowCommand, validFlowImages, type FlowDraft, type FlowRevision, type DurableFlowSnapshot} from '@nestos/llm-flow/contracts';
 import {createHash} from 'node:crypto';
 type SessionInstructionQueue = NonNullable<import('@nestos/app-contracts/services').SessionEditorInitialData['snapshot']['instructionQueue']>;
@@ -31,6 +31,61 @@ beforeEach(async () => {
 });
 afterEach(async () => { await Promise.all(clients.splice(0).map(client => client.close())); await api.close(); auth.close(); await close(server.server); await backend.close(); await rm(directory, { recursive: true, force: true }); });
 async function client(id: string) { const peer = new HttpViewClient(id, server.origin + '/api/application', auth.fetcher); clients.push(peer); return peer.start(); }
+
+it('returns the workbench root directory in the authenticated bootstrap', async () => {
+    const setup = await client('root-directory-setup');
+    await setup.services.projects.create('Visible root project');
+    const requests: string[] = [];
+    const peer = new HttpViewClient('prepared-root-directory', server.origin + '/api/application', async (input, init) => {
+        if (init?.method === 'POST') requests.push(JSON.parse(String(init.body)).kind);
+        return auth.fetcher(input, init);
+    });
+    clients.push(peer);
+    const view = await peer.start({deferEvents:true, initialView:{resourceId:'/', documents:[], workbench:{initialNavigation:false}}});
+    const opening = view.initialView?.conversationWorkbench;
+    const navigation = opening?.initialNavigation;
+    expect(requests).toEqual(['bootstrap']);
+    expect(opening?.resourceId).toBe('/');
+    expect(opening?.workbench.chat).toBeUndefined();
+    expect(navigation?.navigation?.path).toBe('/');
+    expect(navigation?.navigation?.projects.some(project => project.name === 'Visible root project')).toBe(true);
+    expect(navigation?.directories).toEqual([expect.objectContaining({path:'/'})]);
+    expect(navigation?.nodes.length).toBeGreaterThan(0);
+});
+
+it('opens the notes root with the authenticated capability and initial metadata in one request', async () => {
+    const setup = await client('notes-startup-setup');
+    const files = await setup.services.vfs.openFileSystem(workspaceRoot('notes'));
+    await files.driver.createFile({name:'startup-note.md', parentPath:'/', content:'Synthetic note'});
+    const requests: string[] = [], url = server.origin + '/api/application', clientId = 'notes-startup';
+    const fetcher: typeof fetch = async (input, init) => {
+        if (init?.method === 'POST') requests.push(JSON.parse(String(init.body)).kind);
+        return auth.fetcher(input, init);
+    };
+    const prepared = new PreparedHttpBootstrap({url, clientId, fetcher, startup:{read:{documents:['theme'],eventBaseline:true},notesRoot:true}});
+    const peer = new HttpViewClient(clientId, url, fetcher); clients.push(peer);
+    const opened = await peer.start({prepared, deferEvents:true});
+    expect(requests).toEqual(['bootstrap']);
+    expect(opened.initialRead?.eventBaseline?.value).toBeDefined();
+    expect(opened.initialNotesNavigation?.directory.nodes).toEqual(expect.arrayContaining([expect.objectContaining({path:'/startup-note.md'})]));
+    expect(await opened.initialNotesNavigation?.files.fs.driver.getNode('/startup-note.md')).toMatchObject({type:'file'});
+});
+
+it('returns the authorized Kanban catalog in the authenticated bootstrap', async () => {
+    const setup = await client('kanban-startup-setup');
+    await setup.services.kanban!.create({id:'startup-board',title:'Startup board',scope:{kind:'system'},
+        members:[{kind:'human',id:'admin',responsibility:'Manage',roles:['coordinator']}]});
+    const requests: string[] = [], url = server.origin + '/api/application', clientId = 'kanban-startup';
+    const fetcher: typeof fetch = async (input, init) => {
+        if (init?.method === 'POST') requests.push(JSON.parse(String(init.body)).kind);
+        return auth.fetcher(input, init);
+    };
+    const prepared = new PreparedHttpBootstrap({url, clientId, fetcher, startup:{read:{eventBaseline:true,kanbanCatalog:true}}});
+    const peer = new HttpViewClient(clientId, url, fetcher); clients.push(peer);
+    const opened = await peer.start({prepared, deferEvents:true});
+    expect(requests).toEqual(['bootstrap']);
+    expect(opened.initialRead?.kanbanCatalog?.value).toEqual(expect.arrayContaining([expect.objectContaining({id:'startup-board'})]));
+});
 
 it('adopts an authenticated bootstrap prepared before RPC and SSE without repeating the binding', async () => {
     const posts: string[] = [], url = server.origin + '/api/application';

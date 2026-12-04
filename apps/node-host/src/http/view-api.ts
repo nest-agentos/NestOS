@@ -131,8 +131,8 @@ export class ViewApi {
             client.active--; client.lastSeen = Date.now();
             recordRequestPhase(response, 'rpcMs', Date.now() - started);
             this.audit?.write({...diagnosticContext(),event: 'application.complete', requestId: String(response.getHeader('X-Request-ID') ?? ''),
-                rpcKind: 'bootstrap', viewTag: viewTag(identity), rpcBatchSize: Number(!!body.initialView),
-                rpcOperations: [...(body.initialView?['ApplicationBackend.openView']:[])], durationMs: Date.now() - started});
+                rpcKind: 'bootstrap', viewTag: viewTag(identity), rpcBatchSize: Number(!!body.initialView || !!body.startup),
+                rpcOperations: body.initialView ? ['ApplicationBackend.openView'] : body.startup ? ['pages.open'] : [], durationMs: Date.now() - started});
         }
     }
     private async respondCatalogs(client: Client, response: ServerResponse): Promise<void> {

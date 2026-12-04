@@ -1,5 +1,5 @@
 /** Preload the chosen route's static dependencies from the document head. */
-export function preloadShell({fallback, defaultSlug, routes, nativeConversation = []}) {
+export function preloadShell({fallback, defaultSlug, routes, nativeConversation = [], workbenchRoot = []}) {
     return {name: 'nestos-preload-shell', transformIndexHtml: {order: 'post', handler(_html, context) {
         if (!context.bundle) return;
         const chunks = Object.values(context.bundle).filter(chunk => chunk.type === 'chunk');
@@ -11,7 +11,8 @@ export function preloadShell({fallback, defaultSlug, routes, nativeConversation 
         const byRoute = Object.fromEntries(Object.entries(routes).map(([slug, suffixes]) => [slug, collect(suffixes, false)]));
         const shell = collect(fallback, true);
         const native = [...new Map([...shell, ...collect(nativeConversation, true)])];
-        const args = [byRoute, shell, defaultSlug, native].map(value => JSON.stringify(value).replace(/</g, '\\u003c'));
+        const root = [...new Map([...shell, ...collect(workbenchRoot, true)])];
+        const args = [byRoute, shell, defaultSlug, native, root].map(value => JSON.stringify(value).replace(/</g, '\\u003c'));
         return [{tag: 'script', children: `(${preloadSelectedRoute})(${args.join(',')});`, injectTo: 'head'}];
     }}};
 }
@@ -34,12 +35,13 @@ function staticAssets(bundle, roots) {
     return assets;
 }
 
-function preloadSelectedRoute(routes, fallback, defaultSlug, native) {
+function preloadSelectedRoute(routes, fallback, defaultSlug, native, root) {
     const [slug = defaultSlug, ...segments] = location.hash.replace(/^#\/?/, '').split('/').filter(Boolean);
     let resource = '';
     try { resource = decodeURIComponent(segments.join('/')); } catch { /* The route loader reports malformed addresses. */ }
-    const nativeDetail = ['workbench', 'chat', 'projects', 'home'].includes(slug) && /(?:^|\/)@harness\/[^/]+\/(?:@archived\/)?[^/@]+$/.test(resource);
-    const selected = nativeDetail ? native : Object.hasOwn(routes, slug) ? routes[slug] : fallback;
+    const workbench = ['workbench', 'chat', 'projects', 'home'].includes(slug);
+    const nativeDetail = workbench && /(?:^|\/)@harness\/[^/]+\/(?:@archived\/)?[^/@]+$/.test(resource);
+    const selected = nativeDetail ? native : workbench && resource === '/' ? root : Object.hasOwn(routes, slug) ? routes[slug] : fallback;
     const links = document.createDocumentFragment();
     for (const [path, kind] of selected) {
         const link = document.createElement('link');

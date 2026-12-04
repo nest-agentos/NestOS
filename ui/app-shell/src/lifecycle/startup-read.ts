@@ -19,7 +19,9 @@ export function initialReadRequest(route:{slug:string;resource?:string}):Startup
     }
     if (route.slug === 'settings' && !toolboxSettingsRoute(route.resource))
         request.documents = [...APPLICATION_UI_DOCUMENTS, `${SETTINGS_UI_SCOPE}.ui`];
+    if (route.slug === 'notes' && route.resource) request.documents = [...APPLICATION_UI_DOCUMENTS, 'notes-workspace.ui'];
     const parts=route.resource?.split('/')??[];
+    if(route.slug==='kanban'&&(!route.resource||route.resource==='/'))request.kanbanCatalog=true;
     if(route.slug!=='kanban'||parts[1]!=='board'||!parts[2]||!parts[3]||parts.length!==4)return request;
     try {
         if(!parts[3].startsWith('@')){

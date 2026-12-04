@@ -36,7 +36,8 @@ export function connectApplication(terminalUser?: string, demandEvents = false) 
     const clientId = randomUUID();
     const applicationBus = createBrowserAppBus(fetcher, listeners.signal);
     const startup = terminalOnly ? undefined : route.initialRead;
-    const page = startup && readPageStartup(applicationBus.bus, route.page, startup, listeners.signal);
+    const pageInView = route.page === 'notes' || route.page === 'kanban';
+    const page = startup && !pageInView ? readPageStartup(applicationBus.bus, route.page, startup, listeners.signal) : undefined;
     void page?.catch(() => {});
     let live: ReturnType<typeof import('./live-connection').adoptConnection> | undefined;
     const preparing = Promise.resolve(identity).then(userId => {
@@ -44,6 +45,7 @@ export function connectApplication(terminalUser?: string, demandEvents = false) 
         if (userId && !terminalOnly) {pinUser(userId); rememberAuthenticatedUser(userId);}
         const snapshots = !terminalOnly && (userId || deferEvents) ? authenticatedSnapshots(() => userId ?? hint, () => verifiedUser) : undefined;
         const prepared = new PreparedHttpBootstrap({clientId, fetcher, snapshots, initialView: route.request,
+            startup: pageInView && startup ? {read: startup, ...(route.notesRoot && {notesRoot: true})} : undefined,
             deferCatalogs: terminalOnly || route.deferCatalogs});
         tracing.bootstrap(prepared.packet); return prepared;
     });
@@ -55,7 +57,7 @@ export function connectApplication(terminalUser?: string, demandEvents = false) 
         }, deferEvents, eventsOnDemand);
         return live.ready;
     }).then(async root => {
-        const initialRead = await page;
+        const initialRead = root.initialRead ?? await page;
         const report = root.backend.reportClientDiagnostic?.bind(root.backend);
         if (!terminalOnly) {
             if(report&&!deferEvents)tracing.setReporter(report);

@@ -1,4 +1,4 @@
-import type {OpenViewRequest} from '@nestos/app-contracts/services';
+import type {HostedStartupRead, OpenViewRequest} from '@nestos/app-contracts/services';
 import type {Reply} from '../rpc/protocol';
 import {RPC_VERSION} from '../rpc/protocol';
 import {SnapshotCache} from './snapshot-cache';
@@ -12,6 +12,7 @@ export interface BootstrapPreparation {
     fetcher?: typeof fetch;
     snapshots?: SnapshotCache;
     initialView?: OpenViewRequest;
+    startup?: HostedStartupRead;
     deferCatalogs?: boolean;
 }
 
@@ -38,7 +39,7 @@ export class PreparedHttpBootstrap {
         if (this.disposed) this.abort.abort();
         this.abort.signal.throwIfAborted();
         this.started = true;
-        return this.post({kind: 'bootstrap', initialView: this.options.initialView,
+        return this.post({kind: 'bootstrap', initialView: this.options.initialView, startup: this.options.startup,
             deferCatalogs: this.options.deferCatalogs, knownSnapshots: this.snapshots.known()}, this.abort.signal);
     }
     claim(clientId: string, url: string, signal: AbortSignal): Promise<Reply> {

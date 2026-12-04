@@ -108,7 +108,7 @@ async function mount(connection: ApplicationConnection, onProgress?: (message: s
     onShellReady?: () => void, recovery?: AppRecoveryState, beforeViewNavigation?: AppOptions['beforeViewNavigation']): Promise<AppHandle> {
     let terminals: TerminalView | undefined;
     try {
-        const [{services, backend, flowLibrary, fileTemplates, initialView, initialRead, deferredCatalogs, applicationEventSource}] = await Promise.all([connection.ready, stylesReady()]);
+        const [{services, backend, flowLibrary, fileTemplates, initialView, initialRead, initialNotesNavigation, deferredCatalogs, applicationEventSource}] = await Promise.all([connection.ready, stylesReady()]);
         const terminalView = terminals = new TerminalView(connection, backend, () => {
             const user = connection.verifiedUser();
             if (!user) throw new Error(t('terminal.unavailable'));
@@ -119,7 +119,7 @@ async function mount(connection: ApplicationConnection, onProgress?: (message: s
             const value = Reflect.get(target, key);
             return typeof value === 'function' ? value.bind(target) : value;
         }});
-        const app = await initApp({services, backend: applicationBackend, applicationEventSource, fileTemplates, workspaces: WORKSPACES, initialView, initialRead, recovery,
+        const app = await initApp({services, backend: applicationBackend, applicationEventSource, fileTemplates, workspaces: WORKSPACES, initialView, initialRead, initialNotesNavigation, recovery,
             ui: createBrowserUI(flowLibrary), channelSettingsPath: '/api/channel', userPermissions: connection.cellsIdentities?.(), defaultSlug: 'start', startPage: true, onProgress, onShellReady,
             onEditorReady: markEditorReady, beforeViewNavigation, routeAliases: ROUTE_ALIASES, startRemoteEvents:connection.startDeferredEvents,
             prepareCatalogs: deferredCatalogs ? connection.prepareCatalogs : undefined});

@@ -4,8 +4,8 @@ import type {ApplicationBackend,ApplicationServices,StartupReadRequest,StartupRe
 import type {MailClient} from '@nestos/mail/contracts';
 type MailReads = Pick<MailClient, 'queryMail' | 'readThread'>;
 /** Compose only requested reads through their existing authorized domain ports. */
-export async function readStartup(backend:ApplicationBackend,services:Pick<ApplicationServices,'kanban'>,request:StartupReadRequest,
-    mail?: () => Promise<MailReads>):Promise<StartupReadResult> {
+export async function readStartup<T = undefined>(backend:ApplicationBackend,services:Pick<ApplicationServices,'kanban'>,request:StartupReadRequest,
+    mail?: () => Promise<MailReads>, prepare?: (operationId: string) => Promise<T>):Promise<StartupReadResult & {prepared?: T}> {
     validateRequest(request);
     const operationId=randomUUID();
     const documentsRead=request.documents?readSection(operationId,'documents',()=>backend.readUiDocuments(request.documents!)):undefined;
@@ -13,7 +13,7 @@ export async function readStartup(backend:ApplicationBackend,services:Pick<Appli
     const superadminNavigationRead = request.superadminNavigation ? readSection(operationId, 'superadmin.navigation', async () =>
         (await (backend.superadmin?.capabilities() ?? unavailable())).canView) : undefined;
     const {eventBaseline,unreadNotifications}=await readStartupEvents(backend,request,operationId);
-    const [documents,decision,task,inbox,superadmin,superadminNavigation]=await Promise.all([
+    const [documents,decision,task,inbox,superadmin,superadminNavigation,kanbanCatalog,prepared]=await Promise.all([
         documentsRead,
         request.decision?readSection(operationId,'decision',()=>services.kanban?.decisionSnapshot?services.kanban.decisionSnapshot(request.decision!.boardId,request.decision!.query):unavailable()):undefined,
         request.task?readSection(operationId,'task',()=>services.kanban?.taskSnapshot?services.kanban.taskSnapshot(request.task!.boardId,request.task!.itemId,
@@ -21,8 +21,10 @@ export async function readStartup(backend:ApplicationBackend,services:Pick<Appli
         request.inbox||request.inboxThreadId?readInbox(operationId, request, mail):undefined,
         superadminRead,
         superadminNavigationRead,
+        request.kanbanCatalog ? readSection(operationId, 'kanban.catalog', () => services.kanban?.catalog() ?? unavailable()) : undefined,
+        prepare?.(operationId),
     ]);
-    return {request,eventBaseline,documents,decision,...(task?{task}:{}),...inbox,
+    return {request,eventBaseline,documents,decision,...(task?{task}:{}),...inbox,...(kanbanCatalog?{kanbanCatalog}:{}),...(prepared?{prepared}:{}),
         ...(unreadNotifications?{unreadNotifications}:{}),...(superadmin?{superadmin}:{}),...(superadminNavigation?{superadminNavigation}:{})};
 }
 
@@ -48,7 +50,8 @@ async function readStartupEvents(backend:ApplicationBackend,request:StartupReadR
     return {eventBaseline,unreadNotifications};
 }
 function validateRequest(request:StartupReadRequest):void {
-    if(!request||typeof request!=='object'||Array.isArray(request)||Object.keys(request).some(key=>!['documents','eventBaseline','decision','task','inbox','inboxPreview','inboxThreadId','superadmin','superadminNavigation'].includes(key)))throw new FSError('EINVAL','Invalid startup read');
+    if(!request||typeof request!=='object'||Array.isArray(request)||Object.keys(request).some(key=>!['documents','eventBaseline','decision','task','kanbanCatalog','inbox','inboxPreview','inboxThreadId','superadmin','superadminNavigation'].includes(key)))throw new FSError('EINVAL','Invalid startup read');
+    if(request.kanbanCatalog!==undefined&&(request.kanbanCatalog!==true||request.task||request.decision))throw new FSError('EINVAL','Invalid Kanban catalog selector');
     if(request.superadminNavigation!==undefined&&request.superadminNavigation!==true)throw new FSError('EINVAL','Invalid superadmin navigation selector');
     if(request.eventBaseline!==undefined&&typeof request.eventBaseline!=='boolean')throw new FSError('EINVAL','Invalid event baseline request');
     if(request.inbox!==undefined&&request.inbox!==true)throw new FSError('EINVAL','Invalid inbox request');
@@ -72,7 +75,7 @@ function validateDocuments(documents:StartupReadRequest['documents']):void {
 function validateDecision(decision:StartupReadRequest['decision']):void {
     if(decision!==undefined&&(!decision||typeof decision.boardId!=='string'||!decision.boardId||!decision.query))throw new FSError('EINVAL','Invalid decision read');
 }
-async function readSection<T>(operationId:string,stage:string,read:()=>Promise<T>):Promise<StartupReadSection<T>> {
+export async function readSection<T>(operationId:string,stage:string,read:()=>Promise<T>):Promise<StartupReadSection<T>> {
     const started=Date.now();
     try {
         const value=await read();

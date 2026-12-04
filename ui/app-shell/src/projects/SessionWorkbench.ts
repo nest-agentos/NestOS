@@ -1751,7 +1751,8 @@ export class SessionWorkbench implements WorkspaceController {
         const revision = this.navigationFiles?.revision;
         const roomRevision = this.roomIndexRevision;
         if (this.projects && this.browser?.readDirectory && !['project-files', 'files'].includes(target.kind)) {
-            const data = await this.browser.readDirectory(path, {refresh});
+            const prepared = path === '/' && !refresh ? this.sources?.initialNavigation(path) : undefined;
+            const data = prepared ? this.sources!.navigation(prepared) : await this.browser.readDirectory(path, {refresh});
             if (!source?.signal?.aborted && !this.closed && this.tabs.current === tab && tab) {
                 this.directoryNavigation.set(tab.panel, {view: data, revision: this.navigationFiles!.revision});
                 if (revision === this.navigationFiles?.revision && roomRevision === this.roomIndexRevision) this.acceptRoomSummaries(data);
@@ -2085,6 +2086,7 @@ export class SessionWorkbench implements WorkspaceController {
     private async prepareResourceNavigation():Promise<ProjectNavigationView|undefined>{
         const path=this.pendingNavigation?.path??this.active??this.initialResource;
         if(!path||!path.startsWith('/')||!this.browser?.readDirectory||!this.projects)return;
+        if(path==='/')return this.preparedDirectoryNavigation(path, {});
         const target=resolveBrowserTarget(path);
         const directory = target.kind === 'project-conversations' || target.kind === 'folder' && path !== '/';
         if(!directory&&target.kind!=='project-files'&&target.kind!=='project-draft'&&(target.kind!=='remote'||!target.nativeSessionId))return;

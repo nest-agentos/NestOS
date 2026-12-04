@@ -2,7 +2,9 @@ import {FSError} from '@nestos/vfs-core';
 import {SnapshotCache} from '@nestos/app-transport/http';
 import type {Reply, WireValue} from '@nestos/app-transport/rpc';
 import type {RpcPeer} from '@nestos/app-transport/application';
-import type {OpenViewRequest} from '@nestos/app-contracts/services';
+import type {HostedStartupRead, OpenViewRequest} from '@nestos/app-contracts/services';
+import {workspaceRoot} from '@nestos/app-contracts';
+import {readStartup, readStartupSection} from '@nestos/app-core/host';
 import type {HostedView} from './view-services';
 import type {ViewNotifications} from './view-notifications';
 
@@ -11,7 +13,7 @@ export interface BootstrapClient {
     bootstrap?: Promise<Reply>; stopObservation?: () => void;
     catalogs?: Promise<{updates: WireValue[]}>;
 }
-export interface BootstrapRequest {initialView?: OpenViewRequest; knownSnapshots?: string[]; deferCatalogs?: boolean;}
+export interface BootstrapRequest {initialView?: OpenViewRequest; startup?: HostedStartupRead; knownSnapshots?: string[]; deferCatalogs?: boolean;}
 
 const catalogMethods = ['listAgents', 'getDefaultAgents', 'getDefaultConnections', 'getProviders', 'getProviderReferences',
     'getProviderDefaults', 'getPricingConfig', 'getPricingDefaults'];
@@ -29,12 +31,20 @@ export async function bootstrapView(client: BootstrapClient, request: BootstrapR
     client.initialized = true;
     return request.knownSnapshots ? cache.pack(reply as unknown as WireValue, request.knownSnapshots) : reply;
 }
-async function prepareBootstrap(client: BootstrapClient, {initialView: request, deferCatalogs}: BootstrapRequest): Promise<Reply> {
-    const initialView = request ? await client.view.root.backend.openView(request) : undefined;
+async function prepareBootstrap(client: BootstrapClient, {initialView: request, startup, deferCatalogs}: BootstrapRequest): Promise<Reply> {
+    if (startup !== undefined && (!startup || request || startup.notesRoot !== undefined && startup.notesRoot !== true))
+        throw new FSError('EINVAL', 'Invalid startup selection');
+    const {backend, services} = client.view.root;
+    const initialView = request ? await backend.openView(request) : undefined;
+    const notes = startup?.notesRoot ? (operationId: string) => readStartupSection(operationId, 'navigation',
+        () => backend.navigationView({root: workspaceRoot('notes'), scope: 'notes-workspace'})) : undefined;
+    const page = startup && await readStartup(backend, services, startup.read, undefined, notes);
+    const {prepared: navigation, ...initialRead} = page ?? {};
     if (initialView) client.stopObservation = await initialView.observation.observeView(initialView.cursor, event => client.notifications.enqueueView(event));
     const deferred = deferCatalogs === true;
     if (deferred) client.peer.deferSnapshots(deferredCatalogs);
-    return client.peer.bootstrap({...client.view.root, ...(initialView ? {initialView} : {}),
+    return client.peer.bootstrap({...client.view.root, ...(initialView ? {initialView} : {}), ...(page && {initialRead}),
+        ...(navigation?.value && {initialNotesNavigation: navigation.value}),
         ...(deferred ? {deferredCatalogs: true} : {})});
 }
 

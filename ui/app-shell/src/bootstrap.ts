@@ -156,6 +156,8 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
     const startupWorkspace = workspaces.find(ws => ws.elementId === routeMap[startupRoute.slug]);
     let startupInbox = startupWorkspace?.type === 'mail' ? options.initialRead?.inbox?.value : undefined;
     let startupThread = startupInbox ? options.initialRead?.inboxThread?.value : undefined;
+    let startupNotesNavigation = startupWorkspace?.slug === 'notes' ? options.initialNotesNavigation : undefined;
+    let startupKanbanCatalog = startupWorkspace?.type === 'kanban' ? options.initialRead?.kanbanCatalog?.value : undefined;
     const initialDocuments = startupWorkspace?.type === 'chat'
         ? INITIAL_CHAT_DOCUMENTS : APPLICATION_UI_DOCUMENTS;
     const prefetchedDocuments = !options.initialRead?.documents?.value && !options.initialView && startupWorkspace?.type !== 'chat' ? new VfsJsonStore(backend) : undefined;
@@ -437,8 +439,10 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
 
         if (strategyType === 'kanban') {
             const initial=options.initialRead;
+            const initialCatalog = startupKanbanCatalog;
+            startupKanbanCatalog = undefined;
             const {createKanbanWorkspace} = await import('./kanban');
-            const module = createKanbanWorkspace({initialDecision:initial?.request.decision?{...initial.request.decision,...initial.decision}:undefined,
+            const module = createKanbanWorkspace({initialCatalog,initialDecision:initial?.request.decision?{...initial.request.decision,...initial.decision}:undefined,
                 initialTask:initial?.request.task&&initial.task?{...initial.request.task,...initial.task}:undefined,service: services.kanban,
                 sidebar: sidebarEl, editor: editorEl,
                 windows: windowBinding, initialResource, sessionUrl, referenceLink: kanbanReferenceLink(services.projects),
@@ -644,8 +648,10 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
             }),
         };
 
+        const preparedNavigation = wsConfig.slug === 'notes' ? startupNotesNavigation : undefined;
+        if (wsConfig.slug === 'notes') startupNotesNavigation = undefined;
         const navigation = !initialResource && !wsConfig.files && ['standard', 'agent'].includes(strategyType)
-            ? await backend.navigationView({root: workspaceRoot(wsConfig.workspaceName), scope: elementId}) : undefined;
+            ? preparedNavigation ?? await backend.navigationView({root: workspaceRoot(wsConfig.workspaceName), scope: elementId}) : undefined;
         if (navigation) uiDocs.seed(navigation.documents);
         const [files, uiPersistence, workbenchState] = await Promise.all([
             navigation ? {...navigation.files, fs: withInitialDirectory(navigation.files.fs, navigation.directory)} : filesForWorkspace(wsConfig),
@@ -720,7 +726,7 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
         // Bridge: session HITL status → vfs-ui session list highlight.
         // Calls manager.setWaitingInput() which delegates to VFSUIShell internally,
         // keeping bootstrap decoupled from the concrete VFSUIShell type.
-        if (strategyType !== 'settings')
+        if (strategyType !== 'settings' && wsConfig.slug !== 'notes')
             releaseHitl = setupHitlVfsBridge(sessionManager, (id, waiting) => manager.setNodeWaitingInput(id, waiting));
 
         // Sidebar is rendered; the editor mounts only if a resource is opened below.

@@ -63,7 +63,7 @@ export function registerWorkbenchBus(router: AppBusServerRouter<NestosAppBusCont
     registerKanban(router, runtime);
     router.registerQuery('pages.open', async ({page, read}) => {
         if (typeof page !== 'string' || !/^[a-z][a-z0-9-]{0,48}$/.test(page) || !read ||
-            page !== 'kanban' && (read.task || read.decision) || page !== 'emails' && (read.inbox || read.inboxPreview || read.inboxThreadId)
+            page !== 'kanban' && (read.task || read.decision || read.kanbanCatalog) || page !== 'emails' && (read.inbox || read.inboxPreview || read.inboxThreadId)
             || page !== 'superadmin' && read.superadmin !== undefined)
             throw new BusError({code: 'INVALID_ARGUMENT', message: 'Startup selection does not match the page'});
         try {

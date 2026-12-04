@@ -26,7 +26,7 @@ export function initialView(hash: string) {
     };
     const deferCatalogs = isRemoteChat || isFileOrLightweightRoute || useAppBusPageEvents(route.slug);
     if (request && isRemoteChat) request.documents = INITIAL_NATIVE_CHAT_DOCUMENTS;
-    return {deferEvents, deferCatalogs, page: route.slug, initialRead, request, editor: isRemoteChat ? 'native' : editor};
+    return {deferEvents, deferCatalogs, page: route.slug, initialRead, request, notesRoot: route.slug === 'notes' && !route.resource, editor: isRemoteChat ? 'native' : editor};
 }
 
 function chatEditor(resource?: string): 'chat' | undefined {

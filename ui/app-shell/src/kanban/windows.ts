@@ -1,5 +1,5 @@
 import {isKanbanRecurringRunBoard} from '@nestos/kanban/contracts';
-import type {KanbanDecisionSourceSession} from '@nestos/kanban/contracts';
+import type {KanbanBoardSummary, KanbanDecisionSourceSession} from '@nestos/kanban/contracts';
 import {LOOP_BOARD_PATH, KanbanWorkbench as KanbanView, type KanbanUIOptions} from '@nestos/kanban-ui';
 import {ACTION_ICONS, createModuleLogger, randomUUID, t} from '@nestos/common';
 import {WorkbenchTabs, type WorkbenchTab} from '../workbench/tabs';
@@ -12,7 +12,7 @@ import {MOBILE_NAVIGATION_QUERY} from '@nestos/ui-common';
 import type {WorkspaceOpenOptions} from '@nestos/app-contracts';
 
 const log = createModuleLogger('kanban-windows');
-export type KanbanWorkspaceOptions = Omit<KanbanUIOptions, 'presentation' | 'sidebar'> & {sidebar: HTMLElement; windows?: WorkbenchWindowBinding};
+export type KanbanWorkspaceOptions = Omit<KanbanUIOptions, 'presentation' | 'sidebar'> & {sidebar: HTMLElement; windows?: WorkbenchWindowBinding; initialCatalog?: KanbanBoardSummary[]};
 interface Page {view: KanbanView; ready: Promise<void>; visible?: boolean}
 
 /** Each opened resource keeps its view, inspector, drafts and scroll in its own tab. */
@@ -38,6 +38,7 @@ export class KanbanWindowWorkbench {
             dispose: tab => this.disposePage(tab), empty: () => this.showList(),
             error: error => this.report(error), changed: () => this.syncVisibility(),
         }, undefined, options.windows);
+        this.boardSnapshots = options.initialCatalog;
         this.navigation = new KanbanSidebar({container: options.sidebar, service: options.service, navigate: path => this.navigatePage(path), windowManagement: this.tabs.windowManagement,
             create: () => this.openBoardCreation(), createDecision: (id, recurringOnly, source) => this.openDecisionCreation(id, recurringOnly, source), report: error => this.report(error),
             catalogChanged: boards => {this.boardSnapshots = boards; this.availableBoards = new Set(boards.map(board => board.id)); this.scheduleReconcile();}});
@@ -45,21 +46,24 @@ export class KanbanWindowWorkbench {
     }
     async start(): Promise<void> {
         const initial=this.options.initialResource;
-        if (initial === LOOP_BOARD_PATH) {await this.openResource(initial); await this.startNavigation(); return;}
-        if(initial?.includes('/@decision')&&this.options.service?.decisionSnapshot){await this.openResource(initial);await this.startNavigation();return;}
-        if(initial&&/^\/board\/[^/]+\/[^@/][^/]*$/.test(initial)&&this.options.service?.taskSnapshot){
-            if(mobileTaskDetails()){this.navigationVisible=false;this.navigation.setVisible(false);}
+        if (initial && initial !== '/' && mobileTaskDetails()) {
+            this.navigationVisible=false;this.navigation.setVisible(false);
             await this.openResource(initial);
-            if(this.navigationVisible)await this.startNavigation();
+            return;
+        }
+        if (initial && (initial === LOOP_BOARD_PATH || initial.includes('/@decision') && this.options.service?.decisionSnapshot
+            || /^\/board\/[^/]+\/[^@/][^/]*$/.test(initial) && this.options.service?.taskSnapshot)) {
+            await this.openResource(initial);
+            await this.startNavigation();
             return;
         }
         if(initial&&initial!=='/') {await Promise.all([this.startNavigation(),this.openResource(initial)]);return;}
         await this.startNavigation();
         const visible=this.boardSnapshots?.filter(board=>!isKanbanRecurringRunBoard(board));
         const board=!mobileTaskDetails()&&visible?.length===1?visible[0]:undefined;
-        await this.openResource(board?`/board/${encodeURIComponent(board.id)}/@decision`:'/');
+        await this.openResource(board?`/board/${encodeURIComponent(board.id)}/@decision`:'/', undefined, true);
     }
-    async openResource(path: string, options?: WorkspaceOpenOptions): Promise<void> {
+    async openResource(path: string, options?: WorkspaceOpenOptions, useInitialCatalog = false): Promise<void> {
         if (this.disposing) return;
         const active = this.tabs.current, state = active?.value?.view.getViewState();
         if (!options?.newTab && active && state && !state.unavailable && !this.tabs.get(path))
@@ -67,7 +71,7 @@ export class KanbanWindowWorkbench {
         const operationId = randomUUID(), started = performance.now();
         try {
             const tab = await this.tabs.open(path, t('kanban.title'), false);
-            if (!tab.value) this.createPage(tab);
+            if (!tab.value) this.createPage(tab, useInitialCatalog);
             await tab.value!.ready;
             const pageState = tab.value!.view.getViewState();
             if (!pageState.dirty && !pageState.busy && tab.value!.view.getActiveResourceId() !== tab.id) await tab.value!.view.openResource(tab.id);
@@ -104,9 +108,16 @@ export class KanbanWindowWorkbench {
         for (const tab of this.tabs.values()) tab.value?.view.suspendForRecovery();
     }
     async destroy(): Promise<void> {this.disposing = true; this.observationAbort.abort(); this.navigation.destroy(); await this.reconcile; await this.tabs.destroy(); this.options.sidebar.replaceChildren();}
-    private createPage(tab: WorkbenchTab<Page>): void {
+    private createPage(tab: WorkbenchTab<Page>, useInitialCatalog: boolean): void {
         const editor = document.createElement('div'); tab.panel.append(editor);
+        let useCatalog = useInitialCatalog && tab.id === '/';
+        const service = useCatalog ? shareKanbanCatalog(this.options.service, () => {
+            if (!useCatalog) return;
+            useCatalog = false;
+            return this.boardSnapshots?.slice();
+        }) : this.options.service;
         const view = new KanbanView({...this.options, sidebar: undefined, editor, initialResource: tab.id,
+            service,
             includeTaskSidebar:()=>!mobileTaskDetails(),
             openLoopCreation: () => this.navigation.openLoopCreation(),
             openSettings:async id=>{this.tabs.keep(tab.id);this.navigation.openSettings(id);},

@@ -138,6 +138,7 @@ export interface AppOptions {
     recovery?: import('./workbench/recovery').AppRecoveryState;
     applicationEventSource?: import('@nestos/app-contracts/services').ApplicationEvents;
     initialRead?:import('@nestos/app-contracts/services').StartupReadResult;
+    initialNotesNavigation?: import('@nestos/app-contracts/services').NavigationView;
     initialView?: import('@nestos/app-contracts/services').OpenedApplicationView;
     fileTypes?: import('./config/file-registry').AppFileTypeConfig[];
     /** Host UI for selecting a server/project and persisting a fresh binding. */

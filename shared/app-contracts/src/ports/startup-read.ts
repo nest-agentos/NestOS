@@ -1,11 +1,12 @@
 import type {EventCursor} from '@nestos/vfs-core';
-import type {KanbanDecisionQuery,KanbanDecisionSnapshot,KanbanTaskSnapshot,KanbanTaskSnapshotOptions} from '@nestos/kanban/contracts';
+import type {KanbanBoardSummary,KanbanDecisionQuery,KanbanDecisionSnapshot,KanbanTaskSnapshot,KanbanTaskSnapshotOptions} from '@nestos/kanban/contracts';
 import type {SuperadminOverview, SuperadminOverviewRequest} from '../superadmin';
 export interface StartupReadRequest {
     documents?: string[];
     eventBaseline?: boolean;
     task?: {boardId:string;itemId:string}&KanbanTaskSnapshotOptions;
     decision?: {boardId:string;query:KanbanDecisionQuery};
+    kanbanCatalog?: true;
     inbox?: true;
     inboxPreview?: true;
     inboxThreadId?: string;
@@ -21,6 +22,7 @@ export interface StartupReadResult {
     unreadNotifications?:StartupReadSection<number>;
     task?:StartupReadSection<KanbanTaskSnapshot>;
     decision?:StartupReadSection<KanbanDecisionSnapshot>;
+    kanbanCatalog?:StartupReadSection<KanbanBoardSummary[]>;
     inbox?:StartupReadSection<import('@nestos/mail/contracts').MailPage>;
     inboxThread?:StartupReadSection<import('@nestos/mail/contracts').MailThreadPage>;
     superadminNavigation?: StartupReadSection<boolean>;

@@ -26,9 +26,11 @@ export default defineConfig({
         defaultSlug: 'start',
         fallback: ['/client/hosted-application.ts'],
         nativeConversation: ['/llm-ui-adapter/src/conversation.ts', '/app-shell/src/projects/index.ts'],
+        workbenchRoot: ['/app-shell/src/projects/index.ts'],
         routes: {
             start: ['/client/direct-page.ts', '/navigation/http-start-page.ts', '/web-app/src/config/modules.ts'],
             emails: ['/client/direct-page.ts', '/mail/http-page.ts'],
+            kanban: ['/client/hosted-application.ts', '/app-shell/src/kanban/index.ts'],
         },
     }), httpBuildGraph()],
     resolve: {
