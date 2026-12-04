@@ -106,23 +106,23 @@
 	branch = main
 [submodule "channel"]
 	path = channel
-	url = git@github.com:mushuanli/channel.git
+	url = git@github.com:nest-agentos/channel.git
 	branch = main
 [submodule "libraries/usermanagement-ui"]
 	path = libraries/usermanagement-ui
 	url = https://github.com/nest-agentos/usermanagement-ui.git
 [submodule "libraries/workbench"]
 	path = libraries/workbench
-	url = git@github.com:mushuanli/workbench.git
+	url = git@github.com:nest-agentos/workbench.git
 	branch = main
 [submodule "libraries/workbench-ui"]
 	path = libraries/workbench-ui
-	url = git@github.com:mushuanli/workbench-ui.git
+	url = git@github.com:nest-agentos/workbench-ui.git
 	branch = main
 [submodule "libraries/appbus"]
 	path = libraries/appbus
-	url = git@github.com:mushuanli/appbus.git
+	url = git@github.com:nest-agentos/appbus.git
 	branch = main
 [submodule "mcp/sharp-search"]
 	path = mcp/sharp-search
-	url = https://github.com/Belluxx/sharp-search.git
+	url = https://github.com/nest-agentos/sharp-search.git
