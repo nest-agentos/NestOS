@@ -150,7 +150,7 @@ export class SuperadminWorkspace implements WorkspaceHandle {
         } else if (id === 'resources' || id === 'schedules') {
             this.activeTab = id;
         } else {
-            if (!this.overviewData.sessions.some(session => session.sessionId === id)) {
+            if (!this.overviewData.sessionListDeferred && !this.overviewData.sessions.some(session => session.sessionId === id)) {
                 await this.returnFromMissingSession(id, 'resolve');
                 return;
             }

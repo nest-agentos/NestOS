@@ -412,3 +412,29 @@ it('opens the selected editor before reading a visible sidebar', async () => {
         await opening;
     }
 });
+
+it('opens a different management deep link while the sidebar list is deferred', async () => {
+    const {sidebar, editor} = createContainers();
+    const selected = {sessionId: 'first', title: 'First', ownerId: 'admin', createdAt: 1, updatedAt: 1};
+    const overview = async () => ({capabilities: {canView: true, canOperate: true}, health: {mode: 'dev'},
+        sessions: [selected], sessionListDeferred: true, pendingConfirmations: []});
+    const listSessions = vi.fn();
+    const superadmin = {overview, listSessions, onChange: () => () => {}} as unknown as SuperadminPort;
+    const openManagementSession = vi.fn(async ({sessionId}: {sessionId: string}) =>
+        fakeManagementSession({id: sessionId, title: sessionId, currentBranch: 'main'}));
+    const missingSession = vi.fn();
+    const createChatEditor = vi.fn(async () => ({destroy: async () => {}} as never));
+    workspace = new SuperadminWorkspace({sidebar, editor, superadmin, missingSession, createChatEditor,
+        backend: {openManagementSession} as unknown as ApplicationBackend});
+
+    await workspace.start(selected.sessionId);
+    await workspace.openResource('second');
+
+    expect(openManagementSession).toHaveBeenLastCalledWith(expect.objectContaining({sessionId: 'second'}));
+    expect(createChatEditor).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({
+        target: {kind: 'session', sessionId: 'second', branch: 'main'},
+    }));
+    expect(workspace.getActiveResourceId()).toBe('second');
+    expect(missingSession).not.toHaveBeenCalled();
+    expect(listSessions).not.toHaveBeenCalled();
+});
