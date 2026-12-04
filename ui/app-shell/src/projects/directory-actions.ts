@@ -1,6 +1,6 @@
 import { folderBrowserPath, folderPathFromBrowserPath, projectConversationsPath, remoteSessionPath, resolveBrowserTarget } from '@nestos/app-contracts';
 import type { ProjectFolder, ProjectService } from '@nestos/app-contracts/services';
-import { ACTION_ICONS, ENTITY_ICONS, FILE_BROWSER_ICONS, t } from '@nestos/common';
+import { ACTION_ICONS, FILE_BROWSER_ICONS, t } from '@nestos/common';
 import type { FSNode } from '@nestos/vfs-core';
 import { sessionCreationReason } from './session-creation-policy';
 import type { DirectoryListOptions } from '../workbench/directory-list';
@@ -27,18 +27,18 @@ export async function projectDirectoryActions(path: string, node: FSNode | null,
         const project = knownProject !== undefined ? knownProject : folder && await projects.forFolder(folder);
         if (project) {
             if (path === folderBrowserPath(project.path)) {
-                if (commands.conversations) actions.push({id: 'project-conversations', label: t('project.sessions'),
-                    icon: ENTITY_ICONS.chat, iconOnly: false, run: run(() => commands.conversations!(projectConversationsPath(project.path)))});
+                if (commands.conversations) actions.push({id: 'project-conversations', label: t('project.conversations'),
+                    run: run(() => commands.conversations!(projectConversationsPath(project.path)))});
             }
-            if(commands.decisions&&project.project.source?.kind==='remote')actions.push({id:'project-decisions',label:t('kanban.projectDecisions'),icon:ACTION_ICONS.kanbanView,primary:true,run:run(()=>commands.decisions!(project.project.id))});
+            if(target.kind!=='project-conversations'&&commands.decisions&&project.project.source?.kind==='remote')actions.push({id:'project-decisions',label:t('kanban.projectDecisions'),icon:ACTION_ICONS.kanbanView,primary:true,run:run(()=>commands.decisions!(project.project.id))});
             const reason = sessionCreationReason(projects, project.project.id);
-            actions.push({id: 'create-session', label: t('workbench.action.newSession'), icon: FILE_BROWSER_ICONS.newSession, iconOnly: false, primary: true,
+            actions.push({id: 'create-session', label: t('workbench.action.newSession'), iconOnly: false, primary: true,
                 disabled: !!reason, disabledReason: reason,
                 run: run(() => commands.session(target.kind === 'remote' && target.profileId
                     ? remoteSessionPath(project.path, target.profileId) : folderBrowserPath(project.path)))});
             if (commands.rooms && (path === folderBrowserPath(project.path)
                 || target.kind === 'project-conversations' && !target.cursor && !target.recent && target.folder === project.path))
-                actions.push({id: 'project-rooms', label: t('workbench.action.newSwarm'), icon: ACTION_ICONS.room, iconOnly: false,
+                actions.push({id: 'project-rooms', label: t('workbench.action.newSwarm'), iconOnly: false,
                     run: run(() => commands.rooms!(project.project.id))});
         }
     }

@@ -578,6 +578,10 @@
 .project-search__scope-options { position: absolute; top: calc(100% + 6px); right: 0; z-index: 60; min-width: 180px; padding: 8px; border: 1px solid var(--mm-border-color, #d6dae2); border-radius: 8px; background: var(--mm-bg-color, #fff); box-shadow: 0 5px 20px #0002; }
 .workbench-directory__search .project-search__scope-options select { width: 100%; max-width: none; }
 .workbench-directory__toolbar[data-searching="false"] .project-search__controls > [data-action="clear-search"] { display: none; }
+.workbench-directory__toolbar[data-layout="compact"] { flex-wrap: nowrap; }
+.workbench-directory__toolbar[data-layout="compact"][data-has-query="false"] .project-search__controls,
+.workbench-directory__toolbar[data-layout="compact"][data-local-search="true"] .project-search__scope-menu { display: none; }
+.workbench-project-scopes--content { margin: 0 0 12px; }
 @media (max-width: 768px) {
 .project-search__controls select, .project-search__controls > button { min-height: 44px; }
     .project-search__scope-menu > summary { width: 44px; height: 44px; box-sizing: border-box; }
@@ -586,8 +590,11 @@
     .workbench-directory__toolbar[data-overflow="true"][data-searching="false"] > :is([data-action="project-conversations"], [data-action="create-session"], [data-action="project-rooms"]) {
         display: inline-flex; flex-basis: auto; white-space: nowrap;
     }
-    .workbench-directory__toolbar[data-searching="false"]:has(> [data-action="create-session"]) { flex-wrap: wrap; }
-    .workbench-directory__toolbar[data-searching="false"]:has(> [data-action="create-session"]) > .workbench-directory__search { flex-basis: 92px; }
+    .workbench-directory__toolbar:not([data-layout="compact"])[data-searching="false"]:has(> [data-action="create-session"]) { flex-wrap: wrap; }
+    .workbench-directory__toolbar:not([data-layout="compact"])[data-searching="false"]:has(> [data-action="create-session"]) > .workbench-directory__search { flex-basis: 92px; }
+    .workbench-directory__toolbar[data-layout="compact"][data-has-query="false"] > button {
+        display: inline-flex; flex-basis: auto; white-space: nowrap;
+    }
     .workbench-directory__search .project-search__controls { gap: 4px; }
     .workbench-directory__search .project-search__controls select { max-width: 112px; padding-inline: 6px; }
     .workbench-directory__search .project-search__controls label { max-width: 90px; white-space: normal; font-size: 11px; }

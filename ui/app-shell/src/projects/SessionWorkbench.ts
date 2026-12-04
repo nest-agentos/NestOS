@@ -41,7 +41,8 @@ import { RemoteSessionStatusView } from './remote-session-status';
 import { projectIconMenu } from './project-menu-icons';
 import { sessionCreationReason } from './session-creation-policy';
 import { projectDirectoryActions } from './directory-actions';
-import {fileFirst, isProjectDreamResource, projectIdFromDreamResource, navigationPriority, projectItems, navigationSelectionPath} from './navigation-policy';
+import {fileFirst, isProjectDreamResource, projectDreamResource, projectIdFromDreamResource, navigationPriority, projectItems, navigationSelectionPath} from './navigation-policy';
+import {ProjectScopeFilter, type ProjectResourceScope} from './project-scope-filter';
 import {projectNavigationPreview} from './navigation-preview';
 import { ProjectSearchPanel } from './project-search-panel';
 import { NavigationFilters } from '../workbench/navigation-filters';
@@ -283,6 +284,7 @@ export class SessionWorkbench implements WorkspaceController {
     private navigationFiles?: FileSystemView;
     private directorySeeds?: ReturnType<typeof directorySnapshot>;
     private readonly directoryNavigation = new WeakMap<HTMLElement, {view: SessionDirectoryView; revision: number}>();
+    private readonly conversationScopes = new Map<string, 'sessions' | 'swarms'>();
     private sidebarUI?: VFSUIShell;
     private sidebarStarting = true;
     private navigationVisible: boolean;
@@ -871,6 +873,8 @@ export class SessionWorkbench implements WorkspaceController {
                 showProjectDiagnosticSettings(diagnosticAccess,id,this.dialogs.signal)}]:[]),
             { id: 'enter-project', label: t('project.enter'), onClick: () => this.openResource(item.id) },
             {id:'refresh-project',label:t('project.refresh'),onClick:()=>this.refresh()},
+            ...(remote && this.openProjectDecisions ? [{id: 'project-decisions', label: t('kanban.projectDecisions'),
+                onClick: () => this.openProjectDecisions!(id)}] : []),
             ...defaults.filter(entry => !('id' in entry) || !hidden.includes(entry.id))
                 .map(entry => 'id' in entry && entry.id === 'rename' ? {...entry, onClick: () => this.renameProjectDialog(id)} : entry),
             ...(remote ? [
@@ -1834,13 +1838,27 @@ export class SessionWorkbench implements WorkspaceController {
         const conversationList = target.kind === 'project-conversations' || !!project && path === folderBrowserPath(project.path);
         const owner = this.tabs.current!;
         const files = target.kind === 'project-files' || target.kind === 'files';
+        const primaryList = target.kind === 'project-conversations' && !target.recent && !target.cursor;
+        const initialScope = primaryList && project && this.backend.listRooms
+            ? this.conversationScopes.get(project.project.id) ?? 'sessions' : 'sessions';
+        const filter = (scope: 'sessions' | 'swarms') => ({
+            matches: (entry: DirectoryEntry) => (entry.type === 'room') === (scope === 'swarms'),
+            searchLocally: scope === 'swarms',
+        });
+        let view: ReturnType<typeof createDirectoryView>;
+        const scopes = project && (primaryList || target.kind === 'project-files')
+            ? this.createContentScopes(project, primaryList ? initialScope : 'files',
+                primaryList ? scope => view.setEntryFilter(filter(scope)) : undefined) : undefined;
         const roomError = document.createElement('p');
         roomError.className = 'session-detail__error'; roomError.setAttribute('role', 'alert');
         this.showRoomListError(roomError, rooms);
-        const view = createDirectoryView({ title: heading.textContent || t('project.workspace'), path,
+        view = createDirectoryView({ title: heading.textContent || t('project.workspace'), path,
             breadcrumbs, openDirectory,
             entries: this.directoryRows(nodes, project, rooms),
             compactActivity: conversationList ? {icon: ACTION_ICONS.clock} : undefined,
+            compactToolbar: target.kind === 'project-conversations',
+            filterControls: scopes?.element,
+            entryFilter: target.kind === 'project-conversations' ? filter(initialScope) : undefined,
             initialSort: conversationList || target.kind === 'folder' && nodes.some(node => node.metadata.harnessKind)
                 || target.kind === 'remote' && target.profileId ? {key: 'modified', ascending: false} : undefined,
             open: id => { void this.openResource(id, {fromSidebar: true}).catch(error => this.report(error)); },
@@ -1858,12 +1876,28 @@ export class SessionWorkbench implements WorkspaceController {
         const list = view.element;
         list.dataset.compactPath = 'true';
         owner.subscriptions.push(view.destroy);
+        if (scopes) owner.subscriptions.push(() => scopes.destroy());
         this.tabs.setNavigationLabel(owner.id, createDirectoryBreadcrumbs(breadcrumbs, openDirectory));
         heading.remove(); panel.append(roomError, list); this.tabs.title(owner.id, list.querySelector('h2')!.textContent!);
         this.tabs.setIcon(owner.id, this.sidebarUI?.getNode(path)?.icon ?? FILE_ICONS.folder);
         if (!this.closed) this.tabs.content.replaceChildren(panel);
         if (project && rooms) this.roomDirectories.set(owner.panel, project.project.id);
         else this.roomDirectories.delete(owner.panel);
+    }
+    private createContentScopes(project: ProjectFolder, initial: ProjectResourceScope, filter?: (scope: 'sessions' | 'swarms') => void): ProjectScopeFilter {
+        const {id} = project.project;
+        const control = new ProjectScopeFilter(scope => {
+            if (scope === 'sessions' || scope === 'swarms') {
+                this.conversationScopes.set(id, scope);
+                if (filter) {filter(scope); return;}
+            }
+            const target = scope === 'dream' ? projectDreamResource(id)
+                : scope === 'files' ? folderBrowserPath(project.path) + '/@files' : projectConversationsPath(project.path);
+            void this.openResource(target, {reload: scope === 'sessions' || scope === 'swarms'}).catch(error => this.report(error));
+        }, initial);
+        control.element.classList.add('workbench-project-scopes--content');
+        control.setVisible(true, !!this.projectDream, !!this.backend.listRooms);
+        return control;
     }
     private readonly backgroundDirectoryRefreshes = new Map<string, {generation: number; operationId: string}>();
     private async directoryEntries(owner: WorkbenchTab<RetainedEditor>, path: string, signal: AbortSignal,
@@ -2855,6 +2889,9 @@ export class SessionWorkbench implements WorkspaceController {
                 this.tabs.location(id, owner.path);
                 this.retainEditor();
                 await load.read(() => page.mount(tab.panel));
+                const scopes = this.createContentScopes(owner, 'dream');
+                tab.panel.prepend(scopes.element);
+                tab.subscriptions.push(() => scopes.destroy());
             }
             load.check();
             await this.tabs.commitDefault(tab, 'dream-' + encodeURIComponent(projectId));

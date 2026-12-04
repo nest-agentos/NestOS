@@ -8,16 +8,16 @@ export type ProjectResourceScope = 'sessions' | 'swarms' | 'files' | 'dream';
 
 const SCOPES: readonly ProjectResourceScope[] = ['sessions', 'swarms', 'files', 'dream'];
 
-/** Compact segmented filter that separates sessions, swarms, files and dream inside a project sidebar. */
+/** Compact segmented filter for the resources of a project. */
 export class ProjectScopeFilter {
     readonly element: HTMLElement;
     private readonly control: SegmentedControl<ProjectResourceScope>;
 
-    constructor(private readonly onChange: (scope: ProjectResourceScope) => void) {
+    constructor(private readonly onChange: (scope: ProjectResourceScope) => void, initial: ProjectResourceScope = 'sessions') {
         this.control = new SegmentedControl<ProjectResourceScope>({
             label: t('project.workspace'),
             items: SCOPES.map(scope => ({id: scope, label: t(`workbench.projectScope.${scope}`)})),
-            value: 'sessions',
+            value: initial,
             className: 'workbench-project-scopes',
             itemClassName: 'workbench-project-scopes__tab',
             datasetKey: 'projectScope',

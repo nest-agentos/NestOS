@@ -5,7 +5,7 @@ import {projectStatusLabel} from '../diagnostics/presentation';
 import { sessionCreationReason } from './session-creation-policy';
 import { fileFirst, projectDreamItem, projectItems } from './navigation-policy';
 import { remapProjectPath } from './project-paths';
-import { t, ACTION_ICONS, FILE_BROWSER_ICONS, FILE_ICONS, VFS_TOOLBAR_ICONS, ENTITY_ICONS, FEEDBACK_ICONS, PROJECT_ACTION_ICONS } from '@nestos/common';
+import { t, ACTION_ICONS, FILE_BROWSER_ICONS, VFS_TOOLBAR_ICONS, ENTITY_ICONS, FEEDBACK_ICONS, PROJECT_ACTION_ICONS } from '@nestos/common';
 import { ProjectSyncStatusIndicator, projectSyncIcon } from './sync/indicator';
 import type { ProjectSyncIndicator } from './sync/presentation';
 import { browserTargetFolder, folderBrowserPath, resolveBrowserTarget, roomPath } from '@nestos/app-contracts';
@@ -149,7 +149,7 @@ export class ProjectNavigation {
         const refresh = document.createElement('button');
         refresh.dataset.projectAction = 'refresh';
         this.button(refresh, t('project.refresh'), () => this.refreshFromMenu(refresh));
-        decorateButton(refresh, FILE_ICONS.folder, t('project.refresh'));
+        decorateButton(refresh, FILE_BROWSER_ICONS.refresh, t('project.refresh'));
         this.menuContent.append(this.settings, refresh, this.retry);
         if (this.actions.recentSessions) {
             const recent = document.createElement('button');
