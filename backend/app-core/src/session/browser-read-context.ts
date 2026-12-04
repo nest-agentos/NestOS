@@ -3,6 +3,7 @@ import {FSError} from '@nestos/vfs-core';
 import type {FileSystemSourceOwner} from '@nestos/vfs-core';
 import type {ISessionRepository} from '@nestos/llm-session/contracts';
 import type {ProjectService, ProjectFolder, ProjectNavigationView} from '@nestos/app-contracts/services';
+import {projectConversationsPath} from '@nestos/app-contracts';
 import {navigationFolders} from '../projects/navigation-folders';
 
 const log = createModuleLogger('browser-query');
@@ -20,9 +21,15 @@ export class BrowserReadContext {
     private readonly workspaces = new Map<string, Promise<FileSystemSourceOwner>>();
     private readonly favorites = new Map<string, ReturnType<ProjectService['favorites']['list']>>();
     constructor(private readonly repository: ISessionRepository, private readonly projects: ProjectService | undefined,
-        private readonly path: string, private readonly options: {projectId?: string | null} = {}) {}
+        private readonly path: string, private readonly options: {projectId?: string | null} = {}, private readonly scope?: ProjectFolder) {}
     navigation(): Promise<ProjectNavigationView | undefined> {
-        return this.navigationRead ??= this.track('navigation', () => this.projects?.navigation({path: this.path, projectId: this.options.projectId}) ?? Promise.resolve(undefined));
+        return this.navigationRead ??= this.track('navigation', () => this.scope ? this.scopedNavigation()
+            : this.projects?.navigation({path: this.path, projectId: this.options.projectId}) ?? Promise.resolve(undefined));
+    }
+    private async scopedNavigation(): Promise<ProjectNavigationView> {
+        const project = await this.projects!.get(this.scope!.project.id);
+        return {path: this.path, project, projects: [project], pendingDeletions: 0, offlineProjectIds: [],
+            loadPaths: [projectConversationsPath(project.path, {recent: true})]};
     }
     catalog(): Promise<ProjectFolder[]> {
         return this.catalogRead ??= this.rawFolders().then(folders => this.projects?.list(folders) ?? []);

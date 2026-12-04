@@ -42,6 +42,10 @@ it('opens a stable management project and lists its legacy sessions in the workb
     const route = projectConversationsPath(SUPERADMIN_PROJECT_PATH);
     const listed = await scoped.browser.fs.driver.getChildren(route);
     expect(listed.some(node => String(node.metadata.navigationTarget).endsWith('/' + legacy.sessionId))).toBe(true);
+    expect(await scoped.browser.readDirectory!(route)).toMatchObject({
+        project: {path: SUPERADMIN_PROJECT_PATH},
+        navigation: {projects: [{path: SUPERADMIN_PROJECT_PATH}]},
+    });
     const ordinary = await app.backend.workbenchView({initialNavigation: false});
     expect((await ordinary.browser.fs.driver.getChildren(route)).some(node => String(node.metadata.navigationTarget).endsWith('/' + legacy.sessionId))).toBe(false);
     const files = await scoped.browser.fs.driver.getNode(folderBrowserPath(SUPERADMIN_PROJECT_PATH) + '/@files');

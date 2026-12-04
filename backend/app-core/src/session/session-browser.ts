@@ -61,6 +61,7 @@ export function taskKeyEvent(event: EventEnvelope) {
     return { sequence: event.sequence, occurredAt: event.occurredAt, type: agentType ?? type, payload: event.payload };
 }
 export interface SessionBrowserDependencies {
+    scopeProject?: import('@nestos/app-contracts/services').ProjectFolder;
     displayedFilesPolicy?: 'gitignore' | 'all';
     repository: ISessionRepository;
     projects?: ProjectService;
@@ -498,7 +499,7 @@ class BrowserBackend implements IStorageBackend {
         return this.queryContext?.project(folder) ?? this.deps.projects?.forFolder(folder);
     }
     async readQuery<T>(path: string, options: {projectId?: string | null}, run: (backend: BrowserBackend, fs: IFileSystem, context: BrowserReadContext) => Promise<T>): Promise<T> {
-        const context = new BrowserReadContext(this.deps.repository, this.deps.projects, path, options);
+        const context = new BrowserReadContext(this.deps.repository, this.deps.projects, path, options, this.deps.scopeProject);
         const backend = new BrowserBackend(this.deps, context); backend.agentFilter = this.agentFilter;
         const source = await createFileSystemSource({tags: false, backend, viewId: 'session-browser:query', access: 'ro'});
         let failure: unknown;
