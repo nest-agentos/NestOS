@@ -2,6 +2,10 @@ import {createModuleLogger, randomUUID, t} from '@nestos/common';
 import {resolveBrowserTarget, type BrowserTarget} from '@nestos/app-contracts';
 import {showNameDialog} from '../files/project-dialog';
 
+type BatchCommand = {kind: 'delete' | 'archive'};
+type ApplyBatch = (items: readonly RemoteRemovalItem[], command: BatchCommand, operationId: string) =>
+    Promise<import('@nestos/app-contracts/services').NativeSessionBatchResult[]>;
+
 type Target = Extract<BrowserTarget, {kind: 'remote'}>;
 export interface RemoteRemovalItem {
     id: string; target: Target;
@@ -67,22 +71,45 @@ async function runBounded<T>(items: readonly T[], concurrency: number, signal: A
     if (firstError !== undefined) throw firstError;
 }
 
+async function applyConfirmedBatch(items: readonly RemoteRemovalItem[], command: BatchCommand, operationId: string,
+    apply: ApplyBatch, completed: Set<string>, uncertain: Set<string>): Promise<void> {
+    if (uncertain.size) throw new Error(t('harness.batchUnknown', {count: String(uncertain.size)}));
+    if (!items.length) return;
+    let rows: Awaited<ReturnType<ApplyBatch>>;
+    try {
+        rows = await apply(items, command, operationId);
+    } catch (error) {
+        for (const item of items) uncertain.add(item.id);
+        throw new Error(t('harness.batchUnknown', {count: String(uncertain.size)}), {cause: error});
+    }
+    for (const row of rows) {
+        if (row.outcome === 'committed') completed.add(row.id);
+        if (row.outcome === 'unknown') uncertain.add(row.id);
+    }
+    const failure = rows.find(row => row.outcome === 'not-committed');
+    if (uncertain.size) throw new Error(t('harness.batchUnknown', {count: String(uncertain.size)}));
+    if (failure) throw Object.assign(new Error(t('harness.batchRejected',
+        {count: String(rows.filter(row => row.outcome === 'not-committed').length), code: failure.code ?? 'EIO'})), {code: failure.code});
+}
+
 /** Never replace deletion with archiving without the user's explicit confirmation. */
 export async function confirmRemoteRemoval(items: readonly RemoteRemovalItem[], signal: AbortSignal,
-    apply: (item: RemoteRemovalItem, command: {kind: 'delete' | 'archive'}) => Promise<void>): Promise<void> {
+    apply: (item: RemoteRemovalItem, command: {kind: 'delete' | 'archive'}) => Promise<void>, batch?: ApplyBatch): Promise<void> {
     if (!items.length || signal.aborted) return;
     const archive = items.some(item => !item.capability?.delete);
     if (archive && !canArchiveRemoteSessions(items))
         throw new Error(t('harness.removalUnavailable'));
     const detail = document.createElement('p');
     detail.textContent = t(archive ? 'harness.deleteToArchivePrompt' : 'harness.bulkDeletePrompt', {count: String(items.length)});
-    const operationId = randomUUID(), completed = new Set<string>();
+    const operationId = randomUUID(), completed = new Set<string>(), uncertain = new Set<string>();
     await showNameDialog(t(archive ? 'harness.archive' : 'harness.delete'), '', signal, async () => {
         const started = Date.now();
         try {
-            const pending = items.filter(item => !completed.has(item.id));
-            await runBounded(pending, BATCH_CONCURRENCY, signal, async item => {
-                await apply(item, {kind: archive ? 'archive' : 'delete'});
+            const pending = items.filter(item => !completed.has(item.id) && !uncertain.has(item.id));
+            const command = {kind: archive ? 'archive' : 'delete'} as const;
+            if (batch) await applyConfirmedBatch(pending, command, operationId, batch, completed, uncertain);
+            else await runBounded(pending, BATCH_CONCURRENCY, signal, async item => {
+                await apply(item, command);
                 completed.add(item.id);
             });
             log.info('remote.sessions.remove', {operationId, stage: archive ? 'archive' : 'delete', result: 'success', count: completed.size, durationMs: Date.now() - started});
@@ -96,18 +123,19 @@ export async function confirmRemoteRemoval(items: readonly RemoteRemovalItem[], 
 
 /** Archive selected remote sessions explicitly after verifying every item supports archiving. */
 export async function confirmRemoteArchive(items: readonly RemoteRemovalItem[], signal: AbortSignal,
-    apply: (item: RemoteRemovalItem, command: {kind: 'archive'}) => Promise<void>): Promise<void> {
+    apply: (item: RemoteRemovalItem, command: {kind: 'archive'}) => Promise<void>, batch?: ApplyBatch): Promise<void> {
     if (!items.length || signal.aborted) return;
     if (!canArchiveRemoteSessions(items))
         throw new Error(t('harness.removalUnavailable'));
     const detail = document.createElement('p');
     detail.textContent = t('harness.bulkArchivePrompt', {count: String(items.length)});
-    const operationId = randomUUID(), completed = new Set<string>();
+    const operationId = randomUUID(), completed = new Set<string>(), uncertain = new Set<string>();
     await showNameDialog(t('harness.archive'), '', signal, async () => {
         const started = Date.now();
         try {
-            const pending = items.filter(item => !completed.has(item.id));
-            await runBounded(pending, BATCH_CONCURRENCY, signal, async item => {
+            const pending = items.filter(item => !completed.has(item.id) && !uncertain.has(item.id));
+            if (batch) await applyConfirmedBatch(pending, {kind: 'archive'}, operationId, batch, completed, uncertain);
+            else await runBounded(pending, BATCH_CONCURRENCY, signal, async item => {
                 await apply(item, {kind: 'archive'});
                 completed.add(item.id);
             });

@@ -1,4 +1,4 @@
-import { manageRemoteSession } from '../src/session/remote-session-management';
+import { manageRemoteSession, manageRemoteSessions } from '../src/session/remote-session-management';
 import { expect, it, vi } from 'vitest';
 import { exportRemoteSession } from '../src/session/remote-session-export';
 import { remoteSessionSources } from '../src/session/remote-session-sources';
@@ -83,4 +83,22 @@ it('rejects deleting the current native branch or its ancestors before native de
     controls.delete.mockResolvedValue({title: 'Removed', deletedSessionIds: ['sibling']});
     await manageRemoteSession(projects, '/P', 'codex', 'sibling', {kind: 'delete', preserveSessionId: 'child'});
     expect(controls.delete).toHaveBeenCalledOnce();
+});
+
+it('uses one Cells archive batch for eligible sessions and preserves each result', async () => {
+    const {projects, mount} = fixture();
+    Object.assign(mount, {access: 'rw'});
+    const manageSessions = vi.fn(async (_profile, _kind, items) => items.map((item: {sessionId: string; requestId: string}) => ({
+        sessionId: item.sessionId, receipt: {outcome: 'committed', requestId: item.requestId, result: {session: {id: item.sessionId, title: 'Archived', archived: true}}},
+    })));
+    const client = {manageSessions, close: vi.fn(async () => {}), profiles: async () => ({profiles: [{id: 'codex', capabilities: {manageSessions: true}}]})};
+    projects.remoteMounts!.projectHarness = vi.fn(async () => client) as never;
+    projects.remoteMounts!.projectConversation = vi.fn(async (_project, _profile, id) => ({
+        read: async () => ({canArchive: true, pending: id === 'busy'}), close: async () => {},
+    })) as never;
+    const rows = await manageRemoteSessions(projects, ['a', 'busy', 'b'].map(id => ({id, folder: '/P', profileId: 'codex', sessionId: id})), 'archive', 'operation-1');
+    expect(manageSessions).toHaveBeenCalledOnce();
+    expect(manageSessions.mock.calls[0][2].map((item: {sessionId: string}) => item.sessionId)).toEqual(['a', 'b']);
+    expect(rows).toMatchObject([{id: 'a', outcome: 'committed'}, {id: 'busy', outcome: 'not-committed', code: 'EBUSY'}, {id: 'b', outcome: 'committed'}]);
+    expect(client.close).toHaveBeenCalledOnce();
 });

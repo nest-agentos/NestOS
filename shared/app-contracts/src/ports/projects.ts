@@ -505,6 +505,21 @@ export type NativeSessionCommand = {
     preserveSessionId?: string;
 };
 
+export interface NativeSessionBatchTarget {
+    id: string;
+    folder: string;
+    profileId: string;
+    sessionId: string;
+}
+
+export interface NativeSessionBatchResult {
+    id: string;
+    outcome: 'committed' | 'not-committed' | 'unknown';
+    code?: string;
+    deletedSessionIds?: string[];
+    requestId?: string;
+}
+
 export declare function listRemoteHarnessAgents(remote?: ProjectRemoteMountPort): Promise<RemoteHarnessAgent[]>;
 
 export declare function remoteSessionSources(projects: ProjectService, owner: ProjectFolder, registered: readonly ProjectFolder[]): ProjectFolder[];

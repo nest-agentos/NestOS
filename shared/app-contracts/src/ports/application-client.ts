@@ -118,6 +118,8 @@ export interface ApplicationBackend {
     openSystemPath(projectId: string, path: string, operationId: string): ReturnType<ProjectService['openSystemPath']>;
     resolveFavorite(folder: string, favoriteId: string): Promise<ResolvedProjectFavorite>;
     manageRemoteSession(folder: string, profileId: string, sessionId: string, command: NativeSessionCommand, options?: OperationOptions): Promise<HarnessConversationSnapshot>;
+    manageRemoteSessions?(items: import('./projects').NativeSessionBatchTarget[], kind: 'archive' | 'unarchive' | 'delete',
+        operationId: string, options?: OperationOptions): Promise<import('./projects').NativeSessionBatchResult[]>;
     unmountProject(projectId: string): Promise<void>;
     conversationBranches(folder: string, profileId: string, sessionId: string, options?: OperationOptions): Promise<HarnessSession[]>;
     taskDetails(sessionId: string, taskId: string): Promise<TaskDetail>;

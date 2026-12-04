@@ -38,7 +38,7 @@ import { WorkbenchArchiveImporter } from '../projects/workbench-import';
 import { exportSessionBundle } from '../session/session-bundle';
 import { exportRemoteSession } from '../session/remote-session-export';
 import { resolveProjectFavorite } from '../projects/favorites/routes';
-import { manageRemoteSession } from '../session/remote-session-management';
+import { manageRemoteSession, manageRemoteSessions } from '../session/remote-session-management';
 import { unmountRemoteProject } from '../projects/unmount-project';
 import { ToolboxInventory } from '../configuration/toolbox-catalog';
 import { SkillsEngine } from '../configuration/skills-files';
@@ -198,6 +198,7 @@ export function bindApplicationBackend(services: LocalApplicationServices, optio
         },
         resolveFavorite: (folder, id) => resolveProjectFavorite(projects, repository, folder, id),
         manageRemoteSession: (...args) => manageRemoteSession(projects, ...args),
+        manageRemoteSessions: (...args) => manageRemoteSessions(projects, ...args),
         unmountProject: id => unmountRemoteProject(projects, lifecycle(), id),
         conversationBranches: (folder, profile, session, settings) => conversationFamily(services, folder, profile, session, settings),
         taskDetails: async (session, task) => {await canReadSession(session); return taskDetails(kernel.kernel, session, task);},

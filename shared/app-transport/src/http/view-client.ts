@@ -68,8 +68,21 @@ export class HttpViewClient {
     private sendCall(call: Call): Promise<Reply> {
         if (this.eventsOnDemand && !this.deferredEventStart && this.peer.needsCallbackTransport(call))
             return this.startDeferredEvents().then(() => this.sendCall(call));
-        return this.peer.remoteQuery(call) ? this.queries.query(call)
-            : this.peer.remoteBinding(call) ? this.bindings.query(call) : this.post({kind: 'call', call});
+        if (this.peer.remoteQuery(call)) return this.queries.query(call);
+        if (this.peer.remoteBinding(call)) return this.bindings.query(call);
+        const request = this.post({kind: 'call', call});
+        if (call.method !== 'manageRemoteSession' && call.method !== 'manageRemoteSessions') return request;
+        return request.then(reply => this.nativeManagementReceipt(reply, call.method));
+    }
+    private nativeManagementReceipt(reply: Reply, method: string): Reply {
+        // The receipt is data-only. A missing view update must not invalidate a committed write.
+        if (reply.updates?.length) void this.applyNotificationUpdates(reply.updates)
+            .then(() => this.waitNotificationUpdates(reply.updates))
+            .catch(error => {
+                console.warn('[View] Native management view refresh failed', {...safeFailure(error),
+                    operation: 'view.update', stage: 'native-management-receipt', requestId: reply.requestId, method});
+            });
+        return {...reply, updates: undefined};
     }
     private reportPeer(error: unknown): void {
         if (this.expired && error === this.expired) return;

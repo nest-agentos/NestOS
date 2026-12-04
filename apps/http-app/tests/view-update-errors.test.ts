@@ -228,3 +228,26 @@ it('retries an idempotent snapshot-gap repair across a transient transport inter
     await vi.waitFor(() => expect(syncAttempts).toBe(2));
     expect(updateError).not.toHaveBeenCalled();
 });
+
+it('delivers a committed native management receipt before its view finishes recovering', async () => {
+    const receipt = [{id: 's', outcome: 'committed'}];
+    const backend = {workbenchView: async () => {}, toolboxView: async () => {}, taskDetails: async () => {},
+        manageRemoteSessions: vi.fn(async () => receipt)};
+    const {client, root, server} = await connection(false, backend);
+    const handle = server.handle.bind(server);
+    vi.spyOn(server, 'handle').mockImplementation(async call => {
+        const reply = await handle(call);
+        if (call.method === 'manageRemoteSessions') reply.updates = [{$patch: {id: 'missing', version: 2}}];
+        return reply;
+    });
+    let completeRepair!: () => void;
+    const updateWait = new Promise<void>(resolve => {completeRepair = resolve;});
+    vi.spyOn(client.peer, 'applyUpdates').mockImplementation(() => {});
+    const wait = vi.spyOn(client.peer, 'waitUpdates').mockImplementation(updates => updates?.length ? updateWait : Promise.resolve());
+    try {
+        const remote = root as unknown as typeof backend;
+        await expect(remote.manageRemoteSessions()).resolves.toEqual(receipt);
+        expect(backend.manageRemoteSessions).toHaveBeenCalledOnce();
+        expect(wait).toHaveBeenCalledWith([{$patch: {id: 'missing', version: 2}}], expect.any(Number));
+    } finally {completeRepair();}
+});

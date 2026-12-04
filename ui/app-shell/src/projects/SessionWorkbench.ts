@@ -865,7 +865,7 @@ export class SessionWorkbench implements WorkspaceController {
         const diagnosticAccess=remote&&this.backend.projectDiagnosticAccess
             ?diagnosticAccessForProject(this.backend.projectDiagnosticAccess,this.projects?.remoteMounts?.list(id)??[]):undefined;
         const hidden = ['create-in-folder-session', 'create-in-folder-folder', ...(item.metadata.custom.protectedProject ? ['delete', 'moveTo'] : []), ...(remote ? ['delete', 'moveTo', 'copyTo', 'duplicate'] : [])];
-        const entries: MenuItem<VFSNodeUI>[] = [{id: 'create-session', label: t('project.createSession'), disabled: !!this.projects && !!sessionCreationReason(this.projects, id), onClick: () => this.startSessionDraft(item.id)},
+        const entries: MenuItem<VFSNodeUI>[] = [{id: 'create-session', label: t('project.createSession'), disabled: !!this.projects && !!sessionCreationReason(this.projects, id), onClick: () => this.openProjectComposer(item.id)},
             {id:'project-settings',label:t('project.settings'),onClick:() => this.projectSettingsDialog(id)},
             ...(diagnosticAccess?[{id:'project-diagnostic-access',label:t('project.diagnosticAccess.title'),onClick:() =>
                 showProjectDiagnosticSettings(diagnosticAccess,id,this.dialogs.signal)}]:[]),
@@ -2293,11 +2293,15 @@ export class SessionWorkbench implements WorkspaceController {
             {signal: this.dialogs.signal, timeoutMs: 30_000});
         committed.set(item.id, result);
         for (const id of result.deletedSessionIds ?? []) removed.add(`${target.folder}/${target.profileId}/${id}`);
+        await this.closeManagedSessionTabs(target, command.kind, result.deletedSessionIds);
+    }
+    private async closeManagedSessionTabs(target: NonNullable<ReturnType<typeof remoteRemovalItems>>[number]['target'],
+        kind: 'delete' | 'archive', deletedSessionIds?: string[]): Promise<void> {
         for (const tab of this.tabs.values()) {
             if (!tab.id.startsWith('/')) continue;
             const route = resolveBrowserTarget(tab.id);
             if (route.kind !== 'remote' || route.folder !== target.folder || route.profileId !== target.profileId || !route.nativeSessionId) continue;
-            if (command.kind === 'delete' ? result.deletedSessionIds?.includes(route.nativeSessionId) : route.nativeSessionId === target.nativeSessionId)
+            if (kind === 'delete' ? deletedSessionIds?.includes(route.nativeSessionId) : route.nativeSessionId === target.nativeSessionId)
                 await this.tabs.close(tab.id, false);
         }
     }
@@ -2306,10 +2310,26 @@ export class SessionWorkbench implements WorkspaceController {
         await this.sidebarUI?.refresh();
         await Promise.all(this.tabs.values().map(tab => refreshDirectoryList(tab.panel)));
     }
+    private async applyRemoteBatch(items: readonly NonNullable<ReturnType<typeof remoteRemovalItems>>[number][],
+        command: {kind: 'delete' | 'archive'}, operationId: string) {
+        const rows = await this.backend.manageRemoteSessions!(items.map(({id, target}) => ({
+            id, folder: target.folder, profileId: target.profileId!, sessionId: target.nativeSessionId!,
+        })), command.kind, operationId, {signal: this.dialogs.signal, timeoutMs: 30_000});
+        const byId = new Map(items.map(item => [item.id, item.target]));
+        const committed = rows.filter(row => row.outcome === 'committed');
+        for (const row of committed) {
+            const target = byId.get(row.id);
+            if (target) await this.closeManagedSessionTabs(target, command.kind, row.deletedSessionIds)
+                .catch(error => this.report(error));
+        }
+        if (committed.length) await this.refreshAfterRemoteBatch().catch(error => this.report(error));
+        return rows;
+    }
     private async removeRemoteSessions(items: NonNullable<ReturnType<typeof remoteRemovalItems>>): Promise<void> {
         const removed = new Set<string>(), committed = new Map<string, Awaited<ReturnType<ApplicationBackend['manageRemoteSession']>>>();
         try {
-            await confirmRemoteRemoval(items, this.dialogs.signal, (item, command) => this.applyRemoteSessionCommand(item, command, removed, committed));
+            await confirmRemoteRemoval(items, this.dialogs.signal, (item, command) => this.applyRemoteSessionCommand(item, command, removed, committed),
+                this.backend.manageRemoteSessions ? (pending, command, operationId) => this.applyRemoteBatch(pending, command, operationId) : undefined);
         } finally {
             if (committed.size > 0) await this.refreshAfterRemoteBatch();
         }
@@ -2317,7 +2337,8 @@ export class SessionWorkbench implements WorkspaceController {
     private async archiveRemoteSessions(items: NonNullable<ReturnType<typeof remoteRemovalItems>>): Promise<void> {
         const removed = new Set<string>(), committed = new Map<string, Awaited<ReturnType<ApplicationBackend['manageRemoteSession']>>>();
         try {
-            await confirmRemoteArchive(items, this.dialogs.signal, (item, command) => this.applyRemoteSessionCommand(item, command, removed, committed));
+            await confirmRemoteArchive(items, this.dialogs.signal, (item, command) => this.applyRemoteSessionCommand(item, command, removed, committed),
+                this.backend.manageRemoteSessions ? (pending, command, operationId) => this.applyRemoteBatch(pending, command, operationId) : undefined);
         } finally {
             if (committed.size > 0) await this.refreshAfterRemoteBatch();
         }
@@ -2378,7 +2399,7 @@ export class SessionWorkbench implements WorkspaceController {
                 this.sidebarLayout.selectView('navigation');
                 return this.openResource(path, {fromSidebar: true});
             },
-            createSession: path => this.startSessionDraft(path), createChild: id => this.createChild(id),
+            createSession: path => this.openProjectComposer(path), createChild: id => this.createChild(id),
             retryDeletions: async () => {
                 for (const entry of await this.repository.pendingSessionDeletions()) await this.lifecycle.deleteSession(entry.id);
                 await this.sidebarUI?.refresh(); await this.projectNavigation?.refresh();
@@ -2429,7 +2450,7 @@ export class SessionWorkbench implements WorkspaceController {
         panel.append(mark, title, hint);
         const project = this.projectNavigation?.currentProject();
         if (project) {
-            this.actionButton(panel, t('project.createSession'), () => this.startSessionDraft(folderBrowserPath(project.path)));
+            this.actionButton(panel, t('project.createSession'), () => this.openProjectComposer(folderBrowserPath(project.path)));
         }
         else if (this.projects) this.actionButton(panel, t('project.create'), () => this.createProject('/'));
         this.tabs.content.replaceChildren(panel);
@@ -3111,6 +3132,9 @@ export class SessionWorkbench implements WorkspaceController {
             await this.sidebarUI?.refresh();
         }, note, {hideName: true, confirmLabel: t('project.resetDraft')});
     }
+    private openProjectComposer(path?: string): Promise<void> {
+        return path ? this.openResource(path + '/@new', {fromSidebar: true}) : this.startSessionDraft();
+    }
     private async openDraftResource(path: string, target: ReturnType<typeof resolveBrowserTarget>, options: OpenResourceOptions, current: () => boolean): Promise<void> {
         const started = performance.now(), operationId = randomUUID();
         try {
@@ -3120,7 +3144,6 @@ export class SessionWorkbench implements WorkspaceController {
             const route = this.backend.openProjectDraft && !retained ? `${parent}/@new` : undefined;
             const prepared = route && path === this.opening?.resourceId ? this.initialDraft : undefined;
             this.initialDraft = undefined;
-            if (!route && target.kind === 'project-draft' && !await this.navigationFiles?.driver.getNode(path)) throw new FSError('ENOENT', 'Project draft unavailable');
             const text = options.initialInputState?.text;
             await this.startSessionDraft(parent, text ? {text, files: []} : undefined, undefined, undefined, current, {route, remoteProfile, prepared});
             draftLog.info('draft.open', {operationId, stage: 'resource.open', result: 'success', durationMs: Math.round(performance.now() - started)});
