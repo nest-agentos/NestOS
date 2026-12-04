@@ -830,7 +830,7 @@ it('lists local and Cells activity in one host-clock window and anchors continua
         expect(first).toMatchObject({countExact: true, totalCount: 2, scanned: 4,
             timeWindow: {fromUtc: '2026-12-02T01:00:00.000Z', toUtc: '2026-12-03T01:00:00.000Z'},
             items: [{title: 'Cells activity', project: 'cell-node:x1', activityAt: '2026-12-03T00:30:00.000Z', source: 'cells'}]});
-        expect(first.items[0].url).toContain(encodeURIComponent('/@harness/dsh/native-recent'));
+        expect(first.items[0].url).toBe('#/workbench/x1/harness/dsh/sessions/native-recent');
         expect(first.items[0]).not.toHaveProperty('metadata');
         expect(first.items[0].ref).toMatchObject({kind: 'session', scope: 'cells:srv-1', id: 'native-recent', parentId: 'x1'});
         vi.setSystemTime(now + 25 * hour);
