@@ -441,6 +441,14 @@ export class SuperadminService implements SuperadminPort {
         return rows.filter(row => row !== undefined).sort((a, b) => b.updatedAt - a.updatedAt);
     }
 
+    async workbenchProject() {
+        const revision = await this.authorizer.require({capability: 'view', operation: 'superadmin.project.open'});
+        const project = await this.deps.projects.ensureManagementProject();
+        if (revision !== this.hostPort.authorizationRevision())
+            await this.authorizer.require({capability: 'view', operation: 'superadmin.project.open'});
+        return project;
+    }
+
     private async readSessionMetadata(sessionId: string) {
         try { return await this.deps.sessionRepository.getManifest(sessionId); }
         catch (error) {

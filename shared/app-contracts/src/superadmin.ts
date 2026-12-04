@@ -1,5 +1,6 @@
 export const SUPERADMIN_MODULE_ID = 'superadmin';
 export const SUPERADMIN_SESSION_PREFIX = 'superadmin:';
+export const SUPERADMIN_PROJECT_PATH = '/@superadmin';
 
 export type SuperadminResourceKind =
     | 'host'
@@ -430,6 +431,7 @@ export interface SuperadminChangeEvent {
 
 export interface SuperadminPort {
     capabilities(): Promise<SuperadminCapabilitySummary>;
+    workbenchProject?(): Promise<import('./ports/projects').ProjectFolder>;
     overview(request?: SuperadminOverviewRequest): Promise<SuperadminOverview>;
     listResources(query: SuperadminResourceQuery): Promise<SuperadminResourcePage>;
     inspectResource(ref: ResourceRef): Promise<SuperadminResourceDetail>;

@@ -821,6 +821,7 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
                 return runtimeServicesRef;
             },
         });
+        projects.canViewManagementProject = () => superadmin!.authorizer.capabilities().canView;
         kernelCore.registerProgram(superadminScheduleProgram);
         kernelCore.registerEffect(createSuperadminTriggerEffect(() => superadmin?.scheduler));
         let wakeKanban = () => {};

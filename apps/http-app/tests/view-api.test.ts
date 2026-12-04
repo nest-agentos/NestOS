@@ -11,7 +11,8 @@ import { NodeSqliteSidecarDb } from '@nestos/node-host/storage';
 import { HttpViewClient, SnapshotCache, ViewExpiredError, createNestosAppBusClient, overlayAppBusKanban } from '@nestos/app-transport/http';
 import {PreparedHttpBootstrap, readPageStartup} from '@nestos/app-transport/http/startup';
 import { authenticatedFetch, close, secureServers } from './tls-fixture';
-import {ArtifactCommand, FlowLibraryCommand, InputAssetCommand, workspaceRoot, type ExecutionArtifactPage, type ExecutionArtifactChunk} from '@nestos/app-contracts';
+import {ArtifactCommand, FlowLibraryCommand, InputAssetCommand, folderBrowserPath, projectConversationsPath, workspaceRoot, type ExecutionArtifactPage, type ExecutionArtifactChunk} from '@nestos/app-contracts';
+import {SUPERADMIN_PROJECT_PATH} from '@nestos/app-contracts/superadmin';
 import {FlowCommand, validFlowImages, type FlowDraft, type FlowRevision, type DurableFlowSnapshot} from '@nestos/llm-flow/contracts';
 import {createHash} from 'node:crypto';
 type SessionInstructionQueue = NonNullable<import('@nestos/app-contracts/services').SessionEditorInitialData['snapshot']['instructionQueue']>;
@@ -31,6 +32,25 @@ beforeEach(async () => {
 });
 afterEach(async () => { await Promise.all(clients.splice(0).map(client => client.close())); await api.close(); auth.close(); await close(server.server); await backend.close(); await rm(directory, { recursive: true, force: true }); });
 async function client(id: string) { const peer = new HttpViewClient(id, server.origin + '/api/application', auth.fetcher); clients.push(peer); return peer.start(); }
+
+it('opens a stable management project and lists its legacy sessions in the workbench', async () => {
+    const app = await client('management-project');
+    const legacy = await app.backend.superadmin!.createSessionDraft({title: 'Management fixture'});
+    const scoped = await app.backend.workbenchView({managementProject: true, initialNavigation: false});
+    expect(scoped.scopeProject).toMatchObject({path: SUPERADMIN_PROJECT_PATH, protected: true});
+    expect((await app.backend.superadmin!.workbenchProject!()).project.id).toBe(scoped.scopeProject!.project.id);
+    const route = projectConversationsPath(SUPERADMIN_PROJECT_PATH);
+    const listed = await scoped.browser.fs.driver.getChildren(route);
+    expect(listed.some(node => String(node.metadata.navigationTarget).endsWith('/' + legacy.sessionId))).toBe(true);
+    const ordinary = await app.backend.workbenchView({initialNavigation: false});
+    expect((await ordinary.browser.fs.driver.getChildren(route)).some(node => String(node.metadata.navigationTarget).endsWith('/' + legacy.sessionId))).toBe(false);
+    const files = await scoped.browser.fs.driver.getNode(folderBrowserPath(SUPERADMIN_PROJECT_PATH) + '/@files');
+    expect(files?.type).toBe('directory');
+    await expect(app.services.projects.removeProjectSource(scoped.scopeProject!)).rejects.toMatchObject({code: 'EACCES'});
+    const opened = await app.backend.openManagementSession({sessionId: legacy.sessionId, operationId: 'test-management-open'});
+    expect(opened.initial.snapshot.sessionId).toBe(legacy.sessionId);
+    await opened.view.dispose();
+});
 
 it('returns the workbench root directory in the authenticated bootstrap', async () => {
     const setup = await client('root-directory-setup');
@@ -465,12 +485,20 @@ it('repairs an SSE patch after a lost write response without replaying the write
     expect(other.services.agentService.getProvider('shared')?.name).toBe('Latest');
 });
 
-it.each([false,true])('reads large updates over authenticated HTTP without replaying the write (lost read: %s)', async loseFirstRead => {
-    const requests: string[] = [], frameSizes: number[] = [], readIds: string[] = []; let buffer = '', loseRead = loseFirstRead;
+it.each(['normal','lost','expired'] as const)('reads large updates over authenticated HTTP without replaying the write (%s)', async mode => {
+    const requests: string[] = [], frameSizes: number[] = [], readIds: string[] = []; let buffer = '', skipRead = mode !== 'normal';
     const fetcher: typeof fetch = async (input, init) => {
+        const update = new URL(String(input)).searchParams.get('update');
+        if (update) {
+            expect(init?.method).toBe('GET'); requests.push('updates-read'); readIds.push(update);
+            if (skipRead) {
+                skipRead = false;
+                if (mode === 'lost') throw new TypeError('Prepared read lost');
+                return new Response(null, {status: 404});
+            }
+        }
         if (init?.body) {
             const request = JSON.parse(String(init.body));requests.push(request.kind);
-            if (request.kind === 'updates-read') {readIds.push(request.id);if (loseRead) {loseRead = false;throw new TypeError('Prepared read lost');}}
         }
         const response = await auth.fetcher(input, init);
         if (!String(input).includes('/events?')) return response;
@@ -491,12 +519,13 @@ it.each([false,true])('reads large updates over authenticated HTTP without repla
     await vi.waitFor(() => expect(observer.services.agentService.getProvider('large-update')?.models[0].name).toBe(text), {timeout: 5000});
     expect(requests).toContain('updates-read'); expect(Math.max(...frameSizes)).toBeLessThan(64 * 1024);
     expect(errors).not.toHaveBeenCalled();
-    expect(disconnected).toHaveBeenCalledTimes(loseFirstRead ? 1 : 0);
-    if (loseFirstRead) expect(readIds[1]).toBe(readIds[0]);
+    expect(disconnected).toHaveBeenCalledTimes(mode === 'lost' ? 1 : 0);
+    if (mode === 'lost') expect(readIds[1]).toBe(readIds[0]);
+    if (mode === 'expired') expect(requests).toContain('updates-sync');
     expect(auditEvents.filter(event => event.rpcOperations?.includes('IAgentManagementService.saveProvider'))).toHaveLength(1);
-    expect(auditEvents).toContainEqual(expect.objectContaining({event: 'view.update.read', stage: 'read', result: 'success', requestId: expect.any(String)}));
-    const denied = await auth.fetcher(server.origin + '/api/application', {method: 'POST', headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({kind: 'updates-read', clientId: 'large-update-writer', version: RPC_VERSION, id: readIds[0]})});
+    if (mode !== 'expired') expect(auditEvents).toContainEqual(expect.objectContaining({event: 'view.update.read', stage: 'read', result: 'success', requestId: expect.any(String)}));
+    const query = new URLSearchParams({clientId: 'large-update-writer', version: String(RPC_VERSION), update: readIds[0]});
+    const denied = await auth.fetcher(server.origin + '/api/application?' + query);
     expect(denied.status).toBe(400); expect(denied.headers.get('X-NestOS-View-Expired')).toBe('1');
 });
 

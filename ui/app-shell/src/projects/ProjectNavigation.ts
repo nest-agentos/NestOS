@@ -18,6 +18,9 @@ import { ProjectQuickSwitcher } from './project-switcher';
 import { ProjectScopeFilter } from './project-scope-filter';
 
 interface Actions {
+    fixedProject?(): ProjectFolder | undefined;
+    canCreateSession?(): boolean;
+    extraMenu?: Array<{label: string; open(): Promise<void>}>;
     recentSessions?(): Promise<void>;
     scopeChanged?(projectId?: string): void;
     refresh?(): Promise<void>;
@@ -52,6 +55,7 @@ export class ProjectNavigation {
     private readonly create = document.createElement('button');
     private readonly rooms = document.createElement('button');
     private readonly selector: ScopeSelector;
+    private readonly fixedTitle = document.createElement('span');
     private readonly switcher: ProjectQuickSwitcher;
     private readonly scopeFilter: ProjectScopeFilter;
     private readonly retry = document.createElement('button');
@@ -151,6 +155,11 @@ export class ProjectNavigation {
         this.button(refresh, t('project.refresh'), () => this.refreshFromMenu(refresh));
         decorateButton(refresh, FILE_BROWSER_ICONS.refresh, t('project.refresh'));
         this.menuContent.append(this.settings, refresh, this.retry);
+        for (const entry of this.actions.extraMenu ?? []) {
+            const button = document.createElement('button');
+            this.button(button, entry.label, () => {this.menu.open = false; return entry.open();});
+            this.menuContent.append(button);
+        }
         if (this.actions.recentSessions) {
             const recent = document.createElement('button');
             recent.dataset.projectAction = 'recent-sessions';
@@ -162,7 +171,8 @@ export class ProjectNavigation {
         this.remoteState.className = 'project-remote-status'; this.remoteState.hidden = true;
         this.context.className = 'workbench-project-context';
         this.switcher.trigger.oncontextmenu = event => { if (this.project) { event.preventDefault(); this.showMenu(event); } };
-        this.context.append(this.selector.element, this.switcher.trigger);
+        this.fixedTitle.hidden = true;
+        this.context.append(this.selector.element, this.switcher.trigger, this.fixedTitle);
         this.header.append(this.up, this.toolbarContainer);
     }
     private async refreshFromMenu(button: HTMLButtonElement): Promise<void> {
@@ -239,7 +249,9 @@ export class ProjectNavigation {
     }
     /** Select known project roots immediately; expansion runs after the content is ready. */
     selectScope(path: string): void {
-        const project = this.projectChoices.find(item => folderBrowserPath(item.path) === path);
+        const fixed = this.actions.fixedProject?.();
+        if (fixed) path = folderBrowserPath(fixed.path);
+        const project = fixed ?? this.projectChoices.find(item => folderBrowserPath(item.path) === path);
         if (path !== '/' && !project) return;
         this.cancelPending(); this.path = path; this.draftActive = false;
         this.project = project; this.updateHeader(this.projectChoices, this.pendingDeletions);
@@ -275,7 +287,8 @@ export class ProjectNavigation {
         if (revision === this.revision) await this.apply(snapshot, revision);
     }
     private async apply(snapshot: ProjectNavigationView, revision: number): Promise<void> {
-        const { project, projects, path } = snapshot;
+        const fixed = this.actions.fixedProject?.(), project = fixed ?? snapshot.project;
+        const projects = fixed ? [fixed] : snapshot.projects, {path} = snapshot;
         if (revision !== this.revision) return;
         this.project = project; this.path = path;
         this.defaultProjectId = snapshot.defaultProjectId;
@@ -285,7 +298,7 @@ export class ProjectNavigation {
         this.ui()?.setTitle(project?.displayName ?? project?.name ?? t('workbench.allProjects')); this.ui()?.refreshList();
         if (project) {
             await this.ui()?.expandPath(folderBrowserPath(project.path));
-            for (const group of snapshot.loadPaths) {
+            for (const group of fixed ? [folderBrowserPath(fixed.path) + '/@recent-conversations'] : snapshot.loadPaths) {
                 if (revision !== this.revision) return;
                 if (this.ui()?.getNode(group)?.children === undefined) await this.ui()?.loadDirectory(group);
             }
@@ -293,7 +306,7 @@ export class ProjectNavigation {
         if (revision === this.revision) this.ui()?.refreshList();
     }
     private updateHeader(projects: ProjectFolder[], pending: number): void {
-        this.up.hidden = !this.project;
+        this.up.hidden = !this.project || !!this.actions.fixedProject?.();
         this.pendingDeletions = pending;
         this.projectChoices = [...projects].sort((a, b) => Number(b.project.id === this.defaultProjectId) - Number(a.project.id === this.defaultProjectId));
         const project = this.project;
@@ -330,15 +343,19 @@ export class ProjectNavigation {
         this.resourceActions.hidden = !project;
         this.rooms.hidden = !this.actions.rooms || !this.actions.navigate;
         const reason = project ? sessionCreationReason(this.projects, project.project.id) : undefined;
-        this.create.disabled = !!reason;
+        this.create.disabled = !!reason || this.actions.canCreateSession?.() === false;
         this.create.title = reason ?? t('project.createSession');
         this.create.setAttribute('aria-current', this.draftActive ? 'page' : 'false');
     }
     private updateSelector(): void {
         const current = this.project ? folderBrowserPath(this.project.path) : '/';
-        this.selector.update([{ id: '/', label: t('workbench.allProjects') },
+        const fixed = this.actions.fixedProject?.();
+        this.fixedTitle.hidden = !fixed;
+        this.fixedTitle.textContent = fixed?.displayName ?? fixed?.name ?? '';
+        this.selector.element.hidden = this.switcher.trigger.hidden = !!fixed;
+        this.selector.update([...(fixed ? [] : [{ id: '/', label: t('workbench.allProjects') }]),
             ...this.projectChoices.map(item => ({ id: folderBrowserPath(item.path), label: this.projectLabel(item) })),
-            ...(!this.project ? [{ id: '@new-project', label: t('project.create') + '…' }] : [])], current);
+            ...(!this.project && !fixed ? [{ id: '@new-project', label: t('project.create') + '…' }] : [])], current);
         this.switcher.update(this.projectChoices, current, this.defaultProjectId);
         this.scopeFilter.setVisible(!!this.project, !!this.actions.showDream, !!this.actions.rooms);
     }
@@ -379,7 +396,8 @@ export class ProjectNavigation {
     }
     async refresh(initial?: ProjectNavigationView): Promise<void> {
         const revision = ++this.revision;
-        let snapshot = initial ?? await this.projects.navigation({ path: this.path, projectId: this.project?.project.id ?? null });
+        const fixed = this.actions.fixedProject?.();
+        let snapshot = initial ?? await this.projects.navigation({ path: this.path, projectId: fixed?.project.id ?? this.project?.project.id ?? null });
         if (revision !== this.revision) return;
         const renamed = snapshot.projects.find(folder => folder.project.id === this.project?.project.id);
         if (this.project && renamed?.project && renamed.path !== this.project.path) {

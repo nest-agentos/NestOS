@@ -59,7 +59,7 @@ import { taskAttachment } from './task-attachment';
 import {openView} from './open-view';
 import {managementSessionViews} from './management-session-view';
 import {readSessionExecution} from './session-execution-view';
-import {authorizeManagementManifestRead, authorizeManagementSessionRead, protectManagementRepository} from '../superadmin/session-access';
+import {authorizeManagementManifestRead, authorizeManagementSessionRead, protectManagementLifecycle, protectManagementRepository} from '../superadmin/session-access';
 import type { ApplicationClient, ApplicationBackend, LocalApplicationServices, LocalBackendOptions, RuntimeServiceProject, ToolboxView } from '@nestos/app-contracts/services';
 
 export interface ApplicationViewOptions extends LocalBackendOptions { preload?: boolean; configurationReadonly?: boolean; diagnosticProjects?:readonly RuntimeServiceProject[] }
@@ -144,7 +144,12 @@ export function bindApplicationBackend(services: LocalApplicationServices, optio
         workbenchView: async settings => {
             const owned = new ViewScope();
             try {
-                const view = await prepareWorkbenchView({ ...settings, repository: guardedRepository, files: services.sessionFiles, kernel: kernel.kernel, projects, listProjectRooms,
+                const management = settings?.managementProject ? services.superadmin : undefined;
+                const scopeProject = await management?.workbenchProject?.();
+                if (settings?.managementProject && !scopeProject) throw new FSError('EACCES', 'Management project unavailable');
+                const repository = management ? protectManagementRepository(services.sessionRepository, management, true) : guardedRepository;
+                const view = await prepareWorkbenchView({ ...settings, repository, lifecycle: protectManagementLifecycle(lifecycle(), repository, services.superadmin),
+                    files: services.sessionFiles, kernel: kernel.kernel, projects, listProjectRooms,
                     recordProjectFileChange: services.recordProjectFileChange },
                     !!options.preload, settings?.initialNavigation !== false,
                     settings?.initialSessionId ? () => prepareInitialSession(services, settings.initialSessionId!, settings.initialSessionScope) : undefined);
@@ -154,7 +159,7 @@ export function bindApplicationBackend(services: LocalApplicationServices, optio
                 const chat = settings?.chatControls ? await prepareChat(owned) : undefined;
                 const connections = projects?.remoteMounts ? await owned.own(observeConnections(projects.remoteMounts)) : undefined;
                 await scope.own({dispose: () => owned.close()});
-                return {...view, browser, initialSession, chat, connections};
+                return {...view, browser, initialSession, chat, connections, scopeProject};
             } catch (error) {
                 try {await owned.close();} catch (cleanup) {throw new AggregateError([error, cleanup], 'Workbench preparation cleanup failed');}
                 throw error;

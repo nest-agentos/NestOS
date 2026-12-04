@@ -31,7 +31,10 @@ export async function openView(services: LocalApplicationServices, backend: Appl
     const observation = new ViewObservation(services);
     let workbench: WorkbenchView | undefined;
     try {
-        const options = request.managementSession ? {...request.workbench, initialNavigation: false, initialSessionScope: 'superadmin' as const} : request.workbench;
+        const managementProject = request.managementSession && typeof services.superadmin?.workbenchProject === 'function'
+            && (await services.superadmin.capabilities()).canView;
+        const options = request.managementSession ? {...request.workbench, initialNavigation: false, initialSessionScope: 'superadmin' as const,
+            managementProject} : request.workbench;
         const results = await Promise.allSettled([
             backend.workbenchView(options), backend.readUiDocuments(request.documents),
             request.managementSession ? readStartup(backend, services, {superadmin: {tab: 'sessions', sessionId, includeSessionList: request.managementSession.sidebar}}) : undefined,

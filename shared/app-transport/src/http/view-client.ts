@@ -15,7 +15,10 @@ import { ViewExpiredError } from './view-expired';
 import {PreparedUpdateReader} from './prepared-update-reader';
 import type {PreparedHttpBootstrap} from './startup';
 
-type NotificationPacket = Partial<CallbackRequest> & Pick<Reply, 'updates' | 'requestId'> & { calls?: Call[]; viewEvents?: ApplicationViewEvent[]; updatesRead?: string };
+type OrderedNotifications = {calls?: Call[]; viewEvents?: ApplicationViewEvent[]};
+type NotificationPacket = Partial<CallbackRequest> & Pick<Reply, 'updates' | 'requestId'> & OrderedNotifications & {
+    updatesRead?: string; fallback?: OrderedNotifications & {targets: string[]};
+};
 const maxNotificationCount = 256;
 const maxEventBytes = 2 * 1024 * 1024;
 const snapshotOrderingGraceMs = 1000;
@@ -27,8 +30,8 @@ export class HttpViewClient {
     readonly peer: RpcPeer;
     private readonly applicationObservation = new ApplicationObservation();
     private readonly abort = new AbortController();
-    private readonly preparedUpdates = new PreparedUpdateReader<NotificationPacket>(this.abort.signal,
-        id => this.post({kind: 'updates-read', id}), (error, retry) => {
+    private readonly preparedUpdates = new PreparedUpdateReader<NotificationPacket | undefined, {id: string; recover: boolean}>(this.abort.signal,
+        update => this.getPreparedUpdate(update), (error, retry) => {
             this.showDisconnected(error, 'updates-read');
             console.warn('[View] Prepared update read retry', {...safeFailure(error), ...retry,
                 operation: 'view.update', stage: 'transport.retry', result: 'retrying', clientId: this.clientId});
@@ -203,6 +206,9 @@ export class HttpViewClient {
                 if (body.kind === 'call' && (error as {code?:string})?.code === 'HTTP_CONNECTION_LOST') Object.assign(error, {outcome:'unknown'});
                 throw error;
             });
+        return this.readReply(response, body.kind);
+    }
+    private async readReply(response: Response, kind: string): Promise<Reply & {replies?: Reply[]}> {
         let reply: Reply & {replies?: Reply[]};
         try {reply = await response.json() as typeof reply;}
         catch (error) {
@@ -212,7 +218,7 @@ export class HttpViewClient {
             const invalid = code === 'HTTP_RESPONSE_INVALID';
             const failure = Object.assign(new Error(`Application response could not be ${invalid?'decoded':'read'} (HTTP ${response.status})`),
                 {code,stage:invalid?'response.decode':'response.body',requestId:response.headers.get('X-Request-ID') ?? undefined,
-                    ...(body.kind === 'call' ? {outcome:'unknown'} : {}),clientRequestId:(error as {clientRequestId?:string})?.clientRequestId});
+                    ...(kind === 'call' ? {outcome:'unknown'} : {}),clientRequestId:(error as {clientRequestId?:string})?.clientRequestId});
             throw failure;
         }
         if (!response.ok) throw Object.assign(new Error(reply.error?.message ?? 'View request failed'), reply.error);
@@ -445,7 +451,7 @@ export class HttpViewClient {
     private async callback(packet: NotificationPacket): Promise<void> {
         await this.ready;
         if (this.abort.signal.aborted) return;
-        if (packet.updatesRead !== undefined) packet = await this.readNotification(packet.updatesRead);
+        if (packet.updatesRead !== undefined) packet = await this.readNotification(packet.updatesRead, packet.fallback);
         if (this.abort.signal.aborted) return;
         await this.applyViewUpdates(packet.updates, {source:'notification', requestId:packet.requestId});
         for (const event of packet.viewEvents ?? []) this.applicationObservation.receive(event);
@@ -502,9 +508,24 @@ export class HttpViewClient {
             }
         }
     }
-    private async readNotification(id: string): Promise<NotificationPacket> {
+    private async getPreparedUpdate({id, recover}: {id: string; recover: boolean}): Promise<NotificationPacket | undefined> {
+        const query = new URLSearchParams({clientId: this.clientId, version: String(RPC_VERSION), update: id});
+        if (recover) query.set('recover', '1');
+        const response = await this.request(`${this.url}?${query}`, {method: 'GET', signal: this.abort.signal, cache: 'no-store'});
+        if (recover && response.status === 404) {await response.body?.cancel(); return undefined;}
+        return this.readReply(response, 'updates-read');
+    }
+    private async readNotification(id: string, fallback?: NotificationPacket['fallback']): Promise<NotificationPacket> {
         if (!/^[a-f0-9-]{36}$/.test(id)) throw new FSError('EIO', 'Invalid prepared view update identity');
-        const packet = await this.preparedUpdates.read(id);
+        const packet = await this.preparedUpdates.read({id, recover: !!fallback});
+        if (!packet && fallback) {
+            const {targets, calls, viewEvents} = fallback;
+            if (!Array.isArray(targets) || !targets.length || targets.length > 64 ||
+                targets.some(target => typeof target !== 'string' || !/^server:[a-f0-9-]{36}:[1-9][0-9]{0,9}$/.test(target)))
+                throw new FSError('EIO', 'Invalid prepared snapshot targets');
+            await this.syncSnapshots(targets, undefined, {source: 'prepared-update'}, 'VIEW_UPDATE_EXPIRED');
+            return {calls, viewEvents};
+        }
         if (!packet || typeof packet !== 'object' || Array.isArray(packet) || packet.updatesRead !== undefined || packet.id !== undefined)
             throw new FSError('EIO', 'Invalid prepared view update');
         return packet;

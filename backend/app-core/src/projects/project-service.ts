@@ -2,6 +2,7 @@ import {chooseSystemPath} from './system-path-opening';
 import {CellsProjectDraftStore} from './drafts/cells-store';
 import {navigationFolders} from './navigation-folders';
 import {LEGACY_LOCAL_PROJECT_NAMES} from '@nestos/app-contracts';
+import {SUPERADMIN_PROJECT_PATH} from '@nestos/app-contracts/superadmin';
 import {ProjectEnvironmentStore} from './project-environment';
 import {PersonalProject} from './personal-project';
 import { projectFileSource, projectWorkspaceAccess, projectNavigation } from '@nestos/app-contracts';
@@ -82,6 +83,7 @@ export class ProjectService {
     private readonly personalProject: PersonalProject;
     private readonly defaultProjects: ProjectDefaults;
     private localCreation: Promise<unknown> = Promise.resolve();
+    canViewManagementProject?: () => boolean;
     private readonly remoteCreationCandidates = new Map<string, ProjectFolder>();
     readonly sessions: ProjectSessions;
     readonly drafts: ProjectDraftService;
@@ -103,6 +105,7 @@ export class ProjectService {
         });
         this.drafts = new ProjectDraftService(id => this.draftStore(id), repository, async () => (await this.list()).filter(item => !this.remoteMounts?.list(item.project.id).some(m => m.at === '/' && m.access !== 'rw')).map(item => item.project.id), async (id, request) => {
             const project = await this.get(id);
+            if (project.path === SUPERADMIN_PROJECT_PATH) throw new FSError('EACCES', 'Use management session creation');
             if (request?.harness) {
                 if (!this.harnessDraftConnection) throw new FSError('ECAPABILITY', 'Project harness preparation is unavailable');
                 return this.harnessDraftConnection(id, request.harness);
@@ -117,13 +120,14 @@ export class ProjectService {
             project => this.fileSource(project).kind === 'local');
         this.personalProject = new PersonalProject(root, () => this.list(), () => this.create(t('project.defaultName'), null, undefined, 'local'), t('project.defaultName'));
         repository.setFolderDeletionGuard?.(async path => {
+            if (path === SUPERADMIN_PROJECT_PATH) throw new FSError('EACCES', t('project.personalProtected'));
             const personal = await this.personal();
             if (personal.path === path || personal.path.startsWith(path.replace(/\/$/, '') + '/'))
                 throw new FSError('EACCES', t('project.personalProtected'));
         });
         repository.setStorageDirectoryResolver?.(async folder => {
             const project = folder === null ? await this.current() : await this.forFolder(folder);
-            if (!project) return undefined;
+            if (!project || project.path === SUPERADMIN_PROJECT_PATH) return undefined;
             const stored = (await this.projectRepository.list()).find(item => item.id === project.project.id)!;
             return this.projectRepository.sessionDirectory(stored);
         });
@@ -186,7 +190,8 @@ export class ProjectService {
     /** When the caller already read the folder catalog, reuse it instead of re-reading. */
     async list(folders?: readonly SessionFolder[]): Promise<ProjectFolder[]> {
         const navigation = folders ?? await this.repository.listFolders();
-        return (await this.projectRepository.list()).map(project => this.projectFolder(project, navigation));
+        return (await this.projectRepository.list()).map(project => this.projectFolder(project, navigation))
+            .filter(project => project.path !== SUPERADMIN_PROJECT_PATH || this.canViewManagementProject?.());
     }
     async storedProjectSummaries(): Promise<Array<{id: string; name: string; remote: boolean}>> {
         return (await this.projectRepository.list()).map(({id,name,kind}) => ({id,name,remote:kind === 'remote'}));
@@ -196,12 +201,16 @@ export class ProjectService {
         const path = `${cached?.parentPath ?? ''}/${project.navigationName ?? project.name}`;
         const connection = this.remoteMounts?.list(project.id).find(mount => mount.at === '/')?.connectionId;
         const server = this.remoteMounts?.connections().find(item => item.id === connection);
-        return { protected: project.id === this.personalProject.id, path, name: project.name,displayName:server ? `${server.name}:${project.name}` : project.name, parentPath: cached?.parentPath ?? null, updatedAt: project.createdAt,
+        const name = path === SUPERADMIN_PROJECT_PATH ? t('superadmin.title') : project.name;
+        return { protected: project.id === this.personalProject.id || path === SUPERADMIN_PROJECT_PATH, path, name,displayName:server ? `${server.name}:${name}` : name, parentPath: cached?.parentPath ?? null, updatedAt: project.createdAt,
             project: { id: project.id, directory: project.directory, source: { kind: project.kind } } };
     }
     navigationFromIndex = false;
     listNavigation(folders: readonly SessionFolder[]): ProjectFolder[] {
-        return projectNavigation(folders, this.remoteMounts).map(project => ({...project, protected: project.project.id === this.personalProject.id}));
+        return projectNavigation(folders, this.remoteMounts).flatMap(project => {
+            if (project.path !== SUPERADMIN_PROJECT_PATH) return [{...project, protected: project.project.id === this.personalProject.id}];
+            return this.canViewManagementProject?.() ? [{...project, name: t('superadmin.title'), displayName: t('superadmin.title'), protected: true}] : [];
+        });
     }
     async navigationFolders(folders?: readonly SessionFolder[]): Promise<SessionFolder[]> {
         const cached = folders ?? await this.repository.listFolders();
@@ -238,6 +247,7 @@ export class ProjectService {
     }
     subscribeChanges(listener: () => void): () => void { return this.root.onAny?.(() => listener()) ?? (() => {}); }
     async renameProject(from: string, to: string): Promise<void> {
+        if (from === SUPERADMIN_PROJECT_PATH || to === SUPERADMIN_PROJECT_PATH) throw new FSError('EACCES', t('project.personalProtected'));
         const project = await this.forFolder(from);
         if (!project || project.path !== from) throw new FSError('ENOENT', 'Project not found');
         const stored = (await this.projectRepository.list()).find(item => item.id === project.project.id)!;
@@ -253,6 +263,7 @@ export class ProjectService {
         }
     }
     async removeProjectSource(project: ProjectFolder): Promise<void> {
+        if (project.path === SUPERADMIN_PROJECT_PATH) throw new FSError('EACCES', t('project.personalProtected'));
         if (this.remoteMounts?.list(project.project.id).some(mount => mount.managed))
             this.remoteMounts.assertCellsConfiguration?.('cells.project.remove');
         if (project.project.id === (await this.personal()).project.id) throw new FSError('EACCES', t('project.personalProtected'));
@@ -300,6 +311,7 @@ export class ProjectService {
     }
     getDefaultProject(): Promise<ProjectFolder | undefined> { return this.defaultProjects.get(); }
     async setDefaultProject(id: string): Promise<void> {
+        if ((await this.get(id)).path === SUPERADMIN_PROJECT_PATH) throw new FSError('EACCES', t('project.personalProtected'));
         await this.defaultProjects.set(id);
         this.startupId = id;
     }
@@ -307,10 +319,22 @@ export class ProjectService {
         const work = this.localCreation.catch(() => {}).then(() => this.createLocal(name, parent, directory, projectId));
         this.localCreation = work; return work;
     }
+    ensureManagementProject(): Promise<ProjectFolder> {
+        const work = this.localCreation.catch(() => {}).then(async () => {
+            const current = (await this.list()).find(project => project.path === SUPERADMIN_PROJECT_PATH);
+            if (!current) return this.createLocal('nestos-superadmin', null, undefined, undefined, true);
+            await this.repository.createFolder(SUPERADMIN_PROJECT_PATH + '/@sessions');
+            return current;
+        });
+        this.localCreation = work;
+        return work;
+    }
     private async assertName(name: string, parent: string | null): Promise<string> {
         if (!name.trim() || /[/\\\0]/.test(name) || ['.', '..', '@sessions'].includes(name.trim())) throw new FSError('EINVAL', t('project.error.name'));
         if (await this.forFolder(parent)) throw new FSError('EINVAL', t('project.error.nested'));
         const path = normalizeVirtualPath(`${parent ?? ''}/${name.trim()}`);
+        if (path === SUPERADMIN_PROJECT_PATH || path.startsWith(SUPERADMIN_PROJECT_PATH + '/'))
+            throw new FSError('EACCES', t('project.personalProtected'));
         await this.prepareCreationPath(path);
         return path;
     }
@@ -328,8 +352,8 @@ export class ProjectService {
         console.warn('[Project index] Reconciled stale name', { path, projectId: cached.project?.id,
             directory: cached.project?.directory, relocatedIndex: target, reason: live ? 'identity-renamed' : 'identity-not-discovered' });
     }
-    private async createLocal(name: string, parent: string | null, directory?: string, requestedId?: string): Promise<ProjectFolder> {
-        const path = await this.assertName(name, parent);
+    private async createLocal(name: string, parent: string | null, directory?: string, requestedId?: string, management = false): Promise<ProjectFolder> {
+        const path = management ? SUPERADMIN_PROJECT_PATH : await this.assertName(name, parent);
         const id = await this.projectRepository.allocateId(name, requestedId);
         const target = directory?.trim() ?? `/home/admin/projects/${id}`;
         if (!target || target.startsWith('project:')) throw new FSError('EINVAL', 'Local projects require a file directory');
@@ -340,6 +364,7 @@ export class ProjectService {
         try {
             const source = await this.directories.openDirectory(target); await source.dispose();
             if (target.startsWith('/home/admin/')) await this.repository.validateProjectSessions?.(`${target}/.nestos/sessions`);
+            if (management) return await this.installManagementProject(id, target, name);
             await this.projectRepository.createLocal(target, { version: 1, id, name: name.trim(), createdAt: Date.now() });
             project = await this.repository.createFolder(path, { id, directory: target, source: { kind: 'local' } }) as ProjectFolder;
             await this.sessionFolder(project);
@@ -351,6 +376,17 @@ export class ProjectService {
             if (failures.length > 1) throw new AggregateError(failures, 'Project creation and cleanup failed');
             throw error;
         }
+    }
+
+    private async installManagementProject(id: string, directory: string, name: string): Promise<ProjectFolder> {
+        const path = SUPERADMIN_PROJECT_PATH;
+        const current = await this.repository.createFolder(path);
+        if (current.project || !this.repository.promoteProjectFolder) throw new FSError('ECONFLICT', 'Management project identity is unavailable');
+        await this.repository.createFolder(path + '/@sessions');
+        await this.projectRepository.createLocal(directory, {version: 1, id, name, navigationName: path.slice(1), createdAt: Date.now()});
+        const project = {id, directory, source: {kind: 'local' as const}};
+        await this.repository.promoteProjectFolder(path, project);
+        return {...current, project, name: t('superadmin.title'), displayName: t('superadmin.title'), protected: true};
     }
 
     createRemote(name: string, parent: string | null, connectionId: string, path: string,

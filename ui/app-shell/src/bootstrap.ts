@@ -76,7 +76,7 @@ import { lazyMdxEditorFactory as baseEditorFactory } from './browser/lazy-mdx';
 import { FILE_REGISTRY, EditorTypeKey } from './config/file-registry';
 import { themeService, ThemeMode } from './ThemeService';
 import {SuperadminNavigation} from './superadmin/navigation';
-import {superadminOverviewRequest} from './superadmin/route';
+import {managementSessionId, managementWorkbenchResource, superadminOverviewRequest} from './superadmin/route';
 import {ConversationNavigation, confirmHandoff, conversationHandoffResource, reportConversationNavigation} from './navigation/conversation-navigation';
 
 function isNativeConversationRoute(resourceId?: string): boolean {
@@ -483,7 +483,7 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
             return module.workbench;
         }
 
-        if (strategyType === 'superadmin') {
+        if (strategyType === 'superadmin' && (!backend.superadmin?.workbenchProject || startupSuperadmin?.value?.capabilities.canView === false)) {
             const { SuperadminWorkspace } = await import('./superadmin/SuperadminWorkspace');
             const workspace = new SuperadminWorkspace({
                 sidebar: sidebarEl,
@@ -572,8 +572,32 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
             return toolbox;
         }
 
-        if (strategyType === 'chat') {
+        if (strategyType === 'chat' || strategyType === 'superadmin') {
             const {createProjectModule} = await import('./projects');
+            const management = strategyType === 'superadmin' && backend.superadmin ? {
+                port: backend.superadmin, ...(startupSuperadmin?.value?.capabilities ?? await backend.superadmin.capabilities()),
+                observe: superadminNav?.observe.bind(superadminNav),
+                openUrl: (url: string) => {
+                    const resource = conversationHandoffResource(url);
+                    if (resource) void conversationNavigation.handoff(resource, navigationSignal).catch(reportConversationNavigation);
+                },
+                startDecision: services.kanban?.startRecordConversation ? async (boardId: string) => {
+                    if (!await confirmHandoff('conversationNavigation.decision', 'conversationNavigation.startDecision')) return;
+                    navigationSignal.throwIfAborted();
+                    await handleNavigationRequest({target: 'kanban', resourceId: `/board/${encodeURIComponent(boardId)}/@decision`}, true);
+                    const kanban = managerCache.get(routeMap.kanban);
+                    if (!(kanban instanceof KanbanWindowWorkbench)) throw new Error(translate('kanban.errors.DECISION_SESSION_UNAVAILABLE'));
+                    await kanban.openDecisionCreation(boardId, false);
+                } : undefined,
+                startup: opened?.workbench.scopeProject && startupManagement?.data.sessionId === managementSessionId(initialResource)
+                    ? {...opened.workbench, initialData: opened.initial} : undefined,
+            } : undefined;
+            if (management) {
+                superadminNav?.setCanView(management.canView);
+                if (!management.startup) await startupManagement?.prepared.dispose();
+                startupManagement = undefined; startupSuperadmin = undefined;
+                if (initialResource) initialResource = managementWorkbenchResource(initialResource);
+            }
             const contentFirst = !!initialResource && !window.matchMedia?.(MOBILE_NAVIGATION_QUERY)?.matches;
             let sidebarReady = false;
             const revealSidebar = () => {
@@ -591,7 +615,7 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
             const preparedLocal = !!target && target.kind === 'session' && opened?.initial?.sessionId === target.sessionId;
             const trace = target?.kind==='remote'&&target.nativeSessionId&&openingTrace
                 ? {...openingTrace,operationId:randomUUID(),parentOperationId:openingTrace.operationId}:undefined;
-            const opening = initialOpening && (initialOpening.resourceId ?? initialOpening.native?.resourceId ?? initialOpening.failure?.resourceId) === (resourcePath ?? initialResource) ? initialOpening
+            const opening = management ? undefined : initialOpening && (initialOpening.resourceId ?? initialOpening.native?.resourceId ?? initialOpening.failure?.resourceId) === (resourcePath ?? initialResource) ? initialOpening
                 : target && !preparedLocal && backend.openWorkbench
                 ? await backend.openWorkbench({resourceId: resourcePath!, documents: [`${SESSION_BROWSER_SCOPE}.ui`], displayedFilesPolicy: 'gitignore',
                     ...(target.kind === 'remote' && target.nativeSessionId && {initialPage: {sidebar: contentFirst, composer: false, sidebarDocument: `${SESSION_BROWSER_SCOPE}.ui`, ...(!contentFirst && {historyWindow: 'compact' as const})}}), ...(trace ? {trace} : {})})
@@ -599,10 +623,11 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
                 ? await backend.openConversationWorkbench({resourceId: initialResource!, documents: [`${SESSION_BROWSER_SCOPE}.ui`], displayedFilesPolicy: 'gitignore',
                     initialPage: {sidebar: contentFirst, composer: false, sidebarDocument: `${SESSION_BROWSER_SCOPE}.ui`, ...(!contentFirst && {historyWindow: 'compact' as const})}, ...(trace ? {trace} : {})}) : undefined;
             if (opening) uiDocs.seed(opening.documents);
+            const scope = management ? elementId : SESSION_BROWSER_SCOPE;
             const [uiPersistence, workbenchState] = await traceBoot('workspace.chatState (parallel)', () => Promise.all([
-                uiState.port(SESSION_BROWSER_SCOPE), windowState.port(SESSION_BROWSER_SCOPE),
+                uiState.port(scope), windowState.port(scope),
             ]));
-            const module = createProjectModule({ services, backend, opening, createFactory: createChatFactory, initialResource, deferNavigation: !!initialResource, projectSyncSetup: options.projectSyncSetup, projectSyncDirectory: options.projectSyncDirectory, sidebar: sidebarEl, container: editorEl,
+            const module = createProjectModule({ services, backend, opening, management, createFactory: controls => createChatFactory(controls, !!management), initialResource, deferNavigation: !!initialResource, projectSyncSetup: options.projectSyncSetup, projectSyncDirectory: options.projectSyncDirectory, sidebar: sidebarEl, container: editorEl,
                 onUnavailableResource:services.kanban?unavailableConversationCleanup(services.kanban):undefined,
                 createLoopFromSession:services.kanban?.startRecordConversation?async source=>{
                     await handleNavigationRequest({target:'kanban',resourceId:LOOP_BOARD_PATH},true);
@@ -624,7 +649,10 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
                 onSidebarReady: revealSidebar,
                 uiPersistence, workbenchState, windows: windowBinding,
                 onBeforeNavigate: () => {if (visibleWorkspaceId === elementId) rememberCurrentPage();},
-                onSelect: (id, mode = 'push') => selectionHistory(elementId, id, mode),
+                onSelect: (id, mode = 'push') => {
+                    if (management) conversationNavigation.rememberAdminSession(managementSessionId(id) ?? null);
+                    selectionHistory(elementId, id, mode);
+                },
                 hostContext: { chatFromFile, toggleSidebar: collapsed => sidebarEl.classList.toggle('is-collapsed', collapsed ?? !sidebarEl.classList.contains('is-collapsed')), navigate: handleNavigationRequest } });
             own(module.dispose);
             await module.workbench.start(); managerCache.set(elementId, module.workbench);

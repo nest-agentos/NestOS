@@ -53,6 +53,14 @@ export class ViewApi {
         if (url.pathname.startsWith('/api/tool-connections/')) return this.authorizationCallback(response, url);
         if (url.pathname.endsWith('/events')) return this.stream(request, response, url, authorize);
         if (url.pathname.endsWith('/files')) return this.file(request, response, url);
+        if (request.method === 'GET' && url.searchParams.has('update')) {
+            const identity = this.identity(request, url.searchParams.get('clientId'));
+            if (url.searchParams.get('version') !== String(RPC_VERSION))
+                this.expire(response, 'VIEW_PROTOCOL_MISMATCH', 'Unsupported view protocol version', identity);
+            const client = await this.requireClient(identity, response);
+            response.setHeader('Cache-Control', 'no-store');
+            return this.readUpdates(client, url.searchParams.get('update') ?? undefined, response, url.searchParams.get('recover') === '1');
+        }
         if (request.method !== 'POST') { response.writeHead(405, { Allow: 'POST' }); response.end(); return; }
         if (request.headers['content-type']?.split(';')[0].trim() !== 'application/json') throw new FSError('EINVAL', 'Expected application/json');
         const body = await readApplicationBody(request, response) as ApplicationRequest;
@@ -93,10 +101,14 @@ export class ViewApi {
         }
         response.writeHead(303, {Location: '/api/tool-connections/result'}); response.end();
     }
-    private async readUpdates(client: Client, id: string | undefined, response: ServerResponse): Promise<void> {
+    private async readUpdates(client: Client, id: string | undefined, response: ServerResponse, recover = false): Promise<void> {
         if (typeof id !== 'string' || !/^[a-f0-9-]{36}$/.test(id)) throw new FSError('EINVAL', 'Invalid prepared update identity');
         try {await compressedJson(response, 200, client.updateReads.read(id, String(response.getHeader('X-Request-ID') ?? '')));}
         catch (error) {
+            if (recover && error instanceof FSError && error.code === 'ENOENT') {
+                json(response, 404, {error: {code: 'VIEW_UPDATE_EXPIRED', message: 'Prepared update requires a snapshot read'}});
+                return;
+            }
             if (error instanceof FSError && error.code === 'ENOENT') this.expire(response, 'VIEW_UPDATE_EXPIRED', 'Prepared view update expired; reconnect the page');
             throw error;
         }
@@ -286,7 +298,7 @@ export class ViewApi {
         }, error => console.warn('[View] Callback failed', error), undefined, domains => view.prepare(client.peer, domains));
         client.updateReads = new ViewUpdateReads(this.audit);
         client.notifications = new ViewNotifications(() => client.events, () => client.initialized ? client.peer.refresh() : Promise.resolve([]),
-            error => console.warn('[View] Notifications failed', error), 16, data => client.updateReads.stage(data));
+            error => console.warn('[View] Notifications failed', error), 16, (data, fallback) => client.updateReads.stage(data, fallback));
         client.peer.onInvalidated(() => { void client.notifications.enqueue(); });
         return client;
     }

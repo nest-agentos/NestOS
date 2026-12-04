@@ -1,6 +1,7 @@
 import type { ConversationManifest, PersistedRound } from '@nestos/llm-session';
+import {SUPERADMIN_PROJECT_PATH} from '@nestos/app-contracts/superadmin';
 
-export const SUPERADMIN_SESSIONS_FOLDER = '/@superadmin/@sessions';
+export const SUPERADMIN_SESSIONS_FOLDER = SUPERADMIN_PROJECT_PATH + '/@sessions';
 export function isSuperadminSessionFolder(folder?: string | null): boolean {
     return folder?.endsWith(SUPERADMIN_SESSIONS_FOLDER) ?? false;
 }

@@ -26,6 +26,7 @@ import { ChatProjection } from './projection';
 const independentLog = createModuleLogger('independent-chat-admission');
 
 export interface SessionChatBindingOptions {
+    readonly initialSnapshot?: SessionSnapshot;
     readonly history?: Pick<ConversationActions, 'edit' | 'retry'>;
     readonly historyPageSize?: number;
     readonly prepareSend?: ConversationActions['prepareSend'];
@@ -101,9 +102,11 @@ class SessionChatBinding {
     private readonly targets?: SessionCallTargets;
     private historyLimit: number;
     private historySize = 0;
+    private initialSnapshot?: SessionSnapshot;
     constructor(private readonly options: SessionChatBindingOptions) {
-        this.sessionId = options.session.id;
-        this.branch = this.currentBranch();
+        this.initialSnapshot = options.initialSnapshot;
+        this.sessionId = this.initialSnapshot?.sessionId ?? options.session.id;
+        this.branch = this.currentBranch(this.initialSnapshot);
         this.operations = this.createLedger(options.operations);
         this.historyLimit = options.historyPageSize ?? Infinity;
         if (options.targetSelection) this.targets = new SessionCallTargets(options.commands, () => {options.onTargetsChanged?.(this.targets!.getSnapshot()); this.publish();}, options.autoSelectFirstTarget !== false, options.filterAgents, options.initialTargets);
@@ -174,14 +177,16 @@ class SessionChatBinding {
     private currentBranch(snapshot = this.options.session.getSnapshot?.()): string | undefined {
         return this.options.branch?.(snapshot) ?? snapshot?.view?.manifest.currentBranch;
     }
-    private current(snapshot?: SessionSnapshot): boolean {
+    private current(snapshot = this.options.session.getSnapshot?.()): boolean {
         return !this.closed && this.options.session.id === this.sessionId
+            && (!snapshot || snapshot.sessionId === this.sessionId)
             && this.currentBranch(snapshot) === this.branch;
     }
     private publish(): void {
         if (this.closed) return;
-        const snapshot = this.options.session.getSnapshot?.();
-        if (!this.current(snapshot)) {
+        const observed = this.options.session.getSnapshot?.(), current = this.current(observed);
+        const snapshot = this.presentationSnapshot(current ? observed : undefined);
+        if (!current && !snapshot) {
             this.presentation?.setActive(false);
             if (!this.closed) this.source.publish({...this.source.getSnapshot(), allowed: [], interactions: [],
                 error: {code: 'STALE_VIEW', message: t('callable.submission.unavailable')}});
@@ -190,7 +195,7 @@ class SessionChatBinding {
         this.observeQueue(snapshot?.instructionQueue);
         const records = this.operations.getSnapshot();
         const {messages, hasEarlier, earlierSubmissions} = this.projectHistory(snapshot?.sessions ?? this.options.session.getSessions(), records);
-        const running = this.execution?.running || this.options.session.isGenerating();
+        const running = this.execution?.running || (current ? this.options.session.isGenerating() : snapshot?.isRunning);
         this.source.publish({ title: snapshot?.view?.manifest.title ?? this.options.title ?? '',
             messages, interactions: this.execution?.interactions ?? [], selectors: this.selectors(), commands: this.options.composerCommands?.getSnapshot(),
             inputContract: this.options.inputContract?.(), loading: false,
@@ -201,13 +206,23 @@ class SessionChatBinding {
             executionRef: this.execution?.executionRef,
             submissionMode: running ? 'queue' : 'send',
             execution: snapshot?.instructionQueue?.items[0]?.observation?.code ? 'unknown' : this.execution?.waiting ? 'waiting-input' : running ? 'running' : 'idle', connection: 'online', hasEarlier,
-            allowed: this.options.readOnly ? [] : ['send', ...(this.execution?.executionRef ? ['cancel' as const] : []),
+            allowed: this.options.readOnly || !current ? [] : ['send', ...(this.execution?.executionRef ? ['cancel' as const] : []),
                 ...(this.execution?.interactions.some(item => item.kind !== 'unsupported') ? ['respond' as const] : []), ...(this.options.composerCommands ? ['command' as const] : []),
                 ...(this.options.history?.edit ? ['edit' as const] : []), ...(this.options.history?.retry ? ['retry' as const] : [])] });
         for (const id of [...messages.map(message => message.submissionId), ...earlierSubmissions.map(record => record.context.operationId)]) {
             if (id && !this.confirmed.has(id) && !this.requestingReceipt.has(id))
                 void this.check(id).then(accepted => {if (accepted) this.publish();}).catch(error => this.options.onError?.(error));
         }
+    }
+    private presentationSnapshot(observed?: SessionSnapshot): SessionSnapshot | undefined {
+        const initial = this.initialSnapshot;
+        if (!initial || !observed) return initial ?? observed;
+        const ids = new Set(observed.sessions.map(group => group.id));
+        const revision = observed.view?.manifest.revision ?? 0;
+        if (initial.sessions.every(group => ids.has(group.id)) || revision > (initial.view?.manifest.revision ?? 0)) {
+            this.initialSnapshot = undefined;
+        }
+        return this.initialSnapshot ?? observed;
     }
     private projectHistory(groups: SessionGroup[], records: readonly OperationRecord[]) {
         const start = this.historyStart(groups), earlier = groups.slice(0, start), visible = groups.slice(start);

@@ -81,7 +81,7 @@ export interface ApplicationBackend {
     warmNavigation(roots: string[]): Promise<void>;
     openWorkbench?(request: import('./conversation-workbench').WorkbenchOpenRequest): Promise<import('./conversation-workbench').ResourceWorkbenchView>;
     openConversationWorkbench?(request: import('./conversation-workbench').ConversationWorkbenchRequest): Promise<import('./conversation-workbench').ConversationWorkbenchView>;
-    workbenchView(options?: { displayedFilesPolicy?: 'gitignore' | 'all'; chatControls?: boolean; initialNavigation?: boolean; initialSessionId?: string; initialSessionScope?: 'superadmin' }): Promise<WorkbenchView>;
+    workbenchView(options?: { displayedFilesPolicy?: 'gitignore' | 'all'; chatControls?: boolean; initialNavigation?: boolean; initialSessionId?: string; initialSessionScope?: 'superadmin'; managementProject?: boolean }): Promise<WorkbenchView>;
     openSessionView(sessionId: string): Promise<SessionOpenView>;
     openManagementSession(request: import('./session').ManagementSessionOpenRequest): Promise<import('./session').OpenedManagementSession>;
     readSessionExecution: import('./session').ReadSessionExecution;

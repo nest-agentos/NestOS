@@ -200,6 +200,7 @@ export interface SessionBrowserDependencies {
 }
 /** One workspace query supplies the services and the first directory projection. */
 export interface WorkbenchView {
+    scopeProject?: import('./projects').ProjectFolder;
     initialData?: SessionEditorInitialData;
     initialSession?: SessionOpenView;
     browser: SessionBrowserPort;

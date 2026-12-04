@@ -1,6 +1,7 @@
 import {FSError, normalizeVirtualPath} from '@nestos/vfs-core';
 import type {ConversationManifest, ISessionRepository} from '@nestos/llm-session/contracts';
 import type {SuperadminPort} from '@nestos/app-contracts/superadmin';
+import type {SessionLifecycleService} from '@nestos/app-contracts/services';
 import {isSuperadminSessionFolder} from './session-context';
 
 export function isManagementFolder(folder?: string | null): boolean {
@@ -19,15 +20,45 @@ const sessionWrites = new Set(['updateManifest', 'saveSessionSettings', 'writeAt
 const folderWrites = new Set(['createFolder', 'deleteFolder', 'renameFolder', 'promoteProjectFolder']);
 const directoryReads = new Set(['list', 'listSummaries', 'listSummariesInFolder', 'listFolders']);
 
-export function protectManagementRepository(repository: ISessionRepository, management?: SuperadminPort): ISessionRepository {
+export function protectManagementLifecycle(lifecycle: SessionLifecycleService, repository: ISessionRepository, management?: SuperadminPort): SessionLifecycleService {
+    if (!management) return lifecycle;
+    return {
+        closeSession: async id => {
+            if (isManagementFolder((await findSession(repository, id))?.folder)) {
+                await management.openSession(id);
+                if (!(await management.capabilities()).canOperate) throw new FSError('EACCES', 'Missing superadmin.operate permission');
+            }
+            await lifecycle.closeSession(id);
+        },
+        deleteSession: async id => {
+            if (isManagementFolder((await findSession(repository, id))?.folder)) await management.deleteSession(id);
+            else await lifecycle.deleteSession(id);
+        },
+        deleteFolder: async (path, recursive) => {
+            assertProjectSessionFolder(path);
+            await lifecycle.deleteFolder(path, recursive);
+        },
+    };
+}
+
+export function protectManagementRepository(repository: ISessionRepository, management?: SuperadminPort, managementProject = false): ISessionRepository {
     if (!management) return repository;
     return new Proxy(repository, {get(target, key) {
         const value = Reflect.get(target, key, target), method = String(key);
         if (typeof value !== 'function') return value;
-        if (directoryReads.has(method)) return async (...args: unknown[]) => (await value.apply(target, args) as Array<{folder?: string; path?: string}>)
-            .filter(row => !isManagementFolder(row.folder ?? (method === 'listFolders' ? row.path : undefined)));
-        if (key === 'listSummaryPage') return (folder: string | null, options: Parameters<ISessionRepository['listSummaryPage']>[1]) =>
-            isManagementFolder(folder) ? Promise.resolve({items: []}) : target.listSummaryPage(folder, options);
+        if (directoryReads.has(method)) return async (...args: unknown[]) => {
+            const rows = await value.apply(target, args) as Array<{id?: string; folder?: string; path?: string}>;
+            if (!managementProject) return rows.filter(row => !isManagementFolder(row.folder ?? row.path));
+            if (method === 'listFolders') return (await management.capabilities()).canView
+                ? rows.filter(row => isManagementFolder(row.path)) : [];
+            return managementRows(management, rows);
+        };
+        if (key === 'listSummaryPage') return async (folder: string | null, options: Parameters<ISessionRepository['listSummaryPage']>[1]) => {
+            if (isManagementFolder(folder) !== managementProject) return {items: []};
+            if (!managementProject) return target.listSummaryPage(folder, options);
+            const page = await target.listSummaryPage(folder, options);
+            return {...page, items: await managementRows(management, page.items)};
+        };
         if (key === 'getManifest') return async (id: string) => {
             const manifest = await target.getManifest(id);
             await authorizeManagementManifestRead(management, manifest);
@@ -43,6 +74,12 @@ export function protectManagementRepository(repository: ISessionRepository, mana
         };
         return value.bind(target);
     }});
+}
+
+async function managementRows<T extends {id?: string; folder?: string | null}>(port: SuperadminPort, rows: T[]): Promise<T[]> {
+    if (!rows.length) return rows;
+    const owned = new Set((await port.listSessions()).filter(item => item.archivedAt === undefined).map(item => item.sessionId));
+    return rows.filter(row => row.id && isManagementFolder(row.folder) && owned.has(row.id));
 }
 
 export async function authorizeManagementSessionRead(repository: ISessionRepository, management: SuperadminPort | undefined, id: string) {

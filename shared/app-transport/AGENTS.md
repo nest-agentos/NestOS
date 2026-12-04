@@ -48,7 +48,7 @@ TaskHandle.withdrawPause 在应用能力表显式注册为 async，保留原 req
 
 FileSystemView 是带独立 dispose 的文件能力，RPC 通过独立类型显式保留其释放方法及 openFile 本地投影；普通 IFileSystem 不自动获得生命周期权限。SessionRepository.openAttachments 的返回值必须可经真实 RPC 释放，释放后仓库和底层 VFS 继续可用。
 
-- v15 的 Session 历史按 Session/分支分别保留有界基线，回到旧会话与自己的最新基线比较；大于 64 KiB 的数组补丁整段同步。超过 64 KiB 的 SSE 通知只带 updatesRead，客户端按序通过认证的 updates-read 读取准备好的响应，禁止重执行绑定或写命令。准备区失效按视图过期恢复，不静默漏过补丁。
+- v15 的 Session 历史按 Session/分支分别保留有界基线，回到旧会话与自己的最新基线比较；大于 64 KiB 的数组补丁整段同步。超过 64 KiB 的 SSE 通知通过认证的 GET 读取准备好的响应。可恢复通知随流保留有序事件与目标身份，临时包被淘汰后用目标身份补读已发布快照。其他通知仍沿用视图过期恢复。恢复禁止重执行绑定或写命令。
 
 - v15 的字符串补丁支持 append/splice，splice 使用经过范围校验的 UTF-16 索引并保留版本前置条件；中间小修改不重传完整正文，数组补丁超过 64 KiB 时整段替换。
 

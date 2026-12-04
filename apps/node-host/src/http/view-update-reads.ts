@@ -11,7 +11,7 @@ export class ViewUpdateReads {
     private readonly entries = new Map<string, Entry>();
     private bytes = 0;
     constructor(private readonly audit?: AuditPort) {}
-    stage(data: string): string {
+    stage(data: string, fallback?: object): string {
         const size = Buffer.byteLength(data); if (size <= inlineBytes) return data;
         const id = randomUUID(), started = Date.now();
         this.prune(started);
@@ -22,7 +22,7 @@ export class ViewUpdateReads {
         while (this.entries.size && (this.entries.size >= maxEntries || this.bytes + size > MAX_BODY_BYTES)) this.remove(this.entries.keys().next().value!);
         this.entries.set(id, {data, bytes: size, expires: started + lifetimeMs}); this.bytes += size;
         this.report(id, 'prepare', started, undefined, undefined, size);
-        return JSON.stringify({updatesRead: id});
+        return JSON.stringify({updatesRead: id, ...(fallback && {fallback})});
     }
     read(id: string, requestId?: string): object {
         const started = Date.now(); this.prune(started);

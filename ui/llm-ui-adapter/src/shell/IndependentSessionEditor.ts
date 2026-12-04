@@ -88,7 +88,7 @@ export class IndependentSessionEditor extends BaseSettingsEditor<LLMEditorOption
         measurement.mark('restoreAndRender'); measurement.finish(); this.emit('ready', undefined);
     }
     private async mount(branch: string, initial?: Pick<import('@nestos/llm-session/contracts').ConversationManifest, 'revision' | 'uiState'>,
-        presentation?: import('@nestos/app-contracts/services').SessionPresentationState): Promise<void> {
+        presentation?: import('@nestos/app-contracts/services').SessionPresentationState & {snapshot?: import('@nestos/llm-session/contracts').SessionSnapshot}): Promise<void> {
         this.checkAlive();
         const previous = this.mountSnapshot();
         const store = await SessionChatStore.open(this.service, this.config.sessionId, branch, new AssetService(this.config.assets), initial);
@@ -143,7 +143,7 @@ export class IndependentSessionEditor extends BaseSettingsEditor<LLMEditorOption
         this.config.signal?.throwIfAborted();
         if (this.closed) throw Object.assign(new Error('Session editor is closed'), {code: 'VIEW_CLOSED'});
     }
-    private createBinding(store: SessionChatStore, signal: AbortSignal, presentation?: import('@nestos/app-contracts/services').SessionPresentationState): Binding {
+    private createBinding(store: SessionChatStore, signal: AbortSignal, presentation?: import('@nestos/app-contracts/services').SessionPresentationState & {snapshot?: import('@nestos/llm-session/contracts').SessionSnapshot}): Binding {
         const owner = this, operations = store.ledger();
         const taskPanel = new SharedChatTaskPanel(error => this.fail(error), this.config.commandBus!, task =>
             this.config.sessionManager.getSessions().some(group => group.execution?.taskId === task.id || group.execution?.taskId === task.rootTaskId));
@@ -155,7 +155,7 @@ export class IndependentSessionEditor extends BaseSettingsEditor<LLMEditorOption
         this.inputCommands = inputCommands; this.taskPanel = taskPanel;
         const history = this.historyActions = this.createHistory(store, () => binding);
         const configurationGeneration = this.configurationGeneration;
-        const binding = createSessionChatBinding({session: this.config.sessionManager, commands: this.config.commandBus!, kernel: this.config.kernel,
+        const binding = createSessionChatBinding({session: this.config.sessionManager, initialSnapshot: presentation?.snapshot, commands: this.config.commandBus!, kernel: this.config.kernel,
             history: history.actions, historyPageSize: 24, title: this.config.title, operations, initialTargets: presentation?.targets,
             readExecution: this.config.readSessionExecution, initialExecution: presentation?.executionTasks,
             initialCalls: presentation?.independentCalls, initialQueue: presentation?.instructionQueue,

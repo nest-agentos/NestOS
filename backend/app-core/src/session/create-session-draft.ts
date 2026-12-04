@@ -2,6 +2,7 @@ import {createModuleLogger} from '@nestos/common';
 import { FSError } from '@nestos/vfs-core';
 import type { ISessionRepository } from '@nestos/llm-session/contracts';
 import type { ProjectService, SessionDraftRequest } from '@nestos/app-contracts/services';
+import {assertProjectSessionFolder} from '../superadmin/session-access';
 
 /** Persist the initial input with the identity before publishing a new conversation. */
 export async function createSessionDraft(projects: ProjectService, repository: ISessionRepository,
@@ -12,6 +13,7 @@ export async function createSessionDraft(projects: ProjectService, repository: I
     if ((source?.projectFolder !== undefined || folder != null) && !owning)
         throw new FSError('ENOENT', 'Source project no longer exists');
     const project = owning ?? await projects.personal();
+    assertProjectSessionFolder(project.path);
     const baseFolder = await projects.sessionFolder(project);
     const folderPath = await ensureSubfolder(repository, baseFolder, request.folderSegments);
     if (request.sessionId) return ensureDraft(repository, request, baseFolder, folderPath);

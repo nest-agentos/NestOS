@@ -1,4 +1,4 @@
-import type { Call, Reply } from '@nestos/app-transport/rpc';
+import type { Call, Reply, WireValue } from '@nestos/app-transport/rpc';
 import type {ApplicationViewEvent} from '@nestos/app-contracts/services';
 
 interface NotificationStream {
@@ -18,8 +18,9 @@ export class ViewNotifications {
     private inFlight = 0;
     private queuedBytes = 0;
     private inFlightBytes = 0;
+    private lastBatchLarge = false;
     constructor(private readonly stream: () => NotificationStream | undefined, private readonly refresh: () => Promise<Reply['updates']>,
-        private readonly report: (error: unknown) => void, private readonly delay = 16, private readonly stage?: (data: string) => string) {}
+        private readonly report: (error: unknown) => void, private readonly delay = 16, private readonly stage?: (data: string, fallback?: object) => string) {}
     enqueue(call?: Call): Promise<Reply> {
         const stream = this.stream();
         if (this.closed || !stream || stream.destroyed) return Promise.resolve({ value: null });
@@ -46,7 +47,7 @@ export class ViewNotifications {
             void this.flush().catch(error => {
                 this.close(); this.stream()?.end('VIEW_NOTIFICATION_REFRESH_FAILED'); this.report(error);
             });
-        }, this.delay);
+        }, this.lastBatchLarge ? Math.max(this.delay, 64) : this.delay);
     }
     private async flush(): Promise<void> {
         const stream = this.stream(); if (this.closed || !stream || stream.destroyed) return;
@@ -57,10 +58,27 @@ export class ViewNotifications {
             const updates = await this.refresh();
             if (this.closed || stream.destroyed) return;
             if (calls.length || viewEvents.length || updates?.length) {
-                const data = JSON.stringify({calls, updates, ...(viewEvents.length ? {viewEvents} : {})});
-                stream.write(`data: ${this.stage?.(data) ?? data}\n\n`);
+                const ordered = {calls, ...(viewEvents.length ? {viewEvents} : {})};
+                const data = JSON.stringify({...ordered, updates});
+                this.lastBatchLarge = Buffer.byteLength(data) > 64 * 1024;
+                const fallback = this.lastBatchLarge ? recoverableUpdate(updates, ordered) : undefined;
+                stream.write(`data: ${this.stage?.(data, fallback) ?? data}\n\n`);
             }
         } finally { this.inFlight = 0; this.inFlightBytes = 0; this.running = false; this.schedule(); }
     }
     close(): void { this.closed = true; this.dirty = false; if (this.timer) clearTimeout(this.timer); this.timer = undefined; this.calls.length = 0; this.viewEvents.length = 0; this.queuedBytes = 0; }
+}
+
+function recoverableUpdate(updates: WireValue[] = [], ordered: {calls: Call[]; viewEvents?: ApplicationViewEvent[]}): object | undefined {
+    const targets = new Set<string>();
+    for (const update of updates) {
+        if (!update || typeof update !== 'object' || Array.isArray(update)) return;
+        const descriptor = update.$patch ?? update.$capability;
+        const id = typeof update.$retired === 'string' ? update.$retired
+            : descriptor && typeof descriptor === 'object' && !Array.isArray(descriptor) ? descriptor.id : undefined;
+        if (typeof id !== 'string') return;
+        targets.add(id);
+    }
+    if (!targets.size || targets.size > 64 || Buffer.byteLength(JSON.stringify(ordered)) > 16 * 1024) return;
+    return {...ordered, targets: [...targets]};
 }

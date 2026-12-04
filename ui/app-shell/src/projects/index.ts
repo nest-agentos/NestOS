@@ -8,6 +8,7 @@ import { createWorkspaceModule, type WorkspaceModule } from '../workspaces/modul
 import { SessionWorkbench, type SessionWorkbenchOptions } from './SessionWorkbench';
 
 interface ProjectModuleOptions extends Pick<SessionWorkbenchOptions, 'opening' | 'onUnavailableResource' | 'openProjectDecisions' | 'projectDream' | 'createLoopFromSession' | 'sidebar' | 'container' | 'factory' | 'createFactory' | 'fileFactory' | 'onSelect' | 'onBeforeNavigate' | 'hostContext' | 'sessionSkills' | 'onSidebarReady' | 'initialResource' | 'deferNavigation' | 'uiPersistence' | 'workbenchState' | 'windows' | 'projectSyncSetup' | 'projectSyncDirectory'> {
+    management?: SessionWorkbenchOptions['management'];
     backend: import('@nestos/app-contracts/services').ApplicationBackend;
     services: Pick<ApplicationServices, 'sessionRepository' | 'sessionFiles' | 'kernel' | 'directoryMounts' | 'sessionManager' | 'flowEngine' | 'projects' | 'commandBus' | 'projectSync' | 'digitalTwin' | 'prepareSession' | 'agentService'>;
     executorUsage?: import('@nestos/ui-common-adapter').EditorOptions['executorUsage'];
