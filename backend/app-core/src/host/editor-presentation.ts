@@ -8,7 +8,7 @@ import type {ViewObservation} from './view-observation';
 const log = createModuleLogger('session-editor-presentation');
 
 export async function prepareEditorPresentation(services: LocalApplicationServices, observation: ViewObservation,
-    chat: WorkbenchChatControls, initial: SessionEditorInitialData, projectId?: string, taskAttachmentKey?: string): Promise<SessionPresentationState> {
+    chat: WorkbenchChatControls, initial: SessionEditorInitialData, projectId?: string | null, taskAttachmentKey?: string): Promise<SessionPresentationState> {
     const sessionId = initial.sessionId, cursor = observation.getViewCursor();
     const operationId = randomUUID(), started = performance.now();
     const [targets, independentCalls, skills, recovery, queue] = await Promise.allSettled([
@@ -31,8 +31,9 @@ export async function prepareEditorPresentation(services: LocalApplicationServic
     };
 }
 
-async function readEditorTargets(services: LocalApplicationServices, projectId?: string): Promise<RootTargetCatalog> {
+async function readEditorTargets(services: LocalApplicationServices, projectId?: string | null): Promise<RootTargetCatalog> {
     const catalog = await services.commandBus.execute<RootTargetCatalog>(SessionCommand.ListTargets);
+    if (projectId === null) return catalog;
     const ids = [...new Set(catalog.entries.filter(entry => entry.target.kind === 'agent').map(entry => entry.target.id))];
     if (!ids.length) return catalog;
     const scopes = await agentProjectScopes(services.vfs, services.projects).read(ids);

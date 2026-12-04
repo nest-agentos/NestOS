@@ -1,7 +1,11 @@
 import type { Call, Reply } from '@nestos/app-transport/rpc';
 import type {ApplicationViewEvent} from '@nestos/app-contracts/services';
 
-interface NotificationStream { destroyed: boolean; writableLength: number; write(frame: string): unknown; end(): unknown; }
+interface NotificationStream {
+    destroyed: boolean;
+    write(frame: string): unknown;
+    end(code?: 'VIEW_NOTIFICATION_QUEUE_LIMIT' | 'VIEW_NOTIFICATION_REFRESH_FAILED'): unknown;
+}
 
 /** Preserve event order while computing and transmitting one view update per short batch. */
 export class ViewNotifications {
@@ -20,8 +24,8 @@ export class ViewNotifications {
         const stream = this.stream();
         if (this.closed || !stream || stream.destroyed) return Promise.resolve({ value: null });
         const bytes = call ? Buffer.byteLength(JSON.stringify(call)) : 0;
-        if ((call && this.calls.length + this.viewEvents.length + this.inFlight >= 256) || this.queuedBytes + this.inFlightBytes + bytes > 1024 * 1024 || stream.writableLength > 1024 * 1024) {
-            stream.end(); this.close(); return Promise.resolve({ value: null });
+        if ((call && this.calls.length + this.viewEvents.length + this.inFlight >= 256) || this.queuedBytes + this.inFlightBytes + bytes > 1024 * 1024) {
+            stream.end('VIEW_NOTIFICATION_QUEUE_LIMIT'); this.close(); return Promise.resolve({ value: null });
         }
         if (call) { this.calls.push(call); this.queuedBytes += bytes; }
         this.dirty = true; this.schedule();
@@ -31,7 +35,7 @@ export class ViewNotifications {
         if (this.closed) return;
         this.viewEvents.push(event); this.queuedBytes += Buffer.byteLength(JSON.stringify(event));
         if (this.calls.length + this.viewEvents.length + this.inFlight > 256 || this.queuedBytes + this.inFlightBytes > 1024 * 1024) {
-            this.stream()?.end(); this.close(); return;
+            this.stream()?.end('VIEW_NOTIFICATION_QUEUE_LIMIT'); this.close(); return;
         }
         void this.enqueue();
     }
@@ -40,7 +44,7 @@ export class ViewNotifications {
         this.timer = setTimeout(() => {
             this.timer = undefined;
             void this.flush().catch(error => {
-                this.close(); this.stream()?.end(); this.report(error);
+                this.close(); this.stream()?.end('VIEW_NOTIFICATION_REFRESH_FAILED'); this.report(error);
             });
         }, this.delay);
     }
@@ -52,8 +56,7 @@ export class ViewNotifications {
         try {
             const updates = await this.refresh();
             if (this.closed || stream.destroyed) return;
-            if (stream.writableLength > 1024 * 1024) { stream.end(); this.close(); }
-            else if (calls.length || viewEvents.length || updates?.length) {
+            if (calls.length || viewEvents.length || updates?.length) {
                 const data = JSON.stringify({calls, updates, ...(viewEvents.length ? {viewEvents} : {})});
                 stream.write(`data: ${this.stage?.(data) ?? data}\n\n`);
             }

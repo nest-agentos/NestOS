@@ -943,3 +943,23 @@ it('loads a scoped superadmin startup snapshot and catches changes made before o
         } finally {stop();}
     } finally {await port.deleteSession(session.sessionId);}
 }, 20000);
+
+it('prepares and activates only the authorized management session in a compact bootstrap', async () => {
+    const port = (await view(admin.fetcher, 'management-bootstrap-seed')).backend.superadmin!;
+    const session = await port.createSessionDraft({title: 'Management startup fixture'});
+    const boot = async (fetcher: typeof fetch, id: string) => {
+        const client = new HttpViewClient(id, origin() + '/api/application', fetcher);
+        try {
+            const root = await client.start({deferEvents: true, initialView: {documents: [],
+                managementSession: {sidebar: false}, workbench: {initialSessionId: session.sessionId}}});
+            return {overview: root.initialView?.management, initialId: root.initialView?.initial?.sessionId};
+        } finally { await client.close(); }
+    };
+    try {
+        const allowed = await boot(admin.fetcher, 'management-bootstrap-allowed');
+        expect(allowed.initialId).toBe(session.sessionId);
+        expect(allowed.overview?.value).toMatchObject({sessionListDeferred: true, sessions: [{sessionId: session.sessionId}]});
+        const denied = await boot(alice.fetcher, 'management-bootstrap-denied');
+        expect(denied).toEqual({overview: {code: 'EACCES'}, initialId: undefined});
+    } finally { await port.deleteSession(session.sessionId); }
+});

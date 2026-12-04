@@ -246,3 +246,20 @@ it('captures the global event baseline before preparing any cold file snapshot',
     expect(eventBaseline.mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(f.backend.workbenchView).mock.invocationCallOrder[0]);
     await opening.dispose(); expect(stop).toHaveBeenCalledOnce();
 });
+
+it('returns a warm conversation once and keeps the cold bootstrap result stable', async () => {
+    const f = fixture(), view = await new ConversationWorkbench(f.services).initialize(f.backend, request);
+    const initial = view.native!;
+    const resource = '/folder:P/@harness/codex/next';
+    try {
+        const next = await view.openConversation(resource, undefined, 'compact');
+        expect(next).toMatchObject({resourceId: resource, deferredMetadata: true});
+        expect(f.conversation.read).toHaveBeenLastCalledWith({includeUsage: false, historyWindow: 'compact'});
+        expect(view.native).toBe(initial);
+        expect(view.activeNativeResourceId).toBe(resource);
+        await next.conversation.close();
+        expect(view.activeNativeResourceId).toBe(initial.resourceId);
+        expect(f.conversation.models).not.toHaveBeenCalled();
+        expect(f.conversation.refreshMetrics).not.toHaveBeenCalled();
+    } finally { await view.dispose(); }
+});

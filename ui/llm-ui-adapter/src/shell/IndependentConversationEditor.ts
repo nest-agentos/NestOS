@@ -77,7 +77,6 @@ export class IndependentConversationEditor extends BaseSettingsEditor<Conversati
         this.offSnapshot = this.binding.source.subscribe(() => this.announce()); this.announce();
         if (!this.handoff && this.options.initialInputState?.text) this.view.setText(this.options.initialInputState.text);
         this.options.signal?.throwIfAborted(); this.schedule(); this.emit('ready', undefined);
-        if (this.prepared?.deferredMetadata) this.afterPaint(() => this.binding?.startMetadata());
     }
     private afterPaint(task: () => void): void {
         this.cancelPaint();
@@ -111,6 +110,7 @@ export class IndependentConversationEditor extends BaseSettingsEditor<Conversati
             view.configureInput({selection: {...draft.selection, imageResize: JSON.stringify(resize)}}, draft.revision);});
         const ocr = chatOcrPort(this.ocrControls, (ref, signal) => images.read(ref, {signal}));
         return {promptHistoryPages: 3, savedPrompts: this.savedPrompts, images, ocr,
+            plugins: [{id: 'native-composer-metadata', activate() {}, deactivate() {}, onFocus: () => this.binding?.startMetadata()}],
              messageActions: ({message}) => this.historyBranches?.actions(message.id) ?? [], locale: getLocale(), initialDraft: this.store.draft, onContentSelection: contentSelectionAction(this.options), onOpenSystemPath: this.options.hostContext?.openSystemPath, markdown: messageMarkdown(this.options),
             upload: this.options.readOnly ? undefined : this.store.upload.bind(this.store),
             assets: {read: async id => (await this.store.read({id, name: id}, {signal: this.lifetime.signal})).arrayBuffer()},
@@ -168,7 +168,10 @@ export class IndependentConversationEditor extends BaseSettingsEditor<Conversati
     }
     private mountMenu(root: HTMLElement, cleanups: (() => void)[], menuHost?: HTMLElement): ConversationInformation {
         const menu = menuHost?.parentElement as HTMLDetailsElement ?? document.createElement('details'), body = menuHost ?? document.createElement('div');
-        const information = new ConversationInformation(body, this.service.refreshMetrics?.bind(this.service)); cleanups.push(() => information?.destroy());
+        const information = new ConversationInformation(body, this.service.refreshMetrics ? this.binding?.readMetrics : undefined);
+        const loadCatalogs = () => {if (menu.open) this.binding?.startMetadata();};
+        menu.addEventListener('toggle', loadCatalogs);
+        cleanups.push(() => {menu.removeEventListener('toggle', loadCatalogs); information.destroy();});
         if (!menuHost) {const summary = document.createElement('summary'); menu.className = CHAT_SLOT_CLASSES.menu;
             presentHostControl(summary, t('chat.toolbar.more'), CHAT_ICONS.more); menu.append(summary, body); root.append(menu);}
         cleanups.push(mountExecutionDraftAction(body, this.options, () => this.view, draft => Promise.all(draft.attachments.map(async item => {
@@ -217,7 +220,6 @@ export class IndependentConversationEditor extends BaseSettingsEditor<Conversati
         if (this.closed || this.active) return;
         this.active = true; this.historyBranches?.setActive(true); this.view?.setActive(true);
         this.afterPaint(() => {
-            this.binding?.startMetadata();
             const state = this.service.snapshot?.();
             if (!this.service.subscribe || !state?.observation || state.gap || state.disconnected || state.observation.stale
                 || Date.now() - state.observation.observedAt > 30_000)

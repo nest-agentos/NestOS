@@ -90,17 +90,13 @@ export async function createNativeChatBinding(options: NativeChatBindingOptions)
     };
     const metrics = new NativeMetricsObserver(options.controls, state => {
         if (!closed && native && native.sessionId === state.sessionId) publish({...native, metrics: state.metrics, metricsError: state.metricsError});
-    }, !!options.initial && !deferred);
-    if (deferred) metrics.setActive(false);
+    });
     const loadCapabilities = async (state: NativeSnapshot, force = false) => {
         if (metadataReady && (!deferred || active) && await capabilities.load(state, force) && !closed && native) publish(options.controls.snapshot?.() ?? native);
     };
     const startMetadata = async () => {
         if (closed) return;
-        if (!metadataReady) {
-            metadataReady = true;
-            metrics.setActive(active);
-        }
+        metadataReady = true;
         if (native) await loadCapabilities(native);
     };
     const refresh = async (initial = false, forceCapabilities = true) => {
@@ -160,7 +156,7 @@ export async function createNativeChatBinding(options: NativeChatBindingOptions)
         }, false);
     };
     const actions: ConversationActions = {
-        refreshComposerIndicators: () => metrics.refresh(),
+        refreshComposerIndicators: async () => {await metrics.refresh();},
         async send(input, context) {
             if (!valid(context.viewId)) return { status: 'rejected', operationId: context.operationId, code: 'STALE_VIEW', message: 'Observation binding expired' };
             if (input.input) return reject(context, 'UNSUPPORTED_INPUT', 'Native message input has no declared structured argument binding');
@@ -280,9 +276,10 @@ export async function createNativeChatBinding(options: NativeChatBindingOptions)
         }),
         resolveSubmissionMode: (values?: Readonly<Record<string, string>>) => native ? capabilities.submissionMode(native, values) : 'send' as const,
         startMetadata: () => {void startMetadata().catch(error => options.onError?.(error));},
+        readMetrics: (request?: {fresh?: boolean}) => metrics.refresh(request?.fresh ?? false),
         setActive: (value: boolean) => {
             active = value;
-            metrics.setActive(value && metadataReady);
+            metrics.setActive(value);
             if (deferred && metadataReady && active && native) void loadCapabilities(native).catch(error => options.onError?.(error));
         },
         resultError: () => native?.resultError,

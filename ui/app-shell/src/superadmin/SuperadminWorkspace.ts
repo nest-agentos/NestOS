@@ -1,5 +1,5 @@
 import { createModuleLogger, escapeHTML, randomUUID, t } from '@nestos/common';
-import type { ApplicationBackend, StartupReadSection } from '@nestos/app-contracts/services';
+import type { ApplicationBackend, SessionEditorInitialData, SessionOpenView, StartupReadSection } from '@nestos/app-contracts/services';
 import type {
     PendingConfirmationRecord,
     SuperadminCapabilitySummary,
@@ -18,6 +18,7 @@ import {superadminOverviewRequest} from './route';
 import {SuperadminSessionList} from './session-navigation';
 
 const log = createModuleLogger('superadmin-workspace');
+type PreparedManagementSession = {prepared: SessionOpenView; data: SessionEditorInitialData};
 
 export type SuperadminTab = 'sessions' | 'resources' | 'schedules';
 
@@ -45,6 +46,8 @@ export class SuperadminWorkspace implements WorkspaceHandle {
     private overviewRefresh = 0;
     private confirmationRefresh = 0;
     private starting = false;
+    private navigationVisible = false;
+    private startupSession?: PreparedManagementSession;
     private changeBeforeShell = false;
     private missingSessionId?: string;
     private creatingSessionId?: string;
@@ -62,8 +65,10 @@ export class SuperadminWorkspace implements WorkspaceHandle {
 
     constructor(private readonly options: SuperadminWorkspaceOptions) {}
 
-    async start(initialResource?: string, initial?: StartupReadSection<SuperadminOverview>): Promise<void> {
+    async start(initialResource?: string, initial?: StartupReadSection<SuperadminOverview>, session?: PreparedManagementSession): Promise<void> {
+        this.startupSession = session;
         if (!this.options.superadmin) {
+            await this.startupSession?.prepared.dispose(); this.startupSession = undefined;
             this.renderStatus(t('superadmin.unavailable'));
             return;
         }
@@ -71,7 +76,11 @@ export class SuperadminWorkspace implements WorkspaceHandle {
         try {
             this.subscribe(initial?.value?.eventCursor);
             if (await this.readInitialOverview(initialResource, initial)) await this.renderInitial(initialResource);
-        } finally {this.starting = false;}
+        } finally {
+            this.starting = false;
+            const unused = this.startupSession; this.startupSession = undefined;
+            await unused?.prepared.dispose();
+        }
         if (this.changeBeforeShell) await this.reloadOverview();
         await this.sidebarReady;
     }
@@ -216,13 +225,19 @@ export class SuperadminWorkspace implements WorkspaceHandle {
         else if (!event || event.kind === 'permissions' || event.kind === 'refresh' || this.activeTab === 'schedules') void this.reloadOverview();
     }
 
+    async setNavigationVisible(visible: boolean): Promise<void> {
+        if (this.navigationVisible === visible) return;
+        this.navigationVisible = visible;
+        if (visible && this.overviewData?.sessionListDeferred) await this.refreshSessions();
+    }
+
     private async refreshSessions(): Promise<void> {
-        if (!this.options.superadmin || !this.overviewData || this.destroyed) return;
+        if (!this.options.superadmin || !this.overviewData || this.destroyed || this.overviewData.sessionListDeferred && !this.navigationVisible) return;
         const refresh = ++this.sessionRefresh;
         try {
             const sessions = await this.options.superadmin.listSessions();
             if (refresh !== this.sessionRefresh || this.destroyed || !this.overviewData?.capabilities.canView) return;
-            this.overviewData = {...this.overviewData, sessions};
+            this.overviewData = {...this.overviewData, sessions, sessionListDeferred: undefined};
             this.renderSessionList();
         } catch {
             await this.reloadOverview();
@@ -235,7 +250,9 @@ export class SuperadminWorkspace implements WorkspaceHandle {
         const active = this.getActiveResourceId();
         const confirmationRefresh = this.confirmationRefresh;
         try {
-            const data = await this.options.superadmin.overview(superadminOverviewRequest(active ?? undefined));
+            const request = superadminOverviewRequest(active ?? undefined);
+            if (request.sessionId && this.overviewData?.sessionListDeferred && !this.navigationVisible) request.includeSessionList = false;
+            const data = await this.options.superadmin.overview(request);
             if (refresh !== this.overviewRefresh || this.destroyed || active !== this.getActiveResourceId()) return;
             const wasDenied = !this.overviewData?.capabilities.canView;
             this.overviewData = confirmationRefresh === this.confirmationRefresh || !this.overviewData
@@ -571,6 +588,12 @@ export class SuperadminWorkspace implements WorkspaceHandle {
 
     private async openSessionEditor(sessionId: string, mount: HTMLElement): Promise<void> {
         const started = performance.now();
+        const startup = this.startupSession;
+        if (startup?.data.sessionId === sessionId) {
+            this.startupSession = undefined;
+            await this.mountSessionEditor(sessionId, mount, startup.prepared, started, startup.data);
+            return;
+        }
         const prepared = await this.options.backend.openSessionView(sessionId).catch(async error => {
             await this.handleSessionOpenError(error, sessionId, 'open', started);
             return undefined;
@@ -584,9 +607,9 @@ export class SuperadminWorkspace implements WorkspaceHandle {
     }
 
     private async mountSessionEditor(sessionId: string, mount: HTMLElement,
-        prepared: Awaited<ReturnType<ApplicationBackend['openSessionView']>>, started: number): Promise<void> {
+        prepared: SessionOpenView, started: number, startup?: SessionEditorInitialData): Promise<void> {
         if (!this.ownsMount(sessionId, mount)) {await prepared.dispose(); return;}
-        const initialData = await prepared.activate().catch(async error => {
+        const initialData = startup ?? await prepared.activate().catch(async error => {
             await prepared.dispose();
             await this.handleSessionOpenError(error, sessionId, 'activate', started);
             return undefined;

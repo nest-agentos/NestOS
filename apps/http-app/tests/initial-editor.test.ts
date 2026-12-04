@@ -68,3 +68,15 @@ it('keeps the project-qualified session, room and native addresses on their own 
         resourceId: '@workbench-harness/x1/codex/archived-sessions/s1', initialPage: {composer: false},
     });
 });
+
+it.each([false, true])('opens a management conversation in the bootstrap with viewport-specific sidebar reads (mobile=%s)', mobile => {
+    vi.stubGlobal('matchMedia', vi.fn(() => ({matches: mobile})));
+    try {
+        const view = initialView('#/superadmin/management-session');
+        expect(view.initialRead).toBeUndefined();
+        expect(view.editor).toBe('chat');
+        expect(view.request).toMatchObject({
+            managementSession: {sidebar: !mobile}, workbench: {initialSessionId: 'management-session', initialNavigation: false},
+        });
+    } finally { vi.unstubAllGlobals(); }
+});

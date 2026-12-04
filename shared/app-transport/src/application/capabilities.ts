@@ -12,12 +12,12 @@ const fileSystem: CapabilitySchema = {
 };
 
 export const CAPABILITIES: Readonly<Record<string, CapabilitySchema>> = {
-    "ConversationWorkbenchView": {domain: 'opened-view', invalidates: [], observer: 'subscribe', scopedObserver: true, sharedSnapshots: true, markers: ['readNavigation', 'openConversation', 'eventSnapshot', 'subscribe', 'dispose'], fields: ['resourceId', 'documents', 'workbench', 'native', 'draft', 'failure', 'initialNavigation', 'cursor'],
+    "ConversationWorkbenchView": {domain: 'opened-view', invalidates: [], observer: 'subscribe', scopedObserver: true, sharedSnapshots: true, markers: ['readNavigation', 'openConversation', 'eventSnapshot', 'subscribe', 'dispose'], fields: ['resourceId', 'documents', 'workbench', 'native', 'activeNativeResourceId', 'draft', 'failure', 'initialNavigation', 'cursor'],
         methods: {eventSnapshot: 'snapshot', subscribe: 'async-subscribe', readNavigation: 'query', readRefresh: 'query', prepareChat: 'async', openConversation: 'async',
             openSession: 'async', prepareDraftSession: 'async', setVisible: 'async', dispose: 'async'}},
     "OpenedApplicationView": {markers: ['workbench', 'observation', 'cursor', 'dispose'],
         domain: 'opened-view', invalidates: [],
-        fields: ['eventBaseline', 'initialUnreadNotifications', 'sharedEventHints', 'conversationWorkbench', 'documents', 'workbench', 'initial', 'taskAttachmentKey', 'connectionInterests', 'observation', 'cursor'], methods: {dispose: 'async'}},
+        fields: ['eventBaseline', 'initialUnreadNotifications', 'sharedEventHints', 'conversationWorkbench', 'documents', 'workbench', 'initial', 'management', 'taskAttachmentKey', 'connectionInterests', 'observation', 'cursor'], methods: {dispose: 'async'}},
     "ApplicationViewObservation": {markers: ['getViewCursor', 'getSessionBaseline', 'observeView', 'dispose'], fields: [], scopedObserver: true, observer: observeApplication,
         snapshotView: applicationSnapshot, sharedSnapshots: true,
         methods: {getViewCursor: 'snapshot', getSessionBaseline: 'snapshot', observeView: 'async-subscribe', dispose: 'async'}},

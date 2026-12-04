@@ -62,6 +62,7 @@ function validateRequest(request:StartupReadRequest):void {
 function validateSuperadmin(value: StartupReadRequest['superadmin']): void {
     if (value === undefined) return;
     if (!value || typeof value !== 'object' || Array.isArray(value) || !['sessions', 'resources', 'schedules'].includes(value.tab)
+        || value.includeSessionList !== undefined && (typeof value.includeSessionList !== 'boolean' || value.tab !== 'sessions' || !value.sessionId)
         || value.sessionId !== undefined && (value.tab !== 'sessions' || typeof value.sessionId !== 'string' || !value.sessionId || value.sessionId.length > 256))
         throw new FSError('EINVAL', 'Invalid superadmin startup selection');
 }

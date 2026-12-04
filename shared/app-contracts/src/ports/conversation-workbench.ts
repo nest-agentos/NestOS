@@ -54,7 +54,9 @@ export interface ResourceWorkbenchView {
     resourceId: string;
     documents: Record<string, unknown>;
     workbench: WorkbenchView;
+    /** Prepared cold-open result; later openings return their leases directly. */
     native?: PreparedConversation;
+    readonly activeNativeResourceId?: string;
     draft?: ProjectDraftOpening;
     failure?: {resourceId: string; code: string; reason?: string};
     initialNavigation?: WorkbenchNavigationView;
@@ -62,7 +64,7 @@ export interface ResourceWorkbenchView {
     subscribe(listener: (event: ApplicationViewEvent) => void, failed?: (failure: {code: string}) => void): Promise<() => void>;
     cursor: number;
     prepareChat(): Promise<NonNullable<WorkbenchView['chat']>>;
-    openConversation(resourceId: string, trace?: ConversationOpenTrace): Promise<PreparedConversation>;
+    openConversation(resourceId: string, trace?: ConversationOpenTrace, historyWindow?: 'compact'): Promise<PreparedConversation>;
     openSession?(sessionId: string): Promise<SessionOpenView>;
     prepareDraftSession?(draftId: string, request?: Parameters<ProjectDraftComposer['prepare']>[0]):
         Promise<Awaited<ReturnType<ProjectDraftComposer['prepare']>> & {view: SessionOpenView}>;

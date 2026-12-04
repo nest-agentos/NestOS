@@ -399,6 +399,7 @@ export interface SuperadminOverview {
     capabilities: SuperadminCapabilitySummary;
     health: SuperadminHostHealth;
     sessions: SuperadminSessionSummary[];
+    sessionListDeferred?: true;
     resources: SuperadminResourcePage;
     schedules: SuperadminScheduleRecord[];
     recentRuns: SuperadminRunRecord[];
@@ -409,6 +410,7 @@ export interface SuperadminOverviewRequest {
     tab: 'sessions' | 'resources' | 'schedules';
     /** A session is selected only when requested by the current route. */
     sessionId?: string;
+    includeSessionList?: boolean;
 }
 
 export interface SuperadminConfirmationFilter {

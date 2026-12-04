@@ -59,7 +59,8 @@ export class WorkbenchSources {
             for (const [projectId, rows] of Object.entries(view.statuses)) this.deliver({sequence: 0, topic: 'remoteStatus', value: {projectId, rows}});
             this.deliver({sequence: 0, topic: 'repository', value: undefined});
             this.deliver({sequence: 0, topic: 'mounts', value: undefined});
-            if (this.opening.native) this.deliver({sequence: 0, topic: 'conversation', value: {resourceId: this.opening.native.resourceId}});
+            const resourceId = this.opening.activeNativeResourceId ?? this.opening.native?.resourceId;
+            if (resourceId) this.deliver({sequence: 0, topic: 'conversation', value: {resourceId}});
         }).catch(error => {
             const raw = (error as {code?: unknown})?.code;
             const code = typeof raw === 'string' && /^[A-Z][A-Z0-9_]{0,79}$/.test(raw) ? raw : 'WORKBENCH_RECONCILE_FAILED';

@@ -5,11 +5,15 @@ import {ViewObservation} from './view-observation';
 import {ResourceWorkbench} from './conversation-workbench';
 type WorkbenchOpener = (request: import('@nestos/app-contracts/services').WorkbenchOpenRequest) => Promise<ResourceWorkbench>;
 import {taskAttachment} from './task-attachment';
+import {readStartup} from './startup-read';
+import {prepareEditorPresentation} from './editor-presentation';
 
 /** A cold view can activate immediately because it cannot replace an existing editor binding. */
 export async function openView(services: LocalApplicationServices, backend: ApplicationBackend, request: OpenViewRequest, createWorkbench?: WorkbenchOpener): Promise<OpenedApplicationView> {
     if (request.workbench.initialSessionId && services.sessionManager.getSnapshot().sessionId)
         throw new FSError('EBUSY', 'Cold view opening requires an unbound client');
+    const sessionId = request.workbench.initialSessionId;
+    if (request.managementSession && (!sessionId || sessionId.length > 256 || request.resourceId || typeof request.managementSession.sidebar !== 'boolean')) throw new FSError('EINVAL', 'Management startup requires one session');
     const sharedEventHints = services.events ? true : undefined;
     if (request.resourceId) {
         const [events, view] = await Promise.allSettled([
@@ -27,19 +31,25 @@ export async function openView(services: LocalApplicationServices, backend: Appl
     const observation = new ViewObservation(services);
     let workbench: WorkbenchView | undefined;
     try {
-        const results = await Promise.allSettled([backend.workbenchView(request.workbench), backend.readUiDocuments(request.documents)]);
+        const options = request.managementSession ? {...request.workbench, initialNavigation: false, initialSessionScope: 'superadmin' as const} : request.workbench;
+        const results = await Promise.allSettled([
+            backend.workbenchView(options), backend.readUiDocuments(request.documents),
+            request.managementSession ? readStartup(backend, services, {superadmin: {tab: 'sessions', sessionId, includeSessionList: request.managementSession.sidebar}}) : undefined,
+        ] as const);
         if (results[0].status === 'fulfilled') workbench = results[0].value;
         const failure = results.find(result => result.status === 'rejected');
         if (failure?.status === 'rejected') throw failure.reason;
         await observation.addChat(workbench!, workbench?.initialSession?.manifest.id);
-        const initial = workbench?.initialSession ? await prepareInitial(services, workbench, request, observation) : undefined;
+        const management = results[2].status === 'fulfilled' ? results[2].value?.superadmin : undefined;
+        const authorized = !request.managementSession || management?.value?.capabilities.canView === true;
+        const initial = authorized && workbench?.initialSession ? await prepareInitial(services, workbench, request, observation) : undefined;
         const projectId = workbench?.initialSession?.project?.project.id;
         const connectionInterests = projectId && services.projects.remoteMounts?.list(projectId).length ? [projectId] : [];
         await workbench?.connections?.update(connectionInterests, 0);
         const cursor = observation.getViewCursor();
         // This synchronous projection and cursor form the baseline for subsequent Session events.
         if (initial) alignSnapshot(services, initial);
-        return {eventBaseline, sharedEventHints, documents: (results[1] as PromiseFulfilledResult<Record<string, unknown>>).value, workbench: workbench!, initial, observation, cursor,
+        return {eventBaseline, sharedEventHints, management, documents: (results[1] as PromiseFulfilledResult<Record<string, unknown>>).value, workbench: workbench!, initial, observation, cursor,
             taskAttachmentKey: request.taskAttachmentKey,
             connectionInterests,
             dispose: () => closeOpenedView(observation, workbench)};
@@ -83,6 +93,10 @@ async function rollbackBinding(services: LocalApplicationServices, view?: Workbe
 async function prepareInitial(services: LocalApplicationServices, view: WorkbenchView, request: OpenViewRequest, observation: ViewObservation) {
     const initial = await view.initialSession!.activate(request.branch), sessionId = initial.sessionId;
     const before = observation.getViewCursor();
+    if (request.managementSession && view.chat) {
+        const presentation = await prepareEditorPresentation(services, observation, view.chat, initial, null, request.taskAttachmentKey);
+        return {...initial, ...presentation};
+    }
     const [recovery, flowInvocations, skills] = await Promise.allSettled([
         request.taskAttachmentKey ? taskAttachment(services, sessionId, request.taskAttachmentKey) : undefined,
         services.commandBus.execute<NonNullable<SessionPresentationState['flowInvocations']>>(FlowInvocationCommand.List, {sessionId}),

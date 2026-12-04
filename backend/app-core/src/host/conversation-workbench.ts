@@ -1,3 +1,4 @@
+import type {ConversationOpenTrace} from '@nestos/app-contracts';
 import {FSError} from '@nestos/vfs-core';
 import {folderBrowserPath, folderPathFromBrowserPath, resolveBrowserTarget, roomRoute} from '@nestos/app-contracts';
 import {remoteSessionPath, workbenchHarnessTarget} from '@nestos/app-contracts/routing';
@@ -16,6 +17,8 @@ export class ResourceWorkbench implements ConversationWorkbenchView {
     private chatPreparation?: Promise<NonNullable<WorkbenchView['chat']>>;
     documents: Record<string, unknown> = {};
     native?: PreparedConversation;
+    private selectedNative?: PreparedConversation;
+    get activeNativeResourceId(): string | undefined { return this.selectedNative?.resourceId; }
     draft?: ConversationWorkbenchView['draft'];
     failure?: ConversationWorkbenchView['failure'];
     initialNavigation?: WorkbenchNavigationView;
@@ -89,7 +92,8 @@ export class ResourceWorkbench implements ConversationWorkbenchView {
             }
         });
         const [, navigation] = await Promise.allSettled([
-            this.openNativeConversation(resourceId, project ?? null, initialPage?.composer, initialPage?.historyWindow).catch(error => this.failedOpening(resourceId, error)),
+            this.openNativeConversation(resourceId, project ?? null, initialPage?.composer, initialPage?.historyWindow)
+                .then(opened => {this.native = opened;}).catch(error => this.failedOpening(resourceId, error)),
             sidebar,
         ]);
         if (navigation.status === 'rejected') throw navigation.reason;
@@ -169,8 +173,8 @@ export class ResourceWorkbench implements ConversationWorkbenchView {
         };
         return this.resources.own({...session, activate, dispose: async () => {try {stop();} finally {await session.dispose();}}});
     }
-    openConversation(resourceId: string): Promise<PreparedConversation> {
-        return this.openNativeConversation(resourceId);
+    openConversation(resourceId: string, _trace?: ConversationOpenTrace, historyWindow?: 'compact'): Promise<PreparedConversation> {
+        return this.openNativeConversation(resourceId, undefined, false, historyWindow === 'compact' ? historyWindow : undefined);
     }
     private async openNativeConversation(resourceId: string, project?: ProjectFolder | null, prepareInput?: boolean, historyWindow?: 'compact'): Promise<PreparedConversation> {
         if (this.closed) throw new FSError('EIO', 'Workbench closed');
@@ -180,7 +184,7 @@ export class ResourceWorkbench implements ConversationWorkbenchView {
         const owned = await this.ownConversation(prepared);
         if (this.closed) {await owned.conversation.close(); throw new FSError('EIO', 'Workbench closed');}
         if (revision !== this.conversationRevision) return owned;
-        this.native = owned; this.failure = undefined;
+        this.selectedNative = owned; this.failure = undefined;
         try {
             if (project === undefined) await this.updateProjectInterest(prepared.project.project.id);
             return owned;
@@ -194,7 +198,8 @@ export class ResourceWorkbench implements ConversationWorkbenchView {
         const owner = await this.resources.own({dispose: async () => {
             if (owned) {
                 this.nativeViews.delete(owned);
-                if (this.native === owned) this.native = [...this.nativeViews].at(-1);
+                if (this.native === owned) this.native = undefined;
+                if (this.selectedNative === owned) this.selectedNative = [...this.nativeViews].at(-1);
             }
             try {stop();} finally {await source.close();}
         }});
@@ -208,7 +213,7 @@ export class ResourceWorkbench implements ConversationWorkbenchView {
     }
     async readNavigation(request: WorkbenchNavigationRequest): Promise<WorkbenchNavigationView> {
         if (this.closed) throw new FSError('EIO', 'Workbench closed');
-        const paths = this.navigationPaths(request.expandedPaths ?? []), resourceId = request.resourceId ?? this.native?.resourceId ?? this.resourceId;
+        const paths = this.navigationPaths(request.expandedPaths ?? []), resourceId = request.resourceId ?? this.activeNativeResourceId ?? this.resourceId;
         if (resourceId !== undefined && (typeof resourceId !== 'string' || resourceId.length > 4096)) throw new FSError('EINVAL', 'Invalid navigation target');
         const target = resourceId && resolveBrowserTarget(resourceId);
         const path = target && (target.kind === 'folder' || target.kind === 'project-conversations' || target.kind === 'favorites')

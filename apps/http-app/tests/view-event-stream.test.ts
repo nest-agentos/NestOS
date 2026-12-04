@@ -28,12 +28,17 @@ it('rejects cursors outside retained history and bounds replay by both frame cou
     journal.end(); expect(journal.canResume(259)).toBe(false);
 });
 
-it('invalidates an overloaded stream instead of keeping a partial replay', () => {
-    const journal = new ViewEventStream(), stream = response(); journal.attach(stream);
+it('detaches a blocked socket and replays the same view on reconnect', () => {
+    const report = vi.fn(), journal = new ViewEventStream(report), stream = response(), replacement = response();
+    journal.attach(stream);
     Object.defineProperty(stream, 'writableLength', {value: 1024 * 1024 + 1});
-    expect(journal.write('data: {}\n\n')).toBe(false);
-    expect(stream.end).toHaveBeenCalledOnce(); expect(journal.canResume(0)).toBe(false);
-    expect(journal.write('data: {}\n\n')).toBe(false);
+    expect(journal.write('data: {}\n\n')).toBe(true);
+    expect(stream.end).toHaveBeenCalledOnce();
+    expect(journal.canResume(0)).toBe(true);
+    expect(report).toHaveBeenCalledWith(expect.objectContaining({code: 'VIEW_STREAM_BACKPRESSURE', bufferedBytes: 1024 * 1024 + 1}));
+    journal.attach(replacement, 0);
+    expect(replacement.write).toHaveBeenCalledExactlyOnceWith('id: 1\ndata: {}\n\n');
+    journal.end();
 });
 
 it('keeps legacy SSE framing until sequence support is explicitly requested', () => {

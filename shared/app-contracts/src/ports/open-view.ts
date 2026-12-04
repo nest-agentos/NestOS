@@ -7,6 +7,7 @@ export interface OpenViewRequest {
     workbench: NonNullable<Parameters<ApplicationBackend['workbenchView']>[0]>;
     branch?: string;
     taskAttachmentKey?: string;
+    managementSession?: {sidebar: boolean};
     initialPage?: import('./conversation-workbench').WorkbenchOpenRequest['initialPage'];
 }
 export interface ApplicationViewSources {
@@ -47,6 +48,7 @@ export interface OpenedApplicationView {
     documents: Record<string, unknown>;
     workbench: WorkbenchView;
     initial?: SessionEditorInitialData;
+    management?: import('./startup-read').StartupReadSection<import('../superadmin').SuperadminOverview>;
     taskAttachmentKey?: string;
     observation: ApplicationViewObservation;
     cursor: number;

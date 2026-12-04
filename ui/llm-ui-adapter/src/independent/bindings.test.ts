@@ -206,7 +206,7 @@ function fixture() {
         emit(update: Partial<ConversationSnapshot>) { state = { ...state, ...update }; listeners.forEach(listener => listener()); },
     };
 }
-it('uses the prepared history and defers native metadata until the editor has mounted', async () => {
+it('uses prepared history and fetches catalogs and metrics only when requested', async () => {
     const host = fixture(), pending = deferred<{models: []}>();
     host.emit({sessionId: 'native', supportsModels: true, supportsSlashCommands: true, supportsMetrics: true,
         messages: [{id: 'previous', role: 'assistant', text: 'Prepared history'}]});
@@ -220,7 +220,10 @@ it('uses the prepared history and defers native metadata until the editor has mo
     for (const read of [models, commands, metrics]) expect(read).not.toHaveBeenCalled();
     binding.startMetadata();
     binding.startMetadata();
-    for (const read of [models, commands, metrics]) expect(read).toHaveBeenCalledOnce();
+    for (const read of [models, commands]) expect(read).toHaveBeenCalledOnce();
+    expect(metrics).not.toHaveBeenCalled();
+    await binding.actions.refreshComposerIndicators?.();
+    expect(metrics).toHaveBeenCalledOnce();
     expect(binding.source.getSnapshot().messages).toHaveLength(1);
     pending.resolve({models: []});
     binding.dispose();
@@ -592,23 +595,24 @@ it('preserves steering identity when reconciling an unknown native response', as
     binding.dispose();
 });
 
-it('fills composer observations on native lifecycle changes without querying on deltas or changing submission availability', async () => {
+it('fetches composer metrics on request without querying on turn or visibility changes', async () => {
     const host = fixture(); host.emit({sessionId: 's', supportsMetrics: true});
     host.controls.refreshMetrics = vi.fn(async () => {
         host.emit({metrics: {observedAt: 1, contextWindow: {usedTokens: 10000, limitTokens: 200000}, quota: {windows: [{id: 'primary', usedPercent: 25}]}}});
         return host.state();
     });
     const binding = await createNativeChatBinding(host.options);
-    await vi.waitFor(() => expect(binding.source.getSnapshot().composerIndicators?.[1].value).toBe('75%'));
-    expect(host.controls.refreshMetrics).toHaveBeenCalledOnce();
+    expect(host.controls.refreshMetrics).not.toHaveBeenCalled();
     expect(binding.source.getSnapshot().allowed).toContain('send');
-    host.emit({messages: [{id: 'a', role: 'assistant', text: 'delta'}]}); expect(host.controls.refreshMetrics).toHaveBeenCalledOnce();
+    await binding.actions.refreshComposerIndicators?.();
+    expect(binding.source.getSnapshot().composerIndicators?.[1].value).toBe('75%');
+    host.emit({messages: [{id: 'a', role: 'assistant', text: 'delta'}]});
     host.emit({observation: {execution: 'running', activeTurnId: 'turn', observedAt: 1, source: 'events', connection: 'online', stale: false, receiptUnknown: false}});
-    await vi.waitFor(() => expect(host.controls.refreshMetrics).toHaveBeenCalledTimes(2));
     binding.setActive(false);
     host.emit({observation: {...host.state().observation!, activeTurnId: undefined, execution: 'idle', lastResult: 'completed'}});
-    expect(host.controls.refreshMetrics).toHaveBeenCalledTimes(2);
-    binding.setActive(true); await vi.waitFor(() => expect(host.controls.refreshMetrics).toHaveBeenCalledTimes(3)); binding.dispose();
+    binding.setActive(true);
+    expect(host.controls.refreshMetrics).toHaveBeenCalledOnce();
+    binding.dispose();
 });
 
 it('queues an explicit model change for the next turn rather than silently dropping it during steering', async () => {

@@ -6,10 +6,11 @@ import { SessionCommand, type SessionSnapshot } from '@nestos/llm-session/contra
 import type { LocalApplicationServices, SessionEditorInitialData, SessionOpenView } from '@nestos/app-contracts/services';
 
 /** Preparation may fail without replacing the editor's current binding. */
-export async function openSessionView(services: LocalApplicationServices, sessionId: string): Promise<SessionOpenView> {
+export async function openSessionView(services: LocalApplicationServices, sessionId: string, scope?: 'superadmin'): Promise<SessionOpenView> {
     const measure = sessionOpenMetrics(sessionId, randomUUID());
     const manifest = await measure('manifest.read', () => services.sessionRepository.getManifest(sessionId));
     const managed = isSuperadminSessionFolder(manifest.folder), management = managed ? services.superadmin : undefined;
+    if (scope === 'superadmin' && !managed) throw new FSError('ENOENT', 'Management session is unavailable');
     if (managed && !management) throw new FSError('EACCES', 'Superadmin session is unavailable');
     await management?.openSession(sessionId);
     await measure('execution.prepare', async () => services.prepareSession?.(sessionId));

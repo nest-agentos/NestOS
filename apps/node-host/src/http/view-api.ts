@@ -131,7 +131,7 @@ export class ViewApi {
             client.active--; client.lastSeen = Date.now();
             recordRequestPhase(response, 'rpcMs', Date.now() - started);
             this.audit?.write({...diagnosticContext(),event: 'application.complete', requestId: String(response.getHeader('X-Request-ID') ?? ''),
-                rpcKind: 'bootstrap', rpcBatchSize: Number(!!body.initialView),
+                rpcKind: 'bootstrap', viewTag: viewTag(identity), rpcBatchSize: Number(!!body.initialView),
                 rpcOperations: [...(body.initialView?['ApplicationBackend.openView']:[])], durationMs: Date.now() - started});
         }
     }
@@ -223,7 +223,7 @@ export class ViewApi {
         let ready = this.clients.get(identity);
         if (!ready) {
             if (this.clients.size >= 128) throw new FSError('EBUSY', 'View limit reached');
-            ready = this.createClient(); this.clients.set(identity, ready);
+            ready = this.createClient(viewTag(identity)); this.clients.set(identity, ready);
             void ready.catch(() => this.clients.delete(identity));
         }
         return ready;
@@ -245,9 +245,11 @@ export class ViewApi {
             ...(identity ? {viewTag: viewTag(identity)} : {})});
         throw new FSError('ECAPABILITY', message);
     }
-    private async createClient(): Promise<Client> {
+    private async createClient(tag: string): Promise<Client> {
         const view = await createHostedView(await this.runtime, this.configurationReadonly, this.terminalDirectory, this.remoteStore, this.allowHostTerminals, this.userId, this.modules);
-        const client = { view, lastSeen: Date.now(), active: 0, initialized: false, pending: new Map(), events: new ViewEventStream() } as Client;
+        const events = new ViewEventStream(event => this.audit?.write({...diagnosticContext(), event: 'view.stream.interrupted',
+            operation: 'view.stream', stage: 'publish', result: 'failure', operationId: randomUUID(), viewTag: tag, durationMs: 0, ...event}));
+        const client = { view, lastSeen: Date.now(), active: 0, initialized: false, pending: new Map(), events } as Client;
         client.peer = new RpcPeer('server', async call => {
             if (call.notification) return client.notifications.enqueue(call);
             if (client.events.destroyed) throw new FSError('EIO', 'View event stream is disconnected');

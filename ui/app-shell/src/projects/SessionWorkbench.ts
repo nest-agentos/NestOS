@@ -1,3 +1,4 @@
+import {MOBILE_NAVIGATION_QUERY} from '@nestos/ui-common';
 import {ACTION_ICONS, harnessSessionDisplayTitle} from '@nestos/common';
 import {roomPath, roomRoute, sessionMonitorLimit, type RoomRoute} from '@nestos/app-contracts';
 import type {RoomSummary} from '@nestos/app-contracts/services';
@@ -1631,7 +1632,7 @@ export class SessionWorkbench implements WorkspaceController {
             ...(/^[a-zA-Z0-9_-]{1,128}$/.test(sessionId??'')?{sessionId}:{})};
         sidebarLog.info('workbench.conversation.open',{...entry,stage:'start',result:'started',durationMs:0});
         try {
-            const result=this.sources!.conversation(await this.opening!.openConversation(path,trace));
+            const result=this.sources!.conversation(await this.opening!.openConversation(path, trace, globalThis.matchMedia?.(MOBILE_NAVIGATION_QUERY).matches ? 'compact' : undefined));
             sidebarLog.info('workbench.conversation.open',{...entry,stage:'reply',result:signal.aborted?'superseded':'success',durationMs:Math.round(performance.now()-started)});
             return result;
         } catch(error) {

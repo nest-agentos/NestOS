@@ -19,10 +19,16 @@ export function initialViewRequest(documents: string[], resource?: string): Open
         if (harness || target?.kind === 'remote' && target.nativeSessionId) {
             if (harness) initialResource = resource;
             const compact = globalThis.matchMedia?.(MOBILE_NAVIGATION_QUERY).matches;
-            initialPage = {sidebar: !compact, composer: !compact && !(harness?.archived ?? (target?.kind === 'remote' && target.archived)), sidebarDocument: `${SESSION_BROWSER_SCOPE}.ui`,
+            initialPage = {sidebar: !compact, composer: false, sidebarDocument: `${SESSION_BROWSER_SCOPE}.ui`,
                 ...(compact && {historyWindow: 'compact' as const})};
         }
     } catch { /* The normal resource loader owns malformed-route diagnostics. */ }
     return {documents, resourceId: initialResource, branch, taskAttachmentKey: 'ui.privileged.active-task', ...(initialPage && {initialPage}),
         workbench: {chatControls: true, initialNavigation: !resource, initialSessionId, displayedFilesPolicy: 'gitignore' as const}};
+}
+
+export function initialManagementViewRequest(documents: string[], sessionId: string): OpenViewRequest {
+    const sidebar = globalThis.matchMedia?.(MOBILE_NAVIGATION_QUERY).matches !== true;
+    return {documents, taskAttachmentKey: 'ui.privileged.active-task', managementSession: {sidebar},
+        workbench: {chatControls: true, initialNavigation: false, initialSessionId: sessionId, displayedFilesPolicy: 'gitignore'}};
 }

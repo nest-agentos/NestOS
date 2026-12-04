@@ -1,5 +1,4 @@
 import {remoteSessionPath, workbenchHash, workbenchHarnessTarget, workbenchSessionProject} from '@nestos/app-contracts/routing';
-import {ClientWorkbenchState} from './persistence/client-workbench-state';
 import {LOOP_BOARD_PATH} from '@nestos/kanban-ui';
 import {renderEntertainmentNavigation} from '@nestos/entertainment-ui';
 import {openTaskDiscussion} from './kanban/task-discussion';
@@ -173,7 +172,9 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
     const initialSuperadminVisibility = options.initialRead?.superadminNavigation?.value;
     if (initialSuperadminVisibility !== undefined) superadminNav?.setCanView(initialSuperadminVisibility);
     cleanupFns.push(() => superadminNav?.close());
-    let startupSuperadmin = startupWorkspace?.type === 'superadmin' ? options.initialRead?.superadmin : undefined;
+    let startupSuperadmin = startupWorkspace?.type === 'superadmin' ? opened?.management ?? options.initialRead?.superadmin : undefined;
+    let startupManagement = opened?.management && opened.initial && opened.workbench.initialSession
+        ? {prepared: opened.workbench.initialSession, data: opened.initial} : undefined;
     cleanupFns.push(installMobileViewport());
     cleanupFns.push(installMobileShellState());
     const { vfs, llmDriver, sessionRepository, flowEngine, sessionFiles,
@@ -482,9 +483,13 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
             });
             own(() => workspace.destroy());
             const requested = options.initialRead?.request.superadmin, expected = superadminOverviewRequest(initialResource);
-            const initial = requested?.tab === expected.tab && requested.sessionId === expected.sessionId ? startupSuperadmin : undefined;
+            const initial = initialResource === startupRoute.resource && opened?.management
+                || requested?.tab === expected.tab && requested.sessionId === expected.sessionId ? startupSuperadmin : undefined;
+            const prepared = startupManagement;
             startupSuperadmin = undefined;
-            await workspace.start(initialResource, initial);
+            startupManagement = undefined;
+            if (prepared && prepared.data.sessionId !== initialResource) await prepared.prepared.dispose();
+            await workspace.start(initialResource, initial, prepared?.data.sessionId === initialResource ? prepared : undefined);
             managerCache.set(elementId, workspace);
             if (visibleWorkspaceId !== elementId || document.hidden) await workspace.setVisible?.(false);
             else options.onWorkspaceReady?.({ editor: editorEl });
@@ -553,10 +558,10 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
             const opening = initialOpening && (initialOpening.resourceId ?? initialOpening.native?.resourceId ?? initialOpening.failure?.resourceId) === (resourcePath ?? initialResource) ? initialOpening
                 : target && !preparedLocal && backend.openWorkbench
                 ? await backend.openWorkbench({resourceId: resourcePath!, documents: [`${SESSION_BROWSER_SCOPE}.ui`, `${SESSION_BROWSER_SCOPE}.workbench`], displayedFilesPolicy: 'gitignore',
-                    ...(target.kind === 'remote' && target.nativeSessionId && {initialPage: {sidebar: contentFirst, composer: contentFirst && !target.archived, sidebarDocument: `${SESSION_BROWSER_SCOPE}.ui`, ...(!contentFirst && {historyWindow: 'compact' as const})}}), ...(trace ? {trace} : {})})
+                    ...(target.kind === 'remote' && target.nativeSessionId && {initialPage: {sidebar: contentFirst, composer: false, sidebarDocument: `${SESSION_BROWSER_SCOPE}.ui`, ...(!contentFirst && {historyWindow: 'compact' as const})}}), ...(trace ? {trace} : {})})
                 : target && target.kind === 'remote' && target.nativeSessionId && backend.openConversationWorkbench
                 ? await backend.openConversationWorkbench({resourceId: initialResource!, documents: [`${SESSION_BROWSER_SCOPE}.ui`, `${SESSION_BROWSER_SCOPE}.workbench`], displayedFilesPolicy: 'gitignore',
-                    initialPage: {sidebar: contentFirst, composer: contentFirst && !target.archived, sidebarDocument: `${SESSION_BROWSER_SCOPE}.ui`, ...(!contentFirst && {historyWindow: 'compact' as const})}, ...(trace ? {trace} : {})}) : undefined;
+                    initialPage: {sidebar: contentFirst, composer: false, sidebarDocument: `${SESSION_BROWSER_SCOPE}.ui`, ...(!contentFirst && {historyWindow: 'compact' as const})}, ...(trace ? {trace} : {})}) : undefined;
             if (opening) uiDocs.seed(opening.documents);
             const [uiPersistence, workbenchState] = await traceBoot('workspace.chatState (parallel)', () => Promise.all([
                 uiState.port(SESSION_BROWSER_SCOPE), uiState.workbenchPort(SESSION_BROWSER_SCOPE),

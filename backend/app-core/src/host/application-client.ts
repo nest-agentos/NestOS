@@ -143,7 +143,7 @@ export function bindApplicationBackend(services: LocalApplicationServices, optio
                 const view = await prepareWorkbenchView({ ...settings, repository: guardedRepository, files: services.sessionFiles, kernel: kernel.kernel, projects, listProjectRooms,
                     recordProjectFileChange: services.recordProjectFileChange },
                     !!options.preload, settings?.initialNavigation !== false,
-                    settings?.initialSessionId ? () => prepareInitialSession(services, settings.initialSessionId!) : undefined);
+                    settings?.initialSessionId ? () => prepareInitialSession(services, settings.initialSessionId!, settings.initialSessionScope) : undefined);
                 const browser = await owned.own(view.browser);
                 const initialSession = view.initialSession ? await owned.own(view.initialSession) : undefined;
                 const chat = settings?.chatControls ? await prepareChat(owned) : undefined;
@@ -207,10 +207,10 @@ export function bindApplicationBackend(services: LocalApplicationServices, optio
     };
     return backend;
 }
-async function prepareInitialSession(services: LocalApplicationServices, id: string) {
-    try { return await openSessionView(services, id); }
+async function prepareInitialSession(services: LocalApplicationServices, id: string, scope?: 'superadmin') {
+    try { return await openSessionView(services, id, scope); }
     catch (error) {
-        if (isMissingSession(error)) return undefined;
+        if (isMissingSession(error) || scope === 'superadmin' && (error as {code?: string})?.code === 'EACCES') return undefined;
         throw error;
     }
 }
