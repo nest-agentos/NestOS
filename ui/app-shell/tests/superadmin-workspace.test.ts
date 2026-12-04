@@ -371,3 +371,44 @@ it('captures the active superadmin route and restores it during view recovery', 
     workspace.restoreRecovery(undefined);
     expect(open).not.toHaveBeenCalled();
 });
+
+it('opens the selected editor before reading a visible sidebar', async () => {
+    const {sidebar, editor} = createContainers();
+    const selected = {sessionId: 'selected', title: 'Selected', ownerId: 'admin', createdAt: 1, updatedAt: 1};
+    const other = {...selected, sessionId: 'other', title: 'Other'};
+    const marked = vi.fn();
+    let finishEditor!: () => void;
+    const editorReady = new Promise<void>(resolve => {finishEditor = resolve;});
+    let finishList!: (rows: SuperadminSessionSummary[]) => void;
+    const listReady = new Promise<SuperadminSessionSummary[]>(resolve => {finishList = resolve;});
+    const listSessions = vi.fn(() => listReady);
+    const overview = vi.fn(async () => ({capabilities: {canView: true, canOperate: true}, health: {mode: 'dev'},
+        sessions: [selected], sessionListDeferred: true, pendingConfirmations: []}));
+    const superadmin = {overview, listSessions, onChange: () => () => {}} as unknown as SuperadminPort;
+    const backend = {openManagementSession: vi.fn(async () => fakeManagementSession(
+        {id: selected.sessionId, title: selected.title, currentBranch: 'main'}))} as unknown as ApplicationBackend;
+    const createChatEditor = vi.fn(async () => {
+        await editorReady;
+        marked();
+        return {destroy: async () => {}} as never;
+    });
+    workspace = new SuperadminWorkspace({sidebar, editor, superadmin, backend, createChatEditor});
+    const opening = workspace.start(selected.sessionId);
+    try {
+        await vi.waitFor(() => expect(createChatEditor).toHaveBeenCalledOnce());
+        expect(overview).toHaveBeenCalledWith({tab: 'sessions', sessionId: selected.sessionId, includeSessionList: false});
+        await workspace.setNavigationVisible(true);
+        expect(listSessions).not.toHaveBeenCalled();
+        finishEditor();
+        await opening;
+        expect(marked).toHaveBeenCalledBefore(listSessions);
+        expect(listSessions).toHaveBeenCalledOnce();
+        expect(sidebar.textContent).not.toContain(other.title);
+        finishList([selected, other]);
+        await vi.waitFor(() => expect(sidebar.querySelector('[data-item-id="other"]')).not.toBeNull());
+    } finally {
+        finishEditor();
+        finishList([selected]);
+        await opening;
+    }
+});

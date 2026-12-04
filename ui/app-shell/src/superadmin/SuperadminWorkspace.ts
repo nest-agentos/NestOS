@@ -83,6 +83,11 @@ export class SuperadminWorkspace implements WorkspaceHandle {
             const unused = this.startupSession; this.startupSession = undefined;
             await unused?.prepared.dispose();
         }
+        if (this.overviewData?.sessionListDeferred) {
+            if (this.changeBeforeShell) void this.reloadOverview();
+            if (this.navigationVisible) void this.refreshSessions();
+            return;
+        }
         if (this.changeBeforeShell) await this.reloadOverview();
         await this.sidebarReady;
     }
@@ -152,10 +157,12 @@ export class SuperadminWorkspace implements WorkspaceHandle {
             this.activeTab = 'sessions';
             this.activeSessionId = id;
         }
-        this.renderSidebar();
+        const deferSidebar = seeded && this.overviewData.sessionListDeferred;
+        if (!deferSidebar) this.renderSidebar();
         this.renderPendingConfirmations();
         if (changed && !seeded) await this.loadActiveResource();
         else await this.renderMainContent();
+        if (deferSidebar && !this.destroyed && this.getActiveResourceId() === id) this.renderSidebar();
         if (this.getActiveResourceId() === id) this.options.selected?.(id);
     }
 
@@ -234,19 +241,24 @@ export class SuperadminWorkspace implements WorkspaceHandle {
     async setNavigationVisible(visible: boolean): Promise<void> {
         if (this.navigationVisible === visible) return;
         this.navigationVisible = visible;
-        if (visible && this.overviewData?.sessionListDeferred) await this.refreshSessions();
+        if (visible && !this.starting && this.overviewData?.sessionListDeferred) await this.refreshSessions();
     }
 
     private async refreshSessions(): Promise<void> {
         if (!this.options.superadmin || !this.overviewData || this.destroyed || this.overviewData.sessionListDeferred && !this.navigationVisible) return;
-        const refresh = ++this.sessionRefresh;
+        const refresh = ++this.sessionRefresh, deferred = this.overviewData.sessionListDeferred;
+        const operationId = deferred ? randomUUID() : undefined, started = performance.now();
         try {
             const sessions = await this.options.superadmin.listSessions();
+            if (operationId) log.info('Superadmin sidebar loaded', {operation: 'superadmin.sidebar.read', operationId,
+                stage: 'list', result: 'success', durationMs: Math.round(performance.now() - started), count: sessions.length});
             if (refresh !== this.sessionRefresh || this.destroyed || !this.overviewData?.capabilities.canView) return;
             this.overviewData = {...this.overviewData, sessions, sessionListDeferred: undefined};
             this.renderSessionList();
-        } catch {
-            await this.reloadOverview();
+        } catch (error) {
+            if (operationId) log.warn('Superadmin sidebar unavailable', {operation: 'superadmin.sidebar.read', operationId,
+                stage: 'list', result: 'failure', code: errorCode(error) ?? 'SUPERADMIN_SESSION_LIST_FAILED', durationMs: Math.round(performance.now() - started)});
+            if (!this.destroyed && refresh === this.sessionRefresh) await this.reloadOverview();
         }
     }
 
@@ -257,12 +269,18 @@ export class SuperadminWorkspace implements WorkspaceHandle {
         const confirmationRefresh = this.confirmationRefresh;
         try {
             const request = superadminOverviewRequest(active ?? undefined);
-            if (request.sessionId && this.overviewData?.sessionListDeferred && !this.navigationVisible) request.includeSessionList = false;
+            if (this.overviewData?.sessionListDeferred && !this.navigationVisible) request.includeSessionList = false;
+            else delete request.includeSessionList;
             const data = await this.options.superadmin.overview(request);
             if (refresh !== this.overviewRefresh || this.destroyed || active !== this.getActiveResourceId()) return;
-            const wasDenied = !this.overviewData?.capabilities.canView;
-            this.overviewData = confirmationRefresh === this.confirmationRefresh || !this.overviewData
-                ? data : {...data, pendingConfirmations: this.overviewData.pendingConfirmations};
+            const previous = this.overviewData, wasDenied = !previous?.capabilities.canView;
+            const keepSidebar = data.sessionListDeferred && previous?.capabilities.canView && !previous.sessionListDeferred
+                && data.capabilities.authorizationRevision === previous.capabilities.authorizationRevision;
+            this.overviewData = {
+                ...data,
+                ...(keepSidebar && {sessions: previous.sessions, sessionListDeferred: undefined}),
+                pendingConfirmations: confirmationRefresh !== this.confirmationRefresh && previous ? previous.pendingConfirmations : data.pendingConfirmations,
+            };
             this.options.setCanView?.(data.capabilities.canView);
             if (!this.overviewData.capabilities.canView) {
                 await this.disposeEditor();

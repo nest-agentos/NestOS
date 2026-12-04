@@ -191,8 +191,8 @@ export class SuperadminService implements SuperadminPort {
     async overview(request?: SuperadminOverviewRequest): Promise<SuperadminOverview> {
         const eventCursor = {streamId: this.eventStreamId, sequence: this.eventRevision};
         const revision = await this.authorizer.require({ capability: 'view', operation: 'superadmin.overview' });
-        const sessionListDeferred = request?.tab === 'sessions' && !!request.sessionId && request.includeSessionList === false;
-        const sessionsRead = sessionListDeferred ? this.readSelectedSession(request.sessionId!) : this.listSessions();
+        const sessionListDeferred = request?.includeSessionList === false;
+        const sessionsRead = this.overviewSessions(sessionListDeferred, request?.tab === 'sessions' ? request.sessionId : undefined);
         const emptyPage = {items: [], totalCount: 0, countExact: true, scanned: 0, complete: true, authorizationRevision: revision};
         const [health, sessions, resources, schedules, runsPage, confirmations] = await Promise.all([
             this.hostPort.health(),
@@ -214,6 +214,11 @@ export class SuperadminService implements SuperadminPort {
             recentRuns: runsPage.items,
             pendingConfirmations: confirmations,
         };
+    }
+
+    private overviewSessions(deferred: boolean, sessionId?: string) {
+        if (!deferred) return this.listSessions();
+        return sessionId ? this.readSelectedSession(sessionId) : [];
     }
 
     private async readSelectedSession(id: string): Promise<SuperadminSessionSummary[]> {

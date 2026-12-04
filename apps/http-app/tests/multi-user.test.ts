@@ -923,6 +923,8 @@ it('loads a scoped superadmin startup snapshot and catches changes made before o
     }
     const denied = await readPage(alice.fetcher, 'alice');
     expect(denied.superadmin).toEqual({code: 'EACCES'});
+    const resources = await readPage(admin.fetcher, 'admin', 'superadmin', {superadmin: {tab: 'resources', includeSessionList: false}});
+    expect(resources.superadmin?.value).toMatchObject({sessions: [], sessionListDeferred: true});
     const snapshot = (await readPage(admin.fetcher, 'admin')).superadmin?.value;
     expect(snapshot?.capabilities.canOperate).toBe(true);
     expect(snapshot?.resources.items).toEqual([]);

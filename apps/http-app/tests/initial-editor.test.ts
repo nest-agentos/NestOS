@@ -69,14 +69,14 @@ it('keeps the project-qualified session, room and native addresses on their own 
     });
 });
 
-it.each([false, true])('opens a management conversation in the bootstrap with viewport-specific sidebar reads (mobile=%s)', mobile => {
+it.each([false, true])('opens a management conversation before reading the sidebar (mobile=%s)', mobile => {
     vi.stubGlobal('matchMedia', vi.fn(() => ({matches: mobile})));
     try {
         const view = initialView('#/superadmin/management-session');
         expect(view.initialRead).toBeUndefined();
         expect(view.editor).toBe('chat');
         expect(view.request).toMatchObject({
-            managementSession: {sidebar: !mobile}, workbench: {initialSessionId: 'management-session', initialNavigation: false},
+            managementSession: {sidebar: false}, workbench: {initialSessionId: 'management-session', initialNavigation: false},
         });
     } finally { vi.unstubAllGlobals(); }
 });

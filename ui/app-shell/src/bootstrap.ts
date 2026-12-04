@@ -944,7 +944,7 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
                         console.error('[Navigation]', error);
                         workspaceStatus(sidebar, error, () => { void Promise.resolve().then(() => manager.setNavigationVisible!(true)).catch(console.error); });
                     });
-                }, !!resourceId && !navigationFailure && isProjectWorkspace(workspaceId));
+                }, !!resourceId && !navigationFailure && (isProjectWorkspace(workspaceId) || workspaceId === routeMap.superadmin));
                 navigationObservers.set(manager, stop);
                 cleanupFns.push(() => {stop(); navigationObservers.delete(manager);});
             }

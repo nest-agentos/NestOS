@@ -28,7 +28,6 @@ export function initialViewRequest(documents: string[], resource?: string): Open
 }
 
 export function initialManagementViewRequest(documents: string[], sessionId: string): OpenViewRequest {
-    const sidebar = globalThis.matchMedia?.(MOBILE_NAVIGATION_QUERY).matches !== true;
-    return {documents, taskAttachmentKey: 'ui.privileged.active-task', managementSession: {sidebar},
+    return {documents, taskAttachmentKey: 'ui.privileged.active-task', managementSession: {sidebar: false},
         workbench: {chatControls: true, initialNavigation: false, initialSessionId: sessionId, displayedFilesPolicy: 'gitignore'}};
 }

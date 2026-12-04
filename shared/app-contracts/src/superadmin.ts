@@ -410,6 +410,7 @@ export interface SuperadminOverviewRequest {
     tab: 'sessions' | 'resources' | 'schedules';
     /** A session is selected only when requested by the current route. */
     sessionId?: string;
+    /** False defers the sidebar list and retains the selected Session summary when requested. */
     includeSessionList?: boolean;
 }
 
