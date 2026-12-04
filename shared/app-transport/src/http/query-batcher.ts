@@ -9,7 +9,7 @@ export class QueryBatcher {
     private active = 0;
     private count = 0;
     private closed?: Error;
-    constructor(private readonly send: (calls: Call[]) => Promise<Reply[]>, private readonly apply: (updates: Reply['updates']) => void | Promise<void>) {}
+    constructor(private readonly send: (calls: Call[]) => Promise<Reply[]>, private readonly apply: (updates: Reply['updates'], requestId?: string) => void | Promise<void>) {}
     query(call: Call): Promise<Reply> {
         return new Promise((resolve, reject) => {
             if (this.closed) { reject(this.closed); return; }
@@ -40,7 +40,7 @@ export class QueryBatcher {
         try {
             const replies = await this.send(pending.map(item => item.call));
             if (replies.length !== pending.length) throw new Error('Invalid view query batch');
-            for (const reply of replies) await this.apply(reply.updates);
+            for (const reply of replies) await this.apply(reply.updates, reply.requestId);
             pending.forEach((item, index) => item.resolve({ ...replies[index], updates: [] }));
         } catch (error) { pending.forEach(item => item.reject(error)); }
         finally { this.count -= pending.length; this.active--; this.schedule(); }

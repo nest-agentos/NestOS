@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { RpcPeer } from '@nestos/app-transport/application';
 import { HttpViewClient } from '@nestos/app-transport/http';
+import type {Call, Reply} from '@nestos/app-transport/rpc';
 
 const releases: Array<() => Promise<void>> = [];
 afterEach(async () => { await Promise.all(releases.splice(0).map(release => release())); vi.restoreAllMocks(); });
@@ -139,6 +140,44 @@ it('repairs a view update referencing a conversation first published by an undel
     await vi.waitFor(() => expect(remote.native?.conversation.snapshot()).toEqual({messages: ['new conversation']}));
     expect(snapshotRequests).toHaveLength(1);
     expect(updateError).not.toHaveBeenCalled();
+});
+
+it.each(['queries', 'call'])('repairs missing %s reply snapshots with SSE deferred without replaying the original operation', async kind => {
+    let change = () => {};
+    const source = {
+        cursor: 0, resourceId:'synthetic', documents:{theme:'original'},
+        eventSnapshot: () => ({cursor:source.cursor, firstSequence:1, events:[]}),
+        subscribe: async (invalidate: () => void) => {change = invalidate; return () => {};},
+        readNavigation: vi.fn(async () => ({nodes:[]})), openConversation: async () => ({}), dispose: async () => {},
+        setVisible: vi.fn(async () => true),
+    };
+    const server = new RpcPeer('server', async () => ({}));
+    const bootstrap = await server.bootstrap(source);
+    const requests: string[] = [];
+    let patch: Reply['updates'];
+    const fetcher: typeof fetch = async (_input, init) => {
+        expect(init?.method).toBe('POST');
+        const packet = JSON.parse(String(init?.body));
+        requests.push(packet.kind);
+        if (packet.kind === 'bootstrap') return Response.json(bootstrap);
+        if (packet.kind === 'updates-sync') return Response.json({updates:server.publishedUpdates(packet.targets)});
+        if (packet.kind === 'queries') return Response.json({replies:await Promise.all(packet.calls.map((call: Call) => server.handle(call))),updates:patch});
+        if (packet.kind === 'call') return Response.json({...await server.handle(packet.call),updates:patch});
+        return Response.json({});
+    };
+    const client = new HttpViewClient('missing-reply-base', '/api/application', fetcher);
+    releases.push(async () => {await client.close(); await server.close();});
+    const remote = await client.start({deferEvents:true}) as unknown as typeof source;
+    source.cursor = 1; change();
+    const undispatched = await server.refresh();
+    expect(undispatched).toEqual([expect.objectContaining({$patch:expect.anything()})]);
+    source.cursor = 2; change();
+    patch = await server.refresh();
+    expect(patch).toEqual([expect.objectContaining({$patch:expect.anything()})]);
+    await expect(kind === 'queries' ? remote.readNavigation() : remote.setVisible()).resolves.toEqual(kind === 'queries' ? {nodes:[]} : true);
+    expect(remote.cursor).toBe(2);
+    expect(requests).toEqual(['bootstrap',kind,'updates-sync']);
+    expect(kind === 'queries' ? source.readNavigation : source.setVisible).toHaveBeenCalledOnce();
 });
 
 it('drains healthy notifications between frames coalesced into one network read', async () => {

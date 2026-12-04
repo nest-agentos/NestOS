@@ -92,6 +92,9 @@ export class WorkbenchTabs<T> {
     private activation = 0;
     private readonly closing = new Map<string, Promise<void>>();
     private readonly abort = new AbortController();
+    private pressedTabPointer?: number;
+    private tabRenderPending = false;
+    private tabReleaseFrame?: number;
     private readonly mobileViewport = window.matchMedia?.(MOBILE_NAVIGATION_QUERY);
     private readonly compactViews = new Map<ReturnType<typeof compactNavigation>, HTMLElement | undefined>();
     private openedDialog?: HTMLDialogElement;
@@ -129,6 +132,7 @@ export class WorkbenchTabs<T> {
         this.restoreControl.classList.add('workbench-tabs__restore');
         this.pinControl.classList.add('workbench-tabs__title-pin');
         container.append(this.navigation, this.bar, header, this.body);
+        this.bindTabPointer();
         this.observeSidebar();
         for (const tab of restored ?? []) {
             const entry = this.create(tab.id, tab.title, false, readWindowTimes(tab)); entry.pinned = tab.pinned;
@@ -149,6 +153,35 @@ export class WorkbenchTabs<T> {
         this.render();
     }
     get current(): WorkbenchTab<T> | undefined { return this.currentId ? this.entries.get(this.currentId) : undefined; }
+    private bindTabPointer(): void {
+        const view = this.bar.ownerDocument.defaultView!;
+        const options = {signal: this.abort.signal, capture: true};
+        this.bar.addEventListener('pointerdown', event => {
+            if (event.button !== 0 || !(event.target instanceof Element) || !event.target.closest('.workbench-tabs__tab')) return;
+            if (this.pressedTabPointer !== undefined && this.tabReleaseFrame === undefined) return;
+            if (this.tabReleaseFrame !== undefined) view.cancelAnimationFrame(this.tabReleaseFrame);
+            this.tabReleaseFrame = undefined;
+            this.pressedTabPointer = event.pointerId;
+        }, options);
+        const release = (event: PointerEvent) => {
+            if (event.pointerId === this.pressedTabPointer) this.releaseTabPointer(view);
+        };
+        view.addEventListener('pointerup', release, options);
+        view.addEventListener('pointercancel', release, options);
+        view.addEventListener('blur', () => {if (this.pressedTabPointer !== undefined) this.releaseTabPointer(view);}, options);
+        this.abort.signal.addEventListener('abort', () => {
+            if (this.tabReleaseFrame !== undefined) view.cancelAnimationFrame(this.tabReleaseFrame);
+        }, {once: true});
+    }
+    private releaseTabPointer(view: Window): void {
+        if (this.tabReleaseFrame !== undefined) return;
+        // Keep the original click target mounted until click has reached the tab.
+        this.tabReleaseFrame = view.requestAnimationFrame(() => {
+            this.tabReleaseFrame = undefined;
+            this.pressedTabPointer = undefined;
+            if (this.tabRenderPending) this.renderShared();
+        });
+    }
     private observeSidebar(): void {
         const sidebar = this.container.closest('.mm-layout')?.querySelector<HTMLElement>('.mm-sidebar');
         const update = () => {this.container.dataset.sidebarVisible = String(!!sidebar && !sidebar.hidden && !sidebar.classList.contains('is-collapsed'));};
@@ -581,6 +614,8 @@ export class WorkbenchTabs<T> {
         if (!this.disposing) { this.actions.changed?.(); this.windows?.registry.changed(); }
     }
     private renderShared(): void {
+        if (this.pressedTabPointer !== undefined) {this.tabRenderPending = true; return;}
+        this.tabRenderPending = false;
         if (this.windows && !this.windows.isActive()) this.setMaximized(false);
         else this.restoreRememberedMaximization();
         this.syncPins();
@@ -748,6 +783,9 @@ export class WorkbenchTabs<T> {
         header.append(decorateButton(this.button(closeLabel, () => this.run(this.close(tab.id)), 'workbench-tabs__close'),
             FILE_BROWSER_ICONS.close, closeLabel, true));
         if (tab.preview) header.append(decorateButton(this.button(t('workbench.keep'), () => this.keep(tab.id), 'workbench-tabs__keep'), FILE_BROWSER_ICONS.keep, t('workbench.keep'), true));
+        header.addEventListener('click', event => {
+            if (event.target instanceof Element && !event.target.closest('button')) this.run(this.requestActivate(tab.id));
+        });
         header.addEventListener('auxclick', event => { if (event.button === 1) { event.preventDefault(); this.run(this.close(tab.id)); } });
         header.addEventListener('contextmenu', event => this.openTabMenu(event, tab));
         return header;

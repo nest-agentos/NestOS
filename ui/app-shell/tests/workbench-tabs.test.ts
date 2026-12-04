@@ -85,6 +85,35 @@ function tabsFixture(recovery?: Pick<WorkbenchWindowBinding, 'maximization' | 'r
     const tabs = new WorkbenchTabs(container, { activate: async id => { tabs.activate(id); }, dispose, empty, error }, undefined, windows);
     return { tabs, container, dispose, empty, error };
 }
+
+it('keeps the original tab button mounted through a background title update during a click', async () => {
+    const {tabs, container} = tabsFixture();
+    try {
+        await tabs.open('first', 'First', false);
+        await tabs.open('second', 'Second', false);
+        const label = container.querySelector<HTMLButtonElement>('[data-resource="first"] [role="tab"]')!;
+        const pointer = (type: string) => Object.assign(new MouseEvent(type, {bubbles: true}), {pointerId: 1});
+        label.dispatchEvent(pointer('pointerdown'));
+        tabs.title('first', 'Updated');
+        expect(label.isConnected).toBe(true);
+        label.dispatchEvent(pointer('pointerup'));
+        label.click();
+        expect(tabs.current?.id).toBe('first');
+        await vi.waitFor(() => expect(container.querySelector('[data-resource="first"] [role="tab"]')?.getAttribute('aria-selected')).toBe('true'));
+        expect(container.querySelector('[data-resource="first"] [role="tab"]')?.textContent).toContain('Updated');
+    } finally {await tabs.destroy();}
+});
+
+it('activates a tab when its project context is clicked', async () => {
+    const {tabs, container} = tabsFixture();
+    try {
+        await tabs.open('first', 'First', false);
+        tabs.context('first', 'Project');
+        await tabs.open('second', 'Second', false);
+        container.querySelector<HTMLElement>('[data-resource="first"] .workbench-tabs__context')!.click();
+        expect(tabs.current?.id).toBe('first');
+    } finally {await tabs.destroy();}
+});
 it('moves restore and pin into the active title bar and restores from the button, Escape or tab change', async () => {
     const {tabs, container} = tabsFixture();
     try {

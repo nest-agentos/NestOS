@@ -15,10 +15,11 @@ import { ViewExpiredError } from './view-expired';
 import {PreparedUpdateReader} from './prepared-update-reader';
 import type {PreparedHttpBootstrap} from './startup';
 
-type NotificationPacket = Partial<CallbackRequest> & Pick<Reply, 'updates'> & { calls?: Call[]; viewEvents?: ApplicationViewEvent[]; updatesRead?: string };
+type NotificationPacket = Partial<CallbackRequest> & Pick<Reply, 'updates' | 'requestId'> & { calls?: Call[]; viewEvents?: ApplicationViewEvent[]; updatesRead?: string };
 const maxNotificationCount = 256;
 const maxEventBytes = 2 * 1024 * 1024;
 const snapshotOrderingGraceMs = 1000;
+interface UpdateSource {source: string; requestId?: string}
 export interface HttpViewStartOptions {initialView?: OpenViewRequest; snapshots?: SnapshotCache; prepared?: PreparedHttpBootstrap; deferEvents?:boolean; eventsOnDemand?: boolean;}
 
 /** HTTP commands are never automatically replayed after an unknown outcome. */
@@ -68,7 +69,7 @@ export class HttpViewClient {
     }
     private refreshAfterFileWrite(updates: WireValue[], requestId?: string): void {
         const started = performance.now();
-        void this.applyNotificationUpdates(updates).then(() => this.waitNotificationUpdates(updates)).catch(error => {
+        void this.applyViewUpdates(updates, {source:'file-write-receipt',requestId}).catch(error => {
             if (this.abort.signal.aborted) return;
             console.warn('[View] File write view refresh failed', {...safeFailure({requestId}), ...safeFailure(error),
                 operation: 'view.update', stage: 'file-write-receipt', result: 'failure', durationMs: Math.round(performance.now() - started)});
@@ -81,13 +82,17 @@ export class HttpViewClient {
         if (this.peer.remoteQuery(call)) return this.queries.query(call);
         if (this.peer.remoteBinding(call)) return this.bindings.query(call);
         const request = this.post({kind: 'call', call});
-        if (call.method !== 'manageRemoteSession' && call.method !== 'manageRemoteSessions') return request;
-        return request.then(reply => this.nativeManagementReceipt(reply, call.method));
+        if (call.method === 'manageRemoteSession' || call.method === 'manageRemoteSessions')
+            return request.then(reply => this.nativeManagementReceipt(reply, call.method));
+        return request.then(async reply => {
+            if (!reply.updates?.length) return reply;
+            await this.applyViewUpdates(reply.updates, {source:'call',requestId:reply.requestId});
+            return {...reply, updates: undefined};
+        });
     }
     private nativeManagementReceipt(reply: Reply, method: string): Reply {
         // The receipt is data-only. A missing view update must not invalidate a committed write.
-        if (reply.updates?.length) void this.applyNotificationUpdates(reply.updates)
-            .then(() => this.waitNotificationUpdates(reply.updates))
+        if (reply.updates?.length) void this.applyViewUpdates(reply.updates, {source:'native-management-receipt',requestId:reply.requestId})
             .catch(error => {
                 console.warn('[View] Native management view refresh failed', {...safeFailure(error),
                     operation: 'view.update', stage: 'native-management-receipt', requestId: reply.requestId, method});
@@ -116,7 +121,7 @@ export class HttpViewClient {
         return new QueryBatcher(calls => this.post({ kind, calls }).then(reply => {
             if (reply.error) throw new Error(reply.error.message);
             const replies = reply.replies!; if (replies[0]) replies[0].updates = reply.updates; return replies;
-        }), async updates => { this.peer.applyUpdates(updates); await this.peer.waitUpdates(updates); });
+        }), (updates, requestId) => updates?.length ? this.applyViewUpdates(updates, {source:kind,requestId}) : undefined);
     }
     async start(options: HttpViewStartOptions = {}): Promise<HostedApplicationClient> {
         this.eventsOnDemand = options.eventsOnDemand === true;
@@ -139,7 +144,7 @@ export class HttpViewClient {
     prepareCatalogs(): Promise<void> {
         return this.catalogs ??= this.post({kind: 'bootstrap-catalogs'}).then(async reply => {
             if (!Array.isArray(reply.updates)) throw new FSError('EIO', 'Invalid catalog response');
-            this.peer.applyUpdates(reply.updates); await this.peer.waitUpdates(reply.updates);
+            await this.applyViewUpdates(reply.updates, {source:'bootstrap-catalogs', requestId:reply.requestId});
         }).catch(error => {this.catalogs = undefined; throw error;});
     }
     startDeferredEvents():Promise<void> {
@@ -213,7 +218,7 @@ export class HttpViewClient {
         if (!response.ok) throw Object.assign(new Error(reply.error?.message ?? 'View request failed'), reply.error);
         const requestId = response.headers.get('X-Request-ID');
         if (requestId && /^[a-f0-9-]{36}$/i.test(requestId)) {
-            if (body.kind === 'call') reply.requestId = requestId;
+            reply.requestId = requestId;
             for (const item of reply.replies ?? []) item.requestId = requestId;
         }
         this.showReconnected();
@@ -442,8 +447,7 @@ export class HttpViewClient {
         if (this.abort.signal.aborted) return;
         if (packet.updatesRead !== undefined) packet = await this.readNotification(packet.updatesRead);
         if (this.abort.signal.aborted) return;
-        await this.applyNotificationUpdates(packet.updates);
-        await this.waitNotificationUpdates(packet.updates);
+        await this.applyViewUpdates(packet.updates, {source:'notification', requestId:packet.requestId});
         for (const event of packet.viewEvents ?? []) this.applicationObservation.receive(event);
         for (const call of packet.calls ?? (packet.call ? [packet.call] : [])) {
             const reply = await this.peer.handle(call);
@@ -451,7 +455,7 @@ export class HttpViewClient {
             else if (reply.error) throw Object.assign(new Error(reply.error.message), reply.error);
         }
     }
-    private async applyNotificationUpdates(updates: WireValue[] | undefined): Promise<void> {
+    private async applyViewUpdates(updates: WireValue[] | undefined, source: UpdateSource): Promise<void> {
         try {this.peer.applyUpdates(updates);}
         catch (error) {
             if ((error as {remoteCode?: string})?.remoteCode !== 'RPC_CAPABILITY_REFERENCE_UNKNOWN') throw error;
@@ -459,23 +463,22 @@ export class HttpViewClient {
             if (!targets.length || targets.length > 64) throw error;
             this.abort.signal.throwIfAborted();
             // A concurrent HTTP reply may have published a child the stream references first.
-            await this.syncSnapshots(targets, updates, 'RPC_CAPABILITY_REFERENCE_UNKNOWN');
+            await this.syncSnapshots(targets, updates, source, 'RPC_CAPABILITY_REFERENCE_UNKNOWN');
             this.abort.signal.throwIfAborted();
             this.peer.applyUpdates(updates);
         }
-    }
-    private async waitNotificationUpdates(updates: WireValue[] | undefined): Promise<void> {
         try {await this.peer.waitUpdates(updates, snapshotOrderingGraceMs);}
         catch (error) {
             if ((error as {remoteCode?: string})?.remoteCode !== 'RPC_VIEW_UPDATE_MISSING') throw error;
             this.abort.signal.throwIfAborted();
             const targets = this.peer.missingUpdateIds(updates);
-            if (targets.length) await this.syncSnapshots(targets, updates);
+            if (targets.length) await this.syncSnapshots(targets, updates, source);
         }
     }
-    private async syncSnapshots(targets: string[], updates: WireValue[] | undefined, reason = 'RPC_VIEW_UPDATE_MISSING'): Promise<void> {
+    private async syncSnapshots(targets: string[], updates: WireValue[] | undefined, {source, requestId}: UpdateSource, reason = 'RPC_VIEW_UPDATE_MISSING'): Promise<void> {
         const started = Date.now();
-        const context = {operation:'view.update', stage:'snapshot.sync', clientId:this.clientId, lastEventId:this.lastEventId, targetCount:targets.length, reason};
+        const context = {operation:'view.update', stage:'snapshot.sync', clientId:this.clientId, lastEventId:this.lastEventId,
+            targetCount:targets.length, reason, source, sourceRequestId:requestId};
         for (let attempt = 0; ; attempt++) {
             try {
                 const reply = await this.post({kind:'updates-sync', targets});
