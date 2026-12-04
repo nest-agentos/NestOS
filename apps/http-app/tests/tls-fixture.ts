@@ -6,7 +6,7 @@ import type { IStorageBackend } from '@nestos/vfs-core';
 import { loadCertificates } from '@nestos/node-host/http';
 import { createHttpServer } from '@nestos/node-host/http';
 import type { AuditEvent, AuditPort } from '@nestos/node-host/logging';
-import type { HostedApi } from '@nestos/node-host/http';
+import type { HostedApi, NestosHttpServer } from '@nestos/node-host/http';
 
 export async function authenticatedFetch(directory: string): Promise<{ fetcher: typeof fetch; close(): void }> {
     const [ca, cert, key] = await Promise.all(['ca.crt', 'client.crt', 'client.key'].map(file => readFile(path.join(directory, file))));
@@ -42,7 +42,7 @@ export async function listen(server: {listen(port: number, host: string, callbac
 export async function close(server: {close(callback: () => void): unknown; closeAllConnections(): void}): Promise<void> {
     server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve()));
 }
-export async function secureServers(_backend: IStorageBackend, _root: string, ui: string, certificates: string, application?: HostedApi) {
+export async function secureServers(_backend: IStorageBackend, _root: string, ui: string, certificates: string, application?: HostedApi): Promise<{server: NestosHttpServer; events: AuditEvent[]; origin: string}> {
     const events: AuditEvent[] = [], audit: AuditPort = { write: event => { events.push(event); }, close: async () => {} };
     const server = createHttpServer({ certificates: await loadCertificates(certificates), staticDir: ui, audit, application });
     const port = await listen(server);

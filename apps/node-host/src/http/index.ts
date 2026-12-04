@@ -1,6 +1,6 @@
 export { serveStatic } from './static-files';
 export { createHttpServer } from './http-server';
-export type { HostedApi, HttpServerOptions } from './http-server';
+export type { HostedApi, HttpServerOptions, NestosHttpServer } from './http-server';
 export { createApplicationApi } from './application-host';
 export { readJson, readBytes, json, sendError } from './http-response';
 export { loadCertificates } from './certificates';
