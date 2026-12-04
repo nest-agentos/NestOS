@@ -475,9 +475,9 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
                         && (routingRevision === undefined || route.resource === sessionId || !route.resource)) updateHistory(elementId, null, 'replace', 'list');
                 },
                 openSessionUrl: url => {
-                    const hash = url.replace(/^#\/workbench\//, '');
-                    if (!hash) return;
-                    void handleNavigationRequest({ target: 'chat', resourceId: decodeURIComponent(hash), options: { newTab: true } });
+                    const {slug, resource} = parseWorkspaceHash(url, '');
+                    if (slug !== 'workbench' || !resource) return;
+                    void handleNavigationRequest({target: 'chat', resourceId: resource, options: {newTab: true}});
                 },
             });
             own(() => workspace.destroy());
