@@ -70,7 +70,7 @@ export class RecoverySettingsEditor extends BaseSettingsEditor<IAgentManagementS
         const items = this.allItems.filter(item => item.type === group);
         return `<details class="recovery-page__group" data-recovery-group="${group}" ${this.expandedGroups.has(group) ? 'open' : ''}><summary>
             <span class="settings-section-title">${escapeHTML(t(`recovery.${group}`))}</span>
-            <label class="settings-checkbox-label"><input type="checkbox" class="chk-select-all" data-group="${group}" ${!items.length ? 'disabled' : ''}>${escapeHTML(t('initialFiles.all'))}</label>
+            <label class="settings-checkbox-label"><input type="checkbox" data-recovery-ignore class="chk-select-all" data-group="${group}" ${!items.length ? 'disabled' : ''}>${escapeHTML(t('initialFiles.all'))}</label>
             </summary><div class="settings-list-group">${items.length ? items.map(item => this.renderRow(item)).join('') : escapeHTML(t('recovery.empty'))}</div></details>`;
     }
 
@@ -79,7 +79,7 @@ export class RecoverySettingsEditor extends BaseSettingsEditor<IAgentManagementS
         const style = { missing: 'danger', modified: 'warning', ok: 'success' }[item.status];
         const duplicate = item.duplicatePaths?.length ? `<span class="settings-badge settings-badge--danger" title="${escapeAttr(item.duplicatePaths.join(', '))}">${escapeHTML(t('recovery.duplicate'))}</span>` : '';
         return `<div class="settings-list-item${selected ? ' settings-list-item--selected' : ''}" data-key="${escapeAttr(key)}">
-            <div class="settings-list-item__check"><input type="checkbox" class="chk-item" value="${escapeAttr(key)}" ${selected ? 'checked' : ''}></div>
+            <div class="settings-list-item__check"><input type="checkbox" data-recovery-ignore class="chk-item" value="${escapeAttr(key)}" ${selected ? 'checked' : ''}></div>
             <div class="settings-list-item__icon">${escapeHTML(item.icon ?? '')}</div>
             <div class="settings-list-item__content"><div class="settings-list-item__title">${escapeHTML(item.name)}
                 <span class="settings-badge settings-badge--${style}">${escapeHTML(t(`recovery.${item.status}`))}</span>${duplicate}</div>

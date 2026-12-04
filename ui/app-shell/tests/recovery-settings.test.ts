@@ -23,7 +23,7 @@ function click(container: ParentNode, selector: string) { container.querySelecto
 async function confirm() { click(document, '.settings-modal-confirm'); await vi.waitFor(() => expect(document.querySelector('.settings-modal')).toBeNull()); }
 
 it('uses one page action for selected files and configurations, without fetching on selection', async () => {
-    const { container, service, port } = await fixture();
+    const { container, editor, service, port } = await fixture();
     expect(container.querySelector('[data-initial-restore]')).toBeNull();
     expect(container.querySelector('[data-initial-refresh]')).toBeNull();
     expect(container.querySelector('#btn-batch-restore')!.textContent).toBe(t('recovery.restoreSelected', { count: 0 }));
@@ -36,6 +36,7 @@ it('uses one page action for selected files and configurations, without fetching
     expect(container.querySelector('[data-recovery-group=connection]')).toBeNull();
     expect(container.querySelector<HTMLInputElement>('[data-initial-group=notes]')!.checked).toBe(false);
     click(container, '[data-initial-group=notes]');
+    expect(editor.captureRecovery()).toBeNull();
     expect(container.querySelector('#btn-batch-restore')!.textContent).toBe(t('recovery.restoreSelected', { count: 2 }));
     click(container, '#btn-batch-restore');
     expect(document.querySelector('.settings-modal__body')!.textContent).toContain(t('recovery.confirmSelection', { files: 1, configurations: 1 }));
