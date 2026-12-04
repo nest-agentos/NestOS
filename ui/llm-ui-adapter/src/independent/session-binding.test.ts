@@ -28,6 +28,20 @@ it('opens the latest complete turns and prepends older history without dropping 
     binding.dispose();
 });
 
+it('renders the target open snapshot while the live history catches up', () => {
+    const host = fixture(), user: SessionGroup = {id: 'input', role: 'user', content: 'Test', timestamp: 1};
+    const assistant: SessionGroup = {id: 'output', role: 'assistant', timestamp: 2};
+    const initial = {sessionId: 'session', sessions: [user, assistant], status: 'completed' as const, isRunning: false};
+    let observed = {...initial, sessions: [assistant]};
+    const session = {...host.options.session, getSnapshot: () => observed};
+    const binding = createSessionChatBinding({...host.options, session, initialSnapshot: initial});
+    expect(binding.source.getSnapshot().messages.map(message => message.id)).toEqual(['input', 'output']);
+    observed = {...initial, sessions: [...initial.sessions, {...user, id: 'new-input'}]};
+    host.listeners.forEach(listener => listener());
+    expect(binding.source.getSnapshot().messages.map(message => message.id)).toEqual(['input', 'output', 'new-input']);
+    binding.dispose();
+});
+
 function fixture(input?: OperationRecord['input']) {
     let committed = false, groups: SessionGroup[] = [];
     let queue: SessionInstructionQueue | undefined;

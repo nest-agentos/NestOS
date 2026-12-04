@@ -591,6 +591,7 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
                 } : undefined,
                 startup: opened?.workbench.scopeProject && startupManagement?.data.sessionId === managementSessionId(initialResource)
                     ? {...opened.workbench, initialData: opened.initial} : undefined,
+                confirmations: startupManagement?.data.sessionId === managementSessionId(initialResource) ? startupSuperadmin?.value?.pendingConfirmations : undefined,
             } : undefined;
             if (management) {
                 superadminNav?.setCanView(management.canView);
@@ -928,6 +929,8 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
             const navigation = {operationId:completeNavigation.operationId, source:openSource??(historyReplay?'history-restore' as const:'navigation' as const)};
             const mgr = wsConfig ? await loadWorkspace(wsConfig, resourceId, navigation) : undefined;
             if (closed || revision !== navigationRevision) return;
+            if (mgr && !resourceId && workspaceId === routeMap.superadmin && backend.superadmin?.workbenchProject)
+                resourceId = 'sessions';
             if (mgr && revision === 1 && !initialMobile) resourceId = initialWorkspaceResource(mgr, resourceId);
             if (mgr && resourceId) {
                 stage = 'resource';
@@ -1073,8 +1076,8 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
                         console.error('[Shell] Workspace visibility failed', error);
                 });
     }, {signal: navigationSignal});
-    const entryResource = (id: string) => isProjectWorkspace(id)
-        ? '/' : managerCache.get(id)?.getActiveResourceId() ?? null;
+    const entryResource = (id: string) => id === routeMap.superadmin && backend.superadmin?.workbenchProject ? 'sessions'
+        : isProjectWorkspace(id) ? '/' : managerCache.get(id)?.getActiveResourceId() ?? null;
 
     const retainedNavTypes = new Set<WorkspaceConfig['type']>(['kanban', 'calendar', 'mail', 'twin', 'toolbox', 'settings', 'superadmin']);
     const navigateWorkspace = async (targetId: string): Promise<void> => {

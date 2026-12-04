@@ -106,6 +106,7 @@ import { FSError, createFileSystemView, searchKeywords, type FSNode, type IFileS
 import { parentBrowserPath, remoteSessionPath, browserTargetFolder, folderBrowserPath, folderPathFromBrowserPath, parseSessionRoute, resolveBrowserTarget, sessionRoute, type WorkspaceController } from '@nestos/app-contracts';
 import {managementProjectRoot, managementWorkbenchResource} from '../superadmin/route';
 import {mountManagementArchive, mountManagementConfirmations, mountManagementPage, setManagementArchive, type ManagementPanels} from '../superadmin/workbench-panels';
+import type {PendingConfirmationRecord} from '@nestos/app-contracts/superadmin';
 import type { ProjectService, DirectoryMountPort, SessionFilesPort } from '@nestos/app-contracts/services';
 import type { SessionLifecycleService, ProjectSessions } from '@nestos/app-contracts/services';
 
@@ -180,7 +181,7 @@ function compareSessionEntries(a: VFSNodeUI, b: VFSNodeUI): number | undefined {
 }
 
 export interface SessionWorkbenchOptions {
-    management?: ManagementPanels & {startup?: import('@nestos/app-contracts/services').WorkbenchView};
+    management?: ManagementPanels & {startup?: import('@nestos/app-contracts/services').WorkbenchView; confirmations?: PendingConfirmationRecord[]};
     opening?: import('@nestos/app-contracts/services').ConversationWorkbenchView;
     sources?: WorkbenchSources;
     onUnavailableResource?(path:string):Promise<boolean>;
@@ -371,6 +372,7 @@ export class SessionWorkbench implements WorkspaceController {
     private readonly management: SessionWorkbenchOptions['management'];
     private scopeProject?: ProjectFolder;
     private readonly managementInitial = new WeakMap<SessionOpenView, NonNullable<SessionWorkbench['initialData']>>();
+    private readonly managementConfirmations = new WeakMap<SessionOpenView, PendingConfirmationRecord[]>();
     private chatConfiguration?: WorkbenchChatControls['configuration'];
     constructor(options: SessionWorkbenchOptions) {
         this.onUnavailableResource=options.onUnavailableResource;
@@ -498,6 +500,7 @@ export class SessionWorkbench implements WorkspaceController {
         this.scopeProject = view.scopeProject;
         this.initialSession = view.initialSession;
         this.initialData = view.initialData;
+        if (this.initialSession && this.management?.confirmations) this.managementConfirmations.set(this.initialSession, this.management.confirmations);
         this.chatConfiguration = view.chat?.configuration;
         this.configureChatFactory(view.chat);
         this.sessionSkills ??= view.chat?.sessionSkills;
@@ -1519,7 +1522,8 @@ export class SessionWorkbench implements WorkspaceController {
                         assets = createFileSystemView({ viewId: `editor-attachments:${target.sessionId}`, mounts: [{ mountId: 'attachments', at: '/', root: '/attachments', fs: context.context.fs, access: 'rw' }] });
                         editor = await load.read(async () => editor = await this.factory(mount!,
                             await this.localEditorOptions(prepared!, context, assets!, branch, options.initialInputState, load.signal)));
-                        if (this.management) previewCleanup = mountManagementConfirmations(mount!, this.management, target.sessionId, error => this.report(error)).close;
+                        if (this.management) previewCleanup = mountManagementConfirmations(mount!, this.management, target.sessionId,
+                            error => this.report(error), this.managementConfirmations.get(prepared!)).close;
                     } else {
                         let revision: string | undefined;
                         const bytes = await load.read(() => context.context.fs.driver.readContent(target.path, { encoding: 'binary', signal: load.signal, onRevision: value => { revision = value; } }));
@@ -1685,6 +1689,7 @@ export class SessionWorkbench implements WorkspaceController {
         if (!this.management) return this.sources?.session(id, this.backend) ?? this.backend.openSessionView(id);
         const opened = await this.backend.openManagementSession({sessionId: id, operationId: randomUUID()});
         this.managementInitial.set(opened.view, opened.initial);
+        if (opened.confirmations) this.managementConfirmations.set(opened.view, opened.confirmations);
         return opened.view;
     }
     private async activatePrepared(prepared: SessionOpenView, branch?: string) {

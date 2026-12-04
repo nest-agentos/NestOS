@@ -40,17 +40,20 @@ export async function setManagementArchive(port: SuperadminPort, sessionId: stri
     if (item?.status !== 'succeeded') throw Object.assign(new Error(t('superadmin.session.archivePartial', {count: 0, details: item?.code ?? 'UNKNOWN'})), {code: item?.code});
 }
 
-export function mountManagementConfirmations(host: HTMLElement, options: ManagementPanels, sessionId: string | null, report: (error: unknown) => void) {
+export function mountManagementConfirmations(host: HTMLElement, options: ManagementPanels, sessionId: string | null,
+    report: (error: unknown) => void, initial?: PendingConfirmationRecord[]) {
     const dock = document.createElement('section');
     dock.className = 'superadmin__confirm-dock';
     dock.hidden = true;
     host.prepend(dock);
-    let records: PendingConfirmationRecord[] = [], current = 0, closed = false;
+    let records = initial ?? [], current = 0, closed = false;
     const render = () => {
+        const expanded = dock.querySelector('details')?.open ?? false;
         dock.hidden = records.length === 0;
         dock.innerHTML = records.slice(0, 1).map(renderConfirmationCard).join('');
         if (records.length > 1) {
             const history = document.createElement('details'), summary = document.createElement('summary');
+            history.open = expanded;
             summary.textContent = t('superadmin.confirm.history');
             history.append(summary);
             history.insertAdjacentHTML('beforeend', records.slice(1).map(renderConfirmationCard).join(''));
@@ -72,7 +75,8 @@ export function mountManagementConfirmations(host: HTMLElement, options: Managem
         getRecord: id => records.find(item => item.requestId === id), onChanged: upsert});
     const listen = (event: SuperadminChangeEvent) => {if (event.kind === 'confirmation' || event.kind === 'permissions') read();};
     const stop = options.observe?.(listen) ?? options.port.onChange(listen);
-    read();
+    if (initial) render();
+    else read();
     return {upsert, close: () => {closed = true; stop(); release(); dock.remove();}};
 }
 

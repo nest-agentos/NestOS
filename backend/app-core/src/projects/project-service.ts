@@ -322,9 +322,7 @@ export class ProjectService {
     ensureManagementProject(): Promise<ProjectFolder> {
         const work = this.localCreation.catch(() => {}).then(async () => {
             const current = (await this.list()).find(project => project.path === SUPERADMIN_PROJECT_PATH);
-            if (!current) return this.createLocal('nestos-superadmin', null, undefined, undefined, true);
-            await this.repository.createFolder(SUPERADMIN_PROJECT_PATH + '/@sessions');
-            return current;
+            return current ?? this.createLocal('nestos-superadmin', null, undefined, undefined, true);
         });
         this.localCreation = work;
         return work;

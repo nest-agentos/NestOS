@@ -179,7 +179,7 @@ class SessionChatBinding {
     }
     private current(snapshot = this.options.session.getSnapshot?.()): boolean {
         return !this.closed && this.options.session.id === this.sessionId
-            && (!snapshot || snapshot.sessionId === this.sessionId)
+            && (snapshot?.sessionId === undefined || snapshot.sessionId === this.sessionId)
             && this.currentBranch(snapshot) === this.branch;
     }
     private publish(): void {
