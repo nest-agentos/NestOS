@@ -181,23 +181,44 @@ export class ViewApi {
         }
     }
     private async file(request: IncomingMessage, response: ServerResponse, url: URL): Promise<void> {
-        if (request.method !== 'POST' || request.headers['content-type'] !== 'application/octet-stream') throw new FSError('EINVAL', 'Expected file transfer');
-        if (url.searchParams.get('version') !== String(RPC_VERSION)) throw new FSError('ECAPABILITY', 'Unsupported view protocol version');
-        const call = fileCall(request.headers['x-view-call']);
-        const client = await this.requireClient(this.identity(request, url.searchParams.get('clientId')), response); this.acquire(client);
+        const requestId = String(response.getHeader('X-Request-ID') ?? '');
+        let started = performance.now();
+        let stage = 'validate', operation = 'file.transfer', active: Client | undefined, bytes: number | undefined;
+        const enter = (next: string): void => { stage = next; started = performance.now(); };
+        const report = (code?: string) => this.audit?.write({...diagnosticContext(), event: 'file.transfer', requestId,
+            operation, stage, bytes, result: code ? 'failure' : 'success', code, durationMs: Math.round(performance.now() - started)});
         try {
-            const body = await readBytes(request);
+            const call = fileCall(request, url);
+            operation = call.method === 'readContent' ? 'file.read' : 'file.write';
+            enter('view');
+            const client = await this.requireClient(this.identity(request, url.searchParams.get('clientId')), response);
+            recordRequestPhase(response, 'viewReadyMs', Math.round(performance.now() - started));
+            this.acquire(client); active = client;
+            enter('body');
+            const body = await readFileBody(request, response);
+            bytes = body.byteLength; enter('storage');
             if (call.method === 'readContent') {
-                if (body.byteLength) throw new FSError('EINVAL', 'File read must have an empty body');
-                const { bytes, revision } = await client.peer.readBinary(call);
-                if (bytes.byteLength > MAX_BODY_BYTES) throw new FSError('EFBIG', 'File transfer is too large');
-                response.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Cache-Control': 'no-store', 'Content-Length': bytes.byteLength,
-                    'X-File-Revision': encodeURIComponent(JSON.stringify(revision ?? null)) });
-                response.end(Buffer.from(bytes));
-            } else {
-                json(response, 200, await client.peer.writeBinary(call, body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength) as ArrayBuffer));
+                bytes = await this.readFile(client, call, body, response);
+                report(); return;
             }
-        } finally { client.active--; client.lastSeen = Date.now(); }
+            const reply = await client.peer.writeBinary(call, body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength) as ArrayBuffer);
+            report(reply.error && fileTransferCode(reply.error.code));
+            json(response, 200, reply);
+            void client.notifications.enqueue();
+        } catch (error) {
+            report(fileTransferCode(response.getHeader('X-NestOS-View-Expiry-Code') ?? (error as {code?: unknown})?.code));
+            throw error;
+        } finally {
+            if (active) { active.active--; active.lastSeen = Date.now(); }
+        }
+    }
+    private async readFile(client: Client, call: Call, body: Buffer, response: ServerResponse): Promise<number> {
+        if (body.byteLength) throw new FSError('EINVAL', 'File read must have an empty body');
+        const {bytes, revision} = await client.peer.readBinary(call);
+        if (bytes.byteLength > MAX_BODY_BYTES) throw new FSError('EFBIG', 'File transfer is too large');
+        response.writeHead(200, {'Content-Type': 'application/octet-stream', 'Cache-Control': 'no-store', 'Content-Length': bytes.byteLength,
+            'X-File-Revision': encodeURIComponent(JSON.stringify(revision ?? null))});
+        response.end(Buffer.from(bytes)); return bytes.byteLength;
     }
     private acquire(client: Client): void {
         if (client.active >= 16) throw new FSError('EBUSY', 'Too many active view requests');
@@ -328,6 +349,14 @@ export class ViewApi {
     }
 
 }
+function fileTransferCode(code: unknown): string {
+    return typeof code === 'string' && /^[A-Z][A-Z0-9_]{0,79}$/.test(code) ? code : 'FILE_TRANSFER_FAILED';
+}
+async function readFileBody(request: IncomingMessage, response: ServerResponse): Promise<Buffer> {
+    const started = performance.now();
+    try {return await readBytes(request);}
+    finally {recordRequestPhase(response, 'bodyReadMs', Math.round(performance.now() - started));}
+}
 async function readApplicationBody(request: IncomingMessage, response: ServerResponse) {
     const started = Date.now();
     try { return await readJson(request,metrics=>{for(const [key,value] of Object.entries(metrics))if(typeof value==='number')recordRequestPhase(response,key as keyof typeof metrics,value);}); }
@@ -336,10 +365,14 @@ async function readApplicationBody(request: IncomingMessage, response: ServerRes
 function validCall(call: Call | undefined): call is Call {
     return !!call && typeof call.target === 'string' && typeof call.method === 'string' && Array.isArray(call.args);
 }
-function fileCall(header: string | string[] | undefined): Call {
+function fileCall(request: IncomingMessage, url: URL): Call {
+    if (request.method !== 'POST' || request.headers['content-type'] !== 'application/octet-stream') throw new FSError('EINVAL', 'Expected file transfer');
+    if (url.searchParams.get('version') !== String(RPC_VERSION)) throw new FSError('ECAPABILITY', 'Unsupported view protocol version');
+    const header = request.headers['x-view-call'];
     if (typeof header !== 'string' || header.length > 8192) throw new FSError('EINVAL', 'Invalid file transfer metadata');
     let call: Call;
     try { call = JSON.parse(decodeURIComponent(header)); } catch { throw new FSError('EINVAL', 'Malformed file transfer metadata'); }
-    if (!validCall(call)) throw new FSError('EINVAL', 'Invalid file capability call');
+    if (!validCall(call) || (call.method !== 'readContent' && call.method !== 'writeContent'))
+        throw new FSError('EINVAL', 'Invalid file capability call');
     return call;
 }

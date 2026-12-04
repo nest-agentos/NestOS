@@ -13,6 +13,17 @@ import { AssetManagerPlugin } from './asset-manager.plugin';
 export interface MDxAdapterOptions extends EditorOptions, Pick<MDxEditorFactoryConfig, 'htmlPolicy' | 'scrollMode'> { onSave?: (content: string) => Promise<void>; }
 export type AdaptedMDxEditor = MDxEditor & { updateNodeId(path: string): void };
 
+function refreshStudyIndex(files: EditorOptions['files'], path: string | undefined): void {
+    if (!files || !path) return;
+    const operationId = randomUUID(), started = performance.now();
+    void studyIndex(files.fs).refreshSaved(path).catch(error => {
+        const code = (error as {code?: string})?.code;
+        createModuleLogger('study-index').warn('study.index', {operationId, stage: 'after-save', result: 'failure',
+            code: code && /^[A-Z_][A-Z0-9_]{0,79}$/.test(code) ? code : 'CLOZE_INDEX_FAILED',
+            durationMs: Math.round(performance.now() - started)});
+    });
+}
+
 export function resolveDocumentFormat(options: EditorOptions): 'markdown' | 'text' | 'html' {
     const path = editorFilePath(options);
     if (path && options.resolveContentFormat) return options.resolveContentFormat(path);
@@ -94,11 +105,9 @@ export function adaptEditorOptions(options: MDxAdapterOptions): MDxEditorFactory
         onDocumentPathChange: next => { path = next; },
         readOnly: options.readOnly, plugins, defaultPluginOptions: defaults, host, assets, translate: key => t(key as Parameters<typeof t>[0]),
         onSave: save ? async content => {
+            const savedPath = path;
             await save(content);
-            try {if (options.files && path) await studyIndex(options.files.fs).update(path);}
-            catch (error) {const code = (error as {code?: string})?.code;
-                createModuleLogger('study-index').warn('study.index', {operationId: randomUUID(), stage: 'after-save', result: 'failure',
-                    code: code && /^[A-Z][A-Z0-9_]{0,79}$/.test(code) ? code : 'CLOZE_INDEX_FAILED'});}
+            refreshStudyIndex(options.files, savedPath);
         } : undefined,
         storeFactory: options.files && path ? plugin => createAdapterStore(options.files!.fs, path!, plugin) : undefined,
     };

@@ -326,7 +326,7 @@ it('transfers raw file bytes through view-scoped handles and retains write autho
         return auth.fetcher(input, init);
     };
     const peer = new HttpViewClient('binary', server.origin + '/api/application', fetcher); clients.push(peer);
-    const root = await peer.start(), fs = await root.services.vfs.openFileSystem('/home/admin/notes');
+    const root = await peer.start({deferEvents:true}), fs = await root.services.vfs.openFileSystem('/home/admin/notes');
     const node = await fs.driver.createFile({ name: '字节.bin', parentPath: '/' }); requests.length = 0;
     const bytes = new Uint8Array(256 * 1024); bytes[0] = 128; bytes[bytes.length - 1] = 255;
     const written = vi.fn(), read = vi.fn();
@@ -334,6 +334,9 @@ it('transfers raw file bytes through view-scoped handles and retains write autho
     expect(new Uint8Array(await fs.driver.readContent(node.path, { encoding: 'binary', onRevision: read }))).toEqual(bytes);
     expect(read).toHaveBeenCalledTimes(1);
     expect(requests.filter(request => request.url.includes('/files?')).map(request => request.bodyBytes)).toEqual([bytes.byteLength, undefined]);
+    expect(requests.some(request => request.url.includes('/events'))).toBe(false);
+    expect(auditEvents).toContainEqual(expect.objectContaining({event:'file.transfer', operation:'file.write', stage:'storage',
+        result:'success', bytes:bytes.byteLength, requestId:expect.any(String)}));
     await expect(fs.driver.writeContent(node.path, bytes.buffer, { expectedVersion: (await fs.driver.getNode(node.path))!.version + 1 })).rejects.toMatchObject({ code: 'ECONFLICT' });
     const etc = await root.services.vfs.openFileSystem('/etc');
     await expect(etc.driver.writeContent('/llm/providers.seq', bytes.buffer)).rejects.toThrow();
@@ -341,6 +344,30 @@ it('transfers raw file bytes through view-scoped handles and retains write autho
     const wrongView = await auth.fetcher(server.origin + `/api/application/files?clientId=other&version=${RPC_VERSION}`, { method: 'POST',
         headers: { 'Content-Type': 'application/octet-stream', 'X-View-Call': encodeURIComponent(JSON.stringify({ target: ref.$ref, method: 'readContent', args: [node.path] })) } });
     expect(wrongView.status).toBe(400);
+});
+it('reports a file write rejected before storage on an expired view and never replays it', async () => {
+    const fetcher = vi.fn(auth.fetcher), disconnected = vi.fn();
+    const url = server.origin + '/api/application', clientId = 'expired-file-write';
+    const peer = new HttpViewClient(clientId, url, fetcher, disconnected); clients.push(peer);
+    const root = await peer.start({deferEvents:true}), fs = await root.services.vfs.openFileSystem('/home/admin/notes');
+    const file = await fs.driver.createFile({name:'expired.md', parentPath:'/', content:'original'});
+    await auth.fetcher(url, {method:'POST', headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({kind:'close', clientId, version:RPC_VERSION})});
+
+    const revision = vi.fn();
+    const edits = new TextEncoder().encode('未保存的编辑').buffer;
+    await expect(fs.driver.writeContent(file.path, edits, {onRevision:revision})).rejects.toMatchObject({
+        viewReason:'VIEW_NOT_FOUND', code:'ECAPABILITY', outcome:'not-started', requestId:expect.any(String),
+    });
+    await expect(fs.driver.writeContent(file.path, edits)).rejects.toMatchObject({outcome:'not-started'});
+    expect(disconnected).toHaveBeenCalledOnce();
+    expect(revision).not.toHaveBeenCalled();
+    expect(fetcher.mock.calls.filter(([input]) => String(input).includes('/files?'))).toHaveLength(1);
+    expect(auditEvents).toContainEqual(expect.objectContaining({event:'file.transfer', operation:'file.write', stage:'view',
+        result:'failure', code:'VIEW_NOT_FOUND'}));
+    const fresh = await client('fresh-file-inspection');
+    const notes = await fresh.services.vfs.openFileSystem('/home/admin/notes');
+    expect(await notes.driver.readContent(file.path, {encoding:'utf-8'})).toBe('original');
 });
 it('updates another browser configuration cache after a backend change without requiring a local subscription', async () => {
     const first = await client('writer'), second = await client('observer');

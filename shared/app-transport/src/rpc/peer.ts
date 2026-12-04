@@ -145,7 +145,7 @@ export class RpcPeer {
     async writeBinary(call: Call, bytes: ArrayBuffer): Promise<Reply & { fileRevision?: string }> {
         if (call.method !== 'writeContent') throw new FSError('ECAPABILITY', 'Expected file write');
         this.fileHandle(call); let fileRevision: string | undefined;
-        const reply = await this.handle(call, true, bytes, value => { fileRevision = value; });
+        const reply = await this.handle(call, false, bytes, value => { fileRevision = value; });
         return { ...reply, fileRevision };
     }
     query(call: Call): boolean {

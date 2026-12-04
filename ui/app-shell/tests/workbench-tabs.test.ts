@@ -559,8 +559,12 @@ it('moves a pinned open file through the shared picker and saves to its new path
         document.querySelector<HTMLButtonElement>('.vfs-move-modal [data-action="confirm-move"]')!.click();
         await vi.waitFor(async () => expect(await fs.driver.exists('/destination/source.md')).toBe(true));
         await vi.waitFor(() => expect(main.querySelector('[data-tab-id="/destination/source.md"]')).not.toBeNull());
-        const options = factory.mock.calls[0][1]; await options.hostContext.saveContent(options.target.path, 'after move');
-        expect(await fs.driver.readContent('/destination/source.md', { encoding: 'utf-8' })).toBe('after move');
+        const write = vi.spyOn(fs.driver, 'writeContent');
+        const options = factory.mock.calls[0][1]; await options.hostContext.saveContent(options.target.path, '移动后的笔记');
+        const [savedPath, bytes] = write.mock.calls[0]!;
+        expect(savedPath).toBe('/destination/source.md');
+        expect(Object.prototype.toString.call(bytes)).toBe('[object ArrayBuffer]');
+        expect(await fs.driver.readContent('/destination/source.md', { encoding: 'utf-8' })).toBe('移动后的笔记');
         expect(factory).toHaveBeenCalledOnce();
     } finally { await workbench.destroy(); await manager.dispose(); }
 });

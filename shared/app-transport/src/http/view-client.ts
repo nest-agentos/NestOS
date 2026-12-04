@@ -63,7 +63,17 @@ export class HttpViewClient {
         this.queries = this.batcher('queries'); this.bindings = this.batcher('bindings');
         this.peer = new RpcPeer('client', call => this.sendCall(call),
             error => this.reportPeer(error), installViewProjections);
-        installFileTransport(this.peer, this.url, this.clientId, this.abort.signal, (input, init) => this.request(input, init));
+        installFileTransport(this.peer, this.url, this.clientId, this.abort.signal, (input, init) => this.request(input, init),
+            undefined, (updates, requestId) => this.refreshAfterFileWrite(updates, requestId));
+    }
+    private refreshAfterFileWrite(updates: WireValue[], requestId?: string): void {
+        const started = performance.now();
+        void this.applyNotificationUpdates(updates).then(() => this.waitNotificationUpdates(updates)).catch(error => {
+            if (this.abort.signal.aborted) return;
+            console.warn('[View] File write view refresh failed', {...safeFailure({requestId}), ...safeFailure(error),
+                operation: 'view.update', stage: 'file-write-receipt', result: 'failure', durationMs: Math.round(performance.now() - started)});
+            this.showUpdateError(error);
+        });
     }
     private sendCall(call: Call): Promise<Reply> {
         if (this.eventsOnDemand && !this.deferredEventStart && this.peer.needsCallbackTransport(call))

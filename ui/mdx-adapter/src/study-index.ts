@@ -103,6 +103,10 @@ export class TrackedStudyIndex {
         const source = {content, revision: sha256HexSync(content), version: node.version, legacy: node.metadata?.['_mdx_plugin_cloze:memory']};
         this.sources.set(path, source); return source;
     }
+    async refreshSaved(path: string): Promise<void> {
+        await this.pending.get(path)?.catch(() => {});
+        await this.update(path);
+    }
     update(path: string, activate = false): Promise<void> {
         const previous = this.pending.get(path); if (previous) return previous;
         let success = false;

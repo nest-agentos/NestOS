@@ -7,12 +7,29 @@ import { createAssetProvider } from '../src/assets';
 import { AssetManagerPlugin } from '../src/asset-manager.plugin';
 import { AssetManagerUI } from '../src/asset-manager.ui';
 import type {MDxEditor, PluginContext} from '@nestos/mdxeditor';
+import {studyIndex} from '../src/study-index';
 
 it('rejects mismatched namespace and session contexts before touching storage', () => {
     const fs = { viewId: 'granted', driver: new Proxy({}, { get() { throw new Error('storage touched'); } }) };
     for (const target of [{ kind: 'file', path: '/note.md', namespaceId: 'other' },
         { kind: 'file', path: '/note.md', sessionId: 'other' }]) {
         expect(() => adaptEditorOptions({ target, files: { fs, sessionId: 'granted' } } as EditorOptions)).toThrow(/does not match/);
+    }
+});
+
+it('confirms the document save while its study projection is still pending', async () => {
+    const {manager} = await createVFS({rootBackend:new MemoryBackend()});
+    const fs = await manager.openFileSystem('/');
+    const save = vi.fn(async () => {});
+    const projection = Promise.withResolvers<void>();
+    const refresh = vi.spyOn(studyIndex(fs), 'refreshSaved').mockReturnValue(projection.promise);
+    const config = adaptEditorOptions({target:{kind:'file', path:'/note.md'}, files:{fs}, onSave:save});
+    try {
+        await config.onSave!('updated');
+        expect(save).toHaveBeenCalledExactlyOnceWith('updated');
+        expect(refresh).toHaveBeenCalledExactlyOnceWith('/note.md');
+    } finally {
+        projection.resolve(); refresh.mockRestore(); await manager.dispose();
     }
 });
 

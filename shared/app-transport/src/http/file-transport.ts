@@ -1,9 +1,12 @@
 import type { RpcPeer } from '../application/peer';
 import { RPC_VERSION, type Call, type Reply } from '../rpc/protocol';
+import {ViewExpiredError} from './view-expired';
+
+type RefreshFileView = (updates: NonNullable<Reply['updates']>, requestId?: string) => void;
 
 /** File bytes travel outside JSON; authorization still uses the view's exported file handle. */
 export function installFileTransport(peer: RpcPeer, url: string, clientId: string, abort: AbortSignal, fetcher: typeof fetch,
-    disconnected?: (error: unknown) => void): void {
+    disconnected?: (error: unknown) => void, refreshFileView?: RefreshFileView): void {
     peer.setFileTransport(async (target, method, args) => {
         const write = method === 'writeContent';
         const options = (write ? args[2] : args[1]) as { signal?: AbortSignal; onRevision?(revision?: string): void } | undefined;
@@ -13,6 +16,8 @@ export function installFileTransport(peer: RpcPeer, url: string, clientId: strin
         const response = await fetcher(`${url}/files?clientId=${encodeURIComponent(clientId)}&version=${RPC_VERSION}`, {
             method: 'POST', headers: { 'Content-Type': 'application/octet-stream', 'X-View-Call': encodeURIComponent(JSON.stringify(call)) },
             body: content, signal: options?.signal ? AbortSignal.any([abort, options.signal]) : abort }).catch(error => {
+                if (write && error instanceof ViewExpiredError)
+                    throw Object.assign(new ViewExpiredError(error.viewReason, error.requestId), {outcome: 'not-started'});
                 if (!abort.aborted && !options?.signal?.aborted) disconnected?.(error);
                 if (write) throw Object.assign(new Error('File upload result unknown; keep local changes and inspect the remote file'), {outcome:'unknown', code:'EIO'});
                 throw error;
@@ -27,8 +32,12 @@ export function installFileTransport(peer: RpcPeer, url: string, clientId: strin
             throw error;
         }) as Reply & { fileRevision?: string };
         if (!response.ok || reply.error) throw Object.assign(new Error(reply.error?.message ?? 'File transfer failed'), reply.error);
-        peer.applyUpdates(reply.updates); await peer.waitUpdates(reply.updates);
-        await options?.onRevision?.(reply.fileRevision); return peer.decode(reply.value ?? null);
+        if (!refreshFileView) {
+            peer.applyUpdates(reply.updates); await peer.waitUpdates(reply.updates);
+        }
+        await options?.onRevision?.(reply.fileRevision);
+        if (reply.updates?.length) refreshFileView?.(reply.updates, response.headers.get('X-Request-ID') ?? undefined);
+        return peer.decode(reply.value ?? null);
     });
 }
 function fileBytes(value: unknown): ArrayBuffer {
