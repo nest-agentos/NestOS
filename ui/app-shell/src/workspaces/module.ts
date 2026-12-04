@@ -36,6 +36,7 @@ export function createWorkspaceModule(controller: WorkspaceHandle, dispose: () =
         ...(controller.expandNavigation ? { expandNavigation: () => controller.expandNavigation!() } : {}),
         openResource: (id, options) => options ? controller.openResource(id, options) : controller.openResource(id),
         getActiveResourceId: () => controller.getActiveResourceId(),
+        ...(controller.projectIdForResource ? { projectIdForResource: resource => controller.projectIdForResource!(resource) } : {}),
         ...(controller.restoreResource ? { restoreResource: (id: string, options?: WorkspaceOpenOptions) => options ? controller.restoreResource!(id, options) : controller.restoreResource!(id) } : {}),
         ...(controller.firstSidebarResource ? {firstSidebarResource: () => controller.firstSidebarResource!()} : {}),
         ...(controller.openInitialResource ? {openInitialResource: id => controller.openInitialResource!(id)} : {}),
