@@ -1,4 +1,5 @@
 import '@nestos/mail/ui.css';
+import '@nestos/vfs-ui/style.css';
 import {t} from '@nestos/common';
 import type {MailClient} from '@nestos/mail/contracts';
 import type {MailUIOptions} from '@nestos/mail/ui';

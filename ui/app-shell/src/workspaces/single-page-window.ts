@@ -1,5 +1,6 @@
 import {WorkbenchTabs} from '../workbench/tabs';
 import type {WorkbenchWindowBinding} from '../workbench/windows';
+import type {ContentTitleBarParts} from '@nestos/ui-common-adapter';
 
 interface SinglePageWindowOptions {
     container: HTMLElement;
@@ -40,6 +41,7 @@ export class SinglePageWindow {
     }
 
     mountWindowList(container: HTMLElement): () => void { return this.tabs.mountWindowList(container, false); }
+    mountTitleBar(container: HTMLElement, parts?: ContentTitleBarParts): () => void { return this.tabs.mountTitleBar(container, parts); }
     close(): Promise<void> { return this.tabs.close(this.options.windowId, false); }
     async destroy(): Promise<void> {
         try { await this.tabs.destroy(); }

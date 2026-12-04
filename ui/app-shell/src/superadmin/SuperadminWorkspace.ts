@@ -743,6 +743,7 @@ export class SuperadminWorkspace implements WorkspaceHandle {
         try {
             const editor = await createEditor(mount, {
                 signal: this.abort.signal,
+                mountTitleBar: this.window?.mountTitleBar.bind(this.window),
                 initialData,
                 target: { kind: 'session', sessionId, branch: initialData.manifest.currentBranch ?? 'main' },
                 files: context.context,
