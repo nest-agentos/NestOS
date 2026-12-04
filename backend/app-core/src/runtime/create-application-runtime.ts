@@ -83,6 +83,8 @@ import {
 } from '../superadmin';
 import {isSuperadminSessionFolder, superadminInitialTitle} from '../superadmin/session-context';
 import {RoomExecution} from '../rooms/execution';
+import {expireRooms, roomArchiveWorker} from '../rooms/archive';
+import {RoomStore} from '../rooms/store';
 import {isRoomExecutionSession} from '../rooms/execution-session';
 import {authorizeScheduledRound} from '../dream/schedule-authority';
 import {DREAM_SCHEDULE_INDEX} from '../dream/config-store';
@@ -176,6 +178,7 @@ export interface ApplicationKernelPlatform {
 }
 
 export interface ApplicationRuntime {
+    sessionArchiveFiles?: import('@nestos/app-contracts/services').SessionArchiveFiles;
     roomExecution?: Pick<RoomExecution, 'admit'>;
     sessionRecovery: NativeSessionRecovery;
     serviceControl?:import('@nestos/app-contracts/services').RuntimeServiceControl;
@@ -220,6 +223,7 @@ export interface ApplicationRuntime {
 }
 
 export interface ApplicationRuntimeOptions {
+    sessionArchiveFiles?: import('@nestos/app-contracts/services').SessionArchiveFiles;
     /** Trusted build identity of the running host, independent of a next-start release pointer. */
     runningVersion?: string;
     serviceControl?:import('@nestos/app-contracts/services').RuntimeServiceControl;
@@ -773,6 +777,7 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
         const events = await UserEventService.open(systemFS);
         projects.setFileChangeSink(async fact => {await events.journal.append('project-file-browser:' + fact.operationId, fact);});
         superadmin = new SuperadminService({
+            sessionArchiveFiles: options.sessionArchiveFiles,
             systemFS,
             notesFiles,
             projects,
@@ -841,7 +846,8 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
         const callExecution=independentCalls?createIndependentCallExecutionReader({calls:independentCalls,kernel:kernelCore,log:event=>createModuleLogger('session').info('Execution reconciliation',event)}):undefined;
         const resolveOriginalSession=(input:import('@nestos/llm-session/contracts').IndependentCallInput)=>originalSession({calls:independentCalls!,kernel:kernelCore},input);
         const lifecycleJournal = new KanbanAutomationJournal(systemFS, kanbanJournalOptions);
-        const archiveKanbanSession = remoteConnections ? nativeSessionArchive(kernelCore, projects, remoteConnections, lifecycleJournal) : undefined;
+        const archiveKanbanSession = remoteConnections ? nativeSessionArchive(kernelCore, projects, remoteConnections, lifecycleJournal,
+            options.sessionArchiveFiles ? {projects, files: options.sessionArchiveFiles} : undefined) : undefined;
         const lifecycle = independentCalls ? developmentLifecycle({remote:developmentBindings?.remote,journal: lifecycleJournal, events, calls: independentCalls, execution:callExecution!,
             archiveSession: archiveKanbanSession,
             authorize: async (boardId, itemId): Promise<boolean|'cancelled'> => {
@@ -987,6 +993,11 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
         cleanupFns.push(() => eventSources.dispose());
         cleanupFns.push(async () => {await kanbanMonitor?.dispose();});
         let quiescing: Promise<void> | undefined, disposal: Promise<void> | undefined, kernelQuiescent=false;
+        const roomArchiveFiles = options.sessionArchiveFiles;
+        const roomArchives = roomArchiveFiles ? roomArchiveWorker(async () => {
+            const rooms = new RoomStore(systemFS);
+            await expireRooms(rooms, (await projects.list()).map(project => project.project.id), roomArchiveFiles, Date.now(), kernelCore);
+        }) : undefined;
         const cleanupOperationId = randomUUID();
         const stop = <T>(stage: string, run: () => T | Promise<T>) => cleanupStage(cleanupOperationId, stage, run);
         const quiesce = () => quiescing ??= (async () => {
@@ -1002,6 +1013,7 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
                 stop('developmentOperations.close', () => developmentOperations.close()),
                 stop('kanbanMonitor.dispose', async () => {await kanbanMonitor?.dispose();}),
                 stop('superadmin.quiesce', async () => {await superadmin?.quiesce();}),
+                stop('room.archive.quiesce', async () => {await roomArchives?.stop();}),
                 ...(dreamHost ? [stop('dream.quiesce', async () => {await dreamSchedules?.quiesce(); await dreamOutbox?.quiesce(); await dreamRecompute?.quiesce(); await dreamHost!.quiesce();})] : []),
                 ...twinServices.map((twin, index) => stop(`scanner-${index + 1}.quiesce`, () => twin.quiesce())),
                 ...stopKanbanIntegrations.map((close, index) => stop(`integration-${index + 1}.quiesce`, close)),
@@ -1060,6 +1072,7 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
                 return () => {stopSeq(); stopRemote?.();};
             },
             onSuccess: () => reportKanbanHealth(events), onError: async error => {diagnostics.record({module: 'application', operation: 'kanban.monitor', stage: 'scan', result: 'failure', level: 'warn', code: kanbanFailureCode(error)}); await reportKanbanHealth(events,error);}});
+            roomArchives?.start();
             recovery.startBackground();
             await superadmin?.start().catch(() => {});
             if (options.digitalTwinAutoStart !== false) for (const twin of twinServices) {
@@ -1069,7 +1082,7 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
         const startBackground = () => startup.activate();
         if (policy.workers !== 'after-ready') startBackground();
         diagnostics.record({module: 'application', operation: 'application.runtime', stage: 'ready', result: 'success', level: 'info'});
-        const runtime: ApplicationRuntime = { roomExecution, sessionRecovery, events, diagnostics, serviceControl:options.serviceControl,vfs, llmDriver, agentService, configuration, sessionRepository, flowEngine, sessionFiles, directoryMounts, projects, executionConnections, toolConnections: options.toolConnections,
+        const runtime: ApplicationRuntime = { sessionArchiveFiles: options.sessionArchiveFiles, roomExecution, sessionRecovery, events, diagnostics, serviceControl:options.serviceControl,vfs, llmDriver, agentService, configuration, sessionRepository, flowEngine, sessionFiles, directoryMounts, projects, executionConnections, toolConnections: options.toolConnections,
             flowInstallations: installations, toolPackages: installations.toolPackages, kernel, sessionManager, commandBus, independentCalls, runCatalog, quiesce, dispose, startBackground, prepareSession: async id => { await initializeProjects(); return recovery.acquireLater(id); },
             projectSync, digitalTwin, dream: dreamHost, superadmin, kanban, kanbanHarnessDefaults:harnessDefaults?.api, dreamHarnessDefaults:dreamHarness.api, createView: createConversationView, openConversation: id => conversationContexts.open(id), conversationObservation: conversationContexts };
         runtimeServicesRef = {

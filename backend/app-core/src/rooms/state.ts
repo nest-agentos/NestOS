@@ -15,7 +15,7 @@ export function effectiveReason(room: RoomRecord): RoomReason {
 
 export function view(room: RoomRecord, operationId?: string): RoomView {
     const {active, next: _next, receipts: _receipts, nativeReceipt: _nativeReceipt,
-        nativeDispatch: _nativeDispatch, modelTask: _modelTask, modelTasks: _modelTasks, ...result} = room;
+        archive, archivePurging: _archivePurging, nativeDispatch: _nativeDispatch, modelTask: _modelTask, modelTasks: _modelTasks, ...result} = room;
     const messages = result.messages.map(message => {
         const text = message.speaker === 'user' ? undefined : recoverReplyText(message.text);
         return text ? {...message, text: text.slice(0, 6000)} : message;
@@ -24,7 +24,7 @@ export function view(room: RoomRecord, operationId?: string): RoomView {
     const {activeBranchId, branches} = normalizeBranches(room, reason);
     const progress = reason === 'running' || reason === 'stopping' ? computeProgress(room) : undefined;
     const activeSpeakers = progress ? active?.batch?.active ?? (active ? [active.speaker] : []) : [];
-    return {...result, messages, reason, activeBranchId, branches,
+    return {...result, ...(archive ? {archivedAt: archive.at} : {}), messages, reason, activeBranchId, branches,
         ...(progress ? {progress} : {}),
         speaker: activeSpeakers[0] ?? result.speaker,
         ...(activeSpeakers.length ? {activeSpeakers} : {}),
@@ -65,6 +65,7 @@ function computeProgress(room: RoomRecord): RoomProgress | undefined {
 }
 
 export function changeRoomRecord(request: RoomChange, current?: RoomRecord, targets: RoomTarget[] = [], references?: RoomReferencePreview): RoomRecord {
+    if (request.kind === 'archive' || request.kind === 'unarchive') return fail('ROOM_REQUEST_INVALID');
     if (current?.receipts.includes(request.operationId)) return current;
     if (!current && request.kind !== 'save') return fail('ROOM_NOT_FOUND');
     const result = request.kind === 'save' ? saveRoom(request, current) : applyCommand(request, current!, targets, references);

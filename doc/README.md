@@ -32,6 +32,7 @@
 | --- | --- |
 | 文件与挂载 | [VFS](design/VFS-design.md)、[Session 挂载](design/vfs-session-mount-access.md)、[HTTP 文件系统](design/vfs-http-driver.md)、[SeqFile 结构化查询与 ioctl](design/vfs-structured-records.md) |
 | 多用户管理 | [用户隔离、模块权限、模型额度和远端主体映射](design/multi-user-management.md) |
+| 会话归档 | [账号 YAML 快照、恢复与到期清理](design/account-session-archive.md) |
 | 项目与会话授权 | [项目默认、会话覆盖和工具调用询问（独立 RFC）](design/session-authorization-policy.md) |
 | 工作台总管 | [httpd 资源管理、会话工具与定时执行（设计提案）](design/workbench-superadmin.md) |
 | 助手入口 | [事件数、前三项待处理与个人快捷访问](design/assistant-menu.md) |

@@ -2,11 +2,11 @@ import { checkOperation, operationScope, FSError, type OperationOptions } from '
 import type { ProjectService } from '@nestos/app-contracts/services';
 
 /** A read-only native snapshot, not a runnable local Session/Kernel bundle. */
-export async function exportRemoteSession(projects: ProjectService, folder: string, profileId: string, sessionId: string, options?: OperationOptions) {
+export async function exportRemoteSession(projects: ProjectService, folder: string, profileId: string, sessionId: string, options?: OperationOptions & {completeHistory?: boolean}) {
     const scope = operationScope({timeoutMs: 20_000, ...options});
-    try { return await exportSnapshot(projects, folder, profileId, sessionId, scope.options); } finally { scope.dispose(); }
+    try { return await exportSnapshot(projects, folder, profileId, sessionId, scope.options, options?.completeHistory); } finally { scope.dispose(); }
 }
-async function exportSnapshot(projects: ProjectService, folder: string, profileId: string, sessionId: string, options: OperationOptions) {
+async function exportSnapshot(projects: ProjectService, folder: string, profileId: string, sessionId: string, options: OperationOptions, completeHistory?: boolean) {
     const project = await projects.forFolder(folder), remote = projects.remoteMounts;
     if (!project || !remote) throw new FSError('ENOENT', 'Remote project unavailable');
     const root = remote.list(project.project.id).find(m => m.at === '/');
@@ -19,6 +19,9 @@ async function exportSnapshot(projects: ProjectService, folder: string, profileI
         do {
             checkOperation(options);
             const page = await client.read(profileId, sessionId, {...options, cursor, toolDetail: 'summary'});
+            if (completeHistory && (page.recovery || page.session.id !== sessionId
+                || session && page.session.historyRevision !== session.historyRevision))
+                throw new FSError('ECONFLICT', 'Native history changed or contains incomplete records');
             session ??= page.session; bytes += new TextEncoder().encode(JSON.stringify(page.turns)).byteLength;
             if (bytes > 16 * 1024 * 1024 || cursors.size >= 128) throw new FSError('EFBIG', 'Native export capacity reached');
             turns.unshift(...page.turns ?? []); cursor = page.nextCursor ?? undefined;

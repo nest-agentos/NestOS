@@ -1,6 +1,7 @@
 import type {RoomReferencePreview, RoomScope, RoomSummary, RoomView} from '@nestos/app-contracts/services';
 import type {IFileSystem} from '@nestos/vfs-core';
 import {fail} from './rules';
+import {roomArchiveSettled, type RoomArchiveRef} from './archive';
 import type {RoomTurnResult} from './turn-result';
 
 export interface RoomBatchEntry {
@@ -54,6 +55,8 @@ export interface RoomBranchIO {
     remove(branchId: string): Promise<void>;
 }
 export interface RoomRecord extends RoomView {
+    archive?: RoomArchiveRef;
+    archivePurging?: boolean;
     active?: RoomRun;
     next?: RoomRun;
     nativeReceipt?: NativeReceipt;
@@ -104,12 +107,13 @@ export class RoomStore {
         ));
         return state ? branchSnapshot(room, state) : fail('ROOM_BRANCH_NOT_FOUND');
     }
-    async update(scope: RoomScope, mutate: (before: RoomRecord | undefined, branches: RoomBranchIO) => RoomRecord | Promise<RoomRecord>, create = false): Promise<RoomRecord> {
+    async update(scope: RoomScope, mutate: (before: RoomRecord | undefined, branches: RoomBranchIO) => RoomRecord | Promise<RoomRecord>, create = false, preserveArchive = false): Promise<RoomRecord> {
         const path = this.path(scope.projectId);
         if (create && !await this.fs.driver.exists(path)) await this.create(path);
         if (!await this.fs.driver.exists(path)) return fail('ROOM_NOT_FOUND');
         const result = await this.fs.meta.seq!.transaction!(async tx => {
             const before = decode<RoomRecord>(await tx.getEntry(path, scope.roomId));
+            if (before?.archivePurging) return fail('ROOM_ARCHIVE_PURGING');
             const io: RoomBranchIO = {
                 read: async id => decode<RoomBranchState>(await tx.getEntry(path, branchKey(scope.roomId, id))),
                 write: async (id, state) => tx.setEntry(path, branchKey(scope.roomId, id), JSON.stringify(state)),
@@ -117,13 +121,15 @@ export class RoomStore {
             };
             const after = await mutate(before, io);
             if (after === before) return after;
+            if (!preserveArchive) delete after.archive;
             setRoomTimes(after, before);
-            if (before?.createdAt !== after.createdAt || before?.updatedAt !== after.updatedAt || before?.settings.title !== after.settings.title) {
+            if (before?.createdAt !== after.createdAt || before?.updatedAt !== after.updatedAt || before?.settings.title !== after.settings.title || before?.archive !== after.archive) {
                 const index = decode<RoomSummary[]>(await tx.getEntry(path, 'index')) ?? [];
                 const next = index.filter(item => item.id !== scope.roomId);
                 if (next.length >= 100) fail('ROOM_COUNT_LIMIT');
                 await tx.setEntry(path, 'index', JSON.stringify([...next, {
                     id: scope.roomId, title: after.settings.title, createdAt: after.createdAt, updatedAt: after.updatedAt,
+                    ...(after.archive ? {archivedAt: after.archive.at, archiveExpiresAt: after.archive.expiresAt} : {}),
                 }]));
             }
             after.revision = (before?.revision ?? 0) + 1;
@@ -131,6 +137,33 @@ export class RoomStore {
             return after;
         });
         return result;
+    }
+    async purgeArchived(scope: RoomScope, now: number, verify: (archive: RoomArchiveRef) => Promise<boolean>,
+        releaseExecution: () => Promise<void>): Promise<boolean> {
+        const path = this.path(scope.projectId);
+        if (!await this.fs.driver.exists(path)) return false;
+        const claimed = await this.fs.meta.seq!.transaction!(async tx => {
+            const room = decode<RoomRecord>(await tx.getEntry(path, scope.roomId));
+            if (!room?.archive || room.archive.expiresAt > now || !roomArchiveSettled(room) || !await verify(room.archive)) return;
+            await tx.setEntry(path, scope.roomId, JSON.stringify({...room, archivePurging: true}));
+            return room.archive.digest;
+        });
+        if (!claimed) return false;
+        await releaseExecution();
+        return this.deleteClaimed(scope, claimed, verify);
+    }
+    private async deleteClaimed(scope: RoomScope, digest: string, verify: (archive: RoomArchiveRef) => Promise<boolean>): Promise<boolean> {
+        const path = this.path(scope.projectId);
+        return this.fs.meta.seq!.transaction!(async tx => {
+            const room = decode<RoomRecord>(await tx.getEntry(path, scope.roomId));
+            if (!room?.archivePurging || room.archive?.digest !== digest || !await verify(room.archive)) return false;
+            const branchIds = room.branches?.map(branch => branch.id) ?? [];
+            for (const id of branchIds) await tx.deleteEntry(path, branchKey(scope.roomId, id));
+            await tx.deleteEntry(path, scope.roomId);
+            const index = decode<RoomSummary[]>(await tx.getEntry(path, 'index')) ?? [];
+            await tx.setEntry(path, 'index', JSON.stringify(index.filter(item => item.id !== scope.roomId)));
+            return true;
+        });
     }
     private async create(path: string): Promise<void> {
         try {

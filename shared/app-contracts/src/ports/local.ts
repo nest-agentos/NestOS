@@ -13,6 +13,7 @@ import type { SessionFilesService, DirectoryMountService } from './files';
 import type { ProjectSyncService } from './sync';
 
 export interface LocalApplicationServices {
+    sessionArchiveFiles?: import('./session-archive').SessionArchiveFiles;
     recordProjectFileChange?(projectId: string, path: string, action: 'renamed' | 'deleted', nextPath?: string): Promise<void>;
     roomExecution?: {admit(scope: import('./rooms').RoomScope): Promise<void>};
     events?: import('./events').ApplicationEvents;

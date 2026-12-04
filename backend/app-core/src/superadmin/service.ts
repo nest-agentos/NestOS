@@ -1,3 +1,4 @@
+import {saveLocalSessionArchive} from '../session/local-archive-yaml';
 import { createModuleLogger, diagnosticContext, formatDefaultFileTitle, randomUUID } from '@nestos/common';
 import type { Kernel } from '@nestos/durable-kernel';
 import type { FlowDefinitionStore, ISessionRepository, VFSAgentService } from '@nestos/llm-session';
@@ -64,6 +65,7 @@ export interface SuperadminServiceDeps {
     notesFiles?: IFileSystem;
     projects: ProjectService;
     sessionRepository: ISessionRepository;
+    sessionArchiveFiles?: import('@nestos/app-contracts/services').SessionArchiveFiles;
     agentService: VFSAgentService;
     kernel: Kernel;
     flows?: Pick<FlowDefinitionStore, 'listDrafts'>;
@@ -92,6 +94,7 @@ export class SuperadminService implements SuperadminPort {
     private readonly unsubscribeHostPermissions?: () => void;
     private readonly unsubscribeSessionMetadata: () => void;
     private eventRevision = 0;
+    private readonly archivedSessions = new Map<string, number>();
 
     constructor(private readonly deps: SuperadminServiceDeps) {
         this.hostPort = deps.hostPort ?? createDefaultSuperadminHostPort();
@@ -155,6 +158,9 @@ export class SuperadminService implements SuperadminPort {
         });
         this.unsubscribeSessionMetadata = deps.sessionRepository.subscribe(change => {
             if (change?.sessionId && isSuperadminSessionFolder(change.folder)) this.emit('session', change.sessionId);
+            if (change?.kind === 'session' && change.sessionId && this.archivedSessions.has(change.sessionId))
+                void this.restoreActiveArchive(change.sessionId).catch(error => log.warn('session.archive.restore',
+                    {operationId: randomUUID(), stage: 'activity', result: 'failure', code: auditErrorCode(error)}));
         });
         this.unsubscribeHostPermissions = this.hostPort.subscribePermissions?.(() => {
             void this.handlePermissionsChanged();
@@ -166,6 +172,10 @@ export class SuperadminService implements SuperadminPort {
         await this.confirmation.recover();
         await this.scheduler.start();
         await this.restoreSessionMetadata();
+        if (this.deps.sessionArchiveFiles) {
+            for (const row of await this.store.listSessions(this.hostPort.actorId))
+                if (row.archivedAt !== undefined) this.archivedSessions.set(row.sessionId, row.archivedAt);
+        }
     }
 
     async quiesce(): Promise<void> {
@@ -544,10 +554,30 @@ export class SuperadminService implements SuperadminPort {
 
     private async setSessionArchiveState(sessionId: string, archive: boolean, operation: string) {
         await this.authorizer.require({capability: 'operate', sessionId, operation});
-        return this.store.updateSession(sessionId, this.hostPort.actorId, current => {
+        const at = Date.now(), files = this.deps.sessionArchiveFiles;
+        if (archive && files) {
+            const binding = await this.store.getSession(sessionId);
+            if (!binding || binding.ownerId !== this.hostPort.actorId) throw new FSError('ENOENT', 'Superadmin session not found');
+            await saveLocalSessionArchive(this.deps.sessionRepository, files, sessionId, at);
+        }
+        const row = await this.store.updateSession(sessionId, this.hostPort.actorId, current => {
             if (archive === (current.archivedAt !== undefined)) return current;
-            return {...current, archivedAt: archive ? Date.now() : undefined};
+            return {...current, archivedAt: archive ? at : undefined};
         });
+        if (files && row.archivedAt !== undefined) this.archivedSessions.set(sessionId, row.archivedAt);
+        else this.archivedSessions.delete(sessionId);
+        return row;
+    }
+
+    private async restoreActiveArchive(sessionId: string): Promise<void> {
+        const archivedAt = this.archivedSessions.get(sessionId);
+        if (archivedAt === undefined) return;
+        const manifest = await this.deps.sessionRepository.getManifest(sessionId);
+        if ((manifest.lastResponseAt ?? 0) <= archivedAt) return;
+        const row = await this.store.updateSession(sessionId, this.hostPort.actorId, current =>
+            current.archivedAt === archivedAt ? {...current, archivedAt: undefined} : current);
+        if (row.archivedAt === undefined) this.archivedSessions.delete(sessionId);
+        this.emit('session', sessionId);
     }
 
     async deleteSession(sessionId: string): Promise<void> {

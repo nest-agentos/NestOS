@@ -1,6 +1,7 @@
 import {createModuleLogger} from '@nestos/common';
 import type {ApplicationBackend, LocalApplicationServices, RoomChange, RoomScope, RoomView} from '@nestos/app-contracts/services';
 import {RoomStore} from './store';
+import {changeRoomArchive} from './archive';
 import {roomSummaries} from './summaries';
 import {changeRoomRecord, effectiveReason, recordVerified, view} from './state';
 import {applyBranchChange, isBranchChange} from './branches';
@@ -15,7 +16,7 @@ const projectPattern = /^[a-zA-Z0-9_-]{1,128}$/;
 const idPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const branchPattern = /^[a-zA-Z0-9_-]{1,128}$/;
 const allowedKinds = new Set([
-    'save', 'send', 'continue', 'summarize', 'pause', 'artifact', 'verify',
+    'save', 'send', 'continue', 'summarize', 'pause', 'artifact', 'verify', 'archive', 'unarchive',
     'branch.create', 'branch.switch', 'branch.rename', 'branch.delete',
 ]);
 const log = createModuleLogger('room');
@@ -46,7 +47,7 @@ export class RoomService implements RoomBackend {
         this.validateScope(scope);
         const store = await this.store(scope.projectId);
         const room = scope.branchId ? await store.readBranch(scope, scope.branchId) : await store.read(scope);
-        return view(room, scope.operationId);
+        return {...view(room, scope.operationId), archiveAvailable: !!this.services.sessionArchiveFiles};
     }
     async changeRoom(request: RoomChange): Promise<RoomView> {
         const started = Date.now();
@@ -57,15 +58,22 @@ export class RoomService implements RoomBackend {
             stage = 'authorize';
             const store = await this.store(request.projectId);
             stage = 'persist';
-            const result = await (request.kind === 'verify' ? this.verify(store, request) : this.commit(store, request));
+            const result = await this.applyRequest(store, request);
             log.info('room.change', {operationId: request.operationId, stage, kind: request.kind, result: 'success', durationMs: Date.now() - started});
-            return result;
+            return {...result, archiveAvailable: !!this.services.sessionArchiveFiles};
         } catch (error) {
             const code = roomErrorCode(error);
             log.warn('room.change', {operationId: idPattern.test(request?.operationId ?? '') ? request.operationId : undefined,
                 stage, result: 'failure', code, durationMs: Date.now() - started});
             return fail(code);
         }
+    }
+    private async applyRequest(store: RoomStore, request: RoomChange): Promise<RoomView> {
+        if (request.kind === 'archive' || request.kind === 'unarchive') {
+            const files = this.services.sessionArchiveFiles ?? fail('ROOM_ARCHIVE_UNAVAILABLE');
+            return view(await changeRoomArchive(store, request, files, request.kind === 'archive'));
+        }
+        return request.kind === 'verify' ? this.verify(store, request) : this.commit(store, request);
     }
     private async commit(store: RoomStore, request: RoomChange): Promise<RoomView> {
         if (isBranchChange(request)) {
@@ -80,6 +88,10 @@ export class RoomService implements RoomBackend {
         const opening = startsExecution ? await this.prepareExecution(store, request) : undefined;
         if (opening?.duplicate) return view(opening.duplicate);
         if (startsExecution) {
+            if (opening?.archived) await store.update(request, room => {
+                if (!room) return fail('ROOM_NOT_FOUND');
+                return room.archive ? {...room, archive: undefined} : room;
+            });
             const execution = this.services.roomExecution ?? fail('ROOM_EXECUTION_UNAVAILABLE');
             await execution.admit({projectId: request.projectId, roomId: request.roomId, operationId: request.operationId});
         }
@@ -95,18 +107,18 @@ export class RoomService implements RoomBackend {
         const targets = await listTargets(this.services, request.projectId);
         if (request.kind !== 'send') {
             changeRoomRecord(request, room, targets);
-            return {targets};
+            return {targets, archived: Boolean(room.archive)};
         }
         if (typeof request.text !== 'string') return fail('ROOM_MESSAGE_INVALID');
         if (!request.text.includes('@{') && request.referenceDigest === undefined) {
             changeRoomRecord(request, room, targets);
-            return {targets};
+            return {targets, archived: Boolean(room.archive)};
         }
         const project = await this.authorize(request.projectId);
         const references = await prepareRoomReferences(this.services, project, room, request);
         if (request.referenceDigest !== undefined && references.digest !== request.referenceDigest) return fail('ROOM_REFERENCE_CHANGED');
         changeRoomRecord(request, room, targets, references);
-        return {targets, references};
+        return {targets, references, archived: Boolean(room.archive)};
     }
     private async verify(store: RoomStore, scope: RoomScope): Promise<RoomView> {
         const room = await store.read(scope);

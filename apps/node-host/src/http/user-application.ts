@@ -24,6 +24,7 @@ import {RuntimeApi} from './runtime-api';
 import {SqliteOperationStore} from '../storage/appbus-operations';
 import type {ManagedCells} from './managed-cells';
 import type {HttpHostOptions} from './start-host';
+import {sessionArchiveFiles} from './session-archive-files';
 type HttpRuntimeMounts = import('@nestos/app-core').ApplicationRuntimeOptions['additionalMounts'];
 
 export function userAudit(audit: AuditPort, userId: string): AuditPort {
@@ -122,7 +123,7 @@ async function openUserRuntime(options: HttpHostOptions, home: string, internal:
     const host = await openNodeApplication({root: state, sidecar: path.join(internal, 'meta'), authDir: path.join(internal, 'private'),
         oauthApplicationsDirectory: path.join(options.authDir, 'tool-oauth-applications'), authorizationRedirectUri: options.authorizationRedirectUri, createFs: () => new UserFiles(state, home, options.strictPathChecks ?? false), strictPathChecks: options.strictPathChecks ?? false,
         toolPackages: {canManage: !configurationReadonly, directories: configurationReadonly ? [] : undefined, dataDirectory: path.join(options.root, 'tools'), registryFile: path.join(options.root, 'etc', 'tool-packages.json')},
-        auditFile: path.join(internal, 'logs', 'audit.jsonl'), runtime: {startupMode: 'server', ownerKind: 'httpd', additionalMounts: mounts,
+        auditFile: path.join(internal, 'logs', 'audit.jsonl'), runtime: {startupMode: 'server', ownerKind: 'httpd', additionalMounts: mounts, sessionArchiveFiles: sessionArchiveFiles(home),
             sharedLlmConfiguration: true, configurationReadonly, cellsConfigurationReadonly: configurationReadonly, managedCellsAccess, globalModelAccess, moduleAuthorization: modules?.require, superadminHost,
             personalModels: personalModelStorage(path.join(internal, 'private'), userId), costStorageRoot: '/var/lib/accounting'}});
     cleanup.push(namedCleanup('runtime.close', host.close));

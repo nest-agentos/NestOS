@@ -1,14 +1,15 @@
 import { FSError, type OperationOptions } from '@nestos/vfs-core';
 import type { ProjectFavoriteTarget } from '../projects/favorites/contracts';
 import {createModuleLogger, randomUUID} from '@nestos/common';
-import type {NativeSessionBatchTarget, NativeSessionBatchResult, ProjectService } from '@nestos/app-contracts/services';
+import type {NativeSessionBatchTarget, NativeSessionBatchResult, ProjectService, SessionArchiveFiles } from '@nestos/app-contracts/services';
+import {saveNativeArchive} from './native-archive-yaml';
 import type { HarnessClient, HarnessConversationSnapshot, HarnessSession } from '@nestos/cells-driver';
 
 export type NativeSessionCommand = {kind: 'rename'; name: string} | {kind: 'archive' | 'unarchive'} | {kind: 'delete'; preserveSessionId?: string};
 const log = createModuleLogger('native-session-management');
 
 /** Management uses the same persistent mutation journal as the opened conversation. */
-export async function manageRemoteSession(projects: ProjectService, folder: string, profile: string, session: string, command: NativeSessionCommand, options?: OperationOptions): Promise<HarnessConversationSnapshot> {
+export async function manageRemoteSession(projects: ProjectService, folder: string, profile: string, session: string, command: NativeSessionCommand, options?: OperationOptions, archives?: SessionArchiveFiles): Promise<HarnessConversationSnapshot> {
     const project = await projects.forFolder(folder);
     if (!project || project.path !== folder || !projects.remoteMounts) throw new FSError('ENOENT', 'Native project unavailable');
     const mount = projects.remoteMounts.list(project.project.id).find(item => item.at === '/');
@@ -18,6 +19,9 @@ export async function manageRemoteSession(projects: ProjectService, folder: stri
     try {
         const snapshot = await controls.read();
         if (snapshot.pending) throw new FSError('EBUSY', 'Reconcile the previous native operation first');
+        if (command.kind === 'archive' && archives && (snapshot.canArchive || snapshot.archived))
+            await saveNativeArchive(archives, projects, folder, profile, session, options);
+        if (command.kind === 'archive' && snapshot.archived) return snapshot;
         if (command.kind === 'delete' && command.preserveSessionId && !snapshot.deletedSessionIds?.length) await assertBranchRemovable(controls, session, command.preserveSessionId);
         const result = command.kind === 'delete' && snapshot.deletedSessionIds?.length ? snapshot : await applyCommand(controls, command);
         if (identity?.connectionId && identity.serverId && identity.serverProjectId) {
@@ -74,7 +78,7 @@ async function assertBranchRemovable(controls: import('@nestos/cells-driver').Ha
 type BatchKind = 'archive' | 'unarchive' | 'delete';
 
 export async function manageRemoteSessions(projects: ProjectService, items: NativeSessionBatchTarget[], kind: BatchKind,
-    operationId: string, options?: OperationOptions): Promise<NativeSessionBatchResult[]> {
+    operationId: string, options?: OperationOptions, archives?: SessionArchiveFiles): Promise<NativeSessionBatchResult[]> {
     if (!Array.isArray(items) || !items.length || items.length > 100 || !['archive', 'unarchive', 'delete'].includes(kind)
         || typeof operationId !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(operationId)
         || items.some(item => ![item?.id, item?.folder, item?.profileId, item?.sessionId].every(value => typeof value === 'string' && value.length > 0 && value.length <= 4096))
@@ -93,8 +97,8 @@ export async function manageRemoteSessions(projects: ProjectService, items: Nati
     await Promise.all(Array.from({length: Math.min(jobs.length, 4)}, async () => {
         for (const group of queue) {
             const batch = kind === 'delete' || group.length < 2 ? undefined
-                : await archiveGroup(projects, group, kind, operationId, options);
-            const rows = batch ?? await manageGroup(projects, group, kind, operationId, options);
+                : await archiveGroup(projects, group, kind, operationId, options, archives);
+            const rows = batch ?? await manageGroup(projects, group, kind, operationId, options, archives);
             for (const row of rows) byId.set(row.id, row);
         }
     }));
@@ -106,7 +110,7 @@ export async function manageRemoteSessions(projects: ProjectService, items: Nati
 }
 
 async function archiveGroup(projects: ProjectService, group: NativeSessionBatchTarget[], kind: 'archive' | 'unarchive',
-    operationId: string, options?: OperationOptions): Promise<NativeSessionBatchResult[] | undefined> {
+    operationId: string, options?: OperationOptions, archives?: SessionArchiveFiles): Promise<NativeSessionBatchResult[] | undefined> {
     const remote = projects.remoteMounts, folder = group[0].folder, profileId = group[0].profileId;
     if (!remote || new Set(group.map(item => item.sessionId)).size !== group.length) return;
     let client: HarnessClient | undefined;
@@ -119,7 +123,7 @@ async function archiveGroup(projects: ProjectService, group: NativeSessionBatchT
         const profiles = await client.profiles(options);
         if (!client.manageSessions || !profiles.profiles.some(p => (p.id === profileId || p.aliases?.includes(profileId))
             && p.capabilities.manageSessions)) return;
-        return await dispatchArchiveGroup({projects, id, client, group, kind, operationId, options, mount});
+        return await dispatchArchiveGroup({projects, id, client, group, kind, operationId, options, mount, archives});
     } catch (error) {
         log.warn('native.session.batch', {operationId, stage: 'node.prepare', result: 'failure', code: failureCode(error)});
         return group.map(({id}) => ({id, outcome: 'not-committed', code: failureCode(error)}));
@@ -130,16 +134,16 @@ async function archiveGroup(projects: ProjectService, group: NativeSessionBatchT
 
 type ArchiveGroup = {
     projects: ProjectService; id: string; client: HarnessClient; group: NativeSessionBatchTarget[];
-    kind: 'archive' | 'unarchive'; operationId: string; options?: OperationOptions;
+    kind: 'archive' | 'unarchive'; operationId: string; options?: OperationOptions; archives?: SessionArchiveFiles;
     mount: NonNullable<ReturnType<NonNullable<ProjectService['remoteMounts']>['list']>[number]>;
 };
 
-async function dispatchArchiveGroup({projects, id, client, group, kind, operationId, options, mount}: ArchiveGroup):
+async function dispatchArchiveGroup({projects, id, client, group, kind, operationId, options, mount, archives}: ArchiveGroup):
     Promise<NativeSessionBatchResult[]> {
     const profileId = group[0].profileId, results = new Map<string, NativeSessionBatchResult>();
     for (let offset = 0; offset < group.length; offset += 4) {
         await Promise.all(group.slice(offset, offset + 4).map(async item => {
-            const code = await checkArchive(projects, id, item, kind, options);
+            const code = await checkArchive(projects, id, item, kind, options, archives);
             if (code) results.set(item.id, {id: item.id, outcome: 'not-committed', code});
         }));
     }
@@ -166,13 +170,15 @@ async function dispatchArchiveGroup({projects, id, client, group, kind, operatio
 }
 
 async function checkArchive(projects: ProjectService, projectId: string, item: NativeSessionBatchTarget,
-    kind: 'archive' | 'unarchive', options?: OperationOptions): Promise<string | undefined> {
+    kind: 'archive' | 'unarchive', options?: OperationOptions, archives?: SessionArchiveFiles): Promise<string | undefined> {
     try {
         const controls = await projects.remoteMounts!.projectConversation(projectId, item.profileId, item.sessionId, options);
         try {
             const state = await controls.read();
             if (state.pending) return 'EBUSY';
             if (kind === 'archive' ? !state.canArchive : !state.canUnarchive) return 'EACCES';
+            if (kind === 'archive' && archives)
+                await saveNativeArchive(archives, projects, item.folder, item.profileId, item.sessionId, options);
         } finally {await controls.close();}
     } catch (error) {return failureCode(error);}
 }
@@ -206,18 +212,18 @@ function applyCascadedReceipts(group: NativeSessionBatchTarget[], rows: Map<stri
 }
 
 async function manageGroup(projects: ProjectService, group: NativeSessionBatchTarget[], kind: BatchKind,
-    operationId: string, options?: OperationOptions): Promise<NativeSessionBatchResult[]> {
+    operationId: string, options?: OperationOptions, archives?: SessionArchiveFiles): Promise<NativeSessionBatchResult[]> {
     const results: NativeSessionBatchResult[] = [];
-    for (const item of group) results.push(await manageBatchItem(projects, item, kind, operationId, options));
+    for (const item of group) results.push(await manageBatchItem(projects, item, kind, operationId, options, archives));
     return results;
 }
 
 async function manageBatchItem(projects: ProjectService, item: NativeSessionBatchTarget, kind: BatchKind,
-    operationId: string, options?: OperationOptions): Promise<NativeSessionBatchResult> {
+    operationId: string, options?: OperationOptions, archives?: SessionArchiveFiles): Promise<NativeSessionBatchResult> {
     const started = performance.now();
     try {
         if (options?.signal?.aborted) throw new FSError('ECANCELLED', 'Native session batch canceled');
-        const result = await manageRemoteSession(projects, item.folder, item.profileId, item.sessionId, {kind}, options);
+        const result = await manageRemoteSession(projects, item.folder, item.profileId, item.sessionId, {kind}, options, archives);
         return {id: item.id, outcome: 'committed', deletedSessionIds: result.deletedSessionIds};
     } catch (error) {
         const failure = error as {remoteCode?: string; code?: string; outcome?: NativeSessionBatchResult['outcome']};

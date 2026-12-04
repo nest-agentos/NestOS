@@ -4,6 +4,7 @@ export type * from './ports/dream';
 export type * from './ports/tool-connections';
 export type * from './ports/configuration';
 export type * from './ports/projects';
+export type * from './ports/session-archive';
 export type * from './ports/files';
 export type * from './ports/project-files';
 export type * from './ports/session';

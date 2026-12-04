@@ -43,7 +43,7 @@ export interface RoomSettings {
     speakingMode?: RoomSpeakingMode;
     conclusionPolicy?: RoomConclusionPolicy;
 }
-export interface RoomSummary {id: string; title: string; createdAt?: number; updatedAt?: number; activityAt?: number}
+export interface RoomSummary {id: string; title: string; createdAt?: number; updatedAt?: number; activityAt?: number; archivedAt?: number; archiveExpiresAt?: number}
 export interface RoomMessage {
     id: string;
     speaker: string;
@@ -74,6 +74,8 @@ export interface RoomProgress {
     synthesizing?: boolean;
 }
 export interface RoomView {
+    archiveAvailable?: boolean;
+    archivedAt?: number;
     id: string;
     createdAt?: number;
     updatedAt?: number;
@@ -102,6 +104,8 @@ export type RoomChange = RoomScope & (
     | {kind: 'summarize'; speaker?: string}
     | {kind: 'pause'; expectedExecutionRef?: string}
     | {kind: 'verify'}
+    | {kind: 'archive'}
+    | {kind: 'unarchive'}
     | {kind: 'artifact'; revision: number; name: string; content: string}
     | {kind: 'branch.create'; revision: number; name?: string; inheritArtifacts?: boolean; forkMessageId?: string}
     | {kind: 'branch.switch'; revision: number; branchId: string}

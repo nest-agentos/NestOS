@@ -197,8 +197,10 @@ export function bindApplicationBackend(services: LocalApplicationServices, optio
             return {...opening, workspace:await scope.own(opening.workspace)};
         },
         resolveFavorite: (folder, id) => resolveProjectFavorite(projects, repository, folder, id),
-        manageRemoteSession: (...args) => manageRemoteSession(projects, ...args),
-        manageRemoteSessions: (...args) => manageRemoteSessions(projects, ...args),
+        manageRemoteSession: (folder, profile, session, command, options) =>
+            manageRemoteSession(projects, folder, profile, session, command, options, services.sessionArchiveFiles),
+        manageRemoteSessions: (items, kind, operationId, options) =>
+            manageRemoteSessions(projects, items, kind, operationId, options, services.sessionArchiveFiles),
         unmountProject: id => unmountRemoteProject(projects, lifecycle(), id),
         conversationBranches: (folder, profile, session, settings) => conversationFamily(services, folder, profile, session, settings),
         taskDetails: async (session, task) => {await canReadSession(session); return taskDetails(kernel.kernel, session, task);},
