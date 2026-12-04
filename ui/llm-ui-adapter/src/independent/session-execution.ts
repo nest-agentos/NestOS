@@ -1,3 +1,4 @@
+import type {ReadSessionExecution, SessionExecutionTask} from '@nestos/app-contracts/services';
 import {taskInputParameters} from '../flows/task-input-parameters';
 import {createModuleLogger, t} from '@nestos/common';
 import type {EditorTaskControlPlane, InteractionRecord, JsonValue, TaskRecord} from '@nestos/durable-kernel/contracts';
@@ -5,23 +6,27 @@ import type {ConversationActions, InteractionView, OperationContext, OperationLe
 import type {SessionGroup} from '@nestos/llm-session/contracts';
 import {agentQuestionAnswer, agentQuestionFields} from '../components/input/agent-questions';
 
-const terminal = (task: TaskRecord) => ['succeeded', 'failed', 'cancelled'].includes(task.status);
+const terminal = (task: Pick<TaskRecord, 'status'>) => ['succeeded', 'failed', 'cancelled'].includes(task.status);
 const log = createModuleLogger('session-chat-execution');
 /** Observe only executions belonging to this fixed branch; Kernel owns every transition. */
 export class SessionExecution {
-    private tasks: TaskRecord[] = [];
+    private tasks: SessionExecutionTask[] = [];
     private timer?: ReturnType<typeof setTimeout>;
     private reading?: Promise<void>;
     private active = true;
     private closed = false;
     constructor(private kernel: EditorTaskControlPlane, private sessionId: string, private groups: () => readonly SessionGroup[],
-        private current: () => boolean, private changed: () => void, private failed: (error: unknown) => void, private readonly structuredInputDialog = false) {}
+        private current: () => boolean, private changed: () => void, private failed: (error: unknown) => void, private readonly structuredInputDialog = false,
+        private readonly readExecution?: ReadSessionExecution, initial?: SessionExecutionTask[]) {
+        this.tasks = initial?.filter(task => this.owns(task)) ?? [];
+        if (this.tasks.some(task => !terminal(task))) this.scheduleRefresh();
+    }
     private roots(): Set<string> {return new Set(this.groups().flatMap(group => group.execution ? [group.execution.taskId] : []));}
-    private owns(task: TaskRecord): boolean {const roots = this.roots(); return task.sessionId === this.sessionId && (roots.has(task.id) || roots.has(task.rootTaskId));}
+    private owns(task: Pick<TaskRecord, 'id' | 'sessionId' | 'rootTaskId'>): boolean {const roots = this.roots(); return task.sessionId === this.sessionId && (roots.has(task.id) || roots.has(task.rootTaskId));}
     private usable(): boolean {return !this.closed && this.active && this.current();}
     get executionRef(): string | undefined {
         const roots = this.roots(), task = [...this.tasks].reverse().find(task => roots.has(task.id) && !terminal(task));
-        return task ? JSON.stringify([task.id, task.control?.epoch ?? 0]) : undefined;
+        return task ? JSON.stringify([task.id, task.epoch]) : undefined;
     }
     get running(): boolean {return this.tasks.some(task => !terminal(task) && this.owns(task));}
     get waiting(): boolean {return this.tasks.some(task => !terminal(task) && this.owns(task) && Object.values(task.interactions).some(item => item.status === 'pending'));}
@@ -37,12 +42,14 @@ export class SessionExecution {
     private async read(): Promise<void> {
         clearTimeout(this.timer); const started = Date.now();
         try {
-            const tasks = await this.kernel.listSessionTasks(this.sessionId);
+            const tasks = this.readExecution ? await this.readExecution(this.sessionId)
+                : (await this.kernel.listSessionTasks(this.sessionId)).map(task => ({...task, epoch: task.control?.epoch ?? 0}));
             if (!this.usable()) return;
             this.tasks = tasks.filter(task => this.owns(task)); this.changed();
         } catch (error) {if (this.usable()) {trace('observe', '', started, error); this.failed(error);}}
-        finally {if (this.usable() && this.tasks.some(task => !terminal(task))) this.timer = setTimeout(() => {void this.refresh();}, 1500);}
+        finally {if (this.usable() && this.tasks.some(task => !terminal(task))) this.scheduleRefresh();}
     }
+    private scheduleRefresh(): void {this.timer = setTimeout(() => {void this.refresh();}, 1500);}
     async cancel(executionRef: string, context: OperationContext): Promise<OperationReceipt> {
         const [taskId, epoch] = JSON.parse(executionRef) as [string, number];
         return this.run(context, 'cancel', async () => {

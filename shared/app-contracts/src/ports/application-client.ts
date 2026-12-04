@@ -83,6 +83,8 @@ export interface ApplicationBackend {
     openConversationWorkbench?(request: import('./conversation-workbench').ConversationWorkbenchRequest): Promise<import('./conversation-workbench').ConversationWorkbenchView>;
     workbenchView(options?: { displayedFilesPolicy?: 'gitignore' | 'all'; chatControls?: boolean; initialNavigation?: boolean; initialSessionId?: string; initialSessionScope?: 'superadmin' }): Promise<WorkbenchView>;
     openSessionView(sessionId: string): Promise<SessionOpenView>;
+    openManagementSession(request: import('./session').ManagementSessionOpenRequest): Promise<import('./session').OpenedManagementSession>;
+    readSessionExecution: import('./session').ReadSessionExecution;
     openProjectDraft?(path: string): Promise<ProjectDraftOpening>;
     readAgentProjectScopes(ids: string[]): Promise<Record<string, import('./agent-project-scope').AgentProjectScope>>;
     saveAgentProjectScope(id: string, scope: import('./agent-project-scope').AgentProjectScope): Promise<void>;

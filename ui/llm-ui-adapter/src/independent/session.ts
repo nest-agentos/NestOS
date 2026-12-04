@@ -35,6 +35,8 @@ export interface SessionChatBindingOptions {
     readonly prepareAttachments?: (input: ChatSubmission, operationId: string) => Promise<NonNullable<SubmissionRequest['attachments']>>;
     readonly executionOverrides?: (input: ChatSubmission, draft?: import('@nestos/llm-ui').ComposerDraft) => SubmissionRequest['overrides'];
     readonly kernel?: import('@nestos/durable-kernel/contracts').EditorTaskControlPlane;
+    readonly readExecution?: import('@nestos/app-contracts/services').ReadSessionExecution;
+    readonly initialExecution?: import('@nestos/app-contracts/services').SessionExecutionTask[];
     readonly readOnly?: boolean;
     readonly instructionQueue?: boolean;
     readonly structuredInputDialog?: boolean;
@@ -120,7 +122,7 @@ class SessionChatBinding {
         if (options.prepareSend) this.actions.prepareSend = options.prepareSend;
         if (options.kernel) {
             this.execution = new SessionExecution(options.kernel, this.sessionId, () => options.session.getSessions(),
-                () => this.current() && !options.readOnly, () => this.publish(), error => options.onError?.(error), options.structuredInputDialog);
+                () => this.current() && !options.readOnly, () => this.publish(), error => options.onError?.(error), options.structuredInputDialog, options.readExecution, options.initialExecution);
             const allowed = (context: OperationContext) => !options.readOnly && this.active && this.current() && context.viewId === this.source.getSnapshot().viewId;
             this.actions.cancel = (ref, context) => allowed(context) ? this.execution!.cancel(ref, context) : Promise.resolve(rejected(context, 'STALE_VIEW', 'Execution control unavailable'));
             this.actions.respond = (input, context) => allowed(context) ? this.execution!.respond(input, context) : Promise.resolve(rejected(context, 'STALE_VIEW', 'Interaction control unavailable'));
@@ -137,7 +139,7 @@ class SessionChatBinding {
         if (options.subscribeInput) this.releases.push(options.subscribeInput(() => this.publish()));
         this.publish();
         if (this.targets && !options.initialTargets) void this.targets.refresh();
-        void this.execution?.refresh();
+        if (!options.initialExecution) void this.execution?.refresh();
         this.scheduleIndependentAdmission();
     }
     private createLedger(ledger: OperationLedger): OperationLedger {

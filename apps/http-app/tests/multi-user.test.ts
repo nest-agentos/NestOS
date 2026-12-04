@@ -963,3 +963,39 @@ it('prepares and activates only the authorized management session in a compact b
         expect(denied).toEqual({overview: {code: 'EACCES'}, initialId: undefined});
     } finally { await port.deleteSession(session.sessionId); }
 });
+
+it('switches a management editor in one POST and retires its previous capability', async () => {
+    const root = await view(admin.fetcher, 'management-switch-seed');
+    const port = root.backend.superadmin!;
+    const first = await port.createSessionDraft({title: 'Management switch A'});
+    const second = await port.createSessionDraft({title: 'Management switch B'});
+    const operations: string[] = [];
+    const countedFetch: typeof fetch = async (input, init) => {
+        if (init?.method === 'POST' && init.body && String(input).endsWith('/api/application')) {
+            const body = JSON.parse(String(init.body));
+            operations.push(...(body.calls ?? (body.call ? [body.call] : [])).map((call: {method: string}) => call.method));
+        }
+        return admin.fetcher(input, init);
+    };
+    const client = new HttpViewClient('management-switch-editor', origin() + '/api/application', countedFetch);
+    try {
+        const editor = await client.start({deferEvents: true, initialView: {documents: [], managementSession: {sidebar: false},
+            workbench: {initialSessionId: first.sessionId}}});
+        const previous = editor.initialView!.workbench.initialSession!;
+        await expect(previous.close!({sessionId: 'missing-management-session', operationId: 'switch-missing'})).rejects.toMatchObject({code: 'ENOENT'});
+        operations.length = 0;
+        const opened = await previous.close!({sessionId: second.sessionId, operationId: 'switch-b'});
+        expect(operations).toEqual(['close']);
+        expect(opened).toMatchObject({initial: {sessionId: second.sessionId, executionTasks: [], targets: {entries: expect.any(Array)},
+            taskAttachment: {pendingTaskIds: []}, modelConnections: {connections: expect.any(Array)}}, confirmations: []});
+        await expect(previous.activate()).rejects.toThrow();
+        const back = await opened.view.close!({sessionId: first.sessionId, operationId: 'switch-a'});
+        expect(back.initial.sessionId).toBe(first.sessionId);
+        await back.view.dispose();
+        const denied = await view(alice.fetcher, 'management-switch-denied');
+        await expect(denied.backend.openManagementSession({sessionId: first.sessionId, operationId: 'switch-denied'})).rejects.toThrow();
+    } finally {
+        await client.close();
+        await Promise.all([port.deleteSession(first.sessionId), port.deleteSession(second.sessionId)]);
+    }
+}, 20000);

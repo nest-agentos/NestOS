@@ -54,7 +54,8 @@ export class SuperadminWorkspace implements WorkspaceHandle {
     private creatingSessionId?: string;
     private unsubscribe?: () => void;
     private unbindCards?: () => void;
-    private activeEditor: { sessionId: string; editor: IEditor; context: FileSystemContextOwner; assets: ReturnType<typeof createFileSystemView>; responseAt?: number } | undefined;
+    private activeEditor: { sessionId: string; editor: IEditor; prepared: SessionOpenView; context: FileSystemContextOwner; assets: ReturnType<typeof createFileSystemView>; responseAt?: number } | undefined;
+    private editorSwitch = Promise.resolve();
     private readonly abort = new AbortController();
     private sidebarHeader?: HTMLElement;
     private sessionList?: SuperadminSessionList;
@@ -165,11 +166,11 @@ export class SuperadminWorkspace implements WorkspaceHandle {
             if (this.getActiveResourceId() === tab) await this.renderMainContent();
             return;
         }
-        await Promise.all([this.renderMainContent(), this.refreshConfirmations()]);
+        await this.renderMainContent();
     }
 
     private async returnFromMissingSession(sessionId: string, stage: 'resolve' | 'open' | 'activate',
-        started = performance.now()): Promise<void> {
+        started = performance.now(), repaint = true): Promise<void> {
         if (this.destroyed) return;
         log.warn('Superadmin session unavailable', {operation: 'superadmin.session.open', operationId: randomUUID(),
             stage, result: 'failure', code: 'ENOENT', durationMs: Math.round(performance.now() - started)});
@@ -181,7 +182,7 @@ export class SuperadminWorkspace implements WorkspaceHandle {
         this.renderSidebar();
         this.renderPendingConfirmations();
         this.options.missingSession?.(sessionId);
-        await this.renderMainContent();
+        if (repaint) await this.renderMainContent();
     }
 
     getActiveResourceId(): string | null {
@@ -208,6 +209,7 @@ export class SuperadminWorkspace implements WorkspaceHandle {
         this.abort.abort();
         this.unsubscribe?.();
         this.unbindCards?.();
+        await this.editorSwitch;
         await this.disposeEditor();
         this.destroySidebar();
         this.options.sidebar.replaceChildren();
@@ -575,52 +577,75 @@ export class SuperadminWorkspace implements WorkspaceHandle {
             return;
         }
 
-        if (!this.activeSessionId) {
-            await this.disposeEditor();
-            const message = this.overviewData.sessions.length ? 'superadmin.session.select' : 'superadmin.session.empty';
-            sessionsPane.innerHTML = `<div class="superadmin__empty-panel"><p>${escapeHTML(t(message))}</p></div>`;
-            return;
-        }
-
-        const sessionId = this.activeSessionId;
-        if (this.activeEditor?.sessionId === sessionId) return;
-        await this.disposeEditor();
-        sessionsPane.innerHTML = '<div class="superadmin__session-mount" data-sa-chat-mount></div>';
-        const mount = sessionsPane.querySelector<HTMLElement>('[data-sa-chat-mount]');
-        if (!mount || !this.options.createChatEditor) return;
-
-        await this.openSessionEditor(sessionId, mount);
+        const pending = this.editorSwitch.then(() => this.renderSessionContent(sessionsPane));
+        this.editorSwitch = pending.catch(() => {});
+        await pending;
     }
 
-    private async openSessionEditor(sessionId: string, mount: HTMLElement): Promise<void> {
-        const started = performance.now();
+    private async renderSessionContent(pane: HTMLElement): Promise<void> {
+        if (this.destroyed || this.activeTab !== 'sessions') return;
+        const sessionId = this.activeSessionId;
+        if (!sessionId) {
+            await this.disposeEditor();
+            this.renderEmptySession(pane);
+            return;
+        }
+        if (this.activeEditor?.sessionId === sessionId || !this.options.createChatEditor) return;
+        const previous = await this.detachEditor();
+        if (this.activeEditor) return;
+        if (this.destroyed || this.getActiveResourceId() !== sessionId) {await previous?.dispose(); return;}
+        pane.innerHTML = '<div class="superadmin__session-mount" data-sa-chat-mount></div>';
+        const mount = pane.querySelector<HTMLElement>('[data-sa-chat-mount]')!;
+        await this.openSessionEditor(sessionId, mount, previous);
+        if (this.activeTab === 'sessions' && !this.activeSessionId) this.renderEmptySession(pane);
+    }
+
+    private renderEmptySession(pane: HTMLElement): void {
+        const message = this.overviewData?.sessions.length ? 'superadmin.session.select' : 'superadmin.session.empty';
+        pane.innerHTML = `<div class="superadmin__empty-panel"><p>${escapeHTML(t(message))}</p></div>`;
+    }
+
+    private async openSessionEditor(sessionId: string, mount: HTMLElement, previous?: SessionOpenView): Promise<void> {
+        const started = performance.now(), operationId = randomUUID();
         const startup = this.startupSession;
         if (startup?.data.sessionId === sessionId) {
             this.startupSession = undefined;
-            await this.mountSessionEditor(sessionId, mount, startup.prepared, started, startup.data);
+            await previous?.dispose();
+            await this.mountSessionEditor(sessionId, mount, startup.prepared, startup.data);
             return;
         }
-        const prepared = await this.options.backend.openSessionView(sessionId).catch(async error => {
-            await this.handleSessionOpenError(error, sessionId, 'open', started);
-            return undefined;
-        });
-        if (prepared) await this.mountSessionEditor(sessionId, mount, prepared, started);
+        const refresh = ++this.confirmationRefresh;
+        try {
+            const request = {sessionId, operationId};
+            if (!previous?.close) await previous?.dispose();
+            const result = previous?.close ? await previous.close(request) : await this.options.backend.openManagementSession(request);
+            previous = undefined;
+            if (!this.ownsMount(sessionId, mount)) {await result.view.dispose(); return;}
+            this.acceptSwitchConfirmations(result.confirmations, refresh);
+            await this.mountSessionEditor(sessionId, mount, result.view, result.initial);
+            log.info('Superadmin session switch', {operation: 'superadmin.session.switch', operationId, stage: 'mount',
+                result: 'success', durationMs: Math.round(performance.now() - started)});
+        } catch (error) {
+            const cleanup = await Promise.allSettled([previous?.dispose()]);
+            if (cleanup[0].status === 'rejected') this.reportError('session.release', cleanup[0].reason);
+            const code = errorCode(error) ?? 'SUPERADMIN_SESSION_SWITCH_FAILED';
+            log.warn('Superadmin session switch', {operation: 'superadmin.session.switch', operationId, stage: 'switch',
+                result: 'failure', code, durationMs: Math.round(performance.now() - started)});
+            if (!this.ownsMount(sessionId, mount)) return;
+            if (code === 'ENOENT') await this.returnFromMissingSession(sessionId, 'open', started, false);
+            else this.reportError('session.switch', error);
+        }
     }
 
-    private async handleSessionOpenError(error: unknown, sessionId: string, stage: 'open' | 'activate', started: number): Promise<void> {
-        if ((error as {code?: string})?.code !== 'ENOENT') throw error;
-        if (this.activeTab === 'sessions' && this.activeSessionId === sessionId) await this.returnFromMissingSession(sessionId, stage, started);
+    private acceptSwitchConfirmations(records: PendingConfirmationRecord[] | undefined, refresh: number): void {
+        if (refresh !== this.confirmationRefresh || !this.overviewData?.capabilities.canView) return;
+        if (!records) {void this.refreshConfirmations(); return;}
+        this.overviewData = {...this.overviewData, pendingConfirmations: records};
+        this.renderPendingConfirmations();
     }
 
     private async mountSessionEditor(sessionId: string, mount: HTMLElement,
-        prepared: SessionOpenView, started: number, startup?: SessionEditorInitialData): Promise<void> {
-        if (!this.ownsMount(sessionId, mount)) {await prepared.dispose(); return;}
-        const initialData = startup ?? await prepared.activate().catch(async error => {
-            await prepared.dispose();
-            await this.handleSessionOpenError(error, sessionId, 'activate', started);
-            return undefined;
-        });
-        if (!initialData) return;
+        prepared: SessionOpenView, initialData: SessionEditorInitialData): Promise<void> {
         if (!this.ownsMount(sessionId, mount)) {await prepared.dispose(); return;}
         const createEditor = this.options.createChatEditor!;
         const context: FileSystemContextOwner = { context: prepared.context, release: () => prepared.dispose() };
@@ -632,13 +657,13 @@ export class SuperadminWorkspace implements WorkspaceHandle {
             const editor = await createEditor(mount, {
                 signal: this.abort.signal,
                 initialData,
-                target: { kind: 'session', sessionId, branch: prepared.manifest.currentBranch ?? 'main' },
+                target: { kind: 'session', sessionId, branch: initialData.manifest.currentBranch ?? 'main' },
                 files: context.context,
                 assets,
                 title: prepared.manifest.title,
             });
             if (this.ownsMount(sessionId, mount)) {
-                this.activeEditor = {sessionId, editor, context, assets, responseAt: initialData.manifest?.lastResponseAt};
+                this.activeEditor = {sessionId, editor, prepared, context, assets, responseAt: initialData.manifest?.lastResponseAt};
                 this.observeCommittedResponse(this.overviewData?.sessions.find(entry => entry.sessionId === sessionId)?.lastResponseAt);
             }
             else {
@@ -690,6 +715,20 @@ export class SuperadminWorkspace implements WorkspaceHandle {
             this.confirmCollapsed = !collapsed;
             this.renderPendingConfirmations();
         });
+    }
+
+    private async detachEditor(): Promise<SessionOpenView | undefined> {
+        const current = this.activeEditor;
+        if (!current) return;
+        try {await current.editor.flushPendingSave?.();}
+        catch (error) {this.reportError('session.save', error); return;}
+        if (this.activeEditor !== current) return;
+        this.activeEditor = undefined;
+        current.editor.cancelPendingRender?.();
+        const results = await Promise.allSettled([current.editor.destroy(), current.assets.dispose()]);
+        const failure = results.find(result => result.status === 'rejected');
+        if (failure?.status === 'rejected') this.reportError('session.editor-release', failure.reason);
+        return current.prepared;
     }
 
     private async disposeEditor(): Promise<void> {

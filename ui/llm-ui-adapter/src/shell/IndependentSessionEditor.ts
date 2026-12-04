@@ -78,7 +78,7 @@ export class IndependentSessionEditor extends BaseSettingsEditor<LLMEditorOption
         const measurement = measureSessionLoad(this.config.sessionId, this.config.onLoadMetrics);
         const loaded = await this.sessions.loadSession(this.config.sessionId, this.config.title ?? '', this.config.target?.kind === 'session' ? this.config.target.branch : undefined, this.config.initialData);
         measurement.mark('bindSession'); this.config.initialData = undefined; this.settings = loaded.settings; this.config.title = loaded.title;
-        this.connections = await buildConnectionOptions(this.config.agentService, this.config.configuration?.getConfigurationSnapshot());
+        this.connections = await buildConnectionOptions(this.config.agentService, this.config.configuration?.getConfigurationSnapshot(), loaded.modelConnections);
         await this.resolveSubmission();
         this.checkAlive();
         this.initialManifest = loaded.manifest;
@@ -157,6 +157,7 @@ export class IndependentSessionEditor extends BaseSettingsEditor<LLMEditorOption
         const configurationGeneration = this.configurationGeneration;
         const binding = createSessionChatBinding({session: this.config.sessionManager, commands: this.config.commandBus!, kernel: this.config.kernel,
             history: history.actions, historyPageSize: 24, title: this.config.title, operations, initialTargets: presentation?.targets,
+            readExecution: this.config.readSessionExecution, initialExecution: presentation?.executionTasks,
             initialCalls: presentation?.independentCalls, initialQueue: presentation?.instructionQueue,
             composerCommands: {subscribe: listener => inputCommands.subscribe(listener), getSnapshot: () => inputCommands.getSnapshot(), execute: (input, context) => inputCommands.execute(input, context),
                 reconcile: async operationId => {const record = operations.getSnapshot().find(item => item.context.operationId === operationId); return record?.status === 'accepted' ? {status: 'accepted', operationId} : {status: 'unknown', operationId, message: t('chat.submission.unconfirmed')};}}, filterAgents: this.config.filterExecutors, targetSelection: true, autoSelectFirstTarget: false, structuredInputDialog: true,

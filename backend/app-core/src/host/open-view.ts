@@ -94,7 +94,7 @@ async function prepareInitial(services: LocalApplicationServices, view: Workbenc
     const initial = await view.initialSession!.activate(request.branch), sessionId = initial.sessionId;
     const before = observation.getViewCursor();
     if (request.managementSession && view.chat) {
-        const presentation = await prepareEditorPresentation(services, observation, view.chat, initial, null, request.taskAttachmentKey);
+        const presentation = await prepareEditorPresentation(services, observation, view.chat, initial, null, request.taskAttachmentKey, true);
         return {...initial, ...presentation};
     }
     const [recovery, flowInvocations, skills] = await Promise.allSettled([

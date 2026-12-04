@@ -53,6 +53,7 @@ export type LLMFactoryDependencies = SessionViewBinding & {
     ocr?: import('@nestos/app-contracts/services').OcrControls;
     commandBus?: ICommandBus;
     kernel?: EditorTaskControlPlane;
+    readSessionExecution?: import('@nestos/app-contracts/services').ReadSessionExecution;
     readTaskAttachment?: import('@nestos/durable-kernel/contracts').ReadTaskAttachment;
     privilegedCommands?: import('./domain/ports/IPrivilegedCommandService').IPrivilegedCommandService;
     sessionSkills?: import('@nestos/tools/contracts').SessionSkillControls;
@@ -108,6 +109,7 @@ export const createLLMFactory = (
             ocr: deps.ocr,
             commandBus: deps.commandBus,
             kernel: deps.kernel,
+            readSessionExecution: deps.readSessionExecution,
             readTaskAttachment: deps.readTaskAttachment,
             privilegedCommands: deps.privilegedCommands,
             sessionSkills: deps.sessionSkills,

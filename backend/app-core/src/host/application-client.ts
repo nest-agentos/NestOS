@@ -57,6 +57,8 @@ import { createSessionDraft } from '../session/create-session-draft';
 import { createChatConfigurationView } from '../configuration/chat-configuration';
 import { taskAttachment } from './task-attachment';
 import {openView} from './open-view';
+import {managementSessionViews} from './management-session-view';
+import {readSessionExecution} from './session-execution-view';
 import {authorizeManagementManifestRead, authorizeManagementSessionRead, protectManagementRepository} from '../superadmin/session-access';
 import type { ApplicationClient, ApplicationBackend, LocalApplicationServices, LocalBackendOptions, RuntimeServiceProject, ToolboxView } from '@nestos/app-contracts/services';
 
@@ -97,6 +99,8 @@ export function bindApplicationBackend(services: LocalApplicationServices, optio
     const createWorkbench = (request: Parameters<NonNullable<ApplicationBackend['openWorkbench']>>[0]) =>
         new ResourceWorkbench(services, () => prepareChat()).initialize(backend, request);
     const openWorkbench: NonNullable<ApplicationBackend['openWorkbench']> = async request => scope.own(await createWorkbench(request));
+    const managementViews = managementSessionViews(services, view => scope.own(view),
+        () => ({sessionSkills: createSessionSkillControls(kernel.kernel, kernel.sessions)}));
     let opening = false;
     const backend: ApplicationBackend = {
         ...services.kanbanHarnessDefaults,
@@ -145,7 +149,8 @@ export function bindApplicationBackend(services: LocalApplicationServices, optio
                     !!options.preload, settings?.initialNavigation !== false,
                     settings?.initialSessionId ? () => prepareInitialSession(services, settings.initialSessionId!, settings.initialSessionScope) : undefined);
                 const browser = await owned.own(view.browser);
-                const initialSession = view.initialSession ? await owned.own(view.initialSession) : undefined;
+                const initialSession = view.initialSession && (settings?.initialSessionScope === 'superadmin'
+                    ? await managementViews.wrap(view.initialSession, resource => owned.own(resource)) : await owned.own(view.initialSession));
                 const chat = settings?.chatControls ? await prepareChat(owned) : undefined;
                 const connections = projects?.remoteMounts ? await owned.own(observeConnections(projects.remoteMounts)) : undefined;
                 await scope.own({dispose: () => owned.close()});
@@ -155,6 +160,8 @@ export function bindApplicationBackend(services: LocalApplicationServices, optio
                 throw error;
             }
         },
+        openManagementSession: request => managementViews.open(request),
+        readSessionExecution: async id => {await canReadSession(id); return readSessionExecution(kernel.kernel, id);},
         openSessionView: async id => scope.own(await openSessionView(services, id)),
         openProjectDraft: path => openProjectDraft(projects, path),
         readAgentProjectScopes: ids => agentProjectScopes(vfs, projects).read(ids),

@@ -223,6 +223,17 @@ export interface ConnectionObservation {
     dispose(): Promise<void>;
 }
 
+export type SessionExecutionTask = Pick<import('@nestos/durable-kernel/contracts').TaskRecord,
+    'id' | 'rootTaskId' | 'sessionId' | 'status' | 'interactions'> & {epoch: number};
+export type ReadSessionExecution = (sessionId: string) => Promise<SessionExecutionTask[]>;
+
+export interface SessionModelConnections {
+    connections: Awaited<ReturnType<import('@nestos/kernel-adapters/contracts').IAgentConfigService['getConnections']>>;
+    defaultConnectionId?: string;
+}
+
+export const SESSION_ATTACHMENT_KEY = 'ui.privileged.active-task';
+
 /** Optional host-prepared metadata, consumed only when opening this Session. */
 export interface SessionPresentationState {
     taskAttachment?: import('@nestos/durable-kernel/contracts').TaskAttachmentRecovery;
@@ -232,6 +243,8 @@ export interface SessionPresentationState {
     independentCalls?: import('@nestos/llm-session/contracts').IndependentCallView[];
     instructionQueue?: import('@nestos/llm-session/contracts').SessionInstructionQueue;
     presentationCursor?: number;
+    executionTasks?: SessionExecutionTask[];
+    modelConnections?: SessionModelConnections;
 }
 
 /** Prepared once by the backend; the editor owns the returned file lease. */
@@ -244,12 +257,24 @@ export interface SessionEditorInitialData extends SessionPresentationState {
 }
 
 export interface SessionOpenView {
+    close?(next: ManagementSessionOpenRequest): Promise<OpenedManagementSession>;
     activate(branch?: string, presentation?: {taskAttachmentKey?: string}): Promise<SessionEditorInitialData>;
     manifest: ConversationManifest;
     project: import('./projects').ProjectFolder | null | undefined;
     workspaceReadOnly: boolean;
     context: VfsContracts.FileSystemContext;
     dispose(): Promise<void>;
+}
+
+export interface ManagementSessionOpenRequest {
+    sessionId: string;
+    operationId: string;
+}
+
+export interface OpenedManagementSession {
+    view: SessionOpenView;
+    initial: SessionEditorInitialData;
+    confirmations?: import('../superadmin').PendingConfirmationRecord[];
 }
 
 export type SessionOrganizationStore = Pick<ISessionRepository, 'list' | 'listSummaries' | 'listFolders' | 'pendingSessionDeletions' | 'getManifest' | 'updateManifest' | 'createSession'>;

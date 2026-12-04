@@ -255,7 +255,7 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
     const createChatFactory = (controls?: import('@nestos/app-contracts/services').WorkbenchChatControls, inAdmin = false): EditorFactory => {
         const factory = options.ui.createChatEditor(agentService, {
             defaultHarnessToolIds: DEFAULT_HARNESS_TOOL_IDS, sessionManager, sessionRepository, ocr, commandBus,
-            kernel: kernel.kernel, readTaskAttachment: backend.taskAttachment?.bind(backend), ...controls,
+            kernel: kernel.kernel, readSessionExecution: backend.readSessionExecution?.bind(backend), readTaskAttachment: backend.taskAttachment?.bind(backend), ...controls,
         });
         const withMarkdown = createEditorSwapFactory(createDocumentChatFactory(factory, services, backend, options.ui.prepareChatSubmission, request => handleNavigationRequest(request)), backend);
         return async (container, config) => {

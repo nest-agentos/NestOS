@@ -62,9 +62,11 @@ export function validateAgentId(agentService: IAgentConfigService, id: string): 
 export async function buildConnectionOptions(
     agentService: IAgentConfigService,
     configuration?: ChatConfigurationSnapshot,
+    prepared?: import('@nestos/app-contracts/services').SessionModelConnections,
 ): Promise<ConnectionOption[]> {
     if (configuration) return configuration.connections.map(connection => connectionOption(connection,
         configuration.providers.find(provider => provider.id === connection.providerId), configuration.defaultConnectionId));
+    if (prepared) return prepared.connections.map(connection => connectionOption(connection, agentService.getProvider(connection.providerId), prepared.defaultConnectionId));
     const [connections, defaultConnection] = await Promise.all([agentService.getConnections(), agentService.getDefaultConnection()]);
     const defaultId = defaultConnection?.id;
 

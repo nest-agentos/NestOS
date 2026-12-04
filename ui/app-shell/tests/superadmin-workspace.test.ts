@@ -20,6 +20,11 @@ function createContainers() {
     return { sidebar, editor };
 }
 
+function fakeManagementSession(manifest: {id: string; title: string; currentBranch: string}, confirmations: PendingConfirmationRecord[] = []) {
+    const context = {fs: {capabilities: {readonly: false}, driver: {}, meta: {}, capabilitiesAt: async () => ({readonly: false})}};
+    return {view: {manifest, context, dispose: async () => {}}, initial: {sessionId: manifest.id, manifest}, confirmations};
+}
+
 it('signals committed history once for each newer response in the active management Session', async () => {
     const row = {sessionId: 'sa-1', ownerId: 'admin', title: 'First Session', createdAt: 10, updatedAt: 20, lastResponseAt: 20};
     const capabilities = {canView: true, canOperate: true, isAdmin: true, authorizationRevision: 1};
@@ -27,8 +32,7 @@ it('signals committed history once for each newer response in the active managem
     const superadmin = {overview: async () => ({capabilities, health: {version: 'test'}, sessions: [{...row}], pendingConfirmations: []}),
         listSessions: vi.fn(async () => [{...row}]), onChange: (next: typeof listener) => {listener = next; return () => {listener = undefined;};}};
     const manifest = {id: row.sessionId, title: row.title, currentBranch: 'main', lastResponseAt: 20};
-    const backend = {openSessionView: vi.fn(async () => ({manifest, activate: async () => ({manifest}), dispose: async () => {},
-        context: {fs: {capabilities: {readonly: false}, driver: {}, meta: {}, capabilitiesAt: async () => ({readonly: false})}}}))};
+    const backend = {openManagementSession: vi.fn(async () => fakeManagementSession(manifest))};
     const refreshCommittedResponse = vi.fn(async () => {});
     const createChatEditor = vi.fn(async () => ({destroy: async () => {}, commands: {refreshCommittedResponse}} as never));
     workspace = new SuperadminWorkspace({...createContainers(), superadmin: superadmin as unknown as SuperadminPort,
@@ -42,7 +46,7 @@ it('signals committed history once for each newer response in the active managem
     await vi.waitFor(() => expect(superadmin.listSessions).toHaveBeenCalledTimes(2));
     expect(refreshCommittedResponse).toHaveBeenCalledOnce();
     expect(createChatEditor).toHaveBeenCalledOnce();
-    expect(backend.openSessionView).toHaveBeenCalledOnce();
+    expect(backend.openManagementSession).toHaveBeenCalledOnce();
 });
 
 function makeConfirmation(status: PendingConfirmationRecord['status'] = 'pending'): PendingConfirmationRecord {
@@ -172,12 +176,8 @@ it('loads overview once, supports multi-session CRUD, view switching, and confir
     };
 
     const backend = {
-        openSessionView: vi.fn(async () => ({
-            manifest: { id: 'sa-1', title: 'Initial SA', currentBranch: 'main' },
-            context: { fs: { capabilities: { readonly: false }, driver: {}, meta: {}, capabilitiesAt: async () => ({ readonly: false }) }, cwd: '/', sessionId: 'sa-1' },
-            activate: async () => ({}),
-            dispose: async () => {},
-        })),
+        openManagementSession: vi.fn(async ({sessionId}: {sessionId: string}) => fakeManagementSession(
+            {id: sessionId, title: 'Initial SA', currentBranch: 'main'}, pending.filter(record => record.sessionId === sessionId))),
     } as unknown as ApplicationBackend;
 
     const createChatEditor = vi.fn(async () => ({ destroy: async () => {} } as never));
@@ -315,13 +315,13 @@ it.each(['missing from overview', 'deleted after overview', 'deleted before acti
             capabilities: {canView: true, canOperate: true}, health: {mode: 'dev'}, sessions, pendingConfirmations: [],
             resources: {items: []},
         }), onChange: () => () => {}} as unknown as SuperadminPort;
-        const openSessionView = vi.fn(async () => {
-            if (scenario !== 'deleted before activation') throw missing;
-            return {context: {fs: {capabilities: {}, driver: {}, meta: {}}}, activate: async () => {throw missing;}, dispose};
+        const openManagementSession = vi.fn(async () => {
+            if (scenario === 'deleted before activation') await dispose();
+            throw missing;
         });
         const missingSession = vi.fn(), selected = vi.fn();
         workspace = new SuperadminWorkspace({sidebar, editor, superadmin, missingSession, selected,
-            backend: {openSessionView} as unknown as ApplicationBackend, createChatEditor: vi.fn()});
+            backend: {openManagementSession} as unknown as ApplicationBackend, createChatEditor: vi.fn()});
         if (scenario === 'deleted after overview') {
             await workspace.start('resources');
             selected.mockClear();
@@ -334,7 +334,7 @@ it.each(['missing from overview', 'deleted after overview', 'deleted before acti
         expect(sidebar.querySelector('[role=alert]')?.textContent).toBe(t('superadmin.session.missing'));
         expect(sidebar.querySelector('[data-sa-new-session]')).not.toBeNull();
         expect(sidebar.querySelector('[data-item-id="gone"]')).toBeNull();
-        expect(openSessionView).toHaveBeenCalledTimes(scenario === 'missing from overview' ? 0 : 1);
+        expect(openManagementSession).toHaveBeenCalledTimes(scenario === 'missing from overview' ? 0 : 1);
         expect(dispose).toHaveBeenCalledTimes(scenario === 'deleted before activation' ? 1 : 0);
     },
 );
@@ -354,11 +354,8 @@ it('captures the active superadmin route and restores it during view recovery', 
     }));
     const superadmin = {overview, listSessions: vi.fn(async () => [...sessions]), listConfirmations: async () => [],
         onChange: vi.fn(() => () => {})} as unknown as SuperadminPort;
-    const backend = { openSessionView: vi.fn(async () => ({
-        manifest: { id: 'sa-1', title: 'One', currentBranch: 'main' },
-        context: { fs: { capabilities: { readonly: false }, driver: {}, meta: {}, capabilitiesAt: async () => ({ readonly: false }) }, cwd: '/', sessionId: 'sa-1' },
-        activate: async () => ({}), dispose: async () => {},
-    })) } as unknown as ApplicationBackend;
+    const backend = {openManagementSession: vi.fn(async ({sessionId}: {sessionId: string}) =>
+        fakeManagementSession({id: sessionId, title: 'One', currentBranch: 'main'}))} as unknown as ApplicationBackend;
     workspace = new SuperadminWorkspace({ sidebar, editor, superadmin, backend, createChatEditor: vi.fn(async () => ({ destroy: async () => {} } as never)) });
     await workspace.start();
     await workspace.openResource('sa-2');

@@ -67,6 +67,7 @@ export interface ChatEditorDeps {
     ocr?: import('@nestos/app-contracts/services').OcrControls;
     commandBus?: ICommandBus;
     kernel?: import('@nestos/durable-kernel/contracts').EditorTaskControlPlane;
+    readSessionExecution?: import('@nestos/app-contracts/services').ReadSessionExecution;
     readTaskAttachment?: import('@nestos/durable-kernel/contracts').ReadTaskAttachment;
     privilegedCommands?: IPrivilegedCommandService;
     sessionSkills?: import('@nestos/tools/contracts').SessionSkillControls;

@@ -24,6 +24,7 @@
 - 协议 v17 删除应用事件、通知、助手概览与房间的 RPC 注册。首屏页面读模型与后续订阅共用同一个工作台 AppBus 客户端，健康首屏只发送一次资源 GET。
 - 协议 v18 删除看板决策快照的 RPC 注册。首屏沿用 `pages.open` 聚合数据，后续筛选、排序和分页通过 `POST /api/v1/bus/kanban/decisions/query` 使用 AppBus 只读请求策略。
 - 协议 v19 删除看板任务快照的 RPC 注册。首屏复用 `pages.open` 聚合数据，任务切换和更新通过 `GET /api/v1/bus/kanban/:boardId/tasks/:itemId` 使用 AppBus 只读请求策略。
+- 协议 v21 注册总管会话切换与执行状态投影。已有总管视图通过 close 交接并释放旧能力，首开通过 openManagementSession。
 - 协议 v20 删除看板通用 `execute` 的 RPC 注册。浏览器和远程 CLI 共用 `POST /api/v1/bus/kanban/operations`，使用原操作 ID 与领域版本。
 
 - HTTP 关闭先等待已发起的 RPC（包含从取消订阅到远程释放的整个异步过程）排空再销毁远程视图；排空、关闭请求及本地清理共用 5 秒上限，超时中止请求，不重放写入。重复关闭共用同一过程。聚合视图由显式能力拥有资源，不导出游离的 dispose 回调。

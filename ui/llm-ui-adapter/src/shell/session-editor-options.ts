@@ -9,6 +9,7 @@ import type {SessionLoadMetrics} from './load-metrics';
 
 export interface LLMEditorOptions extends EditorOptions<import('@nestos/llm-flow/contracts').SessionSubmission, import('../services/SessionService').SessionLoadResult> {
     handoff?: WorkspaceHandoff;
+    readSessionExecution?: import('@nestos/app-contracts/services').ReadSessionExecution;
     readTaskAttachment?: import('@nestos/durable-kernel/contracts').ReadTaskAttachment;
     configuration?: import('@nestos/kernel-adapters/contracts').ChatConfigurationView;
     sessionId: string;
