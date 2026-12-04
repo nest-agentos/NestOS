@@ -688,7 +688,7 @@ C4Dynamic
 
 调用参数在用户历史中以独立 JSON 详情显示；已确认实参使用参数表单重跑，形成新 Invocation 并保留旧结果。JSON 渲染写入转义内容，历史节点从现有 DOM 归属引用定位，避免重新扫描整个历史。正常发送只移除本次捕获的附件；自动回执消费当前覆盖无附件且目标、分支、参数和修订匹配的草稿。完整附件崩溃恢复仍需单独验收，不能由无附件用例推导为完成。
 
-这里的普通聊天/目标发送继续使用当前 Session。独立任务的子 Session 路由、最小函数调用组与打开真实子会话入口按[子会话设计](design/session-invocation-ui.md)及[任务第 7 节](design/functional-merge-plan.md#7-子会话与函数视图的交付安排)推进，不因根目标选择已接通而标为完成。
+这里的普通聊天/目标发送继续使用当前 Session。独立任务的子 Session 路由、最小函数调用组与打开真实子会话入口按[子会话设计](design/session-invocation-ui.md)呈现。独立提交经 [统一准入](#独立调用的统一准入) 进入 Kernel。
 
 ## UI 台账的条件持久化
 
@@ -715,7 +715,7 @@ C4Dynamic
 
 `IndependentCallCommand.Submit`（session.call.submit）接收 `IndependentCallInput`：`request` 是带 expectedSessionId、expectedBranch、expectedTarget 与 submission 的原冻结请求，另有 title 和可选 transfer。宿主注入可信准备器与调用策略，冻结 Kernel Task 计划后沿同一 Kernel 调用协议提交；不再将独立调用退回普通 Session 队列，也不改变调用方 UI 绑定。
 
-`IndependentCallCommand.Inspect`（session.call.inspect）携带同一输入，只读核对原路由与子队列/历史；返回 IndependentCallReceipt 的 callerSessionId、可用时的 executionSessionId 与实际 ExecutionRef。unknown 不证明未创建或未提交；accepted 只证明子队列持久接纳。路由不复制 Task 状态，关闭观察不取消执行。父子默认不继承历史，材料经 transfer 显式传入；附件通过原存储冻结与校验。参见[合入计划第 37 节](design/functional-merge-plan.md#37-f16-统一独立调用的宿主路由与接纳查询)。
+`IndependentCallCommand.Inspect`（session.call.inspect）携带同一输入，只读核对原路由与子队列/历史；返回 IndependentCallReceipt 的 callerSessionId、可用时的 executionSessionId 与实际 ExecutionRef。unknown 不证明未创建或未提交；accepted 只证明子队列持久接纳。路由不复制 Task 状态，关闭观察不取消执行。父子默认不继承历史，材料经 transfer 显式传入；附件通过原存储冻结与校验。参见[合入计划第 37 节](https://github.com/nest-agentos/NestOS/blob/dad0311b165f1cf7a7b7295cefc1d8815ba26c66/doc/design/functional-merge-plan.md#37-f16-统一独立调用的宿主路由与接纳查询)。
 
 
 ### 独立调用取消与原回执核对
@@ -779,7 +779,7 @@ authorization、cancel-remaining 和 receipt；不记录参数、取消原因或
 
 完成事实位于原 `content.child.<requestId>` 记录；它不等于子任务成功或资源停止，也不授予当前执行权限。完成后删除子 Session 不回退原回执；同一已完成请求不再创建，真正新建必须换请求 ID。旧无完成标记记录保留 `reserved`，只读查询不补写。`ContentTransferService` 保留公开入口，私有 `session/child-session-creation.ts` 负责身份和回执机制；表单失败仅查询同一冻结请求，缺少完成事实不自动重发。
 
-机制、C4 与未完成的跨 Session 受管控制见 [合入计划第 80 节](design/functional-merge-plan.md#80-子-session-创建完成事实与只读回执)。
+机制、C4 与未完成的跨 Session 受管控制见 [合入计划第 80 节](https://github.com/nest-agentos/NestOS/blob/dad0311b165f1cf7a7b7295cefc1d8815ba26c66/doc/design/functional-merge-plan.md#80-子-session-创建完成事实与只读回执)。
 
 
 ## 独立调用的统一准入
@@ -794,7 +794,7 @@ authorization、cancel-remaining 和 receipt；不记录参数、取消原因或
 
 普通 ConversationRunCoordinator 通过同一准备函数再走 submitRun。受信编排宿主可以将返回的 JSON 定义交给 llm-flow 的 prepareTaskCall / submitTaskCall，继续使用 Kernel 的调用归属、目标身份、工作额度和清理确认。准备结果复制消息、工具和策略数据，后续修改源配置不改变已准备请求；程序版本选择、Invocation labels、普通 requestId 和旧直接提交的序列化顺序保持。已持久接纳的普通 Task 因而可以按原 requestId 核对。
 
-Flow、显式无工具 Agent、非法宿主预算分别保留明确拒绝。Flow 继续使用图准备和工作区生命周期，不能当作普通 Agent 编译后绕过收尾。对已发布 Agent 的完整业务准备、独立子 Session 的接纳/历史映射和 UI 仍按合入计划继续；这个编译函数不直接开放为新的用户命令。接口与边界见[功能合入计划第 86 节](design/functional-merge-plan.md#86-复用直接运行定义接入-kernel-受管调用)。
+Flow 使用图准备和工作区生命周期。直接运行准备器会报告显式无工具 Agent 或非法宿主预算等不支持的请求。Flow Agent 的业务入口见 [Flow 的同一独立调用主链](#flow-的同一独立调用主链)。
 
 
 ## 宿主直接调用准备
@@ -809,12 +809,12 @@ Flow、显式无工具 Agent、非法宿主预算分别保留明确拒绝。Flow
 
 诊断 `session.direct.prepare` 区分 input、tools-and-skills、context、tool-catalog、compile，记录安全请求/Session 身份、结果、错误分类、耗时及 token 数量；不记录消息、提示词、文件内容、原始错误正文或完整参数。日志回调异常不改变准备结果与原错误。
 
-本接口提供准备结果，不代替持久调用接纳。独立业务路由仍须先持久冻结原准备结果，再由 Kernel 持有执行责任，并将真实目标 TaskRef 映射回 Round/Invocation；恢复不能重新调用本接口装配“同一次”调用。完整进度见[功能合入计划第 88 节](design/functional-merge-plan.md#88-宿主上下文与直接调用准备共用同一入口)。
+本接口提供准备结果，不代替持久调用接纳。独立业务路由仍须先持久冻结原准备结果，再由 Kernel 持有执行责任，并将真实目标 TaskRef 映射回 Round/Invocation；恢复不能重新调用本接口装配“同一次”调用。完整进度见[功能合入计划第 88 节](https://github.com/nest-agentos/NestOS/blob/dad0311b165f1cf7a7b7295cefc1d8815ba26c66/doc/design/functional-merge-plan.md#88-宿主上下文与直接调用准备共用同一入口)。
 
 
 ## 独立调用的持久 Task 准备
 
-可信宿主可用 IndependentCallService.prepareTaskCall(input, {maxDepth, timeoutMs?, prepare}) 准备独立 Agent/Harness 调用。prepare 回调接收原子分配的 Invocation 与已绑定实际子 Session 的 SubmissionRequest，应复用 prepareDirectConversationRun；回调及完整计划不开放为 RPC/模型输入。类和运行时类型从根入口导出，原 session.call.submit 仍为队列入口。
+可信宿主可用 IndependentCallService.prepareTaskCall(input, {maxDepth, timeoutMs?, prepare}) 准备独立 Agent/Harness 调用。prepare 回调接收原子分配的 Invocation 与已绑定实际子 Session 的 SubmissionRequest，应复用 prepareDirectConversationRun；回调及完整计划不开放为 RPC/模型输入。类和运行时类型从根入口导出，正式 session.call.submit 由宿主调用准备与提交服务，旧队列记录继续提供原回执。
 
 首次在原 conversation/call/<submissionId> 路由中声明 kernelPreparation.version=1、Invocation 和期限/深度策略；真正缺少路由时才产生 Invocation 候选，同一请求重试读取持久胜者。随后复用原幂等子会话创建和附件快照，验证准备结果的实际 Session、Round、Invocation、发布目标与空子分支，最终将 TaskCallPlan、精简 context 及摘要用原 shared CAS 一起保存。两个宿主准备出不同的有效快照时，后提交者返回已持久的胜者。保存失败不返回未提交计划；丢写回执后核对原记录。
 
@@ -824,7 +824,7 @@ inspectPreparedTaskCall 是冷读取，不获取 writer、不创建子会话、�
 
 队列路由与 Kernel 准备路由按首次声明固定，同一身份不能互相解释。旧无 kernelPreparation 的记录沿用队列语义；新增 Kernel 路由要求所有应用 writer 升级后使用，不支持旧应用宿主回滚读取新路由。Session 写租约继续防止并发失权写，格式声明不替代授权。新写在异步准备结束后复验两侧写权限，损坏摘要、未知版本与身份不符明确拒绝，不静默重建。
 
-诊断 call.prepare/call.prepare.inspect 区分 validate、route、attachments、prepare、persist、lookup、plan，带安全源/目标 Session、operationId、分类与耗时，不记录计划、正文、文件或原始错误。独立业务提交的自动接线、Kernel 执行引用与 Round/Invocation 的关联和计划压缩仍待实施；当前保留原计划，不声称已完成 F16 或无人值守恢复投影。详见[功能合入计划第 89 节](design/functional-merge-plan.md#89-独立调用在原路由中持久冻结-task-计划)。
+诊断 call.prepare/call.prepare.inspect 区分 validate、route、attachments、prepare、persist、lookup、plan，带安全源/目标 Session、operationId、分类与耗时，不记录计划、正文、文件或原始错误。Kernel 执行引用与 Round/Invocation 的关联见 [原查询与 Kernel 事实](#独立调用的原查询与-kernel-事实)。持久路由保留原计划。详见[功能合入计划第 89 节](https://github.com/nest-agentos/NestOS/blob/dad0311b165f1cf7a7b7295cefc1d8815ba26c66/doc/design/functional-merge-plan.md#89-独立调用在原路由中持久冻结-task-计划)。
 
 
 ## 已准备独立 Task 调用的可信宿主提交
@@ -833,7 +833,7 @@ inspectPreparedTaskCall 是冷读取，不获取 writer、不创建子会话、�
 
 `inspectTaskCallSubmission(input)` 冷读取原计划并按同一完整 TaskSpec 查询 Kernel；没有准备或没有保留的接纳返回 undefined，内容冲突、存储损坏和其他读取失败仍抛错。它不取得 writer、不恢复 Session、不调用旧队列。提交或能力绑定发生异常时可能已经接纳，异常不能改写成“未发送”；重试必须保留原身份。源 Task 的接纳、目标实际 TaskRef、调用结果与 Round 历史完成属于不同事实，接纳回执不确认后三者。
 
-这两个方法仅用于可信宿主，没有注册成新的 RPC 或替换现有 session.call.submit。诊断 call.submit.prepared / call.submit.inspect 沿用安全操作身份、源/目标 Session、阶段、分类和耗时，内层 SDK 记录实际 caller Task ID；不输出准备计划或输入。正式目标准备接线、前台/后台调度范围及 TaskRef/Round/恢复投影仍待完成，不能让新 Kernel 与旧队列同时派发同一调用。见[功能合入计划第 90 节](design/functional-merge-plan.md#90-以原-kernel-事实提交和核对已准备调用)。
+这两个方法仅用于可信宿主，没有注册成新的 RPC 或替换现有 session.call.submit。诊断 call.submit.prepared / call.submit.inspect 沿用安全操作身份、源/目标 Session、阶段、分类和耗时，内层 SDK 记录实际 caller Task ID；不输出准备计划或输入。正式入口、TaskRef 与历史恢复见 [原查询与 Kernel 事实](#独立调用的原查询与-kernel-事实)。见[功能合入计划第 90 节](https://github.com/nest-agentos/NestOS/blob/dad0311b165f1cf7a7b7295cefc1d8815ba26c66/doc/design/functional-merge-plan.md#90-以原-kernel-事实提交和核对已准备调用)。
 
 
 ## 已发布独立调用的宿主准备入口
@@ -844,7 +844,7 @@ initializeConversationSystem 在已配置独立调用宿主时返回 independent
 
 准备与普通运行共用只读输入准备函数；只有原普通提交路径写入 executionModeLocked。准备不会绑定视图、入队、创建 Kernel Task 或 Round，也不锁定子 Session 的运行偏好。已持久计划的重放直接返回原计划，不重读新草稿或发布目录。源与目标权限在原服务持久保存前复验，管理器在异步准备后再次检查目标写权。
 
-诊断 session.call.prepare 区分 input/permission/published-target，携带入口捕获的安全 Session/operationId、分类、结果与耗时，不记录用户输入、附件、策略正文或原异常。单独调用准备接口不会执行模型；正式 session.call.submit 现由宿主对普通已发布 Agent 选择持久准备及 Kernel 提交，接纳、输出与历史完成分别核对。Flow 与已有队列路由继续沿原路径。
+诊断 session.call.prepare 区分 input/permission/published-target，携带入口捕获的安全 Session/operationId、分类、结果与耗时，不记录用户输入、附件、策略正文或原异常。单独调用准备接口不会执行模型；正式 session.call.submit 现由宿主对普通已发布 Agent 选择持久准备及 Kernel 提交，接纳、输出与历史完成分别核对。Flow 与 Flow Agent 的图准备见下文。已有队列记录继续按原路由核对。
 
 
 ### 独立调用的原查询与 Kernel 事实

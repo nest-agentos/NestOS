@@ -53,7 +53,7 @@ Agent 作为可调用的执行抽象，Flow 提供 DAG 或 Agent 编排实现，
 
 一个 Session 可以关联多个 Invocation；一个 Invocation 可以调用多个子 Invocation、使用多个 Connection。一个 Connection 可以服务多个 Session。需要延续原生对话时，由独立 binding 绑定 native session，本次 ExecutionHandle 引用该 binding；独立函数调用默认隔离。
 
-2026-10-25 补充决策：subsession 复用具有 parentSessionId 的 Session。独立任务/Flow 默认创建新的子 Session；同一 Flow 多次独立运行拥有不同子 Session/Invocation，普通节点不逐个创建会话。同一子会话的续聊或重跑仍产生新 Invocation。默认以函数调用组展示输入、状态及最终输出，提供打开真实子会话的基础入口；高级内嵌详情后续增强。归属、单次准入、控制边界及 C4 见[子会话与函数调用视图](session-invocation-ui.md)，任务与未完成状态见[合入计划第 7 节](functional-merge-plan.md#7-子会话与函数视图的交付安排)。
+2026-10-25 补充决策：subsession 复用具有 parentSessionId 的 Session。独立任务/Flow 默认创建新的子 Session；同一 Flow 多次独立运行拥有不同子 Session/Invocation，普通节点不逐个创建会话。同一子会话的续聊或重跑仍产生新 Invocation。默认以函数调用组展示输入、状态及最终输出，提供打开真实子会话的基础入口；高级内嵌详情后续增强。归属、单次准入、控制边界及 C4 见[子会话与函数调用视图](session-invocation-ui.md)，任务与未完成状态见[合入计划第 7 节](https://github.com/nest-agentos/NestOS/blob/dad0311b165f1cf7a7b7295cefc1d8815ba26c66/doc/design/functional-merge-plan.md#7-子会话与函数视图的交付安排)。
 
 界面中的 Agent 资源和 Flow 资源保持平级。执行时，目标解析器把二者转换为同一种 ExecutionPlan：Agent 带入自身策略及实现引用，Flow 直接使用发布执行体。直接调用 Flow 不需要生成一个持久化的包装 Agent。
 
@@ -1134,6 +1134,6 @@ R1 是机制旁路故障隔离，R2 是应用传输的显式能力接线；二�
 4. **读模型从权威记录派生。** 队列 UI、本地/远程产物查看器和按需详情共用组件；保留不同事实的存储所有者，不将两个有不同恢复语义的队列强行合并。
 5. **按完整边界迁移旧代码。** llm-session 协调器、旧工作台和原生 conversation 仍是主要复杂度来源。继续修改时应沿“准入—派发—观察”三个已有边界整段替换，避免增加同一职责的平行分支。本次不为减少文件数移动正确分层的代码，也不创建新的总控包。
 
-底层四个子仓已经分别提交；根仓进一步按功能闭环拆分：上下文当前输入、纯摘要出口、启动与执行准备恢复、远程 CAS、Session 队列、Agent 发布、结构化输入、资产冻结、原生 binding/检查点选择、Flow 身份与控制、产物及展示迁移。UI/CLI/RPC 接线随各自功能一起提交，不作为最后一个大接线提交。共享文件按改动块进入独立索引，在隔离的源码快照中验证对应提交，避免未提交依赖掩盖缺失接线。构建诊断改动另作工具提交。 逐项依赖、已合入提交和未完成范围见[功能合入计划](functional-merge-plan.md)。
+底层四个子仓已经分别提交；根仓进一步按功能闭环拆分：上下文当前输入、纯摘要出口、启动与执行准备恢复、远程 CAS、Session 队列、Agent 发布、结构化输入、资产冻结、原生 binding/检查点选择、Flow 身份与控制、产物及展示迁移。UI/CLI/RPC 接线随各自功能一起提交，不作为最后一个大接线提交。共享文件按改动块进入独立索引，在隔离的源码快照中验证对应提交，避免未提交依赖掩盖缺失接线。构建诊断改动另作工具提交。 逐项依赖、已合入提交和未完成范围见[功能合入计划](https://github.com/nest-agentos/NestOS/blob/dad0311b165f1cf7a7b7295cefc1d8815ba26c66/doc/design/functional-merge-plan.md)。
 
 合入范围是已验证的增量，不等于第 13 节所有门槛已通过。严格续接、跨 epoch 和外部 writer、完整 Flow worker 与离线入口、永久历史和资产生命周期、环境初始化及生产验收继续保留未完成。既有未归属用户修改不进入这些提交。

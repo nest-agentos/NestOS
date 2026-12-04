@@ -42,4 +42,4 @@ C4Dynamic
 
 新增原生替身回归先在旧实现失败：25 秒后精确取消成功，但原回执始终不能变成 committed。修复后同一反例通过，原生输入只出现一次；另覆盖进程关闭释放未确认 worker 且不得伪造接纳。诊断包含原 operationId、Session/turn、确认阶段、结果、错误分类和耗时，不包含输入、输出或凭据。
 
-修复提交 c8a8fb0；格式检查、全量 Rust 测试 391 通过/2 个既有忽略、debug/release 离线构建均通过。已安装 Claude Code 2.1.209 对本地模型 peer 的真实协议验收也通过，覆盖审批/Write、原生状态与历史、图片、外部 CLI 读取和恢复、目录监听。合入记录见 [计划第 78 节](./functional-merge-plan.md#78-codexclaude-真实验收与迟到接纳的生命周期)。本地 peer 是协议与生命周期验收，不能替代 Claude 真实模型的顺序执行验收。升级前已经丢失的 waiter 不会因新进程启动而自动恢复；旧 Claude 未知项继续保留。DSH 的另一条历史结算修复见 [DSH 验收记录](./dsh-remote-acceptance-20261026.md)。
+修复提交 c8a8fb0；格式检查、全量 Rust 测试 391 通过/2 个既有忽略、debug/release 离线构建均通过。已安装 Claude Code 2.1.209 对本地模型 peer 的真实协议验收也通过，覆盖审批/Write、原生状态与历史、图片、外部 CLI 读取和恢复、目录监听。合入记录见 [计划第 78 节](https://github.com/nest-agentos/NestOS/blob/dad0311b165f1cf7a7b7295cefc1d8815ba26c66/doc/design/functional-merge-plan.md#78-codexclaude-真实验收与迟到接纳的生命周期)。本地 peer 是协议与生命周期验收，不能替代 Claude 真实模型的顺序执行验收。升级前已经丢失的 waiter 不会因新进程启动而自动恢复；旧 Claude 未知项继续保留。DSH 的另一条历史结算修复见 [DSH 验收记录](./dsh-remote-acceptance-20261026.md)。

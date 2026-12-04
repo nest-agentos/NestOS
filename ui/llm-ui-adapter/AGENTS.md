@@ -224,7 +224,7 @@ OperationPersistence 只在 UI 适配层按 llm-ui 的纯规则合并 operationR
 分支输入的持久数据仍归 SessionRepository。StateService/DraftPersistence 仅持有本编辑器的已读基线，复用现有 Session 修订条件写入；冲突保留 dirty 输入，经 WorkspaceDraftRecovery 显式加载或替换，期间新编辑、分支切换和隐藏使迟到恢复失效。台账与草稿共用 conditional-ui-state，不重放业务操作；读取失败不可当作空草稿。共享偏好在草稿检查后仅按实际修改保存。独立 llm-ui 继续只消费展示、输入控制和宿主持久化端口，不依赖文件系统。
 
 
-工作台上下文选择由 WorkspaceContextPicker 消费可选 ContextOptionsPort，按显式 Session/分支/目标查询，只保存用户确认的 InputContextDraft。选择通过既有分支与项目草稿恢复，OperationLedger 分别保存执行请求和 UI 消费证据；捕获的 draftConfig 优先于当前输入框。旧接纳不得消费新修订、其他分支或目标的草稿；清除后重选同点也产生新修订。目录静态兼容不替代宿主派发复验，无端口的普通聊天保持可用。流程和限制见 [功能合入计划第 34 节](../../doc/design/functional-merge-plan.md#34-f22-工作台上下文选择草稿与提交证据)。
+工作台上下文选择由 WorkspaceContextPicker 消费可选 ContextOptionsPort，按显式 Session/分支/目标查询，只保存用户确认的 InputContextDraft。选择通过既有分支与项目草稿恢复，OperationLedger 分别保存执行请求和 UI 消费证据；捕获的 draftConfig 优先于当前输入框。旧接纳不得消费新修订、其他分支或目标的草稿；清除后重选同点也产生新修订。目录静态兼容不替代宿主派发复验，无端口的普通聊天保持可用。流程和限制见 [Session 提交台账](../../doc/llm-session-api.md#ui-的提交台账与目标恢复)。
 
 手机与桌面的聊天输入区不重复显示当前会话标题；上下文选择、调用 Flow 和独立运行收入输入更多菜单，默认不展示宿主装配等实现术语。上下文错误展开菜单以保留可操作反馈。正式 Session 回复的产物入口收入该回复的更多菜单，不单独显示 LLM 按钮，也不放入输入菜单；只读回复保留产物读取入口。展开菜单不自动读取目录，点击查看产物才读取。
 

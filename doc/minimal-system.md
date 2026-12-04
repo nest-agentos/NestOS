@@ -1,15 +1,8 @@
 # 最小系统运行与验收
 
-本页针对当前代码。已验收：CLI 与原生模块组合链；真实 Tauri 窗口（X11）→ 默认 Agent（mock Provider/Connection）→ 外层 harness → Bash tool → 真实 IPC `session_shell_exec` → bwrap → 子 CLI 两节点 DAG → 界面/结果重开（证据见下方「桌面端到端」）。总进度见 [todo](todo.md)。不需要 X11 即可执行以下 CLI 命令。
+本页说明如何运行两节点示例。CLI 运行无需 X11。历史桌面验证见 [最小系统验收记录](minimal-system-acceptance.md)。
 
 ## 桌面端到端（Tauri）
-
-P0-01 的验收链已在真实应用窗口上跑通，证据：
-
-- 子 Run `20260909145050-deab21b0` / `20260909150550-a0b663ab` `status=succeeded`，两节点 succeeded，`result.txt = child-first-result`；
-- 外层 kernel 的 Bash Effect succeeded → 第二轮模型请求携带工具结果 → 外层 `task.succeeded`；
-- 界面显示 Bash 工具节点、`[exit 0]` 与子 Run 事件；
-- 应用重启后 transcript 仍含 `OUTER-HARNESS-DONE`、`[exit 0]`、`child-first-result`（结果重开通过）。
 
 ### 启动与数据根
 
@@ -134,37 +127,11 @@ Web 保留 `createSessionProcesses` 接口，默认不注入本机 shell；不�
 桌面链路现已贯通到「真实窗口 + 真实 IPC + 外层工具调度」（见上方「桌面端到端」）：不再停留在编译或开发者控制台重复求值。
 
 
-## 已知问题与测量方法（P0-02）
+## 桌面诊断计量与动作边界
 
-应用被强杀后重启的前几次发送，从用户消息落盘到 `task.created` 存在 11–25s 的空档。已用无界面探针测量同一份数据根上的共享路径（`backend/app-core` + `llm-session`，LocalFS 进程内后端）：
+当前性能验收使用 [性能回归门槛](design/performance-regression.md)。历史 IPC 数据见 [最小系统验收记录](minimal-system-acceptance.md)。
 
-```bash
-# 需要一个 OpenAI-compatible mock 服务（默认 127.0.0.1:8399）
-cd apps/cli && npx tsx ../../.tauri-acceptance/measure-ipc.mts <dataRoot> <每次后端调用延迟ms> <发送次数>
-```
-
-结果（同一会话、10 个已提交 Task）：
-
-| 每次后端调用延迟 | 第 1 次发送 → task.created | 后端调用数 | 第 2 次发送 |
-|---|---|---|---|
-| 0ms | 96ms | 643 | 4ms（26 次调用） |
-| 1ms | 411ms | 718 | 14ms |
-| 5ms | 1532ms | 779 | 1339ms |
-
-结论：共享路径本身很快（进程内 96ms/4ms），延迟与**每次 VFS 后端调用的跨进程开销**近似线性；桌面端每次后端调用要走 Tauri IPC（`TauriFsOps` + `TauriSqlSidecarDb`），因此 600–800 次调用被放大到秒级。已确认的下一层问题是「桌面端每次发送为什么仍要数百次调用」（进程内同会话第二次只有 26 次），需要在应用内统计后端调用数（Rust 侧计数或 webview 侧 `ioStats` 落盘）后定位。可接受阈值建议：热路径单次发送 ≤ 2s、`task.created` 前后端调用 ≤ 100 次。
-
-2026-09-10 在真实窗口复现同一现象：发送 06:45:13 → `task.created` 06:45:33.720（20.7s），随后链路正常完成；应用内探针（`VITE_NESTOS_TRACE=1` 构建）进一步显示近乎空闲时仍有 ≈60 次 VFS 操作/秒（99% stat），与发送路径自身的 600–780 次操作争用同一条 Tauri IPC 通道。明细见 [最小系统验收记录](minimal-system-acceptance.md) §4。
-
-诊断用法：
-
-```bash
-VITE_NESTOS_TRACE=1 pnpm --filter tauri-app build
-cd apps/tauri-app/src-tauri && cargo build --offline --features tauri/custom-protocol
-# 运行后读 <rootDir>/var/log/vfs-trace.log（每 2s 一行 JSON：ops + 按操作类型增量）
-```
-
-
-## 2026-09-14：桌面诊断计量与动作边界
+以 `VITE_NESTOS_TRACE=1` 构建桌面前端后，可在 `<rootDir>/var/log/vfs-trace.log` 查看周期样本。
 
 trace 构建在官方 Tauri core invoke 的统一入口计数，覆盖直接导入、event 相对导入、Resource.close、权限查询/申请、插件监听注册/移除及注册失败后的兼容重试；每次提交计数一次，不改写被冻结的宿主对象。入口形状变化会明确阻止构建，避免悄悄漏计。诊断文件追加显式绕过计数。
 
@@ -172,10 +139,7 @@ trace 构建在官方 Tauri core invoke 的统一入口计数，覆盖直接导�
 
 日志 kind='action' 是指定动作的区间，kind='interval' 是周期区间，二者重叠，禁止相加当作总量。调用方必须把边界接到实际发送与 Provider 接收点；接口本身不证明边界已经正确放置。经过官方 core 的提交数也不等于全部 WebView 内部传输或底层重试。
 
-隔离 app-shell 188 项通过，另有 30 项既有跳过；真实 Vite 配置编译/执行官方模块的 trace 开关回归通过，覆盖失败 fallback 与诊断旁路；Tauri 类型检查、开关两种完整前端构建及文档检查通过。P0-02 的真实窗口动作计量、通道取数/传输覆盖和 ≤2 秒 / ≤100 次目标保持开放。
-
-
-### 本地工作区 Flow 的使用与人工收尾
+## 本地工作区 Flow 的使用与人工收尾
 
 在 Flow 设置中选择 `Workspace mode=worktree`。Session 内先通过 `/add-dir` 打开挂载管理，将 Git 仓库挂载为唯一可读写目录并设为工作目录，再发送消息启动该 Flow。尚未授权时执行会拒绝；默认目录设置本身不等于授权。
 

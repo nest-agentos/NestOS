@@ -136,19 +136,37 @@ pnpm httpd --root /srv/nestos --users-dir /srv/nestos/home
 
 ## 协议
 
-`POST /api/application` 使用 `version: 15` 与 `clientId`，支持 bootstrap、queries、bindings、call、reply、close，以及只读 updates-read。bootstrap 返回公开服务图、产品模板与 Flow 库，以扁平描述避免重复导出对象图；call 只能调用本视图已经导出的能力句柄上的公开方法。v14 将初始视图打开与观察登记并入 bootstrap，并支持按内容摘要复用纯数据缓存，要求前后端同步更新；聊天配置聚合观察和冷启动目标会话准备继续保留；后端拥有技能文件系统、默认工具分组与工具箱导航装配；toolboxView 初始快照及 resources.navigation 聚合刷新返回目录数据，不接受浏览器反向文件系统能力，消除浏览器逐段路径检查及重复遍历；保留 Provider 订阅授权状态与命令；保留 navigationView、warmNavigation、工作台聚合、会话准备/激活及 UI 文档批量端口；升级服务后需重新加载页面。句柄包含视图随机身份，不能用于另一个浏览器。私有字段、原型访问、Runtime.dispose、设备注册、SQL 和原始记录写入不开放。
+### AppBus 资源接口
+
+HTTP 宿主为同一认证用户提供 AppBus 资源接口和 View RPC。工作台按页面和操作选择入口。AppBus 查询、命令和账号事件使用 `/api/v1`，会话及部分持续交互仍使用下面的 View RPC。
+
+| 用途 | AppBus 入口 |
+| --- | --- |
+| 页面首屏 | `GET /api/v1/bus/pages/<page>` 按 `read` 选择器读取界面偏好、事件基线及页面所需数据 |
+| 项目文件 | `/api/v1/bus/project-files` 下的文件详情、字节范围、资产和写入资源，正文保存使用来源支持的 revision 条件 |
+| 看板 | `GET /api/v1/bus/kanban/<boardId>/tasks/<itemId>` 读取任务，`POST /api/v1/bus/kanban/decisions/query` 筛选和分页，`POST /api/v1/bus/kanban/operations` 执行命令 |
+| 账号事件 | `GET /api/v1/bus/events` 接收 SSE，`GET /api/v1/bus/application-events` 按日志代际和游标补读持久事件 |
+| 其他工作台资源 | 邮件、讨论组、通知、助手概览等由宿主按认证身份分发 |
+
+工作台分别保存自己的事件游标，断线后补读缺口，超出保留窗口时按领域恢复快照。只读查询按契约中的重试策略执行，写命令的结果不明时按原 operationId 核对回执。宿主按用户保存持久操作回执，连接断开后仍可核对原操作。
+
+完整签名见 [应用契约](../shared/app-contracts/src/ports/)、[AppBus 契约](../shared/app-transport/src/http/appbus-contract.ts) 和 [AppBus 宿主入口](../apps/node-host/src/http/appbus-api.ts)。SDK 的客户端、服务端与恢复机制见 [AppBus 库](../libraries/appbus/README.md)，事件语义见 [每用户事件日志](design/user-event-journal.md)。
+
+### View RPC
+
+`POST /api/application` 使用当前 `RPC_VERSION`（20）与 `clientId`。请求种类包括 `bootstrap`、`bootstrap-data`、`bootstrap-catalogs`、`queries`、`bindings`、`call`、`reply`、`close`、`updates-read` 和 `updates-sync`。bootstrap 可以同时打开初始资源、登记观察并复用纯数据快照。call 只能调用本视图已导出的公开能力，句柄在视图边界内使用。协议定义及宿主请求分发见 [RPC 协议](../shared/app-transport/src/rpc/protocol.ts) 与 [View API](../apps/node-host/src/http/view-api.ts)。
 
 queries 合并同一微任务中独立的只读查询，bindings 合并订阅注册，每批最多 32 项、每个合批器最多 2 批在途，等待与在途调用合计最多 1024 项；服务端先检查整批方法类别再执行。共享只读命令策略使 GetSnapshot、GetSessions 和 Flow 读取进入查询批次，不触发全域失效。业务写入独立确认，不混入查询或订阅批次；后续命令先等待此前发起的订阅注册确认，避免快速执行漏事件，独立只读查询仍可并行；失败与结果未知的命令不自动重放。
 
 文件操作经过应用文件视图。用户内容可以读写；`/etc` 的直接写入仅允许 UI 偏好，配置、会话和任务修改通过各自服务执行。字节、Map、Set、回调与持续句柄有显式编码。同步 UI 查询读取已加载的快照；执行和持久化调用经异步端口完成，不使用同步 XMLHttpRequest。
 
-`GET /api/application/events?clientId=<id>` 提供 SSE。通知按 16 ms 窗口合并，只运行一个刷新循环，256 条 / 1 MiB 上限覆盖等待和处理中的事件；刷新期间的失效只安排一次后续刷新，保持事件顺序。客户端也限制排队通知的数量和字节；需要结果的回调单独经 reply 返回，不等待通知批次。领域服务变更也主动更新其他浏览器的快照。客户端先安装 bootstrap，再按序消费已经缓冲的 SSE；服务端在首次快照建立前暂停通知快照刷新。快照补丁携带前后版本，客户端缓冲乱序补丁、忽略旧版本，缺失更新不能覆盖新状态。长连接每 15 秒重新验证证书。初次连接通过 `resume=1` 显式协商带序号的 SSE，未协商的旧客户端仍收到原有 data 帧格式。短暂中断通过 `after=<最后连续应用成功的序号>&version=15` 恢复同一视图，服务端以 `X-NestOS-View-Resume: 1` 声明支持，并在续传响应中用 `X-NestOS-View-Head` 返回发送水位。收到有效帧并追上该水位后才报告恢复；游标相等时无需补发，落后时只补发仍可用的缺失帧。ACK 由下一次续传请求携带。按视图保留最近 256 帧 / 2 MiB 内存事件日志，包含离线期间通知。恢复前验证证书、已初始化视图、协议版本和序号范围，缺失历史或回调超时必须重新加载，不能静默漏掉更新或为旧句柄创建新视图。客户端按序接收、忽略重复帧，首次立即重连，连续失败按 1/2/4/8/15 秒退避；响应头成功但立即 EOF 仍累计退避，连接持续 15 秒后重置，online/focus 或立即重连可唤醒；45 秒无心跳触发重连，取消与销毁停止恢复。写请求不会自动重发。事件日志不跨 daemon 重启，不提供持久命令回执，不能宣称跨重载的 exactly-once 保证。
+`GET /api/application/events?clientId=<id>` 提供 SSE。通知按 16 ms 窗口合并，只运行一个刷新循环，256 条 / 1 MiB 上限覆盖等待和处理中的事件；刷新期间的失效只安排一次后续刷新，保持事件顺序。客户端也限制排队通知的数量和字节；需要结果的回调单独经 reply 返回，不等待通知批次。领域服务变更也主动更新其他浏览器的快照。客户端先安装 bootstrap，再按序消费已经缓冲的 SSE；服务端在首次快照建立前暂停通知快照刷新。快照补丁携带前后版本，客户端缓冲乱序补丁、忽略旧版本，缺失更新不能覆盖新状态。长连接每 15 秒重新验证证书。初次连接通过 `resume=1` 显式协商带序号的 SSE，未协商的旧客户端仍收到原有 data 帧格式。短暂中断通过 `after=<最后连续应用成功的序号>&version=<RPC_VERSION>` 恢复同一视图，服务端以 `X-NestOS-View-Resume: 1` 声明支持，并在续传响应中用 `X-NestOS-View-Head` 返回发送水位。收到有效帧并追上该水位后才报告恢复；游标相等时无需补发，落后时只补发仍可用的缺失帧。ACK 由下一次续传请求携带。按视图保留最近 256 帧 / 2 MiB 内存事件日志，包含离线期间通知。恢复前验证证书、已初始化视图、协议版本和序号范围，缺失历史或回调超时必须重新加载，不能静默漏掉更新或为旧句柄创建新视图。客户端按序接收、忽略重复帧，首次立即重连，连续失败按 1/2/4/8/15 秒退避；响应头成功但立即 EOF 仍累计退避，连接持续 15 秒后重置，online/focus 或立即重连可唤醒；45 秒无心跳触发重连，取消与销毁停止恢复。写请求不会自动重发。事件日志不跨 daemon 重启，不提供持久命令回执，不能宣称跨重载的 exactly-once 保证。
 
-`POST /api/application/files?clientId=<id>&version=15` 使用 application/octet-stream 传输文件字节，X-View-Call 携带编码后的文件能力参数。权限仍由已导出的文件视图检查，不提供宿主路径或存储驱动入口。二进制读写省去 JSON/base64 编码；读取响应头与写入回执携带文件 revision，前端在操作完成前更新 onRevision，条件写入参数保持原有含义。文件接口仍使用完整 ArrayBuffer，不是无限大小的流式存储接口。
+`POST /api/application/files?clientId=<id>&version=<RPC_VERSION>` 使用 application/octet-stream 传输文件字节，X-View-Call 携带编码后的文件能力参数。权限仍由已导出的文件视图检查，不提供宿主路径或存储驱动入口。二进制读写省去 JSON/base64 编码；读取响应头与写入回执携带文件 revision，前端在操作完成前更新 onRevision，条件写入参数保持原有含义。文件接口仍使用完整 ArrayBuffer，不是无限大小的流式存储接口。
 
-v15 按 Session ID 与分支保留最多 8 份历史基线，历史缓存按编码字符预算有界（约 8 MiB，单个当前历史可超出预算）；每次绑定仍读取宿主最新状态。A→B→A 与 A 的原基线比较，变化较小时同步增量，支持末尾追加、中间编辑和删除；历史数组补丁超过 64 KiB 时改为整段替换，缓存淘汰或分支基线缺失时也完整同步。基线随版本补丁一起传输和淘汰，不依赖客户端猜测缓存命中；公开 SessionSnapshot 返回形状保持不变。
+View 按 Session ID 与分支保留最多 8 份历史基线，历史缓存按编码字符预算有界（约 8 MiB，单个当前历史可超出预算）；每次绑定仍读取宿主最新状态。A→B→A 与 A 的原基线比较，变化较小时同步增量，支持末尾追加、中间编辑和删除；历史数组补丁超过 64 KiB 时改为整段替换，缓存淘汰或分支基线缺失时也完整同步。基线随版本补丁一起传输和淘汰，不依赖客户端猜测缓存命中；公开 SessionSnapshot 返回形状保持不变。
 
-SSE 通知包超过 64 KiB 时只发送 `updatesRead` 身份；浏览器通过同一 mTLS/clientId 的 `updates-read` 读取已准备的更新并按原序应用，不重新执行 Session 绑定或业务命令。准备区最多 32 项 / 32 MiB，保留 60 秒，允许断线重放时重复读取；过期或被淘汰时报告视图过期并保留草稿恢复，不跳过缺失更新。`view.update.read` 审计包含操作身份、读取 requestId、阶段、结果、字节数和耗时，不记录正文。前后端协议升级到 v15，浏览器 DTO 缓存也按协议版本隔离。
+SSE 通知包超过 64 KiB 时只发送 `updatesRead` 身份；浏览器通过同一 mTLS/clientId 的 `updates-read` 读取已准备的更新并按原序应用，不重新执行 Session 绑定或业务命令。准备区最多 32 项 / 32 MiB，保留 60 秒，允许断线重放时重复读取；过期或被淘汰时报告视图过期并保留草稿恢复，不跳过缺失更新。`view.update.read` 审计包含操作身份、读取 requestId、阶段、结果、字节数和耗时，不记录正文。浏览器 DTO 缓存按协议版本隔离。
 
 客户端待处理通知最多 256 项 / 2 MiB，单帧也最多 2 MiB；字节预算统一按 UTF-8 线传长度计算，与服务端一致。一次网络读取可能包含多帧，逐帧校验，并在即将超限时给已排队回调一次事件循环排空机会；不等待阻塞回调，不扩大或取消上限。数量或字节真实超限时保留队列计数、传入大小、序号、耗时及错误分类，不记录正文。回归覆盖大历史的 A→B→A 切换、合并读块、真正阻塞和多字节超大帧。
 
@@ -327,7 +345,7 @@ C4Component
     Rel(shell, client, "调用应用端口，消费快照与事件")
     Rel(shell, chat, "注入初始数据、恢复回调和领域控制端口")
     Rel(chat, client, "经 Kernel 端口读取实时任务状态并附着")
-    Rel(client, server, "能力调用、快照补丁、SSE", "RPC v15")
+    Rel(client, server, "能力调用、快照补丁、SSE", "View RPC")
     Rel(server, core, "openView / getSessionBaseline / observeView")
     Rel(core, kernel, "宿主只读检查", "KernelInspectionPort")
     Rel(shell, contracts, "依赖公开类型")
@@ -335,7 +353,7 @@ C4Component
     Rel(server, contracts, "按公开契约适配")
 ```
 
-### 一次打开同步握手与首帧（v14）
+### 一次打开同步握手与首帧
 
 HTTP 页面现在由轻入口同时启动数据连接、Shell 模块和当前编辑器代码加载。聊天目标及 UI 文档名称通过 app-shell/startup 的纯函数构造，当前路由之外的工作区保持延迟创建。SSE 建连和初始 POST 并行，不再先等待 SSE 响应头才发送 bootstrap。
 
@@ -349,7 +367,7 @@ HTTP 页面从 `pages.open` 取得当前认证身份的总管入口可见性，�
 
 缓存边界与校准：
 
-- ViewApi 持有跨客户端的有界纯数据缓存，浏览器在 sessionStorage 中按当前协议版本（v15）保存副本。两端最多 128 项 / 8 MiB，单块 1–128 KiB；更大的对象按子树处理。资源句柄、函数、回调和包含句柄的对象不进入缓存。
+- ViewApi 持有跨客户端的有界纯数据缓存，浏览器在 sessionStorage 中按当前协议版本保存副本。两端最多 128 项 / 8 MiB，单块 1–128 KiB；更大的对象按子树处理。资源句柄、函数、回调和包含句柄的对象不进入缓存。
 - SHA-256 根据当前实际编码数据计算，不使用预设 getConfigVersion，也不复用旧视图的 descriptor.version。相同数据可以只传摘要；数据改变则发送该块完整当前内容。现有视图内的增量补丁机制继续生效。后台不会以客户端上传的状态覆盖业务记录。
 - 前端加载持久副本时验证内容摘要，只有本地确实存在的有效块才声明 knownSnapshots；损坏/不可用缓存按未命中处理，存储配额不足不阻断页面。服务器仍从当前授权视图构造数据和本次连接的新句柄。
 - 响应引用缺失时，客户端只调用 `kind=bootstrap-data` 重读同一份已准备响应，不重新打开、绑定、发送消息或执行命令。此补读只服务当前认证客户端，不能按摘要任意读取后台缓存。
@@ -364,7 +382,7 @@ HTTP 提前连接保留当前连接状态，状态提示安装时同步补报；
 
 浏览器 Performance 条目 `nestos:document-to-editor` 记录 HTML 脚本开始至编辑器就绪，`nestos:entry-to-editor` 记录入口执行至编辑器就绪；二者包括相应网络/代码/装配等待，不能用服务器 rpcMs 替代。bootstrap 现在也记录 application.complete 和 rpcMs，日志不记录目标、已知摘要或用户正文。
 
-复核范围包括初始握手与快照缓存、Shell 的打开/观察装配、真实 Kernel 重建后的审批恢复，以及过期候选和监听释放。历史样本的请求数、响应大小和测试计数通过 Git 查阅，不作为当前运行版本的性能保证；v15 发布需前后端同步更新。运行版本核对见[启动与认证](#启动与认证)。
+复核范围包括初始握手与快照缓存、Shell 的打开/观察装配、真实 Kernel 重建后的审批恢复，以及过期候选和监听释放。历史样本的请求数、响应大小和测试计数通过 Git 查阅，不作为当前运行版本的性能保证；协议版本变更需前后端同步发布。运行版本核对见[启动与认证](#启动与认证)。
 
 ```bash
 pnpm --filter @nestos/http-app test tests/view-api.test.ts tests/snapshot-cache.test.ts

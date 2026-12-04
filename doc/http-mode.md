@@ -72,7 +72,7 @@ pnpm cli project list --connect https://host:2000 \
   --client-cert /private/client.crt --client-key /private/client.key --ca-cert /private/ca.crt
 ```
 
-应用命令均可选择 `--connect`，使用与浏览器相同的 `/api/application`、SSE 和文件能力，严格校验服务端证书并提供 mTLS 客户端身份。此模式不打开本地 profile；不能和本地 profile/授权/宿主参数混用。证书认证失败或网络中断直接报错，不回退本地，不自动重放写请求。远程 `session send` 默认返回接收结果，`--follow` 等待执行状态。
+应用命令均可选择 `--connect`，复用浏览器的 HTTP 接口，包含 View RPC、AppBus、SSE 和文件能力，严格校验服务端证书并提供 mTLS 客户端身份。此模式不打开本地 profile；不能和本地 profile/授权/宿主参数混用。证书认证失败或网络中断直接报错，不回退本地，不自动重放写请求。远程 `session send` 默认返回接收结果，`--follow` 等待执行状态。
 
 ## 无 UI 验证原生远程会话
 

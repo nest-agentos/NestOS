@@ -2,16 +2,6 @@
 
 2026-10-28 Flow 工具入口增量：设计器增加「从工具获取输入」Schema 向导；`/tool`、`/mcp` 通过持久 Task 审批执行，提交前保存操作台账，未知回执重试复用身份，结果可作为 Flow 参数来源。CLI/YAML 支持 Tool/MCP/Harness 简写和整值参数绑定，宿主连接与临时模型配置分开；真实 stdio MCP 的无模型取数→保存、固定 Harness provider 的 Tool→Harness→Tool、DOM 表单及取消已验证。使用见[Flow 能力与输出](design/flow-capabilities-and-output.md)、[YAML DSL](run-definition.md#通用插件节点-dsl)。**外部 Harness 内部动态调用 NestOS 本地工具的 MCP 网关尚未实现**，当前编排传递材料与结果，原生执行器仍使用自身工具/MCP 配置；未执行真实原生执行器的新增端到端验收。
 
-2026-10-25 分支草稿增量：同分支保存核对已观察的持久基线，陈旧回执不清除另一视图的新输入；提供加载/替换决策，恢复不派发调用。独立 llm-ui 保持展示/输入控制职责，数据经宿主保存在 VFS/SessionRepository。见[设计边界](design/llm-ui-independent-module.md#展示输入控制与持久数据边界)与[合入计划第 11 节](design/functional-merge-plan.md#11-展示与存储边界草稿冲突闭环)。
-
-2026-10-25 台账并发增量：多视图操作记录按冻结身份和终态合并，通过 Session 原有修订原子条件写入，丢回复只读核对；Chat/Flow 不重复派发已知原操作。该批次留下的同分支草稿冲突由后续基线保护增量处理，见[合入计划第 10 节](design/functional-merge-plan.md#10-多视图台账合并增量)。
-
-2026-10-25 附件恢复增量：已保存的正式 Session 附件草稿支持重开、按原上传/提交身份核对及精确消费，保存失败阻止派发；项目首次草稿与原生兼容草稿共用文件编解码。隔离适配层 161、相关 UI 202 项及类型/构建/边界通过。该批次留下的台账并发写合并已由后续增量接通，同分支草稿冲突继续开放，见[合入计划第 9 节](design/functional-merge-plan.md#9-已保存附件草稿的恢复增量)。
-
-2026-10-25 统一执行增量：不可变输入资产与通用文件表单已合入 `a2989fc4`，剩余功能及证据见[功能合入计划](design/functional-merge-plan.md)。新增[子会话与函数调用视图](design/session-invocation-ui.md)决策：独立任务/Flow 可拥有自己的子 Session；每次独立运行使用不同 Session/Invocation，同一子会话仍可续聊或重跑。外层先实现输入、状态、最终输出与打开真实子会话；内嵌消息、完整调用树及分页属于后续详情增强。具体前置、未完成状态和验收条件已列入[计划第 7 节](design/functional-merge-plan.md#7-子会话与函数视图的交付安排)，未按设计稿宣称功能完成。
-
-2026-10-25 入口合入：`630455b4` 接通默认工作台、独立 ChatView 和本地首次草稿的 Agent/Flow 平级目标及持久冻结请求。首个发送回复悬挂仍可继续入队，恢复核对原 Session/分支和完整摘要；目标、文字、参数和当前附件有修订保护。隔离适配层 156、相关 UI 146、项目草稿 16 项通过。完整附件崩溃消费、独立子 Session 路由和最小函数调用组继续列为未完成，不能用普通目标入口替代这些要求。
-
 基线核对：2026-09-14，`345a8994`；后续增量见下文。**该基线中本地 P1 已有完成记录，P2 部分实现已提交；整体目标未完成，并记录过 1 个待排查的调度租约回归失败。** 基线结果不能当作当前版本结论。本文维护剩余要求和证据入口；逐轮经过从 Git 查阅，实机步骤见[最小系统验收记录](minimal-system-acceptance.md)。
 
 2026-09-28 增量：HTTP 外挂文件系统已接通基础读取、条件写入、项目/Session 与工作台。Settings → Storage 管理命名连接及用户名/密码；新建项目选择本地/远程，同一服务路径复用项目，会话仅在项目内创建。部署说明及明确的未开放能力见 [HTTP VFS 第 14 节](design/vfs-http-driver.md#14-本轮实现与验收边界2026-09-28)。原有 Durable 待办状态不因本次变更更新。
@@ -23,6 +13,8 @@
 2026-10-23 远程编排增量：已新增具名 HarnessExecutionConnection，复用已授权 cells 项目与凭据，贯通普通 Agent、Flow 和 Composite 远程成员；入队冻结修订/授权，持久子操作回执、交互响应和确认停止已实施。设置页具备连接新建/编辑，App/CLI与RPC共用服务。真实网关使用安装的Claude Code及本地固定模型peer，不代表真实云模型或完整RAPTOR远程迁移；节点epoch变化无法核对时仍保留未知。使用与验证边界见[远程执行连接](design/remote-harness-connections.md)及[RAPTOR实施](design/raptor-harness-integration.md)。此增量不改变下列其余Durable任务状态。
 
 2026-10-23 真实模型复验：通用远程Agent、并行Flow、Composite、同一Kernel Effect丢回复核对及两个CLI入口已使用实际模型通过；原生usage回报deepseek-v4-pro，主持者为deepseek-v4-flash。代码审查、原生Read和未入prompt的文件挑战值相互核对。记录见[实际模型验收](design/fixtures/remote-harness-real-model-evidence.json)，不覆盖此前固定peer结果，完整RAPTOR远程迁移及跨机器节点仍独立验收。
+
+统一执行的现行契约见 [Session API](llm-session-api.md#独立调用的统一准入) 与 [子会话与函数调用视图](design/session-invocation-ui.md)。阶段记录见 [2026-10-25 合入计划](https://github.com/nest-agentos/NestOS/blob/dad0311b165f1cf7a7b7295cefc1d8815ba26c66/doc/design/functional-merge-plan.md)。
 
 ## 1. 目标与完成标准
 
@@ -72,6 +64,7 @@ Web 保留平台接口，不启用本机 Bash。跨 Session Memory 已有实现�
 | 归属 | 尚未完成 | 性质 |
 | --- | --- | --- |
 | 外部 Anki Tool + Flow | 已提供独立 Rust anki-cli、文本/图片双入口与公共 Flow、资产引用与可定制图片预处理、视觉识别与人工校对、确定性字段合并、旧项目迁移、媒体生成、YAML 清单与 apkg 打包，通过模拟端点和包内容验收；厂商专用语音、宿主要求匹配和真实 Anki 导入仍待完成。详见[设计方案](design/anki-flow.md) | 后续能力 + 真实导入验收 |
+| 统一独立调用 | 历史计划保留跨调用费用结算、原生严格续接和组合执行、大历史性能，以及无人值守、资产保留与回收等能力。真实远端、工作区物理收尾与在途恢复需按目标环境核对证据。见 [Session API](llm-session-api.md#独立调用的恢复目录) 与 [调用展示](design/invocation-presentation.md) | 契约补齐 + 验收 |
 | P0-05 | 定位 `scheduler-paused-owner.test.ts` 的 `Host exited: 1`，修复后重跑；原因未确定，不能归因为环境或视作已解决 | 当前回归失败 |
 | P0-02 | 发送性能达到 ≤2 秒 / ≤100 次公开 IPC；IPC/发送失败、保存重试、pause 与未确认停止的真实窗口闭环 | 实现优化 + 验收 |
 | P0-04 | 原生目录选择完整授权路径、支持平台及发布安装包、深层 cwd 的 Skill 级联 | 平台验收 |

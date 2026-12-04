@@ -1828,7 +1828,7 @@
       ],
       "deployment": "No deployment, restart, remote prompt/resume/interrupt or original production Session acceptance.",
       "mergeStrategy": "Review and merge coherent dependency chains with contracts and actual consumers together; avoid repeated micro-splits and do not wait for unrelated future capabilities.",
-      "functionalMergePlan": "doc/design/functional-merge-plan.md",
+      "functionalMergePlan": "https://github.com/nest-agentos/NestOS/blob/dad0311b165f1cf7a7b7295cefc1d8815ba26c66/doc/design/functional-merge-plan.md",
       "rootFunctionalCommits": [
         {
           "feature": "digest",
@@ -2952,7 +2952,7 @@
       "sessionInvocationDesign": {
         "commit": "489536b21814079bf3fa4fd93553aeb0406f1312",
         "design": "doc/design/session-invocation-ui.md",
-        "tasks": "doc/design/functional-merge-plan.md#7-子会话与函数视图的交付安排",
+        "tasks": "https://github.com/nest-agentos/NestOS/blob/dad0311b165f1cf7a7b7295cefc1d8815ba26c66/doc/design/functional-merge-plan.md#7-子会话与函数视图的交付安排",
         "todo": "doc/todo.md",
         "status": "documented_entry_foundation_merged_child_routing_and_function_view_pending",
         "decision": "Child Session reuses Session storage; independent calls get separate child Session and Invocation, continued work can reuse a child Session. Minimum function view includes input/state/final output plus a real Session link; advanced inline details follow. Parent organization does not imply execution ownership, inherited context or blanket cancellation.",

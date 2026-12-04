@@ -8,19 +8,19 @@ Markdown 文件使用独立行 `::@`，在预览模式显示 Agent/Flow 选择�
 
 保存后切换到预览；编辑模式显示原始 Markdown。代码围栏和普通行内文字不触发输入框。Web/HTTPS 与桌面宿主共用此入口。
 
-## 界面兼容
+正式会话由 IndependentSessionEditor 展示。支持持久草稿端口的原生会话使用 IndependentConversationEditor，兼容宿主与旧提交恢复入口仍可使用 RemoteConversationEditor。
 
-默认会话恢复原有 LLMWorkspaceEditor / RemoteConversationEditor，沿用 ChatInputView、MDxController、标题栏、右侧提问目录及消息操作。非必要配置继续收在设置内；独立 ChatView 保留为待完善的迁移入口，不作为按钮与移动布局尚未对齐时的产品默认。Session 消息的 AiChatPlugin 由原 MDxController 按持久消息锚点安装，保留附件、同 Session 分支与跳转。
+带持久锚点的 `::@<UUID>@` 支持在文档中预览回复、复用已绑定的会话分支并显式跳转。使用与存储规则见 [文档锚点与会话关系](design/document-ai-chat.md)。
 
-## 当前主流程
+## 普通输入的提交流程
 
 1. 选择已发布的 Agent 或 Flow，输入提示词并按需添加附件。
-2. 普通文件提交时先保存文档，以完整文件附件引用加本次提示词创建新 Session 和 `chat-<operationId>` branch。文件属于项目时沿用其项目；无归属文件进入默认个人项目。Session 消息中的输入框则在原 Session 内分支，沿用原项目。
+2. 普通文件提交时先保存文档，以完整文件附件引用加本次提示词创建新 Session 和短分支名。文件属于项目时沿用其项目；无归属文件进入默认个人项目。Session 消息中的输入框则在原 Session 内分支，沿用原项目。
 3. 普通 Agent 附件复用 Session 附件上传；Flow/Flow Agent 复用已有发布版本、参数表单和连接槽位准备。
 4. 宿主通过既有 Session 持久队列接纳请求；确认接纳后导航到新 branch。
 5. 新 branch 使用普通 user/LLM 排版，可继续聊天、添加附件、处理审批和停止执行。
 
-当前回复显示在普通会话页面。`::>` 折叠结果以及回复内嵌文档暂缓。普通文件不继承其他会话历史，原文件保留输入标记。Session 内的输入框使用持久消息锚点：LLM 锚点保留至该回复；user 锚点保留此前历史，并将截至该条的原 user 输入及内嵌输入作为多条 user 消息提交。锚点后续 history 不进入新 branch。多条 user 输入在历史与模型上下文中保留独立边界。
+普通输入的回复显示在会话页面。普通文件不继承其他会话历史，原文件保留输入标记。Session 内的输入框使用持久消息锚点：LLM 锚点保留至该回复；user 锚点保留此前历史，并将截至该条的原 user 输入及内嵌输入作为多条 user 消息提交。锚点后续 history 不进入新 branch。多条 user 输入在历史与模型上下文中保留独立边界。
 
 完整文件直接引用目前采用 256 KiB 上限；超出时明确提示选段，不静默截断、不自动切换 Harness。按能力读取大文件的引用模式尚未接入。文档标题栏原有“引用到新 AI 会话”可用于发送选中片段。
 
@@ -46,5 +46,3 @@ Session 的 user/LLM 正文继续由 mdxeditor 渲染；可信宿主按消息和
 - `ui/llm-ui-adapter/src/independent/session-submission.ts`：复用已发布 Flow 表单与 Session 附件准备。
 - `ui/llm-ui-adapter/src/shell/IndependentSessionEditor.ts`：正式会话 ChatView、分支草稿、队列和控制。
 - `libraries/mdxeditor/doc/ai-chat.md`：独立 AiChatPlugin 契约。
-
-本轮按用户要求未增加独立测试或浏览器验收；发布只完成必要构建和服务就绪确认。首次项目草稿及旧 handoff 仍保留兼容入口，旧渲染器清理不阻塞当前主流程，不能据此宣称整个独立 UI 迁移或功能合入计划已经清零。
