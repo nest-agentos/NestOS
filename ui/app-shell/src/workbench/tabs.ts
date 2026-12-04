@@ -65,6 +65,7 @@ export class WorkbenchTabs<T> {
             container.append(...home.buttons); return () => home.destroy();
         }, onChange: query => {if (this.windows) this.windows.registry.setQuery(query); else {this.openedQuery = query; this.render();}}}});
     private readonly bar = document.createElement('div');
+    private readonly barRow = document.createElement('div');
     private readonly sidebarToggle = document.createElement('button');
     private readonly tabViewport = new TabBarViewport(this.bar);
     private readonly body = document.createElement('div');
@@ -117,6 +118,9 @@ export class WorkbenchTabs<T> {
     constructor(private readonly container: HTMLElement, private readonly actions: TabActions<T>, restored?: WorkbenchSnapshot['tabs'], private readonly windows?: WorkbenchWindowBinding) {
         container.classList.add('workbench-tabs'); this.bar.className = 'workbench-tabs__bar';
         this.bar.setAttribute('role', 'tablist'); this.bar.setAttribute('aria-label', t('workbench.tabs'));
+        this.barRow.className = 'workbench-tabs__bar-row';
+        this.barWindows.button.classList.add('workbench-tabs__bar-windows');
+        this.barRow.append(this.bar, this.barWindows.button);
         this.body.className = 'workbench-tabs__body'; this.emptyPanel.className = 'workbench-tabs__panel';
         this.opened.className = 'workbench-tabs__opened'; this.opened.append(this.openedDrawer.element); this.body.append(this.emptyPanel);
         this.navigation.className = 'workbench-tabs__navigation';
@@ -131,7 +135,7 @@ export class WorkbenchTabs<T> {
         header.classList.add('workbench-tabs__maximized-titlebar'); header.hidden = true;
         this.restoreControl.classList.add('workbench-tabs__restore');
         this.pinControl.classList.add('workbench-tabs__title-pin');
-        container.append(this.navigation, this.bar, header, this.body);
+        container.append(this.navigation, this.barRow, header, this.body);
         this.bindTabPointer();
         this.observeSidebar();
         for (const tab of restored ?? []) {
@@ -622,6 +626,7 @@ export class WorkbenchTabs<T> {
         this.syncViewState();
         this.standalone.update(this.current?.title ?? '', this.windowCount(), this.current?.context, this.current?.navigationLabel, this.canGoUp());
         this.updateTitleBars();
+        this.barWindows.update(this.windowCount());
         for (const view of this.navigationViews) view.update(this.canGoUp());
         for (const view of this.windowButtons) view.update(this.windowCount());
         for (const changed of this.windowSubscribers) changed();
@@ -656,8 +661,6 @@ export class WorkbenchTabs<T> {
                 for (const tab of tabs) this.openedDrawer.content.append(this.openedRow(tab));
                 this.filterOpened();
             }
-            this.barWindows.button.classList.add('workbench-tabs__bar-windows');
-            this.barWindows.update(this.windowCount()); this.bar.append(this.barWindows.button);
         });
         if (openedScrollTop > 0) this.openedDrawer.content.scrollTop = openedScrollTop;
         restoreFocus(this.bar, barFocus);
@@ -778,11 +781,11 @@ export class WorkbenchTabs<T> {
         const pin = decorateButton(this.button(pinLabel, () => this.pin(tab.id), 'workbench-tabs__pin'), FILE_ICONS.pin, pinLabel, true);
         pin.setAttribute('aria-pressed', String(tab.pinned));
         header.append(label, state, pin);
+        if (tab.preview) header.append(decorateButton(this.button(t('workbench.keep'), () => this.keep(tab.id), 'workbench-tabs__keep'), FILE_BROWSER_ICONS.keep, t('workbench.keep'), true));
         if (this.isCurrent(tab.id) && !this.isEmpty(tab)) header.append(this.maximizeButton());
         const closeLabel = t('workbench.close');
         header.append(decorateButton(this.button(closeLabel, () => this.run(this.close(tab.id)), 'workbench-tabs__close'),
             FILE_BROWSER_ICONS.close, closeLabel, true));
-        if (tab.preview) header.append(decorateButton(this.button(t('workbench.keep'), () => this.keep(tab.id), 'workbench-tabs__keep'), FILE_BROWSER_ICONS.keep, t('workbench.keep'), true));
         header.addEventListener('click', event => {
             if (event.target instanceof Element && !event.target.closest('button')) this.run(this.requestActivate(tab.id));
         });
@@ -871,10 +874,10 @@ export class WorkbenchTabs<T> {
         this.navigation.hidden = maximized;
         if (maximized) {
             this.container.dataset.maximized = 'true';
-            this.bar.remove();
+            this.barRow.remove();
         } else {
             delete this.container.dataset.maximized;
-            this.maximizedTitleBar.element.before(this.bar);
+            this.maximizedTitleBar.element.before(this.barRow);
             this.tabViewport.reveal();
         }
         if (source === 'interaction') this.saveMaximization(maximized);
@@ -1011,7 +1014,7 @@ export class WorkbenchTabs<T> {
         for (const view of this.navigationViews) view.destroy(); this.navigationViews.clear();
         for (const view of this.titleBars.values()) view.destroy(); this.titleBars.clear();
         this.maximizedTitleBar.destroy();
-        this.abort.abort(); this.openedDrawer.destroy(); this.standalone.destroy(); this.navigation.remove(); this.bar.remove(); this.body.remove(); this.opened.remove(); this.container.classList.remove('workbench-tabs');
+        this.abort.abort(); this.openedDrawer.destroy(); this.standalone.destroy(); this.navigation.remove(); this.barRow.remove(); this.body.remove(); this.opened.remove(); this.container.classList.remove('workbench-tabs');
         delete this.container.dataset.workbenchView;
         delete this.container.dataset.workbenchActivation;
         delete this.container.dataset.sidebarVisible;

@@ -19,9 +19,11 @@ it('places one sidebar control at the left of the tab bar and marks page navigat
         expect(main.querySelectorAll('.workbench-tabs__sidebar-toggle')).toHaveLength(1);
         expect(bar.querySelector('details')).toBeNull();
         expect(main.dataset.sidebarVisible).toBe('true');
+        expect(bar.parentElement?.lastElementChild?.classList.contains('workbench-tabs__bar-windows')).toBe(true);
+        expect(bar.querySelector('.workbench-tabs__bar-windows')).toBeNull();
         (bar.firstElementChild as HTMLButtonElement).click(); expect(sidebar.classList.contains('is-collapsed')).toBe(true);
         await vi.waitFor(() => expect(main.dataset.sidebarVisible).toBe('false'));
-        expect(bar.querySelector('.workbench-tabs__bar-windows')).not.toBeNull();
+        expect(bar.querySelector('.workbench-tabs__tab')?.lastElementChild?.classList.contains('workbench-tabs__close')).toBe(true);
         expect(bar.querySelector('[data-window-navigation="parent"]')).toBeNull();
         sidebar.classList.remove('is-collapsed'); await vi.waitFor(() => expect(main.dataset.sidebarVisible).toBe('true'));
         expect(slot.querySelector('.workbench-content-back')).not.toBeNull();
