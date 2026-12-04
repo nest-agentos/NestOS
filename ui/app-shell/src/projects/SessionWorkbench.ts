@@ -3243,7 +3243,7 @@ export class SessionWorkbench implements WorkspaceController {
             && (!this.projects || typeof node.metadata.custom.projectId === 'string'));
     }
     projectIdForResource(resource: string): string | undefined {
-        try { return this.tabs.get(parseSessionRoute(resource).path)?.projectId; }
+        try { return this.tabs.get(initialSessionId(resource) ?? parseSessionRoute(resource).path)?.projectId; }
         catch { return undefined; }
     }
     getActiveResourceId(): string | null {
