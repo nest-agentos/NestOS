@@ -1,4 +1,5 @@
-import {remoteSessionPath, workbenchHash, workbenchHarnessTarget} from '@nestos/app-contracts/routing';
+import {remoteSessionPath, workbenchHash, workbenchHarnessTarget, workbenchSessionProject} from '@nestos/app-contracts/routing';
+import {ClientWorkbenchState} from './persistence/client-workbench-state';
 import {LOOP_BOARD_PATH} from '@nestos/kanban-ui';
 import {renderEntertainmentNavigation} from '@nestos/entertainment-ui';
 import {openTaskDiscussion} from './kanban/task-discussion';
@@ -759,7 +760,8 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
         const slug = reverseRouteMap[wsId] ?? wsId;
         const path = resourceId && slug === 'entertainment' && isGameResource(resourceId) ? resourceId : resourceId && encodeURIComponent(resourceId);
         const manager = managerCache.get(wsId);
-        const projectId = resourceId && manager ? manager.projectIdForResource?.(resourceId) : undefined;
+        const projectId = slug === 'workbench' && resourceId
+            ? manager?.projectIdForResource?.(resourceId) ?? workbenchSessionProject(location.hash, resourceId) : undefined;
         const hash = slug === 'workbench' ? workbenchHash(resourceId, projectId) : path ? `#/${slug}/${path}` : `#/${slug}`;
         const view = mobileView ?? (mode === 'replace' && visibleWorkspaceId === wsId
             ? document.getElementById(wsId)?.querySelector<HTMLElement>('.mm-layout')?.dataset.mobileView : resourceId ? 'detail' : 'list');

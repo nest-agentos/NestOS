@@ -1,4 +1,4 @@
-import {workbenchHash} from '@nestos/app-contracts/routing';
+import {workbenchHash, workbenchSessionProject} from '@nestos/app-contracts/routing';
 import { initTestApp } from './helpers/application';
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -203,6 +203,8 @@ it('serializes typed workbench URLs without changing internal resource identitie
     const sessionHash = workbenchHash('/folder:Project/s1?branch=try%2Fagain%26review', 'x1');
     expect(sessionHash).toBe('#/workbench/x1/sessions/s1?branch=try%2Fagain%26review');
     expect(parseWorkspaceHash(sessionHash, 'start').resource).toBe('/s1?branch=try%2Fagain%26review');
+    expect(workbenchSessionProject(sessionHash, '/s1?branch=main')).toBe('x1');
+    expect(workbenchSessionProject(sessionHash, '/another?branch=main')).toBeUndefined();
     const nativeHash = workbenchHash('/folder:Project/@harness/codex/@archived/id%3F%23', 'x1');
     expect(nativeHash).toBe('#/workbench/x1/harness/codex/archived-sessions/id%3F%23');
     expect(workbenchHash(parseWorkspaceHash(nativeHash, 'start').resource)).toBe(nativeHash);

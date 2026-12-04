@@ -73,3 +73,11 @@ function nativeIdentity(segment?: string): string | undefined {
         if (id && id.length <= 2048 && !/[\\/\u0000-\u001f]/.test(id)) return id;
     } catch { /* The normal resource loader reports invalid addresses. */ }
 }
+
+/** Retain the supplied project label when the opened Session has no project projection. */
+export function workbenchSessionProject(hash: string, resource: string): string | undefined {
+    const match = /^#\/workbench\/([^/]+)\/sessions\/([^/?]+)(?:\?.*)?$/.exec(hash);
+    if (!match || !projectIdPattern.test(match[1]) || !sessionIdPattern.test(match[2])) return;
+    const address = publicSession(resource, match[1]);
+    if (address?.split('?')[0] === `${match[1]}/sessions/${match[2]}`) return match[1];
+}

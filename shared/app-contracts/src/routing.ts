@@ -2,4 +2,4 @@
 export {parseSessionRoute} from './session/session-route';
 export {resolveBrowserTarget} from './session/browser-routes';
 export {remoteSessionPath} from './session/browser-routes';
-export {workbenchHash, workbenchHarnessTarget, workbenchUrlResource} from './session/workbench-url';
+export {workbenchHash, workbenchHarnessTarget, workbenchSessionProject, workbenchUrlResource} from './session/workbench-url';
