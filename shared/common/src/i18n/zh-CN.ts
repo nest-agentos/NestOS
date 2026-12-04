@@ -5061,6 +5061,7 @@ export const zhCN = {
     'project.createFolder': '新建目录',
     'project.creationReadOnly': '项目为只读，无法新建会话。',
     'project.createSession': '新会话',
+    'project.refresh': '刷新整个项目',
     'project.resetDraft': '复位',
     'project.resetDraftEffect': '清空当前未提交的输入和附件，并生成新 UUID 的空白会话。已创建的会话与历史记录保留；提交结果未知时需要先核对。',
     'project.resetDraftChanged': '新会话已发生变化，请重新打开后再复位。',

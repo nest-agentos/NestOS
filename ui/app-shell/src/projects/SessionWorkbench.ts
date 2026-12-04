@@ -870,7 +870,7 @@ export class SessionWorkbench implements WorkspaceController {
             ...(diagnosticAccess?[{id:'project-diagnostic-access',label:t('project.diagnosticAccess.title'),onClick:() =>
                 showProjectDiagnosticSettings(diagnosticAccess,id,this.dialogs.signal)}]:[]),
             { id: 'enter-project', label: t('project.enter'), onClick: () => this.openResource(item.id) },
-            {id:'refresh-project',label:t('action.refresh'),onClick:()=>this.refresh()},
+            {id:'refresh-project',label:t('project.refresh'),onClick:()=>this.refresh()},
             ...defaults.filter(entry => !('id' in entry) || !hidden.includes(entry.id))
                 .map(entry => 'id' in entry && entry.id === 'rename' ? {...entry, onClick: () => this.renameProjectDialog(id)} : entry),
             ...(remote ? [

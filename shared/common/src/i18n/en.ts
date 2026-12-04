@@ -5061,6 +5061,7 @@ export const en: LocaleStrings = {
     'project.createFolder': 'New folder',
     'project.creationReadOnly': 'This project is read-only. New conversations are unavailable.',
     'project.createSession': 'New session',
+    'project.refresh': 'Refresh entire project',
     'project.resetDraft': 'Reset',
     'project.resetDraftEffect': 'Clear unsent input and attachments and create a blank draft with a new UUID. Existing conversations and history are retained. Reconcile any unknown submission before resetting.',
     'project.resetDraftChanged': 'The draft has changed. Reopen it before resetting.',

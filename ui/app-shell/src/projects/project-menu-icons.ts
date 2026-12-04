@@ -1,4 +1,4 @@
-import { ACTION_ICONS, CHAT_ICONS, TOOLBOX_ICONS, PROJECT_ACTION_ICONS, FILE_BROWSER_ICONS } from '@nestos/common';
+import { ACTION_ICONS, CHAT_ICONS, TOOLBOX_ICONS, PROJECT_ACTION_ICONS, FILE_BROWSER_ICONS, FILE_ICONS } from '@nestos/common';
 import type { ContextMenuBuilder } from '@nestos/ui-common-adapter';
 import type { VFSNodeUI } from '@nestos/vfs-ui';
 
@@ -8,8 +8,8 @@ const icons: Record<string, string> = {
     moveTo: PROJECT_ACTION_ICONS.move, export: PROJECT_ACTION_ICONS.upload,
     'edit-tags': PROJECT_ACTION_ICONS.tags, 'favorite-toggle': PROJECT_ACTION_ICONS.favorite,
     rename: CHAT_ICONS.edit, delete: CHAT_ICONS.delete, copyTo: CHAT_ICONS.copy, duplicate: CHAT_ICONS.copy,
-    'refresh-project-binding': ACTION_ICONS.refreshView,
-    'refresh-project': ACTION_ICONS.refreshView,
+    'refresh-project-binding': TOOLBOX_ICONS.connections,
+    'refresh-project': FILE_ICONS.folder,
     'project-sync-settings': PROJECT_ACTION_ICONS.settings, 'project-sync-status': ACTION_ICONS.info,
     'project-sync-setup': TOOLBOX_ICONS.connections, 'project-sync-now': ACTION_ICONS.refreshView,
     'project-sync-recover': ACTION_ICONS.refreshView, 'project-sync-reconcile': TOOLBOX_ICONS.tasks,
