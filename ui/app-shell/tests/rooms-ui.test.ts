@@ -87,7 +87,7 @@ it('opens the selected project’s full conversation list and Room entry from it
     const projects = {forFolder: vi.fn()} as unknown as ProjectService;
     const rooms = vi.fn(async () => {});
     const conversations = vi.fn(async () => {});
-    const commands = {rooms, conversations, session: vi.fn(), project: vi.fn(), entry: vi.fn(), report: vi.fn()};
+    const commands = {rooms, conversations, session: vi.fn(async () => {}), project: vi.fn(), entry: vi.fn(), report: vi.fn()};
     const path = folderBrowserPath(project.path);
     const actions = await projectDirectoryActions(path, null, projects, commands, project);
     const action = actions.find(item => item.id === 'project-rooms');
