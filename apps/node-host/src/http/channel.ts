@@ -1,7 +1,7 @@
 import {lstat} from 'node:fs/promises';
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
-import type {IncomingMessage, ServerResponse} from 'node:http';
+import type {IncomingMessage, ServerResponse} from './message-types';
 import type {ApplicationClient} from '@nestos/app-contracts/services';
 import type {HttpHostOptions} from './start-host';
 

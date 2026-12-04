@@ -1,5 +1,5 @@
 import {traceHostCleanup} from '../runtime/host-cleanup';
-import type {IncomingMessage, ServerResponse} from 'node:http';
+import type {IncomingMessage, ServerResponse} from './message-types';
 import type {TLSSocket} from 'node:tls';
 import path from 'node:path';
 import {randomUUID} from 'node:crypto';
@@ -183,7 +183,7 @@ export async function startUserHost(options: HttpHostOptions) {
         const server: ReturnType<typeof createHttpServer> = createHttpServer({userPermissions, accountManagement: !!accountsApi, certificates: effective.certificates, staticDir: options.staticDir, audit, application: users, multiUser: true,
             userAudit: id => userAudit(audit, id), build: {mode: options.logMode ?? 'standalone', version:process.env.NESTOS_HTTPD_VERSION,serviceId:process.env.NESTOS_HTTPD_SERVICE_ID}});
         let serverClosing: Promise<void> | undefined;
-        const stopServer = () => serverClosing ??= (async () => {users.endStreams(); await stopUserServer(server);})();
+        const stopServer = () => serverClosing ??= (async () => {users.endStreams(); await server.stop();})();
         cleanup.push(namedCleanup('server.close', stopServer));
         await listenUserServer(server, options);
         users.markReady();
@@ -247,13 +247,6 @@ async function restoreSuperadminUsers(
             });
         }
     }
-}
-
-async function stopUserServer(server: ReturnType<typeof createHttpServer>): Promise<void> {
-    await new Promise<void>(resolve => {
-        const deadline = setTimeout(() => server.closeAllConnections(), 5000); deadline.unref();
-        server.close(() => {clearTimeout(deadline); resolve();}); server.closeIdleConnections();
-    });
 }
 
 function listenUserServer(server: ReturnType<typeof createHttpServer>, options: HttpHostOptions): Promise<void> {

@@ -1,6 +1,6 @@
 import type {UserModuleGate} from '../storage/user-module-permissions';
 import type {SshStore} from '../terminal/ssh-store';
-import type {IncomingMessage, ServerResponse} from 'node:http';
+import type {IncomingMessage, ServerResponse} from './message-types';
 import type {ApplicationRuntime} from '@nestos/app-core';
 import type {AuditPort} from '../logging/audit-log';
 import type {OperationStore} from '@nestos/appbus/server';

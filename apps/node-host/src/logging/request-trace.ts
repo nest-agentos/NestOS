@@ -1,7 +1,7 @@
 import type {AuditEvent} from './audit-log';
 import {AsyncLocalStorage} from 'node:async_hooks';
 import {randomBytes, randomUUID} from 'node:crypto';
-import type {IncomingMessage, ServerResponse} from 'node:http';
+import type {IncomingMessage, ServerResponse} from '../http/message-types';
 import {createModuleLogger, diagnosticContext, setDiagnosticContextProvider, type DiagnosticContext} from '@nestos/common';
 const storage = new AsyncLocalStorage<DiagnosticContext>();
 setDiagnosticContextProvider(() => storage.getStore());

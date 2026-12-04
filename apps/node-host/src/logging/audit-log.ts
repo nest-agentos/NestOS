@@ -3,11 +3,11 @@ import {diagnosticContext} from '@nestos/common';
 import { mkdir, open, rename, stat, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import type { IncomingMessage, ServerResponse } from 'node:http';
+import type { IncomingMessage, ServerResponse } from '../http/message-types';
 
 export interface AuditEvent {
     connectionId?:string;remotePort?:number;requestCount?:number;
-    bytesRead?:number;bytesWritten?:number;tlsProtocol?:string;sessionReused?:boolean;tlsReason?:string;tlsLibrary?:string;syscall?:string;
+    bytesRead?:number;bytesWritten?:number;tlsProtocol?:string;alpn?:string;httpVersion?:string;sessionReused?:boolean;tlsReason?:string;tlsLibrary?:string;syscall?:string;
     traceId?: string; spanId?: string; parentSpanId?: string; browserSessionId?: string;
     userId?: string; operationId?: string; stage?: string; result?: string; count?: number; bytes?: number;
     viewTag?: string; idleMs?: number;
@@ -103,7 +103,7 @@ export function auditRequest(audit: AuditPort, request: IncomingMessage, respons
     const clientRequestId = typeof rawClientId === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(rawClientId) ? rawClientId : undefined;
     if (clientRequestId) response.setHeader('X-NestOS-Client-Request-ID', clientRequestId);
     if (route.startsWith('/api/application')) audit.write({...context,event:'request.received',requestId,clientRequestId,
-        remoteAddress,method:request.method,route,stage:'request.headers',result:'received'});
+        remoteAddress,method:request.method,httpVersion:request.httpVersion,route,stage:'request.headers',result:'received'});
     let finished = false;
     const record = () => {
         if (finished) return; finished = true;
@@ -112,7 +112,7 @@ export function auditRequest(audit: AuditPort, request: IncomingMessage, respons
         audit.write({ ...context, event: response.writableFinished ? 'request.complete' : 'request.aborted', requestId,clientRequestId,
             ...timing?.phases, ...(timing?.queuedAt !== undefined ? {responseFlushMs: Date.now() - timing.queuedAt} : {}),
             ...(typeof parent === 'string' && /^[a-f0-9-]{36}$/.test(parent) ? { parentRequestId: parent } : {}),
-            remoteAddress, method: request.method, route, ...(asset ? {asset} : {}),
+            remoteAddress, method: request.method, httpVersion: request.httpVersion, route, ...(asset ? {asset} : {}),
             status: response.statusCode, durationMs: Date.now() - startedAt,
             ...(typeof response.getHeader('X-VFS-Error') === 'string' ? { code: String(response.getHeader('X-VFS-Error')) } : {}),
             ...(typeof response.getHeader('X-VFS-Operation') === 'string' ? { operation: String(response.getHeader('X-VFS-Operation')) } : {}) });

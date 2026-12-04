@@ -1,11 +1,10 @@
 import {startUserHost} from './user-host';
 import path from 'node:path';
-import type { Server } from 'node:http';
 import { closeHostResources, namedCleanup, type HostCleanup } from '../runtime/host-runtime';
 import { openNodeApplication } from '../runtime/application';
 import {RuntimeApi} from './runtime-api';
 import {SqliteOperationStore} from '../storage/appbus-operations';
-import { createHttpServer } from './http-server';
+import { createHttpServer, type NestosHttpServer } from './http-server';
 import type { loadCertificates } from './certificates';
 import {NodeEditorSwapStore} from '../storage/editor-swaps';
 import type {HttpChannelSettings} from '../runtime/profile';
@@ -58,8 +57,9 @@ export async function startHost(options: HttpHostOptions) {
         cleanup.push(namedCleanup('views.close', () => application.close()));
         const server = createHttpServer({ certificates: options.certificates, staticDir: options.staticDir, audit, application,
             build: { mode: options.logMode ?? process.env.NESTOS_HTTPD_MODE ?? 'standalone', version:process.env.NESTOS_HTTPD_VERSION,serviceId:process.env.NESTOS_HTTPD_SERVICE_ID } });
+        const stopServer = () => {application.endStreams(); return server.stop();};
         cleanup.push(namedCleanup('server.close', async () => {
-            application.endStreams(); await stopServer(server);
+            await stopServer();
             audit.write({ event: 'server.stopped' });
         }));
         if (!options.signal?.aborted) {
@@ -71,7 +71,7 @@ export async function startHost(options: HttpHostOptions) {
         let closing: Promise<void> | undefined;
         return { server, close: () => closing ??= (async () => {
             audit.write({ event: 'server.stopping' });
-            await Promise.all([stopServer(server), host.runtime.quiesce()]);
+            await Promise.all([stopServer(), host.runtime.quiesce()]);
             await closeHostResources(cleanup);
             console.log('HTTP host stopped; data and credential locks released');
         })() };
@@ -81,17 +81,9 @@ export async function startHost(options: HttpHostOptions) {
     }
 }
 
-function listen(server: Server, { port, host, backlog }: HttpHostOptions): Promise<void> {
+function listen(server: NestosHttpServer, { port, host, backlog }: HttpHostOptions): Promise<void> {
     return new Promise((resolve, reject) => {
         server.once('error', reject);
         server.listen({ port, host, backlog }, () => { server.off('error', reject); resolve(); });
-    });
-}
-function stopServer(server: Server): Promise<void> {
-    return new Promise(resolve => {
-        // A stalled request must not keep the host's storage locks alive indefinitely.
-        const deadline = setTimeout(() => server.closeAllConnections(), 5000); deadline.unref();
-        server.close(() => { clearTimeout(deadline); resolve(); });
-        server.closeIdleConnections();
     });
 }

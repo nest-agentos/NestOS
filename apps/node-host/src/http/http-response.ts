@@ -1,4 +1,4 @@
-import type { ServerResponse, IncomingMessage } from 'node:http';
+import type { ServerResponse, IncomingMessage } from './message-types';
 import { FSError, type FSErrorCode } from '@nestos/vfs-core';
 import { MAX_BODY_BYTES } from '@nestos/app-transport/rpc';
 import { recordResponseQueued } from '../logging/audit-log';

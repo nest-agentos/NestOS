@@ -3,7 +3,8 @@ import type {SshStore} from '../terminal/ssh-store';
 import {diagnosticContext} from '@nestos/common';
 import {traceSpan} from '../logging/request-trace';
 import {startViewHeartbeat,responseOpen} from './view-heartbeat';
-import type { IncomingMessage, ServerResponse } from 'node:http';
+import type { IncomingMessage, ServerResponse } from './message-types';
+import {writeText} from './message-types';
 import type { TLSSocket } from 'node:tls';
 import { createHash, randomUUID } from 'node:crypto';
 import { FSError } from '@nestos/vfs-core';
@@ -313,10 +314,10 @@ export class ViewApi {
         };
         response.once('close', detach);
         response.once('finish', detach);
-        response.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive',
+        response.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store',
             'X-NestOS-View-Resume': '1', ...(resume ? {'X-NestOS-View-Head': String(client.events.head)} : {})});
         client.events.attach(response, after, resume || url.searchParams.get('resume') === '1');
-        if(responseOpen(response))response.write(': connected\n\n');
+        if(responseOpen(response))writeText(response, ': connected\n\n');
     }
     private async releaseIdle(): Promise<void> {
         for (const [id, ready] of this.clients) {

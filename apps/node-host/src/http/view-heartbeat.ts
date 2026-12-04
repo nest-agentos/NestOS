@@ -1,4 +1,5 @@
-import type {ServerResponse} from 'node:http';
+import type {ServerResponse} from './message-types';
+import {writeText} from './message-types';
 
 export function responseOpen(response: ServerResponse): boolean {
     return !response.destroyed && !response.writableEnded && !response.writableFinished;
@@ -16,7 +17,7 @@ export function startViewHeartbeat(response: ServerResponse, options: {
         void Promise.resolve().then(()=>options.authorize?.() ?? true).then(accepted=>{
             if(!active())return;
             if(!accepted){stop();response.end();return;}
-            options.seen();response.write(': heartbeat\n\n');
+            options.seen();writeText(response, ': heartbeat\n\n');
         }).catch(error=>{if(!active())return;stop();options.failed('heartbeat',error,Date.now()-started);response.end();})
             .finally(()=>{checking=false;});
     },15000);

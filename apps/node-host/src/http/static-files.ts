@@ -1,5 +1,5 @@
 import { readFile, realpath, stat } from 'node:fs/promises';
-import type { ServerResponse } from 'node:http';
+import type { ServerResponse } from './message-types';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { gzip, brotliCompress, constants } from 'node:zlib';
@@ -41,7 +41,8 @@ export async function serveStatic(response: ServerResponse, method: string, dire
         'Cache-Control': immutable ? 'private, max-age=31536000, immutable' : 'private, no-cache', ETag: etag, 'X-Content-Type-Options': 'nosniff',
         'Referrer-Policy': 'no-referrer', 'X-Frame-Options': 'DENY',
         Vary: 'Accept-Encoding', ...(encoded ? { 'Content-Encoding': encoded } : {}) });
-    response.end(method === 'HEAD' || unchanged ? undefined : body);
+    if (method === 'HEAD' || unchanged) response.end();
+    else response.end(body);
 }
 function inside(root: string, target: string): boolean {
     const relative = path.relative(root, target);

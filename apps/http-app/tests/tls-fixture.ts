@@ -35,11 +35,11 @@ export function certificateFetch(agent: Agent): {fetcher: typeof fetch; close():
     });
     return { fetcher, close: () => agent.destroy() };
 }
-export async function listen(server: Server): Promise<number> {
+export async function listen(server: {listen(port: number, host: string, callback: () => void): unknown; address: Server['address']}): Promise<number> {
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
     return (server.address() as { port: number }).port;
 }
-export async function close(server: Server): Promise<void> {
+export async function close(server: {close(callback: () => void): unknown; closeAllConnections(): void}): Promise<void> {
     server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve()));
 }
 export async function secureServers(_backend: IStorageBackend, _root: string, ui: string, certificates: string, application?: HostedApi) {

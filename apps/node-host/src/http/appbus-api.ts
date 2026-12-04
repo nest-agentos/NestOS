@@ -1,4 +1,5 @@
-import type { IncomingMessage, ServerResponse } from 'node:http';
+import type { IncomingMessage, ServerResponse } from './message-types';
+import {writeText} from './message-types';
 import {
   AppBusServerRouter,
   EventStreamSession,
@@ -291,13 +292,12 @@ export class AppBusApi {
     response.writeHead(200, {
       'Content-Type': 'text/event-stream',
       'Cache-Control': 'no-store',
-      Connection: 'keep-alive',
     });
-    response.flushHeaders();
+    if ('flushHeaders' in response) response.flushHeaders();
 
     let active = true;
     const sink: SseWritableSink = {
-      write: (chunk) => (responseOpen(response) ? response.write(chunk) : false),
+      write: (chunk) => (responseOpen(response) ? writeText(response, chunk) : false),
       onceDrain: (cb) => {
         response.once('drain', cb);
       },

@@ -1,5 +1,5 @@
 import {BusError, type RequestContext} from '@nestos/appbus/core';
-import type {ServerResponse} from 'node:http';
+import type {ServerResponse} from './message-types';
 import type {AppBusServerRouter} from '@nestos/appbus/server';
 import type {ApplicationRuntime} from '@nestos/app-core';
 import {DOCUMENT_CHAT_META_KEY, folderBrowserPath, projectRelativePath, resolveBrowserTarget, workspacePath} from '@nestos/app-contracts';

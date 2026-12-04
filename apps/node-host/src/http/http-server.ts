@@ -2,8 +2,9 @@ import {ConnectionDiagnostics,connectionId,countConnectionRequest} from '../logg
 import {CELLS_IDENTITY_ENDPOINT, CELLS_PROJECT_ACCESS_ENDPOINT, PERSONAL_MODELS_ENDPOINT, GLOBAL_MODEL_BUDGETS_ENDPOINT, USER_MODULE_PERMISSIONS_ENDPOINT, USER_PERMISSIONS_HEADER, NATIVE_SESSION_RECOVERY_ENDPOINT} from '@nestos/app-contracts';
 import {AUTH_ACTIVITY_ENDPOINT, SERVER_CA_CERTIFICATE_ENDPOINT, USER_ACCOUNTS_ENDPOINT, ACCOUNT_MANAGEMENT_HEADER} from '@nestos/app-contracts/user-permissions';
 import {traceAuthenticatedUser,traceRequest} from '../logging/request-trace';
-import { createServer, type Server } from 'node:https';
-import type { IncomingMessage, ServerResponse } from 'node:http';
+import {createSecureServer, type Http2SecureServer} from 'node:http2';
+import {HTTP_REQUEST_TIMEOUT_MS, TransportConnections} from './transport-connections';
+import type { IncomingMessage, ServerResponse } from './message-types';
 import type { TLSSocket } from 'node:tls';
 import {Socket} from 'node:net';
 import { FSError } from '@nestos/vfs-core';
@@ -11,8 +12,7 @@ import type { CertificateAuth, CertificateDecision } from './certificates';
 import { auditRequest, type AuditPort } from '../logging/audit-log';
 import { sendError } from './http-response';
 import { serveStatic } from './static-files';
-import type { IncomingMessage as ApplicationRequest, ServerResponse as ApplicationResponse } from 'node:http';
-export interface HostedApi { handle(request: ApplicationRequest, response: ApplicationResponse, authorize?: () => Promise<boolean>): Promise<void> }
+export interface HostedApi { handle(request: IncomingMessage, response: ServerResponse, authorize?: () => Promise<boolean>): Promise<void> }
 import { json } from './http-response';
 import {channelRoute} from './channel';
 import {isAppBusRoute} from './appbus-api';
@@ -28,10 +28,20 @@ export interface HttpServerOptions {
     application?: HostedApi;
     certificates: CertificateAuth; staticDir: string; audit: AuditPort;
 }
+export interface NestosHttpServer extends Http2SecureServer {
+    revokeLogin(userId: string, fingerprint?: string): void;
+    closeAllConnections(): void;
+    stop(): Promise<void>;
+}
+
 /** Every public resource requires both TLS client validation and explicit certificate enrollment. */
-export function createHttpServer(options: HttpServerOptions): Server & {revokeLogin(userId: string, fingerprint?: string): void} {
+export function createHttpServer(options: HttpServerOptions): NestosHttpServer {
     const diagnostics=new ConnectionDiagnostics(options.audit), logins = new Map<TLSSocket, CertificateDecision>();
-    const server = createServer(options.certificates.tls, (request, response) => {
+    const tls = {...options.certificates.tls, allowHTTP1: true, requestTimeout: HTTP_REQUEST_TIMEOUT_MS, headersTimeout: 30_000};
+    const server = createSecureServer(tls);
+    const connections = new TransportConnections(server);
+    server.on('request', (request, response) => {
+        connections.track(request, response);
         countConnectionRequest(request);
         void traceRequest(request, response, () => serve(request, response, options).catch(error => sendError(response, error)));
     });
@@ -44,18 +54,22 @@ export function createHttpServer(options: HttpServerOptions): Server & {revokeLo
             socket.once('close', () => logins.delete(socket));
         });
     });
+    server.on('session', session => diagnostics.bindSession(session));
     server.on('tlsClientError', (error, socket) => diagnostics.reject(error,socket));
-    server.requestTimeout = 120000; server.headersTimeout = 30000;
-    return Object.assign(server, {revokeLogin(userId: string, fingerprint?: string) {
-        for (const [socket, login] of logins) {
-            if (login.userId === userId && (!fingerprint || fingerprint === login.fingerprint)) socket.destroy();
-        }
-    }});
+    let stopping: Promise<void> | undefined;
+    return Object.assign(server, {
+        stop: () => stopping ??= connections.stop(),
+        closeAllConnections: () => connections.closeAll(),
+        revokeLogin(userId: string, fingerprint?: string) {
+            for (const [socket, login] of logins)
+                if (login.userId === userId && (!fingerprint || fingerprint === login.fingerprint)) socket.destroy();
+        },
+    });
 }
 async function validateConnection(socket: TLSSocket, options: HttpServerOptions,connectionId:string) {
     const started = Date.now(), auth = await authenticate(socket, options.certificates);
     options.audit.write({event: auth.accepted ? 'auth.accepted' : 'auth.rejected', connectionId,remoteAddress: socket.remoteAddress,
-        userId: auth.userId, certificate: auth.fingerprint, code: auth.code,
+        userId: auth.userId, certificate: auth.fingerprint, code: auth.code, alpn: socket.alpnProtocol || undefined,
         operation: 'certificate.authenticate', stage: 'enrollment', result: auth.accepted ? 'success' : 'failure', durationMs: Date.now() - started});
     if (!auth.accepted) socket.destroy();
     return auth;
@@ -136,7 +150,7 @@ export function unavailableChannel(request: IncomingMessage, response: ServerRes
 }
 
 function validateOrigin(request: IncomingMessage): void {
-    if (request.headers.origin && request.headers.origin !== `https://${request.headers.host}`) throw new FSError('EACCES', 'Cross-origin requests are denied');
+    if (request.headers.origin && request.headers.origin !== `https://${request.headers[':authority'] ?? request.headers.host}`) throw new FSError('EACCES', 'Cross-origin requests are denied');
     if (request.headers['sec-fetch-site'] === 'cross-site') throw new FSError('EACCES', 'Cross-site requests are denied');
 }
 async function authenticate(socket: TLSSocket, certificates: CertificateAuth): Promise<CertificateDecision & {accepted: boolean}> {

@@ -1,4 +1,4 @@
-import type {IncomingMessage, ServerResponse} from 'node:http';
+import type {IncomingMessage, ServerResponse} from './message-types';
 import type {NativeSessionRecoveryPort, NativeSessionRecoveryRequest, NativeSessionRecoveryTarget} from '@nestos/app-contracts/services';
 import {NATIVE_SESSION_RECOVERY_ENDPOINT, NATIVE_SESSION_RECOVERY_VERSION} from '@nestos/app-contracts';
 import {diagnosticContext} from '@nestos/common';

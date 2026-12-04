@@ -1,10 +1,12 @@
 import {randomUUID} from 'node:crypto';
 import type {Socket} from 'node:net';
-import type {IncomingMessage} from 'node:http';
+import type {IncomingMessage} from '../http/message-types';
+import type {Http2Session} from 'node:http2';
 import type {TLSSocket} from 'node:tls';
 import type {AuditPort} from './audit-log';
 interface Connection {id:string;started:number;requests:number;remoteAddress?:string;remotePort?:number;secure:boolean;failure?:boolean}
 const connections=new WeakMap<Socket,Connection>();
+const sessions=new WeakMap<Http2Session,Connection>();
 /** Bind HTTP receipts to the actual authenticated socket; never infer ownership from a port. */
 export function observeConnection(audit:AuditPort,socket:Socket):string {
     const old=connections.get(socket);if(old)return old.id;
@@ -22,8 +24,12 @@ function trackConnection(audit:AuditPort,socket:Socket,secure:boolean):Connectio
     });
     return value;
 }
-export function connectionId(request:IncomingMessage):string|undefined {return connections.get(request.socket)?.id;}
-export function countConnectionRequest(request:IncomingMessage):void {const value=connections.get(request.socket);if(value)value.requests++;}
+function requestConnection(request: IncomingMessage): Connection | undefined {
+    if ('stream' in request && request.stream.session) return sessions.get(request.stream.session);
+    return connections.get(request.socket);
+}
+export function connectionId(request:IncomingMessage):string|undefined {return requestConnection(request)?.id;}
+export function countConnectionRequest(request:IncomingMessage):void {const value=requestConnection(request);if(value)value.requests++;}
 
 /** Only match the complete tuple of a live socket accepted by this server. */
 export class ConnectionDiagnostics {
@@ -40,6 +46,11 @@ export class ConnectionDiagnostics {
         const value=this.lookup(socket);
         if(!value)return observeConnection(this.audit,socket);
         value.secure=true;return value.id;
+    }
+    bindSession(session: Http2Session): void {
+        const socket = session.socket, key = tuple(socket);
+        const value = key && this.pending.get(key);
+        if (value) sessions.set(session, value);
     }
     reject(error:Error,socket:TLSSocket):void {
         const value=this.lookup(socket),code=(error as NodeJS.ErrnoException).code;

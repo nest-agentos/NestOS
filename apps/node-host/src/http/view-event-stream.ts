@@ -1,5 +1,6 @@
 import {responseOpen} from './view-heartbeat';
-import type { ServerResponse } from 'node:http';
+import type { ServerResponse } from './message-types';
+import {writeText} from './message-types';
 
 type ViewStreamCode = 'VIEW_STREAM_BACKPRESSURE' | 'VIEW_STREAM_FRAME_TOO_LARGE' | 'VIEW_NOTIFICATION_QUEUE_LIMIT' | 'VIEW_NOTIFICATION_REFRESH_FAILED';
 type StreamDiagnostic = {code: ViewStreamCode; bufferedBytes: number; journalBytes: number; head: number; frameBytes?: number};
@@ -22,7 +23,7 @@ export class ViewEventStream {
         this.stream?.end(); this.stream = stream; this.includeIds = includeIds;
         const detach=()=>{if(this.stream===stream)this.stream=undefined;};
         stream.once('close',detach);stream.once('finish',detach);stream.once('error',detach);
-        for (const entry of this.frames) if (entry.id > after && responseOpen(stream)) stream.write(includeIds ? entry.frame : entry.frame.slice(entry.frame.indexOf('\n') + 1));
+        for (const entry of this.frames) if (entry.id > after && responseOpen(stream)) writeText(stream, includeIds ? entry.frame : entry.frame.slice(entry.frame.indexOf('\n') + 1));
     }
     write(data: string): boolean {
         if (this.destroyed) return false;
@@ -31,7 +32,7 @@ export class ViewEventStream {
         this.detachSlowReader();
         this.frames.push({ id: this.sequence, frame, bytes }); this.bytes += bytes;
         while (this.frames.length > 256 || this.bytes > 2 * 1024 * 1024) this.bytes -= this.frames.shift()!.bytes;
-        if (this.stream && responseOpen(this.stream)) this.stream.write(this.includeIds ? frame : data);
+        if (this.stream && responseOpen(this.stream)) writeText(this.stream, this.includeIds ? frame : data);
         return true;
     }
     detachSlowReader(): void {

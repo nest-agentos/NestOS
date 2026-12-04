@@ -1,9 +1,12 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, rm, readFile } from 'node:fs/promises';
+import {connect, constants, type ClientHttp2Session, type ClientHttp2Stream} from 'node:http2';
+import {once} from 'node:events';
+import {RPC_VERSION} from '@nestos/app-transport/rpc';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createCertificates, loadCertificates, startHost } from '@nestos/node-host/http';
-import { APPBUS_KANBAN_DECISION_QUERY, APPBUS_PROJECT_FILES, appBusProjectFiles, createNestosAppBusClient, HttpViewClient, overlayAppBusBackend, overlayAppBusKanban } from '@nestos/app-transport/http';
+import { APPBUS_KANBAN_DECISION_QUERY, APPBUS_PROJECT_FILES, NESTOS_APPBUS_CONTRACT, appBusProjectFiles, createNestosAppBusClient, HttpViewClient, overlayAppBusBackend, overlayAppBusKanban } from '@nestos/app-transport/http';
 import type { KanbanDecisionQuery } from '@nestos/kanban/contracts';
 import { folderBrowserPath } from '@nestos/app-contracts';
 import { authenticatedFetch } from './tls-fixture';
@@ -45,6 +48,76 @@ afterAll(async () => {
 });
 
 const origin = () => `https://127.0.0.1:${(host.server.address() as { port: number }).port}`;
+
+async function h2Request(session: ClientHttp2Session, endpoint: string, input?: object, requestOrigin?: string, operationId?: string) {
+  const stream = session.request({':path': endpoint, ':method': input ? 'POST' : 'GET',
+    ...(input && {'content-type': 'application/json'}), ...(requestOrigin && {origin: requestOrigin}),
+    ...(operationId && {'idempotency-key': operationId, 'x-appbus-version': String(NESTOS_APPBUS_CONTRACT.protocolVersion)})});
+  const reply = once(stream, 'response');
+  stream.end(input && JSON.stringify(input));
+  const [headers] = await reply;
+  const chunks: Buffer[] = [];
+  for await (const chunk of stream) chunks.push(Buffer.from(chunk));
+  return {status: headers[':status'], body: JSON.parse(Buffer.concat(chunks).toString())};
+}
+
+async function openH2Events(session: ClientHttp2Session, endpoint: string, streams: ClientHttp2Stream[]) {
+  const stream = session.request({':path': endpoint});
+  streams.push(stream);
+  const reply = once(stream, 'response');
+  stream.resume();
+  const [headers] = await reply;
+  expect(headers[':status']).toBe(200);
+  expect(headers['content-type']).toBe('text/event-stream');
+  expect(headers.connection).toBeUndefined();
+  return stream;
+}
+
+it('multiplexes both authorized event streams and a same-origin write over HTTP/2', async () => {
+  const [ca, cert, key] = await Promise.all(['ca.crt', 'client.crt', 'client.key'].map(name => readFile(path.join(temp, 'certs', name))));
+  const session = connect(origin(), {ca, cert, key});
+  const streams: ClientHttp2Stream[] = [];
+  try {
+    await once(session, 'connect');
+    expect(session.alpnProtocol).toBe('h2');
+    expect(await h2Request(session, '/api/identity')).toEqual({status: 200, body: {userId: 'admin'}});
+    const view = {clientId: 'http2-multiplex', version: RPC_VERSION};
+    expect((await h2Request(session, '/api/application', {...view, kind: 'bootstrap'}, origin())).status).toBe(200);
+    const [bus, rpc] = await Promise.all([
+      openH2Events(session, '/api/v1/bus/events?scopes=application', streams),
+      openH2Events(session, '/api/application/events?clientId=' + view.clientId, streams),
+    ]);
+    const data = {documents: {'h2-fixture': {saved: true}}};
+    expect((await h2Request(session, '/api/application', {...view, kind: 'close'}, 'https://other.invalid')).status).toBe(403);
+    expect((await h2Request(session, '/api/health')).body.ready).toBe(true);
+    expect(await h2Request(session, '/api/v1/bus/command/uiDocuments.write', data, origin(), 'h2-save'))
+      .toMatchObject({status: 200, body: {status: 'succeeded'}});
+    expect(bus.closed || rpc.closed).toBe(false);
+    const closed = once(bus, 'close');
+    bus.close(constants.NGHTTP2_CANCEL);
+    await closed;
+    expect((await h2Request(session, '/api/identity')).status).toBe(200);
+    expect(rpc.closed).toBe(false);
+    await vi.waitFor(async () => {
+      const rows = (await readFile(path.join(temp, 'audit.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+      const requests = rows.filter(row => row.httpVersion === '2.0' && row.event === 'request.received' && row.route.startsWith('/api/application'));
+      expect(requests.length).toBeGreaterThan(1);
+      expect(requests[0].connectionId).toBeTruthy();
+      expect(new Set(requests.map(row => row.connectionId)).size).toBe(1);
+    });
+  } finally {
+    for (const stream of streams) stream.close(constants.NGHTTP2_CANCEL);
+    session.destroy();
+  }
+}, 15000);
+
+it('rejects an HTTP/2 request without a client certificate', async () => {
+  const ca = await readFile(path.join(temp, 'certs', 'ca.crt'));
+  const session = connect(origin(), {ca});
+  session.on('error', () => {});
+  try {await expect(h2Request(session, '/api/identity')).rejects.toThrow();}
+  finally {session.destroy();}
+});
 
 describe('AppBus mTLS protection and stateless API migration', () => {
   it('keeps acknowledged receipts and refuses replay of interrupted operations after restart', async () => {

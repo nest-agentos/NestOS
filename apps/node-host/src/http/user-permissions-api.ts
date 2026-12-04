@@ -1,5 +1,5 @@
 import {CELLS_PROJECT_ACCESS_ENDPOINT} from '@nestos/app-contracts/user-permissions';
-import type {IncomingMessage, ServerResponse} from 'node:http';
+import type {IncomingMessage, ServerResponse} from './message-types';
 import {randomUUID} from 'node:crypto';
 import {FSError} from '@nestos/vfs-core';
 import {diagnosticContext} from '@nestos/common';
