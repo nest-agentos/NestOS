@@ -99,6 +99,13 @@ it('opens the selected project’s full conversation list and Room entry from it
     expect(projects.forFolder).not.toHaveBeenCalled();
     const subfolder = await projectDirectoryActions(path + '/subfolder', null, projects, commands, project);
     expect(subfolder.some(item => item.id === 'project-conversations' || item.id === 'project-rooms')).toBe(false);
+    const list = await projectDirectoryActions(projectConversationsPath(project.path), null, projects, commands, project);
+    expect(list.map(({label, iconOnly}) => ({label, iconOnly}))).toEqual([
+        {label: t('workbench.action.newSession'), iconOnly: false},
+        {label: t('workbench.action.newSwarm'), iconOnly: false},
+    ]);
+    list[0]!.run();
+    expect(commands.session).toHaveBeenCalledExactlyOnceWith(path);
 });
 
 it('shows the provider authorization error and exposes room settings for recovery', async () => {
