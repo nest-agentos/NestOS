@@ -102,3 +102,29 @@ it('uses one Cells archive batch for eligible sessions and preserves each result
     expect(rows).toMatchObject([{id: 'a', outcome: 'committed'}, {id: 'busy', outcome: 'not-committed', code: 'EBUSY'}, {id: 'b', outcome: 'committed'}]);
     expect(client.close).toHaveBeenCalledOnce();
 });
+
+it('runs independent deletions concurrently and accounts for a confirmed cascade', async () => {
+    const {projects} = fixture();
+    let completeParent!: () => void;
+    const started = new Promise<void>(resolve => {completeParent = resolve;});
+    const deleted = vi.fn(async (id: string) => {
+        if (id === 'parent') {
+            await started;
+            return {deletedSessionIds: ['parent', 'child']};
+        }
+        if (id === 'child') {
+            completeParent();
+            throw Object.assign(new Error('busy'), {code: 'EBUSY'});
+        }
+        return {deletedSessionIds: [id]};
+    });
+    projects.remoteMounts!.projectConversation = vi.fn(async (_project, _profile, id) => ({
+        read: async () => ({pending: false}), close: async () => {}, delete: () => deleted(id),
+    })) as never;
+    const rows = await manageRemoteSessions(projects, ['parent', 'child', 'independent'].map(id => ({
+        id, folder: '/P', profileId: 'codex', sessionId: id,
+    })), 'delete', 'operation-2');
+    expect(deleted).toHaveBeenCalledTimes(3);
+    expect(rows).toMatchObject([{outcome: 'committed', deletedSessionIds: ['parent', 'child']},
+        {outcome: 'committed', deletedSessionIds: ['child']}, {outcome: 'committed', deletedSessionIds: ['independent']}]);
+});

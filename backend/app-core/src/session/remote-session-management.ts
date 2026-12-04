@@ -86,20 +86,20 @@ export async function manageRemoteSessions(projects: ProjectService, items: Nati
         if (!group.has(item.sessionId)) group.set(item.sessionId, item);
         groups.set(key, group);
     }
-    const queue = groups.values(), byId = new Map<string, NativeSessionBatchResult>();
+    const grouped = [...groups.values()].map(group => [...group.values()]);
+    const jobs = kind === 'delete' ? grouped.flatMap(group => group.map(item => [item])) : grouped;
+    const queue = jobs.values(), byId = new Map<string, NativeSessionBatchResult>();
     const started = performance.now();
-    await Promise.all(Array.from({length: Math.min(groups.size, 4)}, async () => {
-        for (const targets of queue) {
-            const group = [...targets.values()];
+    await Promise.all(Array.from({length: Math.min(jobs.length, 4)}, async () => {
+        for (const group of queue) {
             const batch = kind === 'delete' || group.length < 2 ? undefined
                 : await archiveGroup(projects, group, kind, operationId, options);
-            for (const row of batch ?? await manageGroup(projects, group, kind, operationId, options)) byId.set(row.id, row);
+            const rows = batch ?? await manageGroup(projects, group, kind, operationId, options);
+            for (const row of rows) byId.set(row.id, row);
         }
     }));
-    const result = items.map(item => {
-        const primary = groups.get(JSON.stringify([item.folder, item.profileId]))!.get(item.sessionId)!;
-        return {...byId.get(primary.id)!, id: item.id};
-    });
+    if (kind === 'delete') for (const group of grouped) applyCascadedReceipts(group, byId);
+    const result = items.map(item => resolveBatchReceipt(item, groups, byId));
     log.info('native.session.batch', {operationId, stage: kind, result: 'complete', count: items.length,
         committed: result.filter(row => row.outcome === 'committed').length, durationMs: Math.round(performance.now() - started)});
     return result;
@@ -191,19 +191,25 @@ function failureCode(error: unknown): string {
     return code && /^[A-Z][A-Z0-9_]{0,79}$/.test(code) ? code : 'NATIVE_SESSION_MANAGEMENT_FAILED';
 }
 
+function resolveBatchReceipt(item: NativeSessionBatchTarget, groups: Map<string, Map<string, NativeSessionBatchTarget>>,
+    byId: Map<string, NativeSessionBatchResult>): NativeSessionBatchResult {
+    const primary = groups.get(JSON.stringify([item.folder, item.profileId]))!.get(item.sessionId)!;
+    return {...byId.get(primary.id)!, id: item.id};
+}
+
+function applyCascadedReceipts(group: NativeSessionBatchTarget[], rows: Map<string, NativeSessionBatchResult>): void {
+    const deleted = new Set(group.flatMap(item => rows.get(item.id)?.deletedSessionIds ?? []));
+    for (const item of group) {
+        if (deleted.has(item.sessionId) && rows.get(item.id)?.outcome !== 'committed')
+            rows.set(item.id, {id: item.id, outcome: 'committed', deletedSessionIds: [item.sessionId]});
+    }
+}
+
 async function manageGroup(projects: ProjectService, group: NativeSessionBatchTarget[], kind: BatchKind,
     operationId: string, options?: OperationOptions): Promise<NativeSessionBatchResult[]> {
-    const deleted = new Set<string>(), rows: NativeSessionBatchResult[] = [];
-    for (const item of group) {
-        if (deleted.has(item.sessionId)) {
-            rows.push({id: item.id, outcome: 'committed', deletedSessionIds: [item.sessionId]});
-        } else {
-            const result = await manageBatchItem(projects, item, kind, operationId, options);
-            rows.push(result);
-            for (const id of result.deletedSessionIds ?? []) deleted.add(id);
-        }
-    }
-    return rows;
+    const results: NativeSessionBatchResult[] = [];
+    for (const item of group) results.push(await manageBatchItem(projects, item, kind, operationId, options));
+    return results;
 }
 
 async function manageBatchItem(projects: ProjectService, item: NativeSessionBatchTarget, kind: BatchKind,
