@@ -43,6 +43,38 @@ it('isolates observed sessions and releases both subscriptions when the reader c
  stop();expect(localStop).toHaveBeenCalledOnce();expect(remoteStop).toHaveBeenCalledOnce();
 });
 
+it('does not regress active local or remote snapshots on stale cross-context events', async () => {
+    const { observeConversation } = await import('../src/host/conversation-observation');
+    let remote!: (id: string, event: any, snapshot: any) => void;
+    let local!: (event: any) => void;
+    const localStop = vi.fn(), remoteStop = vi.fn();
+    let localSnap: any = { sessionId: 'one', isRunning: true, sessions: [{ id: '1' }, { id: '2' }], view: { manifest: { currentBranch: 'main', revision: 4 } } };
+    const manager = { getSnapshot: () => localSnap, onGlobalEvent: vi.fn(), onEvent: (listener: any) => { local = listener; return localStop; } };
+    const observed = observeConversation(manager as never, { subscribe: listener => { remote = listener; return remoteStop; } });
+    const listenerA = vi.fn(), listenerB = vi.fn();
+    const stopA = observed.onEvent(listenerA), stopB = observed.onEvent(listenerB);
+    // While local is actively running, an idle stale remote event must be ignored
+    remote('one', { type: 'history:refreshed' }, { sessionId: 'one', isRunning: false, sessions: [{ id: '1' }], view: { manifest: { currentBranch: 'main', revision: 2 } } });
+    expect(observed.getSnapshot()).toBe(localSnap);
+    expect(listenerA).not.toHaveBeenCalled();
+    // When local is idle, a stale idle remote snapshot (older revision) must still be ignored
+    localSnap = { ...localSnap, isRunning: false };
+    remote('one', { type: 'history:refreshed' }, { sessionId: 'one', isRunning: false, sessions: [{ id: '1' }], view: { manifest: { currentBranch: 'main', revision: 2 } } });
+    expect(observed.getSnapshot()).toBe(localSnap);
+    // When remote is actively streaming, an idle local event must not wipe mirrored, and releasing one listener keeps mirrored alive
+    const streaming = { sessionId: 'one', isRunning: true, sessions: [{ id: '1' }, { id: '2' }, { id: '3' }], view: { manifest: { currentBranch: 'main', revision: 4 } } };
+    remote('one', { type: 'message:updated' }, streaming);
+    expect(observed.getSnapshot()).toBe(streaming);
+    local({ type: 'history:refreshed' });
+    expect(observed.getSnapshot()).toBe(streaming);
+    stopA();
+    expect(observed.getSnapshot()).toBe(streaming);
+    expect(localStop).not.toHaveBeenCalled();
+    stopB();
+    expect(localStop).toHaveBeenCalledOnce();
+    expect(remoteStop).toHaveBeenCalledOnce();
+});
+
 it('refreshes committed history without reopening or rebinding the Session', async () => {
     const f = await textRuntime(); cleanup.push(f.close);
     const id = f.input.sessionId;

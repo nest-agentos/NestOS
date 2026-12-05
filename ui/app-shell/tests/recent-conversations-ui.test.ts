@@ -4,6 +4,7 @@ import { createVFS, MemoryBackend } from '@nestos/vfs-core';
 import { SessionRepository } from '@nestos/llm-session';
 import { DirectoryMountService, ProjectService, SessionFilesService } from '@nestos/app-core';
 import { conversationResourcePath, folderBrowserPath, projectConversationsPath, resolveBrowserTarget } from '@nestos/app-contracts';
+import type {SuperadminPort, SuperadminSessionArchiveRequest, SuperadminSessionArchiveResult, SuperadminSessionSummary} from '@nestos/app-contracts/superadmin';
 import { createTestWorkbench } from './helpers/application';
 
 it('keeps ten sidebar sessions and opens a larger paged view when More is clicked', async () => {
@@ -80,4 +81,63 @@ it('keeps ten sidebar sessions and opens a larger paged view when More is clicke
         await workbench.openResource(oldId);
         expect(panel()).toBe(sessionPanel);
     } finally {await workbench.destroy(); await mounts.dispose(); await files.dispose(); await repository.dispose(); await manager.dispose(); sidebar.remove(); main.remove();}
+});
+
+it('updates the management directory after archive and delete receipts without replacing its scroll container', async () => {
+    const {manager} = await createVFS({rootBackend: new MemoryBackend()}), root = await manager.openFileSystem('/');
+    const repository = new SessionRepository(root); await repository.init();
+    const files = new SessionFilesService(root); await files.initialize();
+    const mounts = new DirectoryMountService(root, files); await mounts.init();
+    const projects = new ProjectService(root, repository, mounts, files); await projects.ensureStartup();
+    projects.canViewManagementProject = () => true;
+    const project = await projects.ensureManagementProject();
+    const sessions = new Map<string, SuperadminSessionSummary>();
+    for (const title of ['Archive', 'Delete', 'Keep']) {
+        const id = await repository.createSession(title, project.path + '/@sessions');
+        sessions.set(id, {sessionId: id, title, ownerId: 'admin', createdAt: 1, updatedAt: 1});
+    }
+    const [archiveId, deleteId] = [...sessions.keys()];
+    const setSessionsArchived = vi.fn(async ({operationId, sessionIds}: SuperadminSessionArchiveRequest): Promise<SuperadminSessionArchiveResult> => {
+        for (const id of sessionIds) sessions.get(id)!.archivedAt = 2;
+        return {operationId, items: sessionIds.map(sessionId => ({sessionId, status: 'succeeded', archivedAt: 2}))};
+    });
+    const deleteSession = vi.fn(async (id: string) => {sessions.delete(id);});
+    const port = {capabilities: async () => ({canView: true, canOperate: true, isAdmin: true}), deleteSession, setSessionsArchived,
+        listSessions: async () => [...sessions.values()], openSession: async (id: string) => sessions.get(id)} as unknown as SuperadminPort;
+    const sidebar = document.createElement('aside'), main = document.createElement('main'); document.body.append(sidebar, main);
+    const kernel = {onChanged: () => () => {}, async *listSessions() {}};
+    const workbench = createTestWorkbench({sidebar, container: main, repository, files, projects, directoryMounts: mounts,
+        kernel: kernel as never, management: {port, canOperate: false, isAdmin: false}, uiPersistence: {load: () => ({}), save() {}},
+        factory: async () => ({destroy() {}}) as never, onSelect() {}});
+    const confirm = vi.spyOn(globalThis, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
+    const row = (id: string) => [...main.querySelectorAll<HTMLElement>('[data-resource-id]')].find(node => {
+        const target = resolveBrowserTarget(node.dataset.resourceId!);
+        return target.kind === 'session' && target.sessionId === id;
+    });
+    const selectAction = async (id: string, action: string) => {
+        row(id)!.dispatchEvent(new MouseEvent('contextmenu', {bubbles: true, cancelable: true}));
+        const selector = `.vfs-context-menu button[data-action="${action}"]`;
+        await vi.waitFor(() => expect(document.querySelector(selector)).not.toBeNull());
+        document.querySelector<HTMLButtonElement>(selector)!.click();
+        await vi.waitFor(() => expect(document.querySelector(selector)).toBeNull());
+    };
+    try {
+        await workbench.start(); await workbench.openResource(projectConversationsPath(project.path));
+        const scroll = main.querySelector<HTMLElement>('.session-detail--directory')!;
+        scroll.scrollTop = 150;
+        setSessionsArchived.mockResolvedValueOnce({operationId: 'failed', items: [{sessionId: archiveId!, status: 'failed', code: 'EACCES'}]});
+        await selectAction(archiveId!, 'archive');
+        expect(row(archiveId!)).toBeDefined();
+        expect(main.querySelector('.session-detail__error[role=alert]:not([hidden])')?.textContent).toContain('EACCES');
+        await selectAction(archiveId!, 'archive');
+        expect(setSessionsArchived).toHaveBeenLastCalledWith({operationId: expect.any(String), sessionIds: [archiveId], archived: true});
+        expect(row(archiveId!)).toBeUndefined();
+        await selectAction(deleteId!, 'delete');
+        expect(deleteSession).not.toHaveBeenCalled();
+        await selectAction(deleteId!, 'delete');
+        expect(deleteSession).toHaveBeenCalledExactlyOnceWith(deleteId);
+        expect(row(deleteId!)).toBeUndefined();
+        expect(main.querySelector('.session-detail--directory')).toBe(scroll);
+        expect(scroll.scrollTop).toBe(150);
+    } finally {confirm.mockRestore(); await workbench.destroy(); await mounts.dispose(); await files.dispose(); await repository.dispose(); await manager.dispose(); sidebar.remove(); main.remove();}
 });

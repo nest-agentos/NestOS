@@ -8,7 +8,7 @@ export function createTestWorkbench(options: Omit<SessionWorkbenchOptions, 'back
     let snapshot: any;
     const backend = bindApplicationBackend({ sessionRepository: options.repository, sessionFiles: options.files,
         projects: options.projects, kernel: { kernel: options.kernel }, directoryMounts: options.directoryMounts,
-        prepareSession: options.prepareSession,
+        prepareSession: options.prepareSession, superadmin: options.management?.port,
         commandBus: { execute: async (command: string, args: any) => {
             if (command === 'vcs.branch.switch') { snapshot.view.manifest.currentBranch = args.branchName; return; }
             if (command === SessionCommand.GetSnapshot) return snapshot;

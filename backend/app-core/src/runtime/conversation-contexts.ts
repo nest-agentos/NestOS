@@ -3,7 +3,10 @@ import { SessionCommand } from '@nestos/llm-session/contracts';
 import type { ICommandBus, SessionSnapshot, SessionViewPort, SessionEventEnvelope } from '@nestos/llm-session/contracts';
 
 export interface ConversationClient {
-    sessionManager: Pick<SessionViewPort, 'onEvent' | 'onGlobalEvent'> & { getSnapshot(): SessionSnapshot };
+    sessionManager: Pick<SessionViewPort, 'onEvent' | 'onGlobalEvent'> & {
+        getSnapshot(): SessionSnapshot;
+        refreshHistory?(sessionId: string, branch: string): Promise<void>;
+    };
     commandBus: ICommandBus;
 }
 
@@ -29,6 +32,7 @@ export class ConversationContexts {
     async open(sessionId: string): Promise<ConversationLease> {
         if (this.closed) return Promise.reject(new FSError('EIO', 'Conversation host is closed'));
         let entry = this.contexts.get(sessionId);
+        const reused = !!entry && entry.users === 0;
         if (!entry) {
             entry = { pending: this.bind(sessionId), users: 0, touched: this.now() };
             this.contexts.set(sessionId, entry);
@@ -37,6 +41,13 @@ export class ConversationContexts {
         try {
             const context = await owned.pending;
             if (this.closed) throw new FSError('EIO', 'Conversation host is closed');
+            if (reused && context.sessionManager.refreshHistory) {
+                const snap = context.sessionManager.getSnapshot();
+                const branch = snap.view?.manifest.currentBranch;
+                if (!snap.isRunning && branch) {
+                    await context.sessionManager.refreshHistory(sessionId, branch).catch(() => {});
+                }
+            }
             let released = false;
             return { sessionManager: context.sessionManager, commandBus: context.commandBus, dispose: async () => {
                 if (released) return; released = true; owned.users--; owned.touched = this.now();

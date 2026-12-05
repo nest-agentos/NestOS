@@ -287,6 +287,9 @@ export class SessionWorkbench implements WorkspaceController {
     private navigationFiles?: FileSystemView;
     private directorySeeds?: ReturnType<typeof directorySnapshot>;
     private readonly directoryNavigation = new WeakMap<HTMLElement, {view: SessionDirectoryView; revision: number}>();
+    private readonly conversationDirectories = new WeakMap<HTMLElement, {
+        path: string; element: HTMLElement; update(data: Pick<SessionDirectoryView, 'nodes' | 'project' | 'rooms'>): void;
+    }>();
     private readonly conversationScopes = new Map<string, 'sessions' | 'swarms'>();
     private sidebarUI?: VFSUIShell;
     private sidebarStarting = true;
@@ -664,7 +667,12 @@ export class SessionWorkbench implements WorkspaceController {
             if (!item || this.sidebarStarting) return;
             void this.openResource(item.id, {directory: item.type === 'directory', preserveProject: !item.metadata.custom.projectId, fromSidebar: true}).catch(error => this.report(error));
         }), this.sidebarUI.on('sidebarStateChanged', ({ isCollapsed }) => this.sidebar.classList.toggle('is-collapsed', isCollapsed)),
-        this.repository.subscribe(change => { if (change?.kind !== 'ui-state') this.scheduleRefresh('repository'); }),
+        this.repository.subscribe(change => {
+            if (change?.kind === 'ui-state') return;
+            const activeId = workbenchSessionId(this.active);
+            const activeRunning = !!activeId && this.localActivity.isRunning(activeId);
+            this.scheduleRefresh('repository', true, activeRunning ? 1000 : undefined);
+        }),
         this.files.subscribe(() => this.scheduleRefresh('files')),
         ...(this.projects ? [this.projects.favorites.subscribe(() => this.scheduleRefresh('favorites'))] : []),
         // Task commits also emit Session-scoped structural notifications without a
@@ -673,7 +681,8 @@ export class SessionWorkbench implements WorkspaceController {
             this.noteKernelChange(event.reason);
             if (event.reason === 'content' || event.sharedOnly) return;
             this.localActivity.invalidate(event.sessionId, event.taskId);
-            this.scheduleRefresh('kernel:activity', false);
+            const steadyRunning = !event.taskId && this.localActivity.isRunning(event.sessionId);
+            this.scheduleRefresh('kernel:activity', false, steadyRunning ? 1000 : undefined);
         }));
         if (this.projects) this.subscriptions.add(this.projects.drafts.onPromoted(event => {
             void this.promoteDraftTab(event).catch(error => this.report(error));
@@ -969,9 +978,9 @@ export class SessionWorkbench implements WorkspaceController {
             await this.refresh();
         }, undefined, { initialName: project.name, confirmLabel: t('project.save') });
     }
-    private scheduleRefresh(source: string, navigation = true): void {
+    private scheduleRefresh(source: string, navigation = true, delayMs?: number): void {
         if (navigation) this.navigationDirty = true;
-        this.viewRefresh.mark(source, this.resourceNavigationVisible || !!this.active);
+        this.viewRefresh.mark(source, this.resourceNavigationVisible || !!this.active, delayMs);
     }
     private beginDraftHandoff(): () => void {
         if (!this.draftHandoffs++) this.viewRefresh.pause();
@@ -1013,7 +1022,10 @@ export class SessionWorkbench implements WorkspaceController {
                 return;
             }
         }
-        this.scheduleRefresh('events');
+        const activeId = workbenchSessionId(this.active);
+        const activeRunning = !!event && event.type !== 'runtime.reset' && event.type !== 'source.reset'
+            && !!activeId && this.localActivity.isRunning(activeId);
+        this.scheduleRefresh('events', true, activeRunning ? 1000 : undefined);
     }
     private async refresh(): Promise<void> { await this.remoteStatus?.refresh(); await this.viewRefresh.flush(); }
     private async refreshView(sources: readonly string[]): Promise<void> {
@@ -1025,9 +1037,11 @@ export class SessionWorkbench implements WorkspaceController {
         }
         this.kernelChanges = {};
         const refreshNavigation = this.navigationDirty || sources.length === 0 || sources.includes('visibility-interrupted');
+        const active = this.active, activeSessionId = workbenchSessionId(active);
+        const activeRunning = !!activeSessionId && this.localActivity.isRunning(activeSessionId);
         const refreshSession = sources.length === 0
-            || sources.some(source => ['repository', 'events', 'visibility-interrupted', 'refresh-failed'].includes(source));
-        const active = this.active;
+            || sources.some(source => ['visibility-interrupted', 'refresh-failed'].includes(source))
+            || (!activeRunning && sources.some(source => ['repository', 'events'].includes(source)));
         const {prepared, session} = await this.refreshWorkbench(sources, refreshNavigation, refreshSession);
         if (!this.visible || this.closed) { this.viewRefresh.mark('visibility-interrupted', false); return; }
         if (refreshSession && active === this.active) await this.syncBranchRoute(active, session);
@@ -1798,8 +1812,13 @@ export class SessionWorkbench implements WorkspaceController {
         const target = resolveBrowserTarget(path);
         if (target.kind === 'tasks') return this.showTasks(target.sessionId);
         const generation = ++this.contentVersion;
-        const {nodes, node: directoryNode, project, rooms} = prepared ?? await traceBoot('projectDirectory.read', () => this.readDirectoryData(path, source));
-        if (this.closed || generation !== this.contentVersion) return;
+        const owner = this.tabs.current!;
+        const previous = this.conversationDirectories.get(owner.panel);
+        const retained = previous?.path === path && owner.panel.contains(previous.element) ? previous : undefined;
+        const data = prepared ?? await traceBoot('projectDirectory.read', () => this.readDirectoryData(path, source, !!retained, owner));
+        if (this.closed || generation !== this.contentVersion || this.tabs.current !== owner) return;
+        if (retained) {retained.update(data); return;}
+        const {nodes, node: directoryNode, project, rooms} = data;
         const panel = document.createElement('div'); panel.className = 'session-detail session-detail--directory';
         const heading = document.createElement('h2');
         heading.textContent = path === '/' ? t('workbench.allProjects') : directoryNode ? directoryEntryName(directoryNode) : t('workbench.allProjects');
@@ -1851,7 +1870,6 @@ export class SessionWorkbench implements WorkspaceController {
         const openDirectory = (id: string) => { void this.openResource(id, {directory: true, fromSidebar: true}).catch(error => this.report(error)); };
         const monitorAction = this.directoryMonitorAction();
         const conversationList = target.kind === 'project-conversations' || !!project && path === folderBrowserPath(project.path);
-        const owner = this.tabs.current!;
         const files = target.kind === 'project-files' || target.kind === 'files';
         const primaryList = target.kind === 'project-conversations' && !target.recent && !target.cursor;
         const initialScope = primaryList && project && this.backend.listRooms
@@ -1891,6 +1909,14 @@ export class SessionWorkbench implements WorkspaceController {
         const list = view.element;
         list.dataset.compactPath = 'true';
         owner.subscriptions.push(view.destroy);
+        if (target.kind === 'project-conversations') {
+            this.conversationDirectories.set(owner.panel, {path, element: list, update: ({nodes, project, rooms}) => {
+                favorites?.update(nodes);
+                this.showRoomListError(roomError, rooms);
+                view.setEntries(this.directoryRows(nodes, project, rooms));
+            }});
+            owner.subscriptions.push(() => this.conversationDirectories.delete(owner.panel));
+        }
         if (scopes) owner.subscriptions.push(() => scopes.destroy());
         this.tabs.setNavigationLabel(owner.id, createDirectoryBreadcrumbs(breadcrumbs, openDirectory));
         heading.remove(); panel.append(roomError, list); this.tabs.title(owner.id, list.querySelector('h2')!.textContent!);

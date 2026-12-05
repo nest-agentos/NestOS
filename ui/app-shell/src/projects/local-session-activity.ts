@@ -21,6 +21,12 @@ export class LocalSessionActivityView {
     invalidate(sessionId: string, taskId?: string): void {
         const tasks = this.dirty.get(sessionId) ?? new Set<string>(); if (taskId) tasks.add(taskId); this.dirty.set(sessionId, tasks);
     }
+    isRunning(sessionId: string): boolean {
+        const ui = this.ui();
+        if (!ui?.getNode || !this.navigationRoots) return false;
+        const row = loadedNodes(ui, this.navigationRoots()).find(node => sessionNode(node, sessionId));
+        return localSessionStatus(row?.metadata.custom.sessionActivity as SessionActivity | undefined)?.kind === 'running';
+    }
     refresh(read?: ReadActivity): Promise<void> {
         this.tail = this.tail.catch(() => {}).then(() => this.refreshNow(read)); return this.tail;
     }

@@ -19,11 +19,11 @@ export class ViewRefresh {
     get busy(): boolean { return this.running || this.queued; }
     /** Join the current refresh, or start the pending invalidation once. */
     settle(): Promise<void> { return this.dirty ? this.flush() : this.tail; }
-    mark(source: string, schedule = true): void {
+    mark(source: string, schedule = true, delayMs?: number): void {
         if (this.closed) return;
         this.sources.add(source);
         if (!schedule || !this.options.visible() || this.timer) return;
-        this.timer = setTimeout(() => { this.timer = undefined; void this.flush(); }, this.options.delay ?? 120);
+        this.timer = setTimeout(() => { this.timer = undefined; void this.flush(); }, delayMs ?? this.options.delay ?? 120);
     }
     flush(): Promise<void> {
         this.clearTimer();
