@@ -4,6 +4,7 @@ import {createModuleLogger, randomUUID} from '@nestos/common';
 import type {NativeSessionBatchTarget, NativeSessionBatchResult, ProjectService, SessionArchiveFiles } from '@nestos/app-contracts/services';
 import {saveNativeArchive} from './native-archive-yaml';
 import type { HarnessClient, HarnessConversationSnapshot, HarnessSession } from '@nestos/cells-driver';
+import {nativeSessionDeletion} from './native-session-delete-policy';
 
 export type NativeSessionCommand = {kind: 'rename'; name: string} | {kind: 'archive' | 'unarchive'} | {kind: 'delete'; preserveSessionId?: string};
 const log = createModuleLogger('native-session-management');
@@ -17,8 +18,9 @@ export async function manageRemoteSession(projects: ProjectService, folder: stri
     const identity = mount && {kind: 'remote-session' as const, connectionId: mount.connectionId, serverId: mount.serverId, serverProjectId: mount.serverProjectId, profileId: profile, sessionId: session};
     const controls = await projects.remoteMounts.projectConversation(project.project.id, profile, session, options);
     try {
-        const snapshot = await controls.read();
+        const started = performance.now(), snapshot = await controls.read();
         if (snapshot.pending) throw new FSError('EBUSY', 'Reconcile the previous native operation first');
+        if (command.kind === 'delete' && !snapshot.deletedSessionIds?.length) checkDeletion(controls.kind, snapshot, started);
         if (command.kind === 'archive' && archives && (snapshot.canArchive || snapshot.archived))
             await saveNativeArchive(archives, projects, folder, profile, session, options);
         if (command.kind === 'archive' && snapshot.archived) return snapshot;
@@ -36,6 +38,16 @@ export async function manageRemoteSession(projects: ProjectService, folder: stri
         await controls.close().catch(() => log.warn('native.session.manage',
             {stage: 'release', result: 'failure', code: 'CONVERSATION_RELEASE_FAILED', command: command.kind}));
     }
+}
+
+function checkDeletion(kind: string, snapshot: HarnessConversationSnapshot, started: number): void {
+    if (!snapshot.observation) return;
+    const {rawStatus, owned, activeTurnId} = snapshot.observation;
+    if (nativeSessionDeletion(kind, {status: rawStatus, owned, activeTurnId, archived: snapshot.archived}) !== 'archive-required') return;
+    const code = 'NATIVE_SESSION_ARCHIVE_REQUIRED';
+    log.warn('native.session.manage', {operationId: randomUUID(), command: 'delete', stage: 'eligibility',
+        result: 'not-committed', code, durationMs: Math.round(performance.now() - started)});
+    throw Object.assign(new Error('Archive this native session before deleting it'), {code, outcome: 'not-committed'});
 }
 
 async function applyCommand(controls: import('@nestos/cells-driver').HarnessConversationPort, command: NativeSessionCommand): Promise<HarnessConversationSnapshot> {

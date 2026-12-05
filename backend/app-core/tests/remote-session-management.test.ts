@@ -2,6 +2,7 @@ import { manageRemoteSession, manageRemoteSessions } from '../src/session/remote
 import { expect, it, vi } from 'vitest';
 import { exportRemoteSession } from '../src/session/remote-session-export';
 import { remoteSessionSources } from '../src/session/remote-session-sources';
+import { RemoteSessionProjection } from '../src/session/remote-session-projection';
 import { remoteSessionPath, resolveBrowserTarget } from '../src/session/browser-routes';
 import { resolveProjectFavorite } from '../src/projects/favorites/routes';
 import type { ProjectService, ProjectFolder } from '../src/projects/project-service';
@@ -69,6 +70,30 @@ it('cleans deleted native favorites after commitment and can finish local cleanu
     controls.read.mockResolvedValue(result);
     await manageRemoteSession(projects, '/P', 'codex', 's', {kind: 'delete'});
     expect(controls.delete).toHaveBeenCalledOnce(); expect(controls.close).toHaveBeenCalledTimes(2);
+});
+
+it('requires archiving an unloaded Codex session in both the menu projection and command admission', async () => {
+    const {projects, mount} = fixture();
+    const result = {title: 'Removed', deletedSessionIds: ['s']};
+    let archived = false;
+    const client = {inspect: async () => ({session: {id: 's', title: 'Draft', status: 'notLoaded', owned: false, archived}}),
+        profiles: async () => ({profiles: [{id: 'codex', kind: 'codex', projectRuntime: true, capabilities: {archive: true, delete: true}}]}),
+        close: async () => {}};
+    const controls = {kind: 'codex', read: async () => ({pending: false, observation: {rawStatus: 'notLoaded', owned: false}, archived}),
+        delete: vi.fn(async () => result), close: vi.fn(async () => {})};
+    Object.assign(mount, {access: 'rw'});
+    projects.remoteMounts!.projectHarness = vi.fn(async () => client) as never;
+    projects.remoteMounts!.projectConversation = vi.fn(async () => controls) as never;
+    projects.favorites = {list: async () => [], has: () => false, deleteNativeSessions: async () => {}} as never;
+    const stat = () => new RemoteSessionProjection(projects).stat(remoteSessionPath('/P', 'codex', 's', archived),
+        {kind: 'remote', folder: '/P', profileId: 'codex', nativeSessionId: 's', archived});
+    const remove = () => manageRemoteSession(projects, '/P', 'codex', 's', {kind: 'delete'});
+    expect((await stat())?.metadata?.nativeManagement).toMatchObject({delete: false, deleteRequiresArchive: true, archive: true});
+    await expect(remove()).rejects.toMatchObject({code: 'NATIVE_SESSION_ARCHIVE_REQUIRED', outcome: 'not-committed'});
+    expect(controls.delete).not.toHaveBeenCalled();
+    archived = true;
+    expect((await stat())?.metadata?.nativeManagement).toMatchObject({delete: true, deleteRequiresArchive: false});
+    await expect(remove()).resolves.toEqual(result);
 });
 
 

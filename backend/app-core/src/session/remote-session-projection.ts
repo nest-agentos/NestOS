@@ -9,6 +9,7 @@ import { reportRemoteFailure } from '../projects/remote-diagnostics';
 import { remoteSessionPath, type BrowserTarget } from './browser-routes';
 import type { ProjectRemoteMount } from '../projects/remote-mounts';
 import type { ConversationSource } from '../projects/conversation-page';
+import {nativeSessionDeletion} from './native-session-delete-policy';
 type Target = Extract<BrowserTarget, {kind: 'remote'}>;
 interface TimelineOptions {includeControls?: boolean; signal?: AbortSignal}
 
@@ -135,7 +136,9 @@ export class RemoteSessionProjection {
     private management(profile: HarnessProfile, root: ProjectRemoteMount, session: HarnessSession, archived = false) {
         const caps = profile.capabilities;
         if (!(profile.projectCapabilities?.sessionControl ?? root.access === 'rw') || !caps.rename && !caps.archive && !caps.unarchive && !caps.delete) return;
-        return {delete: !!caps.delete && !session.activeTurnId && (session.status === 'notLoaded' || session.status === 'idle' || session.status === null), rename: !!caps.rename, archive: !archived && !!caps.archive, archiveDisabled: !harnessArchiveAllowed(session), unarchive: archived && !!caps.unarchive};
+        const deletion = nativeSessionDeletion(profile.kind, {...session, archived: session.archived ?? archived});
+        return {delete: !!caps.delete && deletion === 'available', deleteRequiresArchive: !!caps.delete && deletion === 'archive-required',
+            rename: !!caps.rename, archive: !archived && !!caps.archive, archiveDisabled: !harnessArchiveAllowed(session), unarchive: archived && !!caps.unarchive};
     }
     private favorite(projectId: string, root: ProjectRemoteMount, profileId: string, sessionId: string): boolean {
         return !!root.serverId && !!root.connectionId && !!root.serverProjectId && !!this.projects?.favorites.has(projectId,

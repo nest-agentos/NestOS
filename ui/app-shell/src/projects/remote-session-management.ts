@@ -10,10 +10,11 @@ interface Target {folder: string; profileId?: string; nativeSessionId?: string; 
 export function nativeSessionMenu(manageRemoteSession: ApplicationBackend['manageRemoteSession'], target: Target, title: string, capability: unknown, signal: AbortSignal,
     before: () => Promise<void>, changed: (command: NativeSessionCommand, title: string, deletedSessionIds: string[]) => Promise<void>, report: (error: unknown) => void) {
     if (!target.profileId || !target.nativeSessionId) return [];
-    const caps = capability as {rename?: boolean; archive?: boolean; unarchive?: boolean; delete?: boolean; archiveDisabled?: boolean} | undefined;
+    const caps = capability as {rename?: boolean; archive?: boolean; unarchive?: boolean; delete?: boolean; archiveDisabled?: boolean; deleteRequiresArchive?: boolean} | undefined;
     const save = async (command: NativeSessionCommand) => {
         await before();
-        const result = await manageRemoteSession(target.folder, target.profileId!, target.nativeSessionId!, command, {signal, timeoutMs: 20_000});
+        const result = await manageRemoteSession(target.folder, target.profileId!, target.nativeSessionId!, command, {signal, timeoutMs: 20_000})
+            .catch(error => {throw command.kind === 'delete' ? localizeNativeDeletion(error) : error;});
         await changed(command, result.title, result.deletedSessionIds ?? []);
     };
     const rename = () => showNameDialog(t('harness.rename'), t('harness.nativeTitle'), signal, name => save({kind: 'rename', name}), undefined,
@@ -28,9 +29,17 @@ export function nativeSessionMenu(manageRemoteSession: ApplicationBackend['manag
         signal, (_item, command) => save(command));
     return [
         ...(caps?.rename ? [{id: 'native-rename', label: t('harness.rename'), onClick: () => { void rename().catch(report); }}] : []),
-        ...(caps?.delete || !archived && caps?.archive ? [{id: 'native-delete', label: t('harness.delete'), onClick: () => { void remove().catch(report); }}] : []),
+        ...(caps?.deleteRequiresArchive ? [{id: 'native-delete', label: t('harness.deleteRequiresArchive'), disabled: true, onClick: () => {}}]
+            : caps?.delete || !archived && caps?.archive ? [{id: 'native-delete', label: t('harness.delete'), onClick: () => { void remove().catch(report); }}] : []),
         ...(caps?.archive || caps?.unarchive ? [{id: 'native-archive', label: t(archived ? 'harness.unarchive' : caps.archiveDisabled ? 'harness.archiveUnavailable' : 'harness.archive'), disabled: !archived && caps.archiveDisabled, onClick: () => { void archive().catch(report); }}] : []),
     ];
+}
+
+function localizeNativeDeletion(error: unknown): unknown {
+    const {code, remoteCode} = (error ?? {}) as {code?: string; remoteCode?: string};
+    const label = code === 'NATIVE_SESSION_ARCHIVE_REQUIRED' ? 'harness.deleteRequiresArchive'
+        : code === 'EBUSY' || remoteCode === 'EBUSY' ? 'harness.deleteBusy' : undefined;
+    return label ? Object.assign(new Error(t(label), {cause: error}), {code}) : error;
 }
 
 export function mountNativeSessionActions(container: HTMLElement,

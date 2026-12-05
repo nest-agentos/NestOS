@@ -95,6 +95,13 @@ it('loads current management permissions when the content menu opens and confirm
     } finally { destroy(); }
 });
 
+it('shows the archive prerequisite and disables permanent deletion', () => {
+    const menu = nativeSessionMenu(vi.fn(), item('a').target, 'A', {archive: true, deleteRequiresArchive: true},
+        signal(), async () => {}, async () => {}, vi.fn());
+    expect(menu.find(entry => entry.id === 'native-delete')).toMatchObject({disabled: true, label: t('harness.deleteRequiresArchive')});
+    expect(menu.find(entry => entry.id === 'native-archive')).toBeDefined();
+});
+
 it('executes native deletion only after confirmation when every selected session supports it', async () => {
     const apply = vi.fn(async () => {}), rows = [item('a'), item('b')];
     const pending = confirmRemoteRemoval(rows, signal(), apply);

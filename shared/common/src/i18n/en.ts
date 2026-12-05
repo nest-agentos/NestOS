@@ -4513,6 +4513,8 @@ export const en: LocaleStrings = {
     'harness.bulkArchivePrompt': 'Archive the {count} selected native sessions, preserving history and project files. Archiving does not stop independent CLI execution.',
     'harness.unarchive': 'Restore archived session',
     'harness.archiveUnavailable': 'Archive (unavailable in the current state)',
+    'harness.deleteRequiresArchive': 'Delete permanently (archive first)',
+    'harness.deleteBusy': 'Deletion is unavailable. Check whether this session or its child sessions are running or need to be archived.',
     'harness.archiveEffect': 'Archive this native session, preserving history and project files. External activity of unloaded sessions is unavailable; archiving does not stop independent CLI execution.',
     'harness.unarchiveEffect': 'Restore this native session to the active list without starting execution or sending a message.',
     'harness.attachedSessions': 'Attached project sessions: {name}',

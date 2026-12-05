@@ -4514,6 +4514,8 @@ export const zhCN = {
     'harness.bulkArchivePrompt': '将所选 {count} 个原生会话移入归档，保留历史和项目文件。归档不会停止独立 CLI 的执行。',
     'harness.unarchive': '恢复已归档会话',
     'harness.archiveUnavailable': '归档（当前状态不可操作）',
+    'harness.deleteRequiresArchive': '永久删除（请先归档）',
+    'harness.deleteBusy': '暂时无法删除。请检查该会话及其子会话是否仍在运行，或是否需要先归档。',
     'harness.archiveEffect': '将原生会话移入归档，保留历史和项目文件。未加载会话的外部运行状态不可见；归档不会停止独立 CLI 的执行。',
     'harness.unarchiveEffect': '将原生会话恢复到未归档列表。不会启动执行或发送消息。',
     'harness.attachedSessions': '挂载项目会话：{name}',
