@@ -3,6 +3,7 @@ import {isRedditGate, redditContent} from './reddit-content.mjs';
 
 const HOST = 'https://www.reddit.com';
 const DIRECTORY = 'reddit';
+const REDDIT_FORMAT = 'X-NestOS-Reddit-Format: 3';
 const SOURCE = JSON.stringify({format: 'nestos.mail-source', version: 1, name: 'Reddit',
     provider: {id: 'reddit', name: 'Reddit'}, account: {id: 'public', name: 'Reddit'}});
 const SOURCE_HOSTS = new Set(['www.reddit.com', 'old.reddit.com', 'reddit.com']);
@@ -107,7 +108,7 @@ async function savePost(post, client, vfs, signal) {
     signal?.throwIfAborted();
     const existing = await readExisting(vfs, path, 512 * 1024);
     const headers = existing?.split(/\r?\n\r?\n/, 1)[0];
-    if (headers && (/^X-NestOS-Reddit-Format: 2$/mi.test(headers) ||
+    if (headers && (headers.split(/\r?\n/).includes(REDDIT_FORMAT) || hasArchivedDiscussion(existing) ||
         !headers.includes('Message-ID: <' + post.id + '@reddit.com>'))) return false;
     const page = await fetchPage(client, post.url + '?sort=top');
     if (isRedditGate(page.text)) throw failure('REDDIT_POST_BLOCKED');
@@ -117,8 +118,13 @@ async function savePost(post, client, vfs, signal) {
     const subject = /^Subject: (.*)$/mi.exec(headers ?? '')?.[1] || content.title;
     const date = /^Date: (.*)$/mi.exec(headers ?? '')?.[1];
     signal?.throwIfAborted();
-    await writeArchive(vfs, path, archiveEmail({...post, site: 'reddit.com'}, {...content, title: subject}, 'r/' + post.community, 'Reddit', date, ['X-NestOS-Reddit-Format: 2']));
-    return true;
+    await writeArchive(vfs, path, archiveEmail({...post, site: 'reddit.com'}, {...content, title: subject}, 'r/' + post.community, 'Reddit', date, [REDDIT_FORMAT]));
+    return content.hasDiscussion ? 'with-discussion' : 'without-discussion';
+}
+
+function hasArchivedDiscussion(mail) {
+    const discussion = /^## 热门讨论[ \t]*\r?\n\s*([\s\S]+)$/m.exec(mail)?.[1]?.trim();
+    return Boolean(discussion && !discussion.startsWith('公开页面未提供可提取的评论。'));
 }
 
 function report(context, stage, result, started, metadata) {
@@ -138,10 +144,11 @@ export async function collectReddit(args, context, client = sharpSearchClient(co
         report(context, stage, 'success', started, {posts: posts.length});
         stage = 'archive';
         if (!await readExisting(vfs, DIRECTORY + '/.mail-source.json', 8192)) await writeArchive(vfs, DIRECTORY + '/.mail-source.json', SOURCE);
-        const written = await savePosts(posts, client, vfs, signal);
+        const {written, withDiscussion} = await savePosts(posts, client, vfs, signal);
         if (failedSource) throw failedSource;
-        report(context, stage, 'success', started, {written, skipped: posts.length - written});
-        return {written, skipped: posts.length - written, collection: {version: 1, complete: true, processed: posts.length, batchCount: written}};
+        const coverage = {written, skipped: posts.length - written, withDiscussion, withoutDiscussion: written - withDiscussion};
+        report(context, stage, 'success', started, coverage);
+        return {...coverage, collection: {version: 1, complete: true, processed: posts.length, batchCount: written}};
     } catch (error) {
         const code = /^(REDDIT|ARCHIVE)_[A-Z0-9_]+$/.test(error?.code) ? error.code
             : signal?.aborted ? 'REDDIT_COLLECTION_CANCELLED' : 'REDDIT_COLLECTION_FAILED';
@@ -151,14 +158,16 @@ export async function collectReddit(args, context, client = sharpSearchClient(co
 }
 
 async function savePosts(posts, client, vfs, signal) {
-    let written = 0;
+    let written = 0, withDiscussion = 0;
     let failed;
     for (let index = 0; index < posts.length; index += 4) {
         signal?.throwIfAborted();
         const results = await Promise.allSettled(posts.slice(index, index + 4).map(post => savePost(post, client, vfs, signal)));
-        written += results.filter(result => result.status === 'fulfilled' && result.value).length;
+        const saved = results.flatMap(result => result.status === 'fulfilled' && result.value ? [result.value] : []);
+        written += saved.length;
+        withDiscussion += saved.filter(result => result === 'with-discussion').length;
         failed ??= results.find(result => result.status === 'rejected');
     }
     if (failed) throw failed.reason;
-    return written;
+    return {written, withDiscussion};
 }

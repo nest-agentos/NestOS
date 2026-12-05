@@ -57,7 +57,8 @@ test('upgrades a body-only archive using the full permalink and preserves popula
     const permalink = 'https://www.reddit.com/r/singularity/comments/abc/the_article/';
     const filename = 'reddit/abc.email';
     const files = new Map([[filename, ['Subject: Existing title', 'Date: 2026-12-03T04:00:00.000Z', 'Message-ID: <abc@reddit.com>',
-        '', '## 帖子正文', '', 'Old excerpt.'].join('\n')]]);
+        'X-NestOS-Reddit-Format: 2', '', '## 帖子正文', '', 'Old excerpt.', '',
+        '## 热门讨论', '', '公开页面未提供可提取的评论。'].join('\n')]]);
     const vfs = {
         async readFile(path) {if (files.has(path)) return files.get(path); throw Object.assign(new Error(), {code: 'ENOENT'});},
         async writeFile(path, value) {files.set(path, value);},
@@ -65,16 +66,18 @@ test('upgrades a body-only archive using the full permalink and preserves popula
     const client = {async connect() {}, async call(_method, {url}) {
         if (url.endsWith('/new/')) return url + '\n\n[An article](' + permalink + ')';
         assert.equal(url, permalink + '?sort=top');
-        return '# Reddit - The heart of the internet\n' + url + '\n\nSkip to main content\n\n# An article\n\nThe real excerpt.\n\n## Comments Section\n\nOpen comment sort options\n\n[u/example](/user/example/)\n\nA popular reply.\n\n- [Home](/?feed=home)';
+        return '# Reddit - The heart of the internet\n' + url + '\n\nSkip to main content\n\n# An article\n\nThe real excerpt.\n\n-   [Home](/?feed=home)\n\nOpen comment sort options\n\nSort for this post\n\n#  Comments Section\n\n[u/example](/user/example/)\n\nA popular reply.\n\n[More replies](/comment/abc/)\n\n- [Home](/?feed=home)';
     }};
     const args = {mode: 'latest', sources: ['singularity'], limit: 1};
-    assert.equal((await collectReddit(args, {operationId: 'repair', vfs}, client)).written, 1);
+    const report = await collectReddit(args, {operationId: 'repair', vfs}, client);
+    assert.deepEqual([report.written, report.withDiscussion, report.withoutDiscussion], [1, 1, 0]);
     const mail = files.get(filename);
     assert.match(mail, /^Subject: Existing title\n/);
     assert.match(mail, /Date: 2026-12-03T04:00:00\.000Z/);
     assert.match(mail, /## 摘要\n\nThe real excerpt\./);
     assert.match(mail, /## 热门讨论\n\n\[u\/example\]\(\/user\/example\/\)\n\nA popular reply\./);
-    assert.doesNotMatch(mail, /Open comment sort options|Old excerpt|Skip to main content|feed=home/);
+    assert.doesNotMatch(mail, /Open comment sort options|Sort for this post|More replies|Old excerpt|Skip to main content|feed=home/);
+    assert.match(mail, /X-NestOS-Reddit-Format: 3/);
 });
 
 test('rejects an HTTP-success crawler page as an unavailable post', async () => {
