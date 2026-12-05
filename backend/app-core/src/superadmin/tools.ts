@@ -27,12 +27,13 @@ export const SUPERADMIN_READ_TOOL_IDS = [
     'superadmin_list_schedules',
     'superadmin_list_runs',
     'superadmin_check_receipt',
-    ...superadminModuleTools.map(tool => tool.id),
+    ...superadminModuleTools.filter(tool => !tool.sideEffect).map(tool => tool.id),
 ] as const;
 
 export const SUPERADMIN_WRITE_TOOL_IDS = [
     'superadmin_propose_action',
     'superadmin_propose_batch_action',
+    ...superadminModuleTools.filter(tool => tool.sideEffect).map(tool => tool.id),
 ] as const;
 
 export const SUPERADMIN_TOOL_IDS = [
@@ -88,8 +89,9 @@ export function createSuperadminTools(getService: () => SuperadminService | unde
 
     return [
         ...superadminModuleTools.map(tool => toolDef(tool.id, tool.description, tool.parameters,
-            (args, service, sessionId, signal) => service.readModule(tool.id, sessionId, signal, () => tool.read(args, service, signal)),
-            getService, tool.recover)),
+            (args, service, sessionId, signal, execution) => service.readModule(tool.id, sessionId, signal,
+                () => tool.read(args, service, signal, execution)),
+            getService, tool.recover, tool.sideEffect)),
         toolDef(
             'superadmin_list_resources',
             'List authorized resources. Use kind=host for health. For sessions use createdWithinHours or activeWithinHours. For Kanban decisions and tasks supply the exact boardId or boardName and a known state. Use the activity report for cross-board verification. Filter notifications with status=unread.',
@@ -291,12 +293,14 @@ function toolDef(
     id: string,
     description: string,
     parameters: Record<string, unknown>,
-    run: (args: Record<string, unknown>, service: SuperadminService, sessionId: string, signal: AbortSignal) => Promise<unknown>,
+    run: (args: Record<string, unknown>, service: SuperadminService, sessionId: string, signal: AbortSignal,
+        context: Parameters<EffectTool['invoke']>[1]) => Promise<unknown>,
     getService: () => SuperadminService | undefined,
     recoverError?: (error: unknown, code: string) => unknown,
+    sideEffect: 'none' | 'local' = 'none',
 ): EffectTool {
     return {
-        meta: { id, name: id, description, sideEffect: 'none', timeoutMs: 30_000, type: 'builtin', enabled: true },
+        meta: { id, name: id, description, sideEffect, timeoutMs: 30_000, type: 'builtin', enabled: true },
         definition: { type: 'function', function: { name: id, description, parameters } },
         invoke: async (args, context) => {
             context.abortSignal.throwIfAborted();
@@ -318,7 +322,7 @@ function toolDef(
                 throw Object.assign(new FSError('EACCES', 'Superadmin tools require a superadmin session'), { remoteCode: 'SUPERADMIN_SESSION_REQUIRED' });
             }
             try {
-                const output = await run(args, service, context.sessionId, context.abortSignal);
+                const output = await run(args, service, context.sessionId, context.abortSignal, context);
                 context.abortSignal.throwIfAborted();
                 await service.auditTool({event: 'superadmin.tool', operation: id, operationId, sessionId: context.sessionId,
                     stage: 'execute', result: 'success', durationMs: Date.now() - started});
@@ -381,7 +385,7 @@ async function listResourcesForModel(service: SuperadminService, query: Superadm
         items: items.map(row => ({ref: row.ref, title: row.title.slice(0, 140), url: row.url,
             createdAt: Number.isFinite(row.createdAt) ? new Date(row.createdAt!).toISOString() : undefined,
             activityAt: Number.isFinite(row.updatedAt) ? new Date(row.updatedAt!).toISOString() : undefined,
-            project: row.projectName, source: row.url?.startsWith('#/superadmin/') ? 'superadmin' : row.source}))};
+            project: row.projectName, source: row.projectId === 'root' ? 'superadmin' : row.source}))};
 }
 
 function parseResourceQuery(args: Record<string, unknown>): SuperadminResourceQuery {

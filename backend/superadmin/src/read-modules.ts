@@ -6,14 +6,26 @@ import type {SuperadminPlugin} from './plugin-registry';
 export interface SuperadminReadTool<Context> {
     id: string;
     description: string;
+    sideEffect?: 'local';
     parameters: Readonly<Record<string, unknown>>;
-    read(args: Record<string, unknown>, context: Context, signal: AbortSignal): Promise<unknown>;
+    read(args: Record<string, unknown>, context: Context, signal: AbortSignal, execution: ReadToolExecution): Promise<unknown>;
     recover?(error: unknown, code: string): unknown;
 }
 
+export interface ReadToolExecution {
+    sessionId: string; taskId: string; effectId: string;
+    waitForObservation?<T>(observe: (signal: AbortSignal) => Promise<T>, options?: {confirmLocalStop?: boolean}): Promise<T>;
+}
 type Read<Context, Query, Result = unknown> = (context: Context, query: Query, signal: AbortSignal) => Promise<Result>;
 type ReadModule<Context> = SuperadminPlugin<SuperadminReadTool<Context>>;
-export interface MailArchiveRequest extends ActivityWindowQuery {sourceId?: string; search?: string; page?: number}
+export interface MailArchiveRequest extends ActivityWindowQuery {
+    sourceId?: string; search?: string; page?: number; startUtc?: string;
+    mode?: 'summary' | 'items'; limit?: number; maxBytes?: number; cursor?: string;
+}
+export interface MailDigestRequest extends MailArchiveRequest {language?: string}
+export interface MaterialReportRequest {materialId: string; task: string; language?: string}
+export const MAIL_MATERIAL_TOOL = 'superadmin_export_mail_materials';
+export const MATERIAL_REPORT_TOOL = 'superadmin_summarize_materials';
 export interface KanbanReportQuery extends ActivityWindowQuery {boardId?: string; boardName?: string}
 interface KanbanReport {
     timeWindow: unknown;
@@ -39,15 +51,74 @@ export function createNoteModule<Context>(query: Read<Context, NoteActivityQuery
 }
 
 export function createMailModule<Context>(query: Read<Context, MailArchiveRequest>): ReadModule<Context> {
-    return {id: 'mail', instructions: ['For mail use the Mail archive query. Report its date interval, sources and coverage. Use the first page’s counts for totals. Read later pages only when more individual results are requested.'], tools: [{
+    return {id: 'mail', instructions: [
+        'For mail counts and coverage, use one summary query. Resolve a calendar day in the operator’s timezone and use explicit startUtc and endUtc.',
+        'Use items mode for individual mail lookups. For qualitative summaries across threads, use the material export and report tools when available. Report how many entries were covered and any archive coverage warnings.',
+    ], tools: [{
         id: 'superadmin_query_mail',
-        description: 'Search the operator’s Mail navigation archive by subject, sender, or account. Omit sourceId for all archived sources. Use days=7 for the past week and reuse timeWindow.toUtc as endUtc on the next page. Returns headers and links without synchronizing or marking mail as read.',
+        description: 'Query the operator’s archived mail. Use summary for exact counts without headers, or items for bounded headers and links. Pass nextCursor unchanged with the same search, source, and date filters.',
         parameters: schema({...dateFields, sourceId: {type: 'string', description: 'Exact source ID from a previous result'},
-            search: string, page: {type: 'integer', minimum: 1, maximum: 1000}}),
-        read: (args, context, signal) => query(context, {...dateArgs(args), sourceId: text(args, 'sourceId', 2048),
-            search: text(args, 'search', 200), page: integer(args, 'page', 1, 1000)}, signal),
+            search: string, page: {type: 'integer', minimum: 1, maximum: 1000},
+            startUtc: {type: 'string', description: 'Inclusive UTC timestamp. Requires endUtc and replaces days.'},
+            mode: {type: 'string', enum: ['summary', 'items']}, cursor: string,
+            limit: {type: 'integer', minimum: 1, maximum: 20},
+            maxBytes: {type: 'integer', minimum: 1024, maximum: 8192, description: 'Maximum UTF-8 bytes in the result JSON.'}}),
+        read: (args, context, signal) => query(context, mailArgs(args), signal),
         recover: unavailable,
     }]};
+}
+
+type MaterialTool<Context, Query> = (context: Context, query: Query, signal: AbortSignal, execution: ReadToolExecution) => Promise<unknown>;
+
+export function createMailMaterialModule<Context>(exportMail: MaterialTool<Context, MailArchiveRequest>,
+    legacySummary: MaterialTool<Context, MailDigestRequest>): ReadModule<Context> {
+    return {id: 'mail-materials', instructions: [
+        'For qualitative summaries across mail threads, first use superadmin_export_mail_materials to save an authorized range as files. Pass its materialId to the material report tool. These files contain mail subjects and senders; label findings as header-based. The archive applies date filters before export. Keep mail headers out of the main conversation. Follow nextCursor for remaining threads when present.',
+        'For an exported mail time window, state that the archive verified that the included entries fall in the applied window. The subject-only export omits dates by design. MAIL_MESSAGE_DATE_MISSING means undated entries were excluded; do not describe the included entries as undated or the applied window as unverified.',
+    ], tools: [{
+        id: MAIL_MATERIAL_TOOL,
+        sideEffect: 'local',
+        description: 'Export a bounded batch of archived mail headers and a manifest into this Session. Returns a materialId and counts, never the headers. Supply explicit UTC boundaries for a calendar day and reuse the returned cursor for the same filters.',
+        parameters: schema({...dateFields, startUtc: string, sourceId: string, search: string, cursor: string}),
+        read: (args, context, signal, execution) => exportMail(context, mailArgs(args), signal, execution),
+        recover: unavailable,
+    }, {
+        id: 'superadmin_summarize_mail',
+        sideEffect: 'local',
+        description: 'Compatibility entry point for older mail workflows. For new work use superadmin_export_mail_materials followed by superadmin_summarize_materials.',
+        parameters: schema({...dateFields, startUtc: string, sourceId: string, search: string, cursor: string,
+            language: {type: 'string', description: 'Language of the operator’s request'}}),
+        read: (args, context, signal, execution) => legacySummary(context,
+            {...mailArgs(args), language: text(args, 'language', 32)}, signal, execution),
+        recover: unavailable,
+    }]};
+}
+
+export function createMaterialReportModule<Context>(summarize: MaterialTool<Context, MaterialReportRequest>): ReadModule<Context> {
+    return {id: 'material-report', instructions: [
+        'Use superadmin_summarize_materials for analysis of files prepared in this Session. When the report succeeds, take time windows, counts and coverage warnings from its verified coverage, and qualitative findings from its brief. Use the evidence scope to qualify the findings. Link both reportUrl and childSessionUrl using descriptive Markdown link labels. Keep detailed evidence in the report. Use the attachment URL as returned; never call context_read on it. If the receipt has no brief, report the verified coverage and links.',
+    ], tools: [{
+        id: MATERIAL_REPORT_TOOL,
+        sideEffect: 'local',
+        description: 'Delegate one materialId from this Session to a tool-free child Session. Returns a compact brief, coverage and links to the Markdown report and child Session. Use these fields to answer directly.',
+        parameters: schema({materialId: string, task: string, language: string}, ['materialId', 'task']),
+        read: (args, context, signal, execution) => {
+            const materialId = text(args, 'materialId', 48), task = text(args, 'task', 2048)?.trim();
+            if (!materialId || !/^materials-[a-f0-9]{32}$/u.test(materialId) || !task) throw new FSError('EINVAL', 'Provide a materialId and report task');
+            return summarize(context, {materialId, task, language: text(args, 'language', 32)}, signal, execution);
+        },
+        recover: unavailable,
+    }]};
+}
+
+function mailArgs(args: Record<string, unknown>): MailArchiveRequest {
+    const mode = args.mode;
+    if (mode !== undefined && mode !== 'summary' && mode !== 'items') throw new FSError('EINVAL', 'Invalid mail result mode');
+    const cursor = text(args, 'cursor', 256), page = integer(args, 'page', 1, 1000);
+    if (cursor !== undefined && (page !== undefined || mode === 'summary')) throw new FSError('EINVAL', 'Use cursor only for item pagination');
+    return {...dateArgs(args), startUtc: text(args, 'startUtc', 30), sourceId: text(args, 'sourceId', 2048),
+        search: text(args, 'search', 200), page, cursor, mode, limit: integer(args, 'limit', 1, 20),
+        maxBytes: integer(args, 'maxBytes', 1024, 8192)};
 }
 
 export function createKanbanModule<Context>(query: Read<Context, KanbanReportQuery, KanbanReport>,
@@ -75,8 +146,8 @@ function verification(report: KanbanReport) {
         ...(partialBoards.length ? {partialBoards} : {}), basis: 'Current unfinished checks and reviews on non-archived work active during the reported window.'};
 }
 
-function schema(properties: Record<string, unknown>) {
-    return {type: 'object', additionalProperties: false, properties};
+function schema(properties: Record<string, unknown>, required?: string[]) {
+    return {type: 'object', additionalProperties: false, properties, ...(required ? {required} : {})};
 }
 
 function dateArgs(args: Record<string, unknown>): ActivityWindowQuery {

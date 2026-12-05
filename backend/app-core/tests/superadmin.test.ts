@@ -8,6 +8,7 @@ import {
     type SuperadminHostPort,
 } from '../src/superadmin';
 import { superadminInitialTitle } from '../src/superadmin/session-context';
+import {SuperadminStore} from '../src/superadmin/store';
 import { UserEventService } from '../src/events/service';
 import type { ProjectFolder, ProjectService } from '../src/projects/project-service';
 import type { ResourceRef } from '@nestos/app-contracts/superadmin';
@@ -161,13 +162,24 @@ async function setupFixture(options: {
     };
 
     const sessionTasks = new Map<string, Array<{ id: string; status: string; program: { kind: string }; input?: unknown }>>();
+    const shared = new Map<string, {value: unknown}>();
+    const sharedState = (sessionId: string) => ({
+        getShared: async (key: string) => shared.get(sessionId + '/' + key),
+        setShared: async (key: string, value: unknown) => {
+            const full = sessionId + '/' + key;
+            if (shared.has(full)) throw new FSError('ECONFLICT', 'Already registered');
+            shared.set(full, {value});
+        },
+    });
     const kernel = {
+        inspectSession: vi.fn(async (id: string) => sharedState(id)),
         listSessionTasks: vi.fn(async (sid: string) => sessionTasks.get(sid) ?? []),
         cancel: vi.fn(async (sid: string, tid: string) => {
             const rows = sessionTasks.get(sid) ?? [];
             for (const r of rows) if (r.id === tid) r.status = 'cancelled';
         }),
-        openSession: vi.fn(async () => ({
+        openSession: vi.fn(async (id: string) => ({
+            ...sharedState(id),
             submit: vi.fn(async () => ({
                 id: 'task-1',
                 status: async () => ({ task: { status: 'created' } }),
@@ -220,6 +232,7 @@ async function setupFixture(options: {
         localServices: () => ({
             commandBus,
             vfs: manager,
+            sessionRepository: repository,
             kanban: options.kanban,
             acquireConversation: async () => ({ commandBus, dispose: async () => {} }),
         } as never),
@@ -266,9 +279,74 @@ describe('SuperadminService core workflows & security boundaries', () => {
         expect(output).not.toContain('PRIVATE_BODY');
         expect(JSON.parse(output as string)).toMatchObject({scope: 'emails', complete: true, totalThreads: 1, matchingMessages: 1,
             items: [{subject: 'Current report', unread: true, url: expect.stringMatching(/^#\/emails\//)}]});
+        await write('/first', 'followup.email', 'Followup report', Date.now() - 30_000);
+        const summary = JSON.parse(await invoke({days: 7, mode: 'summary'}) as string);
+        expect(summary).toMatchObject({totalThreads: 2, matchingMessages: 2, complete: true});
+        expect(summary).not.toHaveProperty('items');
+        const first = await invoke({days: 7, limit: 1, maxBytes: 1024}) as string;
+        const next = JSON.parse(first).nextCursor;
+        const second = await invoke({days: 7, limit: 1, cursor: next, maxBytes: 1024}) as string;
+        expect(Buffer.byteLength(first)).toBeLessThanOrEqual(1024);
+        expect(Buffer.byteLength(second)).toBeLessThanOrEqual(1024);
+        expect(JSON.parse(first).items[0].subject).toBe('Followup report');
+        expect(JSON.parse(second).items[0].subject).toBe('Current report');
+        expect(JSON.parse(second)).not.toHaveProperty('nextCursor');
+        await expect(invoke({days: 6, cursor: next})).rejects.toThrow('Mail cursor filters changed');
+        await write('/first', 'long.email', 'oversized ' + '邮件'.repeat(100), Date.now() - 10_000);
+        const stale = JSON.parse(await invoke({days: 7, cursor: next}) as string);
+        expect(stale).toMatchObject({status: 'stale', code: 'MAIL_QUERY_STALE'});
+        const tooLarge = await invoke({days: 7, search: 'oversized', maxBytes: 1024}) as string;
+        expect(Buffer.byteLength(tooLarge)).toBeLessThanOrEqual(1024);
+        expect(JSON.parse(tooLarge)).toMatchObject({status: 'item_too_large', code: 'MAIL_ITEM_EXCEEDS_MAX_BYTES'});
+        const retry = JSON.parse(await invoke({days: 7, search: 'oversized', cursor: JSON.parse(tooLarge).nextCursor, maxBytes: 8192}) as string);
+        expect(retry.items).toHaveLength(1);
         expect(JSON.parse(await invoke({sourceId: '/missing'}) as string)).toMatchObject({status: 'source_not_found', complete: false});
         f.setPermissions(false, false);
         expect(JSON.parse(await invoke({days: 7}) as string)).toMatchObject({status: 'unavailable', code: 'SUPERADMIN_PERMISSION_DENIED'});
+    });
+
+    it('publishes mail material files without exposing headers and scopes a reference to its parent Session', async () => {
+        const f = await setupFixture();
+        const parent = await f.service.createSessionDraft({title: 'Mail materials'});
+        const other = await f.service.createSessionDraft({title: 'Other'});
+        const archive = await f.vfs.openFileSystem('/home/admin/emails');
+        const window = {startUtc: '2026-12-04T00:00:00Z', endUtc: '2026-12-05T00:00:00Z'};
+        await archive.driver.createFile({parentPath: '/source', name: 'one.email', recursive: true,
+            content: 'Subject: PRIVATE_HEADER\nDate: Fri, 04 Dec 2026 08:00:00 GMT\n\nPRIVATE_BODY'});
+        await archive.driver.createFile({parentPath: '/source', name: 'undated.email', content: 'Subject: UNDATED_HEADER\n\nUndated'});
+        const signal = new AbortController().signal;
+        const execution = {sessionId: parent.sessionId, taskId: 'task', effectId: 'export'};
+        const result = await f.service.exportMailMaterials(window, signal, execution);
+        expect(result).toMatchObject({status: 'ok', fileCount: 1, exportedThreads: 1, evidenceFields: ['subject', 'sender'],
+            timeWindowAppliedBy: 'mail-archive-date-index', warnings: ['MAIL_MESSAGE_DATE_MISSING']});
+        expect(JSON.stringify(result)).not.toContain('PRIVATE_HEADER');
+        if (result.status !== 'ok') throw new Error('Material not published');
+        const manifestBlob = await f.repository.readSessionAsset(parent.sessionId, result.manifestUrl);
+        const manifest = JSON.parse(await manifestBlob!.text());
+        const input = await (await f.repository.readSessionAsset(parent.sessionId, manifest.files[0].name))!.text();
+        expect(input).toContain('PRIVATE_HEADER');
+        expect(input).not.toContain('PRIVATE_BODY');
+        expect(input).not.toContain('UNDATED_HEADER');
+        expect(await f.service.exportMailMaterials(window, signal, execution)).toEqual(result);
+        await expect(f.service.exportMailMaterials({...window, search: 'other'}, signal, execution)).rejects.toThrow('identity was reused');
+        await expect(f.service.summarizeMaterials({materialId: result.materialId, task: 'Summarize'}, signal,
+            {...execution, sessionId: other.sessionId, effectId: 'report'})).rejects.toThrow('unavailable in the requesting Session');
+    });
+
+    it('keeps a report child visible while denying inherited management tools and instructions', async () => {
+        const f = await setupFixture();
+        const parent = await f.service.createSessionDraft({title: 'Parent'});
+        const child = await f.service.createSessionDraft({title: 'Report child'});
+        const store = new SuperadminStore(await f.vfs.openFileSystem('/'));
+        await store.updateSession(child.sessionId, 'admin', saved => ({...saved, analysisOnly: true}));
+        expect(await f.service.openSession(child.sessionId)).toBeDefined();
+        expect((await f.service.conversationContext(child.sessionId))?.managedToolIds).toEqual([]);
+        expect((await f.service.conversationContext(child.sessionId))?.hostInstructions).not.toContain('superadmin_query_mail');
+        await expect(f.service.authorizeToolRequest('superadmin_query_mail', child.sessionId))
+            .rejects.toMatchObject({remoteCode: 'SUPERADMIN_REPORT_TOOLS_DENIED'});
+        await expect(f.service.authorizeToolRequest('WebSearch', child.sessionId))
+            .rejects.toMatchObject({remoteCode: 'SUPERADMIN_REPORT_TOOLS_DENIED'});
+        expect(await f.service.allowedToolIdsForSession(parent.sessionId)).toContain('superadmin_export_mail_materials');
     });
 
     it('isolates superadmin tools to bound superadmin sessions and respects view/operate/tool-whitelist intersection', async () => {
@@ -889,7 +967,7 @@ it('reads only bounded visible text from an owned conversation and keeps missing
     const raw = await read.invoke({sessionId: target.sessionId, limit: 1}, context);
     expect(raw).not.toContain('PRIVATE_TOOL_OUTPUT');
     expect(raw).not.toContain('Earlier request');
-    expect(JSON.parse(raw)).toMatchObject({url: `#/superadmin/${target.sessionId}`, hasMore: true, scanned: 1,
+    expect(JSON.parse(raw)).toMatchObject({url: `#/workbench/root/sessions/${target.sessionId}`, hasMore: true, scanned: 1,
         rounds: [{request: 'What was implemented?', response: 'Added a feature.'}]});
     const ref = {kind: 'session', scope: 'superadmin', id: target.sessionId};
     expect(JSON.parse(await inspect.invoke({ref}, context))).toMatchObject({summary: {ref: {...ref, scope: 'user:admin'}}});

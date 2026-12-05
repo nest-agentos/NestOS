@@ -1,7 +1,8 @@
-import {chatReferences, parseSessionRoute, resolveBrowserTarget, ResourceCommand, type ChatMention} from '@nestos/app-contracts';
+import {folderBrowserPath, chatReferences, parseSessionRoute, resolveBrowserTarget, ResourceCommand, type ChatMention} from '@nestos/app-contracts';
+import {SUPERADMIN_PROJECT_PATH} from '@nestos/app-contracts/superadmin';
 import {remoteSessionPath, workbenchHarnessTarget} from '@nestos/app-contracts/routing';
 import type {ApplicationBackend, ProjectFolder} from '@nestos/app-contracts/services';
-import {ACTION_ICONS, createModuleLogger, randomUUID, t, type NavigationRequest} from '@nestos/common';
+import {createModuleLogger, randomUUID, t, type NavigationRequest} from '@nestos/common';
 import type {ICommandBus} from '@nestos/llm-session/contracts';
 import {showConfirmDialog, Toast} from '@nestos/ui-common';
 import type {EditorOptions} from '@nestos/ui-common-adapter';
@@ -16,7 +17,7 @@ interface Options {
     commands: ICommandBus;
     projectId(): string | undefined;
     navigate(request: NavigationRequest): Promise<void>;
-    onAdminVisibility(visible: boolean): void;
+    onAdminVisibility?(visible: boolean): void;
 }
 
 export function conversationNavigationCommand(text: string): {action: 'admin' | 'session'; query: string} | undefined {
@@ -28,18 +29,10 @@ export function conversationNavigationCommand(text: string): {action: 'admin' | 
 
 export class ConversationNavigation {
     private lastAdminSession?: string;
-    private adminVisible = false;
-    private readonly returnButtons = new Set<HTMLButtonElement>();
-
     constructor(private readonly options: Options) {}
 
     rememberAdminSession(resource: string | null): void {
         if (resource && !['resources', 'schedules', 'sessions'].includes(resource)) this.lastAdminSession = resource;
-    }
-
-    setAdminVisibility(visible: boolean): void {
-        this.adminVisible = visible;
-        for (const button of this.returnButtons) button.hidden = !visible;
     }
 
     get composer(): NonNullable<EditorOptions['composerNavigation']> {
@@ -60,19 +53,6 @@ export class ConversationNavigation {
         return () => {lifetime.abort(); button.remove();};
     }
 
-    mountReturn(container: HTMLElement): () => void {
-        const lifetime = new AbortController();
-        const button = this.button(t('conversationNavigation.return'), () => this.admin(lifetime.signal));
-        button.className = 'ui-nav-button';
-        button.title = button.textContent!;
-        button.setAttribute('aria-label', button.title);
-        button.innerHTML = ACTION_ICONS.superadminView;
-        button.hidden = !this.adminVisible;
-        this.returnButtons.add(button);
-        container.append(button);
-        return () => {lifetime.abort(); this.returnButtons.delete(button); button.remove();};
-    }
-
     async handoff(resource: string, signal: AbortSignal): Promise<void> {
         await this.observe('handoff', async stage => {
             stage('confirm');
@@ -89,7 +69,7 @@ export class ConversationNavigation {
             const port = this.options.backend.superadmin;
             const allowed = (await port?.capabilities())?.canView ?? false;
             signal.throwIfAborted();
-            this.options.onAdminVisibility(allowed);
+            this.options.onAdminVisibility?.(allowed);
             if (!allowed) throw new NavigationError('ADMIN_ACCESS_DENIED', t('conversationNavigation.adminDenied'));
             stage('resolve');
             const resourceId = this.lastAdminSession;
@@ -97,7 +77,7 @@ export class ConversationNavigation {
             signal.throwIfAborted();
             consume?.();
             stage('open');
-            await this.options.navigate({target: 'superadmin', resourceId: target || 'sessions'});
+            await this.options.navigate({target: 'chat', resourceId: target || folderBrowserPath(SUPERADMIN_PROJECT_PATH)});
         });
     }
 
@@ -107,7 +87,7 @@ export class ConversationNavigation {
             const {code, remoteCode} = error as {code?: string; remoteCode?: string};
             if (code === 'ENOENT' || [code, remoteCode].includes('SUPERADMIN_SESSION_REQUIRED')) return;
             if (code === 'EACCES' || code === 'SUPERADMIN_ADMIN_REQUIRED' || code === 'SUPERADMIN_PERMISSION_DENIED') {
-                this.options.onAdminVisibility(false);
+                this.options.onAdminVisibility?.(false);
                 throw new NavigationError('ADMIN_ACCESS_DENIED', t('conversationNavigation.adminDenied'));
             }
             throw error;
@@ -172,7 +152,7 @@ export class ConversationNavigation {
 }
 
 export function conversationHandoffResource(url: string): string | undefined {
-    if (!url.startsWith('#/workbench/')) return;
+    if (!url.startsWith('#/workbench/') && !url.startsWith('#/superadmin/')) return;
     const {resource} = parseWorkspaceHash(url, '');
     if (!resource || workbenchHarnessTarget(resource)) return resource;
     try {

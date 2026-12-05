@@ -75,8 +75,6 @@ import {createContentSelectionChat, createDocumentChatFactory} from './browser/d
 import { lazyMdxEditorFactory as baseEditorFactory } from './browser/lazy-mdx';
 import { FILE_REGISTRY, EditorTypeKey } from './config/file-registry';
 import { themeService, ThemeMode } from './ThemeService';
-import {SuperadminNavigation} from './superadmin/navigation';
-import {managementSessionId, managementWorkbenchResource, superadminOverviewRequest} from './superadmin/route';
 import {ConversationNavigation, confirmHandoff, conversationHandoffResource, reportConversationNavigation} from './navigation/conversation-navigation';
 
 function isNativeConversationRoute(resourceId?: string): boolean {
@@ -135,7 +133,6 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
     if (options.startPage) { routeMap[START_PAGE_SLUG] = START_PAGE_ID; reverseRouteMap[START_PAGE_ID] = START_PAGE_SLUG; }
     document.querySelectorAll<HTMLElement>('[data-kanban-icon]').forEach(icon => {icon.innerHTML = ACTION_ICONS.kanbanView;});
     document.querySelectorAll<HTMLElement>('[data-calendar-icon]').forEach(icon => {icon.innerHTML = ACTION_ICONS.calendarView;});
-    document.querySelectorAll<HTMLElement>('[data-superadmin-icon]').forEach(icon => {icon.innerHTML = ACTION_ICONS.superadminView;});
     const toolboxId = workspaces.find(ws => ws.type === 'toolbox')?.elementId;
     if (toolboxId) for (const slug of TOOLBOX_KINDS) routeMap[slug] = toolboxId;
 
@@ -180,16 +177,7 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
             return resource ? manager?.projectIdForResource?.(resource) : undefined;
         },
         navigate: request => handleNavigationRequest(request, true),
-        onAdminVisibility: visible => superadminNav?.setCanView(visible),
     });
-    const superadminNav = backend.superadmin && new SuperadminNavigation(document, backend.superadmin,
-        visible => conversationNavigation.setAdminVisibility(visible));
-    const initialSuperadminVisibility = options.initialRead?.superadminNavigation?.value;
-    if (initialSuperadminVisibility !== undefined) superadminNav?.setCanView(initialSuperadminVisibility);
-    cleanupFns.push(() => superadminNav?.close());
-    let startupSuperadmin = startupWorkspace?.type === 'superadmin' ? opened?.management ?? options.initialRead?.superadmin : undefined;
-    let startupManagement = opened?.management && opened.initial && opened.workbench.initialSession
-        ? {prepared: opened.workbench.initialSession, data: opened.initial} : undefined;
     cleanupFns.push(installMobileViewport());
     cleanupFns.push(installMobileShellState());
     const { vfs, llmDriver, sessionRepository, flowEngine, sessionFiles,
@@ -252,7 +240,7 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
         requestDelete: targets => deletionDialog.request(targets),
     });
     cleanupFns.push(() => settings.close());
-    const createChatFactory = (controls?: import('@nestos/app-contracts/services').WorkbenchChatControls, inAdmin = false): EditorFactory => {
+    const createChatFactory = (controls?: import('@nestos/app-contracts/services').WorkbenchChatControls): EditorFactory => {
         const factory = options.ui.createChatEditor(agentService, {
             defaultHarnessToolIds: DEFAULT_HARNESS_TOOL_IDS, sessionManager, sessionRepository, ocr, commandBus,
             kernel: kernel.kernel, readSessionExecution: backend.readSessionExecution?.bind(backend), readTaskAttachment: backend.taskAttachment?.bind(backend), ...controls,
@@ -268,7 +256,6 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
                     const remove = conversationNavigation.mountPicker(root);
                     return () => {release?.(); remove();};
                 },
-                mountConversationActions: inAdmin ? undefined : root => conversationNavigation.mountReturn(root),
             });
         };
     };
@@ -418,7 +405,7 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
 
         const {layout: layoutEl, sidebar: sidebarEl, editor: editorEl} = mountWorkspaceLayout(container, !!initialResource);
         if (visibleWorkspaceId === elementId) options.onWorkspaceMounted?.({ editor: editorEl });
-        const hasDetail = wsConfig.type === 'mail' || wsConfig.type === 'kanban' || wsConfig.type === 'superadmin' ? () => {
+        const hasDetail = wsConfig.type === 'mail' || wsConfig.type === 'kanban' ? () => {
             const resource = managerCache.get(elementId)?.getActiveResourceId();
             return !!resource && resource !== '/';
         } : undefined;
@@ -466,7 +453,7 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
                 sidebar: sidebarEl, editor: editorEl,
                 windows: windowBinding, initialResource, sessionUrl, referenceLink: kanbanReferenceLink(services.projects),
                 openVerificationSession: async (title,inputText) => {
-                    const local=(await services.projects.list()).find(project=>project.protected);
+                    const local=(await services.projects.list()).find(project=>project.protected && project.project.id !== 'root');
                     if(!local)throw Object.assign(new Error('Local project unavailable'),{code:'VERIFICATION_LOCAL_PROJECT_UNAVAILABLE'});
                     await handleNavigationRequest({target:'chat',action:'create',create:{title,parentPath:folderBrowserPath(local.path)},state:{inputText}},true);
                 },
@@ -481,55 +468,6 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
             if (visibleWorkspaceId !== elementId || document.hidden) await module.workbench.setVisible?.(false);
             else options.onWorkspaceReady?.({editor: editorEl});
             return module.workbench;
-        }
-
-        if (strategyType === 'superadmin' && (!backend.superadmin?.workbenchProject || startupSuperadmin?.value?.capabilities.canView === false)) {
-            const { SuperadminWorkspace } = await import('./superadmin/SuperadminWorkspace');
-            const workspace = new SuperadminWorkspace({
-                sidebar: sidebarEl,
-                editor: editorEl,
-                windows: windowBinding,
-                superadmin: backend.superadmin,
-                backend,
-                createChatEditor: createChatFactory(undefined, true),
-                observe: superadminNav?.observe.bind(superadminNav),
-                setCanView: superadminNav?.setCanView.bind(superadminNav),
-                selected: path => {
-                    conversationNavigation.rememberAdminSession(path);
-                    selectionHistory(elementId, path, 'push');
-                },
-                missingSession: sessionId => {
-                    const route = parseWorkspaceHash(location.hash, resolvedDefault);
-                    if (!closed && visibleWorkspaceId === elementId && route.slug === 'superadmin'
-                        && (routingRevision === undefined || route.resource === sessionId || !route.resource)) updateHistory(elementId, null, 'replace', 'list');
-                },
-                openSessionUrl: (url, signal) => {
-                    const resource = conversationHandoffResource(url);
-                    if (resource) void conversationNavigation.handoff(resource, signal).catch(reportConversationNavigation);
-                },
-                startDecision: services.kanban?.startRecordConversation ? async (boardId, signal) => {
-                    if (!await confirmHandoff('conversationNavigation.decision', 'conversationNavigation.startDecision')) return;
-                    signal.throwIfAborted();
-                    await handleNavigationRequest({target: 'kanban', resourceId: `/board/${encodeURIComponent(boardId)}/@decision`}, true);
-                    const kanban = managerCache.get(routeMap.kanban);
-                    if (!(kanban instanceof KanbanWindowWorkbench)) throw new Error(translate('kanban.errors.DECISION_SESSION_UNAVAILABLE'));
-                    await kanban.openDecisionCreation(boardId, false);
-                } : undefined,
-            });
-            own(() => workspace.destroy());
-            const requested = options.initialRead?.request.superadmin, expected = superadminOverviewRequest(initialResource);
-            const initial = initialResource === startupRoute.resource && opened?.management
-                || requested?.tab === expected.tab && requested.sessionId === expected.sessionId ? startupSuperadmin : undefined;
-            const prepared = startupManagement;
-            startupSuperadmin = undefined;
-            startupManagement = undefined;
-            if (prepared && prepared.data.sessionId !== initialResource) await prepared.prepared.dispose();
-            await workspace.start(initialResource, initial, prepared?.data.sessionId === initialResource ? prepared : undefined);
-            managerCache.set(elementId, workspace);
-            conversationNavigation.rememberAdminSession(workspace.getActiveResourceId());
-            if (visibleWorkspaceId !== elementId || document.hidden) await workspace.setVisible?.(false);
-            else options.onWorkspaceReady?.({ editor: editorEl });
-            return workspace;
         }
 
         if (strategyType === 'twin') {
@@ -572,11 +510,10 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
             return toolbox;
         }
 
-        if (strategyType === 'chat' || strategyType === 'superadmin') {
+        if (strategyType === 'chat') {
             const {createProjectModule} = await import('./projects');
-            const management = strategyType === 'superadmin' && backend.superadmin ? {
-                port: backend.superadmin, ...(startupSuperadmin?.value?.capabilities ?? await backend.superadmin.capabilities()),
-                observe: superadminNav?.observe.bind(superadminNav),
+            const management = backend.superadmin ? {
+                port: backend.superadmin, canOperate: false, isAdmin: false,
                 openUrl: (url: string) => {
                     const resource = conversationHandoffResource(url);
                     if (resource) void conversationNavigation.handoff(resource, navigationSignal).catch(reportConversationNavigation);
@@ -589,16 +526,7 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
                     if (!(kanban instanceof KanbanWindowWorkbench)) throw new Error(translate('kanban.errors.DECISION_SESSION_UNAVAILABLE'));
                     await kanban.openDecisionCreation(boardId, false);
                 } : undefined,
-                startup: opened?.workbench.scopeProject && startupManagement?.data.sessionId === managementSessionId(initialResource)
-                    ? {...opened.workbench, initialData: opened.initial} : undefined,
-                confirmations: startupManagement?.data.sessionId === managementSessionId(initialResource) ? startupSuperadmin?.value?.pendingConfirmations : undefined,
             } : undefined;
-            if (management) {
-                superadminNav?.setCanView(management.canView);
-                if (!management.startup) await startupManagement?.prepared.dispose();
-                startupManagement = undefined; startupSuperadmin = undefined;
-                if (initialResource) initialResource = managementWorkbenchResource(initialResource);
-            }
             const contentFirst = !!initialResource && !window.matchMedia?.(MOBILE_NAVIGATION_QUERY)?.matches;
             let sidebarReady = false;
             const revealSidebar = () => {
@@ -616,7 +544,7 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
             const preparedLocal = !!target && target.kind === 'session' && opened?.initial?.sessionId === target.sessionId;
             const trace = target?.kind==='remote'&&target.nativeSessionId&&openingTrace
                 ? {...openingTrace,operationId:randomUUID(),parentOperationId:openingTrace.operationId}:undefined;
-            const opening = management ? undefined : initialOpening && (initialOpening.resourceId ?? initialOpening.native?.resourceId ?? initialOpening.failure?.resourceId) === (resourcePath ?? initialResource) ? initialOpening
+            const opening = initialOpening && (initialOpening.resourceId ?? initialOpening.native?.resourceId ?? initialOpening.failure?.resourceId) === (resourcePath ?? initialResource) ? initialOpening
                 : target && !preparedLocal && backend.openWorkbench
                 ? await backend.openWorkbench({resourceId: resourcePath!, documents: [`${SESSION_BROWSER_SCOPE}.ui`], displayedFilesPolicy: 'gitignore',
                     ...(target.kind === 'remote' && target.nativeSessionId && {initialPage: {sidebar: contentFirst, composer: false, sidebarDocument: `${SESSION_BROWSER_SCOPE}.ui`, ...(!contentFirst && {historyWindow: 'compact' as const})}}), ...(trace ? {trace} : {})})
@@ -624,11 +552,11 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
                 ? await backend.openConversationWorkbench({resourceId: initialResource!, documents: [`${SESSION_BROWSER_SCOPE}.ui`], displayedFilesPolicy: 'gitignore',
                     initialPage: {sidebar: contentFirst, composer: false, sidebarDocument: `${SESSION_BROWSER_SCOPE}.ui`, ...(!contentFirst && {historyWindow: 'compact' as const})}, ...(trace ? {trace} : {})}) : undefined;
             if (opening) uiDocs.seed(opening.documents);
-            const scope = management ? elementId : SESSION_BROWSER_SCOPE;
+            const scope = SESSION_BROWSER_SCOPE;
             const [uiPersistence, workbenchState] = await traceBoot('workspace.chatState (parallel)', () => Promise.all([
                 uiState.port(scope), windowState.port(scope),
             ]));
-            const module = createProjectModule({ services, backend, opening, management, createFactory: controls => createChatFactory(controls, !!management), initialResource, deferNavigation: !!initialResource, projectSyncSetup: options.projectSyncSetup, projectSyncDirectory: options.projectSyncDirectory, sidebar: sidebarEl, container: editorEl,
+            const module = createProjectModule({ services, backend, opening, management, createFactory: controls => createChatFactory(controls), initialResource, deferNavigation: !!initialResource, projectSyncSetup: options.projectSyncSetup, projectSyncDirectory: options.projectSyncDirectory, sidebar: sidebarEl, container: editorEl,
                 onUnavailableResource:services.kanban?unavailableConversationCleanup(services.kanban):undefined,
                 createLoopFromSession:services.kanban?.startRecordConversation?async source=>{
                     await handleNavigationRequest({target:'kanban',resourceId:LOOP_BOARD_PATH},true);
@@ -651,7 +579,6 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
                 uiPersistence, workbenchState, windows: windowBinding,
                 onBeforeNavigate: () => {if (visibleWorkspaceId === elementId) rememberCurrentPage();},
                 onSelect: (id, mode = 'push') => {
-                    if (management) conversationNavigation.rememberAdminSession(managementSessionId(id) ?? null);
                     selectionHistory(elementId, id, mode);
                 },
                 hostContext: { chatFromFile, toggleSidebar: collapsed => sidebarEl.classList.toggle('is-collapsed', collapsed ?? !sidebarEl.classList.contains('is-collapsed')), navigate: handleNavigationRequest } });
@@ -904,7 +831,7 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
         }
         const dismissLoading = workspaceId !== START_PAGE_ID ? workspaceStatus(container) : () => {};
         try {
-            if (revision !== 1 && options.prepareCatalogs && workspaceId !== routeMap.superadmin && !(isProjectWorkspace(workspaceId) && isNativeConversationRoute(resourceId))) {
+            if (revision !== 1 && options.prepareCatalogs && !(isProjectWorkspace(workspaceId) && isNativeConversationRoute(resourceId))) {
                 await options.prepareCatalogs();
                 if (closed || revision !== navigationRevision) return;
             }
@@ -929,8 +856,6 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
             const navigation = {operationId:completeNavigation.operationId, source:openSource??(historyReplay?'history-restore' as const:'navigation' as const)};
             const mgr = wsConfig ? await loadWorkspace(wsConfig, resourceId, navigation) : undefined;
             if (closed || revision !== navigationRevision) return;
-            if (mgr && !resourceId && workspaceId === routeMap.superadmin && backend.superadmin?.workbenchProject)
-                resourceId = 'sessions';
             if (mgr && revision === 1 && !initialMobile) resourceId = initialWorkspaceResource(mgr, resourceId);
             if (mgr && resourceId) {
                 stage = 'resource';
@@ -976,7 +901,7 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
                         console.error('[Navigation]', error);
                         workspaceStatus(sidebar, error, () => { void Promise.resolve().then(() => manager.setNavigationVisible!(true)).catch(console.error); });
                     });
-                }, !!resourceId && !navigationFailure && (isProjectWorkspace(workspaceId) || workspaceId === routeMap.superadmin));
+                }, !!resourceId && !navigationFailure && (isProjectWorkspace(workspaceId)));
                 navigationObservers.set(manager, stop);
                 cleanupFns.push(() => {stop(); navigationObservers.delete(manager);});
             }
@@ -1076,10 +1001,9 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
                         console.error('[Shell] Workspace visibility failed', error);
                 });
     }, {signal: navigationSignal});
-    const entryResource = (id: string) => id === routeMap.superadmin && backend.superadmin?.workbenchProject ? 'sessions'
-        : isProjectWorkspace(id) ? '/' : managerCache.get(id)?.getActiveResourceId() ?? null;
+    const entryResource = (id: string) => isProjectWorkspace(id) ? '/' : managerCache.get(id)?.getActiveResourceId() ?? null;
 
-    const retainedNavTypes = new Set<WorkspaceConfig['type']>(['kanban', 'calendar', 'mail', 'twin', 'toolbox', 'settings', 'superadmin']);
+    const retainedNavTypes = new Set<WorkspaceConfig['type']>(['kanban', 'calendar', 'mail', 'twin', 'toolbox', 'settings']);
     const navigateWorkspace = async (targetId: string): Promise<void> => {
         rememberCurrentPage();
         const lastId = entryResource(targetId);
@@ -1178,10 +1102,6 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
         let timer: ReturnType<typeof setTimeout> | undefined;
         const frame = requestAnimationFrame(() => {timer = setTimeout(finishInitialPresentation, 0);});
         cleanupFns.push(() => {cancelAnimationFrame(frame); clearTimeout(timer);});
-    }
-    if (superadminNav) {
-        const saTimer = setTimeout(() => superadminNav.start(), 1500);
-        cleanupFns.push(() => clearTimeout(saTimer));
     }
     // Deferred catalogs are loaded on demand when navigating to chat/settings (see navigation hook above).
     if (applicationEvents) {

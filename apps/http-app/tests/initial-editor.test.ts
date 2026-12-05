@@ -75,8 +75,8 @@ it.each([false, true])('opens a management conversation before reading the sideb
         const view = initialView('#/superadmin/management-session');
         expect(view.initialRead).toBeUndefined();
         expect(view.editor).toBe('chat');
-        expect(view.request).toMatchObject({
-            managementSession: {sidebar: false}, workbench: {initialSessionId: 'management-session', initialNavigation: false},
-        });
+        expect(view.request).toMatchObject({workbench: {initialSessionId: 'management-session', initialNavigation: false}});
+        expect(view.request?.managementSession).toBeUndefined();
+        expect(view).toEqual(initialView('#/workbench/root/sessions/management-session'));
     } finally { vi.unstubAllGlobals(); }
 });

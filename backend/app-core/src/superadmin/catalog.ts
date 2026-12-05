@@ -571,9 +571,8 @@ export class SuperadminCatalogService {
         project?: ProjectFolder): SuperadminResourceSummary {
         const folder = session.folder ?? '', managed = isSuperadminSessionFolder(folder);
         return {ref: {kind: 'session', scope: this.userScope(), id: session.id}, title: session.title || session.id,
-            subtitle: session.folder ?? undefined, projectId: project?.project.id, projectName: project?.displayName ?? project?.name,
-            url: managed ? `#/superadmin/${encodeURIComponent(session.id)}`
-                : workbenchHash(session.id, project?.project.id),
+            subtitle: session.folder ?? undefined, projectId: managed ? 'root' : project?.project.id, projectName: project?.displayName ?? project?.name,
+            url: workbenchHash(session.id, managed ? 'root' : project?.project.id),
             status: 'ready', source: 'local', createdAt: session.createdAt, updatedAt: session.lastModified ?? session.updatedAt,
             availableActions: !managed && this.deps.authorizer.capabilities().canOperate ? ['session.stop'] : [], metadata: {folder: session.folder ?? null}};
     }

@@ -414,6 +414,7 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
             await traceBoot('projects.remoteReferences', async () => remoteConnections?.reconcileReferences());
             await traceBoot('projects.sources', () => projects.initializeSources());
             await traceBoot('projects.init', () => projects.ensureStartup(options.defaultSessionDirectory));
+            await traceBoot('projects.root', () => projects.ensureManagementProject());
         });
         if (policy.projects === 'before-ready') await initializeProjects();
         const executionConnections = new HarnessConnectionService(systemFS, options.remoteSourceProvider ? {
@@ -822,6 +823,7 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
             },
         });
         projects.canViewManagementProject = () => superadmin!.authorizer.capabilities().canView;
+        projects.canOperateManagementProject = () => superadmin!.authorizer.capabilities().canOperate;
         kernelCore.registerProgram(superadminScheduleProgram);
         kernelCore.registerEffect(createSuperadminTriggerEffect(() => superadmin?.scheduler));
         let wakeKanban = () => {};

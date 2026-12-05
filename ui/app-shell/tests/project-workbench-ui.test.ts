@@ -202,8 +202,10 @@ it('creates project Sessions from the selected project and edits its files in th
         await workbench.openResource(projectPath);
         navigation.querySelector<HTMLButtonElement>('[data-project-scope="sessions"]')!.click();
         const parentPath = projectConversationEntryPath(projectConversationsPath(other.path, {recent: true}), folderBrowserPath((await repository.getManifest(session)).folder!) + '/' + session);
-        await vi.waitFor(() => expect(sidebar.querySelector(`[data-item-id="${parentPath}"] .vfs-node-item__children-toggle`)?.textContent).toContain('2'));
-        sidebar.querySelector<HTMLButtonElement>(`[data-item-id="${parentPath}"] .vfs-node-item__children-toggle`)!.click();
+        const familyToggle = () => sidebar.querySelector<HTMLButtonElement>(`[data-item-id="${parentPath}"] .vfs-node-item__children-toggle`);
+        await vi.waitFor(() => expect(familyToggle()?.textContent).toContain('2'));
+        await workbench.openResource(folderBrowserPath((await repository.getManifest(child)).folder!) + '/' + child);
+        await vi.waitFor(() => expect(familyToggle()?.getAttribute('aria-expanded')).toBe('true'));
         for (const id of [session, child, sibling]) {
             const path = projectConversationEntryPath(projectConversationsPath(other.path, {recent: true}), folderBrowserPath((await repository.getManifest(id)).folder!) + '/' + id);
             await vi.waitFor(() => expect(sidebar.querySelector(`[data-item-id="${path}"]`)).not.toBeNull());

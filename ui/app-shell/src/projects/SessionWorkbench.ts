@@ -104,9 +104,8 @@ import { FSError, createFileSystemView, searchKeywords, type FSNode, type IFileS
 
 
 import { parentBrowserPath, remoteSessionPath, browserTargetFolder, folderBrowserPath, folderPathFromBrowserPath, parseSessionRoute, resolveBrowserTarget, sessionRoute, type WorkspaceController } from '@nestos/app-contracts';
-import {managementProjectRoot, managementWorkbenchResource} from '../superadmin/route';
+import {SUPERADMIN_PROJECT_ID, SUPERADMIN_PROJECT_PATH} from '@nestos/app-contracts/superadmin';
 import {mountManagementArchive, mountManagementConfirmations, mountManagementPage, setManagementArchive, type ManagementPanels} from '../superadmin/workbench-panels';
-import type {PendingConfirmationRecord} from '@nestos/app-contracts/superadmin';
 import type { ProjectService, DirectoryMountPort, SessionFilesPort } from '@nestos/app-contracts/services';
 import type { SessionLifecycleService, ProjectSessions } from '@nestos/app-contracts/services';
 
@@ -181,7 +180,7 @@ function compareSessionEntries(a: VFSNodeUI, b: VFSNodeUI): number | undefined {
 }
 
 export interface SessionWorkbenchOptions {
-    management?: ManagementPanels & {startup?: import('@nestos/app-contracts/services').WorkbenchView; confirmations?: PendingConfirmationRecord[]};
+    management?: ManagementPanels;
     opening?: import('@nestos/app-contracts/services').ConversationWorkbenchView;
     sources?: WorkbenchSources;
     onUnavailableResource?(path:string):Promise<boolean>;
@@ -370,9 +369,7 @@ export class SessionWorkbench implements WorkspaceController {
     private initialSession?: SessionOpenView;
     private initialData?: import('@nestos/app-contracts/services').SessionEditorInitialData;
     private readonly management: SessionWorkbenchOptions['management'];
-    private scopeProject?: ProjectFolder;
-    private readonly managementInitial = new WeakMap<SessionOpenView, NonNullable<SessionWorkbench['initialData']>>();
-    private readonly managementConfirmations = new WeakMap<SessionOpenView, PendingConfirmationRecord[]>();
+    private rootAccess?: Promise<void>;
     private chatConfiguration?: WorkbenchChatControls['configuration'];
     constructor(options: SessionWorkbenchOptions) {
         this.onUnavailableResource=options.onUnavailableResource;
@@ -494,13 +491,10 @@ export class SessionWorkbench implements WorkspaceController {
     async start(): Promise<void> {
         this.sessions ??= await this.sessionsReady;
         if (this.uiPersistence?.load?.()?.isSidebarCollapsed) this.sidebar.classList.add('is-collapsed');
-        const view = this.management?.startup ?? this.opening?.workbench ?? await this.backend.workbenchView({ displayedFilesPolicy: 'gitignore', chatControls: !!this.createFactory,
-            initialNavigation: !this.management && this.resourceNavigationVisible, initialSessionId: this.management ? undefined : initialSessionId(this.initialResource),
-            managementProject: this.management ? true : undefined });
-        this.scopeProject = view.scopeProject;
+        const view = this.opening?.workbench ?? await this.backend.workbenchView({ displayedFilesPolicy: 'gitignore', chatControls: !!this.createFactory,
+            initialNavigation: this.resourceNavigationVisible, initialSessionId: initialSessionId(this.initialResource) });
         this.initialSession = view.initialSession;
         this.initialData = view.initialData;
-        if (this.initialSession && this.management?.confirmations) this.managementConfirmations.set(this.initialSession, this.management.confirmations);
         this.chatConfiguration = view.chat?.configuration;
         this.configureChatFactory(view.chat);
         this.sessionSkills ??= view.chat?.sessionSkills;
@@ -670,7 +664,7 @@ export class SessionWorkbench implements WorkspaceController {
                     // Closing stops the run but keeps the Session history, so it is offered
                     // next to (not instead of) the destructive delete.
                     if (target.kind === 'session') {
-                        if (this.management) return this.managementSessionMenu(target.sessionId, item.metadata.title);
+                        if (this.management && this.inRoot(item.id)) return this.managementSessionMenu(target.sessionId, item.metadata.title, defaults);
                         return [...defaults.filter(entry => !this.familyActions || !('id' in entry) || !['delete', 'create-in-folder-session', 'create-in-folder-folder'].includes(entry.id)),
                             ...(this.familyActions ? this.familyMenu(target.sessionId) : []),
                             { id: 'session-tasks', label: t('project.sessionTasks'), onClick: () => { void this.openResource(item.id + '/tasks').catch(error => this.report(error)); } },
@@ -723,8 +717,7 @@ export class SessionWorkbench implements WorkspaceController {
                 this.scheduleRefresh('remote-configuration');
             }));
         if (!this.active) {
-            if (this.scopeProject && !this.initialResource) await this.openResource('/');
-            else if (this.projects) this.showWelcome();
+            if (this.projects) this.showWelcome();
             else this.message('选择一个会话，或新建会话');
         }
         await this.sources?.start();
@@ -880,7 +873,7 @@ export class SessionWorkbench implements WorkspaceController {
         const id = String(item.metadata.custom.projectId), remote = !!item.metadata.custom.remoteProject;
         const diagnosticAccess=remote&&this.backend.projectDiagnosticAccess
             ?diagnosticAccessForProject(this.backend.projectDiagnosticAccess,this.projects?.remoteMounts?.list(id)??[]):undefined;
-        const hidden = ['create-in-folder-session', 'create-in-folder-folder', ...(item.metadata.custom.protectedProject ? ['delete', 'moveTo'] : []), ...(remote ? ['delete', 'moveTo', 'copyTo', 'duplicate'] : [])];
+        const hidden = ['create-in-folder-session', 'create-in-folder-folder', ...(item.metadata.custom.protectedProject ? ['delete', 'moveTo'] : []), ...(id === SUPERADMIN_PROJECT_ID ? ['rename', 'copyTo', 'duplicate'] : []), ...(remote ? ['delete', 'moveTo', 'copyTo', 'duplicate'] : [])];
         const entries: MenuItem<VFSNodeUI>[] = [{id: 'create-session', label: t('project.createSession'), disabled: !!this.projects && !!sessionCreationReason(this.projects, id), onClick: () => this.openProjectComposer(item.id)},
             {id:'project-settings',label:t('project.settings'),onClick:() => this.projectSettingsDialog(id)},
             ...(diagnosticAccess?[{id:'project-diagnostic-access',label:t('project.diagnosticAccess.title'),onClick:() =>
@@ -1261,10 +1254,11 @@ export class SessionWorkbench implements WorkspaceController {
         } catch (error) {complete('failure'); throw error;}
     }
     async openResource(resourceId: string, options: OpenResourceOptions = {}): Promise<void> {
-        if (this.management) {
-            resourceId = managementWorkbenchResource(resourceId);
-            if (resourceId === 'resources' || resourceId === 'schedules' || resourceId === 'archive') return this.openManagementPage(resourceId);
-            if (resourceId === managementProjectRoot + '/@new') {await this.createResource(options); return;}
+        const rootPage = /^@root\/(resources|schedules|archive)$/.exec(resourceId)?.[1] as 'resources' | 'schedules' | 'archive' | undefined;
+        if (rootPage || this.inRoot(resourceId)) {
+            await this.refreshRootAccess();
+            if (rootPage) return this.openManagementPage(rootPage);
+            if (resourceId.endsWith('/@new')) {await this.createResource({...options, parentPath: folderBrowserPath(SUPERADMIN_PROJECT_PATH)}); return;}
         }
         const navigationStarted = performance.now();
         const room = roomRoute(resourceId);
@@ -1522,8 +1516,9 @@ export class SessionWorkbench implements WorkspaceController {
                         assets = createFileSystemView({ viewId: `editor-attachments:${target.sessionId}`, mounts: [{ mountId: 'attachments', at: '/', root: '/attachments', fs: context.context.fs, access: 'rw' }] });
                         editor = await load.read(async () => editor = await this.factory(mount!,
                             await this.localEditorOptions(prepared!, context, assets!, branch, options.initialInputState, load.signal)));
-                        if (this.management) previewCleanup = mountManagementConfirmations(mount!, this.management, target.sessionId,
-                            error => this.report(error), this.managementConfirmations.get(prepared!)).close;
+                        if (this.management && prepared?.project?.project.id === SUPERADMIN_PROJECT_ID) {
+                            previewCleanup = mountManagementConfirmations(mount!, this.management, target.sessionId, error => this.report(error)).close;
+                        }
                     } else {
                         let revision: string | undefined;
                         const bytes = await load.read(() => context.context.fs.driver.readContent(target.path, { encoding: 'binary', signal: load.signal, onRevision: value => { revision = value; } }));
@@ -1686,17 +1681,28 @@ export class SessionWorkbench implements WorkspaceController {
         return this.openLocalView(id);
     }
     private async openLocalView(id: string): Promise<SessionOpenView> {
-        if (!this.management) return this.sources?.session(id, this.backend) ?? this.backend.openSessionView(id);
-        const opened = await this.backend.openManagementSession({sessionId: id, operationId: randomUUID()});
-        this.managementInitial.set(opened.view, opened.initial);
-        if (opened.confirmations) this.managementConfirmations.set(opened.view, opened.confirmations);
-        return opened.view;
+        return this.sources?.session(id, this.backend) ?? this.backend.openSessionView(id);
     }
     private async activatePrepared(prepared: SessionOpenView, branch?: string) {
-        const initial = this.managementInitial.get(prepared) ?? this.initialData;
-        this.managementInitial.delete(prepared); this.initialData = undefined;
+        const initial = this.initialData;
+        this.initialData = undefined;
         if (initial?.sessionId === prepared.manifest.id && (!branch || branch === initial.manifest.currentBranch)) return initial;
         return this.opening?.openSession ? prepared.activate(branch, {taskAttachmentKey: 'ui.privileged.active-task'}) : prepared.activate(branch);
+    }
+    private inRoot(resource: string): boolean {
+        const root = folderBrowserPath(SUPERADMIN_PROJECT_PATH);
+        return resource === root || resource.startsWith(root + '/');
+    }
+    private async refreshRootAccess(): Promise<void> {
+        if (!this.management) throw new Error(t('conversationNavigation.adminDenied'));
+        const management = this.management;
+        if (!this.rootAccess) this.rootAccess = management.port.capabilities().then(capabilities => {
+            management.canOperate = capabilities.canOperate;
+            management.isAdmin = capabilities.isAdmin;
+            this.projectNavigation?.refreshActions();
+            if (!capabilities.canView) throw new Error(t('conversationNavigation.adminDenied'));
+        }).finally(() => {this.rootAccess = undefined;});
+        return this.rootAccess;
     }
     private async reportNavigationFailure(error: unknown, path: string, timing?: {operationId: string; durationMs: number}): Promise<void> {
         try {
@@ -2087,7 +2093,7 @@ export class SessionWorkbench implements WorkspaceController {
     }
 
     private getSessionManifest(id: string) {
-        return this.management ? this.repository.getManifest(id) : this.sessions.get(id);
+        return this.repository.getManifest(id);
     }
     private async sessionPath(id: string): Promise<string> {
         const manifest = await this.getSessionManifest(id);
@@ -2225,9 +2231,17 @@ export class SessionWorkbench implements WorkspaceController {
             .sort((a, b) => b.path.length - a.path.length)[0];
         const recent = project && this.sidebarUI?.getNode(projectConversationsPath(project.path, {recent: true}));
         const row = recent?.children?.find(item => item.metadata.custom.navigationTarget === path);
+        if (row && recent?.children) this.revealSessionFamily(row.id, recent.children);
         const selected=navigationSelectionPath(path,project?folderBrowserPath(project.path):undefined,!!this.sidebarUI?.getNode(path),row?.id);
         if(selected!==path&&!row)sidebarLog.debug('project.sidebar.target',{operationId:randomUUID(),stage:'navigation.resolve',result:'success',reason:'SESSION_NOT_IN_NAVIGATION',target:selected==='/'?'all-projects':'project-root',durationMs:0});
         await this.sidebarUI?.selectPath(selected);
+    }
+    private revealSessionFamily(id: string, rows: readonly VFSNodeUI[]): void {
+        const parents = visibleSessionParents(rows.map(row => ({id: row.id, custom: row.metadata.custom})));
+        const first = [...parents.values()].includes(id) ? id : parents.get(id);
+        for (let parent = first; parent; parent = parents.get(parent)) {
+            this.sidebarUI?.setProjectedExpanded(parent);
+        }
     }
     private async creationFolder(parent?: string | null): Promise<string | null> {
         const root = this.sidebarUI?.getContentRoot?.();
@@ -2409,8 +2423,7 @@ export class SessionWorkbench implements WorkspaceController {
         }
     }
     private async removeSession(id: string): Promise<void> {
-        if (this.management) await this.management.port.deleteSession(id);
-        else await this.lifecycle.deleteSession(id);
+        await this.lifecycle.deleteSession(id);
         for (const tab of this.tabs.values()) if (tab.value?.active === id) await this.tabs.close(tab.id);
         await this.sidebarUI?.refresh();
         await this.projectNavigation?.refresh();
@@ -2419,7 +2432,6 @@ export class SessionWorkbench implements WorkspaceController {
         return folderBrowserPath(this.projectNavigation?.currentProject()?.path) || '/';
     }
     async restoreNavigationScope(scope: string): Promise<void> {
-        if (this.scopeProject) scope = folderBrowserPath(this.scopeProject.path);
         ++this.fileNavigationRevision; this.pendingNavigation = undefined;
         this.sidebar.inert = false; this.sidebarLayout.navigation.inert = false;
         this.projectNavigation?.cancelPending(); this.sidebarUI?.cancelPendingSelection?.();
@@ -2444,10 +2456,10 @@ export class SessionWorkbench implements WorkspaceController {
             report: error => this.report(error),
         });
         this.projectNavigation = new ProjectNavigation(this.projects!, () => this.sidebarUI, {
-            fixedProject: this.management ? () => this.scopeProject : undefined,
-            canCreateSession: this.management ? () => this.management!.canOperate : undefined,
+            canCreateSession: project => project?.project.id !== SUPERADMIN_PROJECT_ID || this.management?.canOperate === true,
             extraMenu: this.management ? (['resources', 'schedules', 'archive'] as const).map(id => ({
-                label: this.managementPageTitle(id), open: () => this.openResource(id),
+                label: this.managementPageTitle(id), open: () => this.openResource('@root/' + id),
+                visible: project => project?.project.id === SUPERADMIN_PROJECT_ID,
             })) : undefined,
             scopeChanged: id => {
                 if (this.agentProjectId !== id) {this.agentProjectId = id; this.agentDrawer?.invalidate();}
@@ -2478,7 +2490,7 @@ export class SessionWorkbench implements WorkspaceController {
             },
             contentChanged: () => {}, importItems: context => this.importSelection(context), exportItems: context => this.exportSelection(context),
             createProject: path => this.createProject(path), report: error => this.report(error),
-            recentSessions: !this.management && this.backend.readRecentProjectSessions && this.backend.readSessionMonitor ? () => this.showRecentSessions() : undefined,
+            recentSessions: this.backend.readRecentProjectSessions && this.backend.readSessionMonitor ? () => this.showRecentSessions() : undefined,
         });
         this.projectNavigation.mountFavorites(favorites.element);
         this.sidebarLayout.mountContext(this.projectNavigation.context);
@@ -2947,14 +2959,16 @@ export class SessionWorkbench implements WorkspaceController {
         this.tail = work.catch(() => {});
         await work;
     }
-    private managementSessionMenu(id: string, title: string): MenuItem<VFSNodeUI>[] {
+    private managementSessionMenu(id: string, title: string, defaults: MenuItem<VFSNodeUI>[]): MenuItem<VFSNodeUI>[] {
         const options = this.management!;
-        if (!options.canOperate) return [];
+        const readActions = defaults.filter(entry => 'id' in entry && ['export', 'favorite'].includes(entry.id));
+        if (!options.canOperate) return readActions;
         const run = (action: () => Promise<unknown>) => async () => {
             try {await action(); await this.browser?.invalidateNavigation(); await this.sidebarUI?.refresh();}
             catch (error) {this.report(error);}
         };
         return [
+            ...readActions,
             {id: 'rename', label: t('superadmin.session.rename'), onClick: run(async () => {
                 const name = globalThis.prompt(t('superadmin.session.promptRename'), title)?.trim();
                 if (name && name !== title) await options.port.renameSession(id, name);
@@ -2975,18 +2989,19 @@ export class SessionWorkbench implements WorkspaceController {
         const work = this.tail.then(async () => {
             const origin = this.tabs.current;
             await this.leaveEditor(); load.check();
-            const tab = await this.tabs.open(id, this.managementPageTitle(id), false, true);
+            const resource = '@root/' + id;
+            const tab = await this.tabs.open(resource, this.managementPageTitle(id), false, true);
             try {
                 if (tab.value) await this.restoreEditor(tab.value);
                 else {
                     const report = (error: unknown) => this.report(error);
                     const cleanup = id === 'archive' ? await mountManagementArchive(tab.panel, options, session => this.openResource(session), report)
                         : await mountManagementPage(tab.panel, id, options, report);
-                    this.previewCleanup = cleanup; this.active = id;
+                    this.previewCleanup = cleanup; this.active = resource;
                     this.retainEditor();
                 }
                 load.check(); this.tabs.publishCandidate(tab);
-                this.onSelect(id);
+                this.onSelect(resource);
             } catch (error) {
                 await this.restoreFailedWindow(tab, origin);
                 if (!load.signal.aborted) throw error;
@@ -3138,15 +3153,17 @@ export class SessionWorkbench implements WorkspaceController {
     private async localEditorOptions(prepared: SessionOpenView, context: FileSystemContextOwner, assets: FileSystemView,
         branch?: string, initialInputState?: EditorOptions['initialInputState'], signal?: AbortSignal,
         initialSubmission?: SessionSubmission): Promise<EditorOptions> {
-        const manifest = prepared.manifest, id = manifest.id, project = prepared.project, scope = this.scopeProject ?? project;
+        const manifest = prepared.manifest, id = manifest.id, project = prepared.project, scope = project;
+        const root = project?.project.id === SUPERADMIN_PROJECT_ID;
+        if (root) await this.refreshRootAccess();
         return {signal, filterExecutors: ids => this.filterProjectAgents(project?.project.id, ids),
-            mountMoreMenu: !this.management && this.familyActions ? container => this.familyActions!.mount(container, manifest) : undefined,
+            mountMoreMenu: !root && this.familyActions ? container => this.familyActions!.mount(container, manifest) : undefined,
             mountTitleBar: (container, parts) => this.tabs.mountTitleBar(container, parts, () => this.toggleSidebar()),
             mountCompactNavigation: container => this.tabs.mountCompactNavigation(container, scope?.displayName ?? scope?.name ?? '', () => this.toggleSidebar()),
-            onStartConversationDraft: !this.management && manifest.folder ? input => this.startSessionDraft(folderBrowserPath(manifest.folder), input) : undefined,
-            ...(this.management && {readOnly: !this.management.canOperate}),
+            onStartConversationDraft: !root && manifest.folder ? input => this.startSessionDraft(folderBrowserPath(manifest.folder), input) : undefined,
+            ...(root && {readOnly: !this.management?.canOperate}),
             initialData: await this.activatePrepared(prepared, branch), remoteAgents: this.remoteAgentControls(manifest.folder, project), initialInputState,
-            resolveSubmission: project ? async () => {
+            resolveSubmission: project && !root ? async () => {
                 if (!initialSubmission) return this.projects!.drafts.submissionForSession(project.project.id, id);
                 const submission = initialSubmission; initialSubmission = undefined; return submission;
             } : undefined,
@@ -3257,7 +3274,7 @@ export class SessionWorkbench implements WorkspaceController {
         }, note, {hideName: true, confirmLabel: t('project.resetDraft')});
     }
     private openProjectComposer(path?: string): Promise<void> {
-        if (this.management) return this.createResource().then(() => {});
+        if (this.inRoot(path ?? this.getNavigationScope())) return this.createResource({parentPath: path}).then(() => {});
         return path ? this.openResource(path + '/@new', {fromSidebar: true}) : this.startSessionDraft();
     }
     private async openDraftResource(path: string, target: ReturnType<typeof resolveBrowserTarget>, options: OpenResourceOptions, current: () => boolean): Promise<void> {
@@ -3376,7 +3393,9 @@ export class SessionWorkbench implements WorkspaceController {
 
     async createResource(options: { title?: string; parentPath?: string | null; initialInputState?: { text?: string; agentId?: string } } = {}): Promise<string> {
         if (this.closed) throw new Error('Session workspace closed');
-        const id = this.management ? (await this.management.port.createSessionDraft({sessionId: randomUUID(), title: options.title})).sessionId
+        const root = this.inRoot(options.parentPath ?? this.getNavigationScope());
+        if (root) await this.refreshRootAccess();
+        const id = root && this.management ? (await this.management.port.createSessionDraft({sessionId: randomUUID(), title: options.title})).sessionId
             : await this.sessions.create(options.title || formatDefaultFileTitle(), await this.creationFolder(options.parentPath));
         const opening = this.openResource(id, { initialInputState: options.initialInputState });
         await Promise.all([opening, this.sidebarUI?.refresh()]);

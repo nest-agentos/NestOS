@@ -41,7 +41,7 @@ export function protectManagementLifecycle(lifecycle: SessionLifecycleService, r
     };
 }
 
-export function protectManagementRepository(repository: ISessionRepository, management?: SuperadminPort, managementProject = false): ISessionRepository {
+export function protectManagementRepository(repository: ISessionRepository, management?: SuperadminPort, managementProject: false | true | 'all' = false): ISessionRepository {
     if (!management) return repository;
     return new Proxy(repository, {get(target, key) {
         const value = Reflect.get(target, key, target), method = String(key);
@@ -49,13 +49,17 @@ export function protectManagementRepository(repository: ISessionRepository, mana
         if (directoryReads.has(method)) return async (...args: unknown[]) => {
             const rows = await value.apply(target, args) as Array<{id?: string; folder?: string; path?: string}>;
             if (!managementProject) return rows.filter(row => !isManagementFolder(row.folder ?? row.path));
-            if (method === 'listFolders') return (await management.capabilities()).canView
-                ? rows.filter(row => isManagementFolder(row.path)) : [];
-            return managementRows(management, rows);
+            if (method === 'listFolders') {
+                const canView = (await management.capabilities()).canView;
+                return rows.filter(row => isManagementFolder(row.path) ? canView : managementProject === 'all');
+            }
+            const authorized = await managementRows(management, rows);
+            return managementProject === 'all' ? [...rows.filter(row => !isManagementFolder(row.folder ?? row.path)), ...authorized] : authorized;
         };
         if (key === 'listSummaryPage') return async (folder: string | null, options: Parameters<ISessionRepository['listSummaryPage']>[1]) => {
-            if (isManagementFolder(folder) !== managementProject) return {items: []};
-            if (!managementProject) return target.listSummaryPage(folder, options);
+            const managed = isManagementFolder(folder);
+            if (managementProject !== 'all' && managed !== managementProject) return {items: []};
+            if (!managed) return target.listSummaryPage(folder, options);
             const page = await target.listSummaryPage(folder, options);
             return {...page, items: await managementRows(management, page.items)};
         };

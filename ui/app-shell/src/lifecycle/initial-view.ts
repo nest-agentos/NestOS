@@ -26,8 +26,3 @@ export function initialViewRequest(documents: string[], resource?: string): Open
     return {documents, resourceId: initialResource, branch, taskAttachmentKey: 'ui.privileged.active-task', ...(initialPage && {initialPage}),
         workbench: {chatControls: true, initialNavigation: !resource, initialSessionId, displayedFilesPolicy: 'gitignore' as const}};
 }
-
-export function initialManagementViewRequest(documents: string[], sessionId: string): OpenViewRequest {
-    return {documents, taskAttachmentKey: 'ui.privileged.active-task', managementSession: {sidebar: false},
-        workbench: {chatControls: true, initialNavigation: false, initialSessionId: sessionId, displayedFilesPolicy: 'gitignore'}};
-}

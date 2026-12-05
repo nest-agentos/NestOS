@@ -1,13 +1,16 @@
-import {createKanbanModule, createMailModule, createNoteModule, SuperadminPluginRegistry,
+import {createKanbanModule, createMailModule, createMailMaterialModule, createMaterialReportModule, createNoteModule, SuperadminPluginRegistry,
     type SuperadminReadTool} from '@nestos/superadmin';
 import type {SuperadminService} from './service';
 import {recoverKanbanQuery} from './kanban-scope';
 
-type ModuleSources = Pick<SuperadminService, 'noteActivity' | 'readMailArchive' | 'kanbanActivity'>;
+type ModuleSources = Pick<SuperadminService, 'noteActivity' | 'readMailArchive' | 'exportMailMaterials' | 'summarizeMail' | 'summarizeMaterials' | 'kanbanActivity'>;
 
 const modules = [
     createNoteModule<ModuleSources>((sources, query, signal) => sources.noteActivity(query, signal)),
     createMailModule<ModuleSources>((sources, query, signal) => sources.readMailArchive(query, signal)),
+    createMailMaterialModule<ModuleSources>((sources, query, signal, execution) => sources.exportMailMaterials(query, signal, execution),
+        (sources, query, signal, execution) => sources.summarizeMail(query, signal, execution)),
+    createMaterialReportModule<ModuleSources>((sources, query, signal, execution) => sources.summarizeMaterials(query, signal, execution)),
     createKanbanModule<ModuleSources>((sources, query, signal) => sources.kanbanActivity(query, signal), recoverKanbanQuery),
 ];
 

@@ -1,4 +1,5 @@
-import {resolveBrowserTarget} from './browser-routes';
+import {SUPERADMIN_PROJECT_ID, SUPERADMIN_PROJECT_PATH} from '../superadmin';
+import {folderBrowserPath, resolveBrowserTarget} from './browser-routes';
 import {roomPath, roomRoute} from './room-route';
 import {parseSessionRoute, sessionRoute} from './session-route';
 
@@ -10,6 +11,9 @@ const roomIdPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 export function workbenchHash(resource?: string | null, projectId?: string): string {
     const prefix = '#/workbench';
     if (!resource) return prefix;
+    if (resource === folderBrowserPath(SUPERADMIN_PROJECT_PATH)) return prefix + '/root';
+    const rootPage = /^@root\/(resources|schedules|archive)$/.exec(resource);
+    if (rootPage) return prefix + '/root/' + rootPage[1];
     const room = roomRoute(resource);
     if (room && projectIdPattern.test(room.projectId))
         return `${prefix}/${room.projectId}/rooms${room.roomId ? '/' + room.roomId : ''}`;
@@ -40,6 +44,10 @@ export function workbenchUrlResource(path: string): string | undefined {
     const parts = address.split('/');
     if (parts[0] === '~') return parts.length === 3 && parts[1] === 'sessions' ? localSession(parts[2], query) : undefined;
     const [projectId, kind, first, second, third] = parts;
+    if (projectId === SUPERADMIN_PROJECT_ID && query === undefined) {
+        if (parts.length === 1) return folderBrowserPath(SUPERADMIN_PROJECT_PATH);
+        if (parts.length === 2 && ['resources', 'schedules', 'archive'].includes(kind)) return '@root/' + kind;
+    }
     if (!projectIdPattern.test(projectId)) return;
     if (kind === 'sessions' && parts.length === 3) return localSession(first, query);
     if (kind === 'rooms' && query === undefined && (parts.length === 2 || parts.length === 3 && roomIdPattern.test(first)))

@@ -1,83 +1,3 @@
-.superadmin__sidebar {
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-    padding: 12px;
-    height: 100%;
-    overflow: hidden;
-    box-sizing: border-box;
-}
-
-.superadmin__header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-}
-
-.superadmin__header h2 {
-    margin: 0;
-    font-size: 1rem;
-    font-weight: 600;
-}
-
-.superadmin__host-meta {
-    margin: 0;
-    font-size: 0.78rem;
-    color: var(--text-muted, #667085);
-}
-
-.superadmin__tabs {
-    display: flex;
-    gap: 6px;
-}
-
-.superadmin__tab {
-    flex: 1;
-    padding: 6px 8px;
-    border-radius: 6px;
-    border: 1px solid var(--border-color, #d0d5dd);
-    background: transparent;
-    color: inherit;
-    cursor: pointer;
-    font-size: 0.85rem;
-}
-
-.superadmin__tab.is-active {
-    background: var(--accent-soft, rgba(59, 130, 246, 0.14));
-    border-color: var(--accent-color, #3b82f6);
-    font-weight: 600;
-}
-
-.superadmin__sidebar-header {
-    display: flex;
-    flex-direction: column;
-    flex-shrink: 0;
-    gap: 10px;
-}
-
-.superadmin__session-browser {
-    display: flex;
-    flex-direction: column;
-    flex: 1;
-    min-height: 0;
-}
-
-.superadmin__workspace {
-    display: flex;
-    flex-direction: column;
-    height: 100%;
-    overflow: hidden;
-}
-
-.superadmin__main {
-    flex: 1;
-    min-height: 0;
-    overflow: auto;
-    display: flex;
-    flex-direction: column;
-}
-
 .superadmin__pane {
     flex: 1;
     min-height: 0;
@@ -87,12 +7,6 @@
 
 .superadmin__pane[hidden] {
     display: none;
-}
-
-.superadmin__session-mount {
-    height: 100%;
-    display: flex;
-    flex-direction: column;
 }
 
 .superadmin__confirm-dock {
@@ -112,40 +26,8 @@
     padding-block: 4px;
 }
 
-.superadmin__confirm-toggle {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    width: 100%;
-    padding: 6px 4px;
-    border: 0;
-    background: transparent;
-    color: inherit;
-    font: inherit;
-    font-size: 0.85rem;
-    font-weight: 600;
-    cursor: pointer;
-}
-
-.superadmin__confirm-body {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-}
-
-.superadmin__confirm-body[hidden] {
+.superadmin__confirm-dock:empty{
     display: none;
-}
-
-.superadmin__confirm-dock:empty,
-.superadmin__workspace-error:empty {
-    display: none;
-}
-
-.superadmin__workspace-error {
-    margin: 0;
-    padding: 8px 16px;
-    color: var(--text-primary, inherit);
 }
 
 .superadmin__confirm-card {
@@ -386,9 +268,7 @@
     border: 1px solid var(--warning-border, #f59e0b);
 }
 
-.superadmin__empty,
-.superadmin__empty-panel,
-.superadmin__denied {
+.superadmin__empty{
     padding: 16px;
     color: var(--text-muted, #667085);
 }

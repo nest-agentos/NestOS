@@ -148,7 +148,7 @@ export function bindApplicationBackend(services: LocalApplicationServices, optio
                 const management = settings?.managementProject ? services.superadmin : undefined;
                 const scopeProject = await management?.workbenchProject?.();
                 if (settings?.managementProject && !scopeProject) throw new FSError('EACCES', 'Management project unavailable');
-                const repository = management ? protectManagementRepository(services.sessionRepository, management, true) : guardedRepository;
+                const repository = management ? protectManagementRepository(services.sessionRepository, management, true) : protectManagementRepository(services.sessionRepository, services.superadmin, 'all');
                 const view = await prepareWorkbenchView({ ...settings, repository, scopeProject, lifecycle: protectManagementLifecycle(lifecycle(), repository, services.superadmin),
                     files: services.sessionFiles, kernel: kernel.kernel, projects, listProjectRooms,
                     recordProjectFileChange: services.recordProjectFileChange },

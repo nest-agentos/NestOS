@@ -1,5 +1,6 @@
 export const SUPERADMIN_MODULE_ID = 'superadmin';
 export const SUPERADMIN_SESSION_PREFIX = 'superadmin:';
+export const SUPERADMIN_PROJECT_ID = 'root';
 export const SUPERADMIN_PROJECT_PATH = '/@superadmin';
 
 export type SuperadminResourceKind =

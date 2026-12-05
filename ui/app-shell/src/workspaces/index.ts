@@ -211,7 +211,3 @@ export const WS_KANBAN: WorkspaceConfig = {
 };
 
 /** Host-level superadmin entry for authorized resource discovery, proposals, and schedules. */
-export const WS_SUPERADMIN: WorkspaceConfig = {
-    elementId: 'superadmin-workspace', workspaceName: 'superadmin', slug: 'superadmin', type: 'superadmin',
-    title: 'Superadmin', supportedFileTypes: [], syncEnabled: false, readOnly: false, mentionAble: false, aiEnabled: true,
-};

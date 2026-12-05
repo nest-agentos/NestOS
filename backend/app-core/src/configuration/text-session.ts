@@ -1,13 +1,18 @@
 import {t, createModuleLogger} from '@nestos/common';
-import {SessionCommand, assistantResponseText, type Round, type SessionInstructionQueue} from '@nestos/llm-session/contracts';
+import {SessionCommand, assistantResponseText, type Round, type SessionInstructionQueue, type SubmissionRequest} from '@nestos/llm-session/contracts';
 import type {ApplicationBackend, LocalApplicationServices} from '@nestos/app-contracts/services';
 import {storeTextDocument, type TextDocument} from './text-document';
 
 type Request = Parameters<ApplicationBackend['generateText']>[0];
+interface TextSessionOptions {
+    isolated?: boolean;
+    attachments?: SubmissionRequest['attachments'];
+    waitForObservation?<T>(observe: (signal: AbortSignal) => Promise<T>, options?: {confirmLocalStop?: boolean}): Promise<T>;
+}
 const failure = (code: string) => Object.assign(new Error(code), {code});
 /** Uses the ordinary durable submission path and observes only this operation's round. */
 export async function generateInSession(services: LocalApplicationServices, request: Request, connectionId: string,
-    modelName: string, signal: AbortSignal, document?: TextDocument): Promise<string> {
+    modelName: string | undefined, signal: AbortSignal, document?: TextDocument, options: TextSessionOptions = {}): Promise<string> {
     if (!services.acquireConversation) throw failure('TEXT_SESSION_UNAVAILABLE');
     const lease = await services.acquireConversation(request.sessionId);
     try {
@@ -18,19 +23,21 @@ export async function generateInSession(services: LocalApplicationServices, requ
         await lease.commandBus.execute(SessionCommand.Submit, {
             expectedSessionId: request.sessionId, expectedBranch: 'main', target: {kind: 'agent', id: 'default'},
             source: {kind: 'composer', text: generationPrompt(request, document), values: {}, attachments: []},
-            ...(file ? {attachments: [file]} : {}),
+            ...(file || options.attachments ? {attachments: [...(file ? [file] : []), ...(options.attachments ?? [])]} : {}),
             submission: {id: request.operationId, source: {kind: 'text-generation', ownerId: request.sessionId, id: request.operationId}},
             overrides: {connectionId, modelName, executionMode: 'chat', webSearchEnabled: false,
-                ...(document ? {includeConversationHistory: false} : {}),
-                ...(request.thinkingEnabled !== undefined ? {thinkingEnabled: request.thinkingEnabled} : {})}, historyPolicy: 'none',
+                ...(document || options.isolated ? {includeConversationHistory: false} : {}),
+                ...(request.thinkingEnabled !== undefined ? {thinkingEnabled: request.thinkingEnabled} : {})},
+            historyPolicy: options.isolated ? 'exclude' : 'none',
         });
-        return await observe(services, request, signal, lease.commandBus);
+        const read = (activeSignal: AbortSignal) => observe(services, request, activeSignal, lease.commandBus);
+        return await (options.waitForObservation ? options.waitForObservation(read, {confirmLocalStop: true}) : read(signal));
     } finally {await lease.dispose();}
 }
 
 function generationPrompt(request: Request, document?: TextDocument): string {
     return [`${t('textGeneration.instructions')}\n${request.prompt}`,
-        `${t('textGeneration.source')}\n${request.source}`,
+        request.source && `${t('textGeneration.source')}\n${request.source}`,
         document && t('textGeneration.document', {name: document.name}),
         request.previousDraft && `${t('textGeneration.previousDraft')}\n${request.previousDraft}`].filter(Boolean).join('\n\n');
 }

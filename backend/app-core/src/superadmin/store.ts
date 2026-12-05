@@ -19,6 +19,7 @@ export interface SuperadminBatchRecord {
 
 export interface SuperadminSessionBinding extends SuperadminSessionSummary {
     isDraft: boolean;
+    analysisOnly?: true;
 }
 
 const SESSION_PREFIX = 'session:';

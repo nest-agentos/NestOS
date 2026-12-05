@@ -1,7 +1,7 @@
 import {randomUUID} from '@nestos/common';
 import {isSuperadminSessionFolder} from '../superadmin/session-context';
 import {sessionOpenMetrics} from './session-open-metrics';
-import { FSError, type FileSystemContextOwner } from '@nestos/vfs-core';
+import {createFileSystemView, FSError, type FileSystemContextOwner} from '@nestos/vfs-core';
 import { SessionCommand, type SessionSnapshot } from '@nestos/llm-session/contracts';
 import type { LocalApplicationServices, SessionEditorInitialData, SessionOpenView } from '@nestos/app-contracts/services';
 
@@ -12,22 +12,27 @@ export async function openSessionView(services: LocalApplicationServices, sessio
     const managed = isSuperadminSessionFolder(manifest.folder), management = managed ? services.superadmin : undefined;
     if (scope === 'superadmin' && !managed) throw new FSError('ENOENT', 'Management session is unavailable');
     if (managed && !management) throw new FSError('EACCES', 'Superadmin session is unavailable');
-    await management?.openSession(sessionId);
+    const [, capabilities] = await Promise.all([management?.openSession(sessionId), management?.capabilities()]);
     await measure('execution.prepare', async () => services.prepareSession?.(sessionId));
     const conversation = await measure('conversation.acquire', async () => services.acquireConversation?.(sessionId));
     const authorize = management ? () => management.openSession(sessionId) : undefined;
-    try { return await prepareSessionView(services, manifest, measure, conversation, authorize); }
+    try { return await prepareSessionView(services, manifest, measure, conversation, authorize, capabilities?.canOperate === false); }
     catch (error) { await conversation?.dispose(); throw error; }
 }
 
-async function prepareSessionView(services: LocalApplicationServices, manifest: SessionOpenView['manifest'], measure: ReturnType<typeof sessionOpenMetrics>, conversation?: { dispose(): Promise<void> }, authorize?: () => Promise<unknown>): Promise<SessionOpenView> {
+async function prepareSessionView(services: LocalApplicationServices, manifest: SessionOpenView['manifest'], measure: ReturnType<typeof sessionOpenMetrics>, conversation?: { dispose(): Promise<void> }, authorize?: () => Promise<unknown>, readOnly = false): Promise<SessionOpenView> {
     const sessionId = manifest.id;
     const [project, fixed] = await Promise.all([
-        measure('project.resolve', async () => authorize ? undefined : services.projects?.forFolder(manifest.folder)), measure('workspace.fixed', async () => services.directoryMounts?.fixedWorkspace(sessionId)),
+        measure('project.resolve', async () => services.projects?.forFolder(manifest.folder)), measure('workspace.fixed', async () => services.directoryMounts?.fixedWorkspace(sessionId)),
     ]);
     const owner = await measure('files.acquire', () => services.sessionFiles.acquireFiles(sessionId));
-    const owned = { context: owner.context, release: async () => { try { await owner.release(); } finally { await conversation?.dispose(); } } };
-    return { manifest, project, workspaceReadOnly: fixed !== undefined, context: owner.context, ...activationLease(services, sessionId, owned, authorize) };
+    const scoped = readOnly ? createFileSystemView({viewId: 'management-session-readonly:' + sessionId,
+        mounts: [{mountId: 'session', at: '/', root: '/', fs: owner.context.fs, access: 'ro'}]}) : undefined;
+    const context = scoped ? {...owner.context, fs: scoped} : owner.context;
+    const owned = {context, release: async () => {
+        try {try {await scoped?.dispose();} finally {await owner.release();}} finally {await conversation?.dispose();}
+    }};
+    return {manifest, project, workspaceReadOnly: readOnly || fixed !== undefined, context, ...activationLease(services, sessionId, owned, authorize)};
 }
 
 function activationLease(services: LocalApplicationServices, sessionId: string, owner: FileSystemContextOwner, authorize?: () => Promise<unknown>): Pick<SessionOpenView, 'activate' | 'dispose'> {

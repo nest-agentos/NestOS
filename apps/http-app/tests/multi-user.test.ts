@@ -12,6 +12,8 @@ import {NodeSqliteSidecarDb} from '@nestos/node-host/storage';
 import {openUserApplication} from '../../node-host/src/http/user-application';
 import {createNestosAppBusClient, HttpViewClient} from '@nestos/app-transport/http';
 import {readPageStartup} from '@nestos/app-transport/http/startup';
+import {folderBrowserPath, projectConversationsPath} from '@nestos/app-contracts';
+import {SUPERADMIN_PROJECT_ID, SUPERADMIN_PROJECT_PATH} from '@nestos/app-contracts/superadmin';
 import {getLogger, randomUUID} from '@nestos/common';
 import type {UserModulePolicy} from '@nestos/app-contracts/user-permissions';
 import {managedCellsFixture} from './managed-cells-fixture';
@@ -934,6 +936,27 @@ it('isolates superadmin approvals and audit projections with two certificates an
         const policy = await readModulePolicy(modules, 'alice');
         await saveModulePolicy(modules, policy, {actions: initial.actions});
     }
+}, 20000);
+
+it('shows root and its Sessions in the ordinary workbench only with management access', async () => {
+    const [allowed, denied] = await Promise.all([view(admin.fetcher, 'root-project-allowed'), view(alice.fetcher, 'root-project-denied')]);
+    const port = allowed.backend.superadmin!;
+    const root = await allowed.services.projects.get(SUPERADMIN_PROJECT_ID);
+    expect(root).toMatchObject({path: SUPERADMIN_PROJECT_PATH, protected: true, project: {id: 'root'}});
+    expect((await denied.services.projects.list()).some(project => project.project.id === SUPERADMIN_PROJECT_ID)).toBe(false);
+    const session = await port.createSessionDraft({title: 'Root workbench fixture'});
+    try {
+        const path = folderBrowserPath(root.path);
+        const workbench = await allowed.backend.workbenchView();
+        const directory = await workbench.browser.readDirectory(projectConversationsPath(root.path), {projectId: root.project.id});
+        expect(directory.project?.project.id).toBe('root');
+        expect(directory.nodes.some(node => node.name === session.sessionId || node.metadata.title === session.title)).toBe(true);
+        expect((await allowed.services.projects.navigation({path})).project?.project.id).toBe('root');
+        const editor = await allowed.backend.openSessionView(session.sessionId);
+        expect(editor.project?.project.id).toBe('root');
+        await editor.dispose();
+        await expect(denied.backend.openSessionView(session.sessionId)).rejects.toThrow();
+    } finally {await port.deleteSession(session.sessionId);}
 }, 20000);
 
 it('loads a scoped superadmin startup snapshot and catches changes made before observing it', async () => {

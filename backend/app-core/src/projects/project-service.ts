@@ -2,7 +2,7 @@ import {chooseSystemPath} from './system-path-opening';
 import {CellsProjectDraftStore} from './drafts/cells-store';
 import {navigationFolders} from './navigation-folders';
 import {LEGACY_LOCAL_PROJECT_NAMES} from '@nestos/app-contracts';
-import {SUPERADMIN_PROJECT_PATH} from '@nestos/app-contracts/superadmin';
+import {SUPERADMIN_PROJECT_ID, SUPERADMIN_PROJECT_PATH} from '@nestos/app-contracts/superadmin';
 import {ProjectEnvironmentStore} from './project-environment';
 import {PersonalProject} from './personal-project';
 import { projectFileSource, projectWorkspaceAccess, projectNavigation } from '@nestos/app-contracts';
@@ -84,6 +84,7 @@ export class ProjectService {
     private readonly defaultProjects: ProjectDefaults;
     private localCreation: Promise<unknown> = Promise.resolve();
     canViewManagementProject?: () => boolean;
+    canOperateManagementProject?: () => boolean;
     private readonly remoteCreationCandidates = new Map<string, ProjectFolder>();
     readonly sessions: ProjectSessions;
     readonly drafts: ProjectDraftService;
@@ -191,7 +192,7 @@ export class ProjectService {
     async list(folders?: readonly SessionFolder[]): Promise<ProjectFolder[]> {
         const navigation = folders ?? await this.repository.listFolders();
         return (await this.projectRepository.list()).map(project => this.projectFolder(project, navigation))
-            .filter(project => project.path !== SUPERADMIN_PROJECT_PATH || this.canViewManagementProject?.());
+            .filter(project => project.project.id !== SUPERADMIN_PROJECT_ID || this.canViewManagementProject?.());
     }
     async storedProjectSummaries(): Promise<Array<{id: string; name: string; remote: boolean}>> {
         return (await this.projectRepository.list()).map(({id,name,kind}) => ({id,name,remote:kind === 'remote'}));
@@ -203,13 +204,13 @@ export class ProjectService {
         const server = this.remoteMounts?.connections().find(item => item.id === connection);
         const name = path === SUPERADMIN_PROJECT_PATH ? t('superadmin.title') : project.name;
         return { protected: project.id === this.personalProject.id || path === SUPERADMIN_PROJECT_PATH, path, name,displayName:server ? `${server.name}:${name}` : name, parentPath: cached?.parentPath ?? null, updatedAt: project.createdAt,
-            project: { id: project.id, directory: project.directory, source: { kind: project.kind } } };
+            project: { id: path === SUPERADMIN_PROJECT_PATH ? SUPERADMIN_PROJECT_ID : project.id, directory: project.directory, source: { kind: project.kind } } };
     }
     navigationFromIndex = false;
     listNavigation(folders: readonly SessionFolder[]): ProjectFolder[] {
         return projectNavigation(folders, this.remoteMounts).flatMap(project => {
             if (project.path !== SUPERADMIN_PROJECT_PATH) return [{...project, protected: project.project.id === this.personalProject.id}];
-            return this.canViewManagementProject?.() ? [{...project, name: t('superadmin.title'), displayName: t('superadmin.title'), protected: true}] : [];
+            return this.canViewManagementProject?.() ? [{...project, name: t('superadmin.title'), displayName: t('superadmin.title'), protected: true, project: {...project.project, id: SUPERADMIN_PROJECT_ID}}] : [];
         });
     }
     async navigationFolders(folders?: readonly SessionFolder[]): Promise<SessionFolder[]> {
@@ -234,11 +235,12 @@ export class ProjectService {
         let folders = await this.repository.listFolders();
         for (const stored of storedProjects) {
             const project = this.projectFolder(stored, folders);
-            const cached = folders.find(folder => folder.project?.id === project.project.id);
+            const cached = folders.find(folder => folder.project?.id === stored.id);
             if (!cached) {
                 const slot = folders.find(folder => folder.path === project.path);
-                if (slot && !slot.project) await this.repository.promoteProjectFolder!(project.path, project.project);
-                else await this.repository.createFolder(project.path, project.project);
+                const identity = {...project.project, id: stored.id};
+                if (slot && !slot.project) await this.repository.promoteProjectFolder!(project.path, identity);
+                else await this.repository.createFolder(project.path, identity);
             }
             else if (cached.path !== project.path) await this.repository.renameFolder(cached.path, project.path);
             if (!cached || cached.path !== project.path) folders = await this.repository.listFolders();
@@ -306,6 +308,7 @@ export class ProjectService {
         return new ProjectEnvironmentStore(this.root).read(id);
     }
     async setLocalExecution(id: string, revision: number, variables: Record<string,string>): Promise<void> {
+        if (id === SUPERADMIN_PROJECT_ID && !this.canOperateManagementProject?.()) throw new FSError('EACCES', 'Missing superadmin.operate permission');
         await this.localExecutionSettings(id);
         await new ProjectEnvironmentStore(this.root).save(id,revision,structuredClone(variables));
     }
@@ -321,7 +324,9 @@ export class ProjectService {
     }
     ensureManagementProject(): Promise<ProjectFolder> {
         const work = this.localCreation.catch(() => {}).then(async () => {
-            const current = (await this.list()).find(project => project.path === SUPERADMIN_PROJECT_PATH);
+            const folders = await this.repository.listFolders();
+            const stored = (await this.projectRepository.list()).find(project => project.navigationName === SUPERADMIN_PROJECT_PATH.slice(1));
+            const current = stored && this.projectFolder(stored, folders);
             return current ?? this.createLocal('nestos-superadmin', null, undefined, undefined, true);
         });
         this.localCreation = work;
@@ -384,7 +389,7 @@ export class ProjectService {
         await this.projectRepository.createLocal(directory, {version: 1, id, name, navigationName: path.slice(1), createdAt: Date.now()});
         const project = {id, directory, source: {kind: 'local' as const}};
         await this.repository.promoteProjectFolder(path, project);
-        return {...current, project, name: t('superadmin.title'), displayName: t('superadmin.title'), protected: true};
+        return {...current, project: {...project, id: SUPERADMIN_PROJECT_ID}, name: t('superadmin.title'), displayName: t('superadmin.title'), protected: true};
     }
 
     createRemote(name: string, parent: string | null, connectionId: string, path: string,
@@ -555,7 +560,7 @@ export class ProjectService {
         return parent;
     }
     async sessionFolder(project: ProjectFolder): Promise<string> {
-        await this.drafts.ensure(project.project.id);
+        if (project.project.id !== SUPERADMIN_PROJECT_ID) await this.drafts.ensure(project.project.id);
         const path = project.path + '/@sessions';
         await this.repository.createFolder(path);
         return path;
@@ -570,7 +575,12 @@ export class ProjectService {
         await this.assertIndependent(project, this.remoteMounts?.list(project.project.id) ?? [], catalog);
         if (this.fileSource(project).kind === 'remote' && !this.remoteMounts?.list(project.project.id).some(mount => mount.at === '/'))
             throw new FSError('EACCES', t('project.error.remoteSourceMissing'));
-        const open = () => this.directories.openDirectory(project.project.directory);
+        const open = async () => {
+            const owner = await this.directories.openDirectory(project.project.directory);
+            if (project.project.id !== SUPERADMIN_PROJECT_ID || this.canOperateManagementProject?.()) return owner;
+            const fs = createFileSystemView({viewId: 'root-project-readonly', mounts: [{mountId: 'root', at: '/', root: '/', fs: owner.fs, access: 'ro'}]});
+            return {fs, async dispose() {try {await fs.dispose();} finally {await owner.dispose();}}};
+        };
         return this.remoteMounts ? this.remoteMounts.compose(project.project.id, open) : open();
     }
     fileSource(project: ProjectFolder): ProjectFileSource {

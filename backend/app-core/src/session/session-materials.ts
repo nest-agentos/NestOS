@@ -1,0 +1,126 @@
+import {sha256HexSync} from '@nestos/common';
+import type {Kernel, JsonValue} from '@nestos/durable-kernel';
+import type {ChatAttachment, ISessionRepository} from '@nestos/llm-session/contracts';
+import {FSError} from '@nestos/vfs-core';
+
+type File = Omit<ChatAttachment, 'fileRef'> & {content: {sha256: string; bytes: number}};
+type Scope = {kernel: Kernel; repository: ISessionRepository; sessionId: string};
+type Document = {name: string; text: string; type: string};
+interface MaterialManifest {
+    version: 1;
+    materialId: string;
+    sourceTool: string;
+    requestDigest: string;
+    files: File[];
+    coverage: Record<string, JsonValue>;
+}
+interface MaterialReceipt {manifest: File; sourceTool: string; requestDigest: string}
+const MAX_FILES = 8;
+const MAX_INPUT_BYTES = 24_576;
+const MAX_FILE_BYTES = 8192;
+const encoder = new TextEncoder();
+const key = (id: string) => 'session.materials.' + id;
+
+export function materialOperation(kind: string, taskId: string, effectId: string): string {
+    return kind + '-' + sha256HexSync(JSON.stringify([taskId, effectId])).slice(0, 32);
+}
+
+export function materialFiles(records: readonly unknown[], name: string): Document[] {
+    const files: Document[] = [];
+    let lines = '', bytes = 0;
+    for (const record of records) {
+        const line = JSON.stringify(record) + '\n', length = encoder.encode(line).length;
+        if (length > MAX_FILE_BYTES) throw new FSError('EINVAL', 'A material record exceeds the per-file budget');
+        if (bytes + length > MAX_FILE_BYTES) {
+            files.push({name: name + '-' + (files.length + 1) + '.txt', text: lines, type: 'text/plain'});
+            lines = '';
+            bytes = 0;
+        }
+        lines += line;
+        bytes += length;
+    }
+    if (lines) files.push({name: name + '-' + (files.length + 1) + '.txt', text: lines, type: 'text/plain'});
+    return files;
+}
+
+export function materialStorage(scope: Scope) {
+    const {kernel, repository, sessionId} = scope;
+    const inspect = () => kernel.inspectSession(sessionId);
+    const find = async (id: string) => (await (await inspect()).getShared(key(id)))?.value as unknown as MaterialReceipt | undefined;
+    return {
+        async load(id: string, authorize: (sourceTool: string) => Promise<void>) {
+            const receipt = await find(id);
+            if (!receipt) throw new FSError('ENOENT', 'Material reference is unavailable in the requesting Session');
+            return readManifest(repository, sessionId, id, receipt, authorize);
+        },
+        async publish(id: string, sourceTool: string, requestDigest: string, signal: AbortSignal,
+            authorize: (sourceTool: string) => Promise<void>, produce: () => Promise<{documents: Document[]; coverage: Record<string, JsonValue>}>) {
+            const existing = await find(id);
+            if (existing) return resumeMaterial(repository, sessionId, id, existing, requestDigest, authorize);
+            await authorize(sourceTool);
+            const {documents, coverage} = await produce();
+            const receipt = await writeMaterial(scope, {id, sourceTool, requestDigest, documents, coverage}, signal);
+            signal.throwIfAborted();
+            await authorize(sourceTool);
+            const session = await kernel.openSession(sessionId);
+            try {await session.setShared(key(id), json(receipt), {expectedVersion: null});}
+            catch (error) {
+                const saved = await find(id);
+                if (!saved) throw error;
+                return resumeMaterial(repository, sessionId, id, saved, requestDigest, authorize);
+            }
+            return readManifest(repository, sessionId, id, receipt, authorize);
+        },
+    };
+}
+
+async function writeMaterial({repository, sessionId}: Scope, input: {id: string; sourceTool: string; requestDigest: string;
+    documents: Document[]; coverage: Record<string, JsonValue>}, signal: AbortSignal) {
+    const {id, sourceTool, requestDigest, documents, coverage} = input;
+    if (documents.length > MAX_FILES || documents.reduce((sum, file) => sum + encoder.encode(file.text).length, 0) > MAX_INPUT_BYTES) {
+        throw new FSError('EINVAL', 'Material exceeds the Session input budget');
+    }
+    const files = await Promise.all(documents.map(file => storeSessionFile(repository, sessionId, id, file, signal)));
+    const manifest = {version: 1, materialId: id, sourceTool, requestDigest, files, coverage} satisfies MaterialManifest;
+    const file = await storeSessionFile(repository, sessionId, id, {name: 'manifest.json', text: JSON.stringify(manifest), type: 'application/json'}, signal);
+    return {manifest: file, sourceTool, requestDigest} satisfies MaterialReceipt;
+}
+
+async function readManifest(repository: ISessionRepository, sessionId: string, id: string, receipt: MaterialReceipt,
+    authorize: (sourceTool: string) => Promise<void>) {
+    await authorize(receipt.sourceTool);
+    const bytes = await readMaterialFile(repository, sessionId, receipt.manifest);
+    const manifest = JSON.parse(new TextDecoder('utf-8', {fatal: true}).decode(bytes)) as MaterialManifest;
+    if (manifest.version !== 1 || manifest.materialId !== id || manifest.sourceTool !== receipt.sourceTool
+        || manifest.requestDigest !== receipt.requestDigest || manifest.files.length > MAX_FILES
+        || manifest.files.reduce((sum, file) => sum + file.content.bytes, 0) > MAX_INPUT_BYTES) {
+        throw new FSError('EIO', 'Material manifest integrity check failed');
+    }
+    return {manifest, url: assetUrl(receipt.manifest)};
+}
+
+async function resumeMaterial(repository: ISessionRepository, sessionId: string, id: string, receipt: MaterialReceipt,
+    requestDigest: string, authorize: (sourceTool: string) => Promise<void>) {
+    if (receipt.requestDigest !== requestDigest) throw new FSError('ECONFLICT', 'Material operation identity was reused');
+    return readManifest(repository, sessionId, id, receipt, authorize);
+}
+
+export async function readMaterialFile(repository: ISessionRepository, sessionId: string, file: File): Promise<ArrayBuffer> {
+    const blob = await repository.readSessionAsset(sessionId, file.name);
+    if (!blob || blob.size !== file.content.bytes) throw new FSError('ENOENT', 'A material file is missing or has changed');
+    const bytes = await blob.arrayBuffer();
+    if (sha256HexSync(bytes) !== file.content.sha256) throw new FSError('EIO', 'Material file digest does not match');
+    return bytes;
+}
+
+export async function storeSessionFile(repository: ISessionRepository, sessionId: string, prefix: string,
+    document: Document, signal: AbortSignal): Promise<File> {
+    const bytes = encoder.encode(document.text), sha256 = sha256HexSync(bytes);
+    const name = `${prefix}-${sha256.slice(0, 16)}-${document.name}`;
+    signal.throwIfAborted();
+    await repository.writeAttachment(sessionId, name, bytes.buffer);
+    return {name, type: document.type, size: bytes.byteLength, content: {bytes: bytes.byteLength, sha256}};
+}
+
+export function assetUrl(file: Pick<File, 'name'>): string {return '@asset/' + file.name;}
+export function json(value: unknown): JsonValue {return JSON.parse(JSON.stringify(value)) as JsonValue;}

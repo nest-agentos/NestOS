@@ -6,11 +6,9 @@ import { ProjectQuickSwitcher } from '../src/projects/project-switcher';
 import { ProjectScopeFilter } from '../src/projects/project-scope-filter';
 import { projectDreamResource } from '../src/projects/navigation-policy';
 import { groupSiblingSessions } from '../src/projects/session-grouping';
-import { SuperadminWorkspace } from '../src/superadmin/SuperadminWorkspace';
 import { folderBrowserPath, remoteSessionPath, roomPath } from '@nestos/app-contracts';
 import { createVFS, MemoryBackend } from '@nestos/vfs-core';
 import type { ApplicationBackend, ProjectFolder } from '@nestos/app-contracts/services';
-import type { PendingConfirmationRecord, SuperadminOverview, SuperadminPort } from '@nestos/app-contracts/superadmin';
 import { navigationTimeDetails, type VFSNodeUI } from '@nestos/vfs-ui';
 
 afterEach(() => {
@@ -241,71 +239,5 @@ describe('ProjectQuickSwitcher and ProjectScopeFilter', () => {
         expect(sentinelDetails).toEqual([]);
         const validDetails = navigationTimeDetails({ createdAt: '2026-12-02T11:17:00.000Z', modifiedAt: '2026-12-03T06:00:00.000Z' });
         expect(validDetails).toHaveLength(2);
-    });
-});
-
-describe('SuperadminWorkspace UX improvements', () => {
-    it('retains the active session editor when switching to resources and back, and toggles confirmation dock', async () => {
-        const sidebar = document.createElement('div');
-        const editor = document.createElement('div');
-        document.body.append(sidebar, editor);
-        const destroy = vi.fn(async () => {});
-        const createChatEditor = vi.fn(async (mount: HTMLElement) => {
-            mount.innerHTML = '<div data-kept-editor="true">Editor</div>';
-            return { destroy };
-        });
-        const confirmation: PendingConfirmationRecord = {
-            requestId: 'req-ux', operationId: 'op-ux', action: 'schedule.pause', initiatorId: 'admin',
-            sessionId: 'sa-1', summary: 'Pause job', impact: 'Pauses job', digest: 'd', authorizationRevision: 1,
-            isBatch: false, items: [{ operationId: 'op-ux', target: { kind: 'schedule', scope: 'user:admin', id: 's1' }, expectedRevisions: {}, status: 'pending' }],
-            params: { reason: 'maintenance' }, status: 'pending', createdAt: 100, expiresAt: Date.now() + 60_000,
-        };
-        const overviewData: SuperadminOverview = {
-            capabilities: { canView: true, canOperate: true, isAdmin: true, authorizationRevision: 1 },
-            health: { ready: true, mode: 'multi-user', version: 'test', uptimeMs: 10 },
-            sessions: [{ sessionId: 'sa-1', ownerId: 'admin', title: 'SA 1', createdAt: 1, updatedAt: 2, lastResponseAt: 2, isDraft: false }],
-            resources: { items: [], totalCount: 0, countExact: true, scanned: 0, complete: true, authorizationRevision: 1 },
-            schedules: [], recentRuns: [], pendingConfirmations: [confirmation],
-        };
-        const superadmin = {
-            overview: vi.fn(async () => overviewData),
-            onChange: vi.fn(() => () => {}),
-            listConfirmations: vi.fn(async () => [confirmation]),
-            listResources: vi.fn(async () => overviewData.resources),
-        } as unknown as SuperadminPort;
-        const { manager } = await createVFS({ rootBackend: new MemoryBackend() });
-        const fs = await manager.openFileSystem('/');
-        const manifest = {id: 'sa-1', title: 'SA 1', currentBranch: 'main'};
-        const backend = {
-            openManagementSession: vi.fn(async () => ({
-                view: {manifest, context: {fs}, dispose: async () => {}},
-                initial: {sessionId: manifest.id, manifest},
-                confirmations: [confirmation],
-            })),
-        } as unknown as ApplicationBackend;
-
-        const ws = new SuperadminWorkspace({ sidebar, editor, superadmin, backend, createChatEditor: createChatEditor as never });
-        try {
-            await ws.start('sa-1');
-            expect(createChatEditor).toHaveBeenCalledTimes(1);
-            expect(destroy).not.toHaveBeenCalled();
-
-            // Toggle confirmation dock collapse/expand
-            const toggle = editor.querySelector<HTMLButtonElement>('[data-sa-confirm-toggle]')!;
-            expect(toggle.getAttribute('aria-expanded')).toBe('true');
-            toggle.click();
-            expect(editor.querySelector<HTMLButtonElement>('[data-sa-confirm-toggle]')!.getAttribute('aria-expanded')).toBe('false');
-
-            // Switch to resources tab and back to sessions: editor must NOT be destroyed
-            await ws.openResource('resources');
-            expect(destroy).not.toHaveBeenCalled();
-            expect(editor.querySelector('[data-sa-pane="resources"] [data-res-chip="project"]')).not.toBeNull();
-            await ws.openResource('sa-1');
-            expect(createChatEditor).toHaveBeenCalledTimes(1);
-            expect(editor.querySelector('[data-kept-editor="true"]')).not.toBeNull();
-        } finally {
-            await ws.destroy();
-            await manager.dispose();
-        }
     });
 });

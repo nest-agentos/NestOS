@@ -6,7 +6,7 @@ import type {ProjectFolder} from '@nestos/app-contracts/services';
 import type {SuperadminPort} from '@nestos/app-contracts/superadmin';
 import {ConversationNavigation, conversationHandoffResource, conversationNavigationCommand} from '../src/navigation/conversation-navigation';
 import {ResourcesView} from '../src/superadmin/ResourcesView';
-import {superadminOverviewRequest} from '../src/superadmin/route';
+import {parseWorkspaceHash} from '../src/navigation/workspace-hash';
 import {composerNavigation, navigationCommandEntries} from '../../llm-ui-adapter/src/shell/composer-navigation';
 import {composeCommandCatalogs, createChatView, createOperationLedger, type ConversationSnapshot, type InputPluginContext} from '@nestos/llm-ui';
 
@@ -47,7 +47,7 @@ it('checks management access and restores the previous management conversation',
     expect(capabilities).toHaveBeenCalledOnce();
     expect(openSession).toHaveBeenCalledExactlyOnceWith('management');
     expect(consume).toHaveBeenCalledOnce();
-    expect(navigate).toHaveBeenCalledExactlyOnceWith({target: 'superadmin', resourceId: 'management'});
+    expect(navigate).toHaveBeenCalledExactlyOnceWith({target: 'chat', resourceId: 'management'});
 });
 
 it('opens the management list when the previous session was removed', async () => {
@@ -55,8 +55,10 @@ it('opens the management list when the previous session was removed', async () =
     navigation.rememberAdminSession('removed');
     openSession.mockRejectedValueOnce(Object.assign(Error('Missing'), {code: 'EACCES', remoteCode: 'SUPERADMIN_SESSION_REQUIRED'}));
     await navigation.composer.resolve('/admin')!(commandSignal(), vi.fn());
-    expect(navigate).toHaveBeenCalledWith({target: 'superadmin', resourceId: 'sessions'});
-    expect(superadminOverviewRequest('sessions')).toEqual({tab: 'sessions'});
+    const root = parseWorkspaceHash('#/workbench/root', '');
+    expect(root).toEqual(parseWorkspaceHash('#/superadmin/sessions', ''));
+    expect(navigate).toHaveBeenCalledWith({target: 'chat', resourceId: root.resource});
+    expect(parseWorkspaceHash('#/superadmin/abc%3Fbranch%3Dmain', '')).toEqual(parseWorkspaceHash('#/workbench/root/sessions/abc?branch=main', ''));
 });
 
 it('does not navigate or consume input when management access is denied', async () => {
