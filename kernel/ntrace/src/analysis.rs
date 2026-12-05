@@ -6,7 +6,11 @@ use std::fs;
 use std::io::{BufWriter, Write};
 use std::path::Path;
 
-use crate::{clock::Mapping, control::write_new, wire::Mode};
+use crate::{
+    clock::Mapping,
+    control::write_new,
+    wire::{Device, Mode},
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -14,6 +18,7 @@ enum Layer {
     Guest,
     Kvm,
     Vmm,
+    Backend,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -33,6 +38,7 @@ struct Event {
     tid: u32,
     ring: Option<RingKey>,
     kvm: Option<KvmEvent>,
+    fuse: Option<FuseEvent>,
 }
 
 #[derive(Debug, Serialize)]
@@ -44,6 +50,9 @@ enum KvmEvent {
     Exit {
         vcpu: u32,
         reason: String,
+    },
+    FastMmio {
+        gpa: u64,
     },
     Mmio {
         access: String,
@@ -70,6 +79,14 @@ fn kvm_event(name: &str, fields: &str) -> Option<KvmEvent> {
                 .join(" ");
             Some(KvmEvent::Exit { vcpu, reason })
         }
+        ("kvm_fast_mmio", "fast") => {
+            if fields.next()? != "mmio" || fields.next()? != "at" || fields.next()? != "gpa" {
+                return None;
+            }
+            Some(KvmEvent::FastMmio {
+                gpa: number(fields.next()?)?,
+            })
+        }
         ("kvm_mmio", "mmio") => {
             let access = fields.next()?.to_owned();
             if fields.next()? != "len" {
@@ -87,6 +104,26 @@ fn kvm_event(name: &str, fields: &str) -> Option<KvmEvent> {
         }
         _ => None,
     }
+}
+
+#[derive(Debug, Serialize)]
+struct FuseEvent {
+    connection: u64,
+    unique: u64,
+    opcode: u64,
+    result: i32,
+}
+
+fn fuse_event(name: &str, fields: &str) -> Option<FuseEvent> {
+    if !matches!(name, "virtiofs_submit" | "virtiofs_complete") {
+        return None;
+    }
+    Some(FuseEvent {
+        connection: number(token(fields, "connection=")?)?,
+        unique: number(token(fields, "unique=")?)?,
+        opcode: number(token(fields, "opcode=")?)?,
+        result: token(fields, "result=")?.parse().ok()?,
+    })
 }
 
 const RING_EVENTS: [&str; 6] = [
@@ -153,6 +190,8 @@ fn parse_line(line: &str, guest: bool, mapping: Option<&Mapping>) -> Option<Even
         Layer::Guest
     } else if name.starts_with("kvm_") {
         Layer::Kvm
+    } else if name.starts_with("virtiofsd_") {
+        Layer::Backend
     } else {
         Layer::Vmm
     };
@@ -168,6 +207,10 @@ fn parse_line(line: &str, guest: bool, mapping: Option<&Mapping>) -> Option<Even
     } else {
         Some(timestamp_ns)
     };
+    let fuse = fuse_event(name, fields);
+    if matches!(name, "virtiofs_submit" | "virtiofs_complete") && fuse.is_none() {
+        return None;
+    }
     Some(Event {
         layer,
         name: name.to_owned(),
@@ -177,6 +220,7 @@ fn parse_line(line: &str, guest: bool, mapping: Option<&Mapping>) -> Option<Even
         tid,
         ring,
         kvm: kvm_event(name, fields),
+        fuse,
     })
 }
 
@@ -203,8 +247,14 @@ fn admitted(name: &str, layer: Layer) -> bool {
                 | "guest_submit"
                 | "guest_complete"
                 | "guest_reset"
+                | "virtiofs_submit"
+                | "virtiofs_complete"
         ),
-        Layer::Kvm => matches!(name, "kvm_entry" | "kvm_exit" | "kvm_mmio"),
+        Layer::Kvm => matches!(
+            name,
+            "kvm_entry" | "kvm_exit" | "kvm_mmio" | "kvm_fast_mmio"
+        ),
+        Layer::Backend => matches!(name, "virtiofsd_read" | "virtiofsd_write"),
         Layer::Vmm => matches!(name, "vmm_queue" | "vmm_pop" | "vmm_used" | "vmm_reset"),
     }
 }
@@ -275,6 +325,8 @@ pub struct Summary {
     guest_events: usize,
     kvm_events: usize,
     vmm_events: usize,
+    backend_events: usize,
+    guest_fuse_requests: usize,
     host_loss: Option<Loss>,
     guest_loss: Option<Loss>,
     exact_submit_to_pop: usize,
@@ -288,6 +340,7 @@ pub struct Summary {
 pub fn analyze(
     directory: &Path,
     mode: Mode,
+    device: Device,
     mapping: Option<&Mapping>,
     failures: &[String],
     threads: &[(u32, u64)],
@@ -296,7 +349,12 @@ pub fn analyze(
     let mut reasons = failures.to_vec();
     let (host_loss, guest_loss) = load(directory, mapping, &mut events, &mut reasons)?;
     validate_streams(&mut events, &mut reasons, threads, mapping.is_some());
-    let [guest_events, kvm_events, vmm_events] = layer_counts(&events, &mut reasons);
+    let [guest_events, kvm_events, vmm_events, backend_events] =
+        layer_counts(&events, device, &mut reasons);
+    let fuse_requests = fuse_requests(&events);
+    if device == Device::VirtioFs && fuse_requests.is_empty() {
+        reasons.push("no paired Guest virtio-fs requests in the recording window".into());
+    }
     let ring_events = events
         .iter()
         .filter(|event| matches!(event.name.as_str(), "guest_submit" | "guest_complete"))
@@ -312,6 +370,8 @@ pub fn analyze(
         guest_events,
         kvm_events,
         vmm_events,
+        backend_events,
+        guest_fuse_requests: fuse_requests.len(),
         host_loss,
         guest_loss,
         exact_submit_to_pop: submit.len(),
@@ -322,20 +382,71 @@ pub fn analyze(
         kvm_request_confidence: "unknown",
     };
     save(directory, &events, &summary, submit, complete, requests)?;
+    if device == Device::VirtioFs {
+        write_new(
+            &directory.join("fuse-requests.json"),
+            &serde_json::to_vec_pretty(&fuse_requests)?,
+        )?;
+    }
     Ok(summary)
 }
 
-fn layer_counts(events: &[Event], reasons: &mut Vec<String>) -> [usize; 3] {
-    let mut counts = [0; 3];
+fn layer_counts(events: &[Event], device: Device, reasons: &mut Vec<String>) -> [usize; 4] {
+    let mut counts = [0; 4];
     for event in events {
         counts[event.layer as usize] += 1;
     }
-    for (label, count) in ["Guest", "Host KVM", "VMM"].into_iter().zip(counts) {
-        if count == 0 {
+    let device_layer = match device {
+        Device::VirtioBlk => (Layer::Vmm, "VMM"),
+        Device::VirtioFs => (Layer::Backend, "virtiofsd"),
+    };
+    for (layer, label) in [
+        (Layer::Guest, "Guest"),
+        (Layer::Kvm, "Host KVM"),
+        device_layer,
+    ] {
+        if counts[layer as usize] == 0 {
             reasons.push(format!("no {label} events in the recording window"));
         }
     }
     counts
+}
+
+#[derive(Serialize)]
+struct FuseRequest {
+    from: usize,
+    to: usize,
+    latency_ns: u64,
+}
+
+fn fuse_requests(events: &[Event]) -> Vec<FuseRequest> {
+    let mut active = BTreeMap::new();
+    let mut result = Vec::new();
+    for (id, event) in events.iter().enumerate() {
+        let Some(fuse) = &event.fuse else {
+            continue;
+        };
+        let key = (fuse.connection, fuse.unique);
+        if event.name == "virtiofs_submit" {
+            active
+                .entry(key)
+                .and_modify(|value| *value = None)
+                .or_insert(Some(id));
+        } else if let Some(Some(from)) = active.remove(&key)
+            && events[from]
+                .fuse
+                .as_ref()
+                .is_some_and(|start| start.opcode == fuse.opcode)
+            && let Some(latency_ns) = event.timestamp_ns.checked_sub(events[from].timestamp_ns)
+        {
+            result.push(FuseRequest {
+                from,
+                to: id,
+                latency_ns,
+            });
+        }
+    }
+    result
 }
 
 fn validate_streams(
@@ -646,7 +757,7 @@ fn export(directory: &Path, events: &[Event]) -> Result<()> {
             &json!({
                 "name": event.name, "cat": event.layer, "ph": "i", "s": "t",
                 "ts": delta.unwrap() as f64 / 1000.0, "pid": event.layer as u8 + 1, "tid": event.tid,
-                "args": { "cpu": event.cpu, "ring": event.ring, "kvm": event.kvm }
+                "args": { "cpu": event.cpu, "ring": event.ring, "kvm": event.kvm, "fuse": event.fuse }
             }),
         )?;
     }
@@ -687,6 +798,7 @@ mod tests {
             cpu: 0,
             tid: 1,
             kvm: None,
+            fuse: None,
             ring: Some(RingKey {
                 ring: 16,
                 idx,
@@ -727,7 +839,15 @@ mod tests {
             b"[cpu3]\noverrun: 0\ncommit overrun: 0\ndropped events: 0\n",
         )
         .unwrap();
-        let summary = analyze(path, Mode::Instrumented, None, &[], &[(42, 100)]).unwrap();
+        let summary = analyze(
+            path,
+            Mode::Instrumented,
+            Device::VirtioBlk,
+            None,
+            &[],
+            &[(42, 100)],
+        )
+        .unwrap();
         assert_eq!(summary.kvm_events, 1);
         assert_eq!(summary.complete_requests, 0);
         assert_eq!(summary.guest_loss, None);
@@ -742,6 +862,25 @@ mod tests {
                 .unwrap()
                 .contains("kvm_entry")
         );
+    }
+
+    #[test]
+    fn fuse_pairs_are_scoped_to_connection() {
+        let mut events = Vec::new();
+        for (name, timestamp, connection) in [
+            ("virtiofs_submit", "1.000001", 12),
+            ("virtiofs_complete", "1.000002", 13),
+            ("virtiofs_complete", "1.000004", 12),
+        ] {
+            let row = format!(
+                "cat-4 [000] ..... {timestamp}: {name}: connection={connection} unique=2 opcode=15 result=0"
+            );
+            events.push(parse_line(&row, true, None).unwrap());
+        }
+        let matched = fuse_requests(&events);
+        assert_eq!(matched.len(), 1);
+        assert_eq!(matched[0].latency_ns, 3_000);
+        assert_eq!(matched[0].to, 2);
     }
 
     #[test]

@@ -18,3 +18,8 @@ Receipts live under `$XDG_STATE_HOME/nestos/temporary-process` (default `~/.loca
 Raw processes launched outside this tool are not silently adopted. Native Agent integrations must use an available managed entry point, a bounded foreground command, or report the missing capability. Existing frozen task prompts remain immutable; the default policy migration applies only to known default templates for new work.
 
 Tests: `node --test tools/temporary-process/tests/lifecycle.test.mjs` (also in `pnpm test:tooling`). They start real listeners, include a descendant in a new session, inject `SIGKILL` and simultaneous supervisor failures, recover from a fresh process, and verify unrelated identities are left alive.
+
+For privileged fixture tests that must create host cgroups or launch a jailer
+with subordinate service UIDs, root can pass `--host-userns` to `run` or set
+`hostUserNamespace: true` on `scope.start`. The command keeps the host user
+namespace and the bounded PID namespace, guardian, and cleanup receipt.

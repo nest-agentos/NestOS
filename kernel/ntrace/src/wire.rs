@@ -23,6 +23,22 @@ pub enum Mode {
     Instrumented,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
+#[serde(rename_all = "kebab-case")]
+pub enum Device {
+    #[default]
+    VirtioBlk,
+    VirtioFs,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
+#[serde(rename_all = "snake_case")]
+pub enum Vmm {
+    #[default]
+    Firecracker,
+    Qemu,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Command {
@@ -32,6 +48,8 @@ pub enum Command {
     Prepare {
         id: String,
         mode: Mode,
+        #[serde(default)]
+        device: Device,
         seconds: u64,
     },
     Sync,
@@ -48,6 +66,8 @@ pub enum Reply {
         version: u16,
         boot_id: String,
         build_id: String,
+        #[serde(default)]
+        devices: Vec<Device>,
     },
     Ready,
     Clock {
@@ -103,12 +123,7 @@ pub fn timeouts(stream: &UnixStream, duration: Duration) -> Result<()> {
 
 pub fn firecracker(socket: &Path, port: u32, expected_pid: u32) -> Result<UnixStream> {
     ensure!(port != 0, "invalid vsock port");
-    let mut stream = UnixStream::connect(socket).context("connect Firecracker vsock UDS")?;
-    ensure!(
-        peer(&stream)?.pid == i32::try_from(expected_pid)?,
-        "vsock UDS peer PID differs from target VMM"
-    );
-    timeouts(&stream, IO_TIMEOUT)?;
+    let mut stream = local_peer(socket, expected_pid).context("connect Firecracker vsock UDS")?;
     writeln!(stream, "CONNECT {port}")?;
     let mut stream_reader = Deadline::new(&stream, IO_TIMEOUT);
     let mut line = Vec::new();
@@ -131,6 +146,71 @@ pub fn firecracker(socket: &Path, port: u32, expected_pid: u32) -> Result<UnixSt
         line.push(byte[0]);
     }
     anyhow::bail!("oversized Firecracker CONNECT reply")
+}
+
+pub fn local_peer(socket: &Path, expected_pid: u32) -> Result<UnixStream> {
+    let stream = UnixStream::connect(socket).context("connect to VMM Unix socket")?;
+    ensure!(
+        peer(&stream)?.pid == i32::try_from(expected_pid)?,
+        "Unix socket peer PID differs from target VMM"
+    );
+    timeouts(&stream, IO_TIMEOUT)?;
+    Ok(stream)
+}
+
+pub fn connect_vsock(cid: u32, port: u32) -> Result<UnixStream> {
+    ensure!(
+        (3..u32::MAX).contains(&cid) && (1..u32::MAX).contains(&port),
+        "invalid Guest vsock address"
+    );
+    // SAFETY: the fd is transferred into UnixStream once for generic stream I/O.
+    let fd = cvt(unsafe {
+        libc::socket(
+            libc::AF_VSOCK,
+            libc::SOCK_STREAM | libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK,
+            0,
+        )
+    })?;
+    let stream = unsafe { UnixStream::from_raw_fd(fd) };
+    let mut addr: libc::sockaddr_vm = unsafe { std::mem::zeroed() };
+    addr.svm_family = libc::AF_VSOCK as _;
+    addr.svm_cid = cid;
+    addr.svm_port = port;
+    // SAFETY: addr is initialized and matches the passed sockaddr length.
+    let result = cvt(unsafe {
+        libc::connect(
+            fd,
+            (&raw const addr).cast(),
+            std::mem::size_of_val(&addr) as _,
+        )
+    });
+    match result {
+        Err(error) if error.raw_os_error() == Some(libc::EINPROGRESS) => finish_connect(&stream)?,
+        result => {
+            result.context("connect to Guest AF_VSOCK")?;
+        }
+    }
+    stream.set_nonblocking(false)?;
+    timeouts(&stream, IO_TIMEOUT)?;
+    Ok(stream)
+}
+
+fn finish_connect(stream: &UnixStream) -> Result<()> {
+    let mut fd = libc::pollfd {
+        fd: stream.as_raw_fd(),
+        events: libc::POLLOUT,
+        revents: 0,
+    };
+    // SAFETY: the poll descriptor is initialized and valid for the entire call.
+    let ready = cvt(unsafe { libc::poll(&mut fd, 1, IO_TIMEOUT.as_millis() as i32) })?;
+    if ready == 0 {
+        return Err(std::io::Error::from(std::io::ErrorKind::TimedOut))
+            .context("connect to Guest AF_VSOCK");
+    }
+    if let Some(error) = stream.take_error()? {
+        return Err(error).context("connect to Guest AF_VSOCK");
+    }
+    Ok(())
 }
 
 pub fn peer(stream: &UnixStream) -> std::io::Result<libc::ucred> {

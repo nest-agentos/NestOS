@@ -2,6 +2,7 @@ pub mod analysis;
 pub mod clock;
 pub mod control;
 pub mod identity;
+mod qemu;
 pub mod trace;
 pub mod wire;
 

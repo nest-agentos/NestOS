@@ -26,14 +26,12 @@ enum Commands {
         #[command(flatten)]
         target: Target,
     },
-    /// Collect a bounded cross-layer virtio-blk trace.
+    /// Collect a bounded cross-layer device trace.
     Cross {
         #[command(flatten)]
         target: Target,
         #[arg(long, default_value = "15s", value_parser = parse_duration)]
         duration: u64,
-        #[arg(long, default_value = "virtio-blk", value_parser = ["virtio-blk"])]
-        device: String,
         #[arg(long, default_value = "buffered", value_parser = ["buffered"])]
         capture: String,
     },

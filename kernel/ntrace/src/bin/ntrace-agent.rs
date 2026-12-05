@@ -97,9 +97,14 @@ fn exchange(
             .map_or(IO_TIMEOUT, |session| session.lease);
         let command = receive(&mut Deadline::new(stream, limit))?;
         match command {
-            Command::Prepare { id, mode, seconds } => {
+            Command::Prepare {
+                id,
+                mode,
+                device,
+                seconds,
+            } => {
                 ensure!(session.is_none(), "Guest capture already exists");
-                *session = Some(prepare(root, id, mode, seconds)?);
+                *session = Some(prepare(root, id, mode, device, seconds)?);
                 send(stream, &Reply::Ready)?;
             }
             Command::Close => {
@@ -134,16 +139,23 @@ fn hello(stream: &mut UnixStream) -> Result<()> {
                 .trim()
                 .to_owned(),
             build_id: identity::kernel_build_id()?,
+            devices: vec![Device::VirtioBlk, Device::VirtioFs],
         },
     )
 }
 
-fn prepare(root: &std::path::Path, id: String, mode: Mode, seconds: u64) -> Result<Session> {
+fn prepare(
+    root: &std::path::Path,
+    id: String,
+    mode: Mode,
+    device: Device,
+    seconds: u64,
+) -> Result<Session> {
     ensure!(
         (1..=MAX_DURATION).contains(&seconds),
         "invalid Guest capture duration"
     );
-    let instance = trace::Instance::guest(root, &id, mode)?;
+    let instance = trace::Instance::guest(root, &id, mode, device)?;
     Ok(Session {
         id,
         instance,

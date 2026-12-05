@@ -5,11 +5,12 @@ use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 
 use crate::identity::{Executable, Process};
-use crate::wire::{Mode, STATS_LIMIT, TRACE_LIMIT};
+use crate::wire::{Device, Mode, STATS_LIMIT, TRACE_LIMIT};
 
 const PREFIX: &str = "ntrace_";
 const BUFFER_KIB: u64 = 8 * 1024;
 const HOST: &[&str] = &["kvm/kvm_entry", "kvm/kvm_exit", "kvm/kvm_mmio"];
+const VIRTIOFS_HOST: &[&str] = &["kvm/kvm_mmio", "kvm/kvm_fast_mmio"];
 const GUEST: &[&str] = &["block/block_rq_issue", "block/block_rq_complete"];
 const GUEST_RING: &[&str] = &[
     "ntrace/guest_submit",
@@ -66,30 +67,42 @@ impl Instance {
         self.set("buffer_size_kb", &(BUFFER_KIB / count).to_string())
     }
 
-    pub fn guest(root: &Path, id: &str, mode: Mode) -> Result<Self> {
+    pub fn guest(root: &Path, id: &str, mode: Mode, device: Device) -> Result<Self> {
         let instance = Self::new(root, id)?;
-        for event in GUEST.iter().chain(if mode == Mode::Instrumented {
-            GUEST_RING
-        } else {
-            &[]
-        }) {
-            instance.enable(event)?;
+        match (device, mode) {
+            (Device::VirtioBlk, Mode::Standard) => instance.enable_all(GUEST)?,
+            (Device::VirtioBlk, Mode::Instrumented) => {
+                instance.enable_all(GUEST)?;
+                instance.enable_all(GUEST_RING)?;
+            }
+            (Device::VirtioFs, _) => instance.enable_all(&[
+                "ntrace_virtiofs/virtiofs_submit",
+                "ntrace_virtiofs/virtiofs_complete",
+            ])?,
         }
         Ok(instance)
     }
 
-    pub fn host(root: &Path, id: &str, process: &Process, executable: &Executable) -> Result<Self> {
+    pub fn host(
+        root: &Path,
+        id: &str,
+        processes: &[&Process],
+        executable: &Executable,
+        device: Device,
+    ) -> Result<Self> {
         let mut instance = Self::new(root, id)?;
-        let tids = process
-            .threads
+        let tids = processes
             .iter()
+            .flat_map(|process| &process.threads)
             .map(|(tid, _)| tid.to_string())
             .collect::<Vec<_>>()
             .join(" ");
         instance.set("set_event_pid", &tids)?;
-        for event in HOST {
-            instance.enable(event)?;
-        }
+        // The directory I/O profile needs MMIO context. Idle enter/exit can overwhelm its buffer.
+        instance.enable_all(match device {
+            Device::VirtioBlk => HOST,
+            Device::VirtioFs => VIRTIOFS_HOST,
+        })?;
         for probe in &executable.probes {
             instance.dynamic(&format!(
                 "p:{}/{} {}:0x{:x} {}",
@@ -103,6 +116,13 @@ impl Instance {
             instance.enable(&format!("{}/{}", instance.group, probe.name))?;
         }
         Ok(instance)
+    }
+
+    fn enable_all(&self, events: &[&str]) -> Result<()> {
+        for event in events {
+            self.enable(event)?;
+        }
+        Ok(())
     }
 
     fn enable(&self, event: &str) -> Result<()> {
@@ -258,7 +278,17 @@ fn recover_probes(root: &Path) -> Result<()> {
         else {
             continue;
         };
-        if managed(group) && matches!(name, "vmm_queue" | "vmm_pop" | "vmm_used" | "vmm_reset") {
+        if managed(group)
+            && matches!(
+                name,
+                "vmm_queue"
+                    | "vmm_pop"
+                    | "vmm_used"
+                    | "vmm_reset"
+                    | "virtiofsd_read"
+                    | "virtiofsd_write"
+            )
+        {
             dynamic(root, &format!("-:{group}/{name}"))?;
         }
     }

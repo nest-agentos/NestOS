@@ -1,0 +1,79 @@
+diff --git a/fs/fuse/virtio_fs.c b/fs/fuse/virtio_fs.c
+index d247a02cdca9..3ec69cd333d5 100644
+--- a/fs/fuse/virtio_fs.c
++++ b/fs/fuse/virtio_fs.c
+@@ -23,6 +23,9 @@
+ #include "fuse_i.h"
+ #include "fuse_dev_i.h"
+ 
++#define CREATE_TRACE_POINTS
++#include <trace/events/ntrace_virtiofs.h>
++
+ /* Used to help calculate the FUSE connection's max_pages limit for a request's
+  * size. Parts of the struct fuse_req are sliced into scattergather lists in
+  * addition to the pages used, so this can help account for that overhead.
+@@ -851,6 +854,8 @@ static void virtio_fs_request_complete(struct fuse_req *req,
+ 		}
+ 	}
+ 
++	trace_virtiofs_complete(req->chan->conn->dev, req->in.h.unique,
++			       req->in.h.opcode, req->out.h.error);
+ 	clear_bit(FR_SENT, &req->flags);
+ 
+ 	fuse_request_end(req);
+@@ -1507,6 +1512,9 @@ static int virtio_fs_enqueue_req(struct virtio_fs_vq *fsvq,
+ 		goto out;
+ 	}
+ 
++	trace_virtiofs_submit(req->chan->conn->dev, req->in.h.unique,
++			     req->in.h.opcode, 0);
++
+ 	/* Request successfully sent. */
+ 	fpq = &fsvq->fud->pq;
+ 	hash = fuse_req_hash(req->in.h.unique);
+diff --git a/include/trace/events/ntrace_virtiofs.h b/include/trace/events/ntrace_virtiofs.h
+new file mode 100644
+index 000000000000..679f254e62e4
+--- /dev/null
++++ b/include/trace/events/ntrace_virtiofs.h
+@@ -0,0 +1,40 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++#undef TRACE_SYSTEM
++#define TRACE_SYSTEM ntrace_virtiofs
++
++#if !defined(_TRACE_NTRACE_VIRTIOFS_H) || defined(TRACE_HEADER_MULTI_READ)
++#define _TRACE_NTRACE_VIRTIOFS_H
++
++#include <linux/tracepoint.h>
++
++DECLARE_EVENT_CLASS(ntrace_virtiofs_request,
++	TP_PROTO(u32 connection, u64 unique, u32 opcode, s32 result),
++	TP_ARGS(connection, unique, opcode, result),
++	TP_STRUCT__entry(
++		__field(u32, connection)
++		__field(u64, unique)
++		__field(u32, opcode)
++		__field(s32, result)
++	),
++	TP_fast_assign(
++		__entry->connection = connection;
++		__entry->unique = unique;
++		__entry->opcode = opcode;
++		__entry->result = result;
++	),
++	TP_printk("connection=%u unique=%llu opcode=%u result=%d",
++		  __entry->connection, __entry->unique, __entry->opcode, __entry->result)
++);
++
++DEFINE_EVENT(ntrace_virtiofs_request, virtiofs_submit,
++	TP_PROTO(u32 connection, u64 unique, u32 opcode, s32 result),
++	TP_ARGS(connection, unique, opcode, result)
++);
++
++DEFINE_EVENT(ntrace_virtiofs_request, virtiofs_complete,
++	TP_PROTO(u32 connection, u64 unique, u32 opcode, s32 result),
++	TP_ARGS(connection, unique, opcode, result)
++);
++#endif
++
++#include <trace/define_trace.h>

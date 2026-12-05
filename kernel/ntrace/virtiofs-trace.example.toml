@@ -1,0 +1,22 @@
+[paths]
+kernel = "kernel/vmlinux-vmm-trace"
+cli = "kernel/ntrace/target/debug/ntrace"
+daemon = "kernel/ntrace/target/debug/ntraced"
+agent = "kernel/ntrace/target/x86_64-unknown-linux-musl/debug/ntrace-agent"
+server = "/usr/local/bin/firecracker-server"
+firecracker = "/usr/local/libexec/fc-hp/firecracker"
+jailer = "/usr/local/libexec/fc-hp/jailer"
+virtiofsd = "/usr/local/libexec/fc-hp/virtiofsd"
+rootfs = "/var/lib/nestos-images/debian13.ext4"
+
+[vm]
+vcpus = 1
+memory_mib = 512
+mount_target = "/workspace/project"
+cache = "never"
+read_only = false
+
+[capture]
+duration = 5
+iterations = 25
+output_dir = "kernel/ntrace/target/trace-runs"

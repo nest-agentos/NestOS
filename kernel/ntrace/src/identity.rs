@@ -109,6 +109,13 @@ pub struct Probe {
     pub args: &'static str,
 }
 
+#[derive(Clone, Copy)]
+pub enum ProbeSet {
+    Block(Mode),
+    IdentityOnly,
+    VirtiofsBackend,
+}
+
 pub struct Executable {
     file: File,
     pub build_id: String,
@@ -116,7 +123,7 @@ pub struct Executable {
 }
 
 impl Executable {
-    pub fn open(proc_root: &Path, pid: u32, expected: &str, mode: Mode) -> Result<Self> {
+    pub fn open(proc_root: &Path, pid: u32, expected: &str, set: ProbeSet) -> Result<Self> {
         let file = File::open(proc_root.join(pid.to_string()).join("exe"))
             .context("open VMM executable")?;
         // SAFETY: the operator must keep the running executable immutable during recording.
@@ -132,7 +139,7 @@ impl Executable {
         Ok(Self {
             file,
             build_id,
-            probes: probes(&elf, mode)?,
+            probes: probes(&elf, set)?,
         })
     }
 
@@ -164,11 +171,16 @@ fn elf_build_id(elf: &Elf<'_>, bytes: &[u8]) -> Result<String> {
     anyhow::bail!("VMM ELF has no GNU build ID note")
 }
 
-fn probes(elf: &Elf<'_>, mode: Mode) -> Result<Vec<Probe>> {
+fn probes(elf: &Elf<'_>, set: ProbeSet) -> Result<Vec<Probe>> {
     let mut probes = Vec::new();
-    let names: &[(&str, &str, &str)] = match mode {
-        Mode::Standard => &[("vmm_queue", "", "")],
-        Mode::Instrumented => &[
+    let names: &[(&str, &str, &str)] = match set {
+        ProbeSet::IdentityOnly => &[],
+        ProbeSet::VirtiofsBackend => &[
+            ("virtiofsd_read", "13PassthroughFsE4read", ""),
+            ("virtiofsd_write", "13PassthroughFsE5write", ""),
+        ],
+        ProbeSet::Block(Mode::Standard) => &[("vmm_queue", "", "")],
+        ProbeSet::Block(Mode::Instrumented) => &[
             (
                 "vmm_pop",
                 "ntrace_v1_vmm_pop",
@@ -210,6 +222,8 @@ fn matches_symbol(candidate: &str, name: &str, symbol: &str) -> bool {
     if name == "vmm_queue" {
         candidate.contains("11VirtioBlock13process_queue")
             || (candidate.contains("11VirtioBlockE") && candidate.contains("13process_queue"))
+    } else if name.starts_with("virtiofsd_") {
+        candidate.contains("9virtiofsd6server") && candidate.contains(symbol)
     } else {
         candidate == symbol
     }

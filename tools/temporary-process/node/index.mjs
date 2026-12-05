@@ -38,12 +38,13 @@ export async function withTemporaryScope(options, run) {
 async function launch(input, handles) {
     const {directory, owner, scopeId, command, args, settings, log} = input, timeoutMs = settings.timeoutMs ?? 600000;
     if (typeof command !== 'string' || !command || !Array.isArray(args) || args.some(arg => typeof arg !== 'string') || !Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 3600000) throw failure('TEMP_PROCESS_INVALID_REQUEST');
+    if (settings.hostUserNamespace && process.getuid() !== 0) throw failure('TEMP_PROCESS_HOST_USERNS_REQUIRES_ROOT');
     const cwd = await realpath(resolve(settings.cwd ?? process.cwd()));
     const record = {schema: 'temporary-process/1', cwd, id: settings.resourceId ?? randomUUID(), token: randomUUID(), scopeId, owner, phase: 'prepared', createdAt: Date.now(), expiresAt: Date.now() + timeoutMs};
     await createRecord(directory, record);
     const guardian = fork(fileURLToPath(new URL('guardian.mjs', import.meta.url)), [], {detached: true, execArgv: [], stdio: ['ignore', 'ignore', 'ignore', 'ipc']});
     const handle = connect(guardian, directory, record, log); handles.add(handle);
-    guardian.send({type: 'start', directory, record, timeoutMs, command, args, cwd}, error => {if (error) guardian.kill('SIGTERM');});
+    guardian.send({type: 'start', directory, record, timeoutMs, command, args, cwd, hostUserNamespace: settings.hostUserNamespace === true}, error => {if (error) guardian.kill('SIGTERM');});
     try {await handle.ready; return handle;} catch (error) {await handle.stop(); throw error;}
     finally {void handle.result.then(() => handles.delete(handle), () => {});}
 }

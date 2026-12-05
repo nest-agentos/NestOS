@@ -5,7 +5,8 @@ process.once('disconnect', () => {try {process.kill(-process.pid, 'SIGKILL');} c
 process.once('message', message => {
     if (message.type !== 'start' || !process.connected) return;
     const fd = openSync(message.output, constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW, 0o600);
-    const child = spawn('/usr/bin/bwrap', ['--unshare-user', '--unshare-pid', '--die-with-parent', '--dev-bind', '/', '/', '--proc', '/proc', '--', message.command, ...message.args],
+    const userNamespace = message.hostUserNamespace === true ? [] : ['--unshare-user'];
+    const child = spawn('/usr/bin/bwrap', [...userNamespace, '--unshare-pid', '--die-with-parent', '--dev-bind', '/', '/', '--proc', '/proc', '--', message.command, ...message.args],
         {cwd: message.cwd, stdio: ['ignore', 'pipe', 'pipe'], env: process.env});
     let bytes = 0, published = false;
     const publish = result => {if (!published && process.connected) {published = true; process.send({type: 'result', ...result});}};
