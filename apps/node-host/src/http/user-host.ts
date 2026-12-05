@@ -132,6 +132,8 @@ export async function startUserHost(options: HttpHostOptions) {
         await privateDirectory(path.join(options.root, '_meta'));
         cleanup.push(namedCleanup('storage.host-lock.release', await acquireHostLock(path.join(options.root, '_meta'))));
         const channel = await loadChannelHost(options);
+        if (channel?.close) cleanup.push(namedCleanup('channel.host.close', async () => {await channel.close?.();}));
+        await channel?.start?.();
         const permissionsDirectory = path.join(options.root, '_meta', 'user-permissions');
         const identities = await CellsIdentities.open(permissionsDirectory);
         const modules = await UserModulePermissions.open(permissionsDirectory, audit);
@@ -215,7 +217,7 @@ async function restoreChannelUsers(users: UserApplications, options: HttpHostOpt
     for (const userId of enrolled) {
         if (userId === 'admin' || options.signal?.aborted) continue;
         const started = Date.now(), operationId = randomUUID();
-        try {if (await hasChannelState(options.usersDir!, userId)) await users.get(userId);}
+        try {if (await hasChannelState(options.usersDir!, userId, options.channel)) await users.get(userId);}
         catch (error) {audit.write({event: 'channel.restore.failed', operationId, userId, stage: 'channel.restore', result: 'failure',
             code: userErrorCode(error), durationMs: Date.now() - started});}
     }

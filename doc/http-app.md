@@ -29,6 +29,12 @@ HTTP 配置优先读取启动目录下的 `nestos.json`，不存在时使用原 
 
 外部工具包的网页 OAuth 由 admin 在“工具箱 → 工具包 → 我的数据连接 → 管理员：授权应用配置”保存一次 Client ID、Secret 和完整 HTTPS 回调 `/api/tool-connections/callback`。普通用户只需点击“连接账号”并同意权限，各自的令牌仍隔离保存。应用配置位于宿主 `authDir/tool-oauth-applications/`，多用户共用，修改无需重启用户运行时；更换应用配置后旧授权必须重新连接。可选 `http.publicOrigin`（例如 `https://nestos.example.com:2000`）用于预填回调及兼容旧个人客户端；未设置不妨碍使用界面已保存的应用回调。管理员须在供应商登记地址，授权浏览器须携带本用户客户端证书。细节见[外部功能扩展](design/function-extensions.md)。
 
+## 消息通道
+
+多用户宿主可按平台启用微信、Slack、Discord、Telegram 和 Microsoft Teams。管理员通过 `http.channel` 设置部署开关，通过 `channel.use` 授权用户。各用户在「设置 → 消息通道」配置自有 Bot，选择项目和 Agent，并确认从单人私聊收到的外部身份。Teams 的公网回调由单独的 HTTPS 入口转发到宿主回环端口，工作台继续使用客户端证书验证。
+
+HTTP release 从已初始化的 Channel checkout 一起构建 `channel/host.mjs` 和 `channel/build.json`，并在 release 校验中核对根仓与 Channel 的版本。部署前确认 Channel checkout 对应根仓记录的 gitlink。平台配置、所需权限、回调代理与手工验收见 [专属 Bot 指南](../channel/PERSONAL-BOTS.md)。
+
 ## mTLS 多用户与可迁移 home
 
 在启动目录的 `nestos.json` 中配置用户目录和证书映射：

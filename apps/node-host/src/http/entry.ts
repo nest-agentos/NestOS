@@ -12,7 +12,7 @@ import {importLegacyUser} from './import-legacy-user';
 import {canonical} from '../runtime/paths';
 const canonicalPath = (value: string, cwd: string) => canonical(path.resolve(cwd, value));
 
-export async function runHttpHost(args = process.argv.slice(2), defaultStaticDir?: string, logMode = process.env.NESTOS_HTTPD_MODE ?? 'standalone'): Promise<void> {
+export async function runHttpHost(args = process.argv.slice(2), defaultStaticDir?: string, logMode = process.env.NESTOS_HTTPD_MODE ?? 'standalone', channelReleaseDir?: string): Promise<void> {
     const values = options(args);
     if (values.help) { console.log('NestOS HTTPS defaults: --host 0.0.0.0 --port 2000 --backlog 4096\n  Data root: --root > NESTOS_ROOT > nestos.json rootDir > <configDir>/data\n  Config: launch directory/nestos.json > $XDG_CONFIG_HOME/nestos/nestos.json or ~/.config/nestos/nestos.json\n  nestos.json: http.certDir / http.authDir / http.usersDir / http.mtls.clients (paths are config-relative; flags override)\n  --cert-dir <private directory> --init-certs --cert-host <IP or hostname>\n  --create-user-cert <userId> (issue a separate browser identity using the existing CA)\n  --import-legacy-root <old root> [--import-legacy-auth-dir <old auth>] (offline copy into admin; requires http.usersDir or --users-dir)\n  --users-dir <directory> (enable isolated per-user bundles; http.mtls.clients maps certificates to userId)\n  --sidecar <directory> --static <UI directory> --audit-file <JSONL file> --auth-dir <private directory>'); return; }
     const backlog = validBacklog(values.backlog);
@@ -55,7 +55,7 @@ export async function runHttpHost(args = process.argv.slice(2), defaultStaticDir
         throw new Error('Server certificates and legacy authorization must remain outside user bundles');
     const certificates = await loadCertificates(certDir, certificateClients), port = validPort(values.port);
     const controller = new AbortController();
-    const starting = startHost({ signal: controller.signal, root: canonicalRoot, sidecar: canonicalSidecar, certificates, staticDir, auditFile, authDir, editorSwap, logMode, port, host: values.host, backlog, usersDir, authorizationRedirectUri, strictPathChecks, channel });
+    const starting = startHost({ signal: controller.signal, root: canonicalRoot, sidecar: canonicalSidecar, certificates, staticDir, auditFile, authDir, editorSwap, logMode, port, host: values.host, backlog, usersDir, authorizationRedirectUri, strictPathChecks, channel, channelReleaseDir });
     installShutdown(starting, controller);
     await starting;
 }

@@ -151,6 +151,13 @@ export function verifyRelease(directory) {
         if (typeof file !== 'string' || path.isAbsolute(file) || file.split(/[\\/]/).includes('..')) throw new Error('Invalid release path');
         if (createHash('sha256').update(readFileSync(path.join(directory, file))).digest('hex') !== sha256) throw new Error(`Release file changed: ${file}`);
     }
+    if (manifest.channelRevision) {
+        const required = ['channel/host.mjs', 'channel/build.json'];
+        if (!required.every(file => manifest.files.some(record => record.file === file))) throw new Error('Channel release files are missing');
+        const channel = JSON.parse(readFileSync(path.join(directory, 'channel/build.json'), 'utf8'));
+        if (channel.hostRevision !== manifest.commit || channel.channelRevision !== manifest.channelRevision
+            || channel.committed !== !manifest.dirty) throw new Error('Channel release revisions do not match httpd');
+    }
     if (manifest.nodeMajor !== Number(process.versions.node.split('.')[0])) throw new Error('Use the Node major version recorded in release.json');
     return manifest;
 }

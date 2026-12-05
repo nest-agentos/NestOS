@@ -126,6 +126,27 @@ test('rejects modified release bytes and path traversal before startup', () => {
         for (const id of ['../escape', '/absolute', '..', 'a/b']) assert.throws(() => releaseDirectory(directory, id));
     } finally { rmSync(directory, { recursive: true, force: true }); }
 });
+test('verifies the bundled Channel against the HTTP release revisions', t => {
+    const directory = mkdtempSync(path.join(tmpdir(), 'httpd-channel-manifest-'));
+    t.after(() => rmSync(directory, {recursive: true, force: true}));
+    mkdirSync(path.join(directory, 'channel'));
+    const commit = 'a'.repeat(40), channelRevision = 'b'.repeat(40);
+    const host = {file: 'channel/host.mjs', sha256: createHash('sha256').update('export {};').digest('hex')};
+    writeFileSync(path.join(directory, host.file), 'export {};');
+    const write = (revision, includeHost = true) => {
+        const metadata = JSON.stringify({hostRevision: commit, channelRevision: revision, committed: true});
+        writeFileSync(path.join(directory, 'channel/build.json'), metadata);
+        const build = {file: 'channel/build.json', sha256: createHash('sha256').update(metadata).digest('hex')};
+        writeFileSync(path.join(directory, 'release.json'), JSON.stringify({commit, channelRevision, dirty: false,
+            files: includeHost ? [host, build] : [build], nodeMajor: Number(process.versions.node.split('.')[0])}));
+    };
+    write(channelRevision);
+    assert.equal(verifyRelease(directory).channelRevision, channelRevision);
+    write('c'.repeat(40));
+    assert.throws(() => verifyRelease(directory), /Channel release revisions/);
+    write(channelRevision, false);
+    assert.throws(() => verifyRelease(directory), /Channel release files/);
+});
 test('release staging stays inside the checkout unless another root is requested', () => {
     assert.equal(releasesRoot('/checkout', {}), path.join('/checkout', 'release', 'httpd'));
     assert.equal(releasesRoot('/checkout', {NESTOS_HTTPD_RELEASE_ROOT: '  '}), path.join('/checkout', 'release', 'httpd'));

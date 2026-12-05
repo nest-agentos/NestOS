@@ -3,7 +3,7 @@ import {isHttpBuildSource} from './build-source-policy.mjs';
 import path from 'node:path';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { pinSnapshotManifests, copyLibrarySnapshot, copyNativeRuntimes, copySource, freezeWorkspaceDependencies, sourceFiles, sourceFingerprint, verifyRelease } from './httpd-runtime.mjs';
 import { acquireBuildLock, markPendingRelease, artifactContext, buildEnvironment, dependencyInputs, digest, fileHash, graphInputs, readJSON, restoreArtifact, storeArtifact, treeRecords } from './httpd-build-cache.mjs';
 import state from './local-library-state.mjs';
@@ -201,6 +201,31 @@ function reuseRelease(releases, key, root, operationId) {
         } catch { /* A removed or modified release is rebuilt. */ }
     }
 }
+function channelRevision(root, inputs) {
+    if (!inputs.includes('channel/package-lock.json')) return;
+    const cwd = path.join(root, 'channel');
+    return execFileSync('git', ['rev-parse', 'HEAD'], {cwd, encoding: 'utf8'}).trim();
+}
+
+async function compileChannel(context, source) {
+    if (!context.channel) return;
+    await context.stage('channel', async () => {
+        const cwd = path.join(source, 'channel'), lock = fileHash(path.join(cwd, 'package-lock.json'));
+        const marker = path.join(cwd, 'node_modules/.nestos-lock');
+        if (!existsSync(marker) || !existsSync(path.join(cwd, 'node_modules/.bin/esbuild')) || readFileSync(marker, 'utf8') !== lock) {
+            await runAsync('npm', ['ci', '--ignore-scripts', '--no-audit', '--no-fund', '--cache', path.join(context.cacheDirectory, 'npm')], cwd, context.env);
+            writeFileSync(marker, lock);
+        }
+        await runAsync(process.execPath, ['deploy/build.mjs', '--captured', context.commit, context.channel, String(!context.dirty)], cwd, context.env);
+    });
+}
+
+function packageChannel(source, staging) {
+    const directory = path.join(staging, 'channel');
+    mkdirSync(directory);
+    for (const file of ['host.mjs', 'build.json']) copyFileSync(path.join(source, 'channel/dist', file), path.join(directory, file));
+}
+
 async function buildRelease(context, activate) {
     const {root, releases, snapshot, stage, fingerprint, key, commit, dirty, cache, operationId} = context;
     const reused = cache && reuseRelease(releases, key, root, operationId);
@@ -221,7 +246,9 @@ async function buildRelease(context, activate) {
             deployment(context, captured.source, staging),
             compile(context, captured.source, uiStaging, 'ui'),
             compile(context, captured.source, serverStaging, 'server'),
+            compileChannel(context, captured.source),
         ]);
+        if (context.channel) stage('package-channel', () => packageChannel(captured.source, staging));
         renameSync(uiStaging, path.join(staging, 'dist'));
         renameSync(serverStaging, path.join(staging, 'server'));
         const retained = stage('retain-ui-assets', () => retainUiAssets(releases, staging));
@@ -231,8 +258,8 @@ async function buildRelease(context, activate) {
             run(process.execPath, [path.join(staging, 'server/main.js'), '--help'], staging);
             context.sourceGuard.check();
         });
-        const files = ['server', 'dist'].flatMap(folder => treeRecords(staging, folder));
-        writeFileSync(path.join(staging, 'release.json'), JSON.stringify({id, commit, dirty, builtAt: new Date().toISOString(),
+        const files = ['server', 'dist', ...(context.channel ? ['channel'] : [])].flatMap(folder => treeRecords(staging, folder));
+        writeFileSync(path.join(staging, 'release.json'), JSON.stringify({id, commit, dirty, channelRevision: context.channel, builtAt: new Date().toISOString(),
             buildKey: key, librarySnapshot: snapshot.id, nodeMajor: Number(process.versions.node.split('.')[0]), uiAssets: retained.uiAssets, previousUiAssets: retained.previousUiAssets, files}, null, 2) + '\n');
         renameSync(staging, path.join(releases, id));
         if (activate) activate(id); else markPendingRelease(releases, id);
@@ -258,13 +285,14 @@ export async function buildHttpRelease(root, {cache = true, activate, releases =
         console.log(`HTTP build libraries: ${snapshot.id}`);
         const inputs = inputsAt(root), sourceGuard = captureSourceGuard(root, inputs), fingerprint = sourceGuard.fingerprint, environment = buildEnvironment();
         const commit = execFileSync('git', ['rev-parse', 'HEAD'], {cwd: root, encoding: 'utf8'}).trim();
-        const dirty = !!execFileSync('git', ['status', '--porcelain'], {cwd: root, encoding: 'utf8'}).trim();
+        const dirty = !!execFileSync('git', ['status', '--porcelain', '--ignore-submodules=none'], {cwd: root, encoding: 'utf8'}).trim();
         const pnpm = execFileSync('pnpm', ['--version'], {cwd: root, encoding: 'utf8'}).trim();
         const dependencyKey = digest(JSON.stringify({format: 2, snapshot: snapshot.id, node: process.version, abi: process.versions.modules,
             platform: process.platform, arch: process.arch, pnpm,
             inputs: sourceFingerprint(root, dependencyInputs(inputs))}));
-        const key = digest(JSON.stringify({fingerprint, dependencyKey, environment, commit, dirty}));
-        return await buildRelease({root, releases, cacheDirectory, snapshot, inputs, fingerprint, environment, dependencyKey, key,
+        const channel = channelRevision(root, inputs);
+        const key = digest(JSON.stringify({fingerprint, dependencyKey, environment, commit, dirty, channel}));
+        return await buildRelease({root, releases, cacheDirectory, snapshot, inputs, fingerprint, environment, dependencyKey, key, channel,
             cache, stage, sourceGuard, operationId, commit, dirty, env: {...process.env, NESTOS_LIBRARY_DEPLOYMENT: '1'}}, activate);
     }); } finally { try {unlockLibraries?.();} finally {unlock();} }
 }

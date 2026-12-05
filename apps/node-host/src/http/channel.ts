@@ -1,8 +1,9 @@
-import {lstat} from 'node:fs/promises';
+import {lstat, readFile} from 'node:fs/promises';
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
 import type {IncomingMessage, ServerResponse} from './message-types';
 import type {ApplicationClient} from '@nestos/app-contracts/services';
+import {channelEnabled, personalChannelPlatforms, type HttpChannelSettings} from '../runtime/profile';
 import type {HttpHostOptions} from './start-host';
 
 export interface UserChannel {
@@ -12,6 +13,9 @@ export interface UserChannel {
 }
 
 export interface ChannelHost {
+    personalBots?: number;
+    start?(): Promise<void> | undefined;
+    close?(): Promise<void> | undefined;
     open(options: {ownerId: string; directory: string; siteOrigin?: string;
         openApplication(): Promise<ApplicationClient & {close(): Promise<void>}>;
         authorized(): Promise<boolean>}): UserChannel;
@@ -20,27 +24,52 @@ export interface ChannelHost {
 export const channelRoute = (pathname: string) => pathname === '/api/channel' || pathname === '/api/channel/status';
 export const channelDirectory = (internal: string) => path.join(internal, 'private', 'channel');
 
+type BotHostSettings = {wechat: boolean; platforms: Array<typeof personalChannelPlatforms[number]>;
+    ownershipPath: string; teams?: HttpChannelSettings['teams']};
+
 export async function loadChannelHost(options: HttpHostOptions): Promise<ChannelHost | undefined> {
-    if (!options.channel?.wechat) return;
-    const file = path.join(options.root, 'bin', 'channel', 'current', 'host.mjs');
-    const url = pathToFileURL(file).href;
+    const settings = options.channel;
+    if (!settings || !channelEnabled(settings)) return;
+    const platforms = personalChannelPlatforms.filter(platform => settings[platform]);
+    const directory = await channelBundleDirectory(options, platforms.length > 0);
     try {
-        const module: {createChannelHost?: (verifyPin: boolean) => ChannelHost} = await import(url);
-        const host = module.createChannelHost?.(options.channel.verifyPin);
-        if (!host || typeof host.open !== 'function') throw new Error('CHANNEL_MODULE_INVALID');
+        const file = pathToFileURL(path.join(directory, 'host.mjs')).href;
+        const module: {createChannelHost?: (verifyPin: boolean, settings: BotHostSettings) => ChannelHost} = await import(file);
+        const host = module.createChannelHost?.(settings.verifyPin, {wechat: settings.wechat, platforms, teams: settings.teams,
+            ownershipPath: path.join(options.root, '_meta', 'channel-bots.sqlite')});
+        if (!host || typeof host.open !== 'function' || (platforms.length && host.personalBots !== 1)) throw new Error('CHANNEL_MODULE_INVALID');
         return host;
-    } catch (error) {
-        throw Object.assign(new Error('WeChat Channel is enabled; install a compatible host.mjs in bin/channel/current'), {
-            cause: error, code: 'CHANNEL_MODULE_UNAVAILABLE'
-        });
+    } catch (cause) {
+        throw Object.assign(new Error('Install a compatible Channel host.mjs for this HTTP host'), {cause, code: 'CHANNEL_MODULE_UNAVAILABLE'});
     }
 }
 
-export async function hasChannelState(usersDir: string, userId: string): Promise<boolean> {
+async function channelBundleDirectory(options: HttpHostOptions, personal: boolean) {
+    const bundled = options.channelReleaseDir;
+    if (bundled) {
+        try {
+            const meta: {hostRevision?: string; channelRevision?: string} = JSON.parse(await readFile(path.join(bundled, 'build.json'), 'utf8'));
+            if (![meta.hostRevision, meta.channelRevision].every(revision => /^[a-f0-9]{40}$/.test(revision ?? '')))
+                throw new Error('CHANNEL_BUILD_METADATA_INVALID');
+            console.info(`[Channel] hostRevision=${meta.hostRevision} channelRevision=${meta.channelRevision}`);
+            return bundled;
+        } catch (error) {
+            if (personal || (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+        }
+    }
+    return path.join(options.root, 'bin', 'channel', 'current');
+}
+
+export async function hasChannelState(usersDir: string, userId: string, settings?: HttpChannelSettings): Promise<boolean> {
     if (!/^[a-z][a-z0-9_-]{0,63}$/.test(userId)) return false;
     const directory = channelDirectory(path.join(usersDir, userId, '.nestos'));
-    try {return (await lstat(path.join(directory, 'state', 'channel.sqlite'))).isFile();}
-    catch (error) {if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false; throw error;}
+    const states = settings?.wechat === false ? [] : ['state'];
+    states.push(...personalChannelPlatforms.filter(platform => settings?.[platform]).map(platform => 'state-' + platform));
+    const results = await Promise.all(states.map(async state => {
+        try {return (await lstat(path.join(directory, state, 'channel.sqlite'))).isFile();}
+        catch (error) {if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false; throw error;}
+    }));
+    return results.some(Boolean);
 }
 
 /** Stop polling and release the user binding when the channel permission is withdrawn. */

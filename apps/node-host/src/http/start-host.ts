@@ -7,7 +7,7 @@ import {SqliteOperationStore} from '../storage/appbus-operations';
 import { createHttpServer, type NestosHttpServer } from './http-server';
 import type { loadCertificates } from './certificates';
 import {NodeEditorSwapStore} from '../storage/editor-swaps';
-import type {HttpChannelSettings} from '../runtime/profile';
+import {channelEnabled, type HttpChannelSettings} from '../runtime/profile';
 import {SshStore} from '../terminal/ssh-store';
 import {createDefaultSuperadminHostPort, type SuperadminHostPort} from '@nestos/app-core';
 import {readSuperadminAudit} from '../logging/superadmin-audit';
@@ -18,6 +18,7 @@ export interface HttpHostOptions {
     authorizationRedirectUri?: string;
     usersDir?: string;
     channel?: HttpChannelSettings;
+    channelReleaseDir?: string;
     root: string; sidecar: string; certificates: Awaited<ReturnType<typeof loadCertificates>>; staticDir: string;
     auditFile: string; authDir: string; logMode?: string; port: number; host: string; backlog: number;
     editorSwap?: {enabled: boolean; directory: string};
@@ -26,7 +27,7 @@ export interface HttpHostOptions {
 /** Admit traffic only after the application's server readiness barrier succeeds. */
 export async function startHost(options: HttpHostOptions) {
     if (options.usersDir) return startUserHost({...options, strictPathChecks: options.strictPathChecks ?? true});
-    if (options.channel?.wechat) throw new Error('WeChat Channel requires http.usersDir');
+    if (channelEnabled(options.channel)) throw new Error('Message Channels require http.usersDir');
     if ((await options.certificates.users?.())?.some(user => user !== 'admin'))
         throw new Error('Certificate user mappings require --users-dir; single-user hosting only admits admin');
     console.warn('\u001b[1;31m【单用户模式：admin】所有访问均操作同一份 admin 数据。\u001b[0m');

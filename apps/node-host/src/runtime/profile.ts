@@ -21,7 +21,18 @@ export function configurationFilePath(directory: string): string {
     return !existsSync(current) && existsSync(legacy) ? legacy : current;
 }
 
-export interface HttpChannelSettings {wechat: boolean; verifyPin: boolean}
+export interface HttpChannelSettings {
+    wechat: boolean;
+    verifyPin: boolean;
+    slack?: boolean;
+    discord?: boolean;
+    telegram?: boolean;
+    teams?: {port: number; origin: string; allowedTenants: string[]};
+}
+
+export const personalChannelPlatforms = ['slack', 'discord', 'telegram', 'teams'] as const;
+export const channelEnabled = (settings?: HttpChannelSettings) => Boolean(settings &&
+    (settings.wechat || personalChannelPlatforms.some(platform => settings[platform])));
 
 interface NodeProfileSettings extends NestOSProfileSettings {
     http?: {certDir?: string; authDir?: string; usersDir?: string; publicOrigin?: string; channel?: unknown; mtls?: {clients?: unknown}; editorSwap?: boolean; swapDir?: string; strictPathChecks?: boolean};
@@ -64,19 +75,37 @@ function channelSettings(value: unknown): HttpChannelSettings | undefined {
     if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Expected http.channel to be an object');
     const settings = value as Record<string, unknown>;
     for (const [key, flag] of Object.entries(settings)) {
-        if (!['wechat', 'verifyPin'].includes(key) || typeof flag !== 'boolean')
-            throw new Error('Expected http.channel.wechat and http.channel.verifyPin to be booleans');
+        if (key === 'teams') continue;
+        if (!['wechat', 'verifyPin', 'slack', 'discord', 'telegram'].includes(key) || typeof flag !== 'boolean')
+            throw new Error('Expected boolean settings in http.channel');
     }
-    return {wechat: settings.wechat === true, verifyPin: settings.verifyPin === true};
+    return {wechat: settings.wechat === true, verifyPin: settings.verifyPin === true, slack: settings.slack === true,
+        discord: settings.discord === true, telegram: settings.telegram === true, teams: teamsSettings(settings.teams)};
+}
+
+function teamsSettings(value: unknown): HttpChannelSettings['teams'] {
+    if (value === undefined || value === false) return;
+    if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Expected http.channel.teams configuration');
+    const {port, origin, allowedTenants, ...unknown} = value as Record<string, unknown>;
+    if (!Number.isInteger(port) || Number(port) < 1024 || Number(port) > 65535 || Object.keys(unknown).length)
+        throw new Error('Expected http.channel.teams.port between 1024 and 65535');
+    if (!Array.isArray(allowedTenants) || !allowedTenants.length || allowedTenants.some(id =>
+        typeof id !== 'string' || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id)))
+        throw new Error('Expected allowed Entra tenant IDs in http.channel.teams.allowedTenants');
+    return {port: Number(port), origin: httpsOrigin(origin, 'http.channel.teams.origin').origin, allowedTenants: [...new Set(allowedTenants.map(id => id.toLowerCase()))]};
 }
 
 function authorizationRedirect(origin: unknown): string {
+    return new URL('/api/tool-connections/callback', httpsOrigin(origin, 'http.publicOrigin')).href;
+}
+
+function httpsOrigin(origin: unknown, setting: string): URL {
     try {
         if (typeof origin !== 'string') throw new Error();
         const url = new URL(origin);
         if (url.protocol !== 'https:' || url.username || url.password || url.pathname !== '/' || url.search || url.hash) throw new Error();
-        return new URL('/api/tool-connections/callback', url).href;
-    } catch {throw new Error('Expected http.publicOrigin to be an HTTPS origin in nestos.json');}
+        return url;
+    } catch {throw new Error(`Expected ${setting} to be an HTTPS origin in nestos.json`);}
 }
 
 /** Resolve the shared profile, retaining explicit command-line root overrides. */

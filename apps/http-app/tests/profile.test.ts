@@ -98,3 +98,22 @@ it('defaults strict storage checks off and accepts only an explicit boolean', as
         await expect(resolveHttpDirectories(config, config)).rejects.toThrow('strictPathChecks');
     } finally {await rm(config, {recursive: true, force: true});}
 });
+
+it('validates optional personal Bot flags and the Teams callback configuration independently of WeChat', async () => {
+    const config = await mkdtemp(path.join(tmpdir(), 'nestos-channel-profile-'));
+    const tenant = 'AAAAAAAA-1111-2222-3333-BBBBBBBBBBBB';
+    const teams = {port: 4187, origin: 'https://bots.example.com', allowedTenants: [tenant]};
+    const save = (channel: unknown) => writeFile(path.join(config, 'nestos.json'), JSON.stringify({http: {channel}}));
+    try {
+        await save({telegram: true, teams});
+        const resolved = (await resolveHttpDirectories(config, config)).channel;
+        expect(resolved).toMatchObject({wechat: false, telegram: true, slack: false,
+            teams: {...teams, allowedTenants: [tenant.toLowerCase()]}});
+        await save({wechat: true, teams: false});
+        expect((await resolveHttpDirectories(config, config)).channel).toMatchObject({wechat: true, teams: undefined});
+        await save({teams: {...teams, origin: 'http://bots.example.com'}});
+        await expect(resolveHttpDirectories(config, config)).rejects.toThrow('http.channel.teams.origin');
+        await save({teams: {...teams, allowedTenants: []}});
+        await expect(resolveHttpDirectories(config, config)).rejects.toThrow('allowedTenants');
+    } finally {await rm(config, {recursive: true, force: true});}
+});
