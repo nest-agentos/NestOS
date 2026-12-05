@@ -618,7 +618,7 @@ function sanitizeParams(action: SuperadminActionName, raw: Record<string, unknow
         throw new FSError('EINVAL', 'Kanban decision needs a title, content, and rationale');
     }
     if (action === 'kanban.decision.review' && typeof raw.accept !== 'boolean') throw new FSError('EINVAL', 'Decision review needs accept=true or false');
-    return structuredClone(raw);
+    return structuredClone(action === 'kanban.decision.create' ? {...raw, manualStart: raw.manualStart === true} : raw);
 }
 
 function validateParameter(action: SuperadminActionName, key: string, value: unknown, text: ReadonlySet<string>): void {
@@ -627,6 +627,7 @@ function validateParameter(action: SuperadminActionName, key: string, value: unk
     if (action === 'kanban.decision.create' && typeof value === 'string'
         && (['title', 'content', 'rationale'].includes(key) && value.length <= 8000
             || key === 'projectId' && value.length <= 64 && value.trim())) return;
+    if (action === 'kanban.decision.create' && key === 'manualStart' && typeof value === 'boolean') return;
     if (action === 'kanban.decision.review' && key === 'accept' && typeof value === 'boolean') return;
     if (action === 'schedule.create') {
         if ((key === 'unattended' || key === 'readonlyIsolated') && typeof value === 'boolean') return;

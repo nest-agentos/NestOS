@@ -152,7 +152,8 @@ export class SuperadminService implements SuperadminPort {
             projects: deps.projects,
             dispatcher: this.dispatcher,
             schedules: () => this.scheduler,
-            actions: createSuperadminActionModules({actorId: this.hostPort.actorId, kanban: () => deps.localServices().kanban, events: deps.events}),
+            actions: createSuperadminActionModules({actorId: this.hostPort.actorId, kanban: () => deps.localServices().kanban,
+                events: deps.events, receipt: operationId => this.store.getReceipt(operationId)}),
             sessions: deps.sessionRepository,
             stopSession: deps.kernel ? sessionId => new SessionLifecycleService({
                 repository: deps.sessionRepository, kernel: deps.kernel!,

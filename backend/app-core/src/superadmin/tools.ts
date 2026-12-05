@@ -229,7 +229,7 @@ export function createSuperadminTools(getService: () => SuperadminService | unde
         ),
         toolDef(
             'superadmin_propose_action',
-            'Propose one action from a resource availableActions for human confirmation. For kanban.decision.create use a board target with params.title, params.content and params.rationale (optional projectId for a Cells project). For kanban.decision.review use params.accept (boolean). For session.create use params.prompt and optional title.',
+            'Propose one action from a resource availableActions for human confirmation. For kanban.decision.create use a board target with params.title, params.content and params.rationale; optionally set projectId for a Cells project or manualStart=true to wait for a manual start. Creation saves a draft. For kanban.decision.review use params.accept (boolean); approval starts eligible drafts once as shown in the preview. For session.create use params.prompt and optional title.',
             {
                 type: 'object',
                 additionalProperties: false,

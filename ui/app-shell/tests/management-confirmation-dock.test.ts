@@ -69,7 +69,7 @@ it('opens the saved decision contents in the originating confirmation dock befor
     const receipt = {...creation, confirmedBy: 'admin', confirmedAt: 1, status: 'succeeded' as const, items: [createdItem]};
     const preview = {...record('review'), action: 'kanban.decision.review' as const, sessionId: 'session', params: {accept: true},
         items: [{operationId: 'review', target, expectedRevisions: {controlRevision: 2}, status: 'pending' as const,
-            decisionReview: {title: 'Actual decision', content: '<script>literal</script>', rationale: 'Actual rationale', revision: 2}}]};
+            decisionReview: {title: 'Actual decision', content: '<script>literal</script>', rationale: 'Actual rationale', revision: 2, startAfterConfirmation: true as const}}]};
     const proposeAction = vi.fn(async () => preview), confirmAction = vi.fn();
     const port = {proposeAction, confirmAction, onChange: () => () => {}} as unknown as SuperadminPort;
     const host = document.body.appendChild(document.createElement('div'));
@@ -83,6 +83,8 @@ it('opens the saved decision contents in the originating confirmation dock befor
         expect(review.textContent).toContain('Actual decision');
         expect(review.textContent).toContain('<script>literal</script>');
         expect(review.textContent).toContain('Actual rationale');
+        expect(review.textContent).toContain('通过后运行一次');
+        expect(review.querySelector('[data-confirm-approve]')?.textContent).toBe('通过并运行');
         expect(review.querySelector('script')).toBeNull();
         expect(confirmAction).not.toHaveBeenCalled();
     } finally {view.close();}

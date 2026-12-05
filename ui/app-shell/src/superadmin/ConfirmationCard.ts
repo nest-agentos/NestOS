@@ -48,7 +48,7 @@ export function renderConfirmationCard(record: PendingConfirmationRecord, discus
             ${record.isBatch ? `<span>${escapeHTML(t('superadmin.confirm.batchCount', {count: record.items.length}))}</span>` : ''}
         </div>
         ${record.conflictReason ? `<p class="superadmin__error">${escapeHTML(record.conflictReason)}</p>` : ''}
-        <ul class="superadmin__confirm-items">${record.items.map(item => renderItem(item, pending)).join('')}</ul>
+        <ul class="superadmin__confirm-items">${record.items.map(item => renderItem(item, pending, record.params.accept === true)).join('')}</ul>
         ${renderActions(record, status, discuss && canDiscussDecision(record), review && !!decisionReviewTarget(record))}
         <p class="superadmin__confirm-feedback" role="status" data-confirm-feedback="${escapeHTML(record.requestId)}"></p>
     </section>`;
@@ -58,19 +58,26 @@ function renderParameters(record: PendingConfirmationRecord): string {
     if (record.action === 'kanban.decision.review') {
         return renderDetailList([[t('superadmin.confirm.decisionAction'), t(decisionReviewLabel(record))]]);
     }
-    return renderDetailList(Object.entries(record.params).map(([key, value]) => [key, typeof value === 'string' ? value : JSON.stringify(value) ?? '']));
+    const decision = record.action === 'kanban.decision.create';
+    const rows: [string, string][] = Object.entries(record.params).filter(([key]) => !decision || key !== 'manualStart')
+        .map(([key, value]) => [key, typeof value === 'string' ? value : JSON.stringify(value) ?? '']);
+    if (decision) rows.push([t('kanban.recurrence.mode'), t(record.params.manualStart === false
+        ? 'superadmin.confirm.startAfterApproval' : 'kanban.recurrence.manual')]);
+    return renderDetailList(rows);
 }
 
-function renderDecisionReview(review: NonNullable<SuperadminBatchItemRecord['decisionReview']>): string {
+function renderDecisionReview(review: NonNullable<SuperadminBatchItemRecord['decisionReview']>, accepting: boolean): string {
     return `<div class="superadmin__decision-review">${renderDetailList([
         [t('superadmin.confirm.decisionTitle'), review.title],
         [t('superadmin.confirm.decisionContent'), review.content],
         ...(review.rationale ? [[t('superadmin.confirm.decisionRationale'), review.rationale] as [string, string]] : []),
         [t('superadmin.confirm.decisionRevision'), String(review.revision)],
+        ...(accepting ? [[t('kanban.recurrence.mode'), t(review.startAfterConfirmation
+            ? 'superadmin.confirm.startAfterApproval' : 'superadmin.confirm.reviewOnly')] as [string, string]] : []),
     ])}</div>`;
 }
 
-function renderItem(item: SuperadminBatchItemRecord, pending: boolean): string {
+function renderItem(item: SuperadminBatchItemRecord, pending: boolean, accepting: boolean): string {
     return `
         <li class="superadmin__confirm-item" data-status="${escapeHTML(item.status)}">
             <span class="superadmin__confirm-target">${escapeHTML(item.targetTitle ?? item.target.id)}</span>
@@ -79,7 +86,7 @@ function renderItem(item: SuperadminBatchItemRecord, pending: boolean): string {
             ${item.targetSessionUrl ? `<a class="superadmin__link" href="${escapeHTML(item.targetSessionUrl)}" data-confirm-session>${escapeHTML(t('superadmin.runs.openSession'))}</a>` : ''}
             ${item.resultUrl ? `<a class="superadmin__link" href="${escapeHTML(item.resultUrl)}">${escapeHTML(t('superadmin.resources.open'))}</a>` : ''}
             ${item.message ? `<span>${escapeHTML(item.message)}</span>` : ''}
-            ${pending && item.decisionReview ? renderDecisionReview(item.decisionReview) : ''}
+            ${pending && item.decisionReview ? renderDecisionReview(item.decisionReview, accepting) : ''}
         </li>`;
 }
 
@@ -99,7 +106,9 @@ function renderActions(record: PendingConfirmationRecord, status: PendingConfirm
 }
 
 function decisionReviewLabel(record: PendingConfirmationRecord) {
-    return record.params.accept ? 'superadmin.action.decision.accept' : 'superadmin.action.decision.reject';
+    if (!record.params.accept) return 'superadmin.action.decision.reject';
+    return record.items.length > 0 && record.items.every(item => item.decisionReview?.startAfterConfirmation)
+        ? 'superadmin.confirm.approveAndRun' : 'superadmin.action.decision.accept';
 }
 
 export function bindConfirmationCards(container: HTMLElement, options: ConfirmationCardOptions): () => void {

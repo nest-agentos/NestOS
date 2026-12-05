@@ -797,7 +797,8 @@ it('routes Kanban decision and task changes through the authorized board with st
     const board = {kind: 'kanban-board', id: 'board-1', scope: 'user:admin'} as const;
     const params = {title: 'Draft', content: 'Review before starting'};
     await expect(service.proposeAction({action: 'kanban.decision.create', target: board, params})).rejects.toMatchObject({code: 'EINVAL'});
-    const proposal = await service.proposeAction({action: 'kanban.decision.create', target: board, params: {...params, rationale: 'Verify the review flow'}});
+    const proposal = await service.proposeAction({action: 'kanban.decision.create', target: board,
+        params: {...params, rationale: 'Verify the review flow', manualStart: true}});
     await expect(kanban.record(board.id, proposal.operationId)).rejects.toBeDefined();
     const result = await service.confirmAction({requestId: proposal.requestId, expectedDigest: proposal.digest});
     expect(result.items[0].resultUrl).toContain('/kanban/');
@@ -820,6 +821,46 @@ it('routes Kanban decision and task changes through the authorized board with st
     expect((await kanban.events(board.id)).some(event => event.operationId === task.operationId)).toBe(true);
     expect((await kanban.item(board.id, 'task-1')).item.launch?.requestedAt).toBeGreaterThan(0);
 
+});
+
+it.each(['running', 'blocked', 'error', 'rejected'] as const)('only starts a default decision after its final approval (%s)', async outcome => {
+    const {manager} = await createVFS({rootBackend: new MemoryBackend()});
+    cleanups.push(() => manager.dispose());
+    const actor = {kind: 'human', id: 'admin'} as const;
+    const kanban = createKanbanModule({store: await SeqKanbanStore.open(await manager.openFileSystem('/')), actor, authorize: async () => {}});
+    cleanups.push(() => kanban.dispose());
+    const {id} = await kanban.create({id: 'board-auto', title: 'Automatic decisions', scope: {kind: 'system'},
+        members: [{...actor, responsibility: 'Review', roles: ['coordinator', 'reviewer']}]});
+    const runRecord = vi.fn<NonNullable<KanbanClient['runRecord']>>(async (boardId, request) => {
+        expect(await kanban.record(boardId, request.recordId)).toMatchObject({status: 'confirmed', revision: request.expectedRevision});
+        if (outcome === 'error') throw Object.assign(new Error('Missing binding'), {code: 'AUTOMATION_BINDING_REQUIRED'});
+        return {id: 'run', boardId, recordId: request.recordId, recordRevision: request.expectedRevision, createdAt: 1, updatedAt: 1,
+            state: outcome === 'blocked' ? 'blocked' : 'running', ...(outcome === 'blocked' ? {code: 'DECISION_DEPENDENCY_WAITING'} : {})};
+    });
+    const {service} = await setupFixture({kanban: Object.assign(kanban, {runRecord})});
+    const board = {kind: 'kanban-board', id, scope: 'user:admin'} as const;
+    const creation = await service.proposeAction({action: 'kanban.decision.create', target: board,
+        params: {title: 'Draft', content: 'Review changes', rationale: 'Before running'}});
+    const saved = await service.confirmAction({requestId: creation.requestId, expectedDigest: creation.digest});
+    expect(await kanban.record(id, creation.operationId)).toMatchObject({status: 'draft', itemIds: []});
+    expect(await kanban.record(id, creation.operationId)).not.toHaveProperty('manualStart');
+    expect(runRecord).not.toHaveBeenCalled();
+    const review = await service.proposeAction({action: 'kanban.decision.review', target: saved.items[0].resultRef!,
+        params: {accept: outcome !== 'rejected'}});
+    expect(review.items[0].decisionReview).toMatchObject({startAfterConfirmation: true});
+    expect(runRecord).not.toHaveBeenCalled();
+    const confirm = () => service.confirmAction({requestId: review.requestId, expectedDigest: review.digest});
+    const receipt = await confirm();
+    expect(await confirm()).toEqual(receipt);
+    if (outcome === 'rejected') {
+        expect(await kanban.record(id, creation.operationId)).toMatchObject({status: 'rejected'});
+        expect(runRecord).not.toHaveBeenCalled();
+        return;
+    }
+    expect(runRecord).toHaveBeenCalledExactlyOnceWith(id, {operationId: 'decision-review-' + review.operationId,
+        recordId: creation.operationId, expectedRevision: 2});
+    expect(receipt).toMatchObject({status: outcome === 'running' ? 'succeeded' : 'failed'});
+    expect(receipt.items[0].resultUrl).toContain(creation.operationId);
 });
 
 it('returns project-owned local session links when filtering by project', async () => {

@@ -1,6 +1,7 @@
 import { ACTION_ICONS, escapeHTML, t } from '@nestos/common';
 import {workbenchHash} from '@nestos/app-contracts/routing';
 import {renderDetailList} from '@nestos/workbench-ui';
+import {Modal} from '@nestos/ui-common';
 import type {
     PendingConfirmationRecord,
     SuperadminPort,
@@ -271,12 +272,28 @@ export class ResourcesView {
     }
 
     private propose(item: SuperadminResourceSummary, action: SuperadminActionName, button: HTMLButtonElement): void {
+        if (action === 'kanban.decision.create') {
+            button.disabled = true;
+            void this.proposeDecision(item).catch(error => this.showError(error)).finally(() => {button.disabled = false;});
+            return;
+        }
         const params = action === 'kanban.decision.review' ? {accept: button.dataset.resAccept === 'true'} : manualParams(action, item);
         if (!params) return;
         button.disabled = true;
         void this.options.superadmin.proposeAction({action, target: item.ref, params})
             .then(record => this.options.onProposed(record)).catch(error => this.showError(error))
             .finally(() => {button.disabled = false;});
+    }
+
+    private async proposeDecision(board: SuperadminResourceSummary): Promise<void> {
+        const page = await this.options.superadmin.listResources({kind: 'project', limit: 100});
+        const projects = page.items.filter(row => row.source === 'cells' && row.projectId);
+        if (!this.root.isConnected || !this.options.canOperate()) return;
+        openDecisionProposal(projects, board, async params => {
+            if (!this.root.isConnected || !this.options.canOperate()) return;
+            const record = await this.options.superadmin.proposeAction({action: 'kanban.decision.create', target: board.ref, params});
+            this.options.onProposed(record);
+        });
     }
 
     private showError(error: unknown): void {
@@ -303,13 +320,33 @@ function manualParams(action: SuperadminActionName, item: SuperadminResourceSumm
         if (action === 'session.create') return {prompt, ...(item.profileId ? {profileId: item.profileId} : {})};
         return {title: item.title, trigger: {kind: 'once', runAtUtc: new Date(Date.now() + 3600_000).toISOString()}, prompt, unattended: true};
     }
-    if (action === 'kanban.decision.create') {
-        const title = globalThis.prompt(t('superadmin.resources.decisionTitle'))?.trim();
-        if (!title) return;
-        const content = globalThis.prompt(t('superadmin.resources.decisionContent'))?.trim();
-        if (!content) return;
-        const rationale = globalThis.prompt(t('superadmin.resources.decisionRationale'))?.trim();
-        return rationale ? {title, content, rationale} : undefined;
-    }
     return {};
+}
+
+function openDecisionProposal(projects: SuperadminResourceSummary[], board: SuperadminResourceSummary,
+    submit: (params: Record<string, unknown>) => Promise<void>): void {
+    const label = (key: Parameters<typeof t>[0]) => escapeHTML(t(key));
+    const selected = board.projectId ?? (projects.length === 1 ? projects[0].projectId : undefined);
+    const options = projects.map(project => `<option value="${escapeHTML(project.projectId!)}"${project.projectId === selected ? ' selected' : ''}>${escapeHTML(project.title)}</option>`);
+    const form = `<form class="superadmin__decision-fields">
+        <label>${label('superadmin.confirm.decisionTitle')}<input name="title" required maxlength="8000"></label>
+        <label>${label('superadmin.confirm.decisionContent')}<textarea name="content" required maxlength="8000"></textarea></label>
+        <label>${label('superadmin.confirm.decisionRationale')}<textarea name="rationale" required maxlength="8000"></textarea></label>
+        <label>${label('superadmin.confirm.executionProject')}<select name="projectId"><option value="">${label('kanban.none')}</option>${options.join('')}</select></label>
+        <label>${label('kanban.recurrence.mode')}<select name="startMode">
+            <option value="automatic">${label('superadmin.confirm.startAfterApproval')}</option>
+            <option value="manual">${label('kanban.recurrence.manual')}</option></select></label>
+        </form>`;
+    new Modal(t('superadmin.action.kanban.decision.create'), form, {
+        confirmText: t('superadmin.confirm.previewDecision'), cancelText: t('action.cancel'), closeLabel: t('action.close'),
+        onConfirm: async element => {
+            const fields = element.querySelector('form')!;
+            const data = new FormData(fields), project = fields.querySelector<HTMLSelectElement>('select[name=projectId]')!;
+            const manualStart = data.get('startMode') === 'manual', projectId = project.value;
+            project.setCustomValidity(!manualStart && !projectId ? t('superadmin.confirm.selectExecutionProject') : '');
+            if (!fields.reportValidity()) return false;
+            await submit({title: String(data.get('title')).trim(), content: String(data.get('content')).trim(),
+                rationale: String(data.get('rationale')).trim(), manualStart, ...(projectId ? {projectId} : {})});
+        },
+    }).show();
 }

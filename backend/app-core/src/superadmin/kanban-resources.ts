@@ -1,12 +1,17 @@
 import {FSError} from '@nestos/vfs-core';
+import {createModuleLogger} from '@nestos/common';
 import {decisionFilterStates} from '@nestos/kanban/contracts';
 import type {KanbanClient, KanbanCommand, KanbanRecordSummary, KanbanTaskProjection} from '@nestos/kanban/contracts';
+import {safeCode} from '@nestos/kanban/integration';
 import type {
     PendingConfirmationRecord, ResourceRef, SuperadminActionName, SuperadminBatchItemRecord,
-    SuperadminResourcePage, SuperadminResourceQuery, SuperadminResourceSummary,
+    SuperadminOperationReceipt, SuperadminResourcePage, SuperadminResourceQuery, SuperadminResourceSummary,
 } from '@nestos/app-contracts/superadmin';
 import {PRIMARY_PROJECT_REFERENCE, REMOTE_PROJECT_REFERENCE} from '../kanban/resource-catalog';
 import {kanbanQueryError, selectKanbanBoards} from './kanban-scope';
+
+const log = createModuleLogger('superadmin-kanban');
+type ReadReceipt = (operationId: string) => Promise<SuperadminOperationReceipt | undefined>;
 
 export function kanbanUrl(boardId: string, id?: string, kind?: 'decision' | 'task'): string {
     const leaf = !id ? '/@decision' : (kind === 'decision' ? '/@record/' : '/') + encodeURIComponent(id);
@@ -97,7 +102,7 @@ export async function inspectKanbanResource(client: KanbanClient, target: Resour
         details: {responsibility: item.responsibility, acceptance: item.acceptance, task}};
 }
 
-export async function kanbanActionTarget(client: KanbanClient, target: ResourceRef, action: SuperadminActionName) {
+export async function kanbanActionTarget(client: KanbanClient, target: ResourceRef, action: SuperadminActionName, readReceipt?: ReadReceipt) {
     if (target.kind === 'kanban-board') {
         const board = await readBoard(client, target.id);
         if (!['kanban.pause', 'kanban.resume', 'kanban.decision.create'].includes(action)) throw new FSError('EINVAL', 'Action needs a Kanban decision or task');
@@ -107,11 +112,19 @@ export async function kanbanActionTarget(client: KanbanClient, target: ResourceR
         const row = await client.record(boardOf(target), target.id);
         requireAction(action, row.kind === 'decision' ? decisionActions(row, Boolean(client.runRecord)) : []);
         const {title, content, rationale, revision} = row;
-        return {revision, title, ...(action === 'kanban.decision.review' && {decisionReview: {title, content, rationale, revision}})};
+        if (action !== 'kanban.decision.review') return {revision, title};
+        const start = !row.manualStart && !row.recurrence && !row.hadRecurrence && await directlyCreatedDecision(target, readReceipt);
+        return {revision, title, decisionReview: {title, content, rationale, revision, ...(start ? {startAfterConfirmation: true as const} : {})}};
     }
     const {item, task} = await client.item(boardOf(target), target.id);
     requireAction(action, item.deletedAt === undefined ? taskActions(task) : []);
     return {revision: item.revision, title: item.title};
+}
+
+async function directlyCreatedDecision(target: ResourceRef, readReceipt?: ReadReceipt): Promise<boolean> {
+    const receipt = await readReceipt?.(target.id), ref = receipt?.resultRef;
+    return receipt?.action === 'kanban.decision.create' && receipt.status === 'succeeded' &&
+        ref?.kind === target.kind && ref.id === target.id && ref.scope === target.scope && ref.parentId === target.parentId;
 }
 
 function requireAction(action: SuperadminActionName, available: SuperadminActionName[]): void {
@@ -123,6 +136,9 @@ export async function applyKanbanAction(client: KanbanClient, record: PendingCon
     const live = await kanbanActionTarget(client, item.target, record.action);
     if (live.revision !== item.expectedRevisions.controlRevision) throw new FSError('ECONFLICT', 'Kanban target changed; preview again');
     if (record.action === 'kanban.decision.run') return runDecision(client, boardId, item, live.revision);
+    const review = record.action === 'kanban.decision.review' && record.params.accept === true &&
+        item.decisionReview?.startAfterConfirmation ? item.decisionReview : undefined;
+    if (review && !client.runRecord) throw new FSError('ECAPABILITY', 'Kanban decision execution unavailable');
     const board = item.target.kind === 'kanban-board' ? live : await readBoard(client, boardId);
     if (item.target.kind !== 'kanban-board' && (await kanbanActionTarget(client, item.target, record.action)).revision !== live.revision) {
         throw new FSError('ECONFLICT', 'Kanban target changed; preview again');
@@ -131,6 +147,7 @@ export async function applyKanbanAction(client: KanbanClient, record: PendingCon
     const request = {operationId: item.operationId, expectedRevision: board.revision, command};
     if (client.executeReceipt) await client.executeReceipt(boardId, request);
     else await client.execute(boardId, request);
+    if (review) return startReviewedDecision(client, boardId, item, review.revision + 1);
     return kanbanResult(item, boardId, command.type === 'append-record' ? command.record.id : undefined);
 }
 
@@ -168,12 +185,30 @@ async function createDecision(client: KanbanClient, params: Record<string, unkno
     if (params.projectId && !project) throw new FSError('ENOENT', 'Project is unavailable for Kanban decisions');
     return {type: 'append-record', record: {id, kind: 'decision', title: String(params.title), content: String(params.content),
         rationale: String(params.rationale), sources: [], itemIds: [],
-        manualStart: true, ...(project ? {externalRefs: [project.reference, {system: PRIMARY_PROJECT_REFERENCE, id: project.reference.id}]} : {})}};
+        ...(params.manualStart !== false ? {manualStart: true as const} : {}),
+        ...(project ? {externalRefs: [project.reference, {system: PRIMARY_PROJECT_REFERENCE, id: project.reference.id}]} : {})}};
 }
 
-async function runDecision(client: KanbanClient, boardId: string, item: SuperadminBatchItemRecord, revision: number) {
+async function startReviewedDecision(client: KanbanClient, boardId: string, item: SuperadminBatchItemRecord, revision: number): Promise<SuperadminBatchItemRecord> {
+    const operationId = 'decision-review-' + item.operationId, started = Date.now();
+    const fields = () => ({operationId, boardId, stage: 'review.start', durationMs: Date.now() - started});
+    try {
+        const result = await runDecision(client, boardId, item, revision, operationId);
+        log.info('decision.start', {...fields(), result: result.status, code: result.code});
+        return {...result, resultUrl: kanbanUrl(boardId, item.target.id, 'decision'), message: 'Decision confirmed. ' + result.message};
+    } catch (error) {
+        const code = safeCode(error, 'DECISION_START_FAILED');
+        const outcome = (error as {outcome?: string} | null)?.outcome;
+        const status = outcome === 'unknown' || code === 'DECISION_START_FAILED' ? 'unknown' : 'failed';
+        log.warn('decision.start', {...fields(), result: status, code});
+        return {...kanbanResult(item, boardId), status, code,
+            message: status === 'unknown' ? 'Decision confirmed. Check the execution status before retrying.' : 'Decision confirmed. Execution could not start.'};
+    }
+}
+
+async function runDecision(client: KanbanClient, boardId: string, item: SuperadminBatchItemRecord, revision: number, operationId = item.operationId) {
     if (!client.runRecord) throw new FSError('ECAPABILITY', 'Kanban decision execution unavailable');
-    const run = await client.runRecord(boardId, {operationId: item.operationId, recordId: item.target.id, expectedRevision: revision});
+    const run = await client.runRecord(boardId, {operationId, recordId: item.target.id, expectedRevision: revision});
     const result = kanbanResult(item, boardId);
     return {...result, status: run.state === 'failed' || run.state === 'blocked' ? 'failed' as const
         : run.state === 'unknown' ? 'unknown' as const : result.status, code: run.code, message: `Kanban execution: ${run.state}`,

@@ -1,4 +1,4 @@
-import {SUPERADMIN_ACTIONS, type PendingConfirmationRecord, type ResourceRef, type SuperadminActionName,
+import {SUPERADMIN_ACTIONS, type PendingConfirmationRecord, type ResourceRef, type SuperadminActionName, type SuperadminOperationReceipt,
     type SuperadminBatchItemRecord} from '@nestos/app-contracts/superadmin';
 import type {LocalApplicationServices} from '@nestos/app-contracts/services';
 import {SuperadminPluginRegistry, type SuperadminActionHandler} from '@nestos/superadmin';
@@ -10,25 +10,26 @@ import {notificationResource} from './notification-resources';
 export type SuperadminManagedAction = Omit<SuperadminActionHandler<SuperadminActionName, ResourceRef, PendingConfirmationRecord, SuperadminBatchItemRecord>, 'inspect'> & {
     inspect(target: ResourceRef): Promise<{revision: string | number; title: string; decisionReview?: SuperadminBatchItemRecord['decisionReview']}>;
 };
-interface Sources {actorId: string; kanban?: () => LocalApplicationServices['kanban']; events?: UserEventService}
+interface Sources {actorId: string; kanban?: () => LocalApplicationServices['kanban']; events?: UserEventService;
+    receipt(operationId: string): Promise<SuperadminOperationReceipt | undefined>}
 
 export function createSuperadminActionModules(sources: Sources) {
     const scope = `user:${sources.actorId}`;
     return new SuperadminPluginRegistry<never, SuperadminManagedAction>([
-        {id: 'kanban', actions: kanbanActions(sources.kanban, scope)},
+        {id: 'kanban', actions: kanbanActions(sources, scope)},
         {id: 'notifications', actions: notificationActions(sources.events, scope)},
     ]);
 }
 
-function kanbanActions(open: Sources['kanban'], scope: string): SuperadminManagedAction[] {
+function kanbanActions(sources: Sources, scope: string): SuperadminManagedAction[] {
     const source = (target: ResourceRef) => {
-        const client = open?.();
+        const client = sources.kanban?.();
         if (!client) throw new FSError('ECAPABILITY', 'Kanban unavailable');
         if (target.scope !== scope) throw new FSError('EACCES', 'Kanban belongs to another user scope');
         return client;
     };
     return SUPERADMIN_ACTIONS.filter(id => id.startsWith('kanban.')).map(id => ({id,
-        inspect: target => kanbanActionTarget(source(target), target, id),
+        inspect: target => kanbanActionTarget(source(target), target, id, sources.receipt),
         apply: (proposal, item) => applyKanbanAction(source(item.target), proposal, item),
     }));
 }
