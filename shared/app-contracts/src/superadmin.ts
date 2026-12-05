@@ -213,6 +213,7 @@ export interface SuperadminBatchItemRecord {
     operationId: string;
     target: ResourceRef;
     targetTitle?: string;
+    decisionReview?: {title: string; content: string; rationale?: string; revision: number};
     expectedRevisions: Record<string, string | number>;
     status: SuperadminItemOutcome;
     dispatchStarted?: boolean;

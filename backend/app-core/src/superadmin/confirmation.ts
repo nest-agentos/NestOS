@@ -193,11 +193,12 @@ export class SuperadminConfirmationService {
         const params = sanitizeParams(input.action, input.params ?? {});
         const items: SuperadminBatchItemRecord[] = [];
         for (const target of input.targets) {
-            const {targetTitle, ...expectedRevisions} = await this.snapshotTargetRevisions(input.action, target, authRevision, params);
+            const {targetTitle, decisionReview, ...expectedRevisions} = await this.snapshotTargetRevisions(input.action, target, authRevision, params);
             items.push({
                 operationId: randomUUID(),
                 target: structuredClone(target),
                 targetTitle,
+                ...(decisionReview && {decisionReview}),
                 expectedRevisions,
                 status: 'pending',
             });
@@ -260,6 +261,9 @@ export class SuperadminConfirmationService {
         }
         if (current.status !== 'pending' && current.status !== 'confirmed') {
             throw new FSError('ECONFLICT', `Confirmation request is already ${current.status}`);
+        }
+        if (current.status === 'pending' && current.action === 'kanban.decision.review' && current.items.some(item => !item.decisionReview)) {
+            throw new FSError('ECONFLICT', 'Decision contents are missing from this review; preview again');
         }
         if (current.status === 'pending' && current.sessionId) {
             await this.deps.authorizer.require({capability: 'operate', sessionId: current.sessionId, operation: 'superadmin.confirm.source'});
@@ -490,7 +494,8 @@ export class SuperadminConfirmationService {
         target: ResourceRef,
         authRevision: number,
         params: Record<string, unknown>,
-    ): Promise<{targetTitle?: string; authorizationRevision: number; projectBinding?: string; controlRevision?: string | number; mountRevision?: string}> {
+    ): Promise<{targetTitle?: string; authorizationRevision: number; projectBinding?: string; controlRevision?: string | number; mountRevision?: string;
+        decisionReview?: SuperadminBatchItemRecord['decisionReview']}> {
         if (action === 'session.create' || action === 'schedule.create') {
             const project = await resolveProjectTarget(this.deps.projects, target, this.deps.hostPort.actorId);
             requireDispatchEnvironment(project, action === 'schedule.create', typeof params.gitCommit === 'string' ? params.gitCommit : undefined);
@@ -512,7 +517,7 @@ export class SuperadminConfirmationService {
         const handler = this.deps.actions.getAction(action);
         if (handler) {
             const current = await handler.inspect(target);
-            return {authorizationRevision: authRevision, controlRevision: current.revision, targetTitle: current.title};
+            return {authorizationRevision: authRevision, controlRevision: current.revision, targetTitle: current.title, decisionReview: current.decisionReview};
         }
         if (action === 'session.stop') return {authorizationRevision: authRevision, controlRevision: await this.sessionRevision(target)};
         if (target.kind !== 'run') throw new FSError('EINVAL', `Action ${action} requires a run target`);
@@ -560,8 +565,9 @@ export class SuperadminConfirmationService {
 
     private async checkManagedResourceDrift(handler: SuperadminManagedAction, item: SuperadminBatchItemRecord) {
         try {
-            const current = (await handler.inspect(item.target)).revision;
-            return current === item.expectedRevisions.controlRevision ? undefined : 'Target state changed; preview again';
+            const current = await handler.inspect(item.target);
+            const snapshotMatches = !item.decisionReview || JSON.stringify(item.decisionReview) === JSON.stringify(current.decisionReview);
+            return current.revision === item.expectedRevisions.controlRevision && snapshotMatches ? undefined : 'Target state changed; preview again';
         } catch (error) {
             if (error instanceof FSError && ['ENOENT', 'ECONFLICT'].includes(error.code)) return error.message;
             throw error;
@@ -646,7 +652,7 @@ function validScheduleTrigger(value: unknown): boolean {
 function computeDigest(action: SuperadminActionName, items: SuperadminBatchItemRecord[], params: Record<string, unknown>): string {
     return sha256HexSync(JSON.stringify({
         action,
-        items: items.map(item => ({ target: item.target, expectedRevisions: item.expectedRevisions })),
+        items: items.map(item => ({target: item.target, expectedRevisions: item.expectedRevisions, decisionReview: item.decisionReview})),
         params,
     }));
 }

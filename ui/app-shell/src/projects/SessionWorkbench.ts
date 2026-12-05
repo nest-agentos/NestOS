@@ -105,7 +105,7 @@ import { FSError, createFileSystemView, searchKeywords, type FSNode, type IFileS
 
 import { parentBrowserPath, remoteSessionPath, browserTargetFolder, folderBrowserPath, folderPathFromBrowserPath, parseSessionRoute, resolveBrowserTarget, sessionRoute, type WorkspaceController } from '@nestos/app-contracts';
 import {SUPERADMIN_PROJECT_ID, SUPERADMIN_PROJECT_PATH} from '@nestos/app-contracts/superadmin';
-import {mountManagementArchive, mountManagementConfirmations, mountManagementPage, setManagementArchive, type ManagementPanels} from '../superadmin/workbench-panels';
+import {mountManagementArchive, mountManagementConfirmations, mountManagementPage, prepareDecisionDiscussion, setManagementArchive, type ManagementPanels} from '../superadmin/workbench-panels';
 import type { ProjectService, DirectoryMountPort, SessionFilesPort } from '@nestos/app-contracts/services';
 import type { SessionLifecycleService, ProjectSessions } from '@nestos/app-contracts/services';
 
@@ -1500,8 +1500,7 @@ export class SessionWorkbench implements WorkspaceController {
                             await this.localEditorOptions(prepared!, context, assets!, branch, options.initialInputState, load.signal)));
                         if (this.management && prepared?.project?.project.id === SUPERADMIN_PROJECT_ID) {
                             load.check();
-                            previewCleanup = mountManagementConfirmations(this.tabs.get(tabId)!.panel, this.management,
-                                target.sessionId, error => this.report(error)).close;
+                            previewCleanup = this.mountSessionConfirmations(this.tabs.get(tabId)!, editor, target.sessionId);
                         }
                     } else {
                         let revision: string | undefined;
@@ -2408,9 +2407,12 @@ export class SessionWorkbench implements WorkspaceController {
     }
     private async removeSession(id: string): Promise<void> {
         await this.lifecycle.deleteSession(id);
-        for (const tab of this.tabs.values()) if (tab.value?.active === id) await this.tabs.close(tab.id);
+        await this.closeDeletedSessionTabs(id);
         await this.sidebarUI?.refresh();
         await this.projectNavigation?.refresh();
+    }
+    private async closeDeletedSessionTabs(id: string): Promise<void> {
+        for (const tab of this.tabs.values()) if (tab.value?.active === id) await this.tabs.close(tab.id);
     }
     getNavigationScope(): string {
         return folderBrowserPath(this.projectNavigation?.currentProject()?.path) || '/';
@@ -2943,25 +2945,53 @@ export class SessionWorkbench implements WorkspaceController {
         this.tail = work.catch(() => {});
         await work;
     }
+    private mountSessionConfirmations(tab: WorkbenchTab<RetainedEditor>, editor: IEditor, sessionId: string): () => void {
+        return mountManagementConfirmations(tab.panel, this.management!, sessionId, error => this.report(error), {
+            discuss: typeof editor.commands?.getInputConfig === 'function' ? record => {
+                if (!this.visible || this.closed || this.tabs.current !== tab || this.editor !== editor)
+                    throw Object.assign(new Error(t('superadmin.confirm.discussUnavailable')), {code: 'DECISION_DISCUSSION_SESSION_INACTIVE'});
+                prepareDecisionDiscussion(editor, record.requestId);
+            } : undefined,
+        }).close;
+    }
+
     private managementSessionMenu(id: string, title: string, defaults: MenuItem<VFSNodeUI>[]): MenuItem<VFSNodeUI>[] {
         const options = this.management!;
         const readActions = defaults.filter(entry => 'id' in entry && ['export', 'favorite'].includes(entry.id));
         if (!options.canOperate) return readActions;
-        const run = (action: () => Promise<unknown>) => async () => {
-            try {await action(); await this.browser?.invalidateNavigation(); await this.sidebarUI?.refresh();}
-            catch (error) {this.report(error);}
-        };
         return [
             ...readActions,
-            {id: 'rename', label: t('superadmin.session.rename'), onClick: run(async () => {
-                const name = globalThis.prompt(t('superadmin.session.promptRename'), title)?.trim();
-                if (name && name !== title) await options.port.renameSession(id, name);
-            })},
-            {id: 'archive', label: t('superadmin.session.archive'), onClick: run(() => setManagementArchive(options.port, id, true))},
-            {id: 'delete', label: t('superadmin.session.delete'), onClick: run(async () => {
-                if (globalThis.confirm(t('superadmin.session.deleteConfirm', {count: 1}))) await this.removeSession(id);
-            })},
+            {id: 'rename', label: t('superadmin.session.rename'), onClick: async () => {
+                const name = (await globalThis.prompt(t('superadmin.session.promptRename'), title))?.trim();
+                if (name && name !== title) await this.changeManagementSession('rename', id, () => options.port.renameSession(id, name));
+            }},
+            {id: 'archive', label: t('superadmin.session.archive'), onClick: () => this.changeManagementSession('archive', id,
+                operationId => setManagementArchive(options.port, id, true, operationId))},
+            {id: 'delete', label: t('superadmin.session.delete'), onClick: async () => {
+                if (await globalThis.confirm(t('superadmin.session.deleteConfirm', {count: 1})))
+                    await this.changeManagementSession('delete', id, () => this.lifecycle.deleteSession(id));
+            }},
         ];
+    }
+    private async changeManagementSession(operation: 'rename' | 'archive' | 'delete', id: string,
+        commit: (operationId: string) => Promise<unknown>): Promise<void> {
+        const operationId = randomUUID(), started = performance.now();
+        const fields = () => ({operation, operationId, stage: 'commit', durationMs: Math.round(performance.now() - started)});
+        try {
+            await commit(operationId);
+        } catch (error) {
+            const code = (error as {code?: unknown})?.code;
+            sidebarLog.warn('management.session.change', {...fields(), result: 'failure',
+                code: typeof code === 'string' && /^[A-Z][A-Z_0-9]{0,79}$/.test(code) ? code : 'MANAGEMENT_SESSION_CHANGE_FAILED'});
+            this.report(error);
+            return;
+        }
+        sidebarLog.info('management.session.change', {...fields(), result: 'success'});
+        try {if (operation === 'delete') await this.closeDeletedSessionTabs(id);}
+        finally {
+            this.scheduleRefresh('management-session');
+            await this.viewRefresh.settle();
+        }
     }
     private managementPageTitle(id: 'resources' | 'schedules' | 'archive'): string {
         return id === 'archive' ? t('superadmin.session.showArchived') : t(`superadmin.nav.${id}`);

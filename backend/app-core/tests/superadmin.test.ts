@@ -802,6 +802,18 @@ it('routes Kanban decision and task changes through the authorized board with st
     const result = await service.confirmAction({requestId: proposal.requestId, expectedDigest: proposal.digest});
     expect(result.items[0].resultUrl).toContain('/kanban/');
     expect(await kanban.record(board.id, proposal.operationId)).toMatchObject({manualStart: true, status: 'draft'});
+    const reviewTarget = result.items[0].resultRef!;
+    const review = await service.proposeAction({action: 'kanban.decision.review', target: reviewTarget, params: {accept: true}});
+    expect(review.items[0].decisionReview).toEqual({...params, rationale: 'Verify the review flow', revision: 1});
+    expect(await kanban.record(board.id, proposal.operationId)).toMatchObject({status: 'draft'});
+    const beforeEdit = await kanban.read(board.id);
+    await kanban.execute(board.id, {operationId: 'edit-review-target', expectedRevision: beforeEdit.revision,
+        command: {type: 'revise-record', recordId: proposal.operationId, title: params.title, content: 'Revised decision', rationale: 'Updated rationale'}});
+    await expect(service.confirmAction({requestId: review.requestId, expectedDigest: review.digest})).rejects.toMatchObject({code: 'ECONFLICT'});
+    const revisedReview = await service.proposeAction({action: 'kanban.decision.review', target: reviewTarget, params: {accept: true}});
+    expect(revisedReview.items[0].decisionReview).toMatchObject({content: 'Revised decision', rationale: 'Updated rationale', revision: 2});
+    expect((await service.confirmAction({requestId: revisedReview.requestId, expectedDigest: revisedReview.digest})).status).toBe('succeeded');
+    expect(await kanban.record(board.id, proposal.operationId)).toMatchObject({status: 'confirmed', manualStart: true});
     const task = await service.proposeAction({action: 'kanban.task.run', target: {kind: 'kanban-task', id: 'task-1', parentId: board.id, scope: board.scope}});
     const receipt = await service.confirmAction({requestId: task.requestId, expectedDigest: task.digest});
     expect(receipt.status).toBe('succeeded');

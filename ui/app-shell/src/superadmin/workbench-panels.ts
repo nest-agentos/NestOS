@@ -1,6 +1,7 @@
 import {createModuleLogger, randomUUID, t} from '@nestos/common';
 import type {PendingConfirmationRecord, SuperadminChangeEvent, SuperadminPort} from '@nestos/app-contracts/superadmin';
-import {bindConfirmationCards, renderConfirmationCard} from './ConfirmationCard';
+import type {IEditor} from '@nestos/ui-common-adapter';
+import {bindConfirmationCards, confirmationStatus, decisionReviewTarget, renderConfirmationCard} from './ConfirmationCard';
 import {ResourcesView} from './ResourcesView';
 import {SchedulesView} from './SchedulesView';
 import {ViewRefresh} from '../lifecycle/view-refresh';
@@ -37,15 +38,18 @@ export async function mountManagementArchive(root: HTMLElement, options: Managem
     return () => list.remove();
 }
 
-export async function setManagementArchive(port: SuperadminPort, sessionId: string, archived: boolean): Promise<void> {
-    const outcome = await port.setSessionsArchived({operationId: randomUUID(), sessionIds: [sessionId], archived});
+export async function setManagementArchive(port: SuperadminPort, sessionId: string, archived: boolean, operationId = randomUUID()): Promise<void> {
+    const outcome = await port.setSessionsArchived({operationId, sessionIds: [sessionId], archived});
     const item = outcome.items.find(row => row.sessionId === sessionId);
     if (item?.status !== 'succeeded') throw Object.assign(new Error(t('superadmin.session.archivePartial', {count: 0, details: item?.code ?? 'UNKNOWN'})), {code: item?.code});
 }
 
 export function mountManagementConfirmations(host: HTMLElement, options: ManagementPanels, sessionId: string | null,
-    report: (error: unknown) => void, initial?: PendingConfirmationRecord[]) {
-    const {dock, render} = confirmationDock();
+    report: (error: unknown) => void, {initial, discuss}: {
+        initial?: PendingConfirmationRecord[]; discuss?: (record: PendingConfirmationRecord) => void;
+    } = {}) {
+    const canAct = (record: PendingConfirmationRecord) => !!sessionId && options.canOperate && record.sessionId === sessionId;
+    const {dock, render} = confirmationDock(record => !!discuss && canAct(record), canAct);
     host.prepend(dock);
     let records = initial ?? [], revision = 0, closed = false;
     const upsert = (record: PendingConfirmationRecord) => {
@@ -62,7 +66,11 @@ export function mountManagementConfirmations(host: HTMLElement, options: Managem
         records = next; render(records);
     }});
     const release = bindConfirmationCards(dock, {superadmin: options.port, onOpenSession: options.openUrl,
-        getRecord: id => records.find(item => item.requestId === id), onChanged: upsert});
+        getRecord: id => records.find(item => item.requestId === id), onChanged: upsert,
+        onDiscuss: record => {
+            if (!discuss || !canAct(record)) throw discussionUnavailable('DECISION_DISCUSSION_NOT_AVAILABLE');
+            discuss(record);
+        }, onReviewDecision: record => requestDecisionReview(options.port, record, records, canAct(record))});
     const listen = (event: SuperadminChangeEvent) => {
         if (['confirmation', 'permissions', 'refresh'].includes(event.kind)) refresh.mark(event.kind);
     };
@@ -70,6 +78,28 @@ export function mountManagementConfirmations(host: HTMLElement, options: Managem
     if (initial) render(records);
     else void refresh.flush();
     return {upsert, close: () => {closed = true; void refresh.close(); stop(); release(); dock.remove();}};
+}
+
+async function requestDecisionReview(port: SuperadminPort, record: PendingConfirmationRecord, records: readonly PendingConfirmationRecord[], allowed: boolean) {
+    const target = decisionReviewTarget(record);
+    if (!allowed || !target) throw new Error(t('superadmin.confirm.decisionReviewUnavailable'));
+    const pending = records.find(candidate => candidate.action === 'kanban.decision.review' && candidate.params.accept === true
+        && confirmationStatus(candidate) === 'pending' && candidate.sessionId === record.sessionId && candidate.items.length === 1
+        && candidate.items[0].decisionReview && candidate.items[0].target.id === target.id
+        && candidate.items[0].target.parentId === target.parentId && candidate.items[0].target.scope === target.scope);
+    return pending ?? await port.proposeAction({action: 'kanban.decision.review', target, params: {accept: true}, sessionId: record.sessionId});
+}
+
+export function prepareDecisionDiscussion(editor: Pick<IEditor, 'commands' | 'setText' | 'focus'>, requestId: string): void {
+    const text = editor.commands?.getInputConfig?.()?.text;
+    if (typeof text !== 'string') throw discussionUnavailable('DECISION_DISCUSSION_DRAFT_UNAVAILABLE');
+    const prompt = t('superadmin.confirm.discussPrompt', {requestId});
+    if (!text.split('\n\n').includes(prompt)) editor.setText(text ? `${text}\n\n${prompt}` : prompt);
+    editor.focus();
+}
+
+function discussionUnavailable(code: string): Error {
+    return Object.assign(new Error(t('superadmin.confirm.discussUnavailable')), {code});
 }
 
 async function readConfirmations(port: SuperadminPort, sessionId: string | null): Promise<PendingConfirmationRecord[]> {
@@ -87,16 +117,18 @@ async function readConfirmations(port: SuperadminPort, sessionId: string | null)
     }
 }
 
-function confirmationDock() {
-    const dock = document.createElement('section'), history = document.createElement('details'), summary = document.createElement('summary');
-    dock.className = 'superadmin__confirm-dock'; dock.hidden = true;
+function confirmationDock(canDiscuss: (record: PendingConfirmationRecord) => boolean, canReview: (record: PendingConfirmationRecord) => boolean) {
+    const dock = document.createElement('details'), heading = document.createElement('summary'), body = document.createElement('div');
+    dock.className = 'superadmin__confirm-dock'; dock.hidden = true; dock.open = true;
+    body.className = 'superadmin__confirm-dock-content'; dock.append(heading, body);
+    const history = document.createElement('details'), summary = document.createElement('summary');
     summary.textContent = t('superadmin.confirm.history');
     const cards = new Map<string, {markup: string; element: HTMLElement}>();
     const render = (records: readonly PendingConfirmationRecord[]) => {
         const remaining = new Set(records.map(record => record.requestId));
         for (const [id, card] of cards) if (!remaining.has(id)) {card.element.remove(); cards.delete(id);}
         const rows = records.map(record => {
-            const markup = renderConfirmationCard(record), prior = cards.get(record.requestId);
+            const markup = renderConfirmationCard(record, canDiscuss(record), canReview(record)), prior = cards.get(record.requestId);
             if (prior?.markup === markup) return prior.element;
             const template = document.createElement('template'); template.innerHTML = markup;
             const element = template.content.firstElementChild as HTMLElement;
@@ -104,8 +136,12 @@ function confirmationDock() {
             return element;
         });
         const [latest, ...older] = rows;
-        placeConfirmationNodes(dock, latest ? [latest, ...(older.length ? [history] : [])] : []);
+        placeConfirmationNodes(body, latest ? [latest, ...(older.length ? [history] : [])] : []);
         placeConfirmationNodes(history, [summary, ...older]);
+        const pending = records.filter(record => confirmationStatus(record) === 'pending').length;
+        const title = pending ? t('workbench.superadmin.confirmationsCount', {count: pending})
+            : t('superadmin.confirm.recordsCount', {count: rows.length});
+        if (heading.textContent !== title) heading.textContent = title;
         dock.hidden = rows.length === 0;
     };
     return {dock, render};

@@ -11,21 +11,31 @@
 
 .superadmin__confirm-dock {
     box-sizing: border-box;
-    display: flex;
-    flex-direction: column;
     flex: 0 0 auto;
-    gap: 8px;
-    padding: 8px 16px;
+    padding-inline: 16px;
     max-height: min(42%, max(2.25rem, calc(100% - 16rem)));
     overflow: auto;
     border-bottom: 1px solid var(--border-color, #d0d5dd);
     background: var(--mm-sidebar-bg, rgba(0, 0, 0, 0.02));
 }
 
-.superadmin__confirm-dock[data-collapsed="true"] {
-    max-height: none;
-    overflow: visible;
-    padding-block: 4px;
+.superadmin__confirm-dock > summary {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    margin-inline: -16px;
+    padding: 8px 16px;
+    background: var(--mm-sidebar-bg, Canvas);
+    color: inherit;
+    cursor: pointer;
+    font-size: 0.85rem;
+}
+
+.superadmin__confirm-dock-content {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding-bottom: 8px;
 }
 
 .superadmin__confirm-dock[hidden] {
@@ -102,8 +112,14 @@
     font-family: var(--font-mono, monospace);
 }
 
+.superadmin__decision-review {
+    flex-basis: 100%;
+    min-width: 0;
+}
+
 .superadmin__confirm-actions {
     display: flex;
+    flex-wrap: wrap;
     gap: 8px;
     margin-top: 8px;
 }

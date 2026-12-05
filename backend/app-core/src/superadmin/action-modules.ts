@@ -7,7 +7,9 @@ import type {UserEventService} from '../events/service';
 import {applyKanbanAction, kanbanActionTarget} from './kanban-resources';
 import {notificationResource} from './notification-resources';
 
-export type SuperadminManagedAction = SuperadminActionHandler<SuperadminActionName, ResourceRef, PendingConfirmationRecord, SuperadminBatchItemRecord>;
+export type SuperadminManagedAction = Omit<SuperadminActionHandler<SuperadminActionName, ResourceRef, PendingConfirmationRecord, SuperadminBatchItemRecord>, 'inspect'> & {
+    inspect(target: ResourceRef): Promise<{revision: string | number; title: string; decisionReview?: SuperadminBatchItemRecord['decisionReview']}>;
+};
 interface Sources {actorId: string; kanban?: () => LocalApplicationServices['kanban']; events?: UserEventService}
 
 export function createSuperadminActionModules(sources: Sources) {

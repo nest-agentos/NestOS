@@ -106,7 +106,8 @@ export async function kanbanActionTarget(client: KanbanClient, target: ResourceR
     if (target.kind === 'kanban-decision') {
         const row = await client.record(boardOf(target), target.id);
         requireAction(action, row.kind === 'decision' ? decisionActions(row, Boolean(client.runRecord)) : []);
-        return {revision: row.revision, title: row.title};
+        const {title, content, rationale, revision} = row;
+        return {revision, title, ...(action === 'kanban.decision.review' && {decisionReview: {title, content, rationale, revision}})};
     }
     const {item, task} = await client.item(boardOf(target), target.id);
     requireAction(action, item.deletedAt === undefined ? taskActions(task) : []);
