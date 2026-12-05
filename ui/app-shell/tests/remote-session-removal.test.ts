@@ -3,7 +3,7 @@ import {afterEach, beforeEach, expect, it, vi} from 'vitest';
 import {projectConversationEntryPath, projectConversationsPath, remoteSessionPath} from '@nestos/app-contracts';
 import {t} from '@nestos/common';
 import {confirmRemoteRemoval, remoteRemovalItems, type RemoteRemovalItem} from '../src/projects/remote-session-removal';
-import {nativeSessionMenu} from '../src/projects/remote-session-management';
+import {mountNativeSessionActions, nativeSessionMenu} from '../src/projects/remote-session-management';
 
 const methods = new Map<string, PropertyDescriptor | undefined>();
 beforeEach(() => {
@@ -72,6 +72,27 @@ it('uses the same archive fallback confirmation from the single-session delete m
     expect(manage).not.toHaveBeenCalled(); submit();
     await vi.waitFor(() => expect(changed).toHaveBeenCalled());
     expect(manage).toHaveBeenCalledWith('/P', 'dsh', 'a', {kind: 'archive'}, expect.anything()); expect(report).not.toHaveBeenCalled();
+});
+
+it('loads current management permissions when the content menu opens and confirms the same commands', async () => {
+    const menu = document.createElement('details'), body = document.createElement('div');
+    menu.append(body); document.body.append(menu);
+    const manage = vi.fn(), report = vi.fn();
+    const read = vi.fn(async () => nativeSessionMenu(manage, item('a').target, 'A',
+        {rename: true, archive: true, delete: true}, signal(), async () => {}, async () => {}, report));
+    const destroy = mountNativeSessionActions(body, read);
+    expect(read).not.toHaveBeenCalled();
+    try {
+        menu.open = true; menu.dispatchEvent(new Event('toggle'));
+        await vi.waitFor(() => expect(body.querySelector('[data-action="native-archive"]')).not.toBeNull());
+        expect(body.querySelector('[data-action="native-rename"]')).toBeNull();
+        body.querySelector<HTMLButtonElement>('[data-action="native-delete"]')!.click();
+        expect(document.querySelector('dialog')?.textContent).toContain(t('harness.bulkDeletePrompt', {count: '1'}));
+        cancel(); expect(manage).not.toHaveBeenCalled();
+        read.mockResolvedValueOnce([]);
+        menu.open = true; menu.dispatchEvent(new Event('toggle'));
+        await vi.waitFor(() => expect(body.querySelector('[data-action="native-delete"]')).toBeNull());
+    } finally { destroy(); }
 });
 
 it('executes native deletion only after confirmation when every selected session supports it', async () => {

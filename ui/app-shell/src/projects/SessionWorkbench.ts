@@ -48,7 +48,7 @@ import { ProjectSearchPanel } from './project-search-panel';
 import { NavigationFilters } from '../workbench/navigation-filters';
 import { createProjectDirectorySearch } from './project-directory-search';
 import { showRemoteSessionFamily } from './remote-session-family';
-import { nativeSessionMenu } from './remote-session-management';
+import { mountNativeSessionActions, nativeSessionMenu } from './remote-session-management';
 import type { ProjectSearchMatch } from '@nestos/app-contracts/services';
 import type { ApplicationBackend } from '@nestos/app-contracts/services';
 import { projectTransferTargets } from './transfer-targets';
@@ -618,24 +618,7 @@ export class SessionWorkbench implements WorkspaceController {
                     if (target.kind === 'remote') {
                         const parent = item.metadata.custom.remoteParentSessionId;
                         return target.nativeSessionId && this.projects ? [
-                            ...twin, ...nativeSessionMenu(this.backend.manageRemoteSession, target, item.metadata.title, item.metadata.custom.nativeManagement, this.dialogs.signal,
-                                async () => { await this.tabs.close(item.id, false); },
-                                async (command, title, deletedSessionIds) => {
-                                    await this.sidebarUI?.refresh();
-                                    if (command.kind === 'delete') {
-                                        for (const tab of this.tabs.values()) {
-                                            if (!tab.id.startsWith('/')) continue;
-                                            const route = resolveBrowserTarget(tab.id);
-                                            if (route.kind === 'remote' && route.folder === target.folder && route.profileId === target.profileId
-                                                && route.nativeSessionId && deletedSessionIds.includes(route.nativeSessionId)) await this.tabs.close(tab.id, false);
-                                        }
-                                        await this.openResource(remoteSessionPath(target.folder, target.profileId, undefined, target.archived));
-                                        return;
-                                    }
-                                    this.tabs.title(item.id, title);
-                                    const next = remoteSessionPath(target.folder, target.profileId, target.nativeSessionId, command.kind === 'rename' ? target.archived : command.kind === 'archive');
-                                    await this.openResource(next, {reload: true});
-                                }, error => this.report(error)),
+                            ...twin, ...this.nativeSessionActions(item.id, target, item.metadata.title, item.metadata.custom.nativeManagement),
                             ...defaults.filter(entry => 'id' in entry && ['export', 'favorite'].includes(entry.id)),
                             {id: 'native-export', label: t('harness.export'), onClick: () => { void this.exportSessionItem({path: item.id, type: 'file'})
                                 .then(result => { if (result && !this.closed) downloadArchive(result.content, result.name); }).catch(error => this.report(error)); }},
@@ -1444,8 +1427,7 @@ export class SessionWorkbench implements WorkspaceController {
                     const serverName = connectionName ?? project.displayName ?? project.name;
                     remoteEditor = await this.factory(mount, {conversation: controls, conversationInitial: prepared, signal: load.signal,
                         onConversationTitle: title => {if (this.tabs.get(tabId) === tab && !load.signal.aborted) this.tabs.title(tabId, title);},
-                        mountMoreMenu: this.createLoopFromSession && target.nativeSessionId ? container => this.mountLoopSourceAction(container,
-                            {projectId:project.project.id,profileId:target.profileId!,sessionId:target.nativeSessionId!}) : undefined,
+                        mountMoreMenu: target.nativeSessionId ? container => this.mountNativeSessionMenu(container, tab, target, project) : undefined,
                         conversationSource: {kind: controls.kind, label: harnessPresentation(controls.kind, target.profileId).label},
                         mountTitleBar: (container, parts) => this.tabs.mountTitleBar(container, parts, () => this.toggleSidebar()),
                         mountCompactNavigation: container => this.tabs.mountCompactNavigation(container, project.displayName ?? project.name, () => this.toggleSidebar()),
@@ -3141,6 +3123,29 @@ export class SessionWorkbench implements WorkspaceController {
                 this.projectNavigation?.selectScope(folderBrowserPath(target.path));
             },
         }};
+    }
+    private nativeSessionActions(id: string, target: Extract<ReturnType<typeof resolveBrowserTarget>, {kind: 'remote'}>,
+        title: string, capability: unknown) {
+        return nativeSessionMenu(this.backend.manageRemoteSession, target, title, capability, this.dialogs.signal,
+            () => this.tabs.close(id, false), async (command, resultTitle, deletedSessionIds) => {
+                if (command.kind === 'delete') await this.closeManagedSessionTabs(target, 'delete', deletedSessionIds);
+                else this.tabs.title(id, resultTitle);
+                await this.sidebarUI?.refresh().catch(error => this.report(error));
+                const next = command.kind === 'delete' ? remoteSessionPath(target.folder, target.profileId, undefined, target.archived)
+                    : remoteSessionPath(target.folder, target.profileId, target.nativeSessionId, command.kind === 'rename' ? target.archived : command.kind === 'archive');
+                await this.openResource(next, {reload: command.kind !== 'delete'}).catch(error => this.report(error));
+            }, error => this.report(error));
+    }
+    private mountNativeSessionMenu(container: HTMLElement, tab: WorkbenchTab<RetainedEditor>,
+        target: Extract<ReturnType<typeof resolveBrowserTarget>, {kind: 'remote'}>, project: ProjectFolder): () => void {
+        const path = remoteSessionPath(target.folder, target.profileId, target.nativeSessionId, target.archived);
+        const releaseActions = mountNativeSessionActions(container, async signal => {
+            const node = await this.browser?.fs.driver.getNode(path, {signal});
+            return this.nativeSessionActions(tab.id, target, tab.title, node?.metadata?.nativeManagement);
+        });
+        const releaseLoop = this.createLoopFromSession && this.mountLoopSourceAction(container,
+            {projectId: project.project.id, profileId: target.profileId!, sessionId: target.nativeSessionId!});
+        return () => {releaseActions(); releaseLoop?.();};
     }
     private mountLoopSourceAction(container: HTMLElement, source: KanbanDecisionSourceSession): () => void {
         const button = document.createElement('button');
