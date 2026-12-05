@@ -15,8 +15,8 @@ it('lists only matching TXT heading lines and jumps via the title bar, even with
     const container = document.createElement('div');
     document.body.append(container);
     const save = vi.fn(async () => {});
-    const initialContent = ['书名', '第1章 开篇', '正文中的第99章 插曲', ' 第2章 有缩进',
-        '第3章 ', '第4章无分隔', '## Markdown', '第1章 开篇', '第5章　终章'].join('\r\n');
+    const initialContent = ['书名', '第1章 开篇', '正文中的第99章 插曲', '　第十二章 有缩进',
+        '\t第３章 ', '第4章无分隔', '第A章 不匹配', '第1章 开篇', '第终章'].join('\r\n');
     const editor = await defaultEditorFactory(container, {
         target: {kind: 'file', path: '/book.TXT'}, title: '书名', initialContent, onSave: save,
     });
@@ -24,9 +24,11 @@ it('lists only matching TXT heading lines and jumps via the title bar, even with
         container.querySelector<HTMLButtonElement>('[data-button-id="outline"]')!.click();
         const panel = container.querySelector<HTMLElement>('.ui-outline-popup')!;
         const links = () => [...panel.querySelectorAll<HTMLButtonElement>('[data-outline-id]')];
-        await vi.waitFor(() => expect(links().map(button => button.textContent)).toEqual(['第1章 开篇', '第1章 开篇', '第5章　终章']));
-        expect(links()[0]?.dataset.outlineId).not.toEqual(links()[1]?.dataset.outlineId);
-        links()[1]!.click();
+        await vi.waitFor(() => expect(links().map(button => button.textContent)).toEqual(
+            ['第1章 开篇', '第十二章 有缩进', '第３章', '第4章无分隔', '第1章 开篇', '第终章'],
+        ));
+        expect(links()[0]?.dataset.outlineId).not.toEqual(links()[4]?.dataset.outlineId);
+        links()[4]!.click();
         const view = editor.getEditorView()!;
         expect(view.state.doc.lineAt(view.state.selection.main.head).number).toBe(8);
         expect(editor.isDirty()).toBe(false);

@@ -4,7 +4,7 @@ import type {MDxEditor} from '@nestos/mdxeditor';
 type EditorDocument = NonNullable<ReturnType<MDxEditor['getEditorView']>>['state']['doc'];
 type Heading = Awaited<ReturnType<MDxEditor['getHeadings']>>[number];
 
-const chapterStart = /^第[0-9]+章[ \t\u3000]+\S/u;
+const chapterStart = /^\s*第[\p{Script=Han}\p{Nd}]+章/u;
 const chapterId = /^txt-chapter:(\d+):(\d+)$/;
 
 export function attachTextChapterOutline(editor: MDxEditor): void {
@@ -39,7 +39,7 @@ function chapterHeadings(doc: EditorDocument, version: number): Heading[] {
     let line = 0;
     for (const text of doc.iterLines()) {
         line++;
-        if (chapterStart.test(text)) headings.push({id: `txt-chapter:${version}:${line}`, level: 1, text: text.trimEnd(), children: []});
+        if (chapterStart.test(text)) headings.push({id: `txt-chapter:${version}:${line}`, level: 1, text: text.trim(), children: []});
     }
     return headings;
 }
