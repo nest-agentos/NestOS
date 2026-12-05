@@ -105,8 +105,9 @@
 @media (min-width: 769px) {
     .workbench-opened-sheet { inset: min(10vh, 72px) 0 auto; width: min(640px, calc(100vw - 32px)); margin-inline: auto; }
 }
-.session-editor-mount { display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; overflow: hidden; }
-.session-editor-mount > * { flex: 1; min-height: 0; }
+.session-editor-mount { flex: 1; min-height: 0; min-width: 0; overflow: hidden; }
+.session-editor-mount:has(> .llm-chat) { display: flex; flex-direction: column; }
+.session-editor-mount > .llm-chat { flex: 1; min-height: 0; }
 .session-detail { flex: 1; min-height: 0; overflow: auto; padding: 20px; color: var(--text-primary, #222); }
 .session-detail__entry { display: block; width: 100%; padding: 12px; text-align: left; background: transparent; color: inherit; border: 0; border-bottom: 1px solid var(--mm-border-color, #eee); cursor: pointer; }
 .session-detail details { padding: 10px 0; }
