@@ -123,6 +123,3 @@
 	path = libraries/appbus
 	url = git@github.com:nest-agentos/appbus.git
 	branch = main
-[submodule "mcp/sharp-search"]
-	path = mcp/sharp-search
-	url = https://github.com/nest-agentos/sharp-search.git
