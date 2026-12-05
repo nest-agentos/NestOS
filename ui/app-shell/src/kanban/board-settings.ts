@@ -25,9 +25,9 @@ export class KanbanBoardSettings {
         private readonly busy:(value:boolean)=>void, private readonly global?:GlobalHarnessDefaults) {}
     async select(boardId?:string):Promise<void> {
         const generation=++this.generation;this.element.replaceChildren();if(this.closed)return;
-        if(!this.global){const title=document.createElement('h3');title.textContent=label('settingsTitle');this.element.append(title);}
+        if(!this.global){this.element.className='kanban-sidebar-controls__section';const title=document.createElement('h3');title.textContent=label('boardControl.runtimeSettings');this.element.append(title);}
         if(!boardId){
-            if(!this.global){const help=document.createElement('p');help.textContent=label('boardControl.selectBoard');this.element.append(help);}
+            if(!this.global){const help=document.createElement('p');help.className='kanban-sidebar-controls__empty';help.textContent=label('boardControl.selectBoard');this.element.append(help);}
             return;
         }
         const cached=this.drafts.get(boardId);if(cached){this.element.append(cached.form);return;}
@@ -64,9 +64,9 @@ export class KanbanBoardSettings {
         if(this.global)form.append(harnessFields(board,catalog,this.global.readKanbanHarnessModels?profile=>this.lookupModels(profile):undefined));
         else form.innerHTML=boardSettingsFields(board as KanbanBoardSummary,catalog,label);
         const status=document.createElement('p');status.setAttribute('role','status');form.append(status);
-        const save=document.createElement('button');save.type='submit';save.textContent=label('save');
+        const save=document.createElement('button');save.type='submit';save.className='kanban__primary';save.textContent=label('save');
         const refresh=document.createElement('button');refresh.type='button';refresh.textContent=label('refresh');
-        refresh.onclick=()=>{this.drafts.delete(board.id);this.models.clear();void this.select(board.id);};const actions=document.createElement('div');actions.className='kanban-sidebar-controls__actions';actions.append(save,refresh);form.append(actions);
+        refresh.onclick=()=>{this.drafts.delete(board.id);this.models.clear();void this.select(board.id);};const actions=document.createElement('div');actions.className='kanban-sidebar-controls__actions kanban-sidebar-controls__footer';actions.append(save,refresh);form.append(actions);
         const draft={board,catalog,form};form.onsubmit=event=>{event.preventDefault();void this.submit(draft,status);};return draft;
     }
     private async submit(draft:Draft,status:HTMLElement):Promise<void> {

@@ -6,6 +6,8 @@ const log = createModuleLogger('kanban-sidebar-controls');
 export const controlLabel = (key: string) => t(`kanban.boardControl.${key}` as Parameters<typeof t>[0]);
 type Command = Extract<KanbanCommand, {type: 'set-board-control'}>;
 export const controlIcon = (phase: string) => ['paused', 'pausing', 'waiting-deletion', 'cancelling', 'cancelled'].includes(phase) ? ACTION_ICONS.pause : phase === 'manual' ? CHAT_ICONS.edit : phase === 'error' ? ACTION_ICONS.info : ACTION_ICONS.run;
+const boardPhase = (board: KanbanBoardSummary) => board.executionPhase ?? (board.executionControl?.paused ? 'paused' : board.executionControl?.mode ?? 'automatic');
+const boardMode = (board: KanbanBoardSummary) => board.executionControl?.mode ?? (board.executionPhase === 'manual' ? 'manual' : 'automatic');
 
 /** Scope is explicit; each board is revision checked and partial failures are retained. */
 export class KanbanSidebarControls {
@@ -22,19 +24,26 @@ export class KanbanSidebarControls {
         this.boards=boards;
         const dialog = document.createElement('dialog'), title = document.createElement('h2');
         dialog.className = 'kanban-sidebar-controls'; dialog.setAttribute('aria-label', controlLabel('settings')); title.textContent = controlLabel('settings');
-        const close = document.createElement('button'); close.type = 'button'; close.textContent = t('action.close'); close.onclick = () => this.closeSettings();
+        const close = document.createElement('button'); close.type = 'button'; close.className = 'kanban-sidebar-controls__close'; close.textContent = t('action.close'); close.onclick = () => this.closeSettings();
         const header = document.createElement('header'); header.append(title, close);
-        const scope = document.createElement('select'); scope.setAttribute('aria-label', controlLabel('scope'));scope.dataset.settingsScope='';
+        const scopeRow = document.createElement('label'); scopeRow.className = 'kanban-sidebar-controls__scope';
+        const scopeLabel = document.createElement('span'); scopeLabel.textContent = controlLabel('scope');
+        const scope = document.createElement('select'); scope.setAttribute('aria-label', controlLabel('scope')); scope.dataset.settingsScope = '';
         scope.append(new Option(controlLabel('all'), '*'));
         boards.forEach(board => scope.append(new Option(board.title, board.id))); scope.value = selected ?? '*';
-        const help = document.createElement('p'); help.textContent = controlLabel('help');
-        const state = document.createElement('p'); state.setAttribute('role', 'status');
+        scopeRow.append(scopeLabel, scope);
+        const section = document.createElement('section'); section.className = 'kanban-sidebar-controls__section';
+        const sectionHead = document.createElement('div'); sectionHead.className = 'kanban-sidebar-controls__section-head';
+        const execution = document.createElement('h3'); execution.textContent = controlLabel('execution');
+        const badge = document.createElement('span'); badge.className = 'kanban-sidebar-controls__phase'; badge.hidden = true;
+        sectionHead.append(execution, badge);
+        const state = document.createElement('p'); state.className = 'kanban-sidebar-controls__status'; state.setAttribute('role', 'status');
         const buttons = this.actions(boards, scope, state);
-        this.bindState(boards, scope, state, buttons);
-        const execution=document.createElement('h3');execution.textContent=controlLabel('execution');
+        this.bindState(boards, scope, state, badge, buttons);
+        section.append(sectionHead, buttons, state);
         const settings=this.settings??=new KanbanBoardSettings(this.service,this.changed,()=>this.closeSettings(),busy=>{this.busy=busy;this.dialog?.querySelectorAll<HTMLSelectElement|HTMLButtonElement>('header button,[data-settings-scope]').forEach(input=>{input.disabled=busy;});this.render?.(this.boards);});
         const updateSettings=()=>{void settings.select(scope.value==='*'?undefined:scope.value);};scope.addEventListener('change',updateSettings);updateSettings();
-        dialog.append(header, scope, execution, help, state, buttons,settings.element); document.body.append(dialog); this.dialog = dialog;
+        dialog.append(header, scopeRow, section, settings.element); document.body.append(dialog); this.dialog = dialog;
         const origin = document.activeElement;
         dialog.addEventListener('cancel', event => {if (this.busy) event.preventDefault();});
         this.releaseDialog=()=>{if(this.dialog!==dialog)return;settings.element.remove();dialog.remove();this.dialog=undefined;this.render=undefined;this.releaseDialog=undefined;if(origin instanceof HTMLElement&&origin.isConnected)origin.focus();};
@@ -44,26 +53,36 @@ export class KanbanSidebarControls {
     private closeSettings():void {this.dialog?.close();this.releaseDialog?.();}
     private actions(boards: KanbanBoardSummary[], scope: HTMLSelectElement, state: HTMLElement): HTMLElement {
         const buttons = document.createElement('div'); buttons.className = 'kanban-sidebar-controls__actions';
-        const commands: Array<[string, string, Command]> = [
-            ['automatic', ACTION_ICONS.run, {type: 'set-board-control', mode: 'automatic'}],
-            ['manual', CHAT_ICONS.edit, {type: 'set-board-control', mode: 'manual'}],
-            ['pause', ACTION_ICONS.pause, {type: 'set-board-control', paused: true}],
-            ['resume', ACTION_ICONS.run, {type: 'set-board-control', paused: false}],
-        ];
-        for (const [key, icon, command] of commands) {
+        const segment = document.createElement('div'); segment.className = 'kanban-sidebar-controls__segment'; segment.setAttribute('role', 'group'); segment.setAttribute('aria-label', controlLabel('execution'));
+        const makeButton = (key: string, icon: string, command: Command) => {
             const button = document.createElement('button'); button.type = 'button'; button.innerHTML = icon;
-            button.dataset.boardControl = key; button.append(document.createTextNode(controlLabel(key))); button.onclick = () => {void this.apply(scope.value === '*' ? boards : boards.filter(board => board.id === scope.value), command, state, buttons);}; buttons.append(button);
-        }
+            button.dataset.boardControl = key; button.append(document.createTextNode(controlLabel(key)));
+            button.onclick = () => {void this.apply(scope.value === '*' ? boards : boards.filter(board => board.id === scope.value), command, state, buttons);};
+            return button;
+        };
+        segment.append(makeButton('automatic', ACTION_ICONS.run, {type: 'set-board-control', mode: 'automatic'}), makeButton('manual', CHAT_ICONS.edit, {type: 'set-board-control', mode: 'manual'}));
+        buttons.append(segment, makeButton('pause', ACTION_ICONS.pause, {type: 'set-board-control', paused: true}), makeButton('resume', ACTION_ICONS.run, {type: 'set-board-control', paused: false}));
         return buttons;
     }
-    private bindState(boards: KanbanBoardSummary[], scope: HTMLSelectElement, state: HTMLElement, buttons: HTMLElement): void {
+    private bindState(boards: KanbanBoardSummary[], scope: HTMLSelectElement, state: HTMLElement, badge: HTMLElement, buttons: HTMLElement): void {
         this.render = fresh => {
             boards.forEach(board => {const next = fresh.find(entry => entry.id === board.id); if (next) Object.assign(board, next);});
             const targets = scope.value === '*' ? boards : boards.filter(board => board.id === scope.value);
-            if (!this.busy) state.textContent = targets.map(board => board.title + ': ' + controlLabel(board.executionPhase ?? 'automatic')).join('\n');
+            const single = targets.length === 1 ? targets[0] : undefined;
+            if (single) {
+                const phase = boardPhase(single);
+                badge.hidden = false; badge.dataset.boardPhase = phase; badge.textContent = controlLabel(phase);
+                if (!this.busy) state.textContent = '';
+            } else {
+                badge.hidden = true; badge.removeAttribute('data-board-phase'); badge.textContent = '';
+                if (!this.busy) state.textContent = targets.map(board => board.title + ': ' + controlLabel(boardPhase(board))).join('\n');
+            }
             const paused = targets.length > 0 && targets.every(board => board.executionControl?.paused);
+            const allAuto = targets.length > 0 && targets.every(board => boardMode(board) === 'automatic');
+            const allManual = targets.length > 0 && targets.every(board => boardMode(board) === 'manual');
             buttons.querySelectorAll<HTMLButtonElement>('[data-board-control]').forEach(button => {
                 const key = button.dataset.boardControl;
+                if (key === 'automatic' || key === 'manual') button.setAttribute('aria-pressed', String(key === 'automatic' ? allAuto : allManual));
                 button.hidden = key === 'pause' ? paused : key === 'resume' ? !targets.some(board => board.executionControl?.paused) : false;
                 button.disabled = this.busy || !targets.length || targets.some(board => !!board.lifecycle) || targets.some(board => ['pausing', 'resuming'].includes(board.executionPhase ?? '')) && (key === 'pause' || key === 'resume');
             });

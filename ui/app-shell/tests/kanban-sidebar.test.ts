@@ -105,6 +105,9 @@ it('uses one accessible settings dialog, rejects stale writes and retains partia
     expect(report).toHaveBeenCalledWith(expect.objectContaining({code:'BOARD_CONTROL_PARTIAL_FAILURE'}));
     controls.update([{...rows[0],executionPhase:'paused',executionControl:{paused:true,mode:'automatic',controls:{}}},rows[1]]);
     scope.value='A';scope.dispatchEvent(new Event('change'));
+    expect(dialog.querySelector<HTMLButtonElement>('[data-board-control=automatic]')!.getAttribute('aria-pressed')).toBe('true');
+    expect(dialog.querySelector<HTMLButtonElement>('[data-board-control=manual]')!.getAttribute('aria-pressed')).toBe('false');
+    expect(dialog.querySelector<HTMLElement>('.kanban-sidebar-controls__phase')!.dataset.boardPhase).toBe('paused');
     expect(dialog.querySelector<HTMLButtonElement>('[data-board-control=pause]')!.hidden).toBe(true);
     expect(dialog.querySelector<HTMLButtonElement>('[data-board-control=resume]')!.hidden).toBe(false);
     show.mockRestore();
