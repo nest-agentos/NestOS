@@ -4,13 +4,18 @@ import { ContextError } from '../window/engine';
 
 export const CONTEXT_TOOL_IDS = ['context_history', 'context_read', 'context_checkpoint'] as const;
 
+const digest = { type: 'string', pattern: '^[a-f0-9]{64}$' };
+const contentRefSchema = { type: 'object', additionalProperties: false,
+    properties: { id: digest, sha256: digest, bytes: { type: 'integer', minimum: 0 }, mediaType: { type: 'string' } },
+    required: ['id', 'sha256', 'bytes', 'mediaType'] };
+
 export function contextToolDefinitions(): ToolDefinition[] {
     return [
         tool('context_history', 'List recent task history or search it. Results are bounded. Pass the returned cursor unchanged to continue.', {
             query: { type: 'string' }, cursor: { type: 'object' }, limit: { type: 'integer', minimum: 1, maximum: 100 },
         }),
-        tool('context_read', 'Read a bounded portion of stored output. Use the content reference printed in its preview.', {
-            ref: { type: 'object' }, offset: { type: 'integer', minimum: 0 }, limit: { type: 'integer', minimum: 1, maximum: 32768 },
+        tool('context_read', 'Read a bounded portion of stored output using the complete content reference printed in a truncation notice. Session attachment links and file paths are unsupported.', {
+            ref: contentRefSchema, offset: { type: 'integer', minimum: 0 }, limit: { type: 'integer', minimum: 1, maximum: 32768 },
         }, ['ref']),
         tool('context_checkpoint', 'Propose working notes for a new context window. Include progress, unresolved issues and next actions. This never completes the task or authorizes tools.', {
             text: { type: 'string' }, revision: { type: 'integer', minimum: 1 },
@@ -23,13 +28,24 @@ function tool(name: string, description: string, properties: Record<string, unkn
 }
 
 export async function invokeContextTool(service: IContextService, contextId: string, name: string, args: Record<string, unknown>) {
+    const ref = name === 'context_read' ? parseContentRef(args.ref) : undefined;
     const current = await service.inspect(contextId);
+    if (ref) return { output: JSON.stringify(await service.read(ref, args.offset as number, args.limit as number)) };
     if (name === 'context_history') return { output: JSON.stringify({ revision: current?.revision, ...await service.history(contextId, args) }) };
-    if (name === 'context_read') return { output: JSON.stringify(await service.read(args.ref as ContentRef, args.offset as number, args.limit as number)) };
     if (name !== 'context_checkpoint') throw new ContextError('CONTEXT_UNKNOWN_TOOL', 'Unknown context tool');
     if (!current || args.revision !== current.revision || typeof args.text !== 'string' || !args.text.trim()
         || new TextEncoder().encode(args.text).length > 8192) throw new ContextError('CONTEXT_CHECKPOINT_REQUIRED', 'Checkpoint requires current revision and bounded non-empty notes');
     const checkpoint: WorkingNotes = { revision: (current.notes?.revision ?? 0) + 1,
         basedOnRevision: current.revision, text: args.text, evidence: [current.history] };
     return { output: 'Checkpoint proposed. It will be applied at the next complete tool boundary.', checkpoint };
+}
+
+function parseContentRef(value: unknown): ContentRef {
+    const ref = value as Partial<ContentRef> | null | undefined;
+    if (typeof ref?.id !== 'string' || !/^[a-f0-9]{64}$/.test(ref.id) || ref.id !== ref.sha256
+        || typeof ref.bytes !== 'number' || !Number.isSafeInteger(ref.bytes) || ref.bytes < 0 || typeof ref.mediaType !== 'string') {
+        throw new ContextError('CONTEXT_INVALID_REFERENCE',
+            'context_read requires the complete ref from a stored-output truncation notice: id, sha256, bytes, and mediaType. For a Session attachment, use the original link in the reply.');
+    }
+    return { id: ref.id, sha256: ref.sha256, bytes: ref.bytes, mediaType: ref.mediaType };
 }

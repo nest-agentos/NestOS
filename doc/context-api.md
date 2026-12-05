@@ -84,10 +84,12 @@ v2 Agent 有工具授权时增加三个内建工具：
 | 工具 | 行为 |
 |---|---|
 | `context_history` | 有界历史分页与文本搜索，返回当前 revision 和续页 cursor |
-| `context_read` | 按输出预览中的 ref 分段读取；offset/limit 为字符串位置和字符数 |
+| `context_read` | 按截断提示中的完整 ref 分段读取，offset 和 limit 分别为字符串位置和字符数。传入附件链接或其他格式错误的引用返回可恢复错误，模型可继续当前轮 |
 | `context_checkpoint` | 提交工作笔记提案，在整个工具批次完成后应用 |
 
 `tool.call@2` 在工具驱动原有截断前注入宿主 `admitOutput` 回调，先发布完整模型可读文本，再生成头尾预览与引用。未注入回调的旧工具调用保持旧限制。工具自身或远端服务已经截断的内容无法还原。工具外部效果未知时仍返回 indeterminate，不能因为需要补存输出而自动重做副作用。
+
+当 Agent 可用 `context_read`，`context.prepare` 还会对本次工具批次实施共享展示预算。较大的批次以逐条预览或整批引用替代模型请求中的原始文本，保留与工具调用一一配对的结果消息。原文仍可在历史或 `context_read` 中读取，`context.prepared` 记录外置结果数量。
 
 History 保留原始增量和内容引用；窗口淘汰不删除原始历史。查询最多扫描 100 个 segment、每页最多 100 条，检索工具的最终输出再经字节 admission。内容缺失/hash 不符明确失败。尚无向量索引、跨 Task 共享或 provider native compaction。
 

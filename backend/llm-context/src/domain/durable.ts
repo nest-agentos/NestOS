@@ -22,6 +22,7 @@ export interface ContextRequestSnapshot {
     history: ContentRef;
     notes: WorkingNotes | null;
     request: Record<string, unknown> & { messages: ChatMessage[] };
+    toolOutputRefs?: ContentRef[];
     digest: string;
     explanation: WindowExplanation;
 }
@@ -30,6 +31,7 @@ export interface WindowExplanation {
     inputTokens: number;
     estimated: boolean;
     removedMessages: number;
+    externalizedToolOutputs?: number;
 }
 export interface ContextPrepareInput {
     contextId: string;

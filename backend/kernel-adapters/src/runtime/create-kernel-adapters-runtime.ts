@@ -114,7 +114,7 @@ export async function createKernelAdaptersRuntime(options: KernelAdaptersRuntime
         request: request.request as unknown as import('../effects/llm-chat-effect').LlmChatEffectRequest['request'],
     })),
         new ContextLlmEffect(options.contextService, effects.find(effect => effect.kind === 'llm.chat')! as LlmChatEffectAdapter),
-        new ContextToolEffect(options.contextService, effects.find(effect => effect.kind === 'tool.call')! as ToolCallEffectAdapter));
+        new ContextToolEffect(options.contextService, effects.find(effect => effect.kind === 'tool.call')! as ToolCallEffectAdapter, options.logger));
     return {
         llmService,
         registerTools: tools => liveTools.register(tools),

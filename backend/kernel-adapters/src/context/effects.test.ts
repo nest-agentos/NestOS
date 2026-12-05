@@ -62,4 +62,21 @@ describe('durable context effects', () => {
         expect(await effect.reconcile(request, context)).toMatchObject({ status: 'indeterminate' });
         expect(execute).toHaveBeenCalledTimes(1);
     });
+
+    it('lets the model recover from attachment paths while failing on corrupted context content', async () => {
+        const f = fixture();
+        const log = {debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn()};
+        const effect = new ContextToolEffect(async () => f.service, {kind: 'tool.call', version: '1', execute: vi.fn()}, log);
+        const context = {...f.context, grants: [{...f.context.grants[0], resource: {...f.context.grants[0].resource, kind: 'tool'}}]};
+        const request = {resourceHandleId: 'llm', toolId: 'context_read'};
+        const invalid = await effect.execute({...request, args: {ref: {path: '@asset/report.md'}, limit: 4000}}, context);
+        expect(invalid).toMatchObject({success: false, recoverable: true, errorCode: 'CONTEXT_INVALID_REFERENCE'});
+        expect(log.warn).toHaveBeenCalledWith('Context tool rejected', expect.objectContaining({code: 'CONTEXT_INVALID_REFERENCE', operationId: 'e'}));
+        expect(JSON.stringify(log.warn.mock.calls)).not.toContain('@asset/');
+        const ref = await f.content.publish('stored evidence', 'text/plain');
+        await expect(effect.execute({...request, args: {ref, limit: 6}}, context))
+            .resolves.toMatchObject({success: true, output: '{"text":"stored","nextOffset":6}'});
+        f.blobs.set(ref.id, 'tampered content');
+        await expect(effect.execute({...request, args: {ref}}, context)).rejects.toThrow('missing or corrupt');
+    });
 });

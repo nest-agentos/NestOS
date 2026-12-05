@@ -94,6 +94,23 @@ describe('durable context', () => {
         await expect(f.service().read(result.contentRef!)).rejects.toThrow('missing or corrupt');
     });
 
+    it('bounds a batch of individually small tool results while retaining the original exchange', async () => {
+        const f = fixture(), service = f.service();
+        const names = Array.from({length: 10}, (_, i) => `call-${i}`);
+        const outputs = names.map(name => ({role: 'tool' as const, tool_call_id: name, content: '邮件🙂'.repeat(700)}));
+        const messages: ContextPrepareInput['messages'] = [...initial.messages, {role: 'assistant', content: '',
+            tool_calls: names.map(id => ({id, type: 'function', function: {name: 'find', arguments: '{}'}}))}, ...outputs];
+        const result = await service.prepare({...initial, messages, request: {tools: [{function: {name: 'context_read'}}]}});
+        f.commit(result);
+        const snapshot = await service.request(result.cursor);
+        const projected = snapshot.request.messages.filter(message => message.role === 'tool');
+        expect(projected.map(message => message.tool_call_id)).toEqual(names);
+        expect(projected.every(message => String(message.content).includes('context_read'))).toBe(true);
+        expect(snapshot.explanation.externalizedToolOutputs).toBe(names.length);
+        expect(await f.content.read(snapshot.toolOutputRefs![0])).toBe(outputs[0].content);
+        expect(await f.content.read(snapshot.history)).toContain(outputs[0].content);
+    });
+
     it('archives a large final answer without making it the next model request', async () => {
         const f = fixture(); const first = await f.service().prepare(initial); f.commit(first);
         const final = await f.service().prepare({ ...initial, previous: first.cursor, operationId: 'final', archiveOnly: true,

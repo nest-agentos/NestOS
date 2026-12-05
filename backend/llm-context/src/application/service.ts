@@ -44,7 +44,8 @@ async function buildSnapshot(ports: ContextServicePorts, input: ContextPrepareIn
     previous: ContextRequestSnapshot | null, history: ContextRequestSnapshot['history']): Promise<ContextRequestSnapshot> {
     if (input.archiveOnly && previous) return { ...previous, history, revision: previous.revision + 1 };
     const engine = ports.engine ?? createContextEngine();
-    const messages = mergeMessages(previous?.request.messages ?? [], input.messages);
+    const projection = await boundToolBatch(ports, input);
+    const messages = mergeMessages(previous?.request.messages ?? [], projection.messages);
     if (!previous) pinObjective(messages);
     const selection = engine.select(messages, input.request, input.notes
         ? { ...input.policy, maxMessages: 1, keepRecent: 1, strategy: 'checkpoint-reset' } : input.policy);
@@ -56,9 +57,50 @@ async function buildSnapshot(ports: ContextServicePorts, input: ContextPrepareIn
         throw new ContextError('CONTEXT_REQUIRED_INPUT_TOO_LARGE', 'Selected context exceeds the input budget');
     selection.explanation.inputTokens = budget.inputTokens;
     selection.explanation.estimated = budget.estimated;
+    if (projection.refs.length) selection.explanation.externalizedToolOutputs = projection.refs.length;
+    const refs = [...(previous?.toolOutputRefs ?? []), ...projection.refs];
     return { schema: 1, contextId: input.contextId, revision: (previous?.revision ?? 0) + 1,
         generation: (previous?.generation ?? 0) + Number(Boolean(input.notes) || selection.removed.length > 0), history, notes,
+        ...(refs.length ? {toolOutputRefs: [...new Map(refs.map(ref => [ref.id, ref])).values()]} : {}),
         request, digest: await sha256Hex(JSON.stringify(request)), explanation: selection.explanation };
+}
+
+async function boundToolBatch(ports: ContextServicePorts, input: ContextPrepareInput) {
+    const refs: NonNullable<ContextRequestSnapshot['toolOutputRefs']> = [];
+    const results = input.messages.filter(message => message.role === 'tool' && typeof message.content === 'string');
+    const tools = input.request.tools as Array<{function?: {name?: string}}> | undefined;
+    if (!results.length || !Array.isArray(tools) || !tools.some(tool => tool.function?.name === 'context_read')) {
+        return {messages: input.messages, refs};
+    }
+    const encoder = new TextEncoder();
+    const bytes = results.reduce((total, message) => total + encoder.encode(JSON.stringify(message.content)).length, 0);
+    const budget = measureContext(ports.engine!, {...input.request, messages: input.messages}, input.policy);
+    const limit = Math.floor(Math.min(12_288, budget.maxInputTokens / 4));
+    if (bytes <= limit && budget.inputTokens <= budget.maxInputTokens) return {messages: input.messages, refs};
+    const perResult = Math.floor(limit / results.length / 2);
+    if (perResult < 512) return storeToolBatch(ports, input.messages, results);
+    const replacements = await Promise.all(results.map(async message => {
+        const result = await admitOutput(ports, message.content as string, perResult);
+        return {message, result};
+    }));
+    const projectedBytes = replacements.reduce((total, {result}) => total + encoder.encode(JSON.stringify(result.output)).length, 0);
+    if (projectedBytes > limit) return storeToolBatch(ports, input.messages, results);
+    const byMessage = new Map(replacements.map(({message, result}) => [message, result]));
+    for (const {result} of replacements) if (result.contentRef) refs.push(result.contentRef);
+    return {messages: input.messages.map(message => {
+        const result = byMessage.get(message);
+        return result?.contentRef ? {...message, content: result.output} : message;
+    }), refs};
+}
+
+async function storeToolBatch(ports: ContextServicePorts, messages: ChatMessage[], results: ChatMessage[]) {
+    const ref = await ports.content.publish(JSON.stringify(results.map(message => ({
+        toolCallId: message.tool_call_id, content: message.content,
+    }))), 'application/json');
+    const first = results[0], batch = new Set(results);
+    const notice = `Tool results stored as a JSON array indexed by toolCallId. Use context_read with ref=${JSON.stringify(ref)}`;
+    return {messages: messages.map(message => batch.has(message)
+        ? {...message, content: message === first ? notice : ''} : message), refs: [ref]};
 }
 
 function applyNotes(engine: import('../domain/durable').IContextEngine, input: ContextPrepareInput,

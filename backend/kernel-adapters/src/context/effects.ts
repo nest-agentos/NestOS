@@ -1,11 +1,12 @@
 import type { ContextPrepareInput, ContextCursor, IContextService, PreparedContext } from '@nestos/llm-context';
 import { CONTEXT_TOOL_IDS, invokeContextTool, ContextError } from '@nestos/llm-context';
 import { assertEffectGrant, type EffectAdapter, type EffectExecutionContext } from '@nestos/durable-kernel';
-import type { ChatCompletionResponse } from '@nestos/driver-llm/contracts';
+import type { ChatCompletionResponse, LLMLogSink } from '@nestos/driver-llm/contracts';
 import type { ToolInvokeResult } from '@nestos/tools/contracts';
 import type { LlmChatEffectRequest } from '../effects/llm-chat-effect';
 import type { ToolCallEffectRequest } from '../effects/tool-call-effect';
 import { InFlightEffects } from '../effects/in-flight';
+import { silentAdapterLog } from '../ports/diagnostics';
 
 export type ContextServiceResolver = (context: EffectExecutionContext, prepare?: PrepareContextRequest) => Promise<IContextService>;
 export interface PrepareContextRequest extends Omit<ContextPrepareInput, 'contextId' | 'operationId'> {
@@ -70,7 +71,8 @@ export class ContextToolEffect implements EffectAdapter<ContextToolRequest, Tool
     readonly kind = 'tool.call';
     readonly version = '2';
     private readonly inFlight = new InFlightEffects();
-    constructor(private readonly resolve: ContextServiceResolver, private readonly tool: OutputAdmittingToolEffect) {}
+    constructor(private readonly resolve: ContextServiceResolver, private readonly tool: OutputAdmittingToolEffect,
+        private readonly log: LLMLogSink = silentAdapterLog) {}
     execute(request: ContextToolRequest, context: EffectExecutionContext) {
         return this.inFlight.track(context, this.run(request, context));
     }
@@ -88,15 +90,21 @@ export class ContextToolEffect implements EffectAdapter<ContextToolRequest, Tool
         return { ...result, ...bounded };
     }
     private async runContextTool(request: ContextToolRequest, context: EffectExecutionContext): Promise<ToolInvokeResult> {
+        const started = Date.now();
         const service = await this.resolve(context);
         try {
             const result = await invokeContextTool(service, context.taskId, request.toolId, request.args);
             const bounded = await service.admitOutput(result.output, request.maxOutputBytes);
             context.abortSignal.throwIfAborted();
-            return { toolId: request.toolId, success: true, durationMs: 0, ...result, ...bounded };
+            return { toolId: request.toolId, success: true, durationMs: Date.now() - started, ...result, ...bounded };
         } catch (error) {
-            if (!(error instanceof ContextError) || !['CONTEXT_INVALID_LIMIT', 'CONTEXT_CHECKPOINT_REQUIRED'].includes(error.code)) throw error;
-            return { toolId: request.toolId, success: false, durationMs: 0, recoverable: true, output: error.message, errorCode: error.code };
+            if (!(error instanceof ContextError) || !['CONTEXT_INVALID_LIMIT', 'CONTEXT_INVALID_REFERENCE', 'CONTEXT_CHECKPOINT_REQUIRED'].includes(error.code)) throw error;
+            const durationMs = Date.now() - started;
+            try {
+                this.log.warn('Context tool rejected', { operation: request.toolId, stage: 'validate', result: 'recoverable', code: error.code,
+                    operationId: context.effectId, taskId: context.taskId, sessionId: context.sessionId, durationMs });
+            } catch { /* Diagnostics must not prevent the next model turn. */ }
+            return { toolId: request.toolId, success: false, durationMs, recoverable: true, output: error.message, errorCode: error.code };
         }
     }
     async cancel(request: ToolCallEffectRequest, context: EffectExecutionContext) {
