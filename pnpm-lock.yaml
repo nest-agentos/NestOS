@@ -354,6 +354,9 @@ importers:
 
   apps/node-host:
     dependencies:
+      '@exodus/bytes':
+        specifier: 1.16.0
+        version: 1.16.0
       '@nestos/app-contracts':
         specifier: workspace:*
         version: link:../../shared/app-contracts
@@ -1774,6 +1777,9 @@ importers:
 
   ui/app-shell:
     dependencies:
+      '@exodus/bytes':
+        specifier: 1.16.0
+        version: 1.16.0
       '@nestos/app-contracts':
         specifier: workspace:*
         version: link:../../shared/app-contracts

@@ -1,3 +1,4 @@
+import {projectFileReadingPositions} from './file-reading-positions';
 import {RoomService} from '../rooms/service';
 import {RoomStore} from '../rooms/store';
 import {roomSummaries} from '../rooms/summaries';
@@ -107,6 +108,7 @@ export function bindApplicationBackend(services: LocalApplicationServices, optio
         ...services.kanbanHarnessDefaults,
         ...services.dreamHarnessDefaults,
         events: services.events,
+        projectFileReadingPositions: projectFileReadingPositions(vfs),
         superadmin: services.superadmin,
         diagnostics: services.diagnostics,
         projectDiagnosticAccess: options.configurationReadonly?undefined:projectDiagnosticAccess(services,options.diagnosticProjects),

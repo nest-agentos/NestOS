@@ -1,4 +1,4 @@
-import { t } from '@nestos/common';
+import { decodeFileText, t } from '@nestos/common';
 import type { FileSystemContextOwner } from '@nestos/vfs-core';
 import type { ViewLoad } from '../lifecycle/view-load';
 
@@ -23,7 +23,7 @@ export async function showBoundedFilePreview(path: string, size: number | undefi
     if (!BINARY_EXTENSION.test(path)) {
         const bytes = await load.read(() => read(PREVIEW_BYTES, load.signal));
         load.check();
-        const content = previewText(bytes);
+        const content = decodeFileText(bytes, path, {prefix: size === undefined || size > bytes.byteLength})?.content;
         if (content !== undefined) {
             notice.textContent += ' ' + t('project.largeTextPreview');
             const pre = document.createElement('pre'); pre.tabIndex = 0; pre.textContent = content; panel.append(pre);
@@ -31,10 +31,4 @@ export async function showBoundedFilePreview(path: string, size: number | undefi
     } else notice.textContent += ' ' + t('project.largeBinaryPreview');
     load.check(); mount.replaceChildren(panel);
     return () => panel.remove();
-}
-function previewText(bytes: ArrayBuffer): string | undefined {
-    try {
-        const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes, { stream: true });
-        if (!text.includes('\0')) return text;
-    } catch { /* Non-text content is never rendered as editable text. */ }
 }

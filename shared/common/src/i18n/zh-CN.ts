@@ -4450,6 +4450,8 @@ export const zhCN = {
     'project.largeFile': '文件大小：{size}，超过完整编辑的 32 MiB 上限。',
     'project.unknownSize': '未知',
     'project.largeTextPreview': '仅预览前 256 KiB，未加载全文；此预览只读，不能保存。',
+    'project.fileEncodingUnrecognized': '无法识别此文件的文本编码。请确认原编码后另存为 UTF-8。',
+    'project.fileEncodingUnrepresentable': '修改包含原文件编码无法表示的字符。请修改这些字符，或将文件另存为 UTF-8 后重试。',
     'project.largeBinaryPreview': '此大文件无法内嵌预览，请使用外部工具打开。',
     'remote.createDirectory': '在已有父目录下新建项目目录',
     'harness.openProject': '项目 Harness 会话',

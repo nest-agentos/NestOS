@@ -63,3 +63,5 @@ export { HARNESS_STATE_ICONS } from './i18n/icons';
 export {SETTINGS_ICON_CHOICES, ROOM_AVATARS, resolveRoomAvatar, type RoomAvatarMeta} from './i18n/icons';
 
 export {diagnosticContext, setDiagnosticContextProvider, type DiagnosticContext} from './utils/diagnostic-context';
+export {decodeFileText, encodeFileText, isFileTextEncoding, mayContainLegacyText} from './utils/file-text';
+export type {FileTextEncoding} from './utils/file-text';

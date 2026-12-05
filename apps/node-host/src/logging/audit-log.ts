@@ -13,7 +13,7 @@ export interface AuditEvent {
     viewTag?: string; idleMs?: number;
     event: string; requestId?: string; clientRequestId?: string; remoteAddress?: string; method?: string; route?: string;
     status?: number; durationMs?: number; operation?: string; code?: string; certificate?: string; parentRequestId?: string;
-    asset?: string; strictPathChecks?: boolean;
+    asset?: string; encoding?: string; strictPathChecks?: boolean;
     rpcKind?: string; rpcBatchSize?: number; rpcOperations?: string[];
     rpcCommands?: string[]; rpcErrorCount?: number; rpcErrorCodes?: string[];
     uploads?: Array<{mimeType: string; bytes?: number}>;

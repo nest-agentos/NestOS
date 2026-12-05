@@ -4449,6 +4449,8 @@ export const en: LocaleStrings = {
     'project.largeFile': 'File size: {size}. Full editing is limited to 32 MiB.',
     'project.unknownSize': 'unknown',
     'project.largeTextPreview': 'Only the first 256 KiB is shown. This is an incomplete, read-only preview and cannot be saved.',
+    'project.fileEncodingUnrecognized': 'The text encoding could not be recognized. Check the original encoding and save a UTF-8 copy.',
+    'project.fileEncodingUnrepresentable': 'The file’s original encoding cannot represent some edits. Change those characters or save a UTF-8 copy and try again.',
     'project.largeBinaryPreview': 'This large file cannot be previewed inline. Open it with an external tool.',
     'remote.createDirectory': 'Create the project directory under an existing parent',
     'harness.openProject': 'Project harness sessions',

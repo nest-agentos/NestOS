@@ -436,6 +436,52 @@ describe('AppBus mTLS protection and stateless API migration', () => {
     } finally {await Promise.allSettled([bus.close(), second.close()]); other.close();}
   }, 15000);
 
+  it('opens legacy project text and preserves its encoding on revision-checked saves', async () => {
+    const {root} = await seedProjectFiles('appbus-project-encoding');
+    const bus = createNestosAppBusClient({baseUrl: origin(), fetcher: clientAuth.fetcher});
+    const files = appBusProjectFiles(bus);
+    const gbk = root + '/legacy.txt';
+    try {
+      const original = await files.read(gbk);
+      expect(original).toMatchObject({kind: 'text', encoding: 'gbk', content: '宝鉴'});
+      if (original.kind !== 'text') throw new Error('Expected editable GBK text');
+      await expect(files.write(gbk, '宝鉴😀', original.revision, 'encoding-rejected', original.encoding))
+        .rejects.toMatchObject({code: 'FILE_TEXT_UNREPRESENTABLE', outcome: 'failed'});
+      expect(new Uint8Array(await files.readBytes(gbk))).toEqual(Uint8Array.of(0xb1, 0xa6, 0xbc, 0xf8));
+      await files.write(gbk, '宝鉴!', original.revision, 'encoding-preserved', original.encoding);
+      expect(new Uint8Array(await files.readBytes(gbk))).toEqual(Uint8Array.of(0xb1, 0xa6, 0xbc, 0xf8, 0x21));
+
+      const utf16 = root + '/unicode.txt';
+      const unicode = await files.read(utf16);
+      expect(unicode).toMatchObject({kind: 'text', encoding: 'utf-16be', content: '宝鉴'});
+      if (unicode.kind !== 'text') throw new Error('Expected editable UTF-16 text');
+      await files.write(utf16, '宝!', unicode.revision, 'encoding-utf16', unicode.encoding);
+      expect(new Uint8Array(await files.readBytes(utf16))).toEqual(Uint8Array.of(0xfe, 0xff, 0x5b, 0x9d, 0x00, 0x21));
+      expect(await files.read(root + '/gb18030.txt')).toMatchObject({kind: 'text', encoding: 'gb18030', content: '😀'});
+      expect(await files.read(root + '/unrecognized.txt')).toMatchObject({kind: 'binary'});
+    } finally {await bus.close();}
+  }, 15000);
+
+  it('stores one reading line per project file without changing the file revision', async () => {
+    const {route, root} = await seedProjectFiles('appbus-reading-position');
+    const bus = createNestosAppBusClient({baseUrl: origin(), fetcher: clientAuth.fetcher});
+    const reader = createNestosAppBusClient({baseUrl: origin(), fetcher: clientAuth.fetcher});
+    const files = appBusProjectFiles(bus), other = appBusProjectFiles(reader);
+    const read = (path: string) => other.read(path, undefined, {includeReadingPosition: true});
+    try {
+      const original = await read(route);
+      expect(original).toMatchObject({kind: 'text', readingLine: null});
+      await files.saveReadingPosition!(route, 40, 'reading-line-40');
+      await files.saveReadingPosition!(route, 99, 'reading-line-99');
+      await files.saveReadingPosition!(route, 40, 'reading-line-40');
+      await expect(files.saveReadingPosition!(route, 0, 'reading-line-invalid')).rejects.toMatchObject({code: 'EINVAL'});
+      expect(await read(route)).toMatchObject({content: 'original', revision: original.revision, readingLine: 99});
+      expect(await files.read(route)).not.toHaveProperty('readingLine');
+      expect(await read(root + '/binary')).not.toHaveProperty('readingLine');
+      await expect(files.saveReadingPosition!(root + '/missing.txt', 2, 'reading-line-missing')).rejects.toMatchObject({code: 'ENOENT'});
+    } finally {await Promise.allSettled([bus.close(), reader.close()]);}
+  }, 15000);
+
   it('loads directory metadata and binary resources, and operates on document attachments without a View', async () => {
     const {route, root} = await seedProjectFiles('appbus-project-assets');
     const bus = createNestosAppBusClient({baseUrl: origin(), fetcher: clientAuth.fetcher});
@@ -499,6 +545,16 @@ async function seedProjectFiles(projectId = 'appbus-project') {
       await source.fs.driver.createDirectory({parentPath: '/', name: 'folder'});
       await source.fs.driver.createFile({parentPath: '/', name: 'binary', content: Uint8Array.of(255, 2).buffer});
       await source.fs.driver.createFile({parentPath: '/', name: 'picture.png', content: Uint8Array.of(3, 4).buffer});
+      if (projectId === 'appbus-project-encoding') {
+        for (const [name, bytes] of [
+          ['legacy.txt', [0xb1, 0xa6, 0xbc, 0xf8]],
+          ['unicode.txt', [0xfe, 0xff, 0x5b, 0x9d, 0x92, 0x74]],
+          ['gb18030.txt', [0x94, 0x39, 0xfc, 0x36]],
+          ['unrecognized.txt', [0xff, 0x00, 0x02]],
+        ] as const) {
+          await source.fs.driver.createFile({parentPath: '/', name, content: Uint8Array.from(bytes).buffer});
+        }
+      }
     } finally {await source.dispose();}
     const root = folderBrowserPath(project.path) + '/@files';
     return {root, route: root + '/note.md', projectId};

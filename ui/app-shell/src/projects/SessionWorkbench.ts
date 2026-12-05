@@ -80,6 +80,7 @@ import type { ConversationManifest } from '@nestos/llm-session/contracts';
 import { EditorLease } from '../browser/editor-lease';
 import { openProjectFileEditor, localizeRemoteWriteError, type ProjectFileEditorOptions } from './project-file-editor';
 import { openProjectFileResourceEditor } from './project-file-resource-editor';
+import {decodeEditorFileText, encodeEditorFileText} from '../browser/file-text';
 import { fileContentFormat } from '../browser/file-format';
 import { ViewLoad, ViewLoadCancelled, LatestViewLoad } from '../lifecycle/view-load';
 import { SubscriptionScope } from '../lifecycle/subscription-scope';
@@ -1520,12 +1521,7 @@ export class SessionWorkbench implements WorkspaceController {
                         let revision: string | undefined;
                         const bytes = await load.read(() => context.context.fs.driver.readContent(target.path, { encoding: 'binary', signal: load.signal, onRevision: value => { revision = value; } }));
                         load.check();
-                        let content: string | undefined;
-                        try {
-                            const decoded = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-                            const binaryExtension = /\.(pdf|zip|gz|tar|7z|rar|png|jpe?g|gif|webp|avif|ico|mp[34]|wav|ogg|webm|mov|woff2?|ttf|bin|sqlite|db|docx?|xlsx?|pptx?)$/i.test(target.path);
-                            if (!binaryExtension && !decoded.includes('\0')) content = decoded;
-                        } catch { /* Binary content is downloaded without decoding. */ }
+                        const content = decodeEditorFileText(target.path, bytes, fileNode?.mimeType);
                         if (content === undefined) {
                             previewCleanup = this.showBinary(mount, target.path, bytes);
                         } else {
@@ -1533,7 +1529,7 @@ export class SessionWorkbench implements WorkspaceController {
                             editor = await load.read(async () => editor = await createRecoverableFileEditor(this.fileFactory, mount!, { ...fileContentFormat(target.path), target: { kind: 'file', path: target.path, sessionId: target.sessionId }, files: context.context,
                                 mountTitleBar: (container, parts) => this.tabs.mountTitleBar(container, parts, () => this.toggleSidebar()),
                                 mountWindowList: container => this.tabs.mountWindowList(container),
-                                initialContent: content, signal: load.signal, title: target.path.split('/').pop(), readOnly,
+                                initialContent: content.content, signal: load.signal, title: target.path.split('/').pop(), readOnly,
                                 hostContext: { chatFromFile: this.hostContext?.chatFromFile
                                     ? reference => this.hostContext!.chatFromFile!(reference, { sessionId: target.sessionId }) : undefined,
                                     openFile: async (file, anchor) => this.openLinkedFile((await this.sessionPath(target.sessionId)) + '/files' + file, anchor),
@@ -1541,7 +1537,10 @@ export class SessionWorkbench implements WorkspaceController {
                                     saveContent: readOnly ? undefined : async (_path, text) => {
                                         // A failed write must never look like a successful save: the
                                         // editor keeps its dirty state, and the user is told now.
-                                        try { await context.context.fs.driver.writeContent(target.path, text, { ifRevision: revision, onRevision: value => { revision = value; } }); }
+                                        try {
+                                            const data = content.encoding === 'utf-8' ? text : await encodeEditorFileText(text, content.encoding);
+                                            await context.context.fs.driver.writeContent(target.path, data, { ifRevision: revision, onRevision: value => { revision = value; } });
+                                        }
                                         catch (error) { const failure = localizeRemoteWriteError(error); this.report(failure); throw failure; }
                                         this.refresh();
                                     } },
@@ -2634,6 +2633,7 @@ export class SessionWorkbench implements WorkspaceController {
             return this.openAppBusProjectFile(resource, target, project, load, {...options, recoveryScope: scope});
         const opened = await openProjectFileEditor(this.projects, target, load, {
             ...options, prepared: opening?.value.workspace, recoveryScope: await scope(),
+            readingPositions: this.backend.projectFileReadingPositions,
         });
         if (opened.node.type === 'directory') {
             const read = this.showDirectory(resource, {fs: opened.context.context.fs, node: opened.node, signal: load.signal})

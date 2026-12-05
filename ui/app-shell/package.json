@@ -29,6 +29,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@exodus/bytes": "1.16.0",
     "@nestos/app-contracts": "workspace:*",
     "@nestos/app-transport": "workspace:*",
     "@nestos/kanban": "workspace:*",

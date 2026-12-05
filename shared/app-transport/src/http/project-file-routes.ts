@@ -10,6 +10,7 @@ export const PROJECT_FILE_ROUTES = {
     'query/projectFiles.readAsset': {method: 'GET', suffix: '/attachment'},
     'query/projectFiles.readImage': {method: 'GET', suffix: '/image'},
     'command/projectFiles.write': {method: 'PUT', suffix: ''},
+    'command/projectFiles.saveReadingPosition': {method: 'PUT', suffix: '/reading-position'},
     'command/projectFiles.rename': {method: 'POST', suffix: '/rename'},
     'command/projectFiles.delete': {method: 'POST', suffix: '/delete'},
     'command/projectFiles.writeAsset': {method: 'PUT', suffix: '/attachment'},

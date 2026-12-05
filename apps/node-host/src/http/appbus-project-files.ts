@@ -1,12 +1,12 @@
 import {BusError, type RequestContext} from '@nestos/appbus/core';
 import type {ServerResponse} from './message-types';
 import type {AppBusServerRouter} from '@nestos/appbus/server';
-import type {ApplicationRuntime} from '@nestos/app-core';
+import {projectFileReadingPositions, type ApplicationRuntime} from '@nestos/app-core';
 import {DOCUMENT_CHAT_META_KEY, folderBrowserPath, projectRelativePath, resolveBrowserTarget, workspacePath} from '@nestos/app-contracts';
 import type {ProjectFileRead, ProjectFileStat} from '@nestos/app-contracts/services';
 import {APPBUS_API_PREFIX, APPBUS_PROJECT_FILES, PROJECT_FILE_ROUTES, type NestosAppBusContract} from '@nestos/app-transport/http';
 import {MAX_BODY_BYTES} from '@nestos/app-transport/rpc';
-import {buildRenamedFilename} from '@nestos/common';
+import {buildRenamedFilename, decodeFileText, encodeFileText, isFileTextEncoding, mayContainLegacyText, type FileTextEncoding} from '@nestos/common';
 import {checkOperation, createMDXFile, FSError, guessMimeType, pathUtils, type FSNode, type IFileSystem} from '@nestos/vfs-core';
 import {recordResponseQueued, type AuditPort} from '../logging/audit-log';
 
@@ -26,6 +26,7 @@ export function projectFileBusRoute(method: string | undefined, url: URL): {path
         offset: rangeValue(params.get('offset')),
         length: rangeValue(params.get('length')),
         includeEntries: params.get('includeEntries') === 'true' ? true : undefined,
+        includeReadingPosition: params.get('includeReadingPosition') === 'true' ? true : undefined,
     }};
 }
 
@@ -101,14 +102,8 @@ export async function statProjectFile(fs: IFileSystem, target: ProjectFileTarget
         revision: node.revision, assetSupport: flags.assets, storedAnchors: node.type === 'file' && Boolean(node.metadata[DOCUMENT_CHAT_META_KEY])};
 }
 
-function fileText(bytes: ArrayBuffer): string | undefined {
-    try {
-        const content = new TextDecoder('utf-8', {fatal: true}).decode(bytes);
-        if (!content.includes('\0')) return content;
-    } catch { /* The caller offers a binary preview. */ }
-}
-
-export async function readProjectFile(fs: IFileSystem, target: ProjectFileTarget, signal?: AbortSignal, includeEntries = false): Promise<ProjectFileRead> {
+export async function readProjectFile(fs: IFileSystem, target: ProjectFileTarget, signal?: AbortSignal, includeEntries = false,
+    readLine?: () => Promise<number | null>): Promise<ProjectFileRead> {
     const stat = await statProjectFile(fs, target, signal), node = stat.node;
     if (node.type === 'directory') {
         const entries = includeEntries ? await fs.driver.getChildren(target.path, {fields: 'entry', signal}) : undefined;
@@ -119,12 +114,16 @@ export async function readProjectFile(fs: IFileSystem, target: ProjectFileTarget
     if (mimeType !== 'image/svg+xml' && (/^(?:image|video|audio|font)\//.test(mimeType) || mimeType === 'application/pdf'))
         return {...stat, kind: 'binary', node};
     let revision: string | undefined;
-    const data = await fs.driver.readContent(target.path, {encoding: 'binary', signal, onRevision: value => {revision = value;}});
+    const [data, readingLine] = await Promise.all([
+        fs.driver.readContent(target.path, {encoding: 'binary', signal, onRevision: value => {revision = value;}}),
+        readLine?.(),
+    ]);
     if (data.byteLength > textLimit) return {...stat, kind: 'large', node};
-    const content = fileText(data), snapshot = {...stat, revision, node: {...node, revision, size: data.byteLength}};
-    if (content === undefined) return {...snapshot, kind: 'binary'};
-    if (data.byteLength > textLimit / 6 && Buffer.byteLength(JSON.stringify(content)) > textLimit) return {...snapshot, kind: 'large'};
-    return {...snapshot, kind: 'text', content};
+    const snapshot = {...stat, revision, node: {...node, revision, size: data.byteLength}};
+    const text = decodeFileText(data, node.name, {mimeType});
+    if (text === undefined) return {...snapshot, kind: 'binary'};
+    if (data.byteLength > textLimit / 6 && Buffer.byteLength(JSON.stringify(text.content)) > textLimit) return {...snapshot, kind: 'large'};
+    return {...snapshot, kind: 'text', content: text.content, encoding: text.encoding === 'utf-8' ? undefined : text.encoding, readingLine};
 }
 
 async function requireFile(scope: ProjectFileScope, write = false) {
@@ -248,13 +247,24 @@ async function deleteAssets(scope: ProjectFileScope, values: readonly string[]) 
     return {ok: true} as const;
 }
 
-async function writeFile(scope: ProjectFileScope, content: string, ifRevision: string | undefined) {
+async function projectWriteContent(content: string, encoding?: FileTextEncoding) {
+    if (encoding === undefined || encoding === 'utf-8') return content;
+    const bytes = await encodeFileText(content, encoding, async (legacy, text) => {
+        const {createMultibyteEncoder} = await import('@exodus/bytes/multi-byte.js');
+        return createMultibyteEncoder(legacy)(text);
+    });
+    return boundedBytes(bytes);
+}
+
+async function writeFile(scope: ProjectFileScope, content: string, ifRevision: string | undefined, encoding?: FileTextEncoding) {
     if (typeof content !== 'string' || ifRevision !== undefined && (typeof ifRevision !== 'string' || !ifRevision || ifRevision.length > 1024))
         throw new FSError('EINVAL', 'Invalid file write');
+    if (encoding !== undefined && !isFileTextEncoding(encoding)) throw new FSError('EINVAL', 'Invalid text encoding');
     const node = await requireFile(scope, true);
     if (node.revision !== undefined && ifRevision === undefined) throw new FSError('ECONFLICT', 'The file revision is required');
     let revision: string | undefined;
-    await scope.fs.driver.writeContent(scope.path, content, {ifRevision, onRevision: value => {revision = value;}});
+    const bytes = await projectWriteContent(content, encoding);
+    await scope.fs.driver.writeContent(scope.path, bytes, {ifRevision, onRevision: value => {revision = value;}});
     return {revision};
 }
 
@@ -283,7 +293,7 @@ export function fileFailure(error: unknown, requestId: string): BusError {
     const fsCode = typeof failure.code === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(failure.code) ? failure.code : undefined;
     const code = fsCode === 'ENOENT' ? 'NOT_FOUND' : fsCode === 'ECONFLICT' || fsCode === 'EBUSY' || fsCode === 'EEXIST' ? 'CONFLICT'
         : fsCode === 'EACCES' || fsCode === 'EROFS' ? 'FORBIDDEN' : fsCode === 'ECANCELLED' ? 'ABORTED'
-            : fsCode === 'ETIMEDOUT' ? 'DEADLINE_EXCEEDED' : fsCode === 'ECAPABILITY' || fsCode === 'EINVAL' || fsCode === 'EISDIR'
+            : fsCode === 'ETIMEDOUT' ? 'DEADLINE_EXCEEDED' : fsCode === 'ECAPABILITY' || fsCode === 'EINVAL' || fsCode === 'EISDIR' || fsCode === 'FILE_TEXT_UNREPRESENTABLE'
                 ? 'INVALID_ARGUMENT' : 'INTERNAL_ERROR';
     return new BusError({code, requestId, message: fsCode ? `File operation failed (${fsCode})` : 'File operation failed',
         outcome: failure.outcome === 'unknown' || failure.outcome === 'partial' || failure.outcome === 'committed' ? 'unknown' : 'failed',
@@ -303,8 +313,8 @@ class ProjectFileBus {
     constructor(private readonly runtime: Promise<ApplicationRuntime>, private readonly audit?: AuditPort) {}
 
     register(router: ProjectFileRouter): void {
-        router.registerQuery('projectFiles.read', ({path, includeEntries}, ctx) =>
-            this.run('read', path, ctx, scope => readProjectFile(scope.fs, scope, scope.signal, includeEntries === true)));
+        router.registerQuery('projectFiles.read', ({path, includeEntries, includeReadingPosition}, ctx) =>
+            this.run('read', path, ctx, scope => this.readText(scope, ctx, includeEntries === true, includeReadingPosition === true)));
         router.registerQuery('projectFiles.stat', ({path}, ctx) =>
             this.run('stat', path, ctx, scope => statProjectFile(scope.fs, scope, scope.signal)));
         router.registerQuery('projectFiles.readBytes', ({path, offset, length}, ctx) =>
@@ -318,9 +328,43 @@ class ProjectFileBus {
         this.registerCommands(router);
     }
 
+    private async readText(scope: ProjectFileScope, ctx: RequestContext, includeEntries: boolean, includeReading: boolean) {
+        const started = performance.now();
+        const data = await readProjectFile(scope.fs, scope, scope.signal, includeEntries,
+            includeReading ? () => this.readLine(scope, ctx) : undefined);
+        const encoding = data.kind === 'text' ? data.encoding : undefined;
+        const unrecognized = data.kind === 'binary' && mayContainLegacyText(data.node.name, data.node.mimeType);
+        if (encoding || unrecognized) this.audit?.write({
+            event: 'appbus.project.file', operation: 'projectFiles.read', stage: 'encoding', requestId: ctx.requestId,
+            result: encoding ? 'success' : 'fallback', code: encoding ? undefined : 'FILE_TEXT_UNRECOGNIZED',
+            encoding, bytes: data.node.type === 'file' ? data.node.size : undefined, durationMs: performance.now() - started,
+        });
+        return data;
+    }
+
+    private async readLine(scope: ProjectFileScope, ctx: RequestContext): Promise<number | null> {
+        const started = performance.now();
+        let code: string | undefined;
+        try {
+            return await projectFileReadingPositions(scope.runtime.vfs).read(scope.projectId, scope.path);
+        } catch (error) {
+            code = String(fileFailure(error, ctx.requestId).details?.fsCode ?? 'FILE_READING_POSITION_LOAD_FAILED');
+            return null;
+        } finally {
+            this.audit?.write({event: 'appbus.project.file', operation: 'projectFiles.read', stage: 'reading-position',
+                result: code ? 'failure' : 'success', code, requestId: ctx.requestId, durationMs: performance.now() - started});
+        }
+    }
+
     private registerCommands(router: ProjectFileRouter): void {
-        router.registerCommand('projectFiles.write', ({path, content, ifRevision}, ctx) =>
-            this.mutate('write', path, ctx, 'updated', scope => writeFile(scope, content, ifRevision)));
+        router.registerCommand('projectFiles.write', ({path, content, ifRevision, encoding}, ctx) =>
+            this.mutate('write', path, ctx, 'updated', scope => writeFile(scope, content, ifRevision, encoding)));
+        router.registerCommand('projectFiles.saveReadingPosition', ({path, line}, ctx) =>
+            this.run('saveReadingPosition', path, ctx, async scope => {
+                await requireFile(scope);
+                await projectFileReadingPositions(scope.runtime.vfs).save(scope.projectId, scope.path, line);
+                return {ok: true} as const;
+            }));
         router.registerCommand('projectFiles.rename', ({path, title}, ctx) =>
             this.mutate('rename', path, ctx, 'renamed', scope => renameFile(scope, title), result => result.path));
         router.registerCommand('projectFiles.delete', ({path}, ctx) => this.mutate('delete', path, ctx, 'deleted', async scope => {

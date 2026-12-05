@@ -50,6 +50,7 @@ export interface ToolboxView {
 /** Boundary operations are asynchronous; synchronous selectors belong to loaded snapshots. */
 export interface ApplicationBackend {
     projectFiles?: import('./project-files').ProjectFileAccess;
+    projectFileReadingPositions?: import('./project-files').ProjectFileReadingPositions;
     projectDocumentChat?(path: string): import('./document-chat').DocumentChatFile;
     resolveProjectSystemPath?(projectId: string, path: string, operationId: string): Promise<{project: ProjectFolder; path: string}>;
     remoteTerminals?: import('./server-terminal').RemoteTerminals;

@@ -161,3 +161,4 @@ export {withProjectEnvironment} from './projects/project-environment';
 export type {RuntimeServiceControl,RuntimeServiceDescriptor,ServiceSwitchRequest} from '@nestos/app-contracts/services';
 
 export type {ManagedCellsAccess} from './projects/managed-cells-access';
+export {projectFileReadingPositions} from './host/file-reading-positions';

@@ -1,7 +1,7 @@
 import {navigateWorkspaceBack} from '../navigation/page-history';
 import {createRecoverableFileEditor} from './file-recovery';
 import { showNameDialog } from '../files/project-dialog';
-import { createModuleLogger, t, FILE_BROWSER_ICONS, FILE_ICONS, randomUUID, type NavigationRequest } from '@nestos/common';
+import { createModuleLogger, t, FILE_BROWSER_ICONS, FILE_ICONS, randomUUID, type FileTextEncoding, type NavigationRequest } from '@nestos/common';
 import { directoryBulkActions } from '../workbench/vfs-actions';
 import { directoryObservation } from '../workbench/directory-watch';
 import type { EditorFactory, IEditor, EditorHostContext } from '@nestos/ui-common-adapter';
@@ -9,6 +9,7 @@ import type { IFileSystem, FileSystemContext, FSNode } from '@nestos/vfs-core';
 import { FSError, guessMimeType } from '@nestos/vfs-core';
 import { allowsRowAction, describeErrorReason, filterGitignoredFiles, type VFSUIShell, type VFSNodeUI } from '@nestos/vfs-ui';
 import { EditorLease } from './editor-lease';
+import {decodeEditorFileText, encodeEditorFileText} from './file-text';
 import { fileContentFormat } from './file-format';
 import { parseFileInfo, extractTaskCounts } from './parser';
 import { MediaViewerEditor, isBinaryViewable } from './MediaViewerEditor';
@@ -96,7 +97,7 @@ export function connectEditorLifecycle(vfs: VFSUIShell, engine: IFileSystem, con
     factory?: EditorFactory, options: ConnectOptions = {}): EditorLifecycle {
     const { resolveEditor, onEditorCreated, files = { fs: engine, cwd: '/' }, sidebarContainer, workbenchState, windows, emptyMessage, defaultWindowId, navigationLabel, onBeforeNavigate, saveDebounceMs: _debounce, ...extra } = options;
     if (files.fs !== engine) throw new Error('Editor file context differs from its file tree');
-    const revisions = new Map<string, string | undefined>();
+    const fileVersions = new Map<string, {revision?: string; encoding?: FileTextEncoding}>();
     const loads = new LatestViewLoad(), pending = new Set<Promise<void>>();
     let visible = true, closed = false, pendingItem: VFSNodeUI | undefined, sidebar: WorkbenchSidebar | undefined;
     const report = (error: unknown) => {
@@ -145,13 +146,16 @@ export function connectEditorLifecycle(vfs: VFSUIShell, engine: IFileSystem, con
             }, reloadContent: async (path, accept) => {
                 let revision: string | undefined;
                 const bytes = await engine.driver.readContent(path, {encoding: 'binary', onRevision: value => {revision = value;}});
-                if (await accept(new TextDecoder().decode(bytes))) revisions.set(path, revision);
+                const text = decodeEditorFileText(path, bytes);
+                if (!text) throw new Error(t('project.fileEncodingUnrecognized'));
+                if (await accept(text.content)) fileVersions.set(path, {revision, encoding: text.encoding});
             }, chatFromFile: external?.chatFromFile, toggleSidebar: () => navigateWorkspaceBack(container, () => external?.toggleSidebar ? external.toggleSidebar() : vfs.toggleSidebar()),
             navigate: async (request: NavigationRequest) => { await external?.navigate?.(request); }, saveContent: persist };
     }
     async function persist(path: string, content: string): Promise<void> {
-        const bytes = new TextEncoder().encode(content).buffer;
-        await engine.driver.writeContent(path, bytes, {ifRevision: revisions.get(path), onRevision: value => {revisions.set(path, value);}});
+        const {revision, encoding} = fileVersions.get(path) ?? {};
+        const bytes = await encodeEditorFileText(content, encoding ?? 'utf-8');
+        await engine.driver.writeContent(path, bytes, {ifRevision: revision, onRevision: value => {fileVersions.set(path, {revision: value, encoding});}});
         if (options.refreshFileMetadata === false || fileContentFormat(path, options.fileTypes).contentFormat !== 'markdown') return;
         try { const { metadata, summary } = parseFileInfo(content); await engine.driver.updateMetadata(path, { ...metadata, _summary: summary }); }
         catch (error) { console.error('[EditorConnector] Metadata refresh failed:', error); }
@@ -247,18 +251,21 @@ export function connectEditorLifecycle(vfs: VFSUIShell, engine: IFileSystem, con
         }
         else if (item.type === 'directory') await directory(tab, item, load);
         else {
-            const raw = await engine.driver.readContent(item.id, {encoding: 'binary', onRevision: value => {revisions.set(item.id, value);}});
+            let revision: string | undefined;
+            const raw = await engine.driver.readContent(item.id, {encoding: 'binary', onRevision: value => {revision = value;}});
             load.check(); const mime = guessMimeType('file' + (item.metadata.custom?._extension ?? ''));
             const mount = document.createElement('div'); mount.className = 'session-editor-mount'; tab.panel.replaceChildren(mount);
             if (isBinaryViewable(mime)) { const editor = new MediaViewerEditor(mime); await editor.init(mount, raw); view.editor = editor; }
             else {
-                const text = typeof raw === 'string' ? raw : new TextDecoder().decode(raw);
+                const text = decodeEditorFileText(item.id, raw, mime);
+                if (!text) throw new Error(t('project.fileEncodingUnrecognized'));
+                fileVersions.set(item.id, {revision, encoding: text.encoding});
                 const createEditor = resolveEditor?.(item) ?? factory;
                 if (!createEditor) throw new Error('No suitable editor factory found.');
                 view.editor = await createRecoverableFileEditor(createEditor, mount, { ...extra, ...fileContentFormat(item.id, options.fileTypes), files, signal: load.signal,
                     mountTitleBar: (container, parts, options) => tabs.mountTitleBar(container, parts, undefined, options?.inlineWindowControls),
                     mountWindowList: container => tabs.mountWindowList(container),
-                    target: { kind: 'file', path: item.id }, initialContent: text, title: item.metadata.title,
+                    target: { kind: 'file', path: item.id }, initialContent: text.content, title: item.metadata.title,
                     language: item.metadata.custom?._extension, hostContext: host() }, String(options.recoveryScope ?? engine.viewId));
             }
             if (!loads.isCurrent(load) || closed) { await view.editor?.destroy(); return; }
@@ -357,7 +364,8 @@ export function connectEditorLifecycle(vfs: VFSUIShell, engine: IFileSystem, con
                 view.editor?.updateNodeId?.(next); view.editor?.setTitle?.(title);
                 if (view.node.type === 'directory') relocateDirectoryList(tab.panel, next, title, fileDirectoryBreadcrumbs(next, t('project.files')));
             }
-            revisions.set(next, revisions.get(tab.id)); revisions.delete(tab.id);
+            const version = fileVersions.get(tab.id);
+            if (version) {fileVersions.set(next, version); fileVersions.delete(tab.id);}
             tabs.location(tab.id, next); tabs.rename(tab.id, next, title, tab.defaultLabel ? fileWindowLabel(next) : undefined); count++;
         }
         if (pendingItem) {

@@ -13,6 +13,7 @@ import type {
   ProjectFileAsset,
   ProjectFileRead,
   ProjectFileStat,
+  ProjectFileTextEncoding,
   StartupReadRequest,
   StartupReadResult,
 } from '@nestos/app-contracts/services';
@@ -115,7 +116,7 @@ export const NESTOS_APPBUS_CONTRACT = {
       safeToRetry: true,
     },
     'projectFiles.read': {
-      input: objectSchema<ProjectFilePath & {includeEntries?: true}>('projectFiles.read'),
+      input: objectSchema<ProjectFilePath & {includeEntries?: true; includeReadingPosition?: true}>('projectFiles.read'),
       output: passThrough<ProjectFileRead>(),
       safeToRetry: true,
     },
@@ -242,8 +243,13 @@ export const NESTOS_APPBUS_CONTRACT = {
       idempotency: 'L2_RECORD' as const,
     },
     'projectFiles.write': {
-      input: objectSchema<ProjectFilePath & {content: string; ifRevision?: string}>('projectFiles.write'),
+      input: objectSchema<ProjectFilePath & {content: string; ifRevision?: string; encoding?: ProjectFileTextEncoding}>('projectFiles.write'),
       output: passThrough<{revision?: string}>(),
+      idempotency: 'L2_RECORD' as const,
+    },
+    'projectFiles.saveReadingPosition': {
+      input: objectSchema<ProjectFilePath & {line: number}>('projectFiles.saveReadingPosition'),
+      output: passThrough<{ok: true}>(),
       idempotency: 'L2_RECORD' as const,
     },
     'projectFiles.rename': {

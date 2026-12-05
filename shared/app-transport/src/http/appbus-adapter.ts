@@ -252,12 +252,15 @@ export function appBusProjectFiles(bus: NestosAppBusClient): ProjectFileAccess {
     await command(operationId => bus.command('projectFiles.deleteAssets', {path, names}, {operationId}), id);
   };
   return {
-    read: (path, signal, options) => bus.request('projectFiles.read', {path, includeEntries: options?.includeEntries}, {signal}).catch(restoreFileError),
+    read: (path, signal, options) => bus.request('projectFiles.read', {path, includeEntries: options?.includeEntries, includeReadingPosition: options?.includeReadingPosition}, {signal}).catch(restoreFileError),
     stat: (path, signal) => bus.request('projectFiles.stat', {path}, {signal}).catch(restoreFileError),
     readBytes: (path, {offset, length, signal} = {}) =>
       bus.request('projectFiles.readBytes', {path, offset, length}, {signal}).then(value => value.data).catch(restoreFileError),
-    write: (path, content, ifRevision, id) =>
-      command(operationId => bus.command('projectFiles.write', {path, content, ifRevision}, {operationId}), id),
+    write: (path, content, ifRevision, id, encoding) =>
+      command(operationId => bus.command('projectFiles.write', {path, content, ifRevision, encoding}, {operationId}), id),
+    async saveReadingPosition(path, line, id) {
+      await command(operationId => bus.command('projectFiles.saveReadingPosition', {path, line}, {operationId}), id);
+    },
     rename: (path, title, id) =>
       command(operationId => bus.command('projectFiles.rename', {path, title}, {operationId}), id),
     async delete(path, id) {await command(operationId => bus.command('projectFiles.delete', {path}, {operationId}), id);},

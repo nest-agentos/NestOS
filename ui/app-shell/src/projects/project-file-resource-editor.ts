@@ -1,8 +1,9 @@
-import {buildRenamedFilename, createModuleLogger, randomUUID, sha256HexSync, traceBoot, t} from '@nestos/common';
+import {buildRenamedFilename, createModuleLogger, randomUUID, sha256HexSync, traceBoot, t, type FileTextEncoding} from '@nestos/common';
 import {resolveBrowserTarget} from '@nestos/app-contracts';
 import type {ProjectFileAccess, ProjectFileRead} from '@nestos/app-contracts/services';
 import type {EditorFileResource, IEditor} from '@nestos/ui-common-adapter';
 import {createRecoverableFileEditor} from '../browser/file-recovery';
+import {localizeFileTextError} from '../browser/file-text';
 import {fileContentFormat} from '../browser/file-format';
 import {ViewLoad, ViewLoadCancelled} from '../lifecycle/view-load';
 import {FileRecoveryStore, canPreserveRefreshBackup} from '../persistence/file-recovery-store';
@@ -18,7 +19,7 @@ interface ResourceEditorOptions extends Omit<ProjectFileEditorOptions, 'recovery
 
 export async function openProjectFileResourceEditor(files: ProjectFileAccess, path: string, load: ViewLoad,
     options: ResourceEditorOptions) {
-    const data = await load.read(() => readProjectText(files, options.route(path), load.signal));
+    const data = await load.read(() => readProjectText(files, options.route(path), load.signal, fileContentFormat(path).contentFormat !== 'html'));
     if (data.kind === 'directory') return {data};
     const mount = await options.mount();
     let editor: IEditor | undefined, previewCleanup: (() => void) | undefined;
@@ -43,11 +44,12 @@ export async function openProjectFileResourceEditor(files: ProjectFileAccess, pa
     }
 }
 
-async function readProjectText(files: ProjectFileAccess, route: string, signal?: AbortSignal) {
+async function readProjectText(files: ProjectFileAccess, route: string, signal?: AbortSignal, includeReading = false) {
     const operationId = randomUUID(), started = performance.now();
     try {
-        const result = await traceBoot('projectFile.appBus', () => files.read(route, signal));
+        const result = await traceBoot('projectFile.appBus', () => files.read(route, signal, includeReading && files.saveReadingPosition ? {includeReadingPosition: true} : undefined));
         log.debug('project.file.read', {operationId, stage: 'appbus', result: 'success', kind: result.kind,
+            encoding: result.kind === 'text' ? result.encoding : undefined,
             bytes: result.node.type === 'file' ? result.node.size : undefined, durationMs: performance.now() - started});
         return result;
     } catch (error) {
@@ -74,6 +76,10 @@ async function mountResourceEditor(files: ProjectFileAccess, mount: HTMLElement,
             ...fileContentFormat(path), target: {kind: 'file', path}, initialContent: data.content,
             readOnly: data.readonly, title: buildRenamedFilename(filename, filename).title, signal: load.signal,
             fileResource: editorFileResource(files, options.route, data),
+            readingPosition: data.readingLine !== undefined && files.saveReadingPosition ? {
+                line: data.readingLine,
+                save: (file, line, operationId) => files.saveReadingPosition!(options.route(file), line, operationId),
+            } : undefined,
             defaultPluginOptions: {'interaction:ai-chat': {storedAnchors: data.storedAnchors, savedContent: () => document.content}},
             mountWindowList: options.mountWindowList, mountTitleBar: options.mountTitleBar,
             hostContext: {...options.host, reloadRecovery: {
@@ -90,16 +96,22 @@ async function mountResourceEditor(files: ProjectFileAccess, mount: HTMLElement,
     });
 }
 
+interface ProjectTextVersion {
+    content: string;
+    revision?: string;
+    encoding?: FileTextEncoding;
+}
+
 class ProjectTextDocument {
-    private pending?: {id: string; path: string; content: string; revision?: string};
+    private pending?: {id: string; path: string} & ProjectTextVersion;
     constructor(private readonly files: ProjectFileAccess, private readonly route: ResourceEditorOptions['route'],
-        private loadedPath: string, private base: {content: string; revision?: string}, private readonly signal: AbortSignal) {}
+        private loadedPath: string, private base: ProjectTextVersion, private readonly signal: AbortSignal) {}
 
     get content(): string {return this.base.content;}
 
     private async read(path: string) {
         const value = await readProjectText(this.files, this.route(path), this.signal);
-        if (value.kind !== 'text') throw new Error(t('project.largeBinaryPreview'));
+        if (value.kind !== 'text') throw new Error(t(value.kind === 'binary' ? 'project.fileEncodingUnrecognized' : 'project.largeBinaryPreview'));
         return value;
     }
 
@@ -116,14 +128,14 @@ class ProjectTextDocument {
                 if (latest.content !== this.base.content) throw Object.assign(new Error(t('remote.writeConflict')), {code: 'ECONFLICT'});
                 this.base = latest; this.loadedPath = path;
             }
-            if (content !== this.base.content) await this.confirm({id: randomUUID(), path, content, revision: this.base.revision});
-        } catch (error) {throw localizeRemoteWriteError(error);}
+            if (content !== this.base.content) await this.confirm({id: randomUUID(), path, content, revision: this.base.revision, encoding: this.base.encoding});
+        } catch (error) {throw localizeRemoteWriteError(localizeFileTextError(error));}
     }
 
     private async confirm(write: NonNullable<ProjectTextDocument['pending']>): Promise<void> {
         try {
-            const {revision} = await this.files.write(this.route(write.path), write.content, write.revision, write.id);
-            this.base = {content: write.content, revision}; this.loadedPath = write.path; this.pending = undefined;
+            const {revision} = await this.files.write(this.route(write.path), write.content, write.revision, write.id, write.encoding);
+            this.base = {content: write.content, revision, encoding: write.encoding}; this.loadedPath = write.path; this.pending = undefined;
         } catch (error) {
             this.pending = (error as {outcome?: string})?.outcome === 'unknown' ? write : undefined;
             throw error;
