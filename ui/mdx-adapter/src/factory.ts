@@ -1,4 +1,5 @@
 import {attachReadingPosition} from './reading-position';
+import {attachTextChapterOutline} from './text-chapters';
 import {mountFileMenu} from './file-menu';
 import {StudyTrackingPlugin} from './study-tracking';
 import {studyIndex} from './study-index';
@@ -118,6 +119,7 @@ async function construct(container: HTMLElement, options: MDxAdapterOptions, sta
     const config = adaptEditorOptions(options);
     const editor = await (standard ? createDefaultEditor : createEditor)(container, config) as AdaptedMDxEditor;
     if (options.readingPosition && resolveDocumentFormat(options) !== 'html') attachReadingPosition(editor, options.readingPosition);
+    if (config.documentPath) attachTextChapterOutline(editor);
     const updatePath = editor.updateDocumentPath.bind(editor);
     editor.updateNodeId = updatePath;
     // Native title-bar renames go through the host's path listeners too.
