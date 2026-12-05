@@ -3,7 +3,7 @@ import { expect, it, vi } from 'vitest';
 import { createVFS, MemoryBackend } from '@nestos/vfs-core';
 import type {EditorOptions} from '@nestos/ui-common-adapter';
 import { adaptEditorOptions } from '../src/factory';
-import { createAssetProvider } from '../src/assets';
+import { createAssetProvider, createFileResourceAssetProvider } from '../src/assets';
 import { AssetManagerPlugin } from '../src/asset-manager.plugin';
 import { AssetManagerUI } from '../src/asset-manager.ui';
 import type {MDxEditor, PluginContext} from '@nestos/mdxeditor';
@@ -61,6 +61,16 @@ it('rejects attachment traversal without accessing the granted view', async () =
         await expect(provider.upload!(name, new ArrayBuffer(0))).rejects.toThrow('Invalid attachment name');
     }
     expect(read).not.toHaveBeenCalled(); expect(createFile).not.toHaveBeenCalled();
+});
+
+it('declares UTF-8 for Markdown attachments in both file adapters', () => {
+    const read = vi.fn();
+    const local = createAssetProvider(undefined, () => undefined, { driver: { readContent: read } } as any)!;
+    const resource = createFileResourceAssetProvider({stat: vi.fn(), assets: {read, list: vi.fn()}}, () => '/note.md')!;
+    for (const provider of [local, resource]) {
+        expect(provider.mimeType?.('report.md')).toBe('text/markdown;charset=utf-8');
+        expect(provider.mimeType?.('image.png')).toBe('image/png');
+    }
 });
 
 it('reads relative images in the document mount and follows document moves', async () => {

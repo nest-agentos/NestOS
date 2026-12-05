@@ -2,6 +2,11 @@ import { createMDXFile, FSError, guessMimeType, pathUtils, type IFileSystem } fr
 import type { AssetProvider } from '@nestos/mdxeditor';
 import type { EditorFileResource } from '@nestos/ui-common-adapter';
 
+function assetMimeType(name: string): string {
+    const type = guessMimeType(name);
+    return type === 'text/markdown' ? type + ';charset=utf-8' : type;
+}
+
 /** Reject traversal before forwarding a relative attachment name to a granted view. */
 function assetName(name: string): string {
     if (!name || name.startsWith('/') || name.includes('\\') || name.split('/').some(part => part === '..' || part === '.')) {
@@ -52,7 +57,7 @@ export function createAssetProvider(fs?: IFileSystem, documentPath: () => string
             return { name: node.name };
         },
         prune: () => fs && documentPath() ? createMDXFile(fs, documentPath()!).pruneUnusedAssets() : Promise.resolve(0),
-        mimeType: guessMimeType,
+        mimeType: assetMimeType,
     };
 }
 
@@ -70,6 +75,6 @@ export function createFileResourceAssetProvider(resource: EditorFileResource, do
         read: name => assets?.read(path(), assetName(name), signal) ?? Promise.resolve(null),
         upload: assets?.upload && ((name, content) => assets.upload!(path(), assetName(name), content)),
         prune: assets?.prune && (() => assets.prune!(path())),
-        mimeType: guessMimeType,
+        mimeType: assetMimeType,
     };
 }
