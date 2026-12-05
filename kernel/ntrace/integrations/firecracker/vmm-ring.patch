@@ -1,0 +1,86 @@
+diff --git a/src/firecracker/Cargo.toml b/src/firecracker/Cargo.toml
+index e2e0cb7..0724286 100644
+--- a/src/firecracker/Cargo.toml
++++ b/src/firecracker/Cargo.toml
+@@ -17,6 +17,7 @@ name = "firecracker"
+ bench = false
+ 
+ [features]
++ntrace-probes = ["vmm/ntrace-probes"]
+ tracing = ["log-instrument", "utils/tracing", "vmm/tracing"]
+ fuzzing = ["vmm/fuzzing"]
+ gdb = ["vmm/gdb"]
+diff --git a/src/vmm/Cargo.toml b/src/vmm/Cargo.toml
+index 720ba66..20bc03c 100644
+--- a/src/vmm/Cargo.toml
++++ b/src/vmm/Cargo.toml
+@@ -9,6 +9,7 @@ license = "Apache-2.0"
+ bench = false
+ 
+ [features]
++ntrace-probes = []
+ default = []
+ tracing = ["log-instrument"]
+ gdb = ["arrayvec", "gdbstub", "gdbstub_arch"]
+diff --git a/src/vmm/src/devices/virtio/queue.rs b/src/vmm/src/devices/virtio/queue.rs
+index b76e4fb..b25107a 100644
+--- a/src/vmm/src/devices/virtio/queue.rs
++++ b/src/vmm/src/devices/virtio/queue.rs
+@@ -249,6 +249,25 @@ pub struct Queue {
+ }
+ 
+ #[allow(clippy::len_without_is_empty)]
++// These x86_64 System V entry points retain their argument registers under LTO.
++#[cfg(all(feature = "ntrace-probes", target_arch = "x86_64"))]
++macro_rules! ntrace_probe {
++    ($name:ident, $($arg:ident : $ty:ty),*) => {
++        #[unsafe(naked)]
++        #[unsafe(no_mangle)]
++        extern "C" fn $name($($arg: $ty),*) {
++            std::arch::naked_asm!("ret");
++        }
++    };
++}
++
++#[cfg(all(feature = "ntrace-probes", target_arch = "x86_64"))]
++ntrace_probe!(ntrace_v1_vmm_reset, _ring: u64);
++#[cfg(all(feature = "ntrace-probes", target_arch = "x86_64"))]
++ntrace_probe!(ntrace_v1_vmm_pop, _ring: u64, _idx: u16, _head: u16);
++#[cfg(all(feature = "ntrace-probes", target_arch = "x86_64"))]
++ntrace_probe!(ntrace_v1_vmm_used, _ring: u64, _idx: u16, _head: u16);
++
+ impl Queue {
+     /// Constructs an empty virtio queue with the given `max_size`.
+     pub fn new(max_size: u16) -> Queue {
+@@ -344,6 +363,9 @@ impl Queue {
+             GuestMemorySlice::new(mem, self.avail_ring_address, self.avail_ring_size())?;
+         self.used_ring = GuestMemorySlice::new(mem, self.used_ring_address, self.used_ring_size())?;
+ 
++        #[cfg(all(feature = "ntrace-probes", target_arch = "x86_64"))]
++        ntrace_v1_vmm_reset(self.desc_table_address.0);
++
+         Ok(())
+     }
+ 
+@@ -508,6 +530,8 @@ impl Queue {
+         let desc_index = self.avail_ring_ring_get(self.ring_index(self.next_avail.0));
+ 
+         DescriptorChain::checked_new(self.desc_table, self.size, desc_index).inspect(|_| {
++            #[cfg(all(feature = "ntrace-probes", target_arch = "x86_64"))]
++            ntrace_v1_vmm_pop(self.desc_table_address.0, self.next_avail.0, desc_index);
+             self.next_avail += Wrapping(1);
+         })
+     }
+@@ -541,6 +565,12 @@ impl Queue {
+             len,
+         };
+         self.used_ring_ring_set(next_used, used_element);
++        #[cfg(all(feature = "ntrace-probes", target_arch = "x86_64"))]
++        ntrace_v1_vmm_used(
++            self.desc_table_address.0,
++            (self.next_used + Wrapping(ring_index_offset)).0,
++            desc_index,
++        );
+         Ok(())
+     }
+ 

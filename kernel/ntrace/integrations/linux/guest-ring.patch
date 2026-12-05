@@ -1,0 +1,133 @@
+diff --git a/drivers/virtio/virtio_ring.c b/drivers/virtio/virtio_ring.c
+index db678f5..fa76b5f 100644
+--- a/drivers/virtio/virtio_ring.c
++++ b/drivers/virtio/virtio_ring.c
+@@ -14,6 +14,11 @@
+ #include <linux/kmsan.h>
+ #include <linux/spinlock.h>
+ #include <xen/xen.h>
++#include <linux/virtio_ids.h>
++
++#define CREATE_TRACE_POINTS
++#include <trace/events/ntrace.h>
++
+ 
+ #ifdef DEBUG
+ /* For development, we want to crash whenever the ring is screwed. */
+@@ -645,6 +650,13 @@ static inline unsigned int virtqueue_add_desc_split(struct vring_virtqueue *vq,
+ 	return next;
+ }
+ 
++static bool ntrace_blk_split(const struct vring_virtqueue *vq)
++{
++	return vq->we_own_ring && vq->vq.vdev->id.device == VIRTIO_ID_BLOCK &&
++	       !virtio_has_feature(vq->vq.vdev, VIRTIO_F_IN_ORDER) &&
++	       !virtio_has_feature(vq->vq.vdev, VIRTIO_F_ACCESS_PLATFORM);
++}
++
+ static inline int virtqueue_add_split(struct vring_virtqueue *vq,
+ 				      struct scatterlist *sgs[],
+ 				      unsigned int total_sg,
+@@ -800,6 +812,10 @@ static inline int virtqueue_add_split(struct vring_virtqueue *vq,
+ 	avail = vq->split.avail_idx_shadow & (vq->split.vring.num - 1);
+ 	vq->split.vring.avail->ring[avail] = cpu_to_virtio16(vq->vq.vdev, head);
+ 
++	if (trace_guest_submit_enabled() && ntrace_blk_split(vq))
++		trace_guest_submit(vq->split.queue_dma_addr,
++				   vq->split.avail_idx_shadow, head);
++
+ 	/* Descriptors and available array need to be set before we expose the
+ 	 * new available array entries. */
+ 	virtio_wmb(vq->weak_barriers);
+@@ -998,6 +1014,9 @@ static void *virtqueue_get_buf_ctx_split(struct vring_virtqueue *vq,
+ 		return NULL;
+ 	}
+ 
++	if (trace_guest_complete_enabled() && ntrace_blk_split(vq))
++		trace_guest_complete(vq->split.queue_dma_addr, vq->last_used_idx, i);
++
+ 	/* detach_buf_split clears data, so grab it now. */
+ 	ret = vq->split.desc_state[i].data;
+ 	detach_buf_split(vq, i, ctx);
+@@ -1181,6 +1200,8 @@ static void *virtqueue_detach_unused_buf_split(struct vring_virtqueue *vq)
+ 			detach_buf_split_in_order(vq, i, NULL);
+ 		else
+ 			detach_buf_split(vq, i, NULL);
++		if (trace_guest_reset_enabled() && ntrace_blk_split(vq))
++			trace_guest_reset(vq->split.queue_dma_addr);
+ 		vq->split.avail_idx_shadow--;
+ 		vq->split.vring.avail->idx = cpu_to_virtio16(vq->vq.vdev,
+ 				vq->split.avail_idx_shadow);
+@@ -1201,6 +1222,9 @@ static void virtqueue_vring_init_split(struct vring_virtqueue_split *vring_split
+ 
+ 	vdev = vq->vq.vdev;
+ 
++	if (trace_guest_reset_enabled() && ntrace_blk_split(vq))
++		trace_guest_reset(vring_split->queue_dma_addr);
++
+ 	vring_split->avail_flags_shadow = 0;
+ 	vring_split->avail_idx_shadow = 0;
+ 
+@@ -3559,6 +3583,10 @@ void vring_del_virtqueue(struct virtqueue *_vq)
+ 	list_del(&_vq->list);
+ 	spin_unlock(&vq->vq.vdev->vqs_list_lock);
+ 
++	if (trace_guest_reset_enabled() && !virtqueue_is_packed(vq) &&
++	    ntrace_blk_split(vq))
++		trace_guest_reset(vq->split.queue_dma_addr);
++
+ 	vring_free(_vq);
+ 
+ 	kfree(vq);
+diff --git a/include/trace/events/ntrace.h b/include/trace/events/ntrace.h
+new file mode 100644
+index 0000000..21284ab
+--- /dev/null
++++ b/include/trace/events/ntrace.h
+@@ -0,0 +1,46 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++#undef TRACE_SYSTEM
++#define TRACE_SYSTEM ntrace
++
++#if !defined(_TRACE_NTRACE_H) || defined(TRACE_HEADER_MULTI_READ)
++#define _TRACE_NTRACE_H
++
++#include <linux/tracepoint.h>
++
++DECLARE_EVENT_CLASS(ntrace_ring,
++	TP_PROTO(u64 ring, u16 idx, u16 desc_head),
++	TP_ARGS(ring, idx, desc_head),
++	TP_STRUCT__entry(
++		__field(u64, ring)
++		__field(u16, idx)
++		__field(u16, head)
++	),
++	TP_fast_assign(
++		__entry->ring = ring;
++		__entry->idx = idx;
++		__entry->head = desc_head;
++	),
++	TP_printk("ring=0x%llx idx=%u head=%u", __entry->ring, __entry->idx, __entry->head)
++);
++
++DEFINE_EVENT(ntrace_ring, guest_submit,
++	TP_PROTO(u64 ring, u16 idx, u16 desc_head),
++	TP_ARGS(ring, idx, desc_head)
++);
++
++DEFINE_EVENT(ntrace_ring, guest_complete,
++	TP_PROTO(u64 ring, u16 idx, u16 desc_head),
++	TP_ARGS(ring, idx, desc_head)
++);
++
++TRACE_EVENT(guest_reset,
++	TP_PROTO(u64 ring),
++	TP_ARGS(ring),
++	TP_STRUCT__entry(__field(u64, ring)),
++	TP_fast_assign(__entry->ring = ring;),
++	TP_printk("ring=0x%llx", __entry->ring)
++);
++
++#endif
++
++#include <trace/define_trace.h>
