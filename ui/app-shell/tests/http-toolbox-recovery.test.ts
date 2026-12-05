@@ -5,7 +5,8 @@ import {mkdtemp, readFile, rm} from 'node:fs/promises';
 import path from 'node:path';
 import {tmpdir} from 'node:os';
 import {createCertificates, loadCertificates, startHost} from '@nestos/node-host/http';
-import {HttpViewClient} from '@nestos/app-transport/http';
+import {createNestosAppBusClient, HttpViewClient, overlayAppBusBackend} from '@nestos/app-transport/http';
+import {randomUUID} from '@nestos/common';
 import {authenticatedFetch} from '../../../apps/http-app/tests/tls-fixture';
 import {ViewRecovery} from '../../../apps/http-app/src/client/view-recovery';
 import {WORKSPACES} from '../../../apps/web-app/src/config/modules';
@@ -34,13 +35,20 @@ async function fixture(route = 'toolbox/' + encodeURIComponent('/connections/rec
     await root.services.agentService.saveProvider({id: 'recovery-provider', name: 'Recovery provider', implementation: 'openai-compatible', baseURL: 'https://example.invalid', models: [{id: 'm', name: 'Model'}]});
     await root.services.agentService.saveConnection({id: 'recovery-connection', name: 'Recovery connection', providerId: 'recovery-provider', tiers: {optimal: 'm'}});
     history.replaceState({}, '', '/#/' + route);
-    const open = async (recovery?: AppRecoveryState) => {
+    const roomClient = (backend: typeof root.backend, fetcher: typeof fetch = auth.fetcher) => {
+        const bus = createNestosAppBusClient({baseUrl: new URL(origin).origin, fetcher});
+        releases.push(() => bus.close());
+        return overlayAppBusBackend(backend, bus, backend.events);
+    };
+    const open = async (recovery?: AppRecoveryState, recoverRooms?: typeof fetch) => {
         const client = new HttpViewClient('toolbox', origin, auth.fetcher); releases.push(() => client.close());
         const opened = await client.start();
-        const app = await initApp({...opened, recovery, workspaces: WORKSPACES, defaultSlug: 'start', startPage: true, ui: createBrowserUI(opened.flowLibrary)});
+        const backend = recoverRooms ? roomClient(opened.backend, recoverRooms) : opened.backend;
+        const app = await initApp({...opened, backend, recovery, workspaces: WORKSPACES, defaultSlug: 'start', startPage: true, ui: createBrowserUI(opened.flowLibrary)});
         app.onDestroy(() => client.close(), 'sources'); releases.push(() => app.destroy()); return app;
     };
-    return {open, pricing: () => root.services.llmDriver.getPricingConfig?.(), restart: async () => {await seed.close(); await host.close(); host = await startHost(options);}};
+    return {open, roomClient: () => roomClient(root.backend), fetcher: auth.fetcher,
+        pricing: () => root.services.llmDriver.getPricingConfig?.(), restart: async () => {await seed.close(); await host.close(); host = await startHost(options);}};
 }
 
 it('exposes the reviewed vendor price catalog through the HTTP connection service', async () => {
@@ -94,3 +102,43 @@ it('recovers clean appearance settings and preserves an unapplied language selec
     expect(document.querySelector<HTMLButtonElement>('.st-appearance__language button')?.disabled).toBe(false);
     await recovery.close();
 });
+
+it('opens swarm recovery on demand in the settings workbench over HTTPS', async () => {
+    const f = await fixture('settings/recovery'), seed = f.roomClient();
+    const projects = await seed.roomRecovery!({kind: 'projects', operationId: randomUUID()});
+    if (projects.kind !== 'projects' || !projects.projects.length) throw new Error('Missing project');
+    const projectId = projects.projects[0].id, roomId = randomUUID();
+    const scope = () => ({projectId, roomId, operationId: randomUUID()});
+    const original = await seed.changeRoom!({...scope(), kind: 'save', revision: 0, settings: {
+        title: 'Recovery example', rules: 'Original group rules', maxTurns: 5, tokenBudget: 32000,
+        members: [{alias: 'reader', instructions: '', target: {kind: 'connection', id: 'recovery-connection'}}],
+    }});
+    await seed.changeRoom!({...scope(), kind: 'save', revision: original.revision, settings: {...original.settings, rules: 'Edited group rules'}});
+    const calls: string[] = [];
+    await f.open(undefined, (input, init) => {
+        calls.push(new URL(String(input)).pathname);
+        return f.fetcher(input, init);
+    });
+    const host = () => document.querySelector<HTMLElement>('[data-room-recovery]')!;
+    await vi.waitFor(() => expect(host()).not.toBeNull());
+    expect(calls.filter(route => route.endsWith('/rooms.recovery'))).toHaveLength(0);
+    const started = performance.now();
+    host().querySelector('details')!.open = true;
+    await selectRecoveryValue(host(), 'project', projectId);
+    await selectRecoveryValue(host(), 'room', roomId);
+    await selectRecoveryValue(host(), 'version', `revision-${original.revision}`);
+    await vi.waitFor(() => expect(host().querySelector('table')?.textContent).toContain('Original group rules'));
+    const durationMs = performance.now() - started;
+    const reads = calls.filter(route => route.endsWith('/rooms.recovery'));
+    expect(reads).toHaveLength(4);
+    expect(durationMs).toBeLessThan(5_000);
+    console.info('[RoomRecoveryPerformance]', {durationMs: Math.round(durationMs), logicalReads: 4, recoveryHttpRequests: reads.length,
+        rooms: 1, versions: 1, section: 'cold', host: 'warm', storage: 'sqlite', background: 'workbench'});
+}, 15_000);
+
+async function selectRecoveryValue(host: HTMLElement, name: string, value: string): Promise<void> {
+    const select = host.querySelector<HTMLSelectElement>(`select[name="${name}"]`)!;
+    await vi.waitFor(() => expect([...select.options].some(option => option.value === value)).toBe(true));
+    select.value = value;
+    select.dispatchEvent(new Event('change', {bubbles: true}));
+}

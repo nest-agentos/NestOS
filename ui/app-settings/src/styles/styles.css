@@ -11,6 +11,20 @@
 
 @import './_cells.css';
 
+.room-recovery__diff {
+    inline-size: 100%;
+    table-layout: fixed;
+    text-align: start;
+}
+.room-recovery__diff :is(th, td) {
+    overflow-wrap: anywhere;
+    padding: 0.4em;
+    text-align: start;
+    vertical-align: top;
+    white-space: pre-wrap;
+}
+.room-recovery__diff th[scope='row'] { inline-size: 24%; }
+
 .settings-terminal {
     display: flex;
     flex-direction: column;

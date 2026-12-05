@@ -181,6 +181,8 @@ export function bindApplicationBackend(services: LocalApplicationServices, optio
             previewRoomReferences: async (request: Parameters<NonNullable<ApplicationBackend['previewRoomReferences']>>[0]) => (await roomService()).previewRoomReferences(request),
             readRoom: async (request: import('@nestos/app-contracts/services').RoomScope) => (await roomService()).readRoom(request),
             changeRoom: async (request: import('@nestos/app-contracts/services').RoomChange) => (await roomService()).changeRoom(request),
+            roomRecovery: async (request: Parameters<NonNullable<ApplicationBackend['roomRecovery']>>[0]) => (await roomService()).roomRecovery(request),
+            changeRoomRecovery: async (request: Parameters<NonNullable<ApplicationBackend['changeRoomRecovery']>>[0]) => (await roomService()).changeRoomRecovery(request),
         } : {}),
         listGameSaves: request => listGameSaves(projects, request),
         readGameSave: request => readGameSave(projects, request),

@@ -38,6 +38,30 @@ async function fixture() {
     return {manager, scope, invoke, open};
 }
 
+it('retains named room backups while expiring old automatic settings versions', async () => {
+    const {manager, scope, open} = await fixture();
+    const {rooms, close} = await open();
+    const request = () => ({...scope, operationId: randomUUID()});
+    const original = {...settings, members: [{...settings.members[0], modelId: 'retired'}]};
+    try {
+        let {revision} = await rooms.changeRoom({...request(), kind: 'save', revision: 0, settings: original});
+        const backup = {...request(), kind: 'backup' as const, revision, name: 'Baseline'};
+        ({revision} = await rooms.changeRoomRecovery(backup));
+        for (let i = 0; i < 22; i++) {
+            ({revision} = await rooms.changeRoom({...request(), kind: 'save', revision, settings: {...settings, rules: `Version ${i}`}}));
+        }
+        const view = await rooms.roomRecovery({...request(), kind: 'settings', versionId: backup.operationId});
+        expect(view).toMatchObject({kind: 'settings', comparison: {previous: original, unavailableMembers: ['reviewer']}});
+        if (view.kind !== 'settings') throw new Error('Unexpected recovery view');
+        expect(view.versions).toHaveLength(21);
+        expect(view.versions.some(version => 'settings' in version)).toBe(false);
+        await expect(rooms.roomRecovery({...request(), kind: 'settings', versionId: 'revision-2'}))
+            .rejects.toMatchObject({code: 'ROOM_SETTINGS_VERSION_NOT_FOUND'});
+        await rooms.changeRoomRecovery({...request(), kind: 'restore', revision, versionId: backup.operationId});
+        expect((await rooms.readRoom(request())).settings).toEqual(original);
+    } finally {await close(); await manager.dispose();}
+});
+
 it('dispatches a model task after admission and attaches the same result after a room-store write failure', async () => {
     const {manager, scope, invoke, open} = await fixture();
     const {kernel, rooms, close} = await open();

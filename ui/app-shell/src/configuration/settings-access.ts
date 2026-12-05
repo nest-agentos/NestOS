@@ -10,15 +10,18 @@ import { traceBoot } from '@nestos/common';
 import { lazyResource } from '../lifecycle/lazy-resource';
 import mediaProbeExamples from '../config/media-probe-examples.json';
 
-type Options = Omit<SettingsFactoryOptions, 'settingsService' | 'initialFiles'> & { excludedPages?: readonly string[] };
+type Options = Omit<SettingsFactoryOptions, 'settingsService' | 'initialFiles' | 'roomRecovery'> & { excludedPages?: readonly string[] };
 interface SettingsAccess { factory: EditorFactory; files(): IFileSystem; close(): Promise<void> }
 /** Navigation is local; settings data and recovery capabilities load on first use. */
 export function createSettingsAccess(backend: ApplicationBackend, workspaces: () => readonly WorkspaceConfig[], options: Options): SettingsAccess {
     const service = lazyResource(() => traceBoot('settings.service', () => backend.settings(settingsSources(workspaces()))), value => value.dispose());
     const initial = lazyResource(() => backend.initialFiles(), () => {});
+    const roomRecovery = backend.roomRecovery && backend.changeRoomRecovery ? {
+        roomRecovery: backend.roomRecovery.bind(backend), changeRoomRecovery: backend.changeRoomRecovery.bind(backend),
+    } : undefined;
     let navigation: ReturnType<typeof createSettingsNavigation> | undefined, editor: EditorFactory | undefined;
     const factory: EditorFactory = async (element, config) => {
-        editor ??= createSettingsFactory({ ...options, serverTerminals: backend.serverTerminals, remoteTerminals: backend.remoteTerminals, diagnostics: backend.diagnostics, mediaProbeExamples: options.mediaProbeExamples ?? mediaProbeExamples, settingsService: service.get, initialFiles: {
+        editor ??= createSettingsFactory({ ...options, roomRecovery, serverTerminals: backend.serverTerminals, remoteTerminals: backend.remoteTerminals, diagnostics: backend.diagnostics, mediaProbeExamples: options.mediaProbeExamples ?? mediaProbeExamples, settingsService: service.get, initialFiles: {
             list: async () => (await initial.get()).list(), restore: async ids => (await initial.get()).restore(ids),
             prepareDependencies: async ids => (await initial.get()).prepareDependencies(ids),
         } });

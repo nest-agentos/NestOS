@@ -44,6 +44,23 @@ export interface RoomSettings {
     conclusionPolicy?: RoomConclusionPolicy;
 }
 export interface RoomSummary {id: string; title: string; createdAt?: number; updatedAt?: number; activityAt?: number; archivedAt?: number; archiveExpiresAt?: number}
+export interface RoomSettingsVersion {id: string; createdAt: number; name?: string}
+export type RoomRecoveryRequest = {operationId: string} & (
+    | {kind: 'projects'}
+    | {kind: 'rooms'; projectId: string}
+    | {kind: 'settings'; projectId: string; roomId: string; versionId?: string}
+);
+export type RoomRecoveryView =
+    | {kind: 'projects'; projects: {id: string; name: string}[]}
+    | {kind: 'rooms'; rooms: RoomSummary[]}
+    | {kind: 'settings'; revision: number; versions: RoomSettingsVersion[]; busy: boolean;
+       comparison?: {current: RoomSettings; previous: RoomSettings; unavailableMembers: string[];
+           targets: Pick<RoomTarget, 'id' | 'kind' | 'name'>[]}};
+export type RoomRecoveryChange = Omit<RoomScope, 'branchId'> & {revision: number} & (
+    | {kind: 'backup'; name: string}
+    | {kind: 'restore'; versionId: string}
+);
+export interface RoomRecoveryReceipt {revision: number}
 export interface RoomMessage {
     id: string;
     speaker: string;

@@ -301,6 +301,9 @@ export function overlayAppBusBackend(
     roomMentions: request => bus.request('rooms.mentions', request).catch(restoreRoomFailure),
     previewRoomReferences: request => bus.request('rooms.previewReferences', request).catch(restoreRoomFailure),
     readRoom: request => bus.request('rooms.read', request).catch(restoreRoomFailure),
+    roomRecovery: request => bus.request('rooms.recovery', request).catch(restoreRoomFailure),
+    changeRoomRecovery: request => bus.command('rooms.changeRecovery', request, {operationId: request.operationId})
+      .then(op => unwrapCommandResult(op, 'rooms.changeRecovery')).catch(restoreRoomFailure),
     changeRoom: request => {
       const operationId = request.operationId ?? createUuidV4();
       return bus.command('rooms.change', {...request, operationId}, {operationId})

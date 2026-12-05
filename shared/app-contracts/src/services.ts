@@ -45,4 +45,5 @@ export type * from './ports/startup-read';
 
 export type * from './ports/game-archive';
 export type {RoomArtifact, RoomBranchSummary, RoomChange, RoomConclusionPolicy, RoomMember, RoomMemberRole, RoomMemberTier, RoomMessage, RoomMention, RoomProgress, RoomReferencePreview, RoomReason, RoomScope, RoomSettings, RoomSpeakingMode, RoomSummary, RoomTarget, RoomTargetModel, RoomView} from './ports/rooms';
+export type {RoomRecoveryChange, RoomRecoveryReceipt, RoomRecoveryRequest, RoomRecoveryView, RoomSettingsVersion} from './ports/rooms';
 export type * from './session/monitor';

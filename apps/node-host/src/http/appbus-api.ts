@@ -36,7 +36,7 @@ function roomFailure(error: unknown): never {
   if (typeof roomCode !== 'string' || !/^ROOM_[A-Z0-9_]{1,64}$/.test(roomCode)) throw error;
   const code = roomCode === 'ROOM_NOT_FOUND' ? 'NOT_FOUND'
     : ['ROOM_CONFLICT', 'ROOM_BUSY', 'ROOM_UNVERIFIED', 'ROOM_REFERENCE_CHANGED'].includes(roomCode) ? 'CONFLICT'
-    : ['ROOM_EXECUTION_UNAVAILABLE', 'ROOM_FAILED'].includes(roomCode) ? 'UNAVAILABLE' : 'INVALID_ARGUMENT';
+    : ['ROOM_EXECUTION_UNAVAILABLE', 'ROOM_FAILED', 'ROOM_RECOVERY_UNAVAILABLE'].includes(roomCode) ? 'UNAVAILABLE' : 'INVALID_ARGUMENT';
   throw new BusError({code, message: roomCode, details: {roomCode}});
 }
 
@@ -126,6 +126,17 @@ export class AppBusApi {
       const backend = await this.getBackend();
       if (!backend.changeRoom) throw new BusError({ code: 'UNAVAILABLE', message: 'Rooms service unavailable' });
       return backend.changeRoom(req).catch(roomFailure);
+    });
+    this.router.registerQuery('rooms.recovery', async req => {
+      const backend = await this.getBackend();
+      if (!backend.roomRecovery) throw new BusError({code: 'UNAVAILABLE', message: 'Room recovery unavailable'});
+      return backend.roomRecovery(req).catch(roomFailure);
+    });
+    this.router.registerCommand('rooms.changeRecovery', async (req, ctx) => {
+      if (req.operationId !== ctx.operationId) throw new BusError({code: 'INVALID_ARGUMENT', message: 'Room operation ID does not match its receipt'});
+      const backend = await this.getBackend();
+      if (!backend.changeRoomRecovery) throw new BusError({code: 'UNAVAILABLE', message: 'Room recovery unavailable'});
+      return backend.changeRoomRecovery(req).catch(roomFailure);
     });
 
     this.router.registerQuery('uiDocuments.read', async ({ names }) => {
