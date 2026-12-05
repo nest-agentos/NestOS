@@ -1,8 +1,11 @@
-import {randomUUID, t} from '@nestos/common';
+import {createModuleLogger, randomUUID, t} from '@nestos/common';
 import type {PendingConfirmationRecord, SuperadminChangeEvent, SuperadminPort} from '@nestos/app-contracts/superadmin';
 import {bindConfirmationCards, renderConfirmationCard} from './ConfirmationCard';
 import {ResourcesView} from './ResourcesView';
 import {SchedulesView} from './SchedulesView';
+import {ViewRefresh} from '../lifecycle/view-refresh';
+
+const log = createModuleLogger('superadmin-confirmations');
 
 export interface ManagementPanels {
     port: SuperadminPort;
@@ -42,42 +45,79 @@ export async function setManagementArchive(port: SuperadminPort, sessionId: stri
 
 export function mountManagementConfirmations(host: HTMLElement, options: ManagementPanels, sessionId: string | null,
     report: (error: unknown) => void, initial?: PendingConfirmationRecord[]) {
-    const dock = document.createElement('section');
-    dock.className = 'superadmin__confirm-dock';
-    dock.hidden = true;
+    const {dock, render} = confirmationDock();
     host.prepend(dock);
-    let records = initial ?? [], current = 0, closed = false;
-    const render = () => {
-        const expanded = dock.querySelector('details')?.open ?? false;
-        dock.hidden = records.length === 0;
-        dock.innerHTML = records.slice(0, 1).map(renderConfirmationCard).join('');
-        if (records.length > 1) {
-            const history = document.createElement('details'), summary = document.createElement('summary');
-            history.open = expanded;
-            summary.textContent = t('superadmin.confirm.history');
-            history.append(summary);
-            history.insertAdjacentHTML('beforeend', records.slice(1).map(renderConfirmationCard).join(''));
-            dock.append(history);
-        }
-    };
+    let records = initial ?? [], revision = 0, closed = false;
     const upsert = (record: PendingConfirmationRecord) => {
-        ++current;
+        if (closed) return;
+        ++revision;
         records = [record, ...records.filter(item => item.requestId !== record.requestId)];
-        render();
+        render(records);
     };
-    const refresh = async () => {
-        const id = ++current;
-        const next = await options.port.listConfirmations({sessionId, limit: 30});
-        if (!closed && id === current) {records = next; render();}
-    };
-    const read = () => void refresh().catch(error => {if (!closed) report(error);});
+    const refresh = new ViewRefresh({visible: () => !closed, report: error => {if (!closed) report(error);}, run: async () => {
+        const started = revision;
+        const next = await readConfirmations(options.port, sessionId);
+        if (closed) return;
+        if (started !== revision) {refresh.mark('receipt'); return;}
+        records = next; render(records);
+    }});
     const release = bindConfirmationCards(dock, {superadmin: options.port, onOpenSession: options.openUrl,
         getRecord: id => records.find(item => item.requestId === id), onChanged: upsert});
-    const listen = (event: SuperadminChangeEvent) => {if (event.kind === 'confirmation' || event.kind === 'permissions') read();};
+    const listen = (event: SuperadminChangeEvent) => {
+        if (['confirmation', 'permissions', 'refresh'].includes(event.kind)) refresh.mark(event.kind);
+    };
     const stop = options.observe?.(listen) ?? options.port.onChange(listen);
-    if (initial) render();
-    else read();
-    return {upsert, close: () => {closed = true; stop(); release(); dock.remove();}};
+    if (initial) render(records);
+    else void refresh.flush();
+    return {upsert, close: () => {closed = true; void refresh.close(); stop(); release(); dock.remove();}};
+}
+
+async function readConfirmations(port: SuperadminPort, sessionId: string | null): Promise<PendingConfirmationRecord[]> {
+    const started = performance.now(), operationId = randomUUID();
+    const fields = {operation: 'superadmin.confirmations.refresh', operationId, stage: 'read', sessionId};
+    try {
+        const records = await port.listConfirmations({sessionId, limit: 30});
+        log.debug('confirmations.read', {...fields, result: 'success', count: records.length, durationMs: Math.round(performance.now() - started)});
+        return records;
+    } catch (error) {
+        const code = (error as {code?: unknown})?.code;
+        log.warn('confirmations.read', {...fields, result: 'failure', durationMs: Math.round(performance.now() - started),
+            code: typeof code === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(code) ? code : 'CONFIRMATION_LIST_FAILED'});
+        throw error;
+    }
+}
+
+function confirmationDock() {
+    const dock = document.createElement('section'), history = document.createElement('details'), summary = document.createElement('summary');
+    dock.className = 'superadmin__confirm-dock'; dock.hidden = true;
+    summary.textContent = t('superadmin.confirm.history');
+    const cards = new Map<string, {markup: string; element: HTMLElement}>();
+    const render = (records: readonly PendingConfirmationRecord[]) => {
+        const remaining = new Set(records.map(record => record.requestId));
+        for (const [id, card] of cards) if (!remaining.has(id)) {card.element.remove(); cards.delete(id);}
+        const rows = records.map(record => {
+            const markup = renderConfirmationCard(record), prior = cards.get(record.requestId);
+            if (prior?.markup === markup) return prior.element;
+            const template = document.createElement('template'); template.innerHTML = markup;
+            const element = template.content.firstElementChild as HTMLElement;
+            prior?.element.remove(); cards.set(record.requestId, {markup, element});
+            return element;
+        });
+        const [latest, ...older] = rows;
+        placeConfirmationNodes(dock, latest ? [latest, ...(older.length ? [history] : [])] : []);
+        placeConfirmationNodes(history, [summary, ...older]);
+        dock.hidden = rows.length === 0;
+    };
+    return {dock, render};
+}
+
+function placeConfirmationNodes(parent: HTMLElement, children: readonly HTMLElement[]): void {
+    let cursor = parent.firstElementChild;
+    for (const element of children) {
+        if (element !== cursor) parent.insertBefore(element, cursor);
+        cursor = element.nextElementSibling;
+    }
+    while (cursor) {const next = cursor.nextElementSibling; cursor.remove(); cursor = next;}
 }
 
 export async function mountManagementPage(root: HTMLElement, id: 'resources' | 'schedules', options: ManagementPanels, report: (error: unknown) => void) {

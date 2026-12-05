@@ -6,7 +6,7 @@ import {MemoryBackend, createVFS,SeqEventJournal} from '@nestos/vfs-core';
 import {UserEventService} from '../../../backend/app-core/src/events/service';
 import {projectKernelEvents} from '../../../backend/app-core/src/events/kernel-source';
 import {ApplicationEventFeed, RpcPeer, installViewProjections} from '@nestos/app-transport/application';
-import {createApplicationRuntime} from '@nestos/app-core';
+import {createApplicationRuntime, type ApplicationRuntime} from '@nestos/app-core';
 import {createCertificates, createHostedView} from '@nestos/node-host/http';
 import {appBusApplicationEvents, createNestosAppBusClient, HttpViewClient} from '@nestos/app-transport/http';
 import {RuntimeApi} from '../../../apps/node-host/src/http/runtime-api';
@@ -18,6 +18,17 @@ async function fixture() {
     const {manager} = await createVFS({rootBackend: new MemoryBackend()}); cleanup.push(() => manager.dispose());
     const fs = await manager.openFileSystem('/'), service = await UserEventService.open(fs);
     return {fs, service};
+}
+async function hostedEventsFixture() {
+    const directory = await mkdtemp(join(tmpdir(), 'nestos-appbus-events-'));
+    cleanup.push(() => rm(directory, {recursive: true, force: true}));
+    const storage = new MemoryBackend(), certificates = join(directory, 'certs'), ui = join(directory, 'ui');
+    await Promise.all([createCertificates(certificates, ['127.0.0.1']), mkdir(ui)]);
+    const runtime = await createApplicationRuntime({backend: storage, ownerKind: 'web', digitalTwinAutoStart: false});
+    const api = new RuntimeApi(Promise.resolve(runtime)); cleanup.push(() => api.close());
+    const host = await secureServers(storage, directory, ui, certificates, api);
+    cleanup.push(async () => {api.endStreams(); await close(host.server);});
+    return {runtime, origin: host.origin, certificates};
 }
 it('gives two browser feeds independent cursors and a shared persistent notification read state', async () => {
     const {fs, service} = await fixture(), other = await fixture(), baseline = await service.eventBaseline();
@@ -116,18 +127,11 @@ it('keeps notification operations out of the legacy capability registry', async 
 });
 
 it('updates same-account notification state through REST and lets SSE consumers catch up independently', async () => {
-    const directory = await mkdtemp(join(tmpdir(), 'nestos-appbus-notification-'));
-    cleanup.push(() => rm(directory, {recursive: true, force: true}));
-    const certificates = join(directory, 'certs'), ui = join(directory, 'ui'), storage = new MemoryBackend();
-    await Promise.all([createCertificates(certificates, ['127.0.0.1']), mkdir(ui)]);
-    const runtime = await createApplicationRuntime({backend: storage, ownerKind: 'web', digitalTwinAutoStart: false});
-    const api = new RuntimeApi(Promise.resolve(runtime)); cleanup.push(() => api.close());
-    const host = await secureServers(storage, directory, ui, certificates, api);
-    cleanup.push(async () => {api.endStreams(); await close(host.server);});
+    const {runtime, origin, certificates} = await hostedEventsFixture();
     const identities = await Promise.all([authenticatedFetch(certificates), authenticatedFetch(certificates)]);
-    const clients = identities.map(auth => createNestosAppBusClient({baseUrl: host.origin, fetcher: auth.fetcher}));
+    const clients = identities.map(auth => createNestosAppBusClient({baseUrl: origin, fetcher: auth.fetcher}));
     cleanup.push(async () => {await Promise.all(clients.map(client => client.close())); for (const auth of identities) auth.close();});
-    const legacy = new HttpViewClient('notification-legacy', host.origin + '/api/application', identities[0].fetcher);
+    const legacy = new HttpViewClient('notification-legacy', origin + '/api/application', identities[0].fetcher);
     cleanup.push(() => legacy.close());
     expect((await legacy.start({deferEvents: true})).backend.events).toBeUndefined();
     const [a, b] = clients.map(bus => appBusApplicationEvents(bus));
@@ -140,7 +144,9 @@ it('updates same-account notification state through REST and lets SSE consumers 
         await vi.waitFor(() => expect(hint).toHaveBeenCalled());
         const page = await b.readEvents(second, 20, true);
         expect(page.unreadNotifications).toBe(first.unread - 1);
-        expect(page.events).toEqual(expect.arrayContaining([expect.objectContaining({value: {type: 'notification.read.changed'}})]));
+        expect(page.events).toEqual(expect.arrayContaining([expect.objectContaining({
+            value: {type: 'notification.read.changed', resourceId: 'notice'},
+        })]));
         expect((await b.listNotifications()).items.find(item => item.event.id === 'notice')?.read).toBe(true);
         expect(await a.readEvents(first.head, 20, true)).toEqual(page);
     } finally {off();}
@@ -157,6 +163,45 @@ it('keeps the browser cursor before a failed callback so a later refresh can ret
     await feed.refresh(); expect(receive).toHaveBeenCalledTimes(2);
     expect(feed.getCursor().sequence).toBe(baseline.sequence + 1);
 });
+
+it('keeps shared Session progress off the AppBus activity feed and delivers Task activity over SSE', async () => {
+    const {runtime, origin, certificates} = await hostedEventsFixture();
+    const auth = await authenticatedFetch(certificates);
+    const bus = createNestosAppBusClient({baseUrl: origin, fetcher: auth.fetcher});
+    const view = new HttpViewClient('session-activity', origin + '/api/application', auth.fetcher);
+    cleanup.push(async () => {await view.close(); await bus.close(); auth.close();});
+    const root = await view.start();
+    const id = await root.services.projects.sessions.create('SSE activity reproduction', null);
+    const opened = await root.backend.openSessionView(id);
+    await opened.activate('main');
+    const events = appBusApplicationEvents(bus);
+    const stop = events.onChange(() => {});
+    cleanup.push(async () => {stop(); await opened.dispose();});
+    await vi.waitFor(() => expect(bus.getEventConnectionState()).toBe('Live'));
+    const {session, cursor} = await assertSharedProgress(runtime, id, events);
+    const receive = vi.fn(), failure = vi.fn();
+    const feed = new ApplicationEventFeed(events, cursor, {receive, reset() {}, failure});
+    cleanup.push(async () => feed.close());
+    await feed.start(true);
+    await session.spawn({program: {kind: 'fixture-activity', version: '1'}, input: null, deferStart: true});
+    await vi.waitFor(() => expect(receive).toHaveBeenCalledWith(expect.objectContaining({
+        value: {type: 'session.activity.changed', resourceId: id},
+    })));
+    expect(failure).not.toHaveBeenCalled();
+}, 30000);
+
+async function assertSharedProgress(runtime: ApplicationRuntime, id: string, events: ReturnType<typeof appBusApplicationEvents>) {
+    const session = await runtime.kernel.kernel.openSession(id);
+    const baseline = await events.eventBaseline();
+    for (let step = 0; step < 8; step++) await session.setShared('fixture/progress', {step});
+    await runtime.sessionRepository.updateManifest(id, {title: 'SSE activity reproduction checkpoint'});
+    return vi.waitFor(async () => {
+        const page = await events.readEvents(baseline);
+        expect(page.events.some(event => event.value.type === 'repository.changed' && event.value.resourceId === id)).toBe(true);
+        expect(page.events.some(event => event.value.type === 'session.activity.changed' && event.value.resourceId === id)).toBe(false);
+        return {session, cursor: page.cursor};
+    });
+}
 
 it('logs a classified projection write failure with correlation metadata and no exception body', async () => {
     const {attachRuntimeEvents} = await import('../../../backend/app-core/src/events/runtime-events');

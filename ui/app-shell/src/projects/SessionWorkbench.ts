@@ -688,7 +688,7 @@ export class SessionWorkbench implements WorkspaceController {
         // taskId. Repository/file events own directory membership invalidation.
         this.kernel.onChanged(event => {
             this.noteKernelChange(event.reason);
-            if (event.reason === 'content') return;
+            if (event.reason === 'content' || event.sharedOnly) return;
             this.localActivity.invalidate(event.sessionId, event.taskId);
             this.scheduleRefresh('kernel:activity', false);
         }));
@@ -1517,7 +1517,9 @@ export class SessionWorkbench implements WorkspaceController {
                         editor = await load.read(async () => editor = await this.factory(mount!,
                             await this.localEditorOptions(prepared!, context, assets!, branch, options.initialInputState, load.signal)));
                         if (this.management && prepared?.project?.project.id === SUPERADMIN_PROJECT_ID) {
-                            previewCleanup = mountManagementConfirmations(mount!, this.management, target.sessionId, error => this.report(error)).close;
+                            load.check();
+                            previewCleanup = mountManagementConfirmations(this.tabs.get(tabId)!.panel, this.management,
+                                target.sessionId, error => this.report(error)).close;
                         }
                     } else {
                         let revision: string | undefined;

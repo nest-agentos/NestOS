@@ -21,7 +21,7 @@ class RuntimeEventProjection {
     constructor(private readonly service: UserEventService, private readonly sources: Sources) {}
     attach(files: IFileSystem, internal?: IFileSystem): void {
         this.releases.push(this.sources.kernel.kernel.onChanged(event => {
-            if (!this.closed && event.reason !== 'content' && !isRoomExecutionSession(event.sessionId)) {
+            if (!this.closed && event.reason !== 'content' && !event.sharedOnly && !isRoomExecutionSession(event.sessionId)) {
                 this.dirty.add(event.sessionId); this.scheduleKernel();
             }
         }));

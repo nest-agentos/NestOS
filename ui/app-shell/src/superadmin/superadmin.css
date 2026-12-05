@@ -10,6 +10,7 @@
 }
 
 .superadmin__confirm-dock {
+    box-sizing: border-box;
     display: flex;
     flex-direction: column;
     gap: 8px;
@@ -26,7 +27,7 @@
     padding-block: 4px;
 }
 
-.superadmin__confirm-dock:empty{
+.superadmin__confirm-dock[hidden] {
     display: none;
 }
 
