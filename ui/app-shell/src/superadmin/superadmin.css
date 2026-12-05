@@ -13,11 +13,12 @@
     box-sizing: border-box;
     display: flex;
     flex-direction: column;
+    flex: 0 0 auto;
     gap: 8px;
     padding: 8px 16px;
     max-height: 42%;
     overflow: auto;
-    border-top: 1px solid var(--border-color, #d0d5dd);
+    border-bottom: 1px solid var(--border-color, #d0d5dd);
     background: var(--mm-sidebar-bg, rgba(0, 0, 0, 0.02));
 }
 

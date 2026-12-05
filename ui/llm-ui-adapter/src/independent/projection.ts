@@ -6,6 +6,7 @@ export class ChatProjection implements ConversationSource {
     private readonly listeners = new Set<() => void>();
     private readonly messages = new Map<string, { encoded: string; message: ChatMessage }>();
     private snapshot: ConversationSnapshot;
+    private lastMeta?: string;
     constructor(readonly conversationId: string, private readonly report: (error: unknown) => void = () => {}, readonly refresh?: () => Promise<void>) {
         this.snapshot = { conversationId, viewId: randomUUID(), revision: 0, title: '', messages: [], interactions: [],
             loading: true, execution: 'unknown', connection: 'online', hasEarlier: false, allowed: [] };
@@ -16,6 +17,11 @@ export class ChatProjection implements ConversationSource {
         const messages = update.messages.map(message => this.message(message));
         const ids = new Set(messages.map(message => message.id));
         for (const id of this.messages.keys()) if (!ids.has(id)) this.messages.delete(id);
+        const meta = JSON.stringify({ ...update, messages: [] });
+        const sameMessages = messages.length === this.snapshot.messages.length
+            && messages.every((message, index) => message === this.snapshot.messages[index]);
+        if (this.snapshot.revision > 0 && sameMessages && meta === this.lastMeta) return;
+        this.lastMeta = meta;
         this.snapshot = { ...structuredClone({ ...update, messages: [] }), messages,
             conversationId: this.conversationId, viewId: this.snapshot.viewId, revision: this.snapshot.revision + 1 };
         for (const listener of this.listeners) { try { listener(); } catch (error) { this.report(error); } }
