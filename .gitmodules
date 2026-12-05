@@ -123,3 +123,9 @@
 	path = libraries/appbus
 	url = git@github.com:nest-agentos/appbus.git
 	branch = main
+[submodule "kernel/linux"]
+	path = kernel/linux
+	url = https://mirrors.tuna.tsinghua.edu.cn/git/linux.git
+[submodule "kernel/qemu"]
+	path = kernel/qemu
+	url = https://gitlab.com/qemu-project/qemu.git
