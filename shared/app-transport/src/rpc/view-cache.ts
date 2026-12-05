@@ -1,7 +1,9 @@
 import type { Descriptor, WireValue } from './protocol';
 
 export interface WirePatch { path: Array<string | number>; value?: WireValue; append?: string; remove?: true;
-    splice?: {start: number; deleteCount: number; text: string} }
+    splice?: {start: number; deleteCount: number; text: string};
+    arrayWindow?: {drop: number; append: WireValue[]};
+    arrayTruncate?: number }
 export interface DescriptorPatch { id: string; baseVersion: number; version: number; changes: WirePatch[] }
 const maxArrayPatchBytes = 64 * 1024;
 /** Compare encoded data, preserving append-only token and history changes. */
@@ -20,8 +22,11 @@ function diff(previous: WireValue | undefined, next: WireValue | undefined, path
         const splice = textSplice(previous, next);
         changes.push(splice.text.length + 64 < next.length ? {path, splice} : {path, value: next}); return;
     }
-    if (Array.isArray(previous) && Array.isArray(next) && next.length >= previous.length) {
+    if (Array.isArray(previous) && Array.isArray(next)) {
+        const window = slidingWindowPatch(previous, next);
+        if (window) { changes.push({ path, arrayWindow: window }); return; }
         const edits: WirePatch[] = [];
+        if (next.length < previous.length) edits.push({ path, arrayTruncate: next.length });
         next.forEach((item, index) => diff(previous[index], item, [...path, index], edits));
         const bytes = new TextEncoder().encode(JSON.stringify(edits)).byteLength;
         if (bytes > maxArrayPatchBytes) changes.push({path, value: next});
@@ -42,6 +47,35 @@ function textSplice(previous: string, next: string): NonNullable<WirePatch['spli
     return {start, deleteCount: previous.length - start - end, text: next.slice(start, next.length - end)};
 }
 function record(value: unknown): value is Record<string, WireValue> { return !!value && typeof value === 'object' && !Array.isArray(value); }
+function sequenceOf(value: WireValue | undefined): number | undefined {
+    if (!record(value)) return undefined;
+    const direct = value.sequence;
+    if (typeof direct === 'number' && Number.isSafeInteger(direct)) return direct;
+    const wrapped = value.$object;
+    if (record(wrapped) && typeof wrapped.sequence === 'number' && Number.isSafeInteger(wrapped.sequence)) return wrapped.sequence;
+    return undefined;
+}
+function sameWireValue(a: WireValue | undefined, b: WireValue | undefined): boolean {
+    if (a === b) return true;
+    if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+    if (Array.isArray(a) || Array.isArray(b)) {
+        return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((item, i) => sameWireValue(item, b[i]));
+    }
+    const keysA = Object.keys(a), keysB = Object.keys(b);
+    if (keysA.length !== keysB.length) return false;
+    return keysA.every(key => Object.hasOwn(b, key) && sameWireValue(a[key], b[key]));
+}
+function slidingWindowPatch(previous: WireValue[], next: WireValue[]): NonNullable<WirePatch['arrayWindow']> | undefined {
+    if (!previous.length || !next.length) return undefined;
+    const prevSeq0 = sequenceOf(previous[0]), nextSeq0 = sequenceOf(next[0]);
+    if (prevSeq0 === undefined || nextSeq0 === undefined || nextSeq0 <= prevSeq0) return undefined;
+    const drop = previous.findIndex(item => sequenceOf(item) === nextSeq0);
+    if (drop <= 0) return undefined;
+    const overlap = previous.length - drop;
+    if (overlap <= 0 || overlap > next.length) return undefined;
+    for (let i = 0; i < overlap; i++) if (!sameWireValue(previous[drop + i], next[i])) return undefined;
+    return { drop, append: next.slice(overlap) };
+}
 export function applyDescriptorPatch(descriptor: Descriptor, patch: DescriptorPatch): Descriptor {
     const result = { ...descriptor }, copies = new WeakMap<object, any>();
     copies.set(descriptor, result); copies.set(result, result);
@@ -69,6 +103,17 @@ function applyChange(descriptor: Descriptor, change: WirePatch, copies: WeakMap<
         enumerable: true, configurable: true, writable: true });
 }
 function patchValue(previous: WireValue | undefined, change: WirePatch): WireValue | undefined {
+    if (change.arrayTruncate !== undefined) {
+        if (!Array.isArray(previous) || !Number.isSafeInteger(change.arrayTruncate) || change.arrayTruncate < 0 || change.arrayTruncate > previous.length)
+            throw new Error('Invalid view array truncate patch');
+        return previous.slice(0, change.arrayTruncate);
+    }
+    if (change.arrayWindow) {
+        const {drop, append} = change.arrayWindow;
+        if (!Array.isArray(previous) || !Number.isSafeInteger(drop) || drop < 0 || drop > previous.length || !Array.isArray(append))
+            throw new Error('Invalid view array window patch');
+        return [...previous.slice(drop), ...append];
+    }
     if (change.splice) {
         const {start, deleteCount, text} = change.splice;
         if (typeof previous !== 'string' || !Number.isSafeInteger(start) || !Number.isSafeInteger(deleteCount)

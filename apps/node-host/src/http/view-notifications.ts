@@ -20,7 +20,7 @@ export class ViewNotifications {
     private inFlightBytes = 0;
     private lastBatchLarge = false;
     constructor(private readonly stream: () => NotificationStream | undefined, private readonly refresh: () => Promise<Reply['updates']>,
-        private readonly report: (error: unknown) => void, private readonly delay = 16, private readonly stage?: (data: string, fallback?: object) => string) {}
+        private readonly report: (error: unknown) => void, private readonly delay = 16, private readonly stage?: (data: string, fallback?: object, detail?: Record<string, unknown>) => string) {}
     enqueue(call?: Call): Promise<Reply> {
         const stream = this.stream();
         if (this.closed || !stream || stream.destroyed) return Promise.resolve({ value: null });
@@ -62,7 +62,8 @@ export class ViewNotifications {
                 const data = JSON.stringify({...ordered, updates});
                 this.lastBatchLarge = Buffer.byteLength(data) > 64 * 1024;
                 const fallback = this.lastBatchLarge ? recoverableUpdate(updates, ordered) : undefined;
-                stream.write(`data: ${this.stage?.(data, fallback) ?? data}\n\n`);
+                const detail = this.lastBatchLarge ? summarizeLargeBatch(calls, viewEvents, updates) : undefined;
+                stream.write(`data: ${this.stage?.(data, fallback, detail) ?? data}\n\n`);
             }
         } finally { this.inFlight = 0; this.inFlightBytes = 0; this.running = false; this.schedule(); }
     }
@@ -81,4 +82,45 @@ function recoverableUpdate(updates: WireValue[] = [], ordered: {calls: Call[]; v
     }
     if (!targets.size || targets.size > 64 || Buffer.byteLength(JSON.stringify(ordered)) > 16 * 1024) return;
     return {...ordered, targets: [...targets]};
+}
+
+const safeToken = /^[a-zA-Z0-9:._$-]{1,64}$/;
+function safeLabel(value: unknown): string | undefined {
+    return typeof value === 'string' && safeToken.test(value) ? value : undefined;
+}
+function summarizeLargeBatch(calls: Call[], viewEvents: ApplicationViewEvent[], updates: WireValue[] = []): Record<string, unknown> {
+    const callsBytes = Buffer.byteLength(JSON.stringify(calls));
+    const viewEventsBytes = Buffer.byteLength(JSON.stringify(viewEvents));
+    const updatesBytes = Buffer.byteLength(JSON.stringify(updates));
+    const callGroups = new Map<string, {count: number; bytes: number}>();
+    for (const call of calls) {
+        const first = call.args?.[0] as {type?: unknown; kind?: unknown; reason?: unknown} | undefined;
+        const tag = safeLabel(first?.type) ?? safeLabel(first?.kind) ?? safeLabel(first?.reason) ?? 'unknown';
+        const key = `${safeLabel(call.method) ?? 'call'}:${tag}`;
+        const entry = callGroups.get(key) ?? {count: 0, bytes: 0};
+        entry.count += 1; entry.bytes += Buffer.byteLength(JSON.stringify(call));
+        callGroups.set(key, entry);
+    }
+    const callsSummary = [...callGroups.entries()].sort((a, b) => b[1].bytes - a[1].bytes).slice(0, 10)
+        .map(([key, stats]) => ({key, ...stats}));
+    const updatesSummary = updates.slice(0, 12).map(summarizeUpdate);
+    return {callsBytes, viewEventsBytes, updatesBytes, callCount: calls.length, viewEventCount: viewEvents.length,
+        updateCount: updates.length, callsSummary, updatesSummary};
+}
+function summarizeUpdate(update: WireValue): Record<string, unknown> {
+    const bytes = Buffer.byteLength(JSON.stringify(update));
+    if (!update || typeof update !== 'object' || Array.isArray(update)) return {mode: 'other', bytes};
+    if (typeof update.$retired === 'string') return {mode: 'retired', bytes};
+    const patch = update.$patch as {changes?: Array<{path?: unknown[]; append?: unknown; splice?: unknown; remove?: unknown}>} | undefined;
+    if (patch && typeof patch === 'object') {
+        const changes = Array.isArray(patch.changes) ? patch.changes : [];
+        const paths = changes.slice(0, 4).map(change => (Array.isArray(change.path) ? change.path : []).slice(0, 4)
+            .map(part => typeof part === 'number' ? String(part) : (safeLabel(part) ?? '*')).join('.'));
+        return {mode: 'patch', bytes, changeCount: changes.length, paths};
+    }
+    const capability = update.$capability as {kind?: unknown} | undefined;
+    if (capability && typeof capability === 'object') {
+        return {mode: 'full', kind: safeLabel(capability.kind) ?? 'unknown', bytes};
+    }
+    return {mode: 'other', bytes};
 }

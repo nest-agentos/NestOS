@@ -298,7 +298,7 @@ export class ViewApi {
         }, error => console.warn('[View] Callback failed', error), undefined, domains => view.prepare(client.peer, domains));
         client.updateReads = new ViewUpdateReads(this.audit);
         client.notifications = new ViewNotifications(() => client.events, () => client.initialized ? client.peer.refresh() : Promise.resolve([]),
-            error => console.warn('[View] Notifications failed', error), 16, (data, fallback) => client.updateReads.stage(data, fallback));
+            error => console.warn('[View] Notifications failed', error), 16, (data, fallback, detail) => client.updateReads.stage(data, fallback, detail));
         client.peer.onInvalidated(() => { void client.notifications.enqueue(); });
         return client;
     }
