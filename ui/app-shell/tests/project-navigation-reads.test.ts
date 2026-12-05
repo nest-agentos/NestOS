@@ -23,6 +23,18 @@ async function projectServices(root: IFileSystem, repository: SessionRepository)
     return { files, mounts, projects: new ProjectService(root, repository, mounts, files) };
 }
 
+function holdProjectNavigation(projects: ProjectService, path: string) {
+    let release!: () => void, ready = false;
+    const gate = new Promise<void>(resolve => {release = resolve;});
+    const read = projects.navigation.bind(projects);
+    const navigation = vi.spyOn(projects, 'navigation').mockImplementation(async request => {
+        const snapshot = await read(request);
+        if (request.path === path) {ready = true; await gate;}
+        return snapshot;
+    });
+    return {navigation, isReady: () => ready, release};
+}
+
 it('keeps all-project sidebar sessions after refresh and shares project rows with the directory', async () => {
     const { manager } = await createVFS({ rootBackend: new MemoryBackend() }), root = await manager.openFileSystem('/');
     const repository = new SessionRepository(root); await repository.init();
@@ -152,8 +164,7 @@ it('opens project files before blocked navigation and discards stale navigation 
     const factory = vi.fn(async () => ({ destroy: vi.fn() }));
     const kernel = { onChanged: () => () => {}, async *listSessions() {} };
     const sync = vi.spyOn(ProjectNavigation.prototype, 'sync');
-    let releaseNavigation = () => {};
-    const blocked = new Promise<void>(resolve => { releaseNavigation = resolve; });
+    let blocked: ReturnType<typeof holdProjectNavigation> | undefined;
     const workbench = createTestWorkbench({  sidebar: sidebar, container: main, repository: repository, files: files,
         factory: factory as never, onSelect: () => {}, hostContext: undefined, kernel: kernel as never,
         fileFactory: factory as never, directoryMounts: mounts, projects: projects, uiPersistence: { load: () => restored, save() {} } });
@@ -173,24 +184,22 @@ it('opens project files before blocked navigation and discards stale navigation 
         await owner.dispose();
         await workbench.openResource(folderBrowserPath(otherProject.path));
         await (workbench as unknown as {fileNavigation: Promise<void>}).fileNavigation;
-        const originalNavigation = projects.sessions.navigation.bind(projects.sessions);
-        const navigation = vi.spyOn(projects.sessions, 'navigation');
-        navigation.mockImplementationOnce(async options => {
-            const snapshot = await originalNavigation(options);
-            await blocked; return snapshot;
-        });
         const filePath = folderBrowserPath(startup!.path) + '/@files/notes.md';
+        blocked = holdProjectNavigation(projects, filePath);
         let ready = false;
         const opening = workbench.openResource(filePath).then(() => { ready = true; });
         await vi.waitFor(() => expect(ready).toBe(true));
         await opening;
         expect(factory).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ initialContent: 'body before navigation' }));
         expect(workbench.getActiveResourceId()).toBe(filePath);
-        await vi.waitFor(() => expect(navigation).toHaveBeenCalled());
+        await vi.waitFor(() => expect(blocked?.isReady()).toBe(true));
+        const fileNavigation = (workbench as unknown as {fileNavigation: Promise<void>}).fileNavigation;
         await workbench.openResource(folderBrowserPath(startup!.path));
-        releaseNavigation();
-        await Promise.all(sync.mock.results.map(result => result.value));
+        blocked.release();
+        await fileNavigation;
+        await (workbench as unknown as {fileNavigation: Promise<void>}).fileNavigation;
         expect(workbench.getActiveResourceId()).toBe(folderBrowserPath(startup!.path));
+        expect(workbench.getNavigationScope()).toBe(startupPath);
         expect(sidebar.querySelector('.vfs-columns')).toBeNull();
         await projects.favorites.toggle(startup!.project.id, { kind: 'file', path: '/workspace/notes.md', nodeType: 'file' }, 'Notes');
         const favorite = (await projects.favorites.list(startup!.project.id))[0];
@@ -210,7 +219,7 @@ it('opens project files before blocked navigation and discards stale navigation 
         expect(workbench.getActiveResourceId()).toBe('/');
 
     } finally {
-        releaseNavigation();
+        blocked?.release(); blocked?.navigation.mockRestore();
         await workbench.destroy(); await mounts.dispose(); await files.dispose(); await repository.dispose(); await manager.dispose();
         document.body.replaceChildren(); vi.unstubAllGlobals(); sync.mockRestore();
     }
@@ -251,26 +260,28 @@ it('renders directory entries before blocked sidebar navigation and ignores its 
     const kernel = {onChanged: () => () => {}, async *listSessions() {}};
     const workbench = createTestWorkbench({ sidebar, container: main, repository, files, projects, directoryMounts: mounts,
         kernel: kernel as never, factory: async () => ({destroy() {}}) as never, onSelect() {}});
-    let release = () => {};
-    const gate = new Promise<void>(resolve => {release = resolve;});
+    let blocked: ReturnType<typeof holdProjectNavigation> | undefined;
     try {
         await workbench.start(); await (workbench as unknown as {fileNavigation: Promise<void>}).fileNavigation;
-        const original = projects.sessions.navigation.bind(projects.sessions);
-        const navigation = vi.spyOn(projects.sessions, 'navigation').mockImplementationOnce(async options => {await gate; return original(options);});
         const directory = path + '/@files/docs';
+        blocked = holdProjectNavigation(projects, directory);
         const opening = workbench.openResource(directory);
         await vi.waitFor(() => expect(main.querySelector('.workbench-tabs__panel:not([hidden])')?.textContent).toContain('ready.md'));
         await opening; expect(workbench.getActiveResourceId()).toBe(directory);
-        await vi.waitFor(() => expect(navigation).toHaveBeenCalled());
-        await workbench.openResource('/'); release();
+        await vi.waitFor(() => expect(blocked?.isReady()).toBe(true));
+        const fileNavigation = (workbench as unknown as {fileNavigation: Promise<void>}).fileNavigation;
+        await workbench.openResource('/'); blocked.release();
+        await fileNavigation;
         await (workbench as unknown as {fileNavigation: Promise<void>}).fileNavigation;
         expect(workbench.getActiveResourceId()).toBe('/');
-        expect(sidebar.querySelector<HTMLSelectElement>('select.vfs-scope-selector')!.value).toBe('/'); navigation.mockRestore();
+        expect(sidebar.querySelector<HTMLSelectElement>('select.vfs-scope-selector')!.value).toBe('/');
+        blocked.navigation.mockRestore();
         const ui = (workbench as unknown as {sidebarUI: import('@nestos/vfs-ui').VFSUIShell}).sidebarUI;
         await ui.selectPath(directory); await ui.refresh();
         expect(workbench.getActiveResourceId()).toBe('/');
     } finally {
-        release(); await workbench.destroy(); await mounts.dispose(); await files.dispose(); await repository.dispose(); await manager.dispose();
+        blocked?.release(); blocked?.navigation.mockRestore();
+        await workbench.destroy(); await mounts.dispose(); await files.dispose(); await repository.dispose(); await manager.dispose();
         sidebar.remove(); main.remove();
     }
 });
