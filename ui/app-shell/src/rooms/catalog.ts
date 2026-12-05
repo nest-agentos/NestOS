@@ -1,6 +1,7 @@
 import {ROOM_MAX_OUTPUT_TOKENS} from '@nestos/app-contracts';
 import {t} from '@nestos/common';
 import type {RoomRoleDefinition, RoomRoleProfile, RoomTemplate} from '@nestos/llm-ui/rooms';
+import type {DiscussionGroup, DiscussionGroupEntry} from '@nestos/app-contracts/services';
 
 type Group = 'general' | 'eng' | 'research' | 'pro';
 type Tier = NonNullable<RoomRoleDefinition['tier']>;
@@ -63,7 +64,7 @@ type PresetId = 'news-event' | 'cyber-incident' | 'life-decision' | 'public-issu
     | 'article-breakdown' | 'event-commentary' | 'style-imitation' | 'literary-creation'
     | 'review' | 'code-security' | 'incident-postmortem'
     | 'product-review' | 'deep-research' | 'brainstorm'
-    | 'debate' | 'panel' | 'blank';
+    | 'debate' | 'panel' | 'information-analysis' | 'blank';
 type PresetGroup = 'life' | 'writing' | 'eng' | 'product' | 'reasoning' | 'custom';
 
 function template(id: PresetId, group: PresetGroup, speakingMode: RoomTemplate['settings']['speakingMode'],
@@ -76,11 +77,15 @@ function template(id: PresetId, group: PresetGroup, speakingMode: RoomTemplate['
 
 type Perspective = 'pro' | 'con' | 'process' | 'impact' | 'evidence' | 'policy' | 'distribution'
     | 'factcheck' | 'motive' | 'trend' | 'threat' | 'mitigation' | 'cost' | 'pitfall' | 'wellbeing'
-    | 'structure' | 'rhetoric' | 'reader' | 'angle' | 'voice' | 'stylecheck' | 'plot' | 'character';
+    | 'structure' | 'rhetoric' | 'reader' | 'angle' | 'voice' | 'stylecheck' | 'plot' | 'character' | 'cause' | 'sage';
 function perspective(alias: Perspective, avatar: Avatar, tier: Tier = alias === 'impact' ? 'standard' : 'optimal'): RoomRoleDefinition {
     return {alias, displayName: t(`room.perspective.name.${alias}`), avatar, tier,
         maxOutputTokens: ROOM_MAX_OUTPUT_TOKENS,
         instructions: t(`room.perspective.${alias}`)};
+}
+
+function informationRole(role: 'cause' | 'sage', avatar: Avatar): RoomRoleDefinition {
+    return {...perspective(role, avatar), alias: t(`room.perspective.alias.${role}`)};
 }
 
 export function roomTemplates(profiles: readonly RoomRoleProfile[]): RoomTemplate[] {
@@ -92,6 +97,9 @@ export function roomTemplates(profiles: readonly RoomRoleProfile[]): RoomTemplat
         template('news-event', 'life', 'parallel', 4, 64_000, [
             perspective('factcheck', 'researcher', 'standard'), perspective('motive', 'strategist', 'standard'),
             perspective('trend', 'analyst', 'standard'), {...synthesis, tier: 'standard'},
+        ]),
+        template('information-analysis', 'life', 'parallel', 4, 64_000, [
+            perspective('factcheck', 'researcher', 'standard'), informationRole('cause', 'critic'), informationRole('sage', 'compass'), synthesis,
         ]),
         template('cyber-incident', 'life', 'moderator', 8, 64_000, [
             moderator, perspective('threat', 'shield'), perspective('mitigation', 'architect', 'standard'), role('legal'),
@@ -132,4 +140,25 @@ export function roomTemplates(profiles: readonly RoomRoleProfile[]): RoomTemplat
         // Custom
         template('blank', 'custom', 'handoff', 8, 32_000, []),
     ];
+}
+
+export function defaultDiscussionGroups(): {id: string; group: DiscussionGroup}[] {
+    return roomTemplates(roomRoles()).filter(template => template.id !== 'blank').map(template => ({id: template.id,
+        group: {name: template.name, settings: template.settings,
+            roles: template.roles.map(({target: _target, modelId: _model, reasoningEffort: _effort, ...role}) => role)}}));
+}
+
+export function mergeDiscussionTemplates(defaults: readonly RoomTemplate[], entries: DiscussionGroupEntry[]): RoomTemplate[] {
+    const overrides = new Map(entries.map(({id, group}) => [id, group]));
+    const templates = defaults.map(template => {
+        const group = overrides.get(template.id);
+        overrides.delete(template.id);
+        return group ? {...template, ...templateFromGroup(template.id, group, template.group), description: undefined} : template;
+    });
+    const custom = [...overrides].flatMap(([id, group]) => group ? [templateFromGroup(id, group, t('room.presetGroup.custom'))] : []);
+    return [...templates.filter(template => template.id !== 'blank'), ...custom, ...templates.filter(template => template.id === 'blank')];
+}
+
+function templateFromGroup(id: string, group: DiscussionGroup, category?: string): RoomTemplate {
+    return {id, name: group.name, settings: group.settings, roles: group.roles, group: category};
 }

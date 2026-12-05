@@ -50,6 +50,7 @@ import { openSessionView } from './session-view';
 import { openProjectDraft } from './project-draft-opening';
 import { observeConnections } from './connection-observation';
 import { listPinnedWindows, readUiDocuments, setPinnedWindow, writeUiDocuments } from './ui-documents';
+import {changeDiscussionGroup, discussionGroups} from '../rooms/discussion-groups';
 import { ViewScope } from './view-scope';
 import {ResourceWorkbench} from './conversation-workbench';
 import { taskDetails, taskEvents, sessionTasks } from './task-view';
@@ -181,14 +182,14 @@ export function bindApplicationBackend(services: LocalApplicationServices, optio
             previewRoomReferences: async (request: Parameters<NonNullable<ApplicationBackend['previewRoomReferences']>>[0]) => (await roomService()).previewRoomReferences(request),
             readRoom: async (request: import('@nestos/app-contracts/services').RoomScope) => (await roomService()).readRoom(request),
             changeRoom: async (request: import('@nestos/app-contracts/services').RoomChange) => (await roomService()).changeRoom(request),
-            roomRecovery: async (request: Parameters<NonNullable<ApplicationBackend['roomRecovery']>>[0]) => (await roomService()).roomRecovery(request),
-            changeRoomRecovery: async (request: Parameters<NonNullable<ApplicationBackend['changeRoomRecovery']>>[0]) => (await roomService()).changeRoomRecovery(request),
         } : {}),
         listGameSaves: request => listGameSaves(projects, request),
         readGameSave: request => readGameSave(projects, request),
         writeGameSave: request => writeGameSave(projects, request),
         readUiDocuments: names => readUiDocuments(vfs, names),
         writeUiDocuments: documents => writeUiDocuments(vfs, documents),
+        discussionGroups: request => discussionGroups(vfs, request),
+        changeDiscussionGroup: request => changeDiscussionGroup(vfs, request),
         listPinnedWindows: () => listPinnedWindows(vfs),
         setPinnedWindow: change => setPinnedWindow(vfs, change),
         settings: sources => settingsService(services, sources, options, scope),

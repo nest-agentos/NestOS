@@ -12,7 +12,7 @@ import {NodeSqliteSidecarDb} from '@nestos/node-host/storage';
 import {openUserApplication} from '../../node-host/src/http/user-application';
 import {createNestosAppBusClient, HttpViewClient} from '@nestos/app-transport/http';
 import {readPageStartup} from '@nestos/app-transport/http/startup';
-import {getLogger} from '@nestos/common';
+import {getLogger, randomUUID} from '@nestos/common';
 import type {UserModulePolicy} from '@nestos/app-contracts/user-permissions';
 import {managedCellsFixture} from './managed-cells-fixture';
 import {authenticatedFetch, listen, close} from './tls-fixture';
@@ -62,6 +62,39 @@ it('keeps saved prompts within the authenticated user and shares them across tha
     const audit = await readFile(path.join(temp, 'audit.jsonl'), 'utf8'); expect(audit).not.toContain('PRIVATE_SAVED_PROMPT');
     const userAudit = await readFile(path.join(temp, 'home', 'admin', '.nestos', 'logs', 'audit.jsonl'), 'utf8');
     expect(userAudit).not.toContain('PRIVATE_SAVED_PROMPT');
+});
+
+it('restores discussion groups within the account independently of projects and other accounts', async () => {
+    const owner = createNestosAppBusClient({baseUrl: origin(), fetcher: admin.fetcher});
+    const sameAccount = createNestosAppBusClient({baseUrl: origin(), fetcher: admin.fetcher});
+    const other = createNestosAppBusClient({baseUrl: origin(), fetcher: alice.fetcher});
+    const id = 'news-event';
+    const group = {name: 'Private discussion template', settings: {rules: 'Check the evidence', maxTurns: 5, tokenBudget: 32_000},
+        roles: [{alias: 'cause', instructions: 'Compare causes', target: {kind: 'harness', id: 'private-target'}, modelId: 'private-model'}]};
+    const save = {kind: 'save' as const, id, group, revision: 0, operationId: randomUUID()};
+    try {
+        const saved = await owner.command('discussionGroups.change', save, {operationId: save.operationId});
+        expect(saved.status).toBe('succeeded');
+        expect((await owner.command('discussionGroups.change', save, {operationId: save.operationId})).status).toBe('succeeded');
+        expect(await sameAccount.request('discussionGroups.read', {kind: 'index', operationId: randomUUID()}))
+            .toEqual({kind: 'index', groups: [{id, name: group.name}]});
+        const first = await sameAccount.request('discussionGroups.read', {kind: 'history', id, version: 0, operationId: randomUUID()});
+        expect(first).toMatchObject({entry: {revision: 1, group: {name: group.name}}, previous: null});
+        if (first.kind !== 'history') throw new Error('Missing group history');
+        expect(first.entry.group?.roles).toEqual([{alias: 'cause', instructions: 'Compare causes'}]);
+        expect(await other.request('discussionGroups.read', {kind: 'catalog', operationId: randomUUID()})).toEqual({kind: 'catalog', entries: []});
+        const otherGroup = {...save, group: {...group, name: 'Peer discussion template'}, operationId: randomUUID()};
+        expect((await other.command('discussionGroups.change', otherGroup, {operationId: otherGroup.operationId})).status).toBe('succeeded');
+        const reset = {kind: 'reset' as const, id, revision: 1, operationId: randomUUID()};
+        expect((await owner.command('discussionGroups.change', reset, {operationId: reset.operationId})).status).toBe('succeeded');
+        expect(await sameAccount.request('discussionGroups.read', {kind: 'catalog', operationId: randomUUID()})).toEqual({kind: 'catalog', entries: []});
+        expect(await sameAccount.request('discussionGroups.read', {kind: 'history', id, version: 1, operationId: randomUUID()}))
+            .toMatchObject({entry: {revision: 2, group: null}, previous: {name: group.name}});
+        const restore = {kind: 'restore' as const, id, revision: 2, version: 1, operationId: randomUUID()};
+        expect((await owner.command('discussionGroups.change', restore, {operationId: restore.operationId})).status).toBe('succeeded');
+        expect(await other.request('discussionGroups.read', {kind: 'history', id, operationId: randomUUID()}))
+            .toMatchObject({entry: {group: {name: otherGroup.group.name}, revision: 1}});
+    } finally {await Promise.all([owner.close(), sameAccount.close(), other.close()]);}
 });
 
 it('returns persisted diagnostic events only from the authenticated user runtime', async () => {

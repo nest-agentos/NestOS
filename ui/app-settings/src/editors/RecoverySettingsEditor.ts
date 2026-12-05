@@ -2,15 +2,14 @@ import { escapeHTML, escapeAttr, t } from '@nestos/common';
 import { type RestorableItem, type IAgentManagementService } from '@nestos/kernel-adapters/contracts';
 import { BaseSettingsEditor, Toast, Modal, type EditorOptions } from '@nestos/ui-common-adapter';
 import { InitialFilesSection, type InitialFilesPort } from './initial-files';
-import {roomPath} from '@nestos/app-contracts';
-import {RoomRecoverySection, type RoomRecoveryPort} from './room-recovery';
+import {DiscussionGroupsSection, type DiscussionGroupControls} from './discussion-groups';
 
 type ItemType = RestorableItem['type'];
 const groups: ItemType[] = ['agent'];
 
 export class RecoverySettingsEditor extends BaseSettingsEditor<IAgentManagementService> {
     private initialFiles?: InitialFilesSection;
-    private roomRecovery?: RoomRecoverySection;
+    private discussionGroups?: DiscussionGroupsSection;
     private selectedItems = new Set<string>();
     private allItems: RestorableItem[] = [];
     private expandedGroups = new Set<ItemType>(groups);
@@ -19,14 +18,12 @@ export class RecoverySettingsEditor extends BaseSettingsEditor<IAgentManagementS
     private generation = 0;
 
     constructor(container: HTMLElement, service: IAgentManagementService, options: EditorOptions,
-        private readonly restoreFlows?: () => Promise<number>, initialFiles?: InitialFilesPort, roomRecovery?: RoomRecoveryPort) {
+        private readonly restoreFlows?: () => Promise<number>, initialFiles?: InitialFilesPort, discussionGroups?: DiscussionGroupControls) {
         super(container, service, options);
+        if (discussionGroups) this.discussionGroups = new DiscussionGroupsSection(discussionGroups);
         if (initialFiles) this.initialFiles = new InitialFilesSection(initialFiles, undefined,
             {externalActions: true, selectionChanged: () => this.refreshUIState(),
                 manageDependencies: () => {void this.options.hostContext?.navigate?.({target: 'toolbox', resourceId: '/tools'});}});
-        if (roomRecovery) this.roomRecovery = new RoomRecoverySection(roomRecovery, async ({projectId, roomId}) => {
-            await this.options.hostContext?.navigate({target: 'workbench', resourceId: roomPath(projectId, roomId)});
-        });
     }
 
     async render(): Promise<void> {
@@ -39,13 +36,13 @@ export class RecoverySettingsEditor extends BaseSettingsEditor<IAgentManagementS
         this.container.innerHTML = `<div class="settings-page">
             ${this.renderHeader()}<div data-recovery-warnings>${this.buildDuplicateWarnings()}</div>
             ${this.initialFiles ? '<div data-initial-files></div>' : this.renderLegacyFlows()}
-            ${this.roomRecovery ? '<div data-room-recovery></div>' : ''}
+            ${this.discussionGroups ? '<div data-discussion-groups></div>' : ''}
             <section class="settings-section"><h3>${escapeHTML(t('recovery.configuration'))}</h3>
                 <p>${escapeHTML(t('recovery.configurationHelp'))}</p>
                 ${groups.map(group => this.renderSection(group)).join('')}</section></div>`;
         if (this.initialFiles) await this.initialFiles.mount(this.container.querySelector<HTMLElement>('[data-initial-files]')!);
         if (this.disposed || generation !== this.generation) return;
-        this.roomRecovery?.mount(this.container.querySelector<HTMLElement>('[data-room-recovery]')!);
+        this.discussionGroups?.mount(this.container.querySelector('[data-discussion-groups]')!);
         this.bindEvents(); this.refreshUIState();
     }
 
@@ -95,7 +92,7 @@ export class RecoverySettingsEditor extends BaseSettingsEditor<IAgentManagementS
     }
 
     private bindEvents(): void {
-        this.addEventListener(this.container.querySelector('#btn-refresh-recovery'), 'click', () => { void this.runBusy(() => this.refreshAll()); });
+        this.addEventListener(this.container.querySelector('#btn-refresh-recovery'), 'click', () => { void this.runBusy(() => this.refreshAll(true)); });
         this.addEventListener(this.container.querySelector('#btn-batch-restore'), 'click', () => this.handleBatchRestore());
         this.addEventListener(this.container.querySelector('#btn-reset-all'), 'click', () => this.handleResetAll());
         this.addEventListener(this.container.querySelector('#btn-restore-flows'), 'click', () => { void this.runBusy(async () => {
@@ -195,8 +192,9 @@ export class RecoverySettingsEditor extends BaseSettingsEditor<IAgentManagementS
         });
     }
 
-    private async refreshAll(): Promise<void> {
-        const results = await Promise.allSettled([this.refreshConfigurations(), this.initialFiles?.refresh(), this.roomRecovery?.refresh()]);
+    private async refreshAll(includeDiscussionGroups = false): Promise<void> {
+        const results = await Promise.allSettled([this.refreshConfigurations(), this.initialFiles?.refresh(),
+            includeDiscussionGroups ? this.discussionGroups?.refresh() : undefined]);
         const failure = results.find(result => result.status === 'rejected');
         if (failure?.status === 'rejected') throw failure.reason;
     }
@@ -218,5 +216,5 @@ export class RecoverySettingsEditor extends BaseSettingsEditor<IAgentManagementS
     }
 
     protected override onServiceChange(): void { if (!this.busy && !this.disposed) void this.runBusy(() => this.refreshAll()); }
-    async destroy(): Promise<void> { this.disposed = true; this.generation++; this.initialFiles?.destroy(); this.roomRecovery?.destroy(); await super.destroy(); }
+    async destroy(): Promise<void> { this.disposed = true; this.generation++; this.initialFiles?.destroy(); this.discussionGroups?.destroy(); await super.destroy(); }
 }

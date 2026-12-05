@@ -6,8 +6,10 @@ import '@nestos/llm-ui/rooms.css';
 import '@nestos/mdxeditor/style.css';
 import {presentChatMention} from '@nestos/llm-ui-adapter/independent';
 import {roomPresentation} from './presentation';
+import {mergeDiscussionTemplates} from './catalog';
 
-export type RoomBackend = Required<Pick<ApplicationBackend, 'listRooms' | 'roomTargets' | 'roomMentions' | 'previewRoomReferences' | 'readRoom' | 'changeRoom'>>;
+export type RoomBackend = Required<Pick<ApplicationBackend, 'listRooms' | 'roomTargets' | 'roomMentions' | 'previewRoomReferences' | 'readRoom' | 'changeRoom'>>
+    & Pick<ApplicationBackend, 'discussionGroups'>;
 const log = createModuleLogger('workbench-room');
 
 interface PageOptions {
@@ -22,8 +24,17 @@ interface PageOptions {
 export class RoomPage extends RoomViewPage {
     constructor({backend, projectId, roomId, ...options}: PageOptions) {
         const scope = (operationId = randomUUID()): RoomScope => ({projectId, roomId: roomId!, operationId});
-        super({...options, roomId, presentation: roomPresentation(),
-            targets: () => readRoomData('targets', randomUUID(), () => backend.roomTargets(projectId)),
+        const presentation = roomPresentation(), defaults = presentation.templates ?? [];
+        super({...options, roomId, presentation,
+            targets: async () => {
+                const targets = readRoomData('targets', randomUUID(), () => backend.roomTargets(projectId));
+                if (roomId || !backend.discussionGroups) return targets;
+                const operationId = randomUUID();
+                const [resolved, catalog] = await Promise.all([targets, readRoomData('discussion-groups', operationId,
+                    () => backend.discussionGroups!({kind: 'catalog', operationId}))]);
+                if (catalog.kind === 'catalog') presentation.templates = mergeDiscussionTemplates(defaults, catalog.entries);
+                return resolved;
+            },
             read: (operationId, candidateId, branchId) => readRoomData('detail', operationId, () => backend.readRoom({
                 ...scope(operationId), ...(candidateId ? {roomId: candidateId} : {}), ...(branchId ? {branchId} : {}),
             })),
@@ -37,7 +48,7 @@ export class RoomPage extends RoomViewPage {
     }
 }
 
-async function readRoomData<T>(stage: 'targets' | 'detail', operationId: string, read: () => Promise<T>): Promise<T> {
+async function readRoomData<T>(stage: 'targets' | 'detail' | 'discussion-groups', operationId: string, read: () => Promise<T>): Promise<T> {
     const started = performance.now();
     try {
         const data = await read();

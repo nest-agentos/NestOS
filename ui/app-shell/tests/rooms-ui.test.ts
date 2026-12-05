@@ -119,7 +119,7 @@ it('shows the provider authorization error and exposes room settings for recover
         await page.mount(panel);
         expect(panel.querySelector('.room__status')?.textContent).toContain('发言连接未通过授权');
         expect(panel.querySelector('.room__status')?.textContent).toContain('UNAUTHORIZED');
-        panel.querySelector<HTMLButtonElement>('.room__actions button')!.click();
+        [...panel.querySelectorAll<HTMLButtonElement>('.room__actions button')].find(button => button.textContent === t('room.settings'))!.click();
         await vi.waitFor(() => expect(panel.querySelector('.room__form')).not.toBeNull());
         expect(targets).toHaveBeenCalledOnce();
     } finally {await page.destroy(); panel.remove();}
@@ -241,6 +241,28 @@ it('opens the new room form directly when RoomPage has no roomId', async () => {
         expect(panel.querySelector('.room__form')).not.toBeNull();
         expect(panel.querySelectorAll('.room__member')).toHaveLength(1);
         expect(panel.querySelector('.room__presets')).not.toBeNull();
+    } finally {await page.destroy(); panel.remove();}
+});
+
+it('uses an account discussion group in a project and resolves its members to local model targets', async () => {
+    const panel = document.createElement('main');
+    document.body.append(panel);
+    const discussionGroups = vi.fn(async () => ({kind: 'catalog' as const, entries: [{id: 'saved-group', revision: 1,
+        group: {name: 'Our evidence panel', settings: {rules: 'Find counterexamples', maxTurns: 5, tokenBudget: 32_000},
+            roles: [{alias: 'cause', displayName: 'Cause analyst', instructions: 'Check competing causes'}]}}]}));
+    const changeRoom = vi.fn(async () => room);
+    const page = new RoomPage({projectId: 'another-project', open: async () => {}, openNative: async () => {}, changed: () => {},
+        backend: {listRooms: async () => [], roomTargets: async () => [{kind: 'connection', id: 'project-target', name: 'Current model', isDefault: true}],
+            roomMentions: async () => [], previewRoomReferences: async () => ({digest: '', items: []}), readRoom: async () => room,
+            changeRoom, discussionGroups}});
+    try {
+        await page.mount(panel);
+        expect(discussionGroups).toHaveBeenCalledWith({kind: 'catalog', operationId: expect.any(String)});
+        panel.querySelector<HTMLButtonElement>('[data-template="saved-group"]')!.click();
+        panel.querySelector<HTMLFormElement>('.room__form')!.dispatchEvent(new Event('submit', {bubbles: true, cancelable: true}));
+        expect(changeRoom).toHaveBeenCalledWith(expect.objectContaining({projectId: 'another-project', kind: 'save',
+            settings: expect.objectContaining({title: 'Our evidence panel', rules: 'Find counterexamples',
+                members: [expect.objectContaining({alias: 'cause', target: {kind: 'connection', id: 'project-target'}})]})}));
     } finally {await page.destroy(); panel.remove();}
 });
 
@@ -448,7 +470,7 @@ it('lists human and LLM/Harness participants, highlights active speaker, support
         asideToggle.click();
         expect(panel.querySelector<HTMLElement>('.room__aside')?.hidden).toBe(false);
 
-        panel.querySelector<HTMLButtonElement>('.room__actions button')!.click();
+        [...panel.querySelectorAll<HTMLButtonElement>('.room__actions button')].find(button => button.textContent === t('room.settings'))!.click();
         await vi.waitFor(() => expect(panel.querySelector('.room__form')).not.toBeNull());
         expect(panel.querySelector<HTMLElement>('.room__body')?.hidden).toBe(true);
     } finally {await page.destroy(); panel.remove();}

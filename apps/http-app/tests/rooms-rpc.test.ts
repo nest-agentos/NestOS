@@ -40,42 +40,22 @@ it('opens a project-isolated Room over AppBus and lists its summary in project d
             members: [{alias: 'review', instructions: 'Check decisions', target: {kind: target!.kind, id: target!.id}}],
         }});
         calls.length = 0;
-        expect(await remote.listRooms!(projectId)).toMatchObject([{id: roomId, title: 'Review room', updatedAt: created.updatedAt}]);
+        expect(await remote.listRooms!(projectId)).toEqual([{id: roomId, title: 'Review room', updatedAt: created.updatedAt}]);
         expect(await remote.readRoom!(scope())).toMatchObject({id: roomId, messages: [], artifacts: [], reason: 'ready'});
         expect(calls).toEqual(['/api/v1/bus/query/rooms.list', '/api/v1/bus/query/rooms.read']);
         const browser = (await remote.workbenchView({initialNavigation: false})).browser;
         const other = await fixture.runtime.projects.create('Other room project');
         const directory = projectConversationsPath(project.path);
         for (const path of [folderBrowserPath(project.path), directory]) {
-            expect((await browser.readDirectory!(path)).rooms?.items).toMatchObject([{id: roomId, title: 'Review room', updatedAt: created.updatedAt}]);
+            expect((await browser.readDirectory!(path)).rooms?.items).toEqual([{id: roomId, title: 'Review room', updatedAt: created.updatedAt}]);
         }
         expect((await browser.readDirectory!(projectConversationsPath(other.path))).rooms?.items).toEqual([]);
         expect((await browser.readDirectory!(projectConversationsPath(project.path, {recent: true}))).rooms).toBeUndefined();
         await expect(remote.readRoom!({...scope(), projectId: other.project.id})).rejects.toMatchObject({code: 'ROOM_NOT_FOUND'});
         await expect(remote.changeRoom!({...scope(), kind: 'send', text: '@missing Check this'}))
             .rejects.toMatchObject({code: 'ROOM_MENTION_UNKNOWN', outcome: 'failed'});
-        const updated = await remote.changeRoom!({...scope(), kind: 'save', revision: created.revision, settings: {...created.settings, title: 'Updated review'}});
-        expect((await browser.readDirectory!(directory)).rooms?.items).toMatchObject([{id: roomId, title: 'Updated review', updatedAt: updated.updatedAt}]);
-        const recoveryStart = performance.now(), recoveryCalls = calls.length;
-        const list = await remote.roomRecovery!({kind: 'projects', operationId: randomUUID()});
-        expect(list).toMatchObject({kind: 'projects', projects: expect.arrayContaining([expect.objectContaining({id: projectId})])});
-        expect(await remote.roomRecovery!({kind: 'rooms', projectId, operationId: randomUUID()}))
-            .toMatchObject({kind: 'rooms', rooms: [{id: roomId, title: 'Updated review'}]});
-        const snapshot = await remote.roomRecovery!({...scope(), kind: 'settings', versionId: `revision-${created.revision}`});
-        if (snapshot.kind !== 'settings') throw new Error('Unexpected recovery view');
-        expect(snapshot.comparison).toMatchObject({current: {title: 'Updated review'}, previous: {title: 'Review room'}, unavailableMembers: []});
-        expect(calls.slice(recoveryCalls)).toEqual(Array(3).fill('/api/v1/bus/query/rooms.recovery'));
-        expect(performance.now() - recoveryStart).toBeLessThan(5_000);
-        const backup = {...scope(), kind: 'backup' as const, revision: snapshot.revision, name: 'Baseline'};
-        const saved = await remote.changeRoomRecovery!(backup);
-        expect(await remote.changeRoomRecovery!(backup)).toEqual(saved);
-        await expect(remote.changeRoomRecovery!({...scope(), kind: 'restore', revision: snapshot.revision,
-            versionId: `revision-${created.revision}`})).rejects.toMatchObject({code: 'ROOM_CONFLICT'});
-        const withArtifact = await remote.changeRoom!({...scope(), kind: 'artifact', revision: saved.revision, name: 'Notes', content: 'Keep this'});
-        await remote.changeRoomRecovery!({...scope(), kind: 'restore', revision: withArtifact.revision, versionId: `revision-${created.revision}`});
-        expect(await remote.readRoom!(scope())).toMatchObject({settings: created.settings, artifacts: [{name: 'Notes', content: 'Keep this'}]});
-        expect(await remote.roomRecovery!({...scope(), kind: 'settings', versionId: backup.operationId}))
-            .toMatchObject({comparison: {previous: {title: 'Updated review'}}, versions: expect.arrayContaining([{id: backup.operationId, name: 'Baseline', createdAt: expect.any(Number)}])});
+        await remote.changeRoom!({...scope(), kind: 'save', revision: created.revision, settings: {...created.settings, title: 'Updated review'}});
+        expect((await browser.readDirectory!(directory)).rooms?.items).toEqual([{id: roomId, title: 'Updated review', updatedAt: created.updatedAt}]);
         expect(fixture.fetch).not.toHaveBeenCalled();
         await vi.waitFor(async () => {
             const page = await fixture.runtime.events.readEvents(baseline, 100);

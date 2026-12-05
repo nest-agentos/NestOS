@@ -169,9 +169,9 @@ export const NESTOS_APPBUS_CONTRACT = {
       output: passThrough<Awaited<ReturnType<NonNullable<ApplicationBackend['readRoom']>>>>(),
       safeToRetry: true,
     },
-    'rooms.recovery': {
-      input: objectSchema<Parameters<NonNullable<ApplicationBackend['roomRecovery']>>[0]>('rooms.recovery'),
-      output: passThrough<Awaited<ReturnType<NonNullable<ApplicationBackend['roomRecovery']>>>>(),
+    'discussionGroups.read': {
+      input: objectSchema<Parameters<NonNullable<ApplicationBackend['discussionGroups']>>[0]>('discussionGroups.read'),
+      output: passThrough<Awaited<ReturnType<NonNullable<ApplicationBackend['discussionGroups']>>>>(),
       safeToRetry: true,
     },
     'uiDocuments.read': {
@@ -276,9 +276,9 @@ export const NESTOS_APPBUS_CONTRACT = {
       output: passThrough<Awaited<ReturnType<NonNullable<ApplicationBackend['changeRoom']>>>>(),
       idempotency: 'L2_RECORD' as const,
     },
-    'rooms.changeRecovery': {
-      input: objectSchema<Parameters<NonNullable<ApplicationBackend['changeRoomRecovery']>>[0]>('rooms.changeRecovery'),
-      output: passThrough<Awaited<ReturnType<NonNullable<ApplicationBackend['changeRoomRecovery']>>>>(),
+    'discussionGroups.change': {
+      input: objectSchema<Parameters<NonNullable<ApplicationBackend['changeDiscussionGroup']>>[0]>('discussionGroups.change'),
+      output: passThrough<Awaited<ReturnType<NonNullable<ApplicationBackend['changeDiscussionGroup']>>>>(),
       idempotency: 'L2_RECORD' as const,
     },
     'notifications.setRead': {

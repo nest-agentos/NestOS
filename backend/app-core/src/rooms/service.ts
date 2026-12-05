@@ -1,5 +1,5 @@
 import {createModuleLogger} from '@nestos/common';
-import type {ApplicationBackend, LocalApplicationServices, RoomChange, RoomRecoveryChange, RoomRecoveryRequest, RoomRecoveryView, RoomScope, RoomView} from '@nestos/app-contracts/services';
+import type {ApplicationBackend, LocalApplicationServices, RoomChange, RoomScope, RoomView} from '@nestos/app-contracts/services';
 import {RoomStore} from './store';
 import {changeRoomArchive} from './archive';
 import {roomSummaries} from './summaries';
@@ -9,7 +9,6 @@ import {listTargets, verifyNative} from './targets';
 import {fail} from './rules';
 import {prepareRoomReferences, searchRoomMentions} from './references';
 import {roomErrorCode} from './turn-result';
-import {changeRoomSettingsRecovery, readRoomSettingsRecovery} from './recovery';
 
 type RoomBackend = Required<Pick<ApplicationBackend, 'listRooms' | 'roomTargets' | 'roomMentions' | 'previewRoomReferences' | 'readRoom' | 'changeRoom'>>;
 type Services = LocalApplicationServices;
@@ -49,48 +48,6 @@ export class RoomService implements RoomBackend {
         const store = await this.store(scope.projectId);
         const room = scope.branchId ? await store.readBranch(scope, scope.branchId) : await store.read(scope);
         return {...view(room, scope.operationId), archiveAvailable: !!this.services.sessionArchiveFiles};
-    }
-    async roomRecovery(request: RoomRecoveryRequest): Promise<RoomRecoveryView> {
-        return this.recoveryOperation(request, 'read', async () => {
-            if (request.kind === 'projects') {
-                const projects = await this.services.projects.list();
-                return {kind: 'projects', projects: projects.map(project => ({id: project.project.id, name: project.displayName ?? project.name}))};
-            }
-            if (request.kind === 'rooms') {
-                const store = await this.store(request.projectId);
-                return {kind: 'rooms', rooms: (await store.list(request.projectId)).filter(room => room.archivedAt === undefined)};
-            }
-            if (request.kind !== 'settings') return fail('ROOM_REQUEST_INVALID');
-            this.validateScope(request);
-            if (request.versionId !== undefined && !validSettingsVersion(request.versionId)) return fail('ROOM_REQUEST_INVALID');
-            return readRoomSettingsRecovery(await this.store(request.projectId), request, request.versionId,
-                () => listTargets(this.services, request.projectId));
-        });
-    }
-    async changeRoomRecovery(request: RoomRecoveryChange) {
-        const stage = request?.kind === 'restore' ? 'restore' : 'backup';
-        return this.recoveryOperation(request, stage, async () => {
-            this.validateScope(request);
-            if (!Number.isSafeInteger(request.revision) || request.revision < 1 ||
-                (request.kind !== 'backup' && (request.kind !== 'restore' || !validSettingsVersion(request.versionId)))) {
-                return fail('ROOM_REQUEST_INVALID');
-            }
-            return changeRoomSettingsRecovery(await this.store(request.projectId), request);
-        });
-    }
-    private async recoveryOperation<T>(request: {operationId: string}, stage: string, run: () => Promise<T>): Promise<T> {
-        const started = performance.now();
-        const operationId = idPattern.test(request?.operationId ?? '') ? request.operationId : undefined;
-        const details = () => ({operationId, stage, durationMs: Math.round(performance.now() - started)});
-        try {
-            if (!operationId || this.disposed) return fail('ROOM_REQUEST_INVALID');
-            const result = await run();
-            log.info('room.settings.recovery', {...details(), result: 'success'});
-            return result;
-        } catch (error) {
-            log.warn('room.settings.recovery', {...details(), result: 'failure', code: roomErrorCode(error)});
-            throw error;
-        }
     }
     async changeRoom(request: RoomChange): Promise<RoomView> {
         const started = Date.now();
@@ -193,8 +150,4 @@ export class RoomService implements RoomBackend {
         return new RoomStore(await this.services.vfs.openFileSystem('/'));
     }
     dispose(): void {this.disposed = true;}
-}
-
-function validSettingsVersion(id: unknown): id is string {
-    return typeof id === 'string' && (idPattern.test(id) || /^revision-\d{1,16}$/.test(id));
 }

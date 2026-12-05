@@ -272,7 +272,7 @@ HarnessExecutionProvider.reconcile 返回 ConnectionReconcileResult；Effect 桥
 
 `app-settings` 的 `InitialFilesPort` 注入 `list()` 与 `restore(ids)`；列表包含稳定 ID、分组、文件名、目标路径和存在状态，恢复返回逐文件 restored/preserved/failed。`app-core` 的 `NestosInitialFiles` 提供产品模板，宿主将当前笔记文件系统和 CommandBus 注入；笔记只创建缺失文件，Flow 复用 DraftLoad/DraftRestore。文件系统及系统恢复页复用 `InitialFilesSection`，默认全选、分组折叠，保留勾选和展开状态，不把文件恢复等同于覆盖或模型分析。 系统恢复页将初始文件与配置勾选统一计入顶部“恢复选中项”，确认时分别说明补缺失文件与覆盖内置配置的影响；“刷新全部状态”覆盖所有分组并保留勾选和展开状态；各折叠组标题旁的“全选”仅作用于本组。“重置全部内置配置”仅针对 Provider/Connection/Agent，不包含初始文件。
 
-系统恢复的蜂群配置区按需加载项目、蜂群、配置版本和版本差异。`rooms.recovery` 只返回当前选择所需的读模型。`rooms.changeRecovery` 通过项目授权、原蜂群修订和稳定操作 ID 核对后保存命名备份或恢复选中版本。蜂群保存配置时，同事务保留最近 20 个修改前版本。最多可另存 10 个命名备份，自动历史轮转不移除它们。恢复也保留修改前配置，原有讨论、分支和共享产物继续沿用。预览标记已不可用的连接或模型，并提供打开蜂群的入口。历史由项目内蜂群存储持久化，设置页不会自动创建备份或执行恢复。
+系统恢复页的「蜂群讨论组」使用账号级 `discussionGroups.read` 和 `discussionGroups.change`。内置讨论组的默认定义来自同一套蜂群预设目录，账号可覆盖、恢复默认或复制为自定义组。版本记录保留最近 20 份修改前定义，恢复也按当前配置修订和操作 ID 提交。讨论组包含角色、发言方式、讨论规则和预算，模型连接在项目中创建蜂群时绑定。跨项目使用同一账号目录，已有蜂群使用各自创建时保存的配置。
 
 数字分析的 selectionInfo 返回关联扫描 runs 与分析结果。用户修正将知识转为独立陈述，originSourceId 仅保留文档归属，不作为事实证据；对话框据此继续显示修正结果。显式 removeSelection 一并清理这些关联修正，普通来源变更不覆盖用户陈述。旧记录无需迁移。
 

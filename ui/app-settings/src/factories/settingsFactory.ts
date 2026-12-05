@@ -2,7 +2,7 @@ import {t} from '@nestos/common';
 import { ChannelSettingsEditor } from '../editors/ChannelSettingsEditor';
 import { CellsSettingsEditor } from '../editors/CellsSettingsEditor';
 import type { InitialFilesPort } from '../editors/initial-files';
-import type { RoomRecoveryPort } from '../editors/room-recovery';
+import type { DiscussionGroupControls } from '../editors/discussion-groups';
 import type { MCPServer, MCPDiscovery } from '@nestos/tools/mcp-contracts';
 import type {ConfigurationFormControls} from '@nestos/ui-common-adapter';
 import {editorResourceId} from '@nestos/ui-common-adapter';
@@ -52,12 +52,12 @@ export interface SettingsFactoryOptions {
     llmUiEditors: LLMUIEditors | (() => Promise<LLMUIEditors>);
     connectBrowser: FileBrowserConnector;
     initialFiles?: InitialFilesPort;
-    roomRecovery?: RoomRecoveryPort;
+    discussionGroups?: DiscussionGroupControls;
     restoreFlows?: () => Promise<number>;
     requestDelete?: import('@nestos/ui-common-adapter').EditorHostContext['requestDelete'];
 }
 export const createSettingsFactory = ({ settingsService, agentService, connectionService, llmUiEditors,
-    connectBrowser, restoreFlows, initialFiles, roomRecovery, requestDelete, ocr, mediaProbeExamples, diagnostics, serverTerminals, remoteTerminals, cells, channelSettingsPath, userPermissions, saveLanguage, modelDefaultsSection, dreamDefaultsSection }: SettingsFactoryOptions): EditorFactory => {
+    connectBrowser, restoreFlows, initialFiles, discussionGroups, requestDelete, ocr, mediaProbeExamples, diagnostics, serverTerminals, remoteTerminals, cells, channelSettingsPath, userPermissions, saveLanguage, modelDefaultsSection, dreamDefaultsSection }: SettingsFactoryOptions): EditorFactory => {
     const settings = () => typeof settingsService === 'function' ? settingsService() : settingsService;
     return async (container: HTMLElement, options: EditorOptions) => {
         if (requestDelete) options = { ...options, hostContext: { toggleSidebar: () => {}, navigate: async () => {}, ...options.hostContext, requestDelete } };
@@ -103,7 +103,7 @@ export const createSettingsFactory = ({ settingsService, agentService, connectio
             case 'mcp-servers': editor = new editors!.MCPSettingsEditor(container, agentService, options); break;
             case 'cost':        editor = new editors!.CostEditor(container, agentService, options); break;
             case 'system-prompts': editor = new editors!.SystemPromptSettingsEditor(container, agentService, options); break;
-            case 'recovery':    editor = new RecoverySettingsEditor(container, agentService, options, restoreFlows, initialFiles, roomRecovery); break;
+            case 'recovery':    editor = new RecoverySettingsEditor(container, agentService, options, restoreFlows, initialFiles, discussionGroups); break;
             case 'log':         editor = new LogSettingsEditor(container, await settings(), options, diagnostics); break;
             case 'about':       editor = new AboutSettingsEditor(container, await settings(), options); break;
             case 'fs-explorer': editor = new SystemFSExploreEditor(container, await settings(), options, connectBrowser); break;

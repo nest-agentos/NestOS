@@ -34,9 +34,9 @@ export function isAppBusRoute(pathname: string): boolean {
 function roomFailure(error: unknown): never {
   const {code: roomCode} = (error ?? {}) as {code?: string};
   if (typeof roomCode !== 'string' || !/^ROOM_[A-Z0-9_]{1,64}$/.test(roomCode)) throw error;
-  const code = roomCode === 'ROOM_NOT_FOUND' ? 'NOT_FOUND'
-    : ['ROOM_CONFLICT', 'ROOM_BUSY', 'ROOM_UNVERIFIED', 'ROOM_REFERENCE_CHANGED'].includes(roomCode) ? 'CONFLICT'
-    : ['ROOM_EXECUTION_UNAVAILABLE', 'ROOM_FAILED', 'ROOM_RECOVERY_UNAVAILABLE'].includes(roomCode) ? 'UNAVAILABLE' : 'INVALID_ARGUMENT';
+  const code = ['ROOM_NOT_FOUND', 'ROOM_GROUP_MISSING', 'ROOM_GROUP_VERSION_MISSING'].includes(roomCode) ? 'NOT_FOUND'
+    : ['ROOM_CONFLICT', 'ROOM_BUSY', 'ROOM_UNVERIFIED', 'ROOM_REFERENCE_CHANGED', 'ROOM_GROUP_CONFLICT'].includes(roomCode) ? 'CONFLICT'
+    : ['ROOM_EXECUTION_UNAVAILABLE', 'ROOM_FAILED', 'ROOM_GROUP_UNAVAILABLE'].includes(roomCode) ? 'UNAVAILABLE' : 'INVALID_ARGUMENT';
   throw new BusError({code, message: roomCode, details: {roomCode}});
 }
 
@@ -127,16 +127,16 @@ export class AppBusApi {
       if (!backend.changeRoom) throw new BusError({ code: 'UNAVAILABLE', message: 'Rooms service unavailable' });
       return backend.changeRoom(req).catch(roomFailure);
     });
-    this.router.registerQuery('rooms.recovery', async req => {
+    this.router.registerQuery('discussionGroups.read', async req => {
       const backend = await this.getBackend();
-      if (!backend.roomRecovery) throw new BusError({code: 'UNAVAILABLE', message: 'Room recovery unavailable'});
-      return backend.roomRecovery(req).catch(roomFailure);
+      if (!backend.discussionGroups) throw new BusError({code: 'UNAVAILABLE', message: 'Discussion groups unavailable'});
+      return backend.discussionGroups(req).catch(roomFailure);
     });
-    this.router.registerCommand('rooms.changeRecovery', async (req, ctx) => {
-      if (req.operationId !== ctx.operationId) throw new BusError({code: 'INVALID_ARGUMENT', message: 'Room operation ID does not match its receipt'});
+    this.router.registerCommand('discussionGroups.change', async (req, ctx) => {
+      if (req.operationId !== ctx.operationId) throw new BusError({code: 'INVALID_ARGUMENT', message: 'Discussion group operation ID does not match its receipt'});
       const backend = await this.getBackend();
-      if (!backend.changeRoomRecovery) throw new BusError({code: 'UNAVAILABLE', message: 'Room recovery unavailable'});
-      return backend.changeRoomRecovery(req).catch(roomFailure);
+      if (!backend.changeDiscussionGroup) throw new BusError({code: 'UNAVAILABLE', message: 'Discussion groups unavailable'});
+      return backend.changeDiscussionGroup(req).catch(roomFailure);
     });
 
     this.router.registerQuery('uiDocuments.read', async ({ names }) => {

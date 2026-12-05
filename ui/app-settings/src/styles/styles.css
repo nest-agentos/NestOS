@@ -11,19 +11,15 @@
 
 @import './_cells.css';
 
-.room-recovery__diff {
-    inline-size: 100%;
-    table-layout: fixed;
-    text-align: start;
+.discussion-groups__field {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: .5em;
+    margin-block: .5em;
 }
-.room-recovery__diff :is(th, td) {
-    overflow-wrap: anywhere;
-    padding: 0.4em;
-    text-align: start;
-    vertical-align: top;
-    white-space: pre-wrap;
-}
-.room-recovery__diff th[scope='row'] { inline-size: 24%; }
+.discussion-groups__field textarea { flex: 1 1 16em; }
+.discussion-groups__preview { white-space: pre-wrap; overflow-wrap: anywhere; }
 
 .settings-terminal {
     display: flex;

@@ -2,13 +2,11 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { RecoverySettingsEditor } from '../../app-settings/src/editors/RecoverySettingsEditor';
 import type { InitialFilesPort } from '../../app-settings/src/editors/initial-files';
-import type { RoomRecoveryPort } from '../../app-settings/src/editors/room-recovery';
-import type { RoomSettings } from '@nestos/app-contracts/services';
 import { t } from '@nestos/common';
 
 const editors: RecoverySettingsEditor[] = [];
 afterEach(async () => { for (const editor of editors.splice(0)) await editor.destroy(); document.body.replaceChildren(); vi.restoreAllMocks(); });
-async function fixture(roomRecovery?: RoomRecoveryPort) {
+async function fixture() {
     const entries = [{ id: 'note', group: 'notes' as const, name: 'demo.md', path: '/demo.md', exists: false }];
     const port: InitialFilesPort = { list: vi.fn(async () => entries), restore: vi.fn(async ids => {
         entries[0].exists = true; return ids.map(id => ({ id, status: 'restored' as const }));
@@ -18,42 +16,9 @@ async function fixture(roomRecovery?: RoomRecoveryPort) {
         { type: 'provider' as const, id: 'three', name: 'Three', status: 'modified' as const }];
     const service = { getRestorableItems: vi.fn(async () => items), restoreItem: vi.fn(async () => {}), resetAllDefaults: vi.fn(async () => {}) };
     const container = document.createElement('div'); document.body.append(container);
-    const editor = new RecoverySettingsEditor(container, service as never, {} as never, undefined, port, roomRecovery);
+    const editor = new RecoverySettingsEditor(container, service as never, {} as never, undefined, port);
     editors.push(editor); await editor.render(); return { editor, container, port, service };
 }
-
-it('loads swarm recovery on demand, compares settings, and submits only after confirmation', async () => {
-    const previous: RoomSettings = {title: 'Review room', rules: 'Check the source', members: [{alias: 'checker', instructions: '',
-        target: {kind: 'connection', id: 'missing'}}], maxTurns: 5, tokenBudget: 20_000};
-    const current = {...previous, rules: 'Current instructions'};
-    const serve: RoomRecoveryPort['roomRecovery'] = async request => {
-        if (request.kind === 'projects') return {kind: 'projects', projects: [{id: 'work', name: 'Work'}]};
-        if (request.kind === 'rooms') return {kind: 'rooms', rooms: [{id: 'room', title: current.title}]};
-        return {kind: 'settings', revision: 2, busy: false, versions: [{id: 'revision-1', createdAt: 1}], ...(request.versionId && {
-            comparison: {current, previous, unavailableMembers: ['checker'], targets: []},
-        })};
-    };
-    const roomRecovery = vi.fn(serve), changeRoomRecovery = vi.fn(async () => ({revision: 3}));
-    const {container} = await fixture({roomRecovery, changeRoomRecovery});
-    const section = container.querySelector('[data-room-recovery]')!;
-    expect(roomRecovery).not.toHaveBeenCalled();
-    section.querySelector('details')!.open = true;
-    const select = async (name: string, value: string) => {
-        const select = section.querySelector<HTMLSelectElement>(`select[name="${name}"]`)!;
-        await vi.waitFor(() => expect(select.disabled).toBe(false));
-        select.value = value;
-        select.dispatchEvent(new Event('change', {bubbles: true}));
-    };
-    await select('project', 'work'); await select('room', 'room'); await select('version', 'revision-1');
-    await vi.waitFor(() => expect(section.querySelector('table')?.textContent).toContain(previous.rules));
-    expect(section.textContent).toContain(t('roomRecovery.unavailableMembers', {members: 'checker'}));
-    expect(roomRecovery).toHaveBeenCalledTimes(4);
-    click(section, '[data-restore]');
-    expect(changeRoomRecovery).not.toHaveBeenCalled();
-    await confirm();
-    expect(changeRoomRecovery).toHaveBeenCalledWith(expect.objectContaining({kind: 'restore', projectId: 'work',
-        roomId: 'room', revision: 2, versionId: 'revision-1'}));
-});
 function click(container: ParentNode, selector: string) { container.querySelector<HTMLElement>(selector)!.click(); }
 async function confirm() { click(document, '.settings-modal-confirm'); await vi.waitFor(() => expect(document.querySelector('.settings-modal')).toBeNull()); }
 

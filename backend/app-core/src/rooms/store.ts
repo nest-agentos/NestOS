@@ -1,9 +1,8 @@
-import type {RoomReferencePreview, RoomScope, RoomSettings, RoomSettingsVersion, RoomSummary, RoomView} from '@nestos/app-contracts/services';
-import type {IFileSystem, ISeqFileTransaction} from '@nestos/vfs-core';
+import type {RoomReferencePreview, RoomScope, RoomSummary, RoomView} from '@nestos/app-contracts/services';
+import type {IFileSystem} from '@nestos/vfs-core';
 import {fail} from './rules';
 import {roomArchiveSettled, type RoomArchiveRef} from './archive';
 import type {RoomTurnResult} from './turn-result';
-import {previousSettings, recordSettingsVersion, type SettingsVersion} from './settings-history';
 
 export interface RoomBatchEntry {
     id: string;
@@ -55,10 +54,6 @@ export interface RoomBranchIO {
     write(branchId: string, state: RoomBranchState): Promise<void>;
     remove(branchId: string): Promise<void>;
 }
-interface RoomStoreIO extends RoomBranchIO {
-    readSettingsVersion(id: string): Promise<RoomSettings>;
-    recordSettingsVersion(version: SettingsVersion): Promise<void>;
-}
 export interface RoomRecord extends RoomView {
     archive?: RoomArchiveRef;
     archivePurging?: boolean;
@@ -76,31 +71,6 @@ function decode<T>(raw: string | null | undefined): T | undefined {
 }
 
 const branchKey = (roomId: string, branchId: string): string => `branch:${roomId}:${branchId}`;
-const historyKey = (roomId: string): string => `settings-history:${roomId}`;
-const versionKey = (roomId: string, id: string): string => `settings-version:${roomId}:${id}`;
-
-async function readVersions(tx: ISeqFileTransaction, path: string, roomId: string): Promise<RoomSettingsVersion[]> {
-    return decode<RoomSettingsVersion[]>(await tx.getEntry(path, historyKey(roomId))) ?? [];
-}
-
-async function readVersion(tx: ISeqFileTransaction, path: string, roomId: string, id: string): Promise<RoomSettings> {
-    return decode<RoomSettings>(await tx.getEntry(path, versionKey(roomId, id))) ?? fail('ROOM_SETTINGS_VERSION_NOT_FOUND');
-}
-
-function roomStoreIO(tx: ISeqFileTransaction, path: string, roomId: string): RoomStoreIO {
-    return {
-        read: async id => decode<RoomBranchState>(await tx.getEntry(path, branchKey(roomId, id))),
-        write: async (id, state) => tx.setEntry(path, branchKey(roomId, id), JSON.stringify(state)),
-        remove: async id => tx.deleteEntry(path, branchKey(roomId, id)),
-        readSettingsVersion: id => readVersion(tx, path, roomId, id),
-        recordSettingsVersion: async version => {
-            const {next, expired} = recordSettingsVersion(await readVersions(tx, path, roomId), version);
-            await tx.setEntry(path, versionKey(roomId, version.id), JSON.stringify(version.settings));
-            for (const id of expired) await tx.deleteEntry(path, versionKey(roomId, id));
-            await tx.setEntry(path, historyKey(roomId), JSON.stringify(next));
-        },
-    };
-}
 
 function setRoomTimes(after: RoomRecord, before?: RoomRecord): void {
     after.createdAt = before ? before.createdAt : after.createdAt ?? Date.now();
@@ -137,33 +107,20 @@ export class RoomStore {
         ));
         return state ? branchSnapshot(room, state) : fail('ROOM_BRANCH_NOT_FOUND');
     }
-    async readSettingsHistory(scope: RoomScope, versionId?: string) {
-        const path = this.path(scope.projectId);
-        if (!await this.fs.driver.exists(path)) return fail('ROOM_NOT_FOUND');
-        const seq = this.fs.meta.seq;
-        if (!seq?.readTransaction) return fail('ROOM_RECOVERY_UNAVAILABLE');
-        const index = historyKey(scope.roomId), version = versionId === undefined ? undefined : versionKey(scope.roomId, versionId);
-        return seq.readTransaction(async tx => {
-            const rows = await tx.getEntries(path, version ? [scope.roomId, index, version] : [scope.roomId, index]);
-            const room = decode<RoomRecord>(rows[scope.roomId]) ?? fail('ROOM_NOT_FOUND');
-            const versions = decode<RoomSettingsVersion[]>(rows[index]) ?? [];
-            const previous = version ? decode<RoomSettings>(rows[version]) ?? fail('ROOM_SETTINGS_VERSION_NOT_FOUND') : undefined;
-            return {room, versions, previous};
-        }, path);
-    }
-    async update(scope: RoomScope, mutate: (before: RoomRecord | undefined, branches: RoomStoreIO) => RoomRecord | Promise<RoomRecord>, create = false, preserveArchive = false): Promise<RoomRecord> {
+    async update(scope: RoomScope, mutate: (before: RoomRecord | undefined, branches: RoomBranchIO) => RoomRecord | Promise<RoomRecord>, create = false, preserveArchive = false): Promise<RoomRecord> {
         const path = this.path(scope.projectId);
         if (create && !await this.fs.driver.exists(path)) await this.create(path);
         if (!await this.fs.driver.exists(path)) return fail('ROOM_NOT_FOUND');
         const result = await this.fs.meta.seq!.transaction!(async tx => {
             const before = decode<RoomRecord>(await tx.getEntry(path, scope.roomId));
             if (before?.archivePurging) return fail('ROOM_ARCHIVE_PURGING');
-            const io = roomStoreIO(tx, path, scope.roomId);
+            const io: RoomBranchIO = {
+                read: async id => decode<RoomBranchState>(await tx.getEntry(path, branchKey(scope.roomId, id))),
+                write: async (id, state) => tx.setEntry(path, branchKey(scope.roomId, id), JSON.stringify(state)),
+                remove: async id => tx.deleteEntry(path, branchKey(scope.roomId, id)),
+            };
             const after = await mutate(before, io);
             if (after === before) return after;
-            if (before && before.settings !== after.settings && JSON.stringify(before.settings) !== JSON.stringify(after.settings)) {
-                await io.recordSettingsVersion(previousSettings(before));
-            }
             if (!preserveArchive) delete after.archive;
             setRoomTimes(after, before);
             if (before?.createdAt !== after.createdAt || before?.updatedAt !== after.updatedAt || before?.settings.title !== after.settings.title || before?.archive !== after.archive) {
@@ -203,8 +160,6 @@ export class RoomStore {
             const branchIds = room.branches?.map(branch => branch.id) ?? [];
             for (const id of branchIds) await tx.deleteEntry(path, branchKey(scope.roomId, id));
             await tx.deleteEntry(path, scope.roomId);
-            for (const version of await readVersions(tx, path, scope.roomId)) await tx.deleteEntry(path, versionKey(scope.roomId, version.id));
-            await tx.deleteEntry(path, historyKey(scope.roomId));
             const index = decode<RoomSummary[]>(await tx.getEntry(path, 'index')) ?? [];
             await tx.setEntry(path, 'index', JSON.stringify(index.filter(item => item.id !== scope.roomId)));
             return true;

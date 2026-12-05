@@ -94,8 +94,8 @@ export interface ApplicationBackend {
     previewRoomReferences?(request: RoomScope & {text: string}): Promise<RoomReferencePreview>;
     readRoom?(request: RoomScope): Promise<RoomView>;
     changeRoom?(request: RoomChange): Promise<RoomView>;
-    roomRecovery?(request: import('./rooms').RoomRecoveryRequest): Promise<import('./rooms').RoomRecoveryView>;
-    changeRoomRecovery?(request: import('./rooms').RoomRecoveryChange): Promise<import('./rooms').RoomRecoveryReceipt>;
+    discussionGroups?(request: import('./discussion-groups').DiscussionGroupsRead): Promise<import('./discussion-groups').DiscussionGroupsView>;
+    changeDiscussionGroup?(request: import('./discussion-groups').DiscussionGroupChange): Promise<import('./discussion-groups').DiscussionGroupEntry>;
     listGameSaves?(request: import('./game-archive').GameArchiveListRequest): Promise<import('./game-archive').GameArchivePage>;
     readGameSave?(request: import('./game-archive').GameArchiveReadRequest): Promise<unknown>;
     writeGameSave?(request: import('./game-archive').GameArchiveWriteRequest): Promise<void>;
