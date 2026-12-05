@@ -16,7 +16,7 @@
     flex: 0 0 auto;
     gap: 8px;
     padding: 8px 16px;
-    max-height: 42%;
+    max-height: min(42%, max(2.25rem, calc(100% - 16rem)));
     overflow: auto;
     border-bottom: 1px solid var(--border-color, #d0d5dd);
     background: var(--mm-sidebar-bg, rgba(0, 0, 0, 0.02));
@@ -30,6 +30,10 @@
 
 .superadmin__confirm-dock[hidden] {
     display: none;
+}
+
+.superadmin__confirm-dock:not([hidden]) + .session-editor-mount .llm-chat__history {
+    padding-block: clamp(0px, calc((var(--app-visible-height, 100dvh) - 16rem) * 0.15), 20px);
 }
 
 .superadmin__confirm-card {
