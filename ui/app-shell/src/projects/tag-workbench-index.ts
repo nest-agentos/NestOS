@@ -35,6 +35,7 @@ export interface TagFilterState {
 }
 
 export const TAG_ID_ALL = '@all';
+export const TAG_ID_ALL_PROJECTS = '@all-projects';
 export const TAG_ID_UNTAGGED = '@untagged';
 export const projectTagId = (projectId: string): string => `@project:${projectId}`;
 export const userTagId = (tag: string): string => `tag:${tag.toLowerCase()}`;
@@ -139,14 +140,21 @@ export function activeTagIds(state: Pick<TagFilterState, 'selectedTagId' | 'sele
     return [...new Set(raw.filter(id => id && id !== TAG_ID_ALL))];
 }
 
-/** Toggles a tag id in multi-select mode: projects OR together, user tags AND together, untagged excludes user tags. */
+/** Toggles a tag id in multi-select mode: projects OR together, user/untagged tags OR together, project and tag groups AND together. */
 export function toggleTagSelection(current: readonly string[], id: string): string[] {
-    if (!id || id === TAG_ID_ALL) return [];
-    const next = current.filter(item => item && item !== TAG_ID_ALL);
+    const next = current.filter(item => item && item !== TAG_ID_ALL && item !== TAG_ID_ALL_PROJECTS);
+    if (!id || id === TAG_ID_ALL) return next.filter(item => item.startsWith('@project:'));
+    if (id === TAG_ID_ALL_PROJECTS) return next.filter(item => !item.startsWith('@project:'));
     if (next.includes(id)) return next.filter(item => item !== id);
-    if (id === TAG_ID_UNTAGGED) return [...next.filter(item => !item.startsWith('tag:')), id];
-    if (id.startsWith('tag:')) return [...next.filter(item => item !== TAG_ID_UNTAGGED), id];
     return [...next, id];
+}
+
+/** Inverts selected project tags while preserving user tag and untagged filters. */
+export function invertProjectSelection(current: readonly string[], allProjectTagIds: readonly string[]): string[] {
+    const others = current.filter(id => id && id !== TAG_ID_ALL && id !== TAG_ID_ALL_PROJECTS && !id.startsWith('@project:'));
+    const selected = new Set(current.filter(id => id.startsWith('@project:')));
+    const inverted = allProjectTagIds.filter(id => !selected.has(id));
+    return inverted.length === allProjectTagIds.length ? others : [...others, ...inverted];
 }
 
 export function filterTaggedEntries(entries: readonly TaggedWorkbenchEntry[], state: TagFilterState): TaggedWorkbenchEntry[] {
@@ -167,10 +175,11 @@ function matchesSelectedTags(entry: TaggedWorkbenchEntry, selectedIds: readonly 
     if (!selectedIds.length) return true;
     const projects = selectedIds.filter(id => id.startsWith('@project:'));
     if (projects.length && !projects.includes(entry.systemTagId)) return false;
-    if (selectedIds.includes(TAG_ID_UNTAGGED) && entry.userTags.length > 0) return false;
+    const untagged = selectedIds.includes(TAG_ID_UNTAGGED);
     const userTags = selectedIds.filter(id => id.startsWith('tag:')).map(id => id.slice(4));
-    if (userTags.length && !userTags.every(target => entry.userTags.some(tag => tag.toLowerCase() === target))) return false;
-    return true;
+    if (!untagged && !userTags.length) return true;
+    if (untagged && entry.userTags.length === 0) return true;
+    return userTags.some(target => entry.userTags.some(tag => tag.toLowerCase() === target));
 }
 
 function mergeChipStatus(current: TagChipStatus | undefined, next: AttentionLevel): TagChipStatus | undefined {

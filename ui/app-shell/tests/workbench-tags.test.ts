@@ -7,10 +7,12 @@ import type {ProjectFolder, RecentProjectSession, RoomSummary, WorkbenchTagPage,
 import {ResourceTagStore, resourceTagKey} from '../src/projects/resource-tags';
 import {
     TAG_ID_ALL,
+    TAG_ID_ALL_PROJECTS,
     TAG_ID_UNTAGGED,
     buildTagChips,
     buildTaggedEntries,
     filterTaggedEntries,
+    invertProjectSelection,
     projectTagId,
     toggleTagSelection,
     userTagId,
@@ -228,12 +230,23 @@ describe('ResourceTagStore and tag workbench index', () => {
         });
         expect(untagged.map(e => e.title)).toContain('Idle Chat');
 
-        // Multi-tag filtering: projects OR together, user tags AND together, project + untagged intersect
+        // Multi-tag filtering: projects OR together, user/untagged tags OR together, project + tag groups intersect
         const p1AndLaunch = filterTaggedEntries(entries, {
             query: '', kind: 'all', attentionOnly: 'all', selectedTagId: TAG_ID_ALL,
             selectedTagIds: [projectTagId('p1'), userTagId('Launch')],
         });
         expect(p1AndLaunch.every(e => e.projectId === 'p1' && e.userTags.includes('Launch'))).toBe(true);
+        const launchOrUntagged = filterTaggedEntries(entries, {
+            query: '', kind: 'all', attentionOnly: 'all', selectedTagId: TAG_ID_ALL,
+            selectedTagIds: [userTagId('Launch'), TAG_ID_UNTAGGED],
+        });
+        expect(launchOrUntagged.map(e => e.title)).toContain('Idle Chat');
+        expect(launchOrUntagged.map(e => e.title)).toContain('Need Approval');
+        const launchOrMissing = filterTaggedEntries(entries, {
+            query: '', kind: 'all', attentionOnly: 'all', selectedTagId: TAG_ID_ALL,
+            selectedTagIds: [userTagId('Launch'), userTagId('Nonexistent')],
+        });
+        expect(launchOrMissing.map(e => e.title)).toContain('Need Approval');
         const bothProjects = filterTaggedEntries(entries, {
             query: '', kind: 'all', attentionOnly: 'all', selectedTagId: TAG_ID_ALL,
             selectedTagIds: [projectTagId('p1'), projectTagId('p2')],
@@ -243,9 +256,15 @@ describe('ResourceTagStore and tag workbench index', () => {
         picked = toggleTagSelection(picked, userTagId('Launch'));
         expect(picked).toEqual([projectTagId('p1'), userTagId('Launch')]);
         picked = toggleTagSelection(picked, TAG_ID_UNTAGGED);
-        expect(picked).toEqual([projectTagId('p1'), TAG_ID_UNTAGGED]);
+        expect(picked).toEqual([projectTagId('p1'), userTagId('Launch'), TAG_ID_UNTAGGED]);
+        // Invert projects while preserving user/untagged selection
+        picked = invertProjectSelection(picked, [projectTagId('p1'), projectTagId('p2')]);
+        expect(picked).toEqual([userTagId('Launch'), TAG_ID_UNTAGGED, projectTagId('p2')]);
+        // TAG_ID_ALL clears user/untagged tags while keeping project scope; TAG_ID_ALL_PROJECTS clears projects only
         picked = toggleTagSelection(picked, TAG_ID_ALL);
-        expect(picked).toEqual([]);
+        expect(picked).toEqual([projectTagId('p2')]);
+        picked = toggleTagSelection([projectTagId('p2'), userTagId('Launch')], TAG_ID_ALL_PROJECTS);
+        expect(picked).toEqual([userTagId('Launch')]);
 
         const {userChips, attentionCount, runningCount} = buildTagChips(entries, store, true);
         expect(attentionCount).toBe(1);

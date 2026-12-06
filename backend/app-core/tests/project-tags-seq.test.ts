@@ -50,27 +50,41 @@ describe('SeqProjectTagStore', () => {
     });
 });
 
-it('reads legacy tags, migrates them atomically and keeps paged file keys and tag counts consistent', async () => {
+it('writes schema v3 inverted by-tag index, supports OR byTags lookup, paged file keys, and consistent counts', async () => {
     const {manager} = await createVFS({rootBackend: new MemoryBackend()});
     try {
-        const fs = await manager.openFileSystem('/'), projectId = 'old', path = '/var/lib/projects/old/tags.seq';
-        await fs.driver.createFile({parentPath: '/var/lib/projects/old', name: 'tags.seq', type: 'seqfile', recursive: true});
-        const entries = Array.from({length: 6}, (_, index) => ({key: 'file:old:' + index, kind: 'file' as const,
-            path: '/folder:Old/@files/' + index, title: 'File ' + index, tags: ['Old'], updatedAt: index}));
-        await fs.meta.seq!.setEntry(path, 'items', JSON.stringify(entries));
-        const store = new SeqProjectTagStore(fs), legacy = await store.reader(projectId);
-        expect((await legacy.files(undefined, 2)).entries.map(row => row.key)).toEqual(['file:old:5', 'file:old:4']);
-        expect(await fs.meta.seq!.getEntry(path, 'version')).toBeNull();
-        await store.mutate({projectId, op: 'rename', from: 'Old', to: 'New'});
-        expect(await fs.meta.seq!.getEntry(path, 'version')).toBe('2');
-        expect(await fs.meta.seq!.getEntry(path, 'items')).toBeNull();
-        const current = await store.reader(projectId), first = await current.files(undefined, 2);
+        const fs = await manager.openFileSystem('/'), projectId = 'v3proj', path = '/var/lib/projects/v3proj/tags.seq';
+        const store = new SeqProjectTagStore(fs);
+        for (let index = 0; index < 6; index++) {
+            await store.mutate({
+                projectId,
+                op: 'set',
+                entry: {
+                    key: 'file:v3:' + index,
+                    kind: 'file',
+                    path: '/folder:V3/@files/' + index,
+                    title: 'File ' + index,
+                    tags: index % 2 === 0 ? ['Alpha'] : ['Beta'],
+                },
+            });
+        }
+        expect(await fs.meta.seq!.getEntry(path, 'version')).toBe('3');
+        const current = await store.reader(projectId);
+        expect((await current.byTags(['alpha'])).map(row => row.key)).toEqual(['file:v3:0', 'file:v3:2', 'file:v3:4']);
+        expect((await current.byTags(['alpha', 'beta'])).map(row => row.key).sort()).toEqual([
+            'file:v3:0', 'file:v3:1', 'file:v3:2', 'file:v3:3', 'file:v3:4', 'file:v3:5',
+        ]);
+        await store.mutate({projectId, op: 'rename', from: 'Alpha', to: 'Gamma'});
+        expect(await current.byTags(['alpha'])).toEqual([]);
+        expect((await current.byTags(['gamma'])).map(row => row.key)).toEqual(['file:v3:0', 'file:v3:2', 'file:v3:4']);
+        expect(await current.catalog()).toEqual({tags: ['Beta', 'Gamma'], hasFiles: true});
+        const first = await current.files(undefined, 2);
         const next = await current.files(first.nextCursor, 2);
         expect(first.entries.concat(next.entries)).toHaveLength(4);
         expect(new Set(first.entries.concat(next.entries).map(row => row.key)).size).toBe(4);
-        expect(await current.catalog()).toEqual({tags: ['New'], hasFiles: true});
-        expect(await current.tags([entries[0]!.key, 'missing'])).toEqual(new Map([[entries[0]!.key, ['New']]]));
-        await store.mutate({projectId, op: 'delete', tag: 'New'});
+        await store.mutate({projectId, op: 'delete', tag: 'Gamma'});
+        await store.mutate({projectId, op: 'delete', tag: 'Beta'});
         expect(await current.catalog()).toEqual({tags: [], hasFiles: false});
+        expect(await current.byTags(['gamma', 'beta'])).toEqual([]);
     } finally {await manager.dispose();}
 });

@@ -169,9 +169,13 @@ async function loadProject(project: ProjectFolder, groups: string[], store: SeqP
 }
 
 async function projectSources(result: ProjectSources, groups: string[], reader: TagReader, context: Context): Promise<void> {
-    const {project} = result, {services, repository, query, readRooms} = context;
+    const {project} = result, {services, repository, query, readRooms, selection} = context;
     const includes = (kind: WorkbenchTagQuery['kind']) => query.kind === 'all' || query.kind === kind;
     const idle = query.attentionOnly === 'all';
+    if (selection.userTags.length > 0 && !selection.untagged && !hasLegacyTagMatch(context.legacy, selection.userTags)) {
+        result.sources.push(matchingSource(indexedTagSource(project, reader, context), reader, context));
+        return;
+    }
     if (includes('file') && idle) result.sources.push(fileSource(project, reader));
     if (includes('dream') && idle && services.dream) result.sources.push(singlePage(project, 'dream', async () => [dream(project)]));
     if (includes('swarm') && idle) result.sources.push(singlePage(project, 'swarm', async () => (await readRooms(project)).map(room => swarm(project, room))));
@@ -182,6 +186,43 @@ async function projectSources(result: ProjectSources, groups: string[], reader: 
         result.sources.push(...timeline.sources.map(source => remoteSource(project, source)));
     }
     result.sources = result.sources.map(source => matchingSource(source, reader, context));
+}
+
+function hasLegacyTagMatch(legacy: LegacyTags, userTags: readonly string[]): boolean {
+    const wanted = new Set(userTags);
+    return Object.values(legacy.items).some(tags => tags.some(tag => wanted.has(tag.toLowerCase())));
+}
+
+function indexedTagSource(project: ProjectFolder, reader: TagReader, context: Context): Source {
+    return singlePage(project, 'by-tag', async () => {
+        const entries = await reader.byTags(context.selection.userTags);
+        const candidates = await mapConcurrent(entries, 8, entry => resolveIndexedEntry(project, entry, context));
+        return candidates.filter((item): item is Candidate => !!item).sort(compare);
+    });
+}
+
+async function resolveIndexedEntry(project: ProjectFolder, entry: ProjectTaggedEntry, context: Context): Promise<Candidate | undefined> {
+    const {query, services, repository} = context;
+    const isFileKind = entry.kind === 'file' || entry.kind === 'directory';
+    const matchesKind = query.kind === 'all' || (query.kind === 'file' ? isFileKind : entry.kind === query.kind);
+    if (!matchesKind) return undefined;
+    if (query.attentionOnly !== 'all' && entry.kind !== 'session') return undefined;
+    if (isFileKind) return fileRow(project, entry);
+    if (entry.kind === 'dream') return services.dream ? {...dream(project), tags: entry.tags} : undefined;
+    if (entry.kind === 'swarm') return {...row(project, {kind: 'swarm', key: entry.key, path: entry.path, title: entry.title, activityAt: entry.updatedAt}), tags: entry.tags};
+    if (!entry.key.startsWith('session:')) return {...row(project, {kind: 'session', key: entry.key, path: entry.path, title: entry.title, activityAt: entry.updatedAt}), tags: entry.tags};
+    return resolveIndexedLocalSession(project, entry, repository);
+}
+
+async function resolveIndexedLocalSession(project: ProjectFolder, entry: ProjectTaggedEntry, repository: ISessionRepository): Promise<Candidate | undefined> {
+    const id = entry.key.slice(8);
+    if (await repository.isSessionDeletionPending?.(id)) return undefined;
+    try {
+        const manifest = await repository.getManifest(id);
+        return {...localRow(project, {id, title: manifest.title, folder: manifest.folder, updatedAt: manifest.updatedAt} as SessionSummary), tags: entry.tags};
+    } catch {
+        return undefined;
+    }
 }
 
 function row(project: ProjectFolder, data: Pick<Candidate, 'kind' | 'path' | 'key' | 'title' | 'activityAt'>): Candidate {
@@ -315,9 +356,9 @@ async function matchesPage(nodes: Candidate[], reader: TagReader, context: Conte
 }
 
 function matchesTag(tags: string[], selection: TagSelection): boolean {
-    if (selection.untagged && tags.length > 0) return false;
-    if (selection.userTags.length) return selection.userTags.every(target => tags.some(tag => tag.toLowerCase() === target));
-    return true;
+    if (!selection.untagged && !selection.userTags.length) return true;
+    if (selection.untagged && tags.length === 0) return true;
+    return selection.userTags.some(target => tags.some(tag => tag.toLowerCase() === target));
 }
 
 function text(node: Candidate): string {

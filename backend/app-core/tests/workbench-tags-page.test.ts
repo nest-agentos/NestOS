@@ -53,10 +53,14 @@ it('filters older sessions in each project, merges bounded pages and excludes ac
     expect(rows.some(row => row.key === 'session:' + newerId)).toBe(false);
     expect(rows.some(row => row.key === 'session:' + ids[0])).toBe(true);
     expect(summaryPage.mock.calls.every(([, options]) => options.limit === 50 && options.includeParentTitles === false)).toBe(true);
+    summaryPage.mockClear();
     expect(await read({...query, selectedTagId: 'tag:archive review'})).toMatchObject({rows: [{key: 'session:' + ids[0]}]});
     expect(await read({...query, selectedTagId: '@all', selectedTagIds: ['@project:' + beta.project.id, 'tag:archive review']})).toMatchObject({rows: [{key: 'session:' + ids[0]}]});
+    expect(await read({...query, selectedTagId: '@all', selectedTagIds: ['tag:archive review', 'tag:nonexistent']})).toMatchObject({rows: [{key: 'session:' + ids[0]}]});
     expect(await read({...query, selectedTagId: '@all', selectedTagIds: ['@project:' + alpha.project.id, '@project:' + beta.project.id, 'tag:archive review']})).toMatchObject({rows: [{key: 'session:' + ids[0]}]});
     expect(await read({...query, selectedTagId: '@all', selectedTagIds: ['@project:' + alpha.project.id, 'tag:archive review']})).toMatchObject({rows: []});
+    // Tag-filtered queries use the v3 inverted by-tag index without scanning session summary pages
+    expect(summaryPage).not.toHaveBeenCalled();
     await expect(read({...query, query: 'changed', cursor: first.cursor})).rejects.toMatchObject({code: 'EINVAL'});
     const docPath = folderBrowserPath(alpha.path) + '/@files/report.md';
     await tags.mutate({projectId: alpha.project.id, op: 'set', entry: {key: 'file:report', kind: 'file', path: docPath,

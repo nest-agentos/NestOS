@@ -12,12 +12,14 @@ import {openBulkResourceTagEditor, openResourceTagEditor} from './tag-editor-dia
 import {monitorPhaseLabel} from './session-monitor-status';
 import {
     TAG_ID_ALL,
+    TAG_ID_ALL_PROJECTS,
     TAG_ID_UNTAGGED,
     activeTagIds,
     attentionFromPhase,
     buildTagChips,
     buildTaggedEntries,
     filterTaggedEntries,
+    invertProjectSelection,
     matchesKindFilter,
     projectTagId,
     toggleTagSelection,
@@ -57,6 +59,10 @@ export class TagDrawer {
     private readonly filterToggle = document.createElement('button');
     private readonly kindControl: SegmentedControl<TagKindFilter>;
     private readonly filterPanel = document.createElement('div');
+    private readonly filterBar = document.createElement('div');
+    private readonly filterActions = document.createElement('div');
+    private readonly invertProjectsButton = document.createElement('button');
+    private readonly resetFiltersButton = document.createElement('button');
     private readonly attentionStrip = document.createElement('div');
     private readonly attentionButton = document.createElement('button');
     private readonly runningButton = document.createElement('button');
@@ -80,6 +86,7 @@ export class TagDrawer {
     private lastSelectedKey?: string;
     private state: TagFilterState = {query: '', kind: 'all', attentionOnly: 'all', selectedTagId: TAG_ID_ALL, selectedTagIds: []};
     private showFilters = false;
+    private availableProjectIds: string[] = [];
     private showAllRows = false;
     private hostVisible = false;
     private expanded = false;
@@ -230,9 +237,7 @@ export class TagDrawer {
         toolbar.append(this.searchInput, this.filterToggle, this.refreshButton);
         if (this.options.openSuperadmin) toolbar.append(this.buildSuperadminButton());
         this.buildAttentionStrip();
-        this.filterPanel.className = 'workbench-tags-drawer__filters';
-        this.filterPanel.hidden = true;
-        this.filterPanel.append(this.attentionStrip, this.projectChipBar.element);
+        this.buildFilterPanel();
         this.buildBulkFooter();
         this.element.append(toolbar, this.kindControl.element, this.userChipBar.element, this.filterPanel, this.viewport.element, this.bulkFooter);
     }
@@ -384,14 +389,60 @@ export class TagDrawer {
         this.attentionStrip.append(this.attentionButton, this.runningButton);
     }
 
+    private buildFilterPanel(): void {
+        this.filterPanel.className = 'workbench-tags-drawer__filters';
+        this.filterPanel.hidden = true;
+        this.filterBar.className = 'workbench-tags-drawer__filter-bar';
+        this.filterActions.className = 'workbench-tags-drawer__filter-actions';
+        this.invertProjectsButton.type = 'button';
+        this.invertProjectsButton.className = 'workbench-tags-drawer__filter-action';
+        this.invertProjectsButton.dataset.action = 'invert-projects';
+        this.invertProjectsButton.textContent = t('workbench.tags.invertProjects');
+        this.invertProjectsButton.hidden = true;
+        this.invertProjectsButton.addEventListener('click', () => this.invertProjects(), {signal: this.abort.signal});
+        this.resetFiltersButton.type = 'button';
+        this.resetFiltersButton.className = 'workbench-tags-drawer__filter-action';
+        this.resetFiltersButton.dataset.action = 'reset-filters';
+        this.resetFiltersButton.textContent = t('workbench.tags.resetFilters');
+        this.resetFiltersButton.hidden = true;
+        this.resetFiltersButton.addEventListener('click', () => this.resetFilters(), {signal: this.abort.signal});
+        this.filterActions.append(this.invertProjectsButton, this.resetFiltersButton);
+        this.filterBar.append(this.attentionStrip, this.filterActions);
+        this.filterPanel.append(this.filterBar, this.projectChipBar.element);
+    }
+
+    private invertProjects(): void {
+        const next = invertProjectSelection(activeTagIds(this.state), this.availableProjectIds);
+        this.state.selectedTagIds = next;
+        this.state.selectedTagId = next[0] ?? TAG_ID_ALL;
+        this.updateFilterToggle();
+        this.changeFilter();
+    }
+
+    private resetFilters(): void {
+        this.state.attentionOnly = 'all';
+        const next = toggleTagSelection(activeTagIds(this.state), TAG_ID_ALL_PROJECTS);
+        this.state.selectedTagIds = next;
+        this.state.selectedTagId = next[0] ?? TAG_ID_ALL;
+        this.updateFilterToggle();
+        this.changeFilter();
+    }
+
     private updateFilterToggle(): void {
-        const projectCount = activeTagIds(this.state).filter(id => id.startsWith('@project:')).length;
-        const activeCount = Number(this.state.attentionOnly !== 'all') + projectCount;
+        const selectedProjects = activeTagIds(this.state).filter(id => id.startsWith('@project:'));
+        const activeCount = Number(this.state.attentionOnly !== 'all') + selectedProjects.length;
         this.filterToggle.textContent = activeCount > 0
             ? t('workbench.tags.filtersActive', {count: activeCount})
             : t('workbench.tags.filters');
         this.filterToggle.classList.toggle('is-active', this.showFilters || activeCount > 0);
         this.filterToggle.setAttribute('aria-expanded', String(this.showFilters));
+        this.invertProjectsButton.hidden = !this.showFilters
+            || this.availableProjectIds.length < 2
+            || selectedProjects.length === 0
+            || selectedProjects.length >= this.availableProjectIds.length;
+        this.resetFiltersButton.hidden = activeCount === 0;
+        this.filterActions.hidden = this.invertProjectsButton.hidden && this.resetFiltersButton.hidden;
+        this.filterBar.hidden = this.attentionStrip.hidden && this.filterActions.hidden;
     }
 
     private toggleAttentionFilter(target: 'attention' | 'running'): void {
@@ -408,9 +459,23 @@ export class TagDrawer {
         this.changeFilter();
     }
 
-    private chipSelection(): string[] {
-        const active = activeTagIds(this.state);
+    private userChipSelection(): string[] {
+        const active = activeTagIds(this.state).filter(id => !id.startsWith('@project:'));
         return active.length ? active : [TAG_ID_ALL];
+    }
+
+    private projectChipSelection(): string[] {
+        const active = activeTagIds(this.state).filter(id => id.startsWith('@project:'));
+        return active.length ? active : [TAG_ID_ALL_PROJECTS];
+    }
+
+    private updateProjectChips(projects: readonly TagChipItem[]): void {
+        this.availableProjectIds = projects.map(item => item.id);
+        this.projectChipBar.setVisible(this.showFilters && projects.length > 0);
+        const items = projects.length
+            ? [{id: TAG_ID_ALL_PROJECTS, label: t('workbench.tags.allProjects'), system: true}, ...projects]
+            : [];
+        this.projectChipBar.update(items, this.projectChipSelection());
     }
 
     private async refresh(force = false): Promise<void> {
@@ -486,12 +551,10 @@ export class TagDrawer {
         const kindEntries = this.state.kind === 'all' ? this.entries : this.entries.filter(entry => matchesKindFilter(entry.kind, this.state.kind));
         const {userChips, projectChips, attentionCount, runningCount} = buildTagChips(kindEntries, this.options.store, this.showFilters);
         this.renderAttention(attentionCount, runningCount);
-        const selected = this.chipSelection();
-        this.userChipBar.update(userChips, selected);
-        this.projectChipBar.setVisible(this.showFilters && projectChips.length > 0);
-        this.projectChipBar.update(projectChips, selected);
-        this.filterPanel.hidden = this.attentionStrip.hidden && this.projectChipBar.element.hidden;
+        this.userChipBar.update(userChips, this.userChipSelection());
+        this.updateProjectChips(projectChips);
         this.updateFilterToggle();
+        this.filterPanel.hidden = this.filterBar.hidden && this.projectChipBar.element.hidden;
         const filtered = filterTaggedEntries(this.entries, this.state);
         this.renderEntries(filtered);
     }
@@ -600,8 +663,8 @@ export class TagDrawer {
             button.classList.toggle('is-active', active);
             button.setAttribute('aria-pressed', String(active));
         }
-        this.filterPanel.hidden = this.attentionStrip.hidden && this.projectChipBar.element.hidden;
         this.updateFilterToggle();
+        this.filterPanel.hidden = this.filterBar.hidden && this.projectChipBar.element.hidden;
         this.renderEntries(this.entries);
         this.renderPageControls();
     }
@@ -612,12 +675,10 @@ export class TagDrawer {
         tags.sort((a, b) => Number(pinned.has(b.toLowerCase())) - Number(pinned.has(a.toLowerCase())) || a.localeCompare(b));
         const users = tags.map(tag => ({id: userTagId(tag), label: pinned.has(tag.toLowerCase()) ? '★ ' + tag : tag,
             title: tag, pinned: pinned.has(tag.toLowerCase())}));
-        const selected = this.chipSelection();
         this.userChipBar.update([{id: TAG_ID_ALL, label: t('workbench.tags.all')}, ...users,
-            {id: TAG_ID_UNTAGGED, label: t('workbench.tags.untagged')}], selected);
+            {id: TAG_ID_UNTAGGED, label: t('workbench.tags.untagged')}], this.userChipSelection());
         const projects = this.facets?.projects.map(project => ({id: projectTagId(project.id), label: '#' + project.name, system: true})) ?? [];
-        this.projectChipBar.setVisible(this.showFilters && projects.length > 0);
-        this.projectChipBar.update(projects, selected);
+        this.updateProjectChips(projects);
     }
 
     private renderPageControls(): void {

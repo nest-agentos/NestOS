@@ -2064,6 +2064,32 @@
     background: var(--mm-sidebar-bg, #f8fafc);
 }
 .workbench-tags-drawer__filters[hidden] { display: none; }
+.workbench-tags-drawer__filter-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    flex-wrap: wrap;
+}
+.workbench-tags-drawer__filter-bar[hidden] { display: none; }
+.workbench-tags-drawer__filter-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    margin-left: auto;
+}
+.workbench-tags-drawer__filter-actions[hidden] { display: none; }
+.workbench-tags-drawer__filter-action {
+    border: 0;
+    padding: 2px 4px;
+    background: transparent;
+    color: var(--primary-color, #4f46e5);
+    font: inherit;
+    font-size: 11px;
+    cursor: pointer;
+}
+.workbench-tags-drawer__filter-action[hidden] { display: none; }
+.workbench-tags-drawer__filter-action:hover { text-decoration: underline; }
 .workbench-tags-drawer__attention {
     display: flex;
     flex-wrap: wrap;
@@ -2348,6 +2374,7 @@
 .workbench-tags-drawer__footer-btn[hidden] { display: none; }
 @media (max-width: 768px) {
     .workbench-tags-drawer__attention-btn,
+    .workbench-tags-drawer__filter-action,
     .workbench-tags-drawer__toggle,
     .workbench-tags-drawer__refresh,
     .workbench-tags-drawer__superadmin,

@@ -3,25 +3,28 @@ import type {SeqKeyPage} from '@nestos/vfs-core/seq';
 import {mapConcurrent} from '../../utils/map-concurrent';
 import type {
     ProjectTaggedEntry,
-    ProjectTaggedResourceKind,
     ProjectTagsMutation,
     ProjectTagsSnapshot,
 } from '@nestos/app-contracts/services';
 
 const FILE_NAME = 'tags.seq';
+const SCHEMA_VERSION = '3';
 const RESOURCE_PREFIX = 'resource/';
 const TAG_PREFIX = 'tag/';
+const BY_TAG_PREFIX = 'by-tag/';
 const FILE_PREFIX = 'file/';
 const VERSION_KEY = 'version';
+
 const resourceKey = (key: string) => RESOURCE_PREFIX + encodeURIComponent(key);
 const tagKey = (tag: string) => TAG_PREFIX + encodeURIComponent(tag.toLowerCase());
+const byTagPrefix = (tag: string) => `${BY_TAG_PREFIX}${encodeURIComponent(tag.toLowerCase())}/`;
+const byTagKey = (tag: string, key: string) => byTagPrefix(tag) + encodeURIComponent(key);
 const isFile = (entry: ProjectTaggedEntry) => entry.kind === 'file' || entry.kind === 'directory';
 
 export function taggedFileOrderKey(entry: ProjectTaggedEntry) {
     const time = Math.max(0, Math.min(Number.MAX_SAFE_INTEGER, Math.trunc(entry.updatedAt)));
     return `${FILE_PREFIX}${String(Number.MAX_SAFE_INTEGER - time).padStart(16, '0')}/${encodeURIComponent(entry.key)}`;
 }
-const VALID_KINDS = new Set<ProjectTaggedResourceKind>(['session', 'swarm', 'dream', 'file', 'directory']);
 
 function normalizeTag(raw: string): string {
     return raw.trim().replace(/^#+/, '').replace(/\s+/g, ' ').slice(0, 32);
@@ -37,36 +40,6 @@ function normalizeTags(raw: readonly string[]): string[] {
         out.push(tag);
     }
     return out;
-}
-
-function decodeEntries(raw: string | null | undefined): ProjectTaggedEntry[] {
-    if (!raw) return [];
-    try {
-        const parsed = JSON.parse(raw);
-        if (!Array.isArray(parsed)) return [];
-        const out: ProjectTaggedEntry[] = [];
-        for (const item of parsed) {
-            if (!item || typeof item !== 'object') continue;
-            const entry = item as Partial<ProjectTaggedEntry>;
-            if (typeof entry.key !== 'string' || !entry.key || typeof entry.path !== 'string' || !entry.path) continue;
-            if (!entry.kind || !VALID_KINDS.has(entry.kind)) continue;
-            const tags = Array.isArray(entry.tags)
-                ? normalizeTags(entry.tags.filter((t): t is string => typeof t === 'string')) : [];
-            if (!tags.length) continue;
-            out.push({
-                key: entry.key,
-                kind: entry.kind,
-                path: entry.path,
-                title: typeof entry.title === 'string' && entry.title ? entry.title : entry.path,
-                ...(typeof entry.relativePath === 'string' && entry.relativePath ? {relativePath: entry.relativePath} : {}),
-                tags,
-                updatedAt: typeof entry.updatedAt === 'number' && Number.isFinite(entry.updatedAt) ? entry.updatedAt : 0,
-            });
-        }
-        return out;
-    } catch {
-        return [];
-    }
 }
 
 function applyMutation(previous: readonly ProjectTaggedEntry[], mutation: ProjectTagsMutation, now: number): ProjectTaggedEntry[] {
@@ -106,7 +79,14 @@ function applyMutation(previous: readonly ProjectTaggedEntry[], mutation: Projec
     return [...map.values()];
 }
 
-/** Per-project atomic SeqFile tag store (/var/lib/projects/<projectId>/tags.seq). */
+export interface ProjectTagReader {
+    tags(keys: string[]): Promise<Map<string, string[]>>;
+    byTags(tags: readonly string[]): Promise<ProjectTaggedEntry[]>;
+    catalog(): Promise<{tags: string[]; hasFiles: boolean}>;
+    files(after: string | undefined, limit: number): Promise<{entries: ProjectTaggedEntry[]; nextCursor?: string}>;
+}
+
+/** Per-project atomic SeqFile tag store v3 (/var/lib/projects/<projectId>/tags.seq) with inverted tag index. */
 export class SeqProjectTagStore {
     constructor(private readonly fs: IFileSystem) {}
 
@@ -123,19 +103,12 @@ export class SeqProjectTagStore {
 
     async reader(projectId: string): Promise<ProjectTagReader> {
         const path = this.path(projectId), seq = this.fs.meta.seq!;
-        if (!await this.fs.driver.exists(path)) return memoryReader([]);
+        if (!await this.fs.driver.exists(path)) return emptyReader();
         const version = await seq.getEntry(path, VERSION_KEY);
-        if (version === null) return this.readAt(path, async tx => {
-            if (await tx.getEntry(path, VERSION_KEY) === null) return memoryReader(decodeEntries(await tx.getEntry(path, 'items')));
-            return this.indexedReader(path);
-        });
-        if (version !== '2') throw new FSError('EIO', 'Unknown project tag schema');
-        return this.indexedReader(path);
-    }
-
-    private indexedReader(path: string): ProjectTagReader {
+        if (version !== SCHEMA_VERSION) throw new FSError('EIO', 'Unsupported project tag schema');
         return {
-            tags: async keys => new Map((await readResourceKeys(this.fs.meta.seq!, path, keys)).map(entry => [entry.key, entry.tags])),
+            tags: async keys => new Map((await readResourceKeys(seq, path, keys)).map(entry => [entry.key, entry.tags])),
+            byTags: tags => this.readAt(path, tx => readByTags(tx, path, tags)),
             catalog: () => this.readAt(path, tx => readCatalog(tx, path)),
             files: (after, limit) => this.readAt(path, tx => readFiles(tx, path, after, limit)),
         };
@@ -154,8 +127,9 @@ export class SeqProjectTagStore {
             await this.create(mutation.projectId);
         }
         const nextEntries = await this.fs.meta.seq!.transaction!(async tx => {
-            await migrate(tx, path);
-            const previous = await readResources(tx, path, mutationKeys(mutation));
+            await ensureSchemaV3(tx, path);
+            const targetKeys = await affectedKeys(tx, path, mutation);
+            const previous = targetKeys.length ? await readResourceKeys(tx, path, targetKeys) : [];
             const next = applyMutation(previous, mutation, now);
             await updateResources(tx, path, previous, next);
             return readResources(tx, path);
@@ -181,40 +155,47 @@ export class SeqProjectTagStore {
     }
 }
 
-export interface ProjectTagReader {
-    tags(keys: string[]): Promise<Map<string, string[]>>;
-    catalog(): Promise<{tags: string[]; hasFiles: boolean}>;
-    files(after: string | undefined, limit: number): Promise<{entries: ProjectTaggedEntry[]; nextCursor?: string}>;
+async function ensureSchemaV3(tx: ISeqFileTransaction, path: string): Promise<void> {
+    const version = await tx.getEntry(path, VERSION_KEY);
+    if (version === SCHEMA_VERSION) return;
+    if (version === null) { await tx.setEntry(path, VERSION_KEY, SCHEMA_VERSION); return; }
+    throw new FSError('EIO', 'Unsupported project tag schema');
 }
 
-function mutationKeys(mutation: ProjectTagsMutation): string[] | undefined {
+async function affectedKeys(tx: ISeqFileReadTransaction, path: string, mutation: ProjectTagsMutation): Promise<string[]> {
     if (mutation.op === 'set') return [mutation.entry.key];
     if (mutation.op === 'batch') return [...new Set(mutation.entries.map(entry => entry.key))];
+    const tag = normalizeTag(mutation.op === 'rename' ? mutation.from : mutation.tag);
+    return tag ? readTagResourceKeys(tx, path, [tag]) : [];
 }
 
-async function readResourceKeys(tx: Pick<ISeqFileReadTransaction, 'getEntries'>, path: string, keys: string[]) {
+async function readTagResourceKeys(tx: ISeqFileReadTransaction, path: string, tags: readonly string[]): Promise<string[]> {
+    const keys = new Set<string>();
+    for (const raw of tags) {
+        const tag = normalizeTag(raw);
+        if (!tag) continue;
+        await tx.walkEntries(path, row => { keys.add(row.value); return true; }, {keyPrefix: byTagPrefix(tag), order: 'key'});
+    }
+    return [...keys];
+}
+
+async function readByTags(tx: ISeqFileReadTransaction, path: string, tags: readonly string[]): Promise<ProjectTaggedEntry[]> {
+    const keys = await readTagResourceKeys(tx, path, tags);
+    return readResourceKeys(tx, path, keys);
+}
+
+async function readResourceKeys(tx: Pick<ISeqFileReadTransaction, 'getEntries'>, path: string, keys: string[]): Promise<ProjectTaggedEntry[]> {
     if (!keys.length) return [];
     const found = await tx.getEntries(path, keys.map(resourceKey));
     return Object.values(found).map(raw => JSON.parse(raw) as ProjectTaggedEntry);
 }
 
-async function readResources(tx: ISeqFileReadTransaction, path: string, keys?: string[]): Promise<ProjectTaggedEntry[]> {
+async function readResources(tx: ISeqFileReadTransaction, path: string): Promise<ProjectTaggedEntry[]> {
     const version = await tx.getEntry(path, VERSION_KEY);
-    if (version === null) return decodeEntries(await tx.getEntry(path, 'items'));
-    if (version !== '2') throw new FSError('EIO', 'Unknown project tag schema');
-    if (keys) return readResourceKeys(tx, path, keys);
+    if (version !== SCHEMA_VERSION) throw new FSError('EIO', 'Unsupported project tag schema');
     const entries: ProjectTaggedEntry[] = [];
-    await tx.walkEntries(path, row => {entries.push(JSON.parse(row.value)); return true;}, {keyPrefix: RESOURCE_PREFIX, order: 'key'});
+    await tx.walkEntries(path, row => { entries.push(JSON.parse(row.value)); return true; }, {keyPrefix: RESOURCE_PREFIX, order: 'key'});
     return entries;
-}
-
-async function migrate(tx: ISeqFileTransaction, path: string): Promise<void> {
-    const version = await tx.getEntry(path, VERSION_KEY);
-    if (version === '2') return;
-    if (version !== null) throw new FSError('EIO', 'Unknown project tag schema');
-    await updateResources(tx, path, [], decodeEntries(await tx.getEntry(path, 'items')));
-    await tx.setEntry(path, VERSION_KEY, '2');
-    await tx.deleteEntry(path, 'items');
 }
 
 interface TagCount {label: string; count: number}
@@ -225,14 +206,27 @@ async function updateResources(tx: ISeqFileTransaction, path: string, previous: 
     for (const key of new Set([...prior.keys(), ...current.keys()])) {
         const before = prior.get(key), after = current.get(key);
         if (JSON.stringify(before) === JSON.stringify(after)) continue;
-        if (before && isFile(before)) await tx.deleteEntry(path, taggedFileOrderKey(before));
-        if (after && isFile(after)) await tx.setEntry(path, taggedFileOrderKey(after), after.key);
-        if (after) await tx.setEntry(path, resourceKey(key), JSON.stringify(after));
-        else await tx.deleteEntry(path, resourceKey(key));
-        for (const tag of before?.tags ?? []) countTag(counts, tag, -1);
-        for (const tag of after?.tags ?? []) countTag(counts, tag, 1);
+        await updateEntryIndexes(tx, path, key, before, after, counts);
     }
     for (const [key, change] of counts) if (change.count) await updateCount(tx, path, key, change);
+}
+
+async function updateEntryIndexes(
+    tx: ISeqFileTransaction, path: string, key: string,
+    before: ProjectTaggedEntry | undefined, after: ProjectTaggedEntry | undefined, counts: Map<string, TagCount>,
+): Promise<void> {
+    if (before && isFile(before)) await tx.deleteEntry(path, taggedFileOrderKey(before));
+    if (after && isFile(after)) await tx.setEntry(path, taggedFileOrderKey(after), after.key);
+    const beforeSet = new Map((before?.tags ?? []).map(tag => [tag.toLowerCase(), tag]));
+    const afterSet = new Map((after?.tags ?? []).map(tag => [tag.toLowerCase(), tag]));
+    for (const [lower, tag] of beforeSet) {
+        if (!afterSet.has(lower)) { await tx.deleteEntry(path, byTagKey(tag, key)); countTag(counts, tag, -1); }
+    }
+    for (const [lower, tag] of afterSet) {
+        if (!beforeSet.has(lower)) { await tx.setEntry(path, byTagKey(tag, key), key); countTag(counts, tag, 1); }
+    }
+    if (after) await tx.setEntry(path, resourceKey(key), JSON.stringify(after));
+    else await tx.deleteEntry(path, resourceKey(key));
 }
 
 function countTag(counts: Map<string, TagCount>, label: string, amount: number) {
@@ -249,7 +243,7 @@ async function updateCount(tx: ISeqFileTransaction, path: string, key: string, c
 
 async function readCatalog(tx: ISeqFileReadTransaction, path: string) {
     const tags: string[] = [];
-    await tx.walkEntries(path, row => {tags.push((JSON.parse(row.value) as TagCount).label); return true;}, {keyPrefix: TAG_PREFIX, order: 'key'});
+    await tx.walkEntries(path, row => { tags.push((JSON.parse(row.value) as TagCount).label); return true; }, {keyPrefix: TAG_PREFIX, order: 'key'});
     const files = await readFileKeys(tx, path, undefined, 1);
     return {tags, hasFiles: files.keys.length > 0};
 }
@@ -270,19 +264,15 @@ async function readFileKeys(tx: ISeqFileReadTransaction, path: string, after: st
     const query = {keyPrefix: FILE_PREFIX, after, limit};
     if (tx.keyPages && tx.ioctl) return await tx.ioctl(path, 'seq.keys.page.v1', query) as SeqKeyPage;
     const keys: string[] = [];
-    await tx.walkEntries(path, row => {keys.push(row.key); return true;}, {...query, order: 'key', limit: limit + 1});
+    await tx.walkEntries(path, row => { keys.push(row.key); return true; }, {...query, order: 'key', limit: limit + 1});
     return {keys: keys.slice(0, limit), next: keys.length > limit ? keys[limit - 1] : undefined};
 }
 
-function memoryReader(entries: ProjectTaggedEntry[]): ProjectTagReader {
-    const byKey = new Map(entries.map(entry => [entry.key, entry.tags]));
-    const files = entries.filter(isFile).map(entry => ({entry, key: taggedFileOrderKey(entry)})).sort((a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
+function emptyReader(): ProjectTagReader {
     return {
-        tags: async keys => new Map(keys.flatMap(key => byKey.has(key) ? [[key, byKey.get(key)!] as const] : [])),
-        catalog: async () => ({tags: [...new Set(entries.flatMap(entry => entry.tags))], hasFiles: files.length > 0}),
-        files: async (after, limit) => {
-            const selected = files.filter(row => !after || row.key > after).slice(0, limit + 1);
-            return {entries: selected.slice(0, limit).map(row => row.entry), nextCursor: selected[limit] && selected[limit - 1]!.key};
-        },
+        tags: async () => new Map(),
+        byTags: async () => [],
+        catalog: async () => ({tags: [], hasFiles: false}),
+        files: async () => ({entries: []}),
     };
 }
