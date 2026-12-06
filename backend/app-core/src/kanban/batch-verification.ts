@@ -189,12 +189,17 @@ class VerificationCoordinator {
             const actor=await this.authorize(board,id);
             const reason=typeof request.reason==='string'?request.reason.trim():'';
             requireValue(reason.length>0&&reason.length<=500,'BATCH_VERIFICATION_WAIVER_REASON_REQUIRED');
-            requireValue(/^verify-[a-f0-9]{64}$/.test(request.batchId)&&/^[a-f0-9]{64}$/.test(request.entryId),'INVALID_VERIFICATION');
+            requireValue((request.batchId===undefined||/^verify-[a-f0-9]{64}$/.test(request.batchId))&&/^[a-f0-9]{64}$/.test(request.entryId),'INVALID_VERIFICATION');
             const caseIds=normalizeWaiverCaseIds(request.caseIds);
             const row=await this.journal.get<BatchVerificationWork>(entryKey(request.entryId));
             requireValue(row?.boardId===board,'BATCH_VERIFICATION_WAIVER_STALE');
             if(row.taskBoardId!==board)await this.authorize(row.taskBoardId,id);
-            await storeWaiver(this.journal,board,{...request,reason,...(caseIds?{caseIds}:{}),actor,at:Date.now()});
+            const waiver={...request,reason,...(caseIds?{caseIds}:{}),actor,at:Date.now()};
+            if(request.batchId)await storeWaiver(this.journal,board,waiver);
+            else {
+                requireValue(!caseIds?.length,'INVALID_VERIFICATION');
+                await storePendingWaiver(this.journal,board,waiver);
+            }
             this.journal.diagnostic({boardId:board,operationId:id,stage:'batch.waive',result:'success',count:caseIds?.length,durationMs:Date.now()-started});
             this.requestWake();
         }catch(error){failure(this.options,board,id,'batch.waive',error,started);throw error;}
@@ -417,8 +422,32 @@ function applyItemWaiver(item:KanbanVerificationBatchItem,waiver:KanbanVerificat
     return {item:{...item,cases,...(settled?{waiver}:{})},settled};
 }
 
+async function storePendingWaiver(journal:KanbanAutomationJournal,board:string,waiver:KanbanVerificationWaiver):Promise<void>{
+    const {operationId,entryId,actor,reason,at}=waiver;
+    const fingerprint=digest([board,actor.id,null,entryId,reason,[]]);
+    let fresh=false;
+    await journal.updateMany([
+        {key:'verification-waiver:'+operationId,change:old=>{
+            requireValue(!old||old===fingerprint,'IDEMPOTENCY_CONFLICT');
+            fresh=old===undefined;return fingerprint;
+        }},
+        {key:entryKey(entryId),change:old=>{
+            if(!fresh)return old;
+            const row=old as BatchVerificationWork|undefined;
+            requireValue(row?.boardId===board&&!row.batchId&&!row.repairProposal&&waivable.has(row.state),'BATCH_VERIFICATION_WAIVER_STALE');
+            return {...row,state:'waived',waiver,updatedAt:at};
+        }},
+        {key:key(board),change:old=>{
+            if(!fresh)return old;
+            const index=old as BoardIndex;
+            return {...invalidateSelection(index),entries:index.entries.filter(id=>id!==entryId)};
+        }},
+    ]);
+}
+
 async function storeWaiver(journal:KanbanAutomationJournal,board:string,waiver:KanbanVerificationWaiver):Promise<void>{
     const {actor,batchId,entryId,operationId,reason,at,caseIds}=waiver, receipt='verification-waiver:'+operationId;
+    requireValue(batchId,'INVALID_VERIFICATION');
     const fingerprint=digest([board,actor.id,batchId,entryId,reason,caseIds??[]]);
     let fresh=false,settled=true;
     await journal.updateMany([

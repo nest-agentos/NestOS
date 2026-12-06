@@ -370,3 +370,23 @@ it('persists board verification timeout within bounds and forwards it to verific
     await f.batch.scan();
     expect(f.verify.mock.calls[0]?.[0]).toMatchObject({timeoutSeconds:300});
 });
+
+it('waives a verification blocked by authorization before a batch exists',async()=>{
+    const f=await fixture();
+    f.target.mockRejectedValue(Object.assign(Error('Denied'),{code:'SERVICE_PROJECT_UNAUTHORIZED'}));
+    await f.batch.register(work('one'));
+    await f.batch.scan();
+    const before=await f.batch.capabilities.batchVerification('board');
+    expect(before.batches).toEqual([]);
+    expect(before.entries[0]).toMatchObject({state:'manual',code:'SERVICE_PROJECT_UNAUTHORIZED'});
+    const request={operationId:'skip-before-batch',entryId:before.entries[0].id,reason:'The coordinator verified this locally.'};
+    await f.batch.capabilities.waiveBatchVerification('board',request);
+    await f.batch.capabilities.waiveBatchVerification('board',request);
+    const after=await f.batch.capabilities.batchVerification('board');
+    expect(after.entries).toEqual([]);
+    expect(after.batches).toEqual([]);
+    const {items}=await f.batch.projectRecords('board',records('one'));
+    expect(items[0].progress?.verification?.[0]).toMatchObject({state:'waived',code:'SERVICE_PROJECT_UNAUTHORIZED',
+        waiver:{reason:request.reason,actor:{id:'owner'}}});
+    expect(f.verify).not.toHaveBeenCalled();
+});

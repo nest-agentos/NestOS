@@ -878,6 +878,8 @@ export const zhCN = {
     'kanban.decisionTable.waived': '有豁免',
     'kanban.decisionTable.waivedHelp': '任务组包含验收豁免；结算完成不代表所有检查实际通过。',
     'kanban.decisionTable.sourceDelivered': '源码已交付',
+    'kanban.decisionTable.handleVerification': '处理验收',
+    'kanban.decisionTable.viewCleanup': '查看清理',
     'kanban.decisionTable.followUpPending': '收尾尚未完成',
     'kanban.decisionTable.followUpBlocked': '收尾异常',
     'kanban.decisionTable.openFollowUp': '查看收尾',

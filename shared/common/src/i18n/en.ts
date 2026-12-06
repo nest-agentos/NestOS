@@ -877,6 +877,8 @@ export const en: LocaleStrings = {
     'kanban.decisionTable.waived': 'With waivers',
     'kanban.decisionTable.waivedHelp': 'A task group includes waived acceptance; settlement does not mean all checks passed.',
     'kanban.decisionTable.sourceDelivered': 'Source delivered',
+    'kanban.decisionTable.handleVerification': 'Handle verification',
+    'kanban.decisionTable.viewCleanup': 'View cleanup',
     'kanban.decisionTable.followUpPending': 'Finalization pending',
     'kanban.decisionTable.followUpBlocked': 'Finalization blocked',
     'kanban.decisionTable.openFollowUp': 'View finalization',
