@@ -6,6 +6,8 @@ export function authenticatedUserHint(): string | undefined {
         return validUser(value) ? value : undefined;
     } catch {return undefined;}
 }
+/** True once this page has verified a certificate user; replacement connections must re-verify it. */
+export function hasPinnedPageUser(): boolean {return pageUser !== undefined;}
 export function rememberAuthenticatedUser(userId?: string): void {
     try {
         if (userId) sessionStorage.setItem(userHintKey, userId);

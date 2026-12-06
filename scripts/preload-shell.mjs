@@ -46,6 +46,8 @@ function preloadSelectedRoute(routes, fallback, defaultSlug, native, root) {
     for (const [path, kind] of selected) {
         const link = document.createElement('link');
         link.crossOrigin = '';
+        // Entry-graph modules are discovered by the parser; these must not delay the entry or its data requests.
+        link.fetchPriority = 'low';
         link.rel = kind === 'module' ? 'modulepreload' : 'preload';
         if (kind === 'style') link.as = 'style';
         link.href = './' + path;

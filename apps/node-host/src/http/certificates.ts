@@ -1,4 +1,4 @@
-import { X509Certificate, constants } from 'node:crypto';
+import { X509Certificate } from 'node:crypto';
 import { readFile, lstat } from 'node:fs/promises';
 import path from 'node:path';
 import type { ServerOptions } from 'node:https';
@@ -30,7 +30,9 @@ export async function loadCertificates(directory: string, readClients?: () => Pr
         (await readEnrollment()).find(([value]) => value === fingerprint)?.[1]);
     const identity = async (socket: TLSSocket) => {const value = await decision(socket); return value.code ? undefined : value.userId;};
     return { tls: { key, cert, ca, requestCert: true, rejectUnauthorized: true, minVersion: 'TLSv1.2', handshakeTimeout: 10000,
-        secureOptions: constants.SSL_OP_NO_TICKET }, identity, decision, enrollments: readEnrollment,
+        // Resumption skips the full mTLS handshake on new connections. Enrollment, expiry and fingerprint are
+        // re-checked on every request from the retained peer certificate, so revocation is unaffected.
+        sessionTimeout: 300 }, identity, decision, enrollments: readEnrollment,
         issue: async userId => (await import('./create-user-certificate')).issueLoginCertificate(path.resolve(directory), userId), accepts: async socket => Boolean(await identity(socket)),
         users: async () => [...new Set((await readEnrollment()).map(([, user]) => user))] };
 }

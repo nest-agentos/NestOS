@@ -3,7 +3,7 @@ import {PreparedHttpBootstrap, SnapshotCache, RPC_VERSION, readPageStartup} from
 import {setFileRecoveryOwner} from '@nestos/app-shell/startup';
 import {BrowserRequestTrace} from './request-trace';
 import {ConnectionStatus, type ConnectionState} from './connection-status';
-import {acceptAuthenticatedUser, authenticatedUserHint, rememberAuthenticatedUser, resolveUser} from './identity';
+import {acceptAuthenticatedUser, authenticatedUserHint, hasPinnedPageUser, rememberAuthenticatedUser, resolveUser} from './identity';
 import {ACCOUNT_MANAGEMENT_HEADER, USER_PERMISSIONS_HEADER} from '@nestos/app-contracts/user-permissions';
 import {cellsIdentities} from './user-permissions';
 import {initialView,useAppBusPageEvents} from './initial-view';
@@ -17,11 +17,13 @@ export function connectApplication(terminalUser?: string, demandEvents = false) 
     const route = initialView(terminalOnly ? '' : location.hash);
     const tracing = new BrowserRequestTrace();
     if (!terminalOnly) tracing.bindNavigation(listeners.signal);
-    const deferEvents=demandEvents || !!route.initialRead?.task || route.deferEvents;
+    // A remembered certificate user lets bootstrap start without waiting for /api/identity;
+    // every response is still checked against the authenticated user header.
+    const hint = terminalOnly || hasPinnedPageUser() ? undefined : authenticatedUserHint();
+    const deferEvents=demandEvents || !!route.initialRead?.task || route.deferEvents || !!hint;
     const eventsOnDemand=demandEvents || !terminalOnly && useAppBusPageEvents(route.page);
     let verifiedUser: string | undefined;
     const pinUser=(userId:string)=>{verifiedUser=userId;setFileRecoveryOwner(userId);tracing.restore(userId);};
-    const hint = deferEvents ? authenticatedUserHint() : undefined;
     const identity=terminalOnly?Promise.resolve(terminalUser):deferEvents?undefined:resolveUser(listeners.signal);
     const fetchAuthenticated = tracing.wrap(identity ? authenticatedFetch(identity) : authenticatedStartupFetch(pinUser, hint));
     let permissionsAvailable = false, accountManagement = false;
