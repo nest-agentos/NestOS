@@ -91,13 +91,14 @@ it('lists 65 Sessions in bounded snapshots without directory metadata or writes'
         backend.resetSidecarStats();
         const listed = await repository.list();
         expect(listed.map(item => item.id).sort()).toEqual(ids.sort());
-        // The persistent identity index adds four bounded index/journal reads;
-        // the 65 manifests still use only two batches, not 65 transactions.
-        expect(backend.sidecarStats.begin).toBe(6);
-        // The storage and moving prefix scans each read the index metadata once.
-        expect(backend.sidecarStats.getMetaExt).toBe(2);
-        expect(backend.sidecarStats.setRecordField).toBe(0);
         console.info('session-list-localfs', JSON.stringify(backend.sidecarStats));
+        // The index uses two read-only snapshots and the manifest reads use two batches.
+        expect(backend.sidecarStats.readTransaction).toBe(2);
+        expect(backend.sidecarStats.begin).toBe(2);
+        expect(backend.sidecarStats.commit).toBe(2);
+        expect(backend.sidecarStats.getMetaExt).toBe(0);
+        expect(backend.sidecarStats.getMetaExtMany).toBe(0);
+        expect(backend.sidecarStats.setRecordField).toBe(0);
     } finally {
         await repository.dispose(); await manager.dispose(); await rm(root, { recursive: true, force: true });
     }

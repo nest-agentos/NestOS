@@ -30,7 +30,7 @@ it.each([null, '/group'] as const)('creates a sibling Session when the selected 
         await vi.waitFor(() => { expect(alert.mock.calls).toEqual([]); expect(sidebar.querySelector('.vfs-node-list__item-creator-input')).not.toBeNull(); });
         const input = sidebar.querySelector<HTMLInputElement>('.vfs-node-list__item-creator-input')!;
         expect(input).not.toBeNull();
-        expect(input.value).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}-\d{2}-\d{2}$/);
+        expect(input.value).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}-\d{2}-\d{2}Z$/);
         expect(input.selectionStart).toBe(0);
         expect(input.selectionEnd).toBe(input.value.length);
         input.value = 'Sibling'; input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));

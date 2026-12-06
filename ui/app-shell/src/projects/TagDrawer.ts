@@ -1,19 +1,24 @@
 import {ACTION_ICONS, ENTITY_ICONS, FILE_BROWSER_ICONS, createModuleLogger, fileTypeIcon, randomUUID, t} from '@nestos/common';
 import {formatDisplayLabel} from '@nestos/vfs-ui';
 import {SegmentedControl, TagChipBar, type TagChipItem} from '@nestos/workbench-ui';
-import type {ProjectFolder, RecentProjectSession, RoomSummary} from '@nestos/app-contracts/services';
+import type {ProjectFolder, RecentProjectSession, RoomSummary, WorkbenchTagPage, WorkbenchTagQuery, WorkbenchTagRow} from '@nestos/app-contracts/services';
 import {workbenchTimestamp} from '../workbench/directory-presentation';
 import {decorateButton} from '../workbench/controls';
 import {showNameDialog} from '../files/project-dialog';
 import {compactParentPath, displayRelativePath} from './path-display';
 import type {ResourceTagMeta, ResourceTagStore} from './resource-tags';
 import {openBulkResourceTagEditor, openResourceTagEditor} from './tag-editor-dialog';
+import {monitorPhaseLabel} from './session-monitor-status';
 import {
     TAG_ID_ALL,
+    TAG_ID_UNTAGGED,
+    attentionFromPhase,
     buildTagChips,
     buildTaggedEntries,
     filterTaggedEntries,
     matchesKindFilter,
+    projectTagId,
+    userTagId,
     type AttentionLevel,
     type TagFilterState,
     type TagKindFilter,
@@ -23,6 +28,7 @@ import {
 export interface TagDrawerOptions {
     store: ResourceTagStore;
     projects(): Promise<readonly ProjectFolder[]>;
+    readPage?(query: WorkbenchTagQuery): Promise<WorkbenchTagPage>;
     recentSessions?(projectIds: string[]): Promise<readonly RecentProjectSession[]>;
     listRooms?(projectId: string): Promise<readonly RoomSummary[]>;
     localStatus?(path: string): {attention?: AttentionLevel; statusText?: string} | undefined;
@@ -53,6 +59,8 @@ export class TagDrawer {
     private readonly userChipBar: TagChipBar;
     private readonly projectChipBar: TagChipBar;
     private readonly list = document.createElement('div');
+    private readonly nextPageButton = document.createElement('button');
+    private readonly pageStatus = document.createElement('p');
     private readonly bulkFooter = document.createElement('div');
     private readonly bulkCount = document.createElement('span');
     private readonly bulkTagButton = document.createElement('button');
@@ -74,6 +82,11 @@ export class TagDrawer {
     private dirty = true;
     private loading = false;
     private loadGeneration = 0;
+    private nextCursor?: string;
+    private facets?: WorkbenchTagPage['facets'];
+    private searchTimer?: ReturnType<typeof setTimeout>;
+    private partial = false;
+    private retryPage = false;
 
     constructor(private readonly options: TagDrawerOptions) {
         this.element.className = 'workbench-tags-drawer';
@@ -90,7 +103,11 @@ export class TagDrawer {
             className: 'workbench-project-scopes workbench-tags-drawer__kinds',
             itemClassName: 'workbench-project-scopes__tab',
             datasetKey: 'tagKind',
-            onChange: kind => { this.state.kind = kind; this.showAllRows = false; this.render(); },
+            onChange: kind => {
+                this.state.kind = kind;
+                if (kind !== 'all' && kind !== 'session') this.state.attentionOnly = 'all';
+                this.changeFilter();
+            },
         });
         this.userChipBar = new TagChipBar({
             label: t('workbench.tags.group.user'),
@@ -131,8 +148,13 @@ export class TagDrawer {
         if (this.isVisible()) void this.refresh();
     }
 
+    markStaleWhenHidden(): void {
+        if (!this.isVisible()) this.dirty = true;
+    }
+
     destroy(): void {
         this.abort.abort();
+        clearTimeout(this.searchTimer);
         this.unsubscribe();
         this.kindControl.destroy();
         this.userChipBar.destroy();
@@ -148,13 +170,13 @@ export class TagDrawer {
         const toolbar = document.createElement('div');
         toolbar.className = 'workbench-tags-drawer__toolbar';
         this.searchInput.type = 'search';
+        this.searchInput.maxLength = 512;
         this.searchInput.className = 'workbench-tags-drawer__search';
         this.searchInput.placeholder = t('workbench.tags.searchPlaceholder');
         this.searchInput.setAttribute('aria-label', t('workbench.tags.searchPlaceholder'));
         this.searchInput.addEventListener('input', () => {
             this.state.query = this.searchInput.value;
-            this.showAllRows = false;
-            this.render();
+            this.changeFilter(200);
         }, {signal: this.abort.signal});
         this.projectsToggle.type = 'button';
         this.projectsToggle.className = 'workbench-tags-drawer__toggle';
@@ -189,6 +211,7 @@ export class TagDrawer {
         this.buildAttentionStrip();
         this.buildBulkFooter();
         this.list.className = 'workbench-tags-drawer__list';
+        this.setupPagingControls();
         this.element.append(toolbar, this.kindControl.element, this.attentionStrip, this.userChipBar.element, this.projectChipBar.element, this.list, this.bulkFooter);
     }
 
@@ -311,18 +334,23 @@ export class TagDrawer {
 
     private toggleAttentionFilter(target: 'attention' | 'running'): void {
         this.state.attentionOnly = this.state.attentionOnly === target ? 'all' : target;
-        this.showAllRows = false;
-        this.render();
+        this.changeFilter();
     }
 
     private selectTag(id: string): void {
         this.state.selectedTagId = this.state.selectedTagId === id && id !== TAG_ID_ALL ? TAG_ID_ALL : id;
-        this.showAllRows = false;
-        this.render();
+        this.changeFilter();
     }
 
     private async refresh(force = false): Promise<void> {
         if (!force && this.loading) return;
+        if (this.options.readPage) {
+            clearTimeout(this.searchTimer);
+            this.dirty = false;
+            this.list.scrollTop = 0;
+            await this.loadPage();
+            return;
+        }
         const generation = ++this.loadGeneration;
         this.loading = true;
         this.dirty = false;
@@ -377,6 +405,7 @@ export class TagDrawer {
     }
 
     private render(): void {
+        if (this.options.readPage) {this.renderPaged(); return;}
         const hasTaggedFiles = this.entries.some(entry => entry.kind === 'file' || entry.kind === 'directory');
         this.kindControl.setItemHidden('file', !hasTaggedFiles);
         if (!hasTaggedFiles && this.state.kind === 'file') {
@@ -410,19 +439,144 @@ export class TagDrawer {
         this.runningButton.setAttribute('aria-pressed', String(this.state.attentionOnly === 'running'));
     }
 
+    private setupPagingControls(): void {
+        this.nextPageButton.type = 'button';
+        this.nextPageButton.className = 'workbench-tags-drawer__more-rows';
+        this.nextPageButton.onclick = () => this.requestNextPage();
+        this.pageStatus.className = 'workbench-tags-drawer__empty';
+        this.pageStatus.setAttribute('role', 'status');
+        if (!this.options.readPage) return;
+        this.list.addEventListener('scroll', () => {
+            if (!this.retryPage && this.list.scrollHeight - this.list.scrollTop - this.list.clientHeight < 100) this.requestNextPage();
+        }, {signal: this.abort.signal, passive: true});
+    }
+
+    private requestNextPage(): void {
+        if (this.isVisible() && this.nextCursor && !this.loading) void this.loadPage(this.nextCursor);
+    }
+
+    private changeFilter(delay = 0): void {
+        this.showAllRows = false;
+        if (!this.options.readPage) {this.render(); return;}
+        clearTimeout(this.searchTimer);
+        ++this.loadGeneration;
+        this.nextCursor = undefined;
+        this.partial = false;
+        this.retryPage = false;
+        this.entries = [];
+        this.selectedKeys.clear();
+        this.list.scrollTop = 0;
+        this.loading = true;
+        this.renderPaged();
+        if (delay) this.searchTimer = setTimeout(() => {void this.refresh(true);}, delay);
+        else void this.refresh(true);
+    }
+
+    private async loadPage(cursor?: string): Promise<void> {
+        const generation = ++this.loadGeneration, operationId = randomUUID(), started = performance.now();
+        this.loading = true;
+        this.refreshButton.disabled = true;
+        this.renderPageControls();
+        try {
+            const page = await this.options.readPage!({...this.state, cursor});
+            if (!this.acceptsPage(generation)) return;
+            this.applyPage(page, cursor);
+            log.debug('tags.drawer.page', {operationId, stage: cursor ? 'continuation' : 'initial',
+                result: page.failures.length ? 'partial' : 'success', code: page.failures[0]?.code,
+                count: page.rows.length, durationMs: Math.round(performance.now() - started)});
+        } catch (error) {
+            if (!this.acceptsPage(generation)) return;
+            this.retryPage = true;
+            this.options.report(error);
+            log.warn('tags.drawer.page', {operationId, stage: cursor ? 'continuation' : 'initial', result: 'failure',
+                code: (error as {code?: string})?.code ?? 'TAG_DRAWER_LOAD_FAILED', durationMs: Math.round(performance.now() - started)});
+        } finally {
+            if (this.acceptsPage(generation)) {
+                this.loading = false;
+                this.refreshButton.disabled = false;
+                if (!cursor) this.renderPaged();
+                else this.renderPageControls();
+            }
+        }
+    }
+
+    private acceptsPage(generation: number): boolean {
+        return generation === this.loadGeneration && !this.abort.signal.aborted;
+    }
+
+    private applyPage(page: WorkbenchTagPage, cursor?: string): void {
+        this.partial = (cursor !== undefined && this.partial) || page.failures.length > 0 || !!cursor && page.cursor === cursor;
+        this.retryPage = false;
+        if (page.facets) this.facets = page.facets;
+        this.nextCursor = page.cursor !== cursor ? page.cursor : undefined;
+        const previous = new Set(cursor ? this.entries.map(entry => entry.key) : []);
+        const rows = page.rows.filter(row => !previous.has(row.key)).map(row => this.pagedRow(row));
+        if (!cursor) {this.entries = rows; return;}
+        this.entries.push(...rows);
+        this.visibleEntries = this.entries;
+        this.nextPageButton.before(...rows.map(row => this.createRow(row)));
+    }
+
+    private pagedRow(row: WorkbenchTagRow): TaggedWorkbenchEntry {
+        const local = this.options.localStatus?.(row.path);
+        return {...row, userTags: row.tags, systemTagId: projectTagId(row.projectId), systemTagLabel: '#' + row.projectName,
+            attention: local?.attention ?? attentionFromPhase(row.phase),
+            statusText: local?.statusText ?? (row.phase && attentionFromPhase(row.phase) !== 'idle' ? monitorPhaseLabel(row.phase) : undefined)};
+    }
+
+    private renderPaged(): void {
+        const facets = this.facets;
+        this.kindControl.setItemHidden('file', !facets?.hasFiles && this.state.kind !== 'file');
+        this.renderPagedChips();
+        this.attentionStrip.hidden = this.state.kind !== 'all' && this.state.kind !== 'session';
+        for (const [kind, button] of [['attention', this.attentionButton], ['running', this.runningButton]] as const) {
+            const active = this.state.attentionOnly === kind;
+            button.textContent = t(`workbench.tags.${kind}`);
+            button.classList.toggle('is-active', active);
+            button.setAttribute('aria-pressed', String(active));
+        }
+        this.renderEntries(this.entries);
+        this.renderPageControls();
+    }
+
+    private renderPagedChips(): void {
+        const pinned = new Set(this.facets?.pinned.map(tag => tag.toLowerCase()));
+        const tags = [...(this.facets?.tags ?? [])];
+        tags.sort((a, b) => Number(pinned.has(b.toLowerCase())) - Number(pinned.has(a.toLowerCase())) || a.localeCompare(b));
+        const users = tags.map(tag => ({id: userTagId(tag), label: pinned.has(tag.toLowerCase()) ? '★ ' + tag : tag,
+            title: tag, pinned: pinned.has(tag.toLowerCase())}));
+        this.userChipBar.update([{id: TAG_ID_ALL, label: t('workbench.tags.all')}, ...users,
+            {id: TAG_ID_UNTAGGED, label: t('workbench.tags.untagged')}], [this.state.selectedTagId]);
+        const projects = this.facets?.projects.map(project => ({id: projectTagId(project.id), label: '#' + project.name, system: true})) ?? [];
+        this.projectChipBar.setVisible(this.showProjectTags && projects.length > 0);
+        this.projectChipBar.update(projects, [this.state.selectedTagId]);
+    }
+
+    private renderPageControls(): void {
+        if (this.partial || this.loading && this.entries.length === 0) {
+            this.pageStatus.textContent = t(this.loading ? 'workbench.tags.loading' : 'workbench.tags.partial');
+            this.list.prepend(this.pageStatus);
+        } else this.pageStatus.remove();
+        if (this.retryPage && !this.nextCursor) {this.renderRetry(); return;}
+        if (!this.nextCursor) {this.nextPageButton.remove(); return;}
+        this.nextPageButton.disabled = this.loading;
+        this.nextPageButton.textContent = t(this.loading ? 'workbench.tags.loading' : this.retryPage ? 'workbench.tags.retry' : 'workbench.tags.nextPage');
+        this.list.append(this.nextPageButton);
+    }
+
     private renderEntries(entries: readonly TaggedWorkbenchEntry[]): void {
         this.list.replaceChildren();
         const existingKeys = new Set(this.entries.map(item => item.key));
         for (const key of [...this.selectedKeys]) if (!existingKeys.has(key)) this.selectedKeys.delete(key);
         this.visibleEntries = [...entries];
         this.updateBulkFooter();
-        if (!entries.length) {
+        if (!entries.length && !this.loading && !this.partial) {
             this.renderMessage(t('workbench.tags.empty'));
             return;
         }
-        const visible = this.showAllRows ? entries : entries.slice(0, INITIAL_RENDER_LIMIT);
+        const visible = this.options.readPage || this.showAllRows ? entries : entries.slice(0, INITIAL_RENDER_LIMIT);
         for (const entry of visible) this.list.append(this.createRow(entry));
-        if (entries.length > INITIAL_RENDER_LIMIT) {
+        if (!this.options.readPage && entries.length > INITIAL_RENDER_LIMIT) {
             const toggle = document.createElement('button');
             toggle.type = 'button';
             toggle.className = 'workbench-tags-drawer__more-rows';

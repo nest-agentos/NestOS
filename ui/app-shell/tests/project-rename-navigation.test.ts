@@ -61,7 +61,9 @@ it('removes a deleted project directory from navigation and allows an explicit n
         await workbench.refresh(); await workbench.openResource(folderBrowserPath(replacement.path));
         expect(replacement.project.id).not.toBe(project.project.id);
         expect(await root.driver.exists(replacement.project.directory + '/.nestos/info.seq')).toBe(true);
-        await vi.waitFor(() => expect(sidebar.querySelector(`[data-item-id="${prefix}/@files"]`)).not.toBeNull());
-        expect(sidebar.querySelector(`[data-item-id="${prefix}/@files"]`)!.getAttribute('aria-disabled')).toBe('false');
+        await root.driver.createFile({parentPath: replacement.project.directory, name: 'ready.md', content: 'Ready'});
+        sidebar.querySelector<HTMLButtonElement>('[data-project-scope=files]')!.click();
+        await vi.waitFor(() => expect(sidebar.querySelector(`[data-item-id="${prefix}/@files/ready.md"]`)).not.toBeNull());
+        expect(sidebar.querySelector(`[data-item-id="${prefix}/@files"]`)).toBeNull();
     } finally { await workbench.destroy(); report.mockRestore(); sidebar.remove(); main.remove(); await mounts.dispose(); await files.dispose(); await manager.dispose(); }
 });

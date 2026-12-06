@@ -75,15 +75,15 @@ it('loads text and revision with one request and accepts a reload revision only 
     const write = vi.fn(async () => ({revision: 'saved'}));
     const {opened, factory} = resourceEditor({read, write});
     await opened;
-    expect(read).toHaveBeenCalledExactlyOnceWith(path, expect.any(AbortSignal));
+    expect(read).toHaveBeenCalledExactlyOnceWith(path, expect.any(AbortSignal), undefined);
     expect(factory.mock.calls[0][1]).toMatchObject({initialContent: 'initial', fileResource: {stat: expect.any(Function)}});
     const host = factory.mock.calls[0][1].hostContext!;
     await host.reloadContent!('/workspace/a.md', async text => {expect(text).toBe('server'); return false;});
     await host.saveContent!('/workspace/a.md', 'local');
-    expect(write).toHaveBeenLastCalledWith(path, 'local', 'v1', expect.any(String));
+    expect(write).toHaveBeenLastCalledWith(path, 'local', 'v1', expect.any(String), undefined);
     await host.reloadContent!('/workspace/a.md', async () => true);
     await host.saveContent!('/workspace/a.md', 'new edit');
-    expect(write).toHaveBeenLastCalledWith(path, 'new edit', 'v2', expect.any(String));
+    expect(write).toHaveBeenLastCalledWith(path, 'new edit', 'v2', expect.any(String), undefined);
 });
 
 it('recovers the original save receipt and validates the new path before saving after a rename', async () => {
@@ -97,8 +97,8 @@ it('recovers the original save receipt and validates the new path before saving 
     await expect(host.saveContent!('/workspace/a.md', 'first edit')).rejects.toMatchObject({outcome: 'unknown'});
     await host.saveContent!('/workspace/b.md', 'second edit');
     expect(write.mock.calls[1]).toEqual(write.mock.calls[0]);
-    expect(read).toHaveBeenLastCalledWith(target, expect.any(AbortSignal));
-    expect(write).toHaveBeenLastCalledWith(target, 'second edit', 'new-path', expect.any(String));
+    expect(read).toHaveBeenLastCalledWith(target, expect.any(AbortSignal), undefined);
+    expect(write).toHaveBeenLastCalledWith(target, 'second edit', 'new-path', expect.any(String), undefined);
 });
 
 it('keeps an exhausted AppBus read failure before mounting', async () => {

@@ -7,13 +7,13 @@ import { parseLoadedSkillIds } from '@nestos/kernel-adapters';
  *
  * 覆盖宿主装配与共享解析器；真实窗口/IPC 验收仍属 P0-04。
  */
-import { expect, it, vi } from 'vitest';
+import { expect, it, onTestFinished, vi } from 'vitest';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MemoryBackend } from '@nestos/vfs-core';
 import { openLocalFSBackend } from '@nestos/vfsdriver-local';
-import { FakeSidecarDb } from './fake-sidecar';
+import { NodeSqliteSidecarDb } from '@nestos/node-host/storage';
 import { createApplicationRuntime } from '@nestos/app-core';
 import { SessionCommand } from '@nestos/llm-session';
 import { createAgentSendIntent } from '@nestos/llm-flow/contracts';
@@ -96,10 +96,8 @@ it('restores the persisted Skill identity when a new host instance starts the ne
     // A real storage root is required: the point is that a *new* host instance recovers what
     // the previous one wrote, which an explicitly disposed in-memory backend cannot show.
     const root = await mkdtemp(join(tmpdir(), 'nestos-app-host-'));
-    // The sidecar is the durable index for the local files; one instance across both hosts
-    // stands in for the on-disk SQLite file a real host reopens.
-    const sidecar = new FakeSidecarDb();
-    const openBackend = () => openLocalFSBackend({ rootDir: join(root, 'data'), sidecarDir: join(root, 'db'), createDb: async () => sidecar });
+    onTestFinished(() => rm(root, { recursive: true, force: true }));
+    const openBackend = () => openLocalFSBackend({ rootDir: join(root, 'data'), sidecarDir: join(root, 'db'), createDb: NodeSqliteSidecarDb.open });
     let sessionId = '';
     const first = await createApplicationRuntime({ backend: await openBackend(), ownerKind: 'tauri', kernelPlatform: platform() });
     try {
@@ -152,7 +150,7 @@ it('restores the persisted Skill identity when a new host instance starts the ne
         expect(body).toContain('Check every changed interface.');
         expect(body).toContain('Preserve access checks.');
         expect(body).not.toContain('Background note.');
-    } finally { await second.dispose(); await rm(root, { recursive: true, force: true }); }
+    } finally { await second.dispose(); }
 }, 60_000);
 
 const MANUAL_SKILL = [

@@ -216,7 +216,7 @@ it('offers closing a Session while keeping its records', async () => {
     const defaults = [{ id: 'delete', label: '删除' }];
     const items = options.contextMenu!.items!({ id: '/s', metadata: {title: '', custom: {}} } as any, defaults);
     // The destructive defaults stay; closing is additive.
-    expect(items.slice(0, defaults.length)).toMatchObject(defaults);
+    expect(items).toContainEqual(expect.objectContaining(defaults[0]));
     expect(defaults).toEqual([{id: 'delete', label: '删除'}]);
     const close = items.find(item => (item as { id?: string }).id === 'close-session') as { label?: string; onClick: (item: any) => void };
     expect(close?.label).toBe(t('session.close.action'));

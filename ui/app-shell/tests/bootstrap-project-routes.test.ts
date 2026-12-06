@@ -86,7 +86,7 @@ describe('saved project routes at bootstrap', () => {
         let app;
         try {
             app = await f.start();
-            expect(document.querySelector('[role="alert"]')?.textContent).toContain('重叠');
+            expect(document.querySelector('[data-project-route-error]')?.textContent).toContain('重叠');
             expect(defaultEditorFactory).not.toHaveBeenCalled();
             expect((await f.projects.list()).filter(p => p.project.directory === '/home/admin/projects')).toHaveLength(0);
             expect(await f.root.driver.readContent('/home/admin/projects/' + documentName, { encoding: 'utf-8' })).toBe('original study notes');
@@ -170,14 +170,14 @@ describe('saved project routes at bootstrap', () => {
 
     it('returns to all projects when entering a cached workbench without an explicit resource', async () => {
         const f = await fixture(), project = (await f.projects.current())!;
-        history.replaceState(null, '', '#/chat/' + encodeURIComponent(folderBrowserPath(project.path)));
+        history.replaceState(null, '', '#/chat');
         const app = await f.start();
         try {
-            const selector = await vi.waitFor(() => {
-                const current = document.querySelector<HTMLSelectElement>('.mm-sidebar .vfs-scope-selector');
-                expect(current?.value).toBe(folderBrowserPath(project.path));
-                return current!;
-            });
+            const selector = document.querySelector<HTMLSelectElement>('.mm-sidebar .vfs-scope-selector')!;
+            const path = folderBrowserPath(project.path);
+            await vi.waitFor(() => expect([...selector.options].some(option => option.value === path)).toBe(true));
+            selector.value = path; selector.dispatchEvent(new Event('change', {bubbles: true}));
+            await vi.waitFor(() => expect(parseWorkspaceHash(location.hash, 'chat').resource).toBe(path));
             await app.navigate('chat'); expect(selector.value).toBe('/');
             expect(document.querySelector('.mm-sidebar .vfs-scope-selector')).toBe(selector);
             expect(parseWorkspaceHash(location.hash, 'chat').resource).toBe('/');

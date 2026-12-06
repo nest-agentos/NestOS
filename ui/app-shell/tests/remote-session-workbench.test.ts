@@ -260,9 +260,8 @@ it.each([
         const profilePath = remoteSessionPath(project.path,'codex'), morePath = profilePath + '/@page:older%2Fbefore%2B%3D';
         await workbench.openResource(profilePath, {preserveProject: true});
         expect(main.textContent).toContain('Native session');
-        const create = () => activePanel().querySelector<HTMLButtonElement>('[data-directory-action="enabled"]');
-        expect(create()?.title).toBe(t('project.createSession'));
-        expect(create()?.getAttribute('aria-label')).toBe(t('project.createSession'));
+        const create = () => activePanel().querySelector<HTMLButtonElement>('[data-action=create-session][data-directory-action=enabled]');
+        expect(create()?.textContent).toBe(t('workbench.action.newSession'));
         const openDraft = vi.spyOn(backend, 'openProjectDraft').mockRejectedValueOnce(new TypeError('Failed to fetch'));
         create()!.click();
         await vi.waitFor(() => expect(main.querySelector('[data-draft-connection-error]')?.textContent).toContain(t('project.draftLoading.connection')));

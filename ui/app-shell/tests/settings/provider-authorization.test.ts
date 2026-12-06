@@ -2,7 +2,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { ProviderAuthorizationPanel } from '@nestos/llm-ui-adapter/settings';
 import { ProviderSettingsEditor } from '@nestos/llm-ui-adapter/settings';
-import { t, type LocaleKey } from '@nestos/common';
+import { getLocale, t, type LocaleKey } from '@nestos/common';
 import * as ui from '@nestos/ui-common';
 import type { ProviderAuthorizationState } from '@nestos/kernel-adapters/contracts';
 
@@ -100,7 +100,7 @@ it('displays and copies the complete authorization URL locally without a new ser
         const link = root.querySelector('a')!;
         expect(link.textContent).toBe(t('provider.auth.open')); expect(link.getAttribute('href')).toBe(pending.url);
         expect(link.target).toBe('_blank'); expect(link.rel).toContain('noreferrer');
-        expect(root.textContent).toContain(t('provider.auth.expires', {time: new Date(pending.expiresAt).toLocaleString('zh-CN')}));
+        expect(root.textContent).toContain(t('provider.auth.expires', {time: ui.formatDateTime(new Date(pending.expiresAt), getLocale())}));
         button(root, 'provider.auth.copy').click();
         await vi.waitFor(() => expect(copy).toHaveBeenCalledWith(pending.url));
         expect(read).toHaveBeenCalledOnce(); expect(begin).not.toHaveBeenCalled();

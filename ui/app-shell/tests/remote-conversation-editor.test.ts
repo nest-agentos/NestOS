@@ -6,6 +6,7 @@ import type {EditorOptions} from '@nestos/ui-common-adapter';
 import { LLMPrintService } from '@nestos/mdx-adapter';
 import { t } from '@nestos/common';
 import { HistoryView } from '../../llm-ui-adapter/src/components/HistoryView';
+import { formatTime } from '../../llm-ui-adapter/src/utils/timeUtils';
 const state: ConversationSnapshot = {sessionId:'s',title:'remote',branchName:'main',messages:[{id:'1',role:'assistant',text:'<script>native</script>',turnId:'initial-turn'}],requests:[],canSend:true,canInterrupt:false,canRespond:false,pending:false,disconnected:false,gap:false};
 function branchState(): ConversationSnapshot {
     return {...state, canFork: true, forkSupport: 'latest', messages: [
@@ -266,7 +267,8 @@ it('shows and answers an interaction while the send response is still pending', 
     const sending = editor.commands.sendMessage({text: 'Please execute'});
     try {
         await vi.waitFor(() => expect(peer.send).toHaveBeenCalledOnce());
-        current = {...state, canSend: false, canRespond: true, pending: true, requests: [{id: 'early', kind: 'approval', detail: 'Early approval'}]}; changed();
+        current = {...state, canSend: false, canRespond: true, pending: true,
+            requests: [{id: 'early', kind: 'approval', detail: 'Early approval', decisions: ['accept', 'decline']}]}; changed();
         await vi.waitFor(() => expect(host.querySelector('.remote-conversation__interactions button')).not.toBeNull());
         const approve = host.querySelector<HTMLButtonElement>('.remote-conversation__interactions button')!;
         expect(approve.disabled).toBe(false); approve.click(); await sending;
@@ -433,12 +435,12 @@ it.each(['missing', 'throwing'])('submits native conversations when randomUUID i
     try {await editor.commands.sendMessage({text: 'HTTP compatible'}); expect(peer.send).toHaveBeenCalledWith('HTTP compatible');}
     finally {await editor.destroy();}
 });
-it.each([['codex', 'Codex', 'CX'], ['dsht', 'DSHT', 'DS'], ['claudecode', 'Claude Code', 'CC']])('shows only the %s mark beside the editable conversation name', async (kind, label, mark) => {
+it.each([['codex', 'Codex'], ['dsht', 'DSHT'], ['claudecode', 'Claude Code']])('shows only the %s mark beside the editable conversation name', async (kind, label) => {
     const {editor, host} = setup({conversationSource: {kind}}); await editor.init(host);
     try {
         const badge = host.querySelector<HTMLElement>(`[data-conversation-source="${kind}"]`)!;
         expect(badge.title).toBe(label); expect(badge.getAttribute('aria-label')).toBe(label);
-        expect(badge.querySelector('svg text')?.textContent).toBe(mark);
+        expect(badge.querySelector('svg path')).not.toBeNull();
         expect([...badge.childNodes].filter(node => node.nodeType === Node.TEXT_NODE)).toHaveLength(0);
         expect(host.querySelector<HTMLInputElement>('#llm-title-input')?.value).toBe('remote');
     } finally {await editor.destroy();}
@@ -646,7 +648,7 @@ it('accepts a committed turn even when a following metadata operation needs reco
     expect(peer.send).toHaveBeenCalledOnce(); await editor.destroy();
 });
 it('renders pending approvals but prevents responding without native control ownership', async () => {
-    const {editor,peer,host}=setup();vi.mocked(peer.read).mockResolvedValue({...state,requests:[{id:1,kind:'approval',detail:'command'}]});await editor.init(host);
+    const {editor,peer,host}=setup();vi.mocked(peer.read).mockResolvedValue({...state,requests:[{id:1,kind:'approval',detail:'command',decisions:['accept','decline']}]});await editor.init(host);
     const approve=[...host.querySelectorAll('button')].find(b=>b.textContent===t('harness.approve'))!;expect(approve.disabled).toBe(true);
     approve.click();expect(peer.respond).not.toHaveBeenCalled();await editor.destroy();
 });
@@ -1002,7 +1004,7 @@ it('shows all requests and responses in a turn, preserves repeated native reques
     for (const text of ['Answer one', 'Answer two', 'Answer three', 'apply_patch', 'src/main.ts']) expect(response).toContain(text);
     expect(response).not.toContain('private diff');
     expect(host.querySelector('.llm-branch-indicator-name')?.textContent).toBe('review');
-    expect(host.querySelector('.llm-ui-session')!.textContent).toContain(new Date(at).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'}));
+    expect(host.querySelector('.llm-ui-session')!.textContent).toContain(formatTime(at));
     await editor.destroy();
 });
 

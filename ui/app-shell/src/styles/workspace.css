@@ -1777,7 +1777,7 @@
 .workbench-project-scopes[hidden] { display: none; }
 .workbench-project-resource-actions { display: flex; gap: 6px; padding: 2px 0; }
 .workbench-project-resource-actions[hidden] { display: none; }
-.workbench-project-resource-actions > button, .workbench-favorites > button {
+.workbench-project-resource-actions > button, .workbench-favorites > button, .workbench-project-files-more {
     display: flex; align-items: center; justify-content: center; gap: 6px; min-height: 34px;
     padding: 5px 8px; border: 1px solid var(--border-color, #dbe2ea); border-radius: 7px;
     background: transparent; color: inherit; font: inherit; font-size: 13px; cursor: pointer;
@@ -1794,8 +1794,9 @@
 }
 .workbench-project-recent-btn:hover { background: var(--vfs-active-bg, #eef2ff); color: var(--primary-color, #4f46e5); }
 .workbench-project-recent-btn svg { width: 16px; height: 16px; }
-.workbench-project-resource-actions > button[hidden] { display: none; }
-.workbench-project-resource-actions > button:not(:disabled):hover, .workbench-favorites > button:hover { background: var(--vfs-active-bg, #eef2ff); }
+.workbench-project-resource-actions > button[hidden], .workbench-project-files-more[hidden] { display: none; }
+.workbench-project-resource-actions > button:not(:disabled):hover, .workbench-favorites > button:hover,
+.workbench-project-files-more:hover { background: var(--vfs-active-bg, #eef2ff); }
 .workbench-project-resource-actions > button:disabled { opacity: .5; cursor: default; }
 .workbench-project-resource-actions > .workbench-project-navigation__create {
     font-weight: 600;
@@ -1886,7 +1887,7 @@
 .workbench-project-switcher__footer > button:hover { background: var(--vfs-active-bg, #eef2ff); }
 @media (max-width: 768px) {
     .workbench-project-switcher__trigger, .workbench-project-scopes__tab { min-height: 40px; }
-    .workbench-project-resource-actions > button, .workbench-favorites > button { min-height: 44px; }
+    .workbench-project-resource-actions > button, .workbench-favorites > button, .workbench-project-files-more { min-height: 44px; }
     .workbench-project-resource-actions > .workbench-project-navigation__up { flex-basis: 44px; }
     .workbench-project-recent-btn { width: 44px; height: 44px; }
     .workbench-project-switcher__search { font-size: 16px; }

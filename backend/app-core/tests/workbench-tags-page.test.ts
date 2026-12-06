@@ -1,0 +1,74 @@
+import {afterEach, expect, it, vi} from 'vitest';
+import {folderBrowserPath, projectConversationsPath} from '@nestos/app-contracts';
+import type {WorkbenchTagQuery} from '@nestos/app-contracts/services';
+import {MemoryBackend} from '@nestos/vfs-core';
+import {createApplicationRuntime, type ApplicationRuntime} from '../src/runtime/create-application-runtime';
+import {bindLocalApplicationServices} from '../src/host/application-services';
+import {readWorkbenchTags} from '../src/host/workbench-tags';
+import {createSessionBrowser} from '../src/session/session-browser';
+import {SeqProjectTagStore} from '../src/projects/tags/store';
+
+let app: ApplicationRuntime | undefined;
+afterEach(async () => {await app?.dispose(); app = undefined;});
+const filters: WorkbenchTagQuery = {query: '', kind: 'session', attentionOnly: 'all', selectedTagId: '@all'};
+
+it('filters older sessions in each project, merges bounded pages and excludes accepted deletions', async () => {
+    app = await createApplicationRuntime({backend: new MemoryBackend(), ownerKind: 'cli', digitalTwinAutoStart: false});
+    const appRef = app;
+    const [alpha, beta] = await Promise.all([app.projects.create('Alpha'), app.projects.create('Beta')]);
+    const nested = await app.sessionRepository.createFolder(alpha.path + '/Investigations');
+    const [alphaFolder, betaFolder] = await Promise.all([app.projects.sessionFolder(alpha), app.projects.sessionFolder(beta)]);
+    const ids = [];
+    for (let index = 0; index < 136; index++) {
+        const folder = index > 100 ? nested.path : index % 2 ? alphaFolder : betaFolder;
+        const title = index < 18 || index > 69 ? `数字分身 ${index}` : `Other ${index}`;
+        const id = await app.sessionRepository.createSession(title, folder);
+        ids.push(id);
+        await app.sessionRepository.updateManifest(id, {updatedAt: 1000 + Math.floor(index / 2)});
+    }
+    await app.sessionRepository.requestSessionDeletion(ids[10]!, 'delete-fixture');
+    const tags = new SeqProjectTagStore(await app.vfs.openFileSystem('/'));
+    await tags.mutate({projectId: beta.project.id, op: 'set', entry: {key: 'session:' + ids[0], kind: 'session',
+        path: folderBrowserPath(betaFolder) + '/' + ids[0], title: '数字分身 0', tags: ['Archive review']}});
+    const read = (query: WorkbenchTagQuery) => readWorkbenchTags(bindLocalApplicationServices(appRef), appRef.sessionRepository, query, async () => []);
+    const summaryPage = vi.spyOn(app.sessionRepository, 'listSummaryPage');
+    const unfiltered = await read(filters);
+    expect(unfiltered.rows).toHaveLength(50);
+    expect(unfiltered.cursor).toEqual(expect.any(String));
+    expect(unfiltered.facets?.tags).toContain('Archive review');
+
+    const query = {...filters, query: '数字分身'};
+    const first = await read(query);
+    const later = await app.projects.create('Added between pages');
+    const newerId = await app.sessionRepository.createSession('数字分身 after page one', await app.projects.sessionFolder(later));
+    const second = await read({...query, cursor: first.cursor});
+    expect(first.rows).toHaveLength(50);
+    expect(second.rows).toHaveLength(33);
+    expect(second.cursor).toBeUndefined();
+    expect(first.failures.concat(second.failures)).toEqual([]);
+    const rows = [...first.rows, ...second.rows];
+    expect(new Set(rows.map(row => row.key)).size).toBe(83);
+    expect(rows).toEqual([...rows].sort((a, b) => b.activityAt - a.activityAt || (a.path < b.path ? -1 : 1)));
+    expect(rows.some(row => row.key === 'session:' + ids[10])).toBe(false);
+    expect(rows.some(row => row.key === 'session:' + newerId)).toBe(false);
+    expect(rows.some(row => row.key === 'session:' + ids[0])).toBe(true);
+    expect(summaryPage.mock.calls.every(([, options]) => options.limit === 50 && options.includeParentTitles === false)).toBe(true);
+    expect(await read({...query, selectedTagId: 'tag:archive review'})).toMatchObject({rows: [{key: 'session:' + ids[0]}]});
+    await expect(read({...query, query: 'changed', cursor: first.cursor})).rejects.toMatchObject({code: 'EINVAL'});
+    const docPath = folderBrowserPath(alpha.path) + '/@files/report.md';
+    await tags.mutate({projectId: alpha.project.id, op: 'set', entry: {key: 'file:report', kind: 'file', path: docPath,
+        title: 'Report', tags: ['Archive review']}});
+    const files = await read({...filters, kind: 'file', query: 'review report'});
+    expect(files.rows).toMatchObject([{kind: 'file', path: docPath, tags: ['Archive review']}]);
+    expect(files.cursor).toBeUndefined();
+
+    const browser = await createSessionBrowser({repository: app.sessionRepository, projects: app.projects, files: app.sessionFiles, kernel: app.kernel.kernel});
+    try {
+        const root = projectConversationsPath(alpha.path), projectPage = await browser.fs.driver.getChildren(root);
+        expect(projectPage.some(node => String(node.metadata.navigationTarget).includes('/folder:Investigations/'))).toBe(true);
+        const next = projectPage.find(node => node.metadata.conversationMore);
+        expect(next).toBeDefined();
+        const tail = await browser.fs.driver.getChildren(String(next!.metadata.navigationTarget));
+        expect(tail.some(node => node.metadata.conversationMore)).toBe(false);
+    } finally {await browser.dispose();}
+}, 20000);

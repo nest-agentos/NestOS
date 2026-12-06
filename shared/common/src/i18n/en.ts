@@ -4239,6 +4239,8 @@ export const en: LocaleStrings = {
     'workbench.tags.rename': 'Rename tag',
     'workbench.tags.delete': 'Delete tag (unbind only)',
     'workbench.tags.showAll': 'Show all ({count})',
+    'workbench.tags.nextPage': 'Load more',
+    'workbench.tags.partial': 'Some sources are unavailable. Refresh to retry.',
     'workbench.tags.collapse': 'Show fewer',
     'workbench.tags.refresh': 'Refresh tags view',
     'workbench.tags.newSessionInTag': 'New session with this tag',

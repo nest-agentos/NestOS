@@ -190,8 +190,10 @@ export class ResourceTagStore {
                 },
             });
             this.applyProjectSnapshot(snapshot);
+            const hadLegacyTags = Object.hasOwn(this.doc.items, key);
             delete this.doc.items[key];
-            this.notify();
+            if (hadLegacyTags) await this.persistDoc('tags.set', {tagCount: next.length});
+            else this.notify();
             return;
         }
         if (next.length) this.doc.items[key] = next;

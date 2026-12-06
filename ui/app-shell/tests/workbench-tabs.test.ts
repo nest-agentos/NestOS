@@ -490,7 +490,8 @@ it('switches edited files through the real connector without recreating their ed
         mount.textContent = options.initialContent; const events = new Map<string, () => void>(); changes.set(options.target.path, events);
         return { on: (name: string, callback: () => void) => { events.set(name, callback); return () => {}; }, flushPendingSave: vi.fn(), destroy: vi.fn() };
     });
-    const lifecycle = connectEditorLifecycle(ui as never, { driver: { readContent: async (id: string) => id } } as never, container, factory as never);
+    const driver = {readContent: async (id: string) => new TextEncoder().encode(id).buffer};
+    const lifecycle = connectEditorLifecycle(ui as never, {driver} as never, container, factory as never);
     const select = (id: string) => listeners.get('sessionSelected')!({ item: { id, type: 'file', metadata: { title: id, custom: { _extension: '.md' } } } });
     select('/a'); await vi.waitFor(() => expect(changes.has('/a')).toBe(true)); changes.get('/a')!.get('interactiveChange')!();
     select('/b'); await vi.waitFor(() => expect(changes.has('/b')).toBe(true));

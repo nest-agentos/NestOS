@@ -3,6 +3,8 @@ import { MemoryBackend } from '@nestos/vfs-core';
 import { conversationResourcePath, folderBrowserPath, projectConversationsPath, resolveBrowserTarget } from '@nestos/app-contracts';
 import { createApplicationRuntime, type ApplicationRuntime } from '../src/runtime/create-application-runtime';
 import { createSessionBrowser } from '../src/session/session-browser';
+import {bindLocalApplicationServices} from '../src/host/application-services';
+import {readWorkbenchTags} from '../src/host/workbench-tags';
 import {t} from '@nestos/common';
 
 let app: ApplicationRuntime | undefined, browser: Awaited<ReturnType<typeof createSessionBrowser>> | undefined;
@@ -44,6 +46,23 @@ it('keeps a remote session favorite distinct from offline project files', async 
     const rows = await fs.driver.getChildren(`${folderBrowserPath(project.path)}/@favorites`);
     expect(rows.find(row => row.metadata.title === 'Session')?.metadata).toMatchObject({_disabled: false, navigationDescription: t('harness.remoteSessions')});
     expect(rows.find(row => row.metadata.title === 'File')?.metadata._disabled).toBe(true);
+});
+
+it('continues the Tags search across remote provider pages and retains distinct profiles', async () => {
+    const {project, peer} = await setup();
+    const query = {query: 'codex', kind: 'session', attentionOnly: 'all', selectedTagId: '@project:' + project.project.id} as const;
+    const services = bindLocalApplicationServices(app!);
+    const result = await readWorkbenchTags(services, app!.sessionRepository, query, async () => []);
+    expect(result.failures).toEqual([]);
+    expect(result.rows).toHaveLength(40);
+    expect(result.rows.at(-1)?.title).toBe('codex 39');
+    expect(result.cursor).toBeUndefined();
+    const mixed = await readWorkbenchTags(services, app!.sessionRepository, {...query, query: ''}, async () => []);
+    const next = await readWorkbenchTags(services, app!.sessionRepository, {...query, query: '', cursor: mixed.cursor}, async () => []);
+    expect(mixed.rows.concat(next.rows)).toHaveLength(100);
+    expect(new Set(mixed.rows.concat(next.rows).map(row => row.key)).size).toBe(100);
+    expect(peer.inspect).not.toHaveBeenCalled();
+    expect(peer.close).toHaveBeenCalledTimes(3);
 });
 
 it('projects ten mixed recent sessions and pages the complete collection through a contained VFS', async () => {

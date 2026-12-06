@@ -225,7 +225,7 @@ it('opens project files before blocked navigation and discards stale navigation 
     }
 });
 
-it('shows session cleanup only while a deletion is pending, including its rendered visibility', async () => {
+it('hides an accepted deletion from navigation and shows retry only after cleanup fails', async () => {
     const { manager } = await createVFS({ rootBackend: new MemoryBackend() });
     const root = await manager.openFileSystem('/');
     const repository = new SessionRepository(root); await repository.init();
@@ -233,18 +233,28 @@ it('shows session cleanup only while a deletion is pending, including its render
     style.textContent = readFileSync('src/styles/workspace.css', 'utf8'); document.head.append(style);
     const { projects, mounts, files } = await projectServices(root, repository);
     const navigation = new ProjectNavigation(projects, () => undefined, actions());
-    document.body.append(navigation.header);
+    document.body.append(navigation.header, navigation.context);
     try {
         await navigation.sync('/');
-        const cleanup = [...navigation.header.querySelectorAll('button')].find(button => button.textContent?.startsWith('会话清理'))!;
+        const cleanup = navigation.overflow.content.querySelector<HTMLButtonElement>('[data-project-action=retry-deletion]')!;
+        const status = navigation.context.querySelector<HTMLElement>('[role=status]')!;
         expect(cleanup.hidden).toBe(true); expect(getComputedStyle(cleanup).display).toBe('none');
-        const session = await repository.createSession('Pending'); await repository.prepareSessionDeletion(session);
+        expect(status.hidden).toBe(true);
+        const session = await repository.createSession('Pending');
+        const operation = await repository.requestSessionDeletion(session, 'navigation-cleanup-test');
         await navigation.refresh();
-        expect(cleanup.textContent).toBe('会话清理（1）'); expect(cleanup.hidden).toBe(false);
+        expect((await repository.listSummaries()).some(item => item.id === session)).toBe(false);
+        expect(cleanup.hidden).toBe(true);
+        expect(status.hidden).toBe(true);
+        await repository.recordSessionDeletionFailure(session, operation, 'EIO');
+        await navigation.refresh();
+        expect(cleanup.textContent).toBe(t('project.retryDeletion', {count: 1})); expect(cleanup.hidden).toBe(false);
         expect(getComputedStyle(cleanup).display).not.toBe('none');
+        expect(status.textContent).toBe(t('project.deletionFailed', {count: 1})); expect(status.hidden).toBe(false);
         await repository.deleteSession(session); await navigation.refresh();
         expect(cleanup.hidden).toBe(true); expect(getComputedStyle(cleanup).display).toBe('none');
-    } finally { navigation.destroy(); navigation.header.remove(); style.remove(); await mounts.dispose(); await files.dispose(); await repository.dispose(); await manager.dispose(); }
+        expect(status.hidden).toBe(true);
+    } finally { navigation.destroy(); navigation.header.remove(); navigation.context.remove(); style.remove(); await mounts.dispose(); await files.dispose(); await repository.dispose(); await manager.dispose(); }
 });
 
 it('renders directory entries before blocked sidebar navigation and ignores its late result after another route opens', async () => {

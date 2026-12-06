@@ -116,15 +116,17 @@ it('opens a redeployed Session with the current Agent version and preserves the 
 });
 
 it('refreshes an unconfirmed target when its catalog changes after opening, keeping input and operation identity intact', async () => {
-    const f = await fixture(), execute = f.services.commandBus.execute.bind(f.services.commandBus);
-    const catalog = await execute<RootTargetCatalog>(SessionCommand.ListTargets);
+    const f = await fixture();
     const select = f.root.querySelector<HTMLSelectElement>('[data-call-target]')!, selected = JSON.parse(select.value);
-    const next = {...catalog, entries: catalog.entries.map(entry => entry.target.kind === selected[0] && entry.target.id === selected[1]
-        ? {...entry, target: {...entry.target, version: 'after-refresh', digest: 'after-refresh'}} : entry)};
-    const calls = vi.spyOn(f.services.commandBus, 'execute').mockImplementation(async (name, args) => name === SessionCommand.ListTargets ? next : execute(name, args));
+    expect(selected[0]).toBe('agent');
+    const agent = f.runtime.agentService.findAgent(selected[1])!;
+    const calls = vi.spyOn(f.services.commandBus, 'execute');
     f.editor.setText('New unsent text'); f.input.focus();
-    f.root.querySelector<HTMLButtonElement>('[data-chat-action=refresh]')!.click();
-    await vi.waitFor(() => expect(JSON.parse(select.value)[2]).toBe('after-refresh'));
+    await f.runtime.agentService.saveAgent({...agent, description: 'Updated while composing'});
+    const catalog = await f.services.commandBus.execute<RootTargetCatalog>(SessionCommand.ListTargets);
+    const next = catalog.entries.find(entry => entry.target.kind === 'agent' && entry.target.id === agent.id)!.target;
+    expect(next.digest).not.toBe(selected[3]);
+    await vi.waitFor(() => expect(JSON.parse(select.value)).toEqual([next.kind, next.id, next.version, next.digest]));
     expect(f.root.querySelector('.llm-chat__input')).toBe(f.input); expect(f.input.value).toBe('New unsent text'); expect(document.activeElement).toBe(f.input);
     expect(f.root.querySelector('.llm-chat__validation')!.textContent).toBe('');
     expect(calls.mock.calls.some(([name]) => name === SessionCommand.Submit || name === SessionCommand.Send)).toBe(false);

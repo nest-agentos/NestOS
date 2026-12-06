@@ -1,30 +1,26 @@
 // @vitest-environment jsdom
 import {afterEach, expect, it, vi} from 'vitest';
 import {createVFS, MemoryBackend} from '@nestos/vfs-core';
-import {bindApplicationBackend, restrictApplicationFiles} from '@nestos/app-core/host';
+import {createApplicationRuntime} from '@nestos/app-core';
+import {bindApplicationBackend, openApplicationView, restrictApplicationFiles} from '@nestos/app-core/host';
 import type {LocalApplicationServices} from '@nestos/app-contracts/services';
-import {RpcPeer} from '@nestos/app-transport/rpc';
-import {CAPABILITIES} from '@nestos/app-transport/application';
+import {appBusMailClient} from '@nestos/app-transport/http';
 import {ContentReader} from '@nestos/mdxeditor';
 import {createMailModule} from '../src/mail';
 import type {MailClient, MailThread} from '@nestos/mail/contracts';
+import {startTestAppBus} from './helpers/http-appbus';
 const cleanup: Array<() => Promise<unknown>> = [];
 afterEach(async () => {for (const close of cleanup.splice(0).reverse()) await close(); document.body.replaceChildren(); vi.restoreAllMocks();});
-it('exposes a scoped mail client through real RPC and keeps list responses free of bodies', async () => {
-    const {manager} = await createVFS({rootBackend: new MemoryBackend()}); cleanup.push(() => manager.dispose());
-    const files = await manager.openFileSystem('/home/admin/emails');
+it('serves mail through AppBus and keeps list responses free of bodies', async () => {
+    const runtime = await createApplicationRuntime({backend: new MemoryBackend(), ownerKind: 'cli'});
+    cleanup.push(() => runtime.dispose());
+    const files = await runtime.vfs.openFileSystem('/home/admin/emails');
     await files.driver.createFile({parentPath: '/', name: 'test.email', content: 'Subject: RPC mail\nFrom: sender@example.test\n\nprivate-body'});
-    const backend = bindApplicationBackend({vfs: manager} as unknown as LocalApplicationServices);
-    const local = await backend.mailView(); cleanup.push(() => local.dispose());
-    let server!: RpcPeer; const errors = vi.fn(), calls: string[] = [];
-    const client = new RpcPeer('client', call => {calls.push(server.query(call) ? 'query' : 'command'); return server.handle(call);}, errors, undefined, undefined, CAPABILITIES);
-    server = new RpcPeer('server', call => client.handle(call), errors, undefined, undefined, CAPABILITIES);
-    cleanup.push(async () => {await client.close(); await server.close();});
-    const initial = await server.bootstrap(local); client.applyUpdates(initial.updates);
-    const remote = client.decode(initial.value!) as typeof local;
+    const appBus = await startTestAppBus(runtime); cleanup.push(() => appBus.close());
+    const remote = appBusMailClient(appBus.client);
     const page = await remote.queryMail(); expect(page.total).toBe(1); expect(JSON.stringify(page)).not.toContain('private-body');
     const thread = await remote.readThread({id: page.threads[0].id}); expect(thread.messages[0].body).toBe('private-body');
-    await remote.refreshMail(); expect(calls.slice(0, 3)).toEqual(['query', 'query', 'query']); expect(errors).not.toHaveBeenCalled();
+    await remote.refreshMail(); expect(appBus.requests.map(request => request.method)).toEqual(['GET', 'GET', 'POST']);
     const sidebar = document.createElement('aside'), editor = document.createElement('main'); document.body.append(sidebar, editor);
     const module = createMailModule({client: remote, sidebar, editor, selected: () => {}, scanners: async () => {}}); cleanup.push(() => module.dispose());
     const reader = vi.spyOn(ContentReader.prototype, 'setText');
@@ -45,9 +41,9 @@ it('shares an index across view leases and keeps other leases usable after one c
 });
 
 it('rejects the mail capability when the application view excludes its workspace', async () => {
-    const {manager} = await createVFS({rootBackend: new MemoryBackend()}); cleanup.push(() => manager.dispose());
-    const backend = bindApplicationBackend({vfs: manager} as unknown as LocalApplicationServices);
-    const application = {services: {vfs: manager}, backend} as unknown as import('@nestos/app-contracts/services').ApplicationClient;
+    const runtime = await createApplicationRuntime({backend: new MemoryBackend(), ownerKind: 'cli'});
+    cleanup.push(() => runtime.dispose());
+    const application = await openApplicationView(runtime); cleanup.push(() => application.close());
     const restricted = restrictApplicationFiles(application, ['/home/admin/notes']);
     await expect(restricted.backend.mailView()).rejects.toMatchObject({code: 'EACCES'});
 });

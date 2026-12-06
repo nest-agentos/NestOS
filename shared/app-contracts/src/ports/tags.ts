@@ -1,4 +1,42 @@
+import type {SessionMonitorPhase} from '../session/monitor';
+
+export const WORKBENCH_TAG_PAGE_SIZE = 50;
+export const RESOURCE_TAGS_DOCUMENT = 'nestos_resource_tags_v1';
+
 export type ProjectTaggedResourceKind = 'session' | 'swarm' | 'dream' | 'file' | 'directory';
+
+export interface WorkbenchTagQuery {
+    query: string;
+    kind: 'all' | 'session' | 'swarm' | 'dream' | 'file';
+    attentionOnly: 'all' | 'attention' | 'running';
+    selectedTagId: string;
+    cursor?: string;
+}
+
+export interface WorkbenchTagRow {
+    key: string;
+    path: string;
+    kind: ProjectTaggedResourceKind;
+    title: string;
+    relativePath?: string;
+    projectId: string;
+    projectName: string;
+    tags: string[];
+    phase?: SessionMonitorPhase;
+    activityAt: number;
+}
+
+export interface WorkbenchTagPage {
+    rows: WorkbenchTagRow[];
+    cursor?: string;
+    facets?: {projects: Array<{id: string; name: string}>; tags: string[]; pinned: string[]; hasFiles: boolean};
+    failures: Array<{projectId: string; code: string}>;
+}
+
+export function tagAttention(phase?: SessionMonitorPhase): 'attention' | 'failed' | 'running' | 'idle' {
+    if (phase === 'waiting-approval' || phase === 'waiting-input' || phase === 'blocked' || phase === 'waiting') return 'attention';
+    return phase === 'failed' || phase === 'running' ? phase : 'idle';
+}
 
 export interface ProjectTaggedEntry {
     key: string;

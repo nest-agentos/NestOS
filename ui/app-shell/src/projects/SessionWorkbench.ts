@@ -454,6 +454,7 @@ export class SessionWorkbench implements WorkspaceController {
                     const cached = this.projectNavigation?.registeredProjects();
                     return cached?.length ? cached : await this.projects!.list();
                 },
+                readPage: this.backend.readWorkbenchTags ? query => this.backend.readWorkbenchTags!(query) : undefined,
                 recentSessions: this.backend.readRecentProjectSessions
                     ? async ids => (await this.backend.readRecentProjectSessions!(ids)).sessions : undefined,
                 listRooms: this.backend.listRooms
@@ -572,7 +573,9 @@ export class SessionWorkbench implements WorkspaceController {
         this.sidebarUI = createVFSUI({ sessionListContainer: tree, title: this.projects ? t('project.workspace') : '会话', scopeId: SESSION_BROWSER_SCOPE,
             directoryPreview: node => projectNavigationPreview(node, path => this.openResource(path, {directory: true, fromSidebar: true}),
                 async (path, limit) => (await this.browser!.readFileDirectory(path, {limit})).nodes),
-            navigationChildren: node => (node.children ?? []).filter(child => child.metadata.custom.navigationTransparent === true).map(child => child.id),
+            navigationChildren: node => (node.children ?? [])
+                .filter(child => child.metadata.custom.navigationTransparent === true || this.projectNavigation?.showsFilesRoot(child.id))
+                .map(child => child.id),
             persistence: presentationPersistence(this.uiPersistence), onError: error => this.report(error),
             listItems: items => {
                 this.remoteStatus.project(this.projectNavigation?.currentProject()?.project.id);
@@ -721,6 +724,7 @@ export class SessionWorkbench implements WorkspaceController {
         }), this.sidebarUI.on('sidebarStateChanged', ({ isCollapsed }) => this.sidebar.classList.toggle('is-collapsed', isCollapsed)),
         this.repository.subscribe(change => {
             if (change?.kind === 'ui-state') return;
+            this.tagDrawer?.markStaleWhenHidden();
             const activeId = workbenchSessionId(this.active);
             const activeRunning = !!activeId && this.localActivity.isRunning(activeId);
             this.scheduleRefresh('repository', true, activeRunning ? 1000 : undefined);
@@ -758,6 +762,7 @@ export class SessionWorkbench implements WorkspaceController {
                     this.projectNavigation?.refreshAvailability();
                     return;
                 }
+                this.tagDrawer?.markStaleWhenHidden();
                 this.scheduleRefresh('remote-configuration');
             }));
         if (!this.active) {
@@ -2139,7 +2144,8 @@ export class SessionWorkbench implements WorkspaceController {
     }
     private directoryEntry(node: FSNode): DirectoryEntry {
         const target = resolveBrowserTarget(node.path), remote = target.kind === 'remote';
-        return {id: node.path, name: directoryEntryName(node), type: target.kind === 'session' || remote && target.nativeSessionId ? 'session' : node.type,
+        const id = node.metadata.conversationMore === true && typeof node.metadata.navigationTarget === 'string' ? node.metadata.navigationTarget : node.path;
+        return {id, name: directoryEntryName(node), type: target.kind === 'session' || remote && target.nativeSessionId ? 'session' : node.type,
             typeLabel: node.metadata.sessionFolder === true ? t('project.sessionFolder') : undefined,
             icon: this.sidebarUI!.getResourceIcon(node), created: node.createdAt > 0 ? node.createdAt : undefined,
             modified: node.modifiedAt > 0 ? node.modifiedAt : undefined, size: !remote && node.type === 'file' ? node.size : undefined,

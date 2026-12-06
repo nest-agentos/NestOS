@@ -32,8 +32,8 @@ beforeEach(async () => {
     HTMLDialogElement.prototype.showModal = function () { this.open = true; };
     HTMLDialogElement.prototype.close = function () { this.open = false; this.dispatchEvent(new Event('close')); };
     ({ manager } = await createVFS({ rootBackend: new MemoryBackend() }));
-    const fs = await manager.openFileSystem('/test');
-    kernel = new Kernel({ catalog: { fs }, pollMs: 5 });
+    const fs = await manager.openFileSystem('/session-data');
+    kernel = new Kernel({ catalog: { fs, rootPath: '/catalog' }, pollMs: 5 });
     kernel.registerStorageResolver({ kind: 'test', async resolve() { return { fs, rootPath: '/s' }; } });
     registerDurablePrograms(kernel); await kernel.initialize();
     await kernel.createSession({ id: 's', storage: { kind: 'test', locator: null } });
@@ -46,19 +46,19 @@ beforeEach(async () => {
     commands = new CommandBus();
     commands.register(SessionCommand.GetConnections, async () => ({ connections: [] }));
     commands.register(SessionCommand.CheckFlowConnections, async () => ({valid: true}));
-    new DagCommandService({ kernel, plugins, flowStore: store }).register(commands);
+    const runs = new DagCommandService({ kernel, plugins, flowStore: store });
+    runs.register(commands);
     const latest = await store.loadDraft('review');
     const {revision} = await commands.execute<any>(FlowCommand.RevisionCreate, {draftId: 'review', expectedDraftVersion: latest!.draftVersion});
     commands.register(SessionCommand.ListTargets, async () => ({entries: [{name: 'Review', target: {kind: 'flow', id: revision.id, version: String(revision.revision), digest: revision.digest}}], issues: []}));
-    const sessionFiles = await manager.openFileSystem('/session-data');
-    repository = new SessionRepository(sessionFiles); await repository.init(); await repository.ensureSession('s', 'Parent');
-    kernel.registerStorageResolver(new SessionDirectoryStorageResolver(sessionFiles));
+    repository = new SessionRepository(fs); await repository.init(); await repository.ensureSession('s', 'Parent');
+    kernel.registerStorageResolver(new SessionDirectoryStorageResolver(fs));
     commands.register(SessionCommand.FlowBranchExecutions, async args => {
         const manifest = await repository.getManifest((args as {sessionId: string}).sessionId);
         return {currentBranch: manifest.currentBranch, branches: Object.keys(manifest.branches).map(name => ({name, taskIds: []}))};
     });
     const transfers = new ContentTransferService({kernel, repository, commands});
-    new FlowInvocationService(kernel, store, commands, undefined, undefined, undefined, undefined, undefined, transfers).register();
+    new FlowInvocationService(kernel, store, commands, undefined, undefined, undefined, runs, transfers).register();
 });
 afterEach(async () => {
     panel?.destroy(); await kernel.closeSession('s', true); kernel.dispose(); await kernel.waitIdle();

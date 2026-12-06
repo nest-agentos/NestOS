@@ -262,36 +262,30 @@ it('adopts a draft accepted by another view without submitting it again or repla
 
 it('shows the first user bubble and later assistant events in the attached history after controller handoff', async () => {
     const f = await setup(), shell = f.workbench as any, editor = shell.editor;
-    const mount = shell.tabs.current.panel.querySelector('.session-editor-mount'), history = mount.querySelector('.llm-chat__history');
-    const subscribe = f.runtime.sessionManager.onEvent.bind(f.runtime.sessionManager);
-    let deliver!: Parameters<typeof subscribe>[0];
-    const projected = f.runtime.sessionManager.getSessions();
-    vi.spyOn(f.runtime.sessionManager, 'getSessions').mockImplementation(() => projected);
-    vi.spyOn(f.runtime.sessionManager, 'onEvent').mockImplementation(listener => {deliver = listener; return subscribe(listener);});
-    let finish!: () => void;
-    acceptSubmission(f, new Promise<void>(resolve => {finish = resolve;}));
-    editor.setText('Visible first prompt');
-    const sending = editor.commands.sendMessage({text: 'Visible first prompt', files: [], agentId: 'default'});
+    await configureModel(f.runtime);
+    const mount = shell.tabs.current.panel.querySelector('.session-editor-mount');
+    const history = mount.querySelector('.llm-chat__history');
+    let stream!: ReadableStreamDefaultController<Uint8Array>;
+    const response = new ReadableStream<Uint8Array>({start(controller) {stream = controller;}});
+    const fetcher = vi.fn(async () => new Response(response, {headers: {'content-type': 'text/event-stream'}}));
+    vi.stubGlobal('fetch', fetcher);
+    const text = 'Visible first prompt';
+    editor.setText(text);
+    const send = editor.commands.sendMessage({text, files: [], agentId: 'default',
+        overrides: {executionMode: 'chat', streamMode: true, webSearchEnabled: false}});
     try {
-        await vi.waitFor(() => expect(f.runtime.commandBus.execute).toHaveBeenCalledWith(SessionCommand.Submit, expect.anything()));
-        expect(history.textContent).toContain('Visible first prompt');
-    } finally {finish(); await sending;}
-    const submission = vi.mocked(f.runtime.commandBus.execute).mock.calls.find(([command]) => command === SessionCommand.Submit)![1] as any;
-    const roundId = submission.submission.id;
-    projected.push({id: `round-${roundId}-user`, role: 'user', content: 'Visible first prompt', timestamp: Date.now()} as never);
-    deliver({type: 'message:appended', payload: {sessionGroup: {id: `round-${roundId}-user`, role: 'user',
-        content: 'Visible first prompt', timestamp: Date.now()}}} as never);
-    const responseId = `round-${roundId}-output`;
-    deliver({type: 'message:appended', payload: {isExecutionRoot: true, sessionGroup: {id: `round-${roundId}-assistant`,
-        role: 'assistant', timestamp: Date.now(), executionRoot: {id: responseId, executorId: 'default', executorType: 'agent',
-            name: 'Assistant', status: 'running', startTime: Date.now(), data: {output: ''}}}}} as never);
-    projected.push({id: `round-${roundId}-assistant`, role: 'assistant', timestamp: Date.now(), executionRoot: {id: responseId, executorId: 'default', executorType: 'agent', name: 'Assistant', status: 'running', data: {output: 'Visible streamed reply'}}} as never);
-    deliver({type: 'message:updated', payload: {messageId: responseId, content: 'Visible streamed reply', field: 'output'}} as never);
-    await vi.waitFor(() => {
-        expect(history.textContent).toContain('Visible first prompt');
-        expect(history.textContent).toContain('Visible streamed reply');
-    });
-    expect(mount.querySelector('.llm-chat__history')).toBe(history);
+        await send;
+        await vi.waitFor(() => expect(editor.delegate).toBeDefined());
+        await vi.waitFor(() => expect(fetcher).toHaveBeenCalledOnce());
+        expect(history.textContent).toContain(text);
+        const event = {id: 'reply', model: 'test-model', choices: [{index: 0,
+            delta: {role: 'assistant', content: 'Visible streamed reply'}, finish_reason: 'stop'}]};
+        stream.enqueue(new TextEncoder().encode('data: ' + JSON.stringify(event) + '\n\n'));
+        await vi.waitFor(() => expect(history.textContent).toContain('Visible streamed reply'));
+        expect(mount.querySelector('.llm-chat__history')).toBe(history);
+    } finally {
+        stream.enqueue(new TextEncoder().encode('data: [DONE]\n\n')); stream.close();
+    }
 });
 
 it('keeps project drafts scoped without a composer project picker and preserves text and attachments', async () => {

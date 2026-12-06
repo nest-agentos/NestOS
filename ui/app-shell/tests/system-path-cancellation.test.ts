@@ -9,7 +9,7 @@ it('releases an interrupted prepared workspace and removes it from the pending r
     const opening = {value:{project:{path:'/fixture',project:{id:'fixture'}},path:'file.rs',workspace},claimed:false};
     const options = {systemPathOpening:opening}; let cleanup: Promise<void> | undefined;
     const workbench = Object.assign(Object.create(SessionWorkbench.prototype), {
-        projects:{},pendingTarget:{options},tabs:{},hostContext:undefined,
+        projects:{},backend:{},pendingTarget:{options},tabs:{},hostContext:undefined,
         projectForOpen:async () => opening.value.project,
         editorMount:async () => {controller.abort(); return document.createElement('div');},
         finishReads:(value:Promise<void>) => {cleanup=value;},

@@ -188,7 +188,7 @@ sidecar_begin(IPC) → sidecar_select(journal intent, IPC) → 业务 SQL(IPC) �
 | `https://github.com/nest-agentos/vfsdriver-local/blob/main/src/db/sidecar-interface.ts` | 新增 `SidecarProbe`、`transactionWithProbe?`；`getRecordField` 探测型调用保持不变 |
 | `https://github.com/nest-agentos/vfsdriver-local/blob/main/src/localfs-backend.ts:78/307/661` | `beforeTransaction` 增加 `probeRows` 形参；`runInTransaction` 优先 `transactionWithProbe`；`recoverRename` 接受探测结果 |
 | `https://github.com/nest-agentos/vfsdriver-local/blob/main/src/db/sidecar.ts`、`apps/node-host/src/storage/sqlite-sidecar.ts` | `transactionWithProbe` 实现（本地调用，收益为少一次 JS 调用，SQL 不变） |
-| `ui/app-shell/tests/fake-sidecar.ts`、`https://github.com/nest-agentos/vfsdriver-local/blob/main/tests/{18,24,25}-*.test.ts` | fake/计数实现补齐新端口；`25-journal-probe.test.ts` 的 `journalProbes` 断言改为「begin 携带探测」计数 |
+| `ui/app-shell/tests/helpers-localfs.ts`、`https://github.com/nest-agentos/vfsdriver-local/blob/main/tests/{18,24,25}-*.test.ts` | LocalFS 集成测试复用真实 Node SQLite 适配器；`25-journal-probe.test.ts` 的 `journalProbes` 断言按「begin 携带探测」计数 |
 | `libraries/durable-kernel/tests/ipc.test.ts` | 两进程 SIGKILL 场景保持在改后路径下通过（探测仍每事务执行） |
 
 **收益**：桌面每事务少 1 次 IPC；启动 175 次、每次 poll 19 次探测不再各自成为一次往返（-21.5% / -22% IPC）。**SQL 与事务数不变**，`sidecarStats` 逻辑调用数只有在实现成「探测在 begin 内执行」时才下降——这一点必须写清楚，否则指标会被误读为「优化掉了检查」。

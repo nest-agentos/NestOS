@@ -20,11 +20,12 @@ it('labels fixed entries with localized names and icons while preserving routes 
     const literal = item(files.id + '/@favorites'); literal.metadata.title = '@favorites';
     files.children = [literal]; files.presentation = { fileDetails: true };
     const rows = projectItems([favorites, files]);
-    expect(rows.map(row => row.id)).toEqual([favorites.id, files.id]);
-    expect(rows.map(row => row.metadata.title)).toEqual([t('project.favorites'), t('project.files')]);
-    expect(rows.map(row => row.icon)).toEqual([ACTION_ICONS.favorite, FILE_ICONS.folder]);
+    expect(rows.map(row => row.id)).toEqual([files.id]);
+    expect(rows.map(row => row.metadata.title)).toEqual([t('project.files')]);
+    expect(rows.map(row => row.icon)).toEqual([FILE_ICONS.folder]);
     expect(rows.every(row => row.presentation?.fileDetails === false)).toBe(true);
-    expect(rows[1].children![0].metadata.title).toBe('@favorites');
+    expect(rows[0].children![0].metadata.title).toBe('@favorites');
+    expect(resolveBrowserTarget(favorites.id)).toMatchObject({kind: 'favorites', folder: '/Project'});
     expect(files.metadata.title).toBe(files.id);
 });
 
@@ -39,7 +40,7 @@ it('removes the transparent remote container but keeps executor groups and unava
 it('keeps the local draft route while presenting creation outside the sidebar list', () => {
     const root = '/folder:Project', ids = [root + '/session', root + '/@new', root + '/@files', root + '/@favorites'];
     expect(projectItems(ids.map(item)).sort((a, b) => fileFirst(a, b) ?? 0).map(node => node.id))
-        .toEqual([root + '/@favorites', root + '/@files', root + '/session']);
+        .toEqual([root + '/@files', root + '/session']);
     expect(resolveBrowserTarget(root + '/@new')).toEqual({kind: 'project-draft', folder: '/Project'});
     expect(() => resolveBrowserTarget('/@new')).toThrow();
     expect(() => resolveBrowserTarget(root + '/@new/child')).toThrow();

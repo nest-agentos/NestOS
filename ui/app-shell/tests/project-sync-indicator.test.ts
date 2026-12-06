@@ -56,7 +56,7 @@ it('decorates only project icons and immediately updates project selector labels
     expect(navigation.navigationItems([projectNode, rootNode])[1].icon).toBe('folder');
     privateView.project = project;
     value = projectSyncIndicator(initialState(), {connection: {reason: 'cells-not-found'}}); navigation.refreshSyncIndicators();
-    expect(navigation.header.querySelector('select')?.textContent).toContain('Notes ' + FEEDBACK_ICONS.warning);
+    expect(navigation.context.querySelector('select')?.textContent).toContain('Notes ' + FEEDBACK_ICONS.warning);
     expect(navigation.header.querySelector('[role="tooltip"]')?.textContent).toContain(t('project.sync.issue.connectionMissing'));
     navigation.header.querySelector<HTMLButtonElement>('.project-sync-status__button')!.click();
     expect(selectStatus).toHaveBeenCalledWith('local'); expect(refreshList).toHaveBeenCalled(); navigation.destroy();

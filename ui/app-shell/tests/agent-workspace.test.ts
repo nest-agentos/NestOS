@@ -148,13 +148,15 @@ it('returns to the retained configuration and shows an editor opening error with
     const f = await setup(), agent = (await f.runtime.agentService.getAgents())[0], route = '@agent/' + encodeURIComponent(agent.id);
     await f.workbench.openResource(route);
     const configuration = f.main.querySelector<HTMLElement>('.agent-config-editor')!, scope = f.workbench.getNavigationScope();
+    const tabIds = () => [...f.main.querySelectorAll<HTMLElement>('[data-tab-id]')].map(tab => tab.dataset.tabId);
+    const originalTabs = tabIds();
     const start = configuration.querySelector<HTMLButtonElement>('[data-agent-start-chat]')!;
     f.factory.mockRejectedValueOnce(new Error('Draft editor is unavailable'));
     start.click();
     await vi.waitFor(() => expect(configuration.querySelector('[data-agent-chat-status]')!.textContent).toContain('Draft editor is unavailable'));
     expect(f.workbench.getActiveResourceId()).toBe(route); expect(f.workbench.getNavigationScope()).toBe(scope);
     expect(configuration.closest<HTMLElement>('.workbench-tabs__panel')!.hidden).toBe(false);
-    expect(f.main.querySelector('[data-tab-id^="draft:"]')).toBeNull(); expect(f.main.querySelectorAll('[data-tab-id]')).toHaveLength(1);
+    expect(f.main.querySelector('[data-tab-id^="draft:"]')).toBeNull(); expect(tabIds()).toEqual(originalTabs);
     expect(start.disabled).toBe(false); start.click();
     await vi.waitFor(() => expect(f.workbench.getActiveResourceId()).toMatch(/^draft:/));
     expect(f.factory).toHaveBeenCalledTimes(2);

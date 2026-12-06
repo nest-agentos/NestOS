@@ -37,22 +37,28 @@ async function submit(root: HTMLElement, kind: string) {
     if(kind==='board')input(root,'id','test-board');
     form.querySelector<HTMLButtonElement>('button[type=submit], button:not([type])')!.click(); await idle(document.querySelector('main')! as HTMLElement);
 }
+async function seedCoordination(f: Awaited<ReturnType<typeof fixture>>, title: string) {
+    const [board] = await f.service.list();
+    const item = {id: 'parent', taskType: 'coordination' as const, title, responsibility: 'Coordinate work', acceptance: 'Verified'};
+    await f.service.execute(board.id, {operationId: 'seed-coordination', expectedRevision: board.revision, command: {type: 'create-item', item}});
+    await f.workbench.openResource(`/board/${board.id}/${item.id}`);
+    return {boardId: board.id, id: item.id};
+}
 it('creates durable boards and cards, claims, completes, archives and restores using the visible controls', async () => {
     const f = await fixture(); expect(f.editor.textContent).toContain(t('kanban.emptyBoards'));
     await click(f.editor, '[data-action=new-board]'); input(f.editor, 'title', '<Board>'); await submit(f.editor, 'board');
     expect(f.editor.querySelector('h2')?.textContent).toBe('<Board>'); expect(f.editor.querySelector('board')).toBeNull();
-    await click(f.editor, '[data-action=new-item]'); input(f.editor, 'title', 'First card'); input(f.editor, 'responsibility', 'Do the work'); input(f.editor, 'acceptance', 'Result verified');
-    await submit(f.editor, 'item'); expect(f.editor.querySelector('[data-form=item]')).toBeNull();
-    const board = (await f.service.list())[0], id = board.items[0].id;
-    expect(board.items[0].status).toBe('backlog');
+    const {boardId, id} = await seedCoordination(f, 'First card');
+    expect((await f.service.item(boardId, id)).item.status).toBe('backlog');
     await click(f.editor,'[data-action=new-child]');input(f.editor,'title','Execute');input(f.editor,'responsibility','Work');input(f.editor,'acceptance','Verify');await submit(f.editor,'item');
-    const child=(await f.service.read(board.id)).items.find(item=>item.title==='Execute')!;
+    expect(f.editor.querySelector('[data-form=item]')).toBeNull();
+    const child=(await f.service.read(boardId)).items.find(item=>item.title==='Execute')!;
     await click(f.editor, '[data-action=ready]'); await submit(f.editor, 'claim');
     input(f.editor, 'resultRef', 'record://verified'); await submit(f.editor, 'submit');
-    expect((await f.service.item(board.id, child.id)).item.status).toBe('completed');
+    expect((await f.service.item(boardId, child.id)).item.status).toBe('completed');
     await click(f.editor,`[data-panel] [data-item="${id}"]`);
-    f.editor.querySelector<HTMLButtonElement>('[data-action=archive]')!.click();await vi.waitFor(()=>expect(document.querySelector('.settings-modal-confirm')).not.toBeNull());document.querySelector<HTMLButtonElement>('.settings-modal-confirm')!.click();await idle(f.editor); expect((await f.service.item(board.id, id)).archive).toBeDefined();
-    await click(f.editor, '[data-action=restore]'); expect((await f.service.item(board.id, id)).archive).toBeUndefined();
+    f.editor.querySelector<HTMLButtonElement>('[data-action=archive]')!.click();await vi.waitFor(()=>expect(document.querySelector('.settings-modal-confirm')).not.toBeNull());document.querySelector<HTMLButtonElement>('.settings-modal-confirm')!.click();await idle(f.editor); expect((await f.service.item(boardId, id)).archive).toBeDefined();
+    await click(f.editor, '[data-action=restore]'); expect((await f.service.item(boardId, id)).archive).toBeUndefined();
 });
 it('preserves unsaved input on notifications, failed writes and rejected navigation', async () => {
     const f = await fixture(); await click(f.editor, '[data-action=new-board]'); input(f.editor, 'title', 'Pending form');
@@ -86,7 +92,7 @@ it('shows backend execution Sessions without a manual binding flow and filters t
     const createdAt=Date.now()-3600000,lastActivityAt=Date.now()-120000;
     const inspect=vi.fn(async(_board:unknown,id:string)=>({sessionId:id,title:'Execution conversation',state,createdAt,lastActivityAt,observedAt:Date.now(),stale:false}));
     const f=await fixture({inspect});await click(f.editor,'[data-action=new-board]');input(f.editor,'title','Sessions');await submit(f.editor,'board');
-    await click(f.editor,'[data-action=new-item]');input(f.editor,'title','Work');input(f.editor,'responsibility','Build');input(f.editor,'acceptance','Reviewed');await submit(f.editor,'item');
+    await seedCoordination(f, 'Work');
     await click(f.editor,'[data-action=new-child]');input(f.editor,'title','Execute');input(f.editor,'responsibility','Build');input(f.editor,'acceptance','Reviewed');await submit(f.editor,'item');
     expect(f.editor.querySelector('[data-form=execution-session]')).toBeNull();
     expect(f.editor.textContent).not.toContain(t('kanban.noExecutionSession'));
@@ -109,19 +115,21 @@ it('shows backend execution Sessions without a manual binding flow and filters t
 it('retries a card write with the same operation and item identities after a lost response', async () => {
     const f = await fixture();
     await click(f.editor, '[data-action=new-board]'); input(f.editor, 'title', 'Board'); await submit(f.editor, 'board');
-    await click(f.editor, '[data-action=new-item]'); input(f.editor, 'title', 'Once'); input(f.editor, 'responsibility', 'Work'); input(f.editor, 'acceptance', 'Verified');
+    const {boardId, id} = await seedCoordination(f, 'Parent');
+    await click(f.editor, '[data-action=new-child]'); input(f.editor, 'title', 'Once'); input(f.editor, 'responsibility', 'Work'); input(f.editor, 'acceptance', 'Verified');
     const execute = f.service.execute.bind(f.service);
     const spy = vi.spyOn(f.service, 'execute').mockImplementationOnce(async (...args) => {
         await execute(...args); throw Object.assign(new Error('Lost response'), {outcome: 'unknown'});
     }).mockImplementation(execute);
     await submit(f.editor, 'item'); expect(f.editor.querySelector('[data-form=item]')).not.toBeNull();
-    await submit(f.editor, 'item'); expect((await f.service.list())[0].items).toHaveLength(1);
+    await submit(f.editor, 'item');
+    expect((await f.service.read(boardId)).items.filter(item => item.planning.parentId === id)).toHaveLength(1);
     expect(spy.mock.calls[0][1]).toEqual(spy.mock.calls[1][1]);
 });
 it('opens decision discussion before displaying a session-created decision and keeps linked logs', async () => {
     const f = await fixture(); await click(f.editor, '[data-action=new-board]'); input(f.editor, 'title', 'Context board'); await submit(f.editor, 'board');
-    await click(f.editor, '[data-action=new-item]'); input(f.editor, 'title', 'Work'); input(f.editor, 'responsibility', 'Scope'); input(f.editor, 'acceptance', 'Evidence'); await submit(f.editor, 'item');
-    const board = (await f.service.list())[0], id = board.items[0].id;
+    const {boardId, id} = await seedCoordination(f, 'Work');
+    const board = await f.service.read(boardId);
     await click(f.editor, '[data-action=new-log]'); input(f.editor, 'title', 'Investigation'); input(f.editor, 'content', 'Checked the current implementation.'); await submit(f.editor, 'record');
     let records = await f.service.records(board.id, {itemId: id}); expect(records.items).toHaveLength(1); expect(records.items[0].status).toBe('confirmed');
     const start=vi.fn(async()=>({id:'discussion',boardId:board.id,state:'clarifying',resourceId:'/native/decision',createdAt:1}));
@@ -131,7 +139,8 @@ it('opens decision discussion before displaying a session-created decision and k
     await vi.waitFor(() => expect(f.editor.querySelector('[name=primaryResource]')).not.toBeNull());
     expect(start).not.toHaveBeenCalled(); expect(f.openSession).not.toHaveBeenCalled();
     await submit(f.editor, 'decision-conversation');
-    expect(start).toHaveBeenCalledWith(board.id,{operationId:expect.any(String), resources: [reference], primaryResource: reference});expect(f.openSession).toHaveBeenCalledWith('/native/decision');
+    expect(start).toHaveBeenCalledWith(board.id,{operationId:expect.any(String), resources: [reference], primaryResource: reference, recurrence: null});
+    expect(f.openSession).toHaveBeenCalledWith('/native/decision');
     expect((await f.service.records(board.id,{kind:'decision'})).total).toBe(0);
     const latest=await f.service.read(board.id);
     await f.service.execute(board.id,{operationId:'session-proposal',expectedRevision:latest.revision,command:{type:'append-record',record:{id:'session-decision',kind:'decision',title:'Choose a bounded scope',content:'Ship the smallest verified change.',rationale:'Reduce uncertainty.',itemIds:[id],sources:[],externalRefs:[]}}});
@@ -147,7 +156,7 @@ it('opens decision discussion before displaying a session-created decision and k
 });
 it('uses a modal inspector, preserves column scroll and prevents Escape from discarding a draft', async () => {
     const f = await fixture(); await click(f.editor, '[data-action=new-board]'); input(f.editor, 'title', 'Board'); await submit(f.editor, 'board');
-    await click(f.editor, '[data-action=new-item]'); input(f.editor, 'title', 'Card'); input(f.editor, 'responsibility', 'Long context'); input(f.editor, 'acceptance', 'Verified'); await submit(f.editor, 'item');
+    await seedCoordination(f, 'Card');
     const panel = f.editor.querySelector<HTMLElement>('[data-panel]')!;
     expect(panel.getAttribute('role')).toBe('dialog'); expect(panel.hidden).toBe(false); expect(f.sidebar.inert).toBe(true);
     expect(f.editor.querySelector<HTMLElement>('[data-content]')!.inert).toBe(true);

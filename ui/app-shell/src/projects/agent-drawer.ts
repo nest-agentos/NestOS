@@ -99,7 +99,7 @@ export class AgentDrawer {
             searchPlaceholder: t('workbench.findAgents'),
             navigationHeader: {layout: 'inline', searchLeading: this.manageButton()},
             appearance: {showTitle: false, showTimestamp: false, menuVisibility: 'always'},
-            sort: {by: 'lastModified', direction: 'desc'}, selection: false,
+            sort: {by: 'lastModified', direction: 'desc'},
             actions: this.actions(), onError: error => this.report(error),
             onActivate: node => {const agent = this.entries.find(entry => entry.id === node.id);
                 if (agent) void this.activate(agent);},

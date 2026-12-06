@@ -125,7 +125,7 @@ export interface ISessionRepository extends SessionDeletionStore {
     /** Read only the direct Session rows of a navigation directory. */
     listSummariesInFolder?(folder: string | null): Promise<SessionSummary[]>;
     /** Read an ordered metadata page without scanning other Session summaries. */
-    listSummaryPage(folder: string | null, options: {cursor?: string; limit: number; agentId?: string}): Promise<{items: SessionSummary[]; nextCursor?: string}>;
+    listSummaryPage(folder: string | null, options: {cursor?: string; limit: number; agentId?: string; includeParentTitles?: boolean}): Promise<{items: SessionSummary[]; nextCursor?: string}>;
     /** Delete a Session and its owned storage. */
     deleteSession(sessionId: string): Promise<void>;
     listFolders(): Promise<SessionFolder[]>;

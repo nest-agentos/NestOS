@@ -1,5 +1,5 @@
 import { CHAT_ICONS, harnessPresentation, t } from '@nestos/common';
-import { PROJECT_SIDEBAR_PREVIEW_LIMIT, projectConversationsPath, projectConversationEntryPath, remoteSessionPath, resolveBrowserTarget, type BrowserTarget } from '@nestos/app-contracts';
+import { PROJECT_CONVERSATION_PAGE_SIZE, PROJECT_SIDEBAR_PREVIEW_LIMIT, projectConversationsPath, projectConversationEntryPath, remoteSessionPath, resolveBrowserTarget, type BrowserTarget } from '@nestos/app-contracts';
 import type { FSNode } from '@nestos/vfs-core';
 import type { RemoteSessionProjection } from '../session/remote-session-projection';
 import { readConversationPage, type ConversationSource } from './conversation-page';
@@ -19,7 +19,7 @@ function continuationNode(directory: string, target: Extract<BrowserTarget, {kin
     if (target.recent) return aliasNode(directory, {...node, metadata: {...node.metadata, title: t('project.moreConversations'), conversationMore: true}});
     const path = directory + '/@page:' + encodeURIComponent(cursor);
     return {...node, path, name: path.slice(path.lastIndexOf('/') + 1), parentPath: directory,
-        metadata: {...node.metadata, title: t('harness.more'), conversationMore: true, navigationTarget: path}};
+        metadata: {...node.metadata, title: t('harness.more'), conversationMore: true, navigationTarget: projectConversationsPath(target.folder, {cursor})}};
 }
 
 export function conversationDirectoryNode(folder: string, recent = false, cursor?: string): FSNode {
@@ -55,7 +55,7 @@ export async function conversationDirectory(directory: string, target: Extract<B
     local: ConversationSource[], remote: () => ReturnType<RemoteSessionProjection['timeline']>, agentId?: string, folders: FSNode[] = []): Promise<FSNode[]> {
     const timeline = await remote();
     try {
-        const page = await readConversationPage([...local, ...timeline.sources], filteredCursor(target.cursor, agentId), target.recent ? PROJECT_SIDEBAR_PREVIEW_LIMIT : 50);
+        const page = await readConversationPage([...local, ...timeline.sources], filteredCursor(target.cursor, agentId), target.recent ? PROJECT_SIDEBAR_PREVIEW_LIMIT : PROJECT_CONVERSATION_PAGE_SIZE);
         const errors = page.errors.map(({source}) => unavailableNode(target.folder, source));
         const actions = target.recent ? [] : timeline.actions.filter(action => !action.path.endsWith('/@new'));
         const nodes = [...folders, ...actions, ...page.nodes, ...errors].map(node => aliasNode(directory, node));

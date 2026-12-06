@@ -6,7 +6,6 @@ import { createVFS, MemoryBackend } from '@nestos/vfs-core';
 import { SessionRepository } from '@nestos/llm-session';
 import { DirectoryMountService, SessionFilesService, ProjectService, folderBrowserPath } from '@nestos/app-core';
 import { projectConversationEntryPath, projectConversationsPath } from '@nestos/app-contracts';
-import type { VFSUIShell } from '@nestos/vfs-ui';
 
 it('creates project Sessions from the selected project and edits its files in the same tree', async () => {
     const storage = new Map<string, string>();
@@ -70,14 +69,13 @@ it('creates project Sessions from the selected project and edits its files in th
         expect(navigation.querySelector('[data-favorites-toggle]')).not.toBeNull();
         navigation.querySelector<HTMLButtonElement>('[data-project-scope="files"]')!.click();
         await vi.waitFor(() => {
-            const row = navigation.querySelector(`[data-item-id="${projectPath}/@files"]`);
-            expect(row?.querySelector('.vfs-directory-item__title')?.textContent).toBe(t('project.files'));
-            expect(row?.querySelector('.vfs-directory-item__icon')?.innerHTML).toBeTruthy();
+            expect(navigation.querySelector(`[data-item-id="${projectPath}/@files/notes.md"]`)).not.toBeNull();
+            expect(navigation.querySelector(`[data-item-id="${projectPath}/@files"]`)).toBeNull();
         });
         const header = navigation.querySelector('.workbench-project-navigation')!;
         await vi.waitFor(() => {
             expect(selector.value).toBe(projectPath);
-            expect(header.querySelector<HTMLButtonElement>('[data-action=project-up]')?.hidden).toBe(false);
+            expect(navigation.querySelector<HTMLButtonElement>('[data-action=project-up]')?.hidden).toBe(false);
             expect(navigation.querySelector<HTMLButtonElement>('.workbench-project-resource-actions .workbench-project-navigation__create')?.hidden).toBe(false);
             expect(header.querySelector(':scope > [data-project-action=settings]')).toBeNull();
             expect(header.querySelector('details [data-project-action=settings]')).not.toBeNull();
@@ -99,10 +97,6 @@ it('creates project Sessions from the selected project and edits its files in th
         imported.mockRestore(); exported.mockRestore();
 
         expect(sidebar.querySelector('.vfs-columns')).toBeNull();
-        // File children load only after their directory is explicitly expanded.
-        const ui = (workbench as unknown as { sidebarUI: VFSUIShell }).sidebarUI;
-        await ui.expandPath(projectPath + '/@files');
-        expect(navigation.textContent).toContain('notes.md');
         const beforeDraft = (await repository.listSummaries()).length;
         await workbench.startSessionDraft(projectPath);
         expect((await repository.listSummaries()).length).toBe(beforeDraft);
@@ -188,7 +182,7 @@ it('creates project Sessions from the selected project and edits its files in th
         const retry = () => sidebar.querySelector<HTMLButtonElement>('[data-section="favorites"] .workbench-favorites button');
         await vi.waitFor(() => expect(retry()?.textContent).toBe(t('workbench.favorites.retry', {project: 'Research'})));
         retry()!.click();
-        const shortcut = () => sidebar.querySelector<HTMLButtonElement>('[data-section="favorites"] .workbench-favorites button[aria-label="renamed.txt · Research"]');
+        const shortcut = () => sidebar.querySelector<HTMLButtonElement>('[data-section="favorites"] .workbench-favorites button[aria-label="Research · /renamed.txt"]');
         await vi.waitFor(() => expect(shortcut()?.textContent).toContain('Research'));
         await workbench.openResource('/');
         shortcut()!.click();

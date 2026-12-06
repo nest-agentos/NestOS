@@ -1,0 +1,308 @@
+import {folderBrowserPath, RESOURCE_TAGS_DOCUMENT, resolveBrowserTarget, roomPath, tagAttention, WORKBENCH_TAG_PAGE_SIZE, WORKSPACE_PATH} from '@nestos/app-contracts';
+import type {LocalApplicationServices, ProjectFolder, ProjectTaggedEntry, RoomSummary, SessionMonitorPhase, WorkbenchTagPage, WorkbenchTagQuery, WorkbenchTagRow} from '@nestos/app-contracts/services';
+import {createModuleLogger, randomUUID, t} from '@nestos/common';
+import type {ISessionRepository, SessionSummary} from '@nestos/llm-session/contracts';
+import {FSError, type FSNode} from '@nestos/vfs-core';
+import {readOrderedPage, type OrderedSource} from '../projects/conversation-page';
+import {projectSessionGroups} from '../projects/project-session-groups';
+import {SeqProjectTagStore, taggedFileOrderKey} from '../projects/tags/store';
+import {RemoteSessionProjection} from '../session/remote-session-projection';
+import {mapConcurrent} from '../utils/map-concurrent';
+import {phaseFromLocalActivity, phaseFromNativeSession} from './session-monitor';
+import {readUiDocuments} from './ui-documents';
+
+const log = createModuleLogger('workbench-tags');
+const batchSize = WORKBENCH_TAG_PAGE_SIZE;
+
+type Candidate = WorkbenchTagRow & {orderKey: string; sessionId?: string; after?: string};
+type Failure = WorkbenchTagPage['failures'][number];
+type ReadRooms = (project: ProjectFolder) => Promise<RoomSummary[]>;
+type LegacyTags = {items: Record<string, string[]>; pinned: string[]};
+type Page = Awaited<ReturnType<OrderedSource<Candidate>['read']>>;
+type TagReader = Awaited<ReturnType<SeqProjectTagStore['reader']>>;
+type Source = OrderedSource<Candidate>;
+type ProjectSources = {project: ProjectFolder; sources: Source[]; failures: Failure[];
+    catalog?: Awaited<ReturnType<TagReader['catalog']>>; close?(): Promise<void>};
+
+const projectName = (project: ProjectFolder) => project.displayName ?? project.name;
+type OrderKey = Pick<Candidate, 'activityAt' | 'orderKey'>;
+const compare = (a: OrderKey, b: OrderKey) => b.activityAt - a.activityAt || (a.orderKey < b.orderKey ? -1 : a.orderKey > b.orderKey ? 1 : 0);
+const sourceId = (project: ProjectFolder, source: string) => JSON.stringify([project.project.id, source]);
+const phaseLabels = ['waiting-approval', 'waiting-input', 'blocked', 'waiting', 'failed', 'running'] as const;
+
+export async function readWorkbenchTags(services: LocalApplicationServices, repository: ISessionRepository, query: WorkbenchTagQuery,
+    readRooms: ReadRooms): Promise<WorkbenchTagPage> {
+    const started = performance.now(), operationId = randomUUID();
+    const projects: ProjectSources[] = [];
+    try {
+        const {signature, cursor, tokens, boundary} = parseQuery(query);
+        const {allowed, legacy, projectCount} = await prepareSources({services, repository, query, tokens, boundary, readRooms}, projects);
+        const page = await readOrderedPage(projects.flatMap(item => item.sources), cursor, batchSize, compare);
+        const failures = [...projects.flatMap(project => project.failures), ...page.errors.map(({source, error}) => failure(JSON.parse(source)[0], error))];
+        const rows = await presentRows(page.nodes, services, failures);
+        log.debug('workbench.tags.page', {operationId, stage: 'merge', result: failures.length ? 'partial' : 'success',
+            code: failures[0]?.code, projectCount, count: page.nodes.length, durationMs: Math.round(performance.now() - started)});
+        const last = page.nodes.at(-1);
+        return {rows, failures,
+            ...(page.cursor && last && {cursor: JSON.stringify([signature, page.cursor, last.activityAt, last.orderKey])}),
+            ...(!query.cursor && {facets: facets(allowed, projects, legacy)})};
+    } catch (error) {
+        log.warn('workbench.tags.page', {operationId, stage: 'read', result: 'failure',
+            code: failure('', error).code, durationMs: Math.round(performance.now() - started)});
+        throw error;
+    } finally {await Promise.allSettled(projects.map(item => item.close?.()));}
+}
+
+async function prepareSources(input: Omit<Context, 'legacy'>, projects: ProjectSources[]) {
+    const {services, repository, query} = input;
+    const [folders, fs, documents] = await Promise.all([repository.listFolders(), services.vfs.openFileSystem('/'),
+        readUiDocuments(services.vfs, [RESOURCE_TAGS_DOCUMENT])]);
+    const allowed = await services.projects.list(folders);
+    const scoped = allowed.filter(project => !query.selectedTagId.startsWith('@project:') || query.selectedTagId === '@project:' + project.project.id);
+    const groups = projectSessionGroups(folders, allowed.map(project => project.path));
+    const store = new SeqProjectTagStore(fs), legacy = readLegacy(documents[RESOURCE_TAGS_DOCUMENT]);
+    const selected = new Set(scoped.map(project => project.project.id));
+    await mapConcurrent(query.cursor ? scoped : allowed, 4, async project => {
+        projects.push(await loadProject(project, groups.get(project.path) ?? [], store, {...input, legacy}, selected.has(project.project.id)));
+    });
+    return {allowed, legacy, projectCount: scoped.length};
+}
+
+function presentRows(nodes: Candidate[], services: LocalApplicationServices, failures: Failure[]): Promise<WorkbenchTagRow[]> {
+    return mapConcurrent(nodes, 8, async ({orderKey, sessionId, after, ...row}) => {
+        if (!row.phase && sessionId) {
+            try {row.phase = await localPhase(services, sessionId);}
+            catch (error) {
+                const detail = failure(row.projectId, error);
+                if (!failures.some(item => item.projectId === detail.projectId && item.code === detail.code)) failures.push(detail);
+            }
+        }
+        return row;
+    });
+}
+
+function parseQuery(query: WorkbenchTagQuery): {signature: string; tokens: string[]; cursor?: string; boundary?: OrderKey} {
+    if (!query || typeof query.query !== 'string' || query.query.length > 512 || typeof query.selectedTagId !== 'string'
+        || !/^(?:@all|@untagged|@project:[\w-]{1,128}|tag:.{1,32})$/u.test(query.selectedTagId)
+        || !['all', 'session', 'swarm', 'dream', 'file'].includes(query.kind) || !['all', 'attention', 'running'].includes(query.attentionOnly))
+        throw new FSError('EINVAL', 'Invalid workbench tag query');
+    const tokens = query.query.trim().toLowerCase().split(/\s+/u).filter(Boolean);
+    const signature = JSON.stringify([tokens, query.kind, query.attentionOnly, query.selectedTagId]);
+    if (query.cursor === undefined) return {signature, tokens};
+    let decoded: unknown;
+    try { if (typeof query.cursor === 'string' && query.cursor.length <= 1_048_576) decoded = JSON.parse(query.cursor); } catch { /* Reject below. */ }
+    if (!Array.isArray(decoded) || decoded.length !== 4 || decoded[0] !== signature || typeof decoded[1] !== 'string'
+        || !Number.isFinite(decoded[2]) || typeof decoded[3] !== 'string')
+        throw new FSError('EINVAL', 'Invalid workbench tag cursor');
+    return {signature, tokens, cursor: decoded[1], boundary: {activityAt: decoded[2], orderKey: decoded[3]}};
+}
+
+const strings = (value: unknown): string[] => Array.isArray(value) ? value.filter((tag): tag is string => typeof tag === 'string' && !!tag.trim()) : [];
+function readLegacy(raw: unknown): LegacyTags {
+    const data = raw && typeof raw === 'object' ? raw as Partial<LegacyTags> : {};
+    return {items: Object.fromEntries(Object.entries(data.items ?? {}).map(([key, value]) => [key, strings(value)])), pinned: strings(data.pinned)};
+}
+
+function failure(projectId: string, error: unknown): Failure {
+    const code = (error as {code?: unknown} | undefined)?.code;
+    return {projectId, code: typeof code === 'string' && /^[A-Z][A-Z0-9_]{0,79}$/.test(code) ? code : 'TAG_SOURCE_UNAVAILABLE'};
+}
+
+function facets(allowed: ProjectFolder[], projects: ProjectSources[], legacy: LegacyTags): NonNullable<WorkbenchTagPage['facets']> {
+    const labels = new Map<string, string>();
+    for (const tag of [...Object.values(legacy.items).flat(), ...projects.flatMap(project => project.catalog?.tags ?? []), ...legacy.pinned])
+        labels.set(tag.toLowerCase(), tag);
+    return {projects: allowed.map(project => ({id: project.project.id, name: projectName(project)})),
+        tags: [...labels.values()].sort((a, b) => a.localeCompare(b)), pinned: legacy.pinned,
+        hasFiles: projects.some(item => item.catalog?.hasFiles)};
+}
+
+interface Context {
+    services: LocalApplicationServices;
+    repository: ISessionRepository;
+    query: WorkbenchTagQuery;
+    tokens: string[];
+    boundary?: OrderKey;
+    readRooms: ReadRooms;
+    legacy: LegacyTags;
+}
+
+async function loadProject(project: ProjectFolder, groups: string[], store: SeqProjectTagStore, context: Context, selected: boolean): Promise<ProjectSources> {
+    const result: ProjectSources = {project, sources: [], failures: []};
+    try {
+        const reader = await store.reader(project.project.id);
+        if (!context.query.cursor) result.catalog = await reader.catalog().catch(error => {
+            result.failures.push(failure(project.project.id, error));
+            return undefined;
+        });
+        if (selected) await projectSources(result, groups, reader, context);
+    } catch (error) {result.failures.push(failure(project.project.id, error));}
+    return result;
+}
+
+async function projectSources(result: ProjectSources, groups: string[], reader: TagReader, context: Context): Promise<void> {
+    const {project} = result, {services, repository, query, readRooms} = context;
+    const includes = (kind: WorkbenchTagQuery['kind']) => query.kind === 'all' || query.kind === kind;
+    const idle = query.attentionOnly === 'all';
+    if (includes('file') && idle) result.sources.push(fileSource(project, reader));
+    if (includes('dream') && idle && services.dream) result.sources.push(singlePage(project, 'dream', async () => [dream(project)]));
+    if (includes('swarm') && idle) result.sources.push(singlePage(project, 'swarm', async () => (await readRooms(project)).map(room => swarm(project, room))));
+    if (includes('session')) {
+        result.sources.push(...groups.map(folder => localSource(repository, project, folder)));
+        const timeline = await new RemoteSessionProjection(services.projects).timeline(project, undefined, batchSize, {includeControls: false});
+        result.close = () => timeline.close();
+        result.sources.push(...timeline.sources.map(source => remoteSource(project, source)));
+    }
+    result.sources = result.sources.map(source => matchingSource(source, reader, context));
+}
+
+function row(project: ProjectFolder, data: Pick<Candidate, 'kind' | 'path' | 'key' | 'title' | 'activityAt'>): Candidate {
+    return {...data, projectId: project.project.id, projectName: projectName(project), orderKey: data.path, tags: []};
+}
+
+function localSource(repository: ISessionRepository, project: ProjectFolder, folder: string): Source {
+    return {id: sourceId(project, 'local:' + folder), cursorAfter: item => item.after!,
+        async read(cursor) {
+            const page = await repository.listSummaryPage(folder, {cursor, limit: batchSize, includeParentTitles: false});
+            return {nodes: page.items.map(item => localRow(project, item)), nextCursor: page.nextCursor};
+        }};
+}
+
+function localRow(project: ProjectFolder, item: SessionSummary): Candidate {
+    const path = folderBrowserPath(item.folder ?? null) + '/' + item.id;
+    const title = item.id.startsWith('twin-collection-') && item.title === 'Source collection' ? t('twin.sourceCollectionSession') : item.title;
+    return {...row(project, {path, key: 'session:' + item.id, kind: 'session', title, activityAt: item.updatedAt}),
+        sessionId: item.id, after: JSON.stringify([item.updatedAt, item.id])};
+}
+
+function remoteSource(project: ProjectFolder, source: OrderedSource<FSNode>): Source {
+    return {id: sourceId(project, source.id), async read(cursor) {
+        const page = await source.read(cursor);
+        return {nodes: page.nodes.map(item => {
+            const meta = item.metadata;
+            const phase = phaseFromNativeSession({status: meta.remoteStatus as string | undefined,
+                lastTurnResult: meta.remoteLastResult as string | undefined, statusDetails: meta.remoteStatusDetails as {activeFlags?: string[]} | undefined});
+            return {...row(project, {kind: 'session', key: 'remote:' + item.path, path: item.path,
+                title: String(meta.title ?? item.name), activityAt: item.modifiedAt}), phase};
+        }), nextCursor: page.nextCursor};
+    }};
+}
+
+function fileSource(project: ProjectFolder, reader: TagReader): Source {
+    return {id: sourceId(project, 'files'), cursorAfter: item => item.after!,
+        async read(cursor) {
+            const page = await reader.files(cursor, batchSize);
+            return {nodes: page.entries.flatMap(file => fileRow(project, file) ?? []), nextCursor: page.nextCursor};
+        }};
+}
+
+function fileRow(project: ProjectFolder, file: ProjectTaggedEntry): Candidate | undefined {
+    let target;
+    try {target = resolveBrowserTarget(file.path);} catch {return;}
+    if (target.kind !== 'project-files' || target.path === WORKSPACE_PATH) return;
+    const after = taggedFileOrderKey(file), relativePath = target.path.slice(WORKSPACE_PATH.length + 1);
+    const path = folderBrowserPath(project.path) + '/@files/' + relativePath;
+    return {...row(project, {kind: file.kind, key: file.key, path, title: file.title, activityAt: file.updatedAt}),
+        tags: file.tags, relativePath, orderKey: after + '/' + project.project.id, after};
+}
+
+function singlePage(project: ProjectFolder, name: string, read: () => Promise<Candidate[]>): Source {
+    return {id: sourceId(project, name), async read() {return {nodes: await read()};}};
+}
+
+function dream(project: ProjectFolder): Candidate {
+    const id = project.project.id;
+    return row(project, {kind: 'dream', key: 'dream:' + id, path: '@dream/' + encodeURIComponent(id),
+        title: projectName(project) + ' · ' + t('dream.title'), activityAt: 0});
+}
+
+function swarm(project: ProjectFolder, room: RoomSummary): Candidate {
+    const id = project.project.id;
+    return row(project, {kind: 'swarm', key: 'swarm:' + id + ':' + room.id, path: roomPath(id, room.id),
+        title: room.title, activityAt: room.activityAt ?? room.updatedAt ?? room.createdAt ?? 0});
+}
+
+function matchingSource(source: Source, reader: TagReader, context: Context): Source {
+    if (!source.cursorAfter) source = keysetSource(source);
+    return {...source, async read(cursor) {
+        let page: Page;
+        do {
+            const start = cursor;
+            page = await source.read(start);
+            if (page.nextCursor && page.nextCursor === cursor) throw new FSError('EIO', 'Tag source cursor did not advance');
+            cursor = page.nextCursor;
+            const boundary = context.boundary;
+            const candidates = boundary ? page.nodes.filter(node => compare(node, boundary) > 0) : page.nodes;
+            const nodes = await matchesPage(candidates, reader, context);
+            if (nodes.length || !cursor) return {nodes, nextCursor: cursor, resumeCursor: start};
+        } while (cursor);
+        return {nodes: []};
+    }};
+}
+
+/** Retain the provider cursor and last emitted key, so removal before that key does not shift an offset. */
+function keysetSource(source: Source): Source {
+    return {id: source.id, cursorAfter: item => item.after!, async read(cursor) {
+        const {upstream, boundary} = sourcePosition(cursor);
+        const page = await source.read(upstream);
+        if (page.nextCursor !== undefined && page.nextCursor === upstream) throw new FSError('EIO', 'Tag source cursor did not advance');
+        return {
+            nodes: page.nodes.filter(item => !boundary || compare(item, boundary) > 0).map(item => ({...item,
+                after: JSON.stringify([upstream ?? null, item.activityAt, item.orderKey])})),
+            nextCursor: page.nextCursor === undefined ? undefined : JSON.stringify([page.nextCursor, boundary?.activityAt ?? null, boundary?.orderKey ?? null]),
+        };
+    }};
+}
+
+function sourcePosition(cursor?: string): {upstream?: string; boundary?: OrderKey} {
+    if (!cursor) return {};
+    let value: unknown;
+    try {value = JSON.parse(cursor);} catch {throw new FSError('EINVAL', 'Invalid tag source cursor');}
+    if (!Array.isArray(value) || value.length !== 3 || value[0] !== null && typeof value[0] !== 'string')
+        throw new FSError('EINVAL', 'Invalid tag source cursor');
+    const [upstream, activityAt, orderKey] = value;
+    if (activityAt === null && orderKey === null) return {upstream: upstream ?? undefined};
+    if (!Number.isFinite(activityAt) || typeof orderKey !== 'string') throw new FSError('EINVAL', 'Invalid tag source position');
+    return {upstream: upstream ?? undefined, boundary: {activityAt, orderKey}};
+}
+
+async function matchesPage(nodes: Candidate[], reader: TagReader, context: Context): Promise<Candidate[]> {
+    const tags = await reader.tags(nodes.filter(node => node.kind !== 'file' && node.kind !== 'directory').map(node => node.key));
+    const matching = await mapConcurrent(nodes, 4, async node => {
+        const tagsForRow = node.tags.length ? node.tags : tags.get(node.key) ?? context.legacy.items[node.key] ?? [];
+        if (!matchesTag(tagsForRow, context.query.selectedTagId)) return;
+        const withTags = {...node, tags: tagsForRow};
+        const haystack = text(withTags);
+        const unmatched = context.tokens.filter(token => !haystack.includes(token));
+        if (unmatched.length && !phaseLabels.some(phase => matchPhase(phase, unmatched))) return;
+        const needsPhase = context.query.attentionOnly !== 'all' || unmatched.length > 0;
+        const phase = node.sessionId && needsPhase ? await localPhase(context.services, node.sessionId) : node.phase;
+        const attention = tagAttention(phase);
+        if (context.query.attentionOnly === 'attention' && attention !== 'failed' && attention !== 'attention') return;
+        if (context.query.attentionOnly === 'running' && attention !== 'running') return;
+        if (unmatched.length && !matchPhase(phase, unmatched)) return;
+        return {...withTags, ...(phase && {phase})};
+    });
+    return matching.filter((node): node is Candidate => !!node);
+}
+
+function matchesTag(tags: string[], selected: string) {
+    if (selected === '@untagged') return tags.length === 0;
+    return !selected.startsWith('tag:') || tags.some(tag => tag.toLowerCase() === selected.slice(4));
+}
+
+function text(node: Candidate): string {
+    return [node.title, node.relativePath, node.projectName, ...node.tags].join(' ').toLowerCase();
+}
+
+function matchPhase(phase: SessionMonitorPhase | undefined, tokens: string[]): boolean {
+    return !!phase && tokens.every(token => t(`workbench.monitor.${phase}`).toLowerCase().includes(token));
+}
+
+async function localPhase(services: LocalApplicationServices, id: string): Promise<SessionMonitorPhase | undefined> {
+    try {return phaseFromLocalActivity(await services.kernel.kernel.sessionActivity?.(id));}
+    catch (error) {
+        if (failure('', error).code === 'SESSION_NOT_FOUND') return;
+        throw error;
+    }
+}

@@ -6,8 +6,9 @@ import { SessionRepository } from '@nestos/llm-session';
 import { DirectoryMountService, ProjectService, SessionFilesService } from '@nestos/app-core';
 import { folderBrowserPath, projectConversationsPath } from '@nestos/app-contracts';
 import { createTestWorkbench } from './helpers/application';
+import { t } from '@nestos/common';
 
-it('creates files and conversations with styled icon buttons on fixed directory and empty conversation pages', async () => {
+it('creates files and drafted conversations from their directory actions', async () => {
     const {manager} = await createVFS({rootBackend: new MemoryBackend()}), root = await manager.openFileSystem('/');
     const repository = new SessionRepository(root); await repository.init();
     const files = new SessionFilesService(root); await files.initialize();
@@ -88,7 +89,7 @@ it('creates files and conversations with styled icon buttons on fixed directory 
         expect(main.querySelector(`.workbench-tabs__tab[data-resource="${filePath}"]`)).not.toBeNull();
         await workbench.openResource(projectConversationsPath(project.path));
         const create = panel().querySelector<HTMLButtonElement>('[data-action="create-session"]')!;
-        expect(create.disabled).toBe(false); expect(create.children).toHaveLength(1); create.click();
+        expect(create.disabled).toBe(false); expect(create.textContent).toBe(t('workbench.action.newSession')); create.click();
         await vi.waitFor(() => expect(workbench.getActiveResourceId()).toBe('draft:' + project.project.id));
         expect(factory.mock.calls.at(-1)?.[1]).toMatchObject({sessionDraft: expect.any(Object)});
         expect(await repository.listSummariesInFolder(await projects.sessionFolder(project))).toEqual([]);

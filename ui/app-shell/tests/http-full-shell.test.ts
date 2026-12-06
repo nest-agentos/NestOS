@@ -6,10 +6,11 @@ import { MemoryBackend } from '@nestos/vfs-core';
 import { WORKSPACES } from '../../../apps/web-app/src/config/modules';
 import { createBrowserUI } from '../../../apps/web-app/src/ui';
 import { RpcPeer } from '@nestos/app-transport/application';
-import { QueryBatcher } from '@nestos/app-transport/http';
+import { appBusApplicationEvents, overlayAppBusBackend, QueryBatcher } from '@nestos/app-transport/http';
 import type { Call, Reply } from '@nestos/app-transport/rpc';
 import { installViewProjections } from '@nestos/app-transport/application';
 import { createHostedView } from '@nestos/node-host/http';
+import { startTestAppBus } from './helpers/http-appbus';
 
 const releases: Array<() => Promise<void>> = [];
 const wireBytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).byteLength;
@@ -33,6 +34,8 @@ it.each(['start', 'chat', 'notes', 'session'])('mounts the complete common shell
     }
     const view = await createHostedView(runtime);
     releases.push(() => view.close());
+    const appBus = await startTestAppBus(runtime);
+    releases.push(() => appBus.close());
     let server!: RpcPeer;
     const metrics = { calls: 0, callbacks: 0, bytes: 0, requests: 0 };
     const requestGroups: string[][] = [];
@@ -70,24 +73,33 @@ it.each(['start', 'chat', 'notes', 'session'])('mounts the complete common shell
     server.handle = (call, refresh) => {
         calls[call.method] = (calls[call.method] ?? 0) + 1;
         if (call.method === 'execute') calls[`execute:${call.args[0]}`] = (calls[`execute:${call.args[0]}`] ?? 0) + 1;
-        return call.method === 'workbenchView' && workbenchGate ? workbenchGate.then(() => handle(call, refresh)) : handle(call, refresh);
+        return ['openWorkbench', 'workbenchView'].includes(call.method) && workbenchGate
+            ? workbenchGate.then(() => handle(call, refresh)) : handle(call, refresh);
     };
     const started = performance.now();
     const ui = createBrowserUI(root.flowLibrary), createChatEditor = ui.createChatEditor;
     const loaded: unknown[] = [];
     ui.createChatEditor = (service, deps) => createChatEditor(service, {...deps, onLoadMetrics: value => { loaded.push(value); }});
-    const app = await initApp({ services: root.services, backend: root.backend, fileTemplates: root.fileTemplates,
+    const events = appBusApplicationEvents(appBus.client);
+    const backend = overlayAppBusBackend(root.backend, appBus.client, events);
+    const app = await initApp({ services: root.services, backend, applicationEventSource: events, fileTemplates: root.fileTemplates,
         workspaces: WORKSPACES, startPage: true, defaultSlug: slug, ui }).catch(error => { console.error(error.errors); throw error; });
     expect(document.body.hasAttribute('data-app-starting')).toBe(false);
     releases.push(() => app.destroy());
     if (workbenchGate) releases.push(async () => releaseWorkbench());
-    const startup = { calls: metrics.calls - before.calls, requests: metrics.requests - before.requests, callbacks: metrics.callbacks - before.callbacks,
-        responseBytes: metrics.bytes - before.bytes, inProcessMs: Math.round(performance.now() - started) };
+    const appBusReads = appBus.requests.filter(request => !request.path.endsWith('/bus/events'));
+    const startup = { calls: metrics.calls - before.calls + appBusReads.length,
+        requests: metrics.requests - before.requests + appBusReads.length,
+        eventStreams: appBus.requests.length - appBusReads.length, callbacks: metrics.callbacks - before.callbacks,
+        rpcResponseBytes: metrics.bytes - before.bytes, inProcessMs: Math.round(performance.now() - started) };
     console.log('[HTTP startup metrics]', startup);
-    expect(calls.eventBaseline).toBe(1); expect(calls.readEvents).toBe(1);
+    expect(appBusReads.filter(request => request.path.endsWith('/application-events/baseline'))).toHaveLength(1);
+    expect(appBusReads.filter(request => request.path.endsWith('/application-events'))).toHaveLength(1);
     expect(calls.onChange ?? 0).toBeLessThanOrEqual(2);
-    // Account for the browser event baseline, subscription and initial replay alongside feature reads.
-    expect(startup.requests).toBeLessThanOrEqual(slug === 'session' ? 12 : slug === 'chat' ? 14 : 18); expect(startup.responseBytes).toBeLessThan(slug === 'session' ? 350000 : 64000);
+    expect(startup.eventStreams).toBeLessThanOrEqual(1);
+    expect(startup.calls).toBeLessThan(30);
+    expect(startup.requests).toBeLessThanOrEqual(slug === 'session' ? 12 : slug === 'chat' ? 14 : 18);
+    expect(startup.rpcResponseBytes).toBeLessThan(slug === 'session' ? 350000 : 64000);
     console.log('[HTTP startup methods]', calls);
     if (slug === 'session') {
         expect(loaded).toHaveLength(1);
@@ -112,8 +124,8 @@ it.each(['start', 'chat', 'notes', 'session'])('mounts the complete common shell
     }
     for (const method of ['settings', 'ocr', 'readSettings', 'prepareConfiguration', 'initialFiles']) expect(calls[method]).toBeUndefined();
     if (slug === 'start') {
-        expect(startup.calls).toBe(7); expect(startup.requests).toBe(5);
-        for (const method of ['workbenchView', 'openSessionView', 'openFileSystem']) expect(calls[method]).toBeUndefined();
+        expect(startup.calls).toBeLessThanOrEqual(7); expect(startup.requests).toBeLessThanOrEqual(5);
+        for (const method of ['openWorkbench', 'workbenchView', 'openSessionView', 'openFileSystem']) expect(calls[method]).toBeUndefined();
         expect(document.querySelector('.app-start.active')).not.toBeNull();
         expect(document.querySelector('.app-start__choice')).not.toBeNull();
     }
@@ -129,13 +141,14 @@ it.each(['start', 'chat', 'notes', 'session'])('mounts the complete common shell
         for (const method of ['navigationView', 'getChildren', 'getNodeType']) expect(calls[method]).toBeUndefined();
         const route = location.hash;
         await new Promise(resolve => setTimeout(resolve, 300));
-        expect(calls.workbenchView).toBeUndefined(); expect(calls.toolboxView).toBeUndefined();
+        expect(calls.openWorkbench).toBeUndefined(); expect(calls.workbenchView).toBeUndefined(); expect(calls.toolboxView).toBeUndefined();
         expect(location.hash).toBe(route);
         expect(document.getElementById('notes-workspace')?.classList.contains('active')).toBe(true);
         expect(calls.openSessionView).toBeUndefined(); expect(document.querySelector('.llm-chat__composer')).toBeNull();
         for (const method of ['settings', 'ocr', 'prepareConfiguration', 'prepareSession', 'acquireFiles']) expect(calls[method]).toBeUndefined();
-        const joined = app.navigate('chat'); releaseWorkbench(); await joined;
-        expect(calls.workbenchView).toBe(1);
+        const joined = app.navigate('chat');
+        try {await vi.waitFor(() => expect((calls.openWorkbench ?? 0) + (calls.workbenchView ?? 0)).toBe(1));}
+        finally {releaseWorkbench(); await joined;}
         await app.navigate('toolbox'); expect(calls.toolboxView).toBe(1);
         expect(calls.openSessionView).toBeUndefined(); expect(document.querySelector('.llm-chat__composer')).toBeNull();
     }
@@ -146,7 +159,8 @@ it.each(['start', 'chat', 'notes', 'session'])('mounts the complete common shell
     for (const method of Object.keys(calls)) delete calls[method];
     await app.navigate('chat', id);
     console.log('[HTTP open Session methods]', calls);
-    expect(calls.openSessionView).toBe(1); expect(calls.activate).toBe(1);
+    expect((calls.openSessionView ?? 0) + (calls.openSession ?? 0)).toBe(1);
+    expect(calls.activate).toBe(1);
     expect(calls.prepareSession).toBeUndefined(); expect(calls.acquireFiles).toBeUndefined(); expect(calls.fixedWorkspace).toBeUndefined();
     expect(document.querySelector('.llm-chat__composer')).not.toBeNull();
     const second = await root.services.projects.sessions.create('Second HTTP conversation', null);

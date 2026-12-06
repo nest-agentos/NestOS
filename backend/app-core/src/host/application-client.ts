@@ -13,6 +13,7 @@ import {openPersonalKanbanStore} from '../kanban/store';
 import {studyPrompts} from '../resources/catalog';
 import {createTextGeneration, listTextModels} from '../configuration/text-generation';
 import {readRecentProjectSessions} from './recent-project-sessions';
+import {readWorkbenchTags} from './workbench-tags';
 import {readSessionMonitor} from './session-monitor';
 import {sessionResponse} from '../session/session-response';
 import {reportClientDiagnostic} from './client-diagnostic';
@@ -117,6 +118,8 @@ export function bindApplicationBackend(services: LocalApplicationServices, optio
         flowInstallations: services.flowInstallations,
         assistantOverview: () => assistantOverview(services),
         readRecentProjectSessions: (ids, request) => readRecentProjectSessions(services, ids, request),
+        ...(listProjectRooms && {readWorkbenchTags: query => readWorkbenchTags(services,
+            protectManagementRepository(repository, services.superadmin, 'all'), query, listProjectRooms)}),
         readSessionMonitor: interests => readSessionMonitor(services, interests),
         sessionResponse: (id, query) => sessionResponse(repository, id, query, canReadManifest),
         reportClientDiagnostic: async diagnostic => {

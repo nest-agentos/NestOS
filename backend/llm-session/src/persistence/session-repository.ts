@@ -1,4 +1,4 @@
-import { serializeSessionSummary, indexSessionSummary, navigationPrefix, NAVIGATION_VERSION, NAVIGATION_REVISION, NAVIGATION_SCHEMA, recentNavigationPrefix, recentNavigationKey, sessionDeletionKey } from './session-navigation-index';
+import { serializeSessionSummary, indexSessionSummary, navigationPrefix, NAVIGATION_VERSION, NAVIGATION_REVISION, NAVIGATION_SCHEMA, readRecentSummaries, recentNavigationPrefix, recentNavigationKey, sessionDeletionKey } from './session-navigation-index';
 import { sessionSettings, mergeSessionSettings } from './session-settings';
 import { SessionRelations, assertSessionAvailable, readSessionMetadata, touchSessionRelations } from './session-relations';
 import { ulid } from './ulid';
@@ -321,7 +321,7 @@ export class SessionRepository implements ISessionRepository {
         const moving = await this.pendingStorageSessionIds();
         return rows.filter(row => !moving.has(row.id)).sort((a, b) => b.updatedAt - a.updatedAt);
     }
-    async listSummaryPage(folder: string | null, options: {cursor?: string; limit: number; agentId?: string}) {
+    async listSummaryPage(folder: string | null, options: Parameters<ISessionRepository['listSummaryPage']>[1]) {
         if (this.closed) throw new FSError('EACCES', 'Session repository is closed');
         const limit = options.limit, normalized = normalizeFolderPath(folder);
         if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new FSError('EINVAL', 'Invalid session summary page');
@@ -329,14 +329,16 @@ export class SessionRepository implements ISessionRepository {
         const started = performance.now(), metadata = {operation: 'session.summary-page', operationId: ulid(), stage: 'index-page', limit};
         let parsing = false;
         try {
-            const items: SessionSummary[] = [], moving = await this.pendingStorageSessionIds(); let last: SessionSummary | undefined;
-            const page = await this.fs.meta.seq!.walkEntries(FOLDERS_PATH, entry => {
-                parsing = true; const row = decodeNavigationSummary(entry.value); parsing = false; last = row;
-                if (!moving.has(row.id)) items.push(row);
-                return true;
-            }, {keyPrefix: recentNavigationPrefix(normalized, options.agentId), after, limit, order: 'key'});
-            const nextCursor = last && page.processed < page.total ? JSON.stringify([last.updatedAt, last.id]) : undefined;
-            const result = {items: await this.withParentTitles(items), nextCursor};
+            const seq = this.fs.meta.seq!, keyPrefix = recentNavigationPrefix(normalized, options.agentId);
+            const read = (tx: import('@nestos/vfs-core').ISeqFileReadTransaction) => readRecentSummaries(tx, {keyPrefix, after, limit});
+            const [moving, page] = await Promise.all([this.pendingStorageSessionIds(),
+                seq.readTransaction ? seq.readTransaction(read, FOLDERS_PATH) : seq.transaction!(read)]);
+            parsing = true;
+            const rows = page.rows.map(decodeNavigationSummary);
+            parsing = false;
+            const last = rows.at(-1), items = rows.filter(row => !moving.has(row.id));
+            const nextCursor = last && page.hasMore ? JSON.stringify([last.updatedAt, last.id]) : undefined;
+            const result = {items: options.includeParentTitles === false ? items : await this.withParentTitles(items), nextCursor};
             this.logger?.debug('session.navigation', {...metadata, result: 'success', count: result.items.length,
                 hasMore: !!nextCursor, durationMs: Math.round(performance.now() - started)});
             return result;

@@ -20,6 +20,7 @@ export function isFileTarget(target: BrowserTarget): target is FileTarget { retu
 
 export const FOLDER_SEGMENT_PREFIX = 'folder:';
 export const PROJECT_SIDEBAR_PREVIEW_LIMIT = 10;
+export const PROJECT_CONVERSATION_PAGE_SIZE = 50;
 
 export function isFolderSegment(segment: string): boolean {
     return segment.startsWith(FOLDER_SEGMENT_PREFIX) && segment.length > FOLDER_SEGMENT_PREFIX.length;

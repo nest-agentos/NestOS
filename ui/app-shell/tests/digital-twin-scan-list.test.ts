@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { createVFS, MemoryBackend } from '@nestos/vfs-core';
 import { DigitalTwinService } from '@nestos/app-core';
 import { TwinWorkbench } from '../src/digital-twin';
+import { t } from '@nestos/common';
 
 const cleanup: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await close(); document.body.replaceChildren(); vi.restoreAllMocks(); });
@@ -71,5 +72,8 @@ it('reveals a pinned scanner beyond the first page and clears conflicting list f
     expect(host.visible('plans').map(row => row.dataset.scanRow)).toContain('plan-11');
     expect(host.list('plans').querySelector<HTMLInputElement>('[data-scan-filter=query]')!.value).toBe('');
     expect(host.editor.querySelector('[data-assistant-focus=true]')?.getAttribute('data-scan-row')).toBe('plan-11');
-    await expect(host.workbench.openResource('/sources/' + encodeURIComponent('plan:missing'))).rejects.toThrow('扫描器');
+    await host.workbench.openResource('/sources/' + encodeURIComponent('plan:missing'));
+    expect(host.editor.textContent).toContain(t('twin.scannerFocusUnavailable'));
+    expect(host.editor.querySelector('[data-assistant-focus=true]')).toBeNull();
+    expect(host.visible('plans').length).toBeGreaterThan(0);
 });

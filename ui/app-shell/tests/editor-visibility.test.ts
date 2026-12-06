@@ -6,7 +6,8 @@ function fixture(chatFromFile?: import('@nestos/ui-common-adapter').EditorHostCo
     const events = new Map<string, (event: any) => Promise<void>>();
     const ui = { on: (name: string, callback: any) => { events.set(name, callback); return () => {}; },
         getNode: () => undefined, updateNodeMetadata: vi.fn() };
-    const read = vi.fn(async (id: string) => id);
+    const bytes = (text: string) => new TextEncoder().encode(text).buffer as ArrayBuffer;
+    const read = vi.fn(async (id: string) => bytes(id));
     const engine = { driver: { readContent: read } };
     const factory = vi.fn(async (mount: HTMLElement, options: any) => {
         mount.textContent = options.initialContent;
@@ -15,15 +16,15 @@ function fixture(chatFromFile?: import('@nestos/ui-common-adapter').EditorHostCo
     const container = document.createElement('div');
     const lifecycle = connectEditorLifecycle(ui as any, engine as any, container, factory as any, { hostContext: { chatFromFile, toggleSidebar } });
     const select = (id: string) => events.get('sessionSelected')!({ item: { id, type: 'file', metadata: { title: id, custom: { _extension: '.md' } } } });
-    return { read, factory, container, lifecycle, select };
+    return { bytes, read, factory, container, lifecycle, select };
 }
 
 it('does not render a hidden read and reloads the requested file when visible again', async () => {
-    const f = fixture(); let finish!: (text: string) => void;
+    const f = fixture(); let finish!: (content: ArrayBuffer) => void;
     f.read.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
     await f.select('/old');
     await vi.waitFor(() => expect(f.read).toHaveBeenCalledOnce());
-    await f.lifecycle.setVisible(false); finish('old body');
+    await f.lifecycle.setVisible(false); finish(f.bytes('old body'));
     await new Promise(resolve => setTimeout(resolve, 10));
     expect(f.factory).not.toHaveBeenCalled();
     await f.lifecycle.setVisible(true);

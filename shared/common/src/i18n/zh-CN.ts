@@ -4235,6 +4235,8 @@ export const zhCN = {
     'workbench.tags.empty': '暂无匹配的会话、蜂群或梦境',
     'workbench.tags.loading': '正在整理标签视图…',
     'workbench.tags.retry': '重试加载标签视图',
+    'workbench.tags.nextPage': '加载更多',
+    'workbench.tags.partial': '部分来源暂时不可用，可刷新重试。',
     'workbench.tags.pin': '置顶标签',
     'workbench.tags.unpin': '取消置顶',
     'workbench.tags.rename': '重命名标签',

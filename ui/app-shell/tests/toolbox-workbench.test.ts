@@ -475,8 +475,9 @@ it.each(['flows', 'skills', 'prompts', 'mcp', 'tools'] as const)('connects %s fo
     const dialog = document.querySelector<HTMLDialogElement>('.project-dialog')!;
     expect([...dialog.querySelectorAll<HTMLInputElement>('input[type="checkbox"]:checked')].map(input => input.value).sort()).toEqual(paths.sort());
     dialog.dispatchEvent(new Event('cancel', {cancelable: true}));
-    const remove = f.sidebar.querySelector<HTMLButtonElement>('[data-action="bulk-delete"]')!;
-    expect(remove.hidden).toBe(kind === 'tools');
+    const remove = f.sidebar.querySelector<HTMLButtonElement>('[data-action="bulk-delete"]');
+    if (kind === 'tools') expect(remove).toBeNull();
+    else expect(remove?.hidden).toBe(false);
     const download = vi.spyOn(archiveTransfer, 'downloadArchive').mockImplementation(() => {});
     f.sidebar.querySelector(`[data-item-id="${paths[0]}"]`)!.dispatchEvent(new MouseEvent('contextmenu', {bubbles: true}));
     document.querySelector<HTMLButtonElement>('.vfs-context-menu [data-action="bulk-export"]')!.click();
@@ -1050,7 +1051,7 @@ it('deletes empty drawers and excludes tool drawers from bulk deletion', async (
     await vi.waitFor(() => expect(f.resources.drawers.get(group.id)).toBeUndefined());
     f.workbench.setFilter('tools');
     await selectDrawer(f, f.resources.drawers.list('tools')[0].id);
-    expect(f.sidebar.querySelector<HTMLButtonElement>('[data-action="bulk-delete"]')!.hidden).toBe(true);
+    expect(f.sidebar.querySelector('[data-action="bulk-delete"]')).toBeNull();
 });
 it('deletes selected model drawers through provider impact confirmation including their connections', async () => {
     const f = await setup();

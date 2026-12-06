@@ -3,6 +3,7 @@ import type { SessionGroup } from '@nestos/llm-session/contracts';
 import { FloatingNavPanel } from '../components/FloatingNavPanel';
 import type { HistoryView } from '../components/HistoryView';
 import { visibleSessionId } from '../components/history/visible-session';
+import { promptWindowName } from '../components/history/window-outline-name';
 import {getPreviewText} from '@nestos/llm-ui';
 import { EditorEventBus } from './EditorEventBus';
 import { PromptNavigator, type PromptNavigationItem, type PromptNavigationOptions } from '../components/PromptNavigator';
@@ -25,8 +26,14 @@ export class ConversationHistoryNavigation {
     }
     update(groups: SessionGroup[], prompts?: PromptNavigationItem[]): void {
         this.groups = groups;
-        const texts = new Map((prompts ?? groups.map(group => ({id: group.id, text: group.content ?? ''}))).map(item => [item.id, item.text]));
-        this.prompts.update(this.view.getWindowOutline().map(item => ({id: item.id, name: item.label, text: texts.get(item.id) ?? ''})));
+        const byId = new Map(groups.map(group => [group.id, group]));
+        const supplied = prompts && new Map(prompts.map(item => [item.id, item.text]));
+        this.prompts.update(this.view.getWindowOutline().flatMap(({id, label}) => {
+            const group = byId.get(id);
+            if (!group || supplied && !supplied.has(id)) return [];
+            const text = supplied?.get(id) ?? group.content ?? '';
+            return [{id, text, name: supplied ? promptWindowName({...group, content: text}) : label}];
+        }));
         if (this.panel.isVisible) this.refresh();
     }
     private refresh(): void {

@@ -21,7 +21,7 @@ async function setup(sidebarView: string, initialResource?: string) {
     const runtime = await createApplicationRuntime({backend: new MemoryBackend(), ownerKind: 'cli', digitalTwinAutoStart: false});
     cleanup.push(() => runtime.dispose());
     const backend = bindApplicationBackend(runtime), workbenchView = vi.spyOn(backend, 'workbenchView'), toolboxView = vi.spyOn(backend, 'toolboxView');
-    const navigation = vi.spyOn(runtime.projects.sessions, 'navigation'), onSelect = vi.fn();
+    const navigation = vi.spyOn(runtime.projects, 'navigation'), onSelect = vi.fn();
     const workspace = document.createElement('section'), layout = document.createElement('div'), sidebar = document.createElement('aside'), main = document.createElement('main');
     workspace.className = 'workspace-view active'; layout.className = 'mm-layout'; sidebar.className = 'mm-sidebar';
     workspace.append(layout); layout.append(sidebar, main); document.body.append(workspace);
@@ -127,7 +127,7 @@ it('projects a real Flow run activity without reloading the sidebar tree and ret
 });
 
 
-it('shows a recently active room ahead of an older session in the project conversation list', async () => {
+it('switches between project sessions and rooms without mixing the two lists', async () => {
     const f = await setup('navigation'), project = await f.runtime.projects.create('Activity order fixture');
     const folder = await f.runtime.projects.sessionFolder(project);
     const olderId = await f.runtime.projects.sessions.create('A · Older chat', folder);
@@ -141,9 +141,11 @@ it('shows a recently active room ahead of an older session in the project conver
     } finally {clock.mockRestore();}
     await f.workbench.openResource(projectConversationsPath(project.path));
     const order = () => [...f.main.querySelectorAll<HTMLInputElement>('[data-selection-id]')].map(item => item.dataset.selectionId);
-    await vi.waitFor(() => expect(order()).toHaveLength(2));
-    expect(order()[0]).toBe(roomPath(projectId, roomId));
-    expect(order()[1]).toContain(encodeURIComponent(olderId));
+    await vi.waitFor(() => expect(order()).toEqual([expect.stringContaining(encodeURIComponent(olderId))]));
+    f.main.querySelector<HTMLButtonElement>('.workbench-project-scopes--content [data-project-scope=swarms]')!.click();
+    await vi.waitFor(() => expect(order()).toEqual([roomPath(projectId, roomId)]));
+    f.main.querySelector<HTMLButtonElement>('.workbench-project-scopes--content [data-project-scope=sessions]')!.click();
+    await vi.waitFor(() => expect(order()).toEqual([expect.stringContaining(encodeURIComponent(olderId))]));
 });
 
 it('monitors selected project sessions from the directory and returns to the same grid after opening a chat', async () => {

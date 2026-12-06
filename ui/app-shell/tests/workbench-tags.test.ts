@@ -2,7 +2,7 @@
 import {afterEach, describe, expect, it, vi} from 'vitest';
 import {folderBrowserPath, roomPath} from '@nestos/app-contracts';
 import {CollapsibleSection, TagChipBar, TagEditorPopover} from '@nestos/workbench-ui';
-import type {ProjectFolder, RecentProjectSession, RoomSummary} from '@nestos/app-contracts/services';
+import type {ProjectFolder, RecentProjectSession, RoomSummary, WorkbenchTagPage, WorkbenchTagQuery} from '@nestos/app-contracts/services';
 import {ResourceTagStore, resourceTagKey} from '../src/projects/resource-tags';
 import {
     TAG_ID_ALL,
@@ -49,6 +49,40 @@ function makeProject(id: string, name: string): ProjectFolder {
 afterEach(() => {
     document.body.replaceChildren();
     vi.restoreAllMocks();
+});
+
+it('appends tag pages and ignores a continuation superseded by a new search', async () => {
+    const backend = createMemoryBackend();
+    const row = (id: string) => ({key: 'session:' + id, path: '/' + id, kind: 'session' as const,
+        title: id, tags: [], activityAt: 1, projectId: 'p', projectName: 'Project'});
+    let finishOldPage!: (page: WorkbenchTagPage) => void;
+    const readPage = vi.fn(async (query: WorkbenchTagQuery): Promise<WorkbenchTagPage> => {
+        if (query.query) return {rows: [row(query.query)], failures: []};
+        if (query.cursor === 'last') return new Promise(resolve => {finishOldPage = resolve;});
+        if (query.cursor === 'next') return {rows: [row('second')], failures: [], cursor: 'last'};
+        return {rows: [row('first')], failures: [], cursor: 'next'};
+    });
+    const drawer = new TagDrawer({store: new ResourceTagStore(backend), projects: async () => [], showDream: false,
+        open: async () => {}, report: error => {throw error;}, readPage});
+    document.body.append(drawer.element);
+    try {
+        drawer.setVisible(true);
+        drawer.setExpanded(true);
+        const list = drawer.element.querySelector('.workbench-tags-drawer__list')!;
+        await vi.waitFor(() => expect(list.querySelectorAll('.workbench-tag-row')).toHaveLength(1));
+        list.dispatchEvent(new Event('scroll'));
+        await vi.waitFor(() => expect(list.querySelectorAll('.workbench-tag-row')).toHaveLength(2));
+        list.querySelector<HTMLButtonElement>('.workbench-tags-drawer__more-rows')!.click();
+        const input = drawer.element.querySelector<HTMLInputElement>('input[type=search]')!;
+        input.value = '数字分身';
+        input.dispatchEvent(new Event('input'));
+        await vi.waitFor(() => expect(list.textContent).toContain('数字分身'));
+        finishOldPage({rows: [row('obsolete')], failures: []});
+        await Promise.resolve();
+        expect(list.textContent).not.toMatch(/first|second|obsolete/);
+        expect(readPage.mock.calls.map(([query]) => query.cursor)).toEqual([undefined, 'next', 'last', undefined]);
+        expect(backend.readUiDocuments).not.toHaveBeenCalled();
+    } finally {drawer.destroy();}
 });
 
 describe('workbench-ui tag primitives', () => {
@@ -420,4 +454,5 @@ describe('ResourceTagStore and tag workbench index', () => {
         const defaultNode = {id: '/f:p1', metadata: {custom: {projectId: 'p1', defaultProject: true}}} as never;
         expect(fileFirst(superNode, defaultNode)).toBeLessThan(0);
     });
+
 });

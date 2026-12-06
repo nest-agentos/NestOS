@@ -68,7 +68,7 @@ it('prepares only current chat capabilities while project navigation is unavaila
     const mounts = new DirectoryMountService(root, files); await mounts.init(); releases.push(() => mounts.dispose());
     const projects = new ProjectService(root, repository, mounts, files); const project = await projects.create('Current');
     const id = await repository.createSession('Only this conversation', project.path);
-    const navigation = vi.spyOn(projects.sessions, 'navigation').mockRejectedValue(new Error('Navigation unavailable'));
+    const navigation = vi.spyOn(projects, 'navigation').mockRejectedValue(new Error('Navigation unavailable'));
     const kernel = {onChanged: () => () => {}, async *listSessions() {}};
     const backend = bindApplicationBackend({sessionRepository: repository, sessionFiles: files, projects, kernel: {kernel}} as unknown as LocalApplicationServices);
     const view = await backend.workbenchView({initialNavigation: false}); releases.push(() => view.browser.dispose());
@@ -117,6 +117,9 @@ it('shows another browser\'s persisted Sessions on a cold project listing and af
     const path = '/folder:Personal'; await workbench.openResource(path);
     await vi.waitFor(() => expect(sidebar.querySelector('.vfs-sidebar__navigation')?.textContent).toContain('Created on phone'));
     await writer.createSession('Created on second browser', folder);
-    sidebar.querySelector<HTMLButtonElement>('.workbench-project-navigation [data-action="refresh"]')!.click();
+    sidebar.querySelector<HTMLElement>('.workbench-project-navigation details > summary')!.click();
+    const refresh = document.querySelector<HTMLButtonElement>('.vfs-context-menu [data-action=refresh]')
+        ?? sidebar.querySelector<HTMLButtonElement>('.workbench-project-navigation [data-project-action=refresh]')!;
+    refresh.click();
     await vi.waitFor(() => expect(sidebar.querySelector('.vfs-sidebar__navigation')?.textContent).toContain('Created on second browser'));
 });

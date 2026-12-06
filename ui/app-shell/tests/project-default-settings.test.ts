@@ -72,7 +72,7 @@ it('keeps creation scoped to the sidebar and moves default settings into its ove
         path: project.path + '/existing-session', defaultProjectId: project.project.id,
         offlineProjectIds: [], pendingDeletions: 0, loadPaths: []});
     await f.navigation.sync(project.path + '/existing-session', {preserveProject: true});
-    const create = f.navigation.header.querySelector<HTMLButtonElement>('.workbench-project-navigation__create')!;
+    const create = f.navigation.resourceActions.querySelector<HTMLButtonElement>('.workbench-project-navigation__create')!;
     expect(create.hidden).toBe(true); create.click(); expect(f.createSession).not.toHaveBeenCalled();
     expect(f.navigation.header.querySelector(':scope > [data-project-action="settings"]')).toBeNull();
     const menuSettings = f.navigation.overflow.content.querySelector<HTMLButtonElement>('[data-project-action="settings"]')!;

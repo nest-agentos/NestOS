@@ -49,3 +49,28 @@ describe('SeqProjectTagStore', () => {
         expect((await store.read('p1')).entries).toEqual([]);
     });
 });
+
+it('reads legacy tags, migrates them atomically and keeps paged file keys and tag counts consistent', async () => {
+    const {manager} = await createVFS({rootBackend: new MemoryBackend()});
+    try {
+        const fs = await manager.openFileSystem('/'), projectId = 'old', path = '/var/lib/projects/old/tags.seq';
+        await fs.driver.createFile({parentPath: '/var/lib/projects/old', name: 'tags.seq', type: 'seqfile', recursive: true});
+        const entries = Array.from({length: 6}, (_, index) => ({key: 'file:old:' + index, kind: 'file' as const,
+            path: '/folder:Old/@files/' + index, title: 'File ' + index, tags: ['Old'], updatedAt: index}));
+        await fs.meta.seq!.setEntry(path, 'items', JSON.stringify(entries));
+        const store = new SeqProjectTagStore(fs), legacy = await store.reader(projectId);
+        expect((await legacy.files(undefined, 2)).entries.map(row => row.key)).toEqual(['file:old:5', 'file:old:4']);
+        expect(await fs.meta.seq!.getEntry(path, 'version')).toBeNull();
+        await store.mutate({projectId, op: 'rename', from: 'Old', to: 'New'});
+        expect(await fs.meta.seq!.getEntry(path, 'version')).toBe('2');
+        expect(await fs.meta.seq!.getEntry(path, 'items')).toBeNull();
+        const current = await store.reader(projectId), first = await current.files(undefined, 2);
+        const next = await current.files(first.nextCursor, 2);
+        expect(first.entries.concat(next.entries)).toHaveLength(4);
+        expect(new Set(first.entries.concat(next.entries).map(row => row.key)).size).toBe(4);
+        expect(await current.catalog()).toEqual({tags: ['New'], hasFiles: true});
+        expect(await current.tags([entries[0]!.key, 'missing'])).toEqual(new Map([[entries[0]!.key, ['New']]]));
+        await store.mutate({projectId, op: 'delete', tag: 'New'});
+        expect(await current.catalog()).toEqual({tags: [], hasFiles: false});
+    } finally {await manager.dispose();}
+});

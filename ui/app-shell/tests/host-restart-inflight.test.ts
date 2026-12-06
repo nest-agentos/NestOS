@@ -4,7 +4,7 @@
  * unfinished Round must remain identifiable. Neither outcome permits inventing a terminal
  * result merely to release input. Real SIGKILL recovery is covered by the CLI crash matrix.
  */
-import { expect, it, vi } from 'vitest';
+import { expect, it, onTestFinished, vi } from 'vitest';
 import { createServer } from 'node:http';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -13,7 +13,7 @@ import { openLocalFSBackend } from '@nestos/vfsdriver-local';
 import { createApplicationRuntime } from '@nestos/app-core';
 import { SessionCommand } from '@nestos/llm-session';
 import { createAgentSendIntent } from '@nestos/llm-flow/contracts';
-import { FakeSidecarDb } from './fake-sidecar';
+import { NodeSqliteSidecarDb } from '@nestos/node-host/storage';
 
 /** Point the global default connection at a local endpoint that accepts the request and never answers. */
 async function seedHangingProvider(root: string, port: number): Promise<void> {
@@ -30,7 +30,7 @@ async function seedHangingProvider(root: string, port: number): Promise<void> {
     }));
 }
 
-async function dispatch(runtime: Awaited<ReturnType<typeof createApplicationRuntime>>, sessionId: string, text: string): Promise<unknown> {
+async function dispatch(runtime: Awaited<ReturnType<typeof createApplicationRuntime>>, text: string): Promise<unknown> {
     return runtime.commandBus.execute(SessionCommand.Send, {
         text, files: [], agentId: 'default', sendIntent: createAgentSendIntent('default'),
     }).then(() => undefined, error => error);
@@ -39,11 +39,19 @@ async function dispatch(runtime: Awaited<ReturnType<typeof createApplicationRunt
 it('keeps the Session sendable after disposing and reopening a host during an in-flight run', async () => {
     const root = await mkdtemp(join(tmpdir(), 'nestos-restart-inflight-'));
     const requests: string[] = [];
-    const model = createServer(request => { requests.push(request.url ?? ''); });
+    let reopened = false;
+    const model = createServer((request, response) => {
+        requests.push(request.url ?? '');
+        if (reopened) response.writeHead(400).end('Fixture rejects the model call');
+    });
+    onTestFinished(async () => {
+        model.closeAllConnections();
+        if (model.listening) await new Promise<void>(resolve => model.close(() => resolve()));
+        await rm(root, { recursive: true, force: true });
+    });
     await new Promise<void>(resolve => model.listen(0, '127.0.0.1', resolve));
     const port = (model.address() as { port: number }).port;
-    const sidecar = new FakeSidecarDb();
-    const openBackend = () => openLocalFSBackend({ rootDir: join(root, 'data'), sidecarDir: join(root, 'db'), createDb: async () => sidecar });
+    const openBackend = () => openLocalFSBackend({ rootDir: join(root, 'data'), sidecarDir: join(root, 'db'), createDb: NodeSqliteSidecarDb.open });
     await seedHangingProvider(root, port);
 
     let sessionId = '';
@@ -51,13 +59,16 @@ it('keeps the Session sendable after disposing and reopening a host during an in
     try {
         sessionId = await first.sessionRepository.createSession('Session');
         await first.commandBus.execute(SessionCommand.Bind, { sessionId });
-        void dispatch(first, sessionId, 'a question that never finishes');
+        void dispatch(first, 'a question that never finishes');
         // The model call is in flight; graceful disposal may persist its real failure.
         await vi.waitFor(() => expect(requests.length).toBeGreaterThan(0), { timeout: 20_000 });
-    } finally { await first.dispose(); }
-    model.closeAllConnections?.();
-    await new Promise<void>(resolve => model.close(() => resolve()));
-
+    } finally {
+        const stopped = first.dispose();
+        reopened = true;
+        model.closeAllConnections();
+        await stopped;
+    }
+    const previousRequests = requests.length;
     const second = await createApplicationRuntime({ backend: await openBackend(), ownerKind: 'tauri' });
     try {
         await second.commandBus.execute(SessionCommand.Bind, { sessionId });
@@ -73,7 +84,8 @@ it('keeps the Session sendable after disposing and reopening a host during an in
         expect(tail?.executionRoot?.status).toBe(projected[rounds[0].status as keyof typeof projected]);
         expect(snapshot.interruptedAssistantId).toBe(rounds[0].status === 'running' ? tail?.id : undefined);
 
-        const failure = await dispatch(second, sessionId, 'the next question');
+        const failure = await dispatch(second, 'the next question');
         expect(String(failure ?? '')).not.toContain('consecutive');
-    } finally { await second.dispose(); await rm(root, { recursive: true, force: true }); }
+        await vi.waitFor(() => expect(requests.length, String(failure ?? '')).toBeGreaterThan(previousRequests));
+    } finally { await second.dispose(); }
 }, 90_000);

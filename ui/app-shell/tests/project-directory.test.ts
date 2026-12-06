@@ -5,12 +5,12 @@ import { projectDirectoryNodes } from '../src/projects/project-directory';
 it('shares transparent grouping with the tree while keeping normal directories lazy', async () => {
     const node = (path: string, transparent = false) => ({ path, metadata: { navigationTransparent: transparent } }) as FSNode;
     const children: Record<string, FSNode[]> = {
-        '/project': [node('/project/group', true), node('/project/files'), node('/project/remote', true)],
-        '/project/group': [node('/project/group/session')], '/project/remote': [node('/project/remote/profile')],
+        '/folder:Project': [node('/folder:Project/folder:Group', true), node('/folder:Project/@files'), node('/folder:Project/@harness', true)],
+        '/folder:Project/folder:Group': [node('/folder:Project/folder:Group/session')], '/folder:Project/@harness': [node('/folder:Project/@harness/profile')],
     };
     const read = vi.fn(async (path: string) => children[path]);
     const fs = { driver: { getChildren: read } } as unknown as IFileSystem;
-    expect((await projectDirectoryNodes(fs, '/project')).map(row => row.path))
-        .toEqual(['/project/group/session', '/project/files', '/project/remote/profile']);
-    expect(read.mock.calls.map(([path]) => path).sort()).toEqual(['/project', '/project/group', '/project/remote']);
+    expect((await projectDirectoryNodes(fs, '/folder:Project')).map(row => row.path))
+        .toEqual(['/folder:Project/folder:Group/session', '/folder:Project/@files', '/folder:Project/@harness/profile']);
+    expect(read.mock.calls.map(([path]) => path).sort()).toEqual(['/folder:Project', '/folder:Project/@harness', '/folder:Project/folder:Group']);
 });

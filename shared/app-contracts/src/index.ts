@@ -1,4 +1,4 @@
-export { isFileTarget, FOLDER_SEGMENT_PREFIX, PROJECT_SIDEBAR_PREVIEW_LIMIT, isFolderSegment, folderBrowserPath, folderPathFromBrowserPath, filesBrowserPrefix, parentBrowserPath, browserName, resolveBrowserTarget, browserTargetFolder, remoteSessionPath, projectConversationsPath, projectConversationEntryPath, conversationResourcePath } from './session/browser-routes';
+export { isFileTarget, FOLDER_SEGMENT_PREFIX, PROJECT_SIDEBAR_PREVIEW_LIMIT, PROJECT_CONVERSATION_PAGE_SIZE, isFolderSegment, folderBrowserPath, folderPathFromBrowserPath, filesBrowserPrefix, parentBrowserPath, browserName, resolveBrowserTarget, browserTargetFolder, remoteSessionPath, projectConversationsPath, projectConversationEntryPath, conversationResourcePath } from './session/browser-routes';
 export type { BrowserTarget, FileTarget } from './session/browser-routes';
 export { parseSessionRoute, sessionRoute } from './session/session-route';
 export { workspaceRoot } from './session/workspace-paths';
@@ -55,6 +55,7 @@ export {NATIVE_SESSION_RECOVERY_ENDPOINT, NATIVE_SESSION_RECOVERY_VERSION} from 
 export {roomPath, roomRoute, type RoomRoute} from './session/room-route';
 export {DISCUSSION_BUILTINS} from './ports/discussion-groups';
 export {ROOM_MAX_OUTPUT_TOKENS} from './ports/rooms';
+export {RESOURCE_TAGS_DOCUMENT, WORKBENCH_TAG_PAGE_SIZE, tagAttention} from './ports/tags';
 export {chatReferenceToken, chatReferences, type ChatReference, type ChatReferenceItem, type ChatMention} from './session/chat-references';
 export {CELLS_IDENTITY_ENDPOINT, CELLS_PROJECT_ACCESS_ENDPOINT, PERSONAL_MODELS_ENDPOINT, GLOBAL_MODEL_BUDGETS_ENDPOINT, USER_MODULE_PERMISSIONS_ENDPOINT, USER_PERMISSIONS_HEADER} from './user-permissions';
 export type * from './user-permissions';

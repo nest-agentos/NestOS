@@ -4,7 +4,8 @@ import {readDirectoryView} from './directory-view';
 import { SessionActivityProjection } from './session-activity';
 import { RemoteSessionProjection } from './remote-session-projection';
 import { conversationDirectory, conversationDirectoryNode, conversationNavigationNodes } from '../projects/conversation-directory';
-import { conversationResourcePath, PROJECT_SIDEBAR_PREVIEW_LIMIT } from '@nestos/app-contracts';
+import { conversationResourcePath, PROJECT_CONVERSATION_PAGE_SIZE, PROJECT_SIDEBAR_PREVIEW_LIMIT } from '@nestos/app-contracts';
+import {projectSessionGroups} from '../projects/project-session-groups';
 import { FOLDER_SEGMENT_PREFIX, isFolderSegment, isFileTarget, filesBrowserPrefix, parentBrowserPath, browserName,
     resolveBrowserTarget, browserTargetFolder, folderBrowserPath, folderPathFromBrowserPath, type FileTarget, type BrowserTarget } from './browser-routes';
 export { resolveBrowserTarget, browserTargetFolder, folderBrowserPath, folderPathFromBrowserPath } from './browser-routes';
@@ -367,9 +368,10 @@ class BrowserBackend implements IStorageBackend {
         const project = await this.projectForFolder(target.folder);
         if (!project || project.path !== target.folder) throw new FSError('ENOENT', 'Project unavailable');
         const folders = await this.folders();
-        const groups = [project.path, ...folders.filter(folder => folder.parentPath === project.path && folder.name === '@sessions').map(folder => folder.path)];
+        const navigationGroups = [project.path, ...folders.filter(folder => folder.parentPath === project.path && folder.name === '@sessions').map(folder => folder.path)];
+        const groups = target.recent ? navigationGroups : projectSessionGroups(folders, [project.path]).get(project.path)!;
         const agentId = this.agentFilter;
-        const limit = target.recent ? PROJECT_SIDEBAR_PREVIEW_LIMIT + 1 : 51;
+        const limit = target.recent ? PROJECT_SIDEBAR_PREVIEW_LIMIT : PROJECT_CONVERSATION_PAGE_SIZE;
         const local = groups.map(folder => ({id: '@nestos:' + folder,
             cursorAfter: (node: FSNode) => JSON.stringify([node.modifiedAt, browserName(node.path)]),
             read: async (cursor?: string) => {
@@ -377,7 +379,7 @@ class BrowserBackend implements IStorageBackend {
                 return {nodes: this.sessionNodes(page.items, folder, agentId ?? null), nextCursor: page.nextCursor};
             }}));
         const directories = target.recent || target.cursor ? [] : folders.filter(folder => !folder.project && folder.path !== project.path + '/@sessions'
-            && groups.some(group => group === folder.parentPath));
+            && navigationGroups.some(group => group === folder.parentPath));
         return conversationDirectory(path, target, local, () => this.remoteSessions.timeline(project, agentId, limit, this.deps.conversationList), agentId,
             directories.map(folder => this.folderNode(folder)));
     }

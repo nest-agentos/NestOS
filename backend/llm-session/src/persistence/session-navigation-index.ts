@@ -1,4 +1,5 @@
-import type { ISeqFileTransaction } from '@nestos/vfs-core';
+import {FSError, type ISeqFileReadTransaction, type ISeqFileTransaction} from '@nestos/vfs-core';
+import type {SeqKeyPage, SeqKeyQuery} from '@nestos/vfs-core/seq';
 import type { SessionSummary } from './types';
 
 export const NAVIGATION_PATH = '/var/lib/sessions/folders.seq';
@@ -28,6 +29,22 @@ async function indexRecent(tx: ISeqFileTransaction, session: SessionSummary, bef
     await tx.setEntry(NAVIGATION_PATH, location, JSON.stringify(keys));
 }
 export const navigationPrefix = (folder: string | null) => `navigation/${encodeURIComponent(folder ?? '')}/`;
+
+/** Read one recent-summary window from the active storage snapshot. */
+export async function readRecentSummaries(tx: ISeqFileReadTransaction, query: SeqKeyQuery): Promise<{rows: string[]; hasMore: boolean}> {
+    if (tx.keyPages && tx.ioctl) {
+        const page = await tx.ioctl(NAVIGATION_PATH, 'seq.keys.page.v1', query) as SeqKeyPage;
+        const entries = await tx.getEntries(NAVIGATION_PATH, page.keys);
+        const rows = page.keys.map(key => {
+            if (!Object.hasOwn(entries, key)) throw new FSError('EIO', 'Missing recent Session summary in snapshot');
+            return entries[key]!;
+        });
+        return {rows, hasMore: !!page.next};
+    }
+    const rows: string[] = [];
+    await tx.walkEntries(NAVIGATION_PATH, entry => {rows.push(entry.value); return true;}, {...query, order: 'key', limit: query.limit + 1});
+    return {rows: rows.slice(0, query.limit), hasMore: rows.length > query.limit};
+}
 
 export function serializeSessionSummary(session: SessionSummary): string {
     const { id, title, summary, origin, createdAt, updatedAt, lastResponseAt, folder, parentSessionId, createdWithAgentId } = session;

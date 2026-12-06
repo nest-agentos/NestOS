@@ -5,11 +5,11 @@ import {projectStatusLabel} from '../diagnostics/presentation';
 import { sessionCreationReason } from './session-creation-policy';
 import { fileFirst, projectDreamItem, projectItems } from './navigation-policy';
 import { remapProjectPath } from './project-paths';
-import { t, ACTION_ICONS, FILE_BROWSER_ICONS, VFS_TOOLBAR_ICONS, ENTITY_ICONS, FEEDBACK_ICONS, PROJECT_ACTION_ICONS } from '@nestos/common';
+import { t, ACTION_ICONS, FILE_BROWSER_ICONS, VFS_TOOLBAR_ICONS, ENTITY_ICONS, FEEDBACK_ICONS, PROJECT_ACTION_ICONS, createModuleLogger, randomUUID } from '@nestos/common';
 import { Toast } from '@nestos/ui-common';
 import { ProjectSyncStatusIndicator, projectSyncIcon } from './sync/indicator';
 import type { ProjectSyncIndicator } from './sync/presentation';
-import { browserTargetFolder, folderBrowserPath, resolveBrowserTarget, roomPath } from '@nestos/app-contracts';
+import { browserTargetFolder, folderBrowserPath, resolveBrowserTarget, roomPath, PROJECT_SIDEBAR_PREVIEW_LIMIT } from '@nestos/app-contracts';
 import type { ProjectFolder, ProjectNavigationView, ProjectService } from '@nestos/app-contracts/services';
 import { ScopeSelector } from '@nestos/vfs-ui';
 import type { VFSActionDefinition, VFSActionContext, VFSToolbarContext, VFSColumnsOptions, VFSNodeUI, VFSUIShell } from '@nestos/vfs-ui';
@@ -17,6 +17,8 @@ import { decorateButton } from '../workbench/controls';
 import { showProjectDefaultSettings } from './project-default-settings';
 import { ProjectQuickSwitcher } from './project-switcher';
 import { ProjectScopeFilter } from './project-scope-filter';
+
+const log = createModuleLogger('project-navigation');
 
 interface Actions {
     canCreateSession?(project?: ProjectFolder): boolean;
@@ -55,6 +57,8 @@ export class ProjectNavigation {
     private readonly up = document.createElement('button');
     private readonly create = document.createElement('button');
     private readonly rooms = document.createElement('button');
+    private readonly moreFiles = document.createElement('button');
+    private readonly loadingFiles = new Set<string>();
     private readonly selector: ScopeSelector;
     private readonly switcher: ProjectQuickSwitcher;
     private readonly scopeFilter: ProjectScopeFilter;
@@ -98,10 +102,7 @@ export class ProjectNavigation {
         });
         this.scopeFilter = new ProjectScopeFilter(scope => {
             this.ui()?.refreshList();
-            if (scope === 'files' && this.project) {
-                const filesRoot = folderBrowserPath(this.project.path) + '/@files';
-                void this.ui()?.expandPath(filesRoot);
-            }
+            if (scope === 'files') void this.loadFiles();
         });
         this.buildHeader();
         this.stopRemote = this.projects.remoteMounts?.onChange(() => {void this.updateRemoteStatus();});
@@ -148,7 +149,14 @@ export class ProjectNavigation {
         this.resourceActions.className = 'workbench-project-resource-actions';
         this.resourceActions.append(this.up, this.create, this.rooms);
         this.searchControls.className = 'workbench-project-search-controls';
-        this.searchControls.append(this.resourceActions, this.scopeFilter.element);
+        this.button(this.moreFiles, '… ' + t('project.moreFiles'), async () => {
+            const path = this.filesRoot();
+            if (path) await this.actions.navigate?.(path);
+        });
+        this.moreFiles.className = 'workbench-project-files-more';
+        this.moreFiles.dataset.projectAction = 'more-files';
+        this.moreFiles.hidden = true;
+        this.searchControls.append(this.resourceActions, this.scopeFilter.element, this.moreFiles);
         this.button(this.retry, '', () => this.actions.retryDeletions()); this.retry.hidden = true;
         this.retry.dataset.projectAction = 'retry-deletion';
         this.buildMenu();
@@ -385,6 +393,30 @@ export class ProjectNavigation {
         this.switcher.update(this.projectChoices, current, this.defaultProjectId);
         this.scopeFilter.setVisible(!!this.project, !!this.actions.showDream, !!this.actions.rooms);
     }
+    private filesRoot(): string | undefined {
+        return this.project && `${folderBrowserPath(this.project.path)}/@files`;
+    }
+    showsFilesRoot(path: string): boolean {
+        return this.scopeFilter.value === 'files' && this.filesRoot() === path;
+    }
+    private async loadFiles(): Promise<void> {
+        const path = this.filesRoot(), ui = this.ui();
+        if (!path || !ui || this.loadingFiles.has(path)) return;
+        const root = ui.getNode(path);
+        if (!root || root.children !== undefined || root.metadata.custom._disabled === true) return;
+        const operationId = randomUUID(), started = performance.now();
+        this.loadingFiles.add(path);
+        try {
+            await ui.loadDirectory(path);
+            log.debug('project.files.preview', {operationId, stage: 'read', result: 'success', durationMs: Math.round(performance.now() - started)});
+        } catch (error) {
+            const code = (error as {code?: unknown})?.code;
+            log.warn('project.files.preview', {operationId, stage: 'read', result: 'failure',
+                code: typeof code === 'string' && /^[A-Z0-9_]{1,80}$/.test(code) ? code : 'FILES_PREVIEW_FAILED',
+                durationMs: Math.round(performance.now() - started)});
+            if (!this.menuEvents.signal.aborted && path === this.filesRoot() && this.scopeFilter.value === 'files') this.actions.report(error);
+        } finally {this.loadingFiles.delete(path);}
+    }
     navigationItems(items: VFSNodeUI[], query = ''): VFSNodeUI[] {
         this.updateCreation();
         const showScope = !!this.project && !query.trim();
@@ -395,7 +427,11 @@ export class ProjectNavigation {
             this.actions.rooms(this.project.project.id), {includeDirectory: !this.actions.navigate}));
         if (this.project && this.actions.showDream) nodes.push(projectDreamItem(this.project.project.id));
         const sorted = this.syncItems(nodes).sort((a, b) => fileFirst(a, b) ?? 0);
-        return showScope ? this.scopeFilter.filter(sorted) : sorted;
+        const visible = showScope ? this.scopeFilter.filter(sorted) : sorted;
+        const filesRoot = this.scopeFilter.value === 'files' ? this.filesRoot() : undefined;
+        const children = visible.find(node => node.id === filesRoot)?.children ?? [];
+        this.moreFiles.hidden = !showScope || children.length <= PROJECT_SIDEBAR_PREVIEW_LIMIT || !this.actions.navigate;
+        return visible.flatMap(node => node.id === filesRoot ? children.slice(0, PROJECT_SIDEBAR_PREVIEW_LIMIT) : [node]);
     }
     refreshSyncIndicators(): void {
         this.syncStatus.update(this.project && this.actions.syncIndicator?.(this.project.project.id));
