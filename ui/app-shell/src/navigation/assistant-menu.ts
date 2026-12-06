@@ -28,7 +28,7 @@ interface Options {
     current(): {workspace: string; resource: string; title: string}; navigate(target: {target: string; resourceId?: string}): Promise<void>;
     events?:{subscribe(listener:(events:readonly ApplicationEventFact[])=>void):()=>void};
     notificationBadge?: {unread?: number; read?: () => Promise<{unread: number}>; subscribe?: (listener: (count: number) => void) => () => void};
-    home?(): Promise<void>; signal: AbortSignal;
+    home?(): Promise<void>; openSuperadmin?(): Promise<void>; signal: AbortSignal;
 }
 export function installAssistantMenu(options: Options): () => void {const menu = new AssistantMenu(options); menu.install(); return () => menu.close();}
 
@@ -185,7 +185,7 @@ class AssistantMenu {
             <label class="assistant-menu__search">${escape(label('filter'))}<input type="search" data-assistant-search maxlength="500" value="${escape(this.query)}" placeholder="${escape(label('filterHelp'))}"></label>
             <p class="assistant-menu__empty" data-assistant-filter-count role="status"></p><div data-assistant-shortcut-list></div>
             ${this.editing ? shortcutEditor(this.editing, this.choices, this.busy) : ''}</section>
-            <footer class="assistant-menu__actions"><button type="button" data-assistant-action="refresh" ${disabled}>${escape(t('action.refresh'))}</button>${this.options.home ? `<button type="button" data-assistant-action="home">${escape(label('home'))}</button>` : ''}</footer>`;
+            <footer class="assistant-menu__actions"><button type="button" data-assistant-action="refresh" ${disabled}>${escape(t('action.refresh'))}</button>${this.options.openSuperadmin ? `<button type="button" data-assistant-action="superadmin">${escape(t('workbench.superadmin.quickOpen'))}</button>` : ''}${this.options.home ? `<button type="button" data-assistant-action="home">${escape(label('home'))}</button>` : ''}</footer>`;
         this.body.querySelectorAll<HTMLTimeElement>('[data-assistant-time]').forEach(time => setTimePresentation(time, Number(time.dataset.assistantTime), ''));
         this.updateEventSelection(); this.renderShortcuts();
         const form = this.body.querySelector<HTMLFormElement>('form'); if (form) updateShortcutFields(form);
@@ -285,6 +285,7 @@ class AssistantMenu {
         if (action === 'all') {this.all = !this.all; this.render();}
         if (action === 'refresh') {this.schedule(); if (this.storageError) void this.loadState();}
         if (action === 'home') void this.navigate(this.options.home!);
+        if (action === 'superadmin') void this.navigate(this.options.openSuperadmin!);
         if (action === 'manage') {this.managing = !this.managing; this.render();}
         if (action === 'add' || action === 'edit') void this.edit(id);
         if (action === 'cancelEdit') {this.editing = undefined; this.render();}

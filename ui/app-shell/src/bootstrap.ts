@@ -1091,6 +1091,7 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
             const active = windows.items().find(item => item.active);
             return {workspace, resource, title: active?.title ?? workspaces.find(item => item.elementId === visibleWorkspaceId)?.title ?? translate('assistant.currentPage')};
         }, navigate: request => handleNavigationRequest(request, true),
+        openSuperadmin: backend.superadmin ? async () => {await handleNavigationRequest({target: 'chat', resourceId: folderBrowserPath(SUPERADMIN_PROJECT_PATH)}, true);} : undefined,
         home: options.startPage ? async () => {rememberCurrentPage(); updateHistory(START_PAGE_ID, null, 'push'); await performNavigation(START_PAGE_ID);} : undefined,
     }));
     if (options.recovery) managerCache.get(initWs)?.assertRecovery?.();

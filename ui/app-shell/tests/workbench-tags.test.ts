@@ -16,6 +16,10 @@ import {
 import {TagDrawer} from '../src/projects/TagDrawer';
 import {openBulkResourceTagEditor} from '../src/projects/tag-editor-dialog';
 import {WorkbenchSidebar} from '../src/workbench/sidebar';
+import {FavoritesDrawer} from '../src/projects/FavoritesDrawer';
+import {ProjectQuickSwitcher} from '../src/projects/project-switcher';
+import {fileFirst} from '../src/projects/navigation-policy';
+import {SUPERADMIN_PROJECT_ID} from '@nestos/app-contracts/superadmin';
 import {compactParentPath, displayRelativePath} from '../src/projects/path-display';
 
 function createMemoryBackend() {
@@ -358,5 +362,62 @@ describe('ResourceTagStore and tag workbench index', () => {
         await vi.waitFor(() => expect(fileTab().hidden).toBe(true));
         expect(drawer.element.querySelectorAll('.workbench-tag-row')).toHaveLength(0);
         drawer.destroy();
+    });
+
+    it('renders compact parent paths and unfavorite button in global FavoritesDrawer', async () => {
+        let listener: (() => void) | undefined;
+        const remove = vi.fn(async () => { listener?.(); });
+        let items = [{
+            id: 'fav-1',
+            title: 'dialog.ts',
+            target: {kind: 'file' as const, path: '/workspace/ui/app-shell/src/projects/sync/dialog.ts', nodeType: 'file' as const},
+        }];
+        const projects = {
+            navigationFavorites: vi.fn(async () => [{projectId: 'p1', projectName: 'Core', folder: '/p1', favorites: items}]),
+            favorites: {
+                subscribe: (cb: () => void) => { listener = cb; return () => { listener = undefined; }; },
+                remove: async (projectId: string, favoriteId: string) => {
+                    items = items.filter(item => item.id !== favoriteId);
+                    await remove(projectId, favoriteId);
+                },
+            },
+        } as unknown as import('@nestos/app-contracts/services').ProjectService;
+        const opened: string[] = [];
+        const drawer = new FavoritesDrawer(projects, async path => { opened.push(path); }, vi.fn());
+        drawer.setHostVisible(true);
+        drawer.setVisible(true);
+        await vi.waitFor(() => expect(drawer.element.querySelector('.workbench-favorites__row')).not.toBeNull());
+        expect(drawer.element.querySelector('.workbench-favorites__path')?.textContent).toBe('ui/…/projects/sync');
+        expect(drawer.element.querySelector<HTMLButtonElement>('.workbench-favorites__item')?.title)
+            .toBe('Core · /ui/app-shell/src/projects/sync/dialog.ts');
+
+        drawer.element.querySelector<HTMLButtonElement>('[data-action="unfavorite"]')?.click();
+        await vi.waitFor(() => expect(remove).toHaveBeenCalledWith('p1', 'fav-1'));
+        expect(opened).toEqual([]);
+        await vi.waitFor(() => expect(drawer.element.querySelectorAll('.workbench-favorites__row')).toHaveLength(0));
+        drawer.destroy();
+    });
+
+    it('pins superadmin in ProjectQuickSwitcher and sorts superadmin ahead of regular projects', () => {
+        const selected: string[] = [];
+        const switcher = new ProjectQuickSwitcher({
+            select: async path => { selected.push(path); },
+            createProject: async () => {},
+            label: project => project.displayName ?? project.name,
+        });
+        switcher.update([makeProject('p1', 'Core'), makeProject(SUPERADMIN_PROJECT_ID, '总管')], '/', 'p1');
+        // jsdom does not implement showModal on HTMLDialogElement by default
+        HTMLDialogElement.prototype.showModal ??= function () { this.setAttribute('open', ''); };
+        HTMLDialogElement.prototype.close ??= function () { this.removeAttribute('open'); };
+        switcher.open();
+        const rows = [...document.querySelectorAll<HTMLElement>('.workbench-project-switcher__row')];
+        expect(rows[0]?.classList.contains('is-superadmin')).toBe(true);
+        rows[0]?.querySelector<HTMLButtonElement>('.workbench-project-switcher__item')?.click();
+        expect(selected).toEqual([folderBrowserPath(`/${SUPERADMIN_PROJECT_ID}`)]);
+        switcher.destroy();
+
+        const superNode = {id: '/f:root', metadata: {custom: {projectId: SUPERADMIN_PROJECT_ID}}} as never;
+        const defaultNode = {id: '/f:p1', metadata: {custom: {projectId: 'p1', defaultProject: true}}} as never;
+        expect(fileFirst(superNode, defaultNode)).toBeLessThan(0);
     });
 });

@@ -461,6 +461,7 @@ export class SessionWorkbench implements WorkspaceController {
                 localStatus: path => this.tagLocalStatus(path),
                 showDream: !!this.projectDream,
                 open: path => this.openResource(path, {fromSidebar: true}),
+                openSuperadmin: this.management ? () => this.openResource(folderBrowserPath(SUPERADMIN_PROJECT_PATH), {fromSidebar: true}) : undefined,
                 canBulkMove: entries => entries.length === 1 && entries[0]!.kind === 'session' && resolveBrowserTarget(entries[0]!.path).kind === 'session' && !!this.familyActions,
                 onBulkMove: async entries => {
                     const target = resolveBrowserTarget(entries[0]!.path);

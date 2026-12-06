@@ -6,6 +6,7 @@ import { sessionCreationReason } from './session-creation-policy';
 import { fileFirst, projectDreamItem, projectItems } from './navigation-policy';
 import { remapProjectPath } from './project-paths';
 import { t, ACTION_ICONS, FILE_BROWSER_ICONS, VFS_TOOLBAR_ICONS, ENTITY_ICONS, FEEDBACK_ICONS, PROJECT_ACTION_ICONS } from '@nestos/common';
+import { Toast } from '@nestos/ui-common';
 import { ProjectSyncStatusIndicator, projectSyncIcon } from './sync/indicator';
 import type { ProjectSyncIndicator } from './sync/presentation';
 import { browserTargetFolder, folderBrowserPath, resolveBrowserTarget, roomPath } from '@nestos/app-contracts';
@@ -315,6 +316,7 @@ export class ProjectNavigation {
         if (revision === this.revision) this.ui()?.refreshList();
     }
     private updateHeader(projects: ProjectFolder[], pending: number, failed: number): void {
+        const previousPending = this.pendingDeletions;
         this.up.hidden = !this.project;
         this.pendingDeletions = pending;
         this.failedDeletions = failed;
@@ -326,17 +328,25 @@ export class ProjectNavigation {
         this.updateRemoteStatus();
         this.updateCreation();
         for (const button of this.menu.querySelectorAll<HTMLButtonElement>('[data-project-action="import"], [data-project-action="export"]')) button.hidden = !project;
-        this.updateDeletionStatus(pending, failed);
+        this.updateDeletionStatus(previousPending, pending, failed);
         this.updateSelector();
         this.actions.scopeChanged?.(this.project?.project.id); this.updateTransferControls();
     }
-    private updateDeletionStatus(pending: number, failed: number): void {
-        this.retry.hidden = !pending;
-        this.retry.textContent = t('project.retryDeletion', {count: pending});
-        this.deletionStatus.hidden = !pending;
-        const labels = [...(pending > failed ? [t('project.deletionPending', {count: pending - failed})] : []),
-            ...(failed ? [t('project.deletionFailed', {count: failed})] : [])];
-        this.deletionStatus.textContent = labels.join(' · ');
+    private updateDeletionStatus(previousPending: number, pending: number, failed: number): void {
+        // Hide normal in-flight cleanup noise; only surface failures and notify globally on completion.
+        this.retry.hidden = !failed;
+        this.retry.textContent = t('project.retryDeletion', {count: failed});
+        this.deletionStatus.hidden = !failed;
+        this.deletionStatus.textContent = failed ? t('project.deletionFailed', {count: failed}) : '';
+        if (previousPending > 0 && pending === 0 && failed === 0) {
+            const message = t('project.deletionCompleted', {count: previousPending});
+            Toast.show(message, 'success');
+            if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
+                window.dispatchEvent(new CustomEvent('nestos:notification', {
+                    detail: {kind: 'session.deletion.completed', count: previousPending, message},
+                }));
+            }
+        }
     }
     private updateRemoteStatus(): void {
         const projectId = this.project?.project.id, remote = this.projects.remoteMounts;

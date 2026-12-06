@@ -3,6 +3,7 @@ import {workbenchTimestamp} from '../workbench/directory-presentation';
 import {navigationTimeDetails} from '@nestos/vfs-ui';
 import {nestOSVFSPresentation} from '../browser/vfs-presentation';
 import { resolveBrowserTarget, roomRoute, WORKSPACE_PATH } from '@nestos/app-contracts';
+import { SUPERADMIN_PROJECT_ID } from '@nestos/app-contracts/superadmin';
 import type { VFSNodeUI } from '@nestos/vfs-ui';
 import {groupSiblingSessions} from './session-grouping';
 
@@ -34,6 +35,9 @@ export function navigationPriority(path: string): number {
     return 0;
 }
 export function fileFirst(a: VFSNodeUI, b: VFSNodeUI): number | undefined {
+    const superadminOrder = Number(b.metadata.custom.projectId === SUPERADMIN_PROJECT_ID)
+        - Number(a.metadata.custom.projectId === SUPERADMIN_PROJECT_ID);
+    if (superadminOrder) return superadminOrder;
     const defaultOrder = Number(b.metadata.custom.defaultProject === true) - Number(a.metadata.custom.defaultProject === true);
     if (defaultOrder) return defaultOrder;
     const priority = navigationPriority(a.id) - navigationPriority(b.id);

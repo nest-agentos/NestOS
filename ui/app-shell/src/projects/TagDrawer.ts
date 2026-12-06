@@ -28,6 +28,7 @@ export interface TagDrawerOptions {
     localStatus?(path: string): {attention?: AttentionLevel; statusText?: string} | undefined;
     showDream: boolean;
     open(path: string): Promise<void>;
+    openSuperadmin?(): Promise<void>;
     canBulkMove?(entries: readonly TaggedWorkbenchEntry[]): boolean;
     onBulkMove?(entries: readonly TaggedWorkbenchEntry[]): Promise<void>;
     canBulkDelete?(entries: readonly TaggedWorkbenchEntry[]): boolean;
@@ -175,6 +176,16 @@ export class TagDrawer {
         decorateButton(this.refreshButton, FILE_BROWSER_ICONS.refresh, t('workbench.tags.refresh'), true);
         this.refreshButton.addEventListener('click', () => { void this.refresh(true); }, {signal: this.abort.signal});
         toolbar.append(this.searchInput, this.projectsToggle, this.selectToggle, this.refreshButton);
+        if (this.options.openSuperadmin) {
+            const superadminBtn = document.createElement('button');
+            superadminBtn.type = 'button';
+            superadminBtn.className = 'workbench-tags-drawer__superadmin';
+            superadminBtn.dataset.action = 'open-superadmin';
+            superadminBtn.textContent = t('workbench.superadmin.quickOpen');
+            superadminBtn.title = t('workbench.superadmin.quickOpen');
+            superadminBtn.addEventListener('click', () => { void this.options.openSuperadmin!().catch(this.options.report); }, {signal: this.abort.signal});
+            toolbar.append(superadminBtn);
+        }
         this.buildAttentionStrip();
         this.buildBulkFooter();
         this.list.className = 'workbench-tags-drawer__list';

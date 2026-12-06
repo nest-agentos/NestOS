@@ -102,7 +102,9 @@ export class FavoritesDrawer {
         return button;
     }
 
-    private entry(project: ProjectNavigationFavorites, favorite: ProjectFavorite): HTMLButtonElement {
+    private entry(project: ProjectNavigationFavorites, favorite: ProjectFavorite): HTMLElement {
+        const row = document.createElement('div');
+        row.className = 'workbench-favorites__row';
         const button = document.createElement('button'), body = document.createElement('span');
         const top = document.createElement('span'), name = document.createElement('span');
         const target = favorite.target;
@@ -135,6 +137,23 @@ export class FavoritesDrawer {
         button.title = fullPath ? `${project.projectName} · /${fullPath}` : `${favorite.title} · ${project.projectName}`;
         button.setAttribute('aria-label', button.title);
         button.onclick = () => { void this.open(folderBrowserPath(project.folder) + '/@favorites/' + favorite.id).catch(this.report); };
-        return button;
+        const remove = document.createElement('button');
+        remove.type = 'button';
+        remove.className = 'workbench-favorites__unfavorite';
+        remove.dataset.action = 'unfavorite';
+        remove.innerHTML = ACTION_ICONS.favorite;
+        remove.title = t('workbench.unfavorite');
+        remove.setAttribute('aria-label', `${t('workbench.unfavorite')} ${favorite.title}`);
+        remove.onclick = event => {
+            event.stopPropagation();
+            if (remove.disabled) return;
+            remove.disabled = true;
+            void this.projects.favorites.remove(project.projectId, favorite.id).catch(error => {
+                remove.disabled = false;
+                this.report(error);
+            });
+        };
+        row.append(button, remove);
+        return row;
     }
 }

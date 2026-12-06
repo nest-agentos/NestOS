@@ -1,6 +1,7 @@
 import {ACTION_ICONS, FILE_BROWSER_ICONS, FILE_ICONS, t} from '@nestos/common';
 import type {ProjectFolder} from '@nestos/app-contracts/services';
 import {folderBrowserPath} from '@nestos/app-contracts';
+import {SUPERADMIN_PROJECT_ID} from '@nestos/app-contracts/superadmin';
 import {decorateButton} from '../workbench/controls';
 
 const PINS_KEY = 'nestos:project-switcher:pins';
@@ -151,16 +152,20 @@ export class ProjectQuickSwitcher {
             return;
         }
         if (needle) {
-            this.appendGroup(list, t('workbench.projectSwitcher.all'), matched);
+            const ordered = [...matched].sort((a, b) => Number(b.project.id === SUPERADMIN_PROJECT_ID) - Number(a.project.id === SUPERADMIN_PROJECT_ID));
+            this.appendGroup(list, t('workbench.projectSwitcher.all'), ordered);
             return;
         }
-        const pinned = matched.filter(item => item.project.id === this.defaultProjectId || this.pinnedIds.has(item.project.id));
+        const superadmin = matched.filter(item => item.project.id === SUPERADMIN_PROJECT_ID);
+        const regular = matched.filter(item => item.project.id !== SUPERADMIN_PROJECT_ID);
+        const pinned = regular.filter(item => item.project.id === this.defaultProjectId || this.pinnedIds.has(item.project.id));
         const pinnedSet = new Set(pinned.map(item => item.project.id));
         const recent = this.recentIds
-            .map(id => matched.find(item => item.project.id === id && !pinnedSet.has(id)))
+            .map(id => regular.find(item => item.project.id === id && !pinnedSet.has(id)))
             .filter((item): item is ProjectFolder => !!item);
         const recentSet = new Set(recent.map(item => item.project.id));
-        const rest = matched.filter(item => !pinnedSet.has(item.project.id) && !recentSet.has(item.project.id));
+        const rest = regular.filter(item => !pinnedSet.has(item.project.id) && !recentSet.has(item.project.id));
+        if (superadmin.length) this.appendGroup(list, t('workbench.superadmin.systemGroup'), superadmin);
         if (pinned.length) this.appendGroup(list, t('workbench.projectSwitcher.pinned'), pinned);
         if (recent.length) this.appendGroup(list, t('workbench.projectSwitcher.recent'), recent);
         if (rest.length) this.appendGroup(list, t('workbench.projectSwitcher.all'), rest);
@@ -176,8 +181,10 @@ export class ProjectQuickSwitcher {
 
     private buildRow(project: ProjectFolder): HTMLElement {
         const path = folderBrowserPath(project.path);
+        const isSuperadmin = project.project.id === SUPERADMIN_PROJECT_ID;
         const row = document.createElement('div');
         row.className = 'workbench-project-switcher__row';
+        row.classList.toggle('is-superadmin', isSuperadmin);
         row.classList.toggle('is-active', path === this.currentPath);
         row.classList.toggle('is-offline', !!this.options.isOffline?.(project.project.id));
         const selectBtn = document.createElement('button');
@@ -187,9 +194,13 @@ export class ProjectQuickSwitcher {
         const name = document.createElement('span');
         name.textContent = this.options.label(project);
         const idHint = document.createElement('small');
-        idHint.textContent = project.project.id;
+        idHint.textContent = isSuperadmin ? t('workbench.superadmin.systemGroup') : project.project.id;
         selectBtn.append(name, idHint);
         selectBtn.onclick = () => { this.close(); void this.options.select(path); };
+        if (isSuperadmin) {
+            row.append(selectBtn);
+            return row;
+        }
         const pinned = this.pinnedIds.has(project.project.id);
         const pinBtn = document.createElement('button');
         pinBtn.type = 'button';
