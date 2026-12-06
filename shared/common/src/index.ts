@@ -65,3 +65,5 @@ export {SETTINGS_ICON_CHOICES, ROOM_AVATARS, resolveRoomAvatar, type RoomAvatarM
 export {diagnosticContext, setDiagnosticContextProvider, type DiagnosticContext} from './utils/diagnostic-context';
 export {decodeFileText, encodeFileText, isFileTextEncoding, mayContainLegacyText} from './utils/file-text';
 export type {FileTextEncoding} from './utils/file-text';
+export {READING_BACKGROUND_DOCUMENT, READING_BACKGROUND_CHANGE_EVENT, READING_BACKGROUND_CHOICES, READING_BACKGROUNDS,
+    readReadingBackground, resolveReadingBackground, type ReadingBackground} from './utils/reading-background';

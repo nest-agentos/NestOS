@@ -3,6 +3,8 @@ import {getLocale, t, type Locale} from '@nestos/common';
 import {BaseSettingsEditor, type EditorOptions} from '@nestos/ui-common-adapter';
 import type { SettingsPort as SettingsService } from '@nestos/app-contracts/settings';
 
+import {bindReadingBackground, loadReadingBackground, readingBackgroundMarkup} from './reading-background';
+
 type ThemeMode = 'light' | 'dark' | 'system';
 
 const THEME_PATH = '/ui/theme.json';
@@ -19,7 +21,7 @@ export class AppearanceSettingsEditor extends BaseSettingsEditor<SettingsService
     }
 
     async render() {
-        const current = await this.loadMode();
+        const [current, reading] = await Promise.all([this.loadMode(), loadReadingBackground(this.service)]);
         this.container.innerHTML = `
             <div class="settings-page">
                 <h2 class="settings-page__title">${t('appearance.title')}</h2>
@@ -29,9 +31,11 @@ export class AppearanceSettingsEditor extends BaseSettingsEditor<SettingsService
                     ${this.renderOption('system', t('appearance.system'), current)}
                     ${this.renderOption('dark', t('appearance.dark'), current)}
                 </div>
+                ${readingBackgroundMarkup(reading)}
                 ${this.languageMarkup()}
             </div>`;
         this.bindTheme();
+        bindReadingBackground(this.container, this.service, reading);
         this.bindLanguage();
     }
 

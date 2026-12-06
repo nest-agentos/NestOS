@@ -1,3 +1,4 @@
+import {READING_BACKGROUND_DOCUMENT} from '@nestos/common';
 import {DEFAULT_DECISION_SORT} from '@nestos/kanban/contracts';
 import type {StartupReadRequest} from '@nestos/app-contracts/services';
 import {APPLICATION_UI_DOCUMENTS, SETTINGS_UI_SCOPE, UI_LOCALE_DOCUMENT} from '../persistence/documents';
@@ -25,7 +26,7 @@ export function initialReadRequest(route:{slug:string;resource?:string}):Startup
             const itemId=decodeURIComponent(parts[3]);
             if(!itemId.startsWith('@'))request.task={boardId:decodeURIComponent(parts[2]),itemId,
                 ...(globalThis.matchMedia?.(MOBILE_NAVIGATION_QUERY).matches?{includeSidebar:false}:{})};
-            if(request.task)request.documents=['theme',UI_LOCALE_DOCUMENT];
+            if(request.task)request.documents=['theme',UI_LOCALE_DOCUMENT,READING_BACKGROUND_DOCUMENT];
             return request;
         }
         if(parts[3]!=='@decision')return request;

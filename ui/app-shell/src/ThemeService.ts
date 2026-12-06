@@ -2,6 +2,8 @@
 // Manages light / dark / system theme preference.
 // Persists through the document port; applies data-theme on <html>.
 
+import {READING_BACKGROUND_CHANGE_EVENT, READING_BACKGROUND_DOCUMENT, readReadingBackground} from '@nestos/common';
+import {applyReadingBackground} from './reading-background';
 import type { VfsJsonStore } from './persistence/vfs-json-store';
 
 export type ThemeMode = 'light' | 'dark' | 'system';
@@ -23,6 +25,10 @@ export class ThemeService {
         if (mode) this.applyMode(mode);
     };
 
+    private readonly readingBackgroundChanged = (event: Event) => {
+        applyReadingBackground(readReadingBackground((event as CustomEvent<unknown>).detail));
+    };
+
     constructor() {
         this.mq = window.matchMedia('(prefers-color-scheme: dark)');
         this.mqListener = () => {
@@ -32,12 +38,17 @@ export class ThemeService {
     }
 
     /** Load the persisted preference and apply the theme. */
-    async init(store: Pick<VfsJsonStore, 'read' | 'write' | 'flush'>): Promise<void> {
+    async init(store: Pick<VfsJsonStore, 'read' | 'write' | 'flush'>, reading = false): Promise<void> {
         this.store = store;
         this.mq.removeEventListener('change', this.mqListener);
         this.mq.addEventListener('change', this.mqListener);
-        this.mode = await this.loadMode();
+        const [mode, background] = await Promise.all([
+            this.loadMode(), reading ? store.read(READING_BACKGROUND_DOCUMENT) : undefined,
+        ]);
+        this.mode = mode;
         this.applyTheme();
+        applyReadingBackground(readReadingBackground(background));
+        if (reading) window.addEventListener(READING_BACKGROUND_CHANGE_EVENT, this.readingBackgroundChanged);
 
         // Listen for changes dispatched by AppearanceSettingsEditor
         window.addEventListener(THEME_CHANGE_EVENT, this.themeChanged);
@@ -94,6 +105,7 @@ export class ThemeService {
     destroy(): void {
         this.mq.removeEventListener('change', this.mqListener);
         window.removeEventListener(THEME_CHANGE_EVENT, this.themeChanged);
+        window.removeEventListener(READING_BACKGROUND_CHANGE_EVENT, this.readingBackgroundChanged);
         this.store = undefined;
     }
 }

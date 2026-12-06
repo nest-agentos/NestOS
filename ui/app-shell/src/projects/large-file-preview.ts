@@ -25,6 +25,7 @@ export async function showBoundedFilePreview(path: string, size: number | undefi
         load.check();
         const content = decodeFileText(bytes, path, {prefix: size === undefined || size > bytes.byteLength})?.content;
         if (content !== undefined) {
+            panel.classList.add('project-file-preview--text');
             notice.textContent += ' ' + t('project.largeTextPreview');
             const pre = document.createElement('pre'); pre.tabIndex = 0; pre.textContent = content; panel.append(pre);
         } else notice.textContent += ' ' + t('project.largeBinaryPreview');

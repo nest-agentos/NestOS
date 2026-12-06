@@ -1,0 +1,69 @@
+@media (forced-colors: none) {
+    [data-reading-background] [data-reading-document='text'] > .mdx-editor-container__edit-mode,
+    [data-reading-background] [data-reading-document='text'] > .mdx-editor-container__edit-mode .cm-editor,
+    [data-reading-background] [data-reading-document='markdown'] > .mdx-editor-container__render-mode {
+        color: var(--reader-foreground);
+        background-color: var(--reader-background);
+        color-scheme: var(--reader-scheme);
+    }
+
+    [data-reading-background] [data-reading-document='text'] .cm-content {
+        color: var(--reader-foreground);
+        caret-color: var(--reader-foreground);
+    }
+
+    [data-reading-background] [data-reading-document='text'] .cm-cursor {
+        border-left-color: var(--reader-foreground);
+    }
+
+    [data-reading-background] [data-reading-document='text'] .cm-gutters {
+        color: var(--reader-muted);
+        background-color: var(--reader-background);
+        border-color: var(--reader-surface);
+    }
+
+    [data-reading-background] [data-reading-document='text'] :is(.cm-activeLine, .cm-activeLineGutter) {
+        background-color: var(--reader-surface);
+    }
+
+    [data-reading-background] [data-reading-document='text'] :is(.cm-editor .cm-selectionBackground, .cm-editor.cm-focused .cm-selectionBackground) {
+        background-color: var(--reader-selection);
+    }
+
+    [data-reading-background] [data-reading-document='text'] .cm-content ::selection {
+        background-color: var(--reader-selection);
+        color: var(--reader-foreground);
+    }
+
+    [data-reading-background] [data-reading-document='markdown'] > .mdx-editor-container__render-mode {
+        --mdx-content-color: var(--reader-foreground);
+        --mdx-content-background: var(--reader-background);
+    }
+
+    [data-reading-background] [data-reading-document='markdown'] > .mdx-editor-container__render-mode :is(h1, h2, h3, h4, h5, h6) {
+        color: var(--reader-foreground);
+        border-color: var(--reader-muted);
+    }
+
+    [data-reading-background] [data-reading-document='markdown'] > .mdx-editor-container__render-mode a {
+        color: var(--reader-link);
+        text-decoration: underline;
+    }
+
+    [data-reading-background] [data-reading-document='markdown'] > .mdx-editor-container__render-mode blockquote {
+        color: var(--reader-muted);
+        border-color: var(--reader-muted);
+    }
+
+    [data-reading-background] [data-reading-document='markdown'] > .mdx-editor-container__render-mode :is(pre, :not(pre) > code, table th, table tr:nth-child(n)) {
+        background-color: var(--reader-surface);
+    }
+
+    [data-reading-background] [data-reading-document='markdown'] > .mdx-editor-container__render-mode pre code {
+        background-color: transparent;
+    }
+
+    [data-reading-background] [data-reading-document='markdown'] > .mdx-editor-container__render-mode :is(th, td) {
+        border-color: var(--reader-muted);
+    }
+}

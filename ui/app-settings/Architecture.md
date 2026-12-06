@@ -75,7 +75,7 @@ const factory = createSettingsFactory(
 - 后端设置数据持久化在 VFS `/etc` 视图（宿主等待 `SettingsService.init()` 后才返回端口）：标签 `/tags.seq`、联系人 `/contacts.json`。SettingsPort 不暴露 init；workspaces 仅含描述，openWorkspace(name) 按需解析并复用已授权文件视图。
 - 编辑器继承 `BaseSettingsEditor`（`@nestos/ui-common-adapter`），实现 `IEditor`
 - `StorageSettingsEditor` 的子 section 各自独立：`StorageOverviewSection`, `MigrationSection`, `SnapshotSection`, `DangerZoneSection`
-- `AppearanceSettingsEditor` 写 `/ui/theme.json`，通过 `app:theme-change` 事件广播
+- `AppearanceSettingsEditor` 写 `/ui/theme.json`，通过 `app:theme-change` 事件广播。阅读背景是独立的个人偏好，写入 `/ui/reading-background.json`。保存后立即更新纯文本正文和 Markdown 预览，启动时随界面偏好一并加载。
 - `SystemFSExploreEditor` 经 `createSystemFileInspector()` 组装只读视图：`/dev` 挂载设备描述，`/workspaces/<name>` 挂载各工作区文件系统
 
 cells 连接位于工具箱 MCP，Storage 不再注入远程连接编辑器。MCP 表单通过中立 ConfigurationFormControls 扩展，业务授权与控制中心由 app-shell/app-core 装配。

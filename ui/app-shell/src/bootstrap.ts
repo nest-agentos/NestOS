@@ -7,7 +7,7 @@ import {KanbanWindowWorkbench} from './kanban/windows';
 import {folderBrowserPath, parseSessionRoute, resolveBrowserTarget} from '@nestos/app-contracts';
 import {mountContentTitleBar} from './workbench/content-titlebar';
 import {lazyScannerPackages} from './digital-twin/lazy-packages';
-import {ACTION_ICONS, randomUUID} from '@nestos/common';
+import {ACTION_ICONS, randomUUID, READING_BACKGROUND_DOCUMENT} from '@nestos/common';
 import {studyDraftStore} from './persistence/study-draft-store';
 import {showFlowDependencies} from './configuration/flow-dependencies-dialog';
 import {ShellApplicationEvents, workspaceConsumesEvent} from './lifecycle/application-events';
@@ -185,14 +185,18 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
     const agentService = services.agentService;
     // Shared UI preferences live beside the theme in `etc:/ui`.
     const uiDocs = prefetchedDocuments ?? new VfsJsonStore(backend);
-    if(options.initialRead?.documents?.value)uiDocs.seed(options.initialRead.documents.value);
-    if (opened) uiDocs.seed(opened.documents);
+    if (options.initialRead?.documents?.value) {
+        const prepared = options.initialRead.request.documents?.includes(READING_BACKGROUND_DOCUMENT)
+            ? {[READING_BACKGROUND_DOCUMENT]: null} : {};
+        uiDocs.seed({...prepared, ...options.initialRead.documents.value});
+    }
+    if (opened) uiDocs.seed({[READING_BACKGROUND_DOCUMENT]: null, ...opened.documents});
     else if (!prefetchedDocuments&&!options.initialRead?.documents?.value) uiDocs.prefetch(initialDocuments);
     const finishInitialPresentation = options.recovery || opened?.conversationWorkbench?.native ? uiDocs.begin() : undefined;
     if (finishInitialPresentation) cleanupFns.push(finishInitialPresentation);
     const executorUsage = new ExecutorUsage(uiDocs);
     cleanupFns.push(() => uiDocs.flush());
-    const themeReady = themeService.init(uiDocs);
+    const themeReady = themeService.init(uiDocs, true);
     cleanupFns.push(async () => { await themeReady.catch(() => {}); themeService.destroy(); });
     const uiState = new VfsUIPersistence(uiDocs);
     const windowState = new ClientWorkbenchState(getFileRecoveryOwner(), () => uiDocs.begin());

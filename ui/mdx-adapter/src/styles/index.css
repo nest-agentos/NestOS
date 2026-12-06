@@ -1,5 +1,6 @@
 @import './asset-manager.css';
 @import './file-menu.css';
+@import './reading-background.css';
 
 @media (max-width: 768px) {
     .mdx-editor-container .ui-outline-popup {

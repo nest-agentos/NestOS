@@ -301,6 +301,15 @@
 .project-file-preview p { margin: 0; color: var(--text-secondary, #64748b); font-size: 13px; line-height: 1.6; }
 .project-file-preview pre { flex: 1; min-height: 0; overflow: auto; white-space: pre; margin: 0; font: 13px/1.6 monospace; }
 .project-file-preview pre:focus-visible { outline: 2px solid var(--primary-color, #6366f1); }
+@media (forced-colors: none) {
+    [data-reading-background] .project-file-preview--text {
+        background-color: var(--reader-background);
+        color: var(--reader-foreground);
+        color-scheme: var(--reader-scheme);
+    }
+    [data-reading-background] .project-file-preview--text p { color: var(--reader-muted); }
+}
+
 
 /* A single sidebar preserves width for names and the editor. */
 .mm-sidebar.workbench-sidebar,

@@ -128,3 +128,20 @@ it('keeps large source wrapping off by default but allows opting in', async () =
         expect(editor.getEditorView()!.contentDOM.classList.contains('cm-lineWrapping')).toBe(true);
     } finally { await editor.destroy(); }
 });
+
+it('scopes reading colors to prose documents and releases the marker on disposal', async () => {
+    const mount = document.createElement('div');
+    const editor = await defaultEditorFactory(mount, {target: {kind: 'file', path: '/book.txt'}, initialContent: 'Example',
+        resolveContentFormat: path => path.endsWith('.md') ? 'markdown' : 'text'});
+    try {
+        expect(mount.dataset.readingDocument).toBe('text');
+        editor.updateNodeId('/sample.js');
+        expect(mount.dataset.readingDocument).toBeUndefined();
+        editor.updateNodeId('/note.md');
+        expect(mount.dataset.readingDocument).toBe('markdown');
+        const release = editor.destroy();
+        expect(editor.destroy()).toBe(release);
+        await release;
+        expect(mount.dataset.readingDocument).toBeUndefined();
+    } finally {await editor.destroy();}
+});

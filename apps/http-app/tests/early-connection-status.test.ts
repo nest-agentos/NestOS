@@ -60,7 +60,7 @@ it.each([
         expect(packet.initialRead).toBeUndefined();
         expect(ready.initialRead?.request.task).toEqual({boardId: 'tasks', itemId: 'manager'});
     }
-    else expect(packet.initialView).toMatchObject({resourceId: resource, documents: ['theme', 'locale', 'session-browser:v1:admin.ui', 'session-browser:v1:admin.workbench'],
+    else expect(packet.initialView).toMatchObject({resourceId: resource, documents: ['theme', 'locale', 'session-browser:v1:admin.ui', 'reading-background'],
         workbench: {initialNavigation: false}});
     expect(new Headers(init?.headers).get('X-NestOS-User')).toBe(slug === 'kanban' ? 'admin' : null);
     await client.startDeferredEvents!();

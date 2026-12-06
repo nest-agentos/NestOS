@@ -121,7 +121,20 @@ async function construct(container: HTMLElement, options: MDxAdapterOptions, sta
     if (options.readingPosition && resolveDocumentFormat(options) !== 'html') attachReadingPosition(editor, options.readingPosition);
     if (config.documentPath) attachTextChapterOutline(editor);
     const updatePath = editor.updateDocumentPath.bind(editor);
-    editor.updateNodeId = updatePath;
+    const syncReadingFormat = () => {
+        const format = editor.getDocumentFormat();
+        if (format === 'markdown' && options.target?.kind === 'file') container.dataset.readingDocument = format;
+        else if (format === 'text' && /\.(txt|text)$/i.test(editor.config.documentPath ?? '')) container.dataset.readingDocument = 'text';
+        else delete container.dataset.readingDocument;
+    };
+    syncReadingFormat();
+    editor.updateNodeId = path => {updatePath(path); syncReadingFormat();};
+    const destroy = editor.destroy.bind(editor);
+    editor.destroy = () => {
+        const release = destroy();
+        void release.then(() => {delete container.dataset.readingDocument;}, () => {});
+        return release;
+    };
     // Native title-bar renames go through the host's path listeners too.
     editor.updateDocumentPath = path => {
         if (path && path !== editor.config.documentPath) editor.updateNodeId(path);
