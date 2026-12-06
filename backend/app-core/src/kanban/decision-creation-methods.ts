@@ -22,3 +22,17 @@ export function decisionCreationContext(confirmText:string) {
         relatedDecisions:{method:'search',input:{query:'<relevant decision title or terms>'}},
     };
 }
+
+export function decisionPromptContext(confirmText: string, entry: string) {
+    const full = decisionCreationContext(confirmText);
+    const {methods, ...commands} = full;
+    const progressive = entry.includes('`decision-preview`') && entry.includes('`decision-confirm`');
+    const request = 'Call session_request({id, method: "kanban.invoke", params: {pluginId, method, input}}). Use a fresh stable request ID for each new operation and the same ID to reconcile its receipt.';
+    return {commands: progressive ? commands : full, sections: {
+        'decision-preview': {request, pluginId: commands.pluginId, method: 'propose', ...methods.propose,
+            next: 'Use the selected project IDs from context. Yield on pending/mustYield and read session_response when resumed. On success, show the latest preview, delivery mode, schedule or manual start, any returned modules, and the exact confirmation phrase. Preview changed scope again before asking for approval.'},
+        'decision-confirm': {request, pluginId: commands.pluginId, method: 'confirm', ...methods.confirm,
+            recovery: {method: 'status', ...methods.status},
+            next: 'Use the proposalDigest from that preview. Yield on pending/mustYield and read session_response when resumed. Report the decision and execution receipt only on status=ok.'},
+    }};
+}

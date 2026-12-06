@@ -2,6 +2,7 @@ import {cleanupReviewInstruction} from '@nestos/kanban-development';
 import {expect,it} from 'vitest';
 import {kanbanConfigurationDefaults} from '../src/resources/catalog';
 import {promptReferenceSections} from '../src/run/prompt-reference-sections';
+import {decisionPromptContext} from '../src/kanban/decision-creation-methods';
 import {hasMarkdownSection} from '../src/run/prompt-bundle';
 import {channelInstruction} from '../src/presets/kanban-development';
 import {maintenanceInstruction} from '../src/presets/kanban-maintenance';
@@ -14,6 +15,20 @@ it('discloses a short decision entry while retaining its protocol for a later sc
  expect(sections['session-protocol.md']).toContain('replyTo');
  expect(Object.keys(sections).sort()).toEqual(['decision-actions.md','decision-propose.md','session-protocol.md']);
  expect(sections).not.toHaveProperty('task.md');expect(sections).not.toHaveProperty('operation.md');
+});
+it('keeps proposal and approval schemas off the first read while supporting earlier customized entries',()=>{
+ const current=decisionPromptContext('确认决策',kanbanConfigurationDefaults['decision-propose.md']);
+ expect(current.commands).not.toHaveProperty('methods');
+ expect(current.sections['decision-preview']).toMatchObject({method:'propose'});
+ expect(current.sections['decision-preview'].next).toContain('schedule or manual start');
+ expect(current.sections['decision-preview'].next).toContain('returned modules');
+ expect(current.sections['decision-confirm']).toMatchObject({method:'confirm',recovery:{method:'status'}});
+ const legacy=decisionPromptContext('确认旧提案','Use context.decisionCommands to propose');
+ expect(legacy.commands).toMatchObject({confirmText:'确认旧提案',methods:{propose:{},confirm:{},status:{}}});
+ expect(legacy.sections).toEqual(current.sections);
+ const partial=decisionPromptContext('确认决策','Use `decision-preview` and recover using context.decisionCommands');
+ expect(partial.commands).toHaveProperty('methods');
+ expect(partial.sections['decision-preview']).toMatchObject({method:'propose'});
 });
 it('keeps custom Markdown references bounded and immutable even with cycles',()=>{
  const custom=[{name:'entry.md',content:'Read `guide.md` and README.md.'},{name:'guide.md',content:'Read `entry.md` when needed.'},{name:'unused.md',content:'Unrelated private task'}].map(file=>({...file,source:'project',sha256:'frozen'}));
