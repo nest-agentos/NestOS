@@ -4,7 +4,7 @@ import {operationRuntimeVersion} from './item-operation-runtime';
 import {developmentAnalysisPolicy,developmentAuthority} from './development-operation-policy';
 import {developmentDeliveryPolicy,releasableDevelopmentTarget} from './development-operation-policy';
 import {requireOperationAuthority,type OperationOrigin} from '@nestos/kanban/integration';
-import {operation,latestReviewJob as latest,projectAutomaticOperation} from './item-operation-projection';
+import {operation,latestReviewJob as latest,projectAutomaticOperation,manualAcceptanceCoverage,manualCommentLimit} from './item-operation-projection';
 import type {ReviewContext as Context} from './item-operation-types';
 import {discoverOperationScopes} from './item-operation-discovery';
 import {scanRetiredScope} from './item-operation-retirement';
@@ -189,7 +189,7 @@ function skippedDeliveryActions(context:Context,operations:KanbanItemOperation[]
     });
     // A decision amendment may omit replacement before any deployment job is frozen.
     const omitDeploy=context.deliveryPlan&&!context.deliveryPlan.steps.includes('deploy')&&!context.jobs.some(job=>job.action==='deploy');
-    return [...new Set(omitDeploy?[...waived,'deploy']:waived)];
+    return [...new Set([...waived,...operations.filter(row=>row.state==='skipped').map(row=>row.id),...(omitDeploy?['deploy']:[])])];
 }
 
 async function bind(options: ReviewOperationsOptions, board: string, request: KanbanItemOperationBinding) {
@@ -249,12 +249,23 @@ async function run(options: ReviewOperationsOptions, board: string, request: Kan
     requireValue(!context.cancellations.some(pendingCancellation),'OPERATION_CANCELLING');
     const prior = await options.journal.get<ReviewJob>(jobKey(request.operationId));
     requireValue(!prior || prior.boardId === board && prior.itemId === request.itemId && prior.fingerprint === sha256HexSync(JSON.stringify(request)), 'IDEMPOTENCY_CONFLICT');
-    if (prior && context.settings.jobs.includes(prior.id)) {requireValue(prior.fingerprint === sha256HexSync(JSON.stringify(request)), 'IDEMPOTENCY_CONFLICT'); return view(options, context);}
+    if (prior && context.settings.jobs.includes(prior.id)) {
+        if(prior.manualAcceptance){
+            if(prior.phase!=='settled')await advanceReviewJob(options,prior);
+            await settleDeliveryAcceptance(options,board,request.itemId);
+            return view(options,await load(options,board,request.itemId,false));
+        }
+        return view(options,context);
+    }
     requireValue(request.expectedRevision === revision(context), 'OPERATION_STALE_REFRESH');
     const waivers=await currentWaivers(options,context);
     const entry = operation(context, request.action as ReviewAction, context.cleanup?.reviewState==='pending'||context.jobs.some(job => job.phase !== 'settled'), options.adapter.supports?.(context.board, context.item) !== false && (options.adapter.ready?.(context.board,context.item)??['review', 'completed'].includes(context.item.status)), !!options.adapter.prepareOperation,waivers);
     requireValue(!waivers.some(row=>row.operations.some(op=>op.id===request.action)),'OPERATION_SKIPPED');
     requireValue(entry.enabled, 'OPERATION_PREREQUISITE_REQUIRED');
+    if(entry.comment){
+        requireValue(origin==='manual'&&request.confirmed===true,'OPERATION_CONFIRMATION_REQUIRED');
+        requireValue(!!request.comment?.trim(),'OPERATION_ACCEPTANCE_COMMENT_REQUIRED');
+    }else requireValue(request.comment===undefined,'OPERATION_REQUEST_INVALID');
     await requireOperationAuthority({...options,...developmentAuthority},context,request,origin);
     requireValue(request.followUp===undefined||request.action==='build'&&request.followUp==='deploy'&&(!context.deliveryPlan||!context.deliveryPlan.manualAfter&&context.deliveryPlan.steps.includes('deploy')),'OPERATION_REQUEST_INVALID');
     const input = await operationInput(options, context, request, origin), job = prior ?? (request.action === 'accept' ? await acceptanceJob(options, context, request)
@@ -296,7 +307,9 @@ async function operationInput(options: ReviewOperationsOptions, context: Context
         sourceVersion: current.sourceVersion, targetVersion: current.targetVersion, selections, plan};
 }
 async function acceptanceJob(options: ReviewOperationsOptions, context: Context, request: KanbanItemOperationRequest): Promise<ReviewJob> {
-    const deployed = latest(context, 'deploy'), snapshot = await options.adapter.snapshot(context.board, context.item, 'accept'),scope=context.deliveryPlan?.acceptance??'runtime';
+    const manualAcceptance=request.comment===undefined?undefined:{comment:request.comment.trim(),covered:manualAcceptanceCoverage(context)!};
+    const deployed = latest(context, 'deploy'), snapshot = await options.adapter.snapshot(context.board, context.item, 'accept');
+    const scope=manualAcceptance?'source':context.deliveryPlan?.acceptance??'runtime';
     let version:string|undefined,acceptanceEvidence:unknown;
     if(scope==='runtime'){
         requireValue(deployed&&snapshot.sourceVersion===deployed.snapshot.sourceVersion,'OPERATION_SOURCE_CHANGED_REBUILD');
@@ -314,11 +327,13 @@ async function acceptanceJob(options: ReviewOperationsOptions, context: Context,
     const workflow = await options.service.workflow(context.board.id), dispatch = Object.values(workflow.dispatches).filter(row => row.itemId === context.item.id).sort((a, b) => b.attempt - a.attempt)[0];
     requireValue(commands!==undefined||dispatch?.outcome === 'succeeded', 'OPERATION_ACCEPTANCE_UNAVAILABLE');
     return {id: request.operationId, boardId: context.board.id, itemId: context.item.id, scopeId:options.scopeId, action: 'accept', phase: 'prepared', state: 'running',
-        fingerprint: sha256HexSync(JSON.stringify(request)), snapshot, createdAt: Date.now(), acceptanceVersion: version,acceptanceScope:scope,...(acceptanceEvidence===undefined?{}:{acceptanceEvidence}),
+        fingerprint: sha256HexSync(JSON.stringify(request)), snapshot, createdAt: Date.now(), acceptanceVersion: version,acceptanceScope:scope,...(manualAcceptance?{manualAcceptance}:{}),...(acceptanceEvidence===undefined?{}:{acceptanceEvidence}),
         ...(commands!==undefined?{commands}:{command: {type: 'accept-execution' as const, dispatchId: dispatch!.id, accept: true}})};
 }
 
 function validateRequest(request: KanbanItemOperationRequest | KanbanItemOperationBinding): void {
+    if('comment'in request&&request.comment!==undefined)requireValue(request.action==='accept'&&!('target'in request)&&!request.reconcile
+        &&typeof request.comment==='string'&&request.comment.length<=manualCommentLimit,'OPERATION_REQUEST_INVALID');
     if('reconcile'in request)requireValue(!!request.reconcile&&typeof request.reconcile.runId==='string'&&/^[\w-]{1,128}$/.test(request.reconcile.runId)
         &&!('target'in request)&&!request.cancel&&!request.skip&&request.confirmed!==true&&request.followUp===undefined
         &&(!request.selections||!Object.keys(request.selections).length),'OPERATION_REQUEST_INVALID');
@@ -341,7 +356,8 @@ function validateRequest(request: KanbanItemOperationRequest | KanbanItemOperati
 /** The user's build-time approval is frozen; restart resumes this exact replacement request. */
 async function followUp(options:ReviewOperationsOptions,board:string,item:string):Promise<void> {
     const started=Date.now(),context=await load(options,board,item,false),build=latest(context,'build');
-    if(context.deliveryPlan&&!context.deliveryPlan.steps.includes('deploy'))return;
+    const accepted=latest(context,'accept');
+    if(accepted?.manualAcceptance&&accepted.state!=='failed'||context.deliveryPlan&&!context.deliveryPlan.steps.includes('deploy'))return;
     if(context.cancellations.some(row=>row.runId===build?.id&&!['failed','not-required'].includes(row.state)))return;
     if((await currentWaivers(options,context)).some(row=>row.operations.some(op=>op.id==='deploy')))return;
     if(context.board.executionControl?.paused||context.board.lifecycle||context.item.deletedAt||context.item.control?.action==='cancel')return;

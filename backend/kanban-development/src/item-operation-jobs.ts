@@ -10,7 +10,7 @@ import type {KanbanBoard, KanbanItem, KanbanItemOperationRequest} from '@nestos/
 import {sha256HexSync} from '@nestos/common';
 import {automationTarget} from './automation-targets';
 import {requireValue} from './validation';
-import {safeCode} from '@nestos/kanban/integration';
+import {journalCommand,safeCode} from '@nestos/kanban/integration';
 import { type ReviewJob, type ReviewOperationsOptions, type ReviewSettings, type ReviewAction} from './item-operation-types';
 import {jobKey} from '@nestos/kanban/integration';
 
@@ -260,8 +260,21 @@ async function acceptReview(options: ReviewOperationsOptions, job: ReviewJob): P
         if (code) return save(options, job, {...job, phase: 'settled', state: 'failed', code});
         // Acceptance evidence is committed with delivery only after the submission stage settles.
     }
+    if(job.manualAcceptance)await recordManualAcceptance(options,job,job.manualAcceptance.comment);
     return save(options, job, {...job, phase: 'settled', state: 'succeeded'});
 }
+async function recordManualAcceptance(options:ReviewOperationsOptions,job:ReviewJob,comment:string):Promise<void> {
+    const started=Date.now(),{boardId,itemId}=job,stage='operation.accept.comment';
+    try{
+        await journalCommand(options.journal,options.service,boardId,'review-accept-comment:'+job.id,
+            {type:'message',itemId,message:comment,recipientSessionIds:[]});
+        options.log({operationId:job.id,boardId,itemId,stage,result:'success',durationMs:Date.now()-started});
+    }catch(error){
+        options.log({operationId:job.id,boardId,itemId,stage,result:'failure',code:safeCode(error,'OPERATION_ACCEPTANCE_COMMENT_FAILED'),durationMs:Date.now()-started});
+        throw error;
+    }
+}
+
 async function save(options: ReviewOperationsOptions, previous: ReviewJob, next: ReviewJob): Promise<ReviewJob> {
     if (JSON.stringify(previous) === JSON.stringify(next)) return previous;
     const saved = await options.journal.update<ReviewJob>(jobKey(previous.id), current => {

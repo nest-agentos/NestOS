@@ -297,6 +297,33 @@ it('preserves a managed build admission failure without starting a Session', asy
     expect(refreshed.operations.find(op => op.id === 'build')).toMatchObject({state: 'failed', code});
     expect(f.submission.start).not.toHaveBeenCalled();
 });
+it('accepts a manually verified build with a durable task comment after service admission fails', async () => {
+    const f=await fixture(options=>{
+        options.deliveryPlan=async()=>({steps:['build','accept'],acceptance:'source',acceptanceConfirmation:null});
+        options.adapter.prepareOperation=vi.fn(async()=>{throw Object.assign(new Error('Denied'),{code:'SERVICE_PROJECT_UNAUTHORIZED'});});
+    });
+    f.service.execute.mockImplementation(async (...args:unknown[])=>{
+        if((args[1] as {command:{type:string}}).command.type==='accept-execution')f.item.status='completed';
+    });
+    const view=await f.run('build');
+    expect(view.operations.find(op=>op.id==='accept')).toMatchObject({enabled:true,comment:{maxLength:2000}});
+    await expect(f.run('accept','empty',{confirmed:true,comment:'  '})).rejects.toMatchObject({code:'OPERATION_ACCEPTANCE_COMMENT_REQUIRED'});
+    expect(f.service.execute).not.toHaveBeenCalled();
+    const request={action:'accept',operationId:'manual',itemId:'task',expectedRevision:view.revision,confirmed:true,comment:'Verified the change in a local checkout.'};
+    f.service.execute.mockRejectedValueOnce(Object.assign(new Error('Comment write unavailable'),{code:'ETIMEDOUT'}));
+    await expect(f.api.runItemOperation('board',request)).rejects.toMatchObject({code:'ETIMEDOUT'});
+    expect((await f.api.itemOperations('board','task')).operations.find(op=>op.id==='accept')).toMatchObject({state:'running'});
+    expect(f.item.status).toBe('review');
+    const result=await f.api.runItemOperation('board',request);
+    expect(result.operations.find(op=>op.id==='build')).toMatchObject({state:'skipped',code:'SERVICE_PROJECT_UNAUTHORIZED'});
+    expect(result.operations.find(op=>op.id==='accept')).toMatchObject({state:'succeeded'});
+    expect(f.service.execute).toHaveBeenNthCalledWith(1,'board',expect.objectContaining({command:{type:'message',itemId:'task',message:request.comment,recipientSessionIds:[]}}));
+    expect(f.service.execute.mock.calls[1]).toEqual(f.service.execute.mock.calls[0]);
+    expect(f.service.execute).toHaveBeenNthCalledWith(3,'board',expect.objectContaining({command:{type:'accept-execution',dispatchId:'execution',accept:true}}));
+    await f.api.runItemOperation('board',request);
+    expect(f.service.execute).toHaveBeenCalledTimes(3);
+    expect(f.submission.start).not.toHaveBeenCalled();
+});
 it.each([undefined,'ECONNRESET'])('reconciles a prepared build for the original operation when the Session result is unavailable (%s)',async failure=>{
     const f=await fixture(),id='original-build';
     f.options.adapter.prepareOperation=vi.fn(async()=>({expectedSessionId:'original'}) as never);

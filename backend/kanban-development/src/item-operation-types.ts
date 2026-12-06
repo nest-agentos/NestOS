@@ -16,6 +16,7 @@ export interface ReviewJob extends KanbanOperationRecord {
     operationContext?: unknown; input?: IndependentCallInput; request?: SubmissionRequest;
     followUp?:{action:'deploy';state:'queued'|'started'|'failed';code?:string;request?:import('@nestos/kanban/contracts').KanbanItemOperationRequest};
     command?: import('@nestos/kanban/contracts').KanbanCommand; acceptanceVersion?: string; acceptanceScope?: 'source'|'runtime'; acceptanceEvidence?: unknown;
+    manualAcceptance?: {comment:string;covered:ReviewAction[]};
     commands?:import('@nestos/kanban/contracts').KanbanCommand[];
 }
 export interface ReviewSettings {invalidatedAnalysis?:{id:string;code:string};revision: number; bindings: Partial<Record<ReviewAction, KanbanExternalReference>>; jobs: string[]; receipts: Record<string, string>}

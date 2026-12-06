@@ -12,9 +12,26 @@ export function latestReviewJob(context:Pick<Context,'jobs'|'deliveryPlan'>,acti
     return context.jobs.some((row,index)=>index>position&&ancestors.includes(row.action))?undefined:job;
 }
 const latest=latestReviewJob;
+export const manualCommentLimit=2000;
+export function manualAcceptanceCoverage(context:Context):ReviewAction[]|undefined {
+    const steps=operationSteps(context.deliveryPlan?.steps,context.deliveryPlan?.ordering);
+    const acceptance=steps.indexOf('accept');
+    if(acceptance<0)return;
+    const previous=steps.slice(0,acceptance);
+    const build=latest(context,'build'),deploy=latest(context,'deploy');
+    const denied=[build,deploy].some(job=>job?.state==='failed'&&job.code==='SERVICE_PROJECT_UNAUTHORIZED')
+        ||build?.followUp?.state==='failed'&&build.followUp.code==='SERVICE_PROJECT_UNAUTHORIZED';
+    const manualBuild=context.deliveryPlan?.manualAfter==='build'&&build?.state==='succeeded'&&deploy?.state!=='succeeded';
+    if(!denied&&!manualBuild)return;
+    const covered=previous.filter((action):action is 'build'|'deploy'=>
+        (action==='build'||action==='deploy')&&latest(context,action)?.state!=='succeeded');
+    if(previous.every(action=>covered.includes(action as 'build'|'deploy')||latest(context,action as ReviewAction)?.state==='succeeded'))return covered;
+}
+
 function prerequisitesSatisfied(context:Context,action:string,waivers:NonNullable<KanbanItem['operationWaivers']>):boolean {
     const graph=operationDependencies(context.deliveryPlan),settled=new Set(Object.keys(graph).filter(id=>
         latest(context,id as ReviewAction)?.state==='succeeded'&&(id!=='analyze'||context.settings.invalidatedAnalysis?.id!==latest(context,'analyze')?.id)||id==='accept'&&!context.scoped&&context.item.status==='completed'));
+    for(const id of latest(context,'accept')?.state==='succeeded'?latest(context,'accept')?.manualAcceptance?.covered??[]:[])settled.add(id);
     const skipped=new Set(waivers.flatMap(row=>row.operations.map(op=>op.id)));
     for(const [id,deps] of Object.entries(graph))if(skipped.has(id)&&deps.every(dep=>settled.has(dep)))settled.add(id);
     return (graph[action]??[]).every(dep=>settled.has(dep));
@@ -22,10 +39,16 @@ function prerequisitesSatisfied(context:Context,action:string,waivers:NonNullabl
 export function operation(context: Context, action: ReviewAction, active: boolean, supported: boolean, agent = false,waivers:NonNullable<KanbanItem['operationWaivers']>=[]): KanbanItemOperation {
     const job=latest(context,action),binding=context.settings.bindings[action],analysis=latest(context,'analyze');
     const invalidated=analysisExpired(context,analysis),plan=invalidated?undefined:analysis?.result as MergePlan|undefined;
-    const ready=prerequisitesSatisfied(context,action,waivers)&&(action!=='deploy'||latest(context,'build')?.state==='succeeded')
+    const coverage=action==='accept'?manualAcceptanceCoverage(context):undefined;
+    const acceptance=latest(context,'accept');
+    const manualReceipt=acceptance?.state==='succeeded'?acceptance.manualAcceptance:undefined;
+    const covered=manualReceipt?.covered.includes(action);
+    if(covered)return {id:action,label:t(('kanban.operationAction.'+action) as Parameters<typeof t>[0]),state:'skipped',enabled:false,hideRun:true,
+        runId:job?.id,code:job?.code,statusText:t('kanban.operationManuallyCovered')};
+    const ready=(coverage!==undefined||prerequisitesSatisfied(context,action,waivers))&&(action!=='deploy'||latest(context,'build')?.state==='succeeded')
         &&(action!=='merge'||!!plan&&latest(context,'analyze')?.state==='succeeded')&&(action!=='accept'||context.item.status==='review'||!!context.deliveryPlan&&context.item.planning?.execution==='children');
     const configurable = !agent && ['build', 'deploy', 'merge'].includes(action), finished = action === 'accept' && (!context.scoped&&context.item.status === 'completed'||job?.state==='succeeded') || action === 'merge' && job?.state === 'succeeded';
-    const enabled = (!context.deliveryPlan||context.deliveryPlan.steps.includes(action)) && supported && !context.archived && !finished && !active && ready && (!configurable || !!binding);
+    const enabled = !(manualReceipt&&(action==='build'||action==='deploy')) && (!context.deliveryPlan||context.deliveryPlan.steps.includes(action)) && supported && !context.archived && !finished && !active && ready && (!configurable || !!binding);
     const built=latest(context,'build'),auto=built?.followUp,autoPending=action==='deploy'&&auto?.state==='queued'&&built?.state==='succeeded'&&(!job||job.createdAt<built.createdAt);
     const autoFailed=action==='deploy'&&auto?.state==='failed'&&!job;
     const manual=context.deliveryPlan?.manualActions?.includes(action);
@@ -41,7 +64,8 @@ export function operation(context: Context, action: ReviewAction, active: boolea
         reason: job?.phase&&job.phase!=='settled'||autoPending ? undefined : enabled || finished ? undefined : t(!supported ? 'kanban.operationNeedsDelivery' : active ? 'kanban.operationBusy' : configurable && !binding ? 'kanban.operationNeedsFlow' : 'kanban.operationNeedsPrevious'),
         summary:action==='merge'&&integrationPaths(job?.result)?integrationPaths(job?.result):action==='analyze'||action==='merge'?plan?plan.summary+'\n'+t('kanban.operationVersions',{source:plan.sourceVersion,target:plan.targetVersion}):undefined:resultSummary(job?.result),
         fields: action === 'merge' && plan ? plan.conflicts.map(conflict => ({id: conflict.id, label: conflict.path + ' · ' + conflict.reason, choices: conflict.options})) : undefined,
-        confirmation: action === 'deploy' ? t('kanban.operationConfirmDeploy') : action === 'accept' ? context.deliveryPlan?.acceptanceConfirmation===null&&!manual?undefined:context.deliveryPlan?.acceptanceConfirmation??t('kanban.operationConfirmAcceptance') : action === 'merge' ? t(plan?.conflicts.length?'kanban.operationConfirmMerge':'kanban.operationConfirmMergeNoConflicts') : manual ? t('kanban.confirmRecord') : undefined};
+        ...(coverage!==undefined&&enabled?{runLabel:t('kanban.operationManualAcceptance'),comment:{label:t('kanban.operationManualAcceptanceComment'),maxLength:manualCommentLimit}}:{}),
+        confirmation: coverage!==undefined? t('kanban.operationManualAcceptanceConfirm') : action === 'deploy' ? t('kanban.operationConfirmDeploy') : action === 'accept' ? context.deliveryPlan?.acceptanceConfirmation===null&&!manual?undefined:context.deliveryPlan?.acceptanceConfirmation??t('kanban.operationConfirmAcceptance') : action === 'merge' ? t(plan?.conflicts.length?'kanban.operationConfirmMerge':'kanban.operationConfirmMergeNoConflicts') : manual ? t('kanban.confirmRecord') : undefined};
 }
 function recoveryReason(job:ReviewJob):string {
     const code=job.code??'';
@@ -98,7 +122,7 @@ export function projectAutomaticOperation(view:KanbanItemOperations):KanbanItemO
     }
     if(status?.state!=='running')return view;
     return {...view,operations:view.operations.map(row=>{
-        if(row.id!==status.stage||!['ready','waiting-confirmation'].includes(row.state))return row;
+        if(row.id!==status.stage||row.comment||!['ready','waiting-confirmation'].includes(row.state))return row;
         return {...row,state:'unavailable',enabled:false,confirmation:undefined,attention:undefined,
             fields:undefined,statusText:t(status.waitingForTarget?'kanban.operationAutomaticWaitingTarget':'kanban.operationAutomaticQueued')};
     })};
