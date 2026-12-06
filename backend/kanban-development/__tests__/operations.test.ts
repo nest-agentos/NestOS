@@ -125,10 +125,10 @@ it('owns repository scopes on one management task and preserves separate durable
     expect(next.scopes![1].view.operations.find(row=>row.id==='analyze')).toMatchObject({state:'ready'});
     expect((await f.journal.get<ReviewJob>(jobKey('repo-a-analysis')))?.scopeId).toBe('repo-a');
 });
-it('waives a failed scoped build and its dependent verification for the frozen contributor',async()=>{
+it.each(['review','completed'])('waives scoped build and verification when the contributor is %s',async(status)=>{
     const f=await fixture(),scopeId='repo-a';
-    const source={id:'child',status:'review',revision:1,operationWaivers:[] as unknown[]};
-    const dispatch={id:'child-dispatch',itemId:source.id,attempt:1,outcome:'succeeded'};
+    const source={id:'child',status,revision:1,operationWaivers:[] as unknown[]};
+    const dispatch={id:'child-dispatch',itemId:source.id,attempt:1,outcome:status==='review'?'succeeded':'accepted'};
     const board={...await f.options.service.read('board'),items:[f.item,source]};
     vi.spyOn(f.options.service,'read').mockResolvedValue(board as never);
     vi.spyOn(f.options.service,'workflow').mockResolvedValue({dispatches:{[dispatch.id]:dispatch}} as never);
@@ -155,7 +155,8 @@ it('waives a failed scoped build and its dependent verification for the frozen c
     const result=await f.api.runItemOperation('board',{itemId:'task',scopeId,action:'skip',operationId:'skip-build',expectedRevision:failed.revision,confirmed:true,
         skip:{action:'build',reason:'Reviewed the build locally.',affected:affected!}});
     expect(result.scopes![0].view.operations.map(row=>row.state)).toEqual(['skipped','skipped']);
-    expect(f.service.execute).toHaveBeenLastCalledWith('board',expect.objectContaining({command:{type:'accept-execution',dispatchId:dispatch.id,accept:true,waiverId:'skip-build'}}));
+    if(status==='review')expect(f.service.execute).toHaveBeenLastCalledWith('board',expect.objectContaining({command:{type:'accept-execution',dispatchId:dispatch.id,accept:true,waiverId:'skip-build'}}));
+    else expect(f.service.execute).toHaveBeenCalledOnce();
 });
 it.each([false,true])('serializes managed review admissions sharing a target and fences queued snapshots (%s)',async(drift)=>{
     const f=await fixture(),scopeIds=['repo-a','repo-b','repo-c'];

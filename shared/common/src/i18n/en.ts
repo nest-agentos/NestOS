@@ -1373,6 +1373,7 @@ export const en: LocaleStrings = {
     'kanban.errors.SERVICE_PROJECT_BINDING_REQUIRED': 'This project lacks the Cells root binding required for managed deployment.',
     'kanban.errors.SERVICE_PROJECT_SOURCE_CHECKOUT_MISMATCH': 'The registered source checkout differs from the running service checkout. Check the host deployment binding and launcher directory.',
     'kanban.errors.OPERATION_ACCEPTANCE_COMMENT_REQUIRED': 'Enter an acceptance comment for manual verification.',
+    'kanban.errors.OPERATION_ACCEPTANCE_UNAVAILABLE': 'The linked task execution receipt does not match its acceptance state. Refresh the task and check its status.',
     'kanban.errors.SERVICE_PROJECT_UNAUTHORIZED': 'This Cells project cannot deploy the selected service. Check the host service project binding.',
     'kanban.errors.SERVICE_PROJECT_BINDING_CHANGED': 'The Cells project root changed. Refresh the mount and rebuild.',
     'kanban.errors.SERVICE_PROJECT_CHANGED_REBUILD': 'The deployment project or service binding changed. Rebuild the candidate.',

@@ -79,9 +79,10 @@ async function waiverCommand(options:ReviewOperationsOptions,context:Context,wai
     const [primary,...additionalTargets]=targets.map(target=>{
         const item=options.scopeId?context.board.items.find(row=>row.id===target.itemId):context.item;
         const dispatch=Object.values(workflow.dispatches).filter(row=>row.itemId===target.itemId).sort((a,b)=>b.attempt-a.attempt)[0];
-        requireValue(item&&dispatch&&(!options.scopeId||dispatch.id===target.dispatchId)&&
-            (waiver.acceptanceWaived?item.status==='review'&&dispatch.outcome==='succeeded':['succeeded','accepted'].includes(dispatch.outcome)),
-            'OPERATION_ACCEPTANCE_UNAVAILABLE');
+        requireValue(item&&dispatch&&(!options.scopeId||dispatch.id===target.dispatchId),'OPERATION_STALE_REFRESH');
+        const inReview=item.status==='review'&&dispatch.outcome==='succeeded';
+        const settled=item.status==='completed'&&dispatch.outcome==='accepted';
+        requireValue(inReview||settled&&(!waiver.acceptanceWaived||!!options.scopeId),'OPERATION_ACCEPTANCE_UNAVAILABLE');
         return {itemId:item.id,dispatchId:dispatch.id,expectedItemRevision:item.revision};
     });
     return {type:'waive-operations',...primary,waiver,...(additionalTargets.length?{additionalTargets}:{})};

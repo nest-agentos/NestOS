@@ -1374,6 +1374,7 @@ export const zhCN = {
     'kanban.errors.SERVICE_PROJECT_BINDING_REQUIRED': '项目缺少受管发布所需的 Cells 根绑定。',
     'kanban.errors.SERVICE_PROJECT_SOURCE_CHECKOUT_MISMATCH': '此项目登记的源码目录与当前服务的启动目录不一致。请核对宿主发布绑定和启动目录。',
     'kanban.errors.OPERATION_ACCEPTANCE_COMMENT_REQUIRED': '请填写手工验证的验收评论。',
+    'kanban.errors.OPERATION_ACCEPTANCE_UNAVAILABLE': '关联任务的执行回执与当前验收状态不一致，请刷新卡片后核对。',
     'kanban.errors.SERVICE_PROJECT_UNAUTHORIZED': '此 Cells 项目未获准发布所选服务。请核对宿主的服务项目绑定。',
     'kanban.errors.SERVICE_PROJECT_BINDING_CHANGED': 'Cells 项目的实际根目录已变化。请刷新挂载后重新构建。',
     'kanban.errors.SERVICE_PROJECT_CHANGED_REBUILD': '发布项目或目标绑定已变化。请重新构建候选制品。',
