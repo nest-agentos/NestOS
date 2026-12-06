@@ -151,7 +151,7 @@ export class ConversationNavigation {
             }
             stage('recent');
             const labels = new Map(projects.map(project => [project.project.id, project.displayName ?? project.name]));
-            const result = await this.options.backend.readRecentProjectSessions?.([...labels.keys()]);
+            const result = await this.options.backend.readRecentProjectSessions?.([...labels.keys()], {summaryOnly: true});
             const needle = query.toLocaleLowerCase();
             const choices = result?.sessions.filter(row => row.title.toLocaleLowerCase().includes(needle))
                 .map(row => ({resource: row.path, title: row.title, project: labels.size > 1 ? labels.get(row.projectId) : undefined})) ?? [];

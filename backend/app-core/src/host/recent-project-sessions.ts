@@ -11,6 +11,7 @@ import {mergeNativeMonitorState, phaseFromLocalActivity} from './session-monitor
 const log = createModuleLogger('recent-project-sessions');
 const resultLimit = 50;
 const nativeActivityLimit = 200;
+const sessionPickerDeadlineMs = 3200;
 
 export type RecentNativeProjectSessions = RecentProjectSessions & {hasMore: boolean; scanned: number};
 
@@ -37,17 +38,20 @@ function recentSessionErrorCode(error: unknown): string {
     return typeof code === 'string' && /^[A-Z][A-Z0-9_]{0,79}$/.test(code) ? code : 'RECENT_SESSIONS_READ_FAILED';
 }
 
-export async function readRecentProjectSessions(services: LocalApplicationServices, projectIds: string[]): Promise<RecentProjectSessions> {
+export async function readRecentProjectSessions(services: LocalApplicationServices, projectIds: string[],
+    options?: {summaryOnly?: true}): Promise<RecentProjectSessions> {
     if (!Array.isArray(projectIds) || !projectIds.length || projectIds.some(id => typeof id !== 'string' || !id || id.length > 256))
         throw new FSError('EINVAL', 'Invalid project selection');
     const projects = new Map((await services.projects.list()).map(item => [item.project.id, item]));
+    const deadline = options?.summaryOnly === true ? AbortSignal.timeout(sessionPickerDeadlineMs) : undefined;
     const browser = await createSessionBrowser({repository: services.sessionRepository, projects: services.projects,
-        files: services.sessionFiles, kernel: services.kernel.kernel});
+        files: services.sessionFiles, kernel: services.kernel.kernel,
+        ...(deadline && {conversationList: {includeControls: false as const, signal: deadline}})});
     try {
         const result: RecentProjectSessions = {sessions: [], failures: []};
         const selected = [...new Set(projectIds)];
         for (let start = 0; start < selected.length; start += 4) {
-            const pages = await Promise.all(selected.slice(start, start + 4).map(id => readProject(services, browser.fs, id, projects.get(id))));
+            const pages = await Promise.all(selected.slice(start, start + 4).map(id => readProject(services, browser.fs, id, projects.get(id), deadline)));
             for (const page of pages) {
                 result.sessions.push(...page.sessions);
                 result.failures.push(...page.failures);
@@ -82,11 +86,12 @@ function rowPhase(row: FSNode, kind: 'session' | 'remote', observation?: Harness
     return {phase: merged.phase, activityAt: merged.activityAt ?? row.modifiedAt};
 }
 
-async function readProject(services: LocalApplicationServices, fs: IFileSystem, projectId: string, project?: ProjectFolder): Promise<RecentProjectSessions> {
+async function readProject(services: LocalApplicationServices, fs: IFileSystem, projectId: string, project?: ProjectFolder,
+    summaryDeadline?: AbortSignal): Promise<RecentProjectSessions> {
     const operationId = randomUUID(), started = performance.now();
     try {
         if (!project) throw new FSError('ENOENT', 'Project unavailable');
-        const status = services.projects.remoteMounts?.sessionStatus;
+        const status = summaryDeadline ? undefined : services.projects.remoteMounts?.sessionStatus;
         const hasRemote = !!status && (services.projects.remoteMounts?.list(projectId) ?? []).some(mount => mount.at === '/' && mount.serverProjectId);
         const [rows] = await Promise.all([
             fs.driver.getChildren(projectConversationsPath(project.path)),
@@ -106,7 +111,7 @@ async function readProject(services: LocalApplicationServices, fs: IFileSystem, 
                 ...(phase ? {phase} : {}), ...(harnessLabel ? {harnessLabel} : {})}];
         });
         const partial = rows.some(row => row.metadata._disabled);
-        const code = 'CONVERSATION_SOURCE_UNAVAILABLE';
+        const code = summaryDeadline?.aborted ? 'ETIMEDOUT' : 'CONVERSATION_SOURCE_UNAVAILABLE';
         log.debug('recent-project-sessions.read', {operationId, stage: 'timeline', result: partial ? 'partial' : 'success',
             ...(partial ? {code} : {}), count: sessions.length, durationMs: Math.round(performance.now() - started)});
         return {sessions, failures: partial ? [{projectId, code}] : []};

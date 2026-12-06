@@ -66,6 +66,7 @@ export interface SessionBrowserDependencies {
     repository: ISessionRepository;
     projects?: ProjectService;
     listProjectRooms?: import('./directory-view').ListProjectRooms;
+    conversationList?: {includeControls: false; signal: AbortSignal};
     files: SessionFilesService;
     kernel: import('@nestos/durable-kernel/contracts').KernelViewPort;
     /** Defaults to a service over `repository` and `kernel`. */
@@ -377,7 +378,7 @@ class BrowserBackend implements IStorageBackend {
             }}));
         const directories = target.recent || target.cursor ? [] : folders.filter(folder => !folder.project && folder.path !== project.path + '/@sessions'
             && groups.some(group => group === folder.parentPath));
-        return conversationDirectory(path, target, local, () => this.remoteSessions.timeline(project, agentId, limit), agentId,
+        return conversationDirectory(path, target, local, () => this.remoteSessions.timeline(project, agentId, limit, this.deps.conversationList), agentId,
             directories.map(folder => this.folderNode(folder)));
     }
     private async listFiles(path: string, target: FileTarget): Promise<FSNode[]> {

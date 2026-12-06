@@ -140,7 +140,7 @@ it('shows recent activity from all authorized projects in one read when /session
     });
     try {
         await navigation.composer(true).resolve('/session')!(commandSignal(), vi.fn());
-        expect(readRecentProjectSessions).toHaveBeenCalledExactlyOnceWith(['p', 'other']);
+        expect(readRecentProjectSessions).toHaveBeenCalledExactlyOnceWith(['p', 'other'], {summaryOnly: true});
         await vi.waitFor(() => expect([...document.querySelectorAll('dialog li button')].map(node => node.textContent))
             .toEqual(['NewerOther', 'OlderProject']));
         document.querySelector<HTMLButtonElement>('dialog li button')!.click();

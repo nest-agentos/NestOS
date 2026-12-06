@@ -114,7 +114,7 @@ export function bindApplicationBackend(services: LocalApplicationServices, optio
         projectDiagnosticAccess: options.configurationReadonly?undefined:projectDiagnosticAccess(services,options.diagnosticProjects),
         flowInstallations: services.flowInstallations,
         assistantOverview: () => assistantOverview(services),
-        readRecentProjectSessions: ids => readRecentProjectSessions(services, ids),
+        readRecentProjectSessions: (ids, request) => readRecentProjectSessions(services, ids, request),
         readSessionMonitor: interests => readSessionMonitor(services, interests),
         sessionResponse: (id, query) => sessionResponse(repository, id, query, canReadManifest),
         reportClientDiagnostic: async diagnostic => {
