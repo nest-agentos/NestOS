@@ -1,5 +1,5 @@
 import {folderBrowserPath, chatReferences, parseSessionRoute, resolveBrowserTarget, ResourceCommand, type ChatMention} from '@nestos/app-contracts';
-import {SUPERADMIN_PROJECT_PATH} from '@nestos/app-contracts/superadmin';
+import {SUPERADMIN_PROJECT_ID, SUPERADMIN_PROJECT_PATH} from '@nestos/app-contracts/superadmin';
 import {remoteSessionPath, workbenchHarnessTarget} from '@nestos/app-contracts/routing';
 import type {ApplicationBackend, ProjectFolder} from '@nestos/app-contracts/services';
 import {createModuleLogger, randomUUID, t, type NavigationRequest} from '@nestos/common';
@@ -32,7 +32,9 @@ export class ConversationNavigation {
     constructor(private readonly options: Options) {}
 
     rememberAdminSession(resource: string | null): void {
-        if (resource && !['resources', 'schedules', 'sessions'].includes(resource)) this.lastAdminSession = resource;
+        if (resource && !['resources', 'schedules', 'sessions'].includes(resource) && isLocalConversation(resource)) {
+            this.lastAdminSession = resource;
+        }
     }
 
     get composer(): NonNullable<EditorOptions['composerNavigation']> {
@@ -49,8 +51,12 @@ export class ConversationNavigation {
     mountPicker(container: HTMLElement): () => void {
         const lifetime = new AbortController();
         const button = this.button(t('conversationNavigation.choose'), () => this.pick(lifetime.signal, ''));
-        container.append(button);
-        return () => {lifetime.abort(); button.remove();};
+        const back = this.button(t('conversationNavigation.return'), () => this.admin(lifetime.signal));
+        const update = () => {back.hidden = !this.lastAdminSession || this.options.projectId() === SUPERADMIN_PROJECT_ID;};
+        container.closest('details')?.addEventListener('toggle', update, {signal: lifetime.signal});
+        update();
+        container.append(button, back);
+        return () => {lifetime.abort(); button.remove(); back.remove();};
     }
 
     async handoff(resource: string, signal: AbortSignal): Promise<void> {
@@ -82,7 +88,9 @@ export class ConversationNavigation {
     }
 
     private async verifyAdminSession(resource: string): Promise<string | undefined> {
-        try {await this.options.backend.superadmin!.openSession(resource); return resource;}
+        const identity = resolveBrowserTarget(parseSessionRoute(resource).path);
+        if (identity.kind !== 'session') return;
+        try {await this.options.backend.superadmin!.openSession(identity.sessionId); return resource;}
         catch (error) {
             const {code, remoteCode} = error as {code?: string; remoteCode?: string};
             if (code === 'ENOENT' || [code, remoteCode].includes('SUPERADMIN_SESSION_REQUIRED')) return;
@@ -159,6 +167,11 @@ export function conversationHandoffResource(url: string): string | undefined {
         const target = resolveBrowserTarget(parseSessionRoute(resource).path);
         if (target.kind === 'session' || target.kind === 'remote' && target.nativeSessionId) return resource;
     } catch { /* Ignore malformed links. */ }
+}
+
+function isLocalConversation(resource: string): boolean {
+    try {return resolveBrowserTarget(parseSessionRoute(resource).path).kind === 'session';}
+    catch {return false;}
 }
 
 function searchChoice(item: ChatMention, project: ProjectFolder): ConversationChoice[] {

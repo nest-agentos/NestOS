@@ -1,3 +1,4 @@
+import {SUPERADMIN_PROJECT_ID} from '@nestos/app-contracts/superadmin';
 import {remoteSessionPath, workbenchHash, workbenchHarnessTarget, workbenchSessionProject} from '@nestos/app-contracts/routing';
 import {ClientWorkbenchState} from './persistence/client-workbench-state';
 import {LOOP_BOARD_PATH} from '@nestos/kanban-ui';
@@ -779,8 +780,14 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
         rememberPagePresentation({mobileView: layout?.dataset.mobileView,
             navigationScope: managerCache.get(visibleWorkspaceId)?.getNavigationScope?.()});
     };
+    const rememberManagementSession = (workspaceId: string, resource: string | null): void => {
+        if (resource && managerCache.get(workspaceId)?.projectIdForResource?.(resource) === SUPERADMIN_PROJECT_ID)
+            conversationNavigation.rememberAdminSession(resource);
+    };
     const selectionHistory = (id: string, resource: string | null, mode: 'push' | 'replace'): void => {
-        if (!closed && !replayingHistory && routingRevision === undefined && visibleWorkspaceId === id) updateHistory(id, resource, mode);
+        if (closed || replayingHistory || routingRevision !== undefined || visibleWorkspaceId !== id) return;
+        rememberManagementSession(id, resource);
+        updateHistory(id, resource, mode);
     };
 
     const initialMobile = window.matchMedia?.(MOBILE_NAVIGATION_QUERY)?.matches === true;
@@ -919,6 +926,7 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
             const active = managerCache.get(workspaceId)?.getActiveResourceId();
             if (active) updateHistory(workspaceId, active, 'replace');
         }
+        if (!navigationFailure) rememberManagementSession(workspaceId, managerCache.get(workspaceId)?.getActiveResourceId() ?? null);
         if (!historyReplay) rememberCurrentPage();
         if (projectRouteError) {
             const workspace = document.getElementById(workspaceId);

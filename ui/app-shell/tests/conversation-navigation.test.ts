@@ -40,14 +40,14 @@ it('matches whole navigation commands without consuming similar harness commands
 
 it('checks management access and restores the previous management conversation', async () => {
     const {navigation, capabilities, openSession, navigate} = fixture();
-    navigation.rememberAdminSession('management');
+    navigation.rememberAdminSession('/management?branch=planning');
     navigation.rememberAdminSession('resources');
     const consume = vi.fn();
     await navigation.composer.resolve('/admin')!(commandSignal(), consume);
     expect(capabilities).toHaveBeenCalledOnce();
     expect(openSession).toHaveBeenCalledExactlyOnceWith('management');
     expect(consume).toHaveBeenCalledOnce();
-    expect(navigate).toHaveBeenCalledExactlyOnceWith({target: 'chat', resourceId: 'management'});
+    expect(navigate).toHaveBeenCalledExactlyOnceWith({target: 'chat', resourceId: '/management?branch=planning'});
 });
 
 it('opens the management list when the previous session was removed', async () => {
