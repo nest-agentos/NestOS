@@ -19,6 +19,7 @@ export type SuperadminResourceKind =
     | 'kanban-board'
     | 'kanban-decision'
     | 'kanban-task'
+    | 'mail-message'
     | 'notification'
     | 'audit';
 
@@ -53,6 +54,7 @@ export const SUPERADMIN_ACTIONS = [
     'kanban.task.pause',
     'kanban.task.resume',
     'kanban.task.cancel',
+    'mail.delete',
     'notification.mark_read',
     'notification.mark_unread',
 ] as const;
@@ -246,6 +248,7 @@ export interface PendingConfirmationRecord {
     expiresAt: number;
     confirmedBy?: string;
     confirmedAt?: number;
+    background?: boolean;
     rejectedBy?: string;
     rejectedAt?: number;
     rejectionReason?: string;
@@ -258,13 +261,14 @@ export interface SuperadminConfirmRequest {
     expectedDigest: string;
     expectedAuthorizationRevision?: number;
     retryFailedOnly?: boolean;
+    background?: boolean;
 }
 
 export interface SuperadminActionReceipt {
     requestId: string;
     operationId: string;
     action: SuperadminActionName;
-    status: 'succeeded' | 'partial' | 'failed' | 'conflict' | 'unknown';
+    status: 'executing' | 'succeeded' | 'partial' | 'failed' | 'conflict' | 'unknown';
     confirmedBy: string;
     confirmedAt: number;
     items: SuperadminBatchItemRecord[];

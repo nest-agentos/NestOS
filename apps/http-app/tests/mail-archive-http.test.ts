@@ -1,0 +1,109 @@
+import {mkdtemp, mkdir, rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {expect, it, vi} from 'vitest';
+import {workspaceRoot} from '@nestos/app-contracts';
+import {appBusMailClient, createNestosAppBusClient, HttpViewClient} from '@nestos/app-transport/http';
+import {createCertificates} from '@nestos/node-host/http';
+import {createNodeRuntime} from '@nestos/node-host/runtime';
+import {NodeSqliteSidecarDb} from '@nestos/node-host/storage';
+import {openLocalFSBackend} from '@nestos/vfsdriver-local';
+import {createSuperadminTools} from '../../../backend/app-core/src/superadmin';
+import {mailLifecycle} from '../../../backend/app-core/src/mail/lifecycle';
+import {RuntimeApi} from '../../node-host/src/http/runtime-api';
+import {authenticatedFetch, close, secureServers} from './tls-fixture';
+
+it('opens an archived message and confirms its deletion over authenticated HTTPS', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'nestos-mail-https-'));
+    try {await verifyArchive(directory);}
+    finally {await rm(directory, {recursive: true, force: true});}
+}, 30_000);
+
+async function verifyArchive(directory: string) {
+    const root = join(directory, 'data'), certs = join(directory, 'certs'), ui = join(directory, 'ui');
+    await Promise.all([mkdir(ui), createCertificates(certs, ['127.0.0.1'])]);
+    const backend = await openLocalFSBackend({rootDir: root, sidecarDir: join(directory, 'meta'), createDb: NodeSqliteSidecarDb.open});
+    const runtime = await createNodeRuntime(backend, root, {startupMode: 'server', ownerKind: 'httpd'}, undefined, true);
+    const api = new RuntimeApi(Promise.resolve(runtime));
+    const server = await secureServers(backend, root, ui, certs, api), auth = await authenticatedFetch(certs);
+    let http = 0;
+    const fetcher: typeof fetch = (input, init) => {http++; return auth.fetcher(input, init);};
+    const view = new HttpViewClient('mail-https-verify', server.origin + '/api/application', fetcher);
+    const bus = createNestosAppBusClient({baseUrl: server.origin, fetcher});
+    try {
+        const archive = await runtime.vfs.openFileSystem(workspaceRoot('emails'));
+        for (let i = 0; i < 508; i++) await archive.driver.createFile({parentPath: '/source', name: i + '.email', recursive: true,
+            content:  `Subject: ${i ? 'Fixture ' + i : 'Unique delete target'}\nDate: Fri, 04 Dec 2026 08:00:00 GMT\n\n## Fixture content`});
+        const app = await view.start({deferEvents: true}), mail = appBusMailClient(bus);
+        await measureRead(mail, () => http, 'cold');
+        await measureRead(mail, () => http, 'warm');
+        await verifyConfirm(runtime, app, mail, () => http);
+        expect(await archive.driver.exists('/source/0.email')).toBe(false);
+    } finally {
+        await Promise.allSettled([view.close(), bus.close()]);
+        auth.close(); await close(server.server); await api.close(); await backend.close();
+    }
+}
+
+async function measureRead(mail: ReturnType<typeof appBusMailClient>, http: () => number, temperature: string) {
+    const before = http(), started = performance.now();
+    const page = await mail.queryMail({search: 'Unique delete target'});
+    const thread = await mail.readThread({id: page.threads[0].id});
+    expect(thread.messages[0].bodyFormat).toBe('markdown');
+    const elapsed = Math.round(performance.now() - started), requests = http() - before;
+    expect(elapsed).toBeLessThan(5000);
+    expect(requests).toBe(2);
+    console.info(JSON.stringify({operation: 'mail.archive.https', temperature, messages: 508, durationMs: elapsed, logical: 2, http: requests}));
+}
+
+async function verifyConfirm(runtime: Awaited<ReturnType<typeof createNodeRuntime>>,
+    app: Awaited<ReturnType<HttpViewClient['start']>>, mail: ReturnType<typeof appBusMailClient>, http: () => number) {
+    const service = runtime.superadmin!, session = await service.createSessionDraft({title: 'Fixture'});
+    const tools = createSuperadminTools(() => service);
+    const invoke = async (id: string, args: Record<string, unknown>) => JSON.parse(await tools.find(tool => tool.meta.id === id)!
+        .invoke(args, {sessionId: session.sessionId, abortSignal: new AbortController().signal} as never) as string);
+    const read = await invoke('superadmin_query_mail', {mode: 'messages', subjectPattern: '^Unique delete target$'});
+    const count = await invoke('superadmin_query_mail', {mode: 'summary', subjectPattern: '^Unique delete target$'});
+    expect(count).toMatchObject({status: 'ok', matchingMessages: 1, totalThreads: 1});
+    expect(count).not.toHaveProperty('items');
+    const targets = [read.items[0].ref];
+    let cursor: string | undefined;
+    while (targets.length < 50) {
+        const page = await invoke('superadmin_query_mail', {mode: 'messages', subjectPattern: '^Fixture', cursor});
+        targets.push(...page.items.slice(0, 50 - targets.length).map((item: {ref: unknown}) => item.ref));
+        cursor = page.nextCursor;
+        if (!cursor) break;
+    }
+    expect(targets).toHaveLength(50);
+    const {confirmation} = await invoke('superadmin_propose_batch_action', {action: 'mail.delete', targets});
+    await verifyBackgroundCleanup(runtime, app, mail, http, session.sessionId, confirmation.requestId);
+}
+
+async function verifyBackgroundCleanup(runtime: Awaited<ReturnType<typeof createNodeRuntime>>,
+    app: Awaited<ReturnType<HttpViewClient['start']>>, mail: ReturnType<typeof appBusMailClient>, http: () => number,
+    sessionId: string, requestId: string) {
+    const lifecycle = await mailLifecycle(runtime.vfs);
+    const remove = lifecycle.remove.bind(lifecycle);
+    const gate = Promise.withResolvers<void>();
+    const paused = vi.spyOn(lifecycle, 'remove').mockImplementation(async (...args) => {await gate.promise; await remove(...args);});
+    const before = http(), started = performance.now();
+    try {
+        const [card] = await app.backend.superadmin!.listConfirmations({sessionId});
+        expect(card.requestId).toBe(requestId);
+        const request = {requestId, expectedDigest: card.digest};
+        const acceptance = await app.backend.superadmin!.confirmAction({...request, background: true});
+        expect(acceptance).toMatchObject({status: 'executing', operationId: card.operationId});
+        const elapsed = Math.round(performance.now() - started), requests = http() - before;
+        expect(elapsed).toBeLessThan(5000);
+        expect(requests).toBe(2);
+        console.info(JSON.stringify({operation: 'mail.confirm.https', temperature: 'warm', messages: 508,
+            selected: 50, durationMs: elapsed, logical: 2, http: requests}));
+        const archive = await runtime.vfs.openFileSystem(workspaceRoot('emails'));
+        expect(await archive.driver.exists('/source/0.email')).toBe(true);
+        expect((await mail.queryMail({summaryOnly: true})).messageCount).toBe(458);
+        gate.resolve();
+        const receipt = await app.backend.superadmin!.confirmAction(request);
+        expect(receipt).toMatchObject({status: 'succeeded', operationId: card.operationId});
+        expect(receipt.items.filter(item => item.status === 'succeeded')).toHaveLength(50);
+    } finally {gate.resolve(); paused.mockRestore();}
+}

@@ -297,8 +297,8 @@ function renderAuditDetails(item: SuperadminResourceSummary): string {
 }
 
 function hasManualAction(action: SuperadminActionName): action is Exclude<SuperadminActionName,
-    'schedule.pause' | 'schedule.resume' | 'schedule.cancel' | 'schedule.run_now' | 'run.reconcile' | 'run.cancel' | 'run.abandon' | 'kanban.decision.review' | 'kanban.decision.create' | 'kanban.decision.discuss'> {
-    return !['schedule.pause', 'schedule.resume', 'schedule.cancel', 'schedule.run_now', 'run.reconcile', 'run.cancel', 'run.abandon', 'kanban.decision.review', 'kanban.decision.create', 'kanban.decision.discuss'].includes(action);
+    'schedule.pause' | 'schedule.resume' | 'schedule.cancel' | 'schedule.run_now' | 'run.reconcile' | 'run.cancel' | 'run.abandon' | 'kanban.decision.review' | 'kanban.decision.create' | 'kanban.decision.discuss' | 'mail.delete'> {
+    return !['schedule.pause', 'schedule.resume', 'schedule.cancel', 'schedule.run_now', 'run.reconcile', 'run.cancel', 'run.abandon', 'kanban.decision.review', 'kanban.decision.create', 'kanban.decision.discuss', 'mail.delete'].includes(action);
 }
 
 function manualParams(action: SuperadminActionName, item: SuperadminResourceSummary): Record<string, unknown> | undefined {

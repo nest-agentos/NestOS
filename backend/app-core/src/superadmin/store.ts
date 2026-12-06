@@ -221,6 +221,24 @@ export class SuperadminStore {
         await this.putJson(RECEIPT_PREFIX + receipt.operationId, receipt);
     }
 
+    async retireMailOperation(confirmationId: string, operationId: string): Promise<void> {
+        await this.ensureReady();
+        await this.fs.meta.seq!.transaction!(async tx => {
+            const key = CONFIRM_PREFIX + confirmationId, raw = await tx.getEntry(SUPERADMIN_STATE_PATH, key);
+            if (raw) {
+                const record = JSON.parse(raw) as PendingConfirmationRecord;
+                if (record.action !== 'mail.delete' || !record.receipt)
+                    throw new FSError('ECONFLICT', 'Mail confirmation has not settled');
+                const items = record.items.filter(item => item.operationId !== operationId);
+                if (!items.length) await tx.deleteEntry(SUPERADMIN_STATE_PATH, key);
+                else await tx.setEntry(SUPERADMIN_STATE_PATH, key, JSON.stringify({...record, items,
+                    summary: `mail.delete (${items.length} targets)`,
+                    receipt: {...record.receipt, items: record.receipt.items.filter(item => item.operationId !== operationId)}}));
+            }
+            await tx.deleteEntry(SUPERADMIN_STATE_PATH, RECEIPT_PREFIX + operationId);
+        });
+    }
+
     /** Invalidate all unconsumed confirmations and active schedules when permissions are revoked. */
     async invalidateForRevocation(authRevision: number, reason = 'Permissions changed'): Promise<{ invalidatedConfirmations: number; pausedSchedules: number }> {
         await this.ensureReady();

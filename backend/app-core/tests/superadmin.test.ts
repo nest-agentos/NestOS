@@ -1,3 +1,4 @@
+import {mailLifecycle} from '../src/mail/lifecycle';
 import {remoteSessionPath} from '@nestos/app-contracts/routing';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { formatDefaultFileTitle } from '@nestos/common';
@@ -306,6 +307,72 @@ describe('SuperadminService core workflows & security boundaries', () => {
         expect(JSON.parse(await invoke({days: 7}) as string)).toMatchObject({status: 'unavailable', code: 'SUPERADMIN_PERMISSION_DENIED'});
     });
 
+    it('confirms exact local mail refs, suppresses collection writes and retains only suppression after three months', async () => {
+        const f = await setupFixture(), session = await f.service.createSessionDraft({title: 'Mail'});
+        const archive = await f.vfs.openFileSystem('/home/admin/emails');
+        const start = Date.now();
+        const header = (subject: string) => 'Subject: ' + subject + '\nDate: ' + new Date(start - 60_000).toUTCString() + '\n\nPRIVATE';
+        await archive.driver.createFile({parentPath: '/mailbox', name: 'first.email', recursive: true, content: header('Fujitsu PHOTON')});
+        await archive.driver.createFile({parentPath: '/mailbox', name: 'second.email', content: header('Keep')});
+        const invoke = async (id: string, args: Record<string, unknown>) => JSON.parse(await f.tools.find(row => row.meta.id === id)!
+            .invoke(args, {sessionId: session.sessionId, abortSignal: new AbortController().signal} as never) as string);
+        const selected = await invoke('superadmin_query_mail', {days: 7, mode: 'messages', subjectPattern: 'Qwen4|Fujitsu\\s+PHOTON'});
+        expect(selected).toMatchObject({matchingMessages: 1, items: [{subject: 'Fujitsu PHOTON', ref: {kind: 'mail-message'}}]});
+        const counts = await invoke('superadmin_query_mail', {days: 7, mode: 'summary', subjectPattern: 'Qwen4|Fujitsu\\s+PHOTON'});
+        expect(counts).toMatchObject({status: 'ok', totalThreads: 1, matchingMessages: 1});
+        expect(counts).not.toHaveProperty('items');
+        expect(await invoke('superadmin_query_mail', {mode: 'items', subjectPattern: 'Qwen4'}))
+            .toMatchObject({status: 'invalid_query', code: 'MAIL_QUERY_INVALID'});
+        expect(JSON.stringify(selected)).not.toContain('PRIVATE');
+        const request = {action: 'mail.delete' as const, target: selected.items[0].ref};
+        await expect(f.service.proposeAction({...request, sessionId: session.sessionId})).rejects.toMatchObject({code: 'EACCES'});
+        const {confirmation} = await invoke('superadmin_propose_action', request);
+        expect(confirmation.items[0].targetTitle).toContain('Fujitsu PHOTON');
+        expect(await archive.driver.exists('/mailbox/first.email')).toBe(true);
+        const approved = {requestId: confirmation.requestId, expectedDigest: confirmation.digest};
+        const receipt = await f.service.confirmAction(approved);
+        expect(receipt.status).toBe('succeeded');
+        await expect(f.service.confirmAction(approved)).resolves.toEqual(receipt);
+        expect(await archive.driver.exists('/mailbox/first.email')).toBe(false);
+        expect(await archive.driver.exists('/mailbox/second.email')).toBe(true);
+        const lifecycle = await mailLifecycle(f.vfs), write = vi.fn(async () => {});
+        await expect(lifecycle.publish('/mailbox/first.email', write)).resolves.toBe('suppressed');
+        expect(write).not.toHaveBeenCalled();
+        vi.spyOn(Date, 'now').mockReturnValue(start + 95 * 86_400_000);
+        try {
+            const store = new SuperadminStore(await f.vfs.openFileSystem('/'));
+            await lifecycle.maintain(async () => {}, row => store.retireMailOperation(row.confirmationId, row.operationId));
+        }
+        finally {vi.restoreAllMocks();}
+        await expect(lifecycle.readOperation(receipt.operationId)).resolves.toBeUndefined();
+        await expect(f.service.getConfirmation(confirmation.requestId)).resolves.toBeUndefined();
+        await expect(lifecycle.publish('/mailbox/first.email', write)).resolves.toBe('suppressed');
+    });
+
+    it('resumes an admitted mail cleanup after losing the in-memory confirmation job', async () => {
+        const f = await setupFixture(), session = await f.service.createSessionDraft({title: 'Resume cleanup'});
+        const archive = await f.vfs.openFileSystem('/home/admin/emails');
+        await archive.driver.createFile({parentPath: '/source', name: 'resume.email', recursive: true, content: 'Subject: Resume\n\nBody'});
+        const signal = new AbortController().signal;
+        const page = await f.service.readMailArchive({mode: 'messages', subjectPattern: 'Resume'}, signal, session.sessionId);
+        if (!('items' in page) || !Array.isArray(page.items)) throw new Error('Missing mail evidence');
+        const target = page.items[0].ref;
+        const card = await f.service.proposeToolBatchAction({action: 'mail.delete', targets: [target], sessionId: session.sessionId});
+        const store = new SuperadminStore(await f.vfs.openFileSystem('/'));
+        const row = await store.updateConfirmation(card.requestId, current => ({
+            ...current!, status: 'confirmed', background: true, confirmedBy: card.initiatorId, confirmedAt: Date.now(),
+        }));
+        const mail = await mailLifecycle(f.vfs);
+        await mail.admitBatch([{path: '/source/resume.email', sessionId: session.sessionId, batch: true,
+            revision: String(row.items[0].expectedRevisions.controlRevision), confirmationId: row.requestId,
+            operationId: row.items[0].operationId}], row.operationId, async () => {});
+        await expect(archive.driver.exists('/source/resume.email')).resolves.toBe(true);
+        await f.service.confirmation.recover();
+        const receipt = await f.service.confirmAction({requestId: row.requestId, expectedDigest: row.digest});
+        expect(receipt).toMatchObject({operationId: row.operationId, status: 'succeeded', items: [{status: 'succeeded'}]});
+        await expect(archive.driver.exists('/source/resume.email')).resolves.toBe(false);
+    });
+
     it('publishes mail material files without exposing headers and scopes a reference to its parent Session', async () => {
         const f = await setupFixture();
         const parent = await f.service.createSessionDraft({title: 'Mail materials'});
@@ -328,6 +395,13 @@ describe('SuperadminService core workflows & security boundaries', () => {
         expect(input).toContain('PRIVATE_HEADER');
         expect(input).not.toContain('PRIVATE_BODY');
         expect(input).not.toContain('UNDATED_HEADER');
+        const evidence = await f.service.readMailArchive({mode: 'messages', materialId: result.materialId, keywords: ['PRIVATE_HEADER']}, signal, parent.sessionId);
+        expect(evidence).toMatchObject({matchingMessages: 1, items: [{ref: {kind: 'mail-message'}, subject: 'PRIVATE_HEADER'}]});
+        const evidenceCount = await f.service.readMailArchive({mode: 'summary', materialId: result.materialId, keywords: ['PRIVATE_HEADER']}, signal, parent.sessionId);
+        expect(evidenceCount).toMatchObject({matchingMessages: 1, totalThreads: 1});
+        expect(evidenceCount).not.toHaveProperty('items');
+        await expect(f.service.readMailArchive({mode: 'messages', materialId: result.materialId}, signal, other.sessionId))
+            .rejects.toThrow('unavailable in the requesting Session');
         expect(await f.service.exportMailMaterials(window, signal, execution)).toEqual(result);
         await expect(f.service.exportMailMaterials({...window, search: 'other'}, signal, execution)).rejects.toThrow('identity was reused');
         await expect(f.service.summarizeMaterials({materialId: result.materialId, task: 'Summarize'}, signal,

@@ -1,11 +1,13 @@
-import {createFileSystemView, type IFileSystem} from '@nestos/vfs-core';
+import {createFileSystemView, FSError, type IFileSystem} from '@nestos/vfs-core';
 import {collectionExecutor, workspaceRoot, type TwinCollectionExecutor} from '@nestos/app-contracts';
+import type {ToolVFSContext} from '@nestos/tools/contracts';
 import {createModuleLogger} from '@nestos/common';
+import {bindMailCollection, type MailCollection} from '../mail/collection';
 import {createVFSToolContext} from '../vfs/tool-context';
 const log = createModuleLogger('twin-scanner');
 
 /** A saved scanner grants one application workspace, without exposing its project or the host root. */
-export function acquireCollectionFiles(fs: IFileSystem, sessionId: string, executor: TwinCollectionExecutor, authorize: () => Promise<void>, projectRoot?: string) {
+export function acquireCollectionFiles(fs: IFileSystem, sessionId: string, executor: TwinCollectionExecutor, authorize: () => Promise<void>, projectRoot?: string, mailCollection?: MailCollection) {
     const started = Date.now();
     const selected = collectionExecutor(executor), destination = selected?.destination;
     if (!destination && !(selected?.projectId && projectRoot)) throw new Error('TWIN_COLLECTION_DESTINATION_INVALID');
@@ -14,21 +16,45 @@ export function acquireCollectionFiles(fs: IFileSystem, sessionId: string, execu
         {mountId: 'destination', at: '/workspace', fs, root: directory, access: 'rw'},
     ]});
     const files = createVFSToolContext({fs: view, cwd: '/workspace', sessionId});
-    const checked = <A extends unknown[], R>(call: (...args: A) => Promise<R>) => async (...args: A): Promise<R> => {
-        await checkAuthority(authorize, sessionId, directory); return call(...args);
-    };
+    const emails = destination === 'emails' && mailCollection ? bindMailCollection(mailCollection, directory.slice(root.length)) : undefined;
+    const verify = () => checkAuthority(authorize, sessionId, directory);
     log.info('twin.collection.files', {operationId: sessionId, sessionId,
         stage: 'destination.bind', result: 'success', destination: directory, mount: '/workspace', durationMs: Date.now() - started});
-    return {cwd: '/workspace', release: () => view.dispose(), vfs: {
-        readFile: checked(files.readFile), writeFile: checked(files.writeFile),
-        readBinaryFile: checked(files.readBinaryFile!), writeBinaryFile: checked(files.writeBinaryFile!),
-        listFiles: checked(files.listFiles), stat: checked(files.stat!),
-        async *walkFiles(...args: Parameters<NonNullable<typeof files.walkFiles>>) {
-            await checkAuthority(authorize, sessionId, directory);
-            for await (const item of files.walkFiles!(...args)) {await checkAuthority(authorize, sessionId, directory); yield item;}
-        },
-    }};
+    return {cwd: '/workspace', release: () => view.dispose(), vfs: collectionAccess(files, verify, emails)};
 }
+
+function collectionAccess(files: ToolVFSContext, verify: () => Promise<void>, emails?: MailCollection): ToolVFSContext {
+    const checked = <A extends unknown[], R>(call: (...args: A) => Promise<R>) => async (...args: A): Promise<R> => {
+        await verify(); return call(...args);
+    };
+    const publish = <T>(call: (path: string, content: T) => Promise<void>) => checked(async (path: string, content: T) => {
+        if (emails) return emails.publish(path, () => checked(call)(path, content));
+        await call(path, content);
+        return 'published' as const;
+    });
+    const publishText = publish(files.writeFile), publishBinary = publish(files.writeBinaryFile!);
+    return {
+        readFile: checked(files.readFile), async writeFile(path, value) {await publishText(path, value);},
+        ...(emails ? {isFileSuppressed: checked(emails.suppressed), publishFile: publish(writeChanged(files))} : {}),
+        readBinaryFile: checked(files.readBinaryFile!), async writeBinaryFile(path, value) {await publishBinary(path, value);},
+        listFiles: checked(files.listFiles), stat: checked(files.stat!),
+        async *walkFiles(...args) {
+            await verify();
+            for await (const item of files.walkFiles!(...args)) {await verify(); yield item;}
+        },
+    };
+}
+
+function writeChanged(files: ToolVFSContext) {
+    return async (path: string, content: string): Promise<void> => {
+        const previous = await files.readFile(path, {maxBytes: 128 * 1024}).catch(error => {
+            if (error instanceof FSError && error.code === 'ENOENT') return undefined;
+            throw error;
+        });
+        if (previous !== content) await files.writeFile(path, content);
+    };
+}
+
 async function checkAuthority(authorize: () => Promise<void>, sessionId: string, destination: string): Promise<void> {
     const started = Date.now();
     try {await authorize();}

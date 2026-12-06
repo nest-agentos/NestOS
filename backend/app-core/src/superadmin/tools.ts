@@ -57,7 +57,7 @@ export function isSuperadminWriteToolId(id: string): boolean {
 
 const RESOURCE_KINDS = [
     'host', 'account', 'cells-node', 'project', 'project-file', 'session', 'kanban-board',
-    'model-connection', 'model-budget', 'schedule', 'run', 'agent', 'flow', 'audit', 'kanban-decision', 'kanban-task', 'notification',
+    'model-connection', 'model-budget', 'schedule', 'run', 'agent', 'flow', 'audit', 'kanban-decision', 'kanban-task', 'notification', 'mail-message',
 ] as const satisfies readonly SuperadminResourceKind[];
 
 const ACTION_NAMES = SUPERADMIN_ACTIONS.filter(action => action !== 'kanban.decision.create');
@@ -229,7 +229,7 @@ export function createSuperadminTools(getService: () => SuperadminService | unde
         ),
         toolDef(
             'superadmin_propose_action',
-            'Propose one action from a resource availableActions for human confirmation. For a new Kanban decision use kanban.decision.discuss on a board with params.projectId (Cells project), params.title, params.content (goal and known constraints), and optional params.rationale, moduleId when a Kanban module is requested, or manualStart. Ask only for missing launch parameters here. Have the user approve opening the discussion, then share the targetSessionUrl from the receipt. Resolve open questions, refine the proposal, and obtain decision confirmation in the linked Kanban Session. For session.create use params.prompt and optional title.',
+            'Propose one action from a resource availableActions for human confirmation. For a new Kanban decision use kanban.decision.discuss on a board with params.projectId (Cells project), params.title, params.content (goal and known constraints), and optional params.rationale, moduleId when a Kanban module is requested, or manualStart. Ask only for missing launch parameters here. Have the user approve opening the discussion, then share the targetSessionUrl from the receipt. Resolve open questions, refine the proposal, and obtain decision confirmation in the linked Kanban Session. For session.create use params.prompt and optional title. For mail.delete use exact mail-message refs from the mail query.',
             {
                 type: 'object',
                 additionalProperties: false,
@@ -242,7 +242,7 @@ export function createSuperadminTools(getService: () => SuperadminService | unde
                 },
             },
             async (args, svc, sessionId) => {
-                const pending = await svc.proposeAction({
+                const pending = await svc.proposeToolAction({
                     action: requireEnum(args.action, ACTION_NAME_SET, 'action') as SuperadminActionName,
                     target: parseRef(args.target),
                     params: optionalObject(args.params, 'params'),
@@ -273,7 +273,7 @@ export function createSuperadminTools(getService: () => SuperadminService | unde
                 if (!Array.isArray(args.targets) || args.targets.length === 0 || args.targets.length > 50) {
                     throw new FSError('EINVAL', 'targets must contain 1 to 50 resource references');
                 }
-                const pending = await svc.proposeBatchAction({
+                const pending = await svc.proposeToolBatchAction({
                     action: requireEnum(args.action, ACTION_NAME_SET, 'action') as SuperadminActionName,
                     targets: args.targets.map(parseRef),
                     params: optionalObject(args.params, 'params'),

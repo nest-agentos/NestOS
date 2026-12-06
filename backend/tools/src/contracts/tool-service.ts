@@ -75,6 +75,10 @@ export interface ToolVFSContext {
     writeBinaryFile?(path: string, content: Uint8Array): Promise<void>;
     /** 读取 VFS 文件，返回 UTF-8 字符串。 */
     readFile(path: string, options?: { maxBytes?: number }): Promise<string>;
+    /** Optional collection admission for the exact destination path. */
+    isFileSuppressed?(path: string): Promise<boolean>;
+    /** Rechecks collection admission as part of publishing a text file. */
+    publishFile?(path: string, content: string): Promise<'published' | 'suppressed'>;
     /** 写入 VFS 文件（upsert 语义）。 */
     writeFile(path: string, content: string): Promise<void>;
     /**

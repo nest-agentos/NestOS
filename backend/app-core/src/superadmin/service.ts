@@ -1,3 +1,6 @@
+import {queryMaterialMailMessages} from './mail-deletion';
+import {materialStorage, readMaterialFile} from '../session/session-materials';
+import {mailLifecycle} from '../mail/lifecycle';
 import {saveLocalSessionArchive} from '../session/local-archive-yaml';
 import { createModuleLogger, diagnosticContext, formatDefaultFileTitle, randomUUID } from '@nestos/common';
 import type { Kernel } from '@nestos/durable-kernel';
@@ -97,6 +100,8 @@ export class SuperadminService implements SuperadminPort {
     private readonly unsubscribeHostPermissions?: () => void;
     private readonly unsubscribeSessionMetadata: () => void;
     private eventRevision = 0;
+    private mailTimer?: ReturnType<typeof setInterval>;
+    private mailMaintenance?: Promise<void>;
     private readonly archivedSessions = new Map<string, number>();
 
     constructor(private readonly deps: SuperadminServiceDeps) {
@@ -153,12 +158,14 @@ export class SuperadminService implements SuperadminPort {
             dispatcher: this.dispatcher,
             schedules: () => this.scheduler,
             actions: createSuperadminActionModules({actorId: this.hostPort.actorId, kanban: () => deps.localServices().kanban,
-                events: deps.events, receipt: operationId => this.store.getReceipt(operationId)}),
+                events: deps.events, receipt: operationId => this.store.getReceipt(operationId),
+                mail: () => deps.localServices().vfs, authorizeMail: (id, batch) => this.authorizeMailDelete(id, batch)}),
             sessions: deps.sessionRepository,
             stopSession: deps.kernel ? sessionId => new SessionLifecycleService({
                 repository: deps.sessionRepository, kernel: deps.kernel!,
             }).closeSession(sessionId) : undefined,
             onChanged: (kind, id) => emit(kind, id),
+            onArchiveChanged: (id, stage) => this.notifyMailArchive(id, stage),
         });
         this.unsubscribeSessionMetadata = deps.sessionRepository.subscribe(change => {
             if (change?.sessionId && isSuperadminSessionFolder(change.folder)) this.emit('session', change.sessionId);
@@ -174,6 +181,8 @@ export class SuperadminService implements SuperadminPort {
     async start(): Promise<void> {
         await this.store.pruneHistory(Date.now(), this.hostPort.limits?.retentionDays ?? 90).catch(() => {});
         await this.confirmation.recover();
+        this.maintainMail();
+        this.mailTimer ??= setInterval(() => this.maintainMail(), 60 * 60 * 1000);
         await this.scheduler.start();
         await this.restoreSessionMetadata();
         if (this.deps.sessionArchiveFiles) {
@@ -185,7 +194,19 @@ export class SuperadminService implements SuperadminPort {
     async quiesce(): Promise<void> {
         this.unsubscribeHostPermissions?.();
         this.unsubscribeSessionMetadata();
-        await this.scheduler.quiesce();
+        if (this.mailTimer) clearInterval(this.mailTimer);
+        this.mailTimer = undefined;
+        await Promise.all([this.scheduler.quiesce(), this.mailMaintenance, this.confirmation.drain()]);
+    }
+
+    private maintainMail(): void {
+        if (this.mailMaintenance) return;
+        this.mailMaintenance = this.confirmation.recover(true).then(() => mailLifecycle(this.deps.localServices().vfs))
+            .then(mail => mail.maintain(row => this.authorizeMailDelete(row.sessionId, row.batch),
+                row => this.store.retireMailOperation(row.confirmationId, row.operationId)))
+            .catch(error => log.warn('mail.lifecycle', {operation: 'mail.lifecycle', stage: 'maintenance', result: 'failure',
+                operationId: randomUUID(), code: auditErrorCode(error), durationMs: 0}))
+            .finally(() => {this.mailMaintenance = undefined;});
     }
 
     async capabilities(): Promise<SuperadminCapabilitySummary> {
@@ -301,13 +322,26 @@ export class SuperadminService implements SuperadminPort {
         return {ref, title, url, ...history};
     }
 
-    readMailArchive(request: MailArchiveRequest, signal: AbortSignal) {
-        return queryMailArchive(this.deps.localServices().vfs, request, signal);
+    async readMailArchive(request: MailArchiveRequest, signal: AbortSignal, sessionId: string) {
+        if (request.materialId) return this.readMailMaterialSelection(request, sessionId, signal);
+        return queryMailArchive(this.deps.localServices().vfs, request, signal, undefined, this.hostPort.actorId);
+    }
+
+    private async readMailMaterialSelection(request: MailArchiveRequest, sessionId: string, signal: AbortSignal) {
+        const repository = this.deps.sessionRepository;
+        const authorize = async (tool: string) => {this.deps.moduleAuthorization?.('tools.use', tool);};
+        const {manifest} = await materialStorage({kernel: this.deps.kernel, repository, sessionId}).load(request.materialId!, authorize);
+        const timeWindow = manifest.coverage.timeWindow;
+        if (!manifest.evidence) return {status: 'unavailable', code: 'MAIL_MATERIAL_REQUERY_REQUIRED', timeWindow};
+        const bytes = await readMaterialFile(repository, sessionId, manifest.evidence);
+        signal.throwIfAborted();
+        await authorize(manifest.sourceTool);
+        return queryMaterialMailMessages(request, bytes, {timeWindow, complete: manifest.coverage.selectionComplete === true});
     }
 
     async exportMailMaterials(request: MailArchiveRequest, signal: AbortSignal, execution: ReadToolExecution, tool = MAIL_MATERIAL_TOOL) {
         const authorize = await this.materialAuthorization(execution.sessionId, tool);
-        return exportMailMaterials(this.deps.localServices(), this.deps.kernel, tool, authorize, request, signal, execution);
+        return exportMailMaterials(this.deps.localServices(), this.deps.kernel, tool, authorize, this.hostPort.actorId, request, signal, execution);
     }
 
     async summarizeMaterials(request: MaterialReportRequest, signal: AbortSignal, execution: ReadToolExecution, tool = MATERIAL_REPORT_TOOL) {
@@ -374,16 +408,44 @@ export class SuperadminService implements SuperadminPort {
         throw Object.assign(new FSError('EACCES', 'This management conversation contains project file content from an older tool. Start a new conversation to continue.'), {remoteCode: code, code});
     }
 
+    private async authorizeMailDelete(sessionId: string, batch: boolean): Promise<void> {
+        await this.authorizer.require({capability: 'operate', sessionId, operation: 'mail.delete'});
+        const binding = await this.store.getSession(sessionId);
+        if (binding?.ownerId !== this.hostPort.actorId || binding.analysisOnly || binding.archivedAt !== undefined)
+            throw new FSError('EACCES', 'An active management session is required for mail deletion');
+        this.deps.moduleAuthorization?.('tools.use', batch ? 'superadmin_propose_batch_action' : 'superadmin_propose_action');
+    }
+
+    async proposeToolAction(input: SuperadminActionProposalInput): Promise<PendingConfirmationRecord> {
+        if (input.action === 'mail.delete') await this.authorizeMailDelete(input.sessionId ?? '', false);
+        return this.confirmation.propose(input);
+    }
+
+    async proposeToolBatchAction(input: SuperadminBatchProposalInput): Promise<PendingConfirmationRecord> {
+        if (input.action === 'mail.delete') await this.authorizeMailDelete(input.sessionId ?? '', true);
+        return this.confirmation.proposeBatch(input);
+    }
+
     proposeAction(input: SuperadminActionProposalInput): Promise<PendingConfirmationRecord> {
+        if (input.action === 'mail.delete') return Promise.reject(new FSError('EACCES', 'Mail deletion requires a management tool invocation'));
         return this.confirmation.propose(input);
     }
 
     proposeBatchAction(input: SuperadminBatchProposalInput): Promise<PendingConfirmationRecord> {
+        if (input.action === 'mail.delete') return Promise.reject(new FSError('EACCES', 'Mail deletion requires a management tool invocation'));
         return this.confirmation.proposeBatch(input);
     }
 
     confirmAction(request: SuperadminConfirmRequest): Promise<SuperadminActionReceipt> {
         return this.confirmation.confirm(request);
+    }
+
+    private async notifyMailArchive(operationId: string, stage: 'admitted' | 'settled'): Promise<void> {
+        const started = Date.now();
+        await this.deps.events?.journal.append('mail-archive:' + operationId + (stage === 'admitted' ? ':admitted' : ''),
+            {type: 'mail.archive.changed', operationId})
+            .catch(error => log.warn('mail.lifecycle', {operation: 'mail.lifecycle', operationId,
+                stage: 'notify', result: 'failure', code: auditErrorCode(error), durationMs: Date.now() - started}));
     }
 
     rejectAction(requestId: string, reason?: string): Promise<PendingConfirmationRecord> {
@@ -415,6 +477,10 @@ export class SuperadminService implements SuperadminPort {
         if (!receipt) return undefined;
         if (receipt.actorId !== this.hostPort.actorId && !this.hostPort.isAdmin) {
             throw new FSError('EACCES', 'Receipt belongs to another operator');
+        }
+        if (receipt.action === 'mail.delete' && receipt.status === 'unknown') {
+            const state = await (await mailLifecycle(this.deps.localServices().vfs)).readOperation(operationId);
+            if (state?.completedAt !== undefined) return {...receipt, status: 'succeeded', code: undefined, updatedAt: state.completedAt};
         }
         return receipt;
     }

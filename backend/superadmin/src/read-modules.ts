@@ -20,7 +20,7 @@ type Read<Context, Query, Result = unknown> = (context: Context, query: Query, s
 type ReadModule<Context> = SuperadminPlugin<SuperadminReadTool<Context>>;
 export interface MailArchiveRequest extends ActivityWindowQuery {
     sourceId?: string; search?: string; page?: number; startUtc?: string;
-    mode?: 'summary' | 'items'; limit?: number; maxBytes?: number; cursor?: string;
+    mode?: 'summary' | 'items' | 'messages'; keywords?: string[]; subjectPattern?: string; materialId?: string; limit?: number; maxBytes?: number; cursor?: string;
 }
 export interface MailDigestRequest extends MailArchiveRequest {language?: string}
 export interface MaterialReportRequest {materialId: string; task: string; language?: string}
@@ -50,21 +50,25 @@ export function createNoteModule<Context>(query: Read<Context, NoteActivityQuery
     }]};
 }
 
-export function createMailModule<Context>(query: Read<Context, MailArchiveRequest>): ReadModule<Context> {
+export function createMailModule<Context>(query: MaterialTool<Context, MailArchiveRequest>): ReadModule<Context> {
     return {id: 'mail', instructions: [
         'For mail counts and coverage, use one summary query. Resolve a calendar day in the operator’s timezone and use explicit startUtc and endUtc.',
         'Use items mode for individual mail lookups. For qualitative summaries across threads, use the material export and report tools when available. Report how many entries were covered and any archive coverage warnings.',
+        'For a requested local mail deletion, use messages mode with the exact earlier window and subject keywords or pattern. Reuse its message refs in a confirmation proposal.',
     ], tools: [{
         id: 'superadmin_query_mail',
-        description: 'Query the operator’s archived mail. Use summary for exact counts without headers, or items for bounded headers and links. Pass nextCursor unchanged with the same search, source, and date filters.',
+        description: 'Query the operator’s archived mail. Use summary for counts, items for thread headers, and messages for individual mail refs. Use the same keywords (any match) or subjectPattern in summary and messages to count and then select the same messages. Use search in summary or items for general archive search. For more messages, pass nextCursor with the same filters.',
         parameters: schema({...dateFields, sourceId: {type: 'string', description: 'Exact source ID from a previous result'},
-            search: string, page: {type: 'integer', minimum: 1, maximum: 1000},
+            search: {type: 'string', description: 'General archive search for summary or items. For subject filtering, use keywords or subjectPattern instead.'},
+            page: {type: 'integer', minimum: 1, maximum: 1000, description: 'Thread pages in items mode. Use cursor for additional messages.'},
             startUtc: {type: 'string', description: 'Inclusive UTC timestamp. Requires endUtc and replaces days.'},
-            mode: {type: 'string', enum: ['summary', 'items']}, cursor: string,
+            mode: {type: 'string', enum: ['summary', 'items', 'messages']}, cursor: string,
+            keywords: {type: 'array', items: string, minItems: 1, maxItems: 20}, subjectPattern: string,
+            materialId: {type: 'string', description: 'Read the saved per-message selection from a prior export in this session'},
             limit: {type: 'integer', minimum: 1, maximum: 20},
             maxBytes: {type: 'integer', minimum: 1024, maximum: 8192, description: 'Maximum UTF-8 bytes in the result JSON.'}}),
-        read: (args, context, signal) => query(context, mailArgs(args), signal),
-        recover: unavailable,
+        read: (args, context, signal, execution) => query(context, mailQueryArgs(args), signal, execution),
+        recover: recoverMailQuery,
     }]};
 }
 
@@ -111,12 +115,32 @@ export function createMaterialReportModule<Context>(summarize: MaterialTool<Cont
     }]};
 }
 
+function mailQueryArgs(args: Record<string, unknown>): MailArchiveRequest {
+    try {return mailArgs(args);}
+    catch (error) {
+        if (error instanceof FSError && error.code === 'EINVAL') throw Object.assign(error, {remoteCode: 'MAIL_QUERY_INVALID'});
+        throw error;
+    }
+}
+
 function mailArgs(args: Record<string, unknown>): MailArchiveRequest {
     const mode = args.mode;
-    if (mode !== undefined && mode !== 'summary' && mode !== 'items') throw new FSError('EINVAL', 'Invalid mail result mode');
+    if (mode !== undefined && mode !== 'summary' && mode !== 'items' && mode !== 'messages') throw new FSError('EINVAL', 'Invalid mail result mode');
     const cursor = text(args, 'cursor', 256), page = integer(args, 'page', 1, 1000);
     if (cursor !== undefined && (page !== undefined || mode === 'summary')) throw new FSError('EINVAL', 'Use cursor only for item pagination');
-    return {...dateArgs(args), startUtc: text(args, 'startUtc', 30), sourceId: text(args, 'sourceId', 2048),
+    const {keywords} = args, subjectPattern = text(args, 'subjectPattern', 240), materialId = text(args, 'materialId', 100);
+    const selected = keywords !== undefined || subjectPattern !== undefined;
+    if (materialId !== undefined && (mode !== 'messages' && mode !== 'summary'
+        || ['days', 'startUtc', 'endUtc', 'sourceId'].some(field => args[field] !== undefined))) {
+        throw new FSError('EINVAL', 'Use materialId with messages or summary and omit archive date and source filters');
+    }
+    if (keywords !== undefined && (!Array.isArray(keywords) || keywords.some(word => typeof word !== 'string')))
+        throw new FSError('EINVAL', 'Mail keywords must be strings');
+    if (selected && (mode !== 'messages' && mode !== 'summary' || args.search !== undefined || keywords !== undefined && subjectPattern !== undefined))
+        throw new FSError('EINVAL', 'Use summary or messages with either keywords or subjectPattern and omit search');
+    if (mode === 'messages' && (page !== undefined || args.search !== undefined) || mode === 'summary' && page !== undefined
+        || materialId !== undefined && args.search !== undefined) throw new FSError('EINVAL', 'Use cursor for messages, page for threads, and subject filters for selections');
+    return {...dateArgs(args), keywords, subjectPattern, materialId, startUtc: text(args, 'startUtc', 30), sourceId: text(args, 'sourceId', 2048),
         search: text(args, 'search', 200), page, cursor, mode, limit: integer(args, 'limit', 1, 20),
         maxBytes: integer(args, 'maxBytes', 1024, 8192)};
 }
@@ -166,6 +190,15 @@ function integer(args: Record<string, unknown>, field: string, minimum: number, 
     if (value === undefined) return undefined;
     if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < minimum || value > maximum) throw new FSError('EINVAL', `Invalid ${field}`);
     return value;
+}
+
+function recoverMailQuery(error: unknown, code: string) {
+    const unavailableResult = unavailable(error, code);
+    if (unavailableResult) return unavailableResult;
+    const validationCode = (error as {remoteCode?: string})?.remoteCode ?? (error instanceof Error ? error.message : undefined);
+    if (!validationCode || !['MAIL_QUERY_INVALID', 'MAIL_SELECTION_INVALID', 'MAIL_PATTERN_UNSUPPORTED'].includes(validationCode)) return;
+    return {status: 'invalid_query', code: validationCode,
+        guidance: 'Use mode=summary for counts or mode=messages for mail refs. Pass one subject filter (keywords or subjectPattern). Omit search when using a subject filter. For later messages pages use nextCursor and the same filters. When using materialId, omit date and source filters.'};
 }
 
 function unavailable(error: unknown, code: string) {

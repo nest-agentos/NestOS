@@ -52,6 +52,8 @@ export function mountManagementConfirmations(host: HTMLElement, options: Managem
     let records = initial ?? [], revision = 0, closed = false;
     const upsert = (record: PendingConfirmationRecord) => {
         if (closed) return;
+        if (record.status === 'confirmed' && !record.receipt &&
+            records.some(item => item.requestId === record.requestId && item.receipt)) return;
         ++revision;
         records = [record, ...records.filter(item => item.requestId !== record.requestId)];
         render(records);

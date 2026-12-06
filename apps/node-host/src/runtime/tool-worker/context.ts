@@ -6,6 +6,8 @@ export function workerContext(context: ToolUseContext): Omit<ToolUseContext, 'si
     const vfs = files ? {
         readFile: async (path: string, options?: {maxBytes?: number}) => {check(); return files.readFile(path, options);},
         writeFile: async (path: string, value: string) => {check(); await files.writeFile(path, value);},
+        ...(files.isFileSuppressed ? {isFileSuppressed: async (path: string) => {check(); return files.isFileSuppressed!(path);}} : {}),
+        ...(files.publishFile ? {publishFile: async (path: string, value: string) => {check(); return files.publishFile!(path, value);}} : {}),
         listFiles: async (path?: string, options?: Parameters<typeof files.listFiles>[1]) => {check(); return files.listFiles(path, {...options, signal: context.signal});},
         ...(files.walkFiles ? {walkFiles: (path?: string, options?: Parameters<NonNullable<typeof files.walkFiles>>[1]) => {
             check(); return files.walkFiles!(path, {...options, signal: context.signal});}} : {}),

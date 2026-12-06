@@ -9,7 +9,7 @@ export interface WorkerEndpoint {
 export interface WorkerPacket {kind: string; id?: string; call?: Call; reply?: Reply; value?: WireValue; code?: string}
 const schemas: CapabilityRegistry = {
     ToolWorkerFiles: {markers: ['readFile', 'writeFile', 'listFiles'], fields: [], methods: {
-        readFile: 'async', writeFile: 'async', listFiles: 'async', readBinaryFile: 'async', writeBinaryFile: 'async', stat: 'async', walkFiles: 'iterator'}},
+        readFile: 'async', writeFile: 'async', isFileSuppressed: 'async', publishFile: 'async', listFiles: 'async', readBinaryFile: 'async', writeBinaryFile: 'async', stat: 'async', walkFiles: 'iterator'}},
 };
 
 /** A private fork channel carries explicit capabilities, never reflected host objects. */

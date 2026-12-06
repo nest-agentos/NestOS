@@ -1,3 +1,4 @@
+import type {MailCollection} from '../mail/collection';
 import {assertCollectionPlan, type TwinCollectionPort} from './scanner-collector';
 import {acquireCollectionFiles} from './collection-files';
 import {saveScannerText, scannerInputReader} from './scanner-input';
@@ -79,7 +80,7 @@ export class DigitalTwinService {
         if (sessionId.startsWith('twin-collection-')) return !!await records.get('scan-run', sessionId.slice('twin-collection-'.length));
         return !!await scannerJob(records, sessionId);
     }
-    async collectionFiles(sessionId: string) {
+    async collectionFiles(sessionId: string, mailCollection?: MailCollection) {
         if (!await this.initialized()) return;
         const {records} = await this.services('read');
         const bound = await records.get<{runId: string}>('checkpoint', 'collection-binding:' + sessionId);
@@ -97,7 +98,7 @@ export class DigitalTwinService {
                 return {...context, release: async () => {try {await context.release();} finally {await project.dispose();}}};
             } catch (error) {await project.dispose(); throw error;}
         }
-        return acquireCollectionFiles(this.deps.fs, sessionId, run.data.collection, () => this.authorizeCollection(run.id));
+        return acquireCollectionFiles(this.deps.fs, sessionId, run.data.collection, () => this.authorizeCollection(run.id), undefined, mailCollection);
     }
     private sourceConnections?: import('@nestos/app-contracts/services').ToolConnections;
     setSourceConnections(port?: import('@nestos/app-contracts/services').ToolConnections): void {this.sourceConnections = port;}

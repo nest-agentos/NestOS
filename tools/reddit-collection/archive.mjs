@@ -1,3 +1,4 @@
+import {archiveEmail, linksIn, readExisting, writeArchive} from './mail-archive.mjs';
 import {fetchPage, failure, sharpSearchClient} from './sharp-search.mjs';
 import {isRedditGate, redditContent} from './reddit-content.mjs';
 
@@ -17,10 +18,6 @@ export function redditPost(value, community) {
     const id = match[2].toLowerCase();
     const suffix = match[3] ? match[3] + '/' : '';
     return {id, community: match[1].toLowerCase(), url: HOST + '/r/' + match[1] + '/comments/' + id + '/' + suffix};
-}
-
-export function linksIn(text) {
-    return text.match(/https?:\/\/[^\s<>"'()[\]]+/gi) ?? [];
 }
 
 function redditLinks(text) {
@@ -80,32 +77,10 @@ function unique(posts, limit) {
     return [...best.values()].slice(0, limit);
 }
 
-export async function readExisting(vfs, path, maxBytes) {
-    try {return await vfs.readFile(path, {maxBytes});}
-    catch (error) {if (error?.code === 'ENOENT') return undefined; throw failure('REDDIT_ARCHIVE_READ_FAILED');}
-}
-
-export async function writeArchive(vfs, path, value) {
-    try {await vfs.writeFile(path, value);}
-    catch (error) {
-        const code = ['EACCES', 'ENOENT', 'ENOSPC', 'EROFS', 'ECONFLICT'].includes(error?.code) ? '_' + error.code : '';
-        throw failure('ARCHIVE_WRITE_FAILED' + code);
-    }
-}
-
-export function header(value) {
-    return String(value ?? '').replace(/[\r\n\x00-\x1f\x7f]/g, ' ').trim().slice(0, 900);
-}
-
-export function archiveEmail(post, page, sender, account, date = new Date().toISOString(), extraHeaders = []) {
-    const subject = header(page.title || post.url);
-    return ['Subject: ' + subject, 'From: ' + header(sender), 'To: ' + header(account),
-        'Date: ' + header(date), 'Message-ID: <' + post.id + '@' + post.site + '>', ...extraHeaders, '', post.url, '', page.text].join('\n');
-}
-
 async function savePost(post, client, vfs, signal) {
     const path = DIRECTORY + '/' + post.id + '.email';
     signal?.throwIfAborted();
+    if (await vfs.isFileSuppressed?.(path)) return false;
     const existing = await readExisting(vfs, path, 512 * 1024);
     const headers = existing?.split(/\r?\n\r?\n/, 1)[0];
     if (headers && (headers.split(/\r?\n/).includes(REDDIT_FORMAT) || hasArchivedDiscussion(existing) ||
@@ -118,8 +93,8 @@ async function savePost(post, client, vfs, signal) {
     const subject = /^Subject: (.*)$/mi.exec(headers ?? '')?.[1] || content.title;
     const date = /^Date: (.*)$/mi.exec(headers ?? '')?.[1];
     signal?.throwIfAborted();
-    await writeArchive(vfs, path, archiveEmail({...post, site: 'reddit.com'}, {...content, title: subject}, 'r/' + post.community, 'Reddit', date, [REDDIT_FORMAT]));
-    return content.hasDiscussion ? 'with-discussion' : 'without-discussion';
+    const written = await writeArchive(vfs, path, archiveEmail({...post, site: 'reddit.com'}, {...content, title: subject}, 'r/' + post.community, 'Reddit', date, [REDDIT_FORMAT]));
+    return written && (content.hasDiscussion ? 'with-discussion' : 'without-discussion');
 }
 
 function hasArchivedDiscussion(mail) {

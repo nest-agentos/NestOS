@@ -49,7 +49,7 @@ export async function mountHttpMail(options: Options, resource?: string) {
     delete layout.dataset.workspaceOpening;
     const observation = observeHttpPage(options, chrome.documents,
         () => ({workspace: 'emails', resource: mail.getActiveResourceId(), title: t('mail.title')}),
-        event => {if (workspaceConsumesEvent('mail', event)) mail.invalidateFromEvents();});
+        event => {if (workspaceConsumesEvent('mail', event)) mail.invalidateFromEvents(event);});
     bindMailNavigation(layout, mail, observation.signal);
     const navigation = observeNavigationVisibility(layout, sidebar, visible => mail.setNavigationVisible(visible));
     return async () => {observation.close(); navigation(); mobileView(); chrome.close(); await module.dispose();};

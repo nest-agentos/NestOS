@@ -364,6 +364,7 @@ export class SuperadminCatalogService {
             case 'flow': return this.collectFlows();
             case 'audit': return this.collectAudit();
             case 'kanban-board': return this.collectKanban();
+            case 'mail-message':
             case 'notification':
             case 'kanban-decision':
             case 'kanban-task':

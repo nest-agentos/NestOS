@@ -7,7 +7,7 @@ type ModuleSources = Pick<SuperadminService, 'noteActivity' | 'readMailArchive' 
 
 const modules = [
     createNoteModule<ModuleSources>((sources, query, signal) => sources.noteActivity(query, signal)),
-    createMailModule<ModuleSources>((sources, query, signal) => sources.readMailArchive(query, signal)),
+    createMailModule<ModuleSources>((sources, query, signal, execution) => sources.readMailArchive(query, signal, execution.sessionId)),
     createMailMaterialModule<ModuleSources>((sources, query, signal, execution) => sources.exportMailMaterials(query, signal, execution),
         (sources, query, signal, execution) => sources.summarizeMail(query, signal, execution)),
     createMaterialReportModule<ModuleSources>((sources, query, signal, execution) => sources.summarizeMaterials(query, signal, execution)),

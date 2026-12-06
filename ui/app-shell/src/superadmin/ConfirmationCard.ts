@@ -36,13 +36,15 @@ export function decisionReviewTarget(record: PendingConfirmationRecord) {
 /** Renders a structured pending confirmation card and handles idempotent confirm/reject actions. */
 export function renderConfirmationCard(record: PendingConfirmationRecord, discuss = false, review = false): string {
     const status = confirmationStatus(record);
-    const pending = status === 'pending';
+    const pending = status === 'pending', deleteMail = record.action === 'mail.delete';
+    const summary = deleteMail ? t('superadmin.action.mail.delete') : record.summary;
+    const impact = deleteMail ? t('superadmin.confirm.mailDeleteImpact') : record.impact;
     return `<section class="superadmin__confirm-card" data-request-id="${escapeHTML(record.requestId)}" data-status="${status}">
         <header class="superadmin__confirm-header">
-            <strong class="superadmin__confirm-title">${escapeHTML(record.summary)}</strong>
+            <strong class="superadmin__confirm-title">${escapeHTML(summary)}</strong>
             <span class="superadmin__badge">${escapeHTML(formatStatus(record, status))}</span>
         </header>
-        ${pending ? `<p class="superadmin__confirm-impact">${escapeHTML(record.impact)}</p>
+        ${pending ? `<p class="superadmin__confirm-impact">${escapeHTML(impact)}</p>
             ${renderParameters(record)}` : ''}
         <div class="superadmin__confirm-meta">
             ${pending ? `<span>${escapeHTML(t('superadmin.confirm.expires', {time: new Date(record.expiresAt).toLocaleTimeString()}))}</span>` : ''}
@@ -141,6 +143,10 @@ export function bindConfirmationCards(container: HTMLElement, options: Confirmat
         inflight.add(requestId);
         const card = target.closest<HTMLElement>('.superadmin__confirm-card');
         setBusy(card, true);
+        if (approveId) {
+            const feedback = card?.querySelector<HTMLElement>('.superadmin__confirm-feedback');
+            if (feedback) feedback.textContent = t('superadmin.confirm.status.executing');
+        }
         try {
             const record = options.getRecord(requestId);
             if (!record) return;
@@ -193,7 +199,8 @@ function approvedDecisionUrl(record: PendingConfirmationRecord): string | undefi
 async function applyCardAction(record: PendingConfirmationRecord, approve: boolean, reject: boolean, port: SuperadminPort) {
     if (approve) {
         const receipt = await port.confirmAction({requestId: record.requestId, expectedDigest: record.digest,
-            expectedAuthorizationRevision: record.authorizationRevision});
+            expectedAuthorizationRevision: record.authorizationRevision, ...(record.action === 'mail.delete' && {background: true})});
+        if (receipt.status === 'executing') return {...record, status: 'confirmed' as const, confirmedAt: receipt.confirmedAt};
         return {...record, status: 'confirmed' as const, receipt, items: receipt.items};
     }
     if (reject) return port.rejectAction(record.requestId);
@@ -210,5 +217,6 @@ function setBusy(card: HTMLElement | null, busy: boolean): void {
 
 function formatStatus(record: PendingConfirmationRecord, status: PendingConfirmationRecord['status']): string {
     const outcome = status === 'confirmed' ? record.receipt?.status ?? 'executing' : status;
+    if (outcome === 'executing' && record.action === 'mail.delete') return t('superadmin.confirm.mailCleaning');
     return t(`superadmin.confirm.status.${outcome}`);
 }

@@ -1,3 +1,4 @@
+import {mailCollection} from '../mail/collection';
 import {isProjectDirectoryPreparation,prepareKanbanProjectDirectory} from '../presets/kanban-project-directory';
 import {nativeRestartIdle} from '../kanban/restart-barrier';
 import {requestManagementCleanup} from '../kanban/cleanup-review-conversations';
@@ -502,7 +503,7 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
             maxConcurrent: 20,
             sessionWithoutFiles: isRoomExecutionSession,
             fileContextForSession: async id => {
-                const collection = await (await executionTwin(id))?.collectionFiles(id);
+                const collection = await (await executionTwin(id))?.collectionFiles(id, mailCollection(vfs));
                 if (collection) return collection;
                 const project = await projects.forFolder((await sessionRepository.getManifest(id)).folder);
                 const started = performance.now(), projectId = project?.project.id;

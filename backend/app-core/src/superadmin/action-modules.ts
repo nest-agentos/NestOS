@@ -5,12 +5,15 @@ import {SuperadminPluginRegistry, type SuperadminActionHandler} from '@nestos/su
 import {FSError} from '@nestos/vfs-core';
 import type {UserEventService} from '../events/service';
 import {applyKanbanAction, kanbanActionTarget} from './kanban-resources';
+import {mailDeletion} from './mail-deletion';
 import {notificationResource} from './notification-resources';
 
 export type SuperadminManagedAction = Omit<SuperadminActionHandler<SuperadminActionName, ResourceRef, PendingConfirmationRecord, SuperadminBatchItemRecord>, 'inspect'> & {
+    admit?(proposal: PendingConfirmationRecord): Promise<void>;
+    reconcile?(proposal: PendingConfirmationRecord, item: SuperadminBatchItemRecord): Promise<SuperadminBatchItemRecord | undefined>;
     inspect(target: ResourceRef): Promise<{revision: string | number; title: string; decisionReview?: SuperadminBatchItemRecord['decisionReview']}>;
 };
-interface Sources {actorId: string; kanban?: () => LocalApplicationServices['kanban']; events?: UserEventService;
+interface Sources {actorId: string; mail?: () => LocalApplicationServices['vfs']; authorizeMail?(sessionId: string, batch: boolean): Promise<void>; kanban?: () => LocalApplicationServices['kanban']; events?: UserEventService;
     receipt(operationId: string): Promise<SuperadminOperationReceipt | undefined>}
 
 export function createSuperadminActionModules(sources: Sources) {
@@ -18,6 +21,7 @@ export function createSuperadminActionModules(sources: Sources) {
     return new SuperadminPluginRegistry<never, SuperadminManagedAction>([
         {id: 'kanban', actions: kanbanActions(sources, scope)},
         {id: 'notifications', actions: notificationActions(sources.events, scope)},
+        ...(sources.mail && sources.authorizeMail ? [{id: 'mail', actions: [mailDeletion(sources.mail, sources.actorId, sources.authorizeMail)]}] : []),
     ]);
 }
 

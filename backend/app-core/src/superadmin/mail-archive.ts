@@ -1,10 +1,12 @@
 import type {FileSystemsPort} from '@nestos/app-contracts/services';
 import {createModuleLogger, diagnosticContext, randomUUID} from '@nestos/common';
 import {sha256HexSync} from '@nestos/llm-context';
+import type {MailArchive} from '@nestos/mail';
 import type {MailPage, MailQuery, MailThread} from '@nestos/mail/contracts';
 import {activityWindow, type MailArchiveRequest} from '@nestos/superadmin';
 import {FSError} from '@nestos/vfs-core';
-import {mailView} from '../host/mail-view';
+import {queryMailMessages} from './mail-deletion';
+import {mailView, withMailArchive} from '../host/mail-view';
 
 const log = createModuleLogger('superadmin.mail');
 const encoder = new TextEncoder();
@@ -33,24 +35,31 @@ function decodeCursor(value?: string): Cursor | undefined {
     return cursor;
 }
 
-function prepareQuery(request: MailArchiveRequest, now: number) {
+export function prepareQuery(request: MailArchiveRequest, now: number) {
     const cursor = decodeCursor(request.cursor);
     const interval = mailWindow(request, request.endUtc ?? cursor?.endUtc, now);
     const timeWindow = interval && {fromUtc: new Date(interval.fromDate).toISOString(), toUtc: new Date(interval.toDate).toISOString()};
-    const digest = sha256HexSync(JSON.stringify([request.sourceId, request.search, timeWindow]));
+    const digest = sha256HexSync(JSON.stringify([request.sourceId, request.search, timeWindow, ...(request.mode === 'messages' ? ['messages', request.materialId, request.keywords, request.subjectPattern] : [])]));
     if (cursor && cursor.digest !== digest) throw new FSError('EINVAL', 'Mail cursor filters changed');
     const query: MailQuery = {sourceId: request.sourceId, search: request.search, page: request.page, offset: cursor?.offset,
         revision: cursor?.revision, limit: request.limit, summaryOnly: request.mode === 'summary', ...interval};
     return {query, timeWindow, digest};
 }
 
-export async function queryMailArchive(vfs: FileSystemsPort, request: MailArchiveRequest, signal: AbortSignal, now = Date.now()) {
+export async function queryMailArchive(vfs: FileSystemsPort, request: MailArchiveRequest, signal: AbortSignal, now = Date.now(), actorId?: string) {
     const started = Date.now(), operationId = randomUUID();
     const diagnostic = {...diagnosticContext(), operation: 'superadmin.mail.query', operationId};
     let stage = 'validate';
     try {
         signal.throwIfAborted();
         const prepared = prepareQuery(request, now);
+        if (request.mode === 'messages' || request.keywords !== undefined || request.subjectPattern !== undefined) {
+            if (!actorId) throw new FSError('EACCES', 'Archive actor required');
+            stage = 'messages.query';
+            const result = await queryMailMessages(vfs, actorId, request, prepared, signal);
+            log.info('superadmin.mail.query', {...diagnostic, stage, result: 'success', durationMs: Date.now() - started, bytes: size(result)});
+            return result;
+        }
         stage = 'archive.open';
         const archive = await mailView(vfs);
         try {
@@ -118,18 +127,16 @@ const DIGEST_MAX_THREADS = 200;
 export async function readMailDigestInput(vfs: FileSystemsPort, request: MailArchiveRequest, signal: AbortSignal) {
     signal.throwIfAborted();
     const prepared = prepareQuery(request, Date.now());
-    const archive = await mailView(vfs);
-    try {return await readDigestPages(archive, prepared, signal);}
-    finally {await archive.dispose();}
+    return withMailArchive(vfs, archive => readDigestPages(archive, prepared, signal));
 }
 
-async function readDigestPages(archive: Awaited<ReturnType<typeof mailView>>, prepared: ReturnType<typeof prepareQuery>, signal: AbortSignal) {
+async function readDigestPages(archive: MailArchive, prepared: ReturnType<typeof prepareQuery>, signal: AbortSignal) {
     const {query, timeWindow, digest} = prepared;
     const offset = query.offset ?? 0;
     let page = await archive.queryMail({...query, page: undefined, offset, limit: 20});
     const first = page;
     const sourceFound = !query.sourceId || first.sources.some(source => source.id === query.sourceId);
-    const items: Array<ReturnType<typeof digestItem>> = [];
+    const items: Array<ReturnType<typeof digestItem>> = [], threadIds: string[] = [];
     let bytes = 2;
     while (page.threads.length) {
         signal.throwIfAborted();
@@ -138,6 +145,7 @@ async function readDigestPages(archive: Awaited<ReturnType<typeof mailView>>, pr
             const item = digestItem(thread), length = size(item) + 1;
             if (bytes + length > DIGEST_INPUT_BYTES || items.length === DIGEST_MAX_THREADS) break;
             items.push(item);
+            threadIds.push(thread.id);
             bytes += length;
         }
         const next = offset + items.length;
@@ -145,7 +153,8 @@ async function readDigestPages(archive: Awaited<ReturnType<typeof mailView>>, pr
         page = await archive.queryMail({...query, page: undefined, offset: next, limit: 20, revision: first.revision});
     }
     const next = offset + items.length;
-    return {items, timeWindow, sourceFound, warnings: [...new Set(first.warnings)].slice(0, 8), totalThreads: first.total,
+    const evidence = await archive.inspectEvidence({...query, revision: first.revision}, threadIds, 1000);
+    return {items, evidence, timeWindow, sourceFound, warnings: [...new Set(first.warnings)].slice(0, 8), totalThreads: first.total,
         matchingMessages: first.messageCount, reviewedThreads: items.length, complete: first.warnings.length === 0,
         nextCursor: next < first.total ? JSON.stringify({offset: next, revision: first.revision, endUtc: timeWindow?.toUtc, digest}) : undefined};
 }

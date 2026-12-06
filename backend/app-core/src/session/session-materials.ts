@@ -5,13 +5,14 @@ import {FSError} from '@nestos/vfs-core';
 
 type File = Omit<ChatAttachment, 'fileRef'> & {content: {sha256: string; bytes: number}};
 type Scope = {kernel: Kernel; repository: ISessionRepository; sessionId: string};
-type Document = {name: string; text: string; type: string};
+type MaterialDocument = {name: string; text: string; type: string};
 interface MaterialManifest {
     version: 1;
     materialId: string;
     sourceTool: string;
     requestDigest: string;
     files: File[];
+    evidence?: File;
     coverage: Record<string, JsonValue>;
 }
 interface MaterialReceipt {manifest: File; sourceTool: string; requestDigest: string}
@@ -25,8 +26,8 @@ export function materialOperation(kind: string, taskId: string, effectId: string
     return kind + '-' + sha256HexSync(JSON.stringify([taskId, effectId])).slice(0, 32);
 }
 
-export function materialFiles(records: readonly unknown[], name: string): Document[] {
-    const files: Document[] = [];
+export function materialFiles(records: readonly unknown[], name: string): MaterialDocument[] {
+    const files: MaterialDocument[] = [];
     let lines = '', bytes = 0;
     for (const record of records) {
         const line = JSON.stringify(record) + '\n', length = encoder.encode(line).length;
@@ -54,12 +55,12 @@ export function materialStorage(scope: Scope) {
             return readManifest(repository, sessionId, id, receipt, authorize);
         },
         async publish(id: string, sourceTool: string, requestDigest: string, signal: AbortSignal,
-            authorize: (sourceTool: string) => Promise<void>, produce: () => Promise<{documents: Document[]; coverage: Record<string, JsonValue>}>) {
+            authorize: (sourceTool: string) => Promise<void>, produce: () => Promise<{documents: MaterialDocument[]; coverage: Record<string, JsonValue>; evidence?: MaterialDocument}>) {
             const existing = await find(id);
             if (existing) return resumeMaterial(repository, sessionId, id, existing, requestDigest, authorize);
             await authorize(sourceTool);
-            const {documents, coverage} = await produce();
-            const receipt = await writeMaterial(scope, {id, sourceTool, requestDigest, documents, coverage}, signal);
+            const {documents, coverage, evidence} = await produce();
+            const receipt = await writeMaterial(scope, {id, sourceTool, requestDigest, documents, coverage, evidence}, signal);
             signal.throwIfAborted();
             await authorize(sourceTool);
             const session = await kernel.openSession(sessionId);
@@ -75,13 +76,16 @@ export function materialStorage(scope: Scope) {
 }
 
 async function writeMaterial({repository, sessionId}: Scope, input: {id: string; sourceTool: string; requestDigest: string;
-    documents: Document[]; coverage: Record<string, JsonValue>}, signal: AbortSignal) {
-    const {id, sourceTool, requestDigest, documents, coverage} = input;
+    documents: MaterialDocument[]; coverage: Record<string, JsonValue>; evidence?: MaterialDocument}, signal: AbortSignal) {
+    const {id, sourceTool, requestDigest, documents, coverage, evidence} = input;
     if (documents.length > MAX_FILES || documents.reduce((sum, file) => sum + encoder.encode(file.text).length, 0) > MAX_INPUT_BYTES) {
         throw new FSError('EINVAL', 'Material exceeds the Session input budget');
     }
     const files = await Promise.all(documents.map(file => storeSessionFile(repository, sessionId, id, file, signal)));
-    const manifest = {version: 1, materialId: id, sourceTool, requestDigest, files, coverage} satisfies MaterialManifest;
+    if (evidence && encoder.encode(evidence.text).length > 512 * 1024) throw new FSError('EFBIG', 'Material evidence exceeds the file budget');
+    const evidenceFile = evidence && await storeSessionFile(repository, sessionId, id, evidence, signal);
+    const manifest = {version: 1, materialId: id, sourceTool, requestDigest, files, coverage,
+        ...(evidenceFile && {evidence: evidenceFile})} satisfies MaterialManifest;
     const file = await storeSessionFile(repository, sessionId, id, {name: 'manifest.json', text: JSON.stringify(manifest), type: 'application/json'}, signal);
     return {manifest: file, sourceTool, requestDigest} satisfies MaterialReceipt;
 }
@@ -114,12 +118,12 @@ export async function readMaterialFile(repository: ISessionRepository, sessionId
 }
 
 export async function storeSessionFile(repository: ISessionRepository, sessionId: string, prefix: string,
-    document: Document, signal: AbortSignal): Promise<File> {
-    const bytes = encoder.encode(document.text), sha256 = sha256HexSync(bytes);
-    const name = `${prefix}-${sha256.slice(0, 16)}-${document.name}`;
+    entry: MaterialDocument, signal: AbortSignal): Promise<File> {
+    const bytes = encoder.encode(entry.text), sha256 = sha256HexSync(bytes);
+    const name = `${prefix}-${sha256.slice(0, 16)}-${entry.name}`;
     signal.throwIfAborted();
     await repository.writeAttachment(sessionId, name, bytes.buffer);
-    return {name, type: document.type, size: bytes.byteLength, content: {bytes: bytes.byteLength, sha256}};
+    return {name, type: entry.type, size: bytes.byteLength, content: {bytes: bytes.byteLength, sha256}};
 }
 
 export function assetUrl(file: Pick<File, 'name'>): string {return '@asset/' + file.name;}

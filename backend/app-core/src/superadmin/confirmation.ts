@@ -51,11 +51,15 @@ export interface SuperadminConfirmationDeps {
     sessions?: Pick<ISessionRepository, 'getManifest'>;
     stopSession?: (id: string) => Promise<void>;
     onChanged?: (kind: 'confirmation', resourceId: string) => void;
+    onArchiveChanged?: (operationId: string, stage: 'admitted' | 'settled') => Promise<void>;
 }
+
+type ReceiptListener = (receipt: SuperadminActionReceipt) => void;
+type ConfirmationJob = {completion: Promise<SuperadminActionReceipt>; admission: Promise<SuperadminActionReceipt>};
 
 /** Host-owned proposal, freeze, confirmation, and batch execution coordinator. */
 export class SuperadminConfirmationService {
-    private readonly inflightConfirm = new Map<string, Promise<SuperadminActionReceipt>>();
+    private readonly inflightConfirm = new Map<string, ConfirmationJob>();
 
     constructor(private readonly deps: SuperadminConfirmationDeps) {}
 
@@ -120,19 +124,34 @@ export class SuperadminConfirmationService {
             && request.expectedAuthorizationRevision !== record.authorizationRevision)) {
             throw new FSError('ECONFLICT', 'Confirmation parameters changed; reload preview');
         }
+        const job = this.inflightConfirm.get(request.requestId) ?? this.startConfirmation(request);
+        return request.background && record.action === 'mail.delete' ? job.admission : job.completion;
+    }
+
+    private startConfirmation(request: SuperadminConfirmRequest): ConfirmationJob {
         const key = request.requestId;
-        const existing = this.inflightConfirm.get(key);
-        if (existing) return existing;
-        const job = this.executeConfirm(request).finally(() => this.inflightConfirm.delete(key));
+        let admitted!: ReceiptListener;
+        const accepted = new Promise<SuperadminActionReceipt>(resolve => {admitted = resolve;});
+        const completion = this.executeConfirm(request, admitted).finally(() => this.inflightConfirm.delete(key));
+        const admission = Promise.race([accepted, completion]);
+        const job = {completion, admission};
         this.inflightConfirm.set(key, job);
+        void admission.catch(() => {});
+        void completion.catch(error => log.warn('superadmin.confirm.execute', {...diagnosticContext(),
+            operation: 'superadmin.confirm', requestId: key, stage: 'background', result: 'failure', code: auditErrorCode(error)}));
         return job;
     }
 
-    async recover(): Promise<void> {
-        for (const record of await this.deps.store.listConfirmations(500)) {
-            if (record.status !== 'confirmed' || record.receipt) continue;
-            await this.confirm({requestId: record.requestId, expectedDigest: record.digest}).catch(() => {});
+    async recover(backgroundOnly = false): Promise<void> {
+        const pending = await this.deps.store.listConfirmations(Infinity, record =>
+            record.status === 'confirmed' && !record.receipt && (!backgroundOnly || record.background === true));
+        for (const record of pending) {
+            await this.confirm({requestId: record.requestId, expectedDigest: record.digest, background: record.background}).catch(() => {});
         }
+    }
+
+    async drain(): Promise<void> {
+        await Promise.allSettled([...this.inflightConfirm.values()].map(job => job.completion));
     }
 
     async reject(requestId: string, reason?: string): Promise<PendingConfirmationRecord> {
@@ -225,7 +244,7 @@ export class SuperadminConfirmationService {
             expiresAt: now + CONFIRMATION_TTL_MS,
         };
         await this.deps.store.saveConfirmation(record);
-        if (input.isBatch) {
+        if (input.isBatch && input.action !== 'mail.delete') {
             await this.deps.store.saveBatch({
                 batchId: randomUUID(),
                 requestId,
@@ -238,7 +257,7 @@ export class SuperadminConfirmationService {
         return record;
     }
 
-    private async executeConfirm(request: SuperadminConfirmRequest): Promise<SuperadminActionReceipt> {
+    private async executeConfirm(request: SuperadminConfirmRequest, admitted: ReceiptListener): Promise<SuperadminActionReceipt> {
         const started = Date.now();
         const authRevision = await this.deps.authorizer.require({ capability: 'operate', operation: 'superadmin.confirm' });
         const current = await this.deps.store.getConfirmation(request.requestId);
@@ -286,19 +305,47 @@ export class SuperadminConfirmationService {
             throw Object.assign(new FSError('ECONFLICT', drift), { remoteCode: 'CONFIRMATION_CONFLICT', latestRevision: authRevision });
         }
 
-        const confirmedAt = current.confirmedAt ?? Date.now();
-        if (current.status === 'pending') {
-            const approved = await this.deps.store.updateConfirmation(current.requestId, row => {
-                if (!row || row.status !== 'pending') throw new FSError('ECONFLICT', 'Confirmation state changed concurrently');
-                return {...row, status: 'confirmed', confirmedBy: this.deps.hostPort.actorId, confirmedAt};
-            });
-            await this.auditConfirmation(approved, 'approve', 'approved', Date.now() - started);
-        }
+        const approved = await this.approve(current, request, started);
+        const admissionError = await this.admitBackground(approved, admitted, started);
+        return this.executeBatch(approved, started, admissionError);
+    }
 
+    private async approve(current: PendingConfirmationRecord, request: SuperadminConfirmRequest, started: number) {
+        if (current.status === 'confirmed') return current;
+        const approved = await this.deps.store.updateConfirmation(current.requestId, row => {
+            if (!row || row.status !== 'pending') throw new FSError('ECONFLICT', 'Confirmation state changed concurrently');
+            return {...row, status: 'confirmed', confirmedBy: this.deps.hostPort.actorId, confirmedAt: Date.now(),
+                ...(request.background && row.action === 'mail.delete' && {background: true})};
+        });
+        await this.auditConfirmation(approved, 'approve', 'approved', Date.now() - started);
+        return approved;
+    }
+
+    private async admitBackground(record: PendingConfirmationRecord, admitted: ReceiptListener, started: number) {
+        if (!record.background) return;
+        try {
+            const admit = this.deps.actions.getAction(record.action)?.admit;
+            if (!admit) throw new FSError('ECAPABILITY', 'Background admission unavailable');
+            await admit(record);
+        } catch (error) {
+            if (error instanceof FSError && ['ECONFLICT', 'ENOENT', 'EINVAL', 'EACCES', 'ECAPABILITY'].includes(error.code)) return error;
+            throw error;
+        }
+        await this.auditConfirmation(record, 'admit', 'accepted', Date.now() - started);
+        this.deps.onChanged?.('confirmation', record.requestId);
+        await this.deps.onArchiveChanged?.(record.operationId, 'admitted');
+        admitted({requestId: record.requestId, operationId: record.operationId, action: record.action,
+            status: 'executing', confirmedAt: record.confirmedAt!, confirmedBy: record.confirmedBy!, items: record.items});
+    }
+
+    private async executeBatch(current: PendingConfirmationRecord, started: number, admissionError?: FSError): Promise<SuperadminActionReceipt> {
         const results: SuperadminBatchItemRecord[] = [];
         for (const item of current.items) {
             const itemStarted = Date.now();
-            const outcome = await this.continueItem(current, item);
+            const outcome = admissionError && item.status === 'pending'
+                ? {...item, status: admissionError.code === 'ECONFLICT' ? 'conflict' as const : 'failed' as const,
+                    code: admissionError.code, message: admissionError.message}
+                : await this.continueItem(current, item);
             results.push(outcome);
             const opReceipt: SuperadminOperationReceipt = {
                 operationId: outcome.operationId,
@@ -332,7 +379,7 @@ export class SuperadminConfirmationService {
             action: current.action,
             status: summarizeBatchStatus(results),
             confirmedBy: this.deps.hostPort.actorId,
-            confirmedAt,
+            confirmedAt: current.confirmedAt ?? Date.now(),
             items: results,
         };
         await this.deps.store.updateConfirmation(current.requestId, row => ({
@@ -340,6 +387,9 @@ export class SuperadminConfirmationService {
             receipt,
         }));
         this.deps.onChanged?.('confirmation', current.requestId);
+        if (current.action === 'mail.delete' && results.some(item => item.status === 'succeeded' || item.status === 'unknown')) {
+            await this.deps.onArchiveChanged?.(current.operationId, 'settled');
+        }
         await this.auditConfirmation({...current, confirmedBy: receipt.confirmedBy}, 'commit', receipt.status, Date.now() - started);
         log.info('superadmin.confirm.executed', {
             ...diagnosticContext(),
@@ -369,6 +419,9 @@ export class SuperadminConfirmationService {
             return {...item, status, code, message, runId, scheduleId, targetSessionId, targetSessionUrl, resultRef, resultUrl};
         }
         if (item.dispatchStarted) {
+            const reconcile = this.deps.actions.getAction(record.action)?.reconcile;
+            const recovered = await reconcile?.(record, item);
+            if (recovered) return recovered;
             const run = await this.deps.store.getRunByOperation(item.operationId);
             return {...item, status: 'unknown', code: 'ACTION_OUTCOME_UNKNOWN', runId: run?.runId,
                 targetSessionId: run?.targetSessionId, targetSessionUrl: run?.targetSessionUrl};
@@ -395,7 +448,7 @@ export class SuperadminConfirmationService {
             if (authRevision !== record.authorizationRevision) {
                 return { ...item, status: 'conflict', code: 'AUTHORIZATION_CHANGED', message: 'Authorization changed before item execution' };
             }
-            const itemDrift = await this.checkItemDrift(record.action, item, authRevision);
+            const itemDrift = record.background ? undefined : await this.checkItemDrift(record.action, item, authRevision);
             if (itemDrift) {
                 return { ...item, status: 'conflict', code: 'TARGET_REVISION_CONFLICT', message: itemDrift };
             }
@@ -678,6 +731,7 @@ function formatSummary(action: SuperadminActionName, items: SuperadminBatchItemR
 function formatImpact(action: SuperadminActionName, items: SuperadminBatchItemRecord[], params: Record<string, unknown>): string {
     const scopeSummary = items.slice(0, 3).map(i => `${i.target.kind}:${i.target.id}`).join(', ')
         + (items.length > 3 ? ` (+${items.length - 3})` : '');
+    if (action === 'mail.delete') return 'Remove the listed messages from the local archive and suppress future collection from their sources.';
     if (action === 'kanban.decision.discuss') return 'Open a Kanban decision Session for discussion and confirmation in that Session.';
     if (action === 'schedule.create') {
         return `Create schedule on ${scopeSummary}${params.unattended ? ' [unattended]' : ''}`;

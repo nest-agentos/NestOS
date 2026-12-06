@@ -1,5 +1,5 @@
 import {createHash} from 'node:crypto';
-import {archiveEmail, linksIn, readExisting, writeArchive} from './archive.mjs';
+import {archiveEmail, linksIn, readExisting, writeArchive} from './mail-archive.mjs';
 import {fetchPage, failure, sharpSearchClient} from './sharp-search.mjs';
 
 const trackers = /^(utm_.*|fbclid|gclid|mc_cid|mc_eid)$/i;
@@ -29,16 +29,18 @@ async function articleLinks(args, client) {
 async function saveArticle(client, vfs, path, requested, site, signal) {
     const alias = path + '/.aliases/' + digest(requested);
     const knownId = await readExisting(vfs, alias, 128);
-    if (/^[a-f0-9]{64}$/.test(knownId) && await readExisting(vfs, path + '/' + knownId + '.email', 512 * 1024) !== undefined) return false;
+    const knownPath = path + '/' + knownId + '.email';
+    if (/^[a-f0-9]{64}$/.test(knownId) && (await vfs.isFileSuppressed?.(knownPath) || await readExisting(vfs, knownPath, 512 * 1024) !== undefined)) return false;
     const page = await fetchPage(client, requested);
     const url = articleUrl(page.url, site);
     if (!url) throw failure('WEB_ARTICLE_REDIRECTED');
     const id = digest(url), file = path + '/' + id + '.email';
     signal?.throwIfAborted();
     const existing = await readExisting(vfs, file, 512 * 1024);
-    if (existing === undefined) await writeArchive(vfs, file, archiveEmail({url, id, site}, page, site, 'Web'));
+    const written = existing === undefined && !await vfs.isFileSuppressed?.(file)
+        && await writeArchive(vfs, file, archiveEmail({url, id, site}, page, site, 'Web'));
     await writeArchive(vfs, alias, id);
-    return existing === undefined;
+    return written;
 }
 
 const digest = value => createHash('sha256').update(value).digest('hex');
