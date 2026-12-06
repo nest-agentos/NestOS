@@ -180,7 +180,6 @@ export class TagDrawer {
     private buildBulkFooter(): void {
         this.bulkFooter.className = 'workbench-tags-drawer__footer';
         this.bulkFooter.hidden = true;
-        this.bulkCount.className = 'workbench-tags-drawer__footer-count';
         const actions = document.createElement('div');
         actions.className = 'workbench-tags-drawer__footer-actions';
         this.bulkTagButton.type = 'button';
@@ -518,7 +517,7 @@ export class TagDrawer {
         }
         if (visibleTags.length > 2) {
             const extra = document.createElement('span');
-            extra.className = 'workbench-tag-row__tag workbench-tag-row__tag--more';
+            extra.className = 'workbench-tag-row__tag';
             extra.textContent = `+${visibleTags.length - 2}`;
             meta.append(extra);
         }
