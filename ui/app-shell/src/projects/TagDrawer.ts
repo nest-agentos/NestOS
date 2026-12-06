@@ -43,7 +43,7 @@ export interface TagDrawerOptions {
     canBulkMove?(entries: readonly TaggedWorkbenchEntry[]): boolean;
     onBulkMove?(entries: readonly TaggedWorkbenchEntry[]): Promise<void>;
     canBulkDelete?(entries: readonly TaggedWorkbenchEntry[]): boolean;
-    onBulkDelete?(entries: readonly TaggedWorkbenchEntry[]): Promise<void>;
+    onBulkDelete?(entries: readonly TaggedWorkbenchEntry[]): Promise<void | false>;
     report(error: unknown): void;
 }
 
@@ -369,12 +369,15 @@ export class TagDrawer {
 
     private async runBulkDelete(): Promise<void> {
         const selected = this.selectedEntries();
-        if (!selected.length || !this.options.onBulkDelete || !this.options.canBulkDelete?.(selected)) return;
+        if (this.deleting || !selected.length || !this.options.onBulkDelete || !this.options.canBulkDelete?.(selected)) return;
+        this.deleting = true;
+        this.updateBulkFooter();
         try {
-            await this.options.onBulkDelete(selected);
+            if (await this.options.onBulkDelete(selected) === false) return;
             this.setSelectionMode(false);
             await this.refresh(true);
         } catch (error) { this.options.report(error); }
+        finally { this.deleting = false; this.updateBulkFooter(); }
     }
 
     private buildAttentionStrip(): void {
@@ -725,6 +728,7 @@ export class TagDrawer {
         }
     }
 
+    private deleting = false;
     private updateBulkFooter(): void {
         const selected = this.selectedEntries();
         const active = this.selectionMode || selected.length > 0;
@@ -737,7 +741,7 @@ export class TagDrawer {
         this.bulkMoveButton.hidden = !this.options.onBulkMove;
         this.bulkMoveButton.disabled = !canMove;
         this.bulkDeleteButton.hidden = !this.options.onBulkDelete;
-        this.bulkDeleteButton.disabled = !canDelete;
+        this.bulkDeleteButton.disabled = this.deleting || !canDelete;
     }
 
     private createRow(entry: TaggedWorkbenchEntry): HTMLElement {

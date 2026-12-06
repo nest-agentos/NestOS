@@ -79,7 +79,7 @@ export class ViewApi {
             const pending = client.pending.get(body.id!); if (!pending) throw new FSError('ENOENT', 'Unknown callback');
             clearTimeout(pending.timer); client.pending.delete(body.id!); pending.resolve(body.reply!); json(response, 200, {}); return;
         }
-        return this.invoke(client, body, response);
+        return this.invoke(client, body, response, identity);
     }
 
     private async authorizationCallback(response: ServerResponse, url: URL): Promise<void> {
@@ -166,7 +166,7 @@ export class ViewApi {
                 stage: 'read', requestId, result, code, rpcKind: 'bootstrap-catalogs', rpcBatchSize: 1, rpcOperations: ['view.catalogs'], durationMs});
         }
     }
-    private async invoke(client: Client, body: ApplicationRequest, response: ServerResponse): Promise<void> {
+    private async invoke(client: Client, body: ApplicationRequest, response: ServerResponse, identity: string): Promise<void> {
         if (!['queries', 'bindings'].includes(body.kind ?? '') && (body.kind !== 'call' || !validCall(body.call))) throw new FSError('EINVAL', 'Invalid public capability call');
         this.acquire(client);
         const started = Date.now();
@@ -188,7 +188,7 @@ export class ViewApi {
             client.active--; client.lastSeen = Date.now();
             recordRequestPhase(response, 'rpcMs', Date.now() - started);
             this.audit?.write({...diagnosticContext(), event: 'application.complete', requestId: String(response.getHeader('X-Request-ID') ?? ''),
-                rpcKind: body.kind, rpcBatchSize: calls.length, rpcOperations: operations,
+                viewTag: viewTag(identity), rpcKind: body.kind, rpcBatchSize: calls.length, rpcOperations: operations,
                 ...callDiagnostics(calls, operations, new Set(client.view.root.services.commandBus.list().map(command => command.name))), ...replyDiagnostics(replies),
                 durationMs: Date.now() - started });
         }

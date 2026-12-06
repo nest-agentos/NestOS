@@ -5,14 +5,14 @@ import {ShellApplicationEvents, workspaceConsumesEvent} from '../src/lifecycle/a
 
 const cleanup: Array<() => unknown> = [];
 afterEach(async () => {for (const close of cleanup.splice(0).reverse()) await close(); vi.useRealTimers(); vi.restoreAllMocks();});
-async function fixture(retain = 1000) {
+async function fixture(retain = 1000, hintDelayMs?: number) {
     const {manager} = await createVFS({rootBackend: new MemoryBackend()}); cleanup.push(() => manager.dispose());
     const journal = await SeqEventJournal.open<ApplicationEventFact>(await manager.openFileSystem('/'), '/events.seq', 'user-a', retain);
     const source: ApplicationEvents = {eventBaseline: vi.fn(() => journal.baseline()),
         readEvents: vi.fn((after, limit) => journal.read(after, limit)), onChange: vi.fn(listener => journal.onChange(listener)),
         listNotifications: vi.fn(), setNotificationRead: vi.fn()};
     const invalidate = vi.fn(), visible = {value: true};
-    const bridge = new ShellApplicationEvents(source, invalidate, () => visible.value); cleanup.push(() => bridge.close());
+    const bridge = new ShellApplicationEvents(source, invalidate, () => visible.value, hintDelayMs); cleanup.push(() => bridge.close());
     return {source, journal, bridge, invalidate, visible};
 }
 
@@ -59,16 +59,19 @@ it('repairs lost hints on the visible polling interval and leaves hidden windows
 });
 
 it('reads one cursor page for a burst of live hints and catches up after being hidden', async () => {
-    vi.useFakeTimers(); const f = await fixture();
+    vi.useFakeTimers(); const f = await fixture(1000, 1000);
     await f.bridge.prepare(); await f.bridge.start();
     vi.mocked(f.source.readEvents).mockClear();
-    for (const id of ['first', 'second', 'third']) await f.journal.append(id, {type:'task.succeeded', resourceId:id});
+    for (const id of ['first', 'second', 'third']) {
+        await f.journal.append(id, {type:'task.succeeded', resourceId:id});
+        await vi.advanceTimersByTimeAsync(300);
+    }
     expect(f.source.readEvents).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(350);
+    await vi.advanceTimersByTimeAsync(100);
     expect(f.source.readEvents).toHaveBeenCalledOnce();
     expect(f.invalidate.mock.calls.map(([event]) => event.resourceId)).toEqual(['first','second','third']);
     f.visible.value = false; await f.journal.append('hidden', {type:'task.succeeded', resourceId:'hidden'});
-    await vi.advanceTimersByTimeAsync(350);
+    await vi.advanceTimersByTimeAsync(1000);
     expect(f.source.readEvents).toHaveBeenCalledOnce();
     f.visible.value = true; await f.bridge.refresh();
     expect(f.invalidate.mock.calls.map(([event]) => event.resourceId)).toEqual(['first','second','third','hidden']);

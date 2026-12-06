@@ -32,7 +32,7 @@ export class ShellApplicationEvents {
     }
     constructor(private readonly source: Pick<ApplicationEvents, 'eventBaseline' | 'readEvents' | 'onChange'>,
         private readonly invalidate: (event: ApplicationEventFact) => void | Promise<void>,
-        private readonly visible: () => boolean) {}
+        private readonly visible: () => boolean, private readonly hintDelayMs = 350) {}
 
     /** Capture before loading snapshots; preloaded snapshots need a fresh invalidation. */
     async prepare(preloaded = false,baseline?:EventCursor, unread?: number): Promise<void> {
@@ -74,7 +74,7 @@ export class ShellApplicationEvents {
             receiveBatch: events => this.deliverBatch(events.map(event=>event.value)),
             receive: event => ['runtime.reset', 'source.reset'].includes(event.value.type) ? undefined : this.deliver(event.value),
             reset: () => this.deliver(reset), failure: error => this.report('consume', error),
-        }, {delayMs: 350, visible: this.visible});
+        }, {delayMs: this.hintDelayMs, visible: this.visible});
         this.feed = feed;
         const caughtUp = this.caughtUp;
         this.caughtUp = false;

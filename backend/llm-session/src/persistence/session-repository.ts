@@ -1,6 +1,6 @@
 import { serializeSessionSummary, indexSessionSummary, navigationPrefix, NAVIGATION_VERSION, NAVIGATION_REVISION, NAVIGATION_SCHEMA, readRecentSummaries, recentNavigationPrefix, recentNavigationKey, sessionDeletionKey } from './session-navigation-index';
 import { sessionSettings, mergeSessionSettings } from './session-settings';
-import { SessionRelations, assertSessionAvailable, readSessionMetadata, touchSessionRelations } from './session-relations';
+import { SessionRelations, assertSessionAvailable, readSessionMetadata, touchSessionRelations, type DeletionRequest, type DeletionAdmission } from './session-relations';
 import { ulid } from './ulid';
 import { createFileSystemView, FSError, type IFileSystem, type ISeqFileTransaction } from '@nestos/vfs-core';
 import { DEFAULT_SESSION_SETTINGS, type ChatSessionSettings, type ConversationManifest, type SessionSummary, type ConversationUIState, type ISessionRepository, type SessionFolder, type SessionOrigin, type SessionLoadState, type SessionView, type SessionRepositoryChange } from './types';
@@ -48,6 +48,7 @@ export class SessionRepository implements ISessionRepository {
     }
     async dispose(): Promise<void> {
         this.closed = true;
+        clearTimeout(this.deletionNotification);
         await this.initialization?.catch(() => {});
         this.listeners.clear();
     }
@@ -439,12 +440,23 @@ export class SessionRepository implements ISessionRepository {
         // resurrect the Session if its identity is ever reused.
         await this.clearEntries([p.session, p.history]);
         await this.fs.meta.seq!.deleteEntry(FOLDERS_PATH, `storage/${id}`);
-        await this.relations.finishDeletion(id);
+        if (await this.relations.finishDeletion(id)) this.notifyDeletionProgress();
+        else this.notify();
+    }
+    private deletionNotification?: ReturnType<typeof setTimeout>;
+    private notifyDeletionProgress(): void {
+        if (this.closed || this.deletionNotification) return;
+        this.deletionNotification = setTimeout(() => this.flushDeletionProgress(), 5000);
+    }
+    flushDeletionProgress(): void {
+        if (this.closed || !this.deletionNotification) return;
+        clearTimeout(this.deletionNotification);
+        this.deletionNotification = undefined;
         this.notify();
     }
     async prepareSessionDeletion(id: string): Promise<void> {
         await this.ensureFolderRecord();
-        await this.relations.prepareDeletion(id); this.notify();
+        if (await this.relations.prepareDeletion(id)) this.notify();
     }
     async requestSessionDeletion(id: string, operationId: string, authorize?: (folder: string | null | undefined) => void): Promise<string> {
         await this.assertStructuralWritable([id], 'deletion');
@@ -452,6 +464,24 @@ export class SessionRepository implements ISessionRepository {
         const accepted = await this.relations.requestDeletion(id, operationId, authorize);
         this.notify({kind: 'session', sessionId: id});
         return accepted;
+    }
+    async requestSessionDeletions(items: readonly DeletionRequest[],
+        authorize?: (folder: string | null | undefined) => void): Promise<DeletionAdmission[]> {
+        const rows = new Map<string, DeletionAdmission>();
+        const admitted: DeletionRequest[] = [];
+        for (const item of items) {
+            try {
+                await this.assertStructuralWritable([item.id], 'deletion');
+                admitted.push(item);
+            } catch (error) { rows.set(item.id, {id: item.id, error}); }
+        }
+        if (admitted.length) {
+            await this.ensureFolderRecord();
+            const results = await this.relations.requestDeletions(admitted, authorize);
+            for (const row of results) rows.set(row.id, row);
+            if (results.some(row => 'operationId' in row)) this.notify();
+        }
+        return items.map(item => rows.get(item.id)!);
     }
     async recordSessionDeletionFailure(id: string, operationId: string, code: string): Promise<void> {
         if (await this.relations.recordDeletionFailure(id, operationId, code)) this.notify({kind: 'session', sessionId: id});

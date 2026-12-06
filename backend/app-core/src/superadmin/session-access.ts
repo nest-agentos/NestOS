@@ -3,7 +3,7 @@ import type {ConversationManifest, ISessionRepository} from '@nestos/llm-session
 import type {SuperadminPort} from '@nestos/app-contracts/superadmin';
 import type {SessionLifecycleService} from '@nestos/app-contracts/services';
 import {isSuperadminSessionFolder} from './session-context';
-import {requestSessionDeletions} from '../session/session-deletion-worker';
+import {deletionBatchIds, rejectedDeletion, requestSessionDeletions} from '../session/session-deletion-worker';
 
 export function isManagementFolder(folder?: string | null): boolean {
     if (typeof folder !== 'string') return false;
@@ -28,7 +28,9 @@ export function protectManagementLifecycle(lifecycle: SessionLifecycleService, r
         return lifecycle.requestSessionDeletion!(id);
     } : undefined;
     return {
-        ...(request ? {requestSessionDeletion: request, requestSessionDeletions: (ids: readonly string[]) => requestSessionDeletions(ids, request)} : {}),
+        ...(request ? {requestSessionDeletion: request, requestSessionDeletions: (ids: readonly string[]) =>
+            lifecycle.requestSessionDeletions ? requestProjectDeletions(ids, repository, lifecycle.requestSessionDeletions.bind(lifecycle))
+                : requestSessionDeletions(ids, request)} : {}),
         closeSession: async id => {
             if (isManagementFolder((await findSession(repository, id))?.folder)) {
                 await management.openSession(id);
@@ -45,6 +47,18 @@ export function protectManagementLifecycle(lifecycle: SessionLifecycleService, r
             await lifecycle.deleteFolder(path, recursive);
         },
     };
+}
+
+async function requestProjectDeletions(ids: readonly string[], repository: ISessionRepository,
+    request: NonNullable<SessionLifecycleService['requestSessionDeletions']>) {
+    const unique = deletionBatchIds(ids);
+    const checks = await Promise.allSettled(unique.map(async id => assertProjectSessionFolder((await findSession(repository, id))?.folder)));
+    const allowed = unique.filter((_id, index) => checks[index]!.status === 'fulfilled');
+    const rows = new Map((allowed.length ? await request(allowed) : []).map(row => [row.sessionId, row]));
+    return unique.map((id, index) => {
+        const check = checks[index]!;
+        return check.status === 'rejected' ? rejectedDeletion(id, check.reason) : rows.get(id)!;
+    });
 }
 
 export function protectManagementRepository(repository: ISessionRepository, management?: SuperadminPort, managementProject: false | true | 'all' = false): ISessionRepository {

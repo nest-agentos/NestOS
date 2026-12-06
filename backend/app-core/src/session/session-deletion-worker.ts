@@ -10,14 +10,22 @@ const validSessionId = (id: unknown): id is string => typeof id === 'string' && 
 
 export async function requestSessionDeletions(ids: readonly string[],
     request: (id: string) => Promise<SessionDeletionReceipt>): Promise<SessionDeletionAcceptance[]> {
-    if (!Array.isArray(ids) || !ids.length || ids.length > 64 || ids.some(id => !validSessionId(id)))
-        throw new FSError('EINVAL', 'Expected 1 to 64 valid Session identities');
     const rows: SessionDeletionAcceptance[] = [];
-    for (const sessionId of new Set(ids)) {
+    for (const sessionId of deletionBatchIds(ids)) {
         try { rows.push({sessionId, ...await request(sessionId)}); }
-        catch (error) { rows.push({sessionId, state: 'rejected', code: failureCode(error, 'SESSION_DELETION_ACCEPT_FAILED')}); }
+        catch (error) { rows.push(rejectedDeletion(sessionId, error)); }
     }
     return rows;
+}
+
+export function deletionBatchIds(ids: readonly string[]): string[] {
+    if (!Array.isArray(ids) || !ids.length || ids.length > 64 || [...ids].some(id => !validSessionId(id)))
+        throw new FSError('EINVAL', 'Expected 1 to 64 valid Session identities');
+    return [...new Set(ids)];
+}
+
+export function rejectedDeletion(sessionId: string, error: unknown): SessionDeletionAcceptance {
+    return {sessionId, state: 'rejected', code: failureCode(error, 'SESSION_DELETION_ACCEPT_FAILED')};
 }
 
 /** A runtime owns the worker. The repository owns the accepted work across restarts. */
@@ -26,18 +34,50 @@ export class SessionDeletionWorker {
     private timer?: ReturnType<typeof setTimeout>;
     private active?: {id: string; work: Promise<void>};
     private readonly waiting = new Map<string, Job>();
-    private readonly admissions = new Set<Promise<SessionDeletionReceipt>>();
+    private readonly admissions = new Set<Promise<unknown>>();
 
-    constructor(private readonly repository: Pick<SessionRepository, 'requestSessionDeletion' | 'recordSessionDeletionFailure'>,
+    constructor(private readonly repository: Pick<SessionRepository, 'requestSessionDeletion' | 'requestSessionDeletions' | 'recordSessionDeletionFailure' | 'flushDeletionProgress'>,
         private readonly lifecycle: Pick<SessionLifecycleService, 'deleteSession'>,
         private readonly authorize?: (folder: string | null | undefined) => void) {}
 
     request(id: string): Promise<SessionDeletionReceipt> {
         if (this.closed) throw new FSError('EBUSY', 'Session deletion worker is stopping');
         if (!validSessionId(id)) throw new FSError('EINVAL', 'Invalid Session identity');
-        const work = this.accept(id).finally(() => this.admissions.delete(work));
+        return this.trackAdmission(this.accept(id));
+    }
+
+    requestBatch(ids: readonly string[]): Promise<SessionDeletionAcceptance[]> {
+        if (this.closed) throw new FSError('EBUSY', 'Session deletion worker is stopping');
+        return this.trackAdmission(this.acceptBatch(deletionBatchIds(ids)));
+    }
+
+    private trackAdmission<T>(admission: Promise<T>): Promise<T> {
+        const work = admission.finally(() => this.admissions.delete(work));
         this.admissions.add(work);
         return work;
+    }
+
+    private async acceptBatch(ids: string[]): Promise<SessionDeletionAcceptance[]> {
+        const operationId = randomUUID(), started = performance.now();
+        const jobs = ids.map(id => ({id, operationId: randomUUID()}));
+        try {
+            const results = await this.repository.requestSessionDeletions(jobs, this.authorize);
+            const rows = results.map(row => {
+                if ('error' in row) return rejectedDeletion(row.id, row.error);
+                this.resume(row);
+                return {sessionId: row.id, operationId: row.operationId, state: 'accepted'} as const;
+            });
+            const rejected = rows.filter(row => row.state === 'rejected');
+            const result = rejected.length === ids.length ? 'failure' : rejected.length ? 'partial' : 'success';
+            log.info('session.delete.batch', {operationId, stage: 'accept', result,
+                count: ids.length, rejected: rejected.length, codes: [...new Set(rejected.map(row => row.code))],
+                durationMs: Math.round(performance.now() - started)});
+            return rows;
+        } catch (error) {
+            log.warn('session.delete.batch', {operationId, stage: 'accept', result: 'failure', count: ids.length,
+                code: failureCode(error, 'SESSION_DELETION_ACCEPT_FAILED'), durationMs: Math.round(performance.now() - started)});
+            throw error;
+        }
     }
 
     private async accept(id: string): Promise<SessionDeletionReceipt> {
@@ -65,9 +105,15 @@ export class SessionDeletionWorker {
             this.timer = undefined;
             const job = this.waiting.values().next().value!;
             this.waiting.delete(job.id);
-            const work = this.clean(job).finally(() => {this.active = undefined; this.schedule();});
+            const work = this.clean(job).finally(() => this.finishCleanup());
             this.active = {id: job.id, work};
         }, 0);
+    }
+
+    private finishCleanup(): void {
+        this.active = undefined;
+        if (this.waiting.size) this.schedule();
+        else this.repository.flushDeletionProgress();
     }
 
     private async clean(job: Job): Promise<void> {

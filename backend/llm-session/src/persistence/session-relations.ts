@@ -9,6 +9,8 @@ const metadataPath = async (tx: ISeqFileTransaction, id: string) => `${await res
 interface SessionDeletion { id: string; parentSessionId: string | null; children: string[]; operationId?: string; failureCode?: string }
 interface RequestedDeletion {id: string; operationId: string; phase: 'requested'; failureCode?: string}
 type DeletionIntent = SessionDeletion | RequestedDeletion;
+export type DeletionRequest = {id: string; operationId: string};
+export type DeletionAdmission = DeletionRequest | {id: string; error: unknown};
 
 function decodeDeletion(raw: string | null): DeletionIntent | undefined {
     return raw ? JSON.parse(raw) : undefined;
@@ -72,20 +74,43 @@ export class SessionRelations {
         }, sessions => [...descendants(sessions, id), ...(parent ? [parent] : [])]);
     }
     async requestDeletion(id: string, operationId: string, authorize?: (folder: string | null | undefined) => void): Promise<string> {
+        const row = (await this.requestDeletions([{id, operationId}], authorize))[0]!;
+        if ('error' in row) throw row.error;
+        return row.operationId;
+    }
+    async requestDeletions(items: readonly DeletionRequest[], authorize?: (folder: string | null | undefined) => void): Promise<DeletionAdmission[]> {
         return this.fs.meta.seq!.transaction!(async tx => {
-            const key = sessionDeletionKey(id), existing = decodeDeletion(await tx.getEntry(RELATIONS_PATH, key));
-            if (existing?.operationId) {
-                if (existing.failureCode) await tx.setEntry(RELATIONS_PATH, key, JSON.stringify({...existing, failureCode: undefined}));
-                return existing.operationId;
+            const rows: DeletionAdmission[] = [];
+            let changed = false;
+            for (const item of items) {
+                const result = await this.stageDeletion(tx, item, authorize);
+                rows.push(result.row);
+                changed ||= result.changed;
             }
-            const session = await readSessionMetadata(tx, id);
-            authorize?.(session.folder);
-            const intent: DeletionIntent = existing ? {...existing, operationId} : {id, operationId, phase: 'requested'};
-            await tx.setEntry(RELATIONS_PATH, key, JSON.stringify(intent));
-            await removeSessionSummary(tx, id);
-            await touchSessionRelations(tx);
-            return operationId;
+            if (changed) await touchSessionRelations(tx);
+            return rows;
         });
+    }
+    private async stageDeletion(tx: ISeqFileTransaction, {id, operationId}: DeletionRequest,
+        authorize?: (folder: string | null | undefined) => void): Promise<{row: DeletionAdmission; changed: boolean}> {
+        const key = sessionDeletionKey(id), existing = decodeDeletion(await tx.getEntry(RELATIONS_PATH, key));
+        try {
+            if (!existing?.operationId || authorize) {
+                const session = await readSessionMetadata(tx, id);
+                authorize?.(session.folder);
+            }
+        } catch (error) {
+            if (!(error instanceof FSError) || !['ENOENT', 'EACCES'].includes(error.code)) throw error;
+            return {row: {id, error}, changed: false};
+        }
+        if (existing?.operationId) {
+            if (existing.failureCode) await tx.setEntry(RELATIONS_PATH, key, JSON.stringify({...existing, failureCode: undefined}));
+            return {row: {id, operationId: existing.operationId}, changed: false};
+        }
+        const intent: DeletionIntent = existing ? {...existing, operationId} : {id, operationId, phase: 'requested'};
+        await tx.setEntry(RELATIONS_PATH, key, JSON.stringify(intent));
+        await removeSessionSummary(tx, id);
+        return {row: {id, operationId}, changed: true};
     }
     async recordDeletionFailure(id: string, operationId: string, failureCode: string): Promise<boolean> {
         return this.fs.meta.seq!.transaction!(async tx => {
@@ -95,12 +120,12 @@ export class SessionRelations {
             return true;
         });
     }
-    async prepareDeletion(id: string): Promise<void> {
+    async prepareDeletion(id: string): Promise<boolean> {
         const key = sessionDeletionKey(id), existing = decodeDeletion(await this.fs.meta.seq!.getEntry(RELATIONS_PATH, key));
-        if (existing && !requested(existing)) return;
-        await this.mutate(async (tx, sessions) => {
+        if (existing && !requested(existing)) return false;
+        return this.mutate(async (tx, sessions) => {
             const current = decodeDeletion(await tx.getEntry(RELATIONS_PATH, key));
-            if (current && !requested(current)) return;
+            if (current && !requested(current)) return false;
             const session = required(sessions, id);
             const parent = session.parentSessionId ?? null;
             const children = sessions.filter(item => item.parentSessionId === id);
@@ -108,6 +133,7 @@ export class SessionRelations {
             const intent: SessionDeletion = { id, parentSessionId: parent, children: children.map(item => item.id), operationId: current?.operationId };
             await tx.setEntry(RELATIONS_PATH, key, JSON.stringify(intent));
             for (const child of children) await this.patch(tx, child.id, { parentSessionId: parent });
+            return !current?.operationId || children.length > 0;
         }, sessions => [id, ...sessions.filter(item => item.parentSessionId === id).map(item => item.id)], 'deletion');
     }
     private async assertDeletionRelations(tx: ISeqFileTransaction, parent: string | null, children: readonly ConversationManifest[]): Promise<void> {
@@ -124,11 +150,13 @@ export class SessionRelations {
         await this.fs.meta.seq!.walkEntries(RELATIONS_PATH, entry => { result.push(JSON.parse(entry.value)); return true; }, { keyPrefix: 'deleting/' });
         return result;
     }
-    async finishDeletion(id: string): Promise<void> {
-        await this.fs.meta.seq!.transaction!(async tx => {
+    async finishDeletion(id: string): Promise<boolean> {
+        return this.fs.meta.seq!.transaction!(async tx => {
+            const accepted = !!decodeDeletion(await tx.getEntry(RELATIONS_PATH, sessionDeletionKey(id)))?.operationId;
             await tx.deleteEntry(RELATIONS_PATH, sessionDeletionKey(id));
             await removeSessionSummary(tx, id);
             await touchSessionRelations(tx);
+            return accepted;
         });
     }
     private async patch(tx: ISeqFileTransaction, id: string, patch: Partial<ConversationManifest>): Promise<void> {

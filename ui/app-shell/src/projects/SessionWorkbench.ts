@@ -302,6 +302,7 @@ export class SessionWorkbench implements WorkspaceController {
     private navigationVisible: boolean;
     private navigationReady = false;
     private navigationDirty = false;
+    private directoryDirty = false;
     private remoteAvailabilityDirty = false;
     private navigationTask?: Promise<ProjectNavigationView | undefined>;
     private startNavigation?: () => Promise<ProjectNavigationView | undefined>;
@@ -323,10 +324,11 @@ export class SessionWorkbench implements WorkspaceController {
     private navigationReadAt = 0;
     private kernelChanges: Record<string, number> = {};
     private draftHandoffs = 0;
+    private deletionBatches = 0;
     private refreshCount = 0;
     private lastRefreshAt = 0;
     private readonly viewRefresh = new ViewRefresh({
-        visible: () => !this.closed && this.visible && !this.draftHandoffs,
+        visible: () => !this.closed && this.visible && document.visibilityState !== 'hidden' && !this.draftHandoffs && !this.deletionBatches,
         run: sources => this.refreshView(sources), report: error => this.report(error), delay: 250,
     });
     private readonly waiting = new Set<string>();
@@ -475,7 +477,7 @@ export class SessionWorkbench implements WorkspaceController {
                         const target = resolveBrowserTarget(entry.path);
                         return target.kind === 'session' ? target.sessionId : '';
                     }).filter(Boolean);
-                    await this.confirmRemoveSessions(ids);
+                    return this.confirmRemoveSessions(ids);
                 },
                 report: error => this.report(error),
             });
@@ -728,7 +730,7 @@ export class SessionWorkbench implements WorkspaceController {
             this.tagDrawer?.markStaleWhenHidden();
             const activeId = workbenchSessionId(this.active);
             const activeRunning = !!activeId && this.localActivity.isRunning(activeId);
-            this.scheduleRefresh('repository', true, activeRunning ? 1000 : undefined);
+            this.scheduleRefresh('repository', true, activeRunning ? 1000 : 500);
         }),
         this.files.subscribe(() => this.scheduleRefresh('files')),
         ...(this.projects ? [this.projects.favorites.subscribe(() => this.scheduleRefresh('favorites'))] : []),
@@ -741,6 +743,12 @@ export class SessionWorkbench implements WorkspaceController {
             const steadyRunning = !event.taskId && this.localActivity.isRunning(event.sessionId);
             this.scheduleRefresh('kernel:activity', false, steadyRunning ? 1000 : undefined);
         }));
+        const resumeRefresh = () => {
+            if (document.visibilityState === 'hidden') this.viewRefresh.pause();
+            else if (this.viewRefresh.dirty) void this.viewRefresh.flush();
+        };
+        document.addEventListener('visibilitychange', resumeRefresh);
+        this.subscriptions.add(() => document.removeEventListener('visibilitychange', resumeRefresh));
         if (this.projects) this.subscriptions.add(this.projects.drafts.onPromoted(event => {
             void this.promoteDraftTab(event).catch(error => this.report(error));
         }));
@@ -1141,7 +1149,10 @@ export class SessionWorkbench implements WorkspaceController {
         await this.projectNavigation?.refresh();
     }
     private scheduleRefresh(source: string, navigation = true, delayMs?: number): void {
-        if (navigation) this.navigationDirty = true;
+        if (navigation) {
+            this.navigationDirty = true;
+            this.directoryDirty = true;
+        }
         this.viewRefresh.mark(source, this.resourceNavigationVisible || !!this.active, delayMs);
     }
     private beginDraftHandoff(): () => void {
@@ -1198,7 +1209,9 @@ export class SessionWorkbench implements WorkspaceController {
             this.lastRefreshAt = now;
         }
         this.kernelChanges = {};
-        const refreshNavigation = this.navigationDirty || sources.length === 0 || sources.includes('visibility-interrupted');
+        const force = sources.length === 0 || sources.includes('visibility-interrupted') || sources.includes('refresh-failed');
+        const refreshNavigation = this.navigationDirty || force, refreshDirectory = this.directoryDirty || force;
+        this.directoryDirty = false;
         const active = this.active, activeSessionId = workbenchSessionId(active);
         const activeRunning = !!activeSessionId && this.localActivity.isRunning(activeSessionId);
         const refreshSession = sources.length === 0
@@ -1211,8 +1224,7 @@ export class SessionWorkbench implements WorkspaceController {
         if (this.active?.startsWith('/')) {
             const target = resolveBrowserTarget(this.active);
             if (target.kind === 'task') await this.showTask(this.active);
-            else if (target.kind === 'tasks' || target.kind === 'remote' && !target.nativeSessionId && !target.draft
-                || refreshNavigation && ['folder', 'favorites', 'project-conversations'].includes(target.kind)
+            else if (target.kind === 'tasks' || refreshDirectory && isManagedDirectory(target)
                     && !this.tabs.content.querySelector('.session-monitor'))
                 await this.showDirectory(this.active, undefined, prepared?.path === this.active ? prepared.view : undefined);
         }
@@ -1249,7 +1261,7 @@ export class SessionWorkbench implements WorkspaceController {
             const route = path ?? (project && (active?.startsWith('draft:') || !!active && (isProjectDreamResource(active) || roomRoute(active))) ? folderBrowserPath(project.path) : this.initialResource) ?? '/';
             const data = await this.readNavigationSnapshot(route, true, reads);
             if (active !== this.active || !this.resourceNavigationVisible || !this.visible || this.closed) {this.navigationDirty = true; return;}
-            if (!data) {this.scheduleRefresh('navigation:stale'); return;}
+            if (!data) {this.scheduleRefresh('navigation:stale', true, 1000); return;}
             await this.sidebarUI?.refresh();
             if (active !== this.active || !this.resourceNavigationVisible || !this.visible || this.closed) {this.navigationDirty = true; return;}
             await this.projectNavigation?.refresh(data.navigation);
@@ -1950,7 +1962,7 @@ export class SessionWorkbench implements WorkspaceController {
             if (!source?.signal?.aborted && !this.closed && this.tabs.current === tab && tab) {
                 this.directoryNavigation.set(tab.panel, {view: data, revision: this.navigationFiles!.revision});
                 if (revision === this.navigationFiles?.revision && roomRevision === this.roomIndexRevision) this.acceptRoomSummaries(data);
-                else if (data.rooms) this.scheduleRefresh('room-index');
+                else if (data.rooms && roomRevision !== this.roomIndexRevision) this.scheduleRefresh('room-index');
                 this.directorySeeds?.seed(data.directories.map(directory => ({...directory,
                     nodes: directory.nodes ?? (directory.entryIndices ?? []).map(index => data.nodes[index]), revision: this.navigationFiles!.revision,
                     stale: directory.stale || revision !== this.navigationFiles?.revision})));
@@ -2062,15 +2074,14 @@ export class SessionWorkbench implements WorkspaceController {
             menu: event => { void this.showDirectoryMenu(event, target.kind === 'project-conversations' ? folderBrowserPath(target.folder) : path).catch(error => this.report(error)); },
             contextMenu: (event, id) => { void this.showDirectoryMenu(event, id).catch(error => this.report(error)); },
             selection: this.sidebarUI?.selectionPort(ids => this.selectDirectoryItems(ids)),
-            observation: this.navigationFiles?.on && !files
-                ? directoryObservation(this.navigationFiles, () => this.visible && !this.closed && this.tabs.current === owner, error => this.report(error)) : undefined,
+            observation: this.observeDirectory(owner, target, files),
             bulkActions: this.sidebarUI && files ? directoryBulkActions(this.sidebarUI, ids => this.selectDirectoryItems(ids)) : monitorAction ? [monitorAction] : undefined,
             selectionActions: files ? undefined : this.remoteDirectoryActions(),
             favorite: favorites, search, actions });
         const list = view.element;
         list.dataset.compactPath = 'true';
         owner.subscriptions.push(view.destroy);
-        if (target.kind === 'project-conversations') {
+        if (isManagedDirectory(target)) {
             this.conversationDirectories.set(owner.panel, {path, element: list, update: ({nodes, project, rooms}) => {
                 favorites?.update(nodes);
                 this.showRoomListError(roomError, rooms);
@@ -2085,6 +2096,15 @@ export class SessionWorkbench implements WorkspaceController {
         if (!this.closed) this.tabs.content.replaceChildren(panel);
         if (project && rooms) this.roomDirectories.set(owner.panel, project.project.id);
         else this.roomDirectories.delete(owner.panel);
+    }
+    private observeDirectory(owner: WorkbenchTab<RetainedEditor>, target: ReturnType<typeof resolveBrowserTarget>, files: boolean) {
+        if (!this.navigationFiles?.on || files) return;
+        const source = directoryObservation(this.navigationFiles, () => this.visible && !this.closed
+            && document.visibilityState !== 'hidden' && this.tabs.current === owner, error => this.report(error));
+        if (!isManagedDirectory(target)) return source;
+        owner.subscriptions.push(source.subscribe(() => {
+            if (this.tabs.current === owner) this.scheduleRefresh('directory', true, 500);
+        }));
     }
     private createContentScopes(project: ProjectFolder, initial: ProjectResourceScope, filter?: (scope: 'sessions' | 'swarms') => void): ProjectScopeFilter {
         const {id} = project.project;
@@ -2594,19 +2614,24 @@ export class SessionWorkbench implements WorkspaceController {
         }
     }
     private removeSession(id: string): Promise<void> {return this.removeSessions([id]);}
-    private async confirmRemoveSessions(ids: readonly string[]): Promise<void> {
-        if (ids.length && window.confirm(`${t('workbench.tags.bulkDelete')} (${ids.length})?`)) await this.removeSessions(ids);
+    private async confirmRemoveSessions(ids: readonly string[]): Promise<void | false> {
+        if (!ids.length || !window.confirm(`${t('workbench.tags.bulkDelete')} (${ids.length})?`)) return false;
+        await this.removeSessions(ids);
     }
     private localSessionBulkMenu(items: VFSNodeUI[], defaults: MenuItem<VFSNodeUI>[]): MenuItem<VFSNodeUI>[] {
         if (!this.lifecycle.requestSessionDeletion || this.management) return defaults;
         const targets = items.map(item => resolveBrowserTarget(item.id));
         if (!targets.every(target => target.kind === 'session')) return defaults;
         return defaults.map(item => 'id' in item && item.id === 'bulk-delete'
-            ? {...item, onClick: () => this.confirmRemoveSessions(targets.map(target => target.sessionId))} : item);
+            ? {...item, onClick: async () => {await this.confirmRemoveSessions(targets.map(target => target.sessionId));}} : item);
     }
     private async removeSessions(ids: readonly string[]): Promise<void> {
         let accepted = false;
         const batch = ids.length > 1 && this.lifecycle.requestSessionDeletions;
+        if (batch) {
+            this.deletionBatches++;
+            this.viewRefresh.pause();
+        }
         try {
             if (batch) {
                 await this.acceptSessionDeletionBatch(ids);
@@ -2619,7 +2644,11 @@ export class SessionWorkbench implements WorkspaceController {
                 await this.closeDeletedSessionTabs(id).catch(error => this.report(error));
             }
         } finally {
-            if (accepted || batch) await Promise.allSettled([this.sidebarUI?.refresh(), this.projectNavigation?.refresh()])
+            if (batch) {
+                this.deletionBatches--;
+                this.scheduleRefresh('session-deletion');
+                void this.viewRefresh.flush();
+            } else if (accepted) await Promise.allSettled([this.sidebarUI?.refresh(), this.projectNavigation?.refresh()])
                 .then(rows => { for (const row of rows) if (row.status === 'rejected') this.report(row.reason); });
         }
     }
@@ -3806,6 +3835,11 @@ function sessionCreationParent(path: string | null): string | null {
 }
 
 function isFlowPath(path: string): boolean { return path === '/@flows' || path.startsWith('/@flows/'); }
+
+function isManagedDirectory(target: ReturnType<typeof resolveBrowserTarget>): boolean {
+    return ['folder', 'favorites', 'project-conversations'].includes(target.kind)
+        || target.kind === 'remote' && !target.nativeSessionId && !target.draft;
+}
 /** Persisted expansion can name routes this build no longer serves; drop those instead of failing boot. */
 function isExpandableDirectory(path: string): boolean {
     if (isFlowPath(path)) return true;

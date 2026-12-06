@@ -149,7 +149,7 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
             const kind = workspaces.find(workspace => workspace.elementId === id)?.type;
             if (workspaceConsumesEvent(kind, event)) manager.invalidateFromEvents?.(event);
         }
-    }, () => !document.hidden) : undefined;
+    }, () => !document.hidden, options.applicationEventSource ? 1000 : undefined) : undefined;
     cleanupFns.push(() => applicationEvents?.close());
     const startupRoute = parseWorkspaceHash(location.hash, resolvedDefault);
     const startupWorkspace = workspaces.find(ws => ws.elementId === routeMap[startupRoute.slug]);

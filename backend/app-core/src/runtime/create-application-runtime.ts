@@ -125,7 +125,7 @@ import { FSError } from '@nestos/vfs-core';
 import { ModelConfigurationCommands } from '../configuration/model-commands';
 import { resumeSessionDeletions } from './resume-session-deletions';
 import { SessionLifecycleService } from '../session/session-lifecycle';
-import { requestSessionDeletions, SessionDeletionWorker } from '../session/session-deletion-worker';
+import { SessionDeletionWorker } from '../session/session-deletion-worker';
 import type { IStorageBackend, MountOptions } from '@nestos/vfs-core';
 import type { LLMDeviceDriver, CodexAppServerTransport } from '@nestos/kernel-adapters/llm/core';
 import { t, traceBoot, createModuleLogger, randomUUID } from '@nestos/common';
@@ -619,7 +619,7 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
         const sessionDeletions = new SessionDeletionWorker(sessionRepository, sessionLifecycleService, assertProjectSessionFolder);
         const requestDeletion = (id: string) => sessionDeletions.request(id);
         const sessionLifecycle = Object.assign(sessionLifecycleService, {requestSessionDeletion: requestDeletion,
-            requestSessionDeletions: (ids: readonly string[]) => requestSessionDeletions(ids, requestDeletion)});
+            requestSessionDeletions: (ids: readonly string[]) => sessionDeletions.requestBatch(ids)});
         const roomExecution = new RoomExecution(kernelCore, {vfs, agentService, projects}, recovery);
         remoteGuard = async id => {
             if (!await recovery.acquireMetadataLease(id)) throw new Error(`Session is owned by another host: ${id}`);
