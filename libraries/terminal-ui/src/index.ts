@@ -549,6 +549,7 @@ export class TerminalWidget {
             await this.closeSession();
             stage = 'load';
             const [{Terminal}, {FitAddon}] = await Promise.all([import('@xterm/xterm'), import('@xterm/addon-fit')]);
+            void this.preloadRenderer();
             const loaded = performance.now();
             if (this.closed) return;
             stage = 'connect';
@@ -580,17 +581,38 @@ export class TerminalWidget {
         this.fit = new FitConstructor(); terminal.loadAddon(this.fit); terminal.open(screen);
         terminal.textarea?.setAttribute('autocomplete', 'off');
         terminal.textarea?.setAttribute('data-recovery-ignore', '');
+        this.attachGpuRenderer(terminal);
         registerWebLinks(terminal);
         attachSmartCopyPasteKeys(terminal, () => void this.pasteFromClipboard());
         this.active = true;
         terminal.onData(data => this.enqueueInput(this.ctrl || this.alt ? this.keyInput(data) : data, /^\x1b\[(?:<|M)/.test(data)));
-        this.observer = new ResizeObserver(this.updateVisibility); this.observer.observe(screen);
+        this.observer = new ResizeObserver(this.scheduleVisibilityUpdate); this.observer.observe(screen);
         this.mountTmux(session, screen);
         this.status(this.translate('terminal.connected'), 'connected');
         this.buttons(true); this.updateVisibility();
         const focused = document.activeElement;
         if (focused === document.body || focused?.closest('[data-terminal="open"]')) this.focusForDesktop();
     }
+    private rendererModule?: Promise<typeof import('@xterm/addon-webgl') | undefined>;
+    private preloadRenderer(): NonNullable<TerminalWidget['rendererModule']> {
+        // Load lazily; failure falls back to the DOM renderer.
+        return this.rendererModule ??= import('@xterm/addon-webgl').catch(() => undefined);
+    }
+    private attachGpuRenderer(terminal: Terminal): void {
+        void this.preloadRenderer().then(mod => {
+            if (!mod || this.terminal !== terminal || this.closed) return;
+            try {
+                const webgl = new mod.WebglAddon();
+                webgl.onContextLoss(() => webgl.dispose());
+                terminal.loadAddon(webgl);
+            } catch { /* keep the DOM renderer */ }
+        });
+    }
+    private visibilityFrame?: number;
+    private readonly scheduleVisibilityUpdate = (): void => {
+        if (this.visibilityFrame !== undefined) return;
+        this.visibilityFrame = requestAnimationFrame(() => { this.visibilityFrame = undefined; this.updateVisibility(); });
+    };
     private mountTmux(session: TerminalSession, screen: HTMLElement): void {
         screen.classList.toggle('terminal-widget__screen--tmux', !!session.tmux);
         const tmux = session.tmux;
@@ -897,7 +919,7 @@ export class TerminalWidget {
         this.tmuxTabs?.setVisible(false); this.tmuxTabs = undefined;
         this.windowsEl?.replaceChildren();
         this.resetModifiers();
-        this.pendingInput = ''; this.inputFlush = undefined; this.observer?.disconnect();
+        this.pendingInput = ''; this.inputFlush = undefined; this.observer?.disconnect(); if (this.visibilityFrame !== undefined) cancelAnimationFrame(this.visibilityFrame); this.visibilityFrame = undefined;
         const session = this.session;
         await this.inputTail;
         await session?.dispose();
