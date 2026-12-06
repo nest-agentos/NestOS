@@ -11,7 +11,7 @@ import {compatibleRuntimeDelivery} from './kanban-runtime-acceptance';
 import {retainedExecutionContexts} from '../projects/harness-context-selection';
 import {verifyFileDigest} from '../run/file-digest';
 import {verifyReadOnlyDelivery} from '@nestos/git-delivery/policy';
-import {deploymentProjectDigest,managedServiceDeployment,serviceDeploymentView,verifyManagedBuildArtifact} from './managed-service-deployment';
+import {describeManagedBuild,deploymentProjectDigest,managedServiceDeployment,serviceDeploymentView,verifyManagedBuildArtifact} from './managed-service-deployment';
 import {operationReceipt} from '../run/operation-receipt';
 import {maintenanceInstruction} from './kanban-maintenance';
 import {indexResourceJob,journalCommand} from '@nestos/kanban/integration';
@@ -81,7 +81,7 @@ export function developmentReviewAdapter(options: Options): ReviewAdapter {
             return developmentWorkspace(options.remote,options.provider,current.record.projectId,process=>compatibleRuntimeDelivery(process,current.record,proof,expectedVersion));
         },
         snapshot: (board, item) => snapshot(options, board, item), close: () => watches.dispose(),
-        prepareAnalysis: input => prepareAnalysis(options, input), prepareOperation: async input => prepareAnalysis(options,{...input,...(input.action==='build'?{deployment:await managed?.describe?.(input.item)}:{})}),
+        prepareAnalysis: input => prepareAnalysis(options, input), prepareOperation: async input => prepareAnalysis(options,{...input,...(input.action==='build'?{deployment:await describeManagedBuild(managed,input.item,input.id)}:{})}),
         exchange: options.submission ? async (job, observation, beforeResume) => {
             const record = await watch(job,observation.outcome==='succeeded');
             return developmentChannelExchange({...options, submission: {...options.submission!,start:async request=>{requireValue(!blocksOperation(await options.journal.get<ReviewCancellation>(cancellationKey(job.id))),'OPERATION_CANCELLING');return options.submission!.start(request);}}}, {id: job.id, record, service: options.service,
@@ -246,7 +246,8 @@ async function readOperation(options: Options, job: ReviewJob): Promise<unknown 
             const frozen=await options.journal.get<DevelopmentWorkspaceRecord>('development-workspace:'+job.id);
             const deployment=(frozen?.context as {operation?:{deployment?:import('@nestos/app-contracts/services').RuntimeServiceDescriptor}})?.operation?.deployment;
             if(!await verifyManagedBuildArtifact(options.serviceControl,deployment,result,job.snapshot.targetVersion))await verifyBuildEvidence(view.fs,current.record.directory,result);
-            if(deployment)result={...result as object,deployment:{serviceId:deployment.id,...(deployment.project?{projectDigest:deploymentProjectDigest(deployment.project)}:{})}};
+            const {deployment:_reportedDeployment,...verified}=result as {deployment?:unknown};
+            result=deployment?{...verified,deployment:{serviceId:deployment.id,...(deployment.project?{projectDigest:deploymentProjectDigest(deployment.project)}:{})}}:verified;
         }}
     finally {await view.dispose();}
     if (result === undefined || ['blocked', 'failed'].includes((result as {status: string})?.status)) return result;

@@ -4,7 +4,7 @@ import {operationRuntimeVersion} from './item-operation-runtime';
 import {developmentAnalysisPolicy,developmentAuthority} from './development-operation-policy';
 import {developmentDeliveryPolicy,releasableDevelopmentTarget} from './development-operation-policy';
 import {requireOperationAuthority,type OperationOrigin} from '@nestos/kanban/integration';
-import {operation,latestReviewJob as latest,projectAutomaticOperation,manualAcceptanceCoverage,manualCommentLimit} from './item-operation-projection';
+import {operation,latestReviewJob as latest,projectAutomaticOperation} from './item-operation-projection';
 import type {ReviewContext as Context} from './item-operation-types';
 import {discoverOperationScopes} from './item-operation-discovery';
 import {scanRetiredScope} from './item-operation-retirement';
@@ -133,7 +133,7 @@ async function recoverScopeJobs(options:ReviewOperationsOptions,context:Context,
     if(!active())return;
     if(context.jobs.some(job=>job.action==='build'&&job.state==='succeeded'&&job.followUp?.state==='queued'))
         await followUp(options,board.id,item.id);
-    if(needsDeliverySettlement(context))await settleDeliveryAcceptance(options,board.id,item.id);
+    if(needsDeliverySettlement(context)||context.scoped&&scopedWaivers(options,context).some(row=>row.acceptanceWaived))await settleDeliveryAcceptance(options,board.id,item.id);
 }
 
 function needsDeliverySettlement(context:Context):boolean{
@@ -162,8 +162,9 @@ async function view(options: ReviewOperationsOptions, context: Context): Promise
     const selected=raw.filter(op=>!context.deliveryPlan||context.deliveryPlan.steps.includes(op.id)||context.jobs.some(job=>job.action===op.id&&(job.phase!=='settled'||op.id==='deploy'&&job.state==='succeeded')));
     if(context.deliveryPlan?.ordering==='configured'){const order=context.deliveryPlan.steps;selected.sort((left,right)=>order.indexOf(left.id)-order.indexOf(right.id));}
     const actor=await options.service.currentPrincipal(),coordinator=actor.kind==='human'&&context.board.members?.some(row=>row.kind===actor.kind&&row.id===actor.id&&row.roles?.includes('coordinator'));
-    const canSkip=!!coordinator&&!options.scopeId&&supported&&!active&&!context.board.lifecycle&&!context.item.deletedAt&&context.item.control?.action!=='cancel';
-    const projected=projectOperationSkips(cancelDependentOperations(context,selected),context.deliveryPlan,activeWaivers,canSkip).map(entry=>coordinator||!entry.cancel?entry:{...entry,cancel:{...entry.cancel,enabled:false,reason:t('kanban.errors.OPERATION_COORDINATOR_REQUIRED')}});
+    const canSkip=!!coordinator&&(!options.scopeId||!!options.adapter.waiverTargets?.length)&&supported&&!active&&!context.board.lifecycle&&!context.item.deletedAt&&context.item.control?.action!=='cancel';
+    const automatic=cleanupReviewStatus(context.cleanup)??await automaticDeliveryStatus(options.journal,context.board.id,context.item.id,options.scopeId,developmentDeliveryPolicy.steps);
+    const projected=projectOperationSkips(cancelDependentOperations(context,selected),context.deliveryPlan,activeWaivers,canSkip,context.scoped,automatic?.state==='blocked'?automatic.stage:undefined).map(entry=>coordinator||!entry.cancel?entry:{...entry,cancel:{...entry.cancel,enabled:false,reason:t('kanban.errors.OPERATION_COORDINATOR_REQUIRED')}});
     const operations=projected.map(entry=>{
         const cleanup=context.cleanup,merged=latest(context,'merge');
         if(entry.id==='merge'&&cleanup&&merged&&cleanup.runId===merged.id&&cleanup.state!=='succeeded')return {...entry,group:{...operationGroup(entry.id),label:t('kanban.operationCleanup')},label:t('kanban.operationCleanup'),state:cleanup.state==='failed'?'failed' as const:'running' as const,
@@ -173,7 +174,6 @@ async function view(options: ReviewOperationsOptions, context: Context): Promise
     });
     const halted=operationHalt(context,activeWaivers);
     const audit={...(context.settings.invalidatedAnalysis?{code:context.settings.invalidatedAnalysis.code}:{}),...(halted?{halted:{runId:halted.runId,state:halted.state==='cancelled'?'cancelled' as const:'cancelling' as const}}:{}),waivers:activeWaivers,waiverHistory:context.item.operationWaivers,acceptance:context.item.acceptanceResult,skippedActions:skippedDeliveryActions(context,operations,activeWaivers,active)};
-    const automatic=cleanupReviewStatus(context.cleanup)??await automaticDeliveryStatus(options.journal,context.board.id,context.item.id,options.scopeId,developmentDeliveryPolicy.steps);
     if(options.adapter.prepareOperation)return {revision:revision(context),operations,automatic,...audit};
     const catalog = await options.catalog(), flows = catalog.entries.filter(entry => entry.target.kind === 'flow' && entry.input?.parameters.some(parameter => parameter.name === 'context' && parameter.type === 'string'));
     return {revision: revision(context),operations,automatic,...audit,targets: automationCatalog({...catalog, entries: flows}).targets};
@@ -262,10 +262,7 @@ async function run(options: ReviewOperationsOptions, board: string, request: Kan
     const entry = operation(context, request.action as ReviewAction, context.cleanup?.reviewState==='pending'||context.jobs.some(job => job.phase !== 'settled'), options.adapter.supports?.(context.board, context.item) !== false && (options.adapter.ready?.(context.board,context.item)??['review', 'completed'].includes(context.item.status)), !!options.adapter.prepareOperation,waivers);
     requireValue(!waivers.some(row=>row.operations.some(op=>op.id===request.action)),'OPERATION_SKIPPED');
     requireValue(entry.enabled, 'OPERATION_PREREQUISITE_REQUIRED');
-    if(entry.comment){
-        requireValue(origin==='manual'&&request.confirmed===true,'OPERATION_CONFIRMATION_REQUIRED');
-        requireValue(!!request.comment?.trim(),'OPERATION_ACCEPTANCE_COMMENT_REQUIRED');
-    }else requireValue(request.comment===undefined,'OPERATION_REQUEST_INVALID');
+    requireValue(request.comment===undefined,'OPERATION_REQUEST_INVALID');
     await requireOperationAuthority({...options,...developmentAuthority},context,request,origin);
     requireValue(request.followUp===undefined||request.action==='build'&&request.followUp==='deploy'&&(!context.deliveryPlan||!context.deliveryPlan.manualAfter&&context.deliveryPlan.steps.includes('deploy')),'OPERATION_REQUEST_INVALID');
     const input = await operationInput(options, context, request, origin), job = prior ?? (request.action === 'accept' ? await acceptanceJob(options, context, request)
@@ -307,33 +304,40 @@ async function operationInput(options: ReviewOperationsOptions, context: Context
         sourceVersion: current.sourceVersion, targetVersion: current.targetVersion, selections, plan};
 }
 async function acceptanceJob(options: ReviewOperationsOptions, context: Context, request: KanbanItemOperationRequest): Promise<ReviewJob> {
-    const manualAcceptance=request.comment===undefined?undefined:{comment:request.comment.trim(),covered:manualAcceptanceCoverage(context)!};
-    const deployed = latest(context, 'deploy'), snapshot = await options.adapter.snapshot(context.board, context.item, 'accept');
-    const scope=manualAcceptance?'source':context.deliveryPlan?.acceptance??'runtime';
-    let version:string|undefined,acceptanceEvidence:unknown;
-    if(scope==='runtime'){
-        requireValue(deployed&&snapshot.sourceVersion===deployed.snapshot.sourceVersion,'OPERATION_SOURCE_CHANGED_REBUILD');
-        const merged=latest(context,'merge'),targetHead=(merged?.result as {targetHead?:string})?.targetHead;
-        const integrated=merged?.state==='succeeded'&&merged.snapshot.sourceVersion===deployed.snapshot.sourceVersion&&targetHead&&snapshot.targetVersion===targetHead;
-        requireValue(snapshot.version===deployed.snapshot.version||integrated,'OPERATION_SOURCE_CHANGED_REBUILD');
-        version=(deployed.result as {version:string}).version;
-        if(await operationRuntimeVersion(options,context.board.id,context.item.id)!==version){
-            const replacement=await options.adapter.acceptanceVersion?.(context.board,context.item,version!);
-            requireValue(replacement&&replacement.version===await operationRuntimeVersion(options,context.board.id,context.item.id),'OPERATION_RUNNING_VERSION_MISMATCH');
-            version=replacement.version;acceptanceEvidence=replacement.receipt;
-        }
+    const snapshot=await options.adapter.snapshot(context.board,context.item,'accept');
+    const scope=context.deliveryPlan?.acceptance??'runtime',started=Date.now();
+    const job:ReviewJob={id:request.operationId,boardId:context.board.id,itemId:context.item.id,scopeId:options.scopeId,action:'accept',
+        phase:'prepared',state:'running',fingerprint:sha256HexSync(JSON.stringify(request)),snapshot,createdAt:started,acceptanceScope:scope};
+    try{
+        const evidence=scope==='runtime'?await runtimeAcceptance(options,context,snapshot):{};
+        const commands=await options.adapter.acceptanceCommands?.(context.board,context.item);
+        if(commands!==undefined)return {...job,...evidence,commands};
+        const workflow=await options.service.workflow(context.board.id);
+        const dispatch=Object.values(workflow.dispatches).filter(row=>row.itemId===context.item.id).sort((a,b)=>b.attempt-a.attempt)[0];
+        requireValue(dispatch?.outcome==='succeeded','OPERATION_ACCEPTANCE_UNAVAILABLE');
+        return {...job,...evidence,command:{type:'accept-execution',dispatchId:dispatch.id,accept:true}};
+    }catch(error){
+        const code=safeCode(error,'OPERATION_ACCEPTANCE_UNAVAILABLE');
+        options.log({operationId:job.id,boardId:job.boardId,itemId:job.itemId,stage:'operation.accept.verify',result:'failure',code,durationMs:Date.now()-started});
+        if(!['OPERATION_RUNNING_VERSION_MISMATCH','OPERATION_SOURCE_CHANGED_REBUILD','SERVICE_PROJECT_UNAUTHORIZED','SERVICE_PROJECT_BINDING_REQUIRED'].includes(code))throw error;
+        return {...job,phase:'settled',state:'failed',code};
     }
-    const commands=await options.adapter.acceptanceCommands?.(context.board,context.item);
-    const workflow = await options.service.workflow(context.board.id), dispatch = Object.values(workflow.dispatches).filter(row => row.itemId === context.item.id).sort((a, b) => b.attempt - a.attempt)[0];
-    requireValue(commands!==undefined||dispatch?.outcome === 'succeeded', 'OPERATION_ACCEPTANCE_UNAVAILABLE');
-    return {id: request.operationId, boardId: context.board.id, itemId: context.item.id, scopeId:options.scopeId, action: 'accept', phase: 'prepared', state: 'running',
-        fingerprint: sha256HexSync(JSON.stringify(request)), snapshot, createdAt: Date.now(), acceptanceVersion: version,acceptanceScope:scope,...(manualAcceptance?{manualAcceptance}:{}),...(acceptanceEvidence===undefined?{}:{acceptanceEvidence}),
-        ...(commands!==undefined?{commands}:{command: {type: 'accept-execution' as const, dispatchId: dispatch!.id, accept: true}})};
+}
+
+async function runtimeAcceptance(options:ReviewOperationsOptions,context:Context,snapshot:ReviewJob['snapshot']) {
+    const deployed=latest(context,'deploy'),merged=latest(context,'merge');
+    requireValue(deployed&&snapshot.sourceVersion===deployed.snapshot.sourceVersion,'OPERATION_SOURCE_CHANGED_REBUILD');
+    const target=(merged?.result as {targetHead?:string}|undefined)?.targetHead;
+    const integrated=merged?.state==='succeeded'&&merged.snapshot.sourceVersion===deployed.snapshot.sourceVersion&&target&&snapshot.targetVersion===target;
+    requireValue(snapshot.version===deployed.snapshot.version||integrated,'OPERATION_SOURCE_CHANGED_REBUILD');
+    const acceptanceVersion=(deployed.result as {version:string}).version;
+    if(await operationRuntimeVersion(options,context.board.id,context.item.id)===acceptanceVersion)return {acceptanceVersion};
+    const replacement=await options.adapter.acceptanceVersion?.(context.board,context.item,acceptanceVersion);
+    requireValue(replacement&&replacement.version===await operationRuntimeVersion(options,context.board.id,context.item.id),'OPERATION_RUNNING_VERSION_MISMATCH');
+    return {acceptanceVersion:replacement.version,acceptanceEvidence:replacement.receipt};
 }
 
 function validateRequest(request: KanbanItemOperationRequest | KanbanItemOperationBinding): void {
-    if('comment'in request&&request.comment!==undefined)requireValue(request.action==='accept'&&!('target'in request)&&!request.reconcile
-        &&typeof request.comment==='string'&&request.comment.length<=manualCommentLimit,'OPERATION_REQUEST_INVALID');
     if('reconcile'in request)requireValue(!!request.reconcile&&typeof request.reconcile.runId==='string'&&/^[\w-]{1,128}$/.test(request.reconcile.runId)
         &&!('target'in request)&&!request.cancel&&!request.skip&&request.confirmed!==true&&request.followUp===undefined
         &&(!request.selections||!Object.keys(request.selections).length),'OPERATION_REQUEST_INVALID');
@@ -394,9 +398,17 @@ async function recoverDeliveryPrecondition(options:ReviewOperationsOptions,board
 }
 
 async function currentWaivers(options:ReviewOperationsOptions,context:Context) {
-    if(options.scopeId||!context.item.operationWaivers?.length)return [];
+    if(options.scopeId)return scopedWaivers(options,context);
+    if(!context.item.operationWaivers?.length)return [];
     const workflow=await options.service.workflow(context.board.id),dispatch=Object.values(workflow.dispatches).filter(row=>row.itemId===context.item.id).sort((a,b)=>b.attempt-a.attempt)[0];
     return effectiveOperationWaivers(context.item.operationWaivers.filter(row=>row.dispatchId===dispatch?.id),context.deliveryPlan);
+}
+
+function scopedWaivers(options:ReviewOperationsOptions,context:Context) {
+    const rows=(options.adapter.waiverTargets??[]).map(target=>context.board.items.find(item=>item.id===target.itemId)
+        ?.operationWaivers?.filter(row=>row.dispatchId===target.dispatchId)??[]);
+    const shared=(rows[0]??[]).filter(row=>rows.every(waivers=>waivers.some(candidate=>candidate.id===row.id)));
+    return effectiveOperationWaivers(shared,context.deliveryPlan);
 }
 
 async function cleanupAfterSubmission(options:ReviewOperationsOptions,board:string,item:string,id:string):Promise<boolean> {
@@ -413,7 +425,14 @@ async function settleDeliveryAcceptance(options:ReviewOperationsOptions,board:st
     const cleanup=merged?.state==='succeeded'&&!waivers.some(row=>row.operations.some(op=>op.id==='cleanup'))?merged.id:undefined;
     if(context.item.status==='review'&&!waiver&&!accepted?.command&&!accepted?.commands)return;
     if(cleanup&&context.cleanup?.runId!==cleanup)await registerReviewCleanup(options,board,item,cleanup);
-    if(options.scopeId&&accepted?.state==='succeeded'&&accepted.commands){
+    if(options.scopeId&&waiver){
+        const commands=await options.adapter.acceptanceCommands?.(context.board,context.item);
+        requireValue(commands,'OPERATION_ACCEPTANCE_UNAVAILABLE');
+        for(const command of commands){
+            requireValue(command.type==='accept-execution','OPERATION_ACCEPTANCE_UNAVAILABLE');
+            await journalCommand(options.journal,options.service,board,'review-waived-accept:'+waiver.id+':'+command.dispatchId,{...command,waiverId:waiver.id});
+        }
+    }else if(options.scopeId&&accepted?.state==='succeeded'&&accepted.commands){
         for(const [index,command] of accepted.commands.entries())await journalCommand(options.journal,options.service,board,'review-accept:'+accepted.id+':'+index,command);
     }else if(context.item.status==='review'){
         if(waiver)await journalCommand(options.journal,options.service,board,'review-waived-accept:'+waiver.id,{type:'accept-execution',dispatchId:waiver.dispatchId,accept:true,waiverId:waiver.id});

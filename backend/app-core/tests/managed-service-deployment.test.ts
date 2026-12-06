@@ -73,3 +73,20 @@ it('adopts a verified running or prepared artifact for the frozen integrated com
  expect(control.verifyArtifact).toHaveBeenLastCalledWith({operationId:'adopt-build',serviceId:'httpd-1',version:'prepared',sha256,sourceVersion:commit,project});
  expect(control.submit).not.toHaveBeenCalled();
 });
+
+it('allows ordinary build admission when the project cannot access managed releases',async()=>{
+ const {manager}=await createVFS({rootBackend:new MemoryBackend()});closes.push(()=>manager.dispose());const fs=await manager.openFileSystem('/');
+ await fs.driver.createFile({parentPath:'/workspace/_nestos/etc',name:'deployment.json',recursive:true,content:JSON.stringify({schema:1,serviceId:'httpd'})});
+ const project={serverId:'node',serverProjectId:'source',principalId:'owner',alias:'prj',root:'/source'};
+ const control={describe:vi.fn(),describeForProject:vi.fn(async()=>{throw Object.assign(Error('Denied'),{code:'SERVICE_PROJECT_UNAUTHORIZED'});}),
+    runningArtifact:vi.fn(),preparedArtifact:vi.fn(),submit:vi.fn(),inspect:vi.fn()};
+ const managed=managedServiceDeployment(control,async()=>({fs,dispose:async()=>{},project:async()=>project}),vi.fn())!;
+ const {describeManagedBuild}=await import('../src/presets/managed-service-deployment');
+ const item={id:'task'} as never;
+ await expect(managed.reuseBuild!({id:'build',snapshot:{targetVersion:'commit'}} as never,item)).resolves.toBeUndefined();
+ await expect(describeManagedBuild(managed,item,'build')).resolves.toBeUndefined();
+ await expect(managed.prepare({item} as never)).rejects.toMatchObject({code:'SERVICE_PROJECT_UNAUTHORIZED'});
+ expect(control.runningArtifact).not.toHaveBeenCalled();
+ expect(control.preparedArtifact).not.toHaveBeenCalled();
+ expect(control.submit).not.toHaveBeenCalled();
+});

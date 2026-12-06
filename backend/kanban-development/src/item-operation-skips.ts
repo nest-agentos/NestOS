@@ -1,6 +1,6 @@
 import {sha256HexSync,t} from '@nestos/common';
 import {journalCommand,safeCode} from '@nestos/kanban/integration';
-import type {KanbanBoard,KanbanItem,KanbanItemOperationRequest,KanbanItemOperation,KanbanOperationWaiver} from '@nestos/kanban/contracts';
+import type {KanbanCommand,KanbanBoard,KanbanItem,KanbanItemOperationRequest,KanbanItemOperation,KanbanOperationWaiver} from '@nestos/kanban/contracts';
 import type {DeliveryPlan,ReviewJob,ReviewOperationsOptions} from './item-operation-types';
 import {requireValue} from './validation';
 import {operationSteps} from './development-operation-policy';
@@ -32,14 +32,14 @@ export function effectiveOperationWaivers(waivers:KanbanOperationWaiver[],plan?:
     });
 }
 
-export function projectOperationSkips(operations:KanbanItemOperation[],plan:DeliveryPlan|undefined,waivers:KanbanOperationWaiver[],eligible:boolean):KanbanItemOperation[] {
+export function projectOperationSkips(operations:KanbanItemOperation[],plan:DeliveryPlan|undefined,waivers:KanbanOperationWaiver[],eligible:boolean,scoped=false,blockedStage?:string):KanbanItemOperation[] {
     const graph=operationDependencies(plan),skipGraph=operationSkipDependencies(plan);
     return operations.map(entry=>{
         const record=waivers.filter(row=>row.operations.some(op=>op.id===entry.id)).at(-1),row=record?.operations.find(op=>op.id===entry.id);
         if(record&&row&&entry.progress)return {...entry,enabled:false,hideRun:true,followUp:undefined,dependsOn:graph[entry.id],reason:t('kanban.operationWaiverWaitingStop')};
         if(record&&row)return {...entry,state:'skipped',reason:undefined,progress:undefined,enabled:false,hideRun:true,fields:undefined,confirmation:undefined,configurable:false,followUp:undefined,dependsOn:graph[entry.id],waiver:{id:record.id,cause:row.cause,action:record.action,reason:record.reason,actor:record.actor,at:record.at}};
         const affected=affectedOperations(skipGraph,entry.id),consumed=operations.some(op=>affectedOperations(graph,entry.id).includes(op.id)&&op.state==='succeeded');
-        return {...entry,...(waivers.some(row=>row.operations.some(op=>op.id==='deploy'))?{followUp:undefined}:{}),dependsOn:graph[entry.id],...(!eligible||consumed||entry.state==='succeeded'?{}:{skip:{affected:affected.map(id=>({id,label:operations.find(op=>op.id===id)?.label??t(('kanban.operationAction.'+id) as Parameters<typeof t>[0]),group:operationGroup(id)}))}})};
+        return {...entry,...(waivers.some(row=>row.operations.some(op=>op.id==='deploy'))?{followUp:undefined}:{}),dependsOn:graph[entry.id],...(!eligible||scoped&&(!['build','deploy','accept'].includes(entry.id)||entry.state!=='failed'&&entry.id!==blockedStage)||consumed||entry.state==='succeeded'?{}:{skip:{affected:affected.map(id=>({id,label:operations.find(op=>op.id===id)?.label??t(('kanban.operationAction.'+id) as Parameters<typeof t>[0]),group:operationGroup(id)}))}})};
     });
 }
 interface Context {board:KanbanBoard;item:KanbanItem;jobs:ReviewJob[];deliveryPlan?:DeliveryPlan}
@@ -53,23 +53,49 @@ export async function skipItemOperations(options:ReviewOperationsOptions,context
     requireValue(!context.jobs.some(job=>job.phase!=='settled'),'OPERATION_IN_USE');
     const entry=entries.find(row=>row.id===input.action),affected=entry?.skip?.affected.map(row=>row.id);
     requireValue(affected&&Array.isArray(input.affected)&&JSON.stringify([...input.affected].sort())===JSON.stringify([...affected].sort()),'OPERATION_SKIP_IMPACT_CHANGED');
-    const workflow=await options.service.workflow(context.board.id),dispatch=Object.values(workflow.dispatches).filter(row=>row.itemId===context.item.id).sort((a,b)=>b.attempt-a.attempt)[0];
-    requireValue(dispatch&&['succeeded','accepted'].includes(dispatch.outcome),'OPERATION_ACCEPTANCE_UNAVAILABLE');
     const waiver={id:request.operationId,action:input.action,reason:input.reason.trim(),acceptanceWaived:affected.includes('accept'),dependencies:operationSkipDependencies(context.deliveryPlan),
         operations:affected.map(id=>({id,cause:id===input.action?'direct' as const:'dependency' as const,previousState:entries.find(row=>row.id===id)?.state??'unavailable',...(entries.find(row=>row.id===id)?.runId?{previousRunId:entries.find(row=>row.id===id)!.runId}:{})}))};
-    await options.journal.update<Array<{board:string;item:string}>>('review-operation-scopes',old=>old?.some(row=>row.board===context.board.id&&row.item===context.item.id)?old:[...old??[],{board:context.board.id,item:context.item.id}]);
-    await options.journal.update<Array<{key:string;board:string}>>('review-skip-intents',old=>old?.some(row=>row.key===key)?old:[...old??[],{key,board:context.board.id}]);
-    await options.journal.update(key,old=>old??{fingerprint,command:{type:'waive-operations',itemId:context.item.id,dispatchId:dispatch.id,expectedItemRevision:context.item.revision,waiver}});
+    const command=await waiverCommand(options,context,waiver);
+    const scope={board:context.board.id,item:context.item.id,scopeId:options.scopeId};
+    await options.journal.updateMany([
+        {key,change:previous=>previous??{fingerprint,command}},
+        {key:'review-skip-intents',change:previous=>{
+            const rows=(previous??[]) as Array<{key:string;board:string}>;
+            return rows.some(row=>row.key===key)?rows:[...rows,{key,board:scope.board}];
+        }},
+        {key:'review-operation-scopes',change:previous=>{
+            const rows=(previous??[]) as Array<typeof scope>;
+            return rows.some(row=>row.board===scope.board&&row.item===scope.item&&row.scopeId===scope.scopeId)?rows:[...rows,scope];
+        }},
+    ]);
     options.log({operationId:request.operationId,stage:'operation.skip.intent',result:'success',durationMs:Date.now()-started});
     await applySkipIntent(options,key,context.board.id);
 }
+type WaiverCommand=Extract<KanbanCommand,{type:'waive-operations'}>;
+async function waiverCommand(options:ReviewOperationsOptions,context:Context,waiver:WaiverCommand['waiver']):Promise<WaiverCommand> {
+    const targets=options.scopeId?options.adapter.waiverTargets:[{itemId:context.item.id,dispatchId:undefined}];
+    requireValue(targets?.length,'OPERATION_ACCEPTANCE_UNAVAILABLE');
+    const workflow=await options.service.workflow(context.board.id);
+    const [primary,...additionalTargets]=targets.map(target=>{
+        const item=options.scopeId?context.board.items.find(row=>row.id===target.itemId):context.item;
+        const dispatch=Object.values(workflow.dispatches).filter(row=>row.itemId===target.itemId).sort((a,b)=>b.attempt-a.attempt)[0];
+        requireValue(item&&dispatch&&(!options.scopeId||dispatch.id===target.dispatchId)&&
+            (waiver.acceptanceWaived?item.status==='review'&&dispatch.outcome==='succeeded':['succeeded','accepted'].includes(dispatch.outcome)),
+            'OPERATION_ACCEPTANCE_UNAVAILABLE');
+        return {itemId:item.id,dispatchId:dispatch.id,expectedItemRevision:item.revision};
+    });
+    return {type:'waive-operations',...primary,waiver,...(additionalTargets.length?{additionalTargets}:{})};
+}
+
 export async function applySkipIntent(options:ReviewOperationsOptions,key:string,board:string):Promise<void> {
-    const intent=await options.journal.get<{command:import('@nestos/kanban/contracts').KanbanCommand;done?:boolean}>(key);if(!intent||intent.done){await removeSkipIntent(options,key);return;}
+    const intent=await options.journal.get<{command:KanbanCommand;done?:boolean}>(key);if(!intent||intent.done){await removeSkipIntent(options,key);return;}
     const started=Date.now();
-    try {await journalCommand(options.journal,options.service,board,key+':command',intent.command);await options.journal.update(key,old=>({...old as object,done:true}));await removeSkipIntent(options,key);
+    try {
+        await journalCommand(options.journal,options.service,board,key+':command',intent.command);
+        await options.journal.update(key,old=>({...old as object,done:true}));await removeSkipIntent(options,key);
         options.log({operationId:key,stage:'operation.skip.commit',result:'success',durationMs:Date.now()-started});}
     catch(error){const code=safeCode(error,'OPERATION_SKIP_FAILED');
-        if(['OPERATION_STALE_REFRESH','TASK_CANCELLING','EXECUTION_NOT_SUCCEEDED','COORDINATOR_REQUIRED','OPERATION_COORDINATOR_REQUIRED'].includes(code)){await options.journal.update(key,old=>({...old as object,done:true,errorCode:code}));await removeSkipIntent(options,key);}
+        if(['OPERATION_STALE_REFRESH','TASK_CANCELLING','EXECUTION_NOT_SUCCEEDED','OPERATION_ACCEPTANCE_UNAVAILABLE','OPERATION_HISTORY_LIMIT','COORDINATOR_REQUIRED','OPERATION_COORDINATOR_REQUIRED'].includes(code)){await options.journal.update(key,old=>({...old as object,done:true,errorCode:code}));await removeSkipIntent(options,key);}
         options.log({operationId:key,stage:'operation.skip.commit',result:'failure',code,durationMs:Date.now()-started});throw error;}
 }
 

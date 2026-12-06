@@ -125,6 +125,38 @@ it('owns repository scopes on one management task and preserves separate durable
     expect(next.scopes![1].view.operations.find(row=>row.id==='analyze')).toMatchObject({state:'ready'});
     expect((await f.journal.get<ReviewJob>(jobKey('repo-a-analysis')))?.scopeId).toBe('repo-a');
 });
+it('waives a failed scoped build and its dependent verification for the frozen contributor',async()=>{
+    const f=await fixture(),scopeId='repo-a';
+    const source={id:'child',status:'review',revision:1,operationWaivers:[] as unknown[]};
+    const dispatch={id:'child-dispatch',itemId:source.id,attempt:1,outcome:'succeeded'};
+    const board={...await f.options.service.read('board'),items:[f.item,source]};
+    vi.spyOn(f.options.service,'read').mockResolvedValue(board as never);
+    vi.spyOn(f.options.service,'workflow').mockResolvedValue({dispatches:{[dispatch.id]:dispatch}} as never);
+    f.options.scopes={describe:async()=>({scopes:[{id:scopeId,label:'Repository',contributors:[]}]}),resolve:async()=>({
+        deliveryPlan:async()=>({ordering:'configured',steps:['build','accept'],acceptance:'source'}),
+        adapter:{...f.adapter,waiverTargets:[{itemId:source.id,dispatchId:dispatch.id}],
+            acceptanceCommands:async()=>source.status==='review'?[{type:'accept-execution',dispatchId:dispatch.id,accept:true}]:[],
+            prepareOperation:async()=>{throw Object.assign(Error('Denied'),{code:'SERVICE_PROJECT_UNAUTHORIZED'});}},
+    })};
+    f.service.execute.mockImplementation(async(...args:unknown[])=>{
+        const {command}=args[1] as import('@nestos/kanban/contracts').KanbanRequest;
+        if(command.type==='waive-operations'){
+            source.operationWaivers.push({...command.waiver,dispatchId:dispatch.id,actor:f.actor,at:Date.now()});
+            source.revision++;
+        }
+        if(command.type==='accept-execution')source.status='completed';
+    });
+    const initial=(await f.api.itemOperations('board','task')).scopes![0].view;
+    const failed=(await f.api.runItemOperation('board',{itemId:'task',scopeId,action:'build',operationId:'scoped-build',expectedRevision:initial.revision})).scopes![0].view;
+    expect(failed.operations.find(row=>row.id==='build')).toMatchObject({state:'failed',runLabel:t('kanban.operationRetryBuild')});
+    const affected=failed.operations.find(row=>row.id==='build')?.skip?.affected.map(row=>row.id);
+    expect(affected).toEqual(['build','accept']);
+    expect(failed.operations.find(row=>row.id==='accept')).toMatchObject({enabled:false});
+    const result=await f.api.runItemOperation('board',{itemId:'task',scopeId,action:'skip',operationId:'skip-build',expectedRevision:failed.revision,confirmed:true,
+        skip:{action:'build',reason:'Reviewed the build locally.',affected:affected!}});
+    expect(result.scopes![0].view.operations.map(row=>row.state)).toEqual(['skipped','skipped']);
+    expect(f.service.execute).toHaveBeenLastCalledWith('board',expect.objectContaining({command:{type:'accept-execution',dispatchId:dispatch.id,accept:true,waiverId:'skip-build'}}));
+});
 it.each([false,true])('serializes managed review admissions sharing a target and fences queued snapshots (%s)',async(drift)=>{
     const f=await fixture(),scopeIds=['repo-a','repo-b','repo-c'];
     let firstDone=false;
@@ -201,7 +233,9 @@ it('continues the original Session, requires every conflict choice, and invalida
 it('checks the real running version before acceptance and journals canonical acceptance once', async () => {
     const f = await fixture(); await f.bind('build'); await f.bind('deploy'); await f.run('build'); f.complete('build'); await f.api.scan(); await f.api.itemOperations('board', 'task');
     f.published.inspect.mockResolvedValue({state: 'running'}); await f.run('deploy', 'deploy', {confirmed: true}); f.complete('deploy'); await f.api.scan(); await f.api.itemOperations('board', 'task');
-    f.adapter.runningVersion.mockReturnValue('other'); await expect(f.run('accept', 'not-this-version', {confirmed: true})).rejects.toMatchObject({code: 'OPERATION_RUNNING_VERSION_MISMATCH'});
+    f.adapter.runningVersion.mockReturnValue('other');
+    const failed=await f.run('accept','not-this-version',{confirmed:true});
+    expect(failed.operations.find(row=>row.id==='accept')).toMatchObject({state:'failed',enabled:true,code:'OPERATION_RUNNING_VERSION_MISMATCH',runLabel:t('kanban.operationRetryVerification')});
     f.adapter.runningVersion.mockReturnValue('candidate'); const view = await f.run('accept', 'accept', {confirmed: true});
     expect(f.service.execute).not.toHaveBeenCalled(); expect(f.item.status).toBe('review');
     await f.api.scan(); expect(f.service.execute).not.toHaveBeenCalled(); expect(view.operations.find(op => op.id === 'accept')?.state).toBe('succeeded');
@@ -295,33 +329,6 @@ it('preserves a managed build admission failure without starting a Session', asy
     expect(await f.journal.get(jobKey(id))).toMatchObject({phase: 'settled', state: 'failed', code});
     const refreshed = await f.api.itemOperations('board', 'task');
     expect(refreshed.operations.find(op => op.id === 'build')).toMatchObject({state: 'failed', code});
-    expect(f.submission.start).not.toHaveBeenCalled();
-});
-it('accepts a manually verified build with a durable task comment after service admission fails', async () => {
-    const f=await fixture(options=>{
-        options.deliveryPlan=async()=>({steps:['build','accept'],acceptance:'source',acceptanceConfirmation:null});
-        options.adapter.prepareOperation=vi.fn(async()=>{throw Object.assign(new Error('Denied'),{code:'SERVICE_PROJECT_UNAUTHORIZED'});});
-    });
-    f.service.execute.mockImplementation(async (...args:unknown[])=>{
-        if((args[1] as {command:{type:string}}).command.type==='accept-execution')f.item.status='completed';
-    });
-    const view=await f.run('build');
-    expect(view.operations.find(op=>op.id==='accept')).toMatchObject({enabled:true,comment:{maxLength:2000}});
-    await expect(f.run('accept','empty',{confirmed:true,comment:'  '})).rejects.toMatchObject({code:'OPERATION_ACCEPTANCE_COMMENT_REQUIRED'});
-    expect(f.service.execute).not.toHaveBeenCalled();
-    const request={action:'accept',operationId:'manual',itemId:'task',expectedRevision:view.revision,confirmed:true,comment:'Verified the change in a local checkout.'};
-    f.service.execute.mockRejectedValueOnce(Object.assign(new Error('Comment write unavailable'),{code:'ETIMEDOUT'}));
-    await expect(f.api.runItemOperation('board',request)).rejects.toMatchObject({code:'ETIMEDOUT'});
-    expect((await f.api.itemOperations('board','task')).operations.find(op=>op.id==='accept')).toMatchObject({state:'running'});
-    expect(f.item.status).toBe('review');
-    const result=await f.api.runItemOperation('board',request);
-    expect(result.operations.find(op=>op.id==='build')).toMatchObject({state:'skipped',code:'SERVICE_PROJECT_UNAUTHORIZED'});
-    expect(result.operations.find(op=>op.id==='accept')).toMatchObject({state:'succeeded'});
-    expect(f.service.execute).toHaveBeenNthCalledWith(1,'board',expect.objectContaining({command:{type:'message',itemId:'task',message:request.comment,recipientSessionIds:[]}}));
-    expect(f.service.execute.mock.calls[1]).toEqual(f.service.execute.mock.calls[0]);
-    expect(f.service.execute).toHaveBeenNthCalledWith(3,'board',expect.objectContaining({command:{type:'accept-execution',dispatchId:'execution',accept:true}}));
-    await f.api.runItemOperation('board',request);
-    expect(f.service.execute).toHaveBeenCalledTimes(3);
     expect(f.submission.start).not.toHaveBeenCalled();
 });
 it.each([undefined,'ECONNRESET'])('reconciles a prepared build for the original operation when the Session result is unavailable (%s)',async failure=>{

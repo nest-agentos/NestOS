@@ -39,7 +39,7 @@ export function managedServiceDeployment(control:RuntimeServiceControl|undefined
     };
     return {describe,reuseBuild:async(job,item)=>{
         if(!control.runningArtifact&&!control.preparedArtifact)return;
-        const target=await describe(item),store=target?.artifact?.store;
+        const target=await describeManagedBuild({describe},item,job.id),store=target?.artifact?.store;
         if(!target?.project||!target.artifact||!store)return;
         const request={serviceId:target.id,sourceVersion:job.snapshot.targetVersion,project:target.project};
         const running=await control.runningArtifact?.(request);
@@ -72,6 +72,19 @@ export function managedServiceDeployment(control:RuntimeServiceControl|undefined
         await verify(job);
         return {...observed,output:{schema:'nestos.kanban.operation-result/1',operationId:job.id,sourceVersion:job.snapshot.sourceVersion,targetVersion:job.snapshot.targetVersion,status:'succeeded',version:observed.version,summary:'Service controller verified the selected release and health.'}};
     }};
+}
+
+/** Ordinary build evidence does not require access to the managed release store. */
+export async function describeManagedBuild(
+    managed:Pick<NonNullable<ReviewAdapter['managed']>,'describe'>|undefined,item:import('@nestos/kanban/contracts').KanbanItem,operationId:string,
+) {
+    const started=Date.now();
+    try{return await managed?.describe?.(item);}
+    catch(error){
+        const code=safeCode(error,'SERVICE_PROJECT_BINDING_REQUIRED');
+        if(!['SERVICE_PROJECT_UNAUTHORIZED','SERVICE_PROJECT_BINDING_REQUIRED','SERVICE_PROJECT_SOURCE_CHECKOUT_MISMATCH'].includes(code))throw error;
+        log.info('Using project build without managed release store',{operationId,stage:'build.project-fallback',result:'success',code,durationMs:Date.now()-started});
+    }
 }
 
 export function deploymentProjectDigest(project:RuntimeServiceProject):string{

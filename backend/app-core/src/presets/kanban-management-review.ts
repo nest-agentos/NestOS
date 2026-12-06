@@ -13,7 +13,7 @@ import {developmentWorkspace} from './kanban-development-workspace';
 import {kanbanGitIntegration,usesHostMergeProposal} from './kanban-git-integration';
 import {verifyGitIntegration} from '@nestos/git-delivery/integration';
 import type {GitSource,GitApproval} from '@nestos/git-delivery/contracts';
-import {managedServiceDeployment,serviceDeploymentView} from './managed-service-deployment';
+import {describeManagedBuild,managedServiceDeployment,serviceDeploymentView} from './managed-service-deployment';
 import {maintenanceInstruction} from './kanban-maintenance';
 import {managementBatchSnapshot,managementBatch} from './kanban-management-snapshot';
 import {integratedArtifactBasis,integratedArtifactSnapshot} from './kanban-integrated-artifact';
@@ -49,7 +49,7 @@ export function managementReviewAdapter(options:DevelopmentReviewOptions,scope:M
                 requireValue(actual.version===job.snapshot.version,'MERGE_PLAN_SOURCE_CHANGED');
             });
         }:undefined,
-        acceptanceCommands:board=>acceptanceCommands(options,scope,board),
+        waiverTargets:scope.contributors,acceptanceCommands:board=>acceptanceCommands(options,scope,board),
         acceptanceVersion:undefined,readAnalysis:job=>readManagementOperation(options,scope,base,job),readOperation:job=>readManagementOperation(options,scope,base,job)};
 
 }
@@ -60,7 +60,7 @@ async function prepareManagementOperation(options:DevelopmentReviewOptions,scope
     const batch=managementBatch(input.snapshot);
     requireValue(batch.scopeId===scope.id&&batch.ownerId===input.item.id,'OPERATION_SCOPE_MISMATCH');
     const preparation={...input,
-        ...(input.action==='build'?{deployment:await managed?.describe?.(input.item)}:{}),
+        ...(input.action==='build'?{deployment:await describeManagedBuild(managed,input.item,input.id)}:{}),
         extraPrompts:Object.entries(prompts).map(([name,content])=>({name,content,sha256:sha256HexSync(content),source:'nestos-management-policy'}))};
     const integration=input.action==='analyze'||input.action==='merge';
     const workspace=integration?await managementWorkspace(options,scope):undefined;

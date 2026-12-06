@@ -23,6 +23,7 @@ export interface ReviewSettings {invalidatedAnalysis?:{id:string;code:string};re
 export interface ReviewAdapter {
     relatedSession?(board:KanbanBoard,item:KanbanItem):Promise<string|undefined>;
     ready?(board:KanbanBoard,item:KanbanItem):boolean;
+    waiverTargets?:ReadonlyArray<{itemId:string;dispatchId?:string}>;
     acceptanceCommands?(board:KanbanBoard,item:KanbanItem):Promise<import('@nestos/kanban/contracts').KanbanCommand[]>;
     cancel?(job:ReviewJob,operationId:string):Promise<'accepted'|'cancelled'|'unknown'>;
     integrationTarget?(snapshot:ReviewSnapshot):string|undefined;
