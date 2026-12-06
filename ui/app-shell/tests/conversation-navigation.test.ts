@@ -189,6 +189,26 @@ it('resolves a typed navigation command through the shared chat composer before 
     } finally {await view.destroy();}
 });
 
+it('submits a complete navigation command on Enter before command completion', async () => {
+    const run = vi.fn(async (_signal: AbortSignal, consume: () => void) => consume());
+    const navigation = {commands: [{name: 'session', description: 'Switch conversation'}],
+        resolve: (text: string) => conversationNavigationCommand(text) ? run : undefined};
+    const snapshot: ConversationSnapshot = {viewId: 'view', conversationId: 'test', revision: 0, title: 'Current',
+        messages: [], interactions: [], execution: 'idle', connection: 'online', loading: false, hasEarlier: false, allowed: ['send', 'command'],
+        commands: composeCommandCatalogs([{source: {id: 'navigation', label: 'Navigation'}, commands: navigationCommandEntries(navigation)}])};
+    const send = vi.fn(), command = vi.fn(), host = document.body.appendChild(document.createElement('div'));
+    const view = await createChatView(host, {source: {getSnapshot: () => snapshot, subscribe: () => () => {}},
+        operations: createOperationLedger(), actions: {send, command, reconcile: async operationId => ({status: 'unknown', operationId})}, plugins: composerNavigation(navigation)});
+    try {
+        view.setText('/session');
+        host.querySelector('textarea')!.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true, cancelable: true}));
+        expect(run).toHaveBeenCalledOnce();
+        expect(view.getDraft().text).toBe('');
+        expect(command).not.toHaveBeenCalled();
+        expect(send).not.toHaveBeenCalled();
+    } finally {await view.destroy();}
+});
+
 it('offers conversation-based decision creation only while allowed and routes real discussion links', async () => {
     const root = document.body.appendChild(document.createElement('div')), onStartDecision = vi.fn(async () => {}), onOpenRoute = vi.fn();
     const summary = (kind: 'kanban-board' | 'kanban-decision', id: string) => ({ref: {kind, id, scope: 'user:a'}, title: id});
