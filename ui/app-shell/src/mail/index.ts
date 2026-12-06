@@ -31,6 +31,11 @@ export function mailStartupClient(open: () => Promise<MailClient>, first?: MailP
             return initial?.id === query.id && Object.keys(query).length === 1 ? initial : (await view()).readThread(query);
         },
         confirmThreadRead: async confirmation => (await view()).confirmThreadRead(confirmation),
+        async requestMessageRefresh(request) {
+            const client = await view();
+            if (!client.requestMessageRefresh) throw Object.assign(new Error('Mail refresh unavailable'), {code: 'ECAPABILITY'});
+            await client.requestMessageRefresh(request);
+        },
         refreshMail: async () => (await view()).refreshMail(),
         async dispose() {closed = true; seed = undefined; preview = undefined; failure = undefined; await pending?.then(client => client.dispose(), () => {});},
     };

@@ -775,6 +775,10 @@ Bash 和本机 tmux 共用当前账号的「⋯ → 常用命令」列表。点�
 
 ## 邮件列表加载与诊断
 
+搜索框与「搜索条件」同一行。条件面板包含发件人和搜索范围。发件人匹配复用邮件索引已有的 From 字段，与搜索词及来源条件同时生效，并在主题分组和分页前匹配。匹配主题列表显示最近的匹配发件人，打开仍能阅读完整主题。
+
+每封可更新的 Reddit 邮件可从卡片提交「下次采集时更新」。`POST /api/v1/bus/mail/message-refresh` 按当前授权验证邮件版本，并把覆盖请求与操作回执写入用户的 `/var/lib/mail/state.seq`。同一归档路径只有一条待处理记录。采集端只列出授权目录内的请求，发布前在邮件路径锁内重验操作 ID 与源版本，按内容指纹核对不确定的写入结果。成功发布清除对应请求，删除归档同步清除待更新项。正文页只为当前这一批可更新邮件批量读取队列状态。
+
 邮件页通过 `ApplicationBackend.mailView()` 取得授权的 MailClient，`queryMail` 每页返回 20 个主题的摘要、来源计数和分页信息。搜索先在后端完整索引上匹配，再合并主题、排序及分页，支持邮件头和正文范围；翻页不逐封请求 IFSDriver.readContent。点击主题才调用 readThread，正文每批最多 20 封并受字节预算限制。列表切换不预加载 MDXEditor。
 
 `@nestos/mail` 在用户 `/var/lib/mail/archive.seq` 持久化派生索引，首次访问建立，重启后复用版本戳，只重读变化邮件；正文搜索副本不传浏览器。运行日志 mail.index 区分 index.load、index.scan、index.persist 和 reconcile，记录操作 ID、读取数、字节、结果和耗时；mail.query、mail.thread、mail.refresh 记录查询/正文/刷新阶段及具体安全错误码，不记录搜索词、邮箱、路径或正文。HTTP 审计通过 MailClient.queryMail/readThread/refreshMail 与 requestId 关联请求耗时。实际首屏性能须以新 release 的运行版本与日志验收。

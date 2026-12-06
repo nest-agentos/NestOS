@@ -237,6 +237,11 @@ export const NESTOS_APPBUS_CONTRACT = {
       output: passThrough<{ok: true}>(),
       idempotency: 'L1_CONFIG' as const,
     },
+    'mail.requestMessageRefresh': {
+      input: objectSchema<Omit<Parameters<NonNullable<Mail['requestMessageRefresh']>>[0], 'operationId'>>('mail.requestMessageRefresh'),
+      output: passThrough<{ok: true}>(),
+      idempotency: 'L2_RECORD' as const,
+    },
     'mail.refresh': {
       input: emptyOrObjectSchema(),
       output: passThrough<{ok: true}>(),

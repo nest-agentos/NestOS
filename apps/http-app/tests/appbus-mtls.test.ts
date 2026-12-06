@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { mkdtemp, mkdir, writeFile, rm, readFile } from 'node:fs/promises';
 import {connect, constants, type ClientHttp2Session, type ClientHttp2Stream} from 'node:http2';
 import {once} from 'node:events';
+import {randomUUID} from 'node:crypto';
 import {RPC_VERSION} from '@nestos/app-transport/rpc';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -265,6 +266,29 @@ describe('AppBus mTLS protection and stateless API migration', () => {
       expect((await mail.queryMail()).threads.find(row => row.id === thread.id)?.unread).toBe(false);
       expect(calls.filter(call => call.startsWith('GET /api/v1/bus/mail') || call.startsWith('PUT /api/v1/bus/mail')))
         .toEqual(['GET /api/v1/bus/mail','GET /api/v1/bus/mail/threads','PUT /api/v1/bus/mail/read-status','GET /api/v1/bus/mail']);
+    } finally {await bus.close();}
+  });
+
+  it('queues a Reddit message update over authenticated REST with stable retry identity', async () => {
+    const setup = new HttpViewClient('mail-refresh-fixture', origin() + '/api/application', clientAuth.fetcher);
+    const parentPath = '/fixture-refresh/reddit', id = parentPath + '/abc.email';
+    try {
+      const {services} = await setup.start();
+      const files = await services.vfs.openFileSystem('/home/admin/emails');
+      await files.driver.createFile({parentPath, name: '.mail-source.json', recursive: true, content: JSON.stringify({
+        format: 'nestos.mail-source', version: 1, provider: {id: 'reddit', name: 'Reddit'}, account: {id: 'public', name: 'Reddit'},
+      })});
+      await files.driver.createFile({parentPath, name: 'abc.email', content: 'Subject: Refresh fixture\n\nOriginal body'});
+    } finally {await setup.close();}
+    const bus = createNestosAppBusClient({baseUrl: origin(), fetcher: clientAuth.fetcher});
+    try {
+      const mail = await overlayAppBusBackend({} as Parameters<typeof overlayAppBusBackend>[0], bus).mailView();
+      const message = (await mail.readThread({id})).messages[0];
+      expect(message.refreshPending).toBe(false);
+      const request = {id, version: message.archiveVersion!, operationId: randomUUID()};
+      await mail.requestMessageRefresh!(request);
+      await mail.requestMessageRefresh!(request);
+      expect((await mail.readThread({id})).messages[0]).toMatchObject({refreshPending: true, body: 'Original body'});
     } finally {await bus.close();}
   });
 

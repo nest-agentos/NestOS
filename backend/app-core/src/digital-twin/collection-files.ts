@@ -35,7 +35,11 @@ function collectionAccess(files: ToolVFSContext, verify: () => Promise<void>, em
     const publishText = publish(files.writeFile), publishBinary = publish(files.writeBinaryFile!);
     return {
         readFile: checked(files.readFile), async writeFile(path, value) {await publishText(path, value);},
-        ...(emails ? {isFileSuppressed: checked(emails.suppressed), publishFile: publish(writeChanged(files))} : {}),
+        ...(emails ? {
+            isFileSuppressed: checked(emails.suppressed), publishFile: publish(writeChanged(files)),
+            pendingMailRefresh: checked(emails.pendingRefresh),
+            publishMailRefresh: checked((path, id, value) => emails.publishRefresh(path, id, value, () => checked(files.writeFile)(path, value))),
+        } : {}),
         readBinaryFile: checked(files.readBinaryFile!), async writeBinaryFile(path, value) {await publishBinary(path, value);},
         listFiles: checked(files.listFiles), stat: checked(files.stat!),
         async *walkFiles(...args) {

@@ -11,6 +11,8 @@ export function mailBusRoute(method: string | undefined, url: URL): {path: strin
         return {path: prefix + 'command/mail.markRead'};
     if (method === 'POST' && url.pathname === APPBUS_MAIL_RESOURCE + '/refresh')
         return {path: prefix + 'command/mail.refresh'};
+    if (method === 'POST' && url.pathname === APPBUS_MAIL_RESOURCE + '/message-refresh')
+        return {path: prefix + 'command/mail.requestMessageRefresh'};
     if (method !== 'GET') return;
     const name = url.pathname === APPBUS_MAIL_RESOURCE ? 'list' : url.pathname === APPBUS_MAIL_RESOURCE + '/threads' ? 'thread' : undefined;
     if (!name) return;
@@ -30,6 +32,13 @@ export function registerMailBus(router: AppBusServerRouter<NestosAppBusContract>
     });
     router.registerCommand('mail.refresh', async () => {
         await withMail(mail, client => client.refreshMail());
+        return {ok: true} as const;
+    });
+    router.registerCommand('mail.requestMessageRefresh', async (input, ctx) => {
+        await withMail(mail, async client => {
+            if (!client.requestMessageRefresh) throw new BusError({code: 'UNAVAILABLE', message: 'Mail refresh unavailable'});
+            await client.requestMessageRefresh({...input, operationId: ctx.operationId});
+        });
         return {ok: true} as const;
     });
 }

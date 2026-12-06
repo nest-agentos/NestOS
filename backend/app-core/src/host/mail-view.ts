@@ -1,9 +1,10 @@
 import {MailArchive} from '@nestos/mail';
-import type {MailClient} from '@nestos/mail/contracts';
+import type {MailClient, MailSource, MailThreadPage} from '@nestos/mail/contracts';
 import {createModuleLogger, randomUUID} from '@nestos/common';
 import type {FileSystemsPort} from '@nestos/app-contracts/services';
 import {workspaceRoot} from '@nestos/app-contracts';
-import {mailLifecycle} from '../mail/lifecycle';
+import {mailLifecycle, type MailLifecycle} from '../mail/lifecycle';
+import {FSError} from '@nestos/vfs-core';
 
 const log = createModuleLogger('mail');
 interface Shared {refs: number; archive: Promise<{archive: MailArchive; dispose(): Promise<void>}>}
@@ -43,7 +44,27 @@ export async function mailView(vfs: FileSystemsPort): Promise<MailClient> {
     const {archive, release} = await acquireMailArchive(vfs);
     let closed = false;
     const requireOpen = () => {if (closed) throw new Error('MAIL_CLOSED');};
-    return {queryMail: query => {requireOpen(); return archive.queryMail(query);}, readThread: query => {requireOpen(); return archive.readThread(query);},
+    const lifecycle = () => mailLifecycle(vfs);
+    return {queryMail: query => {requireOpen(); return archive.queryMail(query);},
+        async readThread(query) {requireOpen(); return attachRefreshStatus(await archive.readThread(query), lifecycle);},
+        async requestMessageRefresh({id, version, operationId}) {
+            requireOpen();
+            await (await lifecycle()).requestRefresh({path: id, version, operationId}, async () => {
+                const message = await archive.inspectMessage(path => path === id);
+                if (!supportsRefresh(message.source)) throw new FSError('ECAPABILITY', 'Archive source does not support refresh');
+            });
+        },
         confirmThreadRead: confirmation => {requireOpen(); return archive.confirmThreadRead(confirmation);},
         refreshMail: () => {requireOpen(); return archive.refreshMail();}, async dispose() {if (!closed) {closed = true; await release();}}};
+}
+
+const supportsRefresh = (source: MailSource) => source.providerId === 'reddit' && source.accountId === 'public';
+
+async function attachRefreshStatus(page: MailThreadPage, lifecycle: () => Promise<MailLifecycle>): Promise<MailThreadPage> {
+    const messages = page.messages.filter(message => supportsRefresh(message.source));
+    if (messages.length) {
+        const pending = await (await lifecycle()).refreshPending(messages.map(message => message.id));
+        for (const message of messages) message.refreshPending = pending.has(message.id);
+    }
+    return page;
 }

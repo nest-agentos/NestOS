@@ -5,11 +5,20 @@ import {isMailSourceMarker, mailLifecycle} from './lifecycle';
 export interface MailCollection {
     suppressed(path: string): Promise<boolean>;
     publish(path: string, write: () => Promise<void>): Promise<'published' | 'suppressed'>;
+    pendingRefresh(directory: string, limit: number): Promise<Array<{path: string; operationId: string}>>;
+    publishRefresh(path: string, operationId: string, content: string, write: () => Promise<void>): Promise<'published' | 'obsolete'>;
 }
 
 export function mailCollection(vfs: FileSystemsPort): MailCollection {
     return {
         suppressed: async path => path.endsWith('.email') && (await mailLifecycle(vfs)).suppressed(path),
+        async pendingRefresh(directory, limit) {
+            if (!Number.isInteger(limit) || limit < 1 || limit > 20) throw new FSError('EINVAL', 'Invalid mail refresh limit');
+            return (await (await mailLifecycle(vfs)).pendingRefresh(directory, limit)).map(({path, operationId}) => ({path, operationId}));
+        },
+        async publishRefresh(path, operationId, content, write) {
+            return (await mailLifecycle(vfs)).publishRefresh(path, operationId, content, write);
+        },
         async publish(path, write) {
             if (isMailSourceMarker(path)) throw new FSError('EACCES', 'Mail source identity is managed by the archive');
             if (path.endsWith('.email')) return (await mailLifecycle(vfs)).publish(path, write);
@@ -26,5 +35,12 @@ export function bindMailCollection(collection: MailCollection, directory: string
         if (!target.startsWith('/workspace/')) throw new FSError('EACCES', 'Collection target is outside its workspace');
         return directory + target.slice('/workspace'.length);
     };
-    return {suppressed: path => collection.suppressed(resolve(path)), publish: (path, write) => collection.publish(resolve(path), write)};
+    return {
+        suppressed: path => collection.suppressed(resolve(path)), publish: (path, write) => collection.publish(resolve(path), write),
+        async pendingRefresh(path, limit) {
+            const rows = await collection.pendingRefresh(resolve(path), limit);
+            return rows.map(row => ({...row, path: row.path.slice(directory.length + 1)}));
+        },
+        publishRefresh: (path, operationId, content, write) => collection.publishRefresh(resolve(path), operationId, content, write),
+    };
 }

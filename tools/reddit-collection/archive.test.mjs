@@ -74,7 +74,8 @@ test('upgrades a body-only archive using the full permalink and preserves popula
     const mail = files.get(filename);
     assert.match(mail, /^Subject: Existing title\n/);
     assert.match(mail, /Date: 2026-12-03T04:00:00\.000Z/);
-    assert.match(mail, /## 摘要\n\nThe real excerpt\./);
+    assert.match(mail, /## 帖子正文\n\nThe real excerpt\./);
+    assert.doesNotMatch(mail, /## 摘要/);
     assert.match(mail, /## 热门讨论\n\n\[u\/example\]\(\/user\/example\/\)\n\nA popular reply\./);
     assert.doesNotMatch(mail, /Open comment sort options|Sort for this post|More replies|Old excerpt|Skip to main content|feed=home/);
     assert.match(mail, /X-NestOS-Reddit-Format: 3/);
@@ -90,6 +91,33 @@ test('rejects an HTTP-success crawler page as an unavailable post', async () => 
     const client = {async connect() {}, async call() {return url + '\n\nYour user agent has been identified as a social crawler.';}};
     await assert.rejects(collectReddit({mode: 'links', urls: [url], limit: 1}, {operationId: 'blocked', vfs}, client), {code:'REDDIT_POST_BLOCKED'});
     assert.ok(!files.has('reddit/abc.email'));
+});
+
+test('refreshes a queued archived post before consulting its normal listing', async () => {
+    const url = 'https://www.reddit.com/r/singularity/comments/abc/title/';
+    const filename = 'reddit/abc.email', operationId = 'latest-operation';
+    const files = new Map([[filename, 'Subject: Original subject\nDate: 2026-12-06T00:00:00.000Z\n'
+        + 'Message-ID: <abc@reddit.com>\nX-NestOS-Reddit-Format: 3\n\n' + url + '\n\n## 摘要\n\nOld']]);
+    const vfs = {
+        async readFile(path) {if (files.has(path)) return files.get(path); throw Object.assign(new Error(), {code: 'ENOENT'});},
+        async writeFile(path, value) {files.set(path, value);},
+        async pendingMailRefresh() {return [{path: filename, operationId}];},
+        async publishMailRefresh(path, id, value) {
+            assert.equal(path, filename); assert.equal(id, operationId);
+            files.set(path, value);
+            return 'published';
+        },
+    };
+    const client = {async connect() {}, async call(_name, {url: requested}) {
+        assert.equal(requested, url + '?sort=top');
+        return '# New title\n' + url + '\n\nThe latest body.';
+    }};
+    const result = await collectReddit({mode: 'latest', sources: ['unrelated'], limit: 1}, {operationId: 'run', vfs}, client);
+    assert.equal(result.written, 1);
+    assert.match(files.get(filename), /^Subject: Original subject\n/);
+    assert.match(files.get(filename), /Date: 2026-12-06T00:00:00.000Z/);
+    assert.match(files.get(filename), /## 帖子正文\n\nThe latest body/);
+    assert.doesNotMatch(files.get(filename), /摘要|\bOld\b/);
 });
 
 test('marks a valid title-only Reddit page without inventing an excerpt', () => {

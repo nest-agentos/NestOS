@@ -8,6 +8,8 @@ export function workerContext(context: ToolUseContext): Omit<ToolUseContext, 'si
         writeFile: async (path: string, value: string) => {check(); await files.writeFile(path, value);},
         ...(files.isFileSuppressed ? {isFileSuppressed: async (path: string) => {check(); return files.isFileSuppressed!(path);}} : {}),
         ...(files.publishFile ? {publishFile: async (path: string, value: string) => {check(); return files.publishFile!(path, value);}} : {}),
+        ...(files.pendingMailRefresh ? {pendingMailRefresh: async (path: string, limit: number) => {check(); return files.pendingMailRefresh!(path, limit);}} : {}),
+        ...(files.publishMailRefresh ? {publishMailRefresh: async (path: string, id: string, value: string) => {check(); return files.publishMailRefresh!(path, id, value);}} : {}),
         listFiles: async (path?: string, options?: Parameters<typeof files.listFiles>[1]) => {check(); return files.listFiles(path, {...options, signal: context.signal});},
         ...(files.walkFiles ? {walkFiles: (path?: string, options?: Parameters<NonNullable<typeof files.walkFiles>>[1]) => {
             check(); return files.walkFiles!(path, {...options, signal: context.signal});}} : {}),

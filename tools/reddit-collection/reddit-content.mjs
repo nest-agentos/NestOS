@@ -20,13 +20,11 @@ export function redditContent(page) {
     const body = cleanLines(bodyEnd < 0 ? content : content.slice(0, bodyEnd));
     const discussion = readDiscussion(content);
     if (!body && !discussion && heading < 0) return;
-    const summary = articleSummary(body);
     const sections = [
-        summary && '## 摘要\n\n' + summary,
         '## 帖子正文\n\n' + (body || '此帖的公开页面未提供可提取的文字正文。请打开原帖查看媒体。'),
         '## 热门讨论\n\n' + (discussion || '公开页面未提供可提取的评论。'),
     ];
-    return {title, text: sections.filter(Boolean).join('\n\n'), hasDiscussion: Boolean(discussion)};
+    return {title, text: sections.join('\n\n'), hasDiscussion: Boolean(discussion)};
 }
 
 function readDiscussion(content) {
@@ -41,14 +39,4 @@ function readDiscussion(content) {
 
 function cleanLines(lines) {
     return lines.filter(line => !decoration.test(line.trim())).join('\n').trim();
-}
-
-function articleSummary(text) {
-    const prose = text.replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
-        .split(/\n\s*\n/).map(block => block.replace(/^#{1,6}\s+/gm, '').trim())
-        .filter(block => !/^(https?:\/\/\S+|[a-z0-9.-]+\.[a-z]{2,}|open)$/i.test(block));
-    const summary = prose.join(' ').replace(/\s+/g, ' ').trim();
-    if (!summary) return;
-    const characters = Array.from(summary);
-    return characters.length <= 360 ? summary : characters.slice(0, 359).join('') + '…';
 }

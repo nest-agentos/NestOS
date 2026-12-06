@@ -92,6 +92,7 @@ function appResource(route: string, body: string): {path: string; method?: 'POST
     return {path: path + '?' + new URLSearchParams({read: body})};
   }
   if (operation === 'command/mail.markRead') return {path: APPBUS_MAIL_RESOURCE + '/read-status', method: 'PUT'};
+  if (operation === 'command/mail.requestMessageRefresh') return {path: APPBUS_MAIL_RESOURCE + '/message-refresh', method: 'POST'};
   if (operation === 'command/mail.refresh') return {path: APPBUS_MAIL_RESOURCE + '/refresh', method: 'POST'};
 }
 
@@ -166,6 +167,10 @@ export function appBusMailClient(bus: NestosAppBusClient): Awaited<ReturnType<Ap
     queryMail: query => bus.request('mail.list', query ?? {}).catch(error => {throw mapDomainError(error);}),
     readThread: query => bus.request('mail.thread', query).catch(error => {throw mapDomainError(error);}),
     confirmThreadRead: input => command('mail.markRead', operationId => bus.command('mail.markRead', input, {operationId})),
+    async requestMessageRefresh({operationId, ...input}) {
+      try {unwrapCommandResult(await bus.command('mail.requestMessageRefresh', input, {operationId}), 'mail.requestMessageRefresh');}
+      catch (error) {throw mapDomainError(error, operationId);}
+    },
     refreshMail: () => command('mail.refresh', operationId => bus.command('mail.refresh', {}, {operationId})),
     dispose: async () => {},
   };

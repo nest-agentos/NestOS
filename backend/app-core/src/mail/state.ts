@@ -1,5 +1,5 @@
 import {sha256HexSync} from '@nestos/common';
-import {FSError, type IFileSystem} from '@nestos/vfs-core';
+import {FSError, pathUtils, type IFileSystem} from '@nestos/vfs-core';
 
 const file = '/mail/state.seq';
 const hash = sha256HexSync;
@@ -8,6 +8,10 @@ const hiddenKey = (path: string) => 'hidden/' + hash(path);
 const detail = (operationId: string) => 'delete/' + operationId;
 const pending = (operationId: string) => 'pending/' + operationId;
 const expiry = (time: number, operationId: string) => `expiry/${String(time).padStart(15, '0')}/${operationId}`;
+const refreshPrefix = (directory: string) => 'refresh/pending/' + hash(directory) + '/';
+const refreshKey = (path: string) => refreshPrefix(pathUtils.dirname(path)) + hash(path);
+const refreshReceipt = (id: string) => 'refresh/receipt/' + id;
+export interface MailRefresh {path: string; version: string; operationId: string; source: string; attemptedDigest?: string}
 export interface MailDeletion {operationId: string; confirmationId: string; sessionId: string; batch: boolean; path: string; revision: string; suppression: string; completedAt?: number}
 
 export class MailState {
@@ -29,6 +33,52 @@ export class MailState {
 
     async blocks(key: string): Promise<boolean> {
         return await this.storage.driver.exists(file) && await this.seq().hasEntry(file, key);
+    }
+
+    async refreshReceipt(id: string): Promise<Pick<MailRefresh, 'path' | 'version'> | undefined> {
+        if (!await this.storage.driver.exists(file)) return;
+        const value = await this.seq().getEntry(file, refreshReceipt(id));
+        return value ? JSON.parse(value) : undefined;
+    }
+
+    async enqueueRefresh(row: MailRefresh): Promise<void> {
+        await (this.creating ??= this.create().catch(error => {this.creating = undefined; throw error;}));
+        await this.transaction(async tx => {
+            const recorded = await tx.getEntry(file, refreshReceipt(row.operationId));
+            if (recorded) {
+                const receipt = JSON.parse(recorded) as MailRefresh;
+                if (receipt.path !== row.path || receipt.version !== row.version) throw new FSError('ECONFLICT', 'Mail refresh operation changed');
+                return;
+            }
+            await tx.setEntry(file, refreshKey(row.path), JSON.stringify(row));
+            await tx.setEntry(file, refreshReceipt(row.operationId), JSON.stringify({path: row.path, version: row.version}));
+        });
+    }
+
+    async refreshes(paths: string[]): Promise<Map<string, MailRefresh>> {
+        if (!paths.length || !await this.storage.driver.exists(file)) return new Map();
+        const values = await this.seq().getEntries(file, paths.map(refreshKey));
+        return new Map(Object.values(values).map(value => {
+            const row = JSON.parse(value) as MailRefresh;
+            return [row.path, row];
+        }));
+    }
+
+    async pendingRefresh(directory: string, limit: number): Promise<MailRefresh[]> {
+        if (!await this.storage.driver.exists(file)) return [];
+        const rows: MailRefresh[] = [];
+        await this.seq().walkEntries(file, row => {rows.push(JSON.parse(row.value)); return true;},
+            {keyPrefix: refreshPrefix(directory), order: 'key', limit});
+        return rows;
+    }
+
+    async saveRefresh(row: MailRefresh, attemptedDigest?: string): Promise<void> {
+        await this.transaction(async tx => {
+            const key = refreshKey(row.path), current = await tx.getEntry(file, key);
+            if (!current || (JSON.parse(current) as MailRefresh).operationId !== row.operationId) return;
+            if (attemptedDigest) await tx.setEntry(file, key, JSON.stringify({...row, attemptedDigest}));
+            else await tx.deleteEntry(file, key);
+        });
     }
 
     async archived(key: string): Promise<void> {
@@ -61,6 +111,7 @@ export class MailState {
                 await tx.deleteEntry(file, archivedKey(row.suppression));
                 await tx.setEntry(file, hiddenKey(row.path), row.operationId);
                 await tx.setEntry(file, row.suppression, '1');
+                await tx.deleteEntry(file, refreshKey(row.path));
             }
         });
     }

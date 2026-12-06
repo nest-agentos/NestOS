@@ -77,13 +77,13 @@ function unique(posts, limit) {
     return [...best.values()].slice(0, limit);
 }
 
-async function savePost(post, client, vfs, signal) {
+async function savePost(post, client, vfs, signal, refresh) {
     const path = DIRECTORY + '/' + post.id + '.email';
     signal?.throwIfAborted();
     if (await vfs.isFileSuppressed?.(path)) return false;
-    const existing = await readExisting(vfs, path, 512 * 1024);
+    const existing = refresh?.existing ?? await readExisting(vfs, path, 512 * 1024);
     const headers = existing?.split(/\r?\n\r?\n/, 1)[0];
-    if (headers && (headers.split(/\r?\n/).includes(REDDIT_FORMAT) || hasArchivedDiscussion(existing) ||
+    if (!refresh && headers && (headers.split(/\r?\n/).includes(REDDIT_FORMAT) || hasArchivedDiscussion(existing) ||
         !headers.includes('Message-ID: <' + post.id + '@reddit.com>'))) return false;
     const page = await fetchPage(client, post.url + '?sort=top');
     if (isRedditGate(page.text)) throw failure('REDDIT_POST_BLOCKED');
@@ -93,8 +93,25 @@ async function savePost(post, client, vfs, signal) {
     const subject = /^Subject: (.*)$/mi.exec(headers ?? '')?.[1] || content.title;
     const date = /^Date: (.*)$/mi.exec(headers ?? '')?.[1];
     signal?.throwIfAborted();
-    const written = await writeArchive(vfs, path, archiveEmail({...post, site: 'reddit.com'}, {...content, title: subject}, 'r/' + post.community, 'Reddit', date, [REDDIT_FORMAT]));
+    const email = archiveEmail({...post, site: 'reddit.com'}, {...content, title: subject}, 'r/' + post.community, 'Reddit', date, [REDDIT_FORMAT]);
+    const written = refresh ? await vfs.publishMailRefresh(path, refresh.operationId, email) === 'published' : await writeArchive(vfs, path, email);
     return written && (content.hasDiscussion ? 'with-discussion' : 'without-discussion');
+}
+
+async function fetchRefresh(queue, client, {vfs, signal}) {
+    const existing = await readExisting(vfs, queue.path, 512 * 1024);
+    if (existing === undefined) throw failure('REDDIT_REFRESH_ARCHIVE_UNAVAILABLE');
+    const [headers, body] = existing.split(/\r?\n\r?\n/, 2);
+    const post = redditPost(body?.split(/\r?\n/, 1)[0] ?? '');
+    if (!post || queue.path !== DIRECTORY + '/' + post.id + '.email' ||
+        !headers.split(/\r?\n/).includes('Message-ID: <' + post.id + '@reddit.com>')) throw failure('REDDIT_REFRESH_ID_MISMATCH');
+    return savePost(post, client, vfs, signal, {...queue, existing});
+}
+
+async function refreshPosts(args, client, context) {
+    const {vfs} = context;
+    const queue = vfs.publishMailRefresh ? await vfs.pendingMailRefresh?.(DIRECTORY, args.limit) ?? [] : [];
+    return {queue, ...await saveBatch(queue, entry => fetchRefresh(entry, client, context), context.signal)};
 }
 
 function hasArchivedDiscussion(mail) {
@@ -113,36 +130,60 @@ export async function collectReddit(args, context, client = sharpSearchClient(co
     let stage = 'connect';
     try {
         await client.connect();
+        stage = 'refresh';
+        const refresh = await refreshPosts(args, client, context);
+        report(context, stage, refresh.failed ? 'failure' : 'success', started,
+            {requested: refresh.queue.length, written: refresh.written, ...(refresh.failed ? {code: errorCode(refresh.failed.reason, signal)} : {})});
         stage = 'discover';
-        const {posts, failedSource} = await discover(args, client);
+        const {posts, failedSource} = await discoverAfterRefresh(args, client, refresh.queue);
         if (!posts.length && failedSource) throw failedSource;
         report(context, stage, 'success', started, {posts: posts.length});
         stage = 'archive';
         if (!await readExisting(vfs, DIRECTORY + '/.mail-source.json', 8192)) await writeArchive(vfs, DIRECTORY + '/.mail-source.json', SOURCE);
-        const {written, withDiscussion} = await savePosts(posts, client, vfs, signal);
+        const saved = await saveBatch(posts, post => savePost(post, client, vfs, signal), signal);
+        if (saved.failed) throw saved.failed.reason;
         if (failedSource) throw failedSource;
-        const coverage = {written, skipped: posts.length - written, withDiscussion, withoutDiscussion: written - withDiscussion};
-        report(context, stage, 'success', started, coverage);
-        return {...coverage, collection: {version: 1, complete: true, processed: posts.length, batchCount: written}};
+        if (refresh.failed) {stage = 'refresh'; throw refresh.failed.reason;}
+        return reportCoverage(context, started, saved, refresh, posts.length);
     } catch (error) {
-        const code = /^(REDDIT|ARCHIVE)_[A-Z0-9_]+$/.test(error?.code) ? error.code
-            : signal?.aborted ? 'REDDIT_COLLECTION_CANCELLED' : 'REDDIT_COLLECTION_FAILED';
+        const code = errorCode(error, signal);
         report(context, stage, 'failure', started, {code});
         throw failure(code);
     }
 }
 
-async function savePosts(posts, client, vfs, signal) {
+async function discoverAfterRefresh(args, client, queue) {
+    const limit = args.limit - queue.length;
+    if (!limit) return {posts: []};
+    const result = await discover({...args, limit}, client);
+    const requested = new Set(queue.map(entry => entry.path));
+    return {...result, posts: result.posts.filter(post => !requested.has(DIRECTORY + '/' + post.id + '.email'))};
+}
+
+function reportCoverage(context, started, saved, refresh, discovered) {
+    const written = saved.written + refresh.written, withDiscussion = saved.withDiscussion + refresh.withDiscussion;
+    const processed = discovered + refresh.queue.length;
+    const coverage = {written, skipped: processed - written, withDiscussion, withoutDiscussion: written - withDiscussion};
+    report(context, 'archive', 'success', started, coverage);
+    return {...coverage, collection: {version: 1, complete: true, processed, batchCount: written}};
+}
+
+function errorCode(error, signal) {
+    if (/^(REDDIT|ARCHIVE)_[A-Z0-9_]+$/.test(error?.code)) return error.code;
+    if (['ECONFLICT', 'EACCES', 'ENOENT', 'EIO', 'ENOSPC', 'EROFS'].includes(error?.code)) return 'REDDIT_REFRESH_' + error.code;
+    return signal?.aborted ? 'REDDIT_COLLECTION_CANCELLED' : 'REDDIT_COLLECTION_FAILED';
+}
+
+async function saveBatch(posts, save, signal) {
     let written = 0, withDiscussion = 0;
     let failed;
     for (let index = 0; index < posts.length; index += 4) {
         signal?.throwIfAborted();
-        const results = await Promise.allSettled(posts.slice(index, index + 4).map(post => savePost(post, client, vfs, signal)));
+        const results = await Promise.allSettled(posts.slice(index, index + 4).map(save));
         const saved = results.flatMap(result => result.status === 'fulfilled' && result.value ? [result.value] : []);
         written += saved.length;
         withDiscussion += saved.filter(result => result === 'with-discussion').length;
         failed ??= results.find(result => result.status === 'rejected');
     }
-    if (failed) throw failed.reason;
-    return {written, withDiscussion};
+    return {written, withDiscussion, failed};
 }

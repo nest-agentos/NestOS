@@ -3,7 +3,7 @@ import {workspaceRoot} from '@nestos/app-contracts';
 import type {FileSystemsPort} from '@nestos/app-contracts/services';
 import {matchesStamp, safeCode} from '@nestos/mail';
 import {FSError, pathUtils, type IFileSystem} from '@nestos/vfs-core';
-import {MailState, type MailDeletion} from './state';
+import {MailState, type MailDeletion, type MailRefresh} from './state';
 
 const log = createModuleLogger('mail-lifecycle');
 const sourceFile = '.mail-archive-id';
@@ -31,6 +31,8 @@ export class MailLifecycle {
     constructor(private readonly files: IFileSystem, private readonly state: MailState) {}
 
     hidden(paths: string[]) {return this.state.hidden(paths);}
+    refreshPending(paths: string[]) {return this.state.refreshes(paths);}
+    pendingRefresh(directory: string, limit: number) {return this.state.pendingRefresh(directory, limit);}
     readOperation(operationId: string) {return this.state.get(operationId);}
     observe(listener: () => void) {
         this.listeners.add(listener);
@@ -50,6 +52,53 @@ export class MailLifecycle {
             await this.state.archived(suppressionKey(source ?? (await this.sourceId(path, true))!, path));
             return 'published';
         });
+    }
+
+    async requestRefresh(input: Pick<MailRefresh, 'path' | 'version' | 'operationId'>, inspect: () => Promise<void>): Promise<void> {
+        const {path, version, operationId} = input;
+        assertMailPath(path);
+        if (!identity.test(operationId)) throw new FSError('EINVAL', 'Invalid mail refresh operation');
+        return this.serial(path, () => this.report('refresh.enqueue', operationId, async () => {
+            const receipt = await this.state.refreshReceipt(operationId);
+            if (receipt) {
+                if (receipt.path !== path || receipt.version !== version) throw new FSError('ECONFLICT', 'Mail refresh operation changed');
+                return;
+            }
+            await inspect();
+            await this.checkRevision(path, version);
+            const source = (await this.sourceId(path, true))!;
+            if (await this.state.blocks(suppressionKey(source, path))) throw new FSError('ENOENT', 'Mail archive is unavailable');
+            await this.state.enqueueRefresh({...input, source});
+        }));
+    }
+
+    async publishRefresh(path: string, operationId: string, content: string, write: () => Promise<void>): Promise<'published' | 'obsolete'> {
+        assertMailPath(path);
+        return this.serial(path, () => this.report('refresh.publish', operationId, async () => {
+            if (new TextEncoder().encode(content).byteLength > 512 * 1024) throw new FSError('EINVAL', 'Mail refresh content exceeds archive limit');
+            const row = (await this.state.refreshes([path])).get(path);
+            if (!row || row.operationId !== operationId) return 'obsolete';
+            const source = await this.sourceId(path, false);
+            if (source !== row.source || await this.state.blocks(suppressionKey(row.source, path))) return 'obsolete';
+            const node = await this.files.driver.getNode(path);
+            if (!node || node.type !== 'file') throw new FSError('ENOENT', 'Archived mail is unavailable');
+            if (matchesStamp(node, row.version)) {
+                await this.state.saveRefresh(row, hash(content));
+                await write();
+            } else {
+                await this.verifyRefreshWrite(row);
+            }
+            await this.state.saveRefresh(row);
+            return 'published';
+        }));
+    }
+
+    private async verifyRefreshWrite(row: MailRefresh): Promise<void> {
+        if (row.attemptedDigest) {
+            const content = await this.files.driver.readContent(row.path, {encoding: 'utf-8', length: 512 * 1024 + 1});
+            if (hash(content) === row.attemptedDigest) return;
+        }
+        throw new FSError('ECONFLICT', 'Archived mail changed while refresh was pending');
     }
 
     async remove(input: DeletionInput, authorize: () => Promise<void>): Promise<void> {
@@ -120,10 +169,14 @@ export class MailLifecycle {
 
     private async prepareAdmission(input: DeletionInput): Promise<MailDeletion> {
         const {path, revision} = input;
-        const node = await this.files.driver.getNode(path);
-        if (!node || node.type !== 'file' || !matchesStamp(node, revision)) throw new FSError('ECONFLICT', 'Mail changed; preview again');
+        await this.checkRevision(path, revision);
         const source = (await this.sourceId(path, true))!;
         return {...input, suppression: suppressionKey(source, path)};
+    }
+
+    private async checkRevision(path: string, revision: string): Promise<void> {
+        const node = await this.files.driver.getNode(path);
+        if (!node || node.type !== 'file' || !matchesStamp(node, revision)) throw new FSError('ECONFLICT', 'Mail changed; preview again');
     }
 
     private async admit(input: DeletionInput, authorize: () => Promise<void>): Promise<MailDeletion> {

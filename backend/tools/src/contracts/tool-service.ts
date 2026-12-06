@@ -79,6 +79,8 @@ export interface ToolVFSContext {
     isFileSuppressed?(path: string): Promise<boolean>;
     /** Rechecks collection admission as part of publishing a text file. */
     publishFile?(path: string, content: string): Promise<'published' | 'suppressed'>;
+    pendingMailRefresh?(directory: string, limit: number): Promise<Array<{path: string; operationId: string}>>;
+    publishMailRefresh?(path: string, operationId: string, content: string): Promise<'published' | 'obsolete'>;
     /** 写入 VFS 文件（upsert 语义）。 */
     writeFile(path: string, content: string): Promise<void>;
     /**
