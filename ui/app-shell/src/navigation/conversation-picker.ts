@@ -2,13 +2,12 @@ import {t} from '@nestos/common';
 import type {ProjectFolder} from '@nestos/app-contracts/services';
 import './conversation-picker.css';
 
-export interface ConversationChoice {resource: string; title: string}
+export interface ConversationChoice {resource: string; title: string; project?: string}
 interface Options {
     signal: AbortSignal;
     projects: ProjectFolder[];
-    projectId?: string;
     query: string;
-    read(project: ProjectFolder, query: string): Promise<{choices: ConversationChoice[]; warning?: string}>;
+    read(projects: ProjectFolder[], query: string): Promise<{choices: ConversationChoice[]; warning?: string}>;
     open(resource: string): Promise<void>;
 }
 
@@ -47,8 +46,8 @@ class ConversationPicker {
     private form(): HTMLFormElement {
         const form = document.createElement('form');
         this.project.setAttribute('aria-label', t('conversationNavigation.project'));
+        this.project.add(new Option(t('conversationNavigation.allProjects'), ''));
         for (const project of this.options.projects) this.project.add(new Option(project.displayName ?? project.name, project.project.id));
-        if (this.options.projects.some(project => project.project.id === this.options.projectId)) this.project.value = this.options.projectId!;
         this.project.onchange = () => {void this.load();};
         this.query.type = 'search';
         this.query.maxLength = 160;
@@ -66,11 +65,11 @@ class ConversationPicker {
         if (this.opening) return;
         const revision = ++this.revision;
         this.results.replaceChildren();
-        const project = this.options.projects.find(row => row.project.id === this.project.value);
-        this.status.textContent = t(project ? 'status.loading' : 'conversationNavigation.noProject');
-        if (!project) return;
+        const projects = this.project.value ? this.options.projects.filter(row => row.project.id === this.project.value) : this.options.projects;
+        this.status.textContent = t(projects.length ? 'status.loading' : 'conversationNavigation.noProject');
+        if (!projects.length) return;
         try {
-            const {choices, warning} = await this.options.read(project, this.query.value.trim());
+            const {choices, warning} = await this.options.read(projects, this.query.value.trim());
             if (revision !== this.revision) return;
             this.status.textContent = warning ?? (choices.length ? '' : t('conversationNavigation.empty'));
             this.results.replaceChildren(...choices.map(choice => this.row(choice)));
@@ -81,7 +80,13 @@ class ConversationPicker {
 
     private row(choice: ConversationChoice): HTMLLIElement {
         const item = document.createElement('li');
-        item.append(this.button(choice.title, () => {void this.open(choice.resource);}));
+        const button = this.button(choice.title, () => {void this.open(choice.resource);});
+        if (choice.project) {
+            const project = document.createElement('small');
+            project.textContent = choice.project;
+            button.append(project);
+        }
+        item.append(button);
         return item;
     }
 

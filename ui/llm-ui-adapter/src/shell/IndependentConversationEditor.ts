@@ -55,13 +55,14 @@ export class IndependentConversationEditor extends BaseSettingsEditor<Conversati
         const sessionId = this.store.identity(this.handoff?.conversationId ?? this.service.snapshot?.()?.sessionId ?? '');
         if (!sessionId) throw new Error('Native ChatView requires a formal conversation identity');
         this.options.signal?.throwIfAborted();
-        const owner = this, navigation = navigationCommandEntries(this.options.composerNavigation);
-        const hostCommands: NativeCommandProvider = {source: {id: 'nestos-navigation', label: 'NestOS'}, commands: () => navigation,
+        const owner = this, navigation = this.options.composerNavigation;
+        const hostCommands: NativeCommandProvider = {source: {id: 'nestos-navigation', label: 'NestOS'},
+            commands: () => navigationCommandEntries(navigation), subscribe: navigation?.subscribe,
             execute: async (_input, context) => ({status: 'rejected', operationId: context.operationId,
                 code: 'INVALID_NAVIGATION_COMMAND', message: t('harness.commandUnavailable')})};
         this.historyBranches = new RemoteHistoryBranches(this.container, this.service, this.options, action => this.runBranch(action), error => this.fail(error));
         this.binding = await createNativeChatBinding({conversationId: sessionId, controls: this.service, initial: this.prepared,
-            get readOnly() {return !!owner.options.readOnly;}, reservedNativeCommands: ['branch', 'branches', ...navigation.map(command => command.name)],
+            get readOnly() {return !!owner.options.readOnly;}, reservedNativeCommands: ['branch', 'branches', ...(navigation ? ['session', 'admin'] : [])],
             commandProviders: [{source: {id: 'nestos-branches', label: t('harness.branches')},
                 commands: state => [{id: 'branch', name: 'branch', description: t('branch.create'), revision: 0, kind: 'action', disabled: !state.canFork},
                     {id: 'branches', name: 'branches', description: t('harness.branches'), revision: 0, kind: 'action'}],
@@ -71,7 +72,7 @@ export class IndependentConversationEditor extends BaseSettingsEditor<Conversati
                     else if (input.target.id === 'branches' && !input.arguments.trim()) await this.branches.open();
                     else return {status: 'rejected', operationId: context.operationId, code: 'INVALID_BRANCH_COMMAND', message: t('harness.commandUnavailable')};
                     return {status: 'accepted', operationId: context.operationId};
-                }}, ...(navigation.length ? [hostCommands] : [])], operations: this.operations,
+                }}, ...(navigation ? [hostCommands] : [])], operations: this.operations,
             readAttachment: this.store.read.bind(this.store), reconcile: id => this.receipt(id), onError: error => this.fail(error)});
         const initial = this.service.snapshot?.(); if (initial) this.historyBranches.update(initial, false);
         const options = this.viewOptions(sessionId);

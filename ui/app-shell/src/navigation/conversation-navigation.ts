@@ -15,7 +15,6 @@ interface Options {
     backend: WorkspacePort;
     projects(): Promise<ProjectFolder[]>;
     commands: ICommandBus;
-    projectId(): string | undefined;
     navigate(request: NavigationRequest): Promise<void>;
     onAdminVisibility?(visible: boolean): void;
 }
@@ -29,34 +28,57 @@ export function conversationNavigationCommand(text: string): {action: 'admin' | 
 
 export class ConversationNavigation {
     private lastAdminSession?: string;
+    private readonly listeners = new Set<() => void>();
     constructor(private readonly options: Options) {}
 
     rememberAdminSession(resource: string | null): void {
         if (resource && !['resources', 'schedules', 'sessions'].includes(resource) && isLocalConversation(resource)) {
-            this.lastAdminSession = resource;
+            this.setAdminSession(resource);
         }
     }
 
-    get composer(): NonNullable<EditorOptions['composerNavigation']> {
+    private setAdminSession(resource?: string): void {
+        if (this.lastAdminSession === resource) return;
+        this.lastAdminSession = resource;
+        for (const listener of this.listeners) listener();
+    }
+
+    composer(inManagement: boolean): NonNullable<EditorOptions['composerNavigation']> {
+        const navigation = this;
         return {
-            commands: [{name: 'session', description: t('conversationNavigation.choose')}, {name: 'admin', description: t('conversationNavigation.return')}],
+            get commands() {
+                if (inManagement) return [{name: 'session', description: t('conversationNavigation.choose')}];
+                return navigation.lastAdminSession ? [{name: 'admin', description: t('conversationNavigation.return')}] : [];
+            },
+            subscribe: listener => this.subscribe(listener),
             resolve: text => {
                 const command = conversationNavigationCommand(text);
                 if (!command) return;
-                return (signal, consume) => command.action === 'admin' ? this.admin(signal, consume) : this.pick(signal, command.query, consume);
+                return (signal, consume) => this.runCommand(command, inManagement, signal, consume);
             },
         };
     }
 
-    mountPicker(container: HTMLElement): () => void {
+    private runCommand(command: NonNullable<ReturnType<typeof conversationNavigationCommand>>, inManagement: boolean,
+        signal: AbortSignal, consume: () => void): Promise<void> {
+        if (command.action === 'session' && inManagement) return this.pick(signal, command.query, consume);
+        if (command.action === 'admin' && !inManagement && this.lastAdminSession) return this.admin(signal, consume);
+        return Promise.reject(new NavigationError('CONVERSATION_COMMAND_UNAVAILABLE', t('conversationNavigation.commandUnavailable')));
+    }
+
+    private subscribe(listener: () => void): () => void {
+        this.listeners.add(listener);
+        return () => {this.listeners.delete(listener);};
+    }
+
+    mountMenu(container: HTMLElement, inManagement: boolean): () => void {
         const lifetime = new AbortController();
-        const button = this.button(t('conversationNavigation.choose'), () => this.pick(lifetime.signal, ''));
-        const back = this.button(t('conversationNavigation.return'), () => this.admin(lifetime.signal));
-        const update = () => {back.hidden = !this.lastAdminSession || this.options.projectId() === SUPERADMIN_PROJECT_ID;};
-        container.closest('details')?.addEventListener('toggle', update, {signal: lifetime.signal});
-        update();
-        container.append(button, back);
-        return () => {lifetime.abort(); button.remove(); back.remove();};
+        const button = inManagement ? this.button(t('conversationNavigation.choose'), () => this.pick(lifetime.signal, ''))
+            : this.button(t('conversationNavigation.return'), () => this.admin(lifetime.signal));
+        const update = () => {button.hidden = !inManagement && !this.lastAdminSession;};
+        const release = this.subscribe(update);
+        update(); container.append(button);
+        return () => {lifetime.abort(); release(); button.remove();};
     }
 
     async handoff(resource: string, signal: AbortSignal): Promise<void> {
@@ -76,11 +98,15 @@ export class ConversationNavigation {
             const allowed = (await port?.capabilities())?.canView ?? false;
             signal.throwIfAborted();
             this.options.onAdminVisibility?.(allowed);
-            if (!allowed) throw new NavigationError('ADMIN_ACCESS_DENIED', t('conversationNavigation.adminDenied'));
+            if (!allowed) {
+                this.setAdminSession();
+                throw new NavigationError('ADMIN_ACCESS_DENIED', t('conversationNavigation.adminDenied'));
+            }
             stage('resolve');
             const resourceId = this.lastAdminSession;
             const target = resourceId && await this.verifyAdminSession(resourceId);
             signal.throwIfAborted();
+            if (!target && resourceId === this.lastAdminSession) this.setAdminSession();
             consume?.();
             stage('open');
             await this.options.navigate({target: 'chat', resourceId: target || folderBrowserPath(SUPERADMIN_PROJECT_PATH)});
@@ -105,27 +131,30 @@ export class ConversationNavigation {
     private async pick(signal: AbortSignal, query: string, consume?: () => void): Promise<void> {
         await this.observe('session-picker', async stage => {
             stage('projects');
-            const projectId = this.options.projectId();
             const [projects, {showConversationPicker}] = await Promise.all([this.options.projects(), import('./conversation-picker')]);
             signal.throwIfAborted();
             stage('show');
-            showConversationPicker({signal, projects, projectId, query, read: (project, value) => this.read(project, value),
+            showConversationPicker({signal, projects, query, read: (scope, value) => this.read(scope, value),
                 open: resource => this.observe('session', async setStage => {setStage('open'); signal.throwIfAborted(); await this.open(resource);})});
             consume?.();
         });
     }
 
-    private async read(project: ProjectFolder, query: string): Promise<{choices: ConversationChoice[]; warning?: string}> {
+    private async read(projects: ProjectFolder[], query: string): Promise<{choices: ConversationChoice[]; warning?: string}> {
         return this.observe('session-list', async stage => {
-            if (query) {
+            if (query && projects.length === 1) {
                 stage('search');
+                const [project] = projects;
                 const matches = await this.options.commands.execute<ChatMention[]>(ResourceCommand.SessionSearch,
                     {scope: {navigation: 'projects', projectId: project.project.id}, query});
                 return {choices: matches.filter(item => !item.brief).flatMap(item => searchChoice(item, project))};
             }
             stage('recent');
-            const result = await this.options.backend.readRecentProjectSessions?.([project.project.id]);
-            const choices = result?.sessions.map(row => ({resource: row.path, title: row.title})) ?? [];
+            const labels = new Map(projects.map(project => [project.project.id, project.displayName ?? project.name]));
+            const result = await this.options.backend.readRecentProjectSessions?.([...labels.keys()]);
+            const needle = query.toLocaleLowerCase();
+            const choices = result?.sessions.filter(row => row.title.toLocaleLowerCase().includes(needle))
+                .map(row => ({resource: row.path, title: row.title, project: labels.size > 1 ? labels.get(row.projectId) : undefined})) ?? [];
             const failure = result?.failures[0];
             return {choices, ...(failure && {warning: t('conversationNavigation.readPartial', {code: failure.code})})};
         });

@@ -22,3 +22,5 @@
 .conversation-picker ul { list-style: none; padding: 0; max-height: 43dvh; overflow-y: auto; }
 .conversation-picker li + li { margin-top: .35rem; }
 .conversation-picker li button { text-align: start; width: 100%; overflow-wrap: anywhere; }
+
+.conversation-picker li button small {display: block; opacity: .75;}

@@ -169,7 +169,11 @@ export class SharedChatCommands {
         await this.options.config.commandBus!.execute(SessionCommand.Send, {text: text.trim(), files: [], agentId, origin: 'user', historyPolicy: 'exclude', overrides: {historyLength: 0},
             sendIntent: {...createAgentSendIntent(agentId), submission: {id: context.operationId, source: {kind: 'conversation', ownerId: this.options.config.sessionId, id: context.operationId}}}});
     }
-    subscribe(listener: () => void): () => void {this.listeners.add(listener); return () => {this.listeners.delete(listener);};}
+    subscribe(listener: () => void): () => void {
+        this.listeners.add(listener);
+        const release = this.options.config.composerNavigation?.subscribe?.(listener);
+        return () => {this.listeners.delete(listener); release?.();};
+    }
     mountSkills(container: HTMLElement): void {
         const controls = this.options.config.sessionSkills; if (!controls) return;
         const details = this.skillRoot = document.createElement('details'), summary = document.createElement('summary');

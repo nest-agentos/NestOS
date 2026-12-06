@@ -3348,6 +3348,8 @@ export const en: LocaleStrings = {
     "userModules.superadmin.view": "Access superadmin and resource catalog",
     "userModules.superadmin.operate": "Propose, confirm, and schedule superadmin actions",
     "conversationNavigation.choose": "Switch conversation",
+    "conversationNavigation.allProjects": "All projects",
+    "conversationNavigation.commandUnavailable": "This navigation command is unavailable in the current conversation.",
     "conversationNavigation.project": "Project",
     "conversationNavigation.search": "Search",
     "conversationNavigation.return": "Back to Superadmin",

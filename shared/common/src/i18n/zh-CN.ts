@@ -3349,6 +3349,8 @@ export const zhCN = {
     "userModules.superadmin.view": "访问总管与资源目录",
     "userModules.superadmin.operate": "总管提案确认与定时调度",
     "conversationNavigation.choose": "切换会话",
+    "conversationNavigation.allProjects": "所有项目",
+    "conversationNavigation.commandUnavailable": "此会话中无法使用该切换命令。",
     "conversationNavigation.project": "项目",
     "conversationNavigation.search": "搜索",
     "conversationNavigation.return": "返回总管",

@@ -1,4 +1,4 @@
-import {SUPERADMIN_PROJECT_ID} from '@nestos/app-contracts/superadmin';
+import {SUPERADMIN_PROJECT_ID, SUPERADMIN_PROJECT_PATH} from '@nestos/app-contracts/superadmin';
 import {remoteSessionPath, workbenchHash, workbenchHarnessTarget, workbenchSessionProject} from '@nestos/app-contracts/routing';
 import {ClientWorkbenchState} from './persistence/client-workbench-state';
 import {LOOP_BOARD_PATH} from '@nestos/kanban-ui';
@@ -172,11 +172,6 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
     }
     const conversationNavigation = new ConversationNavigation({
         backend, projects: () => services.projects.list(), commands: services.commandBus,
-        projectId: () => {
-            const manager = workbench && managerCache.get(workbench.elementId);
-            const resource = manager?.getActiveResourceId();
-            return resource ? manager?.projectIdForResource?.(resource) : undefined;
-        },
         navigate: request => handleNavigationRequest(request, true),
     });
     cleanupFns.push(installMobileViewport());
@@ -255,10 +250,12 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
             if (!('conversation' in config) || !config.conversation) {
                 await Promise.all([options.prepareCatalogs?.(), executorUsage.load()]);
             }
-            return withMarkdown(container, {...config, executorUsage, composerNavigation: conversationNavigation.composer,
+            const initial = config.initialData as import('@nestos/app-contracts/services').SessionEditorInitialData | undefined;
+            const inManagement = initial?.manifest?.folder?.endsWith(SUPERADMIN_PROJECT_PATH + '/@sessions') ?? false;
+            return withMarkdown(container, {...config, executorUsage, composerNavigation: conversationNavigation.composer(inManagement),
                 mountMoreMenu: root => {
                     const release = config.mountMoreMenu?.(root);
-                    const remove = conversationNavigation.mountPicker(root);
+                    const remove = conversationNavigation.mountMenu(root, inManagement);
                     return () => {release?.(); remove();};
                 },
             });

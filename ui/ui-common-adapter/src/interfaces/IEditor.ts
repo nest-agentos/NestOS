@@ -133,6 +133,7 @@ export interface EditorOptions<TSubmission = unknown, TInitial = unknown> {
     /** Consume a host navigation command before a conversation submission. */
     composerNavigation?: {
         commands: readonly {name: string; description: string}[];
+        subscribe?(listener: () => void): () => void;
         resolve(text: string): ((signal: AbortSignal, consume: () => void) => Promise<void>) | undefined;
     };
     /** Mount host-owned resource actions in the editor's More menu; return its cleanup. */
