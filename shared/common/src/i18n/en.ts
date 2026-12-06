@@ -3582,6 +3582,7 @@ export const en: LocaleStrings = {
     "fileRecovery.discard": "Discard recovery copy",
     "fileRecovery.unavailable": "Local recovery storage failed. Keep this page open and copy unsaved edits.",
     "httpApp.updated": "A module needed by this page failed to load. Save open edits before reloading.",
+    "httpApp.releaseChanged": "The service has been updated. Save your edits, then reload this page.",
     "httpApp.disconnected": "The page lost its connection to the HTTP service and is waiting for recovery. Chat persistence, session leases and digital twin updates may be unavailable.",
     "httpApp.viewError": "Page data could not be updated. Reload the page. Unsent input remains on this page.",
     "httpApp.reconnecting": "Connection interrupted. Reconnecting while keeping this page and your input in place.",

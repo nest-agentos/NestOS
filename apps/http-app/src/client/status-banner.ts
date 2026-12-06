@@ -1,11 +1,14 @@
-import { t } from '@nestos/common';
+import {createModuleLogger, randomUUID, t} from '@nestos/common';
 import { ConnectionRecovery } from './connection-recovery';
 import type {ApplicationConnection, ConnectionState} from './application-connection';
 
-type Status = 'disconnected' | 'reconnecting' | 'expired' | 'update' | 'view-error';
+type Status = 'disconnected' | 'reconnecting' | 'expired' | 'update' | 'release-update' | 'view-error';
+const log = createModuleLogger('http-client');
+const releaseVersion = /^\d{8}T\d{6}-[a-f0-9]{8}(?:-dirty)?$/;
 interface StatusOptions {
     fetcher?: typeof fetch; reload?: () => void; recover?: () => Promise<void>; connection?: Pick<ApplicationConnection, 'subscribeStatus'>;
     deferExpired?: () => boolean; canRecoverUpdate?: () => boolean;
+    release?: {changed: boolean};
 }
 
 /** Present transport recovery without discarding potentially unsaved input. */
@@ -20,6 +23,8 @@ class HttpStatusBanner {
     private readonly text = document.createElement('span');
     private readonly action = document.createElement('button');
     private readonly recovery: ConnectionRecovery;
+    private readonly uiVersion = document.querySelector<HTMLMetaElement>('meta[name="nestos-http-release"]')?.content;
+    private readonly release: {changed: boolean};
     private readonly reload: () => void;
     private state?: Status;
     private recovering?: Promise<void>;
@@ -32,8 +37,10 @@ class HttpStatusBanner {
         this.recover = options.recover;
         this.deferExpired = options.deferExpired;
         this.canRecoverUpdate = options.canRecoverUpdate;
+        this.release = options.release ?? {changed: false};
         this.reload = options.reload ?? (() => location.reload());
-        this.recovery = new ConnectionRecovery(signal => checkReadiness(options.fetcher ?? globalThis.fetch, signal), () => this.ready(), () => !document.hidden);
+        this.recovery = new ConnectionRecovery(signal => this.checkReadiness(options.fetcher ?? globalThis.fetch, signal),
+            () => this.ready(), () => !document.hidden);
         this.banner.className = 'http-status'; this.banner.setAttribute('role', 'alert'); this.banner.hidden = true;
         this.action.type = 'button'; this.action.textContent = t('httpApp.reload');
         this.action.onclick = () => {
@@ -47,6 +54,7 @@ class HttpStatusBanner {
         const signal = this.abort.signal;
         if (options.connection) signal.addEventListener('abort', options.connection.subscribeStatus(state => this.connectionChanged(state)), {once: true});
         else this.listenConnection(signal);
+        if (!this.state && this.release.changed) this.showReleaseUpdate();
         window.addEventListener('vite:preloadError', () => {
             // Let the dynamic import reject with the original resource error.
             this.recovery.stop();
@@ -63,9 +71,13 @@ class HttpStatusBanner {
     private connectionChanged(state: ConnectionState): void {
         if (state === 'view-error') this.viewUpdateFailed();
         else if (state !== 'connected') this.disconnected(new CustomEvent('nestos:http-disconnected', {detail: {state}}));
-        else if (this.state === 'reconnecting') {this.banner.hidden = true; this.state = undefined;}
+        else if (this.state === 'reconnecting') {
+            this.banner.hidden = true; this.state = undefined;
+            if (this.release.changed) this.showReleaseUpdate();
+        }
     }
     private viewUpdateFailed(): void {
+        if (this.state === 'update') return;
         const deferred = !!this.recover && this.deferExpired?.() === true;
         const automatic = !!this.recover && !deferred && this.canRecoverUpdate?.() !== false;
         this.show('view-error', t(this.recover ? 'httpApp.viewContentError' : 'httpApp.viewError'), automatic);
@@ -81,8 +93,28 @@ class HttpStatusBanner {
     private ready(): void {
         if (this.state !== 'expired' && this.state !== 'disconnected' && (this.state !== 'view-error' || !this.recover)) return;
         if (this.recover) {this.restore(); return;}
+        if (this.release.changed) {this.showReleaseUpdate(); return;}
         this.text.textContent = t('httpApp.viewExpiredReady');
         this.banner.hidden = false;
+    }
+    private showReleaseUpdate(): void {
+        this.show('release-update', t('httpApp.releaseChanged'), false);
+    }
+    private async checkReadiness(fetcher: typeof fetch, signal: AbortSignal): Promise<boolean> {
+        const started = performance.now();
+        const response = await fetcher('/api/health', {cache: 'no-store', redirect: 'error',
+            signal: AbortSignal.any([signal, AbortSignal.timeout(5000)])});
+        if (!response.ok) {await response.body?.cancel(); return false;}
+        const {ready, version} = await response.json() as {ready?: boolean; version?: string};
+        if (!ready || signal.aborted) return false;
+        if (!this.release.changed && this.uiVersion && releaseVersion.test(this.uiVersion) && typeof version === 'string'
+            && releaseVersion.test(version) && version !== this.uiVersion) {
+            this.release.changed = true;
+            log.info('HTTP release changed', {operation: 'http.view.recovery', operationId: randomUUID(),
+                stage: 'release.check', result: 'reload-required', code: 'HTTP_UI_RELEASE_CHANGED',
+                durationMs: Math.round(performance.now() - started), uiVersion: this.uiVersion, serverVersion: version});
+        }
+        return ready === true;
     }
     private restore(): void {
         if (this.recovering || this.abort.signal.aborted) return;
@@ -125,11 +157,4 @@ class HttpStatusBanner {
         if (recover) this.recovery.start();
     }
     dispose(): void { this.abort.abort(); this.recovery.stop(); this.banner.remove(); }
-}
-
-async function checkReadiness(fetcher: typeof fetch, signal: AbortSignal): Promise<boolean> {
-    const response = await fetcher('/api/health', { cache: 'no-store', redirect: 'error',
-        signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]) });
-    if (!response.ok) { await response.body?.cancel(); return false; }
-    return (await response.json()).ready === true;
 }

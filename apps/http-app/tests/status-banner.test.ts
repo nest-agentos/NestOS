@@ -4,7 +4,38 @@ import { t } from '@nestos/common';
 import { installHttpStatus } from '../src/client/status-banner';
 
 let dispose: (() => void) | undefined;
-afterEach(() => { dispose?.(); document.body.replaceChildren(); sessionStorage.clear(); vi.restoreAllMocks(); });
+afterEach(() => {
+    dispose?.(); document.body.replaceChildren(); sessionStorage.clear(); vi.restoreAllMocks();
+    document.querySelector('meta[name="nestos-http-release"]')?.remove();
+});
+
+it.each([true, false])('recovers the view and shows a reload action only when the release changed (%s)', async changed => {
+    const meta = document.createElement('meta');
+    meta.name = 'nestos-http-release';
+    meta.content = '20261206T044931-f334daca';
+    document.head.append(meta);
+    const fetcher = vi.fn(async () => Response.json({ready: true, version: changed ? '20261206T052000-bf2a8728' : meta.content}));
+    const release = {changed: false}, reload = vi.fn();
+    const draft = document.createElement('textarea');
+    draft.value = 'Unsent draft';
+    document.body.append(draft);
+    const recover = vi.fn(async () => {
+        dispose?.();
+        dispose = installHttpStatus({fetcher, reload, release});
+    });
+    dispose = installHttpStatus({fetcher, reload, release, recover});
+    window.dispatchEvent(new CustomEvent('nestos:http-disconnected', {detail: {state: 'expired'}}));
+    await vi.waitFor(() => expect(recover).toHaveBeenCalledOnce());
+    expect(fetcher).toHaveBeenCalledOnce();
+    expect(reload).not.toHaveBeenCalled();
+    expect(draft.value).toBe('Unsent draft');
+    const notice = document.querySelector<HTMLElement>('.http-status')!;
+    expect(notice.hidden).toBe(!changed);
+    if (!changed) return;
+    expect(notice.textContent).toContain(t('httpApp.releaseChanged'));
+    notice.querySelector('button')!.click();
+    expect(reload).toHaveBeenCalledOnce();
+});
 
 it('retains programmatically inserted drafts when an expired view has no content recovery handler', async () => {
     const fetcher = vi.fn(async () => Response.json({ready: true})), reload = vi.fn();

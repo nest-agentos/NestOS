@@ -251,6 +251,7 @@ async function buildRelease(context, activate) {
         if (context.channel) stage('package-channel', () => packageChannel(captured.source, staging));
         renameSync(uiStaging, path.join(staging, 'dist'));
         renameSync(serverStaging, path.join(staging, 'server'));
+        stage('stamp-ui-release', () => stampUiRelease(staging, id));
         const retained = stage('retain-ui-assets', () => retainUiAssets(releases, staging));
         console.log(`[HTTPBuild] operationId=${operationId} stage=retain-ui-assets result=retained count=${retained.retained} generations=${retained.generations}`);
         stage('validate', () => {
@@ -271,6 +272,12 @@ async function buildRelease(context, activate) {
         rmSync(staging, {recursive: true, force: true});
         if (!cache && captured) rmSync(captured.directory, {recursive: true, force: true});
     }
+}
+function stampUiRelease(staging, id) {
+    const entry = path.join(staging, 'dist/index.html');
+    const html = readFileSync(entry, 'utf8');
+    if (!html.includes('</head>')) throw new Error('HTTPD_UI_RELEASE_STAMP_MISSING_HEAD');
+    writeFileSync(entry, html.replace('</head>', `<meta name="nestos-http-release" content="${id}">\n</head>`));
 }
 export async function buildHttpRelease(root, {cache = true, activate, releases = path.join(root, 'release/httpd')} = {}) {
     const cacheDirectory = path.join(releases, '.build-cache');

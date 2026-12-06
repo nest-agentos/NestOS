@@ -3583,6 +3583,7 @@ export const zhCN = {
     "fileRecovery.discard": "丢弃恢复副本",
     "fileRecovery.unavailable": "无法保存本地恢复副本。请保留当前页面并复制未保存的内容。",
     "httpApp.updated": "页面所需模块加载失败。请先保存已打开的编辑内容，再重新加载。",
+    "httpApp.releaseChanged": "服务已更新。请先保存当前编辑内容，再重新加载页面。",
     "httpApp.disconnected": "页面与 HTTP 服务的连接已中断，正在等待服务恢复。聊天保存、会话续租和数字分身更新可能暂不可用。",
     "httpApp.viewError": "页面数据更新失败，请重新加载页面。未发送内容仍保留在当前页面。",
     "httpApp.reconnecting": "网络连接中断，正在重连。当前页面和输入已保留。",

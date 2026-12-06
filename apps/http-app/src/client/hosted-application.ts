@@ -15,6 +15,7 @@ export async function startApplicationClient(onProgress: (message: string) => vo
     if (!performance.getEntriesByName('nestos:entry').length) performance.mark('nestos:entry');
     installMobileNavigation();
     let activeConnection = connection, deferred: ApplicationConnection | undefined;
+    const release = {changed: false};
     let status: ReturnType<typeof installHttpStatus> | undefined;
     let pendingNavigation: (() => Promise<void>) | undefined;
     let navigation = 0;
@@ -65,7 +66,7 @@ export async function startApplicationClient(onProgress: (message: string) => vo
     }
     function watch(): void {
         status?.();
-        status = installHttpStatus({connection: activeConnection, recover: recoverFromBanner,
+        status = installHttpStatus({connection: activeConnection, recover: recoverFromBanner, release,
             canRecoverUpdate: () => !owner.recovering,
             deferExpired: () => {
                 const {slug, resource} = parseWorkspaceHash(location.hash, 'start');
