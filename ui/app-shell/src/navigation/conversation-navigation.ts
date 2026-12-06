@@ -81,10 +81,12 @@ export class ConversationNavigation {
         return () => {lifetime.abort(); release(); button.remove();};
     }
 
-    async handoff(resource: string, signal: AbortSignal): Promise<void> {
+    async handoff(resource: string, signal: AbortSignal, approved = false): Promise<void> {
         await this.observe('handoff', async stage => {
-            stage('confirm');
-            if (!await confirmHandoff('conversationNavigation.handoff', 'conversationNavigation.enter')) return;
+            if (!approved) {
+                stage('confirm');
+                if (!await confirmHandoff('conversationNavigation.handoff', 'conversationNavigation.enter')) return;
+            }
             signal.throwIfAborted();
             stage('open');
             await this.open(resource);

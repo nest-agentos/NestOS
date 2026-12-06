@@ -3444,6 +3444,7 @@ export const zhCN = {
     "superadmin.confirm.startAfterApproval": "通过后运行一次",
     "superadmin.confirm.reviewOnly": "仅审核",
     "superadmin.confirm.approveAndRun": "通过并运行",
+    "superadmin.confirm.startAndEnterDecision": "启动并进入决策会话",
     "superadmin.confirm.previewDecision": "预览决策",
     "superadmin.confirm.executionProject": "执行项目",
     "superadmin.confirm.selectExecutionProject": "请为自动运行选择执行项目。",

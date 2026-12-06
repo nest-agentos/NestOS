@@ -2972,7 +2972,8 @@ export class SessionWorkbench implements WorkspaceController {
         await work;
     }
     private mountSessionConfirmations(tab: WorkbenchTab<RetainedEditor>, sessionId: string): () => void {
-        return mountManagementConfirmations(tab.panel, this.management!, sessionId, error => this.report(error)).close;
+        return mountManagementConfirmations(tab.panel, this.management!, sessionId, error => this.report(error),
+            {isActive: () => this.visible && !this.closed && this.tabs.current === tab}).close;
     }
 
     private managementSessionMenu(id: string, title: string, defaults: MenuItem<VFSNodeUI>[]): MenuItem<VFSNodeUI>[] {

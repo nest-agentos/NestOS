@@ -107,19 +107,22 @@ it('opens the bound decision Session when discussion is requested from a legacy 
     } finally {dock.close();}
 });
 
-it('shows the real decision Session after approving a handoff', async () => {
+it.each([true, false])('opens a successful handoff only when its originating session is active (%s)', async isActive => {
     const board = {kind: 'kanban-board' as const, id: 'development', scope: 'user:admin'};
     const item = {operationId: 'handoff', target: board, expectedRevisions: {}, status: 'pending' as const};
     const main = {...record('handoff'), action: 'kanban.decision.discuss' as const, sessionId: 'session', items: [item]};
-    const url = '#/workbench/x1/harness/codex/sessions/discussion', openUrl = vi.fn();
-    const confirmAction = vi.fn(async () => ({...main, status: 'succeeded', items: [{...item, status: 'succeeded', targetSessionUrl: url}]}));
+    const url = '#/workbench/x1/harness/codex/sessions/discussion', openUrl = vi.fn(), openApprovedDecision = vi.fn(async () => {});
+    const confirmAction = vi.fn(async () => ({...main, status: 'succeeded', items: [{...item, status: 'succeeded', targetSessionId: 'discussion', targetSessionUrl: url}]}));
     const port = {confirmAction, onChange: () => () => {}} as unknown as SuperadminPort;
     const host = document.body.appendChild(document.createElement('div'));
-    const dock = mountManagementConfirmations(host, {port, canOperate: true, isAdmin: true, openUrl}, 'session', vi.fn(), {initial: [main]});
+    const dock = mountManagementConfirmations(host, {port, canOperate: true, isAdmin: true, openUrl, openApprovedDecision}, 'session', vi.fn(), {initial: [main], isActive: () => isActive});
     try {
         expect(host.querySelector('[data-confirm-discuss]')).toBeNull();
         host.querySelector<HTMLButtonElement>('[data-confirm-approve="handoff"]')!.click();
         await vi.waitFor(() => expect(host.querySelector('[data-confirm-session]')?.getAttribute('href')).toBe(url));
+        if (isActive) expect(openApprovedDecision).toHaveBeenCalledExactlyOnceWith(url);
+        else expect(openApprovedDecision).not.toHaveBeenCalled();
+        expect(openUrl).not.toHaveBeenCalled();
         host.querySelector<HTMLAnchorElement>('[data-confirm-session]')!.click();
         expect(openUrl).toHaveBeenCalledExactlyOnceWith(url);
     } finally {dock.close();}

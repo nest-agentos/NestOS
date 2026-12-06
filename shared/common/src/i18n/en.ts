@@ -3443,6 +3443,7 @@ export const en: LocaleStrings = {
     "superadmin.confirm.startAfterApproval": "Run once after approval",
     "superadmin.confirm.reviewOnly": "Review only",
     "superadmin.confirm.approveAndRun": "Approve and run",
+    "superadmin.confirm.startAndEnterDecision": "Start and open decision session",
     "superadmin.confirm.previewDecision": "Preview decision",
     "superadmin.confirm.executionProject": "Execution project",
     "superadmin.confirm.selectExecutionProject": "Select a project for the automatic run.",

@@ -11,6 +11,7 @@ export interface ConfirmationCardOptions {
     getRecord: (requestId: string) => PendingConfirmationRecord | undefined;
     onChanged: (record: PendingConfirmationRecord) => void;
     onOpenSession?: (url: string) => void;
+    onOpenApprovedDecision?: (url: string) => Promise<void>;
     onDiscuss?: (record: PendingConfirmationRecord) => Promise<PendingConfirmationRecord | undefined>;
     onReviewDecision?: (record: PendingConfirmationRecord) => Promise<PendingConfirmationRecord>;
 }
@@ -96,7 +97,7 @@ function renderActions(record: PendingConfirmationRecord, status: PendingConfirm
         `<button type="button" class="superadmin__btn${primary ? ' superadmin__btn--primary' : ''}" data-confirm-${action}="${id}">${escapeHTML(t(label))}</button>`;
     const buttons = [];
     const needsPreview = record.action === 'kanban.decision.review' && record.items.some(item => !item.decisionReview);
-    const approve = record.action === 'kanban.decision.discuss' ? 'superadmin.action.kanban.decision.discuss'
+    const approve = record.action === 'kanban.decision.discuss' ? 'superadmin.confirm.startAndEnterDecision'
         : record.action === 'kanban.decision.review' ? decisionReviewLabel(record) : 'superadmin.confirm.approve';
     const legacyHandoff = discuss && record.action === 'kanban.decision.create';
     if (status === 'pending' && !legacyHandoff) buttons.push(needsPreview ? button('repreview', 'superadmin.confirm.repreview', true) : button('approve', approve, true));
@@ -146,6 +147,8 @@ export function bindConfirmationCards(container: HTMLElement, options: Confirmat
             const next = reviewId ? await options.onReviewDecision?.(record)
                 : await applyCardAction(record, Boolean(approveId), Boolean(rejectId), options.superadmin);
             if (next) options.onChanged(next);
+            const url = approveId && next && approvedDecisionUrl(next);
+            if (url) await options.onOpenApprovedDecision?.(url);
         } catch (error) {
             const currentCard = [...container.querySelectorAll<HTMLElement>('[data-request-id]')].find(row => row.dataset.requestId === requestId);
             const feedback = currentCard?.querySelector<HTMLElement>('.superadmin__confirm-feedback');
@@ -178,6 +181,13 @@ async function discussDecision(target: HTMLButtonElement, options: ConfirmationC
         log.warn('decision.discuss', {...fields(), result: 'failure',
             code: typeof code === 'string' && /^[A-Z][A-Z_0-9]{0,63}$/.test(code) ? code : 'DECISION_DISCUSSION_DRAFT_FAILED'});
     }
+}
+
+function approvedDecisionUrl(record: PendingConfirmationRecord): string | undefined {
+    const receipt = record.receipt;
+    if (record.action !== 'kanban.decision.discuss' || record.isBatch || receipt?.status !== 'succeeded' || receipt.items.length !== 1) return;
+    const [item] = receipt.items;
+    return item.status === 'succeeded' && item.targetSessionId ? item.targetSessionUrl : undefined;
 }
 
 async function applyCardAction(record: PendingConfirmationRecord, approve: boolean, reject: boolean, port: SuperadminPort) {

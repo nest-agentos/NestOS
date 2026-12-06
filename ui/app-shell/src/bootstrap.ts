@@ -520,6 +520,12 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
                     const resource = conversationHandoffResource(url);
                     if (resource) void conversationNavigation.handoff(resource, navigationSignal).catch(reportConversationNavigation);
                 },
+                openApprovedDecision: async (url: string) => {
+                    if (visibleWorkspaceId !== elementId) return;
+                    const resource = conversationHandoffResource(url);
+                    if (!resource) throw new Error(translate('kanban.errors.DECISION_SESSION_UNAVAILABLE'));
+                    await conversationNavigation.handoff(resource, navigationSignal, true);
+                },
                 startDecision: services.kanban?.startRecordConversation ? async (boardId: string) => {
                     if (!await confirmHandoff('conversationNavigation.decision', 'conversationNavigation.startDecision')) return;
                     navigationSignal.throwIfAborted();

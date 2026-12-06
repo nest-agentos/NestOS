@@ -13,6 +13,7 @@ export interface ManagementPanels {
     isAdmin: boolean;
     observe?(listener: (event: SuperadminChangeEvent) => void): () => void;
     openUrl?(url: string): void;
+    openApprovedDecision?(url: string): Promise<void>;
     startDecision?(id: string): Promise<void>;
 }
 
@@ -44,7 +45,7 @@ export async function setManagementArchive(port: SuperadminPort, sessionId: stri
 }
 
 export function mountManagementConfirmations(host: HTMLElement, options: ManagementPanels, sessionId: string | null,
-    report: (error: unknown) => void, {initial}: {initial?: PendingConfirmationRecord[]} = {}) {
+    report: (error: unknown) => void, {initial, isActive}: {initial?: PendingConfirmationRecord[]; isActive?: () => boolean} = {}) {
     const canAct = (record: PendingConfirmationRecord) => options.canOperate && (record.sessionId ?? null) === sessionId;
     const {dock, render} = confirmationDock(canAct, canAct);
     host.prepend(dock);
@@ -64,6 +65,9 @@ export function mountManagementConfirmations(host: HTMLElement, options: Managem
     }});
     const release = bindConfirmationCards(dock, {superadmin: options.port, onOpenSession: options.openUrl,
         getRecord: id => records.find(item => item.requestId === id), onChanged: upsert,
+        onOpenApprovedDecision: async url => {
+            if (!closed && dock.isConnected && (isActive?.() ?? !dock.closest('[hidden], [inert]'))) await options.openApprovedDecision?.(url);
+        },
         onDiscuss: record => discussDecision(options, record, canAct(record), () => !closed, upsert), onReviewDecision: record => requestDecisionReview(options.port, record, records, canAct(record))});
     const listen = (event: SuperadminChangeEvent) => {
         if (['confirmation', 'permissions', 'refresh'].includes(event.kind)) refresh.mark(event.kind);
