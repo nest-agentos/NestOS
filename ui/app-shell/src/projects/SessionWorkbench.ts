@@ -25,6 +25,9 @@ import {projectAssistantShortcut} from './project-assistant-shortcut';
 import {navigateWorkspaceBack} from '../navigation/page-history';
 import { SessionTaskView } from './SessionTaskView';
 import { AgentDrawer } from './agent-drawer';
+import { ResourceTagStore, resourceTagKey } from './resource-tags';
+import { openBulkResourceTagEditor, openResourceTagEditor } from './tag-editor-dialog';
+import { TagDrawer } from './TagDrawer';
 import type {ApplicationEventFact, PreparedConversation, ProjectDraftOpening, ProjectDraftPromotion} from '@nestos/app-contracts/services';
 import { AgentProjectPreferences } from './agent-project-preferences';
 import { mountAgentProjectSettings } from './agent-project-settings';
@@ -268,6 +271,8 @@ export class SessionWorkbench implements WorkspaceController {
     private readonly dialogs = new AbortController();
     private readonly tabs: WorkbenchTabs<RetainedEditor>;
     private readonly sidebarLayout: WorkbenchSidebar;
+    private readonly resourceTags: ResourceTagStore;
+    private readonly tagDrawer?: TagDrawer;
     private readonly agentDrawer?: AgentDrawer;
     private agentProjectId?: string;
     private readonly agentProjects: AgentProjectPreferences;
@@ -440,6 +445,43 @@ export class SessionWorkbench implements WorkspaceController {
         }, options.workbenchState?.load()?.tabs, options.windows);
         this.sidebarLayout = new WorkbenchSidebar(this.sidebar, this.tabs.opened, options.workbenchState, undefined,
             this.tabs.windowManagement);
+        this.resourceTags = new ResourceTagStore(this.backend);
+        if (this.projects) {
+            this.tagDrawer = new TagDrawer({
+                store: this.resourceTags,
+                projects: async () => {
+                    const cached = this.projectNavigation?.registeredProjects();
+                    return cached?.length ? cached : await this.projects!.list();
+                },
+                recentSessions: this.backend.readRecentProjectSessions
+                    ? async ids => (await this.backend.readRecentProjectSessions!(ids)).sessions : undefined,
+                listRooms: this.backend.listRooms
+                    ? id => this.backend.listRooms!(id) : undefined,
+                localStatus: path => this.tagLocalStatus(path),
+                showDream: !!this.projectDream,
+                open: path => this.openResource(path, {fromSidebar: true}),
+                canBulkMove: entries => entries.length === 1 && entries[0]!.kind === 'session' && resolveBrowserTarget(entries[0]!.path).kind === 'session' && !!this.familyActions,
+                onBulkMove: async entries => {
+                    const target = resolveBrowserTarget(entries[0]!.path);
+                    if (target.kind === 'session') await this.familyActions?.move(target.sessionId);
+                },
+                canBulkDelete: entries => entries.length > 0 && entries.every(entry => entry.kind === 'session' && resolveBrowserTarget(entry.path).kind === 'session'),
+                onBulkDelete: async entries => {
+                    const ids = entries.map(entry => {
+                        const target = resolveBrowserTarget(entry.path);
+                        return target.kind === 'session' ? target.sessionId : '';
+                    }).filter(Boolean);
+                    if (!ids.length) return;
+                    if (typeof window !== 'undefined' && typeof window.confirm === 'function'
+                        && !window.confirm(`${t('workbench.tags.bulkDelete')} (${ids.length})?`)) return;
+                    for (const id of ids) await this.removeSession(id);
+                },
+                report: error => this.report(error),
+            });
+            this.tagDrawer.setVisible(this.navigationVisible);
+            this.sidebarLayout.addDrawer('tags', t('workbench.tags.tab'), this.tagDrawer.element,
+                collapsed => this.tagDrawer?.setExpanded(!collapsed), {before: 'navigation'});
+        }
         if (options.agents && this.projects) {
             this.agentDrawer = new AgentDrawer({backend: this.backend, resourceId: options.agents.resourceId,
                 usage: options.agents.usage, rename: options.agents.rename, remove: options.agents.remove, navigate: request => this.hostContext?.navigate(request) ?? Promise.resolve(),
@@ -527,6 +569,7 @@ export class SessionWorkbench implements WorkspaceController {
         this.agentFilterBar.className = 'workbench-agent-filter'; this.agentFilterBar.hidden = true;
         this.sidebarLayout.navigation.prepend(this.agentFilterBar);
         if (this.projects) this.installProjectNavigation();
+        const searchTrailing = this.buildSearchTrailing();
         this.sidebarUI = createVFSUI({ sessionListContainer: tree, title: this.projects ? t('project.workspace') : '会话', scopeId: SESSION_BROWSER_SCOPE,
             directoryPreview: node => projectNavigationPreview(node, path => this.openResource(path, {directory: true, fromSidebar: true}),
                 async (path, limit) => (await this.browser!.readFileDirectory(path, {limit})).nodes),
@@ -542,7 +585,7 @@ export class SessionWorkbench implements WorkspaceController {
             },
             titleHeader: this.projectNavigation?.header, toolbarContainer: this.projectNavigation?.toolbarContainer,
             toolbarOptions: this.projectNavigation?.options.navigationToolbarOptions,
-            navigationHeader: {layout: 'inline', primaryAction: 'create-project', searchTrailing: this.searchPanel ? this.navigationFilters.trigger : undefined,
+            navigationHeader: {layout: 'inline', primaryAction: 'create-project', searchTrailing,
                 belowSearch: this.projectNavigation?.searchControls,
                 summary: this.navigationFilters.summary, results: this.searchPanel?.element, menu: this.projectNavigation?.overflow},
             rowCreation: { visible: node => node.id.startsWith('/') && !isFlowPath(node.id) && ['project-files', 'files'].includes(resolveBrowserTarget(node.id).kind),
@@ -591,22 +634,30 @@ export class SessionWorkbench implements WorkspaceController {
             contextMenu: {
                 mapItem: item => projectItems([item])[0] ?? item,
                 bulkItems: (items, defaults) => {
-                    if (items.some(item => !item.id.startsWith('/'))) return [];
+                    const bulkTags = this.bulkTagMenuItems(items);
+                    if (items.some(item => !item.id.startsWith('/'))) return bulkTags;
+                    const stripVfsTags = (list: MenuItem<VFSNodeUI>[]) =>
+                        list.filter(entry => !('id' in entry) || entry.id !== 'bulk-edit-tags');
                     const remote = remoteRemovalItems(items);
                     if (remote) {
                         const canArchive = canArchiveRemoteSessions(remote);
                         const canDelete = canRemoveRemoteSessions(remote);
-                        return [
+                        return this.orderBulkMenuItems([
+                            ...bulkTags,
                             ...defaults.filter(entry => !('id' in entry) || !['bulk-delete', 'bulk-move', 'bulk-copy', 'bulk-edit-tags'].includes(entry.id)),
-                            ...(canDelete ? [{id: 'bulk-delete', label: t('harness.delete'), onClick: () => this.removeRemoteSessions(remote)}] : []),
                             ...(canArchive ? [{id: 'bulk-archive', label: t('harness.bulkArchive'), onClick: () => this.archiveRemoteSessions(remote)}] : []),
-                        ];
+                            ...(canDelete ? [{id: 'bulk-delete', label: t('harness.delete'), onClick: () => this.removeRemoteSessions(remote)}] : []),
+                        ]);
                     }
-                    return items.some(item => item.metadata.custom.remoteProject)
-                        ? defaults.filter(entry => !('id' in entry) || !['bulk-delete', 'bulk-move', 'bulk-copy'].includes(entry.id)) : defaults;
+                    const base = bulkTags.length ? stripVfsTags(defaults) : defaults;
+                    return this.orderBulkMenuItems([
+                        ...bulkTags,
+                        ...(items.some(item => item.metadata.custom.remoteProject)
+                            ? base.filter(entry => !('id' in entry) || !['bulk-delete', 'bulk-move', 'bulk-copy'].includes(entry.id)) : base),
+                    ]);
                 },
                 items: projectIconMenu(withAssistantShortcut((item, defaults) => {
-                    if (isProjectDreamResource(item.id) || roomRoute(item.id)) return [];
+                    if (isProjectDreamResource(item.id) || roomRoute(item.id)) return this.tagMenuItems(item);
                     if (item.id === '/' && this.projects) return [
                         ...this.recentSessionMenu(), {id: 'create-project', label: t('project.create'), onClick: () => this.createProject('/')},
                     ];
@@ -622,6 +673,7 @@ export class SessionWorkbench implements WorkspaceController {
                     if (target.kind === 'remote') {
                         const parent = item.metadata.custom.remoteParentSessionId;
                         return target.nativeSessionId && this.projects ? [
+                            ...this.tagMenuItems(item),
                             ...twin, ...this.nativeSessionActions(item.id, target, item.metadata.title, item.metadata.custom.nativeManagement),
                             ...defaults.filter(entry => 'id' in entry && ['export', 'favorite'].includes(entry.id)),
                             {id: 'native-export', label: t('harness.export'), onClick: () => { void this.exportSessionItem({path: item.id, type: 'file'})
@@ -651,8 +703,8 @@ export class SessionWorkbench implements WorkspaceController {
                     // Closing stops the run but keeps the Session history, so it is offered
                     // next to (not instead of) the destructive delete.
                     if (target.kind === 'session') {
-                        if (this.management && this.inRoot(item.id)) return this.managementSessionMenu(target.sessionId, item.metadata.title, defaults);
-                        return [...defaults.filter(entry => !this.familyActions || !('id' in entry) || !['delete', 'create-in-folder-session', 'create-in-folder-folder'].includes(entry.id)),
+                        if (this.management && this.inRoot(item.id)) return [...this.tagMenuItems(item), ...this.managementSessionMenu(target.sessionId, item.metadata.title, defaults)];
+                        return [...this.tagMenuItems(item), ...defaults.filter(entry => !this.familyActions || !('id' in entry) || !['delete', 'create-in-folder-session', 'create-in-folder-folder'].includes(entry.id)),
                             ...(this.familyActions ? this.familyMenu(target.sessionId) : []),
                             { id: 'session-tasks', label: t('project.sessionTasks'), onClick: () => { void this.openResource(item.id + '/tasks').catch(error => this.report(error)); } },
                             { id: 'session-files', label: t('project.sessionFiles'), onClick: () => { void this.openResource(item.id + '/files').catch(error => this.report(error)); } },
@@ -739,8 +791,97 @@ export class SessionWorkbench implements WorkspaceController {
     async setNavigationVisible(visible: boolean): Promise<void> {
         if (this.closed) return;
         this.navigationVisible = visible;
+        this.tagDrawer?.setVisible(visible && this.visible);
         this.agentDrawer?.setVisible(visible && this.visible);
         await this.syncNavigationVisibility();
+    }
+    private buildSearchTrailing(): HTMLElement | undefined {
+        const items: HTMLElement[] = [];
+        if (this.searchPanel) items.push(this.navigationFilters.trigger);
+        if (this.projectNavigation?.recentButton) items.push(this.projectNavigation.recentButton);
+        if (!items.length) return undefined;
+        if (items.length === 1) return items[0];
+        const group = document.createElement('span');
+        group.className = 'workbench-project-search-trailing';
+        group.append(...items);
+        return group;
+    }
+    private tagLocalStatus(path: string): {attention?: 'attention' | 'failed' | 'running' | 'idle'; statusText?: string} | undefined {
+        const node = this.sidebarUI?.getNode(path);
+        const status = localSessionStatus(node?.metadata.custom.sessionActivity);
+        if (!status) return undefined;
+        const attention = status.attention ? 'attention' : status.kind === 'failed' ? 'failed'
+            : status.kind === 'running' ? 'running' : 'idle';
+        return {attention, statusText: status.text || undefined};
+    }
+    private orderBulkMenuItems(items: MenuItem<VFSNodeUI>[]): MenuItem<VFSNodeUI>[] {
+        const rank = (entry: MenuItem<VFSNodeUI>): number => {
+            if (!('id' in entry)) return 50;
+            if (entry.id === 'bulk-edit-tags') return 0;
+            if (entry.id === 'bulk-move') return 1;
+            if (entry.id === 'bulk-copy') return 2;
+            if (entry.id === 'bulk-archive') return 3;
+            if (entry.id === 'bulk-delete') return 4;
+            return 10;
+        };
+        return [...items].sort((a, b) => rank(a) - rank(b));
+    }
+    private bulkTagMenuItems(items: readonly VFSNodeUI[]): MenuItem<VFSNodeUI>[] {
+        if (!items.length) return [];
+        const keys: string[] = [];
+        const systemTags = new Set<string>();
+        for (const item of items) {
+            const ref = resourceTagKey(item.id);
+            if (!ref) return [];
+            keys.push(ref.key);
+            const projectName = this.projectNameForResource(item.id);
+            if (projectName) systemTags.add(`#${projectName}`);
+        }
+        return [{
+            id: 'bulk-edit-tags',
+            label: t('workbench.tags.bulkAction'),
+            onClick: () => {
+                void openBulkResourceTagEditor({
+                    store: this.resourceTags,
+                    resourceKeys: keys,
+                    systemTags: [...systemTags],
+                    onError: error => this.report(error),
+                }).catch(error => this.report(error));
+            },
+        }];
+    }
+    private tagMenuItems(item: VFSNodeUI): MenuItem<VFSNodeUI>[] {
+        const ref = resourceTagKey(item.id);
+        if (!ref) return [];
+        const projectName = this.projectNameForResource(item.id);
+        return [{
+            id: 'edit-tags',
+            label: t('workbench.tags.edit'),
+            onClick: () => {
+                void openResourceTagEditor({
+                    store: this.resourceTags,
+                    resourceKey: ref.key,
+                    resourceTitle: item.metadata.title,
+                    systemTags: projectName ? [`#${projectName}`] : undefined,
+                    onError: error => this.report(error),
+                }).catch(error => this.report(error));
+            },
+        }];
+    }
+    private projectNameForResource(path: string): string | undefined {
+        const projects = this.projectNavigation?.registeredProjects() ?? [];
+        if (isProjectDreamResource(path)) {
+            const id = projectIdFromDreamResource(path);
+            const found = projects.find(project => project.project.id === id);
+            return found?.displayName ?? found?.name;
+        }
+        const room = roomRoute(path);
+        if (room) {
+            const found = projects.find(project => project.project.id === room.projectId);
+            return found?.displayName ?? found?.name;
+        }
+        const current = this.projectNavigation?.currentProject();
+        return current?.displayName ?? current?.name;
     }
     private async syncNavigationVisibility(): Promise<void> {
         const visible = this.resourceNavigationVisible && this.visible;
@@ -1148,6 +1289,7 @@ export class SessionWorkbench implements WorkspaceController {
         this.visible = visible;
         this.syncFavoritesVisibility();
         if (this.active) this.roomPages.get(this.active)?.setVisible(visible);
+        this.tagDrawer?.setVisible(visible && this.navigationVisible);
         this.agentDrawer?.setVisible(visible && this.navigationVisible);
         this.remoteStatus?.setVisible(visible);
         if (!visible) this.searchPanel?.cancel();
@@ -2858,6 +3000,7 @@ export class SessionWorkbench implements WorkspaceController {
     private invalidateRoomIndex(projectId: string): void {
         ++this.roomIndexRevision;
         if (this.roomLists.has(projectId) || this.roomListPending.has(projectId)) this.roomListDirty.add(projectId);
+        this.tagDrawer?.invalidate();
         const tab = this.tabs.current;
         if (tab && this.roomDirectories.get(tab.panel) === projectId && this.active === tab.id) this.scheduleRefresh('room-index');
         else if (this.projectNavigation?.currentProject()?.project.id === projectId) this.refreshRoomList(projectId);
@@ -3580,7 +3723,7 @@ export class SessionWorkbench implements WorkspaceController {
         this.projectNavigation?.destroy(); this.searchPanel?.destroy(); this.navigationFilters.destroy();
         this.sidebarUI?.cancelPendingSelection?.(); this.dialogs.abort(); this.subscriptions.dispose();
         const steps: Array<() => void | Promise<unknown>> = [
-            () => this.agentDrawer?.destroy(), () => this.agentCatalog.close(), () => this.remoteStatus?.destroy(),
+            () => this.tagDrawer?.destroy(), () => this.agentDrawer?.destroy(), () => this.agentCatalog.close(), () => this.remoteStatus?.destroy(),
             () => Promise.all([this.tail, this.viewRefresh.close(), this.navigationTask?.catch(() => {})]),
             () => this.fileNavigation, () => Promise.all(this.readCleanup), () => this.initialSession?.dispose(),
             () => {this.initialSession = undefined; this.sidebarLayout.save(this.tabs.snapshot());},

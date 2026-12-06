@@ -49,6 +49,7 @@ export class ProjectNavigation {
     readonly toolbarContainer = document.createElement('span');
     readonly resourceActions = document.createElement('div');
     readonly searchControls = document.createElement('div');
+    readonly recentButton?: HTMLButtonElement;
     readonly options: Pick<VFSColumnsOptions, 'navigationToolbarOptions'>;
     private readonly up = document.createElement('button');
     private readonly create = document.createElement('button');
@@ -124,6 +125,7 @@ export class ProjectNavigation {
     private buildHeader(): void {
         this.header.className = 'workbench-project-navigation';
         this.button(this.up, t('workbench.allProjects'), () => this.choose('/', this.menuEvents.signal));
+        this.up.className = 'workbench-project-navigation__up';
         this.up.dataset.action = 'project-up';
         decorateButton(this.up, FILE_BROWSER_ICONS.up, t('workbench.allProjects'), true);
         this.button(this.create, t('project.createSession'), () => this.createSession());
@@ -138,7 +140,7 @@ export class ProjectNavigation {
         this.rooms.title = t('room.new');
         this.rooms.setAttribute('aria-label', t('room.new'));
         this.resourceActions.className = 'workbench-project-resource-actions';
-        this.resourceActions.append(this.create, this.rooms);
+        this.resourceActions.append(this.up, this.create, this.rooms);
         this.searchControls.className = 'workbench-project-search-controls';
         this.searchControls.append(this.resourceActions, this.scopeFilter.element);
         this.button(this.retry, '', () => this.actions.retryDeletions()); this.retry.hidden = true;
@@ -162,17 +164,18 @@ export class ProjectNavigation {
         }
         if (this.actions.recentSessions) {
             const recent = document.createElement('button');
+            recent.className = 'workbench-project-recent-btn';
             recent.dataset.projectAction = 'recent-sessions';
             this.button(recent, t('workbench.monitor.recentProjects'), () => {this.menu.open = false; return this.actions.recentSessions!();});
-            decorateButton(recent, ACTION_ICONS.keypad, t('workbench.monitor.recentProjects'));
-            this.menuContent.prepend(recent);
+            decorateButton(recent, ACTION_ICONS.keypad, t('workbench.monitor.recentProjects'), true);
+            (this as {recentButton?: HTMLButtonElement}).recentButton = recent;
         }
         this.button(this.remoteState, t('diagnostics.projectStatus'), async () => {if (this.project) await this.actions.projectStatus?.(this.project.project.id);});
         this.remoteState.className = 'project-remote-status'; this.remoteState.hidden = true;
         this.context.className = 'workbench-project-context';
         this.switcher.trigger.oncontextmenu = event => { if (this.project) { event.preventDefault(); this.showMenu(event); } };
         this.context.append(this.selector.element, this.switcher.trigger);
-        this.header.append(this.up, this.toolbarContainer);
+        this.header.append(this.toolbarContainer);
     }
     private async refreshFromMenu(button: HTMLButtonElement): Promise<void> {
         if (button.disabled) return;
@@ -347,9 +350,10 @@ export class ProjectNavigation {
     }
     private updateSelector(): void {
         const current = this.project ? folderBrowserPath(this.project.path) : '/';
+        const choices = this.projectChoices.map(item => ({ id: folderBrowserPath(item.path), label: this.projectLabel(item) }));
         this.selector.update([{ id: '/', label: t('workbench.allProjects') },
-            ...this.projectChoices.map(item => ({ id: folderBrowserPath(item.path), label: this.projectLabel(item) })),
-            ...(!this.project ? [{ id: '@new-project', label: t('project.create') + '…' }] : [])], current);
+            ...choices, ...(!this.project ? [{ id: '@new-project', label: t('project.create') + '…' }] : [])],
+        choices.some(item => item.id === current) ? current : '/');
         this.switcher.update(this.projectChoices, current, this.defaultProjectId);
         this.scopeFilter.setVisible(!!this.project, !!this.actions.showDream, !!this.actions.rooms);
     }

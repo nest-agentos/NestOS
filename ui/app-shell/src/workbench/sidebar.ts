@@ -23,7 +23,7 @@ export class WorkbenchSidebar {
     get activeView(): string {return this.view.activeView;}
     setViewChanged(listener: (kind: string) => void): void {this.view.setViewChanged(listener);}
     selectView(kind: string): void {this.view.selectView(kind);}
-    addDrawer(kind: string, label: string, body: HTMLElement, toggle?: (collapsed: boolean) => void): () => void {return this.view.addDrawer(kind, label, body, toggle);}
+    addDrawer(kind: string, label: string, body: HTMLElement, toggle?: (collapsed: boolean) => void, options?: {before?: string}): () => void {return this.view.addDrawer(kind, label, body, toggle, options);}
     save(tabs?: WorkbenchSnapshot['tabs']): void {if (tabs) this.snapshot.tabs = tabs; this.persistence?.save({...this.snapshot});}
     destroy(): void {this.view.destroy(); this.sidebar.classList.remove('workbench-sidebar');}
 }

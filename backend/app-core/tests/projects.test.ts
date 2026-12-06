@@ -465,6 +465,10 @@ it('frees a missing project name without deleting retained Sessions', async () =
         const archived = (await runtime.sessionRepository.listFolders()).find(folder => folder.project?.id === 'old-project')!;
         expect(archived.path).toMatch(/^\/\.retired-project-old-project-/);
         expect((await runtime.sessionRepository.getManifest(id)).folder).toBe(archived.path + '/@sessions');
+        const navigation = await runtime.projects.navigation({path: `/${id}`});
+        expect(navigation.project?.project.id).toBe('old-project');
+        expect(navigation.projects.map(project => project.project.id)).toContain(created.project.id);
+        expect(navigation.projects.map(project => project.project.id)).not.toContain('old-project');
         expect(await runtime.sessionRepository.readDocument(id, 'round.json')).toBe('{"text":"keep"}');
         expect(warning).toHaveBeenCalledWith('[Project index] Reconciled stale name', expect.objectContaining({ projectId: 'old-project' }));
         await expect(runtime.projects.create('Hidden')).rejects.toMatchObject({ code: 'EEXIST' });

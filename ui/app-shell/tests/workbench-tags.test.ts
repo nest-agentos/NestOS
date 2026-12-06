@@ -1,0 +1,306 @@
+// @vitest-environment jsdom
+import {afterEach, describe, expect, it, vi} from 'vitest';
+import {folderBrowserPath, roomPath} from '@nestos/app-contracts';
+import {CollapsibleSection, TagChipBar, TagEditorPopover} from '@nestos/workbench-ui';
+import type {ProjectFolder, RecentProjectSession, RoomSummary} from '@nestos/app-contracts/services';
+import {ResourceTagStore, resourceTagKey} from '../src/projects/resource-tags';
+import {
+    TAG_ID_ALL,
+    TAG_ID_UNTAGGED,
+    buildTagChips,
+    buildTaggedEntries,
+    filterTaggedEntries,
+    projectTagId,
+    userTagId,
+} from '../src/projects/tag-workbench-index';
+import {TagDrawer} from '../src/projects/TagDrawer';
+import {openBulkResourceTagEditor} from '../src/projects/tag-editor-dialog';
+import {WorkbenchSidebar} from '../src/workbench/sidebar';
+
+function createMemoryBackend() {
+    const docs: Record<string, unknown> = {};
+    return {
+        docs,
+        readUiDocuments: vi.fn(async (names: readonly string[]) => {
+            const out: Record<string, unknown> = {};
+            for (const name of names) if (name in docs) out[name] = structuredClone(docs[name]);
+            return out;
+        }),
+        writeUiDocuments: vi.fn(async (patch: Record<string, unknown>) => {
+            for (const [k, v] of Object.entries(patch)) docs[k] = structuredClone(v);
+        }),
+    };
+}
+
+function makeProject(id: string, name: string): ProjectFolder {
+    return {
+        name,
+        displayName: name,
+        path: `/${id}`,
+        project: {id, name, createdAt: 1, updatedAt: 1},
+    } as ProjectFolder;
+}
+
+afterEach(() => {
+    document.body.replaceChildren();
+    vi.restoreAllMocks();
+});
+
+describe('workbench-ui tag primitives', () => {
+    it('renders TagChipBar with overflow toggle, attention dots, and selection', () => {
+        const selected: string[] = [];
+        const bar = new TagChipBar({
+            label: 'Tags',
+            maxVisible: 2,
+            moreLabel: count => `+${count}`,
+            lessLabel: 'Less',
+            onSelect: id => selected.push(id),
+        });
+        bar.update([
+            {id: 'a', label: 'Alpha', count: 3, status: 'attention'},
+            {id: 'b', label: 'Beta', count: 1},
+            {id: 'c', label: 'Gamma', count: 2},
+        ], ['a']);
+        expect(bar.element.querySelectorAll('.workbench-tag-chip')).toHaveLength(2);
+        expect(bar.element.querySelector('.workbench-tag-chip__dot--attention')).not.toBeNull();
+        const more = bar.element.querySelector<HTMLButtonElement>('.workbench-tag-chips__more')!;
+        expect(more.hidden).toBe(false);
+        expect(more.textContent).toBe('+1');
+        more.click();
+        expect(bar.element.querySelectorAll('.workbench-tag-chip')).toHaveLength(3);
+        bar.element.querySelector<HTMLButtonElement>('[data-tag-id="c"]')?.click();
+        expect(selected).toEqual(['c']);
+        bar.destroy();
+    });
+
+    it('creates and saves tags in TagEditorPopover via Enter and save button', async () => {
+        const saved: string[][] = [];
+        const popover = new TagEditorPopover({
+            resourceTitle: 'Release Checklist',
+            systemTags: ['#NestOS'],
+            selectedTags: ['release'],
+            availableTags: ['release', 'urgent'],
+            labels: {
+                title: 'Edit tags',
+                placeholder: 'Add tag',
+                systemTagsLabel: 'Default',
+                selectedTagsLabel: 'Selected',
+                suggestionsLabel: 'Suggestions',
+                createLabel: tag => `Create ${tag}`,
+                emptySuggestions: 'Empty',
+                save: 'Save',
+                cancel: 'Cancel',
+                removeTag: tag => `Remove ${tag}`,
+            },
+            onSave: tags => { saved.push(tags); },
+        });
+        popover.open(document.body);
+        const input = popover.overlay.querySelector<HTMLInputElement>('.workbench-tag-editor__input')!;
+        input.value = '#hotfix';
+        input.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true}));
+        popover.overlay.querySelector<HTMLButtonElement>('.workbench-tag-editor__button--primary')?.click();
+        await Promise.resolve();
+        expect(saved).toEqual([['release', 'hotfix']]);
+    });
+
+    it('displays attention badge on CollapsibleSection', () => {
+        const section = new CollapsibleSection({title: 'Release', count: 4, attentionCount: 2});
+        const badge = section.element.querySelector<HTMLElement>('.workbench-collapsible__attention')!;
+        expect(badge.hidden).toBe(false);
+        expect(badge.textContent).toBe('2');
+        section.setAttentionCount(0);
+        expect(badge.hidden).toBe(true);
+        section.destroy();
+    });
+});
+
+describe('ResourceTagStore and tag workbench index', () => {
+    it('persists tags, pins, renames, and deletes without deleting resources', async () => {
+        const backend = createMemoryBackend();
+        const store = new ResourceTagStore(backend);
+        const roomId = '11111111-1111-4111-8111-111111111111';
+        const sessionKey = resourceTagKey(`${folderBrowserPath('/p1')}/s1`)!.key;
+        const swarmKey = resourceTagKey(roomPath('p1', roomId))!.key;
+        const dreamKey = resourceTagKey('@dream/p1')!.key;
+
+        await store.setTags(sessionKey, [' #Release ', 'release', 'Bugfix']);
+        await store.setTags(swarmKey, ['Release']);
+        await store.setTags(dreamKey, ['Release']);
+        await store.togglePin('Release');
+        expect(store.getTags(sessionKey)).toEqual(['Release', 'Bugfix']);
+        expect(store.isPinned('release')).toBe(true);
+
+        await store.renameTag('Release', 'v2-launch');
+        expect(store.getTags(swarmKey)).toEqual(['v2-launch']);
+        expect(store.isPinned('v2-launch')).toBe(true);
+
+        await store.deleteTag('v2-launch');
+        expect(store.getTags(swarmKey)).toEqual([]);
+        expect(store.getTags(sessionKey)).toEqual(['Bugfix']);
+    });
+
+    it('aggregates sessions, swarms, and dreams with default project tags and attention sorting', async () => {
+        const backend = createMemoryBackend();
+        const store = new ResourceTagStore(backend);
+        const projects = [makeProject('p1', 'Core'), makeProject('p2', 'Web')];
+        const waitPath = `${folderBrowserPath('/p2')}/s-wait`;
+        const sessions: RecentProjectSession[] = [
+            {path: `${folderBrowserPath('/p1')}/s-idle`, title: 'Idle Chat', projectId: 'p1', activityAt: 300, phase: 'idle'},
+            {path: waitPath, title: 'Need Approval', projectId: 'p2', activityAt: 100, phase: 'waiting-approval'},
+            {path: `${folderBrowserPath('/p1')}/s-run`, title: 'Running Job', projectId: 'p1', activityAt: 200, phase: 'running'},
+        ];
+        const roomId = '11111111-1111-4111-8111-111111111111';
+        const rooms = new Map<string, RoomSummary[]>([
+            ['p1', [{id: roomId, title: 'Release Swarm', activityAt: 250}]],
+        ]);
+        await store.setTags(resourceTagKey(waitPath)!.key, ['Launch']);
+        await store.setTags(resourceTagKey(roomPath('p1', roomId))!.key, ['Launch']);
+        await store.setTags(resourceTagKey('@dream/p1')!.key, ['Launch']);
+
+        const entries = buildTaggedEntries({projects, sessions, roomsByProject: rooms, showDream: true, store});
+        expect(entries[0]?.title).toBe('Need Approval');
+        expect(entries[1]?.title).toBe('Running Job');
+
+        const launchEntries = filterTaggedEntries(entries, {
+            query: '', kind: 'all', attentionOnly: 'all', selectedTagId: userTagId('Launch'),
+        });
+        expect(launchEntries.map(e => e.kind)).toEqual(['session', 'swarm', 'dream']);
+
+        const coreEntries = filterTaggedEntries(entries, {
+            query: '', kind: 'all', attentionOnly: 'all', selectedTagId: projectTagId('p1'),
+        });
+        expect(coreEntries.every(e => e.projectId === 'p1')).toBe(true);
+
+        const untagged = filterTaggedEntries(entries, {
+            query: '', kind: 'all', attentionOnly: 'all', selectedTagId: TAG_ID_UNTAGGED,
+        });
+        expect(untagged.map(e => e.title)).toContain('Idle Chat');
+
+        const {userChips, attentionCount, runningCount} = buildTagChips(entries, store, true);
+        expect(attentionCount).toBe(1);
+        expect(runningCount).toBe(1);
+        const launchChip = userChips.find(chip => chip.id === userTagId('Launch'));
+        expect(launchChip?.count).toBe(3);
+        expect(launchChip?.status).toBe('attention');
+    });
+
+    it('lazily loads TagDrawer only when visible and expanded, and filters by attention strip', async () => {
+        const backend = createMemoryBackend();
+        const store = new ResourceTagStore(backend);
+        const projects = vi.fn(async () => [makeProject('p1', 'Core')]);
+        const s1Path = `${folderBrowserPath('/p1')}/s1`;
+        const recentSessions = vi.fn(async () => [
+            {path: s1Path, title: 'Approve Deploy', projectId: 'p1', activityAt: 200, phase: 'waiting-approval' as const},
+            {path: `${folderBrowserPath('/p1')}/s2`, title: 'Normal Chat', projectId: 'p1', activityAt: 300, phase: 'idle' as const},
+        ]);
+        const opened: string[] = [];
+        const drawer = new TagDrawer({
+            store, projects, recentSessions, showDream: true,
+            listRooms: async () => [{id: '11111111-1111-4111-8111-111111111111', title: 'Alpha Swarm', activityAt: 150}],
+            open: async path => { opened.push(path); },
+            report: vi.fn(),
+        });
+        expect(projects).not.toHaveBeenCalled();
+
+        drawer.setVisible(true);
+        drawer.setExpanded(true);
+        await vi.waitFor(() => {
+            expect(drawer.element.querySelectorAll('.workbench-tag-row')).toHaveLength(4);
+        });
+
+        const attentionBtn = drawer.element.querySelector<HTMLButtonElement>('.workbench-tags-drawer__attention-btn--attention')!;
+        expect(attentionBtn.hidden).toBe(false);
+        attentionBtn.click();
+        expect(drawer.element.querySelectorAll('.workbench-tag-row')).toHaveLength(1);
+        drawer.element.querySelector<HTMLButtonElement>('.workbench-tag-row__main')?.click();
+        expect(opened).toEqual([s1Path]);
+        drawer.destroy();
+    });
+
+    it('orders sidebar tabs as Tags - Projects - Agents when inserted before navigation', () => {
+        const container = document.createElement('aside');
+        const opened = document.createElement('div');
+        document.body.append(container);
+        const sidebar = new WorkbenchSidebar(container, opened, undefined, 'Projects');
+        sidebar.addDrawer('tags', 'Tags', document.createElement('div'), undefined, {before: 'navigation'});
+        sidebar.addDrawer('agents', 'Agents', document.createElement('div'));
+        const labels = [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')].map(btn => btn.dataset.sidebarView);
+        expect(labels).toEqual(['tags', 'navigation', 'agents']);
+        sidebar.destroy();
+    });
+
+    it('bulk-edits tags with tri-state semantics: untouched partial kept, clicked once added to all, clicked twice removed from all', async () => {
+        const backend = createMemoryBackend();
+        const store = new ResourceTagStore(backend);
+        const sessionKey = resourceTagKey(`${folderBrowserPath('/p1')}/s1`)!.key;
+        const swarmKey = resourceTagKey(roomPath('p1', '11111111-1111-4111-8111-111111111111'))!.key;
+        await store.setTags(sessionKey, ['Shared', 'KeepPartial', 'PromotePartial']);
+        await store.setTags(swarmKey, ['shared', 'RemovePartial']);
+        const dist = store.tagDistribution([sessionKey, swarmKey]);
+        expect(dist.common).toEqual(['Shared']);
+        expect(dist.partial.map(item => `${item.tag}:${item.count}/${item.total}`)).toEqual([
+            'KeepPartial:1/2', 'PromotePartial:1/2', 'RemovePartial:1/2',
+        ]);
+
+        await openBulkResourceTagEditor({store, resourceKeys: [sessionKey, swarmKey], systemTags: ['#Core']});
+        const overlay = document.querySelector<HTMLElement>('.workbench-tag-editor-overlay')!;
+        const findPill = (text: string) => [...overlay.querySelectorAll<HTMLButtonElement>('.workbench-tag-editor__selected button')]
+            .find(btn => btn.textContent?.includes(text))!;
+        // Remove common tag 'Shared'
+        findPill('Shared').click();
+        // Promote 'PromotePartial' from partial -> checked (add to all)
+        findPill('PromotePartial').click();
+        // Cycle 'RemovePartial' from partial -> checked -> unchecked (remove from all)
+        findPill('RemovePartial').click();
+        findPill('RemovePartial').click();
+        // Leave 'KeepPartial' untouched (preserved only on sessionKey)
+        const input = overlay.querySelector<HTMLInputElement>('.workbench-tag-editor__input')!;
+        input.value = 'Sprint';
+        input.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true}));
+        overlay.querySelector<HTMLButtonElement>('.workbench-tag-editor__button--primary')?.click();
+        await vi.waitFor(() => {
+            expect(store.getTags(sessionKey)).toEqual(['KeepPartial', 'PromotePartial', 'Sprint']);
+            expect(store.getTags(swarmKey)).toEqual(['PromotePartial', 'Sprint']);
+        });
+    });
+
+    it('supports multi-select in TagDrawer with footer actions ordered Tags - Move - Delete', async () => {
+        const backend = createMemoryBackend();
+        const store = new ResourceTagStore(backend);
+        const s1 = `${folderBrowserPath('/p1')}/s1`;
+        const s2 = `${folderBrowserPath('/p1')}/s2`;
+        const onBulkDelete = vi.fn(async () => {});
+        const onBulkMove = vi.fn(async () => {});
+        const drawer = new TagDrawer({
+            store,
+            projects: async () => [makeProject('p1', 'Core')],
+            recentSessions: async () => [
+                {path: s1, title: 'Chat A', projectId: 'p1', activityAt: 200, phase: 'idle'},
+                {path: s2, title: 'Chat B', projectId: 'p1', activityAt: 100, phase: 'idle'},
+            ],
+            showDream: false,
+            open: async () => {},
+            canBulkMove: entries => entries.length > 0,
+            onBulkMove,
+            canBulkDelete: entries => entries.length > 0,
+            onBulkDelete,
+            report: vi.fn(),
+        });
+        drawer.setVisible(true);
+        drawer.setExpanded(true);
+        await vi.waitFor(() => expect(drawer.element.querySelectorAll('.workbench-tag-row')).toHaveLength(2));
+
+        // Ctrl+Click two rows to enter multi-select
+        const rows = [...drawer.element.querySelectorAll<HTMLButtonElement>('.workbench-tag-row__main')];
+        rows[0]!.dispatchEvent(new MouseEvent('click', {bubbles: true, ctrlKey: true}));
+        rows[1]!.dispatchEvent(new MouseEvent('click', {bubbles: true, ctrlKey: true}));
+
+        const footer = drawer.element.querySelector<HTMLElement>('.workbench-tags-drawer__footer')!;
+        expect(footer.hidden).toBe(false);
+        const actionOrder = [...footer.querySelectorAll<HTMLButtonElement>('[data-bulk-action]')].map(btn => btn.dataset.bulkAction);
+        expect(actionOrder).toEqual(['bulk-edit-tags', 'bulk-move', 'bulk-delete']);
+        footer.querySelector<HTMLButtonElement>('[data-bulk-action="bulk-delete"]')?.click();
+        await vi.waitFor(() => expect(onBulkDelete).toHaveBeenCalledOnce());
+        drawer.destroy();
+    });
+});

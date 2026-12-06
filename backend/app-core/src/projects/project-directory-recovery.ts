@@ -2,6 +2,7 @@ import { FSError, type IFileSystem } from '@nestos/vfs-core';
 import type { ISessionRepository, SessionFolder } from '@nestos/llm-session';
 import type { DirectoryMountService } from '@nestos/app-contracts/services';
 import { ProjectRepository, type StoredProject } from './project-repository';
+import { RETIRED_PROJECT_PREFIX } from './navigation-folders';
 
 const ROOT = '/home/admin/projects';
 type ProjectReference = NonNullable<SessionFolder['project']>;
@@ -45,7 +46,7 @@ async function recoverDirectory(context: Context, directory: string, folders: Se
     const id = cached?.project?.id ?? await context.identities.allocateId(directory.split('/').pop()!);
     if (active.some(project => project.id === id)) throw new FSError('ECONFLICT', 'Legacy project identity refers to multiple directories');
     const parent = cached?.parentPath ?? null;
-    const base = cached && !cached.path.startsWith('/.retired-project-') ? cached.name : directory.split('/').pop()!;
+    const base = cached && !cached.path.startsWith(RETIRED_PROJECT_PREFIX) ? cached.name : directory.split('/').pop()!;
     let name = base;
     for (let n = 2; active.some(project => project.name === name) || folders.some(folder => folder !== cached && folder.path === `${parent ?? ''}/${name}`); n++) name = `${base} (${n})`;
     const path = `${parent ?? ''}/${name}`, reference: ProjectReference = { id, directory, source: { kind: 'local' } };

@@ -342,6 +342,8 @@ Session browser 与项目/家族导航优先使用 `ISessionRepository.listSumma
 
 创建项目的名称占用检查与可见项目身份统一：真实项目和包含真实项目的导航分组仍保留名称；未被目录身份发现的旧导航记录不再占用创建入口。发生冲突时将旧导航子树及会话所属路径事务迁至唯一的 `.retired-project-*` 索引位置，保留原项目 ID、文件来源与会话内容，记录 `[Project index] Reconciled stale name`。不删除正文，不把旧会话重新归属给同名新项目；来源扫描的 I/O 或权限错误直接报告，不据此退役记录。
 
+项目下拉和快速切换器排除退役索引项。打开已有会话链接时仍通过会话索引解析原项目归属。
+
 目录转换由 `project-directory-recovery` 负责，在初始化来源及创建名称检查前执行。`ProjectRepository.adoptLocal` 条件登记 `info.seq`，会话索引通过 `promoteProjectFolder` 补上项目身份，不把已有会话分配给新 ID。转换成功记录 `[Project recovery] Converted directory`；权限、I/O、身份或根重叠失败保留来源并记录失败，相关创建不能绕过错误并退役索引。重复执行沿用已经发布的身份。
 
 ### 项目最近会话与完整列表

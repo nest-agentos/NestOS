@@ -1,6 +1,8 @@
 import type {ProjectFolder} from '@nestos/app-contracts/services';
 import type {SessionFolder} from '@nestos/llm-session/contracts';
 
+export const RETIRED_PROJECT_PREFIX = '/.retired-project-';
+
 /** Combine a prepared project catalog with organization records without more storage reads. */
 export function navigationFolders(projects: readonly ProjectFolder[], folders: readonly SessionFolder[]): SessionFolder[] {
     const children = folders.filter(folder => !folder.project && projects.some(project =>

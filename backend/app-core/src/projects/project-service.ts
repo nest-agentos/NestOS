@@ -1,6 +1,6 @@
 import {chooseSystemPath} from './system-path-opening';
 import {CellsProjectDraftStore} from './drafts/cells-store';
-import {navigationFolders} from './navigation-folders';
+import {navigationFolders, RETIRED_PROJECT_PREFIX} from './navigation-folders';
 import {LEGACY_LOCAL_PROJECT_NAMES} from '@nestos/app-contracts';
 import {SUPERADMIN_PROJECT_ID, SUPERADMIN_PROJECT_PATH} from '@nestos/app-contracts/superadmin';
 import {ProjectEnvironmentStore} from './project-environment';
@@ -349,7 +349,7 @@ export class ProjectService {
         if (!cached) return;
         if (cached.project && this.legacyFailures.has(cached.project.directory)) throw this.legacyFailures.get(cached.project.directory);
         const live = cached.project && projects.find(project => project.project.id === cached.project!.id);
-        const target = live?.path ?? `/.retired-project-${cached.project?.id ?? 'folder'}-${randomUUID()}`;
+        const target = live?.path ?? `${RETIRED_PROJECT_PREFIX}${cached.project?.id ?? 'folder'}-${randomUUID()}`;
         // Preserve Session ownership and original file roots; only free the stale navigation name.
         await this.repository.renameFolder(cached.path, target);
         console.warn('[Project index] Reconciled stale name', { path, projectId: cached.project?.id,

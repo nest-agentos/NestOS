@@ -70,6 +70,7 @@ tests/test_sidecar/
 localhost-recording*.json
 /Trace-*.json
 /t[0-9]*.json
+/kernel/vmlinux-vmm-trace
 
 # Local cells executable and pre-upgrade backup
 /tools/svr

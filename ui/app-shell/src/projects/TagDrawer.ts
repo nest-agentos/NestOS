@@ -1,0 +1,575 @@
+import {ACTION_ICONS, ENTITY_ICONS, FILE_BROWSER_ICONS, createModuleLogger, randomUUID, t} from '@nestos/common';
+import {formatDisplayLabel} from '@nestos/vfs-ui';
+import {SegmentedControl, TagChipBar, type TagChipItem} from '@nestos/workbench-ui';
+import type {ProjectFolder, RecentProjectSession, RoomSummary} from '@nestos/app-contracts/services';
+import {workbenchTimestamp} from '../workbench/directory-presentation';
+import {decorateButton} from '../workbench/controls';
+import {showNameDialog} from '../files/project-dialog';
+import type {ResourceTagStore, TaggedResourceKind} from './resource-tags';
+import {openBulkResourceTagEditor, openResourceTagEditor} from './tag-editor-dialog';
+import {
+    TAG_ID_ALL,
+    buildTagChips,
+    buildTaggedEntries,
+    filterTaggedEntries,
+    type AttentionLevel,
+    type TagFilterState,
+    type TaggedWorkbenchEntry,
+} from './tag-workbench-index';
+
+export interface TagDrawerOptions {
+    store: ResourceTagStore;
+    projects(): Promise<readonly ProjectFolder[]>;
+    recentSessions?(projectIds: string[]): Promise<readonly RecentProjectSession[]>;
+    listRooms?(projectId: string): Promise<readonly RoomSummary[]>;
+    localStatus?(path: string): {attention?: AttentionLevel; statusText?: string} | undefined;
+    showDream: boolean;
+    open(path: string): Promise<void>;
+    canBulkMove?(entries: readonly TaggedWorkbenchEntry[]): boolean;
+    onBulkMove?(entries: readonly TaggedWorkbenchEntry[]): Promise<void>;
+    canBulkDelete?(entries: readonly TaggedWorkbenchEntry[]): boolean;
+    onBulkDelete?(entries: readonly TaggedWorkbenchEntry[]): Promise<void>;
+    report(error: unknown): void;
+}
+
+const log = createModuleLogger('workbench-tag-drawer');
+const INITIAL_RENDER_LIMIT = 40;
+
+/** Sidebar "Tags" tab aggregating sessions, swarms, and dreams across projects by tag and attention. */
+export class TagDrawer {
+    readonly element = document.createElement('div');
+    private readonly searchInput = document.createElement('input');
+    private readonly selectToggle = document.createElement('button');
+    private readonly refreshButton = document.createElement('button');
+    private readonly projectsToggle = document.createElement('button');
+    private readonly kindControl: SegmentedControl<'all' | TaggedResourceKind>;
+    private readonly attentionStrip = document.createElement('div');
+    private readonly attentionButton = document.createElement('button');
+    private readonly runningButton = document.createElement('button');
+    private readonly userChipBar: TagChipBar;
+    private readonly projectChipBar: TagChipBar;
+    private readonly list = document.createElement('div');
+    private readonly bulkFooter = document.createElement('div');
+    private readonly bulkCount = document.createElement('span');
+    private readonly bulkTagButton = document.createElement('button');
+    private readonly bulkMoveButton = document.createElement('button');
+    private readonly bulkDeleteButton = document.createElement('button');
+    private readonly bulkCancelButton = document.createElement('button');
+    private readonly unsubscribe: () => void;
+    private readonly abort = new AbortController();
+    private entries: TaggedWorkbenchEntry[] = [];
+    private visibleEntries: TaggedWorkbenchEntry[] = [];
+    private readonly selectedKeys = new Set<string>();
+    private selectionMode = false;
+    private lastSelectedKey?: string;
+    private state: TagFilterState = {query: '', kind: 'all', attentionOnly: 'all', selectedTagId: TAG_ID_ALL};
+    private showProjectTags = false;
+    private showAllRows = false;
+    private hostVisible = false;
+    private expanded = false;
+    private dirty = true;
+    private loading = false;
+    private loadGeneration = 0;
+
+    constructor(private readonly options: TagDrawerOptions) {
+        this.element.className = 'workbench-tags-drawer';
+        this.kindControl = new SegmentedControl<'all' | TaggedResourceKind>({
+            label: t('workbench.tags.tab'),
+            items: [
+                {id: 'all', label: t('workbench.projectScope.all')},
+                {id: 'session', label: t('workbench.projectScope.sessions')},
+                {id: 'swarm', label: t('workbench.projectScope.swarms'), hidden: !options.listRooms},
+                {id: 'dream', label: t('workbench.projectScope.dream'), hidden: !options.showDream},
+            ],
+            value: 'all',
+            className: 'workbench-project-scopes workbench-tags-drawer__kinds',
+            itemClassName: 'workbench-project-scopes__tab',
+            datasetKey: 'tagKind',
+            onChange: kind => { this.state.kind = kind; this.showAllRows = false; this.render(); },
+        });
+        this.userChipBar = new TagChipBar({
+            label: t('workbench.tags.group.user'),
+            className: 'workbench-tags-drawer__chips',
+            maxVisible: 10,
+            moreLabel: count => t('workbench.tags.more', {count}),
+            lessLabel: t('workbench.tags.less'),
+            onSelect: id => this.selectTag(id),
+            onContextMenu: (item, event) => this.openChipMenu(item, event),
+        });
+        this.projectChipBar = new TagChipBar({
+            label: t('workbench.tags.group.projects'),
+            className: 'workbench-tags-drawer__chips workbench-tags-drawer__chips--projects',
+            maxVisible: 8,
+            moreLabel: count => t('workbench.tags.more', {count}),
+            lessLabel: t('workbench.tags.less'),
+            onSelect: id => this.selectTag(id),
+        });
+        this.buildLayout();
+        this.unsubscribe = options.store.subscribe(() => {
+            if (this.isVisible()) void this.refresh(true);
+            else this.dirty = true;
+        });
+    }
+
+    setVisible(visible: boolean): void {
+        this.hostVisible = visible;
+        if (this.isVisible() && this.dirty) void this.refresh();
+    }
+
+    setExpanded(expanded: boolean): void {
+        this.expanded = expanded;
+        if (this.isVisible() && this.dirty) void this.refresh();
+    }
+
+    invalidate(): void {
+        this.dirty = true;
+        if (this.isVisible()) void this.refresh();
+    }
+
+    destroy(): void {
+        this.abort.abort();
+        this.unsubscribe();
+        this.kindControl.destroy();
+        this.userChipBar.destroy();
+        this.projectChipBar.destroy();
+        this.element.remove();
+    }
+
+    private isVisible(): boolean {
+        return this.hostVisible && this.expanded;
+    }
+
+    private buildLayout(): void {
+        const toolbar = document.createElement('div');
+        toolbar.className = 'workbench-tags-drawer__toolbar';
+        this.searchInput.type = 'search';
+        this.searchInput.className = 'workbench-tags-drawer__search';
+        this.searchInput.placeholder = t('workbench.tags.searchPlaceholder');
+        this.searchInput.setAttribute('aria-label', t('workbench.tags.searchPlaceholder'));
+        this.searchInput.addEventListener('input', () => {
+            this.state.query = this.searchInput.value;
+            this.showAllRows = false;
+            this.render();
+        }, {signal: this.abort.signal});
+        this.projectsToggle.type = 'button';
+        this.projectsToggle.className = 'workbench-tags-drawer__toggle';
+        this.projectsToggle.textContent = t('workbench.tags.projects');
+        this.projectsToggle.setAttribute('aria-pressed', 'false');
+        this.projectsToggle.addEventListener('click', () => {
+            this.showProjectTags = !this.showProjectTags;
+            this.projectsToggle.classList.toggle('is-active', this.showProjectTags);
+            this.projectsToggle.setAttribute('aria-pressed', String(this.showProjectTags));
+            this.render();
+        }, {signal: this.abort.signal});
+        this.selectToggle.type = 'button';
+        this.selectToggle.className = 'workbench-tags-drawer__toggle';
+        this.selectToggle.textContent = t('workbench.tags.bulkSelect');
+        this.selectToggle.setAttribute('aria-pressed', 'false');
+        this.selectToggle.addEventListener('click', () => this.setSelectionMode(!this.selectionMode), {signal: this.abort.signal});
+        this.refreshButton.type = 'button';
+        this.refreshButton.className = 'workbench-tags-drawer__refresh';
+        decorateButton(this.refreshButton, FILE_BROWSER_ICONS.refresh, t('workbench.tags.refresh'), true);
+        this.refreshButton.addEventListener('click', () => { void this.refresh(true); }, {signal: this.abort.signal});
+        toolbar.append(this.searchInput, this.projectsToggle, this.selectToggle, this.refreshButton);
+        this.buildAttentionStrip();
+        this.buildBulkFooter();
+        this.list.className = 'workbench-tags-drawer__list';
+        this.element.append(toolbar, this.kindControl.element, this.attentionStrip, this.userChipBar.element, this.projectChipBar.element, this.list, this.bulkFooter);
+    }
+
+    private buildBulkFooter(): void {
+        this.bulkFooter.className = 'workbench-tags-drawer__footer';
+        this.bulkFooter.hidden = true;
+        this.bulkCount.className = 'workbench-tags-drawer__footer-count';
+        const actions = document.createElement('div');
+        actions.className = 'workbench-tags-drawer__footer-actions';
+        this.bulkTagButton.type = 'button';
+        this.bulkTagButton.dataset.bulkAction = 'bulk-edit-tags';
+        this.bulkTagButton.className = 'workbench-tags-drawer__footer-btn workbench-tags-drawer__footer-btn--primary';
+        this.bulkTagButton.textContent = t('workbench.tags.bulkAction');
+        this.bulkTagButton.addEventListener('click', () => { void this.runBulkTagEdit(); }, {signal: this.abort.signal});
+        this.bulkMoveButton.type = 'button';
+        this.bulkMoveButton.dataset.bulkAction = 'bulk-move';
+        this.bulkMoveButton.className = 'workbench-tags-drawer__footer-btn';
+        this.bulkMoveButton.textContent = t('workbench.tags.bulkMove');
+        this.bulkMoveButton.addEventListener('click', () => { void this.runBulkMove(); }, {signal: this.abort.signal});
+        this.bulkDeleteButton.type = 'button';
+        this.bulkDeleteButton.dataset.bulkAction = 'bulk-delete';
+        this.bulkDeleteButton.className = 'workbench-tags-drawer__footer-btn workbench-tags-drawer__footer-btn--danger';
+        this.bulkDeleteButton.textContent = t('workbench.tags.bulkDelete');
+        this.bulkDeleteButton.addEventListener('click', () => { void this.runBulkDelete(); }, {signal: this.abort.signal});
+        this.bulkCancelButton.type = 'button';
+        this.bulkCancelButton.className = 'workbench-tags-drawer__footer-cancel';
+        this.bulkCancelButton.textContent = t('workbench.tags.bulkCancel');
+        this.bulkCancelButton.addEventListener('click', () => this.setSelectionMode(false), {signal: this.abort.signal});
+        actions.append(this.bulkTagButton, this.bulkMoveButton, this.bulkDeleteButton);
+        const top = document.createElement('div');
+        top.className = 'workbench-tags-drawer__footer-top';
+        top.append(this.bulkCount, this.bulkCancelButton);
+        this.bulkFooter.append(top, actions);
+    }
+
+    private setSelectionMode(enabled: boolean): void {
+        this.selectionMode = enabled;
+        if (!enabled) { this.selectedKeys.clear(); this.lastSelectedKey = undefined; }
+        this.selectToggle.classList.toggle('is-active', enabled);
+        this.selectToggle.setAttribute('aria-pressed', String(enabled));
+        this.render();
+    }
+
+    private selectedEntries(): TaggedWorkbenchEntry[] {
+        return this.entries.filter(entry => this.selectedKeys.has(entry.key));
+    }
+
+    private toggleRowSelection(entry: TaggedWorkbenchEntry, shiftKey: boolean): void {
+        if (shiftKey && this.lastSelectedKey) {
+            const keys = this.visibleEntries.map(item => item.key);
+            const from = keys.indexOf(this.lastSelectedKey), to = keys.indexOf(entry.key);
+            if (from >= 0 && to >= 0) {
+                for (let i = Math.min(from, to); i <= Math.max(from, to); i++) this.selectedKeys.add(keys[i]!);
+            }
+        } else if (this.selectedKeys.has(entry.key)) {
+            this.selectedKeys.delete(entry.key);
+        } else {
+            this.selectedKeys.add(entry.key);
+        }
+        this.lastSelectedKey = entry.key;
+        if (this.selectedKeys.size > 0) {
+            this.selectionMode = true;
+            this.selectToggle.classList.add('is-active');
+            this.selectToggle.setAttribute('aria-pressed', 'true');
+        }
+        this.render();
+    }
+
+    private async runBulkTagEdit(): Promise<void> {
+        const selected = this.selectedEntries();
+        if (!selected.length) return;
+        const systemTags = [...new Set(selected.map(entry => entry.systemTagLabel))];
+        await openBulkResourceTagEditor({
+            store: this.options.store,
+            resourceKeys: selected.map(entry => entry.key),
+            systemTags,
+            onError: this.options.report,
+        });
+    }
+
+    private async runBulkMove(): Promise<void> {
+        const selected = this.selectedEntries();
+        if (!selected.length || !this.options.onBulkMove || !this.options.canBulkMove?.(selected)) return;
+        try {
+            await this.options.onBulkMove(selected);
+            this.setSelectionMode(false);
+            await this.refresh(true);
+        } catch (error) { this.options.report(error); }
+    }
+
+    private async runBulkDelete(): Promise<void> {
+        const selected = this.selectedEntries();
+        if (!selected.length || !this.options.onBulkDelete || !this.options.canBulkDelete?.(selected)) return;
+        try {
+            await this.options.onBulkDelete(selected);
+            this.setSelectionMode(false);
+            await this.refresh(true);
+        } catch (error) { this.options.report(error); }
+    }
+
+    private buildAttentionStrip(): void {
+        this.attentionStrip.className = 'workbench-tags-drawer__attention';
+        this.attentionStrip.hidden = true;
+        this.attentionButton.type = 'button';
+        this.attentionButton.className = 'workbench-tags-drawer__attention-btn workbench-tags-drawer__attention-btn--attention';
+        this.attentionButton.addEventListener('click', () => this.toggleAttentionFilter('attention'), {signal: this.abort.signal});
+        this.runningButton.type = 'button';
+        this.runningButton.className = 'workbench-tags-drawer__attention-btn workbench-tags-drawer__attention-btn--running';
+        this.runningButton.addEventListener('click', () => this.toggleAttentionFilter('running'), {signal: this.abort.signal});
+        this.attentionStrip.append(this.attentionButton, this.runningButton);
+    }
+
+    private toggleAttentionFilter(target: 'attention' | 'running'): void {
+        this.state.attentionOnly = this.state.attentionOnly === target ? 'all' : target;
+        this.showAllRows = false;
+        this.render();
+    }
+
+    private selectTag(id: string): void {
+        this.state.selectedTagId = this.state.selectedTagId === id && id !== TAG_ID_ALL ? TAG_ID_ALL : id;
+        this.showAllRows = false;
+        this.render();
+    }
+
+    private async refresh(force = false): Promise<void> {
+        if (!force && this.loading) return;
+        const generation = ++this.loadGeneration;
+        this.loading = true;
+        this.dirty = false;
+        this.refreshButton.disabled = true;
+        if (!this.entries.length) this.renderMessage(t('workbench.tags.loading'));
+        const started = performance.now(), operationId = randomUUID();
+        try {
+            const [, projects] = await Promise.all([this.options.store.ensureLoaded(), this.options.projects()]);
+            const projectIds = projects.map(project => project.project.id);
+            const [sessions, roomsByProject] = await Promise.all([
+                this.readSessions(projectIds),
+                this.readRooms(projectIds),
+            ]);
+            if (generation !== this.loadGeneration || this.abort.signal.aborted) return;
+            this.entries = buildTaggedEntries({
+                projects, sessions, roomsByProject,
+                showDream: this.options.showDream,
+                store: this.options.store,
+                localStatus: this.options.localStatus,
+            });
+            this.render();
+            log.debug('tags.drawer.load', {operationId, stage: 'read', result: 'success',
+                projectCount: projects.length, entryCount: this.entries.length, durationMs: Math.round(performance.now() - started)});
+        } catch (error) {
+            if (generation !== this.loadGeneration || this.abort.signal.aborted) return;
+            this.renderRetry();
+            this.options.report(error);
+            log.warn('tags.drawer.load', {operationId, stage: 'read', result: 'failure',
+                code: (error as {code?: string})?.code ?? 'TAG_DRAWER_LOAD_FAILED', durationMs: Math.round(performance.now() - started)});
+        } finally {
+            if (generation === this.loadGeneration) {
+                this.loading = false;
+                this.refreshButton.disabled = false;
+            }
+        }
+    }
+
+    private async readSessions(projectIds: string[]): Promise<readonly RecentProjectSession[]> {
+        if (!projectIds.length || !this.options.recentSessions) return [];
+        try { return await this.options.recentSessions(projectIds); }
+        catch { return []; }
+    }
+
+    private async readRooms(projectIds: string[]): Promise<Map<string, readonly RoomSummary[]>> {
+        const result = new Map<string, readonly RoomSummary[]>();
+        if (!projectIds.length || !this.options.listRooms) return result;
+        const settled = await Promise.allSettled(projectIds.map(async id => [id, await this.options.listRooms!(id)] as const));
+        for (const item of settled) {
+            if (item.status === 'fulfilled') result.set(item.value[0], item.value[1]);
+        }
+        return result;
+    }
+
+    private render(): void {
+        const kindEntries = this.state.kind === 'all' ? this.entries : this.entries.filter(entry => entry.kind === this.state.kind);
+        const {userChips, projectChips, attentionCount, runningCount} = buildTagChips(kindEntries, this.options.store, this.showProjectTags);
+        this.renderAttention(attentionCount, runningCount);
+        this.userChipBar.update(userChips, [this.state.selectedTagId]);
+        this.projectChipBar.setVisible(this.showProjectTags && projectChips.length > 0);
+        this.projectChipBar.update(projectChips, [this.state.selectedTagId]);
+        const filtered = filterTaggedEntries(this.entries, this.state);
+        this.renderEntries(filtered);
+    }
+
+    private renderAttention(attentionCount: number, runningCount: number): void {
+        const hasAny = attentionCount > 0 || runningCount > 0;
+        this.attentionStrip.hidden = !hasAny;
+        if (!hasAny) {
+            if (this.state.attentionOnly !== 'all') this.state.attentionOnly = 'all';
+            return;
+        }
+        this.attentionButton.hidden = attentionCount === 0;
+        this.attentionButton.textContent = `${t('workbench.tags.attention')} (${attentionCount})`;
+        this.attentionButton.classList.toggle('is-active', this.state.attentionOnly === 'attention');
+        this.attentionButton.setAttribute('aria-pressed', String(this.state.attentionOnly === 'attention'));
+        this.runningButton.hidden = runningCount === 0;
+        this.runningButton.textContent = `${t('workbench.tags.running')} (${runningCount})`;
+        this.runningButton.classList.toggle('is-active', this.state.attentionOnly === 'running');
+        this.runningButton.setAttribute('aria-pressed', String(this.state.attentionOnly === 'running'));
+    }
+
+    private renderEntries(entries: readonly TaggedWorkbenchEntry[]): void {
+        this.list.replaceChildren();
+        const existingKeys = new Set(this.entries.map(item => item.key));
+        for (const key of [...this.selectedKeys]) if (!existingKeys.has(key)) this.selectedKeys.delete(key);
+        this.visibleEntries = [...entries];
+        this.updateBulkFooter();
+        if (!entries.length) {
+            this.renderMessage(t('workbench.tags.empty'));
+            return;
+        }
+        const visible = this.showAllRows ? entries : entries.slice(0, INITIAL_RENDER_LIMIT);
+        for (const entry of visible) this.list.append(this.createRow(entry));
+        if (entries.length > INITIAL_RENDER_LIMIT) {
+            const toggle = document.createElement('button');
+            toggle.type = 'button';
+            toggle.className = 'workbench-tags-drawer__more-rows';
+            toggle.textContent = this.showAllRows
+                ? t('workbench.tags.collapse')
+                : t('workbench.tags.showAll', {count: entries.length});
+            toggle.addEventListener('click', () => { this.showAllRows = !this.showAllRows; this.render(); });
+            this.list.append(toggle);
+        }
+    }
+
+    private updateBulkFooter(): void {
+        const selected = this.selectedEntries();
+        const active = this.selectionMode || selected.length > 0;
+        this.bulkFooter.hidden = !active;
+        if (!active) return;
+        this.bulkCount.textContent = t('workbench.tags.bulkSelectedCount', {count: selected.length});
+        this.bulkTagButton.disabled = selected.length === 0;
+        const canMove = selected.length > 0 && !!this.options.onBulkMove && !!this.options.canBulkMove?.(selected);
+        const canDelete = selected.length > 0 && !!this.options.onBulkDelete && !!this.options.canBulkDelete?.(selected);
+        this.bulkMoveButton.hidden = !this.options.onBulkMove;
+        this.bulkMoveButton.disabled = !canMove;
+        this.bulkDeleteButton.hidden = !this.options.onBulkDelete;
+        this.bulkDeleteButton.disabled = !canDelete;
+    }
+
+    private createRow(entry: TaggedWorkbenchEntry): HTMLElement {
+        const selected = this.selectedKeys.has(entry.key);
+        const row = document.createElement('div');
+        row.className = 'workbench-tag-row';
+        row.classList.toggle('is-selected', selected);
+        row.dataset.kind = entry.kind;
+        row.dataset.attention = entry.attention;
+        if (this.selectionMode || this.selectedKeys.size > 0) {
+            const check = document.createElement('input');
+            check.type = 'checkbox';
+            check.className = 'workbench-tag-row__check';
+            check.checked = selected;
+            check.setAttribute('aria-label', entry.title);
+            check.addEventListener('click', event => {
+                event.stopPropagation();
+                this.toggleRowSelection(entry, event.shiftKey);
+            });
+            row.append(check);
+        }
+        const main = document.createElement('button');
+        main.type = 'button';
+        main.className = 'workbench-tag-row__main';
+        main.title = `${entry.title} · ${entry.projectName}`;
+        main.addEventListener('click', event => {
+            if (this.selectionMode || event.ctrlKey || event.metaKey || event.shiftKey) {
+                event.preventDefault();
+                this.toggleRowSelection(entry, event.shiftKey);
+                return;
+            }
+            void this.options.open(entry.path).catch(this.options.report);
+        });
+        main.append(this.createTopLine(entry), this.createMetaLine(entry));
+        const edit = document.createElement('button');
+        edit.type = 'button';
+        edit.className = 'workbench-tag-row__edit';
+        edit.title = t('workbench.tags.edit');
+        edit.setAttribute('aria-label', t('workbench.tags.edit'));
+        edit.textContent = '#';
+        edit.addEventListener('click', event => {
+            event.stopPropagation();
+            void openResourceTagEditor({
+                store: this.options.store,
+                resourceKey: entry.key,
+                resourceTitle: entry.title,
+                systemTags: [entry.systemTagLabel],
+                onError: this.options.report,
+            }).catch(this.options.report);
+        });
+        row.append(main, edit);
+        return row;
+    }
+
+    private createTopLine(entry: TaggedWorkbenchEntry): HTMLElement {
+        const top = document.createElement('div');
+        top.className = 'workbench-tag-row__top';
+        const icon = document.createElement('span');
+        icon.className = 'workbench-tag-row__icon';
+        icon.setAttribute('aria-hidden', 'true');
+        icon.innerHTML = entry.kind === 'swarm' ? ACTION_ICONS.room
+            : entry.kind === 'dream' ? ACTION_ICONS.calendarView : ENTITY_ICONS.chat;
+        const title = document.createElement('span');
+        title.className = 'workbench-tag-row__title';
+        title.textContent = formatDisplayLabel(entry.title);
+        top.append(icon, title);
+        if (entry.activityAt > 0) {
+            const time = document.createElement('span');
+            time.className = 'workbench-tag-row__time';
+            time.textContent = workbenchTimestamp(new Date(entry.activityAt)).text;
+            top.append(time);
+        }
+        return top;
+    }
+
+    private createMetaLine(entry: TaggedWorkbenchEntry): HTMLElement {
+        const meta = document.createElement('div');
+        meta.className = 'workbench-tag-row__meta';
+        if (entry.statusText) {
+            const status = document.createElement('span');
+            status.className = `workbench-tag-row__status workbench-tag-row__status--${entry.attention}`;
+            status.textContent = entry.statusText;
+            meta.append(status);
+        }
+        if (this.state.selectedTagId !== entry.systemTagId) {
+            const projectPill = document.createElement('span');
+            projectPill.className = 'workbench-tag-row__tag workbench-tag-row__tag--system';
+            projectPill.textContent = entry.systemTagLabel;
+            meta.append(projectPill);
+        }
+        const selectedLower = this.state.selectedTagId.startsWith('tag:') ? this.state.selectedTagId.slice(4) : '';
+        const visibleTags = entry.userTags.filter(tag => tag.toLowerCase() !== selectedLower);
+        for (const tag of visibleTags.slice(0, 2)) {
+            const pill = document.createElement('span');
+            pill.className = 'workbench-tag-row__tag';
+            pill.textContent = tag;
+            meta.append(pill);
+        }
+        if (visibleTags.length > 2) {
+            const extra = document.createElement('span');
+            extra.className = 'workbench-tag-row__tag workbench-tag-row__tag--more';
+            extra.textContent = `+${visibleTags.length - 2}`;
+            meta.append(extra);
+        }
+        return meta;
+    }
+
+    private openChipMenu(item: TagChipItem, event: MouseEvent): void {
+        if (!item.id.startsWith('tag:') || !item.title) return;
+        const tag = item.title;
+        const menu = document.createElement('div');
+        menu.className = 'workbench-tag-context-menu';
+        menu.style.left = `${Math.min(event.clientX, window.innerWidth - 180)}px`;
+        menu.style.top = `${Math.min(event.clientY, window.innerHeight - 130)}px`;
+        const close = () => { menu.remove(); document.removeEventListener('click', close, true); };
+        const addAction = (label: string, run: () => Promise<void>) => {
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.className = 'workbench-tag-context-menu__item';
+            button.textContent = label;
+            button.onclick = () => { close(); void run().catch(this.options.report); };
+            menu.append(button);
+        };
+        addAction(item.pinned ? t('workbench.tags.unpin') : t('workbench.tags.pin'), () => this.options.store.togglePin(tag));
+        addAction(t('workbench.tags.rename'), async () => {
+            await showNameDialog(t('workbench.tags.rename'), t('workbench.tags.tab'), this.abort.signal,
+                async next => { if (next.trim()) await this.options.store.renameTag(tag, next); },
+                undefined, {initialName: tag, confirmLabel: t('project.save')});
+        });
+        addAction(t('workbench.tags.delete'), async () => {
+            await this.options.store.deleteTag(tag);
+            if (this.state.selectedTagId === item.id) this.state.selectedTagId = TAG_ID_ALL;
+        });
+        document.body.append(menu);
+        setTimeout(() => document.addEventListener('click', close, true), 0);
+    }
+
+    private renderMessage(text: string): void {
+        this.list.replaceChildren();
+        const empty = document.createElement('p');
+        empty.className = 'workbench-tags-drawer__empty';
+        empty.textContent = text;
+        this.list.append(empty);
+    }
+
+    private renderRetry(): void {
+        this.list.replaceChildren();
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'workbench-tags-drawer__retry';
+        button.textContent = t('workbench.tags.retry');
+        button.onclick = () => { void this.refresh(true); };
+        this.list.append(button);
+    }
+}
