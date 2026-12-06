@@ -1,5 +1,5 @@
 import {folderBrowserPath, chatReferences, parseSessionRoute, resolveBrowserTarget, ResourceCommand, type ChatMention} from '@nestos/app-contracts';
-import {SUPERADMIN_PROJECT_ID, SUPERADMIN_PROJECT_PATH} from '@nestos/app-contracts/superadmin';
+import {SUPERADMIN_PROJECT_PATH} from '@nestos/app-contracts/superadmin';
 import {remoteSessionPath, workbenchHarnessTarget} from '@nestos/app-contracts/routing';
 import type {ApplicationBackend, ProjectFolder} from '@nestos/app-contracts/services';
 import {createModuleLogger, randomUUID, t, type NavigationRequest} from '@nestos/common';
