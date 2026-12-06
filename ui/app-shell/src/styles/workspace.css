@@ -1868,6 +1868,39 @@
     .workbench-project-switcher__search { font-size: 16px; }
 }
 
+.workbench-favorites > button.workbench-favorites__item {
+    justify-content: flex-start;
+    align-items: flex-start;
+    text-align: left;
+    gap: 8px;
+}
+.workbench-favorites__body {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+.workbench-favorites__top {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+}
+.workbench-favorites__title {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.workbench-favorites__path {
+    font-size: 11px;
+    color: var(--text-secondary, #64748b);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
 .workbench-collapsible__attention {
     flex-shrink: 0;
     min-width: 18px;
@@ -2119,6 +2152,13 @@
 .workbench-tag-row__status--attention { color: #b45309; }
 .workbench-tag-row__status--failed { color: #dc2626; }
 .workbench-tag-row__status--running { color: var(--primary-color, #4f46e5); }
+.workbench-tag-row__path {
+    color: var(--text-secondary, #64748b);
+    max-width: 140px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
 .workbench-tag-row__tag {
     padding: 0 6px;
     border-radius: 999px;

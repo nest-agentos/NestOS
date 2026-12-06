@@ -16,6 +16,7 @@ import {
 import {TagDrawer} from '../src/projects/TagDrawer';
 import {openBulkResourceTagEditor} from '../src/projects/tag-editor-dialog';
 import {WorkbenchSidebar} from '../src/workbench/sidebar';
+import {compactParentPath, displayRelativePath} from '../src/projects/path-display';
 
 function createMemoryBackend() {
     const docs: Record<string, unknown> = {};
@@ -301,6 +302,61 @@ describe('ResourceTagStore and tag workbench index', () => {
         expect(actionOrder).toEqual(['bulk-edit-tags', 'bulk-move', 'bulk-delete']);
         footer.querySelector<HTMLButtonElement>('[data-bulk-action="bulk-delete"]')?.click();
         await vi.waitFor(() => expect(onBulkDelete).toHaveBeenCalledOnce());
+        drawer.destroy();
+    });
+
+    it('formats long file paths compactly while preserving trailing segments', () => {
+        expect(displayRelativePath('/workspace/ui/app-shell/src/projects/sync/dialog.ts'))
+            .toBe('ui/app-shell/src/projects/sync/dialog.ts');
+        expect(compactParentPath('/workspace/ui/app-shell/src/projects/sync/dialog.ts'))
+            .toBe('ui/…/projects/sync');
+        expect(compactParentPath('/workspace/README.md')).toBe('');
+    });
+
+    it('dynamically shows Files scope only when tagged files exist and hides untagged files', async () => {
+        const snapshots = new Map<string, Array<{key: string; kind: 'file' | 'directory' | 'session' | 'swarm' | 'dream'; path: string; title: string; relativePath?: string; tags: string[]; updatedAt: number}>>();
+        const backend = {
+            ...createMemoryBackend(),
+            readProjectTags: vi.fn(async () => [...snapshots.entries()].map(([projectId, entries]) => ({projectId, entries}))),
+            mutateProjectTags: vi.fn(async (mutation: {projectId: string; op: string; entry?: {key: string; kind: 'file'; path: string; title: string; relativePath?: string; tags: string[]}}) => {
+                const list = [...(snapshots.get(mutation.projectId) ?? [])];
+                if (mutation.op === 'set' && mutation.entry) {
+                    const filtered = list.filter(item => item.key !== mutation.entry!.key);
+                    if (mutation.entry.tags.length) filtered.push({...mutation.entry, updatedAt: Date.now()});
+                    snapshots.set(mutation.projectId, filtered);
+                }
+                return {projectId: mutation.projectId, entries: snapshots.get(mutation.projectId) ?? []};
+            }),
+        };
+        const store = new ResourceTagStore(backend);
+        const drawer = new TagDrawer({
+            store,
+            projects: async () => [makeProject('p1', 'Core')],
+            recentSessions: async () => [],
+            showDream: false,
+            open: async () => {},
+            report: vi.fn(),
+        });
+        drawer.setVisible(true);
+        drawer.setExpanded(true);
+        await vi.waitFor(() => expect(backend.readProjectTags).toHaveBeenCalled());
+        const fileTab = () => drawer.element.querySelector<HTMLButtonElement>('[data-tag-kind="file"]')!;
+        expect(fileTab().hidden).toBe(true);
+
+        const filePath = `${folderBrowserPath('/p1')}/@files/workspace/docs/release.md`;
+        const ref = resourceTagKey(filePath, {nodeType: 'file', projectId: 'p1'})!;
+        await store.setTags(ref.key, ['Launch'], {
+            key: ref.key, projectId: 'p1', kind: 'file', path: filePath, title: 'release.md', relativePath: ref.relativePath,
+        });
+        await vi.waitFor(() => expect(fileTab().hidden).toBe(false));
+        expect(drawer.element.querySelector('.workbench-tag-row__title')?.textContent).toBe('release.md');
+
+        // Removing the last tag removes the file from Tags tab and hides the Files scope again
+        await store.setTags(ref.key, [], {
+            key: ref.key, projectId: 'p1', kind: 'file', path: filePath, title: 'release.md', relativePath: ref.relativePath,
+        });
+        await vi.waitFor(() => expect(fileTab().hidden).toBe(true));
+        expect(drawer.element.querySelectorAll('.workbench-tag-row')).toHaveLength(0);
         drawer.destroy();
     });
 });

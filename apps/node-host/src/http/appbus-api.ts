@@ -101,6 +101,11 @@ export class AppBusApi {
       if (!backend.listRooms) throw new BusError({ code: 'UNAVAILABLE', message: 'Rooms service unavailable' });
       return backend.listRooms(projectId).catch(roomFailure);
     });
+    this.router.registerQuery('tags.read', async ({ projectIds }) => {
+      const backend = await this.getBackend();
+      if (!backend.readProjectTags) throw new BusError({ code: 'UNAVAILABLE', message: 'Project tags service unavailable' });
+      return backend.readProjectTags(projectIds);
+    });
     this.router.registerQuery('rooms.targets', async ({ projectId }) => {
       const backend = await this.getBackend();
       if (!backend.roomTargets) throw new BusError({ code: 'UNAVAILABLE', message: 'Rooms service unavailable' });
@@ -126,6 +131,11 @@ export class AppBusApi {
       const backend = await this.getBackend();
       if (!backend.changeRoom) throw new BusError({ code: 'UNAVAILABLE', message: 'Rooms service unavailable' });
       return backend.changeRoom(req).catch(roomFailure);
+    });
+    this.router.registerCommand('tags.mutate', async ({ mutation }) => {
+      const backend = await this.getBackend();
+      if (!backend.mutateProjectTags) throw new BusError({ code: 'UNAVAILABLE', message: 'Project tags service unavailable' });
+      return backend.mutateProjectTags(mutation);
     });
     this.router.registerQuery('discussionGroups.read', async req => {
       const backend = await this.getBackend();

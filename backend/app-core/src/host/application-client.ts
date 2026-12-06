@@ -1,4 +1,5 @@
 import {projectFileReadingPositions} from './file-reading-positions';
+import {SeqProjectTagStore} from '../projects/tags/store';
 import {RoomService} from '../rooms/service';
 import {RoomStore} from '../rooms/store';
 import {roomSummaries} from '../rooms/summaries';
@@ -185,6 +186,19 @@ export function bindApplicationBackend(services: LocalApplicationServices, optio
             previewRoomReferences: async (request: Parameters<NonNullable<ApplicationBackend['previewRoomReferences']>>[0]) => (await roomService()).previewRoomReferences(request),
             readRoom: async (request: import('@nestos/app-contracts/services').RoomScope) => (await roomService()).readRoom(request),
             changeRoom: async (request: import('@nestos/app-contracts/services').RoomChange) => (await roomService()).changeRoom(request),
+            readProjectTags: async (projectIds?: string[]) => {
+                const allowed = (await projects.list()).map(item => item.project.id);
+                const allowedSet = new Set(allowed);
+                const targets = projectIds?.length ? projectIds.filter(id => allowedSet.has(id)) : allowed;
+                const store = new SeqProjectTagStore(await vfs.openFileSystem('/'));
+                return store.readMany(targets);
+            },
+            mutateProjectTags: async (mutation: import('@nestos/app-contracts/services').ProjectTagsMutation) => {
+                const allowed = (await projects.list()).some(item => item.project.id === mutation.projectId);
+                if (!allowed) throw new FSError('EACCES', 'Project not accessible');
+                const store = new SeqProjectTagStore(await vfs.openFileSystem('/'));
+                return store.mutate(mutation);
+            },
         } : {}),
         listGameSaves: request => listGameSaves(projects, request),
         readGameSave: request => readGameSave(projects, request),

@@ -150,6 +150,11 @@ export const NESTOS_APPBUS_CONTRACT = {
       output: passThrough<Awaited<ReturnType<NonNullable<ApplicationBackend['listRooms']>>>>(),
       safeToRetry: true,
     },
+    'tags.read': {
+      input: objectSchema<{ projectIds?: string[] }>('tags.read'),
+      output: passThrough<Awaited<ReturnType<NonNullable<ApplicationBackend['readProjectTags']>>>>(),
+      safeToRetry: true,
+    },
     'rooms.targets': {
       input: objectSchema<{ projectId: string }>('rooms.targets'),
       output: passThrough<Awaited<ReturnType<NonNullable<ApplicationBackend['roomTargets']>>>>(),
@@ -280,6 +285,11 @@ export const NESTOS_APPBUS_CONTRACT = {
     'rooms.change': {
       input: objectSchema<Parameters<NonNullable<ApplicationBackend['changeRoom']>>[0]>('rooms.change'),
       output: passThrough<Awaited<ReturnType<NonNullable<ApplicationBackend['changeRoom']>>>>(),
+      idempotency: 'L2_RECORD' as const,
+    },
+    'tags.mutate': {
+      input: objectSchema<{ mutation: Parameters<NonNullable<ApplicationBackend['mutateProjectTags']>>[0] }>('tags.mutate'),
+      output: passThrough<Awaited<ReturnType<NonNullable<ApplicationBackend['mutateProjectTags']>>>>(),
       idempotency: 'L2_RECORD' as const,
     },
     'discussionGroups.change': {

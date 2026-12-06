@@ -681,14 +681,14 @@ export class SessionWorkbench implements WorkspaceController {
                         ] : [];
                     }
                     if (target.kind === 'favorite' || target.kind === 'favorites') return [];
-                    if ((target.kind === 'project-files' || target.kind === 'files') && item.type === 'file') defaults = [...defaults, {id: 'download-file', label: t('project.downloadFile'), onClick: () => this.downloadProjectFile(item.id).catch(error => this.report(error))}];
+                    if ((target.kind === 'project-files' || target.kind === 'files') && item.type === 'file') defaults = [...this.tagMenuItems(item), ...defaults.filter(entry => !('id' in entry) || entry.id !== 'edit-tags'), {id: 'download-file', label: t('project.downloadFile'), onClick: () => this.downloadProjectFile(item.id).catch(error => this.report(error))}];
                     if ((target.kind === 'project-files' || target.kind === 'files') && item.type === 'directory') {
                         const entries = ['file', 'directory'].map(type => ({
                             disabled: item.metadata.custom._readOnly === true || item.metadata.custom._disabled === true,
                             id: type === 'file' ? 'create-file' : 'create-folder', label: t(type === 'file' ? 'project.createFile' : 'project.createFolder'),
                             onClick: () => this.createDirectoryEntry(item.id, type as 'file' | 'directory'),
                         }));
-                        return [...(target.kind === 'project-files' && target.path === WORKSPACE_PATH ? twin : defaults.filter(entry => !('id' in entry) || !['create-in-folder-session', 'create-in-folder-folder'].includes(entry.id))), ...entries, {id: 'upload-file', label: t('project.uploadFile'), disabled: item.metadata.custom._readOnly === true || item.metadata.custom._disabled === true, onClick: () => this.uploadProjectFiles(item.id)}];
+                        return [...this.tagMenuItems(item), ...(target.kind === 'project-files' && target.path === WORKSPACE_PATH ? twin : defaults.filter(entry => !('id' in entry) || !['create-in-folder-session', 'create-in-folder-folder', 'edit-tags'].includes(entry.id))), ...entries, {id: 'upload-file', label: t('project.uploadFile'), disabled: item.metadata.custom._readOnly === true || item.metadata.custom._disabled === true, onClick: () => this.uploadProjectFiles(item.id)}];
                     }
                     if (this.projects && item.metadata?.custom?.projectId)
                         return [...this.recentSessionMenu(), ...this.projectEntryMenu(item, defaults)];
@@ -827,12 +827,19 @@ export class SessionWorkbench implements WorkspaceController {
     private bulkTagMenuItems(items: readonly VFSNodeUI[]): MenuItem<VFSNodeUI>[] {
         if (!items.length) return [];
         const keys: string[] = [];
+        const metas: import('./resource-tags').ResourceTagMeta[] = [];
         const systemTags = new Set<string>();
         for (const item of items) {
-            const ref = resourceTagKey(item.id);
+            const owner = this.projectForResource(item.id);
+            const ref = resourceTagKey(item.id, {nodeType: item.type, projectId: owner?.project.id});
             if (!ref) return [];
             keys.push(ref.key);
-            const projectName = this.projectNameForResource(item.id);
+            metas.push({
+                key: ref.key, projectId: owner?.project.id, kind: ref.kind,
+                path: item.id, title: item.metadata.title,
+                ...(ref.relativePath ? {relativePath: ref.relativePath} : {}),
+            });
+            const projectName = owner?.displayName ?? owner?.name;
             if (projectName) systemTags.add(`#${projectName}`);
         }
         return [{
@@ -842,6 +849,7 @@ export class SessionWorkbench implements WorkspaceController {
                 void openBulkResourceTagEditor({
                     store: this.resourceTags,
                     resourceKeys: keys,
+                    metas,
                     systemTags: [...systemTags],
                     onError: error => this.report(error),
                 }).catch(error => this.report(error));
@@ -849,9 +857,10 @@ export class SessionWorkbench implements WorkspaceController {
         }];
     }
     private tagMenuItems(item: VFSNodeUI): MenuItem<VFSNodeUI>[] {
-        const ref = resourceTagKey(item.id);
+        const owner = this.projectForResource(item.id);
+        const ref = resourceTagKey(item.id, {nodeType: item.type, projectId: owner?.project.id});
         if (!ref) return [];
-        const projectName = this.projectNameForResource(item.id);
+        const projectName = owner?.displayName ?? owner?.name;
         return [{
             id: 'edit-tags',
             label: t('workbench.tags.edit'),
@@ -860,26 +869,26 @@ export class SessionWorkbench implements WorkspaceController {
                     store: this.resourceTags,
                     resourceKey: ref.key,
                     resourceTitle: item.metadata.title,
+                    meta: {
+                        key: ref.key, projectId: owner?.project.id, kind: ref.kind,
+                        path: item.id, title: item.metadata.title,
+                        ...(ref.relativePath ? {relativePath: ref.relativePath} : {}),
+                    },
                     systemTags: projectName ? [`#${projectName}`] : undefined,
                     onError: error => this.report(error),
                 }).catch(error => this.report(error));
             },
         }];
     }
-    private projectNameForResource(path: string): string | undefined {
+    private projectForResource(path: string): ProjectFolder | undefined {
         const projects = this.projectNavigation?.registeredProjects() ?? [];
         if (isProjectDreamResource(path)) {
             const id = projectIdFromDreamResource(path);
-            const found = projects.find(project => project.project.id === id);
-            return found?.displayName ?? found?.name;
+            return projects.find(project => project.project.id === id);
         }
         const room = roomRoute(path);
-        if (room) {
-            const found = projects.find(project => project.project.id === room.projectId);
-            return found?.displayName ?? found?.name;
-        }
-        const current = this.projectNavigation?.currentProject();
-        return current?.displayName ?? current?.name;
+        if (room) return projects.find(project => project.project.id === room.projectId);
+        return this.projectNavigation?.currentProject();
     }
     private async syncNavigationVisibility(): Promise<void> {
         const visible = this.resourceNavigationVisible && this.visible;
@@ -1060,8 +1069,7 @@ export class SessionWorkbench implements WorkspaceController {
     }
     private async projectSettingsDialog(id: string): Promise<void> {
         await showProjectSettings(this.projects!,id,this.dialogs.signal,async (from,to) => {
-            if (from.path !== to.path) this.remapProjectRoutes(folderBrowserPath(from.path),folderBrowserPath(to.path),to.name);
-            await this.sidebarUI?.refresh(); await this.projectNavigation?.refresh();
+            await this.refreshProjectAfterRename(from.path, to.path, to.name);
         },async project => {
             if (projectFileSource(project,this.projects!.remoteMounts).kind === 'remote') {
                 await this.projects!.remoteMounts!.assertUnmountable(id); await this.closeProjectTabs(project.path);
@@ -1114,9 +1122,16 @@ export class SessionWorkbench implements WorkspaceController {
         const project = await this.projects!.get(id);
         await showNameDialog(t('action.rename'), t('project.name'), this.dialogs.signal, async name => {
             if (/[\\/]/.test(name) || name === '.' || name === '..') throw new Error(t('project.error.name'));
-            await this.projects!.renameProject(project.path, `${project.parentPath ?? ''}/${name}`);
+            const next = `${project.parentPath ?? ''}/${name}`;
+            await this.projects!.renameProject(project.path, next);
+            await this.refreshProjectAfterRename(project.path, next, name);
             await this.refresh();
         }, undefined, { initialName: project.name, confirmLabel: t('project.save') });
+    }
+    private async refreshProjectAfterRename(from: string, to: string, title: string): Promise<void> {
+        if (from !== to) this.remapProjectRoutes(folderBrowserPath(from), folderBrowserPath(to), title);
+        await this.sidebarUI?.refresh();
+        await this.projectNavigation?.refresh();
     }
     private scheduleRefresh(source: string, navigation = true, delayMs?: number): void {
         if (navigation) this.navigationDirty = true;

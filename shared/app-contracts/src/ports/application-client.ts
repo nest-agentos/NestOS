@@ -16,6 +16,7 @@ import type { ProjectSyncService } from './sync';
 import type { TaskDetail, TaskEventQuery, TaskEventView, SessionTaskQuery, SessionTaskPage } from './task-view';
 
 import type {RoomChange, RoomMention, RoomReferencePreview, RoomScope, RoomSummary, RoomTarget, RoomView} from './rooms';
+import type {ProjectTagsMutation, ProjectTagsSnapshot} from './tags';
 
 /** Frontend consumers receive capabilities, never backend construction dependencies. */
 export interface ApplicationServices {
@@ -95,6 +96,8 @@ export interface ApplicationBackend {
     previewRoomReferences?(request: RoomScope & {text: string}): Promise<RoomReferencePreview>;
     readRoom?(request: RoomScope): Promise<RoomView>;
     changeRoom?(request: RoomChange): Promise<RoomView>;
+    readProjectTags?(projectIds?: string[]): Promise<ProjectTagsSnapshot[]>;
+    mutateProjectTags?(mutation: ProjectTagsMutation): Promise<ProjectTagsSnapshot>;
     discussionGroups?(request: import('./discussion-groups').DiscussionGroupsRead): Promise<import('./discussion-groups').DiscussionGroupsView>;
     changeDiscussionGroup?(request: import('./discussion-groups').DiscussionGroupChange): Promise<import('./discussion-groups').DiscussionGroupEntry>;
     listGameSaves?(request: import('./game-archive').GameArchiveListRequest): Promise<import('./game-archive').GameArchivePage>;

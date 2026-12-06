@@ -1,19 +1,22 @@
-import {ACTION_ICONS, ENTITY_ICONS, FILE_BROWSER_ICONS, createModuleLogger, randomUUID, t} from '@nestos/common';
+import {ACTION_ICONS, ENTITY_ICONS, FILE_BROWSER_ICONS, createModuleLogger, fileTypeIcon, randomUUID, t} from '@nestos/common';
 import {formatDisplayLabel} from '@nestos/vfs-ui';
 import {SegmentedControl, TagChipBar, type TagChipItem} from '@nestos/workbench-ui';
 import type {ProjectFolder, RecentProjectSession, RoomSummary} from '@nestos/app-contracts/services';
 import {workbenchTimestamp} from '../workbench/directory-presentation';
 import {decorateButton} from '../workbench/controls';
 import {showNameDialog} from '../files/project-dialog';
-import type {ResourceTagStore, TaggedResourceKind} from './resource-tags';
+import {compactParentPath, displayRelativePath} from './path-display';
+import type {ResourceTagMeta, ResourceTagStore} from './resource-tags';
 import {openBulkResourceTagEditor, openResourceTagEditor} from './tag-editor-dialog';
 import {
     TAG_ID_ALL,
     buildTagChips,
     buildTaggedEntries,
     filterTaggedEntries,
+    matchesKindFilter,
     type AttentionLevel,
     type TagFilterState,
+    type TagKindFilter,
     type TaggedWorkbenchEntry,
 } from './tag-workbench-index';
 
@@ -42,7 +45,7 @@ export class TagDrawer {
     private readonly selectToggle = document.createElement('button');
     private readonly refreshButton = document.createElement('button');
     private readonly projectsToggle = document.createElement('button');
-    private readonly kindControl: SegmentedControl<'all' | TaggedResourceKind>;
+    private readonly kindControl: SegmentedControl<TagKindFilter>;
     private readonly attentionStrip = document.createElement('div');
     private readonly attentionButton = document.createElement('button');
     private readonly runningButton = document.createElement('button');
@@ -73,13 +76,14 @@ export class TagDrawer {
 
     constructor(private readonly options: TagDrawerOptions) {
         this.element.className = 'workbench-tags-drawer';
-        this.kindControl = new SegmentedControl<'all' | TaggedResourceKind>({
+        this.kindControl = new SegmentedControl<TagKindFilter>({
             label: t('workbench.tags.tab'),
             items: [
                 {id: 'all', label: t('workbench.projectScope.all')},
                 {id: 'session', label: t('workbench.projectScope.sessions')},
                 {id: 'swarm', label: t('workbench.projectScope.swarms'), hidden: !options.listRooms},
                 {id: 'dream', label: t('workbench.projectScope.dream'), hidden: !options.showDream},
+                {id: 'file', label: t('workbench.projectScope.files'), hidden: true},
             ],
             value: 'all',
             className: 'workbench-project-scopes workbench-tags-drawer__kinds',
@@ -241,6 +245,14 @@ export class TagDrawer {
         this.render();
     }
 
+    private toMeta(entry: TaggedWorkbenchEntry): ResourceTagMeta {
+        return {
+            key: entry.key, projectId: entry.projectId, kind: entry.kind,
+            path: entry.path, title: entry.title,
+            ...(entry.relativePath ? {relativePath: entry.relativePath} : {}),
+        };
+    }
+
     private async runBulkTagEdit(): Promise<void> {
         const selected = this.selectedEntries();
         if (!selected.length) return;
@@ -248,6 +260,7 @@ export class TagDrawer {
         await openBulkResourceTagEditor({
             store: this.options.store,
             resourceKeys: selected.map(entry => entry.key),
+            metas: selected.map(entry => this.toMeta(entry)),
             systemTags,
             onError: this.options.report,
         });
@@ -353,7 +366,13 @@ export class TagDrawer {
     }
 
     private render(): void {
-        const kindEntries = this.state.kind === 'all' ? this.entries : this.entries.filter(entry => entry.kind === this.state.kind);
+        const hasTaggedFiles = this.entries.some(entry => entry.kind === 'file' || entry.kind === 'directory');
+        this.kindControl.setItemHidden('file', !hasTaggedFiles);
+        if (!hasTaggedFiles && this.state.kind === 'file') {
+            this.state.kind = 'all';
+            this.kindControl.select('all', false);
+        }
+        const kindEntries = this.state.kind === 'all' ? this.entries : this.entries.filter(entry => matchesKindFilter(entry.kind, this.state.kind));
         const {userChips, projectChips, attentionCount, runningCount} = buildTagChips(kindEntries, this.options.store, this.showProjectTags);
         this.renderAttention(attentionCount, runningCount);
         this.userChipBar.update(userChips, [this.state.selectedTagId]);
@@ -441,7 +460,8 @@ export class TagDrawer {
         const main = document.createElement('button');
         main.type = 'button';
         main.className = 'workbench-tag-row__main';
-        main.title = `${entry.title} · ${entry.projectName}`;
+        const fullRel = entry.relativePath ? displayRelativePath(entry.relativePath) : '';
+        main.title = fullRel ? `${entry.projectName} · /${fullRel}` : `${entry.title} · ${entry.projectName}`;
         main.addEventListener('click', event => {
             if (this.selectionMode || event.ctrlKey || event.metaKey || event.shiftKey) {
                 event.preventDefault();
@@ -463,6 +483,7 @@ export class TagDrawer {
                 store: this.options.store,
                 resourceKey: entry.key,
                 resourceTitle: entry.title,
+                meta: this.toMeta(entry),
                 systemTags: [entry.systemTagLabel],
                 onError: this.options.report,
             }).catch(this.options.report);
@@ -478,7 +499,9 @@ export class TagDrawer {
         icon.className = 'workbench-tag-row__icon';
         icon.setAttribute('aria-hidden', 'true');
         icon.innerHTML = entry.kind === 'swarm' ? ACTION_ICONS.room
-            : entry.kind === 'dream' ? ACTION_ICONS.calendarView : ENTITY_ICONS.chat;
+            : entry.kind === 'dream' ? ACTION_ICONS.calendarView
+            : entry.kind === 'file' || entry.kind === 'directory' ? fileTypeIcon(entry.relativePath ?? entry.path, entry.kind === 'directory')
+            : ENTITY_ICONS.chat;
         const title = document.createElement('span');
         title.className = 'workbench-tag-row__title';
         title.textContent = formatDisplayLabel(entry.title);
@@ -500,6 +523,13 @@ export class TagDrawer {
             status.className = `workbench-tag-row__status workbench-tag-row__status--${entry.attention}`;
             status.textContent = entry.statusText;
             meta.append(status);
+        }
+        const compactParent = entry.relativePath ? compactParentPath(entry.relativePath) : '';
+        if (compactParent) {
+            const pathEl = document.createElement('span');
+            pathEl.className = 'workbench-tag-row__path';
+            pathEl.textContent = compactParent;
+            meta.append(pathEl);
         }
         if (this.state.selectedTagId !== entry.systemTagId) {
             const projectPill = document.createElement('span');

@@ -2,7 +2,7 @@ import {ACTION_ICONS, ENTITY_ICONS, createModuleLogger, fileTypeIcon, randomUUID
 import {folderBrowserPath} from '@nestos/app-contracts';
 import type {ProjectFavorite, ProjectNavigationFavorites, ProjectService} from '@nestos/app-contracts/services';
 import {CollapsibleSection} from '@nestos/workbench-ui';
-import {decorateButton} from '../workbench/controls';
+import {compactParentPath, displayRelativePath} from './path-display';
 
 const log = createModuleLogger('workbench-favorites');
 
@@ -103,14 +103,36 @@ export class FavoritesDrawer {
     }
 
     private entry(project: ProjectNavigationFavorites, favorite: ProjectFavorite): HTMLButtonElement {
-        const button = document.createElement('button'), name = document.createElement('span');
+        const button = document.createElement('button'), body = document.createElement('span');
+        const top = document.createElement('span'), name = document.createElement('span');
         const target = favorite.target;
         const icon = target.kind === 'file' ? fileTypeIcon(target.path, target.nodeType === 'directory')
             : target.kind === 'remote-session' ? ENTITY_ICONS.remoteSession : ENTITY_ICONS.chat;
-        button.type = 'button'; decorateButton(button, icon || ACTION_ICONS.favorite, favorite.title);
+        button.type = 'button';
+        button.className = 'workbench-favorites__item';
+        const iconEl = document.createElement('span');
+        iconEl.className = 'workbench-icon';
+        iconEl.setAttribute('aria-hidden', 'true');
+        iconEl.innerHTML = icon || ACTION_ICONS.favorite;
+        const titleEl = document.createElement('span');
+        titleEl.className = 'workbench-favorites__title';
+        titleEl.textContent = favorite.title;
         name.className = 'workbench-favorites__project';
-        name.textContent = project.projectName; button.append(name);
-        button.title = favorite.title + ' · ' + project.projectName;
+        name.textContent = project.projectName;
+        top.className = 'workbench-favorites__top';
+        top.append(titleEl, name);
+        body.className = 'workbench-favorites__body';
+        body.append(top);
+        const fullPath = target.kind === 'file' ? displayRelativePath(target.path) : '';
+        const compactParent = target.kind === 'file' ? compactParentPath(target.path) : '';
+        if (compactParent) {
+            const pathEl = document.createElement('span');
+            pathEl.className = 'workbench-favorites__path';
+            pathEl.textContent = compactParent;
+            body.append(pathEl);
+        }
+        button.append(iconEl, body);
+        button.title = fullPath ? `${project.projectName} · /${fullPath}` : `${favorite.title} · ${project.projectName}`;
         button.setAttribute('aria-label', button.title);
         button.onclick = () => { void this.open(folderBrowserPath(project.folder) + '/@favorites/' + favorite.id).catch(this.report); };
         return button;

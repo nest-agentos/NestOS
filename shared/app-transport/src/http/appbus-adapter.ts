@@ -300,6 +300,9 @@ export function overlayAppBusBackend(
     assistantOverview: () => bus.request('assistant.overview', {}),
     mailView: async () => appBusMailClient(bus),
     listRooms: projectId => bus.request('rooms.list', {projectId}).catch(restoreRoomFailure),
+    readProjectTags: projectIds => bus.request('tags.read', projectIds ? {projectIds} : {}),
+    mutateProjectTags: mutation => bus.command('tags.mutate', {mutation}, {operationId: createUuidV4()})
+      .then(op => unwrapCommandResult(op, 'tags.mutate')),
     roomTargets: projectId => bus.request('rooms.targets', {projectId}).catch(restoreRoomFailure),
     roomMentions: request => bus.request('rooms.mentions', request).catch(restoreRoomFailure),
     previewRoomReferences: request => bus.request('rooms.previewReferences', request).catch(restoreRoomFailure),

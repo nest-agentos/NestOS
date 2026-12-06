@@ -7,12 +7,14 @@ import {resourceTagKey, type ResourceTagStore, type TaggedResourceKind} from './
 import {monitorPhaseGroup, monitorPhaseLabel} from './session-monitor-status';
 
 export type AttentionLevel = 'attention' | 'failed' | 'running' | 'idle';
+export type TagKindFilter = 'all' | 'session' | 'swarm' | 'dream' | 'file';
 
 export interface TaggedWorkbenchEntry {
     key: string;
     path: string;
     kind: TaggedResourceKind;
     title: string;
+    relativePath?: string;
     projectId: string;
     projectName: string;
     /** System-derived default tag (e.g. project). Never persisted as user tag. */
@@ -26,7 +28,7 @@ export interface TaggedWorkbenchEntry {
 
 export interface TagFilterState {
     query: string;
-    kind: 'all' | TaggedResourceKind;
+    kind: TagKindFilter;
     attentionOnly: 'all' | 'attention' | 'running';
     selectedTagId: string;
 }
@@ -103,7 +105,25 @@ export function buildTaggedEntries(input: {
             });
         }
     }
+    // Opt-in only: files and directories appear only when explicitly tagged by the user.
+    for (const file of input.store.taggedFileEntries()) {
+        const projectName = projectMap.get(file.projectId);
+        if (!projectName || !file.tags.length) continue;
+        entries.push({
+            key: file.key, path: file.path, kind: file.kind, title: file.title,
+            ...(file.relativePath ? {relativePath: file.relativePath} : {}),
+            projectId: file.projectId, projectName,
+            systemTagId: projectTagId(file.projectId), systemTagLabel: `#${projectName}`,
+            userTags: [...file.tags], attention: 'idle', activityAt: file.updatedAt || 0,
+        });
+    }
     return entries.sort(compareTaggedEntries);
+}
+
+export function matchesKindFilter(kind: TaggedResourceKind, filter: TagKindFilter): boolean {
+    if (filter === 'all') return true;
+    if (filter === 'file') return kind === 'file' || kind === 'directory';
+    return kind === filter;
 }
 
 export function compareTaggedEntries(a: TaggedWorkbenchEntry, b: TaggedWorkbenchEntry): number {
@@ -116,12 +136,12 @@ export function compareTaggedEntries(a: TaggedWorkbenchEntry, b: TaggedWorkbench
 export function filterTaggedEntries(entries: readonly TaggedWorkbenchEntry[], state: TagFilterState): TaggedWorkbenchEntry[] {
     const tokens = state.query.trim().toLowerCase().split(/\s+/).filter(Boolean);
     return entries.filter(entry => {
-        if (state.kind !== 'all' && entry.kind !== state.kind) return false;
+        if (!matchesKindFilter(entry.kind, state.kind)) return false;
         if (state.attentionOnly === 'attention' && entry.attention !== 'attention' && entry.attention !== 'failed') return false;
         if (state.attentionOnly === 'running' && entry.attention !== 'running') return false;
         if (!matchesSelectedTag(entry, state.selectedTagId)) return false;
         if (!tokens.length) return true;
-        const haystack = `${entry.title} ${entry.projectName} ${entry.userTags.join(' ')} ${entry.statusText ?? ''}`.toLowerCase();
+        const haystack = `${entry.title} ${entry.relativePath ?? ''} ${entry.projectName} ${entry.userTags.join(' ')} ${entry.statusText ?? ''}`.toLowerCase();
         return tokens.every(token => haystack.includes(token));
     });
 }

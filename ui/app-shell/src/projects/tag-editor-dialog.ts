@@ -1,11 +1,12 @@
 import {t} from '@nestos/common';
 import {TagEditorPopover} from '@nestos/workbench-ui';
-import type {ResourceTagStore} from './resource-tags';
+import type {ResourceTagMeta, ResourceTagStore} from './resource-tags';
 
 export interface OpenTagEditorOptions {
     store: ResourceTagStore;
     resourceKey: string;
     resourceTitle: string;
+    meta?: ResourceTagMeta;
     systemTags?: readonly string[];
     onError?(error: unknown): void;
 }
@@ -13,6 +14,7 @@ export interface OpenTagEditorOptions {
 export interface OpenBulkTagEditorOptions {
     store: ResourceTagStore;
     resourceKeys: readonly string[];
+    metas?: readonly ResourceTagMeta[];
     systemTags?: readonly string[];
     onError?(error: unknown): void;
 }
@@ -30,7 +32,7 @@ export async function openBulkResourceTagEditor(options: OpenBulkTagEditorOption
         availableTags: options.store.allUserTags(),
         labels: {...editorLabels(), partialHint: t('workbench.tags.partialHint')},
         onSave: async (_tags, delta) => {
-            try { await options.store.updateTagsBatch(options.resourceKeys, {add: delta.add, remove: delta.remove}); }
+            try { await options.store.updateTagsBatch(options.resourceKeys, {add: delta.add, remove: delta.remove}, options.metas); }
             catch (error) { options.onError?.(error); throw error; }
         },
     });
@@ -62,7 +64,7 @@ export async function openResourceTagEditor(options: OpenTagEditorOptions): Prom
         availableTags: options.store.allUserTags(),
         labels: editorLabels(),
         onSave: async tags => {
-            try { await options.store.setTags(options.resourceKey, tags); }
+            try { await options.store.setTags(options.resourceKey, tags, options.meta); }
             catch (error) { options.onError?.(error); throw error; }
         },
     });
