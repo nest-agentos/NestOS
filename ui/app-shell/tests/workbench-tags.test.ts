@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import {afterEach, describe, expect, it, vi} from 'vitest';
 import {folderBrowserPath, roomPath} from '@nestos/app-contracts';
-import {CollapsibleSection, TagChipBar, TagEditorPopover} from '@nestos/workbench-ui';
+import {TagChipBar, TagEditorPopover} from '@nestos/ui-common';
+import {CollapsibleSection} from '@nestos/workbench-ui';
 import type {ProjectFolder, RecentProjectSession, RoomSummary, WorkbenchTagPage, WorkbenchTagQuery} from '@nestos/app-contracts/services';
 import {ResourceTagStore, resourceTagKey} from '../src/projects/resource-tags';
 import {
@@ -11,6 +12,7 @@ import {
     buildTaggedEntries,
     filterTaggedEntries,
     projectTagId,
+    toggleTagSelection,
     userTagId,
 } from '../src/projects/tag-workbench-index';
 import {TagDrawer} from '../src/projects/TagDrawer';
@@ -109,6 +111,17 @@ describe('workbench-ui tag primitives', () => {
         expect(bar.element.querySelectorAll('.workbench-tag-chip')).toHaveLength(3);
         bar.element.querySelector<HTMLButtonElement>('[data-tag-id="c"]')?.click();
         expect(selected).toEqual(['c']);
+        bar.destroy();
+    });
+
+    it('preserves TagChipBar leading slot across updates', () => {
+        const leading = document.createElement('button');
+        leading.className = 'custom-leading';
+        const bar = new TagChipBar({label: 'Tags', leading, onSelect: () => {}});
+        bar.update([{id: 'all', label: 'All'}], ['all']);
+        expect(bar.element.querySelector('.workbench-tag-chips__list')?.firstElementChild).toBe(leading);
+        bar.update([{id: 'all', label: 'All'}, {id: 'u', label: 'Untagged'}], ['all']);
+        expect(bar.element.querySelector('.workbench-tag-chips__list')?.firstElementChild).toBe(leading);
         bar.destroy();
     });
 
@@ -214,6 +227,25 @@ describe('ResourceTagStore and tag workbench index', () => {
             query: '', kind: 'all', attentionOnly: 'all', selectedTagId: TAG_ID_UNTAGGED,
         });
         expect(untagged.map(e => e.title)).toContain('Idle Chat');
+
+        // Multi-tag filtering: projects OR together, user tags AND together, project + untagged intersect
+        const p1AndLaunch = filterTaggedEntries(entries, {
+            query: '', kind: 'all', attentionOnly: 'all', selectedTagId: TAG_ID_ALL,
+            selectedTagIds: [projectTagId('p1'), userTagId('Launch')],
+        });
+        expect(p1AndLaunch.every(e => e.projectId === 'p1' && e.userTags.includes('Launch'))).toBe(true);
+        const bothProjects = filterTaggedEntries(entries, {
+            query: '', kind: 'all', attentionOnly: 'all', selectedTagId: TAG_ID_ALL,
+            selectedTagIds: [projectTagId('p1'), projectTagId('p2')],
+        });
+        expect(bothProjects.length).toBe(entries.length);
+        let picked = toggleTagSelection([], projectTagId('p1'));
+        picked = toggleTagSelection(picked, userTagId('Launch'));
+        expect(picked).toEqual([projectTagId('p1'), userTagId('Launch')]);
+        picked = toggleTagSelection(picked, TAG_ID_UNTAGGED);
+        expect(picked).toEqual([projectTagId('p1'), TAG_ID_UNTAGGED]);
+        picked = toggleTagSelection(picked, TAG_ID_ALL);
+        expect(picked).toEqual([]);
 
         const {userChips, attentionCount, runningCount} = buildTagChips(entries, store, true);
         expect(attentionCount).toBe(1);
@@ -453,6 +485,104 @@ describe('ResourceTagStore and tag workbench index', () => {
         const superNode = {id: '/f:root', metadata: {custom: {projectId: SUPERADMIN_PROJECT_ID}}} as never;
         const defaultNode = {id: '/f:p1', metadata: {custom: {projectId: 'p1', defaultProject: true}}} as never;
         expect(fileFirst(superNode, defaultNode)).toBeLessThan(0);
+    });
+
+    it('places tri-state select box before tag chips, renders icon-only superadmin button, and pauses auto-load in selection mode', async () => {
+        const backend = createMemoryBackend();
+        const row = (id: string) => ({key: 'session:' + id, path: '/' + id, kind: 'session' as const,
+            title: id, tags: [], activityAt: 1, projectId: 'p1', projectName: 'Core'});
+        const openSuperadmin = vi.fn(async () => {});
+        const readPage = vi.fn(async (query: WorkbenchTagQuery): Promise<WorkbenchTagPage> => {
+            if (query.cursor === 'p2') return {rows: [row('c')], failures: []};
+            return {rows: [row('a'), row('b')], failures: [], cursor: 'p2'};
+        });
+        const drawer = new TagDrawer({
+            store: new ResourceTagStore(backend),
+            projects: async () => [],
+            readPage,
+            showDream: false,
+            open: async () => {},
+            openSuperadmin,
+            report: error => { throw error; },
+        });
+        document.body.append(drawer.element);
+        try {
+            drawer.setVisible(true);
+            drawer.setExpanded(true);
+            await vi.waitFor(() => expect(drawer.element.querySelectorAll('.workbench-tag-row')).toHaveLength(2));
+
+            // Superadmin entry is icon-only with accessible label
+            const superBtn = drawer.element.querySelector<HTMLButtonElement>('[data-action="open-superadmin"]')!;
+            expect(superBtn.querySelector('.workbench-icon svg')).not.toBeNull();
+            expect(superBtn.textContent?.trim()).toBe('');
+            expect(superBtn.getAttribute('aria-label')).toBeTruthy();
+            superBtn.click();
+            expect(openSuperadmin).toHaveBeenCalledOnce();
+
+            // Tri-state select box sits in chip bar ahead of "All" chip, not in toolbar
+            expect(drawer.element.querySelector('.workbench-tags-drawer__toolbar [data-action="toggle-bulk-select"]')).toBeNull();
+            const chipList = drawer.element.querySelector('.workbench-tags-drawer__chips .workbench-tag-chips__list')!;
+            const selectBox = chipList.firstElementChild as HTMLButtonElement;
+            expect(selectBox.dataset.action).toBe('toggle-bulk-select');
+            expect(selectBox.getAttribute('aria-checked')).toBe('false');
+
+            // First click enters selection mode without selecting all
+            selectBox.click();
+            expect(selectBox.classList.contains('is-active')).toBe(true);
+            expect(selectBox.getAttribute('aria-checked')).toBe('false');
+            expect(drawer.element.querySelectorAll('.workbench-tag-row.is-selected')).toHaveLength(0);
+
+            // Selecting one row switches box to mixed; clicking mixed selects all loaded rows
+            drawer.element.querySelector<HTMLButtonElement>('.workbench-tag-row__main')!.click();
+            expect(selectBox.getAttribute('aria-checked')).toBe('mixed');
+            selectBox.click();
+            expect(selectBox.getAttribute('aria-checked')).toBe('true');
+            expect(drawer.element.querySelectorAll('.workbench-tag-row.is-selected')).toHaveLength(2);
+
+            // Auto-load on scroll is paused while in selection mode
+            const list = drawer.element.querySelector<HTMLElement>('.workbench-tags-drawer__list')!;
+            list.dispatchEvent(new Event('scroll'));
+            await Promise.resolve();
+            expect(readPage).toHaveBeenCalledTimes(1);
+
+            // Manual load more still works and downgrades select box from true to mixed
+            const moreBtn = list.querySelector<HTMLButtonElement>('.workbench-tags-drawer__more-rows')!;
+            expect(moreBtn.textContent).toContain('2');
+            moreBtn.click();
+            await vi.waitFor(() => expect(drawer.element.querySelectorAll('.workbench-tag-row')).toHaveLength(3));
+            expect(selectBox.getAttribute('aria-checked')).toBe('mixed');
+            expect(list.querySelector('.workbench-tags-drawer__list-status')?.textContent).toContain('3');
+
+            // Clicking mixed -> true, clicking true -> clears selection
+            selectBox.click();
+            expect(selectBox.getAttribute('aria-checked')).toBe('true');
+            selectBox.click();
+            expect(selectBox.getAttribute('aria-checked')).toBe('false');
+
+            // Back-to-top button toggles on scroll
+            const scrollTopBtn = drawer.element.querySelector<HTMLButtonElement>('.workbench-tags-drawer__scroll-top')!;
+            expect(scrollTopBtn.hidden).toBe(true);
+            list.scrollTop = 300;
+            list.dispatchEvent(new Event('scroll'));
+            expect(scrollTopBtn.hidden).toBe(false);
+            scrollTopBtn.click();
+            expect(scrollTopBtn.hidden).toBe(true);
+
+            // Attention & project filters stay collapsed by default to save vertical space
+            const filterToggle = drawer.element.querySelector<HTMLButtonElement>('[data-action="toggle-filters"]')!;
+            const filterPanel = drawer.element.querySelector<HTMLElement>('.workbench-tags-drawer__filters')!;
+            expect(filterPanel.hidden).toBe(true);
+            filterToggle.click();
+            expect(filterPanel.hidden).toBe(false);
+            const attentionBtn = filterPanel.querySelector<HTMLButtonElement>('.workbench-tags-drawer__attention-btn--attention')!;
+            expect(attentionBtn.hidden).toBe(false);
+            attentionBtn.click();
+            expect(filterToggle.textContent).toContain('1');
+            filterToggle.click();
+            // Active status chip remains visible so user knows a status filter is applied
+            expect(filterPanel.hidden).toBe(false);
+            expect(attentionBtn.hidden).toBe(false);
+        } finally { drawer.destroy(); }
     });
 
 });

@@ -5,7 +5,7 @@ import { expect, it, vi } from 'vitest';
 import { createVFS, MemoryBackend } from '@nestos/vfs-core';
 import { SessionRepository } from '@nestos/llm-session';
 import { DirectoryMountService, SessionFilesService, ProjectService, folderBrowserPath } from '@nestos/app-core';
-import { directoryBreadcrumbs } from '../src/projects/directory-label';
+import { directoryBreadcrumbs, directoryEntryName } from '../src/projects/directory-label';
 import {refreshDirectoryList} from '../src/workbench/directory-list';
 
 /**
@@ -216,4 +216,14 @@ it('preserves literal file names and native profile identities in breadcrumb des
         {id: profile, label: 'dsh main'}, {id: profile + '/@archived', label: '归档会话'},
         {id: profile + '/@archived/@page:older%2Fcursor', label: '加载更多'},
     ]);
+});
+
+it('displays localized superadmin title instead of raw @superadmin in breadcrumbs and entry name', () => {
+    const root = folderBrowserPath('/@superadmin');
+    expect(directoryBreadcrumbs(root)).toEqual([
+        {id: '/', label: '所有项目'},
+        {id: root, label: '总管'},
+    ]);
+    expect(directoryBreadcrumbs(root + '/@files/notes').map(item => item.label)).toEqual(['所有项目', '总管', '文件', 'notes']);
+    expect(directoryEntryName({id: root, path: root, name: '@superadmin', type: 'directory', metadata: {}} as never)).toBe('总管');
 });

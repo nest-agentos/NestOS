@@ -1,5 +1,5 @@
 import {t} from '@nestos/common';
-import {TagEditorPopover} from '@nestos/workbench-ui';
+import {TagEditorPopover} from '@nestos/ui-common';
 import type {ResourceTagMeta, ResourceTagStore} from './resource-tags';
 
 export interface OpenTagEditorOptions {

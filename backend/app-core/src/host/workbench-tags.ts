@@ -35,8 +35,8 @@ export async function readWorkbenchTags(services: LocalApplicationServices, repo
     const started = performance.now(), operationId = randomUUID();
     const projects: ProjectSources[] = [];
     try {
-        const {signature, cursor, tokens, boundary} = parseQuery(query);
-        const {allowed, legacy, projectCount} = await prepareSources({services, repository, query, tokens, boundary, readRooms}, projects);
+        const {signature, cursor, tokens, boundary, selection} = parseQuery(query);
+        const {allowed, legacy, projectCount} = await prepareSources({services, repository, query, tokens, boundary, selection, readRooms}, projects);
         const page = await readOrderedPage(projects.flatMap(item => item.sources), cursor, batchSize, compare);
         const failures = [...projects.flatMap(project => project.failures), ...page.errors.map(({source, error}) => failure(JSON.parse(source)[0], error))];
         const rows = await presentRows(page.nodes, services, failures);
@@ -58,7 +58,8 @@ async function prepareSources(input: Omit<Context, 'legacy'>, projects: ProjectS
     const [folders, fs, documents] = await Promise.all([repository.listFolders(), services.vfs.openFileSystem('/'),
         readUiDocuments(services.vfs, [RESOURCE_TAGS_DOCUMENT])]);
     const allowed = await services.projects.list(folders);
-    const scoped = allowed.filter(project => !query.selectedTagId.startsWith('@project:') || query.selectedTagId === '@project:' + project.project.id);
+    const scoped = input.selection.projectIds.size
+        ? allowed.filter(project => input.selection.projectIds.has(project.project.id)) : allowed;
     const groups = projectSessionGroups(folders, allowed.map(project => project.path));
     const store = new SeqProjectTagStore(fs), legacy = readLegacy(documents[RESOURCE_TAGS_DOCUMENT]);
     const selected = new Set(scoped.map(project => project.project.id));
@@ -81,20 +82,46 @@ function presentRows(nodes: Candidate[], services: LocalApplicationServices, fai
     });
 }
 
-function parseQuery(query: WorkbenchTagQuery): {signature: string; tokens: string[]; cursor?: string; boundary?: OrderKey} {
+interface TagSelection {
+    ids: string[];
+    projectIds: Set<string>;
+    userTags: string[];
+    untagged: boolean;
+}
+
+const TAG_ID_PATTERN = /^(?:@all|@untagged|@project:[\w-]{1,128}|tag:.{1,32})$/u;
+
+function parseTagSelection(query: WorkbenchTagQuery): TagSelection {
+    const raw = query.selectedTagIds !== undefined ? query.selectedTagIds : [query.selectedTagId];
+    if (!Array.isArray(raw) || raw.length > 32) throw new FSError('EINVAL', 'Invalid workbench tag query');
+    const seen = new Set<string>(), projectIds = new Set<string>(), userTags: string[] = [];
+    let untagged = false;
+    for (const id of raw) {
+        if (typeof id !== 'string' || !TAG_ID_PATTERN.test(id)) throw new FSError('EINVAL', 'Invalid workbench tag query');
+        if (id === '@all' || seen.has(id)) continue;
+        seen.add(id);
+        if (id === '@untagged') untagged = true;
+        else if (id.startsWith('@project:')) projectIds.add(id.slice(9));
+        else if (id.startsWith('tag:')) userTags.push(id.slice(4).toLowerCase());
+    }
+    return {ids: [...seen].sort(), projectIds, userTags, untagged};
+}
+
+function parseQuery(query: WorkbenchTagQuery): {signature: string; tokens: string[]; selection: TagSelection; cursor?: string; boundary?: OrderKey} {
     if (!query || typeof query.query !== 'string' || query.query.length > 512 || typeof query.selectedTagId !== 'string'
-        || !/^(?:@all|@untagged|@project:[\w-]{1,128}|tag:.{1,32})$/u.test(query.selectedTagId)
+        || !TAG_ID_PATTERN.test(query.selectedTagId)
         || !['all', 'session', 'swarm', 'dream', 'file'].includes(query.kind) || !['all', 'attention', 'running'].includes(query.attentionOnly))
         throw new FSError('EINVAL', 'Invalid workbench tag query');
+    const selection = parseTagSelection(query);
     const tokens = query.query.trim().toLowerCase().split(/\s+/u).filter(Boolean);
-    const signature = JSON.stringify([tokens, query.kind, query.attentionOnly, query.selectedTagId]);
-    if (query.cursor === undefined) return {signature, tokens};
+    const signature = JSON.stringify([tokens, query.kind, query.attentionOnly, selection.ids]);
+    if (query.cursor === undefined) return {signature, tokens, selection};
     let decoded: unknown;
     try { if (typeof query.cursor === 'string' && query.cursor.length <= 1_048_576) decoded = JSON.parse(query.cursor); } catch { /* Reject below. */ }
     if (!Array.isArray(decoded) || decoded.length !== 4 || decoded[0] !== signature || typeof decoded[1] !== 'string'
         || !Number.isFinite(decoded[2]) || typeof decoded[3] !== 'string')
         throw new FSError('EINVAL', 'Invalid workbench tag cursor');
-    return {signature, tokens, cursor: decoded[1], boundary: {activityAt: decoded[2], orderKey: decoded[3]}};
+    return {signature, tokens, selection, cursor: decoded[1], boundary: {activityAt: decoded[2], orderKey: decoded[3]}};
 }
 
 const strings = (value: unknown): string[] => Array.isArray(value) ? value.filter((tag): tag is string => typeof tag === 'string' && !!tag.trim()) : [];
@@ -122,6 +149,7 @@ interface Context {
     repository: ISessionRepository;
     query: WorkbenchTagQuery;
     tokens: string[];
+    selection: TagSelection;
     boundary?: OrderKey;
     readRooms: ReadRooms;
     legacy: LegacyTags;
@@ -270,7 +298,7 @@ async function matchesPage(nodes: Candidate[], reader: TagReader, context: Conte
     const tags = await reader.tags(nodes.filter(node => node.kind !== 'file' && node.kind !== 'directory').map(node => node.key));
     const matching = await mapConcurrent(nodes, 4, async node => {
         const tagsForRow = node.tags.length ? node.tags : tags.get(node.key) ?? context.legacy.items[node.key] ?? [];
-        if (!matchesTag(tagsForRow, context.query.selectedTagId)) return;
+        if (!matchesTag(tagsForRow, context.selection)) return;
         const withTags = {...node, tags: tagsForRow};
         const haystack = text(withTags);
         const unmatched = context.tokens.filter(token => !haystack.includes(token));
@@ -286,9 +314,10 @@ async function matchesPage(nodes: Candidate[], reader: TagReader, context: Conte
     return matching.filter((node): node is Candidate => !!node);
 }
 
-function matchesTag(tags: string[], selected: string) {
-    if (selected === '@untagged') return tags.length === 0;
-    return !selected.startsWith('tag:') || tags.some(tag => tag.toLowerCase() === selected.slice(4));
+function matchesTag(tags: string[], selection: TagSelection): boolean {
+    if (selection.untagged && tags.length > 0) return false;
+    if (selection.userTags.length) return selection.userTags.every(target => tags.some(tag => tag.toLowerCase() === target));
+    return true;
 }
 
 function text(node: Candidate): string {

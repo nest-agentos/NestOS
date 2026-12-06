@@ -468,9 +468,10 @@ export class SessionWorkbench implements WorkspaceController {
                     const target = resolveBrowserTarget(entries[0]!.path);
                     if (target.kind === 'session') await this.familyActions?.move(target.sessionId);
                 },
-                canBulkDelete: entries => entries.length > 0 && entries.every(entry => entry.kind === 'session' && resolveBrowserTarget(entry.path).kind === 'session'),
+                canBulkDelete: entries => entries.some(entry => entry.kind === 'session' && resolveBrowserTarget(entry.path).kind === 'session'),
                 onBulkDelete: async entries => {
                     const ids = entries.map(entry => {
+                        if (entry.kind !== 'session') return '';
                         const target = resolveBrowserTarget(entry.path);
                         return target.kind === 'session' ? target.sessionId : '';
                     }).filter(Boolean);

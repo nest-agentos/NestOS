@@ -10,6 +10,8 @@ export interface WorkbenchTagQuery {
     kind: 'all' | 'session' | 'swarm' | 'dream' | 'file';
     attentionOnly: 'all' | 'attention' | 'running';
     selectedTagId: string;
+    /** Optional multi-tag selection; when present, supersedes selectedTagId. */
+    selectedTagIds?: string[];
     cursor?: string;
 }
 

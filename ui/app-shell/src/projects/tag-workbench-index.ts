@@ -1,7 +1,7 @@
 import type {ProjectFolder, RecentProjectSession, RoomSummary} from '@nestos/app-contracts/services';
 import {roomPath} from '@nestos/app-contracts';
 import {t} from '@nestos/common';
-import type {TagChipItem, TagChipStatus} from '@nestos/workbench-ui';
+import type {TagChipItem, TagChipStatus} from '@nestos/ui-common';
 import {projectDreamResource} from './navigation-policy';
 import {resourceTagKey, type ResourceTagStore, type TaggedResourceKind} from './resource-tags';
 import {monitorPhaseGroup, monitorPhaseLabel} from './session-monitor-status';
@@ -31,6 +31,7 @@ export interface TagFilterState {
     kind: TagKindFilter;
     attentionOnly: 'all' | 'attention' | 'running';
     selectedTagId: string;
+    selectedTagIds?: string[];
 }
 
 export const TAG_ID_ALL = '@all';
@@ -133,27 +134,42 @@ export function compareTaggedEntries(a: TaggedWorkbenchEntry, b: TaggedWorkbench
     return a.title.localeCompare(b.title);
 }
 
+export function activeTagIds(state: Pick<TagFilterState, 'selectedTagId' | 'selectedTagIds'>): string[] {
+    const raw = state.selectedTagIds !== undefined ? state.selectedTagIds : [state.selectedTagId];
+    return [...new Set(raw.filter(id => id && id !== TAG_ID_ALL))];
+}
+
+/** Toggles a tag id in multi-select mode: projects OR together, user tags AND together, untagged excludes user tags. */
+export function toggleTagSelection(current: readonly string[], id: string): string[] {
+    if (!id || id === TAG_ID_ALL) return [];
+    const next = current.filter(item => item && item !== TAG_ID_ALL);
+    if (next.includes(id)) return next.filter(item => item !== id);
+    if (id === TAG_ID_UNTAGGED) return [...next.filter(item => !item.startsWith('tag:')), id];
+    if (id.startsWith('tag:')) return [...next.filter(item => item !== TAG_ID_UNTAGGED), id];
+    return [...next, id];
+}
+
 export function filterTaggedEntries(entries: readonly TaggedWorkbenchEntry[], state: TagFilterState): TaggedWorkbenchEntry[] {
     const tokens = state.query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const selectedIds = activeTagIds(state);
     return entries.filter(entry => {
         if (!matchesKindFilter(entry.kind, state.kind)) return false;
         if (state.attentionOnly === 'attention' && entry.attention !== 'attention' && entry.attention !== 'failed') return false;
         if (state.attentionOnly === 'running' && entry.attention !== 'running') return false;
-        if (!matchesSelectedTag(entry, state.selectedTagId)) return false;
+        if (!matchesSelectedTags(entry, selectedIds)) return false;
         if (!tokens.length) return true;
         const haystack = `${entry.title} ${entry.relativePath ?? ''} ${entry.projectName} ${entry.userTags.join(' ')} ${entry.statusText ?? ''}`.toLowerCase();
         return tokens.every(token => haystack.includes(token));
     });
 }
 
-function matchesSelectedTag(entry: TaggedWorkbenchEntry, selectedTagId: string): boolean {
-    if (!selectedTagId || selectedTagId === TAG_ID_ALL) return true;
-    if (selectedTagId === TAG_ID_UNTAGGED) return entry.userTags.length === 0;
-    if (selectedTagId.startsWith('@project:')) return entry.systemTagId === selectedTagId;
-    if (selectedTagId.startsWith('tag:')) {
-        const target = selectedTagId.slice(4);
-        return entry.userTags.some(tag => tag.toLowerCase() === target);
-    }
+function matchesSelectedTags(entry: TaggedWorkbenchEntry, selectedIds: readonly string[]): boolean {
+    if (!selectedIds.length) return true;
+    const projects = selectedIds.filter(id => id.startsWith('@project:'));
+    if (projects.length && !projects.includes(entry.systemTagId)) return false;
+    if (selectedIds.includes(TAG_ID_UNTAGGED) && entry.userTags.length > 0) return false;
+    const userTags = selectedIds.filter(id => id.startsWith('tag:')).map(id => id.slice(4));
+    if (userTags.length && !userTags.every(target => entry.userTags.some(tag => tag.toLowerCase() === target))) return false;
     return true;
 }
 

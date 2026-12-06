@@ -1,3 +1,4 @@
+@import '@nestos/ui-common/components.css';
 @import '@nestos/ui-common/navigation.css';
 
 /* Workspace layout styles — used by consumers (app-shell, app-settings, demo)
@@ -1861,16 +1862,27 @@
 }
 .workbench-tags-drawer__superadmin {
     flex-shrink: 0;
+    min-width: 32px;
     min-height: 32px;
-    padding: 4px 8px;
+    padding: 4px;
     border: 1px solid color-mix(in srgb, var(--primary-color, #4f46e5) 35%, transparent);
     border-radius: 6px;
     background: color-mix(in srgb, var(--primary-color, #4f46e5) 8%, var(--mm-bg-color, #fff));
     color: var(--primary-color, #4f46e5);
     font: inherit;
-    font-size: 12px;
-    font-weight: 600;
     cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+}
+.workbench-tags-drawer__superadmin .workbench-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+}
+.workbench-tags-drawer__superadmin .workbench-icon svg {
+    width: 16px;
+    height: 16px;
 }
 .workbench-tags-drawer__superadmin:hover {
     background: var(--vfs-active-bg, #eef2ff);
@@ -2042,26 +2054,34 @@
     background: var(--vfs-active-bg, #eef2ff);
     font-weight: 600;
 }
+.workbench-tags-drawer__filters {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 6px 8px;
+    border: 1px solid var(--mm-border-color, #e5e7eb);
+    border-radius: 8px;
+    background: var(--mm-sidebar-bg, #f8fafc);
+}
+.workbench-tags-drawer__filters[hidden] { display: none; }
 .workbench-tags-drawer__attention {
     display: flex;
-    gap: 6px;
+    flex-wrap: wrap;
+    gap: 4px;
 }
 .workbench-tags-drawer__attention[hidden] { display: none; }
 .workbench-tags-drawer__attention-btn {
-    flex: 1;
-    min-width: 0;
-    min-height: 28px;
-    padding: 3px 8px;
-    border-radius: 6px;
+    min-height: 26px;
+    padding: 2px 10px;
+    border-radius: 999px;
     border: 1px solid transparent;
     font: inherit;
     font-size: 12px;
-    font-weight: 600;
+    font-weight: 500;
     cursor: pointer;
     white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
 }
+.workbench-tags-drawer__attention-btn[hidden] { display: none; }
 .workbench-tags-drawer__attention-btn--attention {
     background: color-mix(in srgb, #f59e0b 14%, transparent);
     border-color: color-mix(in srgb, #f59e0b 35%, transparent);
@@ -2080,77 +2100,18 @@
     background: var(--primary-color, #4f46e5);
     color: #fff;
 }
-.workbench-tag-chips {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
+.workbench-tags-drawer__select-box {
+    margin-right: 4px;
 }
-.workbench-tag-chips[hidden] { display: none; }
-.workbench-tag-chips__list {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 4px;
-}
-.workbench-tag-chip {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    max-width: 100%;
-    min-height: 26px;
-    padding: 2px 8px;
-    border: 1px solid var(--mm-border-color, #e5e7eb);
-    border-radius: 999px;
-    background: var(--mm-bg-color, #fff);
-    color: var(--text-primary, #111827);
-    font: inherit;
-    font-size: 12px;
-    cursor: pointer;
-}
-.workbench-tag-chip[data-tag-system="true"] {
-    background: var(--mm-sidebar-bg, #f1f5f9);
-    border-style: dashed;
-}
-.workbench-tag-chip.is-active {
-    border-color: var(--primary-color, #4f46e5);
-    background: var(--vfs-active-bg, #eef2ff);
-    color: var(--primary-color, #4f46e5);
-    font-weight: 600;
-}
-.workbench-tag-chip__label {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-}
-.workbench-tag-chip__count {
-    font-size: 11px;
-    color: var(--text-secondary, #64748b);
-}
-.workbench-tag-chip__dot {
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-    flex-shrink: 0;
-}
-.workbench-tag-chip__dot--attention { background: #f59e0b; }
-.workbench-tag-chip__dot--failed { background: #ef4444; }
-.workbench-tag-chip__dot--running { background: var(--primary-color, #4f46e5); }
-.workbench-tag-chips__more {
-    align-self: flex-start;
-    padding: 2px 6px;
-    border: 0;
-    background: transparent;
-    color: var(--primary-color, #4f46e5);
-    font: inherit;
-    font-size: 11px;
-    cursor: pointer;
-}
-.workbench-tags-drawer__list {
-    flex: 1;
-    min-height: 0;
-    overflow-y: auto;
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
+.workbench-tags-drawer__select-box::after {
+    content: '';
+    position: absolute;
+    right: -5px;
+    top: 20%;
+    bottom: 20%;
+    width: 1px;
+    background: var(--mm-border-color, #e5e7eb);
+    pointer-events: none;
 }
 .workbench-tag-row {
     display: flex;
@@ -2317,90 +2278,6 @@
 .workbench-tag-context-menu__item:hover {
     background: var(--vfs-active-bg, #eef2ff);
 }
-.workbench-tag-editor-overlay {
-    position: fixed;
-    inset: 0;
-    z-index: 1300;
-    background: rgba(15, 23, 42, 0.4);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    padding: 16px;
-}
-.workbench-tag-editor {
-    width: min(400px, 100%);
-    max-height: 85vh;
-    overflow-y: auto;
-    padding: 16px;
-    border-radius: 12px;
-    border: 1px solid var(--mm-border-color, #e5e7eb);
-    background: var(--mm-bg-color, #fff);
-    color: var(--text-primary, #111827);
-    box-shadow: 0 16px 40px rgba(15, 23, 42, 0.24);
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-}
-.workbench-tag-editor__header {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-}
-.workbench-tag-editor__title { font-size: 15px; }
-.workbench-tag-editor__resource {
-    font-size: 12px;
-    color: var(--text-secondary, #64748b);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-}
-.workbench-tag-editor__system,
-.workbench-tag-editor__selected,
-.workbench-tag-editor__suggestions {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 6px;
-}
-.workbench-tag-editor__label,
-.workbench-tag-editor__empty {
-    font-size: 12px;
-    color: var(--text-secondary, #64748b);
-}
-.workbench-tag-editor__pill {
-    display: inline-flex;
-    align-items: center;
-    min-height: 26px;
-    padding: 2px 9px;
-    border-radius: 999px;
-    border: 1px solid var(--primary-color, #4f46e5);
-    background: var(--vfs-active-bg, #eef2ff);
-    color: var(--primary-color, #4f46e5);
-    font: inherit;
-    font-size: 12px;
-    cursor: pointer;
-}
-.workbench-tag-editor__pill--system {
-    border: 1px dashed var(--mm-border-color, #cbd5e1);
-    background: var(--mm-sidebar-bg, #f1f5f9);
-    color: var(--text-secondary, #475569);
-    cursor: default;
-}
-.workbench-tag-editor__pill--partial {
-    border: 1px dashed var(--primary-color, #4f46e5);
-    background: color-mix(in srgb, var(--primary-color, #4f46e5) 8%, var(--mm-bg-color, #fff));
-    color: var(--primary-color, #4f46e5);
-}
-.workbench-tag-editor__suggestion.is-partial {
-    border-style: dashed;
-    border-color: var(--primary-color, #4f46e5);
-    color: var(--primary-color, #4f46e5);
-}
-.workbench-tag-editor__hint {
-    margin: 0;
-    font-size: 11px;
-    color: var(--text-secondary, #64748b);
-}
 .workbench-tag-row.is-selected {
     background: var(--vfs-active-bg, #eef2ff);
     border-color: color-mix(in srgb, var(--primary-color, #4f46e5) 35%, transparent);
@@ -2469,65 +2346,18 @@
     cursor: not-allowed;
 }
 .workbench-tags-drawer__footer-btn[hidden] { display: none; }
-.workbench-tag-editor__input {
-    min-height: 36px;
-    padding: 6px 10px;
-    border: 1px solid var(--mm-border-color, #d1d5db);
-    border-radius: 8px;
-    background: var(--mm-bg-color, #fff);
-    color: inherit;
-    font: inherit;
-    font-size: 13px;
-}
-.workbench-tag-editor__suggestion {
-    min-height: 28px;
-    padding: 3px 9px;
-    border-radius: 999px;
-    border: 1px solid var(--mm-border-color, #d1d5db);
-    background: var(--mm-bg-color, #fff);
-    color: inherit;
-    font: inherit;
-    font-size: 12px;
-    cursor: pointer;
-}
-.workbench-tag-editor__suggestion.is-active {
-    border-color: var(--primary-color, #4f46e5);
-    background: var(--vfs-active-bg, #eef2ff);
-    color: var(--primary-color, #4f46e5);
-    font-weight: 600;
-}
-.workbench-tag-editor__footer {
-    display: flex;
-    justify-content: flex-end;
-    gap: 8px;
-    margin-top: 4px;
-}
-.workbench-tag-editor__button {
-    min-height: 34px;
-    padding: 6px 14px;
-    border-radius: 8px;
-    border: 1px solid var(--mm-border-color, #d1d5db);
-    background: var(--mm-bg-color, #fff);
-    color: inherit;
-    font: inherit;
-    font-size: 13px;
-    cursor: pointer;
-}
-.workbench-tag-editor__button--primary {
-    border-color: var(--primary-color, #4f46e5);
-    background: var(--primary-color, #4f46e5);
-    color: #fff;
-}
 @media (max-width: 768px) {
-    .workbench-tag-chip,
     .workbench-tags-drawer__attention-btn,
     .workbench-tags-drawer__toggle,
     .workbench-tags-drawer__refresh,
-    .workbench-tag-row__edit,
-    .workbench-tag-editor__button {
+    .workbench-tags-drawer__superadmin,
+    .workbench-tag-row__edit {
         min-height: 44px;
     }
+    .workbench-tags-drawer__superadmin,
+    .workbench-tags-drawer__refresh {
+        min-width: 44px;
+    }
     .workbench-tag-row__edit { width: 44px; opacity: 1; }
-    .workbench-tags-drawer__search,
-    .workbench-tag-editor__input { font-size: 16px; }
+    .workbench-tags-drawer__search { font-size: 16px; }
 }
