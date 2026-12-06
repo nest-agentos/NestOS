@@ -70,6 +70,7 @@ export function createApplicationClient(services: LocalApplicationServices, opti
     if (options.configurationReadonly) services = {...services, agentService: publicConfiguration(services.agentService), llmDriver: publicConfiguration(services.llmDriver)};
     const scope = new ViewScope(), backend = bindApplicationBackend(services, options, scope);
     const { acquireConversation: _acquireConversation, roomExecution: _roomExecution, editorSwapStore: _editorSwapStore, diagnostics: _diagnostics, events: _events, serviceControl: _serviceControl, kanbanHarnessDefaults: _kanbanHarnessDefaults, dreamHarnessDefaults: _dreamHarnessDefaults, ...publicServices } = services;
+    delete publicServices.sessionLifecycle;
     return { services: { ...publicServices, agentService: withConfigurationImport(services.agentService),
         llmDriver: withConfigurationImport(services.llmDriver), flowEngine: { engine: services.flowEngine.engine }, kernel: { kernel: services.kernel.kernel,
             toolCatalog: {...services.kernel.toolCatalog, describeTools: async () => configuredToolCatalog(services.kernel.toolCatalog, await services.agentService.getMCPServers())} } },
@@ -80,7 +81,7 @@ export function bindApplicationBackend(services: LocalApplicationServices, optio
     const canReadManifest = (manifest: Parameters<typeof authorizeManagementManifestRead>[1]) => authorizeManagementManifestRead(services.superadmin, manifest);
     const guardedRepository = protectManagementRepository(services.sessionRepository, services.superadmin);
     const { vfs, agentService, sessionRepository: repository, projects, kernel, commandBus } = services;
-    const lifecycle = () => new SessionLifecycleService({ repository, kernel: kernel.kernel });
+    const lifecycle = () => services.sessionLifecycle ?? new SessionLifecycleService({ repository, kernel: kernel.kernel });
     let rooms: Promise<RoomService> | undefined;
     const roomService = () => rooms ??= scope.own(new RoomService(services));
     const textGeneration = scope.own(createTextGeneration(services));

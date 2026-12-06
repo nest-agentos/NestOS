@@ -18,7 +18,7 @@ export interface SessionRecovery {
     /** Acquire and recover before admitting writes; concurrent requests share one recovery. */
     acquireLater(sessionId: string): Promise<boolean>;
     /** Lease for structural writes (create/delete/move); waits out the boot sweep of that Session. */
-    acquireMetadataLease(sessionId: string): Promise<boolean>;
+    acquireMetadataLease(sessionId: string, resumeDeletion?: boolean): Promise<boolean>;
     startBackground(): void;
     stopBackground(): void;
     quiesce(): Promise<void>;
@@ -134,12 +134,12 @@ class LeasedRecovery implements SessionRecovery {
         if (this.sweep && this.swept?.has(id)) await this.sweep;
     }
 
-    async acquireMetadataLease(id: string): Promise<boolean> {
+    async acquireMetadataLease(id: string, resumeDeletion = false): Promise<boolean> {
         if (this.released || this.stopping) return false;
         // Structural writes must not race the sweep; a failed sweep still leaves the lease gate.
         await this.settleSweep(id).catch(() => {});
         if (this.pending.has(id)) await this.pending.get(id);
-        if (this.released || this.stopping || this.excluded.has(id)) return false;
+        if (this.released || this.stopping || (this.excluded.has(id) && !resumeDeletion)) return false;
         return await this.renew(id) || await this.acquire(id);
     }
 

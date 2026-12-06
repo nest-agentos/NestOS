@@ -3,6 +3,7 @@ import { createVFS, MemoryBackend } from '@nestos/vfs-core';
 import { Kernel } from '@nestos/durable-kernel';
 import { SessionDirectoryStorageResolver, SessionRepository, sessionDirectoryStorage } from '@nestos/llm-session';
 import { SessionLifecycleService } from '../src/session/session-lifecycle';
+import { SessionDeletionWorker } from '../src/session/session-deletion-worker';
 
 let cleanup: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const close of cleanup.reverse()) await close(); cleanup = []; });
@@ -91,6 +92,45 @@ it('deletes a Session that never reached the Kernel', async () => {
     const id = await f.repository.createSession('Never ran');
     await f.lifecycle.deleteSession(id);
     await expect(f.repository.getManifest(id)).rejects.toMatchObject({ code: 'ENOENT' });
+});
+
+it('persists acceptance before waiting on a running Effect and reuses the same deletion intent', async () => {
+    const f = await setup(), id = await f.repository.createSession('Running');
+    const child = await f.repository.createSession('Child', null, id);
+    const effect = await withInFlightEffect(f, id);
+    const worker = new SessionDeletionWorker(f.repository, f.lifecycle);
+    cleanup.push(() => worker.close());
+    const fullRead = vi.spyOn(f.repository, 'list');
+    const receipt = await worker.request(id);
+    try {
+        expect(receipt.state).toBe('accepted');
+        expect(fullRead).not.toHaveBeenCalled();
+        expect(await worker.request(id)).toEqual(receipt);
+        expect((await f.repository.listSummaryPage(null, {limit: 10})).items.map(row => row.id)).toEqual([child]);
+        expect(await f.repository.isSessionDeletionPending(id)).toBe(true);
+        await expect(f.repository.updateUIState(id, {})).rejects.toMatchObject({code: 'EBUSY'});
+        await expect(f.repository.saveSessionSettings(id, {})).rejects.toMatchObject({code: 'EBUSY'});
+        expect((await f.repository.getManifest(id)).id).toBe(id);
+    } finally {await effect.stopping; effect.release();}
+    await vi.waitFor(async () => expect(await f.repository.pendingSessionDeletions()).toEqual([]));
+    await expect(f.repository.getManifest(id)).rejects.toMatchObject({code: 'ENOENT'});
+    expect((await f.repository.getManifest(child)).parentSessionId).toBeNull();
+});
+
+it('retains a failed cleanup and retries with the original operation identity', async () => {
+    const f = await setup(), id = await f.repository.createSession('Retry');
+    const close = vi.spyOn(f.kernel, 'closeSession').mockRejectedValueOnce(new Error('Failed to stop'));
+    const worker = new SessionDeletionWorker(f.repository, f.lifecycle);
+    cleanup.push(() => worker.close());
+    const receipt = await worker.request(id);
+    await vi.waitFor(async () => expect(await f.repository.pendingSessionDeletions()).toEqual([
+        expect.objectContaining({id, operationId: receipt.operationId, failureCode: 'EBUSY'}),
+    ]));
+    expect((await f.repository.getManifest(id)).id).toBe(id);
+    expect(await worker.request(id)).toEqual(receipt);
+    await vi.waitFor(async () => expect(await f.repository.pendingSessionDeletions()).toEqual([]));
+    expect(close).toHaveBeenCalledTimes(2);
+    await expect(f.repository.getManifest(id)).rejects.toMatchObject({code: 'ENOENT'});
 });
 
 it('resumes an interrupted deletion after a Kernel restart', async () => {

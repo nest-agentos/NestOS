@@ -540,7 +540,7 @@ TTY 首次结束信息保持不变，后续结束通知与输出不覆盖；已�
 
 `ConversationManifest.parentSessionId?: string | null` 表示组织关系，缺省为顶层会话。`SessionRepository.createSession(title, folder?, parentSessionId?)` 创建独立历史与草稿，并使用父会话的项目分组。`updateManifest(id, { parentSessionId })` 调整归属；null 提升到顶层，循环及跨项目操作拒绝。父关系与子树目录在同一结构事务中更新，`folders.seq` 的关系版本防止并发结构修改遗漏新成员。
 
-`prepareSessionDeletion(id)` 记录可恢复意图并提升直接子会话；`pendingSessionDeletions()` 提供待清理 ID。宿主仍应通过 `SessionLifecycleService` 先停止执行再删除。删除意图在物理清理完成后移除，重启可以继续处理。此字段属于 `session.seq` 元信息，不写入 `history.seq` 的 Round 索引，也不编码成物理子目录。详见 [项目抽屉与子会话导航](design/project-session-navigation.md)。
+工作台接纳删除时，在会话关系索引原子保存删除意图和操作 ID，同时撤下导航索引。`prepareSessionDeletion(id)` 在后台确认停止后提升直接子会话，`pendingSessionDeletions()` 提供待清理 ID、操作 ID 及安全错误码。意图在物理清理完成后移除，重启可以按原操作 ID 继续处理。详见 [项目抽屉与子会话导航](design/project-session-navigation.md)。
 
 会话工厂接受实例级 `hostPorts` 与 `agentResolution`，返回独立 SessionManager 和幂等异步 dispose。UI 必须接入返回实例；不再提供全局单例入口。业务预设移到 `backend/app-core/src/presets/default-flows.ts` 与 `backend/app-core/src/resources/flows/essay-review.json`；默认安装和系统恢复仅提供这一版作文模板，已有旧文件保留。
 

@@ -5,11 +5,13 @@ import { SessionLifecycleService } from '../session/session-lifecycle';
 
 /** Resume previously confirmed deletions before any affected Session can run again. */
 export async function resumeSessionDeletions(repository: ISessionRepository, kernel: Kernel,
-    leases: SessionLeaseStore, owner: { id: string; kind: SessionOwnerKind }): Promise<Set<string>> {
+    leases: SessionLeaseStore, owner: { id: string; kind: SessionOwnerKind },
+    intents: Awaited<ReturnType<ISessionRepository['pendingSessionDeletions']>>): Promise<Set<string>> {
     const blocked = new Set<string>();
     const lifecycle = new SessionLifecycleService({ repository, kernel });
-    for (const intent of await repository.pendingSessionDeletions()) {
+    for (const intent of intents) {
         blocked.add(intent.id);
+        if (intent.operationId) continue;
         const lease = await leases.acquire(intent.id, owner);
         if (!lease) continue;
         try { await lifecycle.deleteSession(intent.id); }

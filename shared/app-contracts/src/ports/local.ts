@@ -33,6 +33,7 @@ export interface LocalApplicationServices {
     agentService: ApplicationAgentPort;
     configuration: ModelConfigurationCommands;
     sessionRepository: ISessionRepository;
+    sessionLifecycle?: import('./session').SessionLifecycleService;
     flowEngine: { engine: IFileSystem };
     sessionFiles: SessionFilesService;
     directoryMounts: DirectoryMountService;

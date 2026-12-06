@@ -8,9 +8,14 @@ import type { ProjectTarget, ProjectService, ProjectSearch } from './projects';
 import type { SessionFilesService } from './files';
 import type { ApplicationKernelPort } from './local';
 
+export interface SessionDeletionReceipt {operationId: string; state: 'accepted'}
+export type SessionDeletionAcceptance = {sessionId: string} & (SessionDeletionReceipt | {state: 'rejected'; code: string});
+
 export interface SessionLifecycleService {
     closeSession(sessionId: string): Promise<void>;
     deleteSession(sessionId: string): Promise<void>;
+    requestSessionDeletion?(sessionId: string): Promise<SessionDeletionReceipt>;
+    requestSessionDeletions?(sessionIds: readonly string[]): Promise<SessionDeletionAcceptance[]>;
     deleteFolder(path: string, recursive?: boolean): Promise<void>;
 }
 

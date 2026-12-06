@@ -1763,6 +1763,7 @@
 }
 
 .workbench-project-context { display: flex; flex-direction: column; gap: 6px; width: 100%; min-width: 0; }
+.workbench-project-deletion-status { padding-inline: 8px; color: var(--text-secondary, #64748b); font-size: 12px; }
 .workbench-project-context > .vfs-scope-selector { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); border: 0; white-space: nowrap; }
 .workbench-project-switcher__trigger { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; min-height: 36px; padding: 6px 10px; border: 1px solid var(--mm-border-color, #e5e7eb); border-radius: 8px; background: var(--mm-bg-color, #fff); color: var(--text-primary, #111827); font: inherit; font-size: 13px; font-weight: 600; text-align: left; cursor: pointer; }
 .workbench-project-switcher__trigger[hidden] { display: none; }

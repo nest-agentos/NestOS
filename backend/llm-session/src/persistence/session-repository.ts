@@ -1,4 +1,4 @@
-import { serializeSessionSummary, indexSessionSummary, navigationPrefix, NAVIGATION_VERSION, NAVIGATION_REVISION, NAVIGATION_SCHEMA, recentNavigationPrefix, recentNavigationKey } from './session-navigation-index';
+import { serializeSessionSummary, indexSessionSummary, navigationPrefix, NAVIGATION_VERSION, NAVIGATION_REVISION, NAVIGATION_SCHEMA, recentNavigationPrefix, recentNavigationKey, sessionDeletionKey } from './session-navigation-index';
 import { sessionSettings, mergeSessionSettings } from './session-settings';
 import { SessionRelations, assertSessionAvailable, readSessionMetadata, touchSessionRelations } from './session-relations';
 import { ulid } from './ulid';
@@ -25,9 +25,9 @@ export class SessionRepository implements ISessionRepository {
     private folderDeletionGuard?: (path: string) => Promise<void>;
     setFolderDeletionGuard(guard: (path: string) => Promise<void>): void {this.folderDeletionGuard = guard;}
     async assertFolderDeletable(path: string): Promise<void> {await this.folderDeletionGuard?.(normalizeFolderPath(path) ?? path);}
-    private structuralWriteGuard?: (ids: string[]) => Promise<void>;
-    async assertStructuralWritable(ids: string[]): Promise<void> { await this.structuralWriteGuard?.(ids); }
-    setStructuralWriteGuard(guard: (ids: string[]) => Promise<void>): void { this.structuralWriteGuard = guard; }
+    private structuralWriteGuard?: (ids: string[], purpose?: 'deletion') => Promise<void>;
+    async assertStructuralWritable(ids: string[], purpose?: 'deletion'): Promise<void> { await this.structuralWriteGuard?.(ids, purpose); }
+    setStructuralWriteGuard(guard: (ids: string[], purpose?: 'deletion') => Promise<void>): void { this.structuralWriteGuard = guard; }
     private get relations() { return new SessionRelations(this.fs, () => this.list(), this.structuralWriteGuard); }
     constructor(private readonly fs: IFileSystem,
         private readonly initializeNewSession?: (sessionId: string) => Promise<void>, private readonly logger?: SessionLogger,
@@ -369,8 +369,9 @@ export class SessionRepository implements ISessionRepository {
         const ids = entries.flatMap(entry => entry.type === 'directory' ? [entry.name] : []);
         const locations = new Map<string, string>();
         if (await this.fs.driver.exists(FOLDERS_PATH)) await this.fs.meta.seq!.walkEntries(FOLDERS_PATH, entry => { const id = entry.key.slice(8); ids.push(id); locations.set(id, entry.value); return true; }, { keyPrefix: 'storage/' });
-        const pending = await this.pendingStorageSessionIds();
-        const uniqueIds = [...new Set(ids)].filter(id => includeMoving || !pending.has(id));
+        const [moving, deleting] = await Promise.all([this.pendingStorageSessionIds(), this.relations.pending()]);
+        const hidden = new Set(deleting.filter(intent => intent.operationId).map(intent => intent.id));
+        const uniqueIds = [...new Set(ids)].filter(id => !hidden.has(id) && (includeMoving || !moving.has(id)));
         const summaries: SessionSummary[] = [];
         for (let start = 0; start < uniqueIds.length; start += 64) {
             const batch = uniqueIds.slice(start, start + 64);
@@ -443,11 +444,21 @@ export class SessionRepository implements ISessionRepository {
         await this.ensureFolderRecord();
         await this.relations.prepareDeletion(id); this.notify();
     }
+    async requestSessionDeletion(id: string, operationId: string, authorize?: (folder: string | null | undefined) => void): Promise<string> {
+        await this.assertStructuralWritable([id], 'deletion');
+        await this.ensureFolderRecord();
+        const accepted = await this.relations.requestDeletion(id, operationId, authorize);
+        this.notify({kind: 'session', sessionId: id});
+        return accepted;
+    }
+    async recordSessionDeletionFailure(id: string, operationId: string, code: string): Promise<void> {
+        if (await this.relations.recordDeletionFailure(id, operationId, code)) this.notify({kind: 'session', sessionId: id});
+    }
     async isSessionDeletionPending(id: string): Promise<boolean> {
         if (!await this.fs.driver.exists(FOLDERS_PATH)) return false;
-        return !!await this.fs.meta.seq!.getEntry(FOLDERS_PATH, `deleting/${id}`);
+        return !!await this.fs.meta.seq!.getEntry(FOLDERS_PATH, sessionDeletionKey(id));
     }
-    pendingSessionDeletions(): Promise<Array<{ id: string }>> { return this.relations.pending(); }
+    pendingSessionDeletions(): Promise<Array<{ id: string; operationId?: string; failureCode?: string }>> { return this.relations.pending(); }
     async listFolders(): Promise<SessionFolder[]> {
         return (await this.readFolders()).sort((a, b) => a.path.localeCompare(b.path));
     }
@@ -568,8 +579,12 @@ export class SessionRepository implements ISessionRepository {
         await this.commitManifest(id, patch);
     }
     private async commitManifest(id: string, patch: Partial<ConversationManifest>, expectedRevision?: number) {
-        const result = await this.fs.meta.seq!.transaction!(async tx => this.writeManifestTx(tx, await this.paths(id, tx), patch, expectedRevision));
-        if (result.changed) this.notify({ sessionId: id, kind: Object.keys(patch).every(key => key === 'uiState') ? 'ui-state' : 'session' });
+        const uiOnly = Object.keys(patch).every(key => key === 'uiState');
+        const result = await this.fs.meta.seq!.transaction!(async tx => {
+            if (uiOnly) await assertSessionAvailable(tx, id);
+            return this.writeManifestTx(tx, await this.paths(id, tx), patch, expectedRevision);
+        });
+        if (result.changed) this.notify({ sessionId: id, kind: uiOnly ? 'ui-state' : 'session' });
         return result;
     }
     private async writeManifestTx(tx: ISeqFileTransaction, p: SessionPaths, patch: Partial<ConversationManifest>, expectedRevision?: number):
@@ -640,6 +655,7 @@ export class SessionRepository implements ISessionRepository {
     }
     async saveSessionSettings(id: string, patch: Partial<ChatSessionSettings>): Promise<void> {
         await this.fs.meta.seq!.transaction!(async tx => {
+            await assertSessionAvailable(tx, id);
             const p = await this.paths(id, tx), path = p.session;
             const manifest = await this.readManifestTx(tx, p, id);
             const current = sessionSettings(await tx.getEntry(path, 'settings'), manifest);
@@ -707,6 +723,7 @@ export class SessionRepository implements ISessionRepository {
         });
     }
     async writeAttachment(id: string, name: string, content: ArrayBuffer): Promise<void> {
+        if (await this.isSessionDeletionPending(id)) throw new FSError('EBUSY', 'Session deletion is pending');
         await this.getManifest(id);
         const parentPath = `${await this.root(id)}/attachments`, fileName = this.name(name);
         try { await this.fs.driver.createFile({name: fileName, parentPath, content, overwrite: false}); }

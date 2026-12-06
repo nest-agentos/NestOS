@@ -82,6 +82,7 @@ import {
     type SuperadminHostPort,
 } from '../superadmin';
 import {isSuperadminSessionFolder, superadminInitialTitle} from '../superadmin/session-context';
+import {assertProjectSessionFolder} from '../superadmin/session-access';
 import {RoomExecution} from '../rooms/execution';
 import {expireRooms, roomArchiveWorker} from '../rooms/archive';
 import {RoomStore} from '../rooms/store';
@@ -123,6 +124,8 @@ import {createHarnessCleanupContextReader, createHarnessContextCleanup} from '..
 import { FSError } from '@nestos/vfs-core';
 import { ModelConfigurationCommands } from '../configuration/model-commands';
 import { resumeSessionDeletions } from './resume-session-deletions';
+import { SessionLifecycleService } from '../session/session-lifecycle';
+import { requestSessionDeletions, SessionDeletionWorker } from '../session/session-deletion-worker';
 import type { IStorageBackend, MountOptions } from '@nestos/vfs-core';
 import type { LLMDeviceDriver, CodexAppServerTransport } from '@nestos/kernel-adapters/llm/core';
 import { t, traceBoot, createModuleLogger, randomUUID } from '@nestos/common';
@@ -203,6 +206,7 @@ export interface ApplicationRuntime {
     agentService: VFSAgentService;
     configuration: ModelConfigurationCommands;
     sessionRepository: SessionRepository;
+    sessionLifecycle: import('@nestos/app-contracts/services').SessionLifecycleService;
     flowEngine: FlowEngine;
     sessionFiles: SessionFilesService;
     directoryMounts: DirectoryMountService;
@@ -579,9 +583,11 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
         const ownerToken = options.sessionOwnerToken ?? randomUUID();
         const ownerId = `${options.ownerKind ?? "tauri"}-${ownerToken}`;
         await repositoryReady;
+        const deletionIntents = await sessionRepository.pendingSessionDeletions();
+        const movingSessions = await sessionRepository.pendingStorageSessionIds();
         const excluded = await traceBoot('resumeSessionDeletions',
-            () => resumeSessionDeletions(sessionRepository, kernelCore, leaseStore, { id: ownerId, kind: options.ownerKind ?? 'tauri' }));
-        for (const id of await sessionRepository.pendingStorageSessionIds()) excluded.add(id);
+            () => resumeSessionDeletions(sessionRepository, kernelCore, leaseStore, { id: ownerId, kind: options.ownerKind ?? 'tauri' }, deletionIntents));
+        for (const id of movingSessions) excluded.add(id);
         // Boot recovery runs one callback per Session; accumulate them so the log attributes
         // the untraced part of createKernel to a concrete callback instead of leaving a gap.
         const observed: Record<string, number> = {};
@@ -602,9 +608,18 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
                 if (errors.length > 1) throw new AggregateError(errors, 'Application recovery and kernel cleanup failed');
                 throw error;
             });
-        sessionRepository.setStructuralWriteGuard(async ids => {
-            for (const id of ids) if (!await recovery.acquireMetadataLease(id)) throw new Error(`Session is owned by another host: ${id}`);
+        sessionRepository.setStructuralWriteGuard(async (ids, purpose) => {
+            for (const id of ids) {
+                const pendingDeletion = purpose === 'deletion' && excluded.has(id) && !movingSessions.has(id)
+                    && await sessionRepository.isSessionDeletionPending(id);
+                if (!await recovery.acquireMetadataLease(id, pendingDeletion)) throw new FSError('EBUSY', 'Session is owned by another host');
+            }
         });
+        const sessionLifecycleService = new SessionLifecycleService({repository: sessionRepository, kernel: kernelCore});
+        const sessionDeletions = new SessionDeletionWorker(sessionRepository, sessionLifecycleService, assertProjectSessionFolder);
+        const requestDeletion = (id: string) => sessionDeletions.request(id);
+        const sessionLifecycle = Object.assign(sessionLifecycleService, {requestSessionDeletion: requestDeletion,
+            requestSessionDeletions: (ids: readonly string[]) => requestSessionDeletions(ids, requestDeletion)});
         const roomExecution = new RoomExecution(kernelCore, {vfs, agentService, projects}, recovery);
         remoteGuard = async id => {
             if (!await recovery.acquireMetadataLease(id)) throw new Error(`Session is owned by another host: ${id}`);
@@ -620,6 +635,7 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
             try {await kernelCore.waitIdle();} catch (error) {errors.push(error);}
             if (errors.length) throw new AggregateError(errors, 'Session recovery and Kernel shutdown failed');
         }));
+        cleanupFns.push(cleanupStep('sessionDeletions.close', () => sessionDeletions.close()));
         cleanupFns.push(() => skillsReady.catch(() => {}));
         cleanupFns.push(async () => {await Promise.all(twinServices.map(twin => twin.dispose()));});
         if (policy.skills === 'before-ready') await skillsReady;
@@ -1008,6 +1024,7 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
             recovery.stopBackground();
             kernelCore.beginObservationDrain();
             const requests = [
+                stop('sessionDeletions.close', () => sessionDeletions.close()),
                 stop('draftRecovery.close', draftRecovery),
                 stop('sessionRecovery.close', () => sessionRecovery.close()),
                 stop('startup.close', () => startup.close()),
@@ -1085,8 +1102,10 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
         const startBackground = () => startup.activate();
         if (policy.workers !== 'after-ready') startBackground();
         diagnostics.record({module: 'application', operation: 'application.runtime', stage: 'ready', result: 'success', level: 'info'});
-        const runtime: ApplicationRuntime = { sessionArchiveFiles: options.sessionArchiveFiles, roomExecution, sessionRecovery, events, diagnostics, serviceControl:options.serviceControl,vfs, llmDriver, agentService, configuration, sessionRepository, flowEngine, sessionFiles, directoryMounts, projects, executionConnections, toolConnections: options.toolConnections,
-            flowInstallations: installations, toolPackages: installations.toolPackages, kernel, sessionManager, commandBus, independentCalls, runCatalog, quiesce, dispose, startBackground, prepareSession: async id => { await initializeProjects(); return recovery.acquireLater(id); },
+        const runtime: ApplicationRuntime = { sessionArchiveFiles: options.sessionArchiveFiles, roomExecution, sessionRecovery, events, diagnostics, serviceControl:options.serviceControl,vfs, llmDriver, agentService, configuration, sessionRepository, sessionLifecycle, flowEngine, sessionFiles, directoryMounts, projects, executionConnections, toolConnections: options.toolConnections,
+            flowInstallations: installations, toolPackages: installations.toolPackages, kernel, sessionManager, commandBus, independentCalls, runCatalog, quiesce, dispose, startBackground, prepareSession: async id => {
+                await initializeProjects(); return !await sessionRepository.isSessionDeletionPending(id) && recovery.acquireLater(id);
+            },
             projectSync, digitalTwin, dream: dreamHost, superadmin, kanban, kanbanHarnessDefaults:harnessDefaults?.api, dreamHarnessDefaults:dreamHarness.api, createView: createConversationView, openConversation: id => conversationContexts.open(id), conversationObservation: conversationContexts };
         runtimeServicesRef = {
             events, diagnostics, serviceControl: options.serviceControl, vfs, llmDriver, agentService, configuration,
@@ -1098,6 +1117,7 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
                 try { return await runtime.prepareSession?.(id) ?? true; } finally { await conversation.dispose(); }
             },
         };
+        for (const {id, operationId} of deletionIntents) if (operationId) sessionDeletions.resume({id, operationId});
         return runtime;
     } catch (error) {
         await startup.close();

@@ -95,6 +95,7 @@ export interface ProjectNavigationView {
     project?: ProjectFolder;
     sessionId?: string;
     pendingDeletions: number;
+    failedDeletions?: number;
     offlineProjectIds: string[];
     loadPaths: string[];
 }

@@ -93,9 +93,10 @@ export interface SessionRepositoryChange { kind: 'session' | 'ui-state'; session
 
 /** Required for recoverable structural changes; implementations cannot silently skip these steps. */
 export interface SessionDeletionStore {
-    assertStructuralWritable(ids: string[]): Promise<void>;
+    assertStructuralWritable(ids: string[], purpose?: 'deletion'): Promise<void>;
     prepareSessionDeletion(sessionId: string): Promise<void>;
-    pendingSessionDeletions(): Promise<Array<{ id: string }>>;
+    isSessionDeletionPending?(sessionId: string): Promise<boolean>;
+    pendingSessionDeletions(): Promise<Array<{ id: string; operationId?: string; failureCode?: string }>>;
 }
 
 export interface SessionCreation { agentId?: string; initialContext?: import('../contracts/content-transfer').ContentTransfer }

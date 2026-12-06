@@ -26,6 +26,7 @@ export async function readProjectNavigation(projects: ProjectService,
     const path = 'sessionId' in target ? manifest ? `${folderBrowserPath(manifest.folder)}/${manifest.id}`
         : folderBrowserPath(project?.path) || '/' : request.path;
     return { path, project, projects: choices, defaultProjectId, sessionId: manifest?.id, pendingDeletions: pending.length,
+        failedDeletions: pending.filter(item => item.failureCode).length,
         offlineProjectIds: choices.filter(item => projects.remoteMounts?.projectOffline(item.project.id)).map(item => item.project.id),
         loadPaths: project ? [projectConversationsPath(project.path, {recent: true})] : [] };
 }

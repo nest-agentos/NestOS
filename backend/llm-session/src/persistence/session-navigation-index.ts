@@ -5,6 +5,7 @@ export const NAVIGATION_PATH = '/var/lib/sessions/folders.seq';
 export const NAVIGATION_VERSION = 'navigation-version';
 export const NAVIGATION_REVISION = 'navigation-revision';
 export const NAVIGATION_SCHEMA = '2';
+export const sessionDeletionKey = (id: string) => `deleting/${id}`;
 export const recentNavigationPrefix = (folder: string | null, agentId?: string) =>
     `recent/${encodeURIComponent(folder ?? '')}/${agentId ? 'agent/' + encodeURIComponent(agentId) : 'all'}/`;
 export function recentNavigationKey(folder: string | null, updatedAt: number, id: string, agentId?: string): string {
@@ -35,6 +36,7 @@ export function serializeSessionSummary(session: SessionSummary): string {
 
 /** Publish directory rows in the same transaction as the authoritative Session metadata. */
 export async function indexSessionSummary(tx: ISeqFileTransaction, session: SessionSummary, before?: SessionSummary | null): Promise<void> {
+    if (await tx.getEntry(NAVIGATION_PATH, sessionDeletionKey(session.id))) return;
     const location = `navigation-location/${session.id}`;
     const previous = before === undefined ? await tx.getEntry(NAVIGATION_PATH, location)
         : before ? navigationPrefix(before.folder ?? null) + before.id : null;

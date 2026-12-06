@@ -1,9 +1,11 @@
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
+import { randomUUID } from 'node:crypto';
 import 'fake-indexeddb/auto';
 import { IndexedDBBackend } from '@nestos/vfsdriver-indexeddb';
 import type { ConversationManifest } from '@nestos/llm-session';
 import { sessionFamilyRoots } from '../src/projects/session-family';
 import { createApplicationRuntime } from '../src/runtime/create-application-runtime';
+import { bindApplicationBackend, bindLocalApplicationServices } from '../src/host';
 
 it('makes descendants, orphans and damaged cycles reachable without recursive navigation', () => {
     const sessions = [
@@ -14,6 +16,33 @@ it('makes descendants, orphans and damaged cycles reachable without recursive na
     const roots = sessionFamilyRoots(sessions);
     expect(roots.get('c')).toBe('a'); expect(roots.get('orphan')).toBe('orphan');
     expect(roots.get('x')).toBe('x'); expect(roots.get('y')).toBe('x');
+});
+
+it('resumes an accepted workbench deletion after shutdown without recovering the deleted Session for execution', async () => {
+    const databaseName = `session-deletion-${randomUUID()}`;
+    const open = () => createApplicationRuntime({backend: new IndexedDBBackend({databaseName}), ownerKind: 'web'});
+    const first = await open();
+    let id: string;
+    try {
+        id = await first.sessionRepository.createSession('Recorded');
+        vi.spyOn(first.kernel.kernel, 'closeSession').mockRejectedValue(new Error('Effect has not stopped'));
+        const backend = bindApplicationBackend(bindLocalApplicationServices(first));
+        const view = await backend.workbenchView({initialNavigation: false});
+        try {
+            const receipt = await view.lifecycle.requestSessionDeletion!(id);
+            expect(receipt.state).toBe('accepted');
+            expect(await first.sessionRepository.pendingSessionDeletions()).toEqual([expect.objectContaining({id, operationId: receipt.operationId})]);
+            await vi.waitFor(async () => expect(await first.sessionRepository.pendingSessionDeletions()).toEqual([
+                expect.objectContaining({id, operationId: receipt.operationId, failureCode: 'EBUSY'}),
+            ]));
+        } finally {await view.browser.dispose();}
+    } finally {await first.dispose();}
+    const second = await open();
+    try {
+        expect(await second.prepareSession!(id!)).toBe(false);
+        await vi.waitFor(async () => expect(await second.sessionRepository.pendingSessionDeletions()).toEqual([]));
+        await expect(second.sessionRepository.getManifest(id!)).rejects.toMatchObject({code: 'ENOENT'});
+    } finally {await second.dispose();}
 });
 
 it('resumes a confirmed deletion on restart, retaining children and shared project files', async () => {

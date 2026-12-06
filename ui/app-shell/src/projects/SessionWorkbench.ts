@@ -310,6 +310,7 @@ export class SessionWorkbench implements WorkspaceController {
     private readonly syncMenu: ProjectSyncMenu;
     private familyActions?: SessionFamilyActions;
     private lifecycle!: SessionLifecycleService;
+    private readonly deletedTabs = new WeakSet<WorkbenchTab<RetainedEditor>>();
     private active: string | null = null;
     private activeBranch?: string;
     private closed = false;
@@ -471,10 +472,7 @@ export class SessionWorkbench implements WorkspaceController {
                         const target = resolveBrowserTarget(entry.path);
                         return target.kind === 'session' ? target.sessionId : '';
                     }).filter(Boolean);
-                    if (!ids.length) return;
-                    if (typeof window !== 'undefined' && typeof window.confirm === 'function'
-                        && !window.confirm(`${t('workbench.tags.bulkDelete')} (${ids.length})?`)) return;
-                    for (const id of ids) await this.removeSession(id);
+                    await this.confirmRemoveSessions(ids);
                 },
                 report: error => this.report(error),
             });
@@ -649,7 +647,7 @@ export class SessionWorkbench implements WorkspaceController {
                             ...(canDelete ? [{id: 'bulk-delete', label: t('harness.delete'), onClick: () => this.removeRemoteSessions(remote)}] : []),
                         ]);
                     }
-                    const base = bulkTags.length ? stripVfsTags(defaults) : defaults;
+                    const base = this.localSessionBulkMenu(items, bulkTags.length ? stripVfsTags(defaults) : defaults);
                     return this.orderBulkMenuItems([
                         ...bulkTags,
                         ...(items.some(item => item.metadata.custom.remoteProject)
@@ -2572,14 +2570,50 @@ export class SessionWorkbench implements WorkspaceController {
             if (committed.size > 0) await this.refreshAfterRemoteBatch();
         }
     }
-    private async removeSession(id: string): Promise<void> {
-        await this.lifecycle.deleteSession(id);
-        await this.closeDeletedSessionTabs(id);
-        await this.sidebarUI?.refresh();
-        await this.projectNavigation?.refresh();
+    private removeSession(id: string): Promise<void> {return this.removeSessions([id]);}
+    private async confirmRemoveSessions(ids: readonly string[]): Promise<void> {
+        if (ids.length && window.confirm(`${t('workbench.tags.bulkDelete')} (${ids.length})?`)) await this.removeSessions(ids);
+    }
+    private localSessionBulkMenu(items: VFSNodeUI[], defaults: MenuItem<VFSNodeUI>[]): MenuItem<VFSNodeUI>[] {
+        if (!this.lifecycle.requestSessionDeletion || this.management) return defaults;
+        const targets = items.map(item => resolveBrowserTarget(item.id));
+        if (!targets.every(target => target.kind === 'session')) return defaults;
+        return defaults.map(item => 'id' in item && item.id === 'bulk-delete'
+            ? {...item, onClick: () => this.confirmRemoveSessions(targets.map(target => target.sessionId))} : item);
+    }
+    private async removeSessions(ids: readonly string[]): Promise<void> {
+        let accepted = false;
+        const batch = ids.length > 1 && this.lifecycle.requestSessionDeletions;
+        try {
+            if (batch) {
+                await this.acceptSessionDeletionBatch(ids);
+                return;
+            }
+            for (const id of ids) {
+                if (this.lifecycle.requestSessionDeletion) await this.lifecycle.requestSessionDeletion(id);
+                else await this.lifecycle.deleteSession(id);
+                accepted = true;
+                await this.closeDeletedSessionTabs(id).catch(error => this.report(error));
+            }
+        } finally {
+            if (accepted || batch) await Promise.allSettled([this.sidebarUI?.refresh(), this.projectNavigation?.refresh()])
+                .then(rows => { for (const row of rows) if (row.status === 'rejected') this.report(row.reason); });
+        }
+    }
+    private async acceptSessionDeletionBatch(ids: readonly string[]): Promise<void> {
+        for (let offset = 0; offset < ids.length; offset += 64) {
+            const rows = await this.lifecycle.requestSessionDeletions!(ids.slice(offset, offset + 64));
+            for (const row of rows) {
+                if (row.state === 'rejected') this.report(Object.assign(new Error(t('project.deletionRejected')), {code: row.code}));
+                else await this.closeDeletedSessionTabs(row.sessionId).catch(error => this.report(error));
+            }
+        }
     }
     private async closeDeletedSessionTabs(id: string): Promise<void> {
-        for (const tab of this.tabs.values()) if (tab.value?.active === id) await this.tabs.close(tab.id);
+        for (const tab of this.tabs.values()) if (tab.value?.active === id) {
+            this.deletedTabs.add(tab);
+            await this.tabs.close(tab.id);
+        }
     }
     getNavigationScope(): string {
         return folderBrowserPath(this.projectNavigation?.currentProject()?.path) || '/';
@@ -2637,10 +2671,7 @@ export class SessionWorkbench implements WorkspaceController {
                 return this.openResource(path, {fromSidebar: true});
             },
             createSession: path => this.openProjectComposer(path), createChild: id => this.createChild(id),
-            retryDeletions: async () => {
-                for (const entry of await this.repository.pendingSessionDeletions()) await this.lifecycle.deleteSession(entry.id);
-                await this.sidebarUI?.refresh(); await this.projectNavigation?.refresh();
-            },
+            retryDeletions: async () => this.removeSessions((await this.repository.pendingSessionDeletions()).map(entry => entry.id)),
             contentChanged: () => {}, importItems: context => this.importSelection(context), exportItems: context => this.exportSelection(context),
             createProject: path => this.createProject(path), report: error => this.report(error),
             recentSessions: this.backend.readRecentProjectSessions && this.backend.readSessionMonitor ? () => this.showRecentSessions() : undefined,
@@ -3684,7 +3715,9 @@ export class SessionWorkbench implements WorkspaceController {
     }
     private async disposeTab(tab: WorkbenchTab<RetainedEditor>): Promise<void> {
         const value = tab.value; if (!value) return;
-        if (!this.recoveringView) {
+        const deleting = this.deletedTabs.has(tab), discard = this.recoveringView || deleting;
+        if (deleting) value.editor?.suspendForRecovery?.();
+        if (!discard) {
             await value.editor?.flushPendingSave?.();
             if (value.editor?.isDirty?.() && !value.editor.flushPendingSave) throw new Error(t('workbench.pending'));
         }
@@ -3694,7 +3727,8 @@ export class SessionWorkbench implements WorkspaceController {
             if (this.openEditorTarget && value.skills?.sessionId === this.openEditorTarget.sessionId && value.skills.path === this.openEditorTarget.path) await this.unmountEditorSkills();
             await Promise.all([value.assets?.dispose(), value.context?.release()]);
         });
-        try {await value.lease.dispose(this.recoveringView);} catch (error) {if (!this.recoveringView) throw error;}
+        try {await value.lease.dispose(discard);}
+        catch (error) {if (!discard) throw error; if (deleting) this.report(error);}
         this.remoteStatus?.detach(tab.id);
         if (this.tabs.current === tab) this.clearEditorFields();
     }

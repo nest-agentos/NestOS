@@ -19,6 +19,7 @@ export interface SessionLifecycleOptions {
  * intact when it fails.
  */
 export class SessionLifecycleService {
+    private readonly deletions = new Map<string, Promise<void>>();
     constructor(
         private readonly deps: SessionLifecycleDependencies,
         private readonly options: SessionLifecycleOptions = {},
@@ -33,15 +34,28 @@ export class SessionLifecycleService {
         await this.closeAndWait(sessionId, 'records were kept');
     }
 
-    async deleteSession(sessionId: string): Promise<void> {
-        await this.deps.repository.assertStructuralWritable([sessionId]);
-        const pending = await this.deps.repository.pendingSessionDeletions();
-        if (!pending.some(item => item.id === sessionId)) await this.deps.repository.getManifest(sessionId);
+    deleteSession(sessionId: string): Promise<void> {
+        const active = this.deletions.get(sessionId);
+        if (active) return active;
+        const work = this.finishDeletion(sessionId).finally(() => this.deletions.delete(sessionId));
+        this.deletions.set(sessionId, work);
+        return work;
+    }
+
+    private async finishDeletion(sessionId: string): Promise<void> {
+        await this.deps.repository.assertStructuralWritable([sessionId], 'deletion');
+        if (!await this.isDeletionPending(sessionId)) await this.deps.repository.getManifest(sessionId);
         await this.closeAndWait(sessionId, 'nothing was deleted');
         await this.deps.repository.prepareSessionDeletion(sessionId);
         try { await this.deps.kernel.removeSession(sessionId); }
         catch (error) { if (!isMissingSession(error)) throw error; }
         await this.deps.repository.deleteSession(sessionId);
+    }
+
+    private async isDeletionPending(sessionId: string): Promise<boolean> {
+        const repository = this.deps.repository;
+        return repository.isSessionDeletionPending ? repository.isSessionDeletionPending(sessionId)
+            : (await repository.pendingSessionDeletions()).some(item => item.id === sessionId);
     }
 
     async deleteFolder(path: string, recursive = false): Promise<void> {

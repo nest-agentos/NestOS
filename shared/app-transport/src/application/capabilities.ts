@@ -151,7 +151,7 @@ export const CAPABILITIES: Readonly<Record<string, CapabilitySchema>> = {
     "SessionOpenView": { markers: ["manifest", "workspaceReadOnly", "dispose"], fields: ["manifest", "project", "workspaceReadOnly", "context"], methods: { "activate": "async", "dispose": "async" } },
     "ConnectionObservation": { markers: ["update", "dispose"], fields: [], methods: { "update": "async", "dispose": "async" } },
     "SessionLifecycleService": { markers: ["deleteSession", "deleteFolder"], fields: [],
-        methods: {"closeSession": "async", "deleteSession": "async", "deleteFolder": "async"} },
+        methods: {"closeSession": "async", "deleteSession": "async", "deleteFolder": "async", "requestSessionDeletion": "async", "requestSessionDeletions": "async"} },
     "WorkbenchArchiveImporter": { markers: ["import"], fields: [],
         methods: {"import": "async"} },
     "WorkbenchArchiveExporter": { markers: ["export"], fields: [],

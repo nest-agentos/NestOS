@@ -58,6 +58,7 @@ export class ProjectNavigation {
     private readonly switcher: ProjectQuickSwitcher;
     private readonly scopeFilter: ProjectScopeFilter;
     private readonly retry = document.createElement('button');
+    private readonly deletionStatus = document.createElement('span');
     private readonly menu = document.createElement('details');
     private readonly menuContent = document.createElement('div');
     readonly overflow = {root: this.menu, content: this.menuContent};
@@ -77,6 +78,7 @@ export class ProjectNavigation {
     private offlinePaths = new Set<string>();
     private projectChoices: ProjectFolder[] = [];
     private pendingDeletions = 0;
+    private failedDeletions = 0;
     constructor(private readonly projects: ProjectService, private readonly ui: () => VFSUIShell | undefined, private readonly actions: Actions) {
         this.syncStatus = new ProjectSyncStatusIndicator(() => {
             this.menu.open = false;
@@ -102,7 +104,7 @@ export class ProjectNavigation {
         });
         this.buildHeader();
         this.stopRemote = this.projects.remoteMounts?.onChange(() => {void this.updateRemoteStatus();});
-        this.updateHeader([], 0);
+        this.updateHeader([], 0, 0);
         this.options = {
             navigationToolbarOptions: { variant: 'plain', iconOnlyActions: ['create-project'], definitions: [
                 { id: 'create-project', label: t('project.create'), iconHTML: FILE_BROWSER_ICONS.addFolder, placement: () => this.project ? 'hidden' : 'toolbar',
@@ -174,7 +176,10 @@ export class ProjectNavigation {
         this.remoteState.className = 'project-remote-status'; this.remoteState.hidden = true;
         this.context.className = 'workbench-project-context';
         this.switcher.trigger.oncontextmenu = event => { if (this.project) { event.preventDefault(); this.showMenu(event); } };
-        this.context.append(this.selector.element, this.switcher.trigger);
+        this.deletionStatus.className = 'workbench-project-deletion-status';
+        this.deletionStatus.setAttribute('role', 'status');
+        this.deletionStatus.hidden = true;
+        this.context.append(this.selector.element, this.switcher.trigger, this.deletionStatus);
         this.header.append(this.toolbarContainer);
     }
     private async refreshFromMenu(button: HTMLButtonElement): Promise<void> {
@@ -255,7 +260,7 @@ export class ProjectNavigation {
         const project = this.projectChoices.find(item => folderBrowserPath(item.path) === path);
         if (path !== '/' && !project) return;
         this.cancelPending(); this.path = path; this.draftActive = false;
-        this.project = project; this.updateHeader(this.projectChoices, this.pendingDeletions);
+        this.project = project; this.updateHeader(this.projectChoices, this.pendingDeletions, this.failedDeletions);
         this.ui()?.setTitle(project?.displayName ?? project?.name ?? t('workbench.allProjects')); this.ui()?.refreshList();
     }
     private showMenu(event: MouseEvent): void {
@@ -293,7 +298,7 @@ export class ProjectNavigation {
         this.project = project; this.path = path;
         this.defaultProjectId = snapshot.defaultProjectId;
         this.offlinePaths = new Set(projects.filter(item => snapshot.offlineProjectIds.includes(item.project.id)).map(item => folderBrowserPath(item.path)));
-        this.updateHeader(projects, snapshot.pendingDeletions);
+        this.updateHeader(projects, snapshot.pendingDeletions, snapshot.failedDeletions ?? 0);
         this.actions.projectsChanged?.(projects);
         this.ui()?.setTitle(project?.displayName ?? project?.name ?? t('workbench.allProjects')); this.ui()?.refreshList();
         if (project) {
@@ -305,9 +310,10 @@ export class ProjectNavigation {
         }
         if (revision === this.revision) this.ui()?.refreshList();
     }
-    private updateHeader(projects: ProjectFolder[], pending: number): void {
+    private updateHeader(projects: ProjectFolder[], pending: number, failed: number): void {
         this.up.hidden = !this.project;
         this.pendingDeletions = pending;
+        this.failedDeletions = failed;
         this.projectChoices = [...projects].sort((a, b) => Number(b.project.id === this.defaultProjectId) - Number(a.project.id === this.defaultProjectId));
         const project = this.project;
         decorateButton(this.settings, PROJECT_ACTION_ICONS.settings, t(project ? 'project.settings' : 'project.default.settings'));
@@ -316,9 +322,17 @@ export class ProjectNavigation {
         this.updateRemoteStatus();
         this.updateCreation();
         for (const button of this.menu.querySelectorAll<HTMLButtonElement>('[data-project-action="import"], [data-project-action="export"]')) button.hidden = !project;
-        this.retry.hidden = !pending; this.retry.textContent = t('project.retryDeletion', { count: pending });
+        this.updateDeletionStatus(pending, failed);
         this.updateSelector();
         this.actions.scopeChanged?.(this.project?.project.id); this.updateTransferControls();
+    }
+    private updateDeletionStatus(pending: number, failed: number): void {
+        this.retry.hidden = !pending;
+        this.retry.textContent = t('project.retryDeletion', {count: pending});
+        this.deletionStatus.hidden = !pending;
+        const labels = [...(pending > failed ? [t('project.deletionPending', {count: pending - failed})] : []),
+            ...(failed ? [t('project.deletionFailed', {count: failed})] : [])];
+        this.deletionStatus.textContent = labels.join(' · ');
     }
     private updateRemoteStatus(): void {
         const projectId = this.project?.project.id, remote = this.projects.remoteMounts;
