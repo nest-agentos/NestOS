@@ -583,7 +583,7 @@ export class SessionWorkbench implements WorkspaceController {
             },
             titleHeader: this.projectNavigation?.header, toolbarContainer: this.projectNavigation?.toolbarContainer,
             toolbarOptions: this.projectNavigation?.options.navigationToolbarOptions,
-            navigationHeader: {layout: 'inline', primaryAction: 'create-project', searchTrailing,
+            navigationHeader: {layout: 'inline', searchTrailing,
                 belowSearch: this.projectNavigation?.searchControls,
                 summary: this.navigationFilters.summary, results: this.searchPanel?.element, menu: this.projectNavigation?.overflow},
             rowCreation: { visible: node => node.id.startsWith('/') && !isFlowPath(node.id) && ['project-files', 'files'].includes(resolveBrowserTarget(node.id).kind),

@@ -302,6 +302,7 @@ it('keeps project selection separate from entry and exposes creation only in its
         const up = () => sidebar.querySelector<HTMLButtonElement>('[data-action="project-up"]')!;
         const createSession = () => sidebar.querySelector<HTMLButtonElement>('.workbench-project-navigation__create')!;
         expect(selector.value).toBe('/'); expect(createProject().hidden).toBe(false); expect(createSession().hidden).toBe(true);
+        expect(createProject().closest('details')).toBe(sidebar.querySelector('.workbench-project-navigation__menu'));
         expect(up().hidden).toBe(true);
         const row = () => sidebar.querySelector<HTMLElement>(`[data-item-id="${path}"] .vfs-directory-item__header`)!;
         row().click();

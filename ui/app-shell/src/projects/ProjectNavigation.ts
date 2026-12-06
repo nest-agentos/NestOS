@@ -106,9 +106,12 @@ export class ProjectNavigation {
         this.stopRemote = this.projects.remoteMounts?.onChange(() => {void this.updateRemoteStatus();});
         this.updateHeader([], 0, 0);
         this.options = {
-            navigationToolbarOptions: { variant: 'plain', iconOnlyActions: ['create-project'], definitions: [
+            navigationToolbarOptions: { variant: 'plain', overflowActions: ['create-project'], iconOnlyActions: ['create-project'], definitions: [
                 { id: 'create-project', label: t('project.create'), iconHTML: FILE_BROWSER_ICONS.addFolder, placement: () => this.project ? 'hidden' : 'toolbar',
-                    run: async () => { await this.actions.createProject('/'); } },
+                    run: async () => {
+                        this.menu.querySelector('summary')?.focus();
+                        await this.actions.createProject('/');
+                    } },
                 this.transferAction('import', context => this.actions.importItems(context)),
                 this.transferAction('export', context => this.actions.exportItems(context)),
             ] },
