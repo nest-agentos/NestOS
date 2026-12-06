@@ -84,8 +84,9 @@ async function verifyBackgroundCleanup(runtime: Awaited<ReturnType<typeof create
     sessionId: string, requestId: string) {
     const lifecycle = await mailLifecycle(runtime.vfs);
     const remove = lifecycle.remove.bind(lifecycle);
-    const gate = Promise.withResolvers<void>();
-    const paused = vi.spyOn(lifecycle, 'remove').mockImplementation(async (...args) => {await gate.promise; await remove(...args);});
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => {release = resolve;});
+    const paused = vi.spyOn(lifecycle, 'remove').mockImplementation(async (...args) => {await gate; await remove(...args);});
     const before = http(), started = performance.now();
     try {
         const [card] = await app.backend.superadmin!.listConfirmations({sessionId});
@@ -101,9 +102,9 @@ async function verifyBackgroundCleanup(runtime: Awaited<ReturnType<typeof create
         const archive = await runtime.vfs.openFileSystem(workspaceRoot('emails'));
         expect(await archive.driver.exists('/source/0.email')).toBe(true);
         expect((await mail.queryMail({summaryOnly: true})).messageCount).toBe(458);
-        gate.resolve();
+        release();
         const receipt = await app.backend.superadmin!.confirmAction(request);
         expect(receipt).toMatchObject({status: 'succeeded', operationId: card.operationId});
         expect(receipt.items.filter(item => item.status === 'succeeded')).toHaveLength(50);
-    } finally {gate.resolve(); paused.mockRestore();}
+    } finally {release(); paused.mockRestore();}
 }
