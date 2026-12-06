@@ -640,7 +640,8 @@ export class SuperadminCatalogService {
     }
 
     private async collectKanban(): Promise<SuperadminResourceSummary[]> {
-        const boards = await this.deps.kanban?.()?.catalog() ?? [];
+        const client = this.deps.kanban?.();
+        const boards = await client?.catalog() ?? [];
         const canOperate = this.deps.authorizer.capabilities().canOperate;
         return boards.filter(board => !board.deletedAt).map(board => ({
             ref: {kind: 'kanban-board', scope: `user:${this.deps.hostPort.actorId}`, id: board.id, revision: String(board.revision)},
@@ -648,7 +649,7 @@ export class SuperadminCatalogService {
             url: kanbanUrl(board.id),
             projectId: board.scope.kind === 'project' ? board.scope.projectId : undefined,
             metadata: {items: board.items.length},
-            availableActions: canOperate ? ['kanban.decision.create', board.executionControl?.paused ? 'kanban.resume' : 'kanban.pause'] : [],
+            availableActions: canOperate ? [client?.startRecordConversation ? 'kanban.decision.discuss' : 'kanban.decision.create', board.executionControl?.paused ? 'kanban.resume' : 'kanban.pause'] : [],
         }));
     }
 

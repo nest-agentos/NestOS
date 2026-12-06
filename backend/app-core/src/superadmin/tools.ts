@@ -60,7 +60,7 @@ const RESOURCE_KINDS = [
     'model-connection', 'model-budget', 'schedule', 'run', 'agent', 'flow', 'audit', 'kanban-decision', 'kanban-task', 'notification',
 ] as const satisfies readonly SuperadminResourceKind[];
 
-const ACTION_NAMES = SUPERADMIN_ACTIONS;
+const ACTION_NAMES = SUPERADMIN_ACTIONS.filter(action => action !== 'kanban.decision.create');
 
 const RESOURCE_KIND_SET = new Set<string>(RESOURCE_KINDS);
 const MODEL_ACTIVITY_PAGE_LIMIT = 50;
@@ -229,7 +229,7 @@ export function createSuperadminTools(getService: () => SuperadminService | unde
         ),
         toolDef(
             'superadmin_propose_action',
-            'Propose one action from a resource availableActions for human confirmation. For kanban.decision.create use a board target with params.title, params.content and params.rationale; optionally set projectId for a Cells project or manualStart=true to wait for a manual start. Creation saves a draft. For kanban.decision.review use params.accept (boolean); approval starts eligible drafts once as shown in the preview. For session.create use params.prompt and optional title.',
+            'Propose one action from a resource availableActions for human confirmation. For a new Kanban decision use kanban.decision.discuss on a board with params.projectId (Cells project), params.title, params.content (goal and known constraints), and optional params.rationale, moduleId when a Kanban module is requested, or manualStart. Ask only for missing launch parameters here. Have the user approve opening the discussion, then share the targetSessionUrl from the receipt. Resolve open questions, refine the proposal, and obtain decision confirmation in the linked Kanban Session. For session.create use params.prompt and optional title.',
             {
                 type: 'object',
                 additionalProperties: false,

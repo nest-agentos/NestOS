@@ -45,6 +45,7 @@ export const SUPERADMIN_ACTIONS = [
     'run.abandon',
     'kanban.pause',
     'kanban.resume',
+    'kanban.decision.discuss',
     'kanban.decision.create',
     'kanban.decision.review',
     'kanban.decision.run',

@@ -614,6 +614,9 @@ function sanitizeParams(action: SuperadminActionName, raw: Record<string, unknow
         ? new Set(['prompt', 'title', 'profileId', 'agentId', 'gitCommit']) : new Set(action === 'run.abandon' ? ['reason'] : []);
     for (const [key, value] of Object.entries(raw)) validateParameter(action, key, value, text);
     if (action === 'session.create' && !String(raw.prompt ?? '').trim()) throw new FSError('EINVAL', 'Session creation needs a prompt');
+    if (action === 'kanban.decision.discuss' && ['projectId', 'title', 'content'].some(key => !String(raw[key] ?? '').trim())) {
+        throw new FSError('EINVAL', 'Kanban discussion needs a projectId, title, and content');
+    }
     if (action === 'kanban.decision.create' && ['title', 'content', 'rationale'].some(key => !String(raw[key] ?? '').trim())) {
         throw new FSError('EINVAL', 'Kanban decision needs a title, content, and rationale');
     }
@@ -624,10 +627,11 @@ function sanitizeParams(action: SuperadminActionName, raw: Record<string, unknow
 function validateParameter(action: SuperadminActionName, key: string, value: unknown, text: ReadonlySet<string>): void {
     if (FORBIDDEN_PARAM_KEYS.has(key)) throw new FSError('EACCES', `Forbidden parameter key: ${key}`);
     if (text.has(key) && typeof value === 'string' && value.length <= (key === 'prompt' ? 32_768 : 512)) return;
-    if (action === 'kanban.decision.create' && typeof value === 'string'
+    if ((action === 'kanban.decision.create' || action === 'kanban.decision.discuss') && typeof value === 'string'
         && (['title', 'content', 'rationale'].includes(key) && value.length <= 8000
             || key === 'projectId' && value.length <= 64 && value.trim())) return;
-    if (action === 'kanban.decision.create' && key === 'manualStart' && typeof value === 'boolean') return;
+    if ((action === 'kanban.decision.create' || action === 'kanban.decision.discuss') && key === 'manualStart' && typeof value === 'boolean') return;
+    if (action === 'kanban.decision.discuss' && key === 'moduleId' && typeof value === 'string' && /^[a-z][a-z0-9-]{0,63}$/.test(value)) return;
     if (action === 'kanban.decision.review' && key === 'accept' && typeof value === 'boolean') return;
     if (action === 'schedule.create') {
         if ((key === 'unattended' || key === 'readonlyIsolated') && typeof value === 'boolean') return;
@@ -674,6 +678,7 @@ function formatSummary(action: SuperadminActionName, items: SuperadminBatchItemR
 function formatImpact(action: SuperadminActionName, items: SuperadminBatchItemRecord[], params: Record<string, unknown>): string {
     const scopeSummary = items.slice(0, 3).map(i => `${i.target.kind}:${i.target.id}`).join(', ')
         + (items.length > 3 ? ` (+${items.length - 3})` : '');
+    if (action === 'kanban.decision.discuss') return 'Open a Kanban decision Session for discussion and confirmation in that Session.';
     if (action === 'schedule.create') {
         return `Create schedule on ${scopeSummary}${params.unattended ? ' [unattended]' : ''}`;
     }

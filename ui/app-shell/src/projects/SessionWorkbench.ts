@@ -106,7 +106,7 @@ import { FSError, createFileSystemView, searchKeywords, type FSNode, type IFileS
 
 import { parentBrowserPath, remoteSessionPath, browserTargetFolder, folderBrowserPath, folderPathFromBrowserPath, parseSessionRoute, resolveBrowserTarget, sessionRoute, type WorkspaceController } from '@nestos/app-contracts';
 import {SUPERADMIN_PROJECT_ID, SUPERADMIN_PROJECT_PATH} from '@nestos/app-contracts/superadmin';
-import {mountManagementArchive, mountManagementConfirmations, mountManagementPage, prepareDecisionDiscussion, setManagementArchive, type ManagementPanels} from '../superadmin/workbench-panels';
+import {mountManagementArchive, mountManagementConfirmations, mountManagementPage, setManagementArchive, type ManagementPanels} from '../superadmin/workbench-panels';
 import type { ProjectService, DirectoryMountPort, SessionFilesPort } from '@nestos/app-contracts/services';
 import type { SessionLifecycleService, ProjectSessions } from '@nestos/app-contracts/services';
 
@@ -1515,7 +1515,7 @@ export class SessionWorkbench implements WorkspaceController {
                             await this.localEditorOptions(prepared!, context, assets!, branch, options.initialInputState, load.signal)));
                         if (this.management && prepared?.project?.project.id === SUPERADMIN_PROJECT_ID) {
                             load.check();
-                            previewCleanup = this.mountSessionConfirmations(this.tabs.get(tabId)!, editor, target.sessionId);
+                            previewCleanup = this.mountSessionConfirmations(this.tabs.get(tabId)!, target.sessionId);
                         }
                     } else {
                         let revision: string | undefined;
@@ -2971,14 +2971,8 @@ export class SessionWorkbench implements WorkspaceController {
         this.tail = work.catch(() => {});
         await work;
     }
-    private mountSessionConfirmations(tab: WorkbenchTab<RetainedEditor>, editor: IEditor, sessionId: string): () => void {
-        return mountManagementConfirmations(tab.panel, this.management!, sessionId, error => this.report(error), {
-            discuss: typeof editor.commands?.getInputConfig === 'function' ? record => {
-                if (!this.visible || this.closed || this.tabs.current !== tab || this.editor !== editor)
-                    throw Object.assign(new Error(t('superadmin.confirm.discussUnavailable')), {code: 'DECISION_DISCUSSION_SESSION_INACTIVE'});
-                prepareDecisionDiscussion(editor, record.requestId);
-            } : undefined,
-        }).close;
+    private mountSessionConfirmations(tab: WorkbenchTab<RetainedEditor>, sessionId: string): () => void {
+        return mountManagementConfirmations(tab.panel, this.management!, sessionId, error => this.report(error)).close;
     }
 
     private managementSessionMenu(id: string, title: string, defaults: MenuItem<VFSNodeUI>[]): MenuItem<VFSNodeUI>[] {

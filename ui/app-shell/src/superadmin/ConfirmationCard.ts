@@ -11,7 +11,7 @@ export interface ConfirmationCardOptions {
     getRecord: (requestId: string) => PendingConfirmationRecord | undefined;
     onChanged: (record: PendingConfirmationRecord) => void;
     onOpenSession?: (url: string) => void;
-    onDiscuss?: (record: PendingConfirmationRecord) => void;
+    onDiscuss?: (record: PendingConfirmationRecord) => Promise<PendingConfirmationRecord | undefined>;
     onReviewDecision?: (record: PendingConfirmationRecord) => Promise<PendingConfirmationRecord>;
 }
 
@@ -83,7 +83,7 @@ function renderItem(item: SuperadminBatchItemRecord, pending: boolean, accepting
             <span class="superadmin__confirm-target">${escapeHTML(item.targetTitle ?? item.target.id)}</span>
             <span>${escapeHTML(item.target.scope)}</span>
             <span class="superadmin__confirm-outcome">${escapeHTML(t(`superadmin.confirm.status.${item.status}`))}${item.code ? ` · ${escapeHTML(item.code)}` : ''}</span>
-            ${item.targetSessionUrl ? `<a class="superadmin__link" href="${escapeHTML(item.targetSessionUrl)}" data-confirm-session>${escapeHTML(t('superadmin.runs.openSession'))}</a>` : ''}
+            ${item.targetSessionUrl ? `<a class="superadmin__link" href="${escapeHTML(item.targetSessionUrl)}" data-confirm-session>${escapeHTML(t(item.target.kind === 'kanban-board' ? 'kanban.enterDecisionSession' : 'superadmin.runs.openSession'))}</a>` : ''}
             ${item.resultUrl ? `<a class="superadmin__link" href="${escapeHTML(item.resultUrl)}">${escapeHTML(t('superadmin.resources.open'))}</a>` : ''}
             ${item.message ? `<span>${escapeHTML(item.message)}</span>` : ''}
             ${pending && item.decisionReview ? renderDecisionReview(item.decisionReview, accepting) : ''}
@@ -96,10 +96,12 @@ function renderActions(record: PendingConfirmationRecord, status: PendingConfirm
         `<button type="button" class="superadmin__btn${primary ? ' superadmin__btn--primary' : ''}" data-confirm-${action}="${id}">${escapeHTML(t(label))}</button>`;
     const buttons = [];
     const needsPreview = record.action === 'kanban.decision.review' && record.items.some(item => !item.decisionReview);
-    const approve = record.action === 'kanban.decision.review' ? decisionReviewLabel(record) : 'superadmin.confirm.approve';
-    if (status === 'pending') buttons.push(needsPreview ? button('repreview', 'superadmin.confirm.repreview', true) : button('approve', approve, true));
-    if (status === 'conflicted' || status === 'expired') buttons.push(button('repreview', 'superadmin.confirm.repreview', true));
-    if (discuss) buttons.push(button('discuss', 'superadmin.confirm.discuss'));
+    const approve = record.action === 'kanban.decision.discuss' ? 'superadmin.action.kanban.decision.discuss'
+        : record.action === 'kanban.decision.review' ? decisionReviewLabel(record) : 'superadmin.confirm.approve';
+    const legacyHandoff = discuss && record.action === 'kanban.decision.create';
+    if (status === 'pending' && !legacyHandoff) buttons.push(needsPreview ? button('repreview', 'superadmin.confirm.repreview', true) : button('approve', approve, true));
+    if (!legacyHandoff && (status === 'conflicted' || status === 'expired')) buttons.push(button('repreview', 'superadmin.confirm.repreview', true));
+    if (discuss) buttons.push(button('discuss', legacyHandoff ? 'superadmin.action.kanban.decision.discuss' : 'superadmin.confirm.discuss', legacyHandoff));
     if (status === 'pending') buttons.push(button('reject', 'superadmin.confirm.reject'));
     if (review) buttons.push(button('review', 'superadmin.confirm.prepareDecisionReview', true));
     return buttons.length ? `<div class="superadmin__confirm-actions">${buttons.join('')}</div>` : '';
@@ -121,7 +123,13 @@ export function bindConfirmationCards(container: HTMLElement, options: Confirmat
         const target = (event.target as HTMLElement | null)?.closest<HTMLButtonElement>('button');
         if (!target || !container.contains(target)) return;
         const discussId = target.dataset.confirmDiscuss;
-        if (discussId) {if (!inflight.has(discussId)) discussDecision(target, options, discussId); return;}
+        if (discussId) {
+            if (inflight.has(discussId)) return;
+            inflight.add(discussId); target.disabled = true;
+            try {await discussDecision(target, options, discussId);}
+            finally {inflight.delete(discussId); target.disabled = false;}
+            return;
+        }
         const approveId = target.dataset.confirmApprove;
         const rejectId = target.dataset.confirmReject;
         const repreviewId = target.dataset.confirmRepreview;
@@ -151,7 +159,7 @@ export function bindConfirmationCards(container: HTMLElement, options: Confirmat
     return () => container.removeEventListener('click', onClick);
 }
 
-function discussDecision(target: HTMLButtonElement, options: ConfirmationCardOptions, requestId: string): void {
+async function discussDecision(target: HTMLButtonElement, options: ConfirmationCardOptions, requestId: string): Promise<void> {
     const record = options.getRecord(requestId);
     const feedback = target.closest('.superadmin__confirm-card')?.querySelector<HTMLElement>('.superadmin__confirm-feedback');
     if (!record || !options.onDiscuss || !canDiscussDecision(record)) {
@@ -159,10 +167,10 @@ function discussDecision(target: HTMLButtonElement, options: ConfirmationCardOpt
         return;
     }
     const started = performance.now();
-    const fields = () => ({operationId: record.operationId, requestId, stage: 'prepare-draft', durationMs: Math.round(performance.now() - started)});
+    const fields = () => ({operationId: record.operationId, requestId, stage: 'handoff', durationMs: Math.round(performance.now() - started)});
     try {
-        options.onDiscuss(record);
-        if (feedback) feedback.textContent = t('superadmin.confirm.discussReady');
+        const next = await options.onDiscuss(record);
+        if (next) options.onChanged(next);
         log.debug('decision.discuss', {...fields(), result: 'success'});
     } catch (error) {
         if (feedback) feedback.textContent = error instanceof Error ? error.message : t('superadmin.confirm.discussUnavailable');

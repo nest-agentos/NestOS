@@ -1,3 +1,4 @@
+import {workbenchHash} from '@nestos/app-contracts/routing';
 import {FSError} from '@nestos/vfs-core';
 import {createModuleLogger} from '@nestos/common';
 import {decisionFilterStates} from '@nestos/kanban/contracts';
@@ -72,9 +73,9 @@ export function kanbanRef(kind: 'kanban-decision' | 'kanban-task', boardId: stri
     return {kind, id: row.id, parentId: boardId, scope, revision: String(row.revision)};
 }
 
-function decisionActions(row: {status: string; archivedAt?: number; deletedAt?: number}, canRun: boolean): SuperadminActionName[] {
+function decisionActions(row: {status: string; archivedAt?: number; deletedAt?: number; discussionSessionId?: string}, canRun: boolean): SuperadminActionName[] {
     if (row.archivedAt !== undefined || row.deletedAt !== undefined) return [];
-    if (row.status === 'draft') return ['kanban.decision.review'];
+    if (row.status === 'draft') return row.discussionSessionId ? [] : ['kanban.decision.review'];
     return canRun && row.status === 'confirmed' ? ['kanban.decision.run'] : [];
 }
 
@@ -89,9 +90,12 @@ export async function inspectKanbanResource(client: KanbanClient, target: Resour
         const row = await client.record(boardId, target.id);
         if (row.kind !== 'decision' || row.deletedAt !== undefined) throw new FSError('ENOENT', 'Kanban decision unavailable');
         const summary = decisionSummary({...row, sessionIds: []}, boardId, target.scope, canOperate, Boolean(client.runRecord));
-        const page = await client.recordExecutionPage?.(boardId, row.id, {limit: 10});
+        const [page, decisionSessionUrl] = await Promise.all([
+            client.recordExecutionPage?.(boardId, row.id, {limit: 10}),
+            readDecisionSessionUrl(client, boardId, row.discussionSessionId),
+        ]);
         const executions = [...page?.active ?? [], ...page?.items ?? []].filter((run, index, rows) => rows.findIndex(other => other.id === run.id) === index);
-        return {summary, details: {content: row.content, rationale: row.rationale, itemIds: row.itemIds,
+        return {summary, details: {content: row.content, rationale: row.rationale, itemIds: row.itemIds, decisionSessionUrl,
             executions: executions.map(run => ({id: run.id, boardId: run.boardId, state: run.state, stage: run.stage, code: run.code,
                 rootItemId: run.rootItemId, url: run.rootItemId ? kanbanUrl(run.boardId, run.rootItemId, 'task') : undefined})),
             nextExecutionCursor: page?.nextCursor}};
@@ -102,10 +106,19 @@ export async function inspectKanbanResource(client: KanbanClient, target: Resour
         details: {responsibility: item.responsibility, acceptance: item.acceptance, task}};
 }
 
+async function readDecisionSessionUrl(client: KanbanClient, boardId: string, sessionId?: string): Promise<string | undefined> {
+    if (!sessionId) return;
+    const session = (await client.recordConversations?.(boardId))?.find(row => (row.resourceId === sessionId || row.sessionId === sessionId) && row.purpose !== 'coordination');
+    return session?.resourceId && !session.unavailable ? workbenchHash(session.resourceId, session.primaryResource?.id) : undefined;
+}
+
 export async function kanbanActionTarget(client: KanbanClient, target: ResourceRef, action: SuperadminActionName, readReceipt?: ReadReceipt) {
     if (target.kind === 'kanban-board') {
         const board = await readBoard(client, target.id);
-        if (!['kanban.pause', 'kanban.resume', 'kanban.decision.create'].includes(action)) throw new FSError('EINVAL', 'Action needs a Kanban decision or task');
+        if (action === 'kanban.decision.create' && client.startRecordConversation) throw Object.assign(
+            new Error('Start a Kanban decision Session to continue the discussion'), {code: 'DECISION_DISCUSSION_REQUIRED'});
+        if (action === 'kanban.decision.discuss' && !client.startRecordConversation) throw new FSError('ECAPABILITY', 'Kanban decision discussion unavailable');
+        if (!['kanban.pause', 'kanban.resume', 'kanban.decision.create', 'kanban.decision.discuss'].includes(action)) throw new FSError('EINVAL', 'Action needs a Kanban decision or task');
         return {revision: board.revision, title: board.title};
     }
     if (target.kind === 'kanban-decision') {
@@ -135,6 +148,7 @@ export async function applyKanbanAction(client: KanbanClient, record: PendingCon
     const boardId = boardOf(item.target);
     const live = await kanbanActionTarget(client, item.target, record.action);
     if (live.revision !== item.expectedRevisions.controlRevision) throw new FSError('ECONFLICT', 'Kanban target changed; preview again');
+    if (record.action === 'kanban.decision.discuss') return startDiscussion(client, boardId, record.params, item);
     if (record.action === 'kanban.decision.run') return runDecision(client, boardId, item, live.revision);
     const review = record.action === 'kanban.decision.review' && record.params.accept === true &&
         item.decisionReview?.startAfterConfirmation ? item.decisionReview : undefined;
@@ -149,6 +163,31 @@ export async function applyKanbanAction(client: KanbanClient, record: PendingCon
     else await client.execute(boardId, request);
     if (review) return startReviewedDecision(client, boardId, item, review.revision + 1);
     return kanbanResult(item, boardId, command.type === 'append-record' ? command.record.id : undefined);
+}
+
+async function startDiscussion(client: KanbanClient, boardId: string, params: Record<string, unknown>,
+    item: SuperadminBatchItemRecord): Promise<SuperadminBatchItemRecord> {
+    const started = Date.now(), operationId = item.operationId;
+    const fields = () => ({operationId, boardId, stage: 'handoff.start', durationMs: Date.now() - started});
+    try {
+        if (!client.startRecordConversation) throw new FSError('ECAPABILITY', 'Kanban decision discussion unavailable');
+        const project = (await client.recordResources?.())?.find(row => row.reference.system === REMOTE_PROJECT_REFERENCE && row.reference.id === params.projectId);
+        if (!project) throw new FSError('ENOENT', 'Project is unavailable for Kanban decisions');
+        const initialContext = [params.title, params.content, params.rationale].filter(Boolean).join('\n\n');
+        const moduleIds = typeof params.moduleId === 'string' ? [params.moduleId] : undefined;
+        const created = await client.startRecordConversation(boardId, {operationId, initialContext, moduleIds,
+            resources: [project.reference], primaryResource: project.reference, ...(params.manualStart === true && {manualStart: true})});
+        if (!created.resourceId || !created.sessionId) throw Object.assign(new Error('DECISION_SESSION_OUTCOME_UNKNOWN'), {code: 'DECISION_SESSION_OUTCOME_UNKNOWN', outcome: 'unknown'});
+        const targetSessionUrl = workbenchHash(created.resourceId, project.reference.id);
+        log.info('decision.discuss', {...fields(), result: 'success'});
+        return {...kanbanResult(item, boardId), targetSessionId: created.sessionId, targetSessionUrl};
+    } catch (error) {
+        const code = safeCode(error, 'DECISION_SESSION_START_FAILED');
+        const status = (error as {outcome?: string} | null)?.outcome === 'unknown' || code === 'DECISION_SESSION_OUTCOME_UNKNOWN'
+            ? 'unknown' : 'failed';
+        log.warn('decision.discuss', {...fields(), result: status, code});
+        return {...kanbanResult(item, boardId), status, code};
+    }
 }
 
 async function readBoard(client: KanbanClient, boardId: string) {

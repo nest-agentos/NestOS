@@ -1,3 +1,4 @@
+import {remoteSessionPath} from '@nestos/app-contracts/routing';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { formatDefaultFileTitle } from '@nestos/common';
 import { createVFS, FSError, MemoryBackend } from '@nestos/vfs-core';
@@ -821,6 +822,34 @@ it('routes Kanban decision and task changes through the authorized board with st
     expect((await kanban.events(board.id)).some(event => event.operationId === task.operationId)).toBe(true);
     expect((await kanban.item(board.id, 'task-1')).item.launch?.requestedAt).toBeGreaterThan(0);
 
+});
+
+it('hands an approved request off to a real Kanban decision Session with the same operation identity', async () => {
+    const {manager} = await createVFS({rootBackend: new MemoryBackend()});
+    cleanups.push(() => manager.dispose());
+    const actor = {kind: 'human', id: 'admin'} as const;
+    const kanban = createKanbanModule({store: await SeqKanbanStore.open(await manager.openFileSystem('/')), actor, authorize: async () => {}});
+    cleanups.push(() => kanban.dispose());
+    const {id} = await kanban.create({id: 'board-handoff', title: 'Handoff', scope: {kind: 'system'},
+        members: [{...actor, responsibility: 'Review', roles: ['coordinator', 'reviewer']}]});
+    const reference = {system: 'nestos-remote-project', id: 'x1'};
+    const resourceId = remoteSessionPath('/p/x1', 'codex', 'native-decision');
+    const startRecordConversation = vi.fn<NonNullable<KanbanClient['startRecordConversation']>>(async (boardId, request) =>
+        ({id: request.operationId, boardId, sessionId: 'native-decision', resourceId, state: 'clarifying', createdAt: 1}));
+    const {service} = await setupFixture({kanban: Object.assign(kanban, {startRecordConversation,
+        recordResources: async () => [{reference, label: 'x1'}]})});
+    const board = {kind: 'kanban-board', id, scope: 'user:admin'} as const;
+    const params = {projectId: 'x1', title: 'Tag groups', content: 'Discuss the grouping options', moduleId: 'software-development'};
+    const proposal = await service.proposeAction({action: 'kanban.decision.discuss', target: board, params});
+    expect(startRecordConversation).not.toHaveBeenCalled();
+    const confirm = () => service.confirmAction({requestId: proposal.requestId, expectedDigest: proposal.digest});
+    const receipt = await confirm();
+    expect(receipt).toMatchObject({status: 'succeeded', items: [{targetSessionId: 'native-decision',
+        targetSessionUrl: '#/workbench/x1/harness/codex/sessions/native-decision'}]});
+    expect(await confirm()).toEqual(receipt);
+    expect(startRecordConversation).toHaveBeenCalledExactlyOnceWith(id, {operationId: proposal.operationId, resources: [reference],
+        primaryResource: reference, initialContext: 'Tag groups\n\nDiscuss the grouping options', moduleIds: ['software-development']});
+    await expect(kanban.record(id, proposal.operationId)).rejects.toBeDefined();
 });
 
 it.each(['running', 'blocked', 'error', 'rejected'] as const)('only starts a default decision after its final approval (%s)', async outcome => {

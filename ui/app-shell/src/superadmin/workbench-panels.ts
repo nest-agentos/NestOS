@@ -1,8 +1,7 @@
 import {createModuleLogger, randomUUID, t} from '@nestos/common';
 import type {PendingConfirmationRecord, SuperadminChangeEvent, SuperadminPort} from '@nestos/app-contracts/superadmin';
-import type {IEditor} from '@nestos/ui-common-adapter';
+import {openDecisionProposal, ResourcesView} from './ResourcesView';
 import {bindConfirmationCards, confirmationStatus, decisionReviewTarget, renderConfirmationCard} from './ConfirmationCard';
-import {ResourcesView} from './ResourcesView';
 import {SchedulesView} from './SchedulesView';
 import {ViewRefresh} from '../lifecycle/view-refresh';
 
@@ -45,11 +44,9 @@ export async function setManagementArchive(port: SuperadminPort, sessionId: stri
 }
 
 export function mountManagementConfirmations(host: HTMLElement, options: ManagementPanels, sessionId: string | null,
-    report: (error: unknown) => void, {initial, discuss}: {
-        initial?: PendingConfirmationRecord[]; discuss?: (record: PendingConfirmationRecord) => void;
-    } = {}) {
-    const canAct = (record: PendingConfirmationRecord) => !!sessionId && options.canOperate && record.sessionId === sessionId;
-    const {dock, render} = confirmationDock(record => !!discuss && canAct(record), canAct);
+    report: (error: unknown) => void, {initial}: {initial?: PendingConfirmationRecord[]} = {}) {
+    const canAct = (record: PendingConfirmationRecord) => options.canOperate && (record.sessionId ?? null) === sessionId;
+    const {dock, render} = confirmationDock(canAct, canAct);
     host.prepend(dock);
     let records = initial ?? [], revision = 0, closed = false;
     const upsert = (record: PendingConfirmationRecord) => {
@@ -67,10 +64,7 @@ export function mountManagementConfirmations(host: HTMLElement, options: Managem
     }});
     const release = bindConfirmationCards(dock, {superadmin: options.port, onOpenSession: options.openUrl,
         getRecord: id => records.find(item => item.requestId === id), onChanged: upsert,
-        onDiscuss: record => {
-            if (!discuss || !canAct(record)) throw discussionUnavailable('DECISION_DISCUSSION_NOT_AVAILABLE');
-            discuss(record);
-        }, onReviewDecision: record => requestDecisionReview(options.port, record, records, canAct(record))});
+        onDiscuss: record => discussDecision(options, record, canAct(record), () => !closed, upsert), onReviewDecision: record => requestDecisionReview(options.port, record, records, canAct(record))});
     const listen = (event: SuperadminChangeEvent) => {
         if (['confirmation', 'permissions', 'refresh'].includes(event.kind)) refresh.mark(event.kind);
     };
@@ -90,16 +84,25 @@ async function requestDecisionReview(port: SuperadminPort, record: PendingConfir
     return pending ?? await port.proposeAction({action: 'kanban.decision.review', target, params: {accept: true}, sessionId: record.sessionId});
 }
 
-export function prepareDecisionDiscussion(editor: Pick<IEditor, 'commands' | 'setText' | 'focus'>, requestId: string): void {
-    const text = editor.commands?.getInputConfig?.()?.text;
-    if (typeof text !== 'string') throw discussionUnavailable('DECISION_DISCUSSION_DRAFT_UNAVAILABLE');
-    const prompt = t('superadmin.confirm.discussPrompt', {requestId});
-    if (!text.split('\n\n').includes(prompt)) editor.setText(text ? `${text}\n\n${prompt}` : prompt);
-    editor.focus();
-}
-
-function discussionUnavailable(code: string): Error {
-    return Object.assign(new Error(t('superadmin.confirm.discussUnavailable')), {code});
+async function discussDecision(options: ManagementPanels, record: PendingConfirmationRecord, allowed: boolean, active: () => boolean,
+    upsert: (record: PendingConfirmationRecord) => void): Promise<PendingConfirmationRecord | undefined> {
+    const target = record.items[0]?.target;
+    if (!allowed || record.isBatch || !target) throw new Error(t('superadmin.confirm.discussUnavailable'));
+    if (target.kind === 'kanban-decision') {
+        const {details} = await options.port.inspectResource(target);
+        if (typeof details.decisionSessionUrl !== 'string' || !options.openUrl) throw new Error(t('superadmin.confirm.discussUnavailable'));
+        if (active()) options.openUrl(details.decisionSessionUrl);
+        return;
+    }
+    if (record.action !== 'kanban.decision.create') return;
+    const projects = await options.port.listResources({kind: 'project', limit: 100});
+    if (!active()) return;
+    const candidates = projects.items.filter(row => row.source === 'cells' && row.projectId);
+    if (!candidates.length) throw new Error(t('superadmin.confirm.selectExecutionProject'));
+    openDecisionProposal(candidates, record.params, async params => {
+        if (!active()) return;
+        upsert(await options.port.proposeAction({action: 'kanban.decision.discuss', target: {...target, revision: undefined}, params, sessionId: record.sessionId}));
+    });
 }
 
 async function readConfirmations(port: SuperadminPort, sessionId: string | null): Promise<PendingConfirmationRecord[]> {

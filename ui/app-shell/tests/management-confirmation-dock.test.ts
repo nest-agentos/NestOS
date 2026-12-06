@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import {afterEach, expect, it, vi} from 'vitest';
 import type {PendingConfirmationRecord, SuperadminChangeEvent, SuperadminPort} from '@nestos/app-contracts/superadmin';
-import {mountManagementConfirmations, prepareDecisionDiscussion} from '../src/superadmin/workbench-panels';
+import {mountManagementConfirmations} from '../src/superadmin/workbench-panels';
 
 afterEach(() => {document.body.replaceChildren();});
 
@@ -90,44 +90,37 @@ it('opens the saved decision contents in the originating confirmation dock befor
     } finally {view.close();}
 });
 
-it('prepares an editable follow-up for the bound decision while leaving the confirmation pending', () => {
-    const main = {...record('decision-request'), action: 'kanban.decision.create' as const, sessionId: 'session'};
-    const other = {...main, requestId: 'other', sessionId: 'other-session'};
-    let text = '保留已写好的问题';
-    const editor = {commands: {getInputConfig: () => ({text})}, setText: vi.fn((value: string) => {text = value;}), focus: vi.fn()};
-    const confirmAction = vi.fn(), rejectAction = vi.fn(), proposeAction = vi.fn();
-    const port = {confirmAction, rejectAction, proposeAction, onChange: () => () => {}} as unknown as SuperadminPort;
+it('opens the bound decision Session when discussion is requested from a legacy review', async () => {
+    const target = {kind: 'kanban-decision' as const, id: 'decision', parentId: 'development', scope: 'user:admin'};
+    const main = {...record('review'), action: 'kanban.decision.review' as const, sessionId: 'session', expiresAt: 0,
+        items: [{operationId: 'review', target, expectedRevisions: {}, status: 'pending' as const}]};
+    const url = '#/workbench/x1/harness/codex/sessions/discussion', openUrl = vi.fn(), confirmAction = vi.fn();
+    const inspectResource = vi.fn(async () => ({details: {decisionSessionUrl: url}}));
+    const port = {inspectResource, confirmAction, onChange: () => () => {}} as unknown as SuperadminPort;
     const host = document.body.appendChild(document.createElement('div'));
-    const dock = mountManagementConfirmations(host, {port, canOperate: true, isAdmin: true}, 'session', vi.fn(), {
-        initial: [main, other, record('stop')], discuss: row => prepareDecisionDiscussion(editor, row.requestId),
-    });
+    const dock = mountManagementConfirmations(host, {port, canOperate: true, isAdmin: true, openUrl}, 'session', vi.fn(), {initial: [main]});
     try {
-        const buttons = host.querySelectorAll<HTMLButtonElement>('[data-confirm-discuss]');
-        expect(buttons).toHaveLength(1);
-        buttons[0]!.click(); buttons[0]!.click();
-        expect(text).toMatch(/^保留已写好的问题\n\n.*decision-request/);
-        expect(editor.setText).toHaveBeenCalledOnce(); expect(editor.focus).toHaveBeenCalledTimes(2);
-        expect(host.querySelector('[data-request-id="decision-request"]')?.getAttribute('data-status')).toBe('pending');
-        expect(host.querySelector('[data-confirm-approve="decision-request"]')).not.toBeNull();
-        expect(confirmAction).not.toHaveBeenCalled(); expect(rejectAction).not.toHaveBeenCalled(); expect(proposeAction).not.toHaveBeenCalled();
+        host.querySelector<HTMLButtonElement>('[data-confirm-discuss="review"]')!.click();
+        await vi.waitFor(() => expect(openUrl).toHaveBeenCalledExactlyOnceWith(url));
+        expect(inspectResource).toHaveBeenCalledExactlyOnceWith(target);
+        expect(confirmAction).not.toHaveBeenCalled();
     } finally {dock.close();}
 });
 
-it('offers discussion for expired and conflicted decisions and reports an unavailable composer', () => {
-    const main = {...record('expired'), action: 'kanban.decision.review' as const, sessionId: 'session', expiresAt: 0};
-    const conflicted = {...main, requestId: 'conflicted', status: 'conflicted' as const};
-    const options = {port: {onChange: () => () => {}} as unknown as SuperadminPort, canOperate: true, isAdmin: true};
+it('shows the real decision Session after approving a handoff', async () => {
+    const board = {kind: 'kanban-board' as const, id: 'development', scope: 'user:admin'};
+    const item = {operationId: 'handoff', target: board, expectedRevisions: {}, status: 'pending' as const};
+    const main = {...record('handoff'), action: 'kanban.decision.discuss' as const, sessionId: 'session', items: [item]};
+    const url = '#/workbench/x1/harness/codex/sessions/discussion', openUrl = vi.fn();
+    const confirmAction = vi.fn(async () => ({...main, status: 'succeeded', items: [{...item, status: 'succeeded', targetSessionUrl: url}]}));
+    const port = {confirmAction, onChange: () => () => {}} as unknown as SuperadminPort;
     const host = document.body.appendChild(document.createElement('div'));
-    const editor = {commands: {}, setText: vi.fn(), focus: vi.fn()};
-    const dock = mountManagementConfirmations(host, options, 'session', vi.fn(), {
-        initial: [main, conflicted], discuss: row => prepareDecisionDiscussion(editor, row.requestId),
-    });
+    const dock = mountManagementConfirmations(host, {port, canOperate: true, isAdmin: true, openUrl}, 'session', vi.fn(), {initial: [main]});
     try {
-        expect(host.querySelectorAll('[data-confirm-discuss]')).toHaveLength(2);
-        expect(host.querySelectorAll('[data-confirm-repreview]')).toHaveLength(2);
-        expect(host.querySelector('[data-confirm-approve]')).toBeNull();
-        host.querySelector<HTMLButtonElement>('[data-confirm-discuss="expired"]')!.click();
-        expect(host.querySelector('[data-confirm-feedback="expired"]')?.textContent).toContain('无法准备讨论草稿');
-        expect(editor.setText).not.toHaveBeenCalled();
+        expect(host.querySelector('[data-confirm-discuss]')).toBeNull();
+        host.querySelector<HTMLButtonElement>('[data-confirm-approve="handoff"]')!.click();
+        await vi.waitFor(() => expect(host.querySelector('[data-confirm-session]')?.getAttribute('href')).toBe(url));
+        host.querySelector<HTMLAnchorElement>('[data-confirm-session]')!.click();
+        expect(openUrl).toHaveBeenCalledExactlyOnceWith(url);
     } finally {dock.close();}
 });
