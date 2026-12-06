@@ -143,24 +143,27 @@ it('resolves a typed navigation command through the shared chat composer before 
     } finally {await view.destroy();}
 });
 
-it('offers conversation-based decision creation only while allowed and routes real discussion links', () => {
-    const root = document.createElement('div'), onStartDecision = vi.fn(async () => {}), onOpenRoute = vi.fn();
+it('offers conversation-based decision creation only while allowed and routes real discussion links', async () => {
+    const root = document.body.appendChild(document.createElement('div')), onStartDecision = vi.fn(async () => {}), onOpenRoute = vi.fn();
     const summary = (kind: 'kanban-board' | 'kanban-decision', id: string) => ({ref: {kind, id, scope: 'user:a'}, title: id});
+    const inspectResource = vi.fn(async () => ({details: {decisionSessionUrl: workbenchHash('/discussion')}}));
     let allowed = true;
-    const view = new ResourcesView(root, {superadmin: {} as SuperadminPort, canOperate: () => allowed, onProposed: vi.fn(), onStartDecision, onOpenRoute});
+    const view = new ResourcesView(root, {superadmin: {inspectResource} as unknown as SuperadminPort, canOperate: () => allowed, onProposed: vi.fn(), onStartDecision, onOpenRoute});
     view.seed({items: [
-        {...summary('kanban-board', 'board'), availableActions: ['kanban.decision.create']},
-        {...summary('kanban-decision', 'decision'), availableActions: [], metadata: {discussionSessionId: '/discussion', activeSessionId: '/runner'}},
+        {...summary('kanban-board', 'board'), availableActions: ['kanban.decision.discuss']},
+        {...summary('kanban-decision', 'decision'), availableActions: [], url: '#/kanban/decision', metadata: {discussionSessionId: '/discussion', activeSessionId: '/runner'}},
     ], scanned: 2, complete: true, countExact: true, totalCount: 2, authorizationRevision: 1});
     view.render();
     const create = root.querySelector<HTMLButtonElement>('[data-res-start-decision]')!;
     create.click();
     expect(onStartDecision).toHaveBeenCalledExactlyOnceWith('board');
     root.querySelector<HTMLAnchorElement>('[data-res-session]')!.click();
-    expect(onOpenRoute).toHaveBeenCalledExactlyOnceWith(workbenchHash('/discussion'));
+    await vi.waitFor(() => expect(onOpenRoute).toHaveBeenCalledExactlyOnceWith(workbenchHash('/discussion')));
+    expect(inspectResource).toHaveBeenCalledExactlyOnceWith({kind: 'kanban-decision', id: 'decision', scope: 'user:a'});
     expect(conversationHandoffResource(workbenchHash('/discussion'))).toBe('/discussion');
     expect(conversationHandoffResource('#/workbench/%2F')).toBeUndefined();
     allowed = false;
     view.render();
     expect(root.querySelector('[data-res-start-decision]')).toBeNull();
+    root.remove();
 });
