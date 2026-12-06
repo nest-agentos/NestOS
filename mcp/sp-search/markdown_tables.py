@@ -2,6 +2,10 @@
 
 import re
 
+PIPE_ROW = re.compile(r"^\|[ \t]+\S")
+FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+DIVIDER = re.compile(r":?-+:?")
+
 
 def visible(node, fetch):
     return (node.get("hidden") is None and node.get("aria-hidden") != "true"
@@ -45,8 +49,42 @@ def pipe_row(cells):
     return "| " + " | ".join(re.sub(r"(?<!\\)\|", r"\\|", cell) for cell in cells) + " |"
 
 
+def repair_flattened(rows):
+    if len(rows) < 2 or any(row.rstrip().endswith("|") for row in rows):
+        return rows
+    cells = [[part.strip() for part in re.split(r"(?<!\\)\|", row[1:])] for row in rows]
+    width = len(cells[0])
+    if width < 2 or any(len(row) != width for row in cells) or all(DIVIDER.fullmatch(cell) for cell in cells[1]):
+        return rows
+    return [rows[0], pipe_row(["---"] * width), *rows[1:]]
+
+
+def next_fence(fence, line):
+    marker = FENCE.match(line)
+    if not marker:
+        return fence
+    if not fence:
+        return marker[1]
+    return None if marker[1].startswith(fence) and not marker[2].strip() else fence
+
+
+def restore_flattened_tables(text):
+    """Recover complete row blocks when an HTML table could not be rendered as a whole."""
+    output, rows, fence = [], [], None
+    for line in text.split("\n"):
+        fence = next_fence(fence, line)
+        if not fence and PIPE_ROW.match(line):
+            rows.append(line)
+            continue
+        if rows:
+            output.extend(repair_flattened(rows))
+            rows.clear()
+        output.append(line)
+    return "\n".join(output + repair_flattened(rows))
+
+
 def install(fetch):
-    upstream_render = fetch.render
+    upstream_render, upstream_page_text = fetch.render, fetch.page_text
 
     def render(node, base, out):
         if node.tag == "table" and visible(node, fetch):
@@ -56,4 +94,9 @@ def install(fetch):
                 return
         upstream_render(node, base, out)
 
+    def page_text(body, base, charset):
+        title, markdown = upstream_page_text(body, base, charset)
+        return title, restore_flattened_tables(markdown)
+
     fetch.render = render
+    fetch.page_text = page_text
