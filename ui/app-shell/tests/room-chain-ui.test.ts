@@ -264,3 +264,32 @@ it('offers a retry only on the latest blocked attempt while keeping the earlier 
     expect(page.element.textContent).toContain('历史记录（第 1 次）');
     expect(page.element.textContent).toContain('MISSING_HANDOFF');
 });
+
+it('explains a rejected evidence gate and opens only its pinned original input on demand',async()=>{
+    setLocale('zh-CN');
+    const {WorkflowRunPage}=await import('../src/rooms/workflow-page');
+    type Api=import('@nestos/app-contracts/services').RoomWorkflowOperatorPort;
+    const branch={runId:'run',branchId:'practice',rootRunId:'run'};
+    const gate={...branch,nodeId:'verify',invocationId:'gate',attemptSeq:1,status:'blocked' as const,errorCode:'GATE_REJECTED',
+        statusSince:Date.parse('2026-12-07T14:28:07.303Z'),publishedSnapshotId:'result',pinnedEntryIds:['original'],pinnedSnapshotIds:['seed']};
+    const source={...gate,nodeId:'$input',invocationId:'input'};
+    const readBranch:Api['readBranch']=async()=>({branch,confirmDigest:'digest',budget:{limit:100,spent:0,reserved:0},
+        plan:{title:'Practice',policy:{rootTokenBudget:100,maxDepth:0,maxConcurrency:1,wallClockTimeoutMs:10000,approvalTimeoutMs:10000},
+            nodes:[{nodeId:'verify',dependsOn:[],onSignal:[],executor:{nodeKind:'deterministic_gate',registeredGateId:'evidence-present'}}]},
+        invocations:[gate],snapshots:['other','seed'].map(snapshotId=>({snapshotId,producer:source,entryIds:['original'],parentSnapshotIds:[]}))});
+    const readSnapshot=vi.fn<Api['readSnapshot']>(async()=>({comparisonSnapshotIds:[],citations:[],diff:{added:[],modified:[],removed:[],overturned:[],deadEnds:[]},
+        entries:[{entryId:'original',kind:'evidence',status:'invalidated',title:'盘点原始材料',body:'',citations:[],
+            provenance:{...source,createdAt:'2026-12-07',authorId:'reviewer',authorType:'human'}}]}));
+    const change=vi.fn();
+    const page=new WorkflowRunPage({readBranch,readSnapshot,change} as unknown as Api,'root','run','practice',async()=>[],()=>{},async work=>{await work();},()=>{},async()=>{});
+    await page.refresh();
+    expect(page.element.textContent).toContain('校验时为 0 条（GATE_REJECTED）');
+    expect(page.element.querySelector('time')?.dateTime).toBe('2026-12-07T14:28:07.303Z');
+    expect(readSnapshot).not.toHaveBeenCalled();
+    const button=[...page.element.querySelectorAll('button')].find(b=>b.textContent==='查看原始输入');
+    expect(button).toBeDefined();
+    button!.click();
+    await vi.waitFor(()=>expect(page.element.textContent).toContain('已失效'));
+    expect(readSnapshot).toHaveBeenCalledWith(expect.objectContaining({snapshotId:'seed',branchId:'practice'}));
+    expect(change).not.toHaveBeenCalled();
+});

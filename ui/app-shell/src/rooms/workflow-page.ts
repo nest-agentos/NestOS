@@ -110,8 +110,14 @@ export class WorkflowRunPage {
         const el=chainElement('li'), spec=view.plan.nodes.find(n=>n.nodeId===row.nodeId);
         const title=spec?.executor.nodeKind==='swarm_room'?spec.executor.settings.title:spec?.nodeId ?? t('room.chain.input');
         el.append(chainElement('strong',title),chainElement('span',' · '+t(`room.workflow.state.${row.status}`)));
+        if (!row.inherited && row.statusSince && row.publishedSnapshotId && spec?.executor.nodeKind==='deterministic_gate' &&
+            (row.status==='completed' || row.errorCode==='GATE_REJECTED')) {
+            const date=new Date(row.statusSince);
+            const stamp=chainElement('time',t('room.workflow.gateTime',{time:date.toLocaleString(undefined,{timeZoneName:'short'})}));
+            stamp.dateTime=date.toISOString();el.append(chainElement('br'),stamp);
+        }
         if (historical) el.append(chainElement('span',t('room.workflow.historicalAttempt',{attempt:row.attemptSeq})));
-        if (row.errorCode) el.append(chainElement('p',t('room.chain.error',{code:row.errorCode})));
+        if (row.errorCode) this.nodeError(el,view,row,spec);
         for (const snapshot of view.snapshots.filter(s=>s.producer.invocationId===row.invocationId))
             el.append(this.button(row.nodeId==='$input'?'room.chain.input':'room.chain.board',()=>this.snapshot(snapshot.snapshotId)));
         if (historical) return el;
@@ -123,6 +129,18 @@ export class WorkflowRunPage {
         if (!row.inherited && !row.scopeTag && row.errorCode!=='EXTERNAL_RECEIPT_UNKNOWN' && row.status==='blocked') el.append(this.button('room.workflow.retry',()=>this.command({kind:'retry',invocationId:row.invocationId})));
         return el;
     }
+    private nodeError(el:HTMLElement,view:View,row:NodeInvocation,spec:RunnableNode|undefined) {
+        const gate=spec?.executor;
+        if (row.status==='blocked' && row.errorCode==='GATE_REJECTED' &&
+            gate?.nodeKind==='deterministic_gate' && gate.registeredGateId==='evidence-present') {
+            el.append(chainElement('p',t('room.workflow.evidenceGateRejected',{code:row.errorCode})));
+            const input=view.snapshots.find(s=>s.producer.nodeId==='$input' && row.pinnedSnapshotIds.includes(s.snapshotId));
+            if (input) el.append(this.button('room.workflow.reviewOriginalInput',()=>this.snapshot(input.snapshotId)));
+            return;
+        }
+        el.append(chainElement('p',t('room.chain.error',{code:row.errorCode!})));
+    }
+
     private checkpoint(el:HTMLElement,view:View,row:NodeInvocation) {
         if (row.proposedPlan) {
             el.append(this.button('room.workflow.reviewSubplan',()=>this.reviewSubplan(view,row)));
