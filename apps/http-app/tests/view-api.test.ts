@@ -76,6 +76,33 @@ it('correlates batch deletion rejections with the authenticated request', async 
     expect(JSON.stringify(events)).not.toContain('Private deletion fixture');
 });
 
+it('hides a management deletion batch before background cleanup and preserves its receipts', async () => {
+    const app = await client('management-delete-batch'), port = app.backend.superadmin!;
+    const [first, second] = await Promise.all([port.createSessionDraft(), port.createSessionDraft()]);
+    const ordinary = await app.services.projects.sessions.create('Ordinary retained', null);
+    const ids = [first.sessionId, second.sessionId], target = '/var/lib/sessions/' + first.sessionId;
+    const remove = backend.delete.bind(backend);
+    let release!: () => void;
+    const blocked = new Promise<void>(resolve => {release = resolve;});
+    const spy = vi.spyOn(backend, 'delete').mockImplementation(async (path, options) => {
+        if (path === target) await blocked;
+        return remove(path, options);
+    });
+    try {
+        const rows = await port.requestSessionDeletions!([...ids, ordinary]);
+        expect(rows).toEqual([...ids.map(sessionId => ({sessionId, state: 'accepted', operationId: expect.any(String)})),
+            {sessionId: ordinary, state: 'rejected', code: 'EACCES'}]);
+        await vi.waitFor(() => expect(spy.mock.calls.some(([path]) => path === target)).toBe(true));
+        expect(await backend.stat(target)).not.toBeNull();
+        expect((await port.listSessions()).filter(row => ids.includes(row.sessionId))).toEqual([]);
+        expect(await port.requestSessionDeletions!(ids)).toEqual(rows.slice(0, 2));
+        expect((await app.services.sessionRepository.getManifest(ordinary)).id).toBe(ordinary);
+    } finally {release(); spy.mockRestore();}
+    await vi.waitFor(async () => {
+        for (const id of ids) await expect(app.services.sessionRepository.getManifest(id)).rejects.toMatchObject({code: 'ENOENT'});
+    });
+});
+
 it('returns the workbench root directory in the authenticated bootstrap', async () => {
     const setup = await client('root-directory-setup');
     await setup.services.projects.create('Visible root project');

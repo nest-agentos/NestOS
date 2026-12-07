@@ -62,9 +62,9 @@ export class SessionDeletionWorker {
         return this.trackAdmission(this.accept(id));
     }
 
-    requestBatch(ids: readonly string[]): Promise<SessionDeletionAcceptance[]> {
+    requestBatch(ids: readonly string[], authorize = this.authorize): Promise<SessionDeletionAcceptance[]> {
         if (this.closed) throw new FSError('EBUSY', 'Session deletion worker is stopping');
-        return this.trackAdmission(this.acceptBatch(deletionBatchIds(ids)));
+        return this.trackAdmission(this.acceptBatch(deletionBatchIds(ids), authorize));
     }
 
     private trackAdmission<T>(admission: Promise<T>): Promise<T> {
@@ -73,11 +73,11 @@ export class SessionDeletionWorker {
         return work;
     }
 
-    private async acceptBatch(ids: string[]): Promise<SessionDeletionAcceptance[]> {
+    private async acceptBatch(ids: string[], authorize: SessionDeletionWorker['authorize']): Promise<SessionDeletionAcceptance[]> {
         const operationId = randomUUID(), started = performance.now();
         const jobs = ids.map(id => ({id, operationId: randomUUID()}));
         try {
-            const results = await this.repository.requestSessionDeletions(jobs, this.authorize);
+            const results = await this.repository.requestSessionDeletions(jobs, authorize);
             const rows = results.map(row => {
                 if ('error' in row) {
                     reportDeletionFailure(this.record, started, {operationId, stage: row.stage, sessionId: row.id}, row.error);

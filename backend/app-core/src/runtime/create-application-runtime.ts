@@ -819,6 +819,7 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
                 allows: () => !options.configurationReadonly,
             },
             moduleAuthorization: options.moduleAuthorization,
+            requestSessionDeletions: (ids, authorize) => sessionDeletions.requestBatch(ids, authorize),
             prepareSession: prepareChildExecution,
             acquireLease: id => recovery.acquireLater(id),
             restoreSessionScope: async id => {
@@ -840,6 +841,7 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
                 return runtimeServicesRef;
             },
         });
+        sessionRepository.setDeletionFinalizer((tx, id) => superadmin!.store.finalizeSessionDeletion(tx, id));
         projects.canViewManagementProject = () => superadmin!.authorizer.capabilities().canView;
         projects.canOperateManagementProject = () => superadmin!.authorizer.capabilities().canOperate;
         kernelCore.registerProgram(superadminScheduleProgram);

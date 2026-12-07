@@ -26,6 +26,8 @@ export class SessionRepository implements ISessionRepository {
     setFolderDeletionGuard(guard: (path: string) => Promise<void>): void {this.folderDeletionGuard = guard;}
     async assertFolderDeletable(path: string): Promise<void> {await this.folderDeletionGuard?.(normalizeFolderPath(path) ?? path);}
     private structuralWriteGuard?: (ids: string[], purpose?: 'deletion') => Promise<void>;
+    private finalizeDeletion?: (tx: ISeqFileTransaction, id: string) => Promise<void>;
+    setDeletionFinalizer(finalize: (tx: ISeqFileTransaction, id: string) => Promise<void>): void {this.finalizeDeletion = finalize;}
     async assertStructuralWritable(ids: string[], purpose?: 'deletion'): Promise<void> { await this.structuralWriteGuard?.(ids, purpose); }
     setStructuralWriteGuard(guard: (ids: string[], purpose?: 'deletion') => Promise<void>): void { this.structuralWriteGuard = guard; }
     private get relations() { return new SessionRelations(this.fs, () => this.list(), this.structuralWriteGuard); }
@@ -438,7 +440,7 @@ export class SessionRepository implements ISessionRepository {
             await trace.step('delete-directories', () => this.deleteStorageDirectories(roots));
             await trace.step('clear-records', () => this.clearEntries(roots.flatMap(root => [`${root}/session.seq`, `${root}/history.seq`])));
             await trace.step('remove-location', () => this.fs.meta.seq!.deleteEntry(FOLDERS_PATH, `storage/${id}`));
-            if (await trace.step('finish-intent', () => this.relations.finishDeletion(id))) this.notifyDeletionProgress();
+            if (await trace.step('finish-intent', () => this.relations.finishDeletion(id, this.finalizeDeletion))) this.notifyDeletionProgress();
             else this.notify();
         });
     }
@@ -503,7 +505,7 @@ export class SessionRepository implements ISessionRepository {
         if (!await this.fs.driver.exists(FOLDERS_PATH)) return false;
         return !!await this.fs.meta.seq!.getEntry(FOLDERS_PATH, sessionDeletionKey(id));
     }
-    pendingSessionDeletions(): Promise<Array<{ id: string; operationId?: string; failureCode?: string }>> { return this.relations.pending(); }
+    pendingSessionDeletions(): Promise<Array<{ id: string; operationId?: string; failureCode?: string; folder?: string | null }>> { return this.relations.pending(); }
     async listFolders(): Promise<SessionFolder[]> {
         return (await this.readFolders()).sort((a, b) => a.path.localeCompare(b.path));
     }

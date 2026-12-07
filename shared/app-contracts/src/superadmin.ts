@@ -460,5 +460,6 @@ export interface SuperadminPort {
     renameSession(sessionId: string, title: string): Promise<SuperadminSessionSummary>;
     setSessionsArchived(input: SuperadminSessionArchiveRequest): Promise<SuperadminSessionArchiveResult>;
     deleteSession(sessionId: string): Promise<void>;
+    requestSessionDeletions?(sessionIds: readonly string[]): Promise<import('./ports/session').SessionDeletionAcceptance[]>;
     onChange(listener: (event: SuperadminChangeEvent) => void, after?: import('@nestos/vfs-core').EventCursor): () => void;
 }

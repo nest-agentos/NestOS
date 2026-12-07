@@ -5,7 +5,7 @@ import {saveLocalSessionArchive} from '../session/local-archive-yaml';
 import { createModuleLogger, diagnosticContext, formatDefaultFileTitle, randomUUID } from '@nestos/common';
 import type { Kernel } from '@nestos/durable-kernel';
 import type { FlowDefinitionStore, ISessionRepository, VFSAgentService } from '@nestos/llm-session';
-import type { LocalApplicationServices } from '@nestos/app-contracts/services';
+import type { LocalApplicationServices, SessionDeletionAcceptance } from '@nestos/app-contracts/services';
 import type { UserModuleAction } from '@nestos/app-contracts/user-permissions';
 import type {
     PendingConfirmationRecord,
@@ -40,6 +40,7 @@ import {readRecentNativeProjectSessions, readRecentProjectSessions} from '../hos
 import type { ProjectService } from '../projects/project-service';
 import { SuperadminAuthorizer } from './authorization';
 import {SessionLifecycleService} from '../session/session-lifecycle';
+import {deletionBatchIds, rejectedDeletion, type SessionDeletionWorker} from '../session/session-deletion-worker';
 import { SuperadminCatalogService } from './catalog';
 import { SuperadminConfirmationService } from './confirmation';
 import { SuperadminDispatcher } from './dispatcher';
@@ -80,6 +81,7 @@ export interface SuperadminServiceDeps {
     moduleAuthorization?: (action: UserModuleAction, resourceId?: string) => void;
     prepareSession?: (sessionId: string) => Promise<void>;
     acquireLease?: (sessionId: string) => Promise<boolean>;
+    requestSessionDeletions?: SessionDeletionWorker['requestBatch'];
     localServices: () => LocalApplicationServices;
     restoreSessionScope?: (sessionId: string) => Promise<void>;
     inspectExecution?: (sessionId: string) => Promise<Record<string, unknown>>;
@@ -542,12 +544,14 @@ export class SuperadminService implements SuperadminPort {
     async listSessions(): Promise<SuperadminSessionSummary[]> {
         await this.authorizer.require({ capability: 'view', operation: 'superadmin.session.list' });
         const repository = this.deps.sessionRepository;
-        const [bindings, summaries] = await Promise.all([
+        const [bindings, summaries, pending] = await Promise.all([
             this.store.listSessions(this.hostPort.actorId),
             repository.listSummariesInFolder?.(SUPERADMIN_SESSIONS_FOLDER) ?? Promise.resolve([]),
+            repository.pendingSessionDeletions(),
         ]);
+        const deleting = new Set(pending.map(row => row.id));
         const byId = new Map(summaries.map(row => [row.id, row]));
-        const rows = await Promise.all(bindings.map(async binding => {
+        const rows = await Promise.all(bindings.filter(binding => !deleting.has(binding.sessionId)).map(async binding => {
             const current = byId.get(binding.sessionId) ?? await this.readSessionMetadata(binding.sessionId);
             if (!current || !isSuperadminSessionFolder(current.folder)) return undefined;
             const {title, updatedAt, lastResponseAt} = current;
@@ -625,6 +629,7 @@ export class SuperadminService implements SuperadminPort {
 
     async openSession(sessionId: string): Promise<SuperadminSessionSummary> {
         await this.requireSessionView(sessionId);
+        if (await this.deps.sessionRepository.isSessionDeletionPending?.(sessionId)) throw new FSError('ENOENT', 'Superadmin session is pending deletion');
         const binding = await this.store.getSession(sessionId);
         if (!binding || binding.ownerId !== this.hostPort.actorId) {
             throw new FSError('ENOENT', `Superadmin session not found: ${sessionId}`);
@@ -711,6 +716,30 @@ export class SuperadminService implements SuperadminPort {
 
     async deleteSession(sessionId: string): Promise<void> {
         return auditSessionChange(this.hostPort, 'superadmin.session.delete', sessionId, () => this.deleteBoundSession(sessionId));
+    }
+
+    async requestSessionDeletions(sessionIds: readonly string[]): Promise<SessionDeletionAcceptance[]> {
+        const ids = deletionBatchIds(sessionIds), operation = 'superadmin.session.delete.batch';
+        const started = Date.now(), operationId = randomUUID();
+        const request = this.deps.requestSessionDeletions;
+        if (!request) throw new FSError('ECAPABILITY', 'Batch Session deletion is unavailable');
+        const revision = await this.authorizer.require({capability: 'operate', operation});
+        const checks = await Promise.allSettled(ids.map(sessionId => this.authorizer.require({capability: 'operate', operation, sessionId})));
+        const allowed = ids.filter((_id, index) => checks[index]!.status === 'fulfilled');
+        const rows = allowed.length ? await request(allowed, folder => {
+            if (!isSuperadminSessionFolder(folder) || revision !== this.hostPort.authorizationRevision())
+                throw new FSError('EACCES', 'Superadmin Session deletion authorization changed');
+        }) : [];
+        const accepted = rows.filter(row => row.state === 'accepted');
+        const receipts = new Map(rows.map(row => [row.sessionId, row]));
+        if (accepted.length) this.emit('session');
+        await recordSuperadminAudit(this.hostPort, {event: 'superadmin.session', operation, operationId, stage: 'accept',
+            result: accepted.length === ids.length ? 'success' : accepted.length ? 'partial' : 'failure',
+            count: ids.length, durationMs: Date.now() - started});
+        return ids.map((id, index) => {
+            const check = checks[index]!;
+            return check.status === 'rejected' ? rejectedDeletion(id, check.reason) : receipts.get(id)!;
+        });
     }
 
     private async deleteBoundSession(sessionId: string): Promise<void> {

@@ -38,8 +38,10 @@ it('deletes selected management sessions from the Tags sidebar after one confirm
         remove.click();
         await vi.waitFor(() => expect(managed()).toHaveLength(0));
         expect(confirm).toHaveBeenCalledTimes(2);
-        await expect(runtime.sessionRepository.getManifest(first.sessionId)).rejects.toMatchObject({code: 'ENOENT'});
-        await expect(runtime.sessionRepository.getManifest(second.sessionId)).rejects.toMatchObject({code: 'ENOENT'});
+        await vi.waitFor(async () => {
+            await expect(runtime.sessionRepository.getManifest(first.sessionId)).rejects.toMatchObject({code: 'ENOENT'});
+            await expect(runtime.sessionRepository.getManifest(second.sessionId)).rejects.toMatchObject({code: 'ENOENT'});
+        });
         expect((await runtime.sessionRepository.getManifest(kept)).id).toBe(kept);
     } finally {await workbench.destroy(); await runtime.dispose(); sidebar.remove(); container.remove(); vi.unstubAllGlobals();}
 });

@@ -134,6 +134,26 @@ it('retains a failed cleanup and retries with the original operation identity', 
     await expect(f.repository.getManifest(id)).rejects.toMatchObject({code: 'ENOENT'});
 });
 
+it('retries finalization with the original receipt after the Session files are gone', async () => {
+    const f = await setup(), id = await f.repository.createSession('Finalize retry');
+    const worker = new SessionDeletionWorker(f.repository, f.lifecycle, folder => expect(folder).toBeNull());
+    cleanup.push(() => worker.close());
+    const path = '/var/lib/sessions/folders.seq';
+    const finalize = vi.fn(async () => {});
+    finalize.mockRejectedValueOnce(new FSError('EIO', 'Finalization unavailable'));
+    f.repository.setDeletionFinalizer(async tx => {
+        await tx.setEntry(path, 'test-finalized', id);
+        await finalize();
+    });
+    const receipts = await worker.requestBatch([id]);
+    await vi.waitFor(async () => expect(await f.repository.pendingSessionDeletions()).toMatchObject([{id, folder: null, failureCode: 'EIO'}]));
+    await expect(f.repository.getManifest(id)).rejects.toMatchObject({code: 'ENOENT'});
+    expect(await f.fs.meta.seq!.getEntry(path, 'test-finalized')).toBeNull();
+    expect(await worker.requestBatch([id])).toEqual(receipts);
+    await vi.waitFor(async () => expect(await f.repository.pendingSessionDeletions()).toEqual([]));
+    expect(await f.fs.meta.seq!.getEntry(path, 'test-finalized')).toBe(id);
+});
+
 it('publishes one committed batch with stable per-session receipts and leaves denied sessions visible', async () => {
     const f = await setup();
     const folder = (await f.repository.createFolder('/restricted')).path;

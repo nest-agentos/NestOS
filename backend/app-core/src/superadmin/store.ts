@@ -1,4 +1,4 @@
-import { FSError, type IFileSystem } from '@nestos/vfs-core';
+import { FSError, type IFileSystem, type ISeqFileTransaction } from '@nestos/vfs-core';
 import type {
     PendingConfirmationRecord,
     SuperadminOperationReceipt,
@@ -87,6 +87,10 @@ export class SuperadminStore {
 
     async deleteSession(sessionId: string): Promise<void> {
         await this.deleteKey(SESSION_PREFIX + sessionId);
+    }
+    async finalizeSessionDeletion(tx: ISeqFileTransaction, sessionId: string): Promise<void> {
+        const key = SESSION_PREFIX + sessionId;
+        if (await tx.getEntry(SUPERADMIN_STATE_PATH, key) !== null) await tx.deleteEntry(SUPERADMIN_STATE_PATH, key);
     }
 
     async listSessions(ownerId?: string): Promise<SuperadminSessionBinding[]> {

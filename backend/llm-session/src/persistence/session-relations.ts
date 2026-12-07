@@ -6,8 +6,8 @@ import { resolveSessionStorageRoot } from './session-storage-locations';
 export const RELATIONS_PATH = '/var/lib/sessions/folders.seq';
 const REVISION = 'relations-revision';
 const metadataPath = async (tx: ISeqFileTransaction, id: string) => `${await resolveSessionStorageRoot(tx, id)}/session.seq`;
-interface SessionDeletion { id: string; parentSessionId: string | null; children: string[]; operationId?: string; failureCode?: string }
-interface RequestedDeletion {id: string; operationId: string; phase: 'requested'; failureCode?: string}
+interface SessionDeletion { id: string; parentSessionId: string | null; children: string[]; operationId?: string; failureCode?: string; folder?: string | null }
+interface RequestedDeletion {id: string; operationId: string; phase: 'requested'; failureCode?: string; folder?: string | null}
 type DeletionIntent = SessionDeletion | RequestedDeletion;
 export type DeletionRequest = {id: string; operationId: string};
 export type DeletionAdmission = DeletionRequest | {id: string; error: unknown; stage: 'write-guard' | 'session-metadata' | 'authorize'};
@@ -95,11 +95,12 @@ export class SessionRelations {
         authorize?: (folder: string | null | undefined) => void): Promise<{row: DeletionAdmission; changed: boolean}> {
         const key = sessionDeletionKey(id), existing = decodeDeletion(await tx.getEntry(RELATIONS_PATH, key));
         let stage: 'session-metadata' | 'authorize' = 'session-metadata';
+        let folder = existing?.folder;
         try {
             if (!existing?.operationId || authorize) {
-                const session = await readSessionMetadata(tx, id);
+                if (folder === undefined) folder = (await readSessionMetadata(tx, id)).folder ?? null;
                 stage = 'authorize';
-                authorize?.(session.folder);
+                authorize?.(folder);
             }
         } catch (error) {
             if (!(error instanceof FSError) || !['ENOENT', 'EACCES'].includes(error.code)) throw error;
@@ -109,7 +110,7 @@ export class SessionRelations {
             if (existing.failureCode) await tx.setEntry(RELATIONS_PATH, key, JSON.stringify({...existing, failureCode: undefined}));
             return {row: {id, operationId: existing.operationId}, changed: false};
         }
-        const intent: DeletionIntent = existing ? {...existing, operationId} : {id, operationId, phase: 'requested'};
+        const intent: DeletionIntent = existing ? {...existing, operationId, folder} : {id, operationId, folder, phase: 'requested'};
         await tx.setEntry(RELATIONS_PATH, key, JSON.stringify(intent));
         await removeSessionSummary(tx, id);
         return {row: {id, operationId}, changed: true};
@@ -132,7 +133,7 @@ export class SessionRelations {
             const parent = session.parentSessionId ?? null;
             const children = sessions.filter(item => item.parentSessionId === id);
             await this.assertDeletionRelations(tx, parent, children);
-            const intent: SessionDeletion = { id, parentSessionId: parent, children: children.map(item => item.id), operationId: current?.operationId };
+            const intent: SessionDeletion = { id, parentSessionId: parent, children: children.map(item => item.id), operationId: current?.operationId, folder: session.folder ?? null };
             await tx.setEntry(RELATIONS_PATH, key, JSON.stringify(intent));
             for (const child of children) await this.patch(tx, child.id, { parentSessionId: parent });
             return !current?.operationId || children.length > 0;
@@ -152,9 +153,10 @@ export class SessionRelations {
         await this.fs.meta.seq!.walkEntries(RELATIONS_PATH, entry => { result.push(JSON.parse(entry.value)); return true; }, { keyPrefix: 'deleting/' });
         return result;
     }
-    async finishDeletion(id: string): Promise<boolean> {
+    async finishDeletion(id: string, finalize?: (tx: ISeqFileTransaction, id: string) => Promise<void>): Promise<boolean> {
         return this.fs.meta.seq!.transaction!(async tx => {
             const accepted = !!decodeDeletion(await tx.getEntry(RELATIONS_PATH, sessionDeletionKey(id)))?.operationId;
+            await finalize?.(tx, id);
             await tx.deleteEntry(RELATIONS_PATH, sessionDeletionKey(id));
             await removeSessionSummary(tx, id);
             await touchSessionRelations(tx);

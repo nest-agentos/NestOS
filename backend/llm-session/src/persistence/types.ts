@@ -96,7 +96,7 @@ export interface SessionDeletionStore {
     assertStructuralWritable(ids: string[], purpose?: 'deletion'): Promise<void>;
     prepareSessionDeletion(sessionId: string): Promise<void>;
     isSessionDeletionPending?(sessionId: string): Promise<boolean>;
-    pendingSessionDeletions(): Promise<Array<{ id: string; operationId?: string; failureCode?: string }>>;
+    pendingSessionDeletions(): Promise<Array<{ id: string; operationId?: string; failureCode?: string; folder?: string | null }>>;
 }
 
 export interface SessionCreation { agentId?: string; initialContext?: import('../contracts/content-transfer').ContentTransfer }

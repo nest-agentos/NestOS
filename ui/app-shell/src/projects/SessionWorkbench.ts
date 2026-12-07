@@ -2620,9 +2620,9 @@ export class SessionWorkbench implements WorkspaceController {
         const prompt = managed.length === targets.size ? t('superadmin.session.deleteConfirm', {count: managed.length})
             : `${t('workbench.tags.bulkDelete')} (${targets.size})?`;
         if (!window.confirm(prompt)) return false;
-        const removed = managed.length > 0 && await this.removeManagementSessions(managed, refreshFromTagDrawer);
-        if (ordinary.length) await this.removeSessions(ordinary);
-        else if (!removed) return false;
+        if (managed.length) {
+            if (!await this.removeManagementSessions(managed, refreshFromTagDrawer, ordinary)) return false;
+        } else await this.removeSessions(ordinary);
     }
     private localSessionBulkMenu(items: VFSNodeUI[], defaults: MenuItem<VFSNodeUI>[]): MenuItem<VFSNodeUI>[] {
         const paths = items.map(item => item.id);
@@ -2657,12 +2657,16 @@ export class SessionWorkbench implements WorkspaceController {
                 .then(rows => { for (const row of rows) if (row.status === 'rejected') this.report(row.reason); });
         }
     }
-    private async acceptSessionDeletionBatch(ids: readonly string[]): Promise<void> {
+    private async acceptSessionDeletionBatch(ids: readonly string[],
+        request = this.lifecycle.requestSessionDeletions!.bind(this.lifecycle), onAccepted?: () => void): Promise<void> {
         for (let offset = 0; offset < ids.length; offset += 64) {
-            const rows = await this.lifecycle.requestSessionDeletions!(ids.slice(offset, offset + 64));
+            const rows = await request(ids.slice(offset, offset + 64));
             for (const row of rows) {
                 if (row.state === 'rejected') this.report(Object.assign(new Error(t('project.deletionRejected')), {code: row.code}));
-                else await this.closeDeletedSessionTabs(row.sessionId).catch(error => this.report(error));
+                else {
+                    onAccepted?.();
+                    await this.closeDeletedSessionTabs(row.sessionId).catch(error => this.report(error));
+                }
             }
         }
     }
@@ -2728,7 +2732,7 @@ export class SessionWorkbench implements WorkspaceController {
                 return this.openResource(path, {fromSidebar: true});
             },
             createSession: path => this.openProjectComposer(path), createChild: id => this.createChild(id),
-            retryDeletions: async () => this.removeSessions((await this.repository.pendingSessionDeletions()).map(entry => entry.id)),
+            retryDeletions: () => this.retrySessionDeletions(),
             contentChanged: () => {}, importItems: context => this.importSelection(context), exportItems: context => this.exportSelection(context),
             createProject: path => this.createProject(path), report: error => this.report(error),
             recentSessions: this.backend.readRecentProjectSessions && this.backend.readSessionMonitor ? () => this.showRecentSessions() : undefined,
@@ -3230,14 +3234,35 @@ export class SessionWorkbench implements WorkspaceController {
         if (!await this.commitManagementSessionChange(operation, id, commit)) return;
         await this.refreshManagementSessionList();
     }
-    private async removeManagementSessions(ids: readonly string[], refreshFromTagDrawer = false): Promise<boolean> {
+    private async retrySessionDeletions(): Promise<void> {
+        const pending = await this.repository.pendingSessionDeletions();
+        const managed = pending.filter(row => this.inRoot(folderBrowserPath(row.folder))).map(row => row.id);
+        const ordinary = pending.filter(row => !this.inRoot(folderBrowserPath(row.folder))).map(row => row.id);
+        if (managed.length) await this.removeManagementSessions(managed, false, ordinary);
+        else await this.removeSessions(ordinary);
+    }
+    private async removeManagementSessions(ids: readonly string[], refreshFromTagDrawer = false, ordinary: readonly string[] = []): Promise<boolean> {
         await this.refreshRootAccess();
         if (!this.management?.canOperate) throw new FSError('EACCES', t('superadmin.denied'));
         const {port} = this.management;
-        let changed = false;
-        for (const id of ids) changed = await this.commitManagementSessionChange('delete', id, () => port.deleteSession(id)) || changed;
-        if (changed) await this.refreshManagementSessionList(refreshFromTagDrawer);
-        return changed;
+        if (!port.requestSessionDeletions || ordinary.length && !this.lifecycle.requestSessionDeletions)
+            throw new FSError('ECAPABILITY', t('project.deletionRejected'));
+        this.deletionBatches++;
+        this.viewRefresh.pause();
+        let accepted = false;
+        const markAccepted = () => {accepted = true;};
+        try {
+            await this.acceptSessionDeletionBatch(ids, port.requestSessionDeletions.bind(port), markAccepted);
+            if (ordinary.length) await this.acceptSessionDeletionBatch(ordinary, undefined, markAccepted);
+            return accepted;
+        } catch (error) {
+            if (!accepted) throw error;
+            this.report(error);
+            return true;
+        } finally {
+            this.deletionBatches--;
+            if (accepted) await this.refreshManagementSessionList(refreshFromTagDrawer);
+        }
     }
     private async commitManagementSessionChange(operation: 'rename' | 'archive' | 'delete', id: string,
         commit: (operationId: string) => Promise<unknown>): Promise<boolean> {
