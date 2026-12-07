@@ -137,6 +137,7 @@ export const en: LocaleStrings = {
     "room.workflow.steer": "Apply instruction and resume",
     "room.workflow.resumeAuth": "Resume execution",
     "room.workflow.authHint": "Restore project access or model credentials before resuming.",
+    "room.workflow.historicalAttempt": " · Previous attempt {attempt}",
     "room.workflow.retry": "Retry stage",
     "room.workflow.editBoard": "Edit board and approve",
     "room.workflow.editTitle": "Edit title",

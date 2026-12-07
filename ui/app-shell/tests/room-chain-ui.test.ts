@@ -241,3 +241,26 @@ it('pauses and steers a running node, compares final boards, and opens the fork 
         expect(req.kind==='fork' && open.mock.calls).toContainEqual(['run',req.kind==='fork' && req.newBranchId]);
     } finally {await page.destroy();panel.remove();}
 });
+
+it('offers a retry only on the latest blocked attempt while keeping the earlier failure visible',async()=>{
+    setLocale('zh-CN');
+    const {WorkflowRunPage}=await import('../src/rooms/workflow-page');
+    type Api=import('@nestos/app-contracts/services').RoomWorkflowOperatorPort;
+    type Row=import('@nestos/app-contracts/services').NodeInvocation;
+    const blocked:Row={runId:'r',rootRunId:'r',branchId:'b',nodeId:'gate',invocationId:'one',attemptSeq:1,status:'blocked',
+        errorCode:'MISSING_HANDOFF',pinnedSnapshotIds:[],pinnedEntryIds:[]};
+    const rows=[blocked];
+    const readBranch:Api['readBranch']=async()=>({branch:{runId:'r',rootRunId:'r',branchId:'b'},confirmDigest:'v1',snapshots:[],
+        plan:{title:'Review',policy:{rootTokenBudget:10000,maxConcurrency:1,maxDepth:0,wallClockTimeoutMs:20000,approvalTimeoutMs:10000},
+            nodes:[{nodeId:'gate',dependsOn:[],onSignal:[],executor:{nodeKind:'deterministic_gate',registeredGateId:'no-disputes'}}]},
+        budget:{limit:10000,spent:0,reserved:0},invocations:rows});
+    const page=new WorkflowRunPage({readBranch} as Api,'root','r','b',async()=>[],()=>{},async work=>{await work();},()=>{},async()=>{});
+    await page.refresh();
+    const retryButtons=()=>[...page.element.querySelectorAll('button')].filter(b=>b.textContent==='重试阶段');
+    expect(retryButtons()).toHaveLength(1);
+    rows.push({...blocked,invocationId:'two',attemptSeq:2,status:'completed',errorCode:undefined});
+    await page.refresh();
+    expect(retryButtons()).toHaveLength(0);
+    expect(page.element.textContent).toContain('历史记录（第 1 次）');
+    expect(page.element.textContent).toContain('MISSING_HANDOFF');
+});

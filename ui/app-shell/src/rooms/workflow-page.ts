@@ -37,7 +37,10 @@ export class WorkflowRunPage {
             this.previous=identity;this.view=view;
             this.heading.textContent=view.plan.title;this.title(view.plan.title);
             this.renderSummary(view);
-            this.nodes.replaceChildren(...view.invocations.map(row=>this.node(view,row)));
+            const latest=new Map<string,number>();
+            for (const row of view.invocations) if (!row.scopeTag)
+                latest.set(row.nodeId,Math.max(row.attemptSeq,latest.get(row.nodeId) ?? 0));
+            this.nodes.replaceChildren(...view.invocations.map(row=>this.node(view,row,!row.scopeTag && row.attemptSeq<latest.get(row.nodeId)!)));
             if (!this.editing) this.detail.replaceChildren();
         }
         const active=view.invocations.some(row=>!['completed','partial_completed','blocked','canceled'].includes(row.status));
@@ -103,13 +106,15 @@ export class WorkflowRunPage {
         await this.openBranch(result.branchId);this.forks.delete(snapshotId);
     }
 
-    private node(view:View,row:NodeInvocation) {
+    private node(view:View,row:NodeInvocation,historical:boolean) {
         const el=chainElement('li'), spec=view.plan.nodes.find(n=>n.nodeId===row.nodeId);
         const title=spec?.executor.nodeKind==='swarm_room'?spec.executor.settings.title:spec?.nodeId ?? t('room.chain.input');
         el.append(chainElement('strong',title),chainElement('span',' · '+t(`room.workflow.state.${row.status}`)));
+        if (historical) el.append(chainElement('span',t('room.workflow.historicalAttempt',{attempt:row.attemptSeq})));
         if (row.errorCode) el.append(chainElement('p',t('room.chain.error',{code:row.errorCode})));
         for (const snapshot of view.snapshots.filter(s=>s.producer.invocationId===row.invocationId))
             el.append(this.button(row.nodeId==='$input'?'room.chain.input':'room.chain.board',()=>this.snapshot(snapshot.snapshotId)));
+        if (historical) return el;
         if (row.status==='waiting_approval') this.checkpoint(el,view,row);
         if (row.status==='running' && spec?.executor.nodeKind==='swarm_room') el.append(this.button('room.workflow.pause',()=>this.command({kind:'pauseRunningNode',invocationId:row.invocationId})));
         if (row.status==='paused_human') el.append(this.button('room.workflow.steer',()=>this.editBoard(view,row)));

@@ -138,6 +138,7 @@ export const zhCN = {
     "room.workflow.steer": "提交指令并继续",
     "room.workflow.resumeAuth": "恢复执行",
     "room.workflow.authHint": "请先恢复项目权限或模型凭据，再继续执行。",
+    "room.workflow.historicalAttempt": " · 历史记录（第 {attempt} 次）",
     "room.workflow.retry": "重试阶段",
     "room.workflow.editBoard": "编辑黑板并批准",
     "room.workflow.editTitle": "修订标题",
