@@ -66,7 +66,7 @@ export function checkRevision(view:ReturnType<WorkflowRepository['readWorkflow']
     const replacements=new Map(revision.replacements.map(item=>[item.nodeId,item.executor]));
     if (!replacements.size || replacements.size!==revision.replacements.length) return fail('INVALID_PLAN_REVISION');
     for (const id of replacements.keys()) {
-        if (!view.plan.nodes.some(n=>n.nodeId===id) || view.invocations.some(n=>n.nodeId===id &&
+        if (!view.plan.nodes.some(n=>n.nodeId===id) || view.invocations.some(n=>!n.inherited && n.nodeId===id &&
             (n.status!=='waiting_approval' || n.errorCode==='REVISION_LIMIT'))) return fail('WORKFLOW_NODE_ALREADY_STARTED');
     }
     return replacements;

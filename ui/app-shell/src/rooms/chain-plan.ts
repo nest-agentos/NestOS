@@ -73,6 +73,7 @@ export class RoomChainPlanForm {
         const {choices, targets} = await chainChoices(backend, projectId);
         return new RoomChainPlanForm(choices, targets, preview);
     }
+    requireInput(required:boolean) {this.input.required=required;}
     private render(): void {
         this.add.disabled = this.selections.length >= 8;
         this.rows.replaceChildren(...this.selections.map((row, index) => this.stage(row, index)));

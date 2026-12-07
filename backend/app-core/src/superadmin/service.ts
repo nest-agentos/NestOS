@@ -698,6 +698,7 @@ export class SuperadminService implements SuperadminPort {
         }
         const binding = {
             sessionId,
+            workflowEpoch: randomUUID(),
             ownerId: this.hostPort.actorId,
             title,
             createdAt: now,
@@ -790,7 +791,7 @@ export class SuperadminService implements SuperadminPort {
         }
         const row = await this.store.updateSession(sessionId, this.hostPort.actorId, current => {
             if (archive === (current.archivedAt !== undefined)) return current;
-            return {...current, archivedAt: archive ? at : undefined};
+            return {...current, archivedAt: archive ? at : undefined,...(archive?{workflowEpoch:randomUUID()}:{})};
         });
         if (files && row.archivedAt !== undefined) this.archivedSessions.set(sessionId, row.archivedAt);
         else this.archivedSessions.delete(sessionId);

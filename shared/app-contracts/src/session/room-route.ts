@@ -1,4 +1,4 @@
-export interface RoomRoute {projectId: string; roomId?: string; branchId?: string; chain?: true; chainId?: string}
+export interface RoomRoute {projectId: string; roomId?: string; branchId?: string; chain?: true; chainId?: string; source?:{sessionId:string;branch:string}}
 const prefix = '@room/';
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 export function roomPath(projectId: string, roomId?: string, branchId?: string): string {
@@ -7,9 +7,15 @@ export function roomPath(projectId: string, roomId?: string, branchId?: string):
 export function roomChainPath(projectId: string, chainId?: string, branchId?:string): string {
     return prefix + projectId + '/chains' + (chainId ? '/' + chainId + (branchId ? '/'+branchId : '') : '');
 }
+export function sessionRoomChainPath(sessionId:string,branch:string) {
+    return prefix+'root/chains/from/'+encodeURIComponent(sessionId)+'/'+encodeURIComponent(branch);
+}
 export function roomRoute(path: string): RoomRoute | undefined {
     if (!path.startsWith(prefix)) return;
     const [projectId, roomId, branchId, extra,...rest] = path.slice(prefix.length).split('/');
+    if (projectId==='root' && roomId==='chains' && branchId==='from' && /^[\w-]{1,128}$/.test(extra ?? '') && rest.length===1 && rest[0]) {
+        try {return {projectId,chain:true,source:{sessionId:extra,branch:decodeURIComponent(rest[0])}};} catch {return;}
+    }
     if (!/^[a-zA-Z0-9_-]{1,128}$/.test(projectId) || rest.length) return;
     if (extra!==undefined) return roomId==='chains' && uuid.test(branchId) && uuid.test(extra)
         ? {projectId,chain:true,chainId:branchId,branchId:extra}:undefined;

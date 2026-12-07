@@ -75,7 +75,16 @@ export class RoomWorkflowBlobs {
 
     fetchBlobLines(owner: string, digest: string, startLine: number, endLine: number, allowShortPage=false) {
         if (!this.db.prepare('SELECT 1 FROM blob_refs WHERE owner_id=? AND digest=?').get(owner,digest)) return failure('BLOB_NOT_REFERENCED');
-        const lines = new TextDecoder('utf-8', {fatal:true}).decode(this.verified(digest)).split(/\r\n|\n|\r/);
+        const bytes=this.verified(digest);
+        let lines:string[];
+        try {lines=new TextDecoder('utf-8',{fatal:true}).decode(bytes).split(/\r\n|\n|\r/);}
+        catch {
+            const totalLines=Math.ceil(bytes.length/16);
+            if (!allowShortPage || !Number.isSafeInteger(startLine) || !Number.isSafeInteger(endLine) || startLine<1
+                || startLine>totalLines || endLine<startLine) return failure('BLOB_BINARY_SOURCE');
+            const slice=bytes.subarray((startLine-1)*16,Math.min(endLine,totalLines)*16).toString('hex');
+            return {startLine,totalLines,lines:slice.match(/.{1,32}/g) ?? [],encoding:'hex' as const};
+        }
         if (!Number.isSafeInteger(startLine) || !Number.isSafeInteger(endLine)
             || startLine < 1 || endLine < startLine || startLine > lines.length || !allowShortPage && endLine > lines.length) return failure('BLOB_LINE_RANGE');
         return {startLine, totalLines: lines.length, lines: lines.slice(startLine - 1, endLine)};

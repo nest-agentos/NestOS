@@ -67,9 +67,9 @@ it('keeps a checkpoint draft across reconnect and submits the digest from its re
     type Api=import('@nestos/app-contracts/services').RoomWorkflowOperatorPort;
     const previewRevision=vi.fn<Api['previewRevision']>(async request=>({confirmDigest:'revised',resolvedPlan:{...plan,
         nodes:[{...node,executor:request.revision.replacements[0]!.executor}]}}));
-    const readSource=vi.fn<Api['readSource']>(async()=>({startLine:1,totalLines:2,lines:['原始记录','核查指标']}));
+    const readSource=vi.fn<Api['readSource']>(async()=>({startLine:2,totalLines:2,lines:['核查指标']}));
     const provenance={...row,authorId:'qa',authorType:'agent' as const,createdAt:'2026-12-07T00:00:00Z'};
-    const claim={entryId:'claim',kind:'claim' as const,status:'disputed' as const,title:'金额分歧',body:'待复核',citations:['ev'],provenance};
+    const claim={entryId:'claim',kind:'claim' as const,status:'disputed' as const,title:'金额分歧',body:'待复核',citations:['ev'],citationLines:[{entryId:'ev',blobSha:'blob',startLine:2,endLine:2}],provenance};
     const evidence={entryId:'ev',kind:'evidence' as const,status:'active' as const,title:'账簿',body:'证据摘要',citations:[],
         provenance:{...provenance,sourceBlobShas:['blob']}};
     const readSnapshot=vi.fn<Api['readSnapshot']>(async request=>({entries:request.snapshotId==='snapshot'?[claim]:[evidence],
@@ -79,7 +79,7 @@ it('keeps a checkpoint draft across reconnect and submits the digest from its re
     const page=new RoomChainPage({projectId:'root',chainId:'run',branchId:'branch',title(){},async open(){},backend:{
         roomChains:vi.fn(),changeRoomChain:vi.fn(),listRooms:vi.fn(),readRoom:vi.fn(),
         roomTargets:async()=>[{kind:'connection',id:'test',name:'测试模型',defaultModelId:'model-a',models:[{id:'model-a',label:'A',reasoningEfforts:[]}]}],
-        roomWorkflows:{readBranch,previewRevision,change,preview:vi.fn(),readSnapshot,listRuns:vi.fn(),
+        roomWorkflows:{inspectSession:vi.fn(),readBranch,previewRevision,change,preview:vi.fn(),readSnapshot,listRuns:vi.fn(),
             listAudit:vi.fn(),readAudit:vi.fn(),readSource,fetchBlobLines:vi.fn(),readEntries:vi.fn()},
     }});
     const panel=document.createElement('div');document.body.append(panel);
@@ -92,7 +92,8 @@ it('keeps a checkpoint draft across reconnect and submits the digest from its re
         expect(panel.querySelector('details')?.open).toBe(false);
         button('核验证据 · 账簿').click();
         await vi.waitFor(()=>expect(panel.textContent).toContain('2  核查指标'));
-        expect(readSource).toHaveBeenCalledWith(expect.objectContaining({blobSha:'blob',snapshotId:'origin',startLine:1,endLine:40}));
+        expect(readSource).toHaveBeenCalledWith(expect.objectContaining({blobSha:'blob',snapshotId:'origin',startLine:2,endLine:41}));
+        expect(panel.querySelector('mark')?.textContent).toContain('2  核查指标');
         button('编辑成员').click();
         await vi.waitFor(()=>expect(panel.querySelector('textarea')).toBeTruthy());
         const input=panel.querySelector('textarea')!;
@@ -121,7 +122,7 @@ it('opens a durable branch from the project index and restores its workbench URL
     const page=new RoomChainPage({projectId:'root',open,title(){},backend:{
         roomChains:async()=>{throw Error('duplicate index read');},
         changeRoomChain:vi.fn(),listRooms:vi.fn(),readRoom:vi.fn(),roomTargets:vi.fn(),
-        roomWorkflows:{listRuns,previewRevision:vi.fn(),preview:vi.fn(),readSnapshot:vi.fn(),readBranch:vi.fn(),change:vi.fn(),
+        roomWorkflows:{inspectSession:vi.fn(),listRuns,previewRevision:vi.fn(),preview:vi.fn(),readSnapshot:vi.fn(),readBranch:vi.fn(),change:vi.fn(),
             listAudit:vi.fn(),readAudit:vi.fn(),readSource:vi.fn(),fetchBlobLines:vi.fn(),readEntries:vi.fn()},
     }});
     const panel=document.createElement('div');
@@ -135,4 +136,108 @@ it('opens a durable branch from the project index and restores its workbench URL
         expect(workbenchUrlResource(workbenchHash(resource).slice('#/workbench/'.length))).toBe(resource);
         expect(roomRoute(resource)).toMatchObject({chain:true,chainId:runId,branchId});
     } finally {await page.destroy();}
+});
+
+it('reviews paged materials without retyping the input and opens a completed session card',async()=>{
+    setLocale('zh-CN');
+    type Api=import('@nestos/app-contracts/services').RoomWorkflowOperatorPort;
+    const {mountSessionRunCards}=await import('../src/rooms/workflow-session');
+    const {sessionRoomChainPath,roomRoute}=await import('@nestos/app-contracts');
+    const {workbenchHash,workbenchUrlResource}=await import('@nestos/app-contracts/routing');
+    const source={sessionId:'managed',branch:'review/一'},path=sessionRoomChainPath(source.sessionId,source.branch);
+    expect(roomRoute(workbenchUrlResource(workbenchHash(path).slice('#/workbench/'.length))!)).toMatchObject({source});
+    const cards=[{branchId:'main',runId:'run',title:'复核',status:'completed' as const,summary:'十二月已核验'}];
+    const inspectSession=vi.fn<Api['inspectSession']>(async req=>({cards,...(req.after?
+        {options:[{key:'file',label:'账簿.pdf',kind:'attachment'}]}:
+        {options:[{key:'msg',label:'核验十二月',kind:'user'}],next:'r1'})}));
+    const settings:RoomSettings={title:'核查',rules:'',tokenBudget:20000,maxTurns:2,members:[]};
+    const preview=vi.fn<Api['preview']>(async()=>({confirmDigest:'checked',resolvedPlan:{title:'复核',policy:{
+        maxDepth:1,maxConcurrency:1,rootTokenBudget:20000,wallClockTimeoutMs:10000,approvalTimeoutMs:5000},
+        nodes:[{nodeId:'stage',dependsOn:[],onSignal:[],executor:{nodeKind:'swarm_room',settings,fallbackModels:[]}}]}}));
+    const change=vi.fn<Api['change']>(async req=>({...req})),open=vi.fn(async()=>{});
+    const api:Api={inspectSession,preview,change,listRuns:async()=>({runs:[],legacyRuns:[]}),readBranch:vi.fn(),readSnapshot:vi.fn(),
+        readSource:vi.fn(),readEntries:vi.fn(),fetchBlobLines:vi.fn(),listAudit:vi.fn(),readAudit:vi.fn(),previewRevision:vi.fn()};
+    const page=new RoomChainPage({source,projectId:'root',open,title(){},backend:{roomWorkflows:api,roomChains:vi.fn(),
+        changeRoomChain:vi.fn(),listRooms:async()=>[{id:'room',title:'核查'}],readRoom:vi.fn(),roomTargets:async()=>[]}});
+    const panel=document.createElement('section'),dock=document.createElement('section');
+    document.body.append(panel,dock);
+    const button=(title:string)=>[...panel.querySelectorAll('button')].find(b=>b.textContent===title)!;
+    const close=mountSessionRunCards(dock,api,source,open,()=>true);
+    try {
+        await page.mount(panel);
+        button('新建编排').click();
+        await vi.waitFor(()=>expect(panel.querySelector('form')).toBeTruthy());
+        const materials=panel.querySelector('fieldset')!;
+        materials.querySelector('input')!.click();
+        materials.querySelector('button')!.click();
+        await vi.waitFor(()=>expect(materials.querySelectorAll('input')).toHaveLength(2));
+        materials.querySelectorAll('input')[1]!.click();
+        expect(inspectSession).toHaveBeenCalledWith(expect.objectContaining({after:'r1',...source}));
+        panel.querySelector<HTMLInputElement>('form input[required]')!.value='复核';
+        for (const select of panel.querySelectorAll('fieldset select')) {
+            (select as HTMLSelectElement).selectedIndex=1;select.dispatchEvent(new Event('change'));
+        }
+        expect(panel.querySelector('textarea')!.required).toBe(false);
+        button('核对各阶段成员').click();
+        await vi.waitFor(()=>expect(button('确认所有成员并开始')).toBeTruthy());
+        expect(preview).toHaveBeenCalledWith(expect.objectContaining({sessionSource:{...source,keys:['msg','file']},initialInput:undefined}));
+        expect(panel.textContent).toContain('附件 · 账簿.pdf');
+        button('确认所有成员并开始').click();
+        await vi.waitFor(()=>expect(change).toHaveBeenCalledWith(expect.objectContaining({kind:'start',confirmDigest:'checked',
+            sessionSource:{...source,keys:['msg','file']}})));
+        expect(dock.textContent).toContain('十二月已核验');
+        dock.querySelector('button')!.click();expect(open).toHaveBeenCalledWith('run','main');
+        cards.length=0;window.dispatchEvent(new Event('online'));
+        await vi.waitFor(()=>expect(dock.querySelector('article')).toBeNull());
+    } finally {close();await page.destroy();dock.remove();panel.remove();}
+});
+
+it('pauses and steers a running node, compares final boards, and opens the fork receipt',async()=>{
+    setLocale('zh-CN');
+    type Api=import('@nestos/app-contracts/services').RoomWorkflowOperatorPort;
+    type State=import('@nestos/app-contracts/services').NodeStatus;
+    const scope={rootRunId:'run',runId:'run',branchId:'a'};
+    const settings:RoomSettings={title:'核查',rules:'',tokenBudget:20000,maxTurns:2,members:[]};
+    let status:State='running';
+    const readBranch:Api['readBranch']=async req=>({branch:{...scope,branchId:req.branchId},branches:[scope,{...scope,branchId:'b'}],
+        plan:{title:'复核',policy:{maxDepth:1,maxConcurrency:1,rootTokenBudget:20000,wallClockTimeoutMs:10000,approvalTimeoutMs:5000},
+            nodes:[{nodeId:'stage',dependsOn:[],onSignal:[],executor:{nodeKind:'swarm_room',settings,fallbackModels:[]}}]},
+        invocations:[{...scope,invocationId:'inv',nodeId:'stage',attemptSeq:1,pinnedSnapshotIds:[],pinnedEntryIds:[],publishedSnapshotId:'cut',status}],
+        snapshots:[{snapshotId:'cut',parentSnapshotIds:[],entryIds:[],producer:{...scope,nodeId:'stage',invocationId:'inv',attemptSeq:1}}],
+        confirmDigest:'confirmed',budget:{limit:20000,spent:1,reserved:0}});
+    const readSnapshot:Api['readSnapshot']=async req=>({entries:[{entryId:'result',kind:'decision',status:'active',title:'结论'+req.branchId,
+        body:'记录',citations:[],provenance:{...scope,nodeId:'stage',invocationId:'inv',attemptSeq:1,authorType:'agent',authorId:'qa',createdAt:''}}],
+        citations:[],comparisonSnapshotIds:[],diff:{added:[],modified:[],removed:[],overturned:[],deadEnds:[]}});
+    const change=vi.fn<Api['change']>(async req=>{
+        if (req.kind==='pauseRunningNode') status='paused_human';
+        if (req.kind==='injectHumanSteerAndResume') status='completed';
+        return {...req,branchId:req.kind==='fork'?req.newBranchId:req.branchId};
+    });
+    const open=vi.fn(async()=>{}),api:Api={readBranch,readSnapshot,change,preview:vi.fn(),inspectSession:vi.fn(),listRuns:vi.fn(),
+        readSource:vi.fn(),readEntries:async()=>[],fetchBlobLines:vi.fn(),listAudit:vi.fn(),readAudit:vi.fn(),previewRevision:vi.fn()};
+    const page=new RoomChainPage({projectId:'root',chainId:'run',branchId:'a',open,title(){},backend:{roomWorkflows:api,
+        roomChains:vi.fn(),changeRoomChain:vi.fn(),listRooms:vi.fn(),roomTargets:vi.fn(),readRoom:vi.fn()}});
+    const panel=document.createElement('section');document.body.append(panel);
+    const buttons=(title:string)=>[...panel.querySelectorAll('button')].filter(b=>b.textContent===title);
+    try {
+        await page.mount(panel);buttons('暂停并插话')[0]!.click();
+        await vi.waitFor(()=>expect(buttons('提交指令并继续')).toHaveLength(1));
+        buttons('提交指令并继续')[0]!.click();
+        await vi.waitFor(()=>expect(panel.querySelector('textarea')).toBeTruthy());
+        panel.querySelector('input')!.value='修正';panel.querySelector('textarea')!.value='核查日期';
+        buttons('提交指令并继续').at(-1)!.click();
+        await vi.waitFor(()=>expect(panel.textContent).toContain('已完成'));
+        expect(change).toHaveBeenCalledWith(expect.objectContaining({kind:'injectHumanSteerAndResume',invocationId:'inv',
+            edits:[{title:'修正',body:'核查日期',citations:[],supersedes:[]}]}));
+        buttons('对比最终黑板')[0]!.click();
+        await vi.waitFor(()=>expect([...panel.querySelectorAll('.room-workflow-comparison h5')].map(el=>el.textContent)).toEqual(['结论a','结论b']));
+        const select=panel.querySelector('select')!;select.value='b';select.dispatchEvent(new Event('change'));
+        await vi.waitFor(()=>expect(open).toHaveBeenCalledWith('run','b'));
+        buttons('黑板')[0]!.click();
+        await vi.waitFor(()=>expect(buttons('从此快照创建分支')).toHaveLength(1));
+        buttons('从此快照创建分支')[0]!.click();
+        await vi.waitFor(()=>expect(change).toHaveBeenCalledWith(expect.objectContaining({kind:'fork',branchId:'a',snapshotId:'cut'})));
+        const req=change.mock.calls.at(-1)![0];
+        expect(req.kind==='fork' && open.mock.calls).toContainEqual(['run',req.kind==='fork' && req.newBranchId]);
+    } finally {await page.destroy();panel.remove();}
 });

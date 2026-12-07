@@ -11,8 +11,11 @@ const kinds = ['decision','claim','evidence','dead_end','open_question'];
 function object(properties:Record<string,unknown>,required=Object.keys(properties)) {
     return {type:'object',properties,required,additionalProperties:false};
 }
+const line={type:'integer',minimum:1};
+const digest={type:'string',pattern:'^[0-9a-f]{64}$'};
+const ranges={type:'array',maxItems:128,items:object({entryId:id,blobSha:digest,startLine:line,endLine:line})};
 const draft=object({entryId:id,kind:{enum:kinds},title:{type:'string',minLength:1,maxLength:512},
-    body:{type:'string',maxLength:32768},citations:ids,supersedes:ids},['entryId','kind','title','body','citations']);
+    body:{type:'string',maxLength:32768},citations:ids,citationLines:ranges,supersedes:ids},['entryId','kind','title','body','citations']);
 const commit=object({entries:{type:'array',items:draft,minItems:1,maxItems:128}});
 const signal={oneOf:[
     object({signal:{const:'PASS'},blackboardCommitId:id}),
@@ -22,7 +25,6 @@ const signal={oneOf:[
 const read=object({entryIds:ids});
 const search=object({query:{type:'string',maxLength:512},filters:object({kind:{enum:[...kinds,'human_override']},
     scopeTag:id,status:{enum:['active','disputed','superseded','invalidated']}},[])});
-const line={type:'integer',minimum:1};
 const lines=object({blobSha:{type:'string',pattern:'^[0-9a-f]{64}$'},startLine:line,endLine:line});
 const definitions={read_entries:read,search_blackboard:search,fetch_blob_lines:lines,
     commit_blackboard_snapshot:commit,submit_control_signal:signal};

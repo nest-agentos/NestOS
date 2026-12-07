@@ -193,7 +193,7 @@ it('upgrades a version-one checkpoint and reconciles its existing Room reservati
         raw.exec("INSERT INTO node_invocations VALUES('inv','main','one','',1,'running','[]','[]','room',NULL,NULL)");
         raw.exec("INSERT INTO budget_reservations VALUES('inv-room','run',25,0); INSERT INTO workflow_exchanges VALUES('inv',0,'digest')");
         const db=await openStore();
-        expect(raw.prepare('PRAGMA user_version').get()).toMatchObject({user_version:3});
+        expect(raw.prepare('PRAGMA user_version').get()).toMatchObject({user_version:4});
         expect(db.turnState('room')).toMatchObject({invocationId:'inv',phaseId:undefined,status:'running'});
         expect(raw.prepare('SELECT phase FROM workflow_exchanges').get()).toMatchObject({phase:'inv'});
         expect(db.hasLegacyRoomBudget('inv')).toBe(true);

@@ -425,3 +425,80 @@ it('expands a playbook without creating a run and approves only the revalidated 
         expect((await api.listRuns(scope())).runs).toMatchObject([{runId,branchId,title:playbook.title}]);
     });
 },30000);
+
+it('freezes selected management materials, fills the session card, and preserves the run across archive and deletion',async()=>{
+    await withHost({},async({runtime,restart,host})=>{
+        let api=runtime.roomWorkflows!;
+        const session=await runtime.superadmin!.createSessionDraft({title:'Source'}),sessionId=session.sessionId;
+        const {RoundLog}=await import('@nestos/llm-session');
+        const log=new RoundLog(runtime.sessionRepository,sessionId);
+        await runtime.sessionRepository.writeAttachment(sessionId,'ledger.txt',new TextEncoder().encode('file evidence').buffer);
+        await log.append('main',{id:'r1',sessionId,historyParentIds:[],executions:[],createdAt:Date.now(),origin:'user',status:'completed',
+            input:[{role:'user',content:'selected question',attachments:[{name:'ledger.txt',type:'file',source:'ledger.txt'}]}],
+            output:[{role:'assistant',content:'selected answer'}]});
+        const inspect=()=>api.inspectSession({operationId:randomUUID(),projectId:'root',sessionId,branch:'main',materials:true});
+        const catalog=await inspect();
+        expect(catalog.options.map(o=>o.kind).sort()).toEqual(['assistant','attachment','round','user']);
+        const sel={sessionId,branch:'main',keys:catalog.options.filter(o=>o.kind!=='round').map(o=>o.key)};
+        const input={plan:{...plan,nodes:[node('first',[])]},evidenceEntryIds:[],sessionSource:sel};
+        const scope=()=>({projectId:'root',operationId:randomUUID()}),runId=randomUUID(),branchId=randomUUID();
+        await expect(api.preview({...scope(),...input,projectId:(await runtime.projects.personal()).project.id})).rejects.toMatchObject({code:'EACCES'});
+        const preview=await api.preview({...scope(),...input});
+        const start={...scope(),...input,kind:'start' as const,runId,branchId,confirmDigest:preview.confirmDigest};
+        const changed={...start,sessionSource:{...sel,keys:sel.keys.slice(1)}};
+        await expect(api.change(changed)).rejects.toMatchObject({code:'CONFIRM_DIGEST_DRIFT'});
+        expect((await inspect()).cards).toEqual([]);
+        await api.change(start);
+        await vi.waitFor(async()=>expect((await inspect()).cards[0]).toMatchObject({runId,branchId,status:'completed',summary:expect.stringContaining('Reviewed evidence')}),{timeout:15000});
+        api=await restart();
+        const service=host().superadmin!;
+        expect((await inspect()).cards).toHaveLength(1);
+        await service.setSessionsArchived({sessionIds:[sessionId],operationId:randomUUID(),archived:true});
+        await expect(inspect()).rejects.toBeDefined();
+        await service.setSessionsArchived({sessionIds:[sessionId],operationId:randomUUID(),archived:false});
+        expect((await inspect()).cards).toEqual([]);
+        await service.deleteSession(sessionId);
+        const read=await api.readBranch({...scope(),runId,branchId});
+        const seed=read.snapshots.find(s=>s.producer.nodeId==='$input')!;
+        const {entries}=await api.readSnapshot({...scope(),runId,branchId,snapshotId:seed.snapshotId});
+        expect(entries.map(e=>e.body).sort()).toEqual(['ledger.txt','selected answer','selected question']);
+        const sha=entries.find(e=>e.body==='ledger.txt')!.provenance.sourceBlobShas![0]!;
+        expect((await api.readSource({...scope(),runId,branchId,snapshotId:seed.snapshotId,blobSha:sha,startLine:1,endLine:40})).lines).toEqual(['file evidence']);
+        expect((await api.listAudit({...scope(),runId})).length).toBeGreaterThan(0);
+    });
+},35000);
+
+it('forks the same immutable cut after restart and edits only the new branch against a shared budget',async()=>{
+    await withHost({},async({runtime,projectId,restart,model})=>{
+        let api=runtime.roomWorkflows!;
+        const scope=()=>({projectId,operationId:randomUUID()}),runId=randomUUID(),branchId=randomUUID(),other=randomUUID();
+        const input={plan:{...plan,nodes:[node('first',[]),{...node('last',['first']),onSignal:[]}]},evidenceEntryIds:[],initialInput:'Shared premise'};
+        const {confirmDigest}=await api.preview({...scope(),...input});
+        await api.change({...scope(),...input,runId,branchId,confirmDigest,kind:'start'});
+        const read=(branch=branchId)=>api.readBranch({...scope(),runId,branchId:branch});
+        await vi.waitFor(async()=>expect((await read()).invocations.at(-1)?.status).toBe('waiting_approval'),{timeout:12000});
+        const parent=await read(),held=parent.invocations.at(-1)!,snapshotId=held.reviewSnapshotId!;
+        const cmd={...scope(),runId,branchId,kind:'fork' as const,snapshotId,newBranchId:other};
+        const calls=model.calls.length;
+        expect(await api.change(cmd)).toMatchObject({runId,branchId:other});
+        api=await restart();
+        expect(await api.change(cmd)).toMatchObject({branchId:other});
+        const fork=await read(other),approval=fork.invocations.at(-1)!;
+        expect(fork.branch.forkPoint).toEqual({branchId,snapshotId});
+        expect(fork.snapshots.map(s=>s.snapshotId)).toEqual(parent.snapshots.map(s=>s.snapshotId));
+        expect(approval).toMatchObject({status:'waiting_approval',nodeId:'last',reviewSnapshotId:snapshotId});
+        expect(approval.roomId).not.toBe(held.roomId);
+        expect(model.calls).toHaveLength(calls);
+        const board=()=>api.readSnapshot({...scope(),runId,branchId:other,snapshotId});
+        const original=(await board()).entries[0]!.entryId;
+        await api.change({...scope(),runId,branchId:other,kind:'editBlackboardAndApprove',invocationId:approval.invocationId,snapshotId,
+            confirmDigest:fork.confirmDigest,edits:[{title:'Alternate premise',body:'Use branch B',supersedes:[original],citations:[]}]});
+        await vi.waitFor(async()=>expect((await read(other)).invocations.at(-1)?.status).toBe('completed'),{timeout:12000});
+        expect((await board()).entries[0]?.status).toBe('invalidated');
+        expect((await api.readSnapshot({...scope(),runId,branchId,snapshotId})).entries[0]?.status).toBe('active');
+        const a=await read(),b=await read(other);
+        expect(a.invocations.at(-1)?.status).toBe('waiting_approval');
+        expect(a.budget).toEqual(b.budget);expect(a.budget.spent).toBeGreaterThan(parent.budget.spent);
+        await expect(api.readSnapshot({...scope(),runId,branchId,snapshotId:b.snapshots.at(-1)!.snapshotId})).rejects.toBeDefined();
+    });
+},35000);

@@ -50,6 +50,7 @@ export function registerRoomWorkflowBus(router:Router,runtime:Promise<Applicatio
         if (!port) throw new BusError({code:'UNAVAILABLE',message:'Workflow service unavailable'});
         return port;
     };
+    router.registerQuery('roomWorkflows.inspectSession',async input=>(await operator()).inspectSession(input).catch(workflowFailure));
     router.registerQuery('roomWorkflows.previewRevision',async input=>(await operator()).previewRevision(input).catch(workflowFailure));
     router.registerQuery('roomWorkflows.readSnapshot',async input=>(await operator()).readSnapshot(input).catch(workflowFailure));
     router.registerQuery('roomWorkflows.readSource',async input=>(await operator()).readSource(input).catch(workflowFailure));

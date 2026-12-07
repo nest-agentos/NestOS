@@ -7,7 +7,7 @@ import {reviewSnapshotSql} from './room-workflow-board';
 
 interface AttemptRow {
     invocation_id: string; node_id: string; scope_tag: string; attempt_seq: number;
-    status: NodeStatus; room_id: string; pinned_snapshots: string; pinned_entries: string; error_code: string | null;
+    status: NodeStatus; room_id: string|null; inherited:number; pinned_snapshots: string; pinned_entries: string; error_code: string | null;
     phase:string|null; published_snapshot:string|null; review_snapshot:string|null; state_at:number;
     resume_after_auth: NodeInvocation['resumeAfterAuth'] | null;
 }
@@ -18,9 +18,9 @@ export function workflowView(db: WorkflowDatabase, runId: string, branchId: stri
         LEFT JOIN workflow_branch_plans p USING(branch_id) WHERE r.run_id=? AND b.branch_id=?`)
         .get(runId,branchId) as {plan:string;root_run_id:string;confirm_digest:string;created_at:number;token_limit:number;spent:number;reserved:number} | undefined;
     if (!run) throw Object.assign(new Error('Unknown workflow branch'), {code:'WORKFLOW_BRANCH_SCOPE'});
-    const rows = db.prepare(`SELECT i.*,CASE WHEN status IN ('waiting_approval','paused_human') THEN coalesce(${reviewSnapshotSql},'') END AS review_snapshot FROM node_invocations i WHERE branch_id=? ORDER BY i.rowid`).all(branchId) as AttemptRow[];
+    const rows = db.prepare(`SELECT i.*,EXISTS(SELECT 1 FROM inherited_snapshots h WHERE h.branch_id=i.branch_id AND h.invocation_id=i.invocation_id) AS inherited,CASE WHEN status IN ('waiting_approval','paused_human') THEN coalesce(${reviewSnapshotSql},'') END AS review_snapshot FROM node_invocations i WHERE branch_id=? ORDER BY i.rowid`).all(branchId) as AttemptRow[];
     const invocations = rows.map((r): NodeInvocation => ({runId, branchId, rootRunId:run.root_run_id, nodeId:r.node_id,
-        invocationId:r.invocation_id, attemptSeq:r.attempt_seq, phaseId:r.phase ?? undefined, publishedSnapshotId:r.published_snapshot ?? undefined, statusSince:r.state_at, status:r.status, roomId:r.room_id, scopeTag:r.scope_tag,
+        invocationId:r.invocation_id, attemptSeq:r.attempt_seq, phaseId:r.phase ?? undefined, publishedSnapshotId:r.published_snapshot ?? undefined, statusSince:r.state_at, status:r.status, roomId:r.room_id ?? undefined,...(r.inherited?{inherited:true}:{}), scopeTag:r.scope_tag,
         reviewSnapshotId:r.review_snapshot ?? undefined, pinnedSnapshotIds:JSON.parse(r.pinned_snapshots), pinnedEntryIds:JSON.parse(r.pinned_entries),
         ...(r.resume_after_auth ? {resumeAfterAuth:r.resume_after_auth} : {}), ...(r.error_code ? {errorCode:r.error_code} : {})}));
     return {budget:{limit:run.token_limit,spent:run.spent,reserved:run.reserved},confirmDigest:run.confirm_digest, createdAt:run.created_at, plan:JSON.parse(run.plan) as SubPlanSpec, invocations, snapshots:workflowSnapshots(db, branchId, invocations)};
@@ -30,7 +30,7 @@ function workflowSnapshots(db: WorkflowDatabase, branchId: string, invocations: 
     const producers = new Map(invocations.map(row => [row.invocationId, row]));
     const rows = db.prepare(`SELECT s.snapshot_id,s.invocation_id,s.parent_ids,
         (SELECT json_group_array(entry_id ORDER BY entry_id) FROM blackboard_entries e WHERE e.snapshot_id=s.snapshot_id) AS entries
-        FROM blackboard_snapshots s JOIN node_invocations i USING(invocation_id) WHERE i.branch_id=? ORDER BY s.rowid`)
+        FROM visible_workflow_boards s WHERE s.branch_id=? ORDER BY s.seq`)
         .all(branchId) as {snapshot_id:string;invocation_id:string;parent_ids:string;entries:string}[];
     return rows.map(row => {
         const {runId, branchId, nodeId, invocationId, attemptSeq} = producers.get(row.invocation_id)!;
@@ -57,19 +57,17 @@ function citationSources(db:WorkflowDatabase,branch:string,snapshot:string,ids:s
         SELECT ? UNION SELECT p.value FROM ancestors a JOIN blackboard_snapshots s ON s.snapshot_id=a.id,json_each(s.parent_ids) p
     ), candidates AS (
         SELECT e.entry_id AS entryId,s.snapshot_id AS snapshotId,json_extract(e.entry,'$.title') AS title,
-            row_number() OVER (PARTITION BY e.entry_id ORDER BY s.rowid DESC) AS rank FROM ancestors a
-        JOIN blackboard_snapshots s ON s.snapshot_id=a.id JOIN node_invocations i USING(invocation_id)
-        JOIN blackboard_entries e USING(snapshot_id) WHERE i.branch_id=? AND e.entry_id IN (SELECT value FROM json_each(?))
+            row_number() OVER (PARTITION BY e.entry_id ORDER BY s.seq DESC) AS rank FROM ancestors a
+        JOIN visible_workflow_boards s ON s.snapshot_id=a.id
+        JOIN blackboard_entries e USING(snapshot_id) WHERE s.branch_id=? AND e.entry_id IN (SELECT value FROM json_each(?))
     ) SELECT entryId,snapshotId,title FROM candidates WHERE rank=1 ORDER BY entryId`)
         .all(snapshot,branch,JSON.stringify(ids)) as WorkflowSnapshotReview['citations'];
 }
 
 export function reviewWorkflowSnapshot(db:WorkflowDatabase,branch:string,snapshot:string):WorkflowSnapshotReview {
-    const current=db.prepare(`SELECT i.node_id,i.scope_tag,s.rowid AS seq,s.parent_ids FROM blackboard_snapshots s
-        JOIN node_invocations i USING(invocation_id) WHERE snapshot_id=? AND branch_id=?`).get(snapshot,branch) as
+    const current=db.prepare(`SELECT node_id,scope_tag,seq,parent_ids FROM visible_workflow_boards WHERE snapshot_id=? AND branch_id=?`).get(snapshot,branch) as
         {node_id:string;scope_tag:string;seq:number;parent_ids:string};
-    const previous=db.prepare(`SELECT s.snapshot_id FROM blackboard_snapshots s JOIN node_invocations i USING(invocation_id)
-        WHERE i.branch_id=? AND i.node_id=? AND i.scope_tag=? AND s.rowid<? ORDER BY s.rowid DESC LIMIT 1`)
+    const previous=db.prepare(`SELECT snapshot_id FROM visible_workflow_boards WHERE branch_id=? AND node_id=? AND scope_tag=? AND seq<? ORDER BY seq DESC LIMIT 1`)
         .get(branch,current.node_id,current.scope_tag,current.seq) as {snapshot_id:string}|undefined;
     const comparisonSnapshotIds:string[]=previous?[previous.snapshot_id]:JSON.parse(current.parent_ids);
     const prior=snapshotEntries(db,branch,comparisonSnapshotIds),entries=snapshotEntries(db,branch,[snapshot],true);

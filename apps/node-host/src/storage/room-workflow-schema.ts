@@ -27,15 +27,41 @@ export function initializeWorkflowSchema(db: WorkflowDatabase): void {
     db.exec('PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON');
     writeTransaction(db, () => {
         const {user_version} = db.prepare('PRAGMA user_version').get() as {user_version: number};
-        if (user_version === 3) return;
-        if (user_version !== 0 && user_version !== 1 && user_version !== 2) throw Object.assign(new Error('Unsupported workflow schema'), {code: 'WORKFLOW_SCHEMA_VERSION'});
+        if (user_version === 4) return;
+        if (user_version !== 0 && user_version !== 1 && user_version !== 2 && user_version !== 3) throw Object.assign(new Error('Unsupported workflow schema'), {code: 'WORKFLOW_SCHEMA_VERSION'});
         if (user_version === 0) db.exec(workflowSchemaV1);
         if (user_version < 2) db.exec(protectionSchema);
-        db.exec(`CREATE TABLE workflow_branch_plans(branch_id TEXT PRIMARY KEY REFERENCES chain_branches,
+        if (user_version < 3) db.exec(`CREATE TABLE workflow_branch_plans(branch_id TEXT PRIMARY KEY REFERENCES chain_branches,
             plan TEXT NOT NULL,confirm_digest TEXT NOT NULL) STRICT;
             CREATE INDEX workflow_runs_created ON chain_runs(created_at DESC,run_id DESC);
             CREATE INDEX workflow_branches_by_run ON chain_branches(run_id,branch_id);
             PRAGMA user_version=3`);
+        db.exec(`CREATE TABLE snapshot_plan_versions(run_id TEXT NOT NULL,confirm_digest TEXT NOT NULL,plan TEXT NOT NULL,PRIMARY KEY(run_id,confirm_digest)) STRICT;
+            CREATE TABLE snapshot_confirmations(snapshot_id TEXT PRIMARY KEY REFERENCES blackboard_snapshots,confirm_digest TEXT NOT NULL) STRICT;
+            CREATE TRIGGER capture_snapshot_plan AFTER INSERT ON blackboard_snapshots BEGIN
+                INSERT OR IGNORE INTO snapshot_plan_versions SELECT r.run_id,coalesce(p.confirm_digest,r.confirm_digest),coalesce(p.plan,r.plan)
+                    FROM node_invocations i JOIN chain_branches b USING(branch_id) JOIN chain_runs r USING(run_id)
+                    LEFT JOIN workflow_branch_plans p USING(branch_id) WHERE i.invocation_id=new.invocation_id;
+                INSERT INTO snapshot_confirmations SELECT new.snapshot_id,coalesce(p.confirm_digest,r.confirm_digest)
+                    FROM node_invocations i JOIN chain_branches b USING(branch_id) JOIN chain_runs r USING(run_id)
+                    LEFT JOIN workflow_branch_plans p USING(branch_id) WHERE i.invocation_id=new.invocation_id;
+            END;
+            CREATE TABLE workflow_session_cards(branch_id TEXT PRIMARY KEY REFERENCES chain_branches,session_id TEXT NOT NULL,
+            session_branch TEXT NOT NULL,epoch TEXT NOT NULL,summary TEXT NOT NULL DEFAULT '') STRICT;
+            CREATE INDEX session_cards_source ON workflow_session_cards(session_id,session_branch,epoch);
+            CREATE TABLE inherited_snapshots(branch_id TEXT NOT NULL REFERENCES chain_branches,snapshot_id TEXT NOT NULL REFERENCES blackboard_snapshots,
+                invocation_id TEXT NOT NULL REFERENCES node_invocations,PRIMARY KEY(branch_id,snapshot_id)) STRICT;
+            CREATE INDEX inherited_invocation ON inherited_snapshots(branch_id,invocation_id);
+            CREATE VIEW workflow_visible_snapshots AS
+                SELECT i.branch_id,s.snapshot_id,i.invocation_id FROM blackboard_snapshots s JOIN node_invocations i USING(invocation_id)
+                UNION ALL SELECT branch_id,snapshot_id,invocation_id FROM inherited_snapshots;
+            CREATE VIEW visible_workflow_boards AS SELECT v.branch_id,v.invocation_id,s.snapshot_id,s.parent_ids,s.rowid AS seq,
+                i.node_id,i.scope_tag FROM workflow_visible_snapshots v JOIN blackboard_snapshots s USING(snapshot_id)
+                JOIN node_invocations i ON i.invocation_id=v.invocation_id;
+            CREATE VIEW visible_workflow_overrides AS SELECT v.branch_id,v.snapshot_id,v.seq AS sequence
+                FROM visible_workflow_boards v JOIN branch_overrides o USING(snapshot_id);
+            CREATE INDEX workflow_snapshot_invocation ON blackboard_snapshots(invocation_id);
+            PRAGMA user_version=4`);
     });
 }
 

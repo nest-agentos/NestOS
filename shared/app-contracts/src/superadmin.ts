@@ -381,6 +381,7 @@ export interface SuperadminRunFilter {
 }
 
 export interface SuperadminSessionSummary {
+    workflowEpoch?:string;
     sessionId: string;
     ownerId: string;
     title: string;

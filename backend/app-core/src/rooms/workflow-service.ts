@@ -1,4 +1,5 @@
-import {createModuleLogger} from '@nestos/common';
+import {WorkflowSessionMaterials} from './workflow-session';
+import {createModuleLogger,sha256HexSync} from '@nestos/common';
 import type {LocalApplicationServices, RoomChainScope, RoomWorkflowOperatorPort} from '@nestos/app-contracts/services';
 import {chainProject, chainUUID, RoomChainStore} from './chain-store';
 import {previewWorkflowPlan,previewWorkflowRevision} from './workflow-plan';
@@ -18,7 +19,7 @@ type PreviewRequest=Parameters<OperatorPort['preview']>[0];
 export class WorkflowOperator implements OperatorPort {
     constructor(private readonly services: Services, private readonly repository: WorkflowRepositoryFactory,
         private readonly execution: WorkflowExecution, private readonly authorize: (project:string)=>Promise<void>,
-        private readonly actor: string,private readonly authorizeRead:(id:string)=>Promise<void>) {}
+        private readonly actor: string,private readonly authorizeRead:(id:string)=>Promise<void>,private readonly sessions:WorkflowSessionMaterials) {}
 
     private async scope(request: RoomChainScope, write=false) {
         if (typeof request.projectId!=='string' || !chainProject.test(request.projectId)
@@ -28,9 +29,24 @@ export class WorkflowOperator implements OperatorPort {
     }
 
     async preview(request: PreviewRequest) {
-        return this.review(request,'plan',()=>previewWorkflowPlan(this.services,request));
+        return this.review(request,'plan',async()=>(await this.resolveInput(request)).preview);
     }
 
+    async inspectSession(request:Parameters<OperatorPort['inspectSession']>[0]) {
+        await this.scope(request);
+        const binding=await this.sessions.binding(request.projectId,request);
+        const [cards,page]=await Promise.all([this.repository(request.projectId).then(db=>db.sessionCards(binding)),
+            request.materials?this.sessions.catalog(request,request.after):{options:[]}]);
+        if (request.materials && (await this.sessions.binding(request.projectId,request)).epoch!==binding.epoch) return fail('WORKFLOW_SESSION_HISTORY_CHANGED');
+        return {cards,...page};
+    }
+    private async resolveInput(request:PreviewRequest) {
+        const [plan,source]=await Promise.all([previewWorkflowPlan(this.services,request),request.sessionSource &&
+            this.sessions.resolve(request.projectId,request.sessionSource)]);
+        const preview=source?{...plan,confirmDigest:sha256HexSync(JSON.stringify([plan.confirmDigest,source.binding,
+            source.materials.map(item=>[item.key,item.sha])]))}:plan;
+        return {preview,source};
+    }
     async previewRevision(request:Parameters<OperatorPort['previewRevision']>[0]) {
         return this.review(request,'checkpoint',async()=>{
             const db=await this.repository(request.projectId);
@@ -76,7 +92,7 @@ export class WorkflowOperator implements OperatorPort {
         const started=performance.now();
         try {
             await this.scope(command,true);
-            const {projectId,runId,branchId,operationId}=command;
+            const {projectId,runId,operationId}=command,branchId=command.kind==='fork'?command.newBranchId:command.branchId;
             const db=await this.repository(projectId);
             const receipt=await this.apply(db,command);
             await this.execution.arm({projectId,runId,branchId},operationId);
@@ -96,6 +112,7 @@ export class WorkflowOperator implements OperatorPort {
         const {runId,branchId,operationId}=command;
         if (command.kind==='start') return this.start(db,command);
         await this.authorize(command.projectId);
+        if (command.kind==='fork') return db.forkWorkflow(operationId,runId,branchId,command.snapshotId,command.newBranchId,this.actor);
         db.expire(runId,branchId);
         if (command.kind==='pauseRunningNode' || command.kind==='resumeAuth')
             return db.protect(operationId,runId,branchId,command.invocationId,command.kind);
@@ -123,12 +140,15 @@ export class WorkflowOperator implements OperatorPort {
     private async start(db: Awaited<ReturnType<WorkflowRepositoryFactory>>,command:Extract<WorkflowCommand,{kind:'start'}>) {
         const {operationId,runId,branchId}=command;
         if (db.acceptedStart(operationId,command)) return;
-        const frozen=await confirmed(this.preview(command));
+        const {preview:frozen,source}=await confirmed(this.resolveInput(command));
         if (command.confirmDigest!==frozen.confirmDigest) fail('CONFIRM_DIGEST_DRIFT');
         const input=command.initialInput;
         const seed=input && {sha:await db.blobs.write(new TextEncoder().encode(input)),body:input.slice(0,2048),actor:this.actor};
+        const seeds=await Promise.all((source?.materials ?? []).map(async item=>({
+            sha:await db.blobs.write(item.bytes),title:item.title,body:item.body,sourceKey:item.key,actor:this.actor})));
         await this.authorize(command.projectId);
-        return db.startWorkflow(operationId,runId,branchId,frozen.resolvedPlan,frozen.confirmDigest,command.evidenceEntryIds,command,seed || undefined);
+        if (source && (await this.sessions.binding(command.projectId,source.binding)).epoch!==source.binding.epoch) return fail('CONFIRM_DIGEST_DRIFT');
+        return db.startWorkflow(operationId,runId,branchId,frozen.resolvedPlan,frozen.confirmDigest,command.evidenceEntryIds,command,seed?[seed,...seeds]:seeds,source?.binding);
     }
 
     async readAudit(request:Parameters<OperatorPort['readAudit']>[0]) {
@@ -148,8 +168,9 @@ export class WorkflowOperator implements OperatorPort {
     async readBranch(request: Parameters<OperatorPort['readBranch']>[0]) {
         await this.scope(request);
         const {runId,branchId}=request;
-        const {invocations,snapshots,plan,confirmDigest,budget}=(await this.repository(request.projectId)).readWorkflow(runId,branchId);
-        return {branch:{runId,branchId,rootRunId:runId},invocations,snapshots,plan,confirmDigest,budget};
+        const db=await this.repository(request.projectId),{invocations,snapshots,plan,confirmDigest,budget}=db.readWorkflow(runId,branchId);
+        const branches=db.branches(runId);
+        return {branches,branch:branches.find(b=>b.branchId===branchId)!,invocations,snapshots,plan,confirmDigest,budget};
     }
 
     async readEntries(request: Parameters<OperatorPort['readEntries']>[0]) {

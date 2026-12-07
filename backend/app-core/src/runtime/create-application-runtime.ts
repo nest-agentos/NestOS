@@ -92,6 +92,7 @@ import {isRoomExecutionSession} from '../rooms/execution-session';
 import {RoomChainExecution} from '../rooms/chain-execution';
 import {workflowTurnGuard} from '../rooms/workflow-turn';
 import {WorkflowExecution} from '../rooms/workflow-execution';
+import {WorkflowSessionMaterials} from '../rooms/workflow-session';
 import {WorkflowOperator} from '../rooms/workflow-service';
 import {RoomChains} from '../rooms/chain-service';
 import {authorizeScheduledRound} from '../dream/schedule-authority';
@@ -651,7 +652,8 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
         const workflowExecution=options.workflowRepository && new WorkflowExecution(kernelCore,{vfs,agentService,projects},
             roomExecution,recovery,options.workflowRepository,authorizeWorkflow);
         const roomWorkflows=workflowExecution && new WorkflowOperator({agentService,projects,vfs},options.workflowRepository!,
-            workflowExecution,authorizeWorkflow,options.superadminHost?.actorId ?? 'local',authorizeWorkflowRead);
+            workflowExecution,authorizeWorkflow,options.superadminHost?.actorId ?? 'local',authorizeWorkflowRead,
+            new WorkflowSessionMaterials(sessionRepository,async id=>{if (!superadmin) throw new FSError('EACCES','Management unavailable');return superadmin.openSession(id);}));
         remoteGuard = async id => {
             if (!await recovery.acquireMetadataLease(id)) throw new Error(`Session is owned by another host: ${id}`);
             await mountGuard(id);

@@ -186,6 +186,7 @@ export const NESTOS_APPBUS_CONTRACT = {
       output: passThrough<Awaited<ReturnType<NonNullable<ApplicationBackend['readRoom']>>>>(),
       safeToRetry: true,
     },
+    'roomWorkflows.inspectSession': {...workflowMethod('inspectSession'),safeToRetry:true},
     'roomWorkflows.previewRevision': {...workflowMethod('previewRevision'), safeToRetry: true},
     'roomWorkflows.readSnapshot': {...workflowMethod('readSnapshot'), safeToRetry: true},
     'roomWorkflows.readSource': {...workflowMethod('readSource'), safeToRetry: true},

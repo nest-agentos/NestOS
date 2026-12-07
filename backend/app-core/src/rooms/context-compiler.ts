@@ -42,6 +42,7 @@ export function diffBlackboard(before: readonly BlackboardEntry[], after: readon
 function sameEntry(a: BlackboardEntry, b: BlackboardEntry): boolean {
     return a.kind === b.kind && a.scopeTag === b.scopeTag && a.title === b.title && a.body === b.body
         && a.status === b.status && JSON.stringify(a.citations) === JSON.stringify(b.citations)
+        && JSON.stringify(a.citationLines) === JSON.stringify(b.citationLines)
         && JSON.stringify(a.supersedes) === JSON.stringify(b.supersedes)
         && (['runId','branchId','nodeId','attemptSeq','invocationId','authorId','authorType','createdAt'] as const)
             .every(key => a.provenance[key] === b.provenance[key])

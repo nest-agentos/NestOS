@@ -2426,3 +2426,10 @@
     .workbench-tag-row__edit { width: 44px; opacity: 1; }
     .workbench-tags-drawer__search { font-size: 16px; }
 }
+
+.room-workflow-comparison {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 1rem;
+    overflow-wrap: anywhere;
+}

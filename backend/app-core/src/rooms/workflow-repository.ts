@@ -1,4 +1,4 @@
-import type {WorkflowSnapshotReview,AuditSpan, AuditPayload, AgentBoardDraft, ControlPlaneSignal, GuardedBoardEntry, HumanBoardEdit, InvocationIdentity,
+import type {WorkflowSeed,WorkflowSessionBinding,WorkflowSessionCard,WorkflowSnapshotReview,AuditSpan, AuditPayload, AgentBoardDraft, ControlPlaneSignal, GuardedBoardEntry, HumanBoardEdit, InvocationIdentity,
     NodeStatus, SubPlanSpec,RoomWorkflowCommand,WorkflowRunCursor,WorkflowRunSummary} from '@nestos/app-contracts/services';
 import type {RoutingView} from './workflow-routing';
 
@@ -7,6 +7,9 @@ export type WorkflowModelInput = import('@nestos/llm-tasks').DurableProgramInput
 export type WorkflowTurnState = InvocationIdentity & {rootRunId:string;status:NodeStatus;deadline:number};
 export type RevisionApproval=Extract<RoomWorkflowCommand,{kind:'approve'}>;
 export interface WorkflowRepository {
+    sessionCards(binding:WorkflowSessionBinding):WorkflowSessionCard[];
+    forkWorkflow(op:string,run:string,branch:string,snapshot:string,target:string,actor:string):unknown;
+    branches(run:string):import('@nestos/app-contracts/services').Branch[];
     readSnapshot(run:string,branch:string,snapshot:string):WorkflowSnapshotReview;
     readSource(run:string,branch:string,snapshot:string,sha:string,start:number,end:number):{lines:string[];startLine:number;totalLines:number};
     listRuns(after?:WorkflowRunCursor):{runs:WorkflowRunSummary[];next?:WorkflowRunCursor};
@@ -20,7 +23,7 @@ export interface WorkflowRepository {
         list(run:string,after:string,limit:number):AuditSpan[];
     };
     acceptedStart(op:string,command:unknown): boolean;
-    startWorkflow(op: string, run: string, branch: string, plan: SubPlanSpec, digest: string, evidenceIds: readonly string[],command:unknown,input?:{sha:string;body:string;actor:string}): unknown;
+    startWorkflow(op: string, run: string, branch: string, plan: SubPlanSpec, digest: string, evidenceIds: readonly string[],command:unknown,inputs?:WorkflowSeed[],binding?:WorkflowSessionBinding): unknown;
     readWorkflow(run: string, branch: string): RoutingView & {confirmDigest:string; createdAt:number;budget:{limit:number;spent:number;reserved:number}};
     transition(op: string, invocation: string, from: NodeStatus, to: NodeStatus, code?: string): unknown;
     expire(run:string,branch:string,now?:number): void;

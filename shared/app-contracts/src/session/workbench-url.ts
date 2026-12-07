@@ -15,6 +15,7 @@ export function workbenchHash(resource?: string | null, projectId?: string): str
     const rootPage = /^@root\/(resources|schedules|archive)$/.exec(resource);
     if (rootPage) return prefix + '/root/' + rootPage[1];
     const room = roomRoute(resource);
+    if (room?.source) return prefix+'/root/rooms/chains/from/'+encodeURIComponent(room.source.sessionId)+'/'+encodeURIComponent(room.source.branch);
     if (room?.chain && projectIdPattern.test(room.projectId))
         return `${prefix}/${room.projectId}/rooms/chains${room.chainId ? '/' + room.chainId + (room.branchId ? '/'+room.branchId : '') : ''}`;
     if (room && projectIdPattern.test(room.projectId))
@@ -51,6 +52,10 @@ export function workbenchUrlResource(path: string): string | undefined {
         if (parts.length === 2 && ['resources', 'schedules', 'archive'].includes(kind)) return '@root/' + kind;
     }
     if (!projectIdPattern.test(projectId)) return;
+    if (kind==='rooms' && first==='chains' && second==='from' && query===undefined && parts.length===6) {
+        const path='@room/'+projectId+'/chains/from/'+parts[4]+'/'+parts[5];
+        return roomRoute(path)?.source?path:undefined;
+    }
     if (kind === 'sessions' && parts.length === 3) return localSession(first, query);
     if (kind === 'rooms' && first === 'chains' && query === undefined
         && (parts.length === 3 || (parts.length === 4 && roomIdPattern.test(second))

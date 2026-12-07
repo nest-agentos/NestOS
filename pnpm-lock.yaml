@@ -406,6 +406,9 @@ importers:
         specifier: ^4.4.2
         version: 4.4.2
     devDependencies:
+      '@nestos/llm-session':
+        specifier: workspace:*
+        version: link:../../backend/llm-session
       '@types/js-yaml':
         specifier: ^4.0.9
         version: 4.0.9

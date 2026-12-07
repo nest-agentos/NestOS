@@ -16,11 +16,12 @@ export class WorkflowRunPage {
     private readonly operations=new Map<string,string>();
     private previous?:string;
     private view?:View;
+    private readonly forks=new Map<string,{operationId:string;newBranchId:string}>();
     private editing=false;
 
     constructor(private readonly api:RoomWorkflowOperatorPort,private readonly projectId:string,private readonly runId:string,
         private readonly branchId:string,private readonly targets:()=>Promise<RoomTarget[]>,private readonly title:(title:string)=>void,
-        private readonly action:Action, private readonly schedule:(active:boolean)=>void) {
+        private readonly action:Action, private readonly schedule:(active:boolean)=>void,private readonly openBranch:(id:string)=>Promise<void>) {
         this.element.append(this.heading,this.summary,this.nodes,this.detail);
     }
     private scope() {return {projectId:this.projectId,branchId:this.branchId,runId:this.runId,operationId:randomUUID()};}
@@ -28,7 +29,7 @@ export class WorkflowRunPage {
 
     async refresh():Promise<boolean> {
         const view=await this.api.readBranch(this.scope());
-        const identity=JSON.stringify([view.confirmDigest,view.invocations,view.budget,view.snapshots]);
+        const identity=JSON.stringify([view.confirmDigest,view.invocations,view.budget,view.snapshots,view.branches]);
         const changed=this.previous!==identity;
         if (changed) {
             this.previous=identity;this.view=view;
@@ -48,8 +49,56 @@ export class WorkflowRunPage {
         budget.setAttribute('aria-label',t('room.workflow.budget'));
         this.summary.replaceChildren(budget,chainElement('p',t('room.workflow.usage',{spent,reserved,limit})),
             this.button('room.workflow.audit',()=>this.audit()),this.button('room.chain.refresh',()=>this.refresh()));
+        this.branchControls(view);
         if (view.invocations.some(row=>['queued','running','waiting_approval','paused_auth','paused_human'].includes(row.status)))
             this.summary.append(this.button('room.workflow.cancel',()=>this.command({kind:'cancel'})));
+    }
+
+    private branchName(view:View,id:string) {
+        const index=view.branches?.findIndex(row=>row.branchId===id) ?? -1;
+        return index===0?t('room.workflow.mainBranch'):t('room.workflow.branchNumber',{number:index+1});
+    }
+
+    private branchControls(view:View) {
+        if (!view.branches || view.branches.length<2) return;
+        const select=chainElement('select');
+        for (const b of view.branches) select.append(new Option(this.branchName(view,b.branchId),b.branchId));
+        select.value=this.branchId;
+        select.onchange=()=>void this.action(()=>this.openBranch(select.value));
+        this.summary.append(label(t('room.workflow.branch'),select),this.button('room.workflow.compare',async()=>{
+            const others=chainElement('select');
+            for (const b of view.branches!.filter(b=>b.branchId!==this.branchId))
+                others.append(new Option(this.branchName(view,b.branchId),b.branchId));
+            const result=chainElement('div');result.className='room-workflow-comparison';
+            const compare=async()=>{const panels=await Promise.all([this.branchId,others.value].map(id=>this.comparisonPanel(id,view)));
+                result.replaceChildren(...panels);};
+            others.onchange=()=>void this.action(compare);
+            this.show(label(t('room.workflow.compareWith'),others),result);await compare();
+        }));
+    }
+
+    private async comparisonPanel(branchId:string,view:View) {
+        const scope={...this.scope(),branchId},state=await this.api.readBranch(scope),panel=chainElement('section');
+        panel.append(chainElement('h4',this.branchName(view,branchId)));
+        const leaves=state.plan.nodes.filter(node=>!state.plan.nodes.some(n=>n.dependsOn.includes(node.nodeId)));
+        const outputs=await Promise.all(leaves.map(async node=>{
+            const row=state.invocations.filter(r=>r.nodeId===node.nodeId).at(-1),box=chainElement('article');
+            box.append(chainElement('strong',node.executor.nodeKind==='swarm_room'?node.executor.settings.title:node.nodeId),
+                chainElement('span',' · '+t(`room.workflow.state.${row?.status ?? 'pending'}`)));
+            if (row?.status==='completed' && row.publishedSnapshotId) {
+                const board=await this.api.readSnapshot({...scope,snapshotId:row.publishedSnapshotId});
+                for (const entry of board.entries) box.append(chainElement('h5',entry.title),chainElement('p',entry.body));
+            }
+            return box;
+        }));
+        panel.append(...outputs);return panel;
+    }
+
+    private async fork(snapshotId:string) {
+        const ids=this.forks.get(snapshotId) ?? {operationId:randomUUID(),newBranchId:randomUUID()};
+        this.forks.set(snapshotId,ids);
+        const result=await this.api.change({...this.scope(),...ids,kind:'fork',snapshotId});
+        await this.openBranch(result.branchId);this.forks.delete(snapshotId);
     }
 
     private node(view:View,row:NodeInvocation) {
@@ -64,7 +113,7 @@ export class WorkflowRunPage {
         if (row.status==='paused_human') el.append(this.button('room.workflow.steer',()=>this.editBoard(view,row)));
         if (row.status==='paused_auth') el.append(chainElement('p',t('room.workflow.authHint')),
             this.button('room.workflow.resumeAuth',()=>this.command({kind:'resumeAuth',invocationId:row.invocationId})));
-        if (row.status==='blocked') el.append(this.button('room.workflow.retry',()=>this.command({kind:'retry',invocationId:row.invocationId})));
+        if (!row.inherited && row.status==='blocked') el.append(this.button('room.workflow.retry',()=>this.command({kind:'retry',invocationId:row.invocationId})));
         return el;
     }
     private checkpoint(el:HTMLElement,view:View,row:NodeInvocation) {
@@ -103,7 +152,7 @@ export class WorkflowRunPage {
 
     private async editPlan(view:View,row:NodeInvocation) {
         const targets=await this.targets(), choices=view.plan.nodes.filter(n=>n.executor.nodeKind==='swarm_room' &&
-            !view.invocations.some(r=>r.nodeId===n.nodeId && (r.status!=='waiting_approval' || r.errorCode==='REVISION_LIMIT')));
+            !view.invocations.some(r=>!r.inherited && r.nodeId===n.nodeId && (r.status!=='waiting_approval' || r.errorCode==='REVISION_LIMIT')));
         const select=chainElement('select'),form=chainElement('div');
         for (const n of choices) if (n.executor.nodeKind==='swarm_room') select.append(new Option(n.executor.settings.title,n.nodeId));
         select.value=row.nodeId;
@@ -153,7 +202,7 @@ export class WorkflowRunPage {
             if (entry.status==='disputed' || entry.kind==='open_question' || entry.status==='invalidated') urgent.push(item);
             else consensus.append(item);
         }
-        this.show(...urgent,diff,consensus);
+        this.show(...urgent,diff,consensus,this.button('room.workflow.fork',()=>this.fork(id)));
     }
 
     private entry(snapshotId:string,entry:BlackboardEntry,citations:WorkflowSnapshotReview['citations']) {
@@ -171,8 +220,11 @@ export class WorkflowRunPage {
                     button.disabled=true;
                     const source=this.entry(ref.snapshotId,origin,[]);
                     el.append(source);
-                    const sha=origin.provenance.sourceBlobShas?.[0];
-                    if (sha) await this.source(source,ref.snapshotId,sha);
+                    const ranges=entry.citationLines?.filter(r=>r.entryId===id) ?? [];
+                    if (ranges.length) {
+                        for (const range of ranges) await this.source(source,ref.snapshotId,range.blobSha,range);
+                    } else if (origin.provenance.sourceBlobShas?.[0]) await this.source(source,ref.snapshotId,origin.provenance.sourceBlobShas[0]);
+
                 }
             }));
             el.append(button);
@@ -182,12 +234,16 @@ export class WorkflowRunPage {
         return el;
     }
 
-    private async source(el:HTMLElement,snapshotId:string,blobSha:string) {
-        const text=chainElement('pre');let start=1;
+    private async source(el:HTMLElement,snapshotId:string,blobSha:string,range?:{startLine:number;endLine:number}) {
+        const text=chainElement('pre');let start=range?.startLine ?? 1;
         const more=this.button('room.chain.more',()=>page());
         const page=async()=>{
             const data=await this.api.readSource({...this.scope(),snapshotId,blobSha,startLine:start,endLine:start+39});
-            text.textContent+=data.lines.map((line,i)=>(start+i)+'  '+line+'\n').join('');
+            if (data.encoding && !text.childNodes.length) text.append(chainElement('strong',t('room.workflow.binaryHex')+'\n'));
+            for (const [i,line] of data.lines.entries()) {
+                const number=start+i,content=number+'  '+line+'\n';
+                text.append(range && number>=range.startLine && number<=range.endLine?chainElement('mark',content):document.createTextNode(content));
+            }
             start+=data.lines.length;more.hidden=start>data.totalLines;
         };
         await page();el.append(text,more);

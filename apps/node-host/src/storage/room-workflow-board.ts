@@ -5,7 +5,7 @@ import type {WorkflowDatabase} from './room-workflow-schema';
 function reject(code: string): never {throw Object.assign(new Error(code), {code});}
 export const reviewSnapshotSql=`(SELECT snapshot_id FROM blackboard_snapshots WHERE snapshot_id IN
     (coalesce(i.published_snapshot,json_extract(i.pinned_snapshots,'$[#-1]')),
-    (SELECT snapshot_id FROM branch_overrides WHERE branch_id=i.branch_id ORDER BY sequence DESC LIMIT 1)) ORDER BY rowid DESC LIMIT 1)`;
+    (SELECT snapshot_id FROM visible_workflow_overrides WHERE branch_id=i.branch_id ORDER BY sequence DESC LIMIT 1)) ORDER BY rowid DESC LIMIT 1)`;
 
 interface Reader {
     invocation_id:string; branch_id:string; node_id:string; attempt_seq:number; run_id:string;
@@ -19,8 +19,7 @@ export class WorkflowBlackboard {
     validatePins(branchId: string, snapshots: readonly string[], entries: readonly string[]): void {
         const visible = new Set<string>();
         for (const snapshot of snapshots) {
-            if (!this.db.prepare(`SELECT 1 FROM blackboard_snapshots s JOIN node_invocations i USING(invocation_id)
-                WHERE s.snapshot_id=? AND i.branch_id=?`).get(snapshot,branchId)) return reject('SNAPSHOT_SCOPE');
+            if (!this.db.prepare(`SELECT 1 FROM workflow_visible_snapshots WHERE snapshot_id=? AND branch_id=?`).get(snapshot,branchId)) return reject('SNAPSHOT_SCOPE');
             for (const row of this.db.prepare('SELECT entry_id FROM blackboard_entries WHERE snapshot_id=?').all(snapshot))
                 visible.add((row as {entry_id:string}).entry_id);
         }
@@ -49,7 +48,7 @@ export class WorkflowBlackboard {
             UNION ALL
             SELECT e.entry_id,e.entry,1,0 FROM reader r JOIN blackboard_entries e ON e.snapshot_id=r.reviewing
             UNION ALL
-            SELECT e.entry_id,e.entry,2,o.sequence FROM reader r JOIN branch_overrides o USING(branch_id)
+            SELECT e.entry_id,e.entry,2,o.sequence FROM reader r JOIN visible_workflow_overrides o USING(branch_id)
             JOIN blackboard_entries e USING(snapshot_id)
         ), ranked AS (
             SELECT *,row_number() OVER(PARTITION BY entry_id ORDER BY priority DESC,seq DESC) AS rank FROM versions
@@ -92,12 +91,11 @@ export class WorkflowBlackboard {
         return {invocationId,snapshotId,disputedEntryIds:disputed.map(row=>row.entry_id)};
     }
 
-    private invalidate(branch: string, target: string, override: string): void {
+    invalidate(branch: string, target: string, override: string): void {
         this.db.prepare(`INSERT INTO branch_validity VALUES (?,?,'invalidated',?) ON CONFLICT(branch_id,entry_id)
             DO UPDATE SET status='invalidated',override_id=excluded.override_id`).run(branch,target,override);
         this.db.prepare(`WITH RECURSIVE edges(child,parent) AS (
-            SELECT e.entry_id,c.value FROM blackboard_entries e JOIN blackboard_snapshots s USING(snapshot_id)
-            JOIN node_invocations i USING(invocation_id), json_each(e.entry,'$.citations') c
+            SELECT e.entry_id,c.value FROM blackboard_entries e JOIN workflow_visible_snapshots i USING(snapshot_id), json_each(e.entry,'$.citations') c
             WHERE i.branch_id=? AND json_extract(e.entry,'$.kind') IN ('claim','decision')
         ), descendants(id) AS (
             SELECT child FROM edges WHERE parent=? UNION SELECT child FROM edges JOIN descendants ON parent=id

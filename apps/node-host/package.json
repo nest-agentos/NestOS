@@ -36,6 +36,7 @@
     "ssh2": "^1.17.0"
   },
   "devDependencies": {
+    "@nestos/llm-session": "workspace:*",
     "typescript": "^5.9.3",
     "@types/node": "^20.19.25",
     "@types/js-yaml": "^4.0.9",

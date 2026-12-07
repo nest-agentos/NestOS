@@ -1,6 +1,7 @@
 import {randomUUID, t} from '@nestos/common';
 import type {ApplicationBackend, RoomChainChange, RoomChainConfirmation, RoomChainPlan, RoomChainRead,
-    RoomChainStage, RoomChainSummary, RoomWorkflowConfirmation, WorkflowPlaybook,WorkflowRunCursor,WorkflowRunSummary} from '@nestos/app-contracts/services';
+    RoomChainStage, RoomChainSummary, RoomWorkflowConfirmation, WorkflowSessionRef,WorkflowPlaybook,WorkflowRunCursor,WorkflowRunSummary} from '@nestos/app-contracts/services';
+import {SessionEvidencePicker} from './workflow-session';
 import {WorkflowRunPage} from './workflow-page';
 import {chainButton, chainElement, confirmStageMembers, RoomChainPlanForm} from './chain-plan';
 
@@ -8,7 +9,7 @@ type ChainBackend = Required<Pick<ApplicationBackend, 'roomChains' | 'changeRoom
     & Pick<ApplicationBackend, 'discussionGroups'|'roomWorkflows'>;
 type WithScope<T> = T extends unknown ? Omit<T, 'projectId' | 'operationId'> : never;
 interface Options {
-    projectId: string; chainId?: string; branchId?:string; backend: ChainBackend;
+    projectId: string; chainId?: string; branchId?:string;source?:WorkflowSessionRef; backend: ChainBackend;
     open(id?: string,branch?:string): Promise<void>; title(value: string): void;
 }
 
@@ -19,6 +20,7 @@ export class RoomChainPage {
     private readonly continueOperations = new Map<number, string>();
     private workflow?:WorkflowRunPage;
     private legacyOnly=false;
+    private materials?:SessionEvidencePicker;
     private playbook?:WorkflowPlaybook;
     private form?: RoomChainPlanForm;
     private draft?: {id: string; operationId: string; plan: RoomChainPlan; confirmation: RoomChainConfirmation};
@@ -33,7 +35,7 @@ export class RoomChainPage {
     constructor(private readonly options: Options) {
         if (options.chainId && options.branchId && options.backend.roomWorkflows) {
             this.workflow=new WorkflowRunPage(options.backend.roomWorkflows,options.projectId,options.chainId,options.branchId,
-                ()=>options.backend.roomTargets(options.projectId),options.title,work=>this.action(work),active=>this.schedule(active));
+                ()=>options.backend.roomTargets(options.projectId),options.title,work=>this.action(work),active=>this.schedule(active),branch=>options.open(options.chainId,branch));
         }
         this.element.className = 'room-chain-page';
         this.status.setAttribute('role', 'status');
@@ -144,17 +146,27 @@ export class RoomChainPage {
             list.append(row);
         }
         const start = chainButton(t('room.chain.new'), () => void this.action(async () => {
-            this.form = await RoomChainPlanForm.open(this.options.backend, this.options.projectId, plan => void this.review(plan));
+            const api=this.options.backend.roomWorkflows,source=this.options.source;
+            const picker=(!this.legacyOnly && api && source) ? new SessionEvidencePicker(api,source,work=>this.action(work)):undefined;
+            const [form]=await Promise.all([RoomChainPlanForm.open(this.options.backend,this.options.projectId,plan=>void this.review(plan)),picker?.load()]);
+            this.form=form;this.materials=picker;
+            if (picker) {
+                form.element.prepend(picker.element);
+                picker.element.addEventListener('change',()=>form.requireInput(!picker.selected.size));
+            }
             if (!this.disposed) this.body.replaceChildren(chainButton(t('room.chain.title'), () => this.backToList()), this.form.element);
         }));
         this.body.replaceChildren(start, list.childElementCount ? list : chainElement('p', t('room.chain.empty')));
+    }
+    private sessionSelection() {
+        return this.materials?{sessionSource:{...this.materials.source,keys:[...this.materials.selected.keys()]}}:{};
     }
     private review(plan: RoomChainPlan): Promise<void> {
         return this.action(async () => {
             if (this.options.backend.roomWorkflows && !this.legacyOnly) {
                 const playbook:WorkflowPlaybook={title:plan.title,stages:plan.stages,policy:{maxDepth:1,maxConcurrency:1,
                     rootTokenBudget:131072,wallClockTimeoutMs:86400000,approvalTimeoutMs:3600000}};
-                const result=await this.options.backend.roomWorkflows.preview({...this.scope(),playbook,initialInput:plan.input,evidenceEntryIds:[]});
+                const result=await this.options.backend.roomWorkflows.preview({...this.scope(),playbook,initialInput:plan.input.trim()?plan.input:undefined,evidenceEntryIds:[],...this.sessionSelection()});
                 if (this.disposed) return;
                 this.playbook=playbook;
                 const stages=this.confirmedStages(result);
@@ -185,7 +197,7 @@ export class RoomChainPage {
         const submit = chainButton(t('room.chain.confirm'), () => void this.action(async () => {
             if (this.playbook && this.options.backend.roomWorkflows) {
                 const run=await this.options.backend.roomWorkflows.change({...this.scope(),operationId:draft.operationId,kind:'start',
-                    runId:draft.id,branchId:draft.id,playbook:this.playbook,initialInput:draft.plan.input,evidenceEntryIds:[],confirmDigest:draft.confirmation.digest});
+                    runId:draft.id,branchId:draft.id,playbook:this.playbook,initialInput:draft.plan.input.trim()?draft.plan.input:undefined,evidenceEntryIds:[],...this.sessionSelection(),confirmDigest:draft.confirmation.digest});
                 if (!this.disposed) {await this.options.open(run.runId,run.branchId);this.backToList();}
                 return;
             }
@@ -204,11 +216,11 @@ export class RoomChainPage {
         const policy=this.playbook?.policy;
         const limits=policy?[chainElement('p',t('room.workflow.limits',{tokens:policy.rootTokenBudget,
             hours:policy.wallClockTimeoutMs/3600000,minutes:policy.approvalTimeoutMs/60000}))]:[];
-        this.body.replaceChildren(chainElement('h3', t('room.chain.members')),...limits,
+        this.body.replaceChildren(chainElement('h3', t('room.chain.members')),...limits,...[...this.materials?.selected.values() ?? []].map(name=>chainElement('p',name)),
             ...confirmStageMembers(draft.plan, draft.confirmation, form.targets, plan => void this.review(plan), begin), previous, submit);
     }
     private backToList(): void {
-        this.form = undefined;
+        this.form = undefined;this.materials=undefined;
         this.draft = undefined;this.playbook=undefined;
         this.body.replaceChildren();
         queueMicrotask(() => this.invalidate());

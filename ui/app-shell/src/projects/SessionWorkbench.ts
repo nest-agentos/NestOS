@@ -1,6 +1,7 @@
 import {MOBILE_NAVIGATION_QUERY} from '@nestos/ui-common';
 import {ACTION_ICONS, harnessSessionDisplayTitle} from '@nestos/common';
-import {roomChainPath, roomPath, roomRoute, sessionMonitorLimit, type RoomRoute} from '@nestos/app-contracts';
+import {mountSessionRunCards} from '../rooms/workflow-session';
+import {sessionRoomChainPath,roomChainPath, roomPath, roomRoute, sessionMonitorLimit, type RoomRoute} from '@nestos/app-contracts';
 import {sessionSubtreeIds} from '@nestos/app-contracts';
 import type {RoomSummary} from '@nestos/app-contracts/services';
 import type {RoomBackend, RoomPage} from '../rooms/page';
@@ -1692,7 +1693,7 @@ export class SessionWorkbench implements WorkspaceController {
                             await this.localEditorOptions(prepared!, context, assets!, branch, options.initialInputState, load.signal)));
                         if (this.management && prepared?.project?.project.id === SUPERADMIN_PROJECT_ID) {
                             load.check();
-                            previewCleanup = this.mountSessionConfirmations(this.tabs.get(tabId)!, target.sessionId);
+                            previewCleanup = this.mountSessionConfirmations(this.tabs.get(tabId)!, target.sessionId,branch ?? manifest.currentBranch);
                         }
                     } else {
                         let revision: string | undefined;
@@ -3140,7 +3141,7 @@ export class SessionWorkbench implements WorkspaceController {
                 await load.read(() => this.roomPages.get(id)!.activate());
             } else await this.mountRoom(tab, route, owner, load);
             load.check();
-            await this.tabs.commitDefault(tab, route.chain ? 'room-chain-' + (route.chainId ?? route.projectId) + (route.branchId ? '-'+route.branchId : '')
+            await this.tabs.commitDefault(tab, route.chain ? 'room-chain-' + (route.source?id:(route.chainId ?? route.projectId)) + (route.branchId ? '-'+route.branchId : '')
                 : route.roomId ? 'room-' + route.roomId : 'rooms-' + route.projectId);
             candidate = undefined;
             if (selected?.project.id !== route.projectId) this.scheduleNavigation(folderBrowserPath(owner.path), {project: owner}, false);
@@ -3264,9 +3265,13 @@ export class SessionWorkbench implements WorkspaceController {
         this.tail = work.catch(() => {});
         await work;
     }
-    private mountSessionConfirmations(tab: WorkbenchTab<RetainedEditor>, sessionId: string): () => void {
-        return mountManagementConfirmations(tab.panel, this.management!, sessionId, error => this.report(error),
-            {isActive: () => this.visible && !this.closed && this.tabs.current === tab}).close;
+    private mountSessionConfirmations(tab: WorkbenchTab<RetainedEditor>, sessionId: string,branch:string): () => void {
+        const api=this.backend.roomWorkflows,active=()=>this.visible && !this.closed && this.tabs.current===tab;
+        const closeCards=api && mountSessionRunCards(tab.panel,api,{sessionId,branch},
+            (run,id)=>void this.openResource(roomChainPath(SUPERADMIN_PROJECT_ID,run,id)).catch(e=>this.report(e)),active);
+        const dock=mountManagementConfirmations(tab.panel, this.management!, sessionId, error => this.report(error),
+            {isActive:active});
+        return ()=>{closeCards?.();dock.close();};
     }
 
     private managementSessionMenu(id: string, title: string, defaults: MenuItem<VFSNodeUI>[]): MenuItem<VFSNodeUI>[] {
@@ -3537,9 +3542,9 @@ export class SessionWorkbench implements WorkspaceController {
         container.append(button);
         return () => button.remove();
     }
-    private mountManagementRoomChains(container: HTMLElement): () => void {
+    private mountManagementRoomChains(container: HTMLElement,sessionId:string,branch:string): () => void {
         const button = this.actionButton(container, t('room.chain.title'),
-            () => this.openResource(roomChainPath(SUPERADMIN_PROJECT_ID), {fromSidebar: true}));
+            () => this.openResource(this.backend.roomWorkflows?sessionRoomChainPath(sessionId,branch):roomChainPath(SUPERADMIN_PROJECT_ID), {fromSidebar: true}));
         button.dataset.action = 'open-management-room-chains';
         return () => button.remove();
     }
@@ -3551,7 +3556,7 @@ export class SessionWorkbench implements WorkspaceController {
         if (root) await this.refreshRootAccess();
         return {signal, filterExecutors: ids => this.filterProjectAgents(project?.project.id, ids),
             mountMoreMenu: root && this.management?.canOperate && this.backend.roomChains && this.backend.changeRoomChain
-                ? container => this.mountManagementRoomChains(container)
+                ? container => this.mountManagementRoomChains(container,id,branch ?? manifest.currentBranch ?? 'main')
                 : !root && this.familyActions ? container => this.familyActions!.mount(container, manifest) : undefined,
             mountTitleBar: (container, parts) => this.tabs.mountTitleBar(container, parts, () => this.toggleSidebar()),
             mountCompactNavigation: container => this.tabs.mountCompactNavigation(container, scope?.displayName ?? scope?.name ?? '', () => this.toggleSidebar()),
