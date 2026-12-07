@@ -3515,6 +3515,8 @@ export const en: LocaleStrings = {
     "superadmin.action.kanban.task.cancel": "Cancel task",
     "superadmin.action.mail.delete": "Delete local mail",
     "superadmin.confirm.mailDeleteImpact": "Delete the listed local messages and suppress future collection.",
+    "superadmin.confirm.mailMatchBody": "Message body",
+    "superadmin.confirm.mailMatchItems": "View {count} matching messages",
     "superadmin.action.notification.mark_read": "Mark as read",
     "superadmin.action.notification.mark_unread": "Mark as unread",
     "superadmin.confirm.history": "Earlier operations",

@@ -56,6 +56,11 @@ export interface SuperadminConfirmationDeps {
 
 type ReceiptListener = (receipt: SuperadminActionReceipt) => void;
 type ConfirmationJob = {completion: Promise<SuperadminActionReceipt>; admission: Promise<SuperadminActionReceipt>};
+type FrozenMailTarget = {target: ResourceRef; title: string; revision: string};
+type ProposalInput = {
+    action: SuperadminActionName; targets: ResourceRef[]; params?: Record<string, unknown>;
+    sessionId?: string; summary?: string; isBatch: boolean; mailSnapshot?: readonly FrozenMailTarget[];
+};
 
 /** Host-owned proposal, freeze, confirmation, and batch execution coordinator. */
 export class SuperadminConfirmationService {
@@ -98,6 +103,10 @@ export class SuperadminConfirmationService {
             summary: input.summary,
             isBatch: true,
         });
+    }
+
+    proposeMailSnapshot(sessionId: string, params: Record<string, unknown>, mailSnapshot: readonly FrozenMailTarget[]) {
+        return this.createProposal({sessionId, params, mailSnapshot, action: 'mail.delete', targets: [], isBatch: true});
     }
 
     async confirm(request: SuperadminConfirmRequest): Promise<SuperadminActionReceipt> {
@@ -177,14 +186,7 @@ export class SuperadminConfirmationService {
         return updated;
     }
 
-    private async createProposal(input: {
-        action: SuperadminActionName;
-        targets: ResourceRef[];
-        params?: Record<string, unknown>;
-        sessionId?: string;
-        summary?: string;
-        isBatch: boolean;
-    }): Promise<PendingConfirmationRecord> {
+    private async createProposal(input: ProposalInput): Promise<PendingConfirmationRecord> {
         const started = Date.now();
         try {
             const proposal = await this.freezeProposal(input);
@@ -198,10 +200,7 @@ export class SuperadminConfirmationService {
         }
     }
 
-    private async freezeProposal(input: {
-        action: SuperadminActionName; targets: ResourceRef[]; params?: Record<string, unknown>;
-        sessionId?: string; summary?: string; isBatch: boolean;
-    }): Promise<PendingConfirmationRecord> {
+    private async freezeProposal(input: ProposalInput): Promise<PendingConfirmationRecord> {
         if (!ALLOWED_ACTIONS.has(input.action)) throw new FSError('EINVAL', 'Unsupported superadmin action');
         const capability = actionCapability(input.action);
         const authRevision = await this.deps.authorizer.require({
@@ -210,6 +209,13 @@ export class SuperadminConfirmationService {
             operation: `superadmin.propose.${input.action}`,
         });
         const params = sanitizeParams(input.action, input.params ?? {});
+        const items = await this.freezeTargets(input, authRevision, params);
+        return this.savePreview(input, params, authRevision, items);
+    }
+
+    private async freezeTargets(input: ProposalInput, authRevision: number, params: Record<string, unknown>): Promise<SuperadminBatchItemRecord[]> {
+        if (input.mailSnapshot) return input.mailSnapshot.map(({target, title, revision}) => ({operationId: randomUUID(),
+            target, targetTitle: title, expectedRevisions: {authorizationRevision: authRevision, controlRevision: revision}, status: 'pending'}));
         const items: SuperadminBatchItemRecord[] = [];
         for (const target of input.targets) {
             const {targetTitle, decisionReview, ...expectedRevisions} = await this.snapshotTargetRevisions(input.action, target, authRevision, params);
@@ -222,8 +228,14 @@ export class SuperadminConfirmationService {
                 status: 'pending',
             });
         }
+        return items;
+    }
+
+    private async savePreview(input: ProposalInput, params: Record<string, unknown>, authRevision: number,
+        items: SuperadminBatchItemRecord[]): Promise<PendingConfirmationRecord> {
         const now = Date.now();
-        const requestId = randomUUID();
+        const requestId = input.mailSnapshot ? sha256HexSync(JSON.stringify([input.sessionId, authRevision, params,
+            items.map(item => item.target)])) : randomUUID();
         const operationId = items.length === 1 ? items[0].operationId : randomUUID();
         const digest = computeDigest(input.action, items, params);
         const record: PendingConfirmationRecord = {
@@ -243,7 +255,11 @@ export class SuperadminConfirmationService {
             createdAt: now,
             expiresAt: now + CONFIRMATION_TTL_MS,
         };
-        await this.deps.store.saveConfirmation(record);
+        if (input.mailSnapshot) {
+            const saved = await this.deps.store.updateConfirmation(requestId, current =>
+                current?.status === 'pending' && current.expiresAt > now || current?.status === 'confirmed' ? current : record);
+            if (saved !== record) return saved;
+        } else await this.deps.store.saveConfirmation(record);
         if (input.isBatch && input.action !== 'mail.delete') {
             await this.deps.store.saveBatch({
                 batchId: randomUUID(),
@@ -680,6 +696,8 @@ function sanitizeParams(action: SuperadminActionName, raw: Record<string, unknow
 function validateParameter(action: SuperadminActionName, key: string, value: unknown, text: ReadonlySet<string>): void {
     if (FORBIDDEN_PARAM_KEYS.has(key)) throw new FSError('EACCES', `Forbidden parameter key: ${key}`);
     if (text.has(key) && typeof value === 'string' && value.length <= (key === 'prompt' ? 32_768 : 512)) return;
+    if (action === 'mail.delete' && typeof value === 'string' && (key === 'matchField' && ['subject', 'sender', 'body'].includes(value)
+        || key === 'matchTerm' && value.trim() && value.length <= 120)) return;
     if ((action === 'kanban.decision.create' || action === 'kanban.decision.discuss') && typeof value === 'string'
         && (['title', 'content', 'rationale'].includes(key) && value.length <= 8000
             || key === 'projectId' && value.length <= 64 && value.trim())) return;

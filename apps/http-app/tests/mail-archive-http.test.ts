@@ -102,7 +102,7 @@ async function verifyConfirm(runtime: Awaited<ReturnType<typeof createNodeRuntim
         if (!cursor) break;
     }
     expect(targets).toHaveLength(50);
-    const {confirmation} = await invoke('superadmin_propose_batch_action', {action: 'mail.delete', targets});
+    const confirmation = await service.proposeToolBatchAction({action: 'mail.delete', targets, sessionId: session.sessionId});
     await verifyBackgroundCleanup(runtime, app, mail, http, session.sessionId, confirmation.requestId);
 }
 

@@ -348,7 +348,9 @@ describe('SuperadminService core workflows & security boundaries', () => {
         expect(JSON.stringify(selected)).not.toContain('PRIVATE');
         const request = {action: 'mail.delete' as const, target: selected.items[0].ref};
         await expect(f.service.proposeAction({...request, sessionId: session.sessionId})).rejects.toMatchObject({code: 'EACCES'});
-        const {confirmation} = await invoke('superadmin_propose_action', request);
+        expect(await invoke('superadmin_propose_action', request)).toMatchObject({status: 'needs_clarification', code: 'MAIL_MATCH_REQUIRED'});
+        const proposal = await invoke('superadmin_propose_batch_action', {action: 'mail.delete', mailMatch: {field: 'subject', term: 'Fujitsu PHOTON'}});
+        const confirmation = (await f.service.getConfirmation(proposal.requestId))!;
         expect(confirmation.items[0].targetTitle).toContain('Fujitsu PHOTON');
         expect(await archive.driver.exists('/mailbox/first.email')).toBe(true);
         const approved = {requestId: confirmation.requestId, expectedDigest: confirmation.digest};
@@ -369,6 +371,32 @@ describe('SuperadminService core workflows & security boundaries', () => {
         await expect(lifecycle.readOperation(receipt.operationId)).resolves.toBeUndefined();
         await expect(f.service.getConfirmation(confirmation.requestId)).resolves.toBeUndefined();
         await expect(lifecycle.publish('/mailbox/first.email', write)).resolves.toBe('suppressed');
+    });
+
+    it('requires an explicit mail field and freezes an entire matched set in one confirmation', async () => {
+        const f = await setupFixture(), session = await f.service.createSessionDraft({title: 'Mail selection scope'});
+        const archive = await f.vfs.openFileSystem('/home/admin/emails');
+        for (let i = 0; i < 53; i++) await archive.driver.createFile({parentPath: '/source', name: i + '.email', recursive: true,
+            content: `Subject: Qwen4 ${i}\nFrom: Example <safe@example.test>\n\nText`});
+        await archive.driver.createFile({parentPath: '/source', name: 'sender.email', content: 'Subject: Keep\nFrom: qwen4@example.test\n\nText'});
+        await archive.driver.createFile({parentPath: '/source', name: 'body.email', content: 'Subject: Keep\nFrom: safe@example.test\n\nqwen4'});
+        const invoke = async (args: Record<string, unknown>) => JSON.parse(await f.tools.find(tool => tool.meta.id === 'superadmin_propose_batch_action')!
+            .invoke({action: 'mail.delete', ...args}, {sessionId: session.sessionId, abortSignal: new AbortController().signal} as never) as string);
+        expect(await invoke({})).toMatchObject({status: 'needs_clarification', code: 'MAIL_MATCH_REQUIRED'});
+        expect(await f.service.listConfirmations({sessionId: session.sessionId})).toEqual([]);
+        const request = {mailMatch: {field: 'subject', term: 'qwen4'}};
+        const [subject, replay] = await Promise.all([invoke(request), invoke(request)]);
+        expect(subject).toMatchObject({status: 'pending_confirmation', matched: 53});
+        expect(replay.requestId).toBe(subject.requestId);
+        const card = (await f.service.getConfirmation(subject.requestId))!;
+        expect(card.params).toEqual({matchField: 'subject', matchTerm: 'qwen4'});
+        expect(card.items).toHaveLength(53);
+        for (const field of ['sender', 'body']) {
+            const preview = await invoke({mailMatch: {field, term: 'qwen4'}});
+            expect(preview).toMatchObject({status: 'pending_confirmation', matched: 1});
+            expect((await f.service.getConfirmation(preview.requestId))?.items[0]?.targetTitle).toContain('Keep');
+        }
+        expect(await archive.driver.exists('/source/0.email')).toBe(true);
     });
 
     it('resumes an admitted mail cleanup after losing the in-memory confirmation job', async () => {

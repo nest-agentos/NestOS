@@ -3516,6 +3516,8 @@ export const zhCN = {
     "superadmin.action.kanban.task.cancel": "取消任务",
     "superadmin.action.mail.delete": "删除本地邮件",
     "superadmin.confirm.mailDeleteImpact": "删除清单中的本地邮件，并阻止后续采集重新导入。",
+    "superadmin.confirm.mailMatchBody": "正文",
+    "superadmin.confirm.mailMatchItems": "查看 {count} 封匹配邮件",
     "superadmin.action.notification.mark_read": "标为已读",
     "superadmin.action.notification.mark_unread": "标为未读",
     "superadmin.confirm.history": "较早的操作记录",

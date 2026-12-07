@@ -16,6 +16,7 @@ import {auditErrorCode} from './audit';
 import {DEFAULT_SESSION_HISTORY_LIMIT, SESSION_HISTORY_LIMIT} from './session-history';
 import {recoverKanbanQuery} from './kanban-scope';
 import {superadminModuleTools} from './modules';
+import type {MailMessageMatch} from '@nestos/mail/contracts';
 
 const log = createModuleLogger('superadmin-tools');
 
@@ -229,7 +230,7 @@ export function createSuperadminTools(getService: () => SuperadminService | unde
         ),
         toolDef(
             'superadmin_propose_action',
-            'Propose one action from a resource availableActions for human confirmation. For a new Kanban decision use kanban.decision.discuss on a board with params.projectId (Cells project), params.title, params.content (goal and known constraints), and optional params.rationale, moduleId when a Kanban module is requested, or manualStart. Ask only for missing launch parameters here. Have the user approve opening the discussion, then share the targetSessionUrl from the receipt. Resolve open questions, refine the proposal, and obtain decision confirmation in the linked Kanban Session. For session.create use params.prompt and optional title. For mail.delete use exact mail-message refs from the mail query.',
+            'Propose one action from a resource availableActions for human confirmation. For a new Kanban decision use kanban.decision.discuss on a board with params.projectId (Cells project), params.title, params.content (goal and known constraints), and optional params.rationale, moduleId when a Kanban module is requested, or manualStart. Ask only for missing launch parameters here. Have the user approve opening the discussion, then share the targetSessionUrl from the receipt. Resolve open questions, refine the proposal, and obtain decision confirmation in the linked Kanban Session. For session.create use params.prompt and optional title. For mail deletion use superadmin_propose_batch_action with mailMatch.',
             {
                 type: 'object',
                 additionalProperties: false,
@@ -242,6 +243,7 @@ export function createSuperadminTools(getService: () => SuperadminService | unde
                 },
             },
             async (args, svc, sessionId) => {
+                if (args.action === 'mail.delete') return mailMatchRequired();
                 const pending = await svc.proposeToolAction({
                     action: requireEnum(args.action, ACTION_NAME_SET, 'action') as SuperadminActionName,
                     target: parseRef(args.target),
@@ -255,21 +257,26 @@ export function createSuperadminTools(getService: () => SuperadminService | unde
         ),
         toolDef(
             'superadmin_propose_batch_action',
-            'Create a pending human confirmation request for a bounded batch of targets (never executes directly).',
+            'Prepare one human confirmation. For mail.delete use only the user-specified mailMatch field (subject, sender or body) and literal term. Ask which field when unclear. NestOS freezes all matches and opens one card. For other actions provide exact targets.',
             {
                 type: 'object',
                 additionalProperties: false,
-                required: ['action', 'targets'],
+                required: ['action'],
                 properties: {
                     action: { type: 'string', enum: [...ACTION_NAMES] },
                     targets: { type: 'array', items: refProps, minItems: 1, maxItems: 50 },
+                    mailMatch: {type: 'object', additionalProperties: false, required: ['field', 'term'], properties: {
+                        field: {type: 'string', enum: ['subject', 'sender', 'body']},
+                        term: {type: 'string', minLength: 1, maxLength: 120},
+                    }},
                     params: { type: 'object' },
                     summary: { type: 'string' },
                     queryComplete: { type: 'boolean' },
                     incompleteReason: { type: 'string' },
                 },
             },
-            async (args, svc, sessionId) => {
+            async (args, svc, sessionId, signal) => {
+                if (args.action === 'mail.delete') return previewMailMatch(args, svc, sessionId, signal);
                 if (!Array.isArray(args.targets) || args.targets.length === 0 || args.targets.length > 50) {
                     throw new FSError('EINVAL', 'targets must contain 1 to 50 resource references');
                 }
@@ -287,6 +294,20 @@ export function createSuperadminTools(getService: () => SuperadminService | unde
             getService,
         ),
     ];
+}
+
+function mailMatchRequired() {
+    return {status: 'needs_clarification', code: 'MAIL_MATCH_REQUIRED', fields: ['subject', 'sender', 'body'],
+        guidance: 'Ask which mail field to match and what literal text to match. Use the batch proposal with mailMatch.'};
+}
+
+function previewMailMatch(args: Record<string, unknown>, service: SuperadminService, sessionId: string, signal: AbortSignal) {
+    const match = args.mailMatch as Partial<MailMessageMatch> | undefined;
+    if (!match || !['subject', 'sender', 'body'].includes(match.field ?? '') || typeof match.term !== 'string' || !match.term.trim()
+        || match.term.length > 120) return Promise.resolve(mailMatchRequired());
+    if (args.targets !== undefined || args.params !== undefined || args.queryComplete !== undefined || args.incompleteReason !== undefined)
+        return Promise.resolve({status: 'invalid_query', code: 'MAIL_MATCH_CONFLICT', guidance: 'For mail deletion send action and mailMatch only.'});
+    return service.previewMailDeletion(sessionId, {field: match.field!, term: match.term.trim()}, signal);
 }
 
 function toolDef(

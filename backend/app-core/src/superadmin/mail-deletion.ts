@@ -2,7 +2,7 @@ import {sha256HexSync} from '@nestos/common';
 import type {FileSystemsPort} from '@nestos/app-contracts/services';
 import type {PendingConfirmationRecord, ResourceRef, SuperadminBatchItemRecord} from '@nestos/app-contracts/superadmin';
 import {mailSubjectMatcher} from '@nestos/mail';
-import type {MailSelectedMessage} from '@nestos/mail/contracts';
+import type {MailMessageMatch, MailSelectedMessage} from '@nestos/mail/contracts';
 import type {MailArchiveRequest} from '@nestos/superadmin';
 import {FSError} from '@nestos/vfs-core';
 import {withMailArchive} from '../host/mail-view';
@@ -12,6 +12,20 @@ import {prepareQuery} from './mail-archive';
 export const mailReference = (actorId: string, item: MailSelectedMessage): ResourceRef => ({
     kind: 'mail-message', scope: 'user:' + actorId, id: sha256HexSync(item.id), revision: item.version,
 });
+export const MAX_MAIL_PREVIEW = 200;
+
+export async function snapshotMailDeletion(vfs: FileSystemsPort, actorId: string, match: MailMessageMatch, signal: AbortSignal) {
+    const page = await withMailArchive(vfs, archive => archive.snapshotMessages(match, MAX_MAIL_PREVIEW));
+    signal.throwIfAborted();
+    const targets = page.messages.map(message => ({target: mailReference(actorId, message), title: mailPreviewTitle(actorId, message),
+        revision: message.version}));
+    return {total: page.total, complete: !page.warnings.length, targets};
+}
+
+function mailPreviewTitle(actorId: string, message: MailSelectedMessage): string {
+    const metadata = messageItem(actorId, message);
+    return [metadata.subject, metadata.date, metadata.source, metadata.account].filter(Boolean).join(' · ');
+}
 
 export async function queryMailMessages(vfs: FileSystemsPort, actorId: string, request: MailArchiveRequest,
     prepared: ReturnType<typeof prepareQuery>, signal: AbortSignal) {
@@ -115,9 +129,7 @@ export function mailDeletion(vfs: () => FileSystemsPort, actorId: string, author
         admit,
         async inspect(target: ResourceRef) {
             const message = await inspect(vfs(), actorId, target);
-            const metadata = messageItem(actorId, message);
-            return {title: [metadata.subject, metadata.date, metadata.source, metadata.account].filter(Boolean).join(' · '),
-                revision: message.version};
+            return {title: mailPreviewTitle(actorId, message), revision: message.version};
         },
         apply,
         async reconcile(proposal: PendingConfirmationRecord, item: SuperadminBatchItemRecord) {

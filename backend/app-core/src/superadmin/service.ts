@@ -1,4 +1,5 @@
-import {queryMaterialMailMessages} from './mail-deletion';
+import {MAX_MAIL_PREVIEW, queryMaterialMailMessages, snapshotMailDeletion} from './mail-deletion';
+import type {MailMessageMatch} from '@nestos/mail/contracts';
 import {materialStorage, readMaterialFile} from '../session/session-materials';
 import {mailLifecycle} from '../mail/lifecycle';
 import {saveLocalSessionArchive} from '../session/local-archive-yaml';
@@ -426,6 +427,23 @@ export class SuperadminService implements SuperadminPort {
     async proposeToolBatchAction(input: SuperadminBatchProposalInput): Promise<PendingConfirmationRecord> {
         if (input.action === 'mail.delete') await this.authorizeMailDelete(input.sessionId ?? '', true);
         return this.confirmation.proposeBatch(input);
+    }
+
+    async previewMailDeletion(sessionId: string, match: MailMessageMatch, signal: AbortSignal) {
+        await this.authorizeMailDelete(sessionId, true);
+        await this.authorizeToolRequest('superadmin_query_mail', sessionId);
+        signal.throwIfAborted();
+        const snapshot = await snapshotMailDeletion(this.deps.localServices().vfs, this.hostPort.actorId, match, signal);
+        if (!snapshot.complete) return {status: 'incomplete', code: 'BATCH_QUERY_INCOMPLETE', matched: snapshot.total};
+        if (snapshot.total > MAX_MAIL_PREVIEW) return {status: 'invalid_query', code: 'BATCH_LIMIT_EXCEEDED',
+            matched: snapshot.total, max: MAX_MAIL_PREVIEW};
+        if (!snapshot.total) return {status: 'no_matches', matched: 0};
+        await this.authorizeMailDelete(sessionId, true);
+        signal.throwIfAborted();
+        const {requestId, operationId, expiresAt, status} = await this.confirmation.proposeMailSnapshot(sessionId,
+            {matchField: match.field, matchTerm: match.term}, snapshot.targets);
+        return {status: status === 'pending' ? 'pending_confirmation' : 'confirmation_exists',
+            matched: snapshot.total, requestId, operationId, expiresAt};
     }
 
     proposeAction(input: SuperadminActionProposalInput): Promise<PendingConfirmationRecord> {

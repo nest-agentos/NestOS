@@ -51,13 +51,26 @@ export function renderConfirmationCard(record: PendingConfirmationRecord, discus
             ${record.isBatch ? `<span>${escapeHTML(t('superadmin.confirm.batchCount', {count: record.items.length}))}</span>` : ''}
         </div>
         ${record.conflictReason ? `<p class="superadmin__error">${escapeHTML(record.conflictReason)}</p>` : ''}
-        <ul class="superadmin__confirm-items">${record.items.map(item => renderItem(item, pending, record.params.accept === true)).join('')}</ul>
+        ${renderItems(record, pending)}
         ${renderActions(record, status, discuss && canDiscussDecision(record), review && !!decisionReviewTarget(record))}
         <p class="superadmin__confirm-feedback" role="status" data-confirm-feedback="${escapeHTML(record.requestId)}"></p>
     </section>`;
 }
 
+function renderItems(record: PendingConfirmationRecord, pending: boolean): string {
+    const list = `<ul class="superadmin__confirm-items">${record.items.map(item => renderItem(item, pending, record.params.accept === true)).join('')}</ul>`;
+    if (record.action !== 'mail.delete' || !record.params.matchField || record.items.length <= 12 || !pending) return list;
+    const label = escapeHTML(t('superadmin.confirm.mailMatchItems', {count: record.items.length}));
+    return `<details><summary>${label}</summary>${list}</details>`;
+}
+
 function renderParameters(record: PendingConfirmationRecord): string {
+    if (record.action === 'mail.delete') {
+        const {matchField, matchTerm} = record.params;
+        const field = matchField === 'subject' ? t('mail.subject') : matchField === 'sender' ? t('mail.sender')
+            : matchField === 'body' ? t('superadmin.confirm.mailMatchBody') : '';
+        return field && typeof matchTerm === 'string' ? renderDetailList([[field, matchTerm]]) : '';
+    }
     if (record.action === 'kanban.decision.review') {
         return renderDetailList([[t('superadmin.confirm.decisionAction'), t(decisionReviewLabel(record))]]);
     }

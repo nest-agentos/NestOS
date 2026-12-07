@@ -51,14 +51,9 @@ export function createNoteModule<Context>(query: Read<Context, NoteActivityQuery
 }
 
 export function createMailModule<Context>(query: MaterialTool<Context, MailArchiveRequest>): ReadModule<Context> {
-    return {id: 'mail', instructions: [
-        'For mail counts and coverage, use one summary query. Resolve a calendar day in the operator’s timezone and use explicit startUtc and endUtc.',
-        'For the entire archive omit days, startUtc and endUtc. Explicit windows cover at most 31 days. Summary and items can end at the host clock when the requested end is later. Report the returned timeWindow. Individual message references require an end at or before the host clock.',
-        'Use items mode for individual mail lookups. For qualitative summaries across threads, use the material export and report tools when available. Report how many entries were covered and any archive coverage warnings.',
-        'For a requested local mail deletion, use messages mode with the exact earlier window and subject keywords or pattern. Reuse its message refs in a confirmation proposal.',
-    ], tools: [{
+    return {id: 'mail', tools: [{
         id: 'superadmin_query_mail',
-        description: 'Query the operator’s archived mail. Use summary for counts, items for thread headers, and messages for individual mail refs. Use the same keywords (any match) or subjectPattern in summary and messages to count and then select the same messages. Use search in summary or items for general archive search. For more messages, pass nextCursor with the same filters.',
+        description: 'Read archived mail. Use summary for counts, items for thread headers, messages for individual refs. Omit dates for the whole archive or pass a UTC window up to 31 days. Report coverage and the effective timeWindow. Reuse nextCursor with the same filters. For deletion use the batch proposal with an explicit mailMatch.',
         parameters: schema({...dateFields, sourceId: {type: 'string', description: 'Exact source ID from a previous result'},
             search: {type: 'string', description: 'General archive search for summary or items. For subject filtering, use keywords or subjectPattern instead.'},
             page: {type: 'integer', minimum: 1, maximum: 1000, description: 'Thread pages in items mode. Use cursor for additional messages.'},
@@ -77,13 +72,10 @@ type MaterialTool<Context, Query> = (context: Context, query: Query, signal: Abo
 
 export function createMailMaterialModule<Context>(exportMail: MaterialTool<Context, MailArchiveRequest>,
     legacySummary: MaterialTool<Context, MailDigestRequest>): ReadModule<Context> {
-    return {id: 'mail-materials', instructions: [
-        'For qualitative summaries across mail threads, first use superadmin_export_mail_materials to save an authorized range as files. Pass its materialId to the material report tool. These files contain mail subjects and senders; label findings as header-based. The archive applies date filters before export. Keep mail headers out of the main conversation. Follow nextCursor for remaining threads when present.',
-        'For an exported mail time window, state that the archive verified that the included entries fall in the applied window. The subject-only export omits dates by design. MAIL_MESSAGE_DATE_MISSING means undated entries were excluded; do not describe the included entries as undated or the applied window as unverified.',
-    ], tools: [{
+    return {id: 'mail-materials', tools: [{
         id: MAIL_MATERIAL_TOOL,
         sideEffect: 'local',
-        description: 'Export a bounded batch of archived mail headers and a manifest into this Session. Returns a materialId and counts, never the headers. Supply explicit UTC boundaries for a calendar day and reuse the returned cursor for the same filters.',
+        description: 'Export archived subjects and senders for header-based reports. Pass materialId to superadmin_summarize_materials. Report verified timeWindow and coverage. MAIL_MESSAGE_DATE_MISSING means undated messages were excluded. Use UTC bounds for a calendar day and nextCursor for the same filters.',
         parameters: schema({...dateFields, startUtc: string, sourceId: string, search: string, cursor: string}),
         read: (args, context, signal, execution) => exportMail(context, mailArgs(args), signal, execution),
         recover: unavailable,
