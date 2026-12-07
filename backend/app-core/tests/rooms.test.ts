@@ -87,7 +87,7 @@ it('persists a project room, follows explicit handoff, filters model internals a
         const created = await a.changeRoom({...scope(), kind: 'save', settings, revision: 0});
         expect(created.createdAt).toBeGreaterThan(0);
         expect(created.updatedAt).toBe(created.createdAt);
-        expect(await b.listRooms('work')).toEqual([{id: created.id, title: 'Planning', createdAt: created.createdAt, updatedAt: created.updatedAt}]);
+        expect(await b.listRooms('work')).toEqual([{id: created.id, title: 'Planning', createdAt: created.createdAt, updatedAt: created.updatedAt, branches: []}]);
         expect(await b.listRooms('other')).toEqual([]);
         const second = await a.changeRoom({...scope(), roomId: randomUUID(), kind: 'save', settings, revision: 0});
         await expect(b.readRoom({...scope(), projectId: 'unknown'})).rejects.toMatchObject({code: 'ENOENT'});

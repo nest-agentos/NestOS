@@ -69,6 +69,9 @@ export class RoomService implements RoomBackend {
         }
     }
     private async applyRequest(store: RoomStore, request: RoomChange): Promise<RoomView> {
+        if (request.kind !== 'save' || request.revision !== 0) {
+            if ((await store.read(request)).chainId) return fail('ROOM_CHAIN_MANAGED');
+        }
         if (request.kind === 'archive' || request.kind === 'unarchive') {
             const files = this.services.sessionArchiveFiles ?? fail('ROOM_ARCHIVE_UNAVAILABLE');
             return view(await changeRoomArchive(store, request, files, request.kind === 'archive'));

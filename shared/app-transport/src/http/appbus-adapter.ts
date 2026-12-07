@@ -329,6 +329,9 @@ export function overlayAppBusBackend(
     roomMentions: request => bus.request('rooms.mentions', request).catch(restoreRoomFailure),
     previewRoomReferences: request => bus.request('rooms.previewReferences', request).catch(restoreRoomFailure),
     readRoom: request => bus.request('rooms.read', request).catch(restoreRoomFailure),
+    roomChains: request => bus.request('roomChains.read', request).catch(restoreRoomFailure),
+    changeRoomChain: request => bus.command('roomChains.change', request, {operationId: request.operationId})
+      .then(op => unwrapCommandResult(op, 'roomChains.change')).catch(restoreRoomFailure),
     discussionGroups: request => bus.request('discussionGroups.read', request).catch(restoreRoomFailure),
     changeDiscussionGroup: request => bus.command('discussionGroups.change', request, {operationId: request.operationId})
       .then(op => unwrapCommandResult(op, 'discussionGroups.change')).catch(restoreRoomFailure),

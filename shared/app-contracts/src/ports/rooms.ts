@@ -75,6 +75,7 @@ export interface RoomProgress {
     synthesizing?: boolean;
 }
 export interface RoomView {
+    chainManaged?: boolean;
     archiveAvailable?: boolean;
     archivedAt?: number;
     id: string;

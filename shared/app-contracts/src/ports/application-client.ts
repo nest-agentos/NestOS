@@ -97,6 +97,8 @@ export interface ApplicationBackend {
     previewRoomReferences?(request: RoomScope & {text: string}): Promise<RoomReferencePreview>;
     readRoom?(request: RoomScope): Promise<RoomView>;
     changeRoom?(request: RoomChange): Promise<RoomView>;
+    roomChains?(request: import('./room-chains').RoomChainRead): Promise<import('./room-chains').RoomChainReadResult>;
+    changeRoomChain?(request: import('./room-chains').RoomChainChange): Promise<import('./room-chains').RoomChainSummary>;
     readProjectTags?(projectIds?: string[]): Promise<ProjectTagsSnapshot[]>;
     mutateProjectTags?(mutation: ProjectTagsMutation): Promise<ProjectTagsSnapshot>;
     discussionGroups?(request: import('./discussion-groups').DiscussionGroupsRead): Promise<import('./discussion-groups').DiscussionGroupsView>;

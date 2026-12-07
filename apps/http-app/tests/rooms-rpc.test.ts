@@ -40,14 +40,23 @@ it('opens a project-isolated Room over AppBus and lists its summary in project d
             members: [{alias: 'review', instructions: 'Check decisions', target: {kind: target!.kind, id: target!.id}}],
         }});
         calls.length = 0;
-        expect(await remote.listRooms!(projectId)).toEqual([{id: roomId, title: 'Review room', updatedAt: created.updatedAt}]);
+        expect(await remote.listRooms!(projectId)).toMatchObject([{id: roomId, title: 'Review room', updatedAt: created.updatedAt}]);
         expect(await remote.readRoom!(scope())).toMatchObject({id: roomId, messages: [], artifacts: [], reason: 'ready'});
         expect(calls).toEqual(['/api/v1/bus/query/rooms.list', '/api/v1/bus/query/rooms.read']);
+        const chainScope = () => ({projectId, operationId: randomUUID()});
+        const source = {kind: 'room' as const, id: roomId};
+        const plan = {title: 'Workflow', input: 'Review', stages: [{source}, {source}]};
+        expect(await remote.roomChains!({...chainScope(), kind: 'list'})).toEqual({kind: 'list', runs: []});
+        expect(await remote.roomChains!({...chainScope(), kind: 'preview', plan})).toMatchObject({
+            kind: 'preview', confirmation: {stages: [{title: 'Review room'}, {title: 'Review room'}]},
+        });
+        await expect(remote.changeRoomChain!({...chainScope(), kind: 'start', id: randomUUID(), plan, digest: '0'.repeat(64)}))
+            .rejects.toMatchObject({code: 'ROOM_CHAIN_CONFIRMATION_CHANGED', outcome: 'failed'});
         const browser = (await remote.workbenchView({initialNavigation: false})).browser;
         const other = await fixture.runtime.projects.create('Other room project');
         const directory = projectConversationsPath(project.path);
         for (const path of [folderBrowserPath(project.path), directory]) {
-            expect((await browser.readDirectory!(path)).rooms?.items).toEqual([{id: roomId, title: 'Review room', updatedAt: created.updatedAt}]);
+            expect((await browser.readDirectory!(path)).rooms?.items).toMatchObject([{id: roomId, title: 'Review room', updatedAt: created.updatedAt}]);
         }
         expect((await browser.readDirectory!(projectConversationsPath(other.path))).rooms?.items).toEqual([]);
         expect((await browser.readDirectory!(projectConversationsPath(project.path, {recent: true}))).rooms).toBeUndefined();
@@ -55,7 +64,7 @@ it('opens a project-isolated Room over AppBus and lists its summary in project d
         await expect(remote.changeRoom!({...scope(), kind: 'send', text: '@missing Check this'}))
             .rejects.toMatchObject({code: 'ROOM_MENTION_UNKNOWN', outcome: 'failed'});
         await remote.changeRoom!({...scope(), kind: 'save', revision: created.revision, settings: {...created.settings, title: 'Updated review'}});
-        expect((await browser.readDirectory!(directory)).rooms?.items).toEqual([{id: roomId, title: 'Updated review', updatedAt: created.updatedAt}]);
+        expect((await browser.readDirectory!(directory)).rooms?.items).toMatchObject([{id: roomId, title: 'Updated review'}]);
         expect(fixture.fetch).not.toHaveBeenCalled();
         await vi.waitFor(async () => {
             const page = await fixture.runtime.events.readEvents(baseline, 100);

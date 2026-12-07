@@ -1,6 +1,6 @@
 import {SUPERADMIN_PROJECT_ID, SUPERADMIN_PROJECT_PATH} from '../superadmin';
 import {folderBrowserPath, resolveBrowserTarget} from './browser-routes';
-import {roomPath, roomRoute} from './room-route';
+import {roomChainPath, roomPath, roomRoute} from './room-route';
 import {parseSessionRoute, sessionRoute} from './session-route';
 
 const projectIdPattern = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
@@ -15,6 +15,8 @@ export function workbenchHash(resource?: string | null, projectId?: string): str
     const rootPage = /^@root\/(resources|schedules|archive)$/.exec(resource);
     if (rootPage) return prefix + '/root/' + rootPage[1];
     const room = roomRoute(resource);
+    if (room?.chain && projectIdPattern.test(room.projectId))
+        return `${prefix}/${room.projectId}/rooms/chains${room.chainId ? '/' + room.chainId : ''}`;
     if (room && projectIdPattern.test(room.projectId))
         return `${prefix}/${room.projectId}/rooms${room.roomId ? '/' + room.roomId : ''}`;
     const harness = workbenchHarnessTarget(resource);
@@ -50,6 +52,8 @@ export function workbenchUrlResource(path: string): string | undefined {
     }
     if (!projectIdPattern.test(projectId)) return;
     if (kind === 'sessions' && parts.length === 3) return localSession(first, query);
+    if (kind === 'rooms' && first === 'chains' && query === undefined
+        && (parts.length === 3 || (parts.length === 4 && roomIdPattern.test(second)))) return roomChainPath(projectId, second);
     if (kind === 'rooms' && query === undefined && (parts.length === 2 || parts.length === 3 && roomIdPattern.test(first)))
         return roomPath(projectId, first);
     if (kind === 'harness' && query === undefined && parts.length === 5 && ['sessions', 'archived-sessions'].includes(second)) {

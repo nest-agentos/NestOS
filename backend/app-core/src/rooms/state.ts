@@ -15,7 +15,8 @@ export function effectiveReason(room: RoomRecord): RoomReason {
 
 export function view(room: RoomRecord, operationId?: string): RoomView {
     const {active, next: _next, receipts: _receipts, nativeReceipt: _nativeReceipt,
-        archive, archivePurging: _archivePurging, nativeDispatch: _nativeDispatch, modelTask: _modelTask, modelTasks: _modelTasks, ...result} = room;
+        archive, archivePurging: _archivePurging, nativeDispatch: _nativeDispatch, modelTask: _modelTask, modelTasks: _modelTasks,
+        chainId, ...result} = room;
     const messages = result.messages.map(message => {
         const text = message.speaker === 'user' ? undefined : recoverReplyText(message.text);
         return text ? {...message, text: text.slice(0, 6000)} : message;
@@ -28,7 +29,8 @@ export function view(room: RoomRecord, operationId?: string): RoomView {
         ...(progress ? {progress} : {}),
         speaker: activeSpeakers[0] ?? result.speaker,
         ...(activeSpeakers.length ? {activeSpeakers} : {}),
-        activeOperationId: active?.id, ...(operationId ? {operationAccepted: room.receipts.includes(operationId)} : {})};
+        ...(chainId ? {chainManaged: true} : {}), activeOperationId: active?.id,
+        ...(operationId ? {operationAccepted: room.receipts.includes(operationId)} : {})};
 }
 
 function computeProgress(room: RoomRecord): RoomProgress | undefined {

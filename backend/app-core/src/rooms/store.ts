@@ -55,6 +55,7 @@ export interface RoomBranchIO {
     remove(branchId: string): Promise<void>;
 }
 export interface RoomRecord extends RoomView {
+    chainId?: string;
     archive?: RoomArchiveRef;
     archivePurging?: boolean;
     active?: RoomRun;
@@ -101,9 +102,12 @@ export class RoomStore {
             .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0) || a.id.localeCompare(b.id));
     }
     async read({projectId, roomId}: RoomScope): Promise<RoomRecord> {
+        return await this.find({projectId, roomId}) ?? fail('ROOM_NOT_FOUND');
+    }
+    async find({projectId, roomId}: Pick<RoomScope, 'projectId' | 'roomId'>): Promise<RoomRecord | undefined> {
         const path = this.path(projectId);
-        if (!await this.fs.driver.exists(path)) return fail('ROOM_NOT_FOUND');
-        return decode<RoomRecord>(await this.fs.meta.seq!.getEntry(path, roomId)) ?? fail('ROOM_NOT_FOUND');
+        if (!await this.fs.driver.exists(path)) return;
+        return decode<RoomRecord>(await this.fs.meta.seq!.getEntry(path, roomId));
     }
     async readBranch(scope: RoomScope, branchId: string): Promise<RoomRecord> {
         const room = await this.read(scope);
@@ -131,8 +135,8 @@ export class RoomStore {
             if (after === before) return after;
             if (!preserveArchive) delete after.archive;
             setRoomTimes(after, before);
-            if (before?.createdAt !== after.createdAt || before?.updatedAt !== after.updatedAt || before?.settings.title !== after.settings.title
-                || before?.archive !== after.archive || before?.branches !== after.branches) {
+            if (!after.chainId && (before?.createdAt !== after.createdAt || before?.updatedAt !== after.updatedAt || before?.settings.title !== after.settings.title
+                || before?.archive !== after.archive || before?.branches !== after.branches)) {
                 const index = decode<RoomSummary[]>(await tx.getEntry(path, 'index')) ?? [];
                 const next = index.filter(item => item.id !== scope.roomId);
                 if (next.length >= 100) fail('ROOM_COUNT_LIMIT');

@@ -1,6 +1,6 @@
 import {MOBILE_NAVIGATION_QUERY} from '@nestos/ui-common';
 import {ACTION_ICONS, harnessSessionDisplayTitle} from '@nestos/common';
-import {roomPath, roomRoute, sessionMonitorLimit, type RoomRoute} from '@nestos/app-contracts';
+import {roomChainPath, roomPath, roomRoute, sessionMonitorLimit, type RoomRoute} from '@nestos/app-contracts';
 import {sessionSubtreeIds} from '@nestos/app-contracts';
 import type {RoomSummary} from '@nestos/app-contracts/services';
 import type {RoomBackend, RoomPage} from '../rooms/page';
@@ -365,7 +365,7 @@ export class SessionWorkbench implements WorkspaceController {
     private sessions!: ProjectSessions;
     private readonly sessionsReady: Promise<ProjectSessions>;
     private readonly backend: ApplicationBackend;
-    private readonly roomPages = new Map<string, RoomPage>();
+    private readonly roomPages = new Map<string, Pick<RoomPage, 'activate' | 'invalidate' | 'setVisible' | 'destroy'>>();
     private readonly roomLists = new Map<string, RoomSummary[]>();
     private readonly roomListPending = new Set<string>();
     private readonly roomListDirty = new Set<string>();
@@ -2731,6 +2731,7 @@ export class SessionWorkbench implements WorkspaceController {
                 if (id && (!this.roomLists.has(id) || this.roomListDirty.has(id))) this.refreshRoomList(id);
             },
             rooms: this.backend.listRooms && (id => this.roomLists.get(id) ?? []),
+            roomChains: !!(this.backend.roomChains && this.backend.changeRoomChain),
             refresh: () => this.refresh(),
             projectRenamed: (from, to) => this.remapProjectRoutes(folderBrowserPath(from.path), folderBrowserPath(to.path), to.name),
             projectSettings: id => this.projectSettingsDialog(id),
@@ -3133,7 +3134,8 @@ export class SessionWorkbench implements WorkspaceController {
                 await load.read(() => this.roomPages.get(id)!.activate());
             } else await this.mountRoom(tab, route, owner, load);
             load.check();
-            await this.tabs.commitDefault(tab, route.roomId ? 'room-' + route.roomId : 'rooms-' + route.projectId);
+            await this.tabs.commitDefault(tab, route.chain ? 'room-chain-' + (route.chainId ?? route.projectId)
+                : route.roomId ? 'room-' + route.roomId : 'rooms-' + route.projectId);
             candidate = undefined;
             if (selected?.project.id !== route.projectId) this.scheduleNavigation(folderBrowserPath(owner.path), {project: owner}, false);
             this.onSelect(id);
@@ -3156,6 +3158,7 @@ export class SessionWorkbench implements WorkspaceController {
     }
 
     private async mountRoom(tab: WorkbenchTab<RetainedEditor>, route: RoomRoute, owner: ProjectFolder, load: ViewLoad): Promise<void> {
+        if (route.chain) return this.mountRoomChain(tab, route, owner, load);
         const {RoomPage} = await load.read(() => import('../rooms/page'));
         const page = new RoomPage({...route, backend: this.backend as RoomBackend,
             open: roomId => this.openResource(roomPath(route.projectId, roomId)),
@@ -3168,6 +3171,26 @@ export class SessionWorkbench implements WorkspaceController {
         this.roomPages.set(tab.id, page);
         this.active = tab.id;
         this.previewCleanup = () => {this.roomPages.delete(tab.id); return page.destroy();};
+        this.tabs.setIcon(tab.id, ACTION_ICONS.room);
+        this.tabs.context(tab.id, owner.displayName ?? owner.name);
+        this.tabs.location(tab.id, owner.path);
+        this.retainEditor();
+        await load.read(() => page.mount(tab.panel));
+    }
+    private async mountRoomChain(tab: WorkbenchTab<RetainedEditor>, route: RoomRoute, owner: ProjectFolder, load: ViewLoad): Promise<void> {
+        const {RoomChainPage} = await load.read(() => import('../rooms/chain-page'));
+        const backend = this.backend;
+        if (!backend.roomChains || !backend.changeRoomChain || !backend.listRooms || !backend.roomTargets || !backend.readRoom)
+            throw new Error(t('toolbox.unavailable'));
+        const page = new RoomChainPage({...route, backend: {roomChains: backend.roomChains, changeRoomChain: backend.changeRoomChain,
+            readRoom: backend.readRoom, listRooms: backend.listRooms, roomTargets: backend.roomTargets, discussionGroups: backend.discussionGroups},
+            open: id => this.openResource(roomChainPath(route.projectId, id), {fromSidebar: true}),
+            title: title => this.tabs.title(tab.id, title),
+        });
+        this.roomPages.set(tab.id, page);
+        this.active = tab.id;
+        this.previewCleanup = () => {this.roomPages.delete(tab.id); return page.destroy();};
+        this.tabs.title(tab.id, t('room.chain.title'));
         this.tabs.setIcon(tab.id, ACTION_ICONS.room);
         this.tabs.context(tab.id, owner.displayName ?? owner.name);
         this.tabs.location(tab.id, owner.path);

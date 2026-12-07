@@ -16,6 +16,10 @@ export interface LocalApplicationServices {
     sessionArchiveFiles?: import('./session-archive').SessionArchiveFiles;
     recordProjectFileChange?(projectId: string, path: string, action: 'renamed' | 'deleted', nextPath?: string): Promise<void>;
     roomExecution?: {admit(scope: import('./rooms').RoomScope): Promise<void>};
+    roomChainService?: {
+        read(request: import('./room-chains').RoomChainRead): Promise<import('./room-chains').RoomChainReadResult>;
+        change(request: import('./room-chains').RoomChainChange): Promise<import('./room-chains').RoomChainSummary>;
+    };
     events?: import('./events').ApplicationEvents;
     superadmin?: import('../superadmin').SuperadminPort;
     diagnostics?: import('./diagnostics').ApplicationDiagnostics & {record?(event: Omit<import('./diagnostics').DiagnosticEvent, 'id' | 'timestamp'>): void};

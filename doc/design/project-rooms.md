@@ -67,3 +67,13 @@ Room 的 `@` 菜单列出已授权的处理者和资料。用 `@file:名称` 搜
 轻量输入以 DOM 接口注入 `bindChatInput`。文档 AI 和象棋教练沿用各自的附件、语音、草稿和提交回调。完整聊天视图使用同一输入绑定和候选控制器。普通会话、文档 AI 和象棋输入可以用 `@session:名称` 引用会话，Room 另提供文件、黑板和处理者候选。
 
 实现入口见 [Room 端口](../../shared/app-contracts/src/ports/rooms.ts)、[宿主服务](../../backend/app-core/src/rooms/service.ts)、[持久讨论程序](../../backend/app-core/src/rooms/program.ts) 和 [视图接线](../../ui/app-shell/src/rooms/page.ts)。
+
+## 超级会话
+
+项目侧栏的「超级会话」可创建包含 2–8 个阶段的顺序讨论。阶段可按名称选择当前项目蜂群、已保存的讨论组或内置模板。预览展示每组完整名单、主持角色、职责和模型，允许调整后重新核对。一次确认固定全部阶段及模型配置，服务端以摘要拒绝已变化的确认。项目里已有蜂群只提供配置，本次执行为每个阶段创建独立蜂群。
+
+Flow 按控制边调度阶段，蜂群内部沿用持久 `room.discussion`。阶段先保存成员与发言操作身份，等到现有讨论回执和文件写入完成后，在 SeqFile 发布黑板引用。启动与继续沿用稳定身份。人工检查点等待用户从父页继续，重启通过原 Flow 调度记录恢复。阶段结果不明或目标不可用时显示错误码，后续阶段保持未开始。发布优先使用蜂群的黑板，正常结束时若无黑板则用最后一条有效发言生成交接文件。
+
+原始输入与各阶段黑板以摘要命名保存在项目的受管文件区。Flow 图只携带阶段身份。当前模型每阶段最多接收 4,500 字符的原始输入摘录和每个前置阶段 1,600 字符的黑板摘录，组内实际用量仍按现有模型窗口和讨论预算核对。父页可分页读取完整文件，展开阶段后单独加载讨论记录。阶段蜂群在父页呈现。
+
+实现入口见 [端口](../../shared/app-contracts/src/ports/room-chains.ts)、[确认与恢复](../../backend/app-core/src/rooms/chain-service.ts)、[Flow 阶段](../../backend/app-core/src/rooms/chain-execution.ts) 和 [工作台](../../ui/app-shell/src/rooms/chain-page.ts)。

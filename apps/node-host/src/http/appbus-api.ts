@@ -34,8 +34,9 @@ export function isAppBusRoute(pathname: string): boolean {
 function roomFailure(error: unknown): never {
   const {code: roomCode} = (error ?? {}) as {code?: string};
   if (typeof roomCode !== 'string' || !/^ROOM_[A-Z0-9_]{1,64}$/.test(roomCode)) throw error;
-  const code = ['ROOM_NOT_FOUND', 'ROOM_GROUP_MISSING', 'ROOM_GROUP_VERSION_MISSING'].includes(roomCode) ? 'NOT_FOUND'
-    : ['ROOM_CONFLICT', 'ROOM_BUSY', 'ROOM_UNVERIFIED', 'ROOM_REFERENCE_CHANGED', 'ROOM_GROUP_CONFLICT'].includes(roomCode) ? 'CONFLICT'
+  const code = ['ROOM_NOT_FOUND', 'ROOM_GROUP_MISSING', 'ROOM_GROUP_VERSION_MISSING', 'ROOM_CHAIN_NOT_FOUND', 'ROOM_CHAIN_ARTIFACT_NOT_FOUND'].includes(roomCode) ? 'NOT_FOUND'
+    : ['ROOM_CONFLICT', 'ROOM_BUSY', 'ROOM_UNVERIFIED', 'ROOM_REFERENCE_CHANGED', 'ROOM_GROUP_CONFLICT',
+      'ROOM_CHAIN_CONFIRMATION_CHANGED', 'ROOM_CHAIN_GROUP_CHANGED', 'ROOM_CHAIN_NOT_WAITING', 'ROOM_CHAIN_MANAGED'].includes(roomCode) ? 'CONFLICT'
     : ['ROOM_EXECUTION_UNAVAILABLE', 'ROOM_FAILED', 'ROOM_GROUP_UNAVAILABLE'].includes(roomCode) ? 'UNAVAILABLE' : 'INVALID_ARGUMENT';
   throw new BusError({code, message: roomCode, details: {roomCode}});
 }
@@ -125,6 +126,17 @@ export class AppBusApi {
       const backend = await this.getBackend();
       if (!backend.readRoom) throw new BusError({ code: 'UNAVAILABLE', message: 'Rooms service unavailable' });
       return backend.readRoom(req).catch(roomFailure);
+    });
+    this.router.registerQuery('roomChains.read', async req => {
+      const backend = await this.getBackend();
+      if (!backend.roomChains) throw new BusError({code: 'UNAVAILABLE', message: 'Room workflows unavailable'});
+      return backend.roomChains(req).catch(roomFailure);
+    });
+    this.router.registerCommand('roomChains.change', async (req, ctx) => {
+      if (req.operationId !== ctx.operationId) throw new BusError({code: 'INVALID_ARGUMENT', message: 'Room workflow operation ID does not match its receipt'});
+      const backend = await this.getBackend();
+      if (!backend.changeRoomChain) throw new BusError({code: 'UNAVAILABLE', message: 'Room workflows unavailable'});
+      return backend.changeRoomChain(req).catch(roomFailure);
     });
     this.router.registerCommand('rooms.change', async (req, ctx) => {
       if (req.operationId !== ctx.operationId) throw new BusError({code: 'INVALID_ARGUMENT', message: 'Room operation ID does not match its receipt'});

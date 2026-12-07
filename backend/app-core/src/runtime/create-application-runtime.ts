@@ -89,6 +89,8 @@ import {RoomExecution} from '../rooms/execution';
 import {expireRooms, roomArchiveWorker} from '../rooms/archive';
 import {RoomStore} from '../rooms/store';
 import {isRoomExecutionSession} from '../rooms/execution-session';
+import {RoomChainExecution} from '../rooms/chain-execution';
+import {RoomChains} from '../rooms/chain-service';
 import {authorizeScheduledRound} from '../dream/schedule-authority';
 import {DREAM_SCHEDULE_INDEX} from '../dream/config-store';
 import {migrateNotes} from './migrate-notes';
@@ -185,6 +187,7 @@ export interface ApplicationKernelPlatform {
 export interface ApplicationRuntime {
     sessionArchiveFiles?: import('@nestos/app-contracts/services').SessionArchiveFiles;
     roomExecution?: Pick<RoomExecution, 'admit'>;
+    roomChainService?: RoomChains;
     sessionRecovery: NativeSessionRecovery;
     serviceControl?:import('@nestos/app-contracts/services').RuntimeServiceControl;
     events: UserEventService;
@@ -624,6 +627,7 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
         const sessionLifecycle = Object.assign(sessionLifecycleService, {requestSessionDeletion: requestDeletion,
             requestSessionDeletions: (ids: readonly string[]) => sessionDeletions.requestBatch(ids)});
         const roomExecution = new RoomExecution(kernelCore, {vfs, agentService, projects}, recovery);
+        const roomChainExecution = new RoomChainExecution(kernelCore, kernel.dagPlugins, {vfs, agentService, projects}, roomExecution, recovery);
         remoteGuard = async id => {
             if (!await recovery.acquireMetadataLease(id)) throw new Error(`Session is owned by another host: ${id}`);
             await mountGuard(id);
@@ -698,6 +702,7 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
                 superadmin: () => superadmin } satisfies import('./conversation-system').ConversationSystemOptions;
         const { sessionManager, commandBus, independentCalls, dispose: disposeConversations } = await traceBoot('initializeConversationSystem',
             () => createConversationSystem(conversationOptions));
+        const roomChainService = new RoomChains({vfs, agentService, projects, commandBus}, roomChainExecution);
         for (const twin of twinServices) twin.setSourceConnections(options.toolConnections);
         if (independentCalls) for (const twin of twinServices) {
             twin.setCollector(new PublishedScannerCollector({kernel: kernelCore, packages: options.toolDependencies, repository: sessionRepository, ready: () => ({calls: independentCalls}),
@@ -1108,7 +1113,7 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
         const startBackground = () => startup.activate();
         if (policy.workers !== 'after-ready') startBackground();
         diagnostics.record({module: 'application', operation: 'application.runtime', stage: 'ready', result: 'success', level: 'info'});
-        const runtime: ApplicationRuntime = { sessionArchiveFiles: options.sessionArchiveFiles, roomExecution, sessionRecovery, events, diagnostics, serviceControl:options.serviceControl,vfs, llmDriver, agentService, configuration, sessionRepository, sessionLifecycle, flowEngine, sessionFiles, directoryMounts, projects, executionConnections, toolConnections: options.toolConnections,
+        const runtime: ApplicationRuntime = { sessionArchiveFiles: options.sessionArchiveFiles, roomExecution, roomChainService, sessionRecovery, events, diagnostics, serviceControl:options.serviceControl,vfs, llmDriver, agentService, configuration, sessionRepository, sessionLifecycle, flowEngine, sessionFiles, directoryMounts, projects, executionConnections, toolConnections: options.toolConnections,
             flowInstallations: installations, toolPackages: installations.toolPackages, kernel, sessionManager, commandBus, independentCalls, runCatalog, quiesce, dispose, startBackground, prepareSession: async id => {
                 await initializeProjects(); return !await sessionRepository.isSessionDeletionPending(id) && recovery.acquireLater(id);
             },

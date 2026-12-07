@@ -2382,6 +2382,27 @@
     cursor: not-allowed;
 }
 .workbench-tags-drawer__footer-btn[hidden] { display: none; }
+
+.room-chain-page {
+    max-inline-size: 58rem;
+    min-block-size: 0;
+    padding: 16px;
+    overflow: auto;
+    color: var(--text-primary);
+}
+.room-chain-page :is(form, fieldset) { display: grid; gap: 10px; margin-block: 8px; }
+.room-chain-page fieldset {
+    min-inline-size: 0;
+    padding: 12px;
+    border: 1px solid var(--mm-border-color, #d6dae2);
+    border-radius: 6px;
+}
+.room-chain-page label { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.room-chain-page :is(input:not([type=checkbox]), textarea, select) { flex: 1; min-inline-size: 10rem; max-inline-size: 100%; }
+.room-chain-page button { margin-block: 4px; margin-inline-end: 6px; min-block-size: 32px; }
+.room-chain-page summary { padding-block: 6px; cursor: pointer; }
+.room-chain-page pre { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
+
 @media (max-width: 768px) {
     .workbench-tags-drawer__attention-btn,
     .workbench-tags-drawer__filter-action,
