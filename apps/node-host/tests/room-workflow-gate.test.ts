@@ -31,7 +31,7 @@ const node=(nodeId:string,dependsOn:string[]): RunnableNode=>({nodeId,dependsOn,
 const plan: SubPlanSpec={title:'Gate review',nodes:[node('first',[]),node('second',['first'])],
     policy:{maxDepth:1,maxConcurrency:2,rootTokenBudget:300000,wallClockTimeoutMs:120000,approvalTimeoutMs:120000}};
 
-function modelFixture(options: {missing?:boolean;status?:()=>number;beforeResponse?:()=>Promise<void>;authorize?:()=>void}={}) {
+function modelFixture(options: {clarify?:boolean;missing?:boolean;status?:()=>number;beforeResponse?:()=>Promise<void>;authorize?:()=>void}={}) {
     let revise=true, sequence=0;
     const calls: string[]=[];
     const fetch=vi.fn(async (_url,init?:RequestInit)=>{
@@ -44,7 +44,13 @@ function modelFixture(options: {missing?:boolean;status?:()=>number;beforeRespon
         let content:string|null=JSON.stringify({text:'Discussion completed',done:true});
         let tool_calls;
         const inRoom=String(messages[0].content).includes('turn-based collaboration room');
-        if (inRoom && closing && options.missing) {
+        if (options.clarify && inRoom && closing && String(messages.at(-1).content).includes('Reviewed evidence')) {
+            calls.push('request_clarification');content=null;
+            tool_calls=[{id:'ask-'+sequence++,type:'function',function:{name:'request_clarification',arguments:JSON.stringify({
+                targetNodeId:'first',question:'What was verified?',budgetCap:4096})}}];
+        } else if (String(messages[0].content).includes('Answer the question using only')) {
+            calls.push('clarification-answer');content='The upstream ledger was verified.';
+        } else if (inRoom && closing && options.missing) {
             calls.push('unstructured');
         } else if (inRoom && closing) {
             calls.push(String(messages.at(-1).content));
@@ -514,3 +520,18 @@ it('rejects a failed deterministic gate without admitting a model or its depende
         expect((await read()).budget.spent).toBe(0);
     });
 },15000);
+
+it('answers a downstream clarification from pinned upstream evidence inside the same two Rooms',async()=>{
+    await withHost({clarify:true},async({runtime,projectId,model})=>{
+        const api=runtime.roomWorkflows!,definition={...plan,nodes:[node('first',[]),{...node('last',['first']),onSignal:[],checkpointBeforeStart:false}]};
+        const {start,read,scope}=await prepared(api,projectId,definition);
+        await api.change(start);
+        await vi.waitFor(async()=>expect((await read()).invocations.map(i=>i.status)).toEqual(['completed','completed']),{timeout:15000});
+        expect(model.calls.filter(x=>x==='clarification-answer')).toHaveLength(1);
+        const view=await read(),last=view.invocations[1]!,boards=await Promise.all(view.snapshots.map(s=>api.readSnapshot({...scope(),snapshotId:s.snapshotId})));
+        const entry=boards.flatMap(b=>b.entries).find(e=>e.title==='What was verified?');
+        expect(entry).toMatchObject({kind:'evidence',body:'The upstream ledger was verified.',provenance:{invocationId:last.invocationId}});
+        expect(entry?.citations.length).toBeGreaterThan(0);
+        expect(view.budget.reserved).toBe(0);
+    });
+},25000);

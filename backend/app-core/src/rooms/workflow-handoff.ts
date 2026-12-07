@@ -5,13 +5,14 @@ import type {DurableChatOutput, DurableProgramInput} from '@nestos/llm-tasks';
 import type {NodeInvocation, RoomMember, RunnableNode} from '@nestos/app-contracts/services';
 import type {RoomRecord} from './store';
 import {fail, textSize} from './rules';
+import {clarify} from './workflow-clarification';
 import {roomExecutionSession} from './execution-session';
 import {invokeWorkflowTool, workflowTools, type WorkflowTurn} from './workflow-tools';
 import type {WorkflowRepository, WorkflowExchange} from './workflow-repository';
 import {roomErrorCode,workflowAuthorizationErrors} from './turn-result';
 
 export async function closeWorkflowRoom(kernel: Kernel, db: WorkflowRepository, projectId: string, row: NodeInvocation,
-    node: RunnableNode, room: RoomRecord, board: string, snapshot: string | undefined, authorize: () => Promise<void>,provider:string) {
+    node: RunnableNode, room: RoomRecord, board: string, snapshot: string | undefined, authorize: () => Promise<void>,resolveProvider:(id:string)=>Promise<string>) {
     const closer = room.settings.members.find(member => member.role==='moderator') ?? room.settings.members.at(-1)!;
     if (closer.target.kind!=='connection' || !closer.modelId) return fail('ROOM_CHAIN_MODEL_UNAVAILABLE');
     const phase=row.phaseId ?? row.invocationId, history=db.exchanges(row.invocationId,phase);
@@ -20,17 +21,19 @@ export async function closeWorkflowRoom(kernel: Kernel, db: WorkflowRepository, 
         .map(record=>JSON.stringify(record)).join('\n');
     const transcriptSha=await db.blobs.write(new TextEncoder().encode(transcript));
     const messages=handoffMessages(node,board,transcript,transcriptSha,history,snapshot);
-    const turn={db,row,node,author:closer.alias,transcriptSha,provider};
+    const turn={db,row,node,author:closer.alias,transcriptSha,provider:await resolveProvider(closer.target.id)};
     const round=phase+'-handoff-'+history.length;
-    if (!history.length && room.handoff && !snapshot) {
-        await authorize();
-        await db.appendExchange(row.invocationId,phase,0,()=>applyResponse(turn,round,room.handoff!));
-        return;
+    const message=(!history.length && !snapshot && room.handoff) || (await exchange(kernel,projectId,turn,round,closer,messages,!!snapshot,authorize))?.message;
+    if (!message) return;
+    const call=message.tool_calls?.length===1 && message.tool_calls[0];
+    let supplement:unknown;
+    if (call && call.function?.name==='request_clarification') {
+        try {supplement=await clarify(kernel,projectId,turn,call,round+'-clarification',authorize,resolveProvider);}
+        catch (error) {supplement={error:roomErrorCode(error)};}
+        if (!supplement) return;
     }
-    const response=await exchange(kernel,projectId,turn,round,closer,messages,!!snapshot,authorize);
-    if (!response) return;
     await authorize();
-    await db.appendExchange(row.invocationId,phase,history.length,()=>applyResponse(turn,round,response.message));
+    await db.appendExchange(row.invocationId,phase,history.length,()=>applyResponse(turn,round,message,supplement));
 }
 
 function handoffMessages(node: RunnableNode, board: string, transcript: string, transcriptSha: string,
@@ -105,19 +108,23 @@ export async function drainHandoffs(kernel:Kernel,db:WorkflowRepository,project:
         } else if (task.exit && !Object.values(task.effects).some(effect=>effect.cleanupPending || effect.status==='indeterminate')) {
             const maximum=task.exit.status==='cancelled' && !Object.keys(task.effects).length ? 0 : entry.amount;
             finishExchange(db,row,entry.op,maximum,task.exit.status,task.exit.output as DurableChatOutput|undefined,task.exit.error?.code);
-        } else pending.add(row.invocationId);
+        } else {
+            if (entry.op.endsWith('-clarification') && current.status==='canceling' && !task.exit)
+                await (await kernel.attachTask(session.id,task.id)).cancel(undefined,{requestId:'withdraw-'+entry.op});
+            pending.add(row.invocationId);
+        }
     }
     return pending;
 }
 
-function applyResponse(turn: WorkflowTurn, op: string, message: ChatMessage): WorkflowExchange {
+function applyResponse(turn: WorkflowTurn, op: string, message: ChatMessage,supplement?:unknown): WorkflowExchange {
     const calls=message.tool_calls ?? [], results: ChatMessage[]=[];
     let invalid=calls.length!==1;
     for (const call of calls) {
         let output:unknown;
         try {
             if (calls.length!==1) fail('ONE_TOOL_PER_HANDOFF_EXCHANGE');
-            output=invokeWorkflowTool(turn,op+'-tool',call);
+            output=supplement ?? invokeWorkflowTool(turn,op+'-tool',call);
         } catch (error) {invalid=true;output={error:roomErrorCode(error)};}
         turn.db.audit.record(turn.row,op+'-'+results.length,'tool',{toolExchange:{name:call.function?.name ?? 'unknown',
             input:call.function?.arguments,output}},op);

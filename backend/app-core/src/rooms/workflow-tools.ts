@@ -27,7 +27,11 @@ const read=object({entryIds:ids});
 const search=object({query:{type:'string',maxLength:512},filters:object({kind:{enum:[...kinds,'human_override']},
     scopeTag:id,status:{enum:['active','disputed','superseded','invalidated']}},[])});
 const lines=object({blobSha:{type:'string',pattern:'^[0-9a-f]{64}$'},startLine:line,endLine:line});
-const definitions={read_entries:read,search_blackboard:search,fetch_blob_lines:lines,
+const clarification=object({targetNodeId:id,question:{type:'string',minLength:1,maxLength:2048},budgetCap:{type:'integer',minimum:1}});
+export function parseClarification(call:ToolCall) {
+    return checked<{targetNodeId:string;question:string;budgetCap:number}>(clarification,JSON.parse(call.function?.arguments ?? '{}'));
+}
+const definitions={request_clarification:clarification,read_entries:read,search_blackboard:search,fetch_blob_lines:lines,
     commit_blackboard_snapshot:commit,submit_control_signal:signal};
 const validators=new WeakMap<object,ReturnType<typeof compileToolInput>>();
 

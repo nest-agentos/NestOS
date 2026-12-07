@@ -231,6 +231,22 @@ export class SqliteRoomWorkflowStore {
         return row;
     }
 
+    addSupplement(op:string,row:InvocationIdentity,question:string,answer:string,sha:string,parents:string[],citations:string[],author:string) {
+        return this.mutate(op,['clarify',row.invocationId,row.phaseId,question,sha,parents,citations,author],()=>{
+            if (!this.db.prepare("SELECT 1 FROM node_invocations WHERE invocation_id=? AND phase IS ? AND status='running'")
+                .get(row.invocationId,row.phaseId ?? null)) return fail('STALE_INVOCATION');
+            this.board.validatePins(row.branchId,parents,citations);this.board.checkCitations(row.branchId,citations);
+            const entryId=randomUUID(),snapshotId=randomUUID();
+            const entry:BlackboardEntry={entryId,kind:'evidence',status:'active',title:question,body:answer,citations,provenance:{
+                runId:row.runId,branchId:row.branchId,invocationId:row.invocationId,nodeId:row.nodeId,attemptSeq:row.attemptSeq,
+                authorType:'agent',authorId:author,createdAt:new Date().toISOString(),sourceBlobShas:[sha]}};
+            this.db.prepare('INSERT INTO blackboard_snapshots VALUES(?,?,?,?)').run(snapshotId,row.invocationId,JSON.stringify(parents),Date.now());
+            this.db.prepare('INSERT INTO workflow_supplements VALUES(?,?)').run(snapshotId,row.invocationId);
+            this.db.prepare('INSERT INTO blackboard_entries VALUES(?,?,?)').run(snapshotId,entryId,JSON.stringify(entry));this.blobs.attach(snapshotId,sha);
+            return {entryId,snapshotId};
+        });
+    }
+
     finishGate(row:InvocationIdentity,passed:boolean) {
         writeTransaction(this.db,()=>{
             const op=(row.phaseId ?? row.invocationId)+'-gate',status=passed?'PASS':'GATE_REJECTED';
@@ -477,7 +493,8 @@ export class SqliteRoomWorkflowStore {
         if (!row) return fail('STALE_INVOCATION');
         const snapshotId = randomUUID();
         const overrides=this.db.prepare('SELECT snapshot_id FROM visible_workflow_overrides WHERE branch_id=? ORDER BY sequence').all(row.branch_id) as {snapshot_id:string}[];
-        const parents=new Set<string>([...JSON.parse(row.pinned_snapshots),...overrides.map(o=>o.snapshot_id)]);
+        const supplements=this.db.prepare('SELECT snapshot_id FROM workflow_supplements WHERE invocation_id=?').all(invocationId) as {snapshot_id:string}[];
+        const parents=new Set<string>([...JSON.parse(row.pinned_snapshots),...[...overrides,...supplements].map(o=>o.snapshot_id)]);
         this.db.prepare('INSERT INTO blackboard_snapshots VALUES (?,?,?,?)').run(snapshotId,invocationId,JSON.stringify([...parents]),Date.now());
         const publish = this.db.prepare(`UPDATE node_slots SET head=?,published_seq=? WHERE branch_id=? AND node_id=? AND scope_tag=?
             AND allocated_seq=? AND published_seq<=?`).run(snapshotId,attemptSeq,row.branch_id,row.node_id,row.scope_tag,attemptSeq,attemptSeq);
@@ -536,9 +553,8 @@ export class SqliteRoomWorkflowStore {
     }
 
     readLines(invocation: string, sha: string, start: number, end: number) {
-        const owner = this.db.prepare(`SELECT r.owner_id FROM node_invocations i, json_each(i.pinned_snapshots) p
-            JOIN blob_refs r ON r.owner_id=p.value WHERE i.invocation_id=? AND r.digest=? LIMIT 1`)
-            .get(invocation,sha) as {owner_id:string} | undefined;
+        const owner = this.db.prepare(`SELECT r.owner_id FROM (SELECT p.value AS id FROM node_invocations i,json_each(i.pinned_snapshots) p WHERE i.invocation_id=? UNION ALL SELECT snapshot_id FROM workflow_supplements WHERE invocation_id=?) v JOIN blob_refs r ON r.owner_id=v.id WHERE r.digest=? LIMIT 1`)
+            .get(invocation,invocation,sha) as {owner_id:string} | undefined;
         if (!owner) return fail('BLOB_NOT_REFERENCED');
         return this.blobs.fetchBlobLines(owner.owner_id,sha,start,end);
     }

@@ -27,8 +27,8 @@ export function initializeWorkflowSchema(db: WorkflowDatabase): void {
     db.exec('PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON');
     writeTransaction(db, () => {
         const {user_version} = db.prepare('PRAGMA user_version').get() as {user_version: number};
-        if (user_version === 5) return;
-        if (user_version !== 0 && user_version !== 1 && user_version !== 2 && user_version !== 3 && user_version !== 4) throw Object.assign(new Error('Unsupported workflow schema'), {code: 'WORKFLOW_SCHEMA_VERSION'});
+        if (user_version === 6) return;
+        if (user_version !== 0 && user_version !== 1 && user_version !== 2 && user_version !== 3 && user_version !== 4 && user_version !== 5) throw Object.assign(new Error('Unsupported workflow schema'), {code: 'WORKFLOW_SCHEMA_VERSION'});
         if (user_version === 0) db.exec(workflowSchemaV1);
         if (user_version < 2) db.exec(protectionSchema);
         if (user_version < 3) db.exec(`CREATE TABLE workflow_branch_plans(branch_id TEXT PRIMARY KEY REFERENCES chain_branches,
@@ -62,9 +62,13 @@ export function initializeWorkflowSchema(db: WorkflowDatabase): void {
                 FROM visible_workflow_boards v JOIN branch_overrides o USING(snapshot_id);
             CREATE INDEX workflow_snapshot_invocation ON blackboard_snapshots(invocation_id);
             PRAGMA user_version=4`);
-        db.exec(`CREATE TABLE workflow_scopes(invocation_id TEXT PRIMARY KEY REFERENCES node_invocations,
+        if (user_version < 5) db.exec(`CREATE TABLE workflow_scopes(invocation_id TEXT PRIMARY KEY REFERENCES node_invocations,
             owner_id TEXT NOT NULL REFERENCES node_invocations,scope_tag TEXT NOT NULL,task TEXT NOT NULL,UNIQUE(owner_id,scope_tag)) STRICT;
             PRAGMA user_version=5`);
+        db.exec(`CREATE TABLE workflow_supplements(snapshot_id TEXT PRIMARY KEY REFERENCES blackboard_snapshots,
+            invocation_id TEXT NOT NULL REFERENCES node_invocations) STRICT;
+            CREATE INDEX by_supplement_invocation ON workflow_supplements(invocation_id);
+            PRAGMA user_version=6`);
     });
 }
 
