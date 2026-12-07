@@ -193,7 +193,7 @@ it('upgrades a version-one checkpoint and reconciles its existing Room reservati
         raw.exec("INSERT INTO node_invocations VALUES('inv','main','one','',1,'running','[]','[]','room',NULL,NULL)");
         raw.exec("INSERT INTO budget_reservations VALUES('inv-room','run',25,0); INSERT INTO workflow_exchanges VALUES('inv',0,'digest')");
         const db=await openStore();
-        expect(raw.prepare('PRAGMA user_version').get()).toMatchObject({user_version:6});
+        expect(raw.prepare('PRAGMA user_version').get()).toMatchObject({user_version:7});
         expect(db.turnState('room')).toMatchObject({invocationId:'inv',phaseId:undefined,status:'running'});
         expect(raw.prepare('SELECT phase FROM workflow_exchanges').get()).toMatchObject({phase:'inv'});
         expect(db.hasLegacyRoomBudget('inv')).toBe(true);
@@ -285,7 +285,14 @@ it('resumes ten frozen scopes, accepts eight successes, and holds conflicting cl
     expect(board.filter(e=>e.kind==='evidence')).toHaveLength(1);
     expect(board.filter(e=>e.status==='disputed')).toHaveLength(8);
     expect(board.filter(e=>e.kind==='open_question')).toHaveLength(1);
-    expect(state().invocations.filter(r=>r.nodeId==='merge').map(r=>r.status)).toEqual(['waiting_approval']);
+    const held=state().invocations.find(r=>r.nodeId==='merge')!;
+    expect(held).toMatchObject({status:'waiting_approval',errorCode:'REDUCER_CONFLICT'});
+    const checkpoint=held.reviewSnapshotId!;
+    expect(()=>db.approveWorkflow('skip','run','main',held.invocationId,checkpoint,'ok')).toThrow('UNRESOLVED_REDUCER_CONFLICT');
+    expect(()=>db.applyHumanOverride('partial',held.invocationId,checkpoint,'user',[{title:'Test',body:'Review',supersedes:[],citations:[]}])).toThrow('UNRESOLVED_REDUCER_CONFLICT');
+    db.applyHumanOverride('resolve',held.invocationId,checkpoint,'user',[{title:'Decision',body:'Use the agreed store',citations:[],
+        supersedes:board.filter(e=>e.status==='disputed' || e.kind==='open_question').map(e=>e.entryId)}]);
+    expect(state().invocations.find(r=>r.nodeId==='merge')?.status).toBe('queued');
 });
 
 it('bounds twenty model admissions across projects, preserves replay, and removes canceled waits',async()=>{

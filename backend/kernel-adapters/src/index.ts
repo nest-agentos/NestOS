@@ -63,6 +63,7 @@ export { SessionFileSkillSource } from './skill/session-file-source';
 export { McpSkillSource } from './skill/mcp-skill-source';
 export { resolveSessionSkillContext, resolveSessionSelectedSkills } from './skill/session-prompt-context';
 
+export {MCPServerConnection} from './llm-management/skills/mcp-client';
 export { MCPToolAdapter, mcpToolId, mcpResourceToolId, mcpPromptToolId } from './tool/mcp-tools';
 export { createSkillToolHandlers } from './skill/tool-handlers';
 export { createFileContextContentStore } from './context/file-content-store';

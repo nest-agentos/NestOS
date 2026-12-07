@@ -238,6 +238,7 @@ export interface ApplicationRuntime {
 }
 
 export interface ApplicationRuntimeOptions {
+    workflowExternal?:import('../rooms/workflow-external').WorkflowExternalPort;
     workflowRepository?: import('../rooms/workflow-repository').WorkflowRepositoryFactory;
     sessionArchiveFiles?: import('@nestos/app-contracts/services').SessionArchiveFiles;
     /** Trusted build identity of the running host, independent of a next-start release pointer. */
@@ -650,10 +651,10 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
             options.workflowRepository && workflowTurnGuard(options.workflowRepository,authorizeWorkflow,async id=>(await agentService.getConnection(id))?.providerId ?? id));
         const roomChainExecution = new RoomChainExecution(kernelCore, kernel.dagPlugins, {vfs, agentService, projects}, roomExecution, recovery);
         const workflowExecution=options.workflowRepository && new WorkflowExecution(kernelCore,{vfs,agentService,projects},
-            roomExecution,recovery,options.workflowRepository,authorizeWorkflow);
+            roomExecution,recovery,options.workflowRepository,authorizeWorkflow,options.workflowExternal);
         const roomWorkflows=workflowExecution && new WorkflowOperator({agentService,projects,vfs},options.workflowRepository!,
             workflowExecution,authorizeWorkflow,options.superadminHost?.actorId ?? 'local',authorizeWorkflowRead,
-            new WorkflowSessionMaterials(sessionRepository,async id=>{if (!superadmin) throw new FSError('EACCES','Management unavailable');return superadmin.openSession(id);}));
+            new WorkflowSessionMaterials(sessionRepository,async id=>{if (!superadmin) throw new FSError('EACCES','Management unavailable');return superadmin.openSession(id);}),options.workflowExternal);
         remoteGuard = async id => {
             if (!await recovery.acquireMetadataLease(id)) throw new Error(`Session is owned by another host: ${id}`);
             await mountGuard(id);

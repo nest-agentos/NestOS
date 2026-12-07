@@ -170,5 +170,7 @@ export type {WorkflowModelInput, WorkflowExchange, WorkflowRepository, WorkflowR
 export {checkRevision} from './rooms/workflow-plan';
 export type {RevisionApproval} from './rooms/workflow-repository';
 
+export type {ExternalRequest,ExternalResult,ExternalNode,WorkflowExternalPort} from './rooms/workflow-external';
+export {insertWorkflowSubplan} from './rooms/workflow-subplan';
 export {scatterItems,scatterOutcome,reduceWorkflowBoards} from './rooms/workflow-reducer';
 export {diffBlackboard} from './rooms/context-compiler';

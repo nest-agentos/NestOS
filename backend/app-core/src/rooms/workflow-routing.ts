@@ -32,6 +32,8 @@ export function workflowDescendants(plan: SubPlanSpec, target: string): string[]
 }
 
 export function validateWorkflowGraph(plan: SubPlanSpec): void {
+    if (!Array.isArray(plan.nodes) || plan.nodes.some(node=>typeof node?.nodeId!=='string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(node.nodeId)
+        || !Array.isArray(node.dependsOn) || !Array.isArray(node.onSignal))) fail('INVALID_WORKFLOW_NODE');
     if (!plan.nodes.length || new Set(plan.nodes.map(node => node.nodeId)).size !== plan.nodes.length) fail('INVALID_WORKFLOW_GRAPH');
     for (const node of plan.nodes) {
         const upstream = ancestors(plan.nodes, node.nodeId);
@@ -95,7 +97,13 @@ export function routeWorkflowSignal(view: RoutingView, sender: NodeInvocation, c
     {status: NodeStatus; code?: string; allocation?: WorkflowAllocation} {
     if (control.signal === 'PASS') return {status:'completed'};
     if (control.signal === 'BLOCKED') return {status:'blocked',code:control.blockerReasonCode};
-    if (control.signal !== 'REVISE') return fail('SUBPLAN_REQUIRES_CONFIRMATION');
+    if (control.signal==='PROPOSE_SUBPLAN') {
+        const parent=view.plan.nodes.find(n=>n.nodeId===sender.nodeId);
+        if ((parent?.nestingDepth ?? 0)>=view.plan.policy.maxDepth) return {status:'blocked',code:'SUBPLAN_DEPTH_EXCEEDED'};
+        if (!control.subPlanDraft?.policy) return fail('INVALID_WORKFLOW_PLAN');
+        validateWorkflowGraph(control.subPlanDraft);
+        return {status:'waiting_approval',code:'SUBPLAN_CONFIRMATION_REQUIRED'};
+    }
     const source = view.plan.nodes.find(node => node.nodeId === sender.nodeId);
     const edge = source?.onSignal.find(item => item.targetNodeId === control.targetNodeId);
     const target = view.plan.nodes.find(node => node.nodeId === control.targetNodeId);

@@ -19,6 +19,7 @@ const draft=object({entryId:id,kind:{enum:kinds},title:{type:'string',minLength:
     assertion:object({subject:id,value:{type:'string',minLength:1,maxLength:2048}}),citationLines:ranges,supersedes:ids},['entryId','kind','title','body','citations']);
 const commit=object({entries:{type:'array',items:draft,minItems:1,maxItems:128}});
 const signal={oneOf:[
+    object({signal:{const:'PROPOSE_SUBPLAN'},blackboardCommitId:id,subPlanDraft:object({title:id,nodes:{type:'array',minItems:1,items:{type:'object',additionalProperties:true}},policy:{type:'object',additionalProperties:true}})}),
     object({signal:{const:'PASS'},blackboardCommitId:id}),
     object({signal:{const:'REVISE'},blackboardCommitId:id,targetNodeId:id,revisionFocusIds:ids},['signal','blackboardCommitId','targetNodeId']),
     object({signal:{const:'BLOCKED'},blackboardCommitId:id,blockerReasonCode:{type:'string',pattern:'^[A-Z][A-Z_0-9]{0,63}$'}}),

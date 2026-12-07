@@ -19,7 +19,7 @@ type PreviewRequest=Parameters<OperatorPort['preview']>[0];
 export class WorkflowOperator implements OperatorPort {
     constructor(private readonly services: Services, private readonly repository: WorkflowRepositoryFactory,
         private readonly execution: WorkflowExecution, private readonly authorize: (project:string)=>Promise<void>,
-        private readonly actor: string,private readonly authorizeRead:(id:string)=>Promise<void>,private readonly sessions:WorkflowSessionMaterials) {}
+        private readonly actor: string,private readonly authorizeRead:(id:string)=>Promise<void>,private readonly sessions:WorkflowSessionMaterials,private readonly external?:import('./workflow-external').WorkflowExternalPort) {}
 
     private async scope(request: RoomChainScope, write=false) {
         if (typeof request.projectId!=='string' || !chainProject.test(request.projectId)
@@ -41,7 +41,8 @@ export class WorkflowOperator implements OperatorPort {
         return {cards,...page};
     }
     private async resolveInput(request:PreviewRequest) {
-        const [plan,source]=await Promise.all([previewWorkflowPlan(this.services,request),request.sessionSource &&
+        const db=request.plan?.nodes?.some(n=>n?.executor?.nodeKind==='sub_chain')?await this.repository(request.projectId):undefined;
+        const [plan,source]=await Promise.all([previewWorkflowPlan(this.services,request,db,this.external),request.sessionSource &&
             this.sessions.resolve(request.projectId,request.sessionSource)]);
         const preview=source?{...plan,confirmDigest:sha256HexSync(JSON.stringify([plan.confirmDigest,source.binding,
             source.materials.map(item=>[item.key,item.sha])]))}:plan;
@@ -119,6 +120,15 @@ export class WorkflowOperator implements OperatorPort {
         if (command.kind==='injectHumanSteerAndResume') return db.steer(operationId,runId,branchId,command.invocationId,this.actor,command.edits);
         if (command.kind==='cancel') return db.cancelWorkflow(operationId,runId,branchId,command.invocationId);
         if (command.kind==='retry') return db.retryWorkflow(operationId,runId,branchId,command.invocationId);
+        if (command.kind==='approveSubplan') {
+            if (db.acceptedSubplan(command)) return;
+            const row=db.readWorkflow(runId,branchId).invocations.find(i=>i.invocationId===command.invocationId);
+            if (!row?.proposedPlan) return fail('CHECKPOINT_CHANGED');
+            const result=await confirmed(previewWorkflowPlan(this.services,{...command,plan:row.proposedPlan,evidenceEntryIds:[]},db,this.external));
+            if (result.confirmDigest!==command.confirmDigest) return fail('CONFIRM_DIGEST_DRIFT');
+            await this.authorize(command.projectId);
+            return db.approveSubplan(command,result.resolvedPlan,this.actor);
+        }
         if (command.kind==='approve' && command.planRevision) {
             if (db.acceptedRevision(command)) return;
             const revised=await confirmed(previewWorkflowRevision(this.services,db,{...command,revision:command.planRevision}));
@@ -130,7 +140,7 @@ export class WorkflowOperator implements OperatorPort {
             return db.approveWorkflow(operationId,runId,branchId,command.invocationId,command.snapshotId,command.confirmDigest);
         if (command.kind==='editBlackboardAndApprove') {
             const view=db.readWorkflow(runId,branchId);
-            if (command.confirmDigest!==view.confirmDigest || !view.invocations.some(row=>row.invocationId===command.invocationId))
+            if (command.confirmDigest!==view.confirmDigest || !view.invocations.some(row=>row.invocationId===command.invocationId && !row.proposedPlan))
                 return fail('CHECKPOINT_CHANGED');
             return db.applyHumanOverride(operationId,command.invocationId,command.snapshotId,this.actor,command.edits);
         }

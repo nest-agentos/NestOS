@@ -11,6 +11,7 @@ import {getLogger} from '@nestos/common';
 import {createApplicationRuntime} from '@nestos/app-core';
 import {MemoryBackend} from '@nestos/vfs-core';
 import type {RoomSettings, RunnableNode, SubPlanSpec} from '@nestos/app-contracts/services';
+import {NodeWorkflowExternal} from '../src/runtime/workflow-external';
 import {WorkflowProjects} from '../src/storage/room-workflow-projects';
 
 async function modelStorage() {
@@ -31,11 +32,16 @@ const node=(nodeId:string,dependsOn:string[]): RunnableNode=>({nodeId,dependsOn,
 const plan: SubPlanSpec={title:'Gate review',nodes:[node('first',[]),node('second',['first'])],
     policy:{maxDepth:1,maxConcurrency:2,rootTokenBudget:300000,wallClockTimeoutMs:120000,approvalTimeoutMs:120000}};
 
-function modelFixture(options: {clarify?:boolean;missing?:boolean;status?:()=>number;beforeResponse?:()=>Promise<void>;authorize?:()=>void}={}) {
-    let revise=true, sequence=0;
+function modelFixture(options: {cite?:{entryId:string;blobSha:string};onClarification?:()=>Promise<void>;flood?:boolean;external?:import('@nestos/app-core').WorkflowExternalPort;proposal?:SubPlanSpec;clarify?:boolean;missing?:boolean;status?:()=>number;beforeResponse?:()=>Promise<void>;authorize?:()=>void}={}) {
+    let revise=true, sequence=0,active=0,peak=0,throttled=0;
     const calls: string[]=[];
     const fetch=vi.fn(async (_url,init?:RequestInit)=>{
         const request=JSON.parse(String(init?.body)), messages=request.messages, tools=request.tools ?? [];
+        if (options.flood) {
+            active++;peak=Math.max(peak,active);
+            if (active>2) {active--;throttled++;return new Response('{}',{status:429});}
+            await new Promise(r=>setTimeout(r,50));active--;
+        }
         await options.beforeResponse?.();
         const status=options.status?.() ?? 200;
         if (status!==200) return new Response(JSON.stringify({error:{message:'Access denied',type:'authentication_error'}}),
@@ -44,12 +50,15 @@ function modelFixture(options: {clarify?:boolean;missing?:boolean;status?:()=>nu
         let content:string|null=JSON.stringify({text:'Discussion completed',done:true});
         let tool_calls;
         const inRoom=String(messages[0].content).includes('turn-based collaboration room');
-        if (options.clarify && inRoom && closing && String(messages.at(-1).content).includes('Reviewed evidence')) {
+        if (options.cite?.entryId && inRoom && closing && !String(messages.at(-1).content).includes('Verified opening claim')) {
+            calls.push('read-source');content=null;
+            tool_calls=[{id:'verify-'+sequence++,type:'function',function:{name:'read_entries',arguments:JSON.stringify({entryIds:[options.cite.entryId]})}}];
+        } else if (options.clarify && inRoom && closing && String(messages.at(-1).content).includes('Reviewed evidence')) {
             calls.push('request_clarification');content=null;
             tool_calls=[{id:'ask-'+sequence++,type:'function',function:{name:'request_clarification',arguments:JSON.stringify({
                 targetNodeId:'first',question:'What was verified?',budgetCap:4096})}}];
         } else if (String(messages[0].content).includes('Answer the question using only')) {
-            calls.push('clarification-answer');content='The upstream ledger was verified.';
+            calls.push('clarification-answer');await options.onClarification?.();content='The upstream ledger was verified.';
         } else if (inRoom && closing && options.missing) {
             calls.push('unstructured');
         } else if (inRoom && closing) {
@@ -71,6 +80,9 @@ function modelFixture(options: {clarify?:boolean;missing?:boolean;status?:()=>nu
             const args=publish ? {entries:[{entryId:'entry-'+sequence,kind:input.node==='second'?'dead_end':'evidence',
                 title:input.node==='second'?'Do not repeat the failed premise':'Source',body:'Reviewed evidence',citations:[]}]}
                 : {...JSON.parse(messages.at(-1).content),signal:reviseNow?'REVISE':'PASS',...(reviseNow?{targetNodeId:'first'}:{})};
+            if (options.cite && publish && input.node==='first') Object.assign(args,{entries:[{entryId:'opening-claim',kind:'claim',
+                title:'Verified opening claim',body:'Opening total',citations:[options.cite.entryId],citationLines:[{...options.cite,startLine:1,endLine:1}]}]});
+            if (options.proposal && !publish && input.node==='first') Object.assign(args,{signal:'PROPOSE_SUBPLAN',subPlanDraft:options.proposal});
             if (reviseNow) revise=false;
             calls.push(name);
             tool_calls=[{id:'call-'+sequence++,type:'function',function:{name,arguments:JSON.stringify(args)}}];
@@ -80,7 +92,7 @@ function modelFixture(options: {clarify?:boolean;missing?:boolean;status?:()=>nu
             choices:[{index:0,message:{role:'assistant',content,tool_calls},finish_reason:closing?'tool_calls':'stop'}],
             usage:{prompt_tokens:20,completion_tokens:5,total_tokens:25}}),{headers:{'Content-Type':'application/json'}});
     });
-    return {fetch,calls};
+    return {fetch,calls,pressure:()=>({peak,throttled})};
 }
 
 async function withHost(options:Parameters<typeof modelFixture>[0],test:(fixture:{
@@ -92,7 +104,7 @@ async function withHost(options:Parameters<typeof modelFixture>[0],test:(fixture
     const model=modelFixture(options);
     vi.stubGlobal('fetch',model.fetch);
     const storage=await modelStorage(), keepStorage=vi.spyOn(storage,'close').mockResolvedValue(undefined);
-    const boot=()=>createApplicationRuntime({backend:storage,ownerKind:'cli',digitalTwinAutoStart:false,moduleAuthorization:action=>{if(action==='flows.execute') options?.authorize?.();},workflowRepository:projects.open});
+    const boot=()=>createApplicationRuntime({backend:storage,ownerKind:'cli',digitalTwinAutoStart:false,moduleAuthorization:action=>{if(action==='flows.execute') options?.authorize?.();},workflowRepository:projects.open,workflowExternal:options.external});
     let runtime=await boot();
     const restart=async()=>{
         await runtime.dispose(); await projects.close();
@@ -535,3 +547,193 @@ it('answers a downstream clarification from pinned upstream evidence inside the 
         expect(view.budget.reserved).toBe(0);
     });
 },25000);
+
+it('holds a subplan for roster confirmation, then advances the nested gate once on the root ledger',async()=>{
+    const child:SubPlanSpec={...plan,title:'Verify evidence',nodes:[{nodeId:'verify',dependsOn:[],onSignal:[],
+        executor:{nodeKind:'deterministic_gate',registeredGateId:'evidence-present'}}]};
+    await withHost({proposal:child},async({runtime,projectId,model})=>{
+        const api=runtime.roomWorkflows!,{start,read,scope}=await prepared(api,projectId,{...plan,nodes:[node('first',[])]});
+        await api.change(start);
+        await vi.waitFor(async()=>expect((await read()).invocations[0]?.proposedPlan?.title).toBe(child.title),{timeout:10000});
+        const state=await read(),held=state.invocations[0]!,calls=model.calls.length;
+        const target={invocationId:held.invocationId,snapshotId:held.reviewSnapshotId!};
+        await expect(api.change({...scope(),...target,kind:'approve',confirmDigest:state.confirmDigest})).rejects.toMatchObject({code:'CHECKPOINT_CHANGED'});
+        const preview=await api.preview({...scope(),plan:held.proposedPlan!,evidenceEntryIds:[]});
+        const cmd={...scope(),...target,kind:'approveSubplan' as const,expectedConfirmDigest:state.confirmDigest,confirmDigest:preview.confirmDigest};
+        await expect(api.change({...cmd,confirmDigest:'changed'})).rejects.toMatchObject({code:'CONFIRM_DIGEST_DRIFT'});
+        await api.change(cmd);await api.change(cmd);
+        await vi.waitFor(async()=>expect((await read()).invocations.map(i=>i.status)).toEqual(['completed','completed']));
+        expect((await read()).plan.nodes[1]?.nestingDepth).toBe(1);
+        expect((await read()).budget).toEqual(state.budget);expect(model.calls).toHaveLength(calls);
+        const nested=await api.preview({...scope(),evidenceEntryIds:[],plan:{...plan,nodes:[{nodeId:'nested',dependsOn:[],onSignal:[],
+            executor:{nodeKind:'sub_chain',playbookRevisionId:start.confirmDigest}}]}});
+        expect(nested.resolvedPlan.nodes.at(-1)?.nestingDepth).toBe(1);
+    });
+},20000);
+
+it('polls an A2A task after restart, fences binding drift and cancels the next remote task',async()=>{
+    const seen:string[]=[],sent:string[]=[],bindings=[{protocol:'A2A' as const,id:'review',project:'root',version:'v1',budgetCap:3000,endpoint:''}];
+    let finish=false,denied=true;
+    const server=createServer(async(req,res)=>{
+        let payload='';for await (const data of req) payload+=data;
+        const p=JSON.parse(payload);seen.push(p.method);
+        if (p.method==='tasks/get' && denied) {res.writeHead(403);res.end();return;}
+        if (p.method==='message/send') sent.push(p.params.message.messageId);
+        const state=p.method==='tasks/cancel'?'canceled':finish?'completed':'working';
+        res.writeHead(200,{'Content-Type':'application/json'});
+        res.end(JSON.stringify({jsonrpc:'2.0',id:p.id,result:{kind:'task',id:'remote-'+sent.length,status:{state},artifacts:[{parts:[{kind:'text',text:'Verified'}]}]}}));
+    });
+    await new Promise<void>(r=>server.listen(0,'127.0.0.1',r));
+    bindings[0]!.endpoint='http://127.0.0.1:'+(server.address() as {port:number}).port;
+    const external=new NodeWorkflowExternal(bindings,globalThis.fetch);
+    try {await withHost({external},async({runtime,restart})=>{
+        let api=runtime.roomWorkflows!;
+        const definition={...plan,nodes:[{nodeId:'remote',dependsOn:[],onSignal:[],executor:{nodeKind:'external_agent' as const,bindingId:'review',protocol:'A2A' as const}}]};
+        const first=await prepared(api,'root',definition);
+        bindings[0]!.version='v2';
+        await expect(api.change(first.start)).rejects.toMatchObject({code:'CONFIRM_DIGEST_DRIFT'});
+        expect(sent).toHaveLength(0);bindings[0]!.version='v1';
+        await api.change(first.start);
+        await vi.waitFor(()=>expect(seen).toContain('tasks/get'),{timeout:6000});
+        await vi.waitFor(async()=>expect((await first.read()).invocations[0]?.status).toBe('paused_auth'));
+        const invocationId=(await first.read()).invocations[0]!.invocationId;
+        api=await restart();finish=true;denied=false;await api.change(first.start);
+        await api.change({...first.scope(),kind:'resumeAuth',invocationId});
+        await vi.waitFor(async()=>expect((await api.readBranch(first.scope())).invocations[0]?.status).toBe('completed'),{timeout:8000});
+        expect(sent).toHaveLength(1);
+        expect((await api.readBranch(first.scope())).budget).toMatchObject({spent:3000,reserved:0});
+        finish=false;
+        const second=await prepared(api,'root',definition);
+        await api.change(second.start);await vi.waitFor(()=>expect(sent).toHaveLength(2));
+        await api.change({...second.scope(),kind:'cancel'});
+        await vi.waitFor(async()=>expect((await second.read()).invocations[0]?.status).toBe('canceled'),{timeout:6000});
+        expect(seen).toContain('tasks/cancel');expect(new Set(sent).size).toBe(2);
+    });} finally {server.closeAllConnections();await new Promise<void>(r=>server.close(()=>r()));}
+},30000);
+
+it('uses the negotiated MCP transport and sends only active board material to the fixed tool',async()=>{
+    const calls:string[]=[],server=createServer(async(req,res)=>{
+        if (req.method!=='POST') {res.writeHead(405);res.end();return;}
+        let raw='';for await (const c of req) raw+=c;
+        const p=JSON.parse(raw);calls.push(p.method);
+        const result=p.method==='server/discover'?{supportedVersions:['2026-07-28'],capabilities:{tools:{}}}:
+            {content:[{type:'text',text:'OK'}],structuredContent:{verified:p.params.name==='review'}};
+        res.writeHead(200,{'Content-Type':'application/json'});res.end(JSON.stringify({jsonrpc:'2.0',id:p.id,result:{
+            resultType:'complete',ttlMs:0,cacheScope:'private',...result}}));
+    });
+    await new Promise<void>(r=>server.listen(0,'127.0.0.1',r));
+    try {
+        const b={id:'tool',project:'root',version:'1',budgetCap:200,protocol:'MCP' as const,tool:'review',
+            endpoint:'http://127.0.0.1:'+(server.address() as {port:number}).port};
+        const adapter=new NodeWorkflowExternal([b]),executor={nodeKind:'external_agent' as const,protocol:b.protocol,bindingId:b.id};
+        expect(()=>adapter.describe('other',executor)).toThrow('EXTERNAL_BINDING_NOT_FOUND');
+        const receipt=await adapter.send({project:'root',executor,operationId:'fixed',signal:AbortSignal.timeout(5000)},[]);
+        expect(receipt).toEqual({state:'completed',data:{verified:true}});
+        expect(calls.filter(c=>c==='tools/call')).toHaveLength(1);
+    } finally {server.closeAllConnections();await new Promise<void>(r=>server.close(()=>r()));}
+});
+
+it.runIf(process.env.NESTOS_WORKFLOW_BROWSER_BUNDLE && process.env.NESTOS_PLAYWRIGHT_MODULE)('reviews deleted source evidence and forks a real SQLite run through Chromium and AppBus',async()=>{
+    const {readFile}=await import('node:fs/promises'),asset=await readFile(process.env.NESTOS_WORKFLOW_BROWSER_BUNDLE!);
+    const modulePath=process.env.NESTOS_PLAYWRIGHT_MODULE!,{chromium}=await import(modulePath);
+    const browser=await chromium.launch({headless:true,executablePath:process.env.NESTOS_CHROMIUM_EXECUTABLE,args:['--no-sandbox','--disable-dev-shm-usage']});
+    const cite={entryId:'',blobSha:''};let release=()=>{};const evidenceReady=new Promise<void>(r=>{release=r;});
+    try {await withHost({cite,beforeResponse:()=>evidenceReady},async({runtime})=>{
+        const api=runtime.roomWorkflows!,scope=()=>({projectId:'root',operationId:randomUUID()}),runId=randomUUID(),branchId=randomUUID();
+        const session=await runtime.superadmin!.createSessionDraft({title:'Browser fixture'}),sessionId=session.sessionId;
+        const {RoundLog}=await import('@nestos/llm-session');
+        await new RoundLog(runtime.sessionRepository,sessionId).append('main',{id:'source',sessionId,historyParentIds:[],executions:[],createdAt:Date.now(),
+            origin:'user',status:'completed',input:[{role:'user',content:'Ledger row 17'}],output:[]});
+        const {options}=await api.inspectSession({...scope(),sessionId,branch:'main',materials:true});
+        const source={sessionId,branch:'main',keys:[options.find(o=>o.kind==='user')!.key]};
+        const input={plan:{...plan,nodes:[node('first',[]),{...node('last',['first']),onSignal:[]}]},evidenceEntryIds:[],sessionSource:source};
+        const {confirmDigest}=await api.preview({...scope(),...input});
+        await api.change({...scope(),runId,branchId,...input,confirmDigest,kind:'start'});
+        const read=(branch=branchId)=>api.readBranch({...scope(),runId,branchId:branch});
+        try {
+            const seed=(await read()).snapshots[0]!;
+            const [sourceEntry]=(await api.readSnapshot({...scope(),runId,branchId,snapshotId:seed.snapshotId})).entries;
+            cite.entryId=sourceEntry!.entryId;cite.blobSha=sourceEntry!.provenance.sourceBlobShas![0]!;
+        } finally {release();}
+        await vi.waitFor(async()=>expect((await read()).invocations.at(-1)?.status).toBe('waiting_approval'),{timeout:10000});
+        await runtime.superadmin!.deleteSession(sessionId);
+        const bus=new AppBusApi(Promise.resolve(runtime),undefined,false,'admin',new InMemoryOperationStore({durable:false}));
+        const server=createServer((req,res)=>{
+            if (req.url?.startsWith('/api/')) {void bus.handle(req,res).catch(()=>{res.writeHead(500);res.end();});return;}
+            if (req.url==='/app.js') {res.writeHead(200,{'Content-Type':'text/javascript'});res.end(asset);return;}
+            res.writeHead(200,{'Content-Type':'text/html; charset=utf-8'});res.end('<!doctype html><body><script src="/app.js"></script></body>');
+        });
+        await new Promise<void>(r=>server.listen(0,'127.0.0.1',r));
+        try {
+            const page=await browser.newPage(),address=server.address() as {port:number};
+            let http=0,logical=0;page.on('request',(r:{url():string})=>{http++;if (r.url().includes('/api/')) logical++;});
+            const start=performance.now();
+            await page.goto('http://127.0.0.1:'+address.port+'/?'+new URLSearchParams({project:'root',run:runId,branch:branchId}));
+            const button=(name:string)=>page.getByRole('button',{name,exact:true});
+            await button('原始输入').first().waitFor();
+            const interactive=Math.round(performance.now()-start),opening={http,logical};
+            await button('原始输入').first().click();
+            await page.getByText('其他条目',{exact:true}).click();
+            await button('查看原文').first().click();
+            await page.locator('pre').filter({hasText:'1  Ledger row 17'}).waitFor();
+            const evidence=Math.round(performance.now()-start);
+            await button('黑板').first().click();await button('从此快照创建分支').click();
+            await page.waitForURL((url:URL)=>url.searchParams.get('branch')!==branchId);
+            const fork=new URL(page.url()).searchParams.get('branch')!;
+            await button('编辑黑板并批准').first().click();
+            await page.getByLabel('修订标题').fill('替代假设');await page.getByLabel('修订内容').fill('Review with branch B input');
+            await page.getByRole('checkbox',{name:'Ledger row 17',exact:true}).check();
+            await button('编辑黑板并批准').last().click();
+            await vi.waitFor(async()=>expect((await read(fork)).invocations.at(-1)?.status).toBe('completed'),{timeout:12000});
+            await button('对比最终黑板').click();
+            await page.locator('.room-workflow-comparison').getByText('Reviewed evidence',{exact:true}).waitFor();
+            expect((await read()).invocations.at(-1)?.status).toBe('waiting_approval');
+            const reviewing=performance.now();
+            await button('黑板').first().click();
+            await page.getByText('存在争议',{exact:true}).first().waitFor();
+            await button('核验证据 · Ledger row 17').first().click();
+            await page.locator('aside mark').filter({hasText:'Ledger row 17'}).waitFor();
+            const disputedEvidenceMs=Math.round(performance.now()-reviewing);
+            expect(disputedEvidenceMs).toBeLessThan(30000);
+            console.info('workflow.browser',{interactiveMs:interactive,evidenceMs:evidence,disputedEvidenceMs,...opening,branches:2});
+            expect(interactive).toBeLessThan(5000);expect(opening.logical).toBeLessThan(30);expect(evidence).toBeLessThan(30000);
+        } finally {await bus.close();server.closeAllConnections();await new Promise<void>(r=>server.close(()=>r()));}
+    });} finally {await browser.close();}
+},60000);
+
+it('cancels an admitted clarification and fences late evidence',async()=>{
+    let release=()=>{};const pending=new Promise<void>(r=>{release=r;});
+    await withHost({clarify:true,onClarification:()=>pending},async({runtime,projectId,model})=>{
+        const api=runtime.roomWorkflows!,definition={...plan,nodes:[node('first',[]),{...node('last',['first']),onSignal:[],checkpointBeforeStart:false}]};
+        const {start,read,scope}=await prepared(api,projectId,definition);
+        try {
+            await api.change(start);await vi.waitFor(()=>expect(model.calls).toContain('clarification-answer'),{timeout:10000});
+            await api.change({...scope(),kind:'cancel'});release();
+            await vi.waitFor(async()=>expect((await read()).invocations.at(-1)?.status).toBe('canceled'),{timeout:10000});
+            const view=await read(),boards=await Promise.all(view.snapshots.map(s=>api.readSnapshot({...scope(),snapshotId:s.snapshotId})));
+            expect(view.budget.reserved).toBe(0);expect(boards.flatMap(b=>b.entries).some(e=>e.title==='What was verified?')).toBe(false);
+        } finally {release();}
+    });
+},25000);
+
+it('runs twenty independent stages under a provider concurrency limit of two',async()=>{
+    const limit={rpm:1000,tpm:4000000,slots:2},previous=process.env.NESTOS_WORKFLOW_MODEL_LIMITS;
+    process.env.NESTOS_WORKFLOW_MODEL_LIMITS=JSON.stringify({global:limit,project:limit});
+    try {await withHost({flood:true},async({runtime,projectId,model})=>{
+        const definition={...plan,nodes:Array.from({length:20},(_,i)=>node('worker-'+i,[])),policy:{...plan.policy,maxConcurrency:20,rootTokenBudget:4000000}};
+        const api=runtime.roomWorkflows!,{start,read}=await prepared(api,projectId,definition);
+        await api.change(start);
+        await vi.waitFor(async()=>expect((await read()).invocations.filter(i=>i.status==='completed')).toHaveLength(20),{timeout:90000,interval:300});
+        expect(model.pressure().peak).toBeLessThanOrEqual(2);expect(model.pressure().throttled).toBe(0);
+        expect((await read()).budget.reserved).toBe(0);
+    });} finally {if (previous===undefined) delete process.env.NESTOS_WORKFLOW_MODEL_LIMITS;else process.env.NESTOS_WORKFLOW_MODEL_LIMITS=previous;}
+},100000);
+
+it('enforces the root nesting policy before asking for a child approval',async()=>{
+    const child:SubPlanSpec={...plan,nodes:[node('child',[])]};
+    await withHost({proposal:child},async({runtime,projectId})=>{
+        const api=runtime.roomWorkflows!,definition={...plan,nodes:[node('first',[])],policy:{...plan.policy,maxDepth:0}};
+        const {start,read}=await prepared(api,projectId,definition);await api.change(start);
+        await vi.waitFor(async()=>expect((await read()).invocations).toMatchObject([{status:'blocked',errorCode:'SUBPLAN_DEPTH_EXCEEDED'}]),{timeout:8000});
+    });
+},15000);

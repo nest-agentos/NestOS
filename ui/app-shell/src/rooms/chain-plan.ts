@@ -48,6 +48,7 @@ async function chainChoices(backend: Catalog, projectId: string) {
 
 export class RoomChainPlanForm {
     readonly element = chainElement('form');
+    readonly policy={maxDepth:1,maxConcurrency:1,rootTokenBudget:131072,wallClockTimeoutMs:86400000,approvalTimeoutMs:3600000};
     private readonly title = chainElement('input');
     private readonly input = chainElement('textarea');
     private readonly rows = chainElement('div');
@@ -56,11 +57,11 @@ export class RoomChainPlanForm {
         this.selections.push({choice: -1, checkpoint: false}); this.render();
     });
     private constructor(private readonly choices: Choice[], readonly targets: RoomTarget[],
-        preview: (plan: RoomChainPlan) => void) {
+        preview: (plan: RoomChainPlan) => void,private readonly flexible:boolean) {
         this.title.required = true; this.title.maxLength = 160;
         this.input.required = true; this.input.maxLength = 120_000; this.input.rows = 5;
         const submit = chainElement('button', t('room.chain.preview')); submit.type = 'submit';
-        this.element.append(label(t('room.chain.name'), this.title), label(t('room.chain.input'), this.input), this.rows, this.add, submit);
+        this.element.append(label(t('room.chain.name'), this.title), label(t('room.chain.input'), this.input), this.rows, this.add,...(this.flexible?[this.policyEditor()]:[]),submit);
         this.element.onsubmit = event => {
             event.preventDefault();
             if (this.selections.some(row => !this.choices[row.choice])) return;
@@ -69,13 +70,23 @@ export class RoomChainPlanForm {
         };
         this.render();
     }
-    static async open(backend: Catalog, projectId: string, preview: (plan: RoomChainPlan) => void) {
+    static async open(backend: Catalog, projectId: string, preview: (plan: RoomChainPlan) => void,flexible=false) {
         const {choices, targets} = await chainChoices(backend, projectId);
-        return new RoomChainPlanForm(choices, targets, preview);
+        return new RoomChainPlanForm(choices, targets, preview,flexible);
+    }
+    private policyEditor() {
+        const details=chainElement('details');details.append(chainElement('summary',t('room.workflow.policy')));
+        for (const [key,unit] of Object.entries({maxDepth:1,maxConcurrency:1,rootTokenBudget:1,wallClockTimeoutMs:60000,approvalTimeoutMs:60000})) {
+            const field=key as keyof typeof this.policy,input=chainElement('input');
+            input.type='number';input.min=key==='maxDepth'?'0':'1';input.step='1';input.required=true;input.value=String(this.policy[field]/unit);
+            input.oninput=()=>{this.policy[field]=input.valueAsNumber*unit;};
+            details.append(label(t(`room.workflow.policy.${field}`),input));
+        }
+        return details;
     }
     requireInput(required:boolean) {this.input.required=required;}
     private render(): void {
-        this.add.disabled = this.selections.length >= 8;
+        this.add.disabled = !this.flexible && this.selections.length >= 8;
         this.rows.replaceChildren(...this.selections.map((row, index) => this.stage(row, index)));
     }
     private stage(row: RoomChainPlanForm['selections'][number], index: number): HTMLFieldSetElement {
@@ -91,7 +102,7 @@ export class RoomChainPlanForm {
         field.append(chainElement('legend', t('room.chain.stage', {number: index + 1})),
             label(t('room.chain.search'), search), label(t('room.chain.choose'), select));
         if (index > 0) field.append(label(t('room.chain.checkpoint'), checkpoint));
-        if (this.selections.length > 2) field.append(chainButton(t('room.chain.remove'), () => {this.selections.splice(index, 1); this.render();}));
+        if (this.selections.length > (this.flexible?1:2)) field.append(chainButton(t('room.chain.remove'), () => {this.selections.splice(index, 1); this.render();}));
         return field;
     }
     private renderChoices(select: HTMLSelectElement, selected: number, query: string): void {

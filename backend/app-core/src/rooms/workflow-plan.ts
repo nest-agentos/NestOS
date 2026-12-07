@@ -1,4 +1,5 @@
 import type {LocalApplicationServices,PendingPlanRevision,RoomWorkflowOperatorPort,RunnableNode,RoomTarget,SubPlanSpec} from '@nestos/app-contracts/services';
+import {expandSavedSubplans} from './workflow-subplan';
 import {validateWorkflowGate} from './workflow-gate';
 import {pinRoomChainMember,resolveChainStages} from './chain-plan';
 import {digestText} from './chain-store';
@@ -11,16 +12,24 @@ type Services=Pick<LocalApplicationServices,'vfs'|'projects'|'agentService'>;
 type Preview=Parameters<RoomWorkflowOperatorPort['preview']>[0];
 type Revision=Parameters<RoomWorkflowOperatorPort['previewRevision']>[0];
 
-export async function previewWorkflowPlan(services:Services,request:Preview) {
+export async function previewWorkflowPlan(services:Services,request:Preview,db?:WorkflowRepository,external?:import('./workflow-external').WorkflowExternalPort) {
     if (!Array.isArray(request.evidenceEntryIds) || request.initialInput!==undefined &&
         (typeof request.initialInput!=='string' || !request.initialInput.trim() || request.initialInput.length>120000)) fail('INVALID_WORKFLOW_INPUT');
-    const targets=request.plan?.nodes?.every(n=>n?.executor?.nodeKind==='deterministic_gate')?[]:await listTargets(services,request.projectId,true);
-    const plan=request.playbook ? await expandPlaybook(services,request,targets) : request.plan;
+    const expanded=request.plan?.nodes?.some(n=>n?.executor?.nodeKind==='sub_chain')
+        ?expandSavedSubplans(request.plan,key=>db?.confirmedPlan(key) ?? fail('PLAYBOOK_REVISION_NOT_FOUND')):request.plan;
+    const needsCatalog=request.playbook || expanded?.nodes?.some(n=>n?.executor?.nodeKind==='swarm_room');
+    const targets=needsCatalog?await listTargets(services,request.projectId,true):[];
+    const plan=request.playbook ? await expandPlaybook(services,request,targets) : expanded;
     if (!Array.isArray(plan?.nodes) || !plan.nodes.length || typeof plan.title!=='string' || !plan.title.trim() || plan.title.length>160 || !plan.policy) return fail('INVALID_WORKFLOW_PLAN');
     for (const key of ['maxDepth','maxConcurrency','rootTokenBudget','wallClockTimeoutMs','approvalTimeoutMs'] as const)
-        if (!Number.isSafeInteger(plan.policy[key]) || plan.policy[key]<=0) fail('INVALID_WORKFLOW_POLICY');
+        if (!Number.isSafeInteger(plan.policy[key]) || plan.policy[key]<(key==='maxDepth'?0:1)) fail('INVALID_WORKFLOW_POLICY');
+    if (plan.nodes.some(n=>n.nestingDepth!==undefined && (!Number.isSafeInteger(n.nestingDepth) || n.nestingDepth<0 || n.nestingDepth>plan.policy.maxDepth))) return fail('SUBPLAN_DEPTH_EXCEEDED');
     validateWorkflowGraph(plan);
-    const resolved=plan.nodes.map(node=>resolveNode(node,targets)),resolvedPlan={...plan,nodes:resolved.map(item=>item.node)};
+    const resolved=plan.nodes.map(node=>{
+        if (node.executor?.nodeKind!=='external_agent') return resolveNode(node,targets);
+        const bound=external?.describe(request.projectId,node.executor) ?? fail('EXTERNAL_BINDING_NOT_FOUND');
+        return {node:{...node,executor:{...node.executor,bindingRevision:bound.revision,budgetCap:bound.budgetCap}},providers:[]};
+    }),resolvedPlan={...plan,nodes:resolved.map(item=>item.node)};
     const identity:unknown[]=[request.projectId,resolvedPlan,resolved.map(item=>item.providers),request.evidenceEntryIds];
     if (request.playbook) identity.push(request.playbook);
     if (request.initialInput!==undefined) identity.push(digestText(request.initialInput));
@@ -29,7 +38,7 @@ export async function previewWorkflowPlan(services:Services,request:Preview) {
 
 async function expandPlaybook(services:Services,request:Preview,targets:RoomTarget[]):Promise<SubPlanSpec> {
     const playbook=request.playbook!;
-    if (request.plan || !Array.isArray(playbook.stages) || !playbook.stages.length || playbook.stages.length>8)
+    if (request.plan || !Array.isArray(playbook.stages) || !playbook.stages.length)
         return fail('INVALID_WORKFLOW_PLAYBOOK');
     const stages=await resolveChainStages(services,request,playbook.stages,targets);
     return {title:playbook.title,policy:playbook.policy,nodes:stages.map((stage,index)=>({
@@ -39,7 +48,6 @@ async function expandPlaybook(services:Services,request:Preview,targets:RoomTarg
 }
 
 function resolveNode(node:RunnableNode,targets:RoomTarget[]) {
-    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(node?.nodeId)) return fail('INVALID_WORKFLOW_NODE');
     if (node.executor?.nodeKind==='deterministic_gate') {validateWorkflowGate(node.executor);return {node,providers:[]};}
     if (node.executor?.nodeKind!=='swarm_room')
         return fail('UNSUPPORTED_EXECUTOR');
@@ -64,7 +72,7 @@ function resolveNode(node:RunnableNode,targets:RoomTarget[]) {
 export function checkRevision(view:ReturnType<WorkflowRepository['readWorkflow']>,invocation:string,revision:PendingPlanRevision) {
     if (!Array.isArray(revision?.replacements) || revision.replacements.some(r=>!r?.nodeId || !r.executor)) return fail('INVALID_PLAN_REVISION');
     const row=view.invocations.find(item=>item.invocationId===invocation);
-    if (row?.status!=='waiting_approval' || row.errorCode==='REVISION_LIMIT') return fail('CHECKPOINT_CHANGED');
+    if (row?.status!=='waiting_approval' || ['REVISION_LIMIT','REDUCER_CONFLICT'].includes(row.errorCode ?? '') || row.proposedPlan) return fail('CHECKPOINT_CHANGED');
     if (view.confirmDigest!==revision.expectedConfirmDigest) return fail('CONFIRM_DIGEST_DRIFT');
     const replacements=new Map(revision.replacements.map(item=>[item.nodeId,item.executor]));
     if (!replacements.size || replacements.size!==revision.replacements.length) return fail('INVALID_PLAN_REVISION');

@@ -75,11 +75,12 @@ export type FanInPolicy = {kind: 'all_must_succeed' | 'best_effort_with_warning'
     | {kind: 'quorum'; minimumSucceeded: number};
 
 export interface RunnableNode {
+    readonly nestingDepth?:number;
     readonly nodeId: string;
     readonly executor: {nodeKind: 'swarm_room'; settings: RoomSettings; fallbackModels: readonly string[]}
         | {nodeKind: 'single_agent'; agentId: string; fallbackModels: readonly string[]}
         | {nodeKind: 'deterministic_gate'; registeredGateId: string; entryId?:string; schema?:Record<string,unknown>}
-        | {nodeKind: 'external_agent'; bindingId: string; protocol: 'MCP' | 'A2A'}
+        | {nodeKind: 'external_agent'; bindingId: string; protocol: 'MCP' | 'A2A';bindingRevision?:string;budgetCap?:number}
         | {nodeKind: 'sub_chain'; playbookRevisionId: string};
     readonly dependsOn: readonly string[];
     readonly checkpointBeforeStart?: boolean;
@@ -111,6 +112,7 @@ export type ControlPlaneSignal = {readonly blackboardCommitId: string} & (
 export interface NodeInvocation extends InvocationIdentity {
     readonly inherited?: boolean;
     readonly scopeTask?: string;
+    readonly proposedPlan?:SubPlanSpec;
     readonly rootRunId: string;
     readonly scopeTag?: string;
     readonly status: NodeStatus;
@@ -198,6 +200,7 @@ export interface WorkflowRunCursor {createdAt:number;runId:string;branchId:strin
 export type RoomWorkflowCommand = RoomChainScope & {runId: string; branchId: string} & (
     | ({kind:'start';confirmDigest:string} & WorkflowPlanInput)
     | {kind: 'approve'; invocationId: string; snapshotId: string; confirmDigest: string; planRevision?: PendingPlanRevision}
+    | {kind:'approveSubplan';invocationId:string;snapshotId:string;confirmDigest:string;expectedConfirmDigest:string}
     | {kind: 'editBlackboardAndApprove'; invocationId: string; snapshotId: string; edits: readonly HumanBoardEdit[]; confirmDigest: string}
     | {kind: 'pauseRunningNode' | 'retry'; invocationId: string}
     | {kind: 'injectHumanSteerAndResume'; invocationId: string; edits: readonly HumanBoardEdit[]}

@@ -3,6 +3,7 @@ import {KernelError, KernelErrorCode, type Kernel} from '@nestos/durable-kernel'
 import {sessionDirectoryStorage} from '@nestos/llm-session';
 import type {LocalApplicationServices, NodeInvocation, RoomSettings, RunnableNode} from '@nestos/app-contracts/services';
 import {compileBoardContext} from './context-compiler';
+import {WorkflowExternalExecution,type WorkflowExternalPort} from './workflow-external';
 import {evaluateWorkflowGate} from './workflow-gate';
 import {RoomStore} from './store';
 import {changeRoomRecord, effectiveReason} from './state';
@@ -21,9 +22,11 @@ type Lease = {acquireMetadataLease(id:string):Promise<boolean>; acquireLater(id:
 const sessionId = (job:WorkflowJob) => roomExecutionSession({projectId:job.projectId,roomId:'workflow:'+job.runId+':'+job.branchId});
 
 export class WorkflowExecution {
+    private readonly external:WorkflowExternalExecution;
     constructor(private readonly kernel: Kernel, private readonly services: Services, private readonly rooms: Pick<RoomExecution,'admit'>,
         private readonly lease: Lease, private readonly repository: WorkflowRepositoryFactory,
-        private readonly authorize: (project:string)=>Promise<void>) {
+        private readonly authorize: (project:string)=>Promise<void>,external?:WorkflowExternalPort) {
+        this.external=new WorkflowExternalExecution(external);
         kernel.registerProgram(workflowProgram);
         kernel.registerEffect({...workflowEffect,recoveryPolicy:'idempotent-retry',execute:async (input,context) => {
             const job=input as WorkflowJob;
@@ -57,7 +60,7 @@ export class WorkflowExecution {
         }
         const canceling=view.invocations.filter(row=>row.status==='canceling');
         const pending=await drainHandoffs(this.kernel,db,job.projectId,job.branchId,view.invocations);
-        for (const row of canceling) if (!pending.has(row.invocationId)) await this.stop(job,db,row);
+        for (const row of canceling) if (!pending.has(row.invocationId)) await this.stop(job,db,row,view.plan.nodes.find(n=>n.nodeId===row.nodeId));
         const candidates=view.invocations.filter(row=>(row.status==='running' || row.status==='queued') && !pending.has(row.invocationId))
             .sort((a,b)=>Number(b.status==='running')-Number(a.status==='running'));
         if (!candidates.length) {
@@ -75,7 +78,12 @@ export class WorkflowExecution {
         return {retryAt:Date.now()+400};
     }
 
-    private async stop(job: WorkflowJob, db: WorkflowRepository, row: NodeInvocation) {
+    private async stop(job: WorkflowJob, db: WorkflowRepository, row: NodeInvocation,node?:RunnableNode) {
+        if (node?.executor.nodeKind==='external_agent') {
+            if (!await this.external.step(db,job.projectId,row,node.executor,()=>this.authorize(job.projectId),true)) return;
+            if (db.turnState(row.roomId!).status==='canceling') db.transition(row.invocationId+'-stopped',row.invocationId,'canceling','canceled');
+            return;
+        }
         const store=new RoomStore(await this.services.vfs.openFileSystem('/'));
         const scope={projectId:job.projectId,roomId:row.roomId!,operationId:row.phaseId ?? row.invocationId};
         const room=await store.find(scope);
@@ -93,6 +101,9 @@ export class WorkflowExecution {
             if (Date.now()>=end) fail('WORKFLOW_TIMEOUT');
             if (row.status==='queued' && !db.claimInvocation(row.invocationId)) return;
             if (row.errorCode==='REVISION_LIMIT' && db.releaseRevision(job.runId,job.branchId,row.invocationId)) return;
+            if (node.executor.nodeKind==='external_agent') {
+                await this.external.step(db,job.projectId,row,node.executor,async()=>{await this.authorize(job.projectId);this.assertRunning(db,row);});return;
+            }
             const entries=db.board.read(row.invocationId).map(item=>item.entry);
             if (node.executor.nodeKind==='deterministic_gate') {
                 const passed=evaluateWorkflowGate(node.executor,entries);

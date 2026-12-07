@@ -148,7 +148,7 @@ export class RoomChainPage {
         const start = chainButton(t('room.chain.new'), () => void this.action(async () => {
             const api=this.options.backend.roomWorkflows,source=this.options.source;
             const picker=(!this.legacyOnly && api && source) ? new SessionEvidencePicker(api,source,work=>this.action(work)):undefined;
-            const [form]=await Promise.all([RoomChainPlanForm.open(this.options.backend,this.options.projectId,plan=>void this.review(plan)),picker?.load()]);
+            const [form]=await Promise.all([RoomChainPlanForm.open(this.options.backend,this.options.projectId,plan=>void this.review(plan),!!api && !this.legacyOnly),picker?.load()]);
             this.form=form;this.materials=picker;
             if (picker) {
                 form.element.prepend(picker.element);
@@ -164,8 +164,7 @@ export class RoomChainPage {
     private review(plan: RoomChainPlan): Promise<void> {
         return this.action(async () => {
             if (this.options.backend.roomWorkflows && !this.legacyOnly) {
-                const playbook:WorkflowPlaybook={title:plan.title,stages:plan.stages,policy:{maxDepth:1,maxConcurrency:1,
-                    rootTokenBudget:131072,wallClockTimeoutMs:86400000,approvalTimeoutMs:3600000}};
+                const playbook:WorkflowPlaybook={title:plan.title,stages:plan.stages,policy:{...this.form!.policy}};
                 const result=await this.options.backend.roomWorkflows.preview({...this.scope(),playbook,initialInput:plan.input.trim()?plan.input:undefined,evidenceEntryIds:[],...this.sessionSelection()});
                 if (this.disposed) return;
                 this.playbook=playbook;
@@ -215,7 +214,7 @@ export class RoomChainPage {
         const previous = chainButton(t('room.chain.edit'), () => {this.body.replaceChildren(form.element);});
         const policy=this.playbook?.policy;
         const limits=policy?[chainElement('p',t('room.workflow.limits',{tokens:policy.rootTokenBudget,
-            hours:policy.wallClockTimeoutMs/3600000,minutes:policy.approvalTimeoutMs/60000}))]:[];
+            hours:policy.wallClockTimeoutMs/3600000,minutes:policy.approvalTimeoutMs/60000})),chainElement('p',t('room.workflow.policySummary',{depth:policy.maxDepth,concurrency:policy.maxConcurrency}))]:[];
         this.body.replaceChildren(chainElement('h3', t('room.chain.members')),...limits,...[...this.materials?.selected.values() ?? []].map(name=>chainElement('p',name)),
             ...confirmStageMembers(draft.plan, draft.confirmation, form.targets, plan => void this.review(plan), begin), previous, submit);
     }

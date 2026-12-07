@@ -7,6 +7,14 @@ export type WorkflowModelInput = import('@nestos/llm-tasks').DurableProgramInput
 export type WorkflowTurnState = InvocationIdentity & {rootRunId:string;status:NodeStatus;deadline:number};
 export type RevisionApproval=Extract<RoomWorkflowCommand,{kind:'approve'}>;
 export interface WorkflowRepository {
+    externalReceipt(op:string):{taskId?:string;settled:number;sha?:string;body?:string}|undefined;
+    externalIntent(row:import('@nestos/app-contracts/services').NodeInvocation,op:string,cap:number,cancel:boolean):{fresh?:boolean;settled?:number;taskId?:string;sha?:string;body?:string}|undefined;
+    stageExternal(op:string,sha:string,body:string):void;
+    trackExternal(op:string,task:string):void;
+    finishExternal(row:import('@nestos/app-contracts/services').NodeInvocation,op:string,cap:number,result:{body?:string;sha?:string;code?:string}):void;
+    confirmedPlan(revision:string):SubPlanSpec;
+    acceptedSubplan(command:Extract<RoomWorkflowCommand,{kind:'approveSubplan'}>):boolean;
+    approveSubplan(command:Extract<RoomWorkflowCommand,{kind:'approveSubplan'}>,child:SubPlanSpec,actor:string):unknown;
     addSupplement(op:string,row:InvocationIdentity,question:string,answer:string,sha:string,parents:string[],citations:string[],author:string):{entryId:string;snapshotId:string};
     admitModel(op:string,invocation:string,provider:string,model:string,amount:number):boolean;
     releaseModel(op:string):void;

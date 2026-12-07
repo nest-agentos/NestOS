@@ -11,7 +11,7 @@ export interface RoomTurnResult {
     code?: string;
 }
 export const workflowAuthorizationErrors=new Set(['EACCES','EPERM','HTTP_401','HTTP_403','ROOM_TARGET_UNAVAILABLE',
-    'ROOM_MODEL_UNAVAILABLE','ROOM_CHAIN_MODEL_UNAVAILABLE','AUTH_REQUIRED','FORBIDDEN','UNAUTHORIZED','INVALID_API_KEY']);
+    'ROOM_MODEL_UNAVAILABLE','ROOM_CHAIN_MODEL_UNAVAILABLE','EXTERNAL_CREDENTIAL_MISSING','AUTH_REQUIRED','FORBIDDEN','UNAUTHORIZED','INVALID_API_KEY']);
 const log = createModuleLogger('room');
 export function roomErrorCode(error: unknown): string {
     const value = error as {code?: unknown; name?: unknown; status?: unknown};
