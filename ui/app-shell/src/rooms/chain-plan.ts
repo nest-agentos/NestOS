@@ -15,7 +15,7 @@ export function chainButton(label: string, action: () => void): HTMLButtonElemen
     button.type = 'button'; button.onclick = action;
     return button;
 }
-function label(text: string, control: HTMLElement): HTMLLabelElement {
+export function label(text: string, control: HTMLElement): HTMLLabelElement {
     const element = chainElement('label');
     element.append(chainElement('span', text), control);
     return element;
@@ -145,7 +145,7 @@ function showMember(member: RoomMember, target?: {name: string; model: string}):
     return row;
 }
 const roleLabel = ({role}: RoomMember) => t(role === 'moderator' ? 'room.chain.moderator' : 'room.chain.participant');
-function addMember(members: RoomMember[], targets: RoomTarget[]): void {
+export function addMember(members: RoomMember[], targets: RoomTarget[]): void {
     const target = targets.find(row => row.kind === 'connection');
     if (!target || members.length >= 12) return;
     const aliases = new Set(members.map(row => row.alias));
@@ -153,7 +153,7 @@ function addMember(members: RoomMember[], targets: RoomTarget[]): void {
     while (aliases.has('member-' + number)) number++;
     members.push({alias: 'member-' + number, instructions: '', target: {kind: target.kind, id: target.id}});
 }
-function editMember(member: RoomMember, targets: RoomTarget[], remove: () => void): HTMLLIElement {
+export function editMember(member: RoomMember, targets: RoomTarget[], remove: () => void): HTMLLIElement {
     const row = chainElement('li'), name = chainElement('input'), instructions = chainElement('textarea'), role = chainElement('select');
     name.value = member.displayName || member.alias; name.maxLength = 48; name.required = true;
     name.oninput = () => {member.displayName = name.value;};

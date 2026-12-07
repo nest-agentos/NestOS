@@ -1,17 +1,15 @@
 import {createModuleLogger} from '@nestos/common';
-import type {LocalApplicationServices, RoomChainScope, RoomWorkflowPort, SubPlanSpec} from '@nestos/app-contracts/services';
-import {chainProject, chainUUID, digestText} from './chain-store';
-import {pinRoomChainMember} from './chain-plan';
-import {listTargets} from './targets';
-import {normalizeSettings, fail} from './rules';
+import type {LocalApplicationServices, RoomChainScope, RoomWorkflowOperatorPort} from '@nestos/app-contracts/services';
+import {chainProject, chainUUID} from './chain-store';
+import {previewWorkflowPlan,previewWorkflowRevision} from './workflow-plan';
+import {fail} from './rules';
 import {queryBlackboard} from './context-compiler';
-import {validateWorkflowGraph} from './workflow-routing';
 import type {WorkflowExecution} from './workflow-execution';
 import type {WorkflowRepositoryFactory} from './workflow-repository';
 import {roomErrorCode} from './turn-result';
 
-type Services = Pick<LocalApplicationServices,'projects'|'agentService'>;
-type OperatorPort = Pick<RoomWorkflowPort,'preview'|'change'|'readBranch'|'readEntries'|'fetchBlobLines'|'readAudit'|'listAudit'>;
+type Services = Pick<LocalApplicationServices,'projects'|'agentService'|'vfs'>;
+type OperatorPort = RoomWorkflowOperatorPort;
 const log = createModuleLogger('room-workflow');
 
 type WorkflowCommand=Parameters<OperatorPort['change']>[0];
@@ -30,10 +28,43 @@ export class WorkflowOperator implements OperatorPort {
     }
 
     async preview(request: PreviewRequest) {
-        await this.scope(request,true);
-        const {resolvedPlan,bindings}=await resolvePlan(this.services,request.projectId,request.plan);
-        const confirmDigest=digestText(JSON.stringify([request.projectId,resolvedPlan,bindings,request.evidenceEntryIds]));
-        return {confirmDigest,resolvedPlan};
+        return this.review(request,'plan',()=>previewWorkflowPlan(this.services,request));
+    }
+
+    async previewRevision(request:Parameters<OperatorPort['previewRevision']>[0]) {
+        return this.review(request,'checkpoint',async()=>{
+            const db=await this.repository(request.projectId);
+            return previewWorkflowRevision(this.services,db,request);
+        });
+    }
+
+    private async review<T>(request:RoomChainScope,stage:string,resolvePlan:()=>Promise<T>) {
+        const started=performance.now(),operationId=chainUUID.test(request.operationId)?request.operationId:undefined;
+        try {
+            await this.scope(request,true);
+            const result=await resolvePlan();
+            log.info('workflow.preview',{operationId,stage,result:'ready',durationMs:Math.round(performance.now()-started)});
+            return result;
+        } catch (error) {
+            log.warn('workflow.preview',{operationId,stage,result:'failed',code:roomErrorCode(error),durationMs:Math.round(performance.now()-started)});
+            throw error;
+        }
+    }
+
+    async readSnapshot(request:Parameters<OperatorPort['readSnapshot']>[0]) {
+        await this.scope(request);
+        return (await this.repository(request.projectId)).readSnapshot(request.runId,request.branchId,request.snapshotId);
+    }
+
+    async readSource(request:Parameters<OperatorPort['readSource']>[0]) {
+        await this.scope(request);
+        return (await this.repository(request.projectId)).readSource(request.runId,request.branchId,request.snapshotId,
+            request.blobSha,request.startLine,request.endLine);
+    }
+
+    async listRuns(request:Parameters<OperatorPort['listRuns']>[0]) {
+        await this.scope(request);
+        return (await this.repository(request.projectId)).listRuns(request.after);
     }
 
     async change(command: WorkflowCommand) {
@@ -58,13 +89,7 @@ export class WorkflowOperator implements OperatorPort {
 
     private async apply(db: Awaited<ReturnType<WorkflowRepositoryFactory>>, command: WorkflowCommand) {
         const {runId,branchId,operationId}=command;
-        if (command.kind==='start') {
-            if (db.acceptedStart(operationId,command)) return;
-            const frozen=await this.preview(command);
-            if (command.confirmDigest!==frozen.confirmDigest) fail('CONFIRM_DIGEST_DRIFT');
-            await this.authorize(command.projectId);
-            return db.startWorkflow(operationId,runId,branchId,frozen.resolvedPlan,frozen.confirmDigest,command.evidenceEntryIds,command);
-        }
+        if (command.kind==='start') return this.start(db,command);
         await this.authorize(command.projectId);
         db.expire(runId,branchId);
         if (command.kind==='pauseRunningNode' || command.kind==='resumeAuth')
@@ -72,7 +97,14 @@ export class WorkflowOperator implements OperatorPort {
         if (command.kind==='injectHumanSteerAndResume') return db.steer(operationId,runId,branchId,command.invocationId,this.actor,command.edits);
         if (command.kind==='cancel') return db.cancelWorkflow(operationId,runId,branchId,command.invocationId);
         if (command.kind==='retry') return db.retryWorkflow(operationId,runId,branchId,command.invocationId);
-        if (command.kind==='approve' && !command.planRevision)
+        if (command.kind==='approve' && command.planRevision) {
+            if (db.acceptedRevision(command)) return;
+            const revised=await confirmed(previewWorkflowRevision(this.services,db,{...command,revision:command.planRevision}));
+            if (revised.confirmDigest!==command.confirmDigest) fail('CONFIRM_DIGEST_DRIFT');
+            await this.authorize(command.projectId);
+            return db.approveRevision(command,revised.resolvedPlan,this.actor);
+        }
+        if (command.kind==='approve')
             return db.approveWorkflow(operationId,runId,branchId,command.invocationId,command.snapshotId,command.confirmDigest);
         if (command.kind==='editBlackboardAndApprove') {
             const view=db.readWorkflow(runId,branchId);
@@ -81,6 +113,17 @@ export class WorkflowOperator implements OperatorPort {
             return db.applyHumanOverride(operationId,command.invocationId,command.snapshotId,this.actor,command.edits);
         }
         return fail('UNSUPPORTED_WORKFLOW_COMMAND');
+    }
+
+    private async start(db: Awaited<ReturnType<WorkflowRepositoryFactory>>,command:Extract<WorkflowCommand,{kind:'start'}>) {
+        const {operationId,runId,branchId}=command;
+        if (db.acceptedStart(operationId,command)) return;
+        const frozen=await confirmed(this.preview(command));
+        if (command.confirmDigest!==frozen.confirmDigest) fail('CONFIRM_DIGEST_DRIFT');
+        const input=command.initialInput;
+        const seed=input && {sha:await db.blobs.write(new TextEncoder().encode(input)),body:input.slice(0,2048),actor:this.actor};
+        await this.authorize(command.projectId);
+        return db.startWorkflow(operationId,runId,branchId,frozen.resolvedPlan,frozen.confirmDigest,command.evidenceEntryIds,command,seed || undefined);
     }
 
     async readAudit(request:Parameters<OperatorPort['readAudit']>[0]) {
@@ -100,8 +143,8 @@ export class WorkflowOperator implements OperatorPort {
     async readBranch(request: Parameters<OperatorPort['readBranch']>[0]) {
         await this.scope(request);
         const {runId,branchId}=request;
-        const {invocations,snapshots}=(await this.repository(request.projectId)).readWorkflow(runId,branchId);
-        return {branch:{runId,branchId,rootRunId:runId},invocations,snapshots};
+        const {invocations,snapshots,plan,confirmDigest,budget}=(await this.repository(request.projectId)).readWorkflow(runId,branchId);
+        return {branch:{runId,branchId,rootRunId:runId},invocations,snapshots,plan,confirmDigest,budget};
     }
 
     async readEntries(request: Parameters<OperatorPort['readEntries']>[0]) {
@@ -116,21 +159,11 @@ export class WorkflowOperator implements OperatorPort {
     }
 }
 
-async function resolvePlan(services: Services, project: string, plan: SubPlanSpec) {
-    if (!plan?.nodes?.length || !plan.title?.trim() || !plan.policy) return fail('INVALID_WORKFLOW_PLAN');
-    for (const key of ['maxDepth','maxConcurrency','rootTokenBudget','wallClockTimeoutMs','approvalTimeoutMs'] as const)
-        if (!Number.isSafeInteger(plan.policy[key]) || plan.policy[key]<=0) return fail('INVALID_WORKFLOW_POLICY');
-    validateWorkflowGraph(plan);
-    const targets=await listTargets(services,project,true), bindings: unknown[]=[];
-    const nodes=plan.nodes.map(node=>{
-        if (!/^[A-Za-z0-9_-]{1,128}$/.test(node.nodeId) || node.executor.nodeKind!=='swarm_room' || node.scatterBy)
-            return fail('UNSUPPORTED_EXECUTOR');
-        const settings=normalizeSettings(node.executor.settings);
-        const pinned=settings.members.map(member=>pinRoomChainMember(member,targets));
-        const closer=pinned.find(p=>p.member.role==='moderator') ?? pinned.at(-1)!;
-        if (closer.member.target.kind!=='connection') return fail('CLOSER_REQUIRES_TOOL_CALLS');
-        bindings.push(pinned.map(p=>p.display.providerId ?? null));
-        return {...node,executor:{...node.executor,settings:{...settings,members:pinned.map(p=>p.member)}}};
-    });
-    return {resolvedPlan:{...plan,nodes},bindings};
+async function confirmed<T>(preview:Promise<T>) {
+    try {return await preview;}
+    catch (error) {
+        if (['ROOM_CHAIN_MODEL_UNAVAILABLE','ROOM_CHAIN_GROUP_CHANGED','ROOM_CHAIN_ROOM_UNAVAILABLE','ROOM_TARGET_UNAVAILABLE',
+            'WORKFLOW_FALLBACK_UNAVAILABLE'].includes(roomErrorCode(error))) fail('CONFIRM_DIGEST_DRIFT');
+        throw error;
+    }
 }

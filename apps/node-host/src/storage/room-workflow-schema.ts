@@ -27,11 +27,15 @@ export function initializeWorkflowSchema(db: WorkflowDatabase): void {
     db.exec('PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON');
     writeTransaction(db, () => {
         const {user_version} = db.prepare('PRAGMA user_version').get() as {user_version: number};
-        if (user_version === 2) return;
-        if (user_version !== 0 && user_version !== 1) throw Object.assign(new Error('Unsupported workflow schema'), {code: 'WORKFLOW_SCHEMA_VERSION'});
+        if (user_version === 3) return;
+        if (user_version !== 0 && user_version !== 1 && user_version !== 2) throw Object.assign(new Error('Unsupported workflow schema'), {code: 'WORKFLOW_SCHEMA_VERSION'});
         if (user_version === 0) db.exec(workflowSchemaV1);
-        db.exec(protectionSchema);
-        db.exec('PRAGMA user_version=2');
+        if (user_version < 2) db.exec(protectionSchema);
+        db.exec(`CREATE TABLE workflow_branch_plans(branch_id TEXT PRIMARY KEY REFERENCES chain_branches,
+            plan TEXT NOT NULL,confirm_digest TEXT NOT NULL) STRICT;
+            CREATE INDEX workflow_runs_created ON chain_runs(created_at DESC,run_id DESC);
+            CREATE INDEX workflow_branches_by_run ON chain_branches(run_id,branch_id);
+            PRAGMA user_version=3`);
     });
 }
 

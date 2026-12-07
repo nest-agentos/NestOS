@@ -73,6 +73,8 @@ it('atomically approves an override and guards explicit reads from already pinne
     expect(b.board.read(downstream.invocationId).every(row=>row.entry.status==='active')).toBe(true);
     const corrected=a.applyHumanOverride('approve',check.invocationId,snapshot.snapshotId,'operator',[edit]);
     expect(corrected.disputedEntryIds).toEqual(['derived','indirect']);
+    const review=b.readSnapshot('run','main',snapshot.snapshotId);
+    expect(review.entries.filter(e=>e.status==='disputed').map(e=>e.entryId)).toEqual(['derived','indirect']);
     expect(b.applyHumanOverride('approve',check.invocationId,snapshot.snapshotId,'operator',[edit])).toEqual(corrected);
     const visible=b.board.read(downstream.invocationId);
     const override=visible.find(row=>row.entry.kind==='human_override')!.entry.entryId;
@@ -94,7 +96,12 @@ it('requires an explicit evidence read before publication and reserves the remai
     const draft={entryId:'claim',kind:'claim' as const,title:'Claim',body:'Derived',citations:['ev']};
     expect(()=>b.publishDrafts('claim',next,'reviewer',[draft],[])).toThrow('EVIDENCE_NOT_VERIFIED');
     b.verifyEntries(next.invocationId,['ev']);
-    expect(a.publishDrafts('claim',next,'reviewer',[draft],[]).snapshotId).toBeTruthy();
+    const claim=a.publishDrafts('claim',next,'reviewer',[draft],[]);
+    expect(b.readSnapshot('run','main',claim.snapshotId)).toMatchObject({
+        comparisonSnapshotIds:[source.snapshotId],diff:{added:['claim'],removed:['ev']},
+        citations:[{entryId:'ev',title:'Record',snapshotId:source.snapshotId}],
+    });
+    expect(()=>b.readSnapshot('other','main',claim.snapshotId)).toThrow('SNAPSHOT_NOT_FOUND');
     a.reserveBudget('turn','run',15);
     expect(()=>b.reserveBudget('concurrent','run',6)).toThrow('BUDGET_EXCEEDED');
     expect(b.reserveBudget('turn','run',15)).toEqual({reserved:15});
@@ -186,7 +193,7 @@ it('upgrades a version-one checkpoint and reconciles its existing Room reservati
         raw.exec("INSERT INTO node_invocations VALUES('inv','main','one','',1,'running','[]','[]','room',NULL,NULL)");
         raw.exec("INSERT INTO budget_reservations VALUES('inv-room','run',25,0); INSERT INTO workflow_exchanges VALUES('inv',0,'digest')");
         const db=await openStore();
-        expect(raw.prepare('PRAGMA user_version').get()).toMatchObject({user_version:2});
+        expect(raw.prepare('PRAGMA user_version').get()).toMatchObject({user_version:3});
         expect(db.turnState('room')).toMatchObject({invocationId:'inv',phaseId:undefined,status:'running'});
         expect(raw.prepare('SELECT phase FROM workflow_exchanges').get()).toMatchObject({phase:'inv'});
         expect(db.hasLegacyRoomBudget('inv')).toBe(true);

@@ -166,3 +166,8 @@ export {projectFileReadingPositions} from './host/file-reading-positions';
 export {allocateWorkflowNode, readyWorkflowNodes, routeWorkflowSignal, workflowDescendants, validateWorkflowGraph} from './rooms/workflow-routing';
 export type {RoutingView, WorkflowAllocation} from './rooms/workflow-routing';
 export type {WorkflowModelInput, WorkflowExchange, WorkflowRepository, WorkflowRepositoryFactory} from './rooms/workflow-repository';
+
+export {checkRevision} from './rooms/workflow-plan';
+export type {RevisionApproval} from './rooms/workflow-repository';
+
+export {diffBlackboard} from './rooms/context-compiler';

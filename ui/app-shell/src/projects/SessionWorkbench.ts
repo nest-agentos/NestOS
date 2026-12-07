@@ -3140,7 +3140,7 @@ export class SessionWorkbench implements WorkspaceController {
                 await load.read(() => this.roomPages.get(id)!.activate());
             } else await this.mountRoom(tab, route, owner, load);
             load.check();
-            await this.tabs.commitDefault(tab, route.chain ? 'room-chain-' + (route.chainId ?? route.projectId)
+            await this.tabs.commitDefault(tab, route.chain ? 'room-chain-' + (route.chainId ?? route.projectId) + (route.branchId ? '-'+route.branchId : '')
                 : route.roomId ? 'room-' + route.roomId : 'rooms-' + route.projectId);
             candidate = undefined;
             if (selected?.project.id !== route.projectId) this.scheduleNavigation(folderBrowserPath(owner.path), {project: owner}, false);
@@ -3188,9 +3188,9 @@ export class SessionWorkbench implements WorkspaceController {
         const backend = this.backend;
         if (!backend.roomChains || !backend.changeRoomChain || !backend.listRooms || !backend.roomTargets || !backend.readRoom)
             throw new Error(t('toolbox.unavailable'));
-        const page = new RoomChainPage({...route, backend: {roomChains: backend.roomChains, changeRoomChain: backend.changeRoomChain,
+        const page = new RoomChainPage({...route, backend: {roomWorkflows:backend.roomWorkflows,roomChains: backend.roomChains, changeRoomChain: backend.changeRoomChain,
             readRoom: backend.readRoom, listRooms: backend.listRooms, roomTargets: backend.roomTargets, discussionGroups: backend.discussionGroups},
-            open: id => this.openResource(roomChainPath(route.projectId, id), {fromSidebar: true}),
+            open: (id,branch) => this.openResource(roomChainPath(route.projectId, id,branch), {fromSidebar: true}),
             title: title => this.tabs.title(tab.id, title),
         });
         this.roomPages.set(tab.id, page);

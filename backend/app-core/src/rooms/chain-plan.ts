@@ -13,12 +13,17 @@ export async function confirmRoomChain(services: Services, scope: RoomChainScope
     if (!plan || typeof plan.title !== 'string' || !plan.title.trim() || plan.title.length > 160
         || typeof plan.input !== 'string' || !plan.input.trim() || plan.input.length > 120_000
         || !Array.isArray(plan.stages) || plan.stages.length < 2 || plan.stages.length > 8) return fail('ROOM_CHAIN_INVALID');
-    const [fs, targets, saved] = await Promise.all([services.vfs.openFileSystem('/'), listTargets(services, scope.projectId, true),
-        plan.stages.some(stage => stage?.source?.kind === 'group' || stage?.source?.kind === 'template')
+    const stages=await resolveChainStages(services,scope,plan.stages);
+    return {stages, digest: digestText(JSON.stringify([scope.projectId, plan.title.trim(), digestText(plan.input), stages]))};
+}
+
+export async function resolveChainStages(services:Services,scope:RoomChainScope,drafts:readonly RoomChainStageDraft[],catalog?:RoomTarget[]) {
+    const [fs,targets,saved] = await Promise.all([services.vfs.openFileSystem('/'), catalog ?? listTargets(services,scope.projectId,true),
+        drafts.some(stage => stage?.source?.kind === 'group' || stage?.source?.kind === 'template')
             ? discussionGroups(services.vfs, {kind: 'catalog', operationId: scope.operationId}) : undefined]);
     const groups = saved?.kind === 'catalog' ? saved.entries : [];
     const rooms = new RoomStore(fs);
-    const stages = await Promise.all(plan.stages.map(async (stage): Promise<RoomChainStagePlan> => {
+    return Promise.all(drafts.map(async (stage): Promise<RoomChainStagePlan> => {
         if (!stage?.source) return fail('ROOM_CHAIN_INVALID');
         const fallback = targets.find(row => row.kind === 'connection' && row.id === stage.connectionId)
             ?? (!stage.connectionId ? targets.find(row => row.kind === 'connection' && row.isDefault)
@@ -29,8 +34,8 @@ export async function confirmRoomChain(services: Services, scope: RoomChainScope
         return {title: settings.title, settings: {...settings, members: pinned.map(item => item.member)},
             checkpoint: stage.checkpoint === true, targets: pinned.map(item => item.display)};
     }));
-    return {stages, digest: digestText(JSON.stringify([scope.projectId, plan.title.trim(), digestText(plan.input), stages]))};
 }
+
 
 async function stageSettings(source: RoomChainStageDraft['source'], scope: RoomChainScope, rooms: RoomStore,
     groups: Extract<Awaited<ReturnType<typeof discussionGroups>>, {kind: 'catalog'}>['entries'], fallback?: RoomTarget): Promise<RoomSettings> {

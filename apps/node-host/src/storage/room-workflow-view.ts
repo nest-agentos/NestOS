@@ -1,4 +1,5 @@
-import type {BlackboardSnapshot, NodeInvocation, NodeStatus, SubPlanSpec} from '@nestos/app-contracts/services';
+import {diffBlackboard} from '@nestos/app-core';
+import type {BlackboardEntry,WorkflowSnapshotReview,BlackboardSnapshot, NodeInvocation, NodeStatus, SubPlanSpec} from '@nestos/app-contracts/services';
 import type {RoutingView} from '@nestos/app-core';
 import type {WorkflowDatabase} from './room-workflow-schema';
 
@@ -11,16 +12,18 @@ interface AttemptRow {
     resume_after_auth: NodeInvocation['resumeAfterAuth'] | null;
 }
 
-export function workflowView(db: WorkflowDatabase, runId: string, branchId: string): RoutingView & {confirmDigest:string; createdAt:number} {
-    const run = db.prepare('SELECT plan, root_run_id,confirm_digest,created_at FROM chain_runs JOIN chain_branches USING(run_id) WHERE run_id=? AND branch_id=?')
-        .get(runId,branchId) as {plan:string;root_run_id:string;confirm_digest:string;created_at:number} | undefined;
+export function workflowView(db: WorkflowDatabase, runId: string, branchId: string): RoutingView & {confirmDigest:string; createdAt:number;budget:{limit:number;spent:number;reserved:number}} {
+    const run = db.prepare(`SELECT coalesce(p.plan,r.plan) AS plan,r.root_run_id,coalesce(p.confirm_digest,r.confirm_digest) AS confirm_digest,
+        created_at,token_limit,spent,reserved FROM chain_runs r JOIN chain_branches b USING(run_id) JOIN budget_ledger USING(root_run_id)
+        LEFT JOIN workflow_branch_plans p USING(branch_id) WHERE r.run_id=? AND b.branch_id=?`)
+        .get(runId,branchId) as {plan:string;root_run_id:string;confirm_digest:string;created_at:number;token_limit:number;spent:number;reserved:number} | undefined;
     if (!run) throw Object.assign(new Error('Unknown workflow branch'), {code:'WORKFLOW_BRANCH_SCOPE'});
     const rows = db.prepare(`SELECT i.*,CASE WHEN status IN ('waiting_approval','paused_human') THEN coalesce(${reviewSnapshotSql},'') END AS review_snapshot FROM node_invocations i WHERE branch_id=? ORDER BY i.rowid`).all(branchId) as AttemptRow[];
     const invocations = rows.map((r): NodeInvocation => ({runId, branchId, rootRunId:run.root_run_id, nodeId:r.node_id,
         invocationId:r.invocation_id, attemptSeq:r.attempt_seq, phaseId:r.phase ?? undefined, publishedSnapshotId:r.published_snapshot ?? undefined, statusSince:r.state_at, status:r.status, roomId:r.room_id, scopeTag:r.scope_tag,
         reviewSnapshotId:r.review_snapshot ?? undefined, pinnedSnapshotIds:JSON.parse(r.pinned_snapshots), pinnedEntryIds:JSON.parse(r.pinned_entries),
         ...(r.resume_after_auth ? {resumeAfterAuth:r.resume_after_auth} : {}), ...(r.error_code ? {errorCode:r.error_code} : {})}));
-    return {confirmDigest:run.confirm_digest, createdAt:run.created_at, plan:JSON.parse(run.plan) as SubPlanSpec, invocations, snapshots:workflowSnapshots(db, branchId, invocations)};
+    return {budget:{limit:run.token_limit,spent:run.spent,reserved:run.reserved},confirmDigest:run.confirm_digest, createdAt:run.created_at, plan:JSON.parse(run.plan) as SubPlanSpec, invocations, snapshots:workflowSnapshots(db, branchId, invocations)};
 }
 
 function workflowSnapshots(db: WorkflowDatabase, branchId: string, invocations: NodeInvocation[]): BlackboardSnapshot[] {
@@ -34,4 +37,42 @@ function workflowSnapshots(db: WorkflowDatabase, branchId: string, invocations: 
         return {snapshotId:row.snapshot_id, producer:{runId, branchId, nodeId, invocationId, attemptSeq},
             parentSnapshotIds:JSON.parse(row.parent_ids), entryIds:JSON.parse(row.entries)};
     });
+}
+
+function snapshotEntries(db:WorkflowDatabase,branch:string,snapshots:string[],effective=false) {
+    const rows=db.prepare(`SELECT e.entry,v.status FROM json_each(?) p JOIN blackboard_entries e ON e.snapshot_id=p.value
+        LEFT JOIN branch_validity v ON v.branch_id=? AND v.entry_id=e.entry_id ORDER BY p.key,e.entry_id`)
+        .all(JSON.stringify(snapshots),branch) as {entry:string;status:BlackboardEntry['status']|null}[];
+    const entries=new Map<string,BlackboardEntry>();
+    for (const row of rows) {
+        const entry=JSON.parse(row.entry) as BlackboardEntry;
+        entries.set(entry.entryId,effective && row.status?{...entry,status:row.status}:entry);
+    }
+    return [...entries.values()];
+}
+
+function citationSources(db:WorkflowDatabase,branch:string,snapshot:string,ids:string[]) {
+    if (!ids.length) return [];
+    return db.prepare(`WITH RECURSIVE ancestors(id) AS (
+        SELECT ? UNION SELECT p.value FROM ancestors a JOIN blackboard_snapshots s ON s.snapshot_id=a.id,json_each(s.parent_ids) p
+    ), candidates AS (
+        SELECT e.entry_id AS entryId,s.snapshot_id AS snapshotId,json_extract(e.entry,'$.title') AS title,
+            row_number() OVER (PARTITION BY e.entry_id ORDER BY s.rowid DESC) AS rank FROM ancestors a
+        JOIN blackboard_snapshots s ON s.snapshot_id=a.id JOIN node_invocations i USING(invocation_id)
+        JOIN blackboard_entries e USING(snapshot_id) WHERE i.branch_id=? AND e.entry_id IN (SELECT value FROM json_each(?))
+    ) SELECT entryId,snapshotId,title FROM candidates WHERE rank=1 ORDER BY entryId`)
+        .all(snapshot,branch,JSON.stringify(ids)) as WorkflowSnapshotReview['citations'];
+}
+
+export function reviewWorkflowSnapshot(db:WorkflowDatabase,branch:string,snapshot:string):WorkflowSnapshotReview {
+    const current=db.prepare(`SELECT i.node_id,i.scope_tag,s.rowid AS seq,s.parent_ids FROM blackboard_snapshots s
+        JOIN node_invocations i USING(invocation_id) WHERE snapshot_id=? AND branch_id=?`).get(snapshot,branch) as
+        {node_id:string;scope_tag:string;seq:number;parent_ids:string};
+    const previous=db.prepare(`SELECT s.snapshot_id FROM blackboard_snapshots s JOIN node_invocations i USING(invocation_id)
+        WHERE i.branch_id=? AND i.node_id=? AND i.scope_tag=? AND s.rowid<? ORDER BY s.rowid DESC LIMIT 1`)
+        .get(branch,current.node_id,current.scope_tag,current.seq) as {snapshot_id:string}|undefined;
+    const comparisonSnapshotIds:string[]=previous?[previous.snapshot_id]:JSON.parse(current.parent_ids);
+    const prior=snapshotEntries(db,branch,comparisonSnapshotIds),entries=snapshotEntries(db,branch,[snapshot],true);
+    const citations=citationSources(db,branch,snapshot,[...new Set(entries.flatMap(entry=>entry.citations))]);
+    return {entries,comparisonSnapshotIds,diff:diffBlackboard(prior,entries),citations};
 }

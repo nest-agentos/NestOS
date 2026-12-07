@@ -1,0 +1,205 @@
+import {randomUUID,t} from '@nestos/common';
+import type {BlackboardEntry,HumanBoardEdit,NodeInvocation,PendingPlanRevision,RoomTarget,RoomWorkflowCommand,
+    RoomWorkflowOperatorPort,WorkflowSnapshotReview,RunnableNode} from '@nestos/app-contracts/services';
+import {addMember,chainButton,chainElement,editMember,label} from './chain-plan';
+
+type View=Awaited<ReturnType<RoomWorkflowOperatorPort['readBranch']>>;
+type Command=RoomWorkflowCommand extends infer C ? C extends RoomWorkflowCommand ? Omit<C,'operationId'|'runId'|'branchId'|'projectId'>:never:never;
+type Action=(work:()=>Promise<unknown>)=>Promise<void>;
+
+export class WorkflowRunPage {
+    readonly element=chainElement('section');
+    private readonly heading=chainElement('h3');
+    private readonly summary=chainElement('div');
+    private readonly nodes=chainElement('ol');
+    private readonly detail=chainElement('div');
+    private readonly operations=new Map<string,string>();
+    private previous?:string;
+    private view?:View;
+    private editing=false;
+
+    constructor(private readonly api:RoomWorkflowOperatorPort,private readonly projectId:string,private readonly runId:string,
+        private readonly branchId:string,private readonly targets:()=>Promise<RoomTarget[]>,private readonly title:(title:string)=>void,
+        private readonly action:Action, private readonly schedule:(active:boolean)=>void) {
+        this.element.append(this.heading,this.summary,this.nodes,this.detail);
+    }
+    private scope() {return {projectId:this.projectId,branchId:this.branchId,runId:this.runId,operationId:randomUUID()};}
+    private button(key:Parameters<typeof t>[0],work:()=>Promise<unknown>) {return chainButton(t(key),()=>void this.action(work));}
+
+    async refresh():Promise<boolean> {
+        const view=await this.api.readBranch(this.scope());
+        const identity=JSON.stringify([view.confirmDigest,view.invocations,view.budget,view.snapshots]);
+        const changed=this.previous!==identity;
+        if (changed) {
+            this.previous=identity;this.view=view;
+            this.heading.textContent=view.plan.title;this.title(view.plan.title);
+            this.renderSummary(view);
+            this.nodes.replaceChildren(...view.invocations.map(row=>this.node(view,row)));
+            if (!this.editing) this.detail.replaceChildren();
+        }
+        const active=view.invocations.some(row=>!['completed','partial_completed','blocked','canceled'].includes(row.status));
+        this.schedule(active);
+        return active;
+    }
+
+    private renderSummary(view:View) {
+        const {limit,spent,reserved}=view.budget;
+        const budget=chainElement('progress');budget.max=limit;budget.value=Math.min(limit,spent+reserved);
+        budget.setAttribute('aria-label',t('room.workflow.budget'));
+        this.summary.replaceChildren(budget,chainElement('p',t('room.workflow.usage',{spent,reserved,limit})),
+            this.button('room.workflow.audit',()=>this.audit()),this.button('room.chain.refresh',()=>this.refresh()));
+        if (view.invocations.some(row=>['queued','running','waiting_approval','paused_auth','paused_human'].includes(row.status)))
+            this.summary.append(this.button('room.workflow.cancel',()=>this.command({kind:'cancel'})));
+    }
+
+    private node(view:View,row:NodeInvocation) {
+        const el=chainElement('li'), spec=view.plan.nodes.find(n=>n.nodeId===row.nodeId);
+        const title=spec?.executor.nodeKind==='swarm_room'?spec.executor.settings.title:t('room.chain.input');
+        el.append(chainElement('strong',title),chainElement('span',' · '+t(`room.workflow.state.${row.status}`)));
+        if (row.errorCode) el.append(chainElement('p',t('room.chain.error',{code:row.errorCode})));
+        for (const snapshot of view.snapshots.filter(s=>s.producer.invocationId===row.invocationId))
+            el.append(this.button(row.nodeId==='$input'?'room.chain.input':'room.chain.board',()=>this.snapshot(snapshot.snapshotId)));
+        if (row.status==='waiting_approval') this.checkpoint(el,view,row);
+        if (row.status==='running') el.append(this.button('room.workflow.pause',()=>this.command({kind:'pauseRunningNode',invocationId:row.invocationId})));
+        if (row.status==='paused_human') el.append(this.button('room.workflow.steer',()=>this.editBoard(view,row)));
+        if (row.status==='paused_auth') el.append(chainElement('p',t('room.workflow.authHint')),
+            this.button('room.workflow.resumeAuth',()=>this.command({kind:'resumeAuth',invocationId:row.invocationId})));
+        if (row.status==='blocked') el.append(this.button('room.workflow.retry',()=>this.command({kind:'retry',invocationId:row.invocationId})));
+        return el;
+    }
+    private checkpoint(el:HTMLElement,view:View,row:NodeInvocation) {
+        if (row.reviewSnapshotId) el.append(this.button('room.chain.board',()=>this.snapshot(row.reviewSnapshotId!)));
+        el.append(this.button('room.chain.continue',()=>this.command({kind:'approve',invocationId:row.invocationId,
+            confirmDigest:view.confirmDigest,snapshotId:row.reviewSnapshotId ?? ''})),
+        this.button('room.workflow.editBoard',()=>this.editBoard(view,row)));
+        if (row.errorCode!=='REVISION_LIMIT') el.append(this.button('room.chain.editMembers',()=>this.editPlan(view,row)));
+    }
+    private async command(command:Command) {
+        const key=JSON.stringify([this.view?.confirmDigest,command]), operationId=this.operations.get(key) ?? randomUUID();
+        this.operations.set(key,operationId);
+        await this.api.change({...this.scope(),operationId,...command});
+        this.operations.delete(key);
+        this.editing=false;this.detail.replaceChildren();await this.refresh();
+    }
+    private show(...children:HTMLElement[]) {
+        this.editing=true;
+        this.detail.replaceChildren(...children,chainButton(t('room.workflow.close'),()=>{this.editing=false;this.detail.replaceChildren();}));
+    }
+    private async editBoard(view:View,row:NodeInvocation) {
+        const invocationId=row.invocationId,entries=await this.api.readEntries({...this.scope(),invocationId,query:{kind:'search_blackboard',query:'',filters:{}}});
+        const title=chainElement('input'),body=chainElement('textarea'),list=chainElement('div');
+        const choices=entries.map(({entry})=>{
+            const check=chainElement('input');check.type='checkbox';list.append(label(entry.title,check));
+            return {check,id:entry.entryId};
+        });
+        this.show(label(t('room.workflow.editTitle'),title),label(t('room.workflow.instruction'),body),list,
+            this.button(row.status==='paused_human'?'room.workflow.steer':'room.workflow.editBoard',async()=>{
+                if (!title.value.trim() || !body.value.trim()) throw Object.assign(new Error('EMPTY_OVERRIDE'),{code:'EMPTY_OVERRIDE'});
+                const edits:HumanBoardEdit[]=[{title:title.value,body:body.value,citations:[],supersedes:choices.filter(c=>c.check.checked).map(c=>c.id)}];
+                return this.command(row.status==='paused_human'?{kind:'injectHumanSteerAndResume',invocationId,edits}:
+                    {kind:'editBlackboardAndApprove',invocationId,edits,snapshotId:row.reviewSnapshotId ?? '',confirmDigest:view.confirmDigest});
+            }));
+    }
+
+    private async editPlan(view:View,row:NodeInvocation) {
+        const targets=await this.targets(), choices=view.plan.nodes.filter(n=>n.executor.nodeKind==='swarm_room' &&
+            !view.invocations.some(r=>r.nodeId===n.nodeId && (r.status!=='waiting_approval' || r.errorCode==='REVISION_LIMIT')));
+        const select=chainElement('select'),form=chainElement('div');
+        for (const n of choices) if (n.executor.nodeKind==='swarm_room') select.append(new Option(n.executor.settings.title,n.nodeId));
+        select.value=row.nodeId;
+        const render=()=>{const node=choices.find(n=>n.nodeId===select.value);if (node) this.editStage(form,targets,view,row,node);};
+        select.onchange=render;render();this.show(label(t('room.workflow.stage'),select),form);
+    }
+    private editStage(form:HTMLElement,targets:RoomTarget[],view:View,row:NodeInvocation,node:RunnableNode) {
+        if (node.executor.nodeKind!=='swarm_room') return;
+        const executor=structuredClone(node.executor),members=executor.settings.members;
+        const list=chainElement('ul'),fallback=chainElement('input');
+        fallback.value=executor.fallbackModels.join(', ');
+        const render=()=>list.replaceChildren(...members.map((member,index)=>editMember(member,targets,()=>{members.splice(index,1);render();})));
+        render();
+        const review=this.button('room.chain.recheck',async()=>{
+            const revision={expectedConfirmDigest:view.confirmDigest,replacements:[{nodeId:node.nodeId,
+                executor:{...executor,fallbackModels:fallback.value.split(',').map(x=>x.trim()).filter(Boolean)}}]};
+            await this.confirmRevision(row,revision);
+        });
+        form.replaceChildren(list,chainButton(t('room.chain.addMember'),()=>{addMember(members,targets);render();}),
+            label(t('room.workflow.fallbacks'),fallback),review);
+    }
+    private async confirmRevision(row:NodeInvocation,revision:PendingPlanRevision) {
+        const result=await this.api.previewRevision({...this.scope(),invocationId:row.invocationId,revision});
+        const node=result.resolvedPlan.nodes.find(n=>n.nodeId===revision.replacements[0]!.nodeId)!;
+        if (node.executor.nodeKind!=='swarm_room') return;
+        const {settings,fallbackModels}=node.executor;
+        this.show(chainElement('h4',settings.title),...settings.members.map(member=>chainElement('p',
+            [member.displayName ?? member.alias,t(member.role==='moderator'?'room.chain.moderator':'room.chain.participant'),
+                member.target.id,member.modelId,member.instructions].filter(Boolean).join(' · '))),
+            ...(fallbackModels.length?[chainElement('p',t('room.workflow.fallbacks')+' · '+fallbackModels.join(', '))]:[]),
+            this.button('room.workflow.approveRevision',()=>this.command({kind:'approve',invocationId:row.invocationId,
+                snapshotId:row.reviewSnapshotId ?? '',confirmDigest:result.confirmDigest,planRevision:revision})));
+    }
+
+    private async snapshot(id:string) {
+        const review=await this.api.readSnapshot({...this.scope(),snapshotId:id});
+        const consensus=chainElement('details'),diff=chainElement('details'),urgent:HTMLElement[]=[];
+        consensus.append(chainElement('summary',t('room.workflow.otherEntries')));
+        diff.append(chainElement('summary',t('room.workflow.diff')));
+        const names=new Map(review.entries.map(entry=>[entry.entryId,entry.title]));
+        for (const kind of ['added','modified','removed','overturned','deadEnds'] as const) {
+            const items=review.diff[kind];
+            if (items.length) diff.append(chainElement('p',t(`room.workflow.diff.${kind}`,{items:items.map(id=>names.get(id) ?? id).join(', ')})));
+        }
+        for (const entry of review.entries) {
+            const item=this.entry(id,entry,review.citations);
+            if (entry.status==='disputed' || entry.kind==='open_question' || entry.status==='invalidated') urgent.push(item);
+            else consensus.append(item);
+        }
+        this.show(...urgent,diff,consensus);
+    }
+
+    private entry(snapshotId:string,entry:BlackboardEntry,citations:WorkflowSnapshotReview['citations']) {
+        const el=chainElement('article');
+        if (entry.status==='disputed' || entry.status==='invalidated') el.append(chainElement('strong',t(`room.workflow.entry.${entry.status}`)));
+        if (entry.kind==='open_question') el.append(chainElement('strong',t('room.workflow.entry.openQuestion')));
+        el.append(chainElement('h4',entry.title),chainElement('p',entry.body));
+        for (const id of entry.citations) {
+            const ref=citations.find(c=>c.entryId===id);
+            if (!ref) {el.append(chainElement('span',id));continue;}
+            const button=chainButton(t('room.workflow.citation',{title:ref.title}),()=>void this.action(async()=>{
+                const review=await this.api.readSnapshot({...this.scope(),snapshotId:ref.snapshotId});
+                const origin=review.entries.find(item=>item.entryId===id);
+                if (origin) {
+                    button.disabled=true;
+                    const source=this.entry(ref.snapshotId,origin,[]);
+                    el.append(source);
+                    const sha=origin.provenance.sourceBlobShas?.[0];
+                    if (sha) await this.source(source,ref.snapshotId,sha);
+                }
+            }));
+            el.append(button);
+        }
+        for (const sha of entry.provenance.sourceBlobShas ?? [])
+            el.append(this.button('room.workflow.source',()=>this.source(el,snapshotId,sha)));
+        return el;
+    }
+
+    private async source(el:HTMLElement,snapshotId:string,blobSha:string) {
+        const text=chainElement('pre');let start=1;
+        const more=this.button('room.chain.more',()=>page());
+        const page=async()=>{
+            const data=await this.api.readSource({...this.scope(),snapshotId,blobSha,startLine:start,endLine:start+39});
+            text.textContent+=data.lines.map((line,i)=>(start+i)+'  '+line+'\n').join('');
+            start+=data.lines.length;more.hidden=start>data.totalLines;
+        };
+        await page();el.append(text,more);
+    }
+    private async audit(after?:string,list=chainElement('ul')) {
+        const spans=await this.api.listAudit({...this.scope(),after,limit:50});
+        for (const span of spans) {
+            const li=chainElement('li');li.append(chainButton(span.kind+' · '+span.operationId,()=>void this.action(async()=>{
+                const {payload}=await this.api.readAudit({...this.scope(),spanId:span.spanId});
+                li.append(chainElement('pre',JSON.stringify(payload,null,2)));
+            })));list.append(li);
+        }
+        this.show(list,...(spans.length===50?[this.button('room.chain.more',()=>this.audit(spans.at(-1)!.spanId,list))]:[]));
+    }
+}

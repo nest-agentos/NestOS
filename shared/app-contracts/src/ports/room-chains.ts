@@ -1,5 +1,5 @@
 import type {RoomSettings} from './rooms';
-import type {RoomChainScope} from './room-chain-legacy';
+import type {RoomChainScope,RoomChainStageDraft} from './room-chain-legacy';
 export type * from './room-chain-legacy';
 
 export type NodeStatus = 'pending' | 'queued' | 'running' | 'waiting_approval' | 'paused_human'
@@ -129,7 +129,7 @@ export interface AuditSpan {
     readonly nodeId?: string;
     readonly invocationId?: string;
     readonly turnId?: string;
-    readonly kind: 'run' | 'branch' | 'node' | 'invocation' | 'turn' | 'model' | 'tool' | 'control' | 'human_edit';
+    readonly kind: 'run' | 'branch' | 'node' | 'invocation' | 'turn' | 'model' | 'tool' | 'control' | 'human_edit' | 'plan_revision';
     readonly encryptedPayloadRef: string;
     readonly createdAt: string;
     readonly expiresAt: string;
@@ -161,9 +161,25 @@ export interface PendingPlanRevision {
     readonly replacements: readonly {nodeId: string; executor: RunnableNode['executor']}[];
 }
 
+export interface WorkflowPlaybook {
+    readonly title:string;
+    readonly policy:ExecutionPolicy;
+    readonly stages:readonly (RoomChainStageDraft & {fallbackModels?:readonly string[]})[];
+}
+export type WorkflowPlanInput = ({plan:SubPlanSpec;playbook?:never} | {playbook:WorkflowPlaybook;plan?:never})
+    & {evidenceEntryIds:readonly string[];initialInput?:string};
+export interface WorkflowSnapshotReview {
+    entries: BlackboardEntry[];
+    comparisonSnapshotIds: string[];
+    diff: {added:string[];modified:string[];removed:string[];overturned:string[];deadEnds:string[]};
+    citations: {entryId:string;snapshotId:string;title:string}[];
+}
+export interface WorkflowRunSummary {runId:string; branchId:string; title:string; createdAt:number}
+export interface WorkflowRunCursor {createdAt:number;runId:string;branchId:string}
+
 /** All commands are authorized in the project and reconciled by operationId and request digest. */
 export type RoomWorkflowCommand = RoomChainScope & {runId: string; branchId: string} & (
-    | {kind: 'start'; plan: SubPlanSpec; confirmDigest: string; evidenceEntryIds: readonly string[]}
+    | ({kind:'start';confirmDigest:string} & WorkflowPlanInput)
     | {kind: 'approve'; invocationId: string; snapshotId: string; confirmDigest: string; planRevision?: PendingPlanRevision}
     | {kind: 'editBlackboardAndApprove'; invocationId: string; snapshotId: string; edits: readonly HumanBoardEdit[]; confirmDigest: string}
     | {kind: 'pauseRunningNode' | 'retry'; invocationId: string}
@@ -181,13 +197,18 @@ export interface HumanBoardEdit {
 }
 
 export interface RoomWorkflowPort {
-    preview(request: RoomChainScope & {plan: SubPlanSpec; evidenceEntryIds: readonly string[]}): Promise<RoomWorkflowConfirmation>;
+    preview(request: RoomChainScope & WorkflowPlanInput): Promise<RoomWorkflowConfirmation>;
+    readSnapshot(request:RoomChainScope & {runId:string;branchId:string;snapshotId:string}):Promise<WorkflowSnapshotReview>;
+    readSource(request:RoomChainScope & {runId:string;branchId:string;snapshotId:string;blobSha:string;startLine:number;endLine:number}):
+        Promise<{lines:readonly string[];startLine:number;totalLines:number}>;
+    listRuns(request:RoomChainScope & {after?:WorkflowRunCursor}): Promise<{runs:WorkflowRunSummary[];next?:WorkflowRunCursor}>;
     previewRevision(request: RoomChainScope & {runId: string; branchId: string; invocationId: string; revision: PendingPlanRevision}):
         Promise<RoomWorkflowConfirmation>;
     change(command: RoomWorkflowCommand): Promise<{
         operationId: string; runId: string; branchId: string; snapshotId?: string; disputedEntryIds?: readonly string[];
     }>;
     readBranch(request: RoomChainScope & {runId: string; branchId: string}): Promise<{
+        plan:SubPlanSpec;confirmDigest:string;budget:{limit:number;spent:number;reserved:number};
         branch: Branch; invocations: readonly NodeInvocation[]; snapshots: readonly BlackboardSnapshot[];
     }>;
     readEntries(request: RoomChainScope & {invocationId: string; query: Exclude<BoardQuery, {kind: 'fetch_blob_lines'}>}):
@@ -207,7 +228,7 @@ export interface RoomWorkflowPort {
 }
 
 export type RoomWorkflowOperatorPort = Pick<RoomWorkflowPort,
-    'preview' | 'readBranch' | 'readEntries' | 'fetchBlobLines' | 'listAudit' | 'readAudit' | 'change'>;
+    'preview' | 'previewRevision' | 'readSnapshot' | 'readSource' | 'listRuns' | 'readBranch' | 'readEntries' | 'fetchBlobLines' | 'listAudit' | 'readAudit' | 'change'>;
 
 export interface RoomWorkflowConfirmation {
     readonly confirmDigest: string;
@@ -224,5 +245,7 @@ export interface AuditPayload {
     readonly modelParameters?: Readonly<Record<string, unknown>>;
     readonly toolExchange?: {name: string; input: unknown; output: unknown};
     readonly controlSignal?: ControlPlaneSignal;
+    readonly planRevision?: PendingPlanRevision;
+    readonly confirmDigest?: string;
     readonly humanEdits?: readonly HumanBoardEdit[];
 }

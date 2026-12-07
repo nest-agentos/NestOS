@@ -1,14 +1,15 @@
 import {randomUUID, t} from '@nestos/common';
 import type {ApplicationBackend, RoomChainChange, RoomChainConfirmation, RoomChainPlan, RoomChainRead,
-    RoomChainStage, RoomChainSummary} from '@nestos/app-contracts/services';
+    RoomChainStage, RoomChainSummary, RoomWorkflowConfirmation, WorkflowPlaybook,WorkflowRunCursor,WorkflowRunSummary} from '@nestos/app-contracts/services';
+import {WorkflowRunPage} from './workflow-page';
 import {chainButton, chainElement, confirmStageMembers, RoomChainPlanForm} from './chain-plan';
 
 type ChainBackend = Required<Pick<ApplicationBackend, 'roomChains' | 'changeRoomChain' | 'listRooms' | 'roomTargets' | 'readRoom'>>
-    & Pick<ApplicationBackend, 'discussionGroups'>;
+    & Pick<ApplicationBackend, 'discussionGroups'|'roomWorkflows'>;
 type WithScope<T> = T extends unknown ? Omit<T, 'projectId' | 'operationId'> : never;
 interface Options {
-    projectId: string; chainId?: string; backend: ChainBackend;
-    open(id?: string): Promise<void>; title(value: string): void;
+    projectId: string; chainId?: string; branchId?:string; backend: ChainBackend;
+    open(id?: string,branch?:string): Promise<void>; title(value: string): void;
 }
 
 export class RoomChainPage {
@@ -16,16 +17,23 @@ export class RoomChainPage {
     private readonly body = chainElement('div');
     private readonly status = chainElement('p');
     private readonly continueOperations = new Map<number, string>();
+    private workflow?:WorkflowRunPage;
+    private playbook?:WorkflowPlaybook;
     private form?: RoomChainPlanForm;
     private draft?: {id: string; operationId: string; plan: RoomChainPlan; confirmation: RoomChainConfirmation};
     private timer?: ReturnType<typeof setTimeout>;
     private observer?: MutationObserver;
     private running = false;
+    private background?:Promise<void>;
     private visible = true;
     private disposed = false;
     private view?: string;
 
     constructor(private readonly options: Options) {
+        if (options.chainId && options.branchId && options.backend.roomWorkflows) {
+            this.workflow=new WorkflowRunPage(options.backend.roomWorkflows,options.projectId,options.chainId,options.branchId,
+                ()=>options.backend.roomTargets(options.projectId),options.title,work=>this.action(work),active=>this.schedule(active));
+        }
         this.element.className = 'room-chain-page';
         this.status.setAttribute('role', 'status');
         this.element.append(chainElement('h2', t('room.chain.title')), this.status, this.body);
@@ -37,16 +45,38 @@ export class RoomChainPage {
         this.observer = new MutationObserver(this.observe);
         this.observer.observe(panel, {attributes: true, attributeFilter: ['hidden']});
         document.addEventListener('visibilitychange', this.observe);
+        window.addEventListener('online', this.observe);
     }
     async activate(): Promise<void> {
-        if (this.disposed || !this.visible || this.form) return;
-        await this.action(async () => {
+        if (this.disposed || !this.visible || this.form || this.running) return;
+        this.background=this.action(async () => {
+            if (this.workflow) {
+                if (this.workflow.element.parentElement!==this.body) this.body.replaceChildren(this.workflow.element);
+                try {await this.workflow.refresh();}
+                catch (error) {this.schedule(true,5000);throw error;}
+                return;
+            }
+            if (!this.options.chainId) {
+                const [legacy,current]=await Promise.allSettled([this.read({kind:'list'}),this.options.backend.roomWorkflows?.listRuns(this.scope())]);
+                if (this.disposed) return;
+                const runs=legacy.status==='fulfilled' && legacy.value.kind==='list' ? legacy.value.runs : [];
+                this.renderList(runs,current.status==='fulfilled'?current.value:undefined);
+                if (legacy.status==='rejected') throw legacy.reason;
+                if (current.status==='rejected') throw current.reason;
+                return;
+            }
             const result = this.options.chainId
                 ? await this.read({kind: 'read', id: this.options.chainId}) : await this.read({kind: 'list'});
             if (this.disposed) return;
             if (result.kind === 'read') this.renderRun(result.run);
             if (result.kind === 'list') this.renderList(result.runs);
         });
+        try {await this.background;} finally {this.background=undefined;}
+    }
+    private schedule(active:boolean, delay=2500):void {
+        clearTimeout(this.timer);
+        if (active && this.visible && !this.disposed && !document.hidden && !this.element.closest('[hidden]'))
+            this.timer=setTimeout(()=>this.invalidate(),delay);
     }
     setVisible(visible: boolean): void {
         this.visible = visible;
@@ -57,11 +87,13 @@ export class RoomChainPage {
         this.invalidate();
     };
     invalidate(): void {
+        if (this.workflow && this.running) {this.schedule(true);return;}
         if (!document.hidden && !this.element.closest('[hidden]')) void this.activate();
     }
     async destroy(): Promise<void> {
         this.disposed = true; clearTimeout(this.timer); this.observer?.disconnect();
         document.removeEventListener('visibilitychange', this.observe);
+        window.removeEventListener('online',this.observe);
         this.element.remove();
     }
     private read(request: WithScope<RoomChainRead>) {
@@ -70,8 +102,23 @@ export class RoomChainPage {
     private change(request: WithScope<RoomChainChange>, operationId: string) {
         return this.options.backend.changeRoomChain({...request, projectId: this.options.projectId, operationId});
     }
-    private renderList(runs: RoomChainSummary[]): void {
+    private scope() {return {projectId:this.options.projectId,operationId:randomUUID()};}
+    private workflowRows(list:HTMLElement,page:{runs:WorkflowRunSummary[];next?:WorkflowRunCursor}) {
+        for (const run of page.runs) {
+            const row=chainElement('li');
+            row.append(chainButton(run.title,()=>void this.action(()=>this.options.open(run.runId,run.branchId))));
+            list.append(row);
+        }
+        if (!page.next) return;
+        const more=chainButton(t('room.chain.more'),()=>void this.action(async()=>{
+            const next=await this.options.backend.roomWorkflows!.listRuns({...this.scope(),after:page.next});
+            more.remove();this.workflowRows(list,next);
+        }));
+        list.append(more);
+    }
+    private renderList(runs: RoomChainSummary[],current?:{runs:WorkflowRunSummary[];next?:WorkflowRunCursor}): void {
         const list = chainElement('ul');
+        if (current) this.workflowRows(list,current);
         for (const run of runs) {
             const row = chainElement('li');
             const completed = run.stages.filter(stage => stage.status === 'completed').length;
@@ -84,19 +131,48 @@ export class RoomChainPage {
             this.form = await RoomChainPlanForm.open(this.options.backend, this.options.projectId, plan => void this.review(plan));
             if (!this.disposed) this.body.replaceChildren(chainButton(t('room.chain.title'), () => this.backToList()), this.form.element);
         }));
-        this.body.replaceChildren(start, runs.length ? list : chainElement('p', t('room.chain.empty')));
+        this.body.replaceChildren(start, list.childElementCount ? list : chainElement('p', t('room.chain.empty')));
     }
     private review(plan: RoomChainPlan): Promise<void> {
         return this.action(async () => {
+            if (this.options.backend.roomWorkflows) {
+                const playbook:WorkflowPlaybook={title:plan.title,stages:plan.stages,policy:{maxDepth:1,maxConcurrency:1,
+                    rootTokenBudget:131072,wallClockTimeoutMs:86400000,approvalTimeoutMs:3600000}};
+                const result=await this.options.backend.roomWorkflows.preview({...this.scope(),playbook,initialInput:plan.input,evidenceEntryIds:[]});
+                if (this.disposed) return;
+                this.playbook=playbook;
+                const stages=this.confirmedStages(result);
+                this.draft={id:randomUUID(),operationId:randomUUID(),plan,confirmation:{digest:result.confirmDigest,stages}};
+                this.renderConfirmation();
+                return;
+            }
             const result = await this.read({kind: 'preview', plan});
             if (this.disposed || result.kind !== 'preview') return;
             this.draft = {id: randomUUID(), operationId: randomUUID(), plan, confirmation: result.confirmation};
             this.renderConfirmation();
         });
     }
+    private confirmedStages(result:RoomWorkflowConfirmation):RoomChainConfirmation['stages'] {
+        return result.resolvedPlan.nodes.map(node=>{
+            if (node.executor.nodeKind!=='swarm_room') throw new Error('UNSUPPORTED_EXECUTOR');
+            const settings=node.executor.settings;
+            const targets=settings.members.map(member=>{
+                const target=this.form?.targets.find(t=>t.kind===member.target.kind && t.id===member.target.id);
+                const model=target?.models?.find(m=>m.id===member.modelId);
+                return {name:target?.name ?? member.target.id,model:model?.label ?? member.modelId ?? ''};
+            });
+            return {title:settings.title,settings,checkpoint:!!node.checkpointBeforeStart,targets};
+        });
+    }
     private renderConfirmation(): void {
         const draft = this.draft!, form = this.form!;
         const submit = chainButton(t('room.chain.confirm'), () => void this.action(async () => {
+            if (this.playbook && this.options.backend.roomWorkflows) {
+                const run=await this.options.backend.roomWorkflows.change({...this.scope(),operationId:draft.operationId,kind:'start',
+                    runId:draft.id,branchId:draft.id,playbook:this.playbook,initialInput:draft.plan.input,evidenceEntryIds:[],confirmDigest:draft.confirmation.digest});
+                if (!this.disposed) {await this.options.open(run.runId,run.branchId);this.backToList();}
+                return;
+            }
             const run = await this.change({kind: 'start', id: draft.id, plan: draft.plan, digest: draft.confirmation.digest}, draft.operationId);
             if (!this.disposed) {
                 await this.options.open(run.id);
@@ -109,12 +185,15 @@ export class RoomChainPage {
             return true;
         };
         const previous = chainButton(t('room.chain.edit'), () => {this.body.replaceChildren(form.element);});
-        this.body.replaceChildren(chainElement('h3', t('room.chain.members')),
+        const policy=this.playbook?.policy;
+        const limits=policy?[chainElement('p',t('room.workflow.limits',{tokens:policy.rootTokenBudget,
+            hours:policy.wallClockTimeoutMs/3600000,minutes:policy.approvalTimeoutMs/60000}))]:[];
+        this.body.replaceChildren(chainElement('h3', t('room.chain.members')),...limits,
             ...confirmStageMembers(draft.plan, draft.confirmation, form.targets, plan => void this.review(plan), begin), previous, submit);
     }
     private backToList(): void {
         this.form = undefined;
-        this.draft = undefined;
+        this.draft = undefined;this.playbook=undefined;
         this.body.replaceChildren();
         queueMicrotask(() => this.invalidate());
     }
@@ -180,13 +259,15 @@ export class RoomChainPage {
         return area;
     }
     private async action(work: () => Promise<unknown>): Promise<void> {
+        if (this.running && this.background) await this.background;
         if (this.running || this.disposed) return;
         this.running = true; this.element.setAttribute('aria-busy', 'true');
         this.status.textContent = '';
         try {await work();}
         catch (error) {
-            const code = (error as {code?: string})?.code;
-            this.status.textContent = code === 'ROOM_CHAIN_CONFIRMATION_CHANGED' || code === 'ROOM_CHAIN_GROUP_CHANGED'
+            const failure=error as {code?:string;details?:{workflowCode?:string}};
+            const code=failure?.details?.workflowCode ?? failure?.code;
+            this.status.textContent = code==='CONFIRM_DIGEST_DRIFT' || code === 'ROOM_CHAIN_CONFIRMATION_CHANGED' || code === 'ROOM_CHAIN_GROUP_CHANGED'
                 ? t('room.chain.changed') : t('room.chain.error', {code: code ?? 'ROOM_CHAIN_FAILED'});
         } finally {this.running = false; this.element.removeAttribute('aria-busy');}
     }

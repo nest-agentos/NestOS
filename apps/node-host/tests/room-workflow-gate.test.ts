@@ -381,3 +381,47 @@ it('accepts one of 32 concurrent edits to the same checkpoint and replays its re
         expect((await api.listAudit(scope())).filter(span=>span.kind==='human_edit')).toHaveLength(1);
     });
 },15000);
+
+it('expands a playbook without creating a run and approves only the revalidated pending members',async()=>{
+    await withHost({},async({runtime,projectId,model,restart})=>{
+        let api=runtime.roomWorkflows!;
+        const scope=()=>({projectId,operationId:randomUUID()}),runId=randomUUID(),branchId=randomUUID();
+        const playbook={title:'Reviewed roles',policy:plan.policy,stages:[{source:{kind:'template' as const,id:'news-event',settings},checkpoint:true}]};
+        const input={playbook,evidenceEntryIds:[],initialInput:'Check the supplied report.\nOriginal source.'};
+        const preview=await api.preview({...scope(),...input});
+        expect((await api.listRuns(scope())).runs).toEqual([]);
+        const start={...scope(),runId,branchId,...input,kind:'start' as const,confirmDigest:preview.confirmDigest};
+        await expect(api.change({...start,initialInput:'Changed'})).rejects.toMatchObject({code:'CONFIRM_DIGEST_DRIFT'});
+        await api.change(start);
+        const read=()=>api.readBranch({...scope(),runId,branchId}),view=await read(), row=view.invocations.at(-1)!;
+        const {entries:[entry],diff}=await api.readSnapshot({...scope(),runId,branchId,snapshotId:row.reviewSnapshotId!});
+        expect(diff.added).toContain(entry!.entryId);
+        expect(await api.readSource({...scope(),runId,branchId,snapshotId:row.reviewSnapshotId!,blobSha:entry!.provenance.sourceBlobShas![0]!,
+            startLine:2,endLine:2})).toMatchObject({lines:['Original source.']});
+        const executor={nodeKind:'swarm_room' as const,settings:{...settings,members:settings.members.map(m=>({...m,instructions:'Check December figures'}))},fallbackModels:[]};
+        const revision={expectedConfirmDigest:view.confirmDigest,replacements:[{nodeId:row.nodeId,executor}]};
+        const revise={...scope(),runId,branchId,invocationId:row.invocationId,revision};
+        const next=await api.previewRevision(revise);
+        expect(next.confirmDigest).not.toEqual(view.confirmDigest);
+        expect((await read()).invocations.at(-1)?.status).toBe('waiting_approval');
+        const approve={...scope(),runId,branchId,invocationId:row.invocationId,kind:'approve' as const,snapshotId:row.reviewSnapshotId!,
+            confirmDigest:next.confirmDigest,planRevision:revision};
+        await expect(api.change({...approve,confirmDigest:view.confirmDigest})).rejects.toMatchObject({code:'CONFIRM_DIGEST_DRIFT'});
+        const catalog=vi.spyOn(runtime.agentService,'getConnections').mockResolvedValueOnce([]);
+        await expect(api.change(approve)).rejects.toMatchObject({code:'CONFIRM_DIGEST_DRIFT'});
+        catalog.mockRestore();
+        expect((await read()).invocations.at(-1)?.status).toBe('waiting_approval');
+        const receipt=await api.change(approve);
+        expect(await api.change(approve)).toEqual(receipt);
+        await vi.waitFor(async()=>expect((await read()).invocations.at(-1)?.status).toBe('completed'),{timeout:12000});
+        expect(model.calls.filter(c=>c==='submit_control_signal')).toHaveLength(1);
+        api=await restart();
+        const spans=await api.listAudit({...scope(),runId});
+        const audit=spans.filter(span=>span.kind==='plan_revision');
+        expect(audit).toHaveLength(1);
+        expect((await api.readAudit({...scope(),runId,spanId:audit[0]!.spanId})).payload).toMatchObject({planRevision:revision,confirmDigest:next.confirmDigest});
+        expect((await read()).plan).toEqual(next.resolvedPlan);
+        expect(await api.change(approve)).toEqual(receipt);
+        expect((await api.listRuns(scope())).runs).toMatchObject([{runId,branchId,title:playbook.title}]);
+    });
+},30000);

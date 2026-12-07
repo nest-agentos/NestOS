@@ -7,6 +7,10 @@ export function bindLocalApplicationServices(runtime: ApplicationRuntime): Local
         directoryMounts, projects, projectSync, digitalTwin, dream, superadmin, kanban, kanbanHarnessDefaults, dreamHarnessDefaults, kernel, sessionManager, commandBus } = runtime;
     const workflows = runtime.roomWorkflows;
     const roomWorkflows = workflows && {
+        previewRevision: workflows.previewRevision.bind(workflows),
+        readSnapshot: workflows.readSnapshot.bind(workflows),
+        readSource: workflows.readSource.bind(workflows),
+        listRuns: workflows.listRuns.bind(workflows),
         preview: workflows.preview.bind(workflows),
         readBranch: workflows.readBranch.bind(workflows),
         readEntries: workflows.readEntries.bind(workflows),

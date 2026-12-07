@@ -1,9 +1,10 @@
 import {createHash, randomUUID} from 'node:crypto';
 import {join} from 'node:path';
-import {allocateWorkflowNode, workflowDescendants, readyWorkflowNodes, routeWorkflowSignal, validateWorkflowGraph, type WorkflowAllocation, type WorkflowModelInput, type WorkflowExchange} from '@nestos/app-core';
+import {checkRevision, type RevisionApproval, allocateWorkflowNode, workflowDescendants, readyWorkflowNodes, routeWorkflowSignal, validateWorkflowGraph, type WorkflowAllocation, type WorkflowModelInput, type WorkflowExchange} from '@nestos/app-core';
+import {reviewWorkflowSnapshot} from './room-workflow-view';
 import {workflowView} from './room-workflow-view';
 import {privateDirectory} from '../runtime/paths';
-import type {BlackboardEntry, NodeInvocation, NodeStatus, SubPlanSpec} from '@nestos/app-contracts/services';
+import type {WorkflowRunCursor, WorkflowRunSummary,BlackboardEntry, NodeInvocation, NodeStatus, SubPlanSpec} from '@nestos/app-contracts/services';
 import {canTransitionRoomNode} from '@nestos/app-contracts/services';
 import {WorkflowAudit,workflowAuditKey} from './room-workflow-audit';
 import {WorkflowBlackboard} from './room-workflow-board';
@@ -84,18 +85,18 @@ export class SqliteRoomWorkflowStore {
         return !!row;
     }
 
-    startWorkflow(op: string, run: string, branch: string, plan: SubPlanSpec, confirmation: string, evidenceIds: readonly string[]=[], command:unknown=[run,branch,plan,confirmation,evidenceIds]) {
+    startWorkflow(op: string, run: string, branch: string, plan: SubPlanSpec, confirmation: string, evidenceIds: readonly string[]=[], command:unknown=[run,branch,plan,confirmation,evidenceIds],input?:{sha:string;body:string;actor:string}) {
         validateWorkflowGraph(plan);
         return this.mutate(op,['workflow',command], () => {
             this.insertRun(run,branch,plan,confirmation);
-            if (evidenceIds.length) this.importEvidence(run,branch,evidenceIds);
+            if (evidenceIds.length || input) this.importEvidence(run,branch,evidenceIds,input);
             const view = workflowView(this.db,run,branch);
             for (const node of readyWorkflowNodes(view)) this.schedule(run,branch,node);
             return {runId:run,branchId:branch};
         });
     }
 
-    private importEvidence(runId: string, branchId: string, ids: readonly string[]) {
+    private importEvidence(runId: string, branchId: string, ids: readonly string[],input?:{sha:string;body:string;actor:string}) {
         const sender=this.allocate({runId,branchId,nodeId:'$input',scopeTag:'',pinnedSnapshotIds:[],pinnedEntryIds:[]});
         this.db.prepare("UPDATE node_invocations SET status='running' WHERE invocation_id=?").run(sender.invocationId);
         const blobs=new Set<string>();
@@ -108,6 +109,11 @@ export class SqliteRoomWorkflowStore {
             for (const ref of refs) blobs.add(ref.digest);
             return JSON.parse(rows[0]!.entry) as BlackboardEntry;
         });
+        if (input) {
+            blobs.add(input.sha);
+            entries.push({entryId:randomUUID(),kind:'evidence',status:'active',title:'Original input',body:input.body,citations:[],
+                provenance:{...sender,authorId:input.actor,authorType:'human',createdAt:new Date().toISOString(),sourceBlobShas:[input.sha]}});
+        }
         const snapshot=randomUUID();
         this.db.prepare("INSERT INTO blackboard_snapshots VALUES (?,?,'[]',?)").run(snapshot,sender.invocationId,Date.now());
         for (const entry of entries) this.db.prepare('INSERT INTO blackboard_entries VALUES (?,?,?)').run(snapshot,entry.entryId,JSON.stringify(entry));
@@ -213,6 +219,61 @@ export class SqliteRoomWorkflowStore {
             this.db.prepare("UPDATE node_invocations SET status='completed',error_code=NULL WHERE invocation_id=?").run(invocation);
             this.db.prepare('UPDATE revision_approvals SET applied=1 WHERE invocation_id=?').run(invocation);
             return true;
+        });
+    }
+
+    private checkSnapshot(run:string,branch:string,snapshot:string) {
+        if (!this.db.prepare(`SELECT 1 FROM blackboard_snapshots JOIN node_invocations USING(invocation_id)
+            JOIN chain_branches USING(branch_id) WHERE snapshot_id=? AND branch_id=? AND run_id=?`).get(snapshot,branch,run))
+            return fail('SNAPSHOT_NOT_FOUND');
+    }
+
+    readSnapshot(run:string,branch:string,snapshot:string) {
+        this.checkSnapshot(run,branch,snapshot);
+        this.db.exec('BEGIN');
+        try {return reviewWorkflowSnapshot(this.db,branch,snapshot);}
+        finally {this.db.exec('ROLLBACK');}
+    }
+
+    readSource(run:string,branch:string,snapshot:string,sha:string,start:number,end:number) {
+        this.checkSnapshot(run,branch,snapshot);
+        if (end-start>=200) return fail('BLOB_LINE_RANGE');
+        return this.blobs.fetchBlobLines(snapshot,sha,start,end,true);
+    }
+
+    listRuns(after?:WorkflowRunCursor) {
+        if (after && (!Number.isSafeInteger(after.createdAt) || typeof after.runId!=='string' || typeof after.branchId!=='string'))
+            return fail('INVALID_WORKFLOW_CURSOR');
+        const sql=`SELECT run_id AS runId,branch_id AS branchId,r.created_at AS createdAt,
+            json_extract(coalesce(p.plan,r.plan),'$.title') AS title FROM chain_runs r JOIN chain_branches USING(run_id)
+            LEFT JOIN workflow_branch_plans p USING(branch_id)`;
+        const filter=after?' WHERE (created_at,run_id,branch_id)<(?,?,?)':'';
+        const rows=this.db.prepare(sql+filter+' ORDER BY created_at DESC,run_id DESC,branch_id DESC LIMIT 51')
+            .all(...(after?[after.createdAt,after.runId,after.branchId]:[])) as WorkflowRunSummary[];
+        const runs=rows.slice(0,50),last=runs.at(-1);
+        return {runs,next:rows.length>50 && last ? {createdAt:last.createdAt,runId:last.runId,branchId:last.branchId}:undefined};
+    }
+
+    acceptedRevision(command:RevisionApproval) {
+        const row=this.db.prepare('SELECT request_digest FROM operation_intents WHERE operation_id=?').get(command.operationId) as
+            {request_digest:string}|undefined;
+        if (row && row.request_digest!==digest(['revise-plan',command])) return fail('IDEMPOTENCY_MISMATCH');
+        return !!row;
+    }
+
+    approveRevision(command:RevisionApproval,plan:SubPlanSpec,actorId:string) {
+        return this.mutate(command.operationId,['revise-plan',command],()=>{
+            const {runId,branchId,invocationId,confirmDigest,snapshotId}=command,view=workflowView(this.db,runId,branchId);
+            checkRevision(view,invocationId,command.planRevision!);
+            const row=view.invocations.find(item=>item.invocationId===invocationId)!;
+            if (row.reviewSnapshotId!==snapshotId) return fail('SNAPSHOT_CHANGED');
+            if (Date.now()>=Math.min(view.createdAt+plan.policy.wallClockTimeoutMs,row.statusSince!+plan.policy.approvalTimeoutMs))
+                return fail('CHECKPOINT_CHANGED');
+            this.db.prepare(`INSERT INTO workflow_branch_plans VALUES(?,?,?) ON CONFLICT(branch_id)
+                DO UPDATE SET plan=excluded.plan,confirm_digest=excluded.confirm_digest`).run(branchId,JSON.stringify(plan),confirmDigest);
+            this.db.prepare("UPDATE node_invocations SET status='queued' WHERE invocation_id=?").run(invocationId);
+            this.audit.record(row,command.operationId,'plan_revision',{actorId,planRevision:command.planRevision,confirmDigest});
+            return {invocationId,confirmDigest};
         });
     }
 

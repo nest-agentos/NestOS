@@ -192,7 +192,7 @@ export interface ApplicationRuntime {
     roomExecution?: Pick<RoomExecution, 'admit'>;
     roomChainService?: RoomChains;
     authorizeWorkflowWrite?(projectId: string): Promise<void>;
-    roomWorkflows?: Pick<WorkflowOperator,'change'|'preview'|'readBranch'|'readEntries'|'fetchBlobLines'|'readAudit'|'listAudit'>;
+    roomWorkflows?: import('@nestos/app-contracts/services').RoomWorkflowOperatorPort;
     sessionRecovery: NativeSessionRecovery;
     serviceControl?:import('@nestos/app-contracts/services').RuntimeServiceControl;
     events: UserEventService;
@@ -650,7 +650,7 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
         const roomChainExecution = new RoomChainExecution(kernelCore, kernel.dagPlugins, {vfs, agentService, projects}, roomExecution, recovery);
         const workflowExecution=options.workflowRepository && new WorkflowExecution(kernelCore,{vfs,agentService,projects},
             roomExecution,recovery,options.workflowRepository,authorizeWorkflow);
-        const roomWorkflows=workflowExecution && new WorkflowOperator({agentService,projects},options.workflowRepository!,
+        const roomWorkflows=workflowExecution && new WorkflowOperator({agentService,projects,vfs},options.workflowRepository!,
             workflowExecution,authorizeWorkflow,options.superadminHost?.actorId ?? 'local',authorizeWorkflowRead);
         remoteGuard = async id => {
             if (!await recovery.acquireMetadataLease(id)) throw new Error(`Session is owned by another host: ${id}`);
