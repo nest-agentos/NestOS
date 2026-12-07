@@ -1,6 +1,6 @@
 import {ACTION_ICONS, getLocale, t} from '@nestos/common';
 import type {MailThread} from '@nestos/mail/contracts';
-import {compactMailDate, senderDisplayName, type MailThreadActionKind, type MailThreadList, type MailThreadListActions} from '@nestos/mail/ui';
+import {compactMailDate, MAIL_ACTION_ICONS, senderDisplayName, type MailThreadActionKind, type MailThreadList, type MailThreadListActions} from '@nestos/mail/ui';
 import {createVFSNavigation, VFS_DOM_EVENTS, type BrowserAction, type BrowserNode} from '@nestos/vfs-ui';
 import {nestOSVFSPresentation} from '../browser/vfs-presentation';
 
@@ -10,10 +10,11 @@ export function createMailThreadList(container: HTMLElement, open: (id: string) 
     container.append(list, empty);
     // Mail signals navigation after the thread has loaded.
     list.addEventListener(VFS_DOM_EVENTS.resourceActivated, event => event.stopPropagation());
-    let rows: readonly MailThread[] = [], active = '';
+    let rows: readonly MailThread[] = [], active = '', selecting = false;
     const byId = () => new Map(rows.map(row => [row.id, row]));
     const navigation = createVFSNavigation({container: list, presentation: nestOSVFSPresentation,
-        navigationHeader: {layout: 'inline', search: 'hidden', primaryAction: 'select-items'},
+        navigationHeader: {layout: 'inline', search: 'hidden'},
+        toolbarOptions: {selectionToggle: false},
         appearance: {showTitle: false, showTimestamp: false}, sort: {by: 'source'}, selection: true,
         actions: actions ? buildMailBrowserActions(actions, byId) : undefined,
         onUserActivate: node => open(node.id)});
@@ -25,7 +26,8 @@ export function createMailThreadList(container: HTMLElement, open: (id: string) 
     return {
         async update(next, id) {rows = next; active = id; await render();},
         async setCurrent(id) {if (active !== id) {active = id; await render();}},
-        clearSelection: () => navigation.setSelectionMode(false),
+        toggleSelection: () => {selecting = !selecting; navigation.setSelectionMode(selecting); return selecting;},
+        clearSelection: () => {selecting = false; navigation.setSelectionMode(false);},
         destroy: () => {navigation.destroy(); list.remove(); empty.remove();},
     };
 }
@@ -35,13 +37,13 @@ function buildMailBrowserActions(actions: MailThreadListActions, byId: () => Map
         const lookup = byId();
         return nodes.map(node => lookup.get(node.id)).filter((item): item is MailThread => !!item);
     };
-    const defs: Array<{id: MailThreadActionKind; labelKey: Parameters<typeof t>[0]; icon?: string}> = [
-        {id: 'archive', labelKey: 'mail.archive'},
-        {id: 'unarchive', labelKey: 'mail.unarchive'},
-        {id: 'move', labelKey: 'mail.move'},
-        {id: 'markRead', labelKey: 'mail.markRead', icon: ACTION_ICONS.markRead},
-        {id: 'markUnread', labelKey: 'mail.markUnread'},
-        {id: 'delete', labelKey: 'mail.delete'},
+    const defs: Array<{id: MailThreadActionKind; labelKey: Parameters<typeof t>[0]; icon: string}> = [
+        {id: 'archive', labelKey: 'mail.archive', icon: MAIL_ACTION_ICONS.archive},
+        {id: 'unarchive', labelKey: 'mail.unarchive', icon: MAIL_ACTION_ICONS.unarchive},
+        {id: 'move', labelKey: 'mail.move', icon: MAIL_ACTION_ICONS.move},
+        {id: 'markRead', labelKey: 'mail.markRead', icon: ACTION_ICONS.markRead || MAIL_ACTION_ICONS.markRead},
+        {id: 'markUnread', labelKey: 'mail.markUnread', icon: MAIL_ACTION_ICONS.markUnread},
+        {id: 'delete', labelKey: 'mail.delete', icon: MAIL_ACTION_ICONS.delete},
     ];
     return defs.map(def => ({
         id: 'mail-' + def.id,

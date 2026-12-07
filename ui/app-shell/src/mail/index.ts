@@ -89,7 +89,7 @@ export function mailStartupClient(open: () => Promise<MailClient>, first?: MailP
 }
 export function createMailModule(options: Options) {
     const workbench = new MailWorkbench({...options, createThreadList: createMailThreadList, createPager: createPagination,
-        createFilterPanel: label => new NavigationFilters(label),
+        createFilterPanel: label => new NavigationFilters(label, {iconOnly: true}),
         mountSidebar: (container, parts) => {
             const sidebar = new Sidebar({container, title: parts.title, presentation: nestOSVFSPresentation,
                 mountActions: host => {host.append(...parts.actions); return undefined;}});
@@ -97,7 +97,7 @@ export function createMailModule(options: Options) {
             return () => sidebar.destroy();
         }, presentation: {
         locale: getLocale(), text: key => t(('mail.' + key) as Parameters<typeof t>[0]), createOperationId: randomUUID,
-        icons: {refresh: ACTION_ICONS.refreshView, settings: ACTION_ICONS.settings, fold: CHAT_ICONS.chevron, unfold: CHAT_ICONS.chevron, copy: CHAT_ICONS.copy},
+        icons: {refresh: ACTION_ICONS.refreshView, settings: ACTION_ICONS.settings, filter: ACTION_ICONS.filter, fold: CHAT_ICONS.chevron, unfold: CHAT_ICONS.chevron, copy: CHAT_ICONS.copy},
         diagnostic: record => {if (record.result === 'failure') log.warn(record.operation, record); else log.info(record.operation, record);},
     }, selected: id => {options.selected(id); options.sidebar.dispatchEvent(new CustomEvent(VFS_DOM_EVENTS.resourceActivated, {bubbles: true}));}});
     return {...createWorkspaceModule(workbench), mail: workbench};
