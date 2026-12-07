@@ -37,8 +37,12 @@ export class WorkflowReplay {
     }
 
     private async migrateRow(row:ReplayRow) {
-        const original=this.blobs.readJson<unknown>(row.owner,row.sha);
-        const sha=await this.blobs.write(this.audit.encrypt(row.owner,original));
+        const bytes=writeTransaction(this.db,()=>{
+            if (this.db.prepare('SELECT 1 FROM workflow_replay WHERE owner=?').get(row.owner)) return;
+            return this.audit.encrypt(row.owner,this.blobs.readJson<unknown>(row.owner,row.sha));
+        });
+        if (!bytes) return;
+        const sha=await this.blobs.write(bytes);
         writeTransaction(this.db,()=>{
             if (this.db.prepare('SELECT 1 FROM workflow_replay WHERE owner=?').get(row.owner)) return;
             this.attach(row.owner,sha,row.invocation);
