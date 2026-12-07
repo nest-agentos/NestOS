@@ -59,7 +59,7 @@ export class DurableChatProgram implements DurableTaskProgram<ChatState, Durable
             state: next,
             actions: [
                 emit(roundEvent('round:start', next.input)),
-                llmEffect(next.input, messages, next.capabilities.llmHandleId),
+                llmEffect(next.input, messages, next.capabilities.llmHandleId, next.input.responseTools),
             ],
             next: { type: 'wait', on: { type: 'effect', id: `llm-${messages.length}` } },
         };

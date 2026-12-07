@@ -1,0 +1,383 @@
+import {createServer} from 'node:http';
+import {createHash} from 'node:crypto';
+import {InMemoryOperationStore} from '@nestos/appbus/server';
+import {AppBusApi} from '../src/http/appbus-api';
+import {expect, it, vi} from 'vitest';
+import {mkdtemp, rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {randomUUID} from 'node:crypto';
+import {getLogger} from '@nestos/common';
+import {createApplicationRuntime} from '@nestos/app-core';
+import {MemoryBackend} from '@nestos/vfs-core';
+import type {RoomSettings, RunnableNode, SubPlanSpec} from '@nestos/app-contracts/services';
+import {WorkflowProjects} from '../src/storage/room-workflow-projects';
+
+async function modelStorage() {
+    const storage=new MemoryBackend();
+    await storage.init();
+    for (const path of ['/etc','/etc/llm','/etc/llm/.providers','/etc/llm/.connections']) await storage.mkdir(path);
+    const json=(obj:object)=>new TextEncoder().encode(JSON.stringify(obj));
+    await storage.write('/etc/llm/.providers/mock.json',json({id:'mock',name:'Mock',implementation:'openai-compatible',
+        apiKey:'fixture',baseURL:'http://localhost:18449',models:[{id:'model',name:'Model'}]}));
+    await storage.write('/etc/llm/.connections/review.json',json({id:'review',name:'Review',providerId:'mock',tiers:{standard:'model'}}));
+    return storage;
+}
+
+const settings: RoomSettings={title:'Review',rules:'Review the premise',maxTurns:2,tokenBudget:16_384,
+    members:[{alias:'reviewer',instructions:'Verify',target:{kind:'connection',id:'review'},modelId:'model'}]};
+const node=(nodeId:string,dependsOn:string[]): RunnableNode=>({nodeId,dependsOn,executor:{nodeKind:'swarm_room',settings,fallbackModels:[]},
+    onSignal:dependsOn.length ? [{signal:'REVISE',targetNodeId:'first',maxIterations:1}] : [],checkpointBeforeStart:!!dependsOn.length});
+const plan: SubPlanSpec={title:'Gate review',nodes:[node('first',[]),node('second',['first'])],
+    policy:{maxDepth:1,maxConcurrency:2,rootTokenBudget:300000,wallClockTimeoutMs:120000,approvalTimeoutMs:120000}};
+
+function modelFixture(options: {missing?:boolean;status?:()=>number;beforeResponse?:()=>Promise<void>;authorize?:()=>void}={}) {
+    let revise=true, sequence=0;
+    const calls: string[]=[];
+    const fetch=vi.fn(async (_url,init?:RequestInit)=>{
+        const request=JSON.parse(String(init?.body)), messages=request.messages, tools=request.tools ?? [];
+        await options.beforeResponse?.();
+        const status=options.status?.() ?? 200;
+        if (status!==200) return new Response(JSON.stringify({error:{message:'Access denied',type:'authentication_error'}}),
+            {status,headers:{'Content-Type':'application/json'}});
+        const closing=tools.length>0;
+        let content:string|null=JSON.stringify({text:'Discussion completed',done:true});
+        let tool_calls;
+        const inRoom=String(messages[0].content).includes('turn-based collaboration room');
+        if (inRoom && closing && options.missing) {
+            calls.push('unstructured');
+        } else if (inRoom && closing) {
+            calls.push(String(messages.at(-1).content));
+            const first=String(messages.at(-1).content).includes('Reviewed evidence');
+            tool_calls=[{id:'room-call-'+sequence++,type:'function',function:{name:'commit_blackboard_snapshot',arguments:JSON.stringify({
+                entries:[{entryId:'entry-'+sequence,kind:first?'dead_end':'evidence',title:first?'Do not repeat the failed premise':'Source',
+                    body:'Reviewed evidence',citations:[]}]})}}];
+            calls.push('commit_blackboard_snapshot');
+            content=null;
+        } else if (closing && options.missing) {
+            calls.push('unstructured');
+            content='PASS';
+        } else if (closing) {
+            const input=JSON.parse(messages[1].content);
+            const publish=tools.some((tool:{function:{name:string}})=>tool.function.name==='commit_blackboard_snapshot');
+            const name=publish?'commit_blackboard_snapshot':'submit_control_signal';
+            const reviseNow=!publish && input.node==='second' && revise;
+            const args=publish ? {entries:[{entryId:'entry-'+sequence,kind:input.node==='second'?'dead_end':'evidence',
+                title:input.node==='second'?'Do not repeat the failed premise':'Source',body:'Reviewed evidence',citations:[]}]}
+                : {...JSON.parse(messages.at(-1).content),signal:reviseNow?'REVISE':'PASS',...(reviseNow?{targetNodeId:'first'}:{})};
+            if (reviseNow) revise=false;
+            calls.push(name);
+            tool_calls=[{id:'call-'+sequence++,type:'function',function:{name,arguments:JSON.stringify(args)}}];
+            content=null;
+        } else calls.push(String(messages.at(-1).content));
+        return new Response(JSON.stringify({id:'result',object:'chat.completion',created:1,model:'model',
+            choices:[{index:0,message:{role:'assistant',content,tool_calls},finish_reason:closing?'tool_calls':'stop'}],
+            usage:{prompt_tokens:20,completion_tokens:5,total_tokens:25}}),{headers:{'Content-Type':'application/json'}});
+    });
+    return {fetch,calls};
+}
+
+async function withHost(options:Parameters<typeof modelFixture>[0],test:(fixture:{
+    runtime:Awaited<ReturnType<typeof createApplicationRuntime>>;host:()=>Awaited<ReturnType<typeof createApplicationRuntime>>;projectId:string;model:ReturnType<typeof modelFixture>;
+    restart:()=>Promise<NonNullable<Awaited<ReturnType<typeof createApplicationRuntime>>['roomWorkflows']>>
+})=>Promise<void>) {
+    const directory=await mkdtemp(join(tmpdir(),'workflow-gate-'));
+    let projects=new WorkflowProjects(directory);
+    const model=modelFixture(options);
+    vi.stubGlobal('fetch',model.fetch);
+    const storage=await modelStorage(), keepStorage=vi.spyOn(storage,'close').mockResolvedValue(undefined);
+    const boot=()=>createApplicationRuntime({backend:storage,ownerKind:'cli',digitalTwinAutoStart:false,moduleAuthorization:action=>{if(action==='flows.execute') options?.authorize?.();},workflowRepository:projects.open});
+    let runtime=await boot();
+    const restart=async()=>{
+        await runtime.dispose(); await projects.close();
+        projects=new WorkflowProjects(directory);runtime=await boot();
+        return runtime.roomWorkflows!;
+    };
+    try {await test({runtime,host:()=>runtime,model,projectId:(await runtime.projects.personal()).project.id,restart});}
+    finally {
+        await runtime.dispose();await projects.close();keepStorage.mockRestore();await storage.close();
+        vi.unstubAllGlobals();await rm(directory,{recursive:true,force:true});
+    }
+}
+
+it('routes real Room and Kernel tool receipts across a checkpoint, a REVISE and a fresh Room',async ()=>{
+    await withHost({},async({runtime,projectId,model,restart})=>{
+        let api=runtime.roomWorkflows!;
+        const scope=()=>({operationId:randomUUID(),projectId}), runId=randomUUID(), branchId=randomUUID();
+        const base={runId,branchId}, preview=await api.preview({...scope(),plan,evidenceEntryIds:[]});
+        const start={...scope(),...base,kind:'start' as const,plan,evidenceEntryIds:[],confirmDigest:preview.confirmDigest};
+        await api.change(start);
+        const read=()=>api.readBranch({...scope(),...base});
+        for (let attempt=1;attempt<=2;attempt++) {
+            await vi.waitFor(async()=>{
+                const state=await read();
+                expect(state.invocations.map(row=>[row.nodeId,row.status,row.attemptSeq,row.errorCode])).toContainEqual(['second','waiting_approval',attempt,undefined]);
+            },{timeout:25000,interval:300});
+            if (attempt===1) {
+                api=await restart();
+                const coldStart=performance.now(), cold=await read(), warmStart=performance.now();
+                expect(await read()).toEqual(cold);
+                const warmEnd=performance.now();
+                console.info('workflow.checkpoint.read', {coldMs:warmStart-coldStart,warmMs:warmEnd-warmStart,
+                    invocations:cold.invocations.length,snapshots:cold.snapshots.length,logicalCallsPerRead:1,httpRequests:0});
+                await api.change(start);
+            }
+            const state=await read(), row=state.invocations.at(-1)!;
+            const approve={...scope(),...base,kind:'approve' as const,invocationId:row.invocationId,
+                snapshotId:row.pinnedSnapshotIds.at(-1)!,confirmDigest:preview.confirmDigest};
+            await api.change(approve);
+            await api.change(approve);
+        }
+        await vi.waitFor(async()=>expect((await read()).invocations.map(r=>r.status)).toEqual(Array(4).fill('completed')),{timeout:25000});
+        const state=await read();
+        expect(new Set(state.invocations.map(row=>row.roomId)).size).toBe(4);
+        expect(model.calls.filter(call=>call==='submit_control_signal')).toHaveLength(4);
+        expect(model.calls.filter(call=>call.includes('Do not repeat the failed premise')).length).toBeGreaterThan(0);
+        expect(model.calls.filter(call=>call==='commit_blackboard_snapshot')).toHaveLength(4);
+    });
+},90000);
+
+it('blocks after one independent committer retry and never accepts PASS from prose',async()=>{
+    await withHost({missing:true},async({runtime,projectId,model})=>{
+        const api=runtime.roomWorkflows!, base={projectId,runId:randomUUID(),branchId:randomUUID()};
+        const {confirmDigest}=await api.preview({...base,operationId:randomUUID(),plan,evidenceEntryIds:[]});
+        await api.change({...base,operationId:randomUUID(),plan,evidenceEntryIds:[],kind:'start',confirmDigest});
+        await vi.waitFor(async()=>{
+            const {invocations}=await api.readBranch({...base,operationId:randomUUID()});
+            expect(invocations).toHaveLength(1);
+            expect(invocations[0]).toMatchObject({status:'blocked',errorCode:'MISSING_HANDOFF'});
+        },{timeout:20000});
+        expect(model.calls.filter(call=>call==='unstructured')).toHaveLength(2);
+    });
+},30000);
+
+it('cancels a waiting checkpoint and prevents any later admission or duplicate release',async()=>{
+    await withHost({},async({runtime,projectId,model})=>{
+        const api=runtime.roomWorkflows!, base={projectId,runId:randomUUID(),branchId:randomUUID()};
+        const frozen={...plan,nodes:plan.nodes.map(n=>({...n,checkpointBeforeStart:true}))};
+        const {confirmDigest}=await api.preview({...base,operationId:randomUUID(),plan:frozen,evidenceEntryIds:[]});
+        await api.change({...base,operationId:randomUUID(),plan:frozen,evidenceEntryIds:[],kind:'start',confirmDigest});
+        const cancel={...base,operationId:randomUUID(),kind:'cancel' as const};
+        await api.change(cancel);
+        await api.change(cancel);
+        const read=()=>api.readBranch({...base,operationId:randomUUID()});
+        await vi.waitFor(async()=>expect((await read()).invocations.map(r=>r.status)).toEqual(['canceled']));
+        const {invocations}=await read();
+        await expect(api.change({...base,operationId:randomUUID(),kind:'approve',confirmDigest,
+            snapshotId:'',invocationId:invocations[0]!.invocationId})).rejects.toThrow('CHECKPOINT_CHANGED');
+        expect(model.calls).toEqual([]);
+    });
+},20000);
+
+it('rejects a changed request reusing the operation ID after accepting a workflow',async()=>{
+    await withHost({},async({runtime,projectId})=>{
+        const api=runtime.roomWorkflows!, base={projectId,runId:randomUUID(),branchId:randomUUID()};
+        const frozen={...plan,nodes:plan.nodes.map(n=>({...n,checkpointBeforeStart:true}))};
+        const {confirmDigest}=await api.preview({...base,operationId:randomUUID(),plan:frozen,evidenceEntryIds:[]});
+        const start={...base,operationId:randomUUID(),plan:frozen,evidenceEntryIds:[],kind:'start' as const,confirmDigest};
+        await api.change(start);
+        await expect(api.change({...start,plan:{...frozen,title:'Changed'}})).rejects.toThrow('IDEMPOTENCY_MISMATCH');
+    });
+},15000);
+
+it('keeps a running cancellation pending until the admitted provider call settles, fencing its late proposal',async()=>{
+    let entered=false, release=()=>{};
+    const pending=new Promise<void>(resolve=>{release=resolve;});
+    await withHost({beforeResponse:async()=>{entered=true;await pending;}},async({runtime,projectId,model})=>{
+        const api=runtime.roomWorkflows!, base={projectId,runId:randomUUID(),branchId:randomUUID()};
+        const {confirmDigest}=await api.preview({...base,operationId:randomUUID(),plan,evidenceEntryIds:[]});
+        const read=()=>api.readBranch({...base,operationId:randomUUID()});
+        try {
+            await api.change({...base,operationId:randomUUID(),plan,evidenceEntryIds:[],kind:'start',confirmDigest});
+            await vi.waitFor(()=>expect(entered).toBe(true),{timeout:10000});
+            await api.change({...base,operationId:randomUUID(),kind:'cancel'});
+            expect((await read()).invocations.map(row=>row.status)).toEqual(['canceling']);
+        } finally {release();}
+        await vi.waitFor(async()=>expect((await read()).invocations.map(row=>row.status)).toEqual(['canceled']),{timeout:10000});
+        expect((await read()).snapshots).toHaveLength(0);
+        expect(model.fetch).toHaveBeenCalledTimes(1);
+    });
+},30000);
+
+type Operator=NonNullable<Awaited<ReturnType<typeof createApplicationRuntime>>['roomWorkflows']>;
+async function prepared(api:Operator,projectId:string,definition:SubPlanSpec) {
+    const base={projectId,runId:randomUUID(),branchId:randomUUID()};
+    const scope=()=>({...base,operationId:randomUUID()});
+    const {confirmDigest}=await api.preview({...scope(),plan:definition,evidenceEntryIds:[]});
+    const start={...scope(),kind:'start' as const,plan:definition,confirmDigest,evidenceEntryIds:[]};
+    return {start,scope,read:()=>api.readBranch(scope())};
+}
+const one={...plan,nodes:[node('first',[])]};
+
+it('pauses an admitted turn and applies a replayed human steer once in the same Room',async()=>{
+    let release=()=>{};
+    const pending=new Promise<void>(resolve=>{release=resolve;});
+    await withHost({beforeResponse:()=>pending},async({runtime,projectId,model})=>{
+        const api=runtime.roomWorkflows!, {start,scope,read}=await prepared(api,projectId,one);
+        await api.change(start);
+        try {
+            await vi.waitFor(()=>expect(model.fetch).toHaveBeenCalledTimes(1),{timeout:8000});
+            const [before]=(await read()).invocations, invocationId=before!.invocationId;
+            await api.change({...scope(),kind:'pauseRunningNode',invocationId});
+            expect((await read()).invocations[0]!.status).toBe('paused_human');
+            const edit={...scope(),kind:'injectHumanSteerAndResume' as const,invocationId,
+                edits:[{title:'Updated premise',body:'Use the audited December figures.',citations:[],supersedes:[]}]};
+            const receipt=await api.change(edit);
+            expect(receipt.snapshotId).toBeTruthy();
+            const ops=getLogger().query({modules:['room-workflow','room']});
+            expect(ops).toContainEqual(expect.objectContaining({message:'workflow.command',
+                data:expect.objectContaining({operationId:edit.operationId,stage:edit.kind,result:'accepted'})}));
+            expect(JSON.stringify(ops)).not.toContain(edit.edits[0]!.body);
+            expect(JSON.stringify(ops)).not.toContain('Carry out the assignment using the pinned blackboard');
+            expect(await api.change(edit)).toEqual(receipt);
+            release();
+            await vi.waitFor(async()=>expect((await read()).invocations[0]).toMatchObject({
+                status:'completed',invocationId,roomId:before!.roomId}),{timeout:15000});
+            const spans=await api.listAudit(scope()), edits=spans.filter(span=>span.kind==='human_edit');
+            expect(edits).toHaveLength(1);
+            const readSpan=(spanId:string)=>api.readAudit({...scope(),spanId});
+            expect((await readSpan(edits[0]!.spanId)).payload).toMatchObject({actorId:'local',humanEdits:edit.edits});
+            const payloads=await Promise.all(spans.filter(span=>span.kind==='model').map(span=>readSpan(span.spanId)));
+            const prompts=payloads.map(r=>r.payload).filter(p=>p.renderedMessages);
+            expect(prompts.some(p=>JSON.stringify(p.renderedMessages).includes(edit.edits[0]!.body))).toBe(true);
+            for (const p of prompts) expect(p.renderedPromptHash).toBe(createHash('sha256').update(JSON.stringify(p.renderedMessages)).digest('hex'));
+            expect(spans.filter(span=>span.kind==='control')).toHaveLength(1);
+        } finally {release();}
+    });
+},30000);
+
+it('reconciles an admitted turn after permission restoration without sending it twice',async()=>{
+    let allowed=true, release=()=>{};
+    const pending=new Promise<void>(resolve=>{release=resolve;});
+    const authorize=()=>{if (!allowed) throw Object.assign(new Error('Access denied'),{code:'EACCES'});};
+    await withHost({authorize,beforeResponse:()=>pending},async({runtime,model,projectId})=>{
+        const api=runtime.roomWorkflows!, {start,scope,read}=await prepared(api,projectId,one);
+        await api.change(start);
+        try {
+            await vi.waitFor(()=>expect(model.fetch).toHaveBeenCalledTimes(1),{timeout:8000});
+            allowed=false;
+            await vi.waitFor(async()=>expect((await read()).invocations[0]!.status).toBe('paused_auth'),{timeout:8000});
+            const [before]=(await read()).invocations, restore={...scope(),kind:'resumeAuth' as const,invocationId:before!.invocationId};
+            await expect(api.listAudit(scope())).rejects.toMatchObject({code:'EACCES'});
+            await expect(api.change(restore)).rejects.toMatchObject({code:'EACCES'});
+            release(); allowed=true;
+            await api.change(restore);
+            await vi.waitFor(async()=>expect((await read()).invocations[0]).toMatchObject({status:'completed',roomId:before!.roomId}),
+                {timeout:15000});
+            expect(model.calls.filter(call=>call==='commit_blackboard_snapshot')).toHaveLength(1);
+            expect(model.calls.filter(call=>call==='submit_control_signal')).toHaveLength(1);
+        } finally {allowed=true;release();}
+    });
+},30000);
+
+it.each([
+    ['BUDGET_EXCEEDED',{...one,policy:{...one.policy,rootTokenBudget:1}}],
+    ['APPROVAL_EXPIRED',{...one,nodes:[{...one.nodes[0]!,checkpointBeforeStart:true}],policy:{...one.policy,approvalTimeoutMs:200}}],
+    ['WORKFLOW_TIMEOUT',{...one,nodes:[{...one.nodes[0]!,checkpointBeforeStart:true}],policy:{...one.policy,wallClockTimeoutMs:200}}],
+] as const)('blocks with %s before another provider call',async(code,definition)=>{
+    await withHost({},async({runtime,projectId,model})=>{
+        const api=runtime.roomWorkflows!, {start,read,scope}=await prepared(api,projectId,definition);
+        await api.change(start);
+        await vi.waitFor(async()=>expect((await read()).invocations[0]).toMatchObject({status:'blocked',errorCode:code}),{timeout:8000});
+        const row=(await read()).invocations[0]!;
+        await expect(api.change({...scope(),kind:'approve',invocationId:row.invocationId,snapshotId:'',confirmDigest:start.confirmDigest}))
+            .rejects.toMatchObject({code:'CHECKPOINT_CHANGED'});
+        expect(model.fetch).not.toHaveBeenCalled();
+    });
+},15000);
+
+it('returns HTTP 403 for fresh writes, cached receipts and audit reads after revocation',async()=>{
+    let allowed=true;
+    const realFetch=globalThis.fetch;
+    const authorize=()=>{if (!allowed) throw Object.assign(new Error('read-only'),{code:'EACCES'});};
+    await withHost({authorize},async({runtime,projectId,restart,host})=>{
+        const api=runtime.roomWorkflows!, {start,scope}=await prepared(api,projectId,{...one,nodes:[{...one.nodes[0]!,checkpointBeforeStart:true}]});
+        const receipts=new InMemoryOperationStore({durable:false});
+        const createBus=()=>new AppBusApi(Promise.resolve(host()),undefined,false,'admin',receipts);
+        let bus=createBus();
+        const server=createServer((req,res)=>{void bus.handle(req,res).catch(()=>{res.writeHead(500);res.end();});});
+        await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));
+        const address=server.address() as {port:number}, url='http://127.0.0.1:'+address.port+'/api/v1/bus/';
+        const post=(route:string,body:ReturnType<typeof scope>)=>realFetch(url+route,{method:'POST',
+            headers:{'Content-Type':'application/json','Idempotency-Key':body.operationId},body:JSON.stringify(body)});
+        try {
+            const path='command/roomWorkflows.change';
+            const accepted=await post(path,start);
+            expect(accepted.status).toBe(200);
+            expect(await accepted.json()).toMatchObject({status:'succeeded'});
+            await bus.close();await restart();
+            bus=createBus();
+            const read=async()=>{
+                const begin=performance.now(), response=await post('query/roomWorkflows.readBranch',scope());
+                expect(response.status).toBe(200);
+                expect(await response.json()).toMatchObject({invocations:[{status:'waiting_approval'}],snapshots:[]});
+                return Math.round((performance.now()-begin)*100)/100;
+            };
+            const coldMs=await read(),warmMs=await read();
+            console.info('workflow.http.read',{coldMs,warmMs,invocations:1,snapshots:0,logicalCalls:1,httpRequests:1});
+            expect(Math.max(coldMs,warmMs)).toBeLessThan(5000);
+            allowed=false;
+            const cached=await realFetch(new URL('/api/v1/operations/'+start.operationId,url));
+            expect(cached.status).toBe(403);
+            for (const [route,body] of [[path,start],['command/roomWorkflows%2Echange',{...start,...scope()}],
+                ['query/roomWorkflows.listAudit',scope()],['query/roomWorkflows.readAudit',{...scope(),spanId:'unknown'}]] as const) {
+                const denied=await post(route,body);
+                expect(denied.status).toBe(403);
+                expect(JSON.stringify(await denied.json())).toContain('FORBIDDEN');
+            }
+        } finally {allowed=true;await bus.close();server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()));}
+    });
+},15000);
+
+it('resumes in the same invocation after the model provider rejects its credential',async()=>{
+    let status=401;
+    await withHost({status:()=>status},async({runtime,projectId,model})=>{
+        const api=runtime.roomWorkflows!, {start,read,scope}=await prepared(api,projectId,one);
+        await api.change(start);
+        await vi.waitFor(async()=>expect((await read()).invocations[0]).toMatchObject({status:'paused_auth'}),{timeout:9000});
+        const [row]=(await read()).invocations;
+        status=200;
+        await api.change({...scope(),kind:'resumeAuth',invocationId:row!.invocationId});
+        await vi.waitFor(async()=>expect((await read()).invocations).toMatchObject([{roomId:row!.roomId,status:'completed'}]),{timeout:10000});
+        expect(model.calls.filter(call=>call==='submit_control_signal')).toHaveLength(1);
+    });
+},25000);
+
+it('drains a late handoff after steering without applying its old control signal',async()=>{
+    let calls=0,release=()=>{};
+    const waiting=new Promise<void>(resolve=>{release=resolve;});
+    await withHost({beforeResponse:async()=>{if (++calls===2) await waiting;}},async({runtime,projectId})=>{
+        const api=runtime.roomWorkflows!, {start,read,scope}=await prepared(api,projectId,one);
+        await api.change(start);
+        try {
+            await vi.waitFor(()=>expect(calls).toBe(2),{timeout:8000});
+            const [row]=(await read()).invocations, invocationId=row!.invocationId;
+            await api.change({...scope(),kind:'pauseRunningNode',invocationId});
+            await api.change({...scope(),kind:'injectHumanSteerAndResume',invocationId,
+                edits:[{title:'Direction',body:'Recheck the evidence',citations:[],supersedes:[]}]});
+            release();
+            await vi.waitFor(async()=>expect((await read()).invocations[0]).toMatchObject({status:'completed',roomId:row!.roomId}),{timeout:12000});
+            const spans=await api.listAudit(scope());
+            expect(spans.filter(span=>span.kind==='control')).toHaveLength(1);
+            expect(calls).toBe(4);
+        } finally {release();}
+    });
+},25000);
+
+it('accepts one of 32 concurrent edits to the same checkpoint and replays its receipt',async()=>{
+    await withHost({},async({runtime,projectId})=>{
+        const api=runtime.roomWorkflows!, {start,scope,read}=await prepared(api,projectId,{...one,
+            nodes:[{...one.nodes[0]!,checkpointBeforeStart:true}]});
+        await api.change(start);
+        const [row]=(await read()).invocations;
+        const commands=Array.from({length:32},(_,i)=>({...scope(),kind:'editBlackboardAndApprove' as const,
+            invocationId:row!.invocationId,snapshotId:row!.reviewSnapshotId!,confirmDigest:start.confirmDigest,
+            edits:[{title:'Reviewed',body:'Decision '+i,citations:[],supersedes:[]}]}));
+        const results=await Promise.allSettled(commands.map(command=>api.change(command)));
+        const accepted=results.flatMap((result,index)=>result.status==='fulfilled'?[{receipt:result.value,index}]:[]);
+        expect(accepted).toHaveLength(1);
+        expect(results.filter(result=>result.status==='rejected').every(result=>result.reason.code==='WORKFLOW_NOT_PAUSED')).toBe(true);
+        expect(await api.change(commands[accepted[0]!.index]!)).toEqual(accepted[0]!.receipt);
+        expect((await api.listAudit(scope())).filter(span=>span.kind==='human_edit')).toHaveLength(1);
+    });
+},15000);

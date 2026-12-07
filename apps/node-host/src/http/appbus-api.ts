@@ -21,6 +21,7 @@ import { responseOpen, startViewHeartbeat } from './view-heartbeat';
 import {registerWorkbenchBus, workbenchBusRoute} from './appbus-workbench';
 import {mailBusRoute, registerMailBus, type AppBusMailClient} from './appbus-mail';
 import {projectFileBinaryResponse, projectFileBusRoute, registerProjectFileBus} from './appbus-project-files';
+import {checkWorkflowAdmission, registerRoomWorkflowBus,workflowReceiptAuthorizer} from './appbus-room-workflows';
 import {registerProjectDocumentBus} from './appbus-project-document';
 
 export function isAppBusRoute(pathname: string): boolean {
@@ -66,6 +67,7 @@ export class AppBusApi {
       contract: NESTOS_APPBUS_CONTRACT,
       apiPrefix: APPBUS_API_PREFIX,
       operationStore,
+      authorizer:workflowReceiptAuthorizer(runtime,operationStore),
       eventSource: this.eventHub,
       maxBodyBytes: MAX_BODY_BYTES,
       maxConcurrentRequestsPerUser: 64,
@@ -77,6 +79,7 @@ export class AppBusApi {
     registerMailBus(this.router, mail, operationId => this.publishMailRead(operationId));
     registerProjectFileBus(this.router, runtime, audit);
     registerProjectDocumentBus(this.router, runtime, audit);
+    registerRoomWorkflowBus(this.router,runtime);
   }
 
   private publishMailRead(operationId: string): void {
@@ -271,6 +274,13 @@ export class AppBusApi {
       }
     }
 
+    try {
+      if (request.method === 'POST') await checkWorkflowAdmission(this.runtime,url,body);
+    } catch (error) {
+      if (!(error instanceof BusError)) throw error;
+      await compressedJson(response,error.httpStatus,error.toWire());
+      return;
+    }
     const headers: Record<string, string | undefined> = {};
     for (const [k, v] of Object.entries(request.headers)) {
       headers[k.toLowerCase()] = Array.isArray(v) ? v[0] : v;

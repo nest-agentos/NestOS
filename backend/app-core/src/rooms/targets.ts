@@ -14,7 +14,7 @@ const nativeBudgetFloor = 4096;
 const log = createModuleLogger('room-targets');
 export interface RoomTurnBudget {minimum: number; desired: number}
 interface NativeExecution {
-    prepare(): Promise<void>;
+    prepare(prompt:string): Promise<void>;
     record(receipt: NativeReceipt): Promise<void>;
 }
 function rootMount(services: Services, projectId: string) {
@@ -121,7 +121,8 @@ export async function executeTurn(services: Services, projectId: string, room: R
     references?: RoomReferencePreview['items'], synthesizing?: boolean, modelExecution?: RoomModelExecution,
     budgetLimit?: number): Promise<RoomModelResult> {
     const {system, context} = turnPrompt(room, member, frozenContext, references, synthesizing);
-    const input = textSize(system) + textSize(context) + 128;
+    const closing = modelExecution?.responseTools?.length ? '\nWhen ready to close the swarm, call commit_blackboard_snapshot with structured entries. Read evidence before citing it.' : '';
+    const input = textSize(system+closing) + textSize(context) + (closing ? textSize(JSON.stringify(modelExecution?.responseTools)) : 0) + 128;
     const roomAvailable = room.settings.tokenBudget - room.usedTokens;
     const available = Math.min(roomAvailable, budgetLimit ?? roomAvailable);
     const reserve = member.target.kind === 'harness' ? nativeBudgetFloor : 128;
@@ -129,7 +130,7 @@ export async function executeTurn(services: Services, projectId: string, room: R
     const timed = AbortSignal.any([signal, AbortSignal.timeout(120_000)]);
     return member.target.kind === 'harness'
         ? nativeTurn(services, projectId, room, member, `${system}\n\nRoom data (JSON):\n${context}`, available, operationId, timed, native)
-        : connectionTurn(services, member, system, context, input, available, timed, modelExecution ?? fail('ROOM_EXECUTION_UNAVAILABLE'));
+        : connectionTurn(services, member, system+closing, context, input, available, timed, modelExecution ?? fail('ROOM_EXECUTION_UNAVAILABLE'));
 }
 
 export function roomTurnBudget(room: RoomView, member: RoomMember, frozenContext?: string,
@@ -190,7 +191,7 @@ async function nativeTurn(services: Services, projectId: string, room: RoomView,
             return {reason: 'target-unavailable', tokens: 0};
         if (signal.aborted) return {reason: 'paused', tokens: 0};
         const selection = resolveNativeSelection(member, target.selection);
-        await native.prepare();
+        await native.prepare(prompt);
         signal.throwIfAborted();
         return await observeNative(port, {profileId: target.profileId, selection}, prompt, available, operationId, signal, async (state) => {
             if (state.sessionId) await native.record({profileId: target.profileId, sessionId: state.sessionId,

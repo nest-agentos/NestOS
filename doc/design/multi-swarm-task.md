@@ -1,0 +1,231 @@
+以下任务分解直接对齐 **v4 架构方案** 与代码仓结构，按 **M0（契约门禁）→ P0（架构地基）→ P1（体验闭环）→ P2（动态扩展）** 拆分为可直接建单（Kanban / Issue）的原子开发任务。单任务颗粒度控制在 **0.5–2 人日**，关键阶段设置 **架构师 Review Gate（合并卡点）**，防止实习生回退到旧工作流实现。
+
+---
+
+## M0：编码前设计门禁（约 2 人日）
+
+> **强制规则**：本阶段未通过 Review 前，禁止修改后端业务代码。
+
+| 任务 ID | 任务名称与交付要求 | 涉及路径 / 产物 | 估时 | 验收标准（DoD） |
+| --- | --- | --- | --- | --- |
+| **M0-1** | **定义核心类型契约与状态跃迁矩阵**<br>
+
+<br>落盘 `RunnableNode`、`BlackboardEntry`、`ControlPlaneSignal`、`Branch`、`AuditSpan` 接口；列出全量节点状态与合法跃迁表。 | `shared/app-contracts/src/ports/room-chains.ts` | 1d | 1. TypeScript 零报错编译通过。<br>
+
+<br>2. 明确删除旧版 `byteOffset` 分页与 Frontmatter 解析字段。 |
+| **M0-2** | **绘制两条核心链路时序图**<br>
+
+<br>① 检查点 `HumanOverride` 级联失效 + 下游回查拦截链路；② 运行中触发 `paused_human` 盘中插话与 `canceling` 信号传播链路。 | 设计文档（RFC 附图） | 0.5d | 时序图覆盖数据库事务边界、异常回滚点与工具返回守卫。 |
+| **M0-3** | **编写红队破坏性测试用例清单**<br>
+
+<br>至少覆盖 5 类极端并发与一致性场景（慢写超时回写、编辑后脑裂回查、预算并发触顶、运行中撤权、并行分支结论冲突）。 | 测试设计清单（后续合入 `room-chains.test.ts`） | 0.5d | 每个用例明确前置状态、并发注入时序与断言的不变量。 |
+
+**🚦 Review Gate 0**：核对 `room-chains.ts` 契约是否彻底做到控制面与数据面分离、黑板实体化与分叉模型预留；签字放行后进入 P0。
+
+---
+
+## P0：架构地基 — 数据模型、控制面、核心调度与安全底线（约 15–18 人日）
+
+P0 的默认验收环境为单机 SQLite WAL 和本地 CAS 目录。P0-1.1 验证单机事务与升级，P0-1.2 验证对象发布、回查和 GC。替换为远端存储时使用相同的契约测试。架构师签字对象见 [M0 契约评审](multi-swarm-m0-review.md)。
+
+### Epic 1：ACID 存储层与内容寻址大对象（CAS Blob）
+
+| 任务 ID | 任务名称与核心约束 | 目标文件 | 前置依赖 | 估时 | 验收标准（DoD） |
+| --- | --- | --- | --- | --- | --- |
+| **P0-1.1** | **实现数据库 Schema 与迁移脚本**<br>
+
+<br>建表：`chain_runs`、`chain_branches`、`node_invocations`、`blackboard_snapshots`、`blackboard_entries`、`budget_ledger`、`audit_spans`、`operation_intents`。**严禁再使用本地 `room-chains.seq` 维护状态。** | `backend/app-core/src/rooms/chain-store.ts` | M0-1 | 1.5d | 1. 支持幂等建表与版本迁移。<br>
+
+<br>2. `(branchId, nodeId, scopeTag)` 槽位建唯一索引，支撑 CAS 更新。 |
+| **P0-1.2** | **实现 CAS Blob Store 与孤儿 GC**<br>
+
+<br>按 `sha256` 不可变写入 Room 原始对话、大附件与工具原文；提供按行号区间读取（`fetchBlobLines`）与单 Blob 体积上限拦截（2MB）。 | `backend/app-core/src/rooms/chain-store.ts` | P0-1.1 | 1d | 1. 严格执行“先落 Blob 校验哈希 → 再提 DB 事务”。<br>
+
+<br>2. **彻底移除按字节偏移切片逻辑**，验证多字节中文无乱码。 |
+| **P0-1.3** | **封装核心 ACID 事务原语**<br>
+
+<br>实现：`commitBlackboardSnapshot`（含 `attemptSeq` 单调 CAS 拦截）、`applyHumanOverride`（单事务级联失效旧条目）、`deductBudget`（行锁防超扣）、`recordOperationIntent`（幂等键去重）。 | `backend/app-core/src/rooms/chain-store.ts` | P0-1.1 | 1.5d | 1. 并发模拟旧 `attemptSeq` 提交被精准拒绝。<br>
+
+<br>2. 重复 `operationId` 仅返回原回执不重复写库。 |
+
+### Epic 2：结构化黑板、上下文编译与语义工具
+
+| 任务 ID | 任务名称与核心约束 | 目标文件 | 前置依赖 | 估时 | 验收标准（DoD） |
+| --- | --- | --- | --- | --- | --- |
+| **P0-2.1** | **实现三层记忆组装与上下文编译器**<br>
+
+<br>从固化的 `pinnedSnapshotIds` 确定性编译初始 Prompt：优先注入 `human_override` → `decision`/`claim` → `open_question` → **`dead_end` 证伪避坑清单** → `evidence` 目录索引（TOC）。 | [rooms 目录](../../backend/app-core/src/rooms/)下计划新增的 `context-compiler.ts` | P0-1.3 | 1.5d | 1. 超过预算时仅折叠 `evidence.body`，强制保留 `disputed`/`open_question`/TOC。<br>
+
+<br>2. **禁止调用 LLM 做二次压缩摘要**，输出完全确定可复现。 |
+| **P0-2.2** | **实现程序化条目 Diff 生成器**<br>
+
+<br>对比前后两轮快照，按 `entryId` 集合运算输出新增、修改、被推翻与新增 `dead_end` 列表，用于循环重跑与人类审查。 | [rooms 目录](../../backend/app-core/src/rooms/)下计划新增的 `context-compiler.ts` | P0-2.1 | 1d | 同一输入多次运行生成完全一致的 JSON Diff，零语义失真。 |
+| **P0-2.3** | **实现语义读取工具与防脑裂守卫**<br>
+
+<br>挂载工具：`read_entries(entryIds)`、`search_blackboard(query, filters)`、`fetch_blob_lines(blobSha, startLine, endLine)`。 | [rooms 目录](../../backend/app-core/src/rooms/)下计划新增的 `context-compiler.ts` | P0-1.2, P0-1.3 | 1d | 1. 默认检索过滤 `invalidated` 条目。<br>
+
+<br>2. 显式请求被人类覆盖的旧 `entryId` 时，返回强制警告头指向 `human_override` ID。 |
+
+### Epic 3：控制面解耦与执行引擎核心
+
+| 任务 ID | 任务名称与核心约束 | 目标文件 | 前置依赖 | 估时 | 验收标准（DoD） |
+| --- | --- | --- | --- | --- | --- |
+| **P0-3.1** | **实现控制面工具与收口提取器（Committer Pass）**<br>
+
+<br>向蜂群收口角色暴露 `submit_control_signal` 工具并做 JSON Schema 强校验；用满轮次未提交时自动触发一次独立收口提取，仍失败则转 `blocked (MISSING_HANDOFF)`。 | `backend/app-core/src/rooms/chain-execution.ts` | M0-1, P0-1.3 | 1.5d | 1. 禁止从 Markdown Frontmatter 解析 `verdict`。<br>
+
+<br>2. 彻底删除“最后一条发言兜底”逻辑。 |
+| **P0-3.2** | **重构单次执行器（隔离 Room + 证据复用）**<br>
+
+<br>每次调用派生全新 Room；启动瞬间固化 `pinnedSnapshotIds` 写入 DB；同节点重试/循环时自动继承 L1 共享只读 `Evidence Pool`，隔离 L3 聊天记录。 | `backend/app-core/src/rooms/chain-execution.ts` | P0-2.1, P0-2.3, P0-3.1 | 1.5d | 1. 常规 Room 写接口拒绝修改受编排托管的 Room。<br>
+
+<br>2. 重试节点复用已有 `Evidence` 且上游重跑不影响运行中下游视界。 |
+| **P0-3.3** | **重构调度器为 `RunnableNode` DAG 状态机**<br>
+
+<br>驱动 `pending → queued → running → waiting_approval / paused_human / paused_auth / canceling → canceled / completed / blocked`；支持 `dependsOn`、单阶段就地重试与 `onSignal` 有界循环计数。 | `backend/app-core/src/rooms/chain-program.ts` | P0-3.2 | 2d | 1. 触发 `cancel` 后底层 Room 在当前发言收尾中止并级联取消下游。<br>
+
+<br>2. 达到 `maxIterations` 强制挂起进入 `waiting_approval`。 |
+
+**🚦 Review Gate 1（核心引擎验收）**：跑通“阶段 1 → 检查点 → 阶段 2 → 打回重跑阶段 1”无 UI 后端全链路，重点审查事务边界、证据复用与 `dead_end` 注入效果。
+
+### Gate 1 评审记录（2026-12-07，已按项目方继续指示进入 Epic 4）
+
+Gate 0 已放行。Node 宿主按账号和项目延迟打开 SQLite WAL 与本地 SHA-256 对象目录。评审入口为应用运行时的 `roomWorkflows.preview/change/readBranch`。工作台现有入口继续使用已发布的线性协议，线上切换和旧数据兼容验收另行记录。
+
+| 核对项 | 可复核的行为 |
+| --- | --- |
+| 黑板与控制信号 | 收口成员先通过工具提交黑板，再用快照 ID 提交信号。SQLite 在同一事务中校验调用代数、推进节点并分配下游。迟到的提交、错误的快照和未核验的证据引用都会被拒绝。 |
+| 检查点恢复 | 阶段一完成后关闭应用和 SQLite，重新打开后仍在等待批准。重放相同启动与批准请求，四次调用仍对应四个独立 Room。 |
+| 打回与证据复用 | 阶段二第一次提交 `REVISE` 后，阶段一的新 Room 收到固化证据和 `dead_end`。超出回边次数时挂起，人工批准必须指向本次提交，每次批准只额外放行一次。 |
+| 缺失交接与取消 | 模型只输出正文中的 `PASS` 时，独立收口再尝试一次，仍缺少工具交接便以 `MISSING_HANDOFF` 阻断。取消等待中的分支会阻止后续批准与模型调用。 |
+
+[后端链路测试](../../apps/node-host/tests/room-workflow-gate.test.ts)使用实际 Kernel、Room、SQLite 和本地文件，模型供应商响应由测试固定。[事务与并发测试](../../apps/node-host/tests/room-workflow-store.test.ts)覆盖两个数据库连接争用、回滚与根预算预留。[上下文测试](../../backend/app-core/tests/workflow-context.test.ts)检查折叠、差异和失效条目。盘中插话、撤权恢复、期限、审计与公开端口鉴权的后续验收见 Gate 2 记录。
+
+本机基线提交 `855623f7`，Node v26.12.1，pnpm 10.20.0。独立验收作用域内以两个调用、一个快照复测后端检查点读取，等待批准期间无模型执行。应用重启后首次读取 3.37 ms，同一进程第二次读取 0.88 ms，每次一次应用调用、零次 HTTP 请求。核心性能回归 63 项通过。全仓架构检查与基线各有相同的 62 条告警，尚未全绿。
+
+### Epic 4：人机协同防脑裂、生产硬保护与双轨审计
+
+| 任务 ID | 任务名称与核心约束 | 目标文件 | 前置依赖 | 估时 | 验收标准（DoD） |
+| --- | --- | --- | --- | --- | --- |
+| **P0-4.1** | **实现盘中实时介入（Mid-flight Steering）**<br>
+
+<br>暴露 `pauseRunningNode` 与 `injectHumanSteerAndResume` 接口；软中断 Room 后挂起为 `paused_human`，注入 `human_override` 条目并保留现场继续执行。 | `backend/app-core/src/rooms/chain-program.ts`<br>
+
+<br>`backend/app-core/src/rooms/chain-service.ts` | P0-3.3 | 1.5d | 盘中插话后不重建 Room、不丢失已消耗上下文，后续发言立即遵循新指令。 |
+| **P0-4.2** | **实现检查点编辑与级联失效接口**<br>
+
+<br>暴露 `editBlackboardAndApprove`：写入 `human_override`，自动将旧 `claim` 置为 `invalidated`，并将依赖它的衍生论断标为 `disputed` 返回前端提示。 | `backend/app-core/src/rooms/chain-service.ts` | P0-1.3, P0-2.3 | 1d | 覆盖链完整可追溯；下游回查旧 ID 触发防脑裂警告。 |
+| **P0-4.3** | **落地根级预算熔断、超时与权限撤回挂起**<br>
+
+<br>预算绑定 `rootRunId`（阶段前检 + 每轮发言后检）；配置 Wall-clock 超时与检查点过期策略；运行中捕获权限/凭据失效平滑转入 `paused_auth` 并支持恢复续跑。 | `backend/app-core/src/rooms/chain-program.ts`<br>
+
+<br>`backend/app-core/src/rooms/chain-execution.ts` | P0-3.3 | 1.5d | 1. 触顶精准触发 `BUDGET_EXCEEDED` 不再发起新模型请求。<br>
+
+<br>2. 撤权后安全挂起，恢复凭据可从断点续跑。 |
+| **P0-4.4** | **实现双轨日志与零信任 RBAC 鉴权**<br>
+
+<br>① 轨道 A（Ops 脱敏日志，严禁打印正文与凭据）；② 轨道 B（加密 Append-only `AuditSpan` 记录完整 Prompt Hash、模型参数、工具报文与人工 Diff，带保留 TTL）；③ 所有写端口与审计读端口强制校验项目操作权限。 | `backend/app-core/src/rooms/chain-service.ts`<br>
+
+<br>`backend/app-core/src/rooms/chain-store.ts` | P0-1.3 | 1.5d | 1. 只读账号直调任意写接口或越权读审计均返回 `403`。<br>
+
+<br>2. 任意一次幻觉均可通过 `runId → spanId` 还原精确输入与工具返回。 |
+| **P0-4.5** | **补齐 P0 自动化集成测试与红队用例**<br>
+
+<br>将 M0-3 的 5+ 个混沌/并发红队用例及全状态机测试落盘自动化执行。 | `backend/app-core/tests/room-chains.test.ts` | P0-4.1 ~ P0-4.4 | 1.5d | CI 100% 通过，覆盖权限、防脑裂、CAS 拦截、幂等恢复、熔断与取消传播。 |
+
+**🚦 Review Gate 2（P0 上线准出评审）**：安全审计检查（脱敏 + RBAC）、压力下并发一致性验证，通过后冻结 P0 后端契约。
+
+### Gate 2 本地验收记录（2026-12-07，项目方已指示部署 P0 并继续 P1）
+
+| 场景 | 验收结果 |
+| --- | --- |
+| 暂停、插话与迟到结果 | 运行中登记暂停，恢复后沿用原 invocation 和 Room。新一轮实际收到人工指令。同一编辑重放得到同一快照。旧轮收口结果仍结算用量，无法推进当前节点。 |
+| 权限与凭据恢复 | 运行中撤回项目操作权，节点进入 `paused_auth`。恢复权限后核对原模型回执。模拟供应商返回 401 后更新凭据，可在同一 Room 继续。 |
+| 根预算与期限 | 每轮讨论及收口都先预留根预算，再按回执结算。预算不足时供应商调用数为零。等待中的节点会由持久定时器以 `APPROVAL_EXPIRED` 或 `WORKFLOW_TIMEOUT` 终止。 |
+| 检查点编辑 | 请求携带当前 `reviewSnapshotId`。旧论断失效，直接及间接依赖进入争议，编辑回执返回快照和争议条目 ID。到达回边上限时，人工编辑与批准也只放行一次重跑。 |
+| 公开端口鉴权 | 回环 HTTP 经 AppBus 的命令、命令重放、已完成操作回执、审计分页与明细均复核项目权限。测试撤权后返回 HTTP 403。控制信号和代理快照提交只交给当前调用的工具端口。 |
+| 审计与存储恢复 | 审计记录可还原模型输入及其 SHA-256、响应、工具报文和人工编辑。每项目 AES-256-GCM 密钥保存在账号私有目录。验证了密文篡改、跨 Run 读取、保留期内更新或删除均失败。SQLite v1 升级保留调用、交换顺序和既有预算预留。工具提交后、CAS 发布前中断，可重开恢复且无需重放副作用。 |
+
+审计默认保留 30 天。宿主环境变量 `NESTOS_WORKFLOW_AUDIT_TTL_MS` 以毫秒设置新记录的期限。到期数据立即退出审计读取范围，打开的项目库每五分钟分批回收过期记录。业务黑板和证据对象按自己的引用生命周期保留。
+
+本机使用 Node v26.12.1、pnpm 10.20.0、SQLite WAL 和本地 CAS，模型响应使用测试供应商。一个等待批准的调用、零快照、后台无模型请求，同时运行类型检查和回归用例。宿主运行时重开后通过回环 HTTP 读取分支，首次 10.72 ms，再次 3.24 ms，每次一次逻辑调用、一次 HTTP 请求。这组测量覆盖后端端口。P1 工作台接入后再测页面可操作时间。
+
+[运行与 HTTP 端口回归](../../apps/node-host/tests/room-workflow-gate.test.ts)覆盖实际 Kernel、Room 与 AppBus。[SQLite 事务与恢复回归](../../apps/node-host/tests/room-workflow-store.test.ts)覆盖独立线程争用写锁、根预算、审计和重开。32 个并发检查点编辑只接纳一个，重放获准请求返回原回执。核心性能套件通过 63 项，传输性能套件通过 37 项。全仓架构检查仍报告与 Gate 1 基线相同的 62 条问题，准出评审需保留此项。
+
+
+---
+
+## P1：人机体验闭环与高频复用（约 8–10 人日）
+
+### Epic 5：总管会话闭环与 Playbook 防漂移
+
+| 任务 ID | 任务名称与核心约束 | 目标文件 | 前置依赖 | 估时 | 验收标准（DoD） |
+| --- | --- | --- | --- | --- | --- |
+| **P1-1.1** | **打通总管会话带入与解耦投影索引**<br>
+
+<br>支持勾选消息/轮次/附件转为初始 `Evidence`；维护独立会话卡片摘要投影表；完成时自动回填最终黑板摘要与深链。**删除或归档会话仅解绑投影，严禁级联删除 Run。** | `backend/app-core/src/rooms/chain-service.ts`<br>
+
+<br>`ui/app-shell/src/rooms/chain-page.ts` | P0-4.4 | 1.5d | 删除发起会话后，项目编排列表可完整查阅 Run、黑板与审计 Trace。 |
+| **P1-1.2** | **实现 Playbook 解析与 `confirmDigest` 动态重算**<br>
+
+<br>支持 Playbook 模板展开与无副作用预览；检查点修改尚未开始阶段的成员、职责或模型（含显式 `fallbackModels`）时，重校验可用性并签发新 `confirmDigest`。 | `backend/app-core/src/rooms/chain-plan.ts` | P0-3.3 | 1.5d | 模型或成员配置在确认与启动间隙发生漂移时，服务端拒绝静默降级并报 `CONFIRM_DIGEST_DRIFT`。 |
+
+### Epic 6：减负审查界面与 Git 式 Run Fork
+
+| 任务 ID | 任务名称与核心约束 | 目标文件 | 前置依赖 | 估时 | 验收标准（DoD） |
+| --- | --- | --- | --- | --- | --- |
+| **P1-2.1** | **实现检查点减负审查面板**<br>
+
+<br>① **分歧置顶**（默认折叠共识项，高亮 `disputed`/`open_question`）；② **条目级 Diff 视图**（对接 P0-2.2）；③ **论断一键证据溯源**（点击 `citation` 侧栏高亮原始 Blob 行号或工具输出）。 | `ui/app-shell/src/rooms/chain-page.ts` | P0-2.2, P0-4.2 | 2d | 用户无需翻看完整群聊即可在 30 秒内定位冲突项并核验原始依据。 |
+| **P1-2.2** | **实现盘中插话控制条与运行监控面板**<br>
+
+<br>运行态展示实时阶段状态、预算进度条与「暂停插话 / 注入指令 / 继续 / 取消」操作条；展示 `paused_auth` 恢复引导。 | `ui/app-shell/src/rooms/chain-page.ts` | P0-4.1, P0-4.3 | 1.5d | UI 操作与后端状态机实时同步，断网重连后状态准确还原。 |
+| **P1-2.3** | **实现 Git 式 `Run Fork` 分支与 A/B 对照**<br>
+
+<br>后端支持从任意历史检查点派生新 `branchId`（复用分叉点前所有快照，独立演化下游）；前端提供分支切换器与最终黑板对照视图。 | `backend/app-core/src/rooms/chain-program.ts`<br>
+
+<br>`ui/app-shell/src/rooms/chain-page.ts` | P0-1.3, P1-2.1 | 2d | 分叉后修改假设重跑不污染原分支数据，两条分支共享根预算账本且可并排对比结果。 |
+| **P1-2.4** | **补齐前端交互与端到端 UI 测试** | `ui/app-shell/tests/room-chain-ui.test.ts` | P1-2.1 ~ P1-2.3 | 1d | 覆盖检查点编辑溯源、盘中插话、分支切换与会话删除解耦回归。 |
+
+---
+
+## P2：动态扩展、异构接入与高阶涌现（约 9–11 人日）
+
+### Epic 7：动态扇出与冲突归约
+
+| 任务 ID | 任务名称与核心约束 | 目标文件 | 前置依赖 | 估时 | 验收标准（DoD） |
+| --- | --- | --- | --- | --- | --- |
+| **P2-1.1** | **实现 `scatterBy` 动态扇出与部分失败策略**<br>
+
+<br>调度器读取上游结构化列表动态派生 $N$ 个带 `scopeTag` 的并行 `NodeInvocation`；落实 `all_must_succeed` / `quorum(k/N)` / `best_effort_with_warning` 策略。 | `backend/app-core/src/rooms/chain-program.ts` | P0-3.3 | 2d | 模拟 10 路并行中 2 路超时，按 `quorum(8/10)` 自动进入 `partial_completed` 并放行下游。 |
+| **P2-1.2** | **实现 Fan-in Reducer 冲突消解算子**<br>
+
+<br>汇聚多 `scopeTag` 黑板：按哈希去重共享 `Evidence`，探测跨分支矛盾 `claim` 自动标记 `disputed` 并生成 `open_question`。**严禁简单拼接文本。** | [rooms 目录](../../backend/app-core/src/rooms/)下计划新增的 `context-compiler.ts`<br>
+
+<br>`backend/app-core/src/rooms/chain-program.ts` | P2-1.1 | 2d | 模块 A/B 产出矛盾架构结论时，Reducer 准确标红冲突项并阻断自动跳过。 |
+
+### Epic 8：宏观-微观协同、异构节点与并发流控
+
+| 任务 ID | 任务名称与核心约束 | 目标文件 | 前置依赖 | 估时 | 验收标准（DoD） |
+| --- | --- | --- | --- | --- | --- |
+| **P2-2.1** | **实现跨蜂群轻量定向补查（`request_clarification`）**<br>
+
+<br>下游运行中可向上游发起带独立 `budgetCap` 与最大 2 轮限制的只读补查，产出新 `Evidence` 直接挂载至当前黑板并归属 `rootRunId` 账本。 | `backend/app-core/src/rooms/chain-execution.ts`<br>
+
+<br>`backend/app-core/src/rooms/chain-program.ts` | P0-3.2, P0-4.3 | 2d | 补查不重启下游、不重跑整个上游；主 Run 取消时补查子调用同步中止。 |
+| **P2-2.2** | **接入确定性校验节点与外部 MCP/A2A 适配层**<br>
+
+<br>在 `RunnableNode` 下实现 `deterministic_gate`（如编译/单测/Schema 校验，零 Token 消耗）与 `external_agent` 适配器；放开两段式「提议-确认」子编排与策略化深度控制。 | `backend/app-core/src/rooms/chain-execution.ts`<br>
+
+<br>`backend/app-core/src/rooms/chain-plan.ts` | P0-3.3, P1-1.2 | 2d | 确定性节点失败直接阻断或回退，不浪费后续推理蜂群 Token；子编排深度受 `ExecutionPolicy` 动态约束。 |
+| **P2-2.3** | **实现多级 RPM/TPM 并发流控调度器**<br>
+
+<br>按 `Provider + Model` 维护全局与项目级信号量与令牌桶，超限节点平稳进入 `queued` 排队并上报等待耗时至轨道 A 遥测。 | `backend/app-core/src/rooms/chain-program.ts` | P2-1.1 | 1.5d | 20 路并行扇出压测下不触发 Provider 429 雪崩，限流排队可控且可被 `cancel` 立即移出队列。 |
+
+---
+
+## 关键执行路径与协作排期建议
+
+* **核心关键路径（Critical Path）**：`M0-1 → P0-1.1 → P0-1.3 → P0-2.1 / P0-3.1 → P0-3.2 → P0-3.3 → P0-4.3 → P0-4.5`。这条链路决定了 P0 能否按期闭环，建议实习生前两周全力推进，**不穿插任何前端美化工作**。
+* **可并行拆分的任务**：一旦 `M0-1` 契约冻结，`P0-1.2`（Blob Store）与 `P0-4.4`（双轨日志框架）可与核心调度器穿插开发；若有前端人力协同，`P1-2.1`（审查面板）可在 `P0-2.2` 产出 Mock JSON Diff 后提前并行启动。
+* **带教节奏控制**：除上述 3 个正式 Review Gate 外，建议在 **P0-1.3（事务原语）** 和 **P0-3.1（控制面工具）** 提交 PR 时做逐行 Code Review——这两处最容易出现隐蔽的竞态条件与文本解析偷懒。

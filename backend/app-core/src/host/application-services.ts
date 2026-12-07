@@ -5,7 +5,17 @@ import type { ApplicationRuntime } from '../runtime/create-application-runtime';
 export function bindLocalApplicationServices(runtime: ApplicationRuntime): LocalApplicationServices {
     const { vfs, llmDriver, agentService, configuration, sessionRepository, flowEngine, sessionFiles, flowInstallations, toolPackages,
         directoryMounts, projects, projectSync, digitalTwin, dream, superadmin, kanban, kanbanHarnessDefaults, dreamHarnessDefaults, kernel, sessionManager, commandBus } = runtime;
-    return { sessionArchiveFiles: runtime.sessionArchiveFiles, roomExecution: runtime.roomExecution, roomChainService: runtime.roomChainService, events: runtime.events, diagnostics: runtime.diagnostics, serviceControl:runtime.serviceControl,editorSwapStore: runtime.editorSwapStore, vfs, llmDriver, agentService, configuration, sessionRepository, flowEngine, sessionFiles, flowInstallations, toolPackages,
+    const workflows = runtime.roomWorkflows;
+    const roomWorkflows = workflows && {
+        preview: workflows.preview.bind(workflows),
+        readBranch: workflows.readBranch.bind(workflows),
+        readEntries: workflows.readEntries.bind(workflows),
+        fetchBlobLines: workflows.fetchBlobLines.bind(workflows),
+        listAudit: workflows.listAudit.bind(workflows),
+        readAudit: workflows.readAudit.bind(workflows),
+        change: workflows.change.bind(workflows),
+    };
+    return { roomWorkflows, sessionArchiveFiles: runtime.sessionArchiveFiles, roomExecution: runtime.roomExecution, roomChainService: runtime.roomChainService, events: runtime.events, diagnostics: runtime.diagnostics, serviceControl:runtime.serviceControl,editorSwapStore: runtime.editorSwapStore, vfs, llmDriver, agentService, configuration, sessionRepository, flowEngine, sessionFiles, flowInstallations, toolPackages,
         directoryMounts, projects, projectSync, digitalTwin, dream, superadmin, kanban, kanbanHarnessDefaults, dreamHarnessDefaults, kernel, sessionManager, commandBus,
         sessionLifecycle: runtime.sessionLifecycle, recordProjectFileChange: (...args) => projects.recordBrowserFileChange(...args),
         acquireConversation: id => runtime.openConversation(id),

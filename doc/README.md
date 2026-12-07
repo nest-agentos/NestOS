@@ -40,6 +40,7 @@
 | 导航与编辑器 | [项目导航](design/project-session-navigation.md)、[工具箱](design/toolbox-navigation.md)、[浏览器边界](design/vfs-ui-boundary-review.md)、[编辑器生命周期](design/ui-lifecycle-refactoring.md) |
 | LLM 能力 | [Tool / Skill / MCP](design/tool-skill-mcp-capabilities.md)、[Skill](design/skill-design.md)、[Context GC](design/context-gc.md) |
 | 项目协作房间 | [Room 成员、发言、预算和共享黑板](design/project-rooms.md) |
+| 多蜂群编排 | [现行总管会话与蜂群编排](design/room-chain-design.md)、[v4 设计](design/multi-swarm-design.md)、[实施任务](design/multi-swarm-task.md)、[M0 契约评审](design/multi-swarm-m0-review.md) |
 | 聊天界面与文档内对话 | [聊天界面模块](design/llm-ui-independent-module.md)、[Markdown 聊天入口](ai-chat.md)、[文档锚点与会话关系](design/document-ai-chat.md) |
 | 子会话与函数调用视图 | [Session/Invocation 归属、最小输入输出视图、会话详情分期与 C4](design/session-invocation-ui.md) |
 | Agent Session Connection 统一模型 | [执行抽象、Flow 实现、llm-ui 接口、存储与 C4 事件流评审稿](design/agent-session-connection-review.md) |

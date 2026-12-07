@@ -1,0 +1,513 @@
+import {createHash, randomUUID} from 'node:crypto';
+import {join} from 'node:path';
+import {allocateWorkflowNode, workflowDescendants, readyWorkflowNodes, routeWorkflowSignal, validateWorkflowGraph, type WorkflowAllocation, type WorkflowModelInput, type WorkflowExchange} from '@nestos/app-core';
+import {workflowView} from './room-workflow-view';
+import {privateDirectory} from '../runtime/paths';
+import type {BlackboardEntry, NodeInvocation, NodeStatus, SubPlanSpec} from '@nestos/app-contracts/services';
+import {canTransitionRoomNode} from '@nestos/app-contracts/services';
+import {WorkflowAudit,workflowAuditKey} from './room-workflow-audit';
+import {WorkflowBlackboard} from './room-workflow-board';
+import type {AgentBoardDraft, HumanBoardEdit, ControlPlaneSignal, InvocationIdentity} from '@nestos/app-contracts/services';
+import {RoomWorkflowBlobs} from './room-workflow-blobs';
+import {initializeWorkflowSchema, writeTransaction, type WorkflowDatabase} from './room-workflow-schema';
+
+function fail(code: string): never {throw Object.assign(new Error(code), {code});}
+function digest(request: unknown) {
+    const encoded = JSON.stringify(request, (_key, value) => value && typeof value === 'object' && !Array.isArray(value)
+        ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) : value);
+    return createHash('sha256').update(encoded).digest('hex');
+}
+
+export interface WorkflowAttempt {
+    runId: string; branchId: string; nodeId: string; scopeTag: string; pinnedSnapshotIds: string[]; pinnedEntryIds: string[];
+}
+
+export class SqliteRoomWorkflowStore {
+    readonly blobs: RoomWorkflowBlobs;
+    readonly board: WorkflowBlackboard;
+    private constructor(private readonly db: WorkflowDatabase, directory: string, readonly audit:WorkflowAudit) {
+        this.board = new WorkflowBlackboard(db);
+        this.blobs = new RoomWorkflowBlobs(db,directory);
+    }
+
+    static async open(privateRoot: string, projectId: string, retentionMs=30*86400_000) {
+        if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(projectId)) return fail('INVALID_PROJECT_ID');
+        const directory = await privateDirectory(join(privateRoot, projectId));
+        const blobs = await privateDirectory(join(directory,'blobs'));
+        if (!Number.isSafeInteger(retentionMs) || retentionMs<1 || retentionMs>3650*86400_000) return fail('INVALID_AUDIT_RETENTION');
+        const key=await workflowAuditKey(privateRoot,projectId);
+        const sqlite = 'node:sqlite';
+        const {DatabaseSync} = await import(sqlite) as {DatabaseSync: new (path: string) => WorkflowDatabase};
+        const db = new DatabaseSync(join(directory,'workflows.sqlite'));
+        try {
+            initializeWorkflowSchema(db);
+            const store=new SqliteRoomWorkflowStore(db,blobs,new WorkflowAudit(db,projectId,key,retentionMs));
+            await store.recoverExchanges();
+            return store;
+        } catch (error) {db.close(); throw error;}
+    }
+    close(): void {this.db.close();}
+
+    /** Domain writes and the idempotency receipt share one immediate transaction. */
+    private mutate<T>(operationId: string, request: unknown, apply: () => T): T {
+        const fingerprint = digest(request);
+        return writeTransaction(this.db, () => {
+            const record = this.db.prepare('SELECT request_digest,receipt FROM operation_intents WHERE operation_id=?')
+                .get(operationId) as {request_digest:string;receipt:string} | undefined;
+            if (record) {
+                if (fingerprint !== record.request_digest) return fail('IDEMPOTENCY_MISMATCH');
+                return JSON.parse(record.receipt) as T;
+            }
+            this.db.prepare('INSERT INTO operation_intents VALUES (?,?,NULL)').run(operationId,fingerprint);
+            const result = apply();
+            this.db.prepare('UPDATE operation_intents SET receipt=? WHERE operation_id=?').run(JSON.stringify(result),operationId);
+            return result;
+        });
+    }
+
+    createRun(operationId: string, runId: string, branchId: string, plan: SubPlanSpec, confirmDigest: string) {
+        return this.mutate(operationId,['start',runId,branchId,plan,confirmDigest], () => {
+            this.insertRun(runId,branchId,plan,confirmDigest);
+            return {runId,branchId};
+        });
+    }
+
+    private insertRun(runId: string, branchId: string, plan: SubPlanSpec, confirmDigest: string) {
+        this.db.prepare('INSERT INTO budget_ledger(root_run_id,token_limit) VALUES (?,?)').run(runId,plan.policy.rootTokenBudget);
+        this.db.prepare('INSERT INTO chain_runs VALUES (?,?,?,?,?)').run(runId,runId,confirmDigest,JSON.stringify(plan),Date.now());
+        this.db.prepare('INSERT INTO chain_branches(branch_id,run_id) VALUES (?,?)').run(branchId,runId);
+    }
+
+    acceptedStart(op: string, command: unknown): boolean {
+        const row=this.db.prepare('SELECT request_digest FROM operation_intents WHERE operation_id=?').get(op) as {request_digest:string}|undefined;
+        if (row && row.request_digest!==digest(['workflow',command])) return fail('IDEMPOTENCY_MISMATCH');
+        return !!row;
+    }
+
+    startWorkflow(op: string, run: string, branch: string, plan: SubPlanSpec, confirmation: string, evidenceIds: readonly string[]=[], command:unknown=[run,branch,plan,confirmation,evidenceIds]) {
+        validateWorkflowGraph(plan);
+        return this.mutate(op,['workflow',command], () => {
+            this.insertRun(run,branch,plan,confirmation);
+            if (evidenceIds.length) this.importEvidence(run,branch,evidenceIds);
+            const view = workflowView(this.db,run,branch);
+            for (const node of readyWorkflowNodes(view)) this.schedule(run,branch,node);
+            return {runId:run,branchId:branch};
+        });
+    }
+
+    private importEvidence(runId: string, branchId: string, ids: readonly string[]) {
+        const sender=this.allocate({runId,branchId,nodeId:'$input',scopeTag:'',pinnedSnapshotIds:[],pinnedEntryIds:[]});
+        this.db.prepare("UPDATE node_invocations SET status='running' WHERE invocation_id=?").run(sender.invocationId);
+        const blobs=new Set<string>();
+        const entries=ids.map(id => {
+            const rows=this.db.prepare(`SELECT e.entry,e.snapshot_id FROM blackboard_entries e JOIN blackboard_snapshots s USING(snapshot_id)
+                JOIN node_invocations i USING(invocation_id) LEFT JOIN branch_validity v ON v.branch_id=i.branch_id AND v.entry_id=e.entry_id
+                WHERE e.entry_id=? AND i.node_id!='$input' AND json_extract(e.entry,'$.kind')='evidence' AND v.status IS NULL LIMIT 2`).all(id) as {entry:string;snapshot_id:string}[];
+            if (rows.length!==1) return fail('EVIDENCE_NOT_UNIQUE_OR_VISIBLE');
+            const refs=this.db.prepare('SELECT digest FROM blob_refs WHERE owner_id=?').all(rows[0]!.snapshot_id) as {digest:string}[];
+            for (const ref of refs) blobs.add(ref.digest);
+            return JSON.parse(rows[0]!.entry) as BlackboardEntry;
+        });
+        const snapshot=randomUUID();
+        this.db.prepare("INSERT INTO blackboard_snapshots VALUES (?,?,'[]',?)").run(snapshot,sender.invocationId,Date.now());
+        for (const entry of entries) this.db.prepare('INSERT INTO blackboard_entries VALUES (?,?,?)').run(snapshot,entry.entryId,JSON.stringify(entry));
+        for (const blob of blobs) this.blobs.attach(snapshot,blob);
+        this.db.prepare("UPDATE node_slots SET head=?,published_seq=1 WHERE branch_id=? AND node_id='$input'").run(snapshot,branchId);
+        this.db.prepare("UPDATE node_invocations SET status='completed' WHERE invocation_id=?").run(sender.invocationId);
+    }
+
+    cancelWorkflow(op: string, run: string, branch: string, invocation?: string) {
+        return this.mutate(op,['cancel',run,branch,invocation], () => {
+            const view=workflowView(this.db,run,branch);
+            const sender=view.invocations.find(row=>row.invocationId===invocation);
+            if (invocation && !sender) return fail('WORKFLOW_INVOCATION_NOT_FOUND');
+            const targets=sender ? workflowDescendants(view.plan,sender.nodeId) : view.plan.nodes.map(node=>node.nodeId);
+            for (const node of targets) {
+                this.db.prepare('INSERT OR IGNORE INTO canceled_nodes VALUES (?,?)').run(branch,node);
+                this.db.prepare(`UPDATE node_invocations SET status='canceling' WHERE branch_id=? AND node_id=?
+                    AND status NOT IN ('canceled','completed','partial_completed','blocked')`).run(branch,node);
+            }
+            return {targets};
+        });
+    }
+
+    retryWorkflow(op: string, run: string, branch: string, invocation: string) {
+        return this.mutate(op,['retry',run,branch,invocation], () => {
+            const view=workflowView(this.db,run,branch), row=view.invocations.find(item=>item.invocationId===invocation);
+            if (!row || row.status!=='blocked') return fail('INVOCATION_NOT_RETRYABLE');
+            const current=this.db.prepare('SELECT allocated_seq FROM node_slots WHERE branch_id=? AND node_id=? AND scope_tag=?')
+                .get(branch,row.nodeId,row.scopeTag ?? '') as {allocated_seq:number};
+            if (current.allocated_seq!==row.attemptSeq) return fail('STALE_INVOCATION');
+            const node=view.plan.nodes.find(item=>item.nodeId===row.nodeId)!;
+            return this.schedule(run,branch,allocateWorkflowNode(view,node,[row])) ?? fail('WORKFLOW_CANCELED');
+        });
+    }
+
+    approveWorkflow(op: string, run: string, branch: string, invocation: string, snapshot: string, digest: string) {
+        return this.mutate(op,['approve',run,branch,invocation,snapshot,digest], () => {
+            const view = workflowView(this.db,run,branch);
+            const row = view.invocations.find(item => item.invocationId===invocation);
+            if (!row || row.status!=='waiting_approval' || view.confirmDigest!==digest) return fail('CHECKPOINT_CHANGED');
+            if (row.reviewSnapshotId!==snapshot) return fail('SNAPSHOT_CHANGED');
+            this.approveRevisionIfHeld(invocation);
+            this.db.prepare("UPDATE node_invocations SET status='queued' WHERE invocation_id=?").run(invocation);
+            return {invocationId:invocation};
+        });
+    }
+
+    private approveRevisionIfHeld(invocation:string) {
+        this.db.prepare(`INSERT INTO revision_approvals(invocation_id,snapshot_id)
+            SELECT invocation_id,published_snapshot FROM node_invocations WHERE invocation_id=? AND error_code='REVISION_LIMIT'`)
+            .run(invocation);
+    }
+
+    beginAttempt(operationId: string, input: WorkflowAttempt) {
+        return this.mutate(operationId,['begin',input], () => this.allocate(input));
+    }
+
+    private allocate(input: WorkflowAttempt) {
+        const {runId,branchId,nodeId,scopeTag,pinnedSnapshotIds,pinnedEntryIds} = input;
+        if (!this.db.prepare('SELECT 1 FROM chain_branches WHERE run_id=? AND branch_id=?').get(runId,branchId))
+            return fail('WORKFLOW_BRANCH_SCOPE');
+        this.board.validatePins(branchId,pinnedSnapshotIds,pinnedEntryIds);
+        const slot = this.db.prepare(`INSERT INTO node_slots(branch_id,node_id,scope_tag,allocated_seq) VALUES (?,?,?,1)
+            ON CONFLICT(branch_id,node_id,scope_tag) DO UPDATE SET allocated_seq=allocated_seq+1 RETURNING allocated_seq`)
+            .get(branchId,nodeId,scopeTag) as {allocated_seq:number};
+        const invocationId = randomUUID(), roomId = randomUUID();
+        this.db.prepare(`INSERT INTO node_invocations(invocation_id,branch_id,node_id,scope_tag,attempt_seq,status,pinned_snapshots,pinned_entries,room_id)
+            VALUES (?,?,?,?,?,'pending',?,?,?)`).run(invocationId,branchId,nodeId,scopeTag,slot.allocated_seq,
+            JSON.stringify(pinnedSnapshotIds),JSON.stringify(pinnedEntryIds),roomId);
+        return {runId,branchId,nodeId,scopeTag,invocationId,attemptSeq:slot.allocated_seq,roomId};
+    }
+
+    private schedule(runId: string, branchId: string, allocation: WorkflowAllocation) {
+        if (this.db.prepare('SELECT 1 FROM canceled_nodes WHERE branch_id=? AND node_id=?').get(branchId,allocation.nodeId)) return;
+        const seed=this.db.prepare("SELECT head FROM node_slots WHERE branch_id=? AND node_id='$input' AND scope_tag=''").get(branchId) as {head:string}|undefined;
+        if (seed && !allocation.pinnedSnapshotIds.includes(seed.head)) {
+            allocation.pinnedSnapshotIds.unshift(seed.head);
+            const rows=this.db.prepare('SELECT entry_id FROM blackboard_entries WHERE snapshot_id=? ORDER BY entry_id').all(seed.head) as {entry_id:string}[];
+            allocation.pinnedEntryIds.push(...rows.map(row=>row.entry_id));
+        }
+        const row = this.allocate({...allocation, runId, branchId, scopeTag:''});
+        this.db.prepare('UPDATE node_invocations SET status=? WHERE invocation_id=?').run(allocation.status,row.invocationId);
+        return row;
+    }
+
+    claimInvocation(invocation: string): boolean {
+        const result=this.db.prepare(`UPDATE node_invocations AS i SET status='running'
+            WHERE invocation_id=? AND status='queued' AND EXISTS (SELECT 1 FROM node_slots s
+            WHERE s.branch_id=i.branch_id AND s.node_id=i.node_id AND s.scope_tag=i.scope_tag AND s.allocated_seq=i.attempt_seq)`).run(invocation);
+        return !!result.changes;
+    }
+
+    releaseRevision(run: string, branch: string, invocation: string): boolean {
+        return writeTransaction(this.db, () => {
+            const record=this.db.prepare(`SELECT c.signal,a.applied FROM revision_approvals a JOIN workflow_controls c USING(invocation_id)
+                WHERE a.invocation_id=? AND c.branch_id=?`).get(invocation,branch) as {signal:string;applied:number}|undefined;
+            if (!record || record.applied) return !!record;
+            const view=workflowView(this.db,run,branch), row=view.invocations.find(item=>item.invocationId===invocation);
+            if (row?.status!=='running') return fail('STALE_INVOCATION');
+            const route=routeWorkflowSignal(view,row,JSON.parse(record.signal),0);
+            if (!route.allocation) return fail('INVALID_REVISION_EDGE');
+            this.schedule(run,branch,route.allocation);
+            this.db.prepare("UPDATE node_invocations SET status='completed',error_code=NULL WHERE invocation_id=?").run(invocation);
+            this.db.prepare('UPDATE revision_approvals SET applied=1 WHERE invocation_id=?').run(invocation);
+            return true;
+        });
+    }
+
+    readWorkflow(runId: string, branchId: string) {
+        this.db.exec('BEGIN');
+        try {return workflowView(this.db,runId,branchId);}
+        finally {this.db.exec('ROLLBACK');}
+    }
+
+    submitControlSignal(operationId: string, identity: InvocationIdentity, control: ControlPlaneSignal) {
+        return this.mutate(operationId,['signal',identity,control], () => {
+            const {runId,branchId,invocationId,nodeId} = identity;
+            const view = workflowView(this.db,runId,branchId);
+            const sender = view.invocations.find(row => row.invocationId===invocationId && row.nodeId===nodeId);
+            if (!sender || sender.status!=='running' || sender.attemptSeq!==identity.attemptSeq || sender.phaseId!==identity.phaseId) return fail('STALE_INVOCATION');
+            const slot = this.db.prepare(`SELECT 1 FROM node_slots WHERE branch_id=? AND node_id=? AND scope_tag=?
+                AND allocated_seq=? AND published_seq=? AND head=?`).get(branchId,nodeId,sender.scopeTag ?? '',
+                sender.attemptSeq,sender.attemptSeq,control.blackboardCommitId);
+            if (!slot || sender.publishedSnapshotId!==control.blackboardCommitId) return fail('CONTROL_SNAPSHOT_MISMATCH');
+            const target = control.signal==='REVISE' ? control.targetNodeId : '';
+            const prior = this.db.prepare('SELECT count(*) AS total FROM workflow_controls WHERE branch_id=? AND node_id=? AND target_node=?')
+                .get(branchId,nodeId,target) as {total:number};
+            const route = routeWorkflowSignal(view,sender,control,prior.total);
+            this.db.prepare('INSERT INTO workflow_controls VALUES (?,?,?,?,?)').run(invocationId,branchId,nodeId,target,JSON.stringify(control));
+            this.db.prepare('UPDATE node_invocations SET status=?,error_code=? WHERE invocation_id=?').run(route.status,route.code ?? null,invocationId);
+            if (route.allocation) this.schedule(runId,branchId,route.allocation);
+            if (route.status==='completed') {
+                const next = readyWorkflowNodes(workflowView(this.db,runId,branchId));
+                for (const node of next) this.schedule(runId,branchId,node);
+            }
+            this.audit.record(sender,operationId,'control',{controlSignal:control});
+            return {operationId,snapshotId:control.blackboardCommitId};
+        });
+    }
+
+    transition(operationId: string, invocationId: string, from: NodeStatus, to: NodeStatus, code?: string) {
+        return this.mutate(operationId,['transition',invocationId,from,to,code], () => {
+            if (!canTransitionRoomNode(from,to)) return fail('ILLEGAL_NODE_TRANSITION');
+            const resume=to==='paused_auth' ? (from==='running' ? 'queued' : from) : null;
+            const next = this.db.prepare('UPDATE node_invocations SET status=?,resume_after_auth=?,error_code=? WHERE invocation_id=? AND status=?')
+                .run(to,resume,code ?? null,invocationId,from);
+            if (!next.changes) return fail('INVOCATION_STATE_CHANGED');
+            return {invocationId,status:to};
+        });
+    }
+
+    commitBlackboardSnapshot(operationId: string, invocation: Pick<NodeInvocation,'invocationId'|'attemptSeq'|'phaseId'>,
+        entries: readonly BlackboardEntry[], blobDigests: readonly string[]) {
+        return this.mutate(operationId,['commit',invocation,entries,blobDigests], () => {
+            return this.publish(operationId,invocation,entries,blobDigests);
+        });
+    }
+
+    private publish(operationId: string, invocation: Pick<NodeInvocation,'invocationId'|'attemptSeq'|'phaseId'>,
+        entries: readonly BlackboardEntry[], blobDigests: readonly string[]) {
+        const {invocationId,attemptSeq} = invocation;
+        const row = this.db.prepare(`SELECT i.*,b.run_id FROM node_invocations i JOIN chain_branches b USING(branch_id)
+            WHERE invocation_id=? AND attempt_seq=? AND status='running' AND phase IS ? AND published_snapshot IS NULL`).get(invocationId,attemptSeq,invocation.phaseId ?? null) as
+            {branch_id:string;node_id:string;scope_tag:string;run_id:string;pinned_snapshots:string} | undefined;
+        if (!row) return fail('STALE_INVOCATION');
+        const snapshotId = randomUUID();
+        this.db.prepare('INSERT INTO blackboard_snapshots VALUES (?,?,?,?)').run(snapshotId,invocationId,row.pinned_snapshots,Date.now());
+        const publish = this.db.prepare(`UPDATE node_slots SET head=?,published_seq=? WHERE branch_id=? AND node_id=? AND scope_tag=?
+            AND allocated_seq=? AND published_seq<=?`).run(snapshotId,attemptSeq,row.branch_id,row.node_id,row.scope_tag,attemptSeq,attemptSeq);
+        if (!publish.changes) return fail('STALE_INVOCATION');
+        this.db.prepare('UPDATE node_invocations SET published_snapshot=? WHERE invocation_id=?').run(snapshotId,invocationId);
+        for (const entry of entries) {
+            if (entry.kind === 'human_override' || entry.provenance.authorType === 'human') return fail('HUMAN_AUTHORITY_REQUIRED');
+            this.board.checkCitations(row.branch_id,entry.citations);
+            const p = entry.provenance;
+            if (p.invocationId !== invocationId || p.attemptSeq !== attemptSeq || p.branchId !== row.branch_id ||
+                p.nodeId !== row.node_id || p.runId !== row.run_id) return fail('ENTRY_PROVENANCE_MISMATCH');
+            this.db.prepare('INSERT INTO blackboard_entries VALUES (?,?,?)').run(snapshotId,entry.entryId,JSON.stringify(entry));
+        }
+        for (const blob of blobDigests) this.blobs.attach(snapshotId,blob);
+        return {operationId,snapshotId};
+    }
+
+    publishDrafts(op: string, sender: InvocationIdentity, author: string, drafts: readonly AgentBoardDraft[], blobs: readonly string[]) {
+        return this.mutate(op,['publishDrafts',sender,author,drafts,blobs], () => {
+            const view = new Map(this.board.read(sender.invocationId).map(row => [row.entry.entryId,row.entry]));
+            for (const row of drafts) {
+                const previous=view.get(row.entryId);
+                if (previous && (previous.provenance.nodeId!==sender.nodeId || previous.provenance.branchId!==sender.branchId
+                    || previous.kind!==row.kind || previous.status==='invalidated')) return fail('DUPLICATE_ENTRY_ID');
+                const foreign=this.db.prepare(`SELECT 1 FROM blackboard_entries e JOIN blackboard_snapshots s USING(snapshot_id)
+                    JOIN node_invocations i USING(invocation_id) WHERE i.branch_id=? AND e.entry_id=? AND i.node_id!=? LIMIT 1`)
+                    .get(sender.branchId,row.entryId,sender.nodeId);
+                if (foreign) return fail('DUPLICATE_ENTRY_ID');
+                for (const id of row.citations) {
+                    if (!view.has(id)) return fail('ENTRY_NOT_IN_VIEW');
+                    if (view.get(id)?.kind==='evidence' && !this.db.prepare('SELECT 1 FROM verified_entries WHERE invocation_id=? AND entry_id=?')
+                        .get(sender.invocationId,id)) return fail('EVIDENCE_NOT_VERIFIED');
+                }
+            }
+            const provenance = {...sender,authorId:author,authorType:'agent' as const,createdAt:new Date().toISOString(),sourceBlobShas:blobs};
+            const entries = drafts.map(row => ({...row,status:'active' as const,provenance}));
+            return this.publish(op,sender,entries,blobs);
+        });
+    }
+
+    verifyEntries(invocation: string, ids: readonly string[]) {
+        return writeTransaction(this.db, () => {
+            const view = new Map(this.board.read(invocation).map(row => [row.entry.entryId,row]));
+            return ids.map(id => {
+                const row = view.get(id) ?? fail('ENTRY_NOT_IN_VIEW');
+                if (!row.invalidation) this.db.prepare('INSERT OR IGNORE INTO verified_entries VALUES (?,?)').run(invocation,id);
+                return row;
+            });
+        });
+    }
+
+    readLines(invocation: string, sha: string, start: number, end: number) {
+        const owner = this.db.prepare(`SELECT r.owner_id FROM node_invocations i, json_each(i.pinned_snapshots) p
+            JOIN blob_refs r ON r.owner_id=p.value WHERE i.invocation_id=? AND r.digest=? LIMIT 1`)
+            .get(invocation,sha) as {owner_id:string} | undefined;
+        if (!owner) return fail('BLOB_NOT_REFERENCED');
+        return this.blobs.fetchBlobLines(owner.owner_id,sha,start,end);
+    }
+
+    async prepareExchange(round: string, input: WorkflowModelInput): Promise<WorkflowModelInput> {
+        const owner=round+'-input', request=['prepare',input.sessionId,input.roundId];
+        const existing=this.db.prepare('SELECT receipt,request_digest FROM operation_intents WHERE operation_id=?').get(owner) as
+            {receipt:string;request_digest:string}|undefined;
+        if (existing) {
+            if (existing.request_digest!==digest(request)) return fail('IDEMPOTENCY_MISMATCH');
+            return this.blobs.readJson<WorkflowModelInput>(owner,JSON.parse(existing.receipt) as string);
+        }
+        const sha=await this.blobs.write(Buffer.from(JSON.stringify(input)));
+        const selected=this.mutate(owner,request,()=>{
+            this.blobs.attach(owner,sha);
+            return sha;
+        });
+        return this.blobs.readJson<WorkflowModelInput>(owner,selected);
+    }
+
+    exchanges(invocation: string, phase=invocation): WorkflowExchange[] {
+        const rows=this.db.prepare('SELECT sequence,exchange,pending FROM workflow_exchanges WHERE invocation_id=? AND phase=? ORDER BY sequence')
+            .all(invocation,phase) as {sequence:number;exchange:string;pending:Uint8Array|null}[];
+        return rows.map(row=>{
+            const owner=phase+'-exchange-'+row.sequence;
+            return row.pending ? this.audit.decrypt(owner,row.pending) as WorkflowExchange : this.blobs.readJson<WorkflowExchange>(owner,row.exchange);
+        });
+    }
+
+    async appendExchange(invocation:string,phase:string,index:number,apply:()=>WorkflowExchange) {
+        const owner=phase+'-exchange-'+index;
+        const pending=writeTransaction(this.db,()=>{
+            const existing=this.db.prepare('SELECT pending FROM workflow_exchanges WHERE invocation_id=? AND phase=? AND sequence=?')
+                .get(invocation,phase,index) as {pending:Uint8Array|null}|undefined;
+            if (existing) return existing.pending;
+            const result=apply();
+            if (Buffer.byteLength(JSON.stringify(result))>2*1024*1024) return fail('BLOB_TOO_LARGE');
+            const bytes=this.audit.encrypt(owner,result);
+            this.db.prepare('INSERT INTO workflow_exchanges VALUES (?,?,?, ?,?)').run(invocation,phase,index,'',bytes);
+            return bytes;
+        });
+        if (pending) await this.publishExchange(invocation,phase,index,pending);
+    }
+
+    private async publishExchange(invocation:string,phase:string,index:number,pending:Uint8Array) {
+        const owner=phase+'-exchange-'+index;
+        const sha=await this.blobs.write(Buffer.from(JSON.stringify(this.audit.decrypt(owner,pending))));
+        writeTransaction(this.db,()=>{
+            this.blobs.attach(owner,sha);
+            this.db.prepare('UPDATE workflow_exchanges SET pending=NULL,exchange=? WHERE invocation_id=? AND phase=? AND sequence=?')
+                .run(sha,invocation,phase,index);
+        });
+    }
+
+    private async recoverExchanges() {
+        const select=this.db.prepare('SELECT invocation_id,phase,sequence,pending FROM workflow_exchanges WHERE pending IS NOT NULL LIMIT 1');
+        for (;;) {
+            const row=select.get() as {invocation_id:string;phase:string;sequence:number;pending:Uint8Array}|undefined;
+            if (!row) return;
+            await this.publishExchange(row.invocation_id,row.phase,row.sequence,row.pending);
+        }
+    }
+
+    turnState(roomId:string) {
+        const state=this.db.prepare(`SELECT i.invocation_id AS invocationId,i.branch_id AS branchId,i.node_id AS nodeId,
+            i.attempt_seq AS attemptSeq,i.phase AS phaseId,i.status,r.run_id AS runId,r.root_run_id AS rootRunId,
+            r.created_at+json_extract(r.plan,'$.policy.wallClockTimeoutMs') AS deadline FROM node_invocations i
+            JOIN chain_branches b USING(branch_id) JOIN chain_runs r USING(run_id) WHERE room_id=?`).get(roomId) as
+            (InvocationIdentity & {phaseId:string|null;rootRunId:string;status:NodeStatus;deadline:number})|undefined;
+        if (!state) return fail('WORKFLOW_INVOCATION_NOT_FOUND');
+        return {...state,phaseId:state.phaseId ?? undefined};
+    }
+
+    hasLegacyRoomBudget(invocation:string) {
+        return !!this.db.prepare('SELECT 1 FROM budget_reservations WHERE op=? AND settled=0').get(invocation+'-room');
+    }
+
+    pendingHandoffs(branch:string) {
+        return this.db.prepare(`SELECT b.op,b.amount,b.phase,b.invocation_id AS invocationId FROM budget_reservations b
+            JOIN node_invocations i USING(invocation_id) WHERE i.branch_id=? AND b.settled=0 AND
+            (b.phase!=COALESCE(i.phase,i.invocation_id) OR i.status NOT IN ('queued','running'))`).all(branch) as
+            {op:string;amount:number;phase:string;invocationId:string}[];
+    }
+
+    reserveBudget(op: string, run: string, tokens: number, sender?:InvocationIdentity) {
+        if (!Number.isSafeInteger(tokens) || tokens<=0) return fail('INVALID_BUDGET');
+        return this.mutate(op,['reserve',run,tokens], () => {
+            const result=this.db.prepare(`UPDATE budget_ledger SET reserved=reserved+?
+                WHERE root_run_id=? AND token_limit-spent-reserved>=?`).run(tokens,run,tokens);
+            if (!result.changes) return fail('BUDGET_EXCEEDED');
+            this.db.prepare('INSERT INTO budget_reservations(op,root_run_id,amount,invocation_id,phase) VALUES (?,?,?,?,?)')
+                .run(op,run,tokens,sender?.invocationId ?? null,sender?.phaseId ?? sender?.invocationId ?? null);
+            return {reserved:tokens};
+        });
+    }
+
+    settleBudget(op: string, reservation: string, used: number) {
+        if (!Number.isSafeInteger(used) || used<0) return fail('INVALID_BUDGET');
+        return this.mutate(op,['settle',reservation,used], () => {
+            const row=this.db.prepare('UPDATE budget_reservations SET settled=1 WHERE op=? AND settled=0 RETURNING amount,root_run_id')
+                .get(reservation) as {amount:number;root_run_id:string} | undefined;
+            if (!row) return fail('RESERVATION_NOT_OPEN');
+            this.db.prepare('UPDATE budget_ledger SET reserved=reserved-?,spent=spent+? WHERE root_run_id=?')
+                .run(row.amount,used,row.root_run_id);
+            return {used};
+        });
+    }
+
+    protect(op:string, run:string, branch:string, invocation:string, action:'pauseRunningNode'|'resumeAuth') {
+        return this.mutate(op,[action,run,branch,invocation],()=>{
+            const view=workflowView(this.db,run,branch), row=view.invocations.find(item=>item.invocationId===invocation);
+            if (!row) return fail('WORKFLOW_INVOCATION_NOT_FOUND');
+            if (action==='pauseRunningNode' && row.status==='running')
+                this.db.prepare("UPDATE node_invocations SET status='paused_human' WHERE invocation_id=?").run(invocation);
+            else if (action==='resumeAuth' && row.status==='paused_auth' && row.resumeAfterAuth)
+                this.db.prepare(`UPDATE node_invocations SET status=resume_after_auth,resume_after_auth=NULL,
+                    recovery_id=?,error_code=NULL WHERE invocation_id=?`).run(op,invocation);
+            else return fail('INVOCATION_STATE_CHANGED');
+            return {invocationId:invocation};
+        });
+    }
+
+    failTurn(invocation:string,phase:string|undefined,code:string,suspend:boolean) {
+        return !!this.db.prepare(`UPDATE node_invocations SET status=?,resume_after_auth=?,error_code=?
+            WHERE invocation_id=? AND phase IS ? AND status IN ('queued','running')`)
+            .run(suspend?'paused_auth':'blocked',suspend?'queued':null,code,invocation,phase ?? null).changes;
+    }
+
+    recoverFailedTurn(invocation:string,phase:string|undefined):boolean {
+        return !!this.db.prepare(`UPDATE node_invocations SET phase=recovery_id,recovery_id=NULL
+            WHERE invocation_id=? AND status='running' AND phase IS ? AND recovery_id IS NOT NULL`)
+            .run(invocation,phase ?? null).changes;
+    }
+
+    steer(op:string, run:string, branch:string, invocation:string, author:string, edits:readonly HumanBoardEdit[]) {
+        return this.mutate(op,['steer',run,branch,invocation,author,edits],()=>{
+            const view=workflowView(this.db,run,branch), row=view.invocations.find(item=>item.invocationId===invocation);
+            if (row?.status!=='paused_human') return fail('WORKFLOW_NOT_PAUSED');
+            const receipt=this.board.override(invocation,undefined,author,edits);
+            this.audit.record(row,op,'human_edit',{actorId:author,humanEdits:edits});
+            this.db.prepare('UPDATE node_invocations SET phase=?,recovery_id=NULL,published_snapshot=NULL WHERE invocation_id=?').run(op,invocation);
+            return receipt;
+        });
+    }
+
+    expire(run:string,branch:string,now=Date.now()) {
+        const timing=this.db.prepare(`SELECT created_at+json_extract(plan,'$.policy.wallClockTimeoutMs') AS end,
+            json_extract(plan,'$.policy.approvalTimeoutMs') AS approval FROM chain_runs JOIN chain_branches USING(run_id)
+            WHERE run_id=? AND branch_id=?`).get(run,branch) as {end:number;approval:number}|undefined;
+        if (!timing) return fail('WORKFLOW_BRANCH_SCOPE');
+        const {end,approval}=timing;
+        this.db.prepare(`UPDATE node_invocations SET status='blocked',error_code=CASE WHEN ? >= ? THEN 'WORKFLOW_TIMEOUT'
+                ELSE 'APPROVAL_EXPIRED' END WHERE branch_id=? AND status NOT IN ('completed','partial_completed','blocked','canceling','canceled')
+                AND (? >= ? OR ((status='waiting_approval' OR resume_after_auth='waiting_approval') AND state_at+?<=?))`)
+            .run(now,end,branch,now,end,approval,now);
+    }
+
+    private subject(invocation:string) {
+        return this.db.prepare(`SELECT b.run_id AS runId,i.branch_id AS branchId,i.node_id AS nodeId FROM node_invocations i
+            JOIN chain_branches b USING(branch_id) WHERE invocation_id=?`).get(invocation) as {runId:string;branchId:string;nodeId:string};
+    }
+
+    applyHumanOverride(operationId: string, invocationId: string, expectedSnapshot: string, authorId: string, edits: readonly HumanBoardEdit[]) {
+        return this.mutate(operationId,['override',invocationId,expectedSnapshot,authorId,edits], () => {
+            const result=this.board.override(invocationId,expectedSnapshot,authorId,edits);
+            this.approveRevisionIfHeld(invocationId);
+            const {runId,branchId,nodeId}=this.subject(invocationId);
+            this.audit.record({runId,branchId,nodeId,invocationId},operationId,'human_edit',{actorId:authorId,humanEdits:edits});
+            return result;
+        });
+    }
+
+    deductBudget(operationId: string, rootRunId: string, tokens: number) {
+        if (!Number.isSafeInteger(tokens) || tokens < 0) return fail('INVALID_BUDGET');
+        return this.mutate(operationId,['budget',rootRunId,tokens], () => {
+            const row = this.db.prepare(`UPDATE budget_ledger SET spent=spent+? WHERE root_run_id=?
+                AND token_limit-spent-reserved>=? RETURNING spent`).get(tokens,rootRunId,tokens) as {spent:number} | undefined;
+            if (!row) return fail('BUDGET_EXCEEDED');
+            return {rootRunId,spent:row.spent};
+        });
+    }
+}

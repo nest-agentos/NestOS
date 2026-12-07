@@ -3,12 +3,15 @@ import type {RoomReason, RoomView} from '@nestos/app-contracts/services';
 
 export interface RoomTurnResult {
     tokens: number;
+    handoff?: import('@nestos/llm-context').ChatMessage;
     text?: string;
     durationMs?: number;
     reason?: RoomReason;
     nativeSession?: RoomView['nativeSession'];
     code?: string;
 }
+export const workflowAuthorizationErrors=new Set(['EACCES','EPERM','HTTP_401','HTTP_403','ROOM_TARGET_UNAVAILABLE',
+    'ROOM_MODEL_UNAVAILABLE','ROOM_CHAIN_MODEL_UNAVAILABLE','AUTH_REQUIRED','FORBIDDEN','UNAUTHORIZED','INVALID_API_KEY']);
 const log = createModuleLogger('room');
 export function roomErrorCode(error: unknown): string {
     const value = error as {code?: unknown; name?: unknown; status?: unknown};

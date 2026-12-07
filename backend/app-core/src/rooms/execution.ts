@@ -3,6 +3,8 @@ import {KernelError, KernelErrorCode, type EffectAdapter, type EffectExecutionCo
 import {sessionDirectoryStorage} from '@nestos/llm-session';
 import type {LocalApplicationServices, RoomScope} from '@nestos/app-contracts/services';
 import {roomExecutionSession} from './execution-session';
+import type {RoomTurnGuard} from './workflow-turn';
+import {workflowTools} from './workflow-tools';
 import {roomModelExecution, type RoomModelResult} from './model-execution';
 import {roomProgram, type RoomDiscussion, type RoomStep} from './program';
 import {fail, findMember} from './rules';
@@ -16,7 +18,8 @@ const log = createModuleLogger('room');
 
 export class RoomExecution {
     constructor(private readonly kernel: Kernel, private readonly services: Services,
-        private readonly lease: {acquireMetadataLease(id: string): Promise<boolean>; acquireLater(id: string): Promise<boolean>}) {
+        private readonly lease: {acquireMetadataLease(id: string): Promise<boolean>; acquireLater(id: string): Promise<boolean>},
+        private readonly turnGuard?: (scope:RoomScope,room:RoomRecord,turn:string)=>Promise<RoomTurnGuard>) {
         kernel.registerProgram(roomProgram);
         const effect: EffectAdapter<RoomDiscussion, RoomStep> = {
             kind: 'room.advance', version: '1', recoveryPolicy: 'idempotent-retry',
@@ -231,18 +234,30 @@ export class RoomExecution {
         const available = Math.min(Math.max(0, room.settings.tokenBudget - room.usedTokens), budgetLimit ?? Number.MAX_SAFE_INTEGER);
         try {
             lifetime.throwIfAborted();
+            const guard=room.workflowBranchId ? await this.turnGuard?.(request,room,childId ?? id) : undefined;
             const model = member.target.kind === 'connection'
-                ? roomModelExecution(this.kernel, store, request, room.turns, lifetime, childId) : undefined;
+                ? roomModelExecution(this.kernel, store, request, room.turns, lifetime, childId, closingTools(room,member.alias,childId),guard) : undefined;
             const resumed = await model?.resume(turnSignal);
             if (resumed) return resumed !== 'pending' && resumed.tokens > available && !resumed.reason ? {...resumed, reason: 'budget'} : resumed;
             if (room.nativeDispatch === id)
                 return {reason: 'unverified', tokens: room.nativeReceipt ? 0 : available, code: 'ROOM_NATIVE_UNVERIFIED'};
+            await guard?.authorize();
             if (turnSignal.aborted) return {reason: 'paused', tokens: 0};
-            const native = {prepare: () => this.markNative(store, request, room.turns, id),
+            let nativeReserved=false;
+            const native = {prepare: async (prompt:string) => {
+                await guard?.reserve({messages:[{role:'user',content:prompt}],connectionId:member.target.id,model:member.modelId},available);
+                nativeReserved=!!guard;
+                await this.markNative(store, request, room.turns, id);
+            },
                 record: (receipt: NativeReceipt) => this.recordNative(store, request, room.turns, receipt)};
             const run = room.active!;
-            return await executeTurn(this.services, request.projectId, room, member, id, turnSignal,
+            const result=await executeTurn(this.services, request.projectId, room, member, id, turnSignal,
                 native, run.batch?.context, run.references, run.synthesizing, model, budgetLimit);
+            if (nativeReserved && result!=='pending') {
+                if (result.reason==='unverified') guard!.uncertain(result);
+                else guard!.finish(result.tokens,result);
+            }
+            return result;
         } catch (error) {
             lifetime.throwIfAborted();
             const latest = await store.read(request);
@@ -267,6 +282,13 @@ export class RoomExecution {
             return {...current, nativeReceipt: receipt, nativeSession: {profileId: receipt.profileId, sessionId: receipt.sessionId}};
         });
     }
+}
+
+function closingTools(room: RoomRecord, alias: string, childId?: string) {
+    if (!room.workflowBranchId || childId || room.active?.batch && !room.active.synthesizing) return;
+    const closer=room.settings.members.find(member=>member.role==='moderator') ?? room.settings.members.at(-1);
+    if (alias!==closer?.alias) return;
+    return workflowTools(false);
 }
 
 function measureTurn(result: RoomTurnResult, started: number): RoomTurnResult {

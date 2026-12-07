@@ -1,3 +1,4 @@
+import {WorkflowProjects} from '../storage/room-workflow-projects';
 import {startCellsReconnect} from './cells-reconnect';
 import {kanbanModulePermissions,kanbanSkillPermissions} from './kanban-module-permissions';
 import {serviceControlModules} from './service-control-modules';
@@ -33,6 +34,7 @@ export interface NodeApplicationHost {runtime: ApplicationRuntime; audit: AuditP
 export async function openNodeApplication(options: NodeApplicationOptions): Promise<NodeApplicationHost> {
     const resources = await openHostRuntime(options);
     resources.audit.write({event: 'storage.path-policy', operation: 'storage.configure', stage: 'path-policy', result: 'success', strictPathChecks: options.strictPathChecks ?? true, durationMs: 0});
+    const workflows=new WorkflowProjects(options.authDir);
     let connections: NodeToolConnections | undefined;
     try {
         const applicationDirectory = await canonical(path.resolve(options.oauthApplicationsDirectory ?? path.join(options.authDir, 'tool-oauth-applications')));
@@ -43,10 +45,10 @@ export async function openNodeApplication(options: NodeApplicationOptions): Prom
         const ownedConnections = connections;
         const management = options.runtime?.superadminHost;
         const superadminHost = management && {...management, recordAudit: management.recordAudit ?? superadminAuditWriter(resources.audit, management.actorId)};
-        const runtime = await createNodeRuntime(resources.backend, resources.root, {...options.runtime, superadminHost, providerAuthorization: resources.authorization, toolConnections: connections}, {preferencesFile: path.join(options.authDir, 'tool-preferences', 'preferences.json'), ...options.toolPackages}, options.strictPathChecks ?? true, resources.audit);
+        const runtime = await createNodeRuntime(resources.backend, resources.root, {...options.runtime, workflowRepository:workflows.open, superadminHost, providerAuthorization: resources.authorization, toolConnections: connections}, {preferencesFile: path.join(options.authDir, 'tool-preferences', 'preferences.json'), ...options.toolPackages}, options.strictPathChecks ?? true, resources.audit);
         let closing: Promise<void> | undefined;
-        return {runtime, audit: resources.audit, close: () => closing ??= closeHostResources([namedCleanup('resources.close', resources.close), namedCleanup('connections.close', () => ownedConnections.close()), namedCleanup('application.dispose', () => runtime.dispose())])};
-    } catch (error) { await connections?.close(); await resources.close(); throw error; }
+        return {runtime, audit: resources.audit, close: () => closing ??= closeHostResources([namedCleanup('resources.close', resources.close), namedCleanup('workflows.close', () => workflows.close()), namedCleanup('connections.close', () => ownedConnections.close()), namedCleanup('application.dispose', () => runtime.dispose())])};
+    } catch (error) { await workflows.close(); await connections?.close(); await resources.close(); throw error; }
 }
 
 /** Backend ownership remains with the resource host; this factory never closes borrowed storage. */

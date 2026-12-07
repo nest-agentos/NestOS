@@ -122,8 +122,7 @@ export class RoomChainExecution {
         });
     }
     private async publish(store: RoomChainStore, run: ChainRecord, stage: number, room: RoomRecord): Promise<ChainStepResult> {
-        const answer = room.messages.filter(row => row.speaker !== 'user').at(-1)?.text;
-        const text = room.artifacts.length ? room.artifacts.map(row => `## ${row.name}\n\n${row.content}`).join('\n\n') : answer;
+        const text = room.artifacts.map(row => `## ${row.name}\n\n${row.content}`).join('\n\n');
         if (!text?.trim()) return this.block(store, run, stage, 'ROOM_CHAIN_BOARD_REQUIRED');
         const digest = await store.writeArtifact(run.id, text);
         const board = {digest, bytes: new TextEncoder().encode(text).byteLength};

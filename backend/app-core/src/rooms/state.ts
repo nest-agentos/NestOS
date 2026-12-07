@@ -16,7 +16,7 @@ export function effectiveReason(room: RoomRecord): RoomReason {
 export function view(room: RoomRecord, operationId?: string): RoomView {
     const {active, next: _next, receipts: _receipts, nativeReceipt: _nativeReceipt,
         archive, archivePurging: _archivePurging, nativeDispatch: _nativeDispatch, modelTask: _modelTask, modelTasks: _modelTasks,
-        chainId, ...result} = room;
+        chainId, workflowBranchId: _workflowBranch, handoff: _handoff, ...result} = room;
     const messages = result.messages.map(message => {
         const text = message.speaker === 'user' ? undefined : recoverReplyText(message.text);
         return text ? {...message, text: text.slice(0, 6000)} : message;
@@ -186,6 +186,7 @@ export function settle(room: RoomRecord, scope: RoomScope, result: RoomTurnResul
     if (room.reason === 'stopping') return room.next ? start(updated, room.next, 0) : stop(updated, 'paused');
     const reply = result.text && readReply(result.text, run.speaker);
     const published = reply && (reply.text || reply.artifact) ? publish(updated, run.speaker, reply, result) : updated;
+    if (room.workflowBranchId && result.handoff) return stop({...published,handoff:result.handoff},'concluded');
     if (result.reason) return stop(published, result.reason);
     if (published.usedTokens >= room.settings.tokenBudget) return stop(published, 'budget');
     if (run.batch) return continueBatch(published, run, run.batch);

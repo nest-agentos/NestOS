@@ -47,5 +47,6 @@ export type * from './ports/game-archive';
 export type {RoomArtifact, RoomBranchSummary, RoomChange, RoomConclusionPolicy, RoomMember, RoomMemberRole, RoomMemberTier, RoomMessage, RoomMention, RoomProgress, RoomReferencePreview, RoomReason, RoomScope, RoomSettings, RoomSpeakingMode, RoomSummary, RoomTarget, RoomTargetModel, RoomView} from './ports/rooms';
 export type * from './ports/discussion-groups';
 export type * from './ports/room-chains';
+export {canTransitionRoomNode, roomNodeTransitions} from './ports/room-chains';
 export type * from './ports/tags';
 export type * from './session/monitor';

@@ -76,4 +76,4 @@ Flow 按控制边调度阶段，蜂群内部沿用持久 `room.discussion`。阶
 
 原始输入与各阶段黑板以摘要命名保存在项目的受管文件区。Flow 图只携带阶段身份。当前模型每阶段最多接收 4,500 字符的原始输入摘录和每个前置阶段 1,600 字符的黑板摘录，组内实际用量仍按现有模型窗口和讨论预算核对。父页可分页读取完整文件，展开阶段后单独加载讨论记录。阶段蜂群在父页呈现。
 
-实现入口见 [端口](../../shared/app-contracts/src/ports/room-chains.ts)、[确认与恢复](../../backend/app-core/src/rooms/chain-service.ts)、[Flow 阶段](../../backend/app-core/src/rooms/chain-execution.ts) 和 [工作台](../../ui/app-shell/src/rooms/chain-page.ts)。
+项目交流与待定方案见 [总管会话中的多蜂群编排](room-chain-design.md)。实现入口见 [端口](../../shared/app-contracts/src/ports/room-chains.ts)、[确认与恢复](../../backend/app-core/src/rooms/chain-service.ts)、[Flow 阶段](../../backend/app-core/src/rooms/chain-execution.ts) 和 [工作台](../../ui/app-shell/src/rooms/chain-page.ts)。

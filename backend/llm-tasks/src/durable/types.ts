@@ -30,6 +30,8 @@ export interface DurableProgramInput {
     /** 走底层内置 server-side search（如 DeepSeek/OpenAI Responses 的 web_search、Gemini 的 googleSearch）。 */
     webSearch?: boolean;
     responseFormat?: ResponseFormat;
+    /** One-shot chat may return a function call for its owning program to validate and dispatch. */
+    responseTools?: ToolDefinition[];
     outputValidation?: OutputValidationPolicy;
     contextCompaction?: import('@nestos/llm-context').ContextCompactionPolicy;
     dependencyBindings?: DurableDependencyBinding[];

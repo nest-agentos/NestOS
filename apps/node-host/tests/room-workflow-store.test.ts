@@ -1,0 +1,247 @@
+import {afterEach, beforeEach, expect, it} from 'vitest';
+import {once} from 'node:events';
+import {Worker} from 'node:worker_threads';
+import {workflowSchemaV1,type WorkflowDatabase} from '../src/storage/room-workflow-schema';
+import {mkdir, mkdtemp, rm, stat} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {SqliteRoomWorkflowStore} from '../src/storage/room-workflow-store';
+
+let directory: string;
+const stores: SqliteRoomWorkflowStore[] = [];
+const plan = {title:'review',nodes:[],policy:{maxDepth:2,maxConcurrency:4,rootTokenBudget:20,wallClockTimeoutMs:30000,approvalTimeoutMs:30000}};
+const attempt = {runId:'run',branchId:'main',nodeId:'one',scopeTag:'',pinnedSnapshotIds:[],pinnedEntryIds:[]};
+async function openStore() {
+    const store = await SqliteRoomWorkflowStore.open(directory,'project');
+    stores.push(store); return store;
+}
+beforeEach(async () => {directory=await mkdtemp(join(tmpdir(),'workflow-storage-'));});
+afterEach(async () => {for (const store of stores.splice(0)) store.close(); await rm(directory,{force:true,recursive:true});});
+
+it('fences a late attempt across SQLite connections and verifies published blob references after reopen',async () => {
+    const first=await openStore(), second=await openStore();
+    first.createRun('s','run','main',plan,'confirmed');
+    const old=first.beginAttempt('begin1',attempt), current=second.beginAttempt('begin2',attempt);
+    for (const row of [old,current]) {
+        first.transition('queue'+row.attemptSeq,row.invocationId,'pending','queued');
+        first.transition('run'+row.attemptSeq,row.invocationId,'queued','running');
+    }
+    expect(current.roomId).not.toBe(old.roomId);
+    expect(() => first.commitBlackboardSnapshot('old',old,[],[])).toThrow('STALE_INVOCATION');
+    const data=new TextEncoder().encode('原始证据\r\n😀\n\n最后一行');
+    const [sha,duplicate]=await Promise.all([first.blobs.write(data),second.blobs.write(data)]);
+    expect(duplicate).toBe(sha);
+    expect(() => second.commitBlackboardSnapshot('broken',current,[],['missing'])).toThrow('BLOB_MISSING');
+    const receipt=second.commitBlackboardSnapshot('publish',current,[],[sha]);
+    const restored=await openStore();
+    expect(restored.commitBlackboardSnapshot('publish',current,[],[sha])).toEqual(receipt);
+    expect(() => restored.commitBlackboardSnapshot('publish',current,[],[])).toThrow('IDEMPOTENCY_MISMATCH');
+    expect(restored.blobs.fetchBlobLines(receipt.snapshotId,sha,2,4).lines).toEqual(['😀','','最后一行']);
+    expect(() => restored.blobs.fetchBlobLines('unrelated',sha,1,1)).toThrow('BLOB_NOT_REFERENCED');
+    const orphan=await restored.blobs.write(new Uint8Array(2*1024*1024));
+    expect(orphan).not.toBe(sha);
+    await expect(restored.blobs.write(new Uint8Array(2*1024*1024+1))).rejects.toThrow('BLOB_TOO_LARGE');
+    expect(restored.blobs.collect(Date.now()+1)).toBe(1);
+    expect(restored.blobs.fetchBlobLines(receipt.snapshotId,sha,1,1).lines).toEqual(['原始证据']);
+});
+
+it('records each charge once and refuses an overdraw from a second connection', async () => {
+    const first=await openStore(), second=await openStore();
+    first.createRun('start','run','main',plan,'confirmed');
+    expect(first.deductBudget('charge1','run',14).spent).toBe(14);
+    expect(second.deductBudget('charge1','run',14).spent).toBe(14);
+    expect(() => second.deductBudget('charge2','run',7)).toThrow('BUDGET_EXCEEDED');
+    expect(second.deductBudget('charge3','run',6).spent).toBe(20);
+});
+
+it('atomically approves an override and guards explicit reads from already pinned downstream work', async () => {
+    const a=await openStore(), b=await openStore();
+    a.createRun('start','run','main',plan,'confirmed');
+    const source=a.beginAttempt('begin',attempt);
+    a.transition('queue',source.invocationId,'pending','queued');
+    a.transition('run',source.invocationId,'queued','running');
+    const provenance={...source,authorType:'agent' as const,authorId:'reviewer',createdAt:new Date().toISOString()};
+    const entries=['original','derived','indirect'].map((entryId,i)=>({entryId,kind:'claim' as const,body:entryId,title:entryId,
+        status:'active' as const,citations:i===0 ? [] : [i===1?'original':'derived'],provenance}));
+    const snapshot=a.commitBlackboardSnapshot('commit',source,entries,[]);
+    const inputs={...attempt,pinnedSnapshotIds:[snapshot.snapshotId],pinnedEntryIds:entries.map(row=>row.entryId)};
+    const check=a.beginAttempt('checkpoint',{...inputs,nodeId:'check'});
+    const downstream=b.beginAttempt('other',{...inputs,nodeId:'downstream'});
+    a.transition('wait',check.invocationId,'pending','waiting_approval');
+    const edit={supersedes:['original'],citations:[],title:'Correction',body:'Corrected premise'};
+    expect(()=>a.applyHumanOverride('bad',check.invocationId,snapshot.snapshotId,'operator',[edit,edit])).toThrow('ENTRY_NOT_IN_VIEW');
+    expect(b.board.read(downstream.invocationId).every(row=>row.entry.status==='active')).toBe(true);
+    const corrected=a.applyHumanOverride('approve',check.invocationId,snapshot.snapshotId,'operator',[edit]);
+    expect(corrected.disputedEntryIds).toEqual(['derived','indirect']);
+    expect(b.applyHumanOverride('approve',check.invocationId,snapshot.snapshotId,'operator',[edit])).toEqual(corrected);
+    const visible=b.board.read(downstream.invocationId);
+    const override=visible.find(row=>row.entry.kind==='human_override')!.entry.entryId;
+    expect(visible.find(row=>row.entry.entryId==='original')?.invalidation?.warning).toContain(override);
+    expect(visible.filter(row=>row.entry.status==='disputed').map(row=>row.entry.entryId).sort()).toEqual(['derived','indirect']);
+    expect(()=>b.board.checkCitations('main',['original'])).toThrow('CITATION_INVALIDATED');
+});
+
+it('requires an explicit evidence read before publication and reserves the remaining root budget atomically',async()=>{
+    const a=await openStore(), b=await openStore();
+    a.createRun('start','run','main',plan,'confirmed');
+    const root=a.beginAttempt('first',attempt);
+    a.transition('q',root.invocationId,'pending','queued');
+    a.transition('r',root.invocationId,'queued','running');
+    const source=a.publishDrafts('publish',root,'reviewer',[{entryId:'ev',kind:'evidence',title:'Record',body:'Original',citations:[]}],[]);
+    const next=a.beginAttempt('next',{...attempt,nodeId:'consumer',pinnedSnapshotIds:[source.snapshotId],pinnedEntryIds:['ev']});
+    a.transition('cq',next.invocationId,'pending','queued');
+    a.transition('cr',next.invocationId,'queued','running');
+    const draft={entryId:'claim',kind:'claim' as const,title:'Claim',body:'Derived',citations:['ev']};
+    expect(()=>b.publishDrafts('claim',next,'reviewer',[draft],[])).toThrow('EVIDENCE_NOT_VERIFIED');
+    b.verifyEntries(next.invocationId,['ev']);
+    expect(a.publishDrafts('claim',next,'reviewer',[draft],[]).snapshotId).toBeTruthy();
+    a.reserveBudget('turn','run',15);
+    expect(()=>b.reserveBudget('concurrent','run',6)).toThrow('BUDGET_EXCEEDED');
+    expect(b.reserveBudget('turn','run',15)).toEqual({reserved:15});
+    a.settleBudget('finish','turn',6);
+    expect(b.settleBudget('finish','turn',6)).toEqual({used:6});
+    expect(b.reserveBudget('concurrent','run',14)).toEqual({reserved:14});
+});
+
+it.each(['approve','edit'])('accepts the current revision at its loop limit through %s',async(action)=>{
+    const db=await openStore(), executor={nodeKind:'single_agent' as const,agentId:'review',fallbackModels:[]};
+    const nodes=[{nodeId:'a',dependsOn:[],onSignal:[],executor},{nodeId:'b',dependsOn:['a'],executor,
+        onSignal:[{signal:'REVISE' as const,targetNodeId:'a',maxIterations:1}]}];
+    db.startWorkflow('init','run','main',{...plan,nodes},'confirmed');
+    const latest=()=>db.readWorkflow('run','main').invocations.at(-1)!;
+    const complete=(revise:boolean)=>{
+        const row=latest();
+        expect(db.claimInvocation(row.invocationId)).toBe(true);
+        const {snapshotId}=db.publishDrafts(row.invocationId+'-commit',row,'closer',[],[]);
+        if (revise) expect(()=>db.submitControlSignal('wrong'+row.attemptSeq,row,{signal:'REVISE',targetNodeId:'a',blackboardCommitId:'foreign'}))
+            .toThrow('CONTROL_SNAPSHOT_MISMATCH');
+        db.submitControlSignal(row.invocationId+'-signal',row,revise ? {signal:'REVISE',targetNodeId:'a',blackboardCommitId:snapshotId}
+            : {signal:'PASS',blackboardCommitId:snapshotId});
+        return snapshotId;
+    };
+    complete(false);complete(true);complete(false);
+    const snapshot=complete(true), held=latest();
+    expect(held).toMatchObject({nodeId:'b',attemptSeq:2,status:'waiting_approval',errorCode:'REVISION_LIMIT'});
+    expect(()=>db.approveWorkflow('wrong-approval','run','main',held.invocationId,'foreign','confirmed')).toThrow('SNAPSHOT_CHANGED');
+    expect(held.reviewSnapshotId).toBe(snapshot);
+    if (action==='edit') db.applyHumanOverride('approved',held.invocationId,snapshot,'operator',[
+        {title:'Correction',body:'Revisit the finding',citations:[],supersedes:[]}]);
+    else db.approveWorkflow('approved','run','main',held.invocationId,snapshot,'confirmed');
+    db.claimInvocation(held.invocationId);
+    expect(db.releaseRevision('run','main',held.invocationId)).toBe(true);
+    expect(db.releaseRevision('run','main',held.invocationId)).toBe(true);
+    expect(latest()).toMatchObject({nodeId:'a',attemptSeq:3,status:'queued'});
+});
+
+async function rawDatabase() {
+    const moduleName='node:sqlite';
+    const {DatabaseSync}=await import(moduleName) as {DatabaseSync:new(path:string)=>WorkflowDatabase};
+    return new DatabaseSync(join(directory,'project','workflows.sqlite'));
+}
+
+it('authenticates encrypted spans after reopen, scopes reads and reclaims expired payloads',async()=>{
+    const db=await SqliteRoomWorkflowStore.open(directory,'project',650);
+    stores.push(db);
+    db.createRun('start','run','main',plan,'confirmed');
+    const row=db.beginAttempt('first',attempt), secret='confidential test trace 😀';
+    const id=db.audit.record(row,'tool-1','tool',{toolExchange:{name:'read_entries',input:secret,output:['found']}},'turn');
+    const reopened=await openStore(), raw=await rawDatabase();
+    try {
+        const {span,payload}=reopened.audit.read('run',id);
+        expect(payload.toolExchange?.input).toBe(secret);
+        expect(JSON.stringify(span)).not.toContain(secret);
+        const trace=reopened.audit.list('run','',100);
+        expect(trace.map(s=>s.kind).sort()).toEqual(['branch','invocation','node','run','tool','turn']);
+        expect(trace.some(s=>s.spanId===span.parentSpanId && s.kind==='turn')).toBe(true);
+        expect(reopened.audit.list('run',trace[1]!.spanId,1)).toEqual([trace[2]]);
+        expect(()=>db.audit.read('other-run',id)).toThrow('AUDIT_SPAN_NOT_FOUND');
+        const {encrypted_payload}=raw.prepare('SELECT encrypted_payload FROM audit_spans WHERE span_id=?').get(id) as {encrypted_payload:Uint8Array};
+        expect(Buffer.from(encrypted_payload).includes(Buffer.from(secret))).toBe(false);
+        expect((await stat(join(directory,'.audit-keys','project'))).mode & 0o777).toBe(0o600);
+        expect(()=>raw.prepare('DELETE FROM audit_spans WHERE span_id=?').run(id)).toThrow('AUDIT_RETENTION_ACTIVE');
+        expect(()=>raw.prepare('UPDATE audit_spans SET encrypted_payload=? WHERE span_id=?').run(new Uint8Array(30),id)).toThrow('IMMUTABLE_AUDIT_SPAN');
+        raw.exec('BEGIN IMMEDIATE; DROP TRIGGER immutable_audit_span');
+        raw.prepare('UPDATE audit_spans SET encrypted_payload=? WHERE span_id=?').run(new Uint8Array(30),id);
+        const {WorkflowAudit}=await import('../src/storage/room-workflow-audit');
+        const {readFile}=await import('node:fs/promises');
+        const verifier=new WorkflowAudit(raw,'project',await readFile(join(directory,'.audit-keys','project')),650);
+        expect(()=>verifier.read('run',id)).toThrow('AUDIT_INTEGRITY');
+        raw.exec('ROLLBACK');
+        await new Promise(resolve=>setTimeout(resolve,Math.max(0,Date.parse(span.expiresAt)-Date.now()+5)));
+        expect(()=>db.audit.read('run',id)).toThrow('AUDIT_SPAN_NOT_FOUND');
+        expect(db.audit.list('run','',100)).toEqual([]);
+        for (let level=0;level<trace.length;level++) db.audit.collect();
+        expect(raw.prepare('SELECT COUNT(*) AS count FROM audit_spans').get()).toMatchObject({count:0});
+    } finally {raw.close();}
+});
+
+it('upgrades a version-one checkpoint and reconciles its existing Room reservation once',async()=>{
+    await mkdir(join(directory,'project'));
+    const raw=await rawDatabase();
+    try {
+        raw.exec(workflowSchemaV1);
+        raw.exec("PRAGMA user_version=1; INSERT INTO budget_ledger VALUES('run',100,0,25)");
+        raw.prepare('INSERT INTO chain_runs VALUES(?,?,?,?,?)').run('run','run','confirmed',JSON.stringify(plan),Date.now());
+        raw.exec("INSERT INTO chain_branches(branch_id,run_id) VALUES('main','run'); INSERT INTO node_slots VALUES('main','one','',1,0,NULL)");
+        raw.exec("INSERT INTO node_invocations VALUES('inv','main','one','',1,'running','[]','[]','room',NULL,NULL)");
+        raw.exec("INSERT INTO budget_reservations VALUES('inv-room','run',25,0); INSERT INTO workflow_exchanges VALUES('inv',0,'digest')");
+        const db=await openStore();
+        expect(raw.prepare('PRAGMA user_version').get()).toMatchObject({user_version:2});
+        expect(db.turnState('room')).toMatchObject({invocationId:'inv',phaseId:undefined,status:'running'});
+        expect(raw.prepare('SELECT phase FROM workflow_exchanges').get()).toMatchObject({phase:'inv'});
+        expect(db.hasLegacyRoomBudget('inv')).toBe(true);
+        db.settleBudget('inv-legacy-usage','inv-room',12);
+        db.settleBudget('inv-legacy-usage','inv-room',12);
+        expect(db.hasLegacyRoomBudget('inv')).toBe(false);
+        expect(raw.prepare('SELECT spent,reserved FROM budget_ledger').get()).toMatchObject({spent:12,reserved:0});
+    } finally {raw.close();}
+});
+
+it('serializes a public reservation against a contending SQLite writer on another thread',async()=>{
+    const db=await openStore();
+    db.createRun('start','run','main',plan,'confirmed');
+    const worker=new Worker(`
+        const {parentPort,workerData}=require('node:worker_threads');
+        const {DatabaseSync}=require('node:sqlite');
+        const db=new DatabaseSync(workerData);
+        db.exec("BEGIN IMMEDIATE; UPDATE budget_ledger SET spent=19 WHERE root_run_id='run'");
+        parentPort.postMessage('locked');
+        setTimeout(()=>{db.exec('COMMIT');db.close();},120);
+    `,{eval:true,workerData:join(directory,'project','workflows.sqlite')});
+    const finished=once(worker,'exit');
+    try {
+        await once(worker,'message');
+        expect(()=>db.reserveBudget('overspend','run',5)).toThrow('BUDGET_EXCEEDED');
+        expect(db.reserveBudget('last','run',1)).toEqual({reserved:1});
+        expect(await finished).toEqual([0]);
+    } finally {await worker.terminate();}
+});
+
+it('recovers the committed tool receipt after interruption between SQLite and CAS publication',async()=>{
+    const db=await openStore();
+    db.createRun('start','run','main',plan,'confirmed');
+    const row=db.beginAttempt('first',attempt);
+    db.transition('q',row.invocationId,'pending','queued');
+    db.transition('r',row.invocationId,'queued','running');
+    const write=db.blobs.write.bind(db.blobs);
+    db.blobs.write=async()=>{throw new Error('fixture interruption');};
+    const response={message:{role:'assistant' as const,content:'handoff'},results:[],invalid:false};
+    let applied=0;
+    const apply=()=>{
+        applied++;
+        db.publishDrafts('publish',row,'closer',[],[]);
+        return response;
+    };
+    await expect(db.appendExchange(row.invocationId,row.invocationId,0,apply)).rejects.toThrow('fixture interruption');
+    db.blobs.write=write;
+    const restored=await openStore();
+    expect(restored.exchanges(row.invocationId)).toEqual([response]);
+    await restored.appendExchange(row.invocationId,row.invocationId,0,apply);
+    expect(applied).toBe(1);
+    expect(restored.readWorkflow('run','main').snapshots).toHaveLength(1);
+    const raw=await rawDatabase();
+    try {
+        const result=raw.prepare('SELECT exchange,pending FROM workflow_exchanges').get();
+        expect(result).toMatchObject({exchange:expect.stringMatching(/^[a-f0-9]{64}$/),pending:null});
+    } finally {raw.close();}
+});

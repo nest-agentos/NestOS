@@ -1,0 +1,51 @@
+import type {AuditSpan, AuditPayload, AgentBoardDraft, ControlPlaneSignal, GuardedBoardEntry, HumanBoardEdit, InvocationIdentity,
+    NodeStatus, SubPlanSpec} from '@nestos/app-contracts/services';
+import type {RoutingView} from './workflow-routing';
+
+export type WorkflowModelInput = import('@nestos/llm-tasks').DurableProgramInput;
+
+export type WorkflowTurnState = InvocationIdentity & {rootRunId:string;status:NodeStatus;deadline:number};
+export interface WorkflowRepository {
+    turnState(roomId:string):WorkflowTurnState;
+    hasLegacyRoomBudget(invocation:string):boolean;
+    audit: {
+        record(subject:InvocationIdentity,op:string,kind:AuditSpan['kind'],payload:AuditPayload,turnId?:string):string;
+        read(run:string,span:string):{span:AuditSpan;payload:AuditPayload};
+        list(run:string,after:string,limit:number):AuditSpan[];
+    };
+    acceptedStart(op:string,command:unknown): boolean;
+    startWorkflow(op: string, run: string, branch: string, plan: SubPlanSpec, digest: string, evidenceIds: readonly string[],command:unknown): unknown;
+    readWorkflow(run: string, branch: string): RoutingView & {confirmDigest:string; createdAt:number};
+    transition(op: string, invocation: string, from: NodeStatus, to: NodeStatus, code?: string): unknown;
+    expire(run:string,branch:string,now?:number): void;
+    protect(op:string,run:string,branch:string,invocation:string,action:'pauseRunningNode'|'resumeAuth'):unknown;
+    failTurn(invocation:string,phase:string|undefined,code:string,suspend:boolean):boolean;
+    recoverFailedTurn(invocation:string,phase:string|undefined):boolean;
+    steer(op:string,run:string,branch:string,invocation:string,author:string,edits:readonly HumanBoardEdit[]):unknown;
+    cancelWorkflow(op:string,run:string,branch:string,invocation?:string): unknown;
+    retryWorkflow(op:string,run:string,branch:string,invocation:string): unknown;
+    claimInvocation(invocation:string): boolean;
+    releaseRevision(run:string,branch:string,invocation:string): boolean;
+    approveWorkflow(op: string, run: string, branch: string, invocation: string, snapshot: string, digest: string): unknown;
+    applyHumanOverride(op: string, invocation: string, expected: string, author: string, edits: readonly HumanBoardEdit[]): unknown;
+    publishDrafts(op: string, sender: InvocationIdentity, author: string, drafts: readonly AgentBoardDraft[],
+        blobs: readonly string[]): {operationId:string;snapshotId:string};
+    submitControlSignal(op: string, sender: InvocationIdentity, control: ControlPlaneSignal): {operationId:string;snapshotId:string};
+    board: {read(invocation: string): GuardedBoardEntry[]};
+    verifyEntries(invocation: string, ids: readonly string[]): GuardedBoardEntry[];
+    readLines(invocation: string, sha: string, start: number, end: number): {lines:string[];totalLines:number;startLine:number};
+    blobs: {write(bytes: Uint8Array): Promise<string>};
+    prepareExchange(round:string, input:WorkflowModelInput): Promise<WorkflowModelInput>;
+    exchanges(invocation: string, phase?:string): WorkflowExchange[];
+    appendExchange(invocation:string,phase:string,index:number,apply:()=>WorkflowExchange): Promise<unknown>;
+    pendingHandoffs(branch:string):{op:string;amount:number;phase:string;invocationId:string}[];
+    reserveBudget(op: string, run: string, tokens: number,sender?:InvocationIdentity): unknown;
+    settleBudget(op: string, reservation: string, used: number): unknown;
+}
+export type WorkflowRepositoryFactory = (projectId: string) => Promise<WorkflowRepository>;
+
+export interface WorkflowExchange {
+    message: import('@nestos/llm-context').ChatMessage;
+    results: import('@nestos/llm-context').ChatMessage[];
+    invalid: boolean;
+}

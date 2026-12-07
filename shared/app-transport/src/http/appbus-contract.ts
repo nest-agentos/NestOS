@@ -6,6 +6,7 @@ import {
 import type {
   ApplicationBackend,
   ApplicationEvents,
+  RoomWorkflowOperatorPort,
   ApplicationServices,
   ClientDiagnostic,
   DocumentChatFile,
@@ -29,6 +30,11 @@ function objectSchema<T extends object>(label: string) {
     }
     return input as T;
   });
+}
+
+function workflowMethod<K extends keyof RoomWorkflowOperatorPort>(name: K) {
+  return {input: objectSchema<Parameters<RoomWorkflowOperatorPort[K]>[0]>('roomWorkflows.' + name),
+    output: passThrough<Awaited<ReturnType<RoomWorkflowOperatorPort[K]>>>()};
 }
 
 function emptyOrObjectSchema<T = Record<string, never>>() {
@@ -180,6 +186,12 @@ export const NESTOS_APPBUS_CONTRACT = {
       output: passThrough<Awaited<ReturnType<NonNullable<ApplicationBackend['readRoom']>>>>(),
       safeToRetry: true,
     },
+    'roomWorkflows.preview': {...workflowMethod('preview'), safeToRetry: true},
+    'roomWorkflows.readBranch': {...workflowMethod('readBranch'), safeToRetry: true},
+    'roomWorkflows.readEntries': {...workflowMethod('readEntries'), safeToRetry: true},
+    'roomWorkflows.fetchBlobLines': {...workflowMethod('fetchBlobLines'), safeToRetry: true},
+    'roomWorkflows.listAudit': {...workflowMethod('listAudit'), safeToRetry: true},
+    'roomWorkflows.readAudit': {...workflowMethod('readAudit'), safeToRetry: true},
     'roomChains.read': {
       input: objectSchema<Parameters<NonNullable<ApplicationBackend['roomChains']>>[0]>('roomChains.read'),
       output: passThrough<Awaited<ReturnType<NonNullable<ApplicationBackend['roomChains']>>>>(),
@@ -342,6 +354,7 @@ export const NESTOS_APPBUS_CONTRACT = {
       output: passThrough<Awaited<ReturnType<NonNullable<ApplicationBackend['changeRoom']>>>>(),
       idempotency: 'L2_RECORD' as const,
     },
+    'roomWorkflows.change': {...workflowMethod('change'), idempotency: 'L2_RECORD' as const},
     'roomChains.change': {
       input: objectSchema<Parameters<NonNullable<ApplicationBackend['changeRoomChain']>>[0]>('roomChains.change'),
       output: passThrough<Awaited<ReturnType<NonNullable<ApplicationBackend['changeRoomChain']>>>>(),

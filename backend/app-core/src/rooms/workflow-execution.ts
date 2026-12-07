@@ -1,0 +1,140 @@
+import {createModuleLogger} from '@nestos/common';
+import {KernelError, KernelErrorCode, type Kernel} from '@nestos/durable-kernel';
+import {sessionDirectoryStorage} from '@nestos/llm-session';
+import type {LocalApplicationServices, NodeInvocation, RoomSettings, RunnableNode} from '@nestos/app-contracts/services';
+import {compileBoardContext} from './context-compiler';
+import {RoomStore} from './store';
+import {changeRoomRecord, effectiveReason} from './state';
+import {listTargets} from './targets';
+import type {RoomExecution} from './execution';
+import {roomExecutionSession} from './execution-session';
+import {fail, textSize} from './rules';
+import {workflowEffect, workflowProgram, type WorkflowJob} from './workflow-program';
+import type {WorkflowRepository, WorkflowRepositoryFactory} from './workflow-repository';
+import {closeWorkflowRoom,drainHandoffs} from './workflow-handoff';
+import {roomErrorCode,workflowAuthorizationErrors} from './turn-result';
+
+const log = createModuleLogger('room-workflow');
+type Services = Pick<LocalApplicationServices,'vfs'|'projects'|'agentService'>;
+type Lease = {acquireMetadataLease(id:string):Promise<boolean>; acquireLater(id:string):Promise<boolean>};
+const sessionId = (job:WorkflowJob) => roomExecutionSession({projectId:job.projectId,roomId:'workflow:'+job.runId+':'+job.branchId});
+
+export class WorkflowExecution {
+    constructor(private readonly kernel: Kernel, private readonly services: Services, private readonly rooms: Pick<RoomExecution,'admit'>,
+        private readonly lease: Lease, private readonly repository: WorkflowRepositoryFactory,
+        private readonly authorize: (project:string)=>Promise<void>) {
+        kernel.registerProgram(workflowProgram);
+        kernel.registerEffect({...workflowEffect,recoveryPolicy:'idempotent-retry',execute:async (input,context) => {
+            const job=input as WorkflowJob;
+            if (context.sessionId!==sessionId(job)) return fail('ROOM_CHAIN_SCOPE');
+            return this.advance(job);
+        }});
+    }
+
+    async arm(job: WorkflowJob, op: string) {
+        await this.authorize(job.projectId);
+        const id=sessionId(job), storage=sessionDirectoryStorage(id);
+        if (!await this.lease.acquireMetadataLease(id)) return fail('ROOM_EXECUTION_OWNED');
+        try {await this.kernel.openSession(id,storage);}
+        catch (error) {
+            if (!(error instanceof KernelError) || error.code!==KernelErrorCode.SESSION_NOT_FOUND) throw error;
+            try {await this.kernel.createSession({id,storage});} catch {await this.kernel.openSession(id,storage);}
+        }
+        if (!await this.lease.acquireLater(id)) return fail('ROOM_EXECUTION_OWNED');
+        const session=await this.kernel.openSession(id);
+        await session.submit({program:workflowProgram.manifest, input:{...job,operationId:op},requestId:'workflow-'+op});
+    }
+
+    private async advance(job: WorkflowJob) {
+        const db=await this.repository(job.projectId);
+        db.expire(job.runId,job.branchId);
+        const view=db.readWorkflow(job.runId,job.branchId);
+        const canceling=view.invocations.filter(row=>row.status==='canceling');
+        const pending=await drainHandoffs(this.kernel,db,job.projectId,job.branchId,view.invocations);
+        for (const row of canceling) if (!pending.has(row.invocationId)) await this.stop(job,db,row);
+        const candidates=view.invocations.filter(row=>(row.status==='running' || row.status==='queued') && !pending.has(row.invocationId))
+            .sort((a,b)=>Number(b.status==='running')-Number(a.status==='running'));
+        if (!candidates.length) {
+            if (canceling.length || pending.size) return {retryAt:Date.now()+400};
+            const open=view.invocations.filter(row=>['waiting_approval','paused_human','paused_auth'].includes(row.status));
+            if (!open.length) return {};
+            const checkpoint=open.filter(row=>row.status==='waiting_approval' || row.resumeAfterAuth==='waiting_approval');
+            return {retryAt:Math.min(view.createdAt+view.plan.policy.wallClockTimeoutMs,
+                ...checkpoint.map(row=>(row.statusSince ?? view.createdAt)+view.plan.policy.approvalTimeoutMs))};
+        }
+        await Promise.all(candidates.slice(0,view.plan.policy.maxConcurrency).map(async row => {
+            const node=view.plan.nodes.find(item=>item.nodeId===row.nodeId)!;
+            await this.step(job,db,row,node,row.publishedSnapshotId,view.createdAt+view.plan.policy.wallClockTimeoutMs);
+        }));
+        return {retryAt:Date.now()+400};
+    }
+
+    private async stop(job: WorkflowJob, db: WorkflowRepository, row: NodeInvocation) {
+        const store=new RoomStore(await this.services.vfs.openFileSystem('/'));
+        const scope={projectId:job.projectId,roomId:row.roomId!,operationId:row.phaseId ?? row.invocationId};
+        const room=await store.find(scope);
+        if (room && room.chainId!==job.runId) return fail('ROOM_CHAIN_SCOPE');
+        // The per-turn guard prevents another speaker from starting. Let admitted work reach its receipt.
+        if (room?.active || room?.reason==='unverified') return;
+        if (db.hasLegacyRoomBudget(row.invocationId)) db.settleBudget(row.invocationId+'-legacy-usage',row.invocationId+'-room',room?.usedTokens ?? 0);
+        db.transition(row.invocationId+'-stopped',row.invocationId,'canceling','canceled');
+    }
+
+    private async step(job: WorkflowJob, db: WorkflowRepository, row: NodeInvocation, node: RunnableNode, snapshot: string | undefined, end: number) {
+        const started=performance.now();
+        try {
+            await this.authorize(job.projectId);
+            if (Date.now()>=end) fail('WORKFLOW_TIMEOUT');
+            if (node.executor.nodeKind!=='swarm_room') return fail('UNSUPPORTED_EXECUTOR');
+            if (row.status==='queued' && !db.claimInvocation(row.invocationId)) return;
+            if (row.errorCode==='REVISION_LIMIT' && db.releaseRevision(job.runId,job.branchId,row.invocationId)) return;
+            const entries=db.board.read(row.invocationId).map(item=>item.entry);
+            const board=compileBoardContext(entries,node.executor.settings.tokenBudget,textSize);
+            const room=await this.discuss(job,db,row,node.executor.settings,board);
+            const reason=effectiveReason(room);
+            if (reason==='running' || reason==='stopping') return;
+
+            if (room.errorCode && workflowAuthorizationErrors.has(room.errorCode) && db.recoverFailedTurn(row.invocationId,row.phaseId)) return;
+            if (reason!=='concluded' && reason!=='turn-limit') return fail(room.errorCode ?? 'ROOM_'+reason.toUpperCase().replaceAll('-','_'));
+            await closeWorkflowRoom(this.kernel,db,job.projectId,row,node,room,board,snapshot,async()=>{
+                await this.authorize(job.projectId);
+                this.assertRunning(db,row);
+            });
+        } catch (error) {
+            const code=roomErrorCode(error);
+            if (!db.failTurn(row.invocationId,row.phaseId,code,workflowAuthorizationErrors.has(code))) return;
+            log.warn('workflow.step',{operationId:row.invocationId,stage:'execute',result:'failure',code,durationMs:Math.round(performance.now()-started)});
+        }
+    }
+
+    private assertRunning(db:WorkflowRepository, row:NodeInvocation) {
+        const current=db.turnState(row.roomId!);
+        if (Date.now()>=current.deadline) fail('WORKFLOW_TIMEOUT');
+        if (current?.status!=='running' || current.phaseId!==row.phaseId) fail('WORKFLOW_TURN_STOPPED');
+    }
+
+    private async discuss(job: WorkflowJob, db: WorkflowRepository, row: NodeInvocation, settings: RoomSettings, board: string) {
+        const store=new RoomStore(await this.services.vfs.openFileSystem('/'));
+        const scope={projectId:job.projectId,roomId:row.roomId!,operationId:row.phaseId ?? row.invocationId};
+        const room=await store.find(scope) ?? await store.update(scope,before => before ?? {...changeRoomRecord({...scope,
+            operationId:row.roomId!,kind:'save',revision:0,settings}),chainId:job.runId,workflowBranchId:job.branchId},true);
+        if (room.chainId!==job.runId) return fail('ROOM_CHAIN_SCOPE');
+        if (!room.active && db.hasLegacyRoomBudget(row.invocationId) && room.receipts.includes(row.invocationId))
+            db.settleBudget(row.invocationId+'-legacy-usage',row.invocationId+'-room',room.usedTokens);
+        if (room.receipts.includes(scope.operationId) || room.active || row.publishedSnapshotId) return room;
+        if (room.reason==='unverified') return fail('ROOM_UNVERIFIED');
+        const targets=await listTargets(this.services,job.projectId);
+        const send={...scope,kind:'send' as const,text:'Carry out the assignment using the pinned blackboard and room rules.'};
+        const refs={digest:row.invocationId,items:[{reference:{kind:'artifact' as const,id:row.invocationId},title:'Blackboard',markdown:board,truncated:false}]};
+        changeRoomRecord(send,room,targets,refs);
+        await this.authorize(job.projectId);
+        this.assertRunning(db,row);
+        await this.rooms.admit(scope);
+        return store.update(scope,before => {
+            this.assertRunning(db,row);
+            if (before?.chainId!==job.runId) return fail('ROOM_CHAIN_SCOPE');
+            if (before.receipts.includes(scope.operationId)) return before;
+            return changeRoomRecord(send,{...before,handoff:undefined},targets,refs);
+        });
+    }
+}

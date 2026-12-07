@@ -3,6 +3,7 @@
 // Platform-neutral Tool device driver used by KernelAdapters capability scopes.
 
 import { z } from 'zod/v4';
+import {compileToolInput} from '../contracts/tool-schema';
 import type {
   IToolService,
   ToolMeta,
@@ -331,7 +332,7 @@ export class ToolDeviceDriver implements IDeviceDriver, IToolService {
       description() { return Promise.resolve(meta.description); },
       prompt() { return Promise.resolve(meta.description); },
       userFacingName() { return meta.name; },
-      inputSchema: z.fromJSONSchema(schema as Parameters<typeof z.fromJSONSchema>[0]),
+      inputSchema: compileToolInput(schema as Record<string,unknown>),
       isConcurrencySafe() { return meta.sideEffect === 'none'; },
       isReadOnly() { return meta.sideEffect === 'none'; },
       isEnabled() { return meta.enabled; },

@@ -90,6 +90,9 @@ import {expireRooms, roomArchiveWorker} from '../rooms/archive';
 import {RoomStore} from '../rooms/store';
 import {isRoomExecutionSession} from '../rooms/execution-session';
 import {RoomChainExecution} from '../rooms/chain-execution';
+import {workflowTurnGuard} from '../rooms/workflow-turn';
+import {WorkflowExecution} from '../rooms/workflow-execution';
+import {WorkflowOperator} from '../rooms/workflow-service';
 import {RoomChains} from '../rooms/chain-service';
 import {authorizeScheduledRound} from '../dream/schedule-authority';
 import {DREAM_SCHEDULE_INDEX} from '../dream/config-store';
@@ -188,6 +191,8 @@ export interface ApplicationRuntime {
     sessionArchiveFiles?: import('@nestos/app-contracts/services').SessionArchiveFiles;
     roomExecution?: Pick<RoomExecution, 'admit'>;
     roomChainService?: RoomChains;
+    authorizeWorkflowWrite?(projectId: string): Promise<void>;
+    roomWorkflows?: Pick<WorkflowOperator,'change'|'preview'|'readBranch'|'readEntries'|'fetchBlobLines'|'readAudit'|'listAudit'>;
     sessionRecovery: NativeSessionRecovery;
     serviceControl?:import('@nestos/app-contracts/services').RuntimeServiceControl;
     events: UserEventService;
@@ -232,6 +237,7 @@ export interface ApplicationRuntime {
 }
 
 export interface ApplicationRuntimeOptions {
+    workflowRepository?: import('../rooms/workflow-repository').WorkflowRepositoryFactory;
     sessionArchiveFiles?: import('@nestos/app-contracts/services').SessionArchiveFiles;
     /** Trusted build identity of the running host, independent of a next-start release pointer. */
     runningVersion?: string;
@@ -626,8 +632,26 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
         const requestDeletion = (id: string) => sessionDeletions.request(id);
         const sessionLifecycle = Object.assign(sessionLifecycleService, {requestSessionDeletion: requestDeletion,
             requestSessionDeletions: (ids: readonly string[]) => sessionDeletions.requestBatch(ids)});
-        const roomExecution = new RoomExecution(kernelCore, {vfs, agentService, projects}, recovery);
+        const authorizeWorkflowRead=async(id:string)=>{
+            await projects.get(id);
+            if (id==='root' && !(options.superadminHost?.allows('superadmin.view') ?? !options.configurationReadonly))
+                throw new FSError('EACCES','Project requires manager view permission');
+        };
+        const authorizeWorkflow=async (id:string) => {
+            await authorizeWorkflowRead(id);
+            options.moduleAuthorization?.('flows.execute',id);
+            if (id==='root' && !(options.superadminHost?.allows('superadmin.operate') ?? !options.configurationReadonly))
+                throw new FSError('EACCES','Project operation requires manager permission');
+            if (projects.remoteMounts?.list(id).some(mount=>mount.at==='/' && mount.access==='ro'))
+                throw new FSError('EACCES','Project is read-only');
+        };
+        const roomExecution = new RoomExecution(kernelCore,{vfs,agentService,projects},recovery,
+            options.workflowRepository && workflowTurnGuard(options.workflowRepository,authorizeWorkflow));
         const roomChainExecution = new RoomChainExecution(kernelCore, kernel.dagPlugins, {vfs, agentService, projects}, roomExecution, recovery);
+        const workflowExecution=options.workflowRepository && new WorkflowExecution(kernelCore,{vfs,agentService,projects},
+            roomExecution,recovery,options.workflowRepository,authorizeWorkflow);
+        const roomWorkflows=workflowExecution && new WorkflowOperator({agentService,projects},options.workflowRepository!,
+            workflowExecution,authorizeWorkflow,options.superadminHost?.actorId ?? 'local',authorizeWorkflowRead);
         remoteGuard = async id => {
             if (!await recovery.acquireMetadataLease(id)) throw new Error(`Session is owned by another host: ${id}`);
             await mountGuard(id);
@@ -1113,7 +1137,7 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
         const startBackground = () => startup.activate();
         if (policy.workers !== 'after-ready') startBackground();
         diagnostics.record({module: 'application', operation: 'application.runtime', stage: 'ready', result: 'success', level: 'info'});
-        const runtime: ApplicationRuntime = { sessionArchiveFiles: options.sessionArchiveFiles, roomExecution, roomChainService, sessionRecovery, events, diagnostics, serviceControl:options.serviceControl,vfs, llmDriver, agentService, configuration, sessionRepository, sessionLifecycle, flowEngine, sessionFiles, directoryMounts, projects, executionConnections, toolConnections: options.toolConnections,
+        const runtime: ApplicationRuntime = { sessionArchiveFiles: options.sessionArchiveFiles, roomExecution, roomChainService, roomWorkflows, authorizeWorkflowWrite:authorizeWorkflow, sessionRecovery, events, diagnostics, serviceControl:options.serviceControl,vfs, llmDriver, agentService, configuration, sessionRepository, sessionLifecycle, flowEngine, sessionFiles, directoryMounts, projects, executionConnections, toolConnections: options.toolConnections,
             flowInstallations: installations, toolPackages: installations.toolPackages, kernel, sessionManager, commandBus, independentCalls, runCatalog, quiesce, dispose, startBackground, prepareSession: async id => {
                 await initializeProjects(); return !await sessionRepository.isSessionDeletionPending(id) && recovery.acquireLater(id);
             },

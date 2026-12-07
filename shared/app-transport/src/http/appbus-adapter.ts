@@ -329,6 +329,16 @@ export function overlayAppBusBackend(
     roomMentions: request => bus.request('rooms.mentions', request).catch(restoreRoomFailure),
     previewRoomReferences: request => bus.request('rooms.previewReferences', request).catch(restoreRoomFailure),
     readRoom: request => bus.request('rooms.read', request).catch(restoreRoomFailure),
+    roomWorkflows: {
+      preview: request => bus.request('roomWorkflows.preview', request),
+      readBranch: request => bus.request('roomWorkflows.readBranch', request),
+      readEntries: request => bus.request('roomWorkflows.readEntries', request),
+      fetchBlobLines: request => bus.request('roomWorkflows.fetchBlobLines', request),
+      listAudit: request => bus.request('roomWorkflows.listAudit', request),
+      readAudit: request => bus.request('roomWorkflows.readAudit', request),
+      change: request => bus.command('roomWorkflows.change', request, {operationId: request.operationId})
+        .then(op => unwrapCommandResult(op, 'roomWorkflows.change')),
+    },
     roomChains: request => bus.request('roomChains.read', request).catch(restoreRoomFailure),
     changeRoomChain: request => bus.command('roomChains.change', request, {operationId: request.operationId})
       .then(op => unwrapCommandResult(op, 'roomChains.change')).catch(restoreRoomFailure),
