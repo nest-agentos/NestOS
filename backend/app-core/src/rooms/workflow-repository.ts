@@ -2,6 +2,8 @@ import type {WorkflowSeed,WorkflowSessionBinding,WorkflowSessionCard,WorkflowSna
     NodeStatus, SubPlanSpec,RoomWorkflowCommand,WorkflowRunCursor,WorkflowRunSummary} from '@nestos/app-contracts/services';
 import type {RoutingView} from './workflow-routing';
 
+export type WorkflowModelBinding=(connection:string,model:string)=>Promise<{provider:string;maxOutput?:number;contextWindow?:number}>;
+
 export type WorkflowModelInput = import('@nestos/llm-tasks').DurableProgramInput;
 
 export type WorkflowTurnState = InvocationIdentity & {rootRunId:string;status:NodeStatus;deadline:number};
@@ -15,7 +17,7 @@ export interface WorkflowRepository {
     confirmedPlan(revision:string):SubPlanSpec;
     acceptedSubplan(command:Extract<RoomWorkflowCommand,{kind:'approveSubplan'}>):boolean;
     approveSubplan(command:Extract<RoomWorkflowCommand,{kind:'approveSubplan'}>,child:SubPlanSpec,actor:string):unknown;
-    addSupplement(op:string,row:InvocationIdentity,question:string,answer:string,sha:string,parents:string[],citations:string[],author:string):{entryId:string;snapshotId:string};
+    addSupplement(op:string,row:InvocationIdentity,question:string,answer:string,sha:string,parents:string[],citations:string[],author:string,kind:'evidence'|'open_question',citationLines:import('@nestos/app-contracts/services').WorkflowCitationLines[]):{entryId:string;snapshotId:string};
     admitModel(op:string,invocation:string,provider:string,model:string,amount:number):boolean;
     releaseModel(op:string):void;
     rateWaiting():Set<string>;
@@ -26,7 +28,7 @@ export interface WorkflowRepository {
     branches(run:string):import('@nestos/app-contracts/services').Branch[];
     readSnapshot(run:string,branch:string,snapshot:string):WorkflowSnapshotReview;
     readSource(run:string,branch:string,snapshot:string,sha:string,start:number,end:number):{lines:string[];startLine:number;totalLines:number};
-    listRuns(after?:WorkflowRunCursor):{runs:WorkflowRunSummary[];next?:WorkflowRunCursor};
+    listRuns(after?:WorkflowRunCursor,rootsOnly?:boolean):{runs:WorkflowRunSummary[];next?:WorkflowRunCursor};
     acceptedRevision(command:RevisionApproval):boolean;
     approveRevision(command:RevisionApproval,plan:SubPlanSpec,actorId:string):unknown;
     turnState(roomId:string):WorkflowTurnState;
@@ -38,7 +40,7 @@ export interface WorkflowRepository {
     };
     acceptedStart(op:string,command:unknown): boolean;
     startWorkflow(op: string, run: string, branch: string, plan: SubPlanSpec, digest: string, evidenceIds: readonly string[],command:unknown,inputs?:WorkflowSeed[],binding?:WorkflowSessionBinding): unknown;
-    readWorkflow(run: string, branch: string): RoutingView & {confirmDigest:string; createdAt:number;budget:{limit:number;spent:number;reserved:number}};
+    readWorkflow(run: string, branch: string): RoutingView & {confirmDigest:string; createdAt:number;budget:{limit:number;spent:number;reserved:number;overReservation?:number}};
     transition(op: string, invocation: string, from: NodeStatus, to: NodeStatus, code?: string): unknown;
     expire(run:string,branch:string,now?:number): void;
     protect(op:string,run:string,branch:string,invocation:string,action:'pauseRunningNode'|'resumeAuth'):unknown;
@@ -58,14 +60,15 @@ export interface WorkflowRepository {
     verifyEntries(invocation: string, ids: readonly string[]): GuardedBoardEntry[];
     readLines(invocation: string, sha: string, start: number, end: number, shortPage?:boolean): {lines:string[];totalLines:number;startLine:number};
     blobs: {write(bytes: Uint8Array): Promise<string>};
-    prepareExchange(round:string, input:WorkflowModelInput): Promise<WorkflowModelInput>;
+    prepareExchange(round:string, input:WorkflowModelInput,invocation:string): Promise<WorkflowModelInput>;
     exchanges(invocation: string, phase?:string): WorkflowExchange[];
     appendExchange(invocation:string,phase:string,index:number,apply:()=>WorkflowExchange): Promise<unknown>;
     pendingHandoffs(branch:string):{op:string;amount:number;phase:string;invocationId:string}[];
-    reserveBudget(op: string, run: string, tokens: number,sender?:InvocationIdentity): unknown;
+    availableBudget(op:string,run:string):{available:number;waiting:boolean};
+    reserveBudget(op: string, run: string, tokens: number,sender?:InvocationIdentity,waitForReservations?:boolean): unknown;
     settleBudget(op: string, reservation: string, used: number): unknown;
 }
-export type WorkflowRepositoryFactory = (projectId: string) => Promise<WorkflowRepository>;
+export type WorkflowRepositoryFactory = ((projectId: string) => Promise<WorkflowRepository>) & {exists?(projectId:string):Promise<boolean>};
 
 export interface WorkflowExchange {
     message: import('@nestos/llm-context').ChatMessage;

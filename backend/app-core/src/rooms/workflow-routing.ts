@@ -12,6 +12,7 @@ export interface WorkflowAllocation {
     pinnedSnapshotIds: string[];
     pinnedEntryIds: string[];
     status: 'queued' | 'waiting_approval';
+    revisionFocusIds?: readonly string[];
 }
 
 function ancestors(nodes: readonly RunnableNode[], id: string): Set<string> {
@@ -125,5 +126,7 @@ export function routeWorkflowSignal(view: RoutingView, sender: NodeInvocation, c
         return {status:'waiting_approval',code:'MAX_ITERATIONS_REACHED'};
     if (!approved && revisions >= edge.maxIterations) return {status:'waiting_approval',code:'REVISION_LIMIT'};
     const allocation = allocateWorkflowNode(view, target, [sender]);
+    if (control.revisionFocusIds?.some(id=>!allocation.pinnedEntryIds.includes(id))) return fail('REVISION_FOCUS_NOT_IN_VIEW');
+    allocation.revisionFocusIds=control.revisionFocusIds;
     return {status:'completed',allocation};
 }

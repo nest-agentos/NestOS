@@ -27,8 +27,8 @@ export function initializeWorkflowSchema(db: WorkflowDatabase): void {
     db.exec('PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON');
     writeTransaction(db, () => {
         const {user_version} = db.prepare('PRAGMA user_version').get() as {user_version: number};
-        if (user_version === 7) return;
-        if (user_version !== 0 && user_version !== 1 && user_version !== 2 && user_version !== 3 && user_version !== 4 && user_version !== 5 && user_version !== 6) throw Object.assign(new Error('Unsupported workflow schema'), {code: 'WORKFLOW_SCHEMA_VERSION'});
+        if (user_version === 8) return;
+        if (user_version !== 0 && user_version !== 1 && user_version !== 2 && user_version !== 3 && user_version !== 4 && user_version !== 5 && user_version !== 6 && user_version !== 7) throw Object.assign(new Error('Unsupported workflow schema'), {code: 'WORKFLOW_SCHEMA_VERSION'});
         if (user_version === 0) db.exec(workflowSchemaV1);
         if (user_version < 2) db.exec(protectionSchema);
         if (user_version < 3) db.exec(`CREATE TABLE workflow_branch_plans(branch_id TEXT PRIMARY KEY REFERENCES chain_branches,
@@ -69,9 +69,15 @@ export function initializeWorkflowSchema(db: WorkflowDatabase): void {
             invocation_id TEXT NOT NULL REFERENCES node_invocations) STRICT;
             CREATE INDEX by_supplement_invocation ON workflow_supplements(invocation_id);
             PRAGMA user_version=6`);
-        db.exec(`CREATE TABLE external_deliveries(op TEXT PRIMARY KEY,invocation_id TEXT NOT NULL REFERENCES node_invocations,
+        if (user_version < 7) db.exec(`CREATE TABLE external_deliveries(op TEXT PRIMARY KEY,invocation_id TEXT NOT NULL REFERENCES node_invocations,
             task_id TEXT,settled INTEGER NOT NULL DEFAULT 0,sha TEXT,body TEXT) STRICT;
             PRAGMA user_version=7`);
+        db.exec(`ALTER TABLE node_invocations ADD COLUMN revision_focus TEXT;
+            CREATE TABLE workflow_replay(owner TEXT PRIMARY KEY, invocation_id TEXT REFERENCES node_invocations,
+                expires_at INTEGER NOT NULL) STRICT;
+            CREATE INDEX workflow_replay_expiration ON workflow_replay(expires_at);
+            ALTER TABLE budget_ledger ADD COLUMN over_reservation INTEGER NOT NULL DEFAULT 0;
+            PRAGMA user_version=8`);
     });
 }
 

@@ -10,7 +10,8 @@ type ChainBackend = Required<Pick<ApplicationBackend, 'roomChains' | 'changeRoom
     & Pick<ApplicationBackend, 'discussionGroups'|'roomWorkflows'>;
 type WithScope<T> = T extends unknown ? Omit<T, 'projectId' | 'operationId'> : never;
 interface Options {
-    projectId: string; chainId?: string; branchId?:string;source?:WorkflowSessionRef; backend: ChainBackend;
+    projectId: string; chainId?: string; branchId?:string;invocationId?:string;source?:WorkflowSessionRef; backend: ChainBackend;
+    changed?():void;openNative?(profile:string,session:string):Promise<void>;
     open(id?: string,branch?:string): Promise<void>; title(value: string): void;
 }
 
@@ -37,7 +38,8 @@ export class RoomChainPage {
     constructor(private readonly options: Options) {
         if (options.chainId && options.branchId && options.backend.roomWorkflows) {
             this.workflow=new WorkflowRunPage(options.backend.roomWorkflows,options.projectId,options.chainId,options.branchId,
-                ()=>options.backend.roomTargets(options.projectId),options.title,work=>this.action(work),active=>this.schedule(active),branch=>options.open(options.chainId,branch));
+                ()=>options.backend.roomTargets(options.projectId),options.title,work=>this.action(work),active=>this.schedule(active),branch=>options.open(options.chainId,branch),
+                options.invocationId,roomId=>options.backend.readRoom({projectId:options.projectId,roomId,operationId:randomUUID()}),options.openNative,options.changed);
         }
         this.element.className = 'room-chain-page';
         this.status.setAttribute('role', 'status');
@@ -160,7 +162,7 @@ export class RoomChainPage {
         }));
         const api=this.options.backend.roomWorkflows;
         const demo=api && !this.legacyOnly && this.options.projectId==='root'?[chainButton(t('room.benchmark.title'),()=>void this.action(async()=>{
-            const form=await benchmarkForm(api,()=>this.options.backend.roomTargets('root'),this.options.source,work=>this.action(work),this.options.open);
+            const form=await benchmarkForm(api,()=>this.options.backend.roomTargets('root'),this.options.source,work=>this.action(work),async(id,branch)=>{this.options.changed?.();await this.options.open(id,branch);});
             if (this.disposed) return;
             this.benchmarkOpen=true;
             this.body.replaceChildren(chainButton(t('room.chain.title'),()=>this.backToList()),form);
@@ -206,7 +208,7 @@ export class RoomChainPage {
             if (this.playbook && this.options.backend.roomWorkflows) {
                 const run=await this.options.backend.roomWorkflows.change({...this.scope(),operationId:draft.operationId,kind:'start',
                     runId:draft.id,branchId:draft.id,playbook:this.playbook,initialInput:draft.plan.input.trim()?draft.plan.input:undefined,evidenceEntryIds:[],...this.sessionSelection(),confirmDigest:draft.confirmation.digest});
-                if (!this.disposed) {await this.options.open(run.runId,run.branchId);this.backToList();}
+                if (!this.disposed) {this.options.changed?.();await this.options.open(run.runId,run.branchId);this.backToList();}
                 return;
             }
             const run = await this.change({kind: 'start', id: draft.id, plan: draft.plan, digest: draft.confirmation.digest}, draft.operationId);

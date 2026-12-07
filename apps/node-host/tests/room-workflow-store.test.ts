@@ -193,7 +193,7 @@ it('upgrades a version-one checkpoint and reconciles its existing Room reservati
         raw.exec("INSERT INTO node_invocations VALUES('inv','main','one','',1,'running','[]','[]','room',NULL,NULL)");
         raw.exec("INSERT INTO budget_reservations VALUES('inv-room','run',25,0); INSERT INTO workflow_exchanges VALUES('inv',0,'digest')");
         const db=await openStore();
-        expect(raw.prepare('PRAGMA user_version').get()).toMatchObject({user_version:7});
+        expect(raw.prepare('PRAGMA user_version').get()).toMatchObject({user_version:8});
         expect(db.turnState('room')).toMatchObject({invocationId:'inv',phaseId:undefined,status:'running'});
         expect(raw.prepare('SELECT phase FROM workflow_exchanges').get()).toMatchObject({phase:'inv'});
         expect(db.hasLegacyRoomBudget('inv')).toBe(true);
@@ -390,4 +390,42 @@ it('admits exactly the frozen swarm under explicit preapproval and records its i
     const state=db.readWorkflow('run','main');
     expect(state.invocations.map(r=>[r.status,r.rootRunId])).toEqual([['completed','run'],['queued','run']]);
     expect(db.audit.list('run','',10,{kind:'plan_revision'})).toHaveLength(1);
+});
+
+it('retains actual over-reservation, drains waiters on settlement and replays the bill once',async()=>{
+    const db=await openStore();
+    const definition={...plan,nodes:[{nodeId:'one',dependsOn:[],onSignal:[],executor:{nodeKind:'deterministic_gate' as const,registeredGateId:'evidence-present'}}]};
+    db.startWorkflow('start','run','main',definition,'ok');
+    const row=db.readWorkflow('run','main').invocations[0]!;
+    for(let i=0;i<4;i++) db.admitModel('busy'+i,'busy'+i,'mock','model',1);
+    expect(db.admitModel('wait',row.invocationId,'mock','model',1)).toBe(false);
+    db.reserveBudget('model','run',18,row);
+    expect(db.availableBudget('other','run')).toEqual({available:2,waiting:true});
+    expect(db.availableBudget('model','run').available).toBe(18);
+    db.settleBudget('received','model',21);
+    db.settleBudget('received','model',21);
+    expect(db.readWorkflow('run','main').budget).toEqual({limit:20,spent:21,reserved:0,overReservation:3});
+    expect(db.rateWaiting().size).toBe(0);
+    expect(()=>db.admitModel('new',row.invocationId,'mock','model',1)).toThrow('BUDGET_EXCEEDED');
+});
+
+it('encrypts frozen requests, keeps them through a long pause and expires terminal replay references',async()=>{
+    const db=await SqliteRoomWorkflowStore.open(directory,'project',1000);stores.push(db);
+    db.createRun('start','run','main',plan,'confirmed');
+    const row=db.beginAttempt('begin',attempt);
+    const input={sessionId:'test',roundId:'op',connectionId:'model',messages:[{role:'user' as const,content:'SYNTHETIC_REPLAY_MARKER'}]};
+    const round=row.invocationId+'-handoff-0';
+    await db.prepareExchange(round,input,row.invocationId);
+    const raw=await rawDatabase();
+    try {
+        const ref=()=>raw.prepare('SELECT digest FROM blob_refs WHERE owner_id=?').get(round+'-input') as {digest:string}|undefined;
+        const bytes=db.blobs.readBytes(round+'-input',ref()!.digest);
+        expect(bytes.includes(Buffer.from('SYNTHETIC_REPLAY_MARKER'))).toBe(false);
+        db.replay.collect(Date.now()+5000);
+        expect(await db.prepareExchange(round,{...input,messages:[]},row.invocationId)).toEqual(input);
+        db.transition('cancel',row.invocationId,'pending','canceling');
+        db.transition('stop',row.invocationId,'canceling','canceled');
+        db.replay.collect(Date.now()+5000);
+        expect(ref()).toBeUndefined();
+    } finally {raw.close();}
 });

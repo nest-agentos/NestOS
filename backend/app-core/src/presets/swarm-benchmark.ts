@@ -45,10 +45,10 @@ function room(spec:Spec,request:WorkflowBenchmark,id:GroupId,dependsOn:string[])
     const group=spec.groups[id];
     const roles=[...group.roles].sort((a,b)=>Number(a.role==='moderator')-Number(b.role==='moderator'));
     const members:RoomMember[]=roles.map(r=>({alias:r.alias,displayName:r.displayName,instructions:r.instructions,role:r.role==='moderator'?'moderator':'participant',
-        target:{kind:'connection',id:r.connectionId ?? request.connectionId},tier:'fast',modelId:r.modelId ?? request.modelId,temperature:0.2,maxOutputTokens:2048}));
+        target:{kind:'connection',id:r.connectionId ?? request.connectionId},tier:'fast',modelId:r.modelId ?? request.modelId,reasoningEffort:'off',temperature:0.2}));
     return {nodeId:id,dependsOn,onSignal:[],checkpointBeforeStart:request.scenario==='steering' && id==='Swarm_Architect',
         executor:{nodeKind:'swarm_room',fallbackModels:[],allowedTools:group.allowedTools,settings:{title:id,
-            rules:[spec.task,spec.constraint,direction(id,request.scenario)].join(' '),members,
+            rules:[spec.task,spec.constraint,'每位成员限两句。工具写入的 title 限 30 字，body 限 120 字，只提交本阶段必要条目。',direction(id,request.scenario)].join(' '),members,
             speakingMode:'round-robin',conclusionPolicy:'moderator-only',maxTurns:4,tokenBudget:32000}}};
 }
 
@@ -77,7 +77,7 @@ function direction(id:GroupId,scenario:WorkflowBenchmark['scenario']) {
 function coordinatorPlan(spec:Spec,request:WorkflowBenchmark,plan:SubPlanSpec):SubPlanSpec {
     const unit=spec.coordinator;
     const member:RoomMember={alias:'planner',displayName:'任务规划师',role:'moderator',instructions:unit.instructions,
-        target:{kind:'connection',id:request.connectionId},modelId:request.modelId,tier:'fast',temperature:0.2,maxOutputTokens:1024};
+        target:{kind:'connection',id:request.connectionId},modelId:request.modelId,tier:'fast',reasoningEffort:'off',temperature:0.2};
     return {title:spec.task,policy:{...policy(),maxDepth:1},nodes:[{nodeId:'Coordinator_Main',dependsOn:[],onSignal:[],
         executor:{nodeKind:'swarm_room',allowedTools:unit.tools,proposalOptions:[{id:'evidence-design',plan}],
             fallbackModels:[],settings:{title:'Coordinator_Main',rules:'先用 list_swarms 和 list_playbooks 核对成员与阶段，再用 propose_chain_plan 提议，由人工确认。',

@@ -34,17 +34,19 @@ export function parseClarification(call:ToolCall) {
     return checked<{targetNodeId:string;question:string;budgetCap:number}>(clarification,JSON.parse(call.function?.arguments ?? '{}'));
 }
 const fileRead=object({path:id,startLine:line,endLine:line});
-const logSearch=object({query:{type:'string',minLength:1,maxLength:128}});
-const planning=object({playbookId:id,reason:{type:'string',minLength:1,maxLength:1024}});
+const logSearch=object({query:{type:'string',minLength:1,maxLength:128},path:id},['query']);
+const planning=object({playbookId:id,reason:{type:'string',minLength:1,maxLength:1024},
+    stages:{type:'array',minItems:1,items:object({nodeId:id,dependsOn:ids})}},['playbookId','reason']);
+export const participantReadTools=new Set(['read_repo_file','search_logs','read_entries','search_blackboard','fetch_blob_lines']);
 const restricted=new Set<string>([...coordinatorTools,'read_repo_file','search_logs']);
 const definitions={list_swarms:object({}),list_playbooks:object({}),propose_chain_plan:planning,read_repo_file:fileRead,search_logs:logSearch,request_clarification:clarification,read_entries:read,search_blackboard:search,fetch_blob_lines:lines,
     commit_blackboard_snapshot:commit,submit_control_signal:signal};
 const toolDescriptions:Record<keyof typeof definitions,string>={
     list_swarms:'List the roles available in this confirmed proposal catalog.',
     list_playbooks:'List graph templates for the current assignment.',
-    propose_chain_plan:'Choose a listed playbook and explain the selection. Submitting a proposal opens human review.',
+    propose_chain_plan:'Propose a listed playbook with playbookId and reason. Optionally supply stages [{nodeId,dependsOn}] to compose a graph from that catalog. A human reviews the resolved graph.',
     read_repo_file:'Read numbered lines of a pinned repository fixture by its displayed path. Returns verified entry ID and source hash.',
-    search_logs:'Search only the pinned synthetic log. Returns matching lines and its verified source ID.',
+    search_logs:'Search a pinned .log file. Specify path when multiple logs are present. Returns matching lines and its verified source ID.',
     read_entries:'Verify visible entry IDs before citing their evidence.',
     search_blackboard:'Find visible entries by query and filters.',
     fetch_blob_lines:'Read original lines from a visible source blob.',
@@ -71,7 +73,7 @@ export function workflowTools(hasSnapshot: boolean,allowed?:readonly string[]): 
 }
 
 export interface WorkflowTurn {
-    db: WorkflowRepository; row: NodeInvocation; node: RunnableNode; author: string; transcriptSha: string;provider:string;
+    db: WorkflowRepository; row: NodeInvocation; node: RunnableNode; author: string; transcriptSha: string;provider:string;maxOutput?:number;contextWindow?:number;
 }
 
 /** Tool authority, identity, transcript and operation ID come from the owning host turn. */
@@ -89,20 +91,21 @@ export function invokeWorkflowTool(turn: WorkflowTurn, op: string, call: ToolCal
         case 'propose_chain_plan': {
             if (turn.node.executor.nodeKind!=='swarm_room' || !turn.node.executor.proposalOptions) return fail('WORKFLOW_TOOL_NOT_ALLOWED');
             if (call.function.name==='propose_chain_plan') {
-                const {playbookId,reason}=checked<{playbookId:string;reason:string}>(planning,args);
-                return proposeWorkflow(turn,op,turn.node.executor.proposalOptions,playbookId,reason);
+                const {playbookId,reason,stages}=checked<{playbookId:string;reason:string;stages?:{nodeId:string;dependsOn:string[]}[]}>(planning,args);
+                return proposeWorkflow(turn,op,turn.node.executor.proposalOptions,playbookId,reason,stages);
             }
             checked(definitions[call.function.name],args);
             return listProposals(turn.node.executor.proposalOptions,call.function.name==='list_swarms');
         }
         case 'read_repo_file': {
             const {path,startLine,endLine}=checked<{path:string;startLine:number;endLine:number}>(fileRead,args);
-            if (!path.startsWith('repo/')) return fail('WORKFLOW_SOURCE_NOT_FOUND');
             return pinnedFile(turn,path,startLine,endLine);
         }
         case 'search_logs': {
-            const {query}=checked<{query:string}>(logSearch,args);
-            const file=pinnedFile(turn,'logs/promotion.log',1,100);
+            const {query,path}=checked<{query:string;path?:string}>(logSearch,args);
+            const logs=sourceEntries(turn).filter(e=>e.title.endsWith('.log') && (!path || e.title===path));
+            if (logs.length!==1) return {paths:logs.map(e=>e.title),error:logs.length?'SELECT_LOG_SOURCE':'WORKFLOW_SOURCE_NOT_FOUND'};
+            const file=pinnedFile(turn,logs[0]!.title,1,100);
             return {...file,lines:file.lines.map((text,index)=>({line:index+1,text})).filter(line=>line.text.includes(query))};
         }
         case 'read_entries': return db.verifyEntries(row.invocationId, checked<{entryIds:string[]}>(read,args).entryIds);
@@ -117,9 +120,15 @@ export function invokeWorkflowTool(turn: WorkflowTurn, op: string, call: ToolCal
     }
 }
 
-function pinnedFile({db,row}:WorkflowTurn,path:string,start:number,end:number) {
-    const entry=db.board.read(row.invocationId).map(r=>r.entry).find(e=>e.kind==='evidence' && e.status==='active'
-        && e.provenance.nodeId==='$input' && e.provenance.sourceKey==='benchmark:'+path);
+function sourceEntries({db,row}:WorkflowTurn) {
+    return db.board.read(row.invocationId).map(r=>r.entry).filter(e=>e.provenance.nodeId==='$input'
+        && e.kind==='evidence' && e.status==='active' && e.provenance.sourceBlobShas?.length);
+}
+function pinnedFile(turn:WorkflowTurn,path:string,start:number,end:number) {
+    const {db,row}=turn;
+    const files=sourceEntries(turn).filter(e=>e.title===path);
+    if(files.length!==1) return fail('WORKFLOW_SOURCE_NOT_FOUND');
+    const entry=files[0];
     const sha=entry?.provenance.sourceBlobShas?.[0];
     if (!entry || !sha) return fail('WORKFLOW_SOURCE_NOT_FOUND');
     const file=db.readLines(row.invocationId,sha,start,Math.min(end,start+199),true);

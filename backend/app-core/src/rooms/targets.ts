@@ -1,4 +1,3 @@
-import {ROOM_MAX_OUTPUT_TOKENS} from '@nestos/app-contracts';
 import {createModuleLogger, randomUUID} from '@nestos/common';
 import {getProviderDefaultProtocol, modelReasoning, resolveModelProtocol, type LLMConnection, type LLMProvider} from '@nestos/driver-llm/contracts';
 import type {LocalApplicationServices, ProjectConversationPort, ProjectConversationSnapshot, RoomMember, RoomMemberTier, RoomReferencePreview, RoomTarget, RoomTargetModel, RoomView} from '@nestos/app-contracts/services';
@@ -121,7 +120,9 @@ export async function executeTurn(services: Services, projectId: string, room: R
     references?: RoomReferencePreview['items'], synthesizing?: boolean, modelExecution?: RoomModelExecution,
     budgetLimit?: number): Promise<RoomModelResult> {
     const {system, context} = turnPrompt(room, member, frozenContext, references, synthesizing);
-    const closing = modelExecution?.responseTools?.length ? '\nWhen ready to close the swarm, call commit_blackboard_snapshot with structured entries. Read evidence before citing it.' : '';
+    const planning=modelExecution?.responseTools?.some(t=>t.function?.name==='propose_chain_plan');
+    const research=modelExecution?.responseTools?.length && modelExecution.responseTools.every(t=>!['commit_blackboard_snapshot','propose_chain_plan'].includes(t.function!.name));
+    const closing = research?'\nUse the provided read tools to verify the facts assigned to you. The host shares the results with the room.':planning?'\nInspect the catalog, then submit propose_chain_plan with playbookId and reason.':modelExecution?.responseTools?.length ? '\nWhen ready to close the swarm, call commit_blackboard_snapshot with structured entries. Read evidence before citing it.' : '';
     const input = textSize(system+closing) + textSize(context) + (closing ? textSize(JSON.stringify(modelExecution?.responseTools)) : 0) + 128;
     const roomAvailable = room.settings.tokenBudget - room.usedTokens;
     const available = Math.min(roomAvailable, budgetLimit ?? roomAvailable);
@@ -138,7 +139,7 @@ export function roomTurnBudget(room: RoomView, member: RoomMember, frozenContext
     const {system, context} = turnPrompt(room, member, frozenContext, references, synthesizing);
     const input = textSize(system) + textSize(context) + 128;
     const floor = member.target.kind === 'harness' ? nativeBudgetFloor : 128;
-    const output = member.target.kind === 'harness' ? floor : member.maxOutputTokens ?? ROOM_MAX_OUTPUT_TOKENS;
+    const output = member.target.kind === 'harness' ? floor : member.maxOutputTokens ?? room.settings.tokenBudget;
     return {minimum: input + floor, desired: input + output};
 }
 
@@ -154,8 +155,8 @@ async function connectionTurn(services: Services, member: RoomMember, system: st
     if (!connection || connection.enabled === false || !hasConnectionCredentials(connection) || !provider
         || provider.enabled === false) return {reason: 'target-unavailable', tokens: 0, code: 'ROOM_TARGET_UNAVAILABLE'};
     if (!model) return {reason: 'target-unavailable', tokens: 0, code: 'ROOM_MODEL_UNAVAILABLE'};
-    const outputCap = member.maxOutputTokens ?? ROOM_MAX_OUTPUT_TOKENS;
-    const maxTokens = Math.min(outputCap, available - input, model.maxOutput ?? 2048, (model.contextWindow ?? 16_384) - input);
+    const outputCap = member.maxOutputTokens ?? available;
+    const maxTokens = Math.min(outputCap, available - input, model.maxOutput ?? available, (model.contextWindow ?? available) - input);
     if (maxTokens < 128) return {reason: 'budget', tokens: 0};
     if (signal.aborted) return {reason: 'paused', tokens: 0};
     const reasoning = member.reasoningEffort === 'off'

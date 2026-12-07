@@ -68,9 +68,13 @@ export class RoomWorkflowBlobs {
         this.db.prepare('INSERT OR IGNORE INTO blob_refs VALUES (?,?)').run(owner, digest);
     }
 
-    readJson<T>(owner:string,digest:string): T {
+    readBytes(owner:string,digest:string):Buffer {
         if (!this.db.prepare('SELECT 1 FROM blob_refs WHERE owner_id=? AND digest=?').get(owner,digest)) return failure('BLOB_NOT_REFERENCED');
-        return JSON.parse(this.verified(digest).toString('utf8')) as T;
+        return this.verified(digest);
+    }
+
+    readJson<T>(owner:string,digest:string):T {
+        return JSON.parse(this.readBytes(owner,digest).toString('utf8')) as T;
     }
 
     fetchBlobLines(owner: string, digest: string, startLine: number, endLine: number, allowShortPage=false) {

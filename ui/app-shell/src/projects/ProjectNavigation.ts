@@ -30,6 +30,7 @@ interface Actions {
     showDream?: boolean;
     rooms?(projectId: string): RoomSummary[];
     roomChains?: boolean;
+    workflows?:import('../rooms/workflow-family').WorkflowFamilyList;
     projectSettings?(projectId: string): Promise<void>;
     projectStatus?(projectId: string): Promise<void>;
     projectMenu?(event: MouseEvent, project: ProjectFolder): Promise<void>;
@@ -102,6 +103,7 @@ export class ProjectNavigation {
             label: project => this.projectLabel(project),
         });
         this.scopeFilter = new ProjectScopeFilter(scope => {
+            this.actions.workflows?.show(scope==='swarms'?this.project?.project.id:undefined);
             this.ui()?.refreshList();
             if (scope === 'files') void this.loadFiles();
         });
@@ -166,6 +168,7 @@ export class ProjectNavigation {
         this.moreFiles.dataset.projectAction = 'more-files';
         this.moreFiles.hidden = true;
         this.searchControls.append(this.resourceActions, this.scopeFilter.element, this.moreFiles);
+        if(this.actions.workflows) this.searchControls.append(this.actions.workflows.element);
         this.button(this.retry, '', () => this.actions.retryDeletions()); this.retry.hidden = true;
         this.retry.dataset.projectAction = 'retry-deletion';
         this.buildMenu();
@@ -207,6 +210,7 @@ export class ProjectNavigation {
     private async refreshFromMenu(button: HTMLButtonElement): Promise<void> {
         if (button.disabled) return;
         button.disabled = true;
+        this.actions.workflows?.invalidate(this.project?.project.id);
         this.menu.open = false;
         try {
             if (this.actions.refresh) await this.actions.refresh();
@@ -429,6 +433,7 @@ export class ProjectNavigation {
     navigationItems(items: VFSNodeUI[], query = ''): VFSNodeUI[] {
         this.updateCreation();
         const showScope = !!this.project && !query.trim();
+        this.actions.workflows?.show(showScope && this.scopeFilter.value==='swarms'?this.project?.project.id:undefined);
         this.scopeFilter.setVisible(showScope, !!this.actions.showDream, !!this.actions.rooms);
         const root = this.project ? findNode(items, folderBrowserPath(this.project.path)) : undefined;
         const nodes = projectItems(this.project ? root?.children ?? [] : items, query);

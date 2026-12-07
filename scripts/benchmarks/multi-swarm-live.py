@@ -53,6 +53,27 @@ def prepare(scenario):
     return dict(command=dict(**scope, **data, kind="start", operationId=new_id(), confirmDigest=preview["confirmDigest"]), allowed=approved)
 
 
+def outcome(scope, scenario, view, rows):
+    failed = next((r for r in rows if r["status"] in ("blocked", "canceled", "paused_auth")), None)
+    if failed:
+        return failed.get("errorCode") or failed["status"]
+    if scenario == "revision":
+        architects = [r for r in rows if r["nodeId"] == "Swarm_Architect"]
+        if len(architects) != 2 or len({r["roomId"] for r in architects}) != 2:
+            return "REVISION_NOT_OBSERVED"
+        if any(r.get("errorCode") == "MAX_ITERATIONS_REACHED" and r["nodeId"] == "Swarm_Critic"
+               and r["attemptSeq"] == 2 and r["status"] == "waiting_approval" for r in rows):
+            if not any(r["nodeId"] == "Gate_CitationCheck" for r in rows):
+                return "revision-limit-confirmed"
+    final_ids = {n["nodeId"] for n in view["plan"]["nodes"]
+                 if n["executor"].get("settings", {}).get("title") == "Swarm_Synthesizer"}
+    final = next((r for r in rows if r["nodeId"] in final_ids), None)
+    if not final or not final.get("publishedSnapshotId") or any(r["status"] != "completed" for r in rows):
+        return "UNEXPECTED_TERMINAL_STATE"
+    snapshot = bus("readSnapshot", dict(**scope, operationId=new_id(), snapshotId=final["publishedSnapshotId"]))
+    return "completed" if any(e["kind"] == "decision" and e["status"] == "active" for e in snapshot["entries"]) else "MISSING_FINAL_DECISION"
+
+
 def run(trial):
     command = trial["command"]
     bus("change", command, True)
@@ -85,7 +106,7 @@ def run(trial):
                     counts[key] = counts.get(key, 0) + 1
                 print(json.dumps(dict(run=scope["runId"], node=row["nodeId"], invocation=row["invocationId"], snapshot=row.get("publishedSnapshotId"),
                                       toolCounts=counts, span=tools[0]["spanId"] if tools else None)), flush=True)
-            return rows[-1]["status"]
+            return outcome(scope, command["benchmark"]["scenario"], view, rows)
         time.sleep(5)
     return "monitor_timeout"
 
@@ -102,4 +123,4 @@ if args.start:
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
         states = list(pool.map(run, saved["commands"]))
     print(json.dumps(dict(states=states)), flush=True)
-    raise SystemExit(0 if all(s == "completed" for s in states) else 2)
+    raise SystemExit(0 if all(s in ("completed", "revision-limit-confirmed") for s in states) else 2)

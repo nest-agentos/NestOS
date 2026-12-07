@@ -87,7 +87,8 @@ export class WorkflowOperator implements OperatorPort {
 
     async listRuns(request:Parameters<OperatorPort['listRuns']>[0]) {
         await this.scope(request);
-        const current=this.repository(request.projectId).then(db=>db.listRuns(request.after));
+        const current=this.repository.exists && !await this.repository.exists(request.projectId)?Promise.resolve({runs:[]}):
+            this.repository(request.projectId).then(db=>db.listRuns(request.after,request.rootsOnly));
         if (!request.includeLegacy || request.after) return current;
         const legacy=this.services.vfs.openFileSystem('/').then(fs=>new RoomChainStore(fs,request.projectId).list());
         const [page,history]=await Promise.all([current,legacy.then(legacyRuns=>({legacyRuns}),

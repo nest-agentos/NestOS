@@ -112,7 +112,7 @@ export class WorkflowExecution {
             if (node.executor.nodeKind!=='swarm_room') return fail('UNSUPPORTED_EXECUTOR');
             const changes=snapshots.filter(s=>s.producer.attemptSeq>1 && node.dependsOn.includes(s.producer.nodeId) && row.pinnedSnapshotIds.includes(s.snapshotId))
                 .map(s=>({nodeId:s.producer.nodeId,snapshotId:s.snapshotId,diff:db.readSnapshot(row.runId,row.branchId,s.snapshotId).diff}));
-            const context=compileBoardContext(entries,node.executor.settings.tokenBudget,textSize,changes);
+            const context=compileBoardContext(entries,node.executor.settings.tokenBudget,textSize,changes,row.revisionFocusIds);
             const outputs=nodes.flatMap(n=>n.scatterBy?.sourceNodeId===row.nodeId?[n.scatterBy.entryId]:[]);
             const board=row.scopeTag || outputs.length?JSON.stringify({scopeTag:row.scopeTag,assignment:row.scopeTask,
                 requestedScatterEntries:outputs.map(entryId=>({entryId,field:'scatterItems',itemFields:['scopeTag','task']})),context:JSON.parse(context)}):context;
@@ -125,9 +125,14 @@ export class WorkflowExecution {
             await closeWorkflowRoom(this.kernel,db,job.projectId,row,node,room,board,snapshot,async()=>{
                 await this.authorize(job.projectId);
                 this.assertRunning(db,row);
-            },async id=>(await this.services.agentService.getConnection(id))?.providerId ?? id);
+            },async(id,model)=>{
+                const provider=(await this.services.agentService.getConnection(id))?.providerId ?? id;
+                const definition=this.services.agentService.getProvider(provider)?.models?.find(m=>m.id===model);
+                return {provider,maxOutput:definition?.maxOutput,contextWindow:definition?.contextWindow};
+            });
         } catch (error) {
             const code=roomErrorCode(error);
+            if (code==='WORKFLOW_RATE_QUEUED') return;
             if (!db.failTurn(row.invocationId,row.phaseId,code,workflowAuthorizationErrors.has(code))) return;
             log.warn('workflow.step',{operationId:row.invocationId,stage:'execute',result:'failure',code,durationMs:Math.round(performance.now()-started)});
         }

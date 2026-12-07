@@ -17,7 +17,7 @@ export function workbenchHash(resource?: string | null, projectId?: string): str
     const room = roomRoute(resource);
     if (room?.source) return prefix+'/root/rooms/chains/from/'+encodeURIComponent(room.source.sessionId)+'/'+encodeURIComponent(room.source.branch);
     if (room?.chain && projectIdPattern.test(room.projectId))
-        return `${prefix}/${room.projectId}/rooms/chains${room.chainId ? '/' + room.chainId + (room.branchId ? '/'+room.branchId : '') : ''}`;
+        return `${prefix}/${room.projectId}/rooms/chains${room.chainId ? '/' + room.chainId + (room.branchId ? '/'+room.branchId+(room.invocationId?'/'+room.invocationId:'') : '') : ''}`;
     if (room && projectIdPattern.test(room.projectId))
         return `${prefix}/${room.projectId}/rooms${room.roomId ? '/' + room.roomId : ''}`;
     const harness = workbenchHarnessTarget(resource);
@@ -56,6 +56,8 @@ export function workbenchUrlResource(path: string): string | undefined {
         const path='@room/'+projectId+'/chains/from/'+parts[4]+'/'+parts[5];
         return roomRoute(path)?.source?path:undefined;
     }
+    if(kind==='rooms' && first==='chains' && query===undefined && parts.length===6 && [second,third,parts[5]].every(id=>roomIdPattern.test(id)))
+        return roomChainPath(projectId,second,third,parts[5]);
     if (kind === 'sessions' && parts.length === 3) return localSession(first, query);
     if (kind === 'rooms' && first === 'chains' && query === undefined
         && (parts.length === 3 || (parts.length === 4 && roomIdPattern.test(second))

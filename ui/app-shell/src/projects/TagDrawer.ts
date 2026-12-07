@@ -796,7 +796,7 @@ export class TagDrawer {
         children.className = 'workbench-tag-family__children';
         const toggle = document.createElement('button');
         toggle.type = 'button'; toggle.className = 'workbench-tag-family__toggle';
-        const label = t(entry.kind === 'swarm' ? 'workbench.tags.swarmBranches' : 'workbench.tags.childSessions');
+        const label = t(roomRoute(entry.path)?.chain?'room.workflow.children':entry.kind === 'swarm' ? 'workbench.tags.swarmBranches' : 'workbench.tags.childSessions');
         toggle.title = label; toggle.setAttribute('aria-label', label);
         const show = (open: boolean) => {
             toggle.classList.toggle('is-expanded', open); toggle.setAttribute('aria-expanded', String(open));

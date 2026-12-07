@@ -1,4 +1,4 @@
-import {folderBrowserPath, folderPathFromBrowserPath, parentBrowserPath, RESOURCE_TAGS_DOCUMENT, resolveBrowserTarget, roomPath, roomRoute, tagAttention, WORKBENCH_TAG_PAGE_SIZE, WORKSPACE_PATH} from '@nestos/app-contracts';
+import {workflowChildren,workflowRoot, type WorkflowFamilyItem,folderBrowserPath, folderPathFromBrowserPath, parentBrowserPath, RESOURCE_TAGS_DOCUMENT, resolveBrowserTarget, roomPath, roomRoute, tagAttention, WORKBENCH_TAG_PAGE_SIZE, WORKSPACE_PATH} from '@nestos/app-contracts';
 import type {LocalApplicationServices, ProjectFolder, ProjectTaggedEntry, RoomSummary, SessionMonitorPhase, WorkbenchTagPage, WorkbenchTagQuery, WorkbenchTagRow} from '@nestos/app-contracts/services';
 import {createModuleLogger, randomUUID, t} from '@nestos/common';
 import type {ISessionRepository, SessionSummary} from '@nestos/llm-session/contracts';
@@ -97,6 +97,10 @@ async function readFamilyChildren(services: LocalApplicationServices, repository
     const project = allowed.find(row => row.project.id === parent.projectId);
     if (!project) throw new FSError('ENOENT', 'Project unavailable');
     const route = roomRoute(parent.path);
+    if (route?.chainId && route.branchId && route.projectId===project.project.id && services.roomWorkflows) {
+        const view=await services.roomWorkflows.readBranch({operationId:randomUUID(),projectId:route.projectId,runId:route.chainId,branchId:route.branchId});
+        return {rows:workflowChildren(route.projectId,view,route.invocationId).map(item=>publicRow(workflowRow(project,item))),failures:[]};
+    }
     if (route?.roomId && !route.branchId && route.projectId === project.project.id) {
         const room = (await readRooms(project)).find(row => row.id === route.roomId);
         return {rows: room ? (swarm(project, room).children ?? []).map(publicRow) : [], failures: []};
@@ -219,6 +223,14 @@ async function projectSources(result: ProjectSources, groups: string[], reader: 
     if (includes('file') && idle) result.sources.push(fileSource(project, reader));
     if (includes('dream') && idle && services.dream) result.sources.push(singlePage(project, 'dream', async () => [dream(project)]));
     if (includes('swarm') && idle) result.sources.push(singlePage(project, 'swarm', async () => (await readRooms(project)).map(room => swarm(project, room))));
+    if (includes('swarm') && idle && services.roomWorkflows) {
+        const workflows=services.roomWorkflows;
+        result.sources.push({id:sourceId(project,'workflow'),async read(cursor) {
+            const page=await workflows.listRuns({projectId:project.project.id,operationId:randomUUID(),rootsOnly:true,after:cursor?JSON.parse(cursor):undefined});
+            return {nodes:page.runs.map(r=>workflowRow(project,workflowRoot(project.project.id,r))).sort(compare),
+                nextCursor:page.next && JSON.stringify(page.next)};
+        }});
+    }
     if (includes('session')) {
         const unfiltered = idle && !context.tokens.length && !selection.userTags.length && !selection.untagged;
         result.sources.push(...groups.map(folder => unfiltered && repository.listChildSummaries && !isManagementFolder(folder)
@@ -373,6 +385,10 @@ function dream(project: ProjectFolder): Candidate {
         title: projectName(project) + ' · ' + t('dream.title'), activityAt: 0});
 }
 
+function workflowRow(project:ProjectFolder,item:WorkflowFamilyItem):Candidate {
+    return {...row(project,{kind:'swarm',key:'workflow:'+item.path,path:item.path,title:item.title,activityAt:item.at}),
+        createdAt:item.at,hasChildren:item.hasChildren,orderKey:item.path};
+}
 function swarm(project: ProjectFolder, room: RoomSummary): Candidate {
     const id = project.project.id;
     const entry = row(project, {kind: 'swarm', key: 'swarm:' + id + ':' + room.id, path: roomPath(id, room.id),

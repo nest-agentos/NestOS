@@ -75,7 +75,7 @@ function modelFixture(options: {script?:ReturnType<typeof oversellingScript>;bat
             tool_calls=[{id:'ask-'+sequence++,type:'function',function:{name:'request_clarification',arguments:JSON.stringify({
                 targetNodeId:'first',question:'What was verified?',budgetCap:4096})}}];
         } else if (String(messages[0].content).includes('Answer the question using only')) {
-            calls.push('clarification-answer');await options.onClarification?.();content='The upstream ledger was verified.';
+            calls.push('clarification-answer');await options.onClarification?.();const record=JSON.parse(messages[1].content).records[0];content=JSON.stringify({entryId:record.id,quote:record.body});
         } else if (inRoom && closing && options.missing) {
             calls.push('unstructured');
         } else if (inRoom && closing) {
@@ -574,7 +574,7 @@ it('answers a downstream clarification from pinned upstream evidence inside the 
         expect(model.calls.filter(x=>x==='clarification-answer')).toHaveLength(1);
         const view=await read(),last=view.invocations[1]!,boards=await Promise.all(view.snapshots.map(s=>api.readSnapshot({...scope(),snapshotId:s.snapshotId})));
         const entry=boards.flatMap(b=>b.entries).find(e=>e.title==='What was verified?');
-        expect(entry).toMatchObject({kind:'evidence',body:'The upstream ledger was verified.',provenance:{invocationId:last.invocationId}});
+        expect(entry).toMatchObject({kind:'evidence',body:'Reviewed evidence',provenance:{invocationId:last.invocationId}});
         expect(entry?.citations.length).toBeGreaterThan(0);
         expect(view.budget.reserved).toBe(0);
     });
@@ -791,6 +791,7 @@ it('restores the benchmark, rejects changed evidence, and holds the second scrip
             expect(view.invocations.map(i=>[i.nodeId,i.status,i.errorCode])).toContainEqual(['Swarm_Critic','waiting_approval','MAX_ITERATIONS_REACHED']);
             expect(rows).toHaveLength(2);
             expect(rows[0]!.roomId).not.toBe(rows[1]!.roomId);
+            expect(rows[1]!.revisionFocusIds).toEqual(['oq_01']);
             expect(view.invocations.some(i=>i.nodeId==='Gate_CitationCheck')).toBe(false);
         },{timeout:70000,interval:200});
         script.assertComplete();
@@ -829,3 +830,12 @@ it('confines the benchmark coordinator to catalog discovery and an unstarted pro
         script.assertComplete();
     });
 },20000);
+
+it('accepts a clarification only with a verbatim cited source and records the exact replay-window line',async()=>{
+    const {groundedFinding}=await import('../../../backend/app-core/src/rooms/workflow-clarification-sources');
+    const records=[{id:'payment',title:'Webhooks',body:'// retries\nconst replay = 900;',blobSha:'a'.repeat(64),startLine:18}];
+    const result=groundedFinding(JSON.stringify({entryId:'payment',quote:'const replay = 900;'}),records,'Window?');
+    expect(result).toMatchObject({kind:'evidence',ids:['payment'],lines:[{entryId:'payment',startLine:19,endLine:19}]});
+    for (const text of ['资料不足','{}','{"entryId":"payment","quote":"9000 seconds"}'])
+        expect(groundedFinding(text,records,'Window?')).toMatchObject({kind:'open_question',ids:[],lines:[]});
+});

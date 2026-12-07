@@ -8,22 +8,22 @@ import {reviewSnapshotSql} from './room-workflow-board';
 interface AttemptRow {
     invocation_id: string; node_id: string; scope_tag: string; attempt_seq: number;
     status: NodeStatus; room_id: string|null; proposed:string|null; inherited:number; scope_task:string|null; pinned_snapshots: string; pinned_entries: string; error_code: string | null;
-    phase:string|null; published_snapshot:string|null; review_snapshot:string|null; state_at:number;
+    revision_focus:string|null; phase:string|null; published_snapshot:string|null; review_snapshot:string|null; state_at:number;
     resume_after_auth: NodeInvocation['resumeAfterAuth'] | null;
 }
 
-export function workflowView(db: WorkflowDatabase, runId: string, branchId: string): RoutingView & {confirmDigest:string; createdAt:number;budget:{limit:number;spent:number;reserved:number}} {
+export function workflowView(db: WorkflowDatabase, runId: string, branchId: string): RoutingView & {confirmDigest:string; createdAt:number;budget:{limit:number;spent:number;reserved:number;overReservation?:number}} {
     const run = db.prepare(`SELECT coalesce(p.plan,r.plan) AS plan,r.root_run_id,coalesce(p.confirm_digest,r.confirm_digest) AS confirm_digest,
-        created_at,token_limit,spent,reserved FROM chain_runs r JOIN chain_branches b USING(run_id) JOIN budget_ledger USING(root_run_id)
+        created_at,token_limit,spent,reserved,over_reservation FROM chain_runs r JOIN chain_branches b USING(run_id) JOIN budget_ledger USING(root_run_id)
         LEFT JOIN workflow_branch_plans p USING(branch_id) WHERE r.run_id=? AND b.branch_id=?`)
-        .get(runId,branchId) as {plan:string;root_run_id:string;confirm_digest:string;created_at:number;token_limit:number;spent:number;reserved:number} | undefined;
+        .get(runId,branchId) as {plan:string;root_run_id:string;confirm_digest:string;created_at:number;token_limit:number;spent:number;reserved:number;over_reservation:number} | undefined;
     if (!run) throw Object.assign(new Error('Unknown workflow branch'), {code:'WORKFLOW_BRANCH_SCOPE'});
     const rows = db.prepare(`SELECT i.*,CASE WHEN i.error_code='SUBPLAN_CONFIRMATION_REQUIRED' THEN (SELECT json_extract(signal,'$.subPlanDraft') FROM workflow_controls WHERE invocation_id=i.invocation_id) END AS proposed,(SELECT task FROM workflow_scopes WHERE invocation_id=i.invocation_id) AS scope_task,EXISTS(SELECT 1 FROM inherited_snapshots h WHERE h.branch_id=i.branch_id AND h.invocation_id=i.invocation_id) AS inherited,CASE WHEN status IN ('waiting_approval','paused_human') THEN coalesce(${reviewSnapshotSql},'') END AS review_snapshot FROM node_invocations i WHERE branch_id=? ORDER BY i.rowid`).all(branchId) as AttemptRow[];
     const invocations = rows.map((r): NodeInvocation => ({runId, branchId, rootRunId:run.root_run_id, nodeId:r.node_id,
         invocationId:r.invocation_id, attemptSeq:r.attempt_seq, phaseId:r.phase ?? undefined, publishedSnapshotId:r.published_snapshot ?? undefined, statusSince:r.state_at, status:r.status, roomId:r.room_id ?? undefined,...(r.inherited?{inherited:true}:{}), scopeTag:r.scope_tag,...(r.proposed?{proposedPlan:JSON.parse(r.proposed)}:{}),...(r.scope_task?{scopeTask:r.scope_task}:{}),
-        reviewSnapshotId:r.review_snapshot ?? undefined, pinnedSnapshotIds:JSON.parse(r.pinned_snapshots), pinnedEntryIds:JSON.parse(r.pinned_entries),
+        ...(r.revision_focus?{revisionFocusIds:JSON.parse(r.revision_focus)}:{}),reviewSnapshotId:r.review_snapshot ?? undefined, pinnedSnapshotIds:JSON.parse(r.pinned_snapshots), pinnedEntryIds:JSON.parse(r.pinned_entries),
         ...(r.resume_after_auth ? {resumeAfterAuth:r.resume_after_auth} : {}), ...(r.error_code ? {errorCode:r.error_code} : {})}));
-    return {budget:{limit:run.token_limit,spent:run.spent,reserved:run.reserved},confirmDigest:run.confirm_digest, createdAt:run.created_at, plan:JSON.parse(run.plan) as SubPlanSpec, invocations, snapshots:workflowSnapshots(db, branchId, invocations)};
+    return {budget:{limit:run.token_limit,spent:run.spent,reserved:run.reserved,...(run.over_reservation?{overReservation:run.over_reservation}:{})},confirmDigest:run.confirm_digest, createdAt:run.created_at, plan:JSON.parse(run.plan) as SubPlanSpec, invocations, snapshots:workflowSnapshots(db, branchId, invocations)};
 }
 
 function workflowSnapshots(db: WorkflowDatabase, branchId: string, invocations: NodeInvocation[]): BlackboardSnapshot[] {

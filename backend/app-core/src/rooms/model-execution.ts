@@ -17,7 +17,7 @@ export interface RoomModelExecution {
 }
 
 export function roomModelExecution(kernel: Kernel, store: RoomStore, scope: RoomScope, turn: number,
-    lifetime: AbortSignal, childId?: string, responseTools?: DurableProgramInput['responseTools'],guard?:RoomTurnGuard): RoomModelExecution {
+    lifetime: AbortSignal, childId?: string, responseTools?: DurableProgramInput['responseTools'],guard?:RoomTurnGuard,reader?:string): RoomModelExecution {
     const sessionId = roomExecutionSession(scope), roundId = childId ?? scope.operationId + '-' + turn;
     const marker = () => store.read(scope).then(room => {
         if (room.active?.id !== scope.operationId || room.turns !== turn) return undefined;
@@ -28,12 +28,14 @@ export function roomModelExecution(kernel: Kernel, store: RoomStore, scope: Room
             const saved = await marker();
             if (!saved) return undefined;
             const task = await kernel.attachTask<DurableChatOutput>(sessionId, saved.id);
-            return execute(task, saved.connectionId, saved.reserve, saved.startedAt, signal, lifetime,guard);
+            return execute(task, saved.connectionId, saved.reserve, saved.startedAt, signal, lifetime,guard,reader);
         },
         async run(prompt, reserve, signal) {
             signal.throwIfAborted();
             const session = await kernel.openSession(sessionId);
-            const input: DurableProgramInput = {...prompt, ...(responseTools ? {responseTools} : {}), sessionId, roundId, timeoutMs: 120_000, stream: false,
+            const overhead=reserve-(prompt.maxTokens ?? 0);
+            reserve=guard?.allowance(overhead+1,reserve) ?? reserve;
+            const input: DurableProgramInput = {...prompt,maxTokens:reserve-overhead, ...(responseTools ? {responseTools} : {}), sessionId, roundId, timeoutMs: 120_000, stream: false,
                 webSearch: false, llmRetry: {retries: 0, backoffMs: 0}};
             await guard?.reserve(input,reserve);
             const startedAt = Date.now();
@@ -48,13 +50,13 @@ export function roomModelExecution(kernel: Kernel, store: RoomStore, scope: Room
                 if (current.modelTasks?.[childId]) return current;
                 return {...current, modelTasks: {...current.modelTasks, [childId]: saved}};
             });
-            return execute(task, prompt.connectionId, reserve, startedAt, signal, lifetime,guard);
+            return execute(task, prompt.connectionId, reserve, startedAt, signal, lifetime,guard,reader);
         },
     };
 }
 
 async function execute(task: Task, connectionId: string, reserve: number, startedAt: number | undefined,
-    signal: AbortSignal, lifetime: AbortSignal,guard?:RoomTurnGuard): Promise<RoomModelResult> {
+    signal: AbortSignal, lifetime: AbortSignal,guard?:RoomTurnGuard,reader?:string): Promise<RoomModelResult> {
     lifetime.throwIfAborted();
     const {task: snapshot} = await task.status();
     const effects = Object.values(snapshot.effects);
@@ -71,8 +73,11 @@ async function execute(task: Task, connectionId: string, reserve: number, starte
             const denied=snapshot.exit.error?.message?.match(/^workflow admission: ([A-Z][A-Z_0-9]{0,79})$/)?.[1];
             return finish({reason:denied ? 'failed' : 'paused',code:denied,tokens:effects.length ? reserve : 0});
         }
-        if (snapshot.exit.status==='succeeded' && snapshot.exit.output)
-            return finish(modelResult(snapshot.exit.output as DurableChatOutput,reserve,!!(snapshot.input as DurableProgramInput).responseTools?.length));
+        if (snapshot.exit.status==='succeeded' && snapshot.exit.output) {
+            const result=finish(modelResult(snapshot.exit.output as DurableChatOutput,reserve,!!(snapshot.input as DurableProgramInput).responseTools?.length));
+            if (reader && guard && result.handoff) return {tokens:result.tokens,text:await guard.memberReads(reader,result.handoff)};
+            return result;
+        }
         const code=snapshot.exit.error?.code ?? 'ROOM_MODEL_FAILED';
         return finish({reason:'failed',code,tokens:effects.length && !workflowAuthorizationErrors.has(code) ? reserve : 0});
     }

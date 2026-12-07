@@ -4,7 +4,7 @@ import {sessionDirectoryStorage} from '@nestos/llm-session';
 import type {LocalApplicationServices, RoomScope} from '@nestos/app-contracts/services';
 import {roomExecutionSession} from './execution-session';
 import type {RoomTurnGuard} from './workflow-turn';
-import {workflowTools} from './workflow-tools';
+import {participantReadTools,workflowTools} from './workflow-tools';
 import {roomModelExecution, type RoomModelResult} from './model-execution';
 import {roomProgram, type RoomDiscussion, type RoomStep} from './program';
 import {fail, findMember} from './rules';
@@ -235,8 +235,10 @@ export class RoomExecution {
         try {
             lifetime.throwIfAborted();
             const guard=room.workflowBranchId ? await this.turnGuard?.(request,room,childId ?? id) : undefined;
+            const readOnly=(room.settings.members.find(m=>m.role==='moderator') ?? room.settings.members.at(-1))?.alias!==member.alias && member.role==='participant' && !!room.workflowTools;
+            const tools=readOnly?workflowTools(false,room.workflowTools).filter(t=>participantReadTools.has(t.function!.name)):closingTools(room,member.alias,childId);
             const model = member.target.kind === 'connection'
-                ? roomModelExecution(this.kernel, store, request, room.turns, lifetime, childId, closingTools(room,member.alias,childId),guard) : undefined;
+                ? roomModelExecution(this.kernel, store, request, room.turns, lifetime, childId,tools,guard,readOnly?member.alias:undefined) : undefined;
             const resumed = await model?.resume(turnSignal);
             if (resumed) return resumed !== 'pending' && resumed.tokens > available && !resumed.reason ? {...resumed, reason: 'budget'} : resumed;
             if (room.nativeDispatch === id)
@@ -318,9 +320,11 @@ function createBatchPlan(room: RoomRecord): RoomBatchPlan {
 }
 
 function distributeBatchBudget(entries: PlannedEntry[], available: number): void {
-    for (const entry of entries) {
+    const ordered=[...entries].sort((a,b)=>(a.desired-a.budget)-(b.desired-b.budget));
+    for (const [index,entry] of ordered.entries()) {
         if (available <= 0) return;
-        const extra = Math.min(available, Math.max(0, entry.desired - entry.budget));
+        const share=Math.floor(available/(ordered.length-index));
+        const extra = Math.min(share, Math.max(0, entry.desired - entry.budget));
         entry.budget += extra;
         available -= extra;
     }

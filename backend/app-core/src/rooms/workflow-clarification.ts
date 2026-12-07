@@ -5,28 +5,33 @@ import {sha256HexSync} from '@nestos/common';
 import {roomExecutionSession} from './execution-session';
 import {fail,textSize} from './rules';
 import type {WorkflowTurn} from './workflow-tools';
+import {clarificationSources,groundedFinding} from './workflow-clarification-sources';
+import type {WorkflowModelBinding} from './workflow-repository';
 import {parseClarification} from './workflow-tools';
 
 export async function clarify(kernel:Kernel,project:string,turn:WorkflowTurn,call:ToolCall,op:string,
-    authorize:()=>Promise<void>,provider:(id:string)=>Promise<string>) {
+    authorize:()=>Promise<void>,provider:WorkflowModelBinding) {
     const {targetNodeId,question,budgetCap}=parseClarification(call);
     const {db,row}=turn,state=db.readWorkflow(row.runId,row.branchId);
     const source=state.plan.nodes.find(n=>n.nodeId===targetNodeId);
     const pinned=state.snapshots.filter(s=>row.pinnedSnapshotIds.includes(s.snapshotId) && s.producer.nodeId===targetNodeId);
     if (!pinned.length || source?.executor.nodeKind!=='swarm_room' || targetNodeId===row.nodeId) return fail('CLARIFICATION_UPSTREAM_REQUIRED');
     const ids=new Set(pinned.flatMap(s=>s.entryIds));
-    const entries=db.board.read(row.invocationId).map(r=>r.entry).filter(e=>ids.has(e.entryId) && e.status==='active');
+    const upstreamInputs=new Set(state.invocations.filter(i=>pinned.some(s=>s.producer.invocationId===i.invocationId)).flatMap(i=>i.pinnedEntryIds));
+    const entries=db.board.read(row.invocationId).map(r=>r.entry).filter(e=>e.status==='active' && (ids.has(e.entryId) || upstreamInputs.has(e.entryId) && e.provenance.nodeId==='$input'));
+    const records=clarificationSources(turn,entries,ids,question,budgetCap);
     const closer=source.executor.settings.members.find(m=>m.role==='moderator') ?? source.executor.settings.members.at(-1)!;
     if (closer.target.kind!=='connection' || !closer.modelId) return fail('ROOM_CHAIN_MODEL_UNAVAILABLE');
-    const messages:DurableProgramInput['messages']=[{role:'system',content:'Answer the question using only the supplied upstream records. State any missing information.'},
-        {role:'user',content:JSON.stringify({question,records:entries.map(e=>({id:e.entryId,title:e.title,body:e.body}))})}];
-    const available=budgetCap-textSize(JSON.stringify(messages))-32;
+    const messages:DurableProgramInput['messages']=[{role:'system',content:'Answer the question using only the supplied upstream records. Return JSON {entryId,quote} with a verbatim source excerpt that answers the question, or {} if the answer is missing.'},
+        {role:'user',content:JSON.stringify({question,records})}];
+    const binding=await provider(closer.target.id,closer.modelId);
+    const available=Math.min(budgetCap,binding.contextWindow ?? budgetCap)-textSize(JSON.stringify(messages))-32;
     if (available<1) return fail('CLARIFICATION_BUDGET_EXCEEDED');
     const sessionId=roomExecutionSession({projectId:project,roomId:row.roomId!}),session=await kernel.openSession(sessionId);
-    const input=await db.prepareExchange(op,{sessionId,roundId:op,model:closer.modelId,temperature:closer.temperature,connectionId:closer.target.id,messages,
-        maxTokens:Math.min(available,closer.maxOutputTokens ?? 2048),stream:false,webSearch:false,timeoutMs:120000,llmRetry:{retries:0,backoffMs:0}});
+    const input=await db.prepareExchange(op,{sessionId,roundId:op,model:closer.modelId,temperature:closer.temperature,...(closer.reasoningEffort==='off'?{thinking:false}:{}),connectionId:closer.target.id,messages,
+        maxTokens:Math.min(available,binding.maxOutput ?? available,closer.maxOutputTokens ?? available),stream:false,webSearch:false,timeoutMs:120000,llmRetry:{retries:0,backoffMs:0}},row.invocationId);
     await authorize();
-    if (!db.admitModel(op,row.invocationId,await provider(closer.target.id),closer.modelId,budgetCap)) return;
+    if (!db.admitModel(op,row.invocationId,binding.provider,closer.modelId,budgetCap)) return;
     try {db.reserveBudget(op,row.rootRunId,budgetCap,row);} catch (error) {db.releaseModel(op);throw error;}
     db.audit.record(row,op+'-request','model',{renderedPromptHash:sha256HexSync(JSON.stringify(input.messages)),renderedMessages:input.messages},op);
     const task=await session.submit<DurableProgramInput,DurableChatOutput>({program:{kind:'llm.chat',version:'1'},input,requestId:op,deferStart:true});
@@ -40,7 +45,7 @@ export async function clarify(kernel:Kernel,project:string,turn:WorkflowTurn,cal
     db.settleBudget(op+'-usage',op,usage?.total_tokens ?? (usage?((usage.prompt_tokens ?? 0)+(usage.completion_tokens ?? 0)):budgetCap));
     db.releaseModel(op);db.audit.record(row,op+'-response','model',{modelOutput:output ?? {status:result.exit.status}},op);
     if (result.exit.status!=='succeeded' || typeof output?.message.content!=='string' || !output.message.content.trim()) return fail('CLARIFICATION_FAILED');
-    const body=output.message.content,sha=await db.blobs.write(new TextEncoder().encode(body));
+    const finding=groundedFinding(output.message.content,records,question),sha=await db.blobs.write(new TextEncoder().encode(finding.body));
     await authorize();
-    return db.addSupplement(op+'-evidence',row,question,body.slice(0,4096),sha,pinned.map(s=>s.snapshotId),entries.map(e=>e.entryId),closer.alias);
+    return db.addSupplement(op+'-evidence',row,question,finding.body,sha,[...row.pinnedSnapshotIds],finding.ids,closer.alias,finding.kind,finding.lines);
 }

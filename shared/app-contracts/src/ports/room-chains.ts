@@ -120,6 +120,7 @@ export interface NodeInvocation extends InvocationIdentity {
     readonly status: NodeStatus;
     readonly pinnedSnapshotIds: readonly string[];
     readonly pinnedEntryIds: readonly string[];
+    readonly revisionFocusIds?: readonly string[];
     readonly publishedSnapshotId?: string;
     /** Compare this snapshot when approving or editing a live checkpoint. Empty for an initial checkpoint. */
     readonly reviewSnapshotId?: string;
@@ -196,7 +197,7 @@ export interface WorkflowSnapshotReview {
     diff: {added:string[];modified:string[];removed:string[];overturned:string[];deadEnds:string[]};
     citations: {entryId:string;snapshotId:string;title:string}[];
 }
-export interface WorkflowRunSummary {runId:string; branchId:string; title:string; createdAt:number}
+export interface WorkflowRunSummary {hasChildren?:boolean;runId:string; branchId:string; title:string; createdAt:number}
 export interface WorkflowRunCursor {createdAt:number;runId:string;branchId:string}
 
 /** All commands are authorized in the project and reconciled by operationId and request digest. */
@@ -226,7 +227,7 @@ export interface RoomWorkflowPort {
     readSnapshot(request:RoomChainScope & {runId:string;branchId:string;snapshotId:string}):Promise<WorkflowSnapshotReview>;
     readSource(request:RoomChainScope & {runId:string;branchId:string;snapshotId:string;blobSha:string;startLine:number;endLine:number}):
         Promise<{lines:readonly string[];startLine:number;totalLines:number;encoding?:'hex'}>;
-    listRuns(request:RoomChainScope & {after?:WorkflowRunCursor;includeLegacy?:boolean}):
+    listRuns(request:RoomChainScope & {after?:WorkflowRunCursor;includeLegacy?:boolean;rootsOnly?:boolean}):
         Promise<{runs:WorkflowRunSummary[];next?:WorkflowRunCursor;legacyRuns?:RoomChainSummary[];legacyErrorCode?:string}>;
     previewRevision(request: RoomChainScope & {runId: string; branchId: string; invocationId: string; revision: PendingPlanRevision}):
         Promise<RoomWorkflowConfirmation>;
@@ -234,7 +235,7 @@ export interface RoomWorkflowPort {
         operationId: string; runId: string; branchId: string; snapshotId?: string; disputedEntryIds?: readonly string[];
     }>;
     readBranch(request: RoomChainScope & {runId: string; branchId: string}): Promise<{
-        plan:SubPlanSpec;confirmDigest:string;budget:{limit:number;spent:number;reserved:number};
+        plan:SubPlanSpec;confirmDigest:string;budget:{limit:number;spent:number;reserved:number;overReservation?:number};
         branches?:Branch[];branch: Branch; invocations: readonly NodeInvocation[]; snapshots: readonly BlackboardSnapshot[];
     }>;
     readEntries(request: RoomChainScope & {invocationId: string; query: Exclude<BoardQuery, {kind: 'fetch_blob_lines'}>}):

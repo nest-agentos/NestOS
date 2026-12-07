@@ -1,6 +1,6 @@
 import {randomUUID,t} from '@nestos/common';
 import type {BlackboardEntry,HumanBoardEdit,NodeInvocation,PendingPlanRevision,RoomTarget,RoomWorkflowCommand,
-    RoomWorkflowOperatorPort,WorkflowSnapshotReview,RunnableNode} from '@nestos/app-contracts/services';
+    RoomWorkflowOperatorPort,WorkflowSnapshotReview,RoomView,RunnableNode} from '@nestos/app-contracts/services';
 import {addMember,chainButton,chainElement,editMember,label} from './chain-plan';
 
 type View=Awaited<ReturnType<RoomWorkflowOperatorPort['readBranch']>>;
@@ -22,7 +22,9 @@ export class WorkflowRunPage {
 
     constructor(private readonly api:RoomWorkflowOperatorPort,private readonly projectId:string,private readonly runId:string,
         private readonly branchId:string,private readonly targets:()=>Promise<RoomTarget[]>,private readonly title:(title:string)=>void,
-        private readonly action:Action, private readonly schedule:(active:boolean)=>void,private readonly openBranch:(id:string)=>Promise<void>) {
+        private readonly action:Action, private readonly schedule:(active:boolean)=>void,private readonly openBranch:(id:string)=>Promise<void>,
+        private readonly focusId?:string,private readonly readRoom?:(id:string)=>Promise<RoomView>,
+        private readonly openNative?:(profile:string,session:string)=>Promise<void>,private readonly changed?:()=>void) {
         const review=chainElement('div');review.className='room-workflow-review';
         this.evidence.hidden=true;review.append(this.detail,this.evidence);this.element.append(this.heading,this.summary,this.nodes,review);
     }
@@ -33,6 +35,16 @@ export class WorkflowRunPage {
         const view=await this.api.readBranch(this.scope());
         const identity=JSON.stringify([view.confirmDigest,view.invocations,view.budget,view.snapshots,view.branches]);
         const changed=this.previous!==identity;
+        if(this.focusId) {
+            const row=view.invocations.find(i=>i.invocationId===this.focusId);
+            if(!row) throw Error(t('room.workflow.missingStage'));
+            const spec=view.plan.nodes.find(n=>n.nodeId===row.nodeId);
+            this.previous=identity;this.view=view;this.title(spec?.executor.nodeKind==='swarm_room'?spec.executor.settings.title:row.nodeId);
+            this.nodes.replaceChildren(this.node(view,row,false));this.heading.textContent=view.plan.title;
+            if((changed || row.status==='running') && !this.editing && row.roomId && spec?.executor.nodeKind==='swarm_room' && row.status!=='queued')
+                await this.discussion(row.roomId);
+            this.schedule(row.status==='queued' || row.status==='running');return changed;
+        }
         if (changed) {
             this.previous=identity;this.view=view;
             this.heading.textContent=view.plan.title;this.title(view.plan.title);
@@ -48,12 +60,25 @@ export class WorkflowRunPage {
         return active;
     }
 
+    private async discussion(roomId:string) {
+        const room=await this.readRoom?.(roomId);
+        if (!room) return;
+        const list=chainElement('ol');
+        for(const m of room.messages.filter(m=>m.speaker!=='user')) {
+            const li=chainElement('li');li.append(chainElement('strong',m.speaker),chainElement('pre',m.text));list.append(li);
+        }
+        this.detail.replaceChildren(chainElement('h4',t('room.chain.transcript')),list);
+        const native=room.nativeSession;
+        if(native && this.openNative) this.detail.append(chainButton(native.sessionId,()=>void this.action(()=>this.openNative!(native.profileId,native.sessionId))));
+    }
+
     private renderSummary(view:View) {
         const {limit,spent,reserved}=view.budget;
         const budget=chainElement('progress');budget.max=limit;budget.value=Math.min(limit,spent+reserved);
         budget.setAttribute('aria-label',t('room.workflow.budget'));
         this.summary.replaceChildren(budget,chainElement('p',t('room.workflow.usage',{spent,reserved,limit})),
             this.button('room.workflow.audit',()=>this.audit()),this.button('room.chain.refresh',()=>this.refresh()));
+        if (view.budget.overReservation) this.summary.append(chainElement('p',t('room.workflow.overReservation',{tokens:view.budget.overReservation})));
         this.branchControls(view);
         if (view.invocations.some(row=>['queued','running','waiting_approval','paused_auth','paused_human'].includes(row.status)))
             this.summary.append(this.button('room.workflow.cancel',()=>this.command({kind:'cancel'})));
@@ -103,7 +128,7 @@ export class WorkflowRunPage {
         const ids=this.forks.get(snapshotId) ?? {operationId:randomUUID(),newBranchId:randomUUID()};
         this.forks.set(snapshotId,ids);
         const result=await this.api.change({...this.scope(),...ids,kind:'fork',snapshotId});
-        await this.openBranch(result.branchId);this.forks.delete(snapshotId);
+        this.changed?.();await this.openBranch(result.branchId);this.forks.delete(snapshotId);
     }
 
     private node(view:View,row:NodeInvocation,historical:boolean) {
@@ -121,6 +146,9 @@ export class WorkflowRunPage {
         for (const snapshot of view.snapshots.filter(s=>s.producer.invocationId===row.invocationId))
             el.append(this.button(row.nodeId==='$input'?'room.chain.input':'room.chain.board',()=>this.snapshot(snapshot.snapshotId)));
         if (spec?.executor.nodeKind==='swarm_room') el.append(this.button('room.workflow.audit',()=>this.audit(undefined,undefined,row.invocationId)));
+        if (!this.focusId && row.roomId && spec?.executor.nodeKind==='swarm_room') el.append(this.button('room.chain.transcript',async()=>{
+            this.editing=true;await this.discussion(row.roomId!);
+        }));
         if (historical) return el;
         if (row.status==='waiting_approval') this.checkpoint(el,view,row);
         if (row.status==='running' && spec?.executor.nodeKind==='swarm_room') el.append(this.button('room.workflow.pause',()=>this.command({kind:'pauseRunningNode',invocationId:row.invocationId})));
@@ -176,7 +204,7 @@ export class WorkflowRunPage {
         const key=JSON.stringify([this.view?.confirmDigest,command]), operationId=this.operations.get(key) ?? randomUUID();
         this.operations.set(key,operationId);
         await this.api.change({...this.scope(),operationId,...command});
-        this.operations.delete(key);
+        this.changed?.();this.operations.delete(key);
         this.editing=false;this.detail.replaceChildren();await this.refresh();
     }
     private show(...children:HTMLElement[]) {

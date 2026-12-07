@@ -5,6 +5,7 @@ import {sessionRoomChainPath,roomChainPath, roomPath, roomRoute, sessionMonitorL
 import {sessionSubtreeIds} from '@nestos/app-contracts';
 import type {RoomSummary} from '@nestos/app-contracts/services';
 import type {RoomBackend, RoomPage} from '../rooms/page';
+import {WorkflowFamilyList} from '../rooms/workflow-family';
 import {roomDirectoryEntries} from '../rooms/sidebar';
 import { fileWindowLabel } from '../workbench/window-identity';
 import {resolveSystemPath, systemLineOffset} from './system-path';
@@ -310,6 +311,17 @@ export class SessionWorkbench implements WorkspaceController {
     private startNavigation?: () => Promise<ProjectNavigationView | undefined>;
     private pendingNavigation?: {path: string; options: ProjectNavigationOptions; select: boolean};
     private projectNavigation?: ProjectNavigation;
+    private readonly workflowLists=new Set<WorkflowFamilyList>();
+    private createWorkflowList() {
+        if (!this.backend.roomWorkflows) return;
+        const list=new WorkflowFamilyList(this.backend.roomWorkflows,path=>this.openResource(path,{fromSidebar:true}),error=>this.report(error));
+        this.workflowLists.add(list);
+        return list;
+    }
+    private invalidateWorkflowLists(project:string) {
+        for (const list of this.workflowLists) list.invalidate(project);
+        this.tagDrawer?.invalidate();
+    }
     private readonly syncMenu: ProjectSyncMenu;
     private familyActions?: SessionFamilyActions;
     private lifecycle!: SessionLifecycleService;
@@ -2056,9 +2068,12 @@ export class SessionWorkbench implements WorkspaceController {
             searchLocally: scope === 'swarms',
         });
         let view: ReturnType<typeof createDirectoryView>;
+        const workflowList=primaryList?this.createWorkflowList():undefined;
+        if(workflowList) owner.subscriptions.push(()=>{workflowList.show();this.workflowLists.delete(workflowList);});
+        workflowList?.show(initialScope==='swarms'?project?.project.id:undefined);
         const scopes = project && (primaryList || target.kind === 'project-files')
             ? this.createContentScopes(project, primaryList ? initialScope : 'files',
-                primaryList ? scope => view.setEntryFilter(filter(scope)) : undefined) : undefined;
+                primaryList ? scope => {view.setEntryFilter(filter(scope));workflowList?.show(scope==='swarms'?project.project.id:undefined);} : undefined) : undefined;
         const roomError = document.createElement('p');
         roomError.className = 'session-detail__error'; roomError.setAttribute('role', 'alert');
         this.showRoomListError(roomError, rooms);
@@ -2096,7 +2111,7 @@ export class SessionWorkbench implements WorkspaceController {
         }
         if (scopes) owner.subscriptions.push(() => scopes.destroy());
         this.tabs.setNavigationLabel(owner.id, createDirectoryBreadcrumbs(breadcrumbs, openDirectory));
-        heading.remove(); panel.append(roomError, list); this.tabs.title(owner.id, list.querySelector('h2')!.textContent!);
+        heading.remove(); panel.append(roomError, list);if(workflowList) panel.append(workflowList.element); this.tabs.title(owner.id, list.querySelector('h2')!.textContent!);
         this.tabs.setIcon(owner.id, this.sidebarUI?.getNode(path)?.icon ?? FILE_ICONS.folder);
         if (!this.closed) this.tabs.content.replaceChildren(panel);
         if (project && rooms) this.roomDirectories.set(owner.panel, project.project.id);
@@ -2738,6 +2753,7 @@ export class SessionWorkbench implements WorkspaceController {
                 if (id && (!this.roomLists.has(id) || this.roomListDirty.has(id))) this.refreshRoomList(id);
             },
             rooms: this.backend.listRooms && (id => this.roomLists.get(id) ?? []),
+            workflows:this.createWorkflowList(),
             roomChains: !!(this.backend.roomChains && this.backend.changeRoomChain),
             refresh: () => this.refresh(),
             projectRenamed: (from, to) => this.remapProjectRoutes(folderBrowserPath(from.path), folderBrowserPath(to.path), to.name),
@@ -3141,7 +3157,7 @@ export class SessionWorkbench implements WorkspaceController {
                 await load.read(() => this.roomPages.get(id)!.activate());
             } else await this.mountRoom(tab, route, owner, load);
             load.check();
-            await this.tabs.commitDefault(tab, route.chain ? 'room-chain-' + (route.source?id:(route.chainId ?? route.projectId)) + (route.branchId ? '-'+route.branchId : '')
+            await this.tabs.commitDefault(tab, route.chain ? 'room-chain-' + (route.source?id:(route.chainId ?? route.projectId)) + (route.branchId ? '-'+route.branchId : '')+(route.invocationId?'-'+route.invocationId:'')
                 : route.roomId ? 'room-' + route.roomId : 'rooms-' + route.projectId);
             candidate = undefined;
             if (selected?.project.id !== route.projectId) this.scheduleNavigation(folderBrowserPath(owner.path), {project: owner}, false);
@@ -3189,7 +3205,8 @@ export class SessionWorkbench implements WorkspaceController {
         const backend = this.backend;
         if (!backend.roomChains || !backend.changeRoomChain || !backend.listRooms || !backend.roomTargets || !backend.readRoom)
             throw new Error(t('toolbox.unavailable'));
-        const page = new RoomChainPage({...route, backend: {roomWorkflows:backend.roomWorkflows,roomChains: backend.roomChains, changeRoomChain: backend.changeRoomChain,
+        const page = new RoomChainPage({...route,changed:()=>this.invalidateWorkflowLists(route.projectId),
+            openNative:(profile,session)=>this.openResource(remoteSessionPath(owner.path,profile,session)),backend: {roomWorkflows:backend.roomWorkflows,roomChains: backend.roomChains, changeRoomChain: backend.changeRoomChain,
             readRoom: backend.readRoom, listRooms: backend.listRooms, roomTargets: backend.roomTargets, discussionGroups: backend.discussionGroups},
             open: (id,branch) => this.openResource(roomChainPath(route.projectId, id,branch), {fromSidebar: true}),
             title: title => this.tabs.title(tab.id, title),
