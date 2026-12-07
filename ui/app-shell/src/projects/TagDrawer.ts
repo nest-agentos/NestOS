@@ -42,12 +42,16 @@ export interface TagDrawerOptions {
     showDream: boolean;
     open(path: string): Promise<void>;
     openSuperadmin?(): Promise<void>;
+    chooseProject?(action: TagProjectAction): Promise<void>;
+    createSwarm?: boolean;
     canBulkMove?(entries: readonly TaggedWorkbenchEntry[]): boolean;
     onBulkMove?(entries: readonly TaggedWorkbenchEntry[]): Promise<void>;
     canBulkDelete?(entries: readonly TaggedWorkbenchEntry[]): boolean;
     onBulkDelete?(entries: readonly TaggedWorkbenchEntry[]): Promise<void | false>;
     report(error: unknown): void;
 }
+
+export type TagProjectAction = 'create-session' | 'create-swarm' | 'open-project';
 
 function tagFamilyRows(entry: TaggedWorkbenchEntry): TaggedWorkbenchEntry[] {
     return [entry, ...entry.children?.flatMap(tagFamilyRows) ?? []];
@@ -62,6 +66,7 @@ export class TagDrawer {
     private readonly searchInput = document.createElement('input');
     private readonly selectButton: TriStateSelectButton;
     private readonly refreshButton = document.createElement('button');
+    private readonly actionMenu = document.createElement('details');
     private readonly filterToggle = document.createElement('button');
     private readonly kindControl: SegmentedControl<TagKindFilter>;
     private readonly filterPanel = document.createElement('div');
@@ -172,11 +177,13 @@ export class TagDrawer {
 
     setVisible(visible: boolean): void {
         this.hostVisible = visible;
+        if (!visible) this.actionMenu.open = false;
         if (this.isVisible() && this.dirty) void this.refresh();
     }
 
     setExpanded(expanded: boolean): void {
         this.expanded = expanded;
+        if (!expanded) this.actionMenu.open = false;
         if (this.isVisible() && this.dirty) void this.refresh();
     }
 
@@ -210,7 +217,7 @@ export class TagDrawer {
         superadminBtn.type = 'button';
         superadminBtn.className = 'workbench-tags-drawer__superadmin';
         superadminBtn.dataset.action = 'open-superadmin';
-        decorateButton(superadminBtn, ACTION_ICONS.superadminView, t('workbench.superadmin.openEntry'), true);
+        decorateButton(superadminBtn, ACTION_ICONS.superadminView, t('workbench.superadmin.openWorkflow'), true);
         superadminBtn.addEventListener('click', () => { void this.options.openSuperadmin!().catch(this.options.report); }, {signal: this.abort.signal});
         return superadminBtn;
     }
@@ -236,16 +243,43 @@ export class TagDrawer {
             this.render();
         }, {signal: this.abort.signal});
         this.updateFilterToggle();
-        this.refreshButton.type = 'button';
-        this.refreshButton.className = 'workbench-tags-drawer__refresh';
-        decorateButton(this.refreshButton, FILE_BROWSER_ICONS.refresh, t('workbench.tags.refresh'), true);
-        this.refreshButton.addEventListener('click', () => { void this.refresh(true); }, {signal: this.abort.signal});
-        toolbar.append(this.searchInput, this.filterToggle, this.refreshButton);
+        toolbar.append(this.searchInput, this.filterToggle);
         if (this.options.openSuperadmin) toolbar.append(this.buildSuperadminButton());
+        toolbar.append(this.buildActionMenu());
         this.buildAttentionStrip();
         this.buildFilterPanel();
         this.buildBulkFooter();
         this.element.append(toolbar, this.kindControl.element, this.userChipBar.element, this.filterPanel, this.viewport.element, this.bulkFooter);
+    }
+
+    private buildActionMenu(): HTMLElement {
+        const menu = this.actionMenu, summary = document.createElement('summary'), items = document.createElement('div');
+        menu.className = 'workbench-tags-drawer__menu';
+        summary.dataset.action = 'tag-actions';
+        summary.title = t('workbench.tags.moreActions');
+        summary.setAttribute('aria-label', summary.title);
+        summary.innerHTML = FILE_BROWSER_ICONS.more;
+        items.className = 'workbench-tags-drawer__menu-items';
+        const close = () => {menu.open = false; summary.focus();};
+        const add = (action: string, icon: string, label: string, run: () => Promise<void>, button = document.createElement('button')) => {
+            button.type = 'button';
+            button.dataset.action = action;
+            decorateButton(button, icon, label);
+            button.onclick = () => {close(); void run().catch(this.options.report);};
+            items.append(button);
+        };
+        add('refresh-tags', FILE_BROWSER_ICONS.refresh, t('workbench.tags.refresh'), () => this.refresh(true), this.refreshButton);
+        const choose = this.options.chooseProject;
+        if (choose) {
+            add('create-session', FILE_BROWSER_ICONS.newSession, t('workbench.tags.createProjectSession'), () => choose('create-session'));
+            if (this.options.createSwarm) add('create-swarm', ACTION_ICONS.room, t('workbench.tags.createProjectSwarm'), () => choose('create-swarm'));
+            add('open-project', FILE_BROWSER_ICONS.root, t('workbench.tags.openProject'), () => choose('open-project'));
+        }
+        const {signal} = this.abort;
+        menu.addEventListener('keydown', event => {if (event.key === 'Escape' && menu.open) {event.stopPropagation(); close();}}, {signal});
+        document.addEventListener('pointerdown', event => {if (!menu.contains(event.target as Node)) menu.open = false;}, {signal, capture: true});
+        menu.append(summary, items);
+        return menu;
     }
 
     private buildBulkFooter(): void {

@@ -15,7 +15,7 @@ import { ScopeSelector } from '@nestos/vfs-ui';
 import type { VFSActionDefinition, VFSActionContext, VFSToolbarContext, VFSColumnsOptions, VFSNodeUI, VFSUIShell } from '@nestos/vfs-ui';
 import { decorateButton } from '../workbench/controls';
 import { showProjectDefaultSettings } from './project-default-settings';
-import { ProjectQuickSwitcher } from './project-switcher';
+import { ProjectQuickSwitcher, type ProjectSelection } from './project-switcher';
 import { ProjectScopeFilter } from './project-scope-filter';
 
 const log = createModuleLogger('project-navigation');
@@ -479,6 +479,7 @@ export class ProjectNavigation {
         await this.apply(snapshot, revision);
     }
     currentProject(): ProjectFolder | undefined { return this.project; }
+    pickProject(selection: ProjectSelection): void { this.switcher.open(selection); }
     refreshActions(): void {this.updateCreation();}
     refreshAvailability():void {
         this.offlinePaths=new Set(this.projectChoices.filter(project=>this.projects.remoteMounts?.projectOffline(project.project.id)).map(project=>folderBrowserPath(project.path)));

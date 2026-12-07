@@ -15,6 +15,14 @@ export interface ProjectSwitcherOptions {
     label(project: ProjectFolder): string;
 }
 
+export interface ProjectSelection {
+    title: string;
+    projects: readonly ProjectFolder[];
+    select(project: ProjectFolder): Promise<void>;
+    disabled?(project: ProjectFolder): string | undefined;
+    report(error: unknown): void;
+}
+
 function readIds(key: string): string[] {
     try {
         const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(key) : null;
@@ -36,6 +44,7 @@ export class ProjectQuickSwitcher {
     private currentPath = '/';
     private defaultProjectId?: string;
     private dialog?: HTMLDialogElement;
+    private selection?: ProjectSelection;
     private query = '';
     private focusIndex = -1;
     private pinnedIds = new Set<string>(readIds(PINS_KEY));
@@ -90,16 +99,18 @@ export class ProjectQuickSwitcher {
         this.renderList();
     }
 
-    open(): void {
+    open(selection?: ProjectSelection): void {
         if (this.dialog?.open) return;
+        this.selection = selection;
         this.query = ''; this.focusIndex = -1;
         const dialog = document.createElement('dialog');
         dialog.className = 'workbench-project-switcher';
-        dialog.setAttribute('aria-label', t('project.workspace'));
+        dialog.setAttribute('aria-label', selection?.title ?? t('project.workspace'));
         const search = document.createElement('input');
         search.type = 'search';
         search.className = 'workbench-project-switcher__search';
-        search.placeholder = t('workbench.projectSwitcher.placeholder');
+        search.placeholder = selection?.title ?? t('workbench.projectSwitcher.placeholder');
+        search.setAttribute('aria-label', search.placeholder);
         search.addEventListener('input', () => { this.query = search.value; this.focusIndex = -1; this.renderList(); });
         const closeBtn = document.createElement('button');
         closeBtn.type = 'button'; closeBtn.className = 'workbench-project-switcher__close';
@@ -110,11 +121,14 @@ export class ProjectQuickSwitcher {
         head.append(search, closeBtn);
         const list = document.createElement('div');
         list.className = 'workbench-project-switcher__list';
-        const footer = this.buildFooter();
-        dialog.append(head, list, footer);
+        dialog.append(head, list);
+        if (!selection) dialog.append(this.buildFooter());
         dialog.addEventListener('click', e => { if (e.target === dialog) this.close(); });
         dialog.addEventListener('keydown', e => this.onDialogKeyDown(e));
-        dialog.addEventListener('close', () => { dialog.remove(); if (this.dialog === dialog) this.dialog = undefined; }, {once: true});
+        dialog.addEventListener('close', () => {
+            dialog.remove();
+            if (this.dialog === dialog) {this.dialog = undefined; this.selection = undefined;}
+        }, {once: true});
         document.body.append(dialog);
         this.dialog = dialog;
         this.renderList();
@@ -141,7 +155,7 @@ export class ProjectQuickSwitcher {
         if (!list) return;
         list.replaceChildren();
         const needle = this.query.trim().toLocaleLowerCase();
-        const matched = this.projects.filter(item => !needle
+        const matched = (this.selection?.projects ?? this.projects).filter(item => !needle
             || (item.displayName ?? item.name).toLocaleLowerCase().includes(needle)
             || item.project.id.toLocaleLowerCase().includes(needle));
         if (!matched.length) {
@@ -196,7 +210,14 @@ export class ProjectQuickSwitcher {
         const idHint = document.createElement('small');
         idHint.textContent = isSuperadmin ? t('workbench.superadmin.systemGroup') : project.project.id;
         selectBtn.append(name, idHint);
-        selectBtn.onclick = () => { this.close(); void this.options.select(path); };
+        const selection = this.selection, disabled = selection?.disabled?.(project);
+        selectBtn.disabled = !!disabled;
+        if (disabled) selectBtn.title = disabled;
+        selectBtn.onclick = () => {
+            this.close();
+            if (selection) void selection.select(project).catch(selection.report);
+            else void this.options.select(path);
+        };
         if (isSuperadmin) {
             row.append(selectBtn);
             return row;
@@ -214,7 +235,7 @@ export class ProjectQuickSwitcher {
     }
 
     private onDialogKeyDown(event: KeyboardEvent): void {
-        const items = [...(this.dialog?.querySelectorAll<HTMLButtonElement>('.workbench-project-switcher__item') ?? [])];
+        const items = [...(this.dialog?.querySelectorAll<HTMLButtonElement>('.workbench-project-switcher__item:not(:disabled)') ?? [])];
         if (event.key === 'ArrowDown') {
             event.preventDefault();
             this.markFocus(items, this.focusIndex + 1);

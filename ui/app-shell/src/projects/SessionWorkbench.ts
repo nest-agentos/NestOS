@@ -28,7 +28,7 @@ import { SessionTaskView } from './SessionTaskView';
 import { AgentDrawer } from './agent-drawer';
 import { ResourceTagStore, resourceTagKey } from './resource-tags';
 import { openBulkResourceTagEditor, openResourceTagEditor } from './tag-editor-dialog';
-import { TagDrawer } from './TagDrawer';
+import { TagDrawer, type TagProjectAction } from './TagDrawer';
 import type {ApplicationEventFact, PreparedConversation, ProjectDraftOpening, ProjectDraftPromotion} from '@nestos/app-contracts/services';
 import { AgentProjectPreferences } from './agent-project-preferences';
 import { mountAgentProjectSettings } from './agent-project-settings';
@@ -465,7 +465,10 @@ export class SessionWorkbench implements WorkspaceController {
                 localStatus: path => this.tagLocalStatus(path),
                 showDream: !!this.projectDream,
                 open: path => this.openResource(path, {fromSidebar: true}),
-                openSuperadmin: this.management ? () => this.openResource(folderBrowserPath(SUPERADMIN_PROJECT_PATH), {fromSidebar: true}) : undefined,
+                openSuperadmin: this.management && this.backend.roomChains
+                    ? () => this.openResource(roomChainPath(SUPERADMIN_PROJECT_ID), {fromSidebar: true}) : undefined,
+                chooseProject: action => this.pickTagProject(action),
+                createSwarm: !!this.backend.changeRoom,
                 canBulkMove: entries => entries.length === 1 && entries[0]!.kind === 'session' && !this.inRoot(entries[0]!.path)
                     && resolveBrowserTarget(entries[0]!.path).kind === 'session' && !!this.familyActions,
                 onBulkMove: async entries => {
@@ -1423,13 +1426,13 @@ export class SessionWorkbench implements WorkspaceController {
     }
     async openResource(resourceId: string, options: OpenResourceOptions = {}): Promise<void> {
         const rootPage = /^@root\/(resources|schedules|archive)$/.exec(resourceId)?.[1] as 'resources' | 'schedules' | 'archive' | undefined;
-        if (rootPage || this.inRoot(resourceId)) {
+        const room = roomRoute(resourceId);
+        if (rootPage || this.inRoot(resourceId) || room?.projectId === SUPERADMIN_PROJECT_ID) {
             await this.refreshRootAccess();
             if (rootPage) return this.openManagementPage(rootPage);
             if (resourceId.endsWith('/@new')) {await this.createResource({...options, parentPath: folderBrowserPath(SUPERADMIN_PROJECT_PATH)}); return;}
         }
         const navigationStarted = performance.now();
-        const room = roomRoute(resourceId);
         if (room?.branchId && room.roomId) return this.selectRoomBranch(room.projectId, room.roomId, room.branchId);
         if (room) return this.openRoom(resourceId, room);
         const projectAction=parseProjectAction(resourceId);
@@ -3657,6 +3660,28 @@ export class SessionWorkbench implements WorkspaceController {
     private openProjectComposer(path?: string): Promise<void> {
         if (this.inRoot(path ?? this.getNavigationScope())) return this.createResource({parentPath: path}).then(() => {});
         return path ? this.openResource(path + '/@new', {fromSidebar: true}) : this.startSessionDraft();
+    }
+    private async pickTagProject(action: TagProjectAction): Promise<void> {
+        const navigation = this.projectNavigation, projects = this.projects;
+        if (!navigation || !projects) return;
+        const cached = navigation.registeredProjects();
+        const choices = cached.length ? cached : await projects.list();
+        if (this.closed) return;
+        const title = t(action === 'create-session' ? 'workbench.tags.createProjectSession'
+            : action === 'create-swarm' ? 'workbench.tags.createProjectSwarm' : 'workbench.tags.openProject');
+        navigation.pickProject({title, projects: choices, report: error => this.report(error),
+            disabled: project => {
+                if (action === 'open-project') return;
+                if (project.project.id === SUPERADMIN_PROJECT_ID && !this.management?.canOperate)
+                    return t('superadmin.denied');
+                return action === 'create-session' ? sessionCreationReason(projects, project.project.id) : undefined;
+            },
+            select: project => {
+                const path = folderBrowserPath(project.path);
+                if (action === 'create-session') return this.openProjectComposer(path);
+                return this.openResource(action === 'create-swarm' ? roomPath(project.project.id) : path, {fromSidebar: true});
+            },
+        });
     }
     private async openDraftResource(path: string, target: ReturnType<typeof resolveBrowserTarget>, options: OpenResourceOptions, current: () => boolean): Promise<void> {
         const started = performance.now(), operationId = randomUUID();

@@ -541,6 +541,7 @@ describe('ResourceTagStore and tag workbench index', () => {
         const row = (id: string) => ({key: 'session:' + id, path: '/' + id, kind: 'session' as const,
             title: id, tags: [], activityAt: 1, projectId: 'p1', projectName: 'Core'});
         const openSuperadmin = vi.fn(async () => {});
+        const chooseProject = vi.fn(async () => {});
         const readPage = vi.fn(async (query: WorkbenchTagQuery): Promise<WorkbenchTagPage> => {
             if (query.cursor === 'p2') return {rows: [row('c')], failures: []};
             return {rows: [row('a'), row('b')], failures: [], cursor: 'p2'};
@@ -552,6 +553,8 @@ describe('ResourceTagStore and tag workbench index', () => {
             showDream: false,
             open: async () => {},
             openSuperadmin,
+            chooseProject,
+            createSwarm: true,
             report: error => { throw error; },
         });
         document.body.append(drawer.element);
@@ -564,9 +567,19 @@ describe('ResourceTagStore and tag workbench index', () => {
             const superBtn = drawer.element.querySelector<HTMLButtonElement>('[data-action="open-superadmin"]')!;
             expect(superBtn.querySelector('.workbench-icon svg')).not.toBeNull();
             expect(superBtn.textContent?.trim()).toBe('');
-            expect(superBtn.getAttribute('aria-label')).toBeTruthy();
+            expect(superBtn.getAttribute('aria-label')).toBe('打开总管超级会话');
             superBtn.click();
             expect(openSuperadmin).toHaveBeenCalledOnce();
+            const menu = drawer.element.querySelector<HTMLDetailsElement>('.workbench-tags-drawer__menu')!;
+            expect([...menu.querySelectorAll('button')].map(button => button.dataset.action)).toEqual([
+                'refresh-tags', 'create-session', 'create-swarm', 'open-project',
+            ]);
+            for (const action of ['create-session', 'create-swarm', 'open-project']) {
+                menu.open = true;
+                menu.querySelector<HTMLButtonElement>(`[data-action="${action}"]`)!.click();
+                expect(chooseProject).toHaveBeenLastCalledWith(action);
+                expect(menu.open).toBe(false);
+            }
 
             // Tri-state select box sits in chip bar ahead of "All" chip, not in toolbar
             expect(drawer.element.querySelector('.workbench-tags-drawer__toolbar [data-action="toggle-bulk-select"]')).toBeNull();

@@ -140,6 +140,28 @@ describe('ProjectQuickSwitcher and ProjectScopeFilter', () => {
         }
     });
 
+    it('chooses a project for the requested action without using the default navigation callback', () => {
+        const select = vi.fn(async () => {}), action = vi.fn(async () => {});
+        const switcher = new ProjectQuickSwitcher({select, createProject: async () => {}, label: project => project.name});
+        const alpha = makeProject('alpha', 'Alpha'), beta = makeProject('beta', 'Beta');
+        if (!HTMLDialogElement.prototype.showModal) {
+            HTMLDialogElement.prototype.showModal = function () { this.setAttribute('open', ''); };
+            HTMLDialogElement.prototype.close = function () { this.removeAttribute('open'); this.dispatchEvent(new Event('close')); };
+        }
+        try {
+            switcher.open({title: 'Create a session', projects: [alpha, beta], select: action, report: vi.fn(),
+                disabled: project => project === alpha ? 'Read only' : undefined});
+            const dialog = document.querySelector<HTMLDialogElement>('dialog[aria-label="Create a session"]')!;
+            const items = [...dialog.querySelectorAll<HTMLButtonElement>('.workbench-project-switcher__item')];
+            expect(items[0]?.disabled).toBe(true);
+            expect(items[0]?.title).toBe('Read only');
+            expect(dialog.querySelector('.workbench-project-switcher__footer')).toBeNull();
+            items[1]!.click();
+            expect(action).toHaveBeenCalledWith(beta);
+            expect(select).not.toHaveBeenCalled();
+        } finally {switcher.destroy();}
+    });
+
     it('toggles CollapsibleSection with count badge and switches SegmentedControl items', () => {
         const toggled = vi.fn();
         const section = new CollapsibleSection({ title: '全局收藏', expanded: false, count: 3, onToggle: toggled });
