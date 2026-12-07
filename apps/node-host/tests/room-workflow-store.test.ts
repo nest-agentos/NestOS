@@ -436,7 +436,7 @@ it('resolves same-publication citations without accepting an unread, invented or
     const source=make('source',[],'evidence'),view=new Map([['source',{...source,status:'active' as const,provenance:{
         ...attempt,invocationId:'input',attemptSeq:1,createdAt:'now',authorId:'host',authorType:'system_reducer' as const}}]]);
     expect([...localDraftReferences([make('recommend',['observed']),make('observed',['source'],'evidence')],view)]).toEqual(['observed']);
-    expect(()=>localDraftReferences([make('claim',['observed'],'claim'),make('observed',['source'],'evidence')],view)).toThrow('EVIDENCE_NOT_VERIFIED');
+    expect(()=>localDraftReferences([make('claim',['observed'],'claim'),make('observed',['source'],'evidence')],view)).toThrow(expect.objectContaining({code:'EVIDENCE_NOT_VERIFIED',issues:[{field:'citations',entryId:'claim',unpublishedIds:['observed'],upstreamEvidenceIds:['source']}]}));
     expect(()=>localDraftReferences([make('one',['two']),make('two',['one'])],view)).toThrow('CYCLIC_DRAFT_CITATION');
     expect(()=>localDraftReferences([make('one',['raw']),make('raw',[],'evidence')],view)).toThrow('EVIDENCE_NOT_VERIFIED');
 });
