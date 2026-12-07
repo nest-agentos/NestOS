@@ -389,7 +389,7 @@ it('expands a playbook without creating a run and approves only the revalidated 
         const playbook={title:'Reviewed roles',policy:plan.policy,stages:[{source:{kind:'template' as const,id:'news-event',settings},checkpoint:true}]};
         const input={playbook,evidenceEntryIds:[],initialInput:'Check the supplied report.\nOriginal source.'};
         const preview=await api.preview({...scope(),...input});
-        expect((await api.listRuns(scope())).runs).toEqual([]);
+        expect(await api.listRuns({...scope(),includeLegacy:true})).toMatchObject({runs:[],legacyRuns:[]});
         const start={...scope(),runId,branchId,...input,kind:'start' as const,confirmDigest:preview.confirmDigest};
         await expect(api.change({...start,initialInput:'Changed'})).rejects.toMatchObject({code:'CONFIRM_DIGEST_DRIFT'});
         await api.change(start);

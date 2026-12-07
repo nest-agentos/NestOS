@@ -78,7 +78,7 @@ it('keeps a checkpoint draft across reconnect and submits the digest from its re
     const change=vi.fn<Api['change']>(async request=>({...request}));
     const page=new RoomChainPage({projectId:'root',chainId:'run',branchId:'branch',title(){},async open(){},backend:{
         roomChains:vi.fn(),changeRoomChain:vi.fn(),listRooms:vi.fn(),readRoom:vi.fn(),
-        roomTargets:async()=>[{kind:'connection',id:'test',name:'测试模型',defaultModelId:'model-a',models:[{id:'model-a',label:'A'}]}],
+        roomTargets:async()=>[{kind:'connection',id:'test',name:'测试模型',defaultModelId:'model-a',models:[{id:'model-a',label:'A',reasoningEfforts:[]}]}],
         roomWorkflows:{readBranch,previewRevision,change,preview:vi.fn(),readSnapshot,listRuns:vi.fn(),
             listAudit:vi.fn(),readAudit:vi.fn(),readSource,fetchBlobLines:vi.fn(),readEntries:vi.fn()},
     }});
@@ -116,9 +116,10 @@ it('opens a durable branch from the project index and restores its workbench URL
     const {workbenchHash,workbenchUrlResource}=await import('@nestos/app-contracts/routing');
     const runId='6836fc45-f16d-455a-949d-833c052ffd68',branchId='b1313798-b56c-433c-a5ce-f0285e5c2150';
     const open=vi.fn(async()=>{});
-    const listRuns=vi.fn(async()=>({runs:[{runId,branchId,title:'审阅流程',createdAt:1}]}));
+    const legacy={id:'older',title:'旧编排',stages:[],admitted:true,updatedAt:1};
+    const listRuns=vi.fn(async()=>({runs:[{runId,branchId,title:'审阅流程',createdAt:1}],legacyRuns:[legacy]}));
     const page=new RoomChainPage({projectId:'root',open,title(){},backend:{
-        roomChains:async()=>({kind:'list',runs:[{id:'older',title:'旧编排',stages:[],admitted:true,updatedAt:1}]}),
+        roomChains:async()=>{throw Error('duplicate index read');},
         changeRoomChain:vi.fn(),listRooms:vi.fn(),readRoom:vi.fn(),roomTargets:vi.fn(),
         roomWorkflows:{listRuns,previewRevision:vi.fn(),preview:vi.fn(),readSnapshot:vi.fn(),readBranch:vi.fn(),change:vi.fn(),
             listAudit:vi.fn(),readAudit:vi.fn(),readSource:vi.fn(),fetchBlobLines:vi.fn(),readEntries:vi.fn()},
@@ -126,6 +127,7 @@ it('opens a durable branch from the project index and restores its workbench URL
     const panel=document.createElement('div');
     try {
         await page.mount(panel);
+        expect(listRuns).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({includeLegacy:true}));
         expect(panel.textContent).toContain('旧编排');
         [...panel.querySelectorAll('button')].find(b=>b.textContent==='审阅流程')!.click();
         await vi.waitFor(()=>expect(open).toHaveBeenCalledWith(runId,branchId));

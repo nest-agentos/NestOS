@@ -18,6 +18,7 @@ export class RoomChainPage {
     private readonly status = chainElement('p');
     private readonly continueOperations = new Map<number, string>();
     private workflow?:WorkflowRunPage;
+    private legacyOnly=false;
     private playbook?:WorkflowPlaybook;
     private form?: RoomChainPlanForm;
     private draft?: {id: string; operationId: string; plan: RoomChainPlan; confirmation: RoomChainConfirmation};
@@ -56,22 +57,37 @@ export class RoomChainPage {
                 catch (error) {this.schedule(true,5000);throw error;}
                 return;
             }
-            if (!this.options.chainId) {
-                const [legacy,current]=await Promise.allSettled([this.read({kind:'list'}),this.options.backend.roomWorkflows?.listRuns(this.scope())]);
-                if (this.disposed) return;
-                const runs=legacy.status==='fulfilled' && legacy.value.kind==='list' ? legacy.value.runs : [];
-                this.renderList(runs,current.status==='fulfilled'?current.value:undefined);
-                if (legacy.status==='rejected') throw legacy.reason;
-                if (current.status==='rejected') throw current.reason;
+            if (!this.options.chainId && this.options.backend.roomWorkflows) {
+                await this.loadIndex(this.options.backend.roomWorkflows);
                 return;
             }
             const result = this.options.chainId
-                ? await this.read({kind: 'read', id: this.options.chainId}) : await this.read({kind: 'list'});
+                ? await this.read({kind:'read',id:this.options.chainId}) : await this.read({kind:'list'});
             if (this.disposed) return;
             if (result.kind === 'read') this.renderRun(result.run);
             if (result.kind === 'list') this.renderList(result.runs);
         });
         try {await this.background;} finally {this.background=undefined;}
+    }
+    private async loadIndex(api:NonNullable<ChainBackend['roomWorkflows']>):Promise<void> {
+        this.legacyOnly=false;
+        try {
+            const page=await api.listRuns({...this.scope(),includeLegacy:true});
+            if (this.disposed) return;
+            if (page.legacyRuns || page.legacyErrorCode) {
+                this.renderList(page.legacyRuns ?? [],page);
+                if (page.legacyErrorCode) this.status.textContent=t('room.chain.error',{code:page.legacyErrorCode});
+                return;
+            }
+            const legacy=await this.read({kind:'list'});
+            if (!this.disposed && legacy.kind==='list') this.renderList(legacy.runs,page);
+        } catch (error) {
+            const failure=error as {code?:string;message?:string};
+            if (failure.code!=='NOT_FOUND' && !(failure.code==='UNAVAILABLE' && failure.message?.includes('Workflow service unavailable'))) throw error;
+            this.legacyOnly=true;
+            const legacy=await this.read({kind:'list'});
+            if (!this.disposed && legacy.kind==='list') this.renderList(legacy.runs);
+        }
     }
     private schedule(active:boolean, delay=2500):void {
         clearTimeout(this.timer);
@@ -135,7 +151,7 @@ export class RoomChainPage {
     }
     private review(plan: RoomChainPlan): Promise<void> {
         return this.action(async () => {
-            if (this.options.backend.roomWorkflows) {
+            if (this.options.backend.roomWorkflows && !this.legacyOnly) {
                 const playbook:WorkflowPlaybook={title:plan.title,stages:plan.stages,policy:{maxDepth:1,maxConcurrency:1,
                     rootTokenBudget:131072,wallClockTimeoutMs:86400000,approvalTimeoutMs:3600000}};
                 const result=await this.options.backend.roomWorkflows.preview({...this.scope(),playbook,initialInput:plan.input,evidenceEntryIds:[]});

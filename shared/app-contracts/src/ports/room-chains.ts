@@ -1,5 +1,5 @@
 import type {RoomSettings} from './rooms';
-import type {RoomChainScope,RoomChainStageDraft} from './room-chain-legacy';
+import type {RoomChainScope,RoomChainStageDraft,RoomChainSummary} from './room-chain-legacy';
 export type * from './room-chain-legacy';
 
 export type NodeStatus = 'pending' | 'queued' | 'running' | 'waiting_approval' | 'paused_human'
@@ -201,7 +201,8 @@ export interface RoomWorkflowPort {
     readSnapshot(request:RoomChainScope & {runId:string;branchId:string;snapshotId:string}):Promise<WorkflowSnapshotReview>;
     readSource(request:RoomChainScope & {runId:string;branchId:string;snapshotId:string;blobSha:string;startLine:number;endLine:number}):
         Promise<{lines:readonly string[];startLine:number;totalLines:number}>;
-    listRuns(request:RoomChainScope & {after?:WorkflowRunCursor}): Promise<{runs:WorkflowRunSummary[];next?:WorkflowRunCursor}>;
+    listRuns(request:RoomChainScope & {after?:WorkflowRunCursor;includeLegacy?:boolean}):
+        Promise<{runs:WorkflowRunSummary[];next?:WorkflowRunCursor;legacyRuns?:RoomChainSummary[];legacyErrorCode?:string}>;
     previewRevision(request: RoomChainScope & {runId: string; branchId: string; invocationId: string; revision: PendingPlanRevision}):
         Promise<RoomWorkflowConfirmation>;
     change(command: RoomWorkflowCommand): Promise<{

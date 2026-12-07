@@ -1,6 +1,6 @@
 import {createModuleLogger} from '@nestos/common';
 import type {LocalApplicationServices, RoomChainScope, RoomWorkflowOperatorPort} from '@nestos/app-contracts/services';
-import {chainProject, chainUUID} from './chain-store';
+import {chainProject, chainUUID, RoomChainStore} from './chain-store';
 import {previewWorkflowPlan,previewWorkflowRevision} from './workflow-plan';
 import {fail} from './rules';
 import {queryBlackboard} from './context-compiler';
@@ -64,7 +64,12 @@ export class WorkflowOperator implements OperatorPort {
 
     async listRuns(request:Parameters<OperatorPort['listRuns']>[0]) {
         await this.scope(request);
-        return (await this.repository(request.projectId)).listRuns(request.after);
+        const current=this.repository(request.projectId).then(db=>db.listRuns(request.after));
+        if (!request.includeLegacy || request.after) return current;
+        const legacy=this.services.vfs.openFileSystem('/').then(fs=>new RoomChainStore(fs,request.projectId).list());
+        const [page,history]=await Promise.all([current,legacy.then(legacyRuns=>({legacyRuns}),
+            error=>({legacyErrorCode:roomErrorCode(error)}))]);
+        return {...page,...history};
     }
 
     async change(command: WorkflowCommand) {
