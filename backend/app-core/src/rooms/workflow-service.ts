@@ -169,8 +169,8 @@ export class WorkflowOperator implements OperatorPort {
         await this.scope(request);
         const {runId,branchId}=request;
         const db=await this.repository(request.projectId),{invocations,snapshots,plan,confirmDigest,budget}=db.readWorkflow(runId,branchId);
-        const branches=db.branches(runId);
-        return {branches,branch:branches.find(b=>b.branchId===branchId)!,invocations,snapshots,plan,confirmDigest,budget};
+        const branches=db.branches(runId),waiting=db.rateWaiting();
+        return {branches,branch:branches.find(b=>b.branchId===branchId)!,invocations:invocations.map(i=>waiting.has(i.invocationId) && i.status==='running'?{...i,status:'queued' as const,errorCode:'WORKFLOW_RATE_QUEUED'}:i),snapshots,plan,confirmDigest,budget};
     }
 
     async readEntries(request: Parameters<OperatorPort['readEntries']>[0]) {

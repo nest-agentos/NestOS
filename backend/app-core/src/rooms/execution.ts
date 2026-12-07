@@ -260,6 +260,7 @@ export class RoomExecution {
             return result;
         } catch (error) {
             lifetime.throwIfAborted();
+            if (roomErrorCode(error)==='WORKFLOW_RATE_QUEUED') return 'pending';
             const latest = await store.read(request);
             const marker = childId ? latest.modelTasks?.[childId] : latest.modelTask;
             if (marker || latest.nativeDispatch === id)

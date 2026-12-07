@@ -647,7 +647,7 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
                 throw new FSError('EACCES','Project is read-only');
         };
         const roomExecution = new RoomExecution(kernelCore,{vfs,agentService,projects},recovery,
-            options.workflowRepository && workflowTurnGuard(options.workflowRepository,authorizeWorkflow));
+            options.workflowRepository && workflowTurnGuard(options.workflowRepository,authorizeWorkflow,async id=>(await agentService.getConnection(id))?.providerId ?? id));
         const roomChainExecution = new RoomChainExecution(kernelCore, kernel.dagPlugins, {vfs, agentService, projects}, roomExecution, recovery);
         const workflowExecution=options.workflowRepository && new WorkflowExecution(kernelCore,{vfs,agentService,projects},
             roomExecution,recovery,options.workflowRepository,authorizeWorkflow);

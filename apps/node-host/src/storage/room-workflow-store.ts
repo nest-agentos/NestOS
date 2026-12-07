@@ -4,6 +4,7 @@ import {reduceWorkflowBoards,scatterItems,scatterOutcome,checkRevision, type Rev
 import {reviewWorkflowSnapshot} from './room-workflow-view';
 import {inheritWorkflowCut} from './room-workflow-fork';
 import {workflowView} from './room-workflow-view';
+import {WorkflowModelLimits} from './room-workflow-limits';
 import {privateDirectory} from '../runtime/paths';
 import type {WorkflowSeed,WorkflowSessionBinding,WorkflowSessionCard,WorkflowRunCursor, WorkflowRunSummary,BlackboardEntry, NodeInvocation, NodeStatus, SubPlanSpec} from '@nestos/app-contracts/services';
 import {canTransitionRoomNode} from '@nestos/app-contracts/services';
@@ -27,7 +28,7 @@ export interface WorkflowAttempt {
 export class SqliteRoomWorkflowStore {
     readonly blobs: RoomWorkflowBlobs;
     readonly board: WorkflowBlackboard;
-    private constructor(private readonly db: WorkflowDatabase, directory: string, readonly audit:WorkflowAudit) {
+    private constructor(private readonly db: WorkflowDatabase, directory: string, readonly audit:WorkflowAudit,private readonly projectId:string,readonly limits:WorkflowModelLimits) {
         this.board = new WorkflowBlackboard(db);
         this.blobs = new RoomWorkflowBlobs(db,directory);
     }
@@ -43,12 +44,21 @@ export class SqliteRoomWorkflowStore {
         const db = new DatabaseSync(join(directory,'workflows.sqlite'));
         try {
             initializeWorkflowSchema(db);
-            const store=new SqliteRoomWorkflowStore(db,blobs,new WorkflowAudit(db,projectId,key,retentionMs));
+            const quotas=new DatabaseSync(join(privateRoot,'provider-limits.sqlite'));
+            let limits:WorkflowModelLimits;
+            try {limits=new WorkflowModelLimits(quotas,process.env.NESTOS_WORKFLOW_MODEL_LIMITS?JSON.parse(process.env.NESTOS_WORKFLOW_MODEL_LIMITS):undefined);}
+            catch (error) {quotas.close();throw error;}
+            const store=new SqliteRoomWorkflowStore(db,blobs,new WorkflowAudit(db,projectId,key,retentionMs),projectId,limits);
             await store.recoverExchanges();
             return store;
         } catch (error) {db.close(); throw error;}
     }
-    close(): void {this.db.close();}
+    close(): void {this.db.close();this.limits.close();}
+    admitModel(op:string,invocation:string,provider:string,model:string,amount:number) {
+        return this.limits.admit(this.projectId,op,invocation,provider,model,amount);
+    }
+    releaseModel(op:string) {this.limits.release(this.projectId,op);}
+    rateWaiting() {return this.limits.waiting(this.projectId);}
 
     /** Domain writes and the idempotency receipt share one immediate transaction. */
     private mutate<T>(operationId: string, request: unknown, apply: () => T): T {
@@ -154,6 +164,7 @@ export class SqliteRoomWorkflowStore {
                 this.db.prepare(`UPDATE node_invocations SET status='canceling' WHERE branch_id=? AND node_id=?
                     AND status NOT IN ('canceled','completed','partial_completed','blocked')`).run(branch,node);
             }
+            for (const row of view.invocations.filter(i=>targets.includes(i.nodeId))) this.limits.withdraw(this.projectId,row.invocationId);
             return {targets};
         });
     }

@@ -287,3 +287,22 @@ it('resumes ten frozen scopes, accepts eight successes, and holds conflicting cl
     expect(board.filter(e=>e.kind==='open_question')).toHaveLength(1);
     expect(state().invocations.filter(r=>r.nodeId==='merge').map(r=>r.status)).toEqual(['waiting_approval']);
 });
+
+it('bounds twenty model admissions across projects, preserves replay, and removes canceled waits',async()=>{
+    const {WorkflowModelLimits}=await import('../src/storage/room-workflow-limits');
+    const sqlite='node:sqlite',{DatabaseSync}=await import(sqlite);
+    const limits=new WorkflowModelLimits(new DatabaseSync(':memory:'),{global:{rpm:4,tpm:400,slots:3},project:{rpm:3,tpm:300,slots:2}});
+    const admit=(project:string,i:number,time=100)=>limits.admit(project,'op-'+i,'inv-'+i,'provider','model',100,time);
+    try {
+        expect(Array.from({length:20},(_,i)=>admit('A',i)).filter(Boolean)).toHaveLength(2);
+        expect(admit('A',0)).toBe(true);
+        expect(limits.waiting('A').size).toBe(18);
+        expect(admit('B',0)).toBe(true);expect(admit('B',1)).toBe(false);
+        limits.withdraw('A','inv-19');expect(limits.waiting('A').has('inv-19')).toBe(false);
+        limits.release('A','op-0');expect(admit('A',2)).toBe(true);
+        limits.release('A','op-1');expect(admit('A',3)).toBe(false);
+        expect(admit('A',3,60100)).toBe(true);
+        expect(limits.waiting('A').has('inv-3')).toBe(false);
+        expect(limits.admit('C','new','inv','provider','other-model',50,100)).toBe(true);
+    } finally {limits.close();}
+});

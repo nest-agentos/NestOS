@@ -37,7 +37,7 @@ export function workflowTools(hasSnapshot: boolean): ToolDefinition[] {
 }
 
 export interface WorkflowTurn {
-    db: WorkflowRepository; row: NodeInvocation; node: RunnableNode; author: string; transcriptSha: string;
+    db: WorkflowRepository; row: NodeInvocation; node: RunnableNode; author: string; transcriptSha: string;provider:string;
 }
 
 /** Tool authority, identity, transcript and operation ID come from the owning host turn. */

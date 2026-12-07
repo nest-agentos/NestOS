@@ -22,7 +22,7 @@ export class WorkflowProjects {
 
     private collect(): void {
         for (const store of this.stores.values()) void store.then(db=>{
-            if (!this.closed) {db.blobs.collect(Date.now()-3_600_000);db.audit.collect();}
+            if (!this.closed) {db.blobs.collect(Date.now()-3_600_000);db.audit.collect();db.limits.collect(Date.now());}
         }).catch(()=>log.warn('workflow.storage',{stage:'collect',result:'failure',code:'WORKFLOW_GC_FAILED'}));
     }
 

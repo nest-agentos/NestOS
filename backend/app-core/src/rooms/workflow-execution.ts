@@ -109,10 +109,12 @@ export class WorkflowExecution {
 
             if (room.errorCode && workflowAuthorizationErrors.has(room.errorCode) && db.recoverFailedTurn(row.invocationId,row.phaseId)) return;
             if (reason!=='concluded' && reason!=='turn-limit') return fail(room.errorCode ?? 'ROOM_'+reason.toUpperCase().replaceAll('-','_'));
+            const closer=room.settings.members.find(m=>m.role==='moderator') ?? room.settings.members.at(-1)!;
+            const provider=(await this.services.agentService.getConnection(closer.target.id))?.providerId ?? closer.target.id;
             await closeWorkflowRoom(this.kernel,db,job.projectId,row,node,room,board,snapshot,async()=>{
                 await this.authorize(job.projectId);
                 this.assertRunning(db,row);
-            });
+            },provider);
         } catch (error) {
             const code=roomErrorCode(error);
             if (!db.failTurn(row.invocationId,row.phaseId,code,workflowAuthorizationErrors.has(code))) return;
