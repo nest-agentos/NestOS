@@ -80,7 +80,7 @@ export class AppBusApi {
 
   private publishMailRead(operationId: string): void {
     const started = performance.now();
-    void this.runtime.then(runtime => runtime.events.journal.append('mail-read:' + operationId, {type: 'mail.read.changed'}))
+    void this.runtime.then(runtime => runtime.events.journal.append('mail-read:' + operationId, {type: 'mail.read.changed', operationId}))
       .catch(() => this.audit?.write({event: 'appbus.mail', operation: 'mail.markRead', stage: 'notification',
         result: 'failure', code: 'MAIL_NOTIFICATION_FAILED', durationMs: performance.now() - started}));
   }

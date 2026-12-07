@@ -1,5 +1,6 @@
 import {sha256HexSync} from '@nestos/common';
 import {FSError, pathUtils, type IFileSystem} from '@nestos/vfs-core';
+import type {MailBatchFailure, MailBatchResult} from '@nestos/mail/contracts';
 
 const file = '/mail/state.seq';
 const hash = sha256HexSync;
@@ -8,11 +9,15 @@ const hiddenKey = (path: string) => 'hidden/' + hash(path);
 const detail = (operationId: string) => 'delete/' + operationId;
 const pending = (operationId: string) => 'pending/' + operationId;
 const expiry = (time: number, operationId: string) => `expiry/${String(time).padStart(15, '0')}/${operationId}`;
+const archiveReceiptPrefix = 'archive-deletion/';
+const archiveReceiptKey = (id: string) => archiveReceiptPrefix + id;
 const refreshPrefix = (directory: string) => 'refresh/pending/' + hash(directory) + '/';
 const refreshKey = (path: string) => refreshPrefix(pathUtils.dirname(path)) + hash(path);
 const refreshReceipt = (id: string) => 'refresh/receipt/' + id;
 export interface MailRefresh {path: string; version: string; operationId: string; source: string; attemptedDigest?: string}
-export interface MailDeletion {operationId: string; confirmationId: string; sessionId: string; batch: boolean; path: string; revision: string; suppression: string; completedAt?: number}
+export interface MailDeletion {operationId: string; confirmationId: string; sessionId: string; batch: boolean; path: string; revision: string; suppression: string; completedAt?: number; origin?: 'mail-ui'}
+export type MailAdmissionGroup = {id: string; rows: MailDeletion[]} | MailBatchFailure;
+type ArchiveReceipt = {requestHash: string; result: MailBatchResult};
 
 export class MailState {
     private creating?: Promise<void>;
@@ -101,19 +106,46 @@ export class MailState {
     async admitBatch(rows: readonly MailDeletion[]): Promise<void> {
         await (this.creating ??= this.create().catch(error => {this.creating = undefined; throw error;}));
         await this.transaction(async tx => {
-            for (const row of rows) {
-                const current = await tx.getEntry(file, hiddenKey(row.path));
-                if (current && current !== row.operationId) throw new FSError('ECONFLICT', 'A deletion already owns this mail');
-                if (current) continue;
-                await tx.setEntry(file, detail(row.operationId), JSON.stringify(row));
-                await tx.increment(file, pendingCount, 1);
-                await tx.setEntry(file, pending(row.operationId), '1');
-                await tx.deleteEntry(file, archivedKey(row.suppression));
-                await tx.setEntry(file, hiddenKey(row.path), row.operationId);
-                await tx.setEntry(file, row.suppression, '1');
-                await tx.deleteEntry(file, refreshKey(row.path));
-            }
+            if (!await this.admitGroup(tx, rows)) throw new FSError('ECONFLICT', 'A deletion already owns this mail');
         });
+    }
+
+    async archiveReceipt(id: string, requestHash: string): Promise<MailBatchResult | undefined> {
+        if (!await this.storage.driver.exists(file)) return;
+        return readArchiveReceipt(await this.seq().getEntry(file, archiveReceiptKey(id)), requestHash);
+    }
+
+    async admitArchiveGroups(id: string, requestHash: string, groups: readonly MailAdmissionGroup[]): Promise<MailBatchResult> {
+        await (this.creating ??= this.create().catch(error => {this.creating = undefined; throw error;}));
+        return this.transaction(async tx => {
+            const key = archiveReceiptKey(id);
+            const existing = readArchiveReceipt(await tx.getEntry(file, key), requestHash);
+            if (existing) return existing;
+            const result: MailBatchResult = {succeeded: [], failed: []};
+            for (const group of groups) {
+                if ('code' in group) result.failed.push(group);
+                else if (await this.admitGroup(tx, group.rows)) result.succeeded.push(group.id);
+                else result.failed.push({id: group.id, code: 'ECONFLICT'});
+            }
+            await tx.setEntry(file, key, JSON.stringify({requestHash, result}));
+            await tx.setEntry(file, expiry(retainUntil(Date.now()), key), '1');
+            return result;
+        });
+    }
+
+    private async admitGroup(tx: import('@nestos/vfs-core').ISeqFileTransaction, rows: readonly MailDeletion[]): Promise<boolean> {
+        const owners = await tx.getEntries(file, rows.map(row => hiddenKey(row.path)));
+        if (rows.some(row => owners[hiddenKey(row.path)] && owners[hiddenKey(row.path)] !== row.operationId)) return false;
+        for (const row of rows.filter(item => !owners[hiddenKey(item.path)])) {
+            await tx.setEntry(file, detail(row.operationId), JSON.stringify(row));
+            await tx.increment(file, pendingCount, 1);
+            await tx.setEntry(file, pending(row.operationId), '1');
+            await tx.deleteEntry(file, archivedKey(row.suppression));
+            await tx.setEntry(file, hiddenKey(row.path), row.operationId);
+            await tx.setEntry(file, row.suppression, '1');
+            await tx.deleteEntry(file, refreshKey(row.path));
+        }
+        return true;
     }
 
     async settle(row: MailDeletion, now: number): Promise<void> {
@@ -151,6 +183,19 @@ export class MailState {
         });
     }
 
+    async forgetArchiveReceipt(key: string): Promise<boolean> {
+        const receipt = key.split('/').slice(2).join('/');
+        if (!receipt.startsWith(archiveReceiptPrefix)) return false;
+        await this.transaction(async tx => {
+            let unfinished = false;
+            await tx.walkEntries(file, () => {unfinished = true; return false;}, {keyPrefix: pending(receipt.slice(archiveReceiptPrefix.length) + ':')});
+            if (unfinished) return;
+            await tx.deleteEntry(file, receipt);
+            await tx.deleteEntry(file, key);
+        });
+        return true;
+    }
+
     private seq() {
         const seq = this.storage.meta.seq;
         if (!seq?.transaction) throw new FSError('ECAPABILITY', 'Mail state requires SeqFile transactions');
@@ -166,6 +211,13 @@ export class MailState {
         try {await this.storage.driver.createFile({parentPath: '/mail', name: 'state.seq', type: 'seqfile', recursive: true});}
         catch (error) {if (!(error instanceof FSError && error.code === 'EEXIST')) throw error;}
     }
+}
+
+function readArchiveReceipt(raw: string | null, requestHash: string): MailBatchResult | undefined {
+    if (!raw) return;
+    const receipt: ArchiveReceipt = JSON.parse(raw);
+    if (receipt.requestHash !== requestHash) throw new FSError('ECONFLICT', 'Mail deletion operation changed');
+    return receipt.result;
 }
 
 function archivedKey(suppression: string): string {return 'archived/' + suppression.slice('suppress/'.length);}

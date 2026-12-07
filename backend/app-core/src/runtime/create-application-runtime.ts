@@ -1,4 +1,5 @@
 import {mailCollection} from '../mail/collection';
+import {stopMailArchiveCleanup} from '../mail/lifecycle';
 import {isProjectDirectoryPreparation,prepareKanbanProjectDirectory} from '../presets/kanban-project-directory';
 import {nativeRestartIdle} from '../kanban/restart-barrier';
 import {requestManagementCleanup} from '../kanban/cleanup-review-conversations';
@@ -1037,6 +1038,7 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
                 stop('developmentOperations.close', () => developmentOperations.close()),
                 stop('kanbanMonitor.dispose', async () => {await kanbanMonitor?.dispose();}),
                 stop('superadmin.quiesce', async () => {await superadmin?.quiesce();}),
+                stop('mail.archive.quiesce', () => stopMailArchiveCleanup(vfs)),
                 stop('room.archive.quiesce', async () => {await roomArchives?.stop();}),
                 ...(dreamHost ? [stop('dream.quiesce', async () => {await dreamSchedules?.quiesce(); await dreamOutbox?.quiesce(); await dreamRecompute?.quiesce(); await dreamHost!.quiesce();})] : []),
                 ...twinServices.map((twin, index) => stop(`scanner-${index + 1}.quiesce`, () => twin.quiesce())),

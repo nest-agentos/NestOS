@@ -2,8 +2,10 @@ import {createModuleLogger, randomUUID, sha256HexSync} from '@nestos/common';
 import {workspaceRoot} from '@nestos/app-contracts';
 import type {FileSystemsPort} from '@nestos/app-contracts/services';
 import {matchesStamp, safeCode} from '@nestos/mail';
+import type {MailBatchResult, MailSelectedMessage} from '@nestos/mail/contracts';
 import {FSError, pathUtils, type IFileSystem} from '@nestos/vfs-core';
-import {MailState, type MailDeletion, type MailRefresh} from './state';
+import {MailState, type MailAdmissionGroup, type MailDeletion, type MailRefresh} from './state';
+import {mapConcurrent} from '../utils/map-concurrent';
 
 const log = createModuleLogger('mail-lifecycle');
 const sourceFile = '.mail-archive-id';
@@ -23,10 +25,20 @@ export function mailLifecycle(vfs: FileSystemsPort): Promise<MailLifecycle> {
     return opening;
 }
 
+export async function stopMailArchiveCleanup(vfs: FileSystemsPort): Promise<void> {
+    const service = await services.get(vfs)?.catch(() => undefined);
+    await service?.stopArchiveCleanup();
+}
+
 export class MailLifecycle {
     private readonly queues = new Map<string, Promise<unknown>>();
     private readonly listeners = new Set<() => void>();
     private maintenance?: Promise<void>;
+    private archiveTimer?: ReturnType<typeof setTimeout>;
+    private archiveCleanup?: Promise<void>;
+    private archiveDirty = false;
+    private archiveStopped = false;
+    private readonly archiveAdmissions = new Set<Promise<MailBatchResult>>();
 
     constructor(private readonly files: IFileSystem, private readonly state: MailState) {}
 
@@ -34,6 +46,7 @@ export class MailLifecycle {
     refreshPending(paths: string[]) {return this.state.refreshes(paths);}
     pendingRefresh(directory: string, limit: number) {return this.state.pendingRefresh(directory, limit);}
     readOperation(operationId: string) {return this.state.get(operationId);}
+    archiveDeletionReceipt(operationId: string, requestHash: string) {return this.state.archiveReceipt(operationId, requestHash);}
     observe(listener: () => void) {
         this.listeners.add(listener);
         return () => {this.listeners.delete(listener);};
@@ -124,27 +137,93 @@ export class MailLifecycle {
             const rows = await Promise.all(inputs.map(input => this.prepareAdmission(input)));
             await authorize();
             await this.state.admitBatch(rows);
-            for (const listener of this.listeners) listener();
+            this.notify(operationId);
         };
-        const lock = paths.reduceRight<() => Promise<void>>((next, path) => () => this.serial(path, next), admit);
-        await this.report('admit.batch', operationId, lock);
+        await this.report('admit.batch', operationId, () => this.withPathLocks(paths, admit));
+    }
+
+    admitArchiveThreads(operationId: string, requestHash: string, threads: ReadonlyMap<string, MailSelectedMessage[]>): Promise<MailBatchResult> {
+        if (this.archiveStopped) throw new FSError('EBUSY', 'Mail deletion is stopping');
+        const work = this.report('archive.admit', operationId, () => this.admitArchiveBatch(operationId, requestHash, threads))
+            .finally(() => this.archiveAdmissions.delete(work));
+        this.archiveAdmissions.add(work);
+        return work;
+    }
+
+    private async admitArchiveBatch(operationId: string, requestHash: string, threads: ReadonlyMap<string, MailSelectedMessage[]>): Promise<MailBatchResult> {
+        const paths = [...threads.values()].flatMap(messages => messages.map(message => message.id)).sort();
+        paths.forEach(assertMailPath);
+        if (new Set(paths).size !== paths.length) throw new FSError('ECONFLICT', 'Duplicate mail deletion paths');
+        return this.withPathLocks(paths, async () => {
+            const current = await this.state.archiveReceipt(operationId, requestHash);
+            if (current) return current;
+            const sources = new Map<string, Promise<string | undefined>>();
+            const groups = await mapConcurrent([...threads], 8, ([id, messages]) => this.prepareArchiveThread(operationId, id, messages, sources));
+            const result = await this.state.admitArchiveGroups(operationId, requestHash, groups);
+            if (result.succeeded.length) {
+                this.notify(operationId);
+                this.scheduleArchiveCleanup();
+            }
+            return result;
+        });
+    }
+
+    private async prepareArchiveThread(batchId: string, id: string, messages: MailSelectedMessage[],
+        sources: Map<string, Promise<string | undefined>>): Promise<MailAdmissionGroup> {
+        if (!messages.length) return {id, code: 'MAIL_MESSAGE_UNAVAILABLE'};
+        try {
+            const rows: MailDeletion[] = [];
+            for (const message of messages) {
+                const {id: path, version: revision} = message;
+                await this.checkRevision(path, revision);
+                const parent = pathUtils.dirname(path);
+                if (!sources.has(parent)) sources.set(parent, this.sourceId(path, true));
+                const source = (await sources.get(parent))!;
+                rows.push({path, revision, sessionId: 'mail-ui', origin: 'mail-ui', batch: true,
+                    operationId: batchId + ':' + hash(path), confirmationId: batchId, suppression: suppressionKey(source, path)});
+            }
+            return {id, rows};
+        } catch (error) {return {id, code: safeCode(error)};}
+    }
+
+    scheduleArchiveCleanup(): void {
+        if (this.archiveStopped) return;
+        this.archiveDirty = true;
+        if (this.archiveTimer || this.archiveCleanup) return;
+        this.archiveTimer = setTimeout(() => {
+            this.archiveTimer = undefined;
+            this.archiveDirty = false;
+            this.archiveCleanup = this.report('archive.cleanup', randomUUID(), () => this.recover(undefined, isArchiveDeletion, () => !this.archiveStopped))
+                .catch(() => {}).finally(() => {this.archiveCleanup = undefined; if (this.archiveDirty) this.scheduleArchiveCleanup();});
+        }, 0);
+    }
+
+    async stopArchiveCleanup(): Promise<void> {
+        this.archiveStopped = true;
+        clearTimeout(this.archiveTimer);
+        await Promise.allSettled([this.archiveCleanup, ...this.archiveAdmissions]);
     }
 
     maintain(authorize: (row: MailDeletion) => Promise<void>, retire?: (row: MailDeletion) => Promise<void>): Promise<void> {
-        return this.maintenance ??= this.report('maintenance', randomUUID(), async () => {await this.recover(authorize); await this.prune(retire);})
+        this.scheduleArchiveCleanup();
+        return this.maintenance ??= this.report('maintenance', randomUUID(), async () => {
+            await this.recover(authorize, row => !isArchiveDeletion(row)); await this.prune(retire);
+        })
             .finally(() => {this.maintenance = undefined;});
     }
 
-    private async recover(authorize: (row: MailDeletion) => Promise<void>): Promise<void> {
+    private async recover(authorize: ((row: MailDeletion) => Promise<void>) | undefined,
+        matches: (row: MailDeletion) => boolean, running = () => true): Promise<void> {
         let after: string | undefined, batch: string[];
         do {
             batch = await this.state.pending(after);
             for (const key of batch) {
+                if (!running()) return;
                 const row = await this.state.get(key.slice('pending/'.length));
-                if (!row || row.completedAt !== undefined) continue;
+                if (!row || row.completedAt !== undefined || !matches(row)) continue;
                 await this.serial(row.path, async () => {
                     const current = await this.state.get(row.operationId);
-                    if (current && current.completedAt === undefined) {await authorize(current); await this.finish(current);}
+                    if (running() && current && current.completedAt === undefined) {await authorize?.(current); await this.finish(current);}
                 }).catch(error => this.logFailure('recover', row.operationId, error, 0));
             }
             after = batch.at(-1);
@@ -158,9 +237,10 @@ export class MailLifecycle {
         do {
             batch = await this.state.expired(now, after);
             for (const key of batch) {
+                if (await this.state.forgetArchiveReceipt(key)) continue;
                 const row = await this.state.get(key.split('/')[2]);
                 if (row?.completedAt === undefined) continue;
-                await retire?.(row);
+                if (!isArchiveDeletion(row)) await retire?.(row);
                 await this.state.forget(key, row);
             }
             after = batch.at(-1);
@@ -183,7 +263,7 @@ export class MailLifecycle {
         const row = await this.prepareAdmission(input);
         await authorize();
         await this.state.admit(row);
-        for (const listener of this.listeners) listener();
+        this.notify(row.operationId);
         return row;
     }
 
@@ -196,7 +276,13 @@ export class MailLifecycle {
             if (await this.files.driver.getNode(row.path)) throw new FSError('EIO', 'Mail removal could not be verified');
         }
         await this.state.settle(row, Date.now());
-        for (const listener of this.listeners) listener();
+        this.notify(row.operationId);
+    }
+
+    private notify(operationId: string): void {
+        for (const listener of this.listeners) {
+            try {listener();} catch (error) {this.logFailure('notify', operationId, error, 0);}
+        }
     }
 
     private async sourceId(path: string, create: boolean): Promise<string | undefined> {
@@ -218,6 +304,10 @@ export class MailLifecycle {
         finally {if (this.queues.get(path) === next) this.queues.delete(path);}
     }
 
+    private withPathLocks<T>(paths: string[], work: () => Promise<T>): Promise<T> {
+        return paths.reduceRight<() => Promise<T>>((next, path) => () => this.serial(path, next), work)();
+    }
+
     private async report<T>(stage: string, operationId: string, work: () => Promise<T>): Promise<T> {
         const started = Date.now();
         try {
@@ -228,8 +318,14 @@ export class MailLifecycle {
     }
 
     private logFailure(stage: string, operationId: string, error: unknown, durationMs: number) {
-        log.warn('mail.lifecycle', {operation: 'mail.lifecycle', stage, operationId, result: 'failure', code: safeCode(error), durationMs});
+        const safeId = /^[a-zA-Z0-9_:-]{1,200}$/.test(operationId) ? operationId : hash(operationId);
+        log.warn('mail.lifecycle', {operation: 'mail.lifecycle', stage, operationId: safeId, result: 'failure', code: safeCode(error), durationMs});
     }
+}
+
+function isArchiveDeletion(row: MailDeletion): boolean {
+    // Management confirmation item IDs are UUIDs. Older archive UI rows used a thread ID suffix.
+    return row.origin === 'mail-ui' || row.sessionId === 'mail-ui' && row.operationId.startsWith(row.confirmationId + ':/threads/');
 }
 
 export const isMailSourceMarker = (path: string) => pathUtils.basename(path) === sourceFile;

@@ -3,6 +3,8 @@ import {createVFS, MemoryBackend} from '@nestos/vfs-core';
 import {randomUUID} from '@nestos/common';
 import {mailView} from '../src/host/mail-view';
 import {mailCollection} from '../src/mail/collection';
+import {MailLifecycle, stopMailArchiveCleanup} from '../src/mail/lifecycle';
+import {MailState} from '../src/mail/state';
 import {acquireCollectionFiles} from '../src/digital-twin/collection-files';
 
 const path = '/reddit/abc.email';
@@ -63,4 +65,28 @@ it('retains the request on a write failure and verifies an unknown successful pu
         expect(await f.queue.pendingRefresh('/reddit', 20)).toEqual([]);
         expect(await f.files.driver.readContent(path, {encoding: 'utf-8'})).toBe(replacement);
     } finally {await f.mail.dispose(); await f.manager.dispose();}
+});
+
+it('resumes accepted archive deletion without a management Session after shutdown', async () => {
+    const f = await fixture();
+    const resumed = new MailLifecycle(f.files, new MailState(await f.manager.openFileSystem('/var/lib')));
+    try {
+        const page = await f.mail.queryMail(), operationId = randomUUID();
+        const threadIds = page.threads.map(row => row.id);
+        const input = {threadIds, revision: page.revision, operationId};
+        const receipt = await f.mail.deleteThreads!(input);
+        await stopMailArchiveCleanup(f.manager);
+        expect(receipt).toEqual({succeeded: threadIds, failed: [], cleanupPending: true});
+        expect(await f.files.driver.exists(path)).toBe(true);
+        expect((await f.mail.queryMail()).threads).toEqual([]);
+        expect(await f.mail.deleteThreads!(input)).toEqual(receipt);
+        await expect(f.mail.deleteThreads!({...input, threadIds: ['other']})).rejects.toMatchObject({code: 'ECONFLICT'});
+        const authorize = vi.fn(async () => {throw new Error('A management Session is required');});
+        await resumed.maintain(authorize);
+        await vi.waitFor(async () => expect(await f.files.driver.exists(path)).toBe(false));
+        expect(authorize).not.toHaveBeenCalled();
+        const write = vi.fn(async () => {});
+        expect(await resumed.publish(path, write)).toBe('suppressed');
+        expect(write).not.toHaveBeenCalled();
+    } finally {await resumed.stopArchiveCleanup(); await stopMailArchiveCleanup(f.manager); await f.mail.dispose(); await f.manager.dispose();}
 });

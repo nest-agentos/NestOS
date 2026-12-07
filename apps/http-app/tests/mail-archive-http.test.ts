@@ -1,6 +1,7 @@
 import {mkdtemp, mkdir, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import {randomUUID} from 'node:crypto';
 import {expect, it, vi} from 'vitest';
 import {workspaceRoot} from '@nestos/app-contracts';
 import {appBusMailClient, createNestosAppBusClient, HttpViewClient} from '@nestos/app-transport/http';
@@ -39,10 +40,36 @@ async function verifyArchive(directory: string) {
         await measureRead(mail, () => http, 'warm');
         await verifyConfirm(runtime, app, mail, () => http);
         expect(await archive.driver.exists('/source/0.email')).toBe(false);
+        await verifyArchiveBatch(backend, mail, archive, () => http);
     } finally {
         await Promise.allSettled([view.close(), bus.close()]);
         auth.close(); await close(server.server); await api.close(); await backend.close();
     }
+}
+
+async function verifyArchiveBatch(backend: Awaited<ReturnType<typeof openLocalFSBackend>>, mail: ReturnType<typeof appBusMailClient>,
+    archive: Awaited<ReturnType<Awaited<ReturnType<typeof createNodeRuntime>>['vfs']['openFileSystem']>>, http: () => number) {
+    const page = await mail.queryMail(), ids = page.threads.map(thread => thread.id), operationId = randomUUID();
+    const target = (await mail.readThread({id: ids[0]!})).messages[0]!.id;
+    const remove = backend.delete.bind(backend);
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => {release = resolve;});
+    const pause = vi.spyOn(backend, 'delete').mockImplementation(async (path, options) => {
+        if (path.endsWith('.email')) await gate;
+        return remove(path, options);
+    });
+    const before = http(), started = performance.now();
+    const input = {threadIds: ids, revision: page.revision, operationId};
+    try {
+        const receipt = await mail.deleteThreads!(input);
+        expect(receipt).toEqual({succeeded: ids, failed: [], cleanupPending: true});
+        expect((await mail.queryMail()).threads.some(thread => ids.includes(thread.id))).toBe(false);
+        expect(http() - before).toBe(2);
+        expect(performance.now() - started).toBeLessThan(5000);
+        expect(await archive.driver.exists(target)).toBe(true);
+        expect(await mail.deleteThreads!(input)).toEqual(receipt);
+    } finally {release(); pause.mockRestore();}
+    await vi.waitFor(async () => expect(await archive.driver.exists(target)).toBe(false));
 }
 
 async function measureRead(mail: ReturnType<typeof appBusMailClient>, http: () => number, temperature: string) {

@@ -1,6 +1,6 @@
-import {MailArchive, safeCode} from '@nestos/mail';
-import type {MailBatchFailure, MailBatchResult, MailClient, MailSource, MailThreadPage} from '@nestos/mail/contracts';
-import {createModuleLogger, randomUUID} from '@nestos/common';
+import {MailArchive} from '@nestos/mail';
+import type {MailClient, MailDeleteBatchResult, MailSource, MailThreadPage} from '@nestos/mail/contracts';
+import {createModuleLogger, randomUUID, sha256HexSync} from '@nestos/common';
 import type {FileSystemsPort} from '@nestos/app-contracts/services';
 import {workspaceRoot} from '@nestos/app-contracts';
 import {mailLifecycle, type MailLifecycle} from '../mail/lifecycle';
@@ -68,28 +68,14 @@ export async function mailView(vfs: FileSystemsPort): Promise<MailClient> {
 }
 
 async function deleteArchiveThreads(archive: MailArchive, lifecycle: () => Promise<MailLifecycle>,
-    input: {threadIds: string[]; revision?: number; operationId?: string}): Promise<MailBatchResult> {
-    const batchId = input.operationId || randomUUID();
-    const byThread = await archive.inspectThreadMessages(input.threadIds);
+    input: {threadIds: string[]; revision?: number; operationId?: string}): Promise<MailDeleteBatchResult> {
+    const operationId = input.operationId || randomUUID();
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(operationId)) throw new FSError('EINVAL', 'Invalid archive deletion operation ID');
+    const requestHash = sha256HexSync(JSON.stringify([input.revision, input.threadIds]));
     const service = await lifecycle();
-    const succeeded: string[] = [], failed: MailBatchFailure[] = [];
-    const authorize = async () => {};
-    for (const [threadId, messages] of byThread) {
-        if (!messages.length) {failed.push({id: threadId, code: 'MAIL_MESSAGE_UNAVAILABLE'}); continue;}
-        const inputs = messages.map((msg, idx) => ({
-            path: msg.id, revision: msg.version, sessionId: 'mail-ui', batch: messages.length > 1 || byThread.size > 1,
-            operationId: `${batchId}:${threadId}:${idx}`, confirmationId: batchId,
-        }));
-        try {
-            await service.admitBatch(inputs, batchId, authorize);
-            for (const row of inputs) await service.remove(row, authorize);
-            succeeded.push(threadId);
-        } catch (error) {
-            failed.push({id: threadId, code: safeCode(error)});
-        }
-    }
-    if (succeeded.length) archive.invalidateMessages();
-    return {succeeded, failed};
+    const result = await service.archiveDeletionReceipt(operationId, requestHash) ?? await service.admitArchiveThreads(
+        operationId, requestHash, await archive.inspectThreadMessages(input.threadIds, input.revision));
+    return {...result, cleanupPending: result.succeeded.length > 0};
 }
 
 const supportsRefresh = (source: MailSource) => source.providerId === 'reddit' && source.accountId === 'public';
