@@ -39,7 +39,7 @@ export class MailLifecycle {
     private archiveDirty = false;
     private archiveStopped = false;
     private readonly archiveAdmissions = new Set<Promise<MailBatchResult>>();
-    private readonly archiveDeleting = new Set<string>();
+    private readonly hiddenDeleting = new Set<string>();
 
     constructor(private readonly files: IFileSystem, private readonly state: MailState) {}
 
@@ -48,7 +48,7 @@ export class MailLifecycle {
     pendingRefresh(directory: string, limit: number) {return this.state.pendingRefresh(directory, limit);}
     readOperation(operationId: string) {return this.state.get(operationId);}
     archiveDeletionReceipt(operationId: string, requestHash: string) {return this.state.archiveReceipt(operationId, requestHash);}
-    isHiddenMessageCleanup(path: string): boolean {return this.archiveDeleting.has(path);}
+    isHiddenMessageCleanup(path: string): boolean {return this.hiddenDeleting.has(path);}
     observe(listener: () => void) {
         this.listeners.add(listener);
         return () => {this.listeners.delete(listener);};
@@ -271,11 +271,10 @@ export class MailLifecycle {
 
     private async finish(row: MailDeletion): Promise<void> {
         assertMailPath(row.path);
-        const archive = isArchiveDeletion(row);
-        if (archive) this.archiveDeleting.add(row.path);
+        // Admission already hid this row and invalidated the index.
+        this.hiddenDeleting.add(row.path);
         try {await this.finishRemoval(row);}
-        finally {if (archive) this.archiveDeleting.delete(row.path);}
-        if (!archive) this.notify(row.operationId);
+        finally {this.hiddenDeleting.delete(row.path);}
     }
 
     private async finishRemoval(row: MailDeletion): Promise<void> {

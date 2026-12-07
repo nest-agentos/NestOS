@@ -3,9 +3,10 @@ import {createVFS, MemoryBackend} from '@nestos/vfs-core';
 import {randomUUID} from '@nestos/common';
 import {mailView} from '../src/host/mail-view';
 import {mailCollection} from '../src/mail/collection';
-import {MailLifecycle, stopMailArchiveCleanup} from '../src/mail/lifecycle';
+import {mailLifecycle, MailLifecycle, stopMailArchiveCleanup} from '../src/mail/lifecycle';
 import {MailState} from '../src/mail/state';
 import {acquireCollectionFiles} from '../src/digital-twin/collection-files';
+import {readMailDigestInput} from '../src/superadmin/mail-archive';
 
 const path = '/reddit/abc.email';
 const target = {kind: 'tool' as const, id: 'fixture.collect', version: '1', digest: 'fixture'};
@@ -89,4 +90,34 @@ it('resumes accepted archive deletion without a management Session after shutdow
         expect(await resumed.publish(path, write)).toBe('suppressed');
         expect(write).not.toHaveBeenCalled();
     } finally {await resumed.stopArchiveCleanup(); await stopMailArchiveCleanup(f.manager); await f.mail.dispose(); await f.manager.dispose();}
+});
+
+it('exports a stable archive while management cleanup removes already hidden messages', async () => {
+    const f = await fixture(), lifecycle = await mailLifecycle(f.manager);
+    try {
+        const ids = [path, '/reddit/two.email', '/reddit/three.email'];
+        for (const id of [...ids.slice(1), '/reddit/keep.email']) await f.files.driver.createFile({
+            parentPath: '/reddit', name: id.split('/').pop()!, content: 'Subject: ' + id.split('/').pop() + '\n\nFixture'});
+        const confirmationId = randomUUID(), authorize = async () => {};
+        const items = await Promise.all(ids.map(async (id, i) => ({path: id, confirmationId, sessionId: 'management', batch: true,
+            operationId: randomUUID(), revision: i === 0 ? f.version : (await f.mail.readThread({id})).messages[0].archiveVersion!})));
+        const observed = vi.fn(), stop = lifecycle.observe(observed);
+        await lifecycle.admitBatch(items, confirmationId, authorize);
+        const readChildren = f.files.driver.getChildren.bind(f.files.driver);
+        let cleanWhileListing = true;
+        const spy = vi.spyOn(f.files.driver, 'getChildren').mockImplementation(async (directory, options) => {
+            const snapshot = await readChildren(directory, options);
+            if (directory === '/reddit' && cleanWhileListing) {
+                cleanWhileListing = false;
+                for (const item of items) await lifecycle.remove(item, authorize);
+            }
+            return snapshot;
+        });
+        try {
+            const material = await readMailDigestInput(f.manager, {}, new AbortController().signal);
+            expect(material.items.map(row => row.subject)).toEqual(['keep.email']);
+            expect(observed).toHaveBeenCalledTimes(1);
+            for (const id of ids) expect(await f.files.driver.exists(id)).toBe(false);
+        } finally {spy.mockRestore(); stop();}
+    } finally {await f.mail.dispose(); await f.manager.dispose();}
 });
