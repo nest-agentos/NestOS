@@ -471,14 +471,7 @@ export class SessionWorkbench implements WorkspaceController {
                     if (target.kind === 'session') await this.familyActions?.move(target.sessionId);
                 },
                 canBulkDelete: entries => entries.some(entry => entry.kind === 'session' && resolveBrowserTarget(entry.path).kind === 'session'),
-                onBulkDelete: async entries => {
-                    const ids = entries.map(entry => {
-                        if (entry.kind !== 'session') return '';
-                        const target = resolveBrowserTarget(entry.path);
-                        return target.kind === 'session' ? target.sessionId : '';
-                    }).filter(Boolean);
-                    return this.confirmRemoveSessions(ids);
-                },
+                onBulkDelete: entries => this.confirmRemoveSessions(entries.filter(entry => entry.kind === 'session').map(entry => entry.path), true),
                 report: error => this.report(error),
             });
             this.tagDrawer.setVisible(this.navigationVisible);
@@ -633,7 +626,9 @@ export class SessionWorkbench implements WorkspaceController {
             favoriteAction: this.projects ? projectFavoriteAction(this.projects, this.repository) : undefined,
             onQuickDelete: async item => {
                 const target = resolveBrowserTarget(item.id);
-                if (target.kind === 'session') await this.removeSession(target.sessionId);
+                if (target.kind !== 'session') return;
+                if (this.inRoot(item.id)) await this.removeManagementSessions([target.sessionId]);
+                else await this.removeSession(target.sessionId);
             },
             fileCreation: { label: '会话', title: formatDefaultFileTitle(), resolveParent: sessionCreationParent },
             contextMenu: {
@@ -2614,16 +2609,26 @@ export class SessionWorkbench implements WorkspaceController {
         }
     }
     private removeSession(id: string): Promise<void> {return this.removeSessions([id]);}
-    private async confirmRemoveSessions(ids: readonly string[]): Promise<void | false> {
-        if (!ids.length || !window.confirm(`${t('workbench.tags.bulkDelete')} (${ids.length})?`)) return false;
-        await this.removeSessions(ids);
+    private async confirmRemoveSessions(paths: readonly string[], refreshFromTagDrawer = false): Promise<void | false> {
+        const targets = new Map(paths.flatMap(path => {
+            const target = resolveBrowserTarget(path);
+            return target.kind === 'session' ? [[target.sessionId, this.inRoot(path)] as const] : [];
+        }));
+        if (!targets.size) return false;
+        const managed = [...targets].filter(([, management]) => management).map(([id]) => id);
+        const ordinary = [...targets.keys()].filter(id => !targets.get(id));
+        const prompt = managed.length === targets.size ? t('superadmin.session.deleteConfirm', {count: managed.length})
+            : `${t('workbench.tags.bulkDelete')} (${targets.size})?`;
+        if (!window.confirm(prompt)) return false;
+        const removed = managed.length > 0 && await this.removeManagementSessions(managed, refreshFromTagDrawer);
+        if (ordinary.length) await this.removeSessions(ordinary);
+        else if (!removed) return false;
     }
     private localSessionBulkMenu(items: VFSNodeUI[], defaults: MenuItem<VFSNodeUI>[]): MenuItem<VFSNodeUI>[] {
-        if (!this.lifecycle.requestSessionDeletion || this.management) return defaults;
-        const targets = items.map(item => resolveBrowserTarget(item.id));
-        if (!targets.every(target => target.kind === 'session')) return defaults;
+        const paths = items.map(item => item.id);
+        if (!paths.every(path => resolveBrowserTarget(path).kind === 'session')) return defaults;
         return defaults.map(item => 'id' in item && item.id === 'bulk-delete'
-            ? {...item, onClick: async () => {await this.confirmRemoveSessions(targets.map(target => target.sessionId));}} : item);
+            ? {...item, onClick: async () => {await this.confirmRemoveSessions(paths);}} : item);
     }
     private async removeSessions(ids: readonly string[]): Promise<void> {
         let accepted = false;
@@ -3222,8 +3227,22 @@ export class SessionWorkbench implements WorkspaceController {
     }
     private async changeManagementSession(operation: 'rename' | 'archive' | 'delete', id: string,
         commit: (operationId: string) => Promise<unknown>): Promise<void> {
+        if (!await this.commitManagementSessionChange(operation, id, commit)) return;
+        await this.refreshManagementSessionList();
+    }
+    private async removeManagementSessions(ids: readonly string[], refreshFromTagDrawer = false): Promise<boolean> {
+        await this.refreshRootAccess();
+        if (!this.management?.canOperate) throw new FSError('EACCES', t('superadmin.denied'));
+        const {port} = this.management;
+        let changed = false;
+        for (const id of ids) changed = await this.commitManagementSessionChange('delete', id, () => port.deleteSession(id)) || changed;
+        if (changed) await this.refreshManagementSessionList(refreshFromTagDrawer);
+        return changed;
+    }
+    private async commitManagementSessionChange(operation: 'rename' | 'archive' | 'delete', id: string,
+        commit: (operationId: string) => Promise<unknown>): Promise<boolean> {
         const operationId = randomUUID(), started = performance.now();
-        const fields = () => ({operation, operationId, stage: 'commit', durationMs: Math.round(performance.now() - started)});
+        const fields = () => ({operation, operationId, sessionId: id, stage: 'commit', durationMs: Math.round(performance.now() - started)});
         try {
             await commit(operationId);
         } catch (error) {
@@ -3231,14 +3250,16 @@ export class SessionWorkbench implements WorkspaceController {
             sidebarLog.warn('management.session.change', {...fields(), result: 'failure',
                 code: typeof code === 'string' && /^[A-Z][A-Z_0-9]{0,79}$/.test(code) ? code : 'MANAGEMENT_SESSION_CHANGE_FAILED'});
             this.report(error);
-            return;
+            return false;
         }
         sidebarLog.info('management.session.change', {...fields(), result: 'success'});
-        try {if (operation === 'delete') await this.closeDeletedSessionTabs(id);}
-        finally {
-            this.scheduleRefresh('management-session');
-            await this.viewRefresh.settle();
-        }
+        if (operation === 'delete') await this.closeDeletedSessionTabs(id).catch(error => this.report(error));
+        return true;
+    }
+    private async refreshManagementSessionList(refreshFromTagDrawer = false): Promise<void> {
+        if (!refreshFromTagDrawer) this.tagDrawer?.invalidate();
+        this.scheduleRefresh('management-session');
+        await this.viewRefresh.settle();
     }
     private managementPageTitle(id: 'resources' | 'schedules' | 'archive'): string {
         return id === 'archive' ? t('superadmin.session.showArchived') : t(`superadmin.nav.${id}`);

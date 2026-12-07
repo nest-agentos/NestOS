@@ -4,8 +4,45 @@ import { expect, it, vi } from 'vitest';
 import { t } from '@nestos/common';
 import { createVFS, MemoryBackend } from '@nestos/vfs-core';
 import { SessionRepository } from '@nestos/llm-session';
-import { DirectoryMountService, SessionFilesService, ProjectService, folderBrowserPath } from '@nestos/app-core';
+import { createApplicationRuntime, DirectoryMountService, SessionFilesService, ProjectService, folderBrowserPath } from '@nestos/app-core';
+import { bindApplicationBackend, bindLocalApplicationServices } from '@nestos/app-core/host';
 import { projectConversationEntryPath, projectConversationsPath } from '@nestos/app-contracts';
+import { SessionWorkbench } from '../src/projects/SessionWorkbench';
+
+it('deletes selected management sessions from the Tags sidebar after one confirmation', async () => {
+    const runtime = await createApplicationRuntime({backend: new MemoryBackend(), ownerKind: 'cli', startupMode: 'interactive', digitalTwinAutoStart: false});
+    const backend = bindApplicationBackend(bindLocalApplicationServices(runtime));
+    const port = backend.superadmin!;
+    await port.workbenchProject!();
+    const [first, second] = await Promise.all([port.createSessionDraft({title: 'Managed delete A'}), port.createSessionDraft({title: 'Managed delete B'})]);
+    const kept = await runtime.projects.sessions.create('Ordinary retained', null);
+    const sidebar = document.createElement('div'), container = document.createElement('div');
+    document.body.append(sidebar, container);
+    const confirm = vi.fn(() => false); vi.stubGlobal('confirm', confirm);
+    const factory = (async () => ({destroy() {}})) as never;
+    const workbench = new SessionWorkbench({backend, repository: runtime.sessionRepository, files: runtime.sessionFiles,
+        projects: runtime.projects, kernel: runtime.kernel.kernel, sidebar, container, factory, fileFactory: factory,
+        management: {port, canOperate: false, isAdmin: false}, onSelect() {}});
+    const rows = () => [...sidebar.querySelectorAll<HTMLButtonElement>('.workbench-tag-row__main')];
+    const managed = () => rows().filter(row => row.textContent?.includes('Managed delete'));
+    try {
+        await workbench.start();
+        sidebar.querySelector<HTMLButtonElement>('[data-sidebar-view="tags"]')!.click();
+        await vi.waitFor(() => expect(managed(), sidebar.textContent ?? '').toHaveLength(2));
+        for (const row of managed()) row.dispatchEvent(new MouseEvent('click', {bubbles: true, ctrlKey: true}));
+        const remove = sidebar.querySelector<HTMLButtonElement>('[data-bulk-action="bulk-delete"]')!;
+        remove.click();
+        await vi.waitFor(() => expect(remove.disabled).toBe(false));
+        expect((await port.listSessions()).map(row => row.sessionId)).toEqual(expect.arrayContaining([first.sessionId, second.sessionId]));
+        confirm.mockReturnValue(true);
+        remove.click();
+        await vi.waitFor(() => expect(managed()).toHaveLength(0));
+        expect(confirm).toHaveBeenCalledTimes(2);
+        await expect(runtime.sessionRepository.getManifest(first.sessionId)).rejects.toMatchObject({code: 'ENOENT'});
+        await expect(runtime.sessionRepository.getManifest(second.sessionId)).rejects.toMatchObject({code: 'ENOENT'});
+        expect((await runtime.sessionRepository.getManifest(kept)).id).toBe(kept);
+    } finally {await workbench.destroy(); await runtime.dispose(); sidebar.remove(); container.remove(); vi.unstubAllGlobals();}
+});
 
 it('creates project Sessions from the selected project and edits its files in the same tree', async () => {
     const storage = new Map<string, string>();
