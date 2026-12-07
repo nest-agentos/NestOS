@@ -473,7 +473,7 @@ export class SessionRepository implements ISessionRepository {
             try {
                 await this.assertStructuralWritable([item.id], 'deletion');
                 admitted.push(item);
-            } catch (error) { rows.set(item.id, {id: item.id, error}); }
+            } catch (error) { rows.set(item.id, {id: item.id, error, stage: 'write-guard'}); }
         }
         if (admitted.length) {
             await this.ensureFolderRecord();

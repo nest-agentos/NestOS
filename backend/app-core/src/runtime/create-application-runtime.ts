@@ -617,7 +617,8 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
             }
         });
         const sessionLifecycleService = new SessionLifecycleService({repository: sessionRepository, kernel: kernelCore});
-        const sessionDeletions = new SessionDeletionWorker(sessionRepository, sessionLifecycleService, assertProjectSessionFolder);
+        const sessionDeletions = new SessionDeletionWorker(sessionRepository, sessionLifecycleService, assertProjectSessionFolder,
+            event => diagnostics.record(event));
         const requestDeletion = (id: string) => sessionDeletions.request(id);
         const sessionLifecycle = Object.assign(sessionLifecycleService, {requestSessionDeletion: requestDeletion,
             requestSessionDeletions: (ids: readonly string[]) => sessionDeletions.requestBatch(ids)});

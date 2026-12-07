@@ -1,9 +1,10 @@
 import {FSError, normalizeVirtualPath} from '@nestos/vfs-core';
+import {randomUUID} from '@nestos/common';
 import type {ConversationManifest, ISessionRepository} from '@nestos/llm-session/contracts';
 import type {SuperadminPort} from '@nestos/app-contracts/superadmin';
 import type {SessionLifecycleService} from '@nestos/app-contracts/services';
 import {isSuperadminSessionFolder} from './session-context';
-import {deletionBatchIds, rejectedDeletion, requestSessionDeletions} from '../session/session-deletion-worker';
+import {deletionBatchIds, rejectedDeletion, reportDeletionFailure, requestSessionDeletions, type DeletionDiagnosticSink} from '../session/session-deletion-worker';
 
 export function isManagementFolder(folder?: string | null): boolean {
     if (typeof folder !== 'string') return false;
@@ -21,7 +22,8 @@ const sessionWrites = new Set(['updateManifest', 'saveSessionSettings', 'writeAt
 const folderWrites = new Set(['createFolder', 'deleteFolder', 'renameFolder', 'promoteProjectFolder']);
 const directoryReads = new Set(['list', 'listSummaries', 'listSummariesInFolder', 'listFolders']);
 
-export function protectManagementLifecycle(lifecycle: SessionLifecycleService, repository: ISessionRepository, management?: SuperadminPort): SessionLifecycleService {
+export function protectManagementLifecycle(lifecycle: SessionLifecycleService, repository: ISessionRepository, management?: SuperadminPort,
+    record?: DeletionDiagnosticSink): SessionLifecycleService {
     if (!management) return lifecycle;
     const request = lifecycle.requestSessionDeletion ? async (id: string) => {
         assertProjectSessionFolder((await findSession(repository, id))?.folder);
@@ -29,8 +31,8 @@ export function protectManagementLifecycle(lifecycle: SessionLifecycleService, r
     } : undefined;
     return {
         ...(request ? {requestSessionDeletion: request, requestSessionDeletions: (ids: readonly string[]) =>
-            lifecycle.requestSessionDeletions ? requestProjectDeletions(ids, repository, lifecycle.requestSessionDeletions.bind(lifecycle))
-                : requestSessionDeletions(ids, request)} : {}),
+            lifecycle.requestSessionDeletions ? requestProjectDeletions(ids, repository, lifecycle.requestSessionDeletions.bind(lifecycle), record)
+                : requestSessionDeletions(ids, request, record)} : {}),
         closeSession: async id => {
             if (isManagementFolder((await findSession(repository, id))?.folder)) {
                 await management.openSession(id);
@@ -50,15 +52,19 @@ export function protectManagementLifecycle(lifecycle: SessionLifecycleService, r
 }
 
 async function requestProjectDeletions(ids: readonly string[], repository: ISessionRepository,
-    request: NonNullable<SessionLifecycleService['requestSessionDeletions']>) {
+    request: NonNullable<SessionLifecycleService['requestSessionDeletions']>, record?: DeletionDiagnosticSink) {
     const unique = deletionBatchIds(ids);
+    const operationId = randomUUID(), started = performance.now();
     const checks = await Promise.allSettled(unique.map(async id => assertProjectSessionFolder((await findSession(repository, id))?.folder)));
-    const allowed = unique.filter((_id, index) => checks[index]!.status === 'fulfilled');
-    const rows = new Map((allowed.length ? await request(allowed) : []).map(row => [row.sessionId, row]));
-    return unique.map((id, index) => {
+    const denied = new Map(unique.flatMap((sessionId, index) => {
         const check = checks[index]!;
-        return check.status === 'rejected' ? rejectedDeletion(id, check.reason) : rows.get(id)!;
-    });
+        if (check.status === 'fulfilled') return [];
+        reportDeletionFailure(record, started, {operationId, stage: 'project-scope', sessionId}, check.reason);
+        return [[sessionId, rejectedDeletion(sessionId, check.reason)] as const];
+    }));
+    const allowed = unique.filter(id => !denied.has(id));
+    const rows = new Map((allowed.length ? await request(allowed) : []).map(row => [row.sessionId, row]));
+    return unique.map(id => denied.get(id) ?? rows.get(id)!);
 }
 
 export function protectManagementRepository(repository: ISessionRepository, management?: SuperadminPort, managementProject: false | true | 'all' = false): ISessionRepository {

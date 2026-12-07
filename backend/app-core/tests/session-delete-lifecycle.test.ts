@@ -4,6 +4,7 @@ import { Kernel } from '@nestos/durable-kernel';
 import { SessionDirectoryStorageResolver, SessionRepository, sessionDirectoryStorage } from '@nestos/llm-session';
 import { SessionLifecycleService } from '../src/session/session-lifecycle';
 import { SessionDeletionWorker } from '../src/session/session-deletion-worker';
+import { DiagnosticJournal } from '../src/diagnostics/journal';
 
 let cleanup: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const close of cleanup.reverse()) await close(); cleanup = []; });
@@ -139,20 +140,32 @@ it('publishes one committed batch with stable per-session receipts and leaves de
     const first = await f.repository.createSession('First');
     const second = await f.repository.createSession('Second');
     const denied = await f.repository.createSession('Denied', folder);
-    const worker = new SessionDeletionWorker(f.repository, f.lifecycle, scope => {
-        if (scope === folder) throw new FSError('EACCES', 'Denied');
+    const diagnostics = new DiagnosticJournal();
+    cleanup.push(() => diagnostics.dispose());
+    f.repository.setStructuralWriteGuard(async ids => {
+        if (ids.includes('leased')) throw new FSError('EBUSY', 'private lease detail');
     });
+    const worker = new SessionDeletionWorker(f.repository, f.lifecycle, scope => {
+        if (scope === folder) throw new FSError('EACCES', 'private authorization detail');
+    }, event => diagnostics.record(event));
     cleanup.push(() => worker.close());
     const notify = vi.fn();
     f.repository.subscribe(notify);
-    const ids = [first, 'missing', denied, second, first];
+    const ids = [first, 'missing', denied, 'leased', second, first];
     const rows = await worker.requestBatch(ids);
     expect(rows).toEqual([
         {sessionId: first, operationId: expect.any(String), state: 'accepted'},
         {sessionId: 'missing', code: 'ENOENT', state: 'rejected'},
         {sessionId: denied, code: 'EACCES', state: 'rejected'},
+        {sessionId: 'leased', code: 'EBUSY', state: 'rejected'},
         {sessionId: second, operationId: expect.any(String), state: 'accepted'},
     ]);
+    const {events} = await diagnostics.query({search: 'session.delete.batch'});
+    expect(events.map(({sessionId, stage, code}) => [sessionId, stage, code])).toEqual([
+        ['leased', 'write-guard', 'EBUSY'], [denied, 'authorize', 'EACCES'], ['missing', 'session-metadata', 'ENOENT'],
+    ]);
+    expect(new Set(events.map(event => event.operationId)).size).toBe(1);
+    expect(JSON.stringify(events)).not.toContain('private');
     expect(notify).toHaveBeenCalledOnce();
     expect(await worker.requestBatch(ids)).toEqual(rows);
     expect((await f.repository.listSummaryPage(null, {limit: 10})).items).toEqual([]);

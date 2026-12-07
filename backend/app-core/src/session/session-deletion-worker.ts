@@ -1,19 +1,24 @@
 import {createModuleLogger, randomUUID} from '@nestos/common';
 import {FSError} from '@nestos/vfs-core';
 import type {SessionRepository} from '@nestos/llm-session';
-import type {SessionDeletionAcceptance, SessionDeletionReceipt} from '@nestos/app-contracts/services';
+import type {DiagnosticEvent, SessionDeletionAcceptance, SessionDeletionReceipt} from '@nestos/app-contracts/services';
 import type {SessionLifecycleService} from './session-lifecycle';
 
 const log = createModuleLogger('session-deletion');
 type Job = {id: string; operationId: string};
+export type DeletionDiagnosticSink = (event: Omit<DiagnosticEvent, 'id' | 'timestamp'>) => void;
 const validSessionId = (id: unknown): id is string => typeof id === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(id);
 
 export async function requestSessionDeletions(ids: readonly string[],
-    request: (id: string) => Promise<SessionDeletionReceipt>): Promise<SessionDeletionAcceptance[]> {
+    request: (id: string) => Promise<SessionDeletionReceipt>, record?: DeletionDiagnosticSink): Promise<SessionDeletionAcceptance[]> {
+    const operationId = randomUUID(), started = performance.now();
     const rows: SessionDeletionAcceptance[] = [];
     for (const sessionId of deletionBatchIds(ids)) {
         try { rows.push({sessionId, ...await request(sessionId)}); }
-        catch (error) { rows.push(rejectedDeletion(sessionId, error)); }
+        catch (error) {
+            reportDeletionFailure(record, started, {operationId, stage: 'accept-item', sessionId}, error);
+            rows.push(rejectedDeletion(sessionId, error));
+        }
     }
     return rows;
 }
@@ -28,6 +33,14 @@ export function rejectedDeletion(sessionId: string, error: unknown): SessionDele
     return {sessionId, state: 'rejected', code: failureCode(error, 'SESSION_DELETION_ACCEPT_FAILED')};
 }
 
+export function reportDeletionFailure(record: DeletionDiagnosticSink | undefined, started: number,
+    fields: Pick<DiagnosticEvent, 'operationId' | 'stage' | 'sessionId' | 'count'>, error: unknown): void {
+    const event = {...fields, module: 'application', operation: 'session.delete.batch', result: 'failure', level: 'warn',
+        code: failureCode(error, 'SESSION_DELETION_ACCEPT_FAILED'), durationMs: Math.round(performance.now() - started)} as const;
+    try {record?.(event);}
+    catch { /* Diagnostics cannot change an acceptance receipt. */ }
+}
+
 /** A runtime owns the worker. The repository owns the accepted work across restarts. */
 export class SessionDeletionWorker {
     private closed = false;
@@ -38,7 +51,8 @@ export class SessionDeletionWorker {
 
     constructor(private readonly repository: Pick<SessionRepository, 'requestSessionDeletion' | 'requestSessionDeletions' | 'recordSessionDeletionFailure' | 'flushDeletionProgress'>,
         private readonly lifecycle: Pick<SessionLifecycleService, 'deleteSession'>,
-        private readonly authorize?: (folder: string | null | undefined) => void) {}
+        private readonly authorize?: (folder: string | null | undefined) => void,
+        private readonly record?: DeletionDiagnosticSink) {}
 
     request(id: string): Promise<SessionDeletionReceipt> {
         if (this.closed) throw new FSError('EBUSY', 'Session deletion worker is stopping');
@@ -63,7 +77,10 @@ export class SessionDeletionWorker {
         try {
             const results = await this.repository.requestSessionDeletions(jobs, this.authorize);
             const rows = results.map(row => {
-                if ('error' in row) return rejectedDeletion(row.id, row.error);
+                if ('error' in row) {
+                    reportDeletionFailure(this.record, started, {operationId, stage: row.stage, sessionId: row.id}, row.error);
+                    return rejectedDeletion(row.id, row.error);
+                }
                 this.resume(row);
                 return {sessionId: row.id, operationId: row.operationId, state: 'accepted'} as const;
             });
@@ -74,6 +91,7 @@ export class SessionDeletionWorker {
                 durationMs: Math.round(performance.now() - started)});
             return rows;
         } catch (error) {
+            reportDeletionFailure(this.record, started, {operationId, stage: 'accept-batch', count: ids.length}, error);
             log.warn('session.delete.batch', {operationId, stage: 'accept', result: 'failure', count: ids.length,
                 code: failureCode(error, 'SESSION_DELETION_ACCEPT_FAILED'), durationMs: Math.round(performance.now() - started)});
             throw error;

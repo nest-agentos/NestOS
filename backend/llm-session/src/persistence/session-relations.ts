@@ -10,7 +10,7 @@ interface SessionDeletion { id: string; parentSessionId: string | null; children
 interface RequestedDeletion {id: string; operationId: string; phase: 'requested'; failureCode?: string}
 type DeletionIntent = SessionDeletion | RequestedDeletion;
 export type DeletionRequest = {id: string; operationId: string};
-export type DeletionAdmission = DeletionRequest | {id: string; error: unknown};
+export type DeletionAdmission = DeletionRequest | {id: string; error: unknown; stage: 'write-guard' | 'session-metadata' | 'authorize'};
 
 function decodeDeletion(raw: string | null): DeletionIntent | undefined {
     return raw ? JSON.parse(raw) : undefined;
@@ -94,14 +94,16 @@ export class SessionRelations {
     private async stageDeletion(tx: ISeqFileTransaction, {id, operationId}: DeletionRequest,
         authorize?: (folder: string | null | undefined) => void): Promise<{row: DeletionAdmission; changed: boolean}> {
         const key = sessionDeletionKey(id), existing = decodeDeletion(await tx.getEntry(RELATIONS_PATH, key));
+        let stage: 'session-metadata' | 'authorize' = 'session-metadata';
         try {
             if (!existing?.operationId || authorize) {
                 const session = await readSessionMetadata(tx, id);
+                stage = 'authorize';
                 authorize?.(session.folder);
             }
         } catch (error) {
             if (!(error instanceof FSError) || !['ENOENT', 'EACCES'].includes(error.code)) throw error;
-            return {row: {id, error}, changed: false};
+            return {row: {id, error, stage}, changed: false};
         }
         if (existing?.operationId) {
             if (existing.failureCode) await tx.setEntry(RELATIONS_PATH, key, JSON.stringify({...existing, failureCode: undefined}));

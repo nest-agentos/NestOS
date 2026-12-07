@@ -56,6 +56,26 @@ it('opens a stable management project and lists its legacy sessions in the workb
     await opened.view.dispose();
 });
 
+it('correlates batch deletion rejections with the authenticated request', async () => {
+    const app = await client('session-deletion-diagnostics');
+    const managed = await app.backend.superadmin!.createSessionDraft({title: 'Private deletion fixture'});
+    const {lifecycle} = await app.backend.workbenchView({initialNavigation: false});
+    const rejected = await lifecycle.requestSessionDeletions!([managed.sessionId, 'missing-session']);
+    expect(rejected).toEqual([
+        {sessionId: managed.sessionId, state: 'rejected', code: 'EACCES'},
+        {sessionId: 'missing-session', state: 'rejected', code: 'ENOENT'},
+    ]);
+    const request = auditEvents.find(row => row.event === 'application.complete'
+        && row.rpcOperations?.includes('SessionLifecycleService.requestSessionDeletions'));
+    expect(request).toMatchObject({requestId: expect.any(String), rpcErrorCount: 0});
+    const {events} = await app.backend.diagnostics!.query({search: 'session.delete.batch'});
+    expect(events).toEqual(expect.arrayContaining([
+        expect.objectContaining({requestId: request?.requestId, stage: 'project-scope', code: 'EACCES', sessionId: managed.sessionId}),
+        expect.objectContaining({requestId: request?.requestId, stage: 'session-metadata', code: 'ENOENT', sessionId: 'missing-session'}),
+    ]));
+    expect(JSON.stringify(events)).not.toContain('Private deletion fixture');
+});
+
 it('returns the workbench root directory in the authenticated bootstrap', async () => {
     const setup = await client('root-directory-setup');
     await setup.services.projects.create('Visible root project');
