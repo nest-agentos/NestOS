@@ -440,3 +440,19 @@ it('resolves same-publication citations without accepting an unread, invented or
     expect(()=>localDraftReferences([make('one',['two']),make('two',['one'])],view)).toThrow('CYCLIC_DRAFT_CITATION');
     expect(()=>localDraftReferences([make('one',['raw']),make('raw',[],'evidence')],view)).toThrow('EVIDENCE_NOT_VERIFIED');
 });
+
+it('admits an older large request before new small requests in its project and model',async()=>{
+    const {WorkflowModelLimits}=await import('../src/storage/room-workflow-limits');
+    const sqlite='node:sqlite',{DatabaseSync}=await import(sqlite);
+    const limit={rpm:600,tpm:600,slots:3},queue=new WorkflowModelLimits(new DatabaseSync(':memory:'),{global:limit,project:limit});
+    const admit=(id:string,tokens:number,now:number)=>queue.admit('A',id,id,'provider','model',tokens,now);
+    try {
+        expect(admit('used',550,0)).toBe(true);
+        queue.release('A','used');
+        expect(admit('large',100,0)).toBe(false);
+        expect(admit('small',10,10)).toBe(false);
+        expect(queue.admit('A','other','other','provider','other-model',10,10)).toBe(true);
+        expect(admit('large',100,5000)).toBe(true);
+        expect(admit('small',10,6000)).toBe(true);
+    } finally {queue.close();}
+});

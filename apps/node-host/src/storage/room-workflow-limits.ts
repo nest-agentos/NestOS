@@ -13,12 +13,15 @@ export class WorkflowModelLimits {
         for (const scope of [limits.global,limits.project]) for (const key of ['rpm','tpm','slots'] as const)
             if (!Number.isSafeInteger(scope?.[key]) || scope[key]<1) failure('INVALID_WORKFLOW_LIMIT');
         this.limits=limits;
-        db.exec(`PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL;
+        db.exec(`PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;
             CREATE TABLE IF NOT EXISTS buckets(k TEXT PRIMARY KEY,ts INTEGER,r REAL,t REAL);
             CREATE TABLE IF NOT EXISTS permits(project TEXT,op TEXT,model TEXT,expires INTEGER,ended INTEGER,PRIMARY KEY(project,op));
             CREATE INDEX IF NOT EXISTS active_permits ON permits(model,ended,expires,project);
             CREATE TABLE IF NOT EXISTS waiters(project TEXT,op TEXT,invocation TEXT,since INTEGER,PRIMARY KEY(project,op));
-            CREATE INDEX IF NOT EXISTS waiting_invocations ON waiters(project,invocation)`);
+            CREATE INDEX IF NOT EXISTS waiting_invocations ON waiters(project,invocation);
+            CREATE TABLE IF NOT EXISTS model_waiters(project TEXT,op TEXT,model TEXT,seen INTEGER,PRIMARY KEY(project,op),
+                FOREIGN KEY(project,op) REFERENCES waiters(project,op) ON DELETE CASCADE);
+            CREATE INDEX IF NOT EXISTS model_waiters_scope ON model_waiters(project,model,seen)`);
     }
 
     admit(project:string,op:string,invocation:string,provider:string,model:string,amount:number,now=Date.now()) {
@@ -28,8 +31,12 @@ export class WorkflowModelLimits {
             const existing=this.db.prepare('SELECT model FROM permits WHERE project=? AND op=?').get(project,op) as {model:string}|undefined;
             if (existing) return existing.model===key || failure('WORKFLOW_RATE_IDENTITY_CHANGED');
             const tickets=[this.bucket(key,'',limits.global,amount,now),this.bucket(key,project,limits.project,amount,now)];
-            if (tickets.some(b=>!b.available)) {
+            const head=this.db.prepare(`SELECT w.op FROM waiters w JOIN model_waiters m USING(project,op)
+                WHERE m.project=? AND m.model=? AND m.seen>=? ORDER BY w.since,w.rowid LIMIT 1`)
+                .get(project,key,now-15000) as {op:string}|undefined;
+            if (head && head.op!==op || tickets.some(b=>!b.available)) {
                 this.db.prepare('INSERT OR IGNORE INTO waiters VALUES(?,?,?,?)').run(project,op,invocation,now);
+                this.db.prepare('INSERT OR REPLACE INTO model_waiters(project,op,model,seen) VALUES(?,?,?,?)').run(project,op,key,now);
                 return false;
             }
             for (const t of tickets) this.db.prepare('INSERT OR REPLACE INTO buckets VALUES(?,?,?,?)').run(t.id,now,t.requests-1,t.tokens-amount);
