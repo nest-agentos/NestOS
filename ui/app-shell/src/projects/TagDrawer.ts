@@ -41,7 +41,7 @@ export interface TagDrawerOptions {
     localStatus?(path: string): {attention?: AttentionLevel; statusText?: string} | undefined;
     showDream: boolean;
     open(path: string): Promise<void>;
-    openSuperadmin?(): Promise<void>;
+    createSuperadminSession?(): Promise<void>;
     chooseProject?(action: TagProjectAction): Promise<void>;
     createSwarm?: boolean;
     canBulkMove?(entries: readonly TaggedWorkbenchEntry[]): boolean;
@@ -216,9 +216,12 @@ export class TagDrawer {
         const superadminBtn = document.createElement('button');
         superadminBtn.type = 'button';
         superadminBtn.className = 'workbench-tags-drawer__superadmin';
-        superadminBtn.dataset.action = 'open-superadmin';
-        decorateButton(superadminBtn, ACTION_ICONS.superadminView, t('workbench.superadmin.openWorkflow'), true);
-        superadminBtn.addEventListener('click', () => { void this.options.openSuperadmin!().catch(this.options.report); }, {signal: this.abort.signal});
+        superadminBtn.dataset.action = 'create-superadmin-session';
+        decorateButton(superadminBtn, ACTION_ICONS.superadminView, t('workbench.superadmin.createSession'), true);
+        superadminBtn.addEventListener('click', () => {
+            superadminBtn.disabled = true;
+            void this.options.createSuperadminSession!().catch(this.options.report).finally(() => {superadminBtn.disabled = false;});
+        }, {signal: this.abort.signal});
         return superadminBtn;
     }
 
@@ -244,7 +247,7 @@ export class TagDrawer {
         }, {signal: this.abort.signal});
         this.updateFilterToggle();
         toolbar.append(this.searchInput, this.filterToggle);
-        if (this.options.openSuperadmin) toolbar.append(this.buildSuperadminButton());
+        if (this.options.createSuperadminSession) toolbar.append(this.buildSuperadminButton());
         toolbar.append(this.buildActionMenu());
         this.buildAttentionStrip();
         this.buildFilterPanel();

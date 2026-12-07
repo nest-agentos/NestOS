@@ -4392,7 +4392,7 @@ export const en: LocaleStrings = {
     'workbench.superadmin.confirmationsHistory': 'Recent receipts ({count})',
     'workbench.superadmin.clearSearch': 'Clear search',
     'workbench.superadmin.quickOpen': 'Superadmin',
-    'workbench.superadmin.openWorkflow': 'Open Superadmin swarm workflows',
+    'workbench.superadmin.createSession': 'New session in Superadmin',
     'workbench.tags.moreActions': 'Tags view actions',
     'workbench.tags.createProjectSession': 'New session in a project',
     'workbench.tags.createProjectSwarm': 'New swarm in a project',

@@ -540,7 +540,7 @@ describe('ResourceTagStore and tag workbench index', () => {
         const backend = createMemoryBackend();
         const row = (id: string) => ({key: 'session:' + id, path: '/' + id, kind: 'session' as const,
             title: id, tags: [], activityAt: 1, projectId: 'p1', projectName: 'Core'});
-        const openSuperadmin = vi.fn(async () => {});
+        const createSuperadminSession = vi.fn(async () => {});
         const chooseProject = vi.fn(async () => {});
         const readPage = vi.fn(async (query: WorkbenchTagQuery): Promise<WorkbenchTagPage> => {
             if (query.cursor === 'p2') return {rows: [row('c')], failures: []};
@@ -552,7 +552,7 @@ describe('ResourceTagStore and tag workbench index', () => {
             readPage,
             showDream: false,
             open: async () => {},
-            openSuperadmin,
+            createSuperadminSession,
             chooseProject,
             createSwarm: true,
             report: error => { throw error; },
@@ -564,12 +564,15 @@ describe('ResourceTagStore and tag workbench index', () => {
             await vi.waitFor(() => expect(drawer.element.querySelectorAll('.workbench-tag-row')).toHaveLength(2));
 
             // Superadmin entry is icon-only with accessible label
-            const superBtn = drawer.element.querySelector<HTMLButtonElement>('[data-action="open-superadmin"]')!;
+            const superBtn = drawer.element.querySelector<HTMLButtonElement>('[data-action="create-superadmin-session"]')!;
             expect(superBtn.querySelector('.workbench-icon svg')).not.toBeNull();
             expect(superBtn.textContent?.trim()).toBe('');
-            expect(superBtn.getAttribute('aria-label')).toBe('打开总管超级会话');
+            expect(superBtn.getAttribute('aria-label')).toBe('在总管中新建会话');
             superBtn.click();
-            expect(openSuperadmin).toHaveBeenCalledOnce();
+            expect(superBtn.disabled).toBe(true);
+            superBtn.click();
+            expect(createSuperadminSession).toHaveBeenCalledOnce();
+            await vi.waitFor(() => expect(superBtn.disabled).toBe(false));
             const menu = drawer.element.querySelector<HTMLDetailsElement>('.workbench-tags-drawer__menu')!;
             expect([...menu.querySelectorAll('button')].map(button => button.dataset.action)).toEqual([
                 'refresh-tags', 'create-session', 'create-swarm', 'open-project',

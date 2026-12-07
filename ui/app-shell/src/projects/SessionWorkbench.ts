@@ -465,8 +465,8 @@ export class SessionWorkbench implements WorkspaceController {
                 localStatus: path => this.tagLocalStatus(path),
                 showDream: !!this.projectDream,
                 open: path => this.openResource(path, {fromSidebar: true}),
-                openSuperadmin: this.management && this.backend.roomChains
-                    ? () => this.openResource(roomChainPath(SUPERADMIN_PROJECT_ID), {fromSidebar: true}) : undefined,
+                createSuperadminSession: this.management
+                    ? () => this.openProjectComposer(folderBrowserPath(SUPERADMIN_PROJECT_PATH)) : undefined,
                 chooseProject: action => this.pickTagProject(action),
                 createSwarm: !!this.backend.changeRoom,
                 canBulkMove: entries => entries.length === 1 && entries[0]!.kind === 'session' && !this.inRoot(entries[0]!.path)

@@ -4393,7 +4393,7 @@ export const zhCN = {
     'workbench.superadmin.confirmationsHistory': '最近回执 ({count})',
     'workbench.superadmin.clearSearch': '清空搜索',
     'workbench.superadmin.quickOpen': '总管',
-    'workbench.superadmin.openWorkflow': '打开总管超级会话',
+    'workbench.superadmin.createSession': '在总管中新建会话',
     'workbench.tags.moreActions': '标签视图操作',
     'workbench.tags.createProjectSession': '在项目中新建会话',
     'workbench.tags.createProjectSwarm': '在项目中新建蜂群',

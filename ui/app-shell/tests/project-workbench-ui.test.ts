@@ -57,6 +57,12 @@ it('deletes selected management sessions from the Tags sidebar after one confirm
             await expect(runtime.sessionRepository.getManifest(grandchild.sessionId)).rejects.toMatchObject({code: 'ENOENT'});
         });
         expect((await runtime.sessionRepository.getManifest(kept)).id).toBe(kept);
+        const createManaged = vi.spyOn(port, 'createSessionDraft');
+        sidebar.querySelector<HTMLButtonElement>('[data-action="create-superadmin-session"]')!.click();
+        await vi.waitFor(() => expect(createManaged).toHaveBeenCalledOnce());
+        const created = await createManaged.mock.results[0]!.value;
+        await vi.waitFor(() => expect(workbench.getActiveResourceId()).toContain(created.sessionId));
+        expect((await runtime.sessionRepository.getManifest(created.sessionId)).folder).toBe('/@superadmin/@sessions');
     } finally {await workbench.destroy(); await runtime.dispose(); sidebar.remove(); container.remove(); vi.unstubAllGlobals();}
 });
 
