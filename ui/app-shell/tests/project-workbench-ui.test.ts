@@ -30,9 +30,9 @@ it('deletes selected management sessions from the Tags sidebar after one confirm
     const sidebar = document.createElement('div'), container = document.createElement('div');
     document.body.append(sidebar, container);
     const confirm = vi.fn((_message: string) => false); vi.stubGlobal('confirm', confirm);
-    const factory = (async () => ({destroy() {}})) as never;
+    const factory = vi.fn(async (_host: HTMLElement, _options: {mountMoreMenu?(container: HTMLElement): () => void}) => ({destroy() {}}));
     const workbench = new SessionWorkbench({backend, repository: runtime.sessionRepository, files: runtime.sessionFiles,
-        projects: runtime.projects, kernel: runtime.kernel.kernel, sidebar, container, factory, fileFactory: factory,
+        projects: runtime.projects, kernel: runtime.kernel.kernel, sidebar, container, factory: factory as never, fileFactory: factory as never,
         management: {port, canOperate: false, isAdmin: false}, onSelect() {}});
     const rows = () => [...sidebar.querySelectorAll<HTMLButtonElement>('.workbench-tag-row__main')];
     const managed = () => rows().filter(row => row.textContent?.includes('Managed delete'));
@@ -63,6 +63,13 @@ it('deletes selected management sessions from the Tags sidebar after one confirm
         const created = await createManaged.mock.results[0]!.value;
         await vi.waitFor(() => expect(workbench.getActiveResourceId()).toContain(created.sessionId));
         expect((await runtime.sessionRepository.getManifest(created.sessionId)).folder).toBe('/@superadmin/@sessions');
+        const menu = document.createElement('div');
+        const release = factory.mock.lastCall?.[1].mountMoreMenu?.(menu);
+        const chains = menu.querySelector<HTMLButtonElement>('[data-action="open-management-room-chains"]')!;
+        expect(chains.textContent).toBe(t('room.chain.title'));
+        chains.click();
+        await vi.waitFor(() => expect(workbench.getActiveResourceId()).toBe('@room/root/chains'));
+        release?.();
     } finally {await workbench.destroy(); await runtime.dispose(); sidebar.remove(); container.remove(); vi.unstubAllGlobals();}
 });
 

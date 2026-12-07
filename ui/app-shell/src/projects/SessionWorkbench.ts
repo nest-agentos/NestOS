@@ -3534,6 +3534,12 @@ export class SessionWorkbench implements WorkspaceController {
         container.append(button);
         return () => button.remove();
     }
+    private mountManagementRoomChains(container: HTMLElement): () => void {
+        const button = this.actionButton(container, t('room.chain.title'),
+            () => this.openResource(roomChainPath(SUPERADMIN_PROJECT_ID), {fromSidebar: true}));
+        button.dataset.action = 'open-management-room-chains';
+        return () => button.remove();
+    }
     private async localEditorOptions(prepared: SessionOpenView, context: FileSystemContextOwner, assets: FileSystemView,
         branch?: string, initialInputState?: EditorOptions['initialInputState'], signal?: AbortSignal,
         initialSubmission?: SessionSubmission): Promise<EditorOptions> {
@@ -3541,7 +3547,9 @@ export class SessionWorkbench implements WorkspaceController {
         const root = project?.project.id === SUPERADMIN_PROJECT_ID;
         if (root) await this.refreshRootAccess();
         return {signal, filterExecutors: ids => this.filterProjectAgents(project?.project.id, ids),
-            mountMoreMenu: !root && this.familyActions ? container => this.familyActions!.mount(container, manifest) : undefined,
+            mountMoreMenu: root && this.management?.canOperate && this.backend.roomChains && this.backend.changeRoomChain
+                ? container => this.mountManagementRoomChains(container)
+                : !root && this.familyActions ? container => this.familyActions!.mount(container, manifest) : undefined,
             mountTitleBar: (container, parts) => this.tabs.mountTitleBar(container, parts, () => this.toggleSidebar()),
             mountCompactNavigation: container => this.tabs.mountCompactNavigation(container, scope?.displayName ?? scope?.name ?? '', () => this.toggleSidebar()),
             onStartConversationDraft: !root && manifest.folder ? input => this.startSessionDraft(folderBrowserPath(manifest.folder), input) : undefined,

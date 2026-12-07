@@ -29,7 +29,7 @@ it('finds both sources and requires the confirmed roster before submitting', asy
     const button = (title: string) => [...panel.querySelectorAll('button')].find(row => row.textContent === title)!;
     try {
         await page.mount(panel);
-        button('新建超级会话').click();
+        button('新建编排').click();
         await vi.waitFor(() => expect(panel.querySelector('form')).not.toBeNull());
         panel.querySelector('input')!.value = '审核';
         panel.querySelector('textarea')!.value = '输入材料';
