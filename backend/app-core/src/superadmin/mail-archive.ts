@@ -65,7 +65,7 @@ export async function queryMailArchive(vfs: FileSystemsPort, request: MailArchiv
         try {
             stage = 'archive.query';
             signal.throwIfAborted();
-            const page = await archive.queryMail(prepared.query);
+            const page = await archive.queryMail({...prepared.query, view: 'all'});
             signal.throwIfAborted();
             stage = 'response.bound';
             const result = mailResult(page, request, prepared);

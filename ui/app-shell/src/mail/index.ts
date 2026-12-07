@@ -33,6 +33,51 @@ export function mailStartupClient(open: () => Promise<MailClient>, first?: MailP
             return initial?.id === query.id && Object.keys(query).length === 1 ? initial : (await view()).readThread(query);
         },
         confirmThreadRead: async confirmation => (await view()).confirmThreadRead(confirmation),
+        async setThreadsRead(input) {
+            const client = await view();
+            if (!client.setThreadsRead) throw Object.assign(new Error('Mail batch read unavailable'), {code: 'ECAPABILITY'});
+            return client.setThreadsRead(input);
+        },
+        async setThreadsArchived(input) {
+            const client = await view();
+            if (!client.setThreadsArchived) throw Object.assign(new Error('Mail archive unavailable'), {code: 'ECAPABILITY'});
+            return client.setThreadsArchived(input);
+        },
+        async moveThreadsToFolder(input) {
+            const client = await view();
+            if (!client.moveThreadsToFolder) throw Object.assign(new Error('Mail move unavailable'), {code: 'ECAPABILITY'});
+            return client.moveThreadsToFolder(input);
+        },
+        async createFolder(input) {
+            const client = await view();
+            if (!client.createFolder) throw Object.assign(new Error('Mail folder unavailable'), {code: 'ECAPABILITY'});
+            return client.createFolder(input);
+        },
+        async deleteFolder(input) {
+            const client = await view();
+            if (!client.deleteFolder) throw Object.assign(new Error('Mail folder unavailable'), {code: 'ECAPABILITY'});
+            return client.deleteFolder(input);
+        },
+        async deleteThreads(input) {
+            const client = await view();
+            if (!client.deleteThreads) throw Object.assign(new Error('Mail delete unavailable'), {code: 'ECAPABILITY'});
+            return client.deleteThreads(input);
+        },
+        async listSourceConfigs() {
+            const client = await view();
+            if (!client.listSourceConfigs) throw Object.assign(new Error('Mail source config unavailable'), {code: 'ECAPABILITY'});
+            return client.listSourceConfigs();
+        },
+        async saveSourceConfig(input) {
+            const client = await view();
+            if (!client.saveSourceConfig) throw Object.assign(new Error('Mail source config unavailable'), {code: 'ECAPABILITY'});
+            return client.saveSourceConfig(input);
+        },
+        async deleteSourceConfig(input) {
+            const client = await view();
+            if (!client.deleteSourceConfig) throw Object.assign(new Error('Mail source config unavailable'), {code: 'ECAPABILITY'});
+            return client.deleteSourceConfig(input);
+        },
         async requestMessageRefresh(request) {
             const client = await view();
             if (!client.requestMessageRefresh) throw Object.assign(new Error('Mail refresh unavailable'), {code: 'ECAPABILITY'});

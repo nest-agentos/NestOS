@@ -1,5 +1,5 @@
-import {MailArchive} from '@nestos/mail';
-import type {MailClient, MailSource, MailThreadPage} from '@nestos/mail/contracts';
+import {MailArchive, safeCode} from '@nestos/mail';
+import type {MailBatchFailure, MailBatchResult, MailClient, MailSource, MailThreadPage} from '@nestos/mail/contracts';
 import {createModuleLogger, randomUUID} from '@nestos/common';
 import type {FileSystemsPort} from '@nestos/app-contracts/services';
 import {workspaceRoot} from '@nestos/app-contracts';
@@ -55,7 +55,41 @@ export async function mailView(vfs: FileSystemsPort): Promise<MailClient> {
             });
         },
         confirmThreadRead: confirmation => {requireOpen(); return archive.confirmThreadRead(confirmation);},
+        setThreadsRead: input => {requireOpen(); return archive.setThreadsRead(input);},
+        setThreadsArchived: input => {requireOpen(); return archive.setThreadsArchived(input);},
+        moveThreadsToFolder: input => {requireOpen(); return archive.moveThreadsToFolder(input);},
+        createFolder: input => {requireOpen(); return archive.createFolder(input);},
+        deleteFolder: input => {requireOpen(); return archive.deleteFolder(input);},
+        listSourceConfigs: () => {requireOpen(); return archive.listSourceConfigs();},
+        saveSourceConfig: input => {requireOpen(); return archive.saveSourceConfig(input);},
+        deleteSourceConfig: input => {requireOpen(); return archive.deleteSourceConfig(input);},
+        deleteThreads: input => {requireOpen(); return deleteArchiveThreads(archive, lifecycle, input);},
         refreshMail: () => {requireOpen(); return archive.refreshMail();}, async dispose() {if (!closed) {closed = true; await release();}}};
+}
+
+async function deleteArchiveThreads(archive: MailArchive, lifecycle: () => Promise<MailLifecycle>,
+    input: {threadIds: string[]; revision?: number; operationId?: string}): Promise<MailBatchResult> {
+    const batchId = input.operationId || randomUUID();
+    const byThread = await archive.inspectThreadMessages(input.threadIds);
+    const service = await lifecycle();
+    const succeeded: string[] = [], failed: MailBatchFailure[] = [];
+    const authorize = async () => {};
+    for (const [threadId, messages] of byThread) {
+        if (!messages.length) {failed.push({id: threadId, code: 'MAIL_MESSAGE_UNAVAILABLE'}); continue;}
+        const inputs = messages.map((msg, idx) => ({
+            path: msg.id, revision: msg.version, sessionId: 'mail-ui', batch: messages.length > 1 || byThread.size > 1,
+            operationId: `${batchId}:${threadId}:${idx}`, confirmationId: batchId,
+        }));
+        try {
+            await service.admitBatch(inputs, batchId, authorize);
+            for (const row of inputs) await service.remove(row, authorize);
+            succeeded.push(threadId);
+        } catch (error) {
+            failed.push({id: threadId, code: safeCode(error)});
+        }
+    }
+    if (succeeded.length) archive.invalidateMessages();
+    return {succeeded, failed};
 }
 
 const supportsRefresh = (source: MailSource) => source.providerId === 'reddit' && source.accountId === 'public';

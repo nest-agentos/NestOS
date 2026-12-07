@@ -85,6 +85,11 @@ export const NESTOS_APPBUS_CONTRACT = {
       output: passThrough<Awaited<ReturnType<Mail['readThread']>>>(),
       safeToRetry: true,
     },
+    'mail.sourceConfigs': {
+      input: emptyOrObjectSchema(),
+      output: passThrough<Awaited<ReturnType<NonNullable<Mail['listSourceConfigs']>>>>(),
+      safeToRetry: true,
+    },
     'applicationEvents.baseline': {
       input: emptyOrObjectSchema(),
       output: passThrough<Awaited<ReturnType<ApplicationEvents['eventBaseline']>>>(),
@@ -234,6 +239,46 @@ export const NESTOS_APPBUS_CONTRACT = {
     },
     'mail.markRead': {
       input: objectSchema<Parameters<Mail['confirmThreadRead']>[0]>('mail.markRead'),
+      output: passThrough<{ok: true}>(),
+      idempotency: 'L1_CONFIG' as const,
+    },
+    'mail.setThreadsRead': {
+      input: objectSchema<Omit<Parameters<NonNullable<Mail['setThreadsRead']>>[0], 'operationId'>>('mail.setThreadsRead'),
+      output: passThrough<Awaited<ReturnType<NonNullable<Mail['setThreadsRead']>>>>(),
+      idempotency: 'L1_CONFIG' as const,
+    },
+    'mail.setThreadsArchived': {
+      input: objectSchema<Omit<Parameters<NonNullable<Mail['setThreadsArchived']>>[0], 'operationId'>>('mail.setThreadsArchived'),
+      output: passThrough<Awaited<ReturnType<NonNullable<Mail['setThreadsArchived']>>>>(),
+      idempotency: 'L1_CONFIG' as const,
+    },
+    'mail.moveThreads': {
+      input: objectSchema<Omit<Parameters<NonNullable<Mail['moveThreadsToFolder']>>[0], 'operationId'>>('mail.moveThreads'),
+      output: passThrough<Awaited<ReturnType<NonNullable<Mail['moveThreadsToFolder']>>>>(),
+      idempotency: 'L1_CONFIG' as const,
+    },
+    'mail.createFolder': {
+      input: objectSchema<Omit<Parameters<NonNullable<Mail['createFolder']>>[0], 'operationId'>>('mail.createFolder'),
+      output: passThrough<Awaited<ReturnType<NonNullable<Mail['createFolder']>>>>(),
+      idempotency: 'L2_RECORD' as const,
+    },
+    'mail.deleteFolder': {
+      input: objectSchema<Omit<Parameters<NonNullable<Mail['deleteFolder']>>[0], 'operationId'>>('mail.deleteFolder'),
+      output: passThrough<{ok: true}>(),
+      idempotency: 'L1_CONFIG' as const,
+    },
+    'mail.deleteThreads': {
+      input: objectSchema<Omit<Parameters<NonNullable<Mail['deleteThreads']>>[0], 'operationId'>>('mail.deleteThreads'),
+      output: passThrough<Awaited<ReturnType<NonNullable<Mail['deleteThreads']>>>>(),
+      idempotency: 'L2_RECORD' as const,
+    },
+    'mail.saveSourceConfig': {
+      input: objectSchema<Omit<Parameters<NonNullable<Mail['saveSourceConfig']>>[0], 'operationId'>>('mail.saveSourceConfig'),
+      output: passThrough<Awaited<ReturnType<NonNullable<Mail['saveSourceConfig']>>>>(),
+      idempotency: 'L1_CONFIG' as const,
+    },
+    'mail.deleteSourceConfig': {
+      input: objectSchema<Omit<Parameters<NonNullable<Mail['deleteSourceConfig']>>[0], 'operationId'>>('mail.deleteSourceConfig'),
       output: passThrough<{ok: true}>(),
       idempotency: 'L1_CONFIG' as const,
     },

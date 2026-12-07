@@ -91,7 +91,16 @@ function appResource(route: string, body: string): {path: string; method?: 'POST
     const path = operation === 'query/mail.list' ? APPBUS_MAIL_RESOURCE : APPBUS_MAIL_RESOURCE + '/threads';
     return {path: path + '?' + new URLSearchParams({read: body})};
   }
+  if (operation === 'query/mail.sourceConfigs') return {path: APPBUS_MAIL_RESOURCE + '/source-configs'};
   if (operation === 'command/mail.markRead') return {path: APPBUS_MAIL_RESOURCE + '/read-status', method: 'PUT'};
+  if (operation === 'command/mail.setThreadsRead') return {path: APPBUS_MAIL_RESOURCE + '/read-status/batch', method: 'PUT'};
+  if (operation === 'command/mail.setThreadsArchived') return {path: APPBUS_MAIL_RESOURCE + '/archive', method: 'PUT'};
+  if (operation === 'command/mail.moveThreads') return {path: APPBUS_MAIL_RESOURCE + '/folder-assignment', method: 'PUT'};
+  if (operation === 'command/mail.createFolder') return {path: APPBUS_MAIL_RESOURCE + '/folders', method: 'POST'};
+  if (operation === 'command/mail.deleteFolder') return {path: APPBUS_MAIL_RESOURCE + '/folders/delete', method: 'POST'};
+  if (operation === 'command/mail.deleteThreads') return {path: APPBUS_MAIL_RESOURCE + '/delete', method: 'POST'};
+  if (operation === 'command/mail.saveSourceConfig') return {path: APPBUS_MAIL_RESOURCE + '/source-configs', method: 'PUT'};
+  if (operation === 'command/mail.deleteSourceConfig') return {path: APPBUS_MAIL_RESOURCE + '/source-configs/delete', method: 'POST'};
   if (operation === 'command/mail.requestMessageRefresh') return {path: APPBUS_MAIL_RESOURCE + '/message-refresh', method: 'POST'};
   if (operation === 'command/mail.refresh') return {path: APPBUS_MAIL_RESOURCE + '/refresh', method: 'POST'};
 }
@@ -158,20 +167,28 @@ function mapDomainError(error: unknown, operationId?: string): unknown {
 }
 
 export function appBusMailClient(bus: NestosAppBusClient): Awaited<ReturnType<ApplicationBackend['mailView']>> {
-  async function command(key: string, submit: (operationId: string) => Promise<Operation<{ok: true}>>) {
-    const operationId = createUuidV4();
-    try {unwrapCommandResult(await submit(operationId), key);}
+  async function run<T>(key: string, submit: (operationId: string) => Promise<Operation<T>>, explicitId?: string): Promise<T> {
+    const operationId = explicitId || createUuidV4();
+    try {return unwrapCommandResult(await submit(operationId), key);}
     catch (error) {throw mapDomainError(error, operationId);}
   }
   return {
     queryMail: query => bus.request('mail.list', query ?? {}).catch(error => {throw mapDomainError(error);}),
     readThread: query => bus.request('mail.thread', query).catch(error => {throw mapDomainError(error);}),
-    confirmThreadRead: input => command('mail.markRead', operationId => bus.command('mail.markRead', input, {operationId})),
+    confirmThreadRead: async input => {await run('mail.markRead', operationId => bus.command('mail.markRead', input, {operationId}));},
+    setThreadsRead: ({operationId, ...input}) => run('mail.setThreadsRead', id => bus.command('mail.setThreadsRead', input, {operationId: id}), operationId),
+    setThreadsArchived: ({operationId, ...input}) => run('mail.setThreadsArchived', id => bus.command('mail.setThreadsArchived', input, {operationId: id}), operationId),
+    moveThreadsToFolder: ({operationId, ...input}) => run('mail.moveThreads', id => bus.command('mail.moveThreads', input, {operationId: id}), operationId),
+    createFolder: ({operationId, ...input}) => run('mail.createFolder', id => bus.command('mail.createFolder', input, {operationId: id}), operationId),
+    deleteFolder: async ({operationId, ...input}) => {await run('mail.deleteFolder', id => bus.command('mail.deleteFolder', input, {operationId: id}), operationId);},
+    deleteThreads: ({operationId, ...input}) => run('mail.deleteThreads', id => bus.command('mail.deleteThreads', input, {operationId: id}), operationId),
+    listSourceConfigs: () => bus.request('mail.sourceConfigs', {}).catch(error => {throw mapDomainError(error);}),
+    saveSourceConfig: ({operationId, ...input}) => run('mail.saveSourceConfig', id => bus.command('mail.saveSourceConfig', input, {operationId: id}), operationId),
+    deleteSourceConfig: async ({operationId, ...input}) => {await run('mail.deleteSourceConfig', id => bus.command('mail.deleteSourceConfig', input, {operationId: id}), operationId);},
     async requestMessageRefresh({operationId, ...input}) {
-      try {unwrapCommandResult(await bus.command('mail.requestMessageRefresh', input, {operationId}), 'mail.requestMessageRefresh');}
-      catch (error) {throw mapDomainError(error, operationId);}
+      await run('mail.requestMessageRefresh', id => bus.command('mail.requestMessageRefresh', input, {operationId: id}), operationId);
     },
-    refreshMail: () => command('mail.refresh', operationId => bus.command('mail.refresh', {}, {operationId})),
+    refreshMail: async () => {await run('mail.refresh', operationId => bus.command('mail.refresh', {}, {operationId}));},
     dispose: async () => {},
   };
 }

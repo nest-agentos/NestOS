@@ -1,21 +1,22 @@
-import {t} from '@nestos/common';
-import {formatDateTime} from '@nestos/ui-common-adapter';
+import {ACTION_ICONS, getLocale, t} from '@nestos/common';
 import type {MailThread} from '@nestos/mail/contracts';
-import type {MailThreadList} from '@nestos/mail/ui';
-import {createVFSNavigation, VFS_DOM_EVENTS, type BrowserNode} from '@nestos/vfs-ui';
+import {compactMailDate, senderDisplayName, type MailThreadActionKind, type MailThreadList, type MailThreadListActions} from '@nestos/mail/ui';
+import {createVFSNavigation, VFS_DOM_EVENTS, type BrowserAction, type BrowserNode} from '@nestos/vfs-ui';
 import {nestOSVFSPresentation} from '../browser/vfs-presentation';
 
-export function createMailThreadList(container: HTMLElement, open: (id: string) => void): MailThreadList {
+export function createMailThreadList(container: HTMLElement, open: (id: string) => void, actions?: MailThreadListActions): MailThreadList {
     const list = document.createElement('div'), empty = document.createElement('p');
     empty.className = 'mail__empty'; empty.hidden = true; empty.textContent = t('mail.noResults');
     container.append(list, empty);
     // Mail signals navigation after the thread has loaded.
     list.addEventListener(VFS_DOM_EVENTS.resourceActivated, event => event.stopPropagation());
+    let rows: readonly MailThread[] = [], active = '';
+    const byId = () => new Map(rows.map(row => [row.id, row]));
     const navigation = createVFSNavigation({container: list, presentation: nestOSVFSPresentation,
         navigationHeader: {layout: 'inline', search: 'hidden', primaryAction: 'select-items'},
         appearance: {showTitle: false, showTimestamp: false}, sort: {by: 'source'}, selection: true,
+        actions: actions ? buildMailBrowserActions(actions, byId) : undefined,
         onUserActivate: node => open(node.id)});
-    let rows: readonly MailThread[] = [], active = '';
     const render = async () => {
         empty.hidden = rows.length > 0;
         await navigation.setItems(rows.map(thread => threadNode(thread, active)));
@@ -29,11 +30,50 @@ export function createMailThreadList(container: HTMLElement, open: (id: string) 
     };
 }
 
+function buildMailBrowserActions(actions: MailThreadListActions, byId: () => Map<string, MailThread>): BrowserAction[] {
+    const resolve = (nodes: readonly BrowserNode[]) => {
+        const lookup = byId();
+        return nodes.map(node => lookup.get(node.id)).filter((item): item is MailThread => !!item);
+    };
+    const defs: Array<{id: MailThreadActionKind; labelKey: Parameters<typeof t>[0]; icon?: string}> = [
+        {id: 'archive', labelKey: 'mail.archive'},
+        {id: 'unarchive', labelKey: 'mail.unarchive'},
+        {id: 'move', labelKey: 'mail.move'},
+        {id: 'markRead', labelKey: 'mail.markRead', icon: ACTION_ICONS.markRead},
+        {id: 'markUnread', labelKey: 'mail.markUnread'},
+        {id: 'delete', labelKey: 'mail.delete'},
+    ];
+    return defs.map(def => ({
+        id: 'mail-' + def.id,
+        label: t(def.labelKey),
+        iconHTML: def.icon,
+        placements: ['selection', 'menu'] as const,
+        state: ctx => {
+            const targets = resolve(ctx.selection.length ? ctx.selection : ctx.target ? [ctx.target] : []);
+            const visible = actions.available(def.id) && isActionRelevant(def.id, actions.view(), targets);
+            return {visible, enabled: targets.length > 0};
+        },
+        run: async ctx => {
+            const targets = resolve(ctx.selection.length ? ctx.selection : ctx.target ? [ctx.target] : []);
+            if (targets.length) await actions.run(def.id, targets);
+        },
+    }));
+}
+
+function isActionRelevant(kind: MailThreadActionKind, view: string, targets: readonly MailThread[]): boolean {
+    if (kind === 'archive') return view !== 'archived' && targets.some(item => !item.archived);
+    if (kind === 'unarchive') return view === 'archived' || targets.some(item => item.archived);
+    if (kind === 'markRead') return targets.some(item => item.unread);
+    if (kind === 'markUnread') return targets.some(item => !item.unread);
+    return true;
+}
+
 function threadNode(thread: MailThread, active: string): BrowserNode {
+    const sender = senderDisplayName(thread.from);
+    const time = thread.date ? compactMailDate(thread.date, getLocale()) : '';
+    const count = thread.count > 1 ? `${thread.count} ${t('mail.messages')}` : '';
+    const unread = thread.unread ? t('mail.unread') : '';
     return {id: thread.id, parentId: null, kind: 'file', label: thread.subject, fileDetails: false, readOnly: true,
         titleLayout: 'stacked', createdAt: thread.date, modifiedAt: thread.modified,
-        display: {current: active === thread.id, unread: thread.unread, subtitle: [
-            thread.from, thread.date ? formatDateTime(new Date(thread.date)) : undefined,
-            `${thread.count} ${t('mail.messages')}`, t(thread.unread ? 'mail.unread' : 'mail.read'),
-        ].filter(Boolean).join(' · ')}};
+        display: {current: active === thread.id, unread: thread.unread, subtitle: [sender, time, count, unread].filter(Boolean).join(' · ')}};
 }
