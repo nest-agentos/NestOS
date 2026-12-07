@@ -27,8 +27,8 @@ export function initializeWorkflowSchema(db: WorkflowDatabase): void {
     db.exec('PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON');
     writeTransaction(db, () => {
         const {user_version} = db.prepare('PRAGMA user_version').get() as {user_version: number};
-        if (user_version === 4) return;
-        if (user_version !== 0 && user_version !== 1 && user_version !== 2 && user_version !== 3) throw Object.assign(new Error('Unsupported workflow schema'), {code: 'WORKFLOW_SCHEMA_VERSION'});
+        if (user_version === 5) return;
+        if (user_version !== 0 && user_version !== 1 && user_version !== 2 && user_version !== 3 && user_version !== 4) throw Object.assign(new Error('Unsupported workflow schema'), {code: 'WORKFLOW_SCHEMA_VERSION'});
         if (user_version === 0) db.exec(workflowSchemaV1);
         if (user_version < 2) db.exec(protectionSchema);
         if (user_version < 3) db.exec(`CREATE TABLE workflow_branch_plans(branch_id TEXT PRIMARY KEY REFERENCES chain_branches,
@@ -36,7 +36,7 @@ export function initializeWorkflowSchema(db: WorkflowDatabase): void {
             CREATE INDEX workflow_runs_created ON chain_runs(created_at DESC,run_id DESC);
             CREATE INDEX workflow_branches_by_run ON chain_branches(run_id,branch_id);
             PRAGMA user_version=3`);
-        db.exec(`CREATE TABLE snapshot_plan_versions(run_id TEXT NOT NULL,confirm_digest TEXT NOT NULL,plan TEXT NOT NULL,PRIMARY KEY(run_id,confirm_digest)) STRICT;
+        if (user_version < 4) db.exec(`CREATE TABLE snapshot_plan_versions(run_id TEXT NOT NULL,confirm_digest TEXT NOT NULL,plan TEXT NOT NULL,PRIMARY KEY(run_id,confirm_digest)) STRICT;
             CREATE TABLE snapshot_confirmations(snapshot_id TEXT PRIMARY KEY REFERENCES blackboard_snapshots,confirm_digest TEXT NOT NULL) STRICT;
             CREATE TRIGGER capture_snapshot_plan AFTER INSERT ON blackboard_snapshots BEGIN
                 INSERT OR IGNORE INTO snapshot_plan_versions SELECT r.run_id,coalesce(p.confirm_digest,r.confirm_digest),coalesce(p.plan,r.plan)
@@ -62,6 +62,9 @@ export function initializeWorkflowSchema(db: WorkflowDatabase): void {
                 FROM visible_workflow_boards v JOIN branch_overrides o USING(snapshot_id);
             CREATE INDEX workflow_snapshot_invocation ON blackboard_snapshots(invocation_id);
             PRAGMA user_version=4`);
+        db.exec(`CREATE TABLE workflow_scopes(invocation_id TEXT PRIMARY KEY REFERENCES node_invocations,
+            owner_id TEXT NOT NULL REFERENCES node_invocations,scope_tag TEXT NOT NULL,task TEXT NOT NULL,UNIQUE(owner_id,scope_tag)) STRICT;
+            PRAGMA user_version=5`);
     });
 }
 

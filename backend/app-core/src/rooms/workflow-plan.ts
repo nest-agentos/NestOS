@@ -1,4 +1,5 @@
 import type {LocalApplicationServices,PendingPlanRevision,RoomWorkflowOperatorPort,RunnableNode,RoomTarget,SubPlanSpec} from '@nestos/app-contracts/services';
+import {validateWorkflowGate} from './workflow-gate';
 import {pinRoomChainMember,resolveChainStages} from './chain-plan';
 import {digestText} from './chain-store';
 import {listTargets} from './targets';
@@ -13,7 +14,7 @@ type Revision=Parameters<RoomWorkflowOperatorPort['previewRevision']>[0];
 export async function previewWorkflowPlan(services:Services,request:Preview) {
     if (!Array.isArray(request.evidenceEntryIds) || request.initialInput!==undefined &&
         (typeof request.initialInput!=='string' || !request.initialInput.trim() || request.initialInput.length>120000)) fail('INVALID_WORKFLOW_INPUT');
-    const targets=await listTargets(services,request.projectId,true);
+    const targets=request.plan?.nodes?.every(n=>n?.executor?.nodeKind==='deterministic_gate')?[]:await listTargets(services,request.projectId,true);
     const plan=request.playbook ? await expandPlaybook(services,request,targets) : request.plan;
     if (!Array.isArray(plan?.nodes) || !plan.nodes.length || typeof plan.title!=='string' || !plan.title.trim() || plan.title.length>160 || !plan.policy) return fail('INVALID_WORKFLOW_PLAN');
     for (const key of ['maxDepth','maxConcurrency','rootTokenBudget','wallClockTimeoutMs','approvalTimeoutMs'] as const)
@@ -38,7 +39,9 @@ async function expandPlaybook(services:Services,request:Preview,targets:RoomTarg
 }
 
 function resolveNode(node:RunnableNode,targets:RoomTarget[]) {
-    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(node?.nodeId) || node.executor?.nodeKind!=='swarm_room' || node.scatterBy)
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(node?.nodeId)) return fail('INVALID_WORKFLOW_NODE');
+    if (node.executor?.nodeKind==='deterministic_gate') {validateWorkflowGate(node.executor);return {node,providers:[]};}
+    if (node.executor?.nodeKind!=='swarm_room')
         return fail('UNSUPPORTED_EXECUTOR');
     const settings=normalizeSettings(node.executor.settings), pinned=settings.members.map(member=>pinRoomChainMember(member,targets));
     for (const {member} of pinned) {

@@ -41,6 +41,7 @@ export function diffBlackboard(before: readonly BlackboardEntry[], after: readon
 
 function sameEntry(a: BlackboardEntry, b: BlackboardEntry): boolean {
     return a.kind === b.kind && a.scopeTag === b.scopeTag && a.title === b.title && a.body === b.body
+        && JSON.stringify(a.scatterItems)===JSON.stringify(b.scatterItems) && JSON.stringify(a.assertion)===JSON.stringify(b.assertion)
         && a.status === b.status && JSON.stringify(a.citations) === JSON.stringify(b.citations)
         && JSON.stringify(a.citationLines) === JSON.stringify(b.citationLines)
         && JSON.stringify(a.supersedes) === JSON.stringify(b.supersedes)

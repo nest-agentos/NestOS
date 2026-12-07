@@ -502,3 +502,15 @@ it('forks the same immutable cut after restart and edits only the new branch aga
         await expect(api.readSnapshot({...scope(),runId,branchId,snapshotId:b.snapshots.at(-1)!.snapshotId})).rejects.toBeDefined();
     });
 },35000);
+
+it('rejects a failed deterministic gate without admitting a model or its dependent',async()=>{
+    await withHost({},async({runtime,projectId,model})=>{
+        const api=runtime.roomWorkflows!,gate:RunnableNode={nodeId:'schema',dependsOn:[],onSignal:[],executor:{
+            nodeKind:'deterministic_gate',registeredGateId:'json-schema',entryId:'required-entry',schema:{type:'object',required:['id'],properties:{id:{type:'string'}}}}};
+        const {start,read}=await prepared(api,projectId,{...plan,nodes:[gate,{...node('first',['schema']),onSignal:[]}]});
+        await api.change(start);
+        await vi.waitFor(async()=>expect((await read()).invocations).toMatchObject([{nodeId:'schema',status:'blocked',errorCode:'GATE_REJECTED'}]));
+        expect(model.calls).toHaveLength(0);
+        expect((await read()).budget.spent).toBe(0);
+    });
+},15000);

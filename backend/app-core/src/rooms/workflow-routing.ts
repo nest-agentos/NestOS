@@ -36,6 +36,7 @@ export function validateWorkflowGraph(plan: SubPlanSpec): void {
     for (const node of plan.nodes) {
         const upstream = ancestors(plan.nodes, node.nodeId);
         if (upstream.has(node.nodeId)) fail('CYCLIC_WORKFLOW_GRAPH');
+        if (node.scatterBy) validateScatter(plan,node);
         const targets = new Set<string>();
         for (const edge of node.onSignal) {
             if (edge.signal !== 'REVISE' || !upstream.has(edge.targetNodeId) || targets.has(edge.targetNodeId)
@@ -43,6 +44,14 @@ export function validateWorkflowGraph(plan: SubPlanSpec): void {
             targets.add(edge.targetNodeId);
         }
     }
+}
+
+function validateScatter(plan:SubPlanSpec,node:RunnableNode) {
+    const spec=node.scatterBy!,policy=spec.failurePolicy,reducer=plan.nodes.find(n=>n.nodeId===spec.reducerNodeId);
+    if (!node.dependsOn.includes(spec.sourceNodeId) || !spec.entryId || !reducer?.dependsOn.includes(node.nodeId)
+        || plan.nodes.some(n=>n.dependsOn.includes(node.nodeId) && n!==reducer)
+        || !policy || !['all_must_succeed','best_effort_with_warning','quorum'].includes(policy.kind)) fail('INVALID_SCATTER_PLAN');
+    if (policy.kind==='quorum' && (!Number.isSafeInteger(policy.minimumSucceeded) || policy.minimumSucceeded<1)) fail('INVALID_SCATTER_QUORUM');
 }
 
 function latestAttempts(view: RoutingView) {
@@ -74,7 +83,7 @@ export function readyWorkflowNodes(view: RoutingView): WorkflowAllocation[] {
             const row = latest.get(node.nodeId);
             const allocation = allocateWorkflowNode(view, node, sources);
             if (!row || !allocation.pinnedSnapshotIds.every(id => row.pinnedSnapshotIds.includes(id))) ready.push(allocation);
-            else if (row.status === 'completed') satisfied.add(node.nodeId);
+            else if (row.status === 'completed' || row.status === 'partial_completed') satisfied.add(node.nodeId);
             waiting.delete(node);
             progress = true;
         }

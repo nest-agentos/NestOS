@@ -44,6 +44,8 @@ export interface BlackboardEntry {
     readonly body: string;
     readonly status: 'active' | 'disputed' | 'superseded' | 'invalidated';
     readonly citations: readonly string[];
+    readonly scatterItems?: readonly {scopeTag:string;task:string}[];
+    readonly assertion?: {subject:string;value:string};
     readonly citationLines?: readonly WorkflowCitationLines[];
     readonly supersedes?: readonly string[];
     readonly provenance: InvocationIdentity & {
@@ -76,7 +78,7 @@ export interface RunnableNode {
     readonly nodeId: string;
     readonly executor: {nodeKind: 'swarm_room'; settings: RoomSettings; fallbackModels: readonly string[]}
         | {nodeKind: 'single_agent'; agentId: string; fallbackModels: readonly string[]}
-        | {nodeKind: 'deterministic_gate'; registeredGateId: string}
+        | {nodeKind: 'deterministic_gate'; registeredGateId: string; entryId?:string; schema?:Record<string,unknown>}
         | {nodeKind: 'external_agent'; bindingId: string; protocol: 'MCP' | 'A2A'}
         | {nodeKind: 'sub_chain'; playbookRevisionId: string};
     readonly dependsOn: readonly string[];
@@ -108,6 +110,7 @@ export type ControlPlaneSignal = {readonly blackboardCommitId: string} & (
 
 export interface NodeInvocation extends InvocationIdentity {
     readonly inherited?: boolean;
+    readonly scopeTask?: string;
     readonly rootRunId: string;
     readonly scopeTag?: string;
     readonly status: NodeStatus;
@@ -157,6 +160,8 @@ export interface AgentBoardDraft {
     readonly title: string;
     readonly body: string;
     readonly citations: readonly string[];
+    readonly scatterItems?: readonly {scopeTag:string;task:string}[];
+    readonly assertion?: {subject:string;value:string};
     readonly citationLines?: readonly WorkflowCitationLines[];
     readonly supersedes?: readonly string[];
 }

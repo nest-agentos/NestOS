@@ -103,7 +103,7 @@ export class WorkflowRunPage {
 
     private node(view:View,row:NodeInvocation) {
         const el=chainElement('li'), spec=view.plan.nodes.find(n=>n.nodeId===row.nodeId);
-        const title=spec?.executor.nodeKind==='swarm_room'?spec.executor.settings.title:t('room.chain.input');
+        const title=spec?.executor.nodeKind==='swarm_room'?spec.executor.settings.title:spec?.nodeId ?? t('room.chain.input');
         el.append(chainElement('strong',title),chainElement('span',' · '+t(`room.workflow.state.${row.status}`)));
         if (row.errorCode) el.append(chainElement('p',t('room.chain.error',{code:row.errorCode})));
         for (const snapshot of view.snapshots.filter(s=>s.producer.invocationId===row.invocationId))

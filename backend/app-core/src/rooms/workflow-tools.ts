@@ -15,7 +15,8 @@ const line={type:'integer',minimum:1};
 const digest={type:'string',pattern:'^[0-9a-f]{64}$'};
 const ranges={type:'array',maxItems:128,items:object({entryId:id,blobSha:digest,startLine:line,endLine:line})};
 const draft=object({entryId:id,kind:{enum:kinds},title:{type:'string',minLength:1,maxLength:512},
-    body:{type:'string',maxLength:32768},citations:ids,citationLines:ranges,supersedes:ids},['entryId','kind','title','body','citations']);
+    body:{type:'string',maxLength:32768},citations:ids,scatterItems:{type:'array',maxItems:128,items:object({scopeTag:id,task:{type:'string',minLength:1,maxLength:4096}})},
+    assertion:object({subject:id,value:{type:'string',minLength:1,maxLength:2048}}),citationLines:ranges,supersedes:ids},['entryId','kind','title','body','citations']);
 const commit=object({entries:{type:'array',items:draft,minItems:1,maxItems:128}});
 const signal={oneOf:[
     object({signal:{const:'PASS'},blackboardCommitId:id}),

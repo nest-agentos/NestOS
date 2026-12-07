@@ -3,6 +3,7 @@ import {KernelError, KernelErrorCode, type Kernel} from '@nestos/durable-kernel'
 import {sessionDirectoryStorage} from '@nestos/llm-session';
 import type {LocalApplicationServices, NodeInvocation, RoomSettings, RunnableNode} from '@nestos/app-contracts/services';
 import {compileBoardContext} from './context-compiler';
+import {evaluateWorkflowGate} from './workflow-gate';
 import {RoomStore} from './store';
 import {changeRoomRecord, effectiveReason} from './state';
 import {listTargets} from './targets';
@@ -48,7 +49,12 @@ export class WorkflowExecution {
     private async advance(job: WorkflowJob) {
         const db=await this.repository(job.projectId);
         db.expire(job.runId,job.branchId);
-        const view=db.readWorkflow(job.runId,job.branchId);
+        let view=db.readWorkflow(job.runId,job.branchId);
+        if (view.plan.nodes.some(n=>n.scatterBy)) {
+            await this.authorize(job.projectId);
+            db.reconcileScatter(job.runId,job.branchId);
+            view=db.readWorkflow(job.runId,job.branchId);
+        }
         const canceling=view.invocations.filter(row=>row.status==='canceling');
         const pending=await drainHandoffs(this.kernel,db,job.projectId,job.branchId,view.invocations);
         for (const row of canceling) if (!pending.has(row.invocationId)) await this.stop(job,db,row);
@@ -64,7 +70,7 @@ export class WorkflowExecution {
         }
         await Promise.all(candidates.slice(0,view.plan.policy.maxConcurrency).map(async row => {
             const node=view.plan.nodes.find(item=>item.nodeId===row.nodeId)!;
-            await this.step(job,db,row,node,row.publishedSnapshotId,view.createdAt+view.plan.policy.wallClockTimeoutMs);
+            await this.step(job,db,row,node,row.publishedSnapshotId,view.plan.nodes,view.createdAt+view.plan.policy.wallClockTimeoutMs);
         }));
         return {retryAt:Date.now()+400};
     }
@@ -80,16 +86,23 @@ export class WorkflowExecution {
         db.transition(row.invocationId+'-stopped',row.invocationId,'canceling','canceled');
     }
 
-    private async step(job: WorkflowJob, db: WorkflowRepository, row: NodeInvocation, node: RunnableNode, snapshot: string | undefined, end: number) {
+    private async step(job: WorkflowJob, db: WorkflowRepository, row: NodeInvocation, node: RunnableNode, snapshot: string | undefined, nodes:readonly RunnableNode[], end: number) {
         const started=performance.now();
         try {
             await this.authorize(job.projectId);
             if (Date.now()>=end) fail('WORKFLOW_TIMEOUT');
-            if (node.executor.nodeKind!=='swarm_room') return fail('UNSUPPORTED_EXECUTOR');
             if (row.status==='queued' && !db.claimInvocation(row.invocationId)) return;
             if (row.errorCode==='REVISION_LIMIT' && db.releaseRevision(job.runId,job.branchId,row.invocationId)) return;
             const entries=db.board.read(row.invocationId).map(item=>item.entry);
-            const board=compileBoardContext(entries,node.executor.settings.tokenBudget,textSize);
+            if (node.executor.nodeKind==='deterministic_gate') {
+                const passed=evaluateWorkflowGate(node.executor,entries);
+                return db.finishGate(row,passed);
+            }
+            if (node.executor.nodeKind!=='swarm_room') return fail('UNSUPPORTED_EXECUTOR');
+            const context=compileBoardContext(entries,node.executor.settings.tokenBudget,textSize);
+            const outputs=nodes.flatMap(n=>n.scatterBy?.sourceNodeId===row.nodeId?[n.scatterBy.entryId]:[]);
+            const board=row.scopeTag || outputs.length?JSON.stringify({scopeTag:row.scopeTag,assignment:row.scopeTask,
+                requestedScatterEntries:outputs.map(entryId=>({entryId,field:'scatterItems',itemFields:['scopeTag','task']})),context:JSON.parse(context)}):context;
             const room=await this.discuss(job,db,row,node.executor.settings,board);
             const reason=effectiveReason(room);
             if (reason==='running' || reason==='stopping') return;

@@ -193,7 +193,7 @@ it('upgrades a version-one checkpoint and reconciles its existing Room reservati
         raw.exec("INSERT INTO node_invocations VALUES('inv','main','one','',1,'running','[]','[]','room',NULL,NULL)");
         raw.exec("INSERT INTO budget_reservations VALUES('inv-room','run',25,0); INSERT INTO workflow_exchanges VALUES('inv',0,'digest')");
         const db=await openStore();
-        expect(raw.prepare('PRAGMA user_version').get()).toMatchObject({user_version:4});
+        expect(raw.prepare('PRAGMA user_version').get()).toMatchObject({user_version:5});
         expect(db.turnState('room')).toMatchObject({invocationId:'inv',phaseId:undefined,status:'running'});
         expect(raw.prepare('SELECT phase FROM workflow_exchanges').get()).toMatchObject({phase:'inv'});
         expect(db.hasLegacyRoomBudget('inv')).toBe(true);
@@ -251,4 +251,39 @@ it('recovers the committed tool receipt after interruption between SQLite and CA
         const result=raw.prepare('SELECT exchange,pending FROM workflow_exchanges').get();
         expect(result).toMatchObject({exchange:expect.stringMatching(/^[a-f0-9]{64}$/),pending:null});
     } finally {raw.close();}
+});
+
+it('resumes ten frozen scopes, accepts eight successes, and holds conflicting claims for review',async()=>{
+    const first=await openStore(),db=await openStore();
+    const executor={nodeKind:'deterministic_gate' as const,registeredGateId:'evidence-present'};
+    const source={nodeId:'inventory',dependsOn:[],onSignal:[],executor};
+    const worker={...source,nodeId:'review',dependsOn:['inventory'],scatterBy:{sourceNodeId:'inventory',entryId:'items',reducerNodeId:'merge',
+        failurePolicy:{kind:'quorum' as const,minimumSucceeded:8}}};
+    const merge={...source,nodeId:'merge',dependsOn:['review']},workflow={...plan,nodes:[source,worker,merge]};
+    first.startWorkflow('start','run','main',workflow,'ok');
+    const state=()=>db.readWorkflow('run','main'),up=state().invocations[0]!;
+    first.claimInvocation(up.invocationId);
+    const scatterItems=Array.from({length:10},(_,i)=>({scopeTag:'scope-'+i,task:'Inspect '+i}));
+    const commit=first.publishDrafts('list',up,'inventory',[{entryId:'items',title:'Inventory',body:'Modules',kind:'evidence',citations:[],scatterItems}],[]);
+    first.submitControlSignal('pass',up,{signal:'PASS',blackboardCommitId:commit.snapshotId});
+    first.reconcileScatter('run','main');db.reconcileScatter('run','main');
+    const scopes=state().invocations.filter(i=>i.scopeTag);
+    expect(scopes.map(i=>i.scopeTask)).toEqual(scatterItems.map(i=>i.task));
+    for (const [i,scope] of scopes.entries()) {
+        expect(db.claimInvocation(scope.invocationId)).toBe(true);
+        if (i>=8) {db.failTurn(scope.invocationId,undefined,'SCOPED_TIMEOUT',false);continue;}
+        const {snapshotId}=db.publishDrafts('s'+i,scope,'worker',[
+            {entryId:'fact',kind:'evidence',title:'Source',body:'Same evidence',citations:[]},
+            {entryId:'rec',kind:'claim',title:'Storage',body:i%2?'WAL':'S3',assertion:{subject:'storage',value:i%2?'local':'remote'},citations:[]}
+        ],[]);
+        db.submitControlSignal('p'+i,scope,{signal:'PASS',blackboardCommitId:snapshotId});
+    }
+    db.reconcileScatter('run','main');first.reconcileScatter('run','main');
+    const parent=state().invocations.find(i=>i.nodeId==='review' && !i.scopeTag)!;
+    expect(parent.status).toBe('partial_completed');
+    const board=db.readSnapshot('run','main',parent.publishedSnapshotId!).entries;
+    expect(board.filter(e=>e.kind==='evidence')).toHaveLength(1);
+    expect(board.filter(e=>e.status==='disputed')).toHaveLength(8);
+    expect(board.filter(e=>e.kind==='open_question')).toHaveLength(1);
+    expect(state().invocations.filter(r=>r.nodeId==='merge').map(r=>r.status)).toEqual(['waiting_approval']);
 });

@@ -7,6 +7,8 @@ export type WorkflowModelInput = import('@nestos/llm-tasks').DurableProgramInput
 export type WorkflowTurnState = InvocationIdentity & {rootRunId:string;status:NodeStatus;deadline:number};
 export type RevisionApproval=Extract<RoomWorkflowCommand,{kind:'approve'}>;
 export interface WorkflowRepository {
+    finishGate(row:InvocationIdentity,passed:boolean):void;
+    reconcileScatter(run:string,branch:string):void;
     sessionCards(binding:WorkflowSessionBinding):WorkflowSessionCard[];
     forkWorkflow(op:string,run:string,branch:string,snapshot:string,target:string,actor:string):unknown;
     branches(run:string):import('@nestos/app-contracts/services').Branch[];
