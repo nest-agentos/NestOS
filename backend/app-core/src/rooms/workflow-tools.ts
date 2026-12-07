@@ -67,7 +67,7 @@ export function workflowToolAllowed(node:RunnableNode,name:string) {
 }
 
 export function workflowTools(hasSnapshot: boolean,allowed?:readonly string[]): ToolDefinition[] {
-    return (Object.keys(definitions) as (keyof typeof definitions)[]).filter(name => name !== (hasSnapshot ? 'commit_blackboard_snapshot' : 'submit_control_signal'))
+    return (Object.keys(definitions) as (keyof typeof definitions)[]).filter(name => hasSnapshot ? name==='submit_control_signal' : name!=='submit_control_signal')
         .filter(name=>allowed?allowed.includes(name):!restricted.has(name))
         .map(name => ({type:'function',function:{name,description:toolDescriptions[name],parameters:definitions[name]}}));
 }
