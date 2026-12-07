@@ -34,11 +34,19 @@ export function parseClarification(call:ToolCall) {
 }
 const definitions={request_clarification:clarification,read_entries:read,search_blackboard:search,fetch_blob_lines:lines,
     commit_blackboard_snapshot:commit,submit_control_signal:signal};
+const toolDescriptions:Record<keyof typeof definitions,string>={
+    read_entries:'Verify visible entry IDs before citing their evidence.',
+    search_blackboard:'Find visible entries by query and filters.',
+    fetch_blob_lines:'Read original lines from a visible source blob.',
+    commit_blackboard_snapshot:'Publish entries in one call. Cite only existing IDs from the input board. For citationLines use the cited source entry ID and its own blob SHA.',
+    submit_control_signal:'Submit one control signal using the returned snapshot ID.',
+    request_clarification:'Request a budgeted read-only answer from an upstream node in a separate call.',
+};
 const validators=new WeakMap<object,ReturnType<typeof compileToolInput>>();
 
 export function workflowTools(hasSnapshot: boolean): ToolDefinition[] {
-    return Object.entries(definitions).filter(([name]) => name !== (hasSnapshot ? 'commit_blackboard_snapshot' : 'submit_control_signal'))
-        .map(([name,schema]) => ({type:'function',function:{name,parameters:schema}}));
+    return (Object.keys(definitions) as (keyof typeof definitions)[]).filter(name => name !== (hasSnapshot ? 'commit_blackboard_snapshot' : 'submit_control_signal'))
+        .map(name => ({type:'function',function:{name,description:toolDescriptions[name],parameters:definitions[name]}}));
 }
 
 export interface WorkflowTurn {

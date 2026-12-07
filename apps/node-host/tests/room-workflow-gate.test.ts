@@ -32,7 +32,7 @@ const node=(nodeId:string,dependsOn:string[]): RunnableNode=>({nodeId,dependsOn,
 const plan: SubPlanSpec={title:'Gate review',nodes:[node('first',[]),node('second',['first'])],
     policy:{maxDepth:1,maxConcurrency:2,rootTokenBudget:300000,wallClockTimeoutMs:120000,approvalTimeoutMs:120000}};
 
-function modelFixture(options: {cite?:{entryId:string;blobSha:string};onClarification?:()=>Promise<void>;flood?:boolean;external?:import('@nestos/app-core').WorkflowExternalPort;proposal?:SubPlanSpec;clarify?:boolean;missing?:boolean;status?:()=>number;beforeResponse?:()=>Promise<void>;authorize?:()=>void}={}) {
+function modelFixture(options: {batch?:'reads'|'mixed';cite?:{entryId:string;blobSha:string};onClarification?:()=>Promise<void>;flood?:boolean;external?:import('@nestos/app-core').WorkflowExternalPort;proposal?:SubPlanSpec;clarify?:boolean;missing?:boolean;status?:()=>number;beforeResponse?:()=>Promise<void>;authorize?:()=>void}={}) {
     let revise=true, sequence=0,active=0,peak=0,throttled=0;
     const calls: string[]=[];
     const fetch=vi.fn(async (_url,init?:RequestInit)=>{
@@ -50,7 +50,12 @@ function modelFixture(options: {cite?:{entryId:string;blobSha:string};onClarific
         let content:string|null=JSON.stringify({text:'Discussion completed',done:true});
         let tool_calls;
         const inRoom=String(messages[0].content).includes('turn-based collaboration room');
-        if (options.cite?.entryId && inRoom && closing && !String(messages.at(-1).content).includes('Verified opening claim')) {
+        if (options.batch && inRoom && closing) {
+            const read={name:'read_entries',arguments:JSON.stringify({entryIds:[]})};
+            const next=options.batch==='reads'?{name:'search_blackboard',arguments:JSON.stringify({query:'',filters:{}})}:
+                {name:'commit_blackboard_snapshot',arguments:JSON.stringify({entries:[]})};
+            tool_calls=[read,next].map(fn=>({id:'batch-'+sequence++,type:'function',function:fn}));content=null;
+        } else if (options.cite?.entryId && inRoom && closing && !String(messages.at(-1).content).includes('Verified opening claim')) {
             calls.push('read-source');content=null;
             tool_calls=[{id:'verify-'+sequence++,type:'function',function:{name:'read_entries',arguments:JSON.stringify({entryIds:[options.cite.entryId]})}}];
         } else if (options.clarify && inRoom && closing && String(messages.at(-1).content).includes('Reviewed evidence')) {
@@ -226,6 +231,20 @@ async function prepared(api:Operator,projectId:string,definition:SubPlanSpec) {
     return {start,scope,read:()=>api.readBranch(scope())};
 }
 const one={...plan,nodes:[node('first',[])]};
+
+it.each(['reads','mixed'] as const)('records individual receipts for a %s batch at handoff',async batch=>{
+    await withHost({batch},async({runtime,projectId})=>{
+        const api=runtime.roomWorkflows!,{scope,start,read}=await prepared(api,projectId,one);
+        await api.change(start);
+        await vi.waitFor(async()=>expect((await read()).invocations[0]?.status).toBe('completed'),{timeout:12000});
+        const spans=(await api.listAudit({...scope(),limit:50})).filter(span=>span.kind==='tool');
+        const payloads=await Promise.all(spans.map(span=>api.readAudit({...scope(),spanId:span.spanId})));
+        const tools=payloads.map(entry=>entry.payload.toolExchange);
+        expect(tools.find(tool=>tool?.name==='read_entries')?.output).toEqual(batch==='reads'?[]:{error:'ONE_TOOL_PER_HANDOFF_EXCHANGE'});
+        expect(tools.filter(tool=>(tool?.output as {error?:string})?.error==='ONE_TOOL_PER_HANDOFF_EXCHANGE')).toHaveLength(batch==='reads'?0:2);
+        expect((await read()).snapshots).toHaveLength(1);
+    });
+},20000);
 
 it('pauses an admitted turn and applies a replayed human steer once in the same Room',async()=>{
     let release=()=>{};

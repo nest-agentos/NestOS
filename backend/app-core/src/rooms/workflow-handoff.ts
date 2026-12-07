@@ -117,14 +117,17 @@ export async function drainHandoffs(kernel:Kernel,db:WorkflowRepository,project:
     return pending;
 }
 
+const boardReads=new Set(['read_entries','search_blackboard','fetch_blob_lines']);
+
 function applyResponse(turn: WorkflowTurn, op: string, message: ChatMessage,supplement?:unknown): WorkflowExchange {
     const calls=message.tool_calls ?? [], results: ChatMessage[]=[];
-    let invalid=calls.length!==1;
+    const readBatch=calls.length>1 && calls.every(call=>call.type==='function' && boardReads.has(call.function?.name ?? ''));
+    let invalid=!calls.length;
     for (const call of calls) {
         let output:unknown;
         try {
-            if (calls.length!==1) fail('ONE_TOOL_PER_HANDOFF_EXCHANGE');
-            output=supplement ?? invokeWorkflowTool(turn,op+'-tool',call);
+            if (calls.length>1 && !readBatch) fail('ONE_TOOL_PER_HANDOFF_EXCHANGE');
+            output=supplement ?? invokeWorkflowTool(turn,readBatch?op+'-tool-'+results.length:op+'-tool',call);
         } catch (error) {invalid=true;output={error:roomErrorCode(error)};}
         turn.db.audit.record(turn.row,op+'-'+results.length,'tool',{toolExchange:{name:call.function?.name ?? 'unknown',
             input:call.function?.arguments,output}},op);
