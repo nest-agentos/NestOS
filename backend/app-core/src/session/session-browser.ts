@@ -11,7 +11,8 @@ import { FOLDER_SEGMENT_PREFIX, isFolderSegment, isFileTarget, filesBrowserPrefi
 export { resolveBrowserTarget, browserTargetFolder, folderBrowserPath, folderPathFromBrowserPath } from './browser-routes';
 export type { BrowserTarget } from './browser-routes';
 import { WORKSPACE_PATH, projectRelativePath } from '../vfs/workspace-namespace';
-import { sessionFamilyRoots } from '../projects/session-family';
+import { folderSessionSummaries, sessionFamilies, sessionFamilyRoots } from '../projects/session-family';
+import {compareConversations, type ConversationSource} from '../projects/conversation-page';
 import { containedProjectRoots, projectFileLocation, type ProjectFileLocation, type ProjectFileRoot } from '../projects/file-location';
 import { transferFileSystemEntry, checkOperation, createFileSystemSource, FSError, type FSNode, type IStorageBackend, type IFileSystem, type OperationOptions } from '@nestos/vfs-core';
 import { t, ENTITY_ICONS, ACTION_ICONS, FILE_ICONS, fileTypeIcon, harnessPresentation } from '@nestos/common';
@@ -372,16 +373,28 @@ class BrowserBackend implements IStorageBackend {
         const groups = target.recent ? navigationGroups : projectSessionGroups(folders, [project.path]).get(project.path)!;
         const agentId = this.agentFilter;
         const limit = target.recent ? PROJECT_SIDEBAR_PREVIEW_LIMIT : PROJECT_CONVERSATION_PAGE_SIZE;
-        const local = groups.map(folder => ({id: '@nestos:' + folder,
-            cursorAfter: (node: FSNode) => JSON.stringify([node.modifiedAt, browserName(node.path)]),
-            read: async (cursor?: string) => {
-                const page = await this.deps.repository.listSummaryPage(folder, {cursor, limit, agentId});
-                return {nodes: this.sessionNodes(page.items, folder, agentId ?? null), nextCursor: page.nextCursor};
-            }}));
+        const local = groups.map(folder => this.conversationFamilies(folder, agentId));
         const directories = target.recent || target.cursor ? [] : folders.filter(folder => !folder.project && folder.path !== project.path + '/@sessions'
             && navigationGroups.some(group => group === folder.parentPath));
         return conversationDirectory(path, target, local, () => this.remoteSessions.timeline(project, agentId, limit, this.deps.conversationList), agentId,
             directories.map(folder => this.folderNode(folder)));
+    }
+    private conversationFamilies(folder: string, agentId?: string): ConversationSource {
+        return {id: '@nestos:' + folder,
+            cursorAfter: node => JSON.stringify([node.modifiedAt, browserName(node.path)]),
+            read: async cursor => {
+                const boundary = cursor ? JSON.parse(cursor) as [number, string] : undefined;
+                const families = sessionFamilies(await folderSessionSummaries(this.deps.repository, folder));
+                const nodes = [...families].flatMap(([id, members]) => {
+                    if (agentId && !members.some(member => member.createdWithAgentId === agentId)) return [];
+                    const group = this.sessionNodes(members, folder, null);
+                    const root = group.find(node => browserName(node.path) === id)!;
+                    const modifiedAt = group.reduce((time, node) => Math.max(time, node.modifiedAt), root.modifiedAt);
+                    if (boundary && (modifiedAt > boundary[0] || modifiedAt === boundary[0] && id.localeCompare(boundary[1]) <= 0)) return [];
+                    return [{...root, modifiedAt, metadata: {...root.metadata, familyChildren: group.filter(node => node !== root)}}];
+                }).sort(compareConversations);
+                return {nodes};
+            }};
     }
     private async listFiles(path: string, target: FileTarget): Promise<FSNode[]> {
         return this.withFiles(target, fs => this.fileNodes(path, target, fs));

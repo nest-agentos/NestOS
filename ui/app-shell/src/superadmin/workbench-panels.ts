@@ -40,8 +40,11 @@ export async function mountManagementArchive(root: HTMLElement, options: Managem
 
 export async function setManagementArchive(port: SuperadminPort, sessionId: string, archived: boolean, operationId = randomUUID()): Promise<void> {
     const outcome = await port.setSessionsArchived({operationId, sessionIds: [sessionId], archived});
-    const item = outcome.items.find(row => row.sessionId === sessionId);
-    if (item?.status !== 'succeeded') throw Object.assign(new Error(t('superadmin.session.archivePartial', {count: 0, details: item?.code ?? 'UNKNOWN'})), {code: item?.code});
+    const failed = outcome.items.filter(item => item.status === 'failed');
+    if (!outcome.items.length || failed.length) {
+        const code = failed[0]?.code ?? 'UNKNOWN';
+        throw Object.assign(new Error(t('superadmin.session.archivePartial', {count: outcome.items.length - failed.length, details: code})), {code});
+    }
 }
 
 export function mountManagementConfirmations(host: HTMLElement, options: ManagementPanels, sessionId: string | null,

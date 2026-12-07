@@ -3,6 +3,7 @@ import {PagedListViewport, TagChipBar, TriStateSelectButton, type TagChipItem} f
 import {formatDisplayLabel} from '@nestos/vfs-ui';
 import {SegmentedControl} from '@nestos/workbench-ui';
 import type {ProjectFolder, RecentProjectSession, RoomSummary, WorkbenchTagPage, WorkbenchTagQuery, WorkbenchTagRow} from '@nestos/app-contracts/services';
+import {roomRoute} from '@nestos/app-contracts';
 import {workbenchTimestamp} from '../workbench/directory-presentation';
 import {decorateButton} from '../workbench/controls';
 import {showNameDialog} from '../files/project-dialog';
@@ -45,6 +46,10 @@ export interface TagDrawerOptions {
     canBulkDelete?(entries: readonly TaggedWorkbenchEntry[]): boolean;
     onBulkDelete?(entries: readonly TaggedWorkbenchEntry[]): Promise<void | false>;
     report(error: unknown): void;
+}
+
+function tagFamilyRows(entry: TaggedWorkbenchEntry): TaggedWorkbenchEntry[] {
+    return [entry, ...entry.children?.flatMap(tagFamilyRows) ?? []];
 }
 
 const log = createModuleLogger('workbench-tag-drawer');
@@ -316,7 +321,7 @@ export class TagDrawer {
     }
 
     private selectedEntries(): TaggedWorkbenchEntry[] {
-        return this.entries.filter(entry => this.selectedKeys.has(entry.key));
+        return this.entries.flatMap(tagFamilyRows).filter(entry => this.selectedKeys.has(entry.key));
     }
 
     private toggleRowSelection(entry: TaggedWorkbenchEntry, shiftKey: boolean): void {
@@ -642,13 +647,14 @@ export class TagDrawer {
         if (!cursor) {this.entries = rows; return;}
         this.entries.push(...rows);
         this.visibleEntries = this.entries;
-        this.viewport.insertBeforeFooter(...rows.map(row => this.createRow(row)));
+        this.viewport.insertBeforeFooter(...rows.map(row => this.createFamily(row)));
         this.updateSelectToggle();
     }
 
     private pagedRow(row: WorkbenchTagRow): TaggedWorkbenchEntry {
         const local = this.options.localStatus?.(row.path);
-        return {...row, userTags: row.tags, systemTagId: projectTagId(row.projectId), systemTagLabel: '#' + row.projectName,
+        return {...row, children: row.children?.map(child => this.pagedRow(child)),
+            userTags: row.tags, systemTagId: projectTagId(row.projectId), systemTagLabel: '#' + row.projectName,
             attention: local?.attention ?? attentionFromPhase(row.phase),
             statusText: local?.statusText ?? (row.phase && attentionFromPhase(row.phase) !== 'idle' ? monitorPhaseLabel(row.phase) : undefined)};
     }
@@ -705,7 +711,7 @@ export class TagDrawer {
 
     private renderEntries(entries: readonly TaggedWorkbenchEntry[]): void {
         this.list.replaceChildren();
-        const existingKeys = new Set(this.entries.map(item => item.key));
+        const existingKeys = new Set(this.entries.flatMap(tagFamilyRows).map(item => item.key));
         for (const key of [...this.selectedKeys]) if (!existingKeys.has(key)) this.selectedKeys.delete(key);
         this.visibleEntries = [...entries];
         this.updateSelectToggle();
@@ -715,7 +721,7 @@ export class TagDrawer {
             return;
         }
         const visible = this.options.readPage || this.showAllRows ? entries : entries.slice(0, INITIAL_RENDER_LIMIT);
-        for (const entry of visible) this.list.append(this.createRow(entry));
+        for (const entry of visible) this.list.append(this.createFamily(entry));
         if (!this.options.readPage && entries.length > INITIAL_RENDER_LIMIT) {
             const toggle = document.createElement('button');
             toggle.type = 'button';
@@ -744,6 +750,48 @@ export class TagDrawer {
         this.bulkDeleteButton.disabled = this.deleting || !canDelete;
     }
 
+    private readonly expandedFamilies = new Set<string>();
+
+    private createFamily(entry: TaggedWorkbenchEntry): HTMLElement {
+        const row = this.createRow(entry);
+        if (!entry.hasChildren && !entry.children?.length) return row;
+        const family = document.createElement('div'), children = document.createElement('div');
+        children.className = 'workbench-tag-family__children';
+        const toggle = document.createElement('button');
+        toggle.type = 'button'; toggle.className = 'workbench-tag-family__toggle';
+        const label = t(entry.kind === 'swarm' ? 'workbench.tags.swarmBranches' : 'workbench.tags.childSessions');
+        toggle.title = label; toggle.setAttribute('aria-label', label);
+        const show = (open: boolean) => {
+            toggle.textContent = open ? '▾' : '▸'; toggle.setAttribute('aria-expanded', String(open));
+            children.hidden = !open;
+            if (open && !children.firstChild) this.showFamilyChildren(entry, children);
+        };
+        toggle.onclick = () => {
+            const open = !this.expandedFamilies.has(entry.key);
+            if (open) this.expandedFamilies.add(entry.key); else this.expandedFamilies.delete(entry.key);
+            show(open);
+        };
+        row.prepend(toggle); family.append(row, children); show(this.expandedFamilies.has(entry.key));
+        return family;
+    }
+
+    private showFamilyChildren(entry: TaggedWorkbenchEntry, host: HTMLElement): void {
+        if (entry.children) {host.replaceChildren(...entry.children.map(child => this.createFamily(child))); return;}
+        if (!this.options.readPage) return;
+        host.textContent = t('workbench.tags.loading');
+        const request = {query: '', kind: 'all' as const, attentionOnly: 'all' as const, selectedTagId: TAG_ID_ALL,
+            familyParent: {projectId: entry.projectId, path: entry.path}};
+        void this.options.readPage(request).then(page => {
+            if (this.abort.signal.aborted) return;
+            entry.children = page.rows.map(row => this.pagedRow(row));
+            host.replaceChildren(...entry.children.map(child => this.createFamily(child)));
+        }).catch(error => {
+            if (this.abort.signal.aborted) return;
+            host.replaceChildren();
+            this.options.report(error);
+        });
+    }
+
     private createRow(entry: TaggedWorkbenchEntry): HTMLElement {
         const selected = this.selectedKeys.has(entry.key);
         const row = document.createElement('div');
@@ -751,7 +799,8 @@ export class TagDrawer {
         row.classList.toggle('is-selected', selected);
         row.dataset.kind = entry.kind;
         row.dataset.attention = entry.attention;
-        if (this.selectionMode || this.selectedKeys.size > 0) {
+        const roomBranch = !!roomRoute(entry.path)?.branchId;
+        if (!roomBranch && (this.selectionMode || this.selectedKeys.size > 0)) {
             const check = document.createElement('input');
             check.type = 'checkbox';
             check.className = 'workbench-tag-row__check';
@@ -769,7 +818,7 @@ export class TagDrawer {
         const fullRel = entry.relativePath ? displayRelativePath(entry.relativePath) : '';
         main.title = fullRel ? `${entry.projectName} · /${fullRel}` : `${entry.title} · ${entry.projectName}`;
         main.addEventListener('click', event => {
-            if (this.selectionMode || event.ctrlKey || event.metaKey || event.shiftKey) {
+            if (!roomBranch && (this.selectionMode || event.ctrlKey || event.metaKey || event.shiftKey)) {
                 event.preventDefault();
                 this.toggleRowSelection(entry, event.shiftKey);
                 return;
@@ -794,7 +843,8 @@ export class TagDrawer {
                 onError: this.options.report,
             }).catch(this.options.report);
         });
-        row.append(main, edit);
+        row.append(main);
+        if (!roomBranch) row.append(edit);
         return row;
     }
 

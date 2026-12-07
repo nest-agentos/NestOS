@@ -55,7 +55,7 @@ export function resourceTagKey(
         return {key: `dream:${projectIdFromDreamResource(path)}`, kind: 'dream'};
     }
     const room = roomRoute(path);
-    if (room?.roomId) return {key: `swarm:${room.projectId}:${room.roomId}`, kind: 'swarm'};
+    if (room?.roomId && !room.branchId) return {key: `swarm:${room.projectId}:${room.roomId}`, kind: 'swarm'};
     if (room) return undefined;
     try {
         const target = resolveBrowserTarget(path);

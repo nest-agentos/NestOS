@@ -55,7 +55,7 @@ export interface ConversationManifest extends RoundManifest {
 
 /** Navigation metadata only; history and editor state are loaded on demand. */
 export type SessionSummary = Pick<ConversationManifest,
-    'id' | 'title' | 'summary' | 'origin' | 'createdAt' | 'updatedAt' | 'lastResponseAt' | 'folder' | 'parentSessionId' | 'createdWithAgentId'> & {parentTitle?: string};
+    'id' | 'title' | 'summary' | 'origin' | 'createdAt' | 'updatedAt' | 'lastResponseAt' | 'folder' | 'parentSessionId' | 'createdWithAgentId'> & {parentTitle?: string; hasChildren?: boolean};
 
 export interface BranchTreeNode {
     id: string;
@@ -124,8 +124,9 @@ export interface ISessionRepository extends SessionDeletionStore {
     listSummaries?(): Promise<SessionSummary[]>;
     /** Read only the direct Session rows of a navigation directory. */
     listSummariesInFolder?(folder: string | null): Promise<SessionSummary[]>;
+    listChildSummaries?(parentSessionId: string): Promise<SessionSummary[]>;
     /** Read an ordered metadata page without scanning other Session summaries. */
-    listSummaryPage(folder: string | null, options: {cursor?: string; limit: number; agentId?: string; includeParentTitles?: boolean}): Promise<{items: SessionSummary[]; nextCursor?: string}>;
+    listSummaryPage(folder: string | null, options: {cursor?: string; limit: number; agentId?: string; includeParentTitles?: boolean; rootsOnly?: boolean}): Promise<{items: SessionSummary[]; nextCursor?: string}>;
     /** Delete a Session and its owned storage. */
     deleteSession(sessionId: string): Promise<void>;
     listFolders(): Promise<SessionFolder[]>;

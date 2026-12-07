@@ -36,6 +36,9 @@ it('filters older sessions in each project, merges bounded pages and excludes ac
     expect(unfiltered.rows).toHaveLength(50);
     expect(unfiltered.cursor).toEqual(expect.any(String));
     expect(unfiltered.facets?.tags).toContain('Archive review');
+    const unfilteredNext = await read({...filters, cursor: unfiltered.cursor});
+    expect(unfilteredNext.rows).toHaveLength(50);
+    expect(new Set([...unfiltered.rows, ...unfilteredNext.rows].map(row => row.key)).size).toBe(100);
 
     const query = {...filters, query: '数字分身'};
     const first = await read(query);
@@ -79,3 +82,36 @@ it('filters older sessions in each project, merges bounded pages and excludes ac
         expect(tail.some(node => node.metadata.conversationMore)).toBe(false);
     } finally {await browser.dispose();}
 }, 20000);
+
+it('counts a nested session family once and reads one level at a time', async () => {
+    app = await createApplicationRuntime({backend: new MemoryBackend(), ownerKind: 'cli', digitalTwinAutoStart: false});
+    const runtime = app, project = await runtime.projects.create('Families');
+    const folder = await runtime.projects.sessionFolder(project), repo = runtime.sessionRepository;
+    const parent = await repo.createSession('Parent', folder);
+    const child = await repo.createSession('Child', folder, parent);
+    const grandchild = await repo.createSession('Unique descendant', folder, child);
+    const path = (id: string) => folderBrowserPath(folder) + '/' + id;
+    const read = (query: WorkbenchTagQuery) => readWorkbenchTags(bindLocalApplicationServices(runtime), repo, query, async () => []);
+    const children = vi.spyOn(repo, 'listChildSummaries');
+    const initial = await read(filters);
+    expect(initial.rows.map(row => [row.key, row.hasChildren])).toEqual([['session:' + parent, true]]);
+    expect(children).not.toHaveBeenCalled();
+    const root = await read({...filters, query: 'unique descendant'});
+    expect(root.rows.map(row => [row.key, row.hasChildren])).toEqual([['session:' + parent, true]]);
+    const projectId = project.project.id;
+    const first = await read({...filters, familyParent: {projectId, path: path(parent)}});
+    expect(first.rows.map(row => [row.key, row.hasChildren])).toEqual([['session:' + child, true]]);
+    const second = await read({...filters, familyParent: {projectId, path: path(child)}});
+    expect(second.rows.map(row => row.key)).toEqual(['session:' + grandchild]);
+    expect(children.mock.calls).toEqual([[parent], [child]]);
+    await repo.updateManifest(child, {parentSessionId: null});
+    expect(await repo.listChildSummaries(parent)).toEqual([]);
+    const moved = await repo.listSummaryPage(folder, {limit: 50, rootsOnly: true});
+    expect(moved.items).toEqual(expect.arrayContaining([
+        expect.objectContaining({id: parent, hasChildren: false}), expect.objectContaining({id: child, hasChildren: true}),
+    ]));
+    await repo.requestSessionDeletion(grandchild, 'delete-grandchild');
+    expect(await repo.listChildSummaries(child)).toEqual([]);
+    const afterDeletion = await repo.listSummaryPage(folder, {limit: 50, rootsOnly: true});
+    expect(afterDeletion.items).toContainEqual(expect.objectContaining({id: child, hasChildren: false}));
+});

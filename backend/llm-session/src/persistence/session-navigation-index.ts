@@ -5,16 +5,18 @@ import type { SessionSummary } from './types';
 export const NAVIGATION_PATH = '/var/lib/sessions/folders.seq';
 export const NAVIGATION_VERSION = 'navigation-version';
 export const NAVIGATION_REVISION = 'navigation-revision';
-export const NAVIGATION_SCHEMA = '2';
+export const NAVIGATION_SCHEMA = '3';
 export const sessionDeletionKey = (id: string) => `deleting/${id}`;
-export const recentNavigationPrefix = (folder: string | null, agentId?: string) =>
-    `recent/${encodeURIComponent(folder ?? '')}/${agentId ? 'agent/' + encodeURIComponent(agentId) : 'all'}/`;
-export function recentNavigationKey(folder: string | null, updatedAt: number, id: string, agentId?: string): string {
+export const recentNavigationPrefix = (folder: string | null, agentId?: string, rootsOnly = false) =>
+    rootsOnly ? `session-roots/${encodeURIComponent(folder ?? '')}/`
+        : `recent/${encodeURIComponent(folder ?? '')}/${agentId ? 'agent/' + encodeURIComponent(agentId) : 'all'}/`;
+export function recentNavigationKey(folder: string | null, updatedAt: number, id: string, agentId?: string, rootsOnly = false): string {
     const time = Number.isFinite(updatedAt) ? Math.max(0, Math.min(Number.MAX_SAFE_INTEGER, Math.trunc(updatedAt))) : 0;
-    return recentNavigationPrefix(folder, agentId) + `${String(Number.MAX_SAFE_INTEGER - time).padStart(16, '0')}/${id}`;
+    return recentNavigationPrefix(folder, agentId, rootsOnly) + `${String(Number.MAX_SAFE_INTEGER - time).padStart(16, '0')}/${id}`;
 }
 function recentKeys(session: SessionSummary): string[] {
     return [recentNavigationKey(session.folder ?? null, session.updatedAt, session.id),
+        ...(!session.parentSessionId ? [recentNavigationKey(session.folder ?? null, session.updatedAt, session.id, undefined, true)] : []),
         ...(session.createdWithAgentId ? [recentNavigationKey(session.folder ?? null, session.updatedAt, session.id, session.createdWithAgentId)] : [])];
 }
 function serializeRecentSummary(session: SessionSummary): string {
@@ -29,6 +31,38 @@ async function indexRecent(tx: ISeqFileTransaction, session: SessionSummary, bef
     await tx.setEntry(NAVIGATION_PATH, location, JSON.stringify(keys));
 }
 export const navigationPrefix = (folder: string | null) => `navigation/${encodeURIComponent(folder ?? '')}/`;
+export const childNavigationPrefix = (parent: string) => `session-children/${parent}/`;
+const countKey = (parent: string) => `session-child-count/${parent}`;
+
+export async function resetFamilyNavigation(tx: ISeqFileTransaction): Promise<void> {
+    for (const keyPrefix of ['session-roots/', 'session-child-parent/', 'session-children/', 'session-child-count/']) {
+        const keys: string[] = [];
+        await tx.walkEntries(NAVIGATION_PATH, entry => {keys.push(entry.key); return true;}, {keyPrefix});
+        for (const key of keys) await tx.deleteEntry(NAVIGATION_PATH, key);
+    }
+}
+
+export async function attachChildFlags(tx: ISeqFileReadTransaction, rows: SessionSummary[]): Promise<SessionSummary[]> {
+    if (!rows.length) return rows;
+    const counts = await tx.getEntries(NAVIGATION_PATH, rows.map(row => countKey(row.id)));
+    return rows.map(row => ({...row, hasChildren: Number(counts[countKey(row.id)] ?? 0) > 0}));
+}
+
+async function indexParent(tx: ISeqFileTransaction, id: string, summary?: SessionSummary): Promise<void> {
+    const location = `session-child-parent/${id}`;
+    const previous = await tx.getEntry(NAVIGATION_PATH, location), parent = summary?.parentSessionId ?? null;
+    if (previous && previous !== parent) {
+        await tx.deleteEntry(NAVIGATION_PATH, childNavigationPrefix(previous) + id);
+        if (await tx.increment(NAVIGATION_PATH, countKey(previous), -1) <= 0) await tx.deleteEntry(NAVIGATION_PATH, countKey(previous));
+        await tx.deleteEntry(NAVIGATION_PATH, location);
+    }
+    if (!parent || !summary) return;
+    if (previous !== parent) {
+        await tx.increment(NAVIGATION_PATH, countKey(parent), 1);
+        await tx.setEntry(NAVIGATION_PATH, location, parent);
+    }
+    await tx.setEntry(NAVIGATION_PATH, childNavigationPrefix(parent) + id, serializeRecentSummary(summary));
+}
 
 /** Read one recent-summary window from the active storage snapshot. */
 export async function readRecentSummaries(tx: ISeqFileReadTransaction, query: SeqKeyQuery): Promise<{rows: string[]; hasMore: boolean}> {
@@ -62,6 +96,7 @@ export async function indexSessionSummary(tx: ISeqFileTransaction, session: Sess
     await tx.setEntry(NAVIGATION_PATH, key, serializeSessionSummary(session));
     await tx.setEntry(NAVIGATION_PATH, location, key);
     await indexRecent(tx, session, before);
+    await indexParent(tx, session.id, session);
     if (await tx.getEntry(NAVIGATION_PATH, NAVIGATION_VERSION) !== NAVIGATION_SCHEMA) {
         const revision = Number(await tx.getEntry(NAVIGATION_PATH, NAVIGATION_REVISION) ?? 0);
         await tx.setEntry(NAVIGATION_PATH, NAVIGATION_REVISION, String(revision + 1));
@@ -77,6 +112,7 @@ export async function removeSessionSummary(tx: ISeqFileTransaction, id: string):
     const recent: string[] = JSON.parse(await tx.getEntry(NAVIGATION_PATH, recentLocation) ?? '[]');
     for (const key of recent) await tx.deleteEntry(NAVIGATION_PATH, key);
     await tx.deleteEntry(NAVIGATION_PATH, recentLocation);
+    await indexParent(tx, id);
     if (await tx.getEntry(NAVIGATION_PATH, NAVIGATION_VERSION) !== NAVIGATION_SCHEMA) {
         const revision = Number(await tx.getEntry(NAVIGATION_PATH, NAVIGATION_REVISION) ?? 0);
         await tx.setEntry(NAVIGATION_PATH, NAVIGATION_REVISION, String(revision + 1));

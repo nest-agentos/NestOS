@@ -1,6 +1,8 @@
 import {MAX_MAIL_PREVIEW, queryMaterialMailMessages, snapshotMailDeletion} from './mail-deletion';
 import type {MailMessageMatch} from '@nestos/mail/contracts';
 import {mailConfirmationMatch} from '@nestos/app-contracts/superadmin';
+import {sessionSubtreeIds} from '@nestos/app-contracts';
+import {folderSessionSummaries} from '../projects/session-family';
 import {materialStorage, readMaterialFile} from '../session/session-materials';
 import {mailLifecycle} from '../mail/lifecycle';
 import {saveLocalSessionArchive} from '../session/local-archive-yaml';
@@ -707,7 +709,8 @@ export class SuperadminService implements SuperadminPort {
             throw new FSError('EINVAL', 'Invalid session archive request');
         }
         const items: SuperadminSessionArchiveResult['items'] = [];
-        for (const sessionId of new Set(input.sessionIds)) {
+        const ids = await this.archiveSubtree(input.sessionIds);
+        for (const sessionId of ids) {
             try {
                 const row = await this.setSessionArchiveState(sessionId, input.archived, operation);
                 items.push({sessionId, status: 'succeeded', archivedAt: row.archivedAt});
@@ -724,6 +727,13 @@ export class SuperadminService implements SuperadminPort {
             durationMs: Date.now() - started, count: items.length, code: failures[0]?.code});
         if (items.length > failures.length) this.emit('session');
         return {operationId: input.operationId, items};
+    }
+
+    private async archiveSubtree(ids: readonly string[]): Promise<string[]> {
+        const [sessions, bindings] = await Promise.all([folderSessionSummaries(this.deps.sessionRepository, SUPERADMIN_SESSIONS_FOLDER),
+            this.store.listSessions(this.hostPort.actorId)]);
+        const ownerIds = new Set(bindings.map(row => row.sessionId));
+        return sessionSubtreeIds(ids, sessions.filter(row => ownerIds.has(row.id)));
     }
 
     private async setSessionArchiveState(sessionId: string, archive: boolean, operation: string) {

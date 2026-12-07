@@ -1,10 +1,12 @@
-import {folderBrowserPath, RESOURCE_TAGS_DOCUMENT, resolveBrowserTarget, roomPath, tagAttention, WORKBENCH_TAG_PAGE_SIZE, WORKSPACE_PATH} from '@nestos/app-contracts';
+import {folderBrowserPath, folderPathFromBrowserPath, parentBrowserPath, RESOURCE_TAGS_DOCUMENT, resolveBrowserTarget, roomPath, roomRoute, tagAttention, WORKBENCH_TAG_PAGE_SIZE, WORKSPACE_PATH} from '@nestos/app-contracts';
 import type {LocalApplicationServices, ProjectFolder, ProjectTaggedEntry, RoomSummary, SessionMonitorPhase, WorkbenchTagPage, WorkbenchTagQuery, WorkbenchTagRow} from '@nestos/app-contracts/services';
 import {createModuleLogger, randomUUID, t} from '@nestos/common';
 import type {ISessionRepository, SessionSummary} from '@nestos/llm-session/contracts';
 import {FSError, type FSNode} from '@nestos/vfs-core';
 import {readOrderedPage, type OrderedSource} from '../projects/conversation-page';
 import {projectSessionGroups} from '../projects/project-session-groups';
+import {folderSessionSummaries, sessionFamilies} from '../projects/session-family';
+import {isManagementFolder} from '../superadmin/session-access';
 import {SeqProjectTagStore, taggedFileOrderKey} from '../projects/tags/store';
 import {RemoteSessionProjection} from '../session/remote-session-projection';
 import {mapConcurrent} from '../utils/map-concurrent';
@@ -14,7 +16,7 @@ import {readUiDocuments} from './ui-documents';
 const log = createModuleLogger('workbench-tags');
 const batchSize = WORKBENCH_TAG_PAGE_SIZE;
 
-type Candidate = WorkbenchTagRow & {orderKey: string; sessionId?: string; after?: string};
+type Candidate = Omit<WorkbenchTagRow, 'children'> & {orderKey: string; sessionId?: string; after?: string; children?: Candidate[]};
 type Failure = WorkbenchTagPage['failures'][number];
 type ReadRooms = (project: ProjectFolder) => Promise<RoomSummary[]>;
 type LegacyTags = {items: Record<string, string[]>; pinned: string[]};
@@ -36,6 +38,7 @@ export async function readWorkbenchTags(services: LocalApplicationServices, repo
     const projects: ProjectSources[] = [];
     try {
         const {signature, cursor, tokens, boundary, selection} = parseQuery(query);
+        if (query.familyParent) return await readFamilyChildren(services, repository, query.familyParent, readRooms);
         const {allowed, legacy, projectCount} = await prepareSources({services, repository, query, tokens, boundary, selection, readRooms}, projects);
         const page = await readOrderedPage(projects.flatMap(item => item.sources), cursor, batchSize, compare);
         const failures = [...projects.flatMap(project => project.failures), ...page.errors.map(({source, error}) => failure(JSON.parse(source)[0], error))];
@@ -70,7 +73,7 @@ async function prepareSources(input: Omit<Context, 'legacy'>, projects: ProjectS
 }
 
 function presentRows(nodes: Candidate[], services: LocalApplicationServices, failures: Failure[]): Promise<WorkbenchTagRow[]> {
-    return mapConcurrent(nodes, 8, async ({orderKey, sessionId, after, ...row}) => {
+    return mapConcurrent(nodes, 8, async ({orderKey, sessionId, after, children, ...row}) => {
         if (!row.phase && sessionId) {
             try {row.phase = await localPhase(services, sessionId);}
             catch (error) {
@@ -78,8 +81,45 @@ function presentRows(nodes: Candidate[], services: LocalApplicationServices, fai
                 if (!failures.some(item => item.projectId === detail.projectId && item.code === detail.code)) failures.push(detail);
             }
         }
-        return row;
+        return {...row, ...(children?.length && {hasChildren: true})};
     });
+}
+function publicRow({orderKey, sessionId, after, children, ...row}: Candidate): WorkbenchTagRow {
+    return {...row, ...(children?.length && {hasChildren: true})};
+}
+
+async function readFamilyChildren(services: LocalApplicationServices, repository: ISessionRepository,
+    parent: NonNullable<WorkbenchTagQuery['familyParent']>, readRooms: ReadRooms): Promise<WorkbenchTagPage> {
+    if (typeof parent.projectId !== 'string' || typeof parent.path !== 'string' || parent.path.length > 1024)
+        throw new FSError('EINVAL', 'Invalid session family');
+    const folderRows = await repository.listFolders();
+    const allowed = await services.projects.list(folderRows);
+    const project = allowed.find(row => row.project.id === parent.projectId);
+    if (!project) throw new FSError('ENOENT', 'Project unavailable');
+    const route = roomRoute(parent.path);
+    if (route?.roomId && !route.branchId && route.projectId === project.project.id) {
+        const room = (await readRooms(project)).find(row => row.id === route.roomId);
+        return {rows: room ? (swarm(project, room).children ?? []).map(publicRow) : [], failures: []};
+    }
+    const target = resolveBrowserTarget(parent.path);
+    if (target.kind !== 'session') throw new FSError('EINVAL', 'Invalid session family');
+    const manifest = await repository.getManifest(target.sessionId);
+    const folders = projectSessionGroups(folderRows, allowed.map(row => row.path)).get(project.path);
+    if (!manifest.folder || !folders?.includes(manifest.folder)) throw new FSError('ENOENT', 'Session family unavailable');
+    const children = await localChildren(repository, project, manifest.folder, target.sessionId);
+    const fs = await services.vfs.openFileSystem('/');
+    const reader = await new SeqProjectTagStore(fs).reader(project.project.id);
+    const tags = await reader.tags(children.map(child => child.key));
+    return {rows: children.map(child => publicRow({...child, tags: tags.get(child.key) ?? child.tags})), failures: []};
+}
+
+async function localChildren(repository: ISessionRepository, project: ProjectFolder, folder: string, id: string): Promise<Candidate[]> {
+    if (repository.listChildSummaries && !isManagementFolder(folder)) {
+        const rows = await repository.listChildSummaries(id);
+        return rows.filter(row => row.folder === folder).map(row => localRow(project, row));
+    }
+    const nodes = (await localFamilies(repository, project, folder)).flatMap(familyRows);
+    return nodes.find(row => row.sessionId === id)?.children ?? [];
 }
 
 interface TagSelection {
@@ -180,7 +220,9 @@ async function projectSources(result: ProjectSources, groups: string[], reader: 
     if (includes('dream') && idle && services.dream) result.sources.push(singlePage(project, 'dream', async () => [dream(project)]));
     if (includes('swarm') && idle) result.sources.push(singlePage(project, 'swarm', async () => (await readRooms(project)).map(room => swarm(project, room))));
     if (includes('session')) {
-        result.sources.push(...groups.map(folder => localSource(repository, project, folder)));
+        const unfiltered = idle && !context.tokens.length && !selection.userTags.length && !selection.untagged;
+        result.sources.push(...groups.map(folder => unfiltered && repository.listChildSummaries && !isManagementFolder(folder)
+            ? localRootSource(repository, project, folder) : localSource(repository, project, folder)));
         const timeline = await new RemoteSessionProjection(services.projects).timeline(project, undefined, batchSize, {includeControls: false});
         result.close = () => timeline.close();
         result.sources.push(...timeline.sources.map(source => remoteSource(project, source)));
@@ -196,8 +238,23 @@ function hasLegacyTagMatch(legacy: LegacyTags, userTags: readonly string[]): boo
 function indexedTagSource(project: ProjectFolder, reader: TagReader, context: Context): Source {
     return singlePage(project, 'by-tag', async () => {
         const entries = await reader.byTags(context.selection.userTags);
-        const candidates = await mapConcurrent(entries, 8, entry => resolveIndexedEntry(project, entry, context));
-        return candidates.filter((item): item is Candidate => !!item).sort(compare);
+        const rooms = entries.some(entry => entry.kind === 'swarm')
+            ? new Map((await context.readRooms(project)).map(room => [room.id, room])) : undefined;
+        const folders = new Set<string | null>(), candidates: Candidate[] = [];
+        await mapConcurrent(entries, 8, async entry => {
+            const candidate = await resolveIndexedEntry(project, entry, context);
+            if (!candidate) return;
+            const target = candidate.sessionId ? resolveBrowserTarget(candidate.path) : undefined;
+            if (target?.kind === 'session') folders.add(folderPathFromBrowserPath(parentBrowserPath(candidate.path)));
+            else {
+                const roomId = candidate.kind === 'swarm' ? roomRoute(candidate.path)?.roomId : undefined;
+                const room = roomId && rooms?.get(roomId);
+                candidates.push(room ? {...swarm(project, room), tags: candidate.tags} : candidate);
+            }
+        });
+        const tagged = new Set(entries.map(entry => entry.key));
+        const families = await mapConcurrent([...folders], 4, folder => localFamilies(context.repository, project, folder));
+        return [...candidates, ...families.flat().filter(node => familyRows(node).some(child => tagged.has(child.key)))].sort(compare);
     });
 }
 
@@ -230,18 +287,49 @@ function row(project: ProjectFolder, data: Pick<Candidate, 'kind' | 'path' | 'ke
 }
 
 function localSource(repository: ISessionRepository, project: ProjectFolder, folder: string): Source {
-    return {id: sourceId(project, 'local:' + folder), cursorAfter: item => item.after!,
-        async read(cursor) {
-            const page = await repository.listSummaryPage(folder, {cursor, limit: batchSize, includeParentTitles: false});
-            return {nodes: page.items.map(item => localRow(project, item)), nextCursor: page.nextCursor};
-        }};
+    let groups: Promise<Candidate[]> | undefined;
+    const cursorAfter = (item: OrderKey) => JSON.stringify([null, item.activityAt, item.orderKey]);
+    return {id: sourceId(project, 'family:' + folder), cursorAfter, async read(cursor) {
+        const {boundary} = sourcePosition(cursor);
+        const families = await (groups ??= localFamilies(repository, project, folder));
+        const rows = (boundary ? families.filter(node => compare(node, boundary) > 0) : families).slice(0, batchSize + 1);
+        const nodes = rows.slice(0, batchSize);
+        return {nodes, ...(rows.length > batchSize && {nextCursor: cursorAfter(nodes.at(-1)!)})};
+    }};
+}
+
+function localRootSource(repository: ISessionRepository, project: ProjectFolder, folder: string): Source {
+    return {id: sourceId(project, 'roots:' + folder), cursorAfter: item => item.after!, async read(cursor) {
+        const {items, nextCursor} = await repository.listSummaryPage(folder, {cursor, limit: batchSize, rootsOnly: true, includeParentTitles: false});
+        return {nodes: items.map(item => localRow(project, item)), nextCursor};
+    }};
+}
+
+async function localFamilies(repository: ISessionRepository, project: ProjectFolder, folder: string | null): Promise<Candidate[]> {
+    const sessions = await folderSessionSummaries(repository, folder);
+    return [...sessionFamilies(sessions)].map(([root, members]) => localTree(project, root, members)).sort(compare);
+}
+
+function localTree(project: ProjectFolder, root: string, members: SessionSummary[]): Candidate {
+    const rows = new Map(members.map(member => [member.id, localRow(project, member)]));
+    for (const member of members) {
+        if (member.id === root) continue;
+        const parent = rows.get(member.parentSessionId ?? '') ?? rows.get(root)!;
+        (parent.children ??= []).push(rows.get(member.id)!);
+    }
+    for (const row of rows.values()) row.children?.sort(compare);
+    return rows.get(root)!;
+}
+
+function familyRows(node: Candidate): Candidate[] {
+    return [node, ...node.children?.flatMap(familyRows) ?? []];
 }
 
 function localRow(project: ProjectFolder, item: SessionSummary): Candidate {
     const path = folderBrowserPath(item.folder ?? null) + '/' + item.id;
     const title = item.id.startsWith('twin-collection-') && item.title === 'Source collection' ? t('twin.sourceCollectionSession') : item.title;
     return {...row(project, {path, key: 'session:' + item.id, kind: 'session', title, activityAt: item.updatedAt}),
-        sessionId: item.id, after: JSON.stringify([item.updatedAt, item.id])};
+        sessionId: item.id, after: JSON.stringify([item.updatedAt, item.id]), ...(item.hasChildren && {hasChildren: true})};
 }
 
 function remoteSource(project: ProjectFolder, source: OrderedSource<FSNode>): Source {
@@ -287,8 +375,11 @@ function dream(project: ProjectFolder): Candidate {
 
 function swarm(project: ProjectFolder, room: RoomSummary): Candidate {
     const id = project.project.id;
-    return row(project, {kind: 'swarm', key: 'swarm:' + id + ':' + room.id, path: roomPath(id, room.id),
+    const entry = row(project, {kind: 'swarm', key: 'swarm:' + id + ':' + room.id, path: roomPath(id, room.id),
         title: room.title, activityAt: room.activityAt ?? room.updatedAt ?? room.createdAt ?? 0});
+    const children = room.branches?.map(branch => row(project, {kind: 'swarm', key: entry.key + ':' + branch.id,
+        path: roomPath(id, room.id, branch.id), title: branch.name, activityAt: branch.updatedAt}));
+    return {...entry, ...(children?.length && {children})};
 }
 
 function matchingSource(source: Source, reader: TagReader, context: Context): Source {
@@ -336,8 +427,10 @@ function sourcePosition(cursor?: string): {upstream?: string; boundary?: OrderKe
 }
 
 async function matchesPage(nodes: Candidate[], reader: TagReader, context: Context): Promise<Candidate[]> {
-    const tags = await reader.tags(nodes.filter(node => node.kind !== 'file' && node.kind !== 'directory').map(node => node.key));
-    const matching = await mapConcurrent(nodes, 4, async node => {
+    const members = nodes.flatMap(familyRows);
+    const tags = await reader.tags(members.filter(node => node.kind !== 'file' && node.kind !== 'directory').map(node => node.key));
+    const hydrated = new Map(members.map(node => [node.key, {...node, tags: node.tags.length ? node.tags : tags.get(node.key) ?? context.legacy.items[node.key] ?? []}]));
+    const matching = await mapConcurrent(members, 4, async node => {
         const tagsForRow = node.tags.length ? node.tags : tags.get(node.key) ?? context.legacy.items[node.key] ?? [];
         if (!matchesTag(tagsForRow, context.selection)) return;
         const withTags = {...node, tags: tagsForRow};
@@ -352,7 +445,10 @@ async function matchesPage(nodes: Candidate[], reader: TagReader, context: Conte
         if (unmatched.length && !matchPhase(phase, unmatched)) return;
         return {...withTags, ...(phase && {phase})};
     });
-    return matching.filter((node): node is Candidate => !!node);
+    const byKey = new Map(matching.flatMap(node => node ? [[node.key, node] as const] : []));
+    const hydrate = (node: Candidate): Candidate => ({...(byKey.get(node.key) ?? hydrated.get(node.key)!),
+        children: node.children?.map(hydrate)});
+    return nodes.filter(node => familyRows(node).some(item => byKey.has(item.key))).map(hydrate);
 }
 
 function matchesTag(tags: string[], selection: TagSelection): boolean {

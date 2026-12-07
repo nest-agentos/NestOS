@@ -8,9 +8,11 @@ import type {DirectoryEntry} from '../workbench/directory-list';
 import {workbenchTimestamp} from '../workbench/directory-presentation';
 
 export function roomDirectoryEntries(projectId: string, rooms: readonly RoomSummary[]): DirectoryEntry[] {
-    return rooms.map(room => ({id: roomPath(projectId, room.id), name: room.title,
+    return rooms.flatMap(room => [{id: roomPath(projectId, room.id), name: room.title,
         icon: ACTION_ICONS.room, type: 'room', typeLabel: t('room.directoryType'), created: room.createdAt, modified: room.updatedAt,
-        ...(!room.updatedAt && room.activityAt ? {description: t('project.lastActivity') + ' ' + workbenchTimestamp(new Date(room.activityAt)).title} : {})}));
+        ...(!room.updatedAt && room.activityAt ? {description: t('project.lastActivity') + ' ' + workbenchTimestamp(new Date(room.activityAt)).title} : {})},
+        ...room.branches?.map(branch => ({id: roomPath(projectId, room.id, branch.id), parentId: roomPath(projectId, room.id), name: branch.name,
+            icon: ACTION_ICONS.room, type: 'room', created: branch.createdAt, modified: branch.updatedAt})) ?? []]);
 }
 
 export function roomItems(projectId: string, parentId: string | null, rooms: RoomSummary[],

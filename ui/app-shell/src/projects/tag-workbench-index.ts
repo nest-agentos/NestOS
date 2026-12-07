@@ -24,6 +24,8 @@ export interface TaggedWorkbenchEntry {
     attention: AttentionLevel;
     statusText?: string;
     activityAt: number;
+    children?: TaggedWorkbenchEntry[];
+    hasChildren?: boolean;
 }
 
 export interface TagFilterState {

@@ -15,10 +15,21 @@ it('deletes selected management sessions from the Tags sidebar after one confirm
     const port = backend.superadmin!;
     await port.workbenchProject!();
     const [first, second] = await Promise.all([port.createSessionDraft({title: 'Managed delete A'}), port.createSessionDraft({title: 'Managed delete B'})]);
+    const child = await port.createSessionDraft({title: 'Managed nested child'});
+    const grandchild = await port.createSessionDraft({title: 'Managed nested grandchild'});
+    await runtime.sessionRepository.updateManifest(child.sessionId, {parentSessionId: first.sessionId});
+    await runtime.sessionRepository.updateManifest(grandchild.sessionId, {parentSessionId: child.sessionId});
+    const family = [first.sessionId, child.sessionId, grandchild.sessionId];
+    const archive = (archived: boolean) => port.setSessionsArchived({sessionIds: [first.sessionId], operationId: archived ? 'archive-family' : 'restore-family', archived});
+    for (const archived of [true, false]) {
+        const receipt = await archive(archived);
+        expect(receipt.items.map(item => item.sessionId)).toEqual(family);
+        expect(receipt.items.every(item => item.status === 'succeeded' && !!item.archivedAt === archived)).toBe(true);
+    }
     const kept = await runtime.projects.sessions.create('Ordinary retained', null);
     const sidebar = document.createElement('div'), container = document.createElement('div');
     document.body.append(sidebar, container);
-    const confirm = vi.fn(() => false); vi.stubGlobal('confirm', confirm);
+    const confirm = vi.fn((_message: string) => false); vi.stubGlobal('confirm', confirm);
     const factory = (async () => ({destroy() {}})) as never;
     const workbench = new SessionWorkbench({backend, repository: runtime.sessionRepository, files: runtime.sessionFiles,
         projects: runtime.projects, kernel: runtime.kernel.kernel, sidebar, container, factory, fileFactory: factory,
@@ -38,9 +49,12 @@ it('deletes selected management sessions from the Tags sidebar after one confirm
         remove.click();
         await vi.waitFor(() => expect(managed()).toHaveLength(0));
         expect(confirm).toHaveBeenCalledTimes(2);
+        expect(confirm.mock.lastCall?.[0]).toContain('4');
         await vi.waitFor(async () => {
             await expect(runtime.sessionRepository.getManifest(first.sessionId)).rejects.toMatchObject({code: 'ENOENT'});
             await expect(runtime.sessionRepository.getManifest(second.sessionId)).rejects.toMatchObject({code: 'ENOENT'});
+            await expect(runtime.sessionRepository.getManifest(child.sessionId)).rejects.toMatchObject({code: 'ENOENT'});
+            await expect(runtime.sessionRepository.getManifest(grandchild.sessionId)).rejects.toMatchObject({code: 'ENOENT'});
         });
         expect((await runtime.sessionRepository.getManifest(kept)).id).toBe(kept);
     } finally {await workbench.destroy(); await runtime.dispose(); sidebar.remove(); container.remove(); vi.unstubAllGlobals();}

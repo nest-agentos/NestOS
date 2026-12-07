@@ -1,6 +1,7 @@
 import {MOBILE_NAVIGATION_QUERY} from '@nestos/ui-common';
 import {ACTION_ICONS, harnessSessionDisplayTitle} from '@nestos/common';
 import {roomPath, roomRoute, sessionMonitorLimit, type RoomRoute} from '@nestos/app-contracts';
+import {sessionSubtreeIds} from '@nestos/app-contracts';
 import type {RoomSummary} from '@nestos/app-contracts/services';
 import type {RoomBackend, RoomPage} from '../rooms/page';
 import {roomDirectoryEntries} from '../rooms/sidebar';
@@ -465,7 +466,8 @@ export class SessionWorkbench implements WorkspaceController {
                 showDream: !!this.projectDream,
                 open: path => this.openResource(path, {fromSidebar: true}),
                 openSuperadmin: this.management ? () => this.openResource(folderBrowserPath(SUPERADMIN_PROJECT_PATH), {fromSidebar: true}) : undefined,
-                canBulkMove: entries => entries.length === 1 && entries[0]!.kind === 'session' && resolveBrowserTarget(entries[0]!.path).kind === 'session' && !!this.familyActions,
+                canBulkMove: entries => entries.length === 1 && entries[0]!.kind === 'session' && !this.inRoot(entries[0]!.path)
+                    && resolveBrowserTarget(entries[0]!.path).kind === 'session' && !!this.familyActions,
                 onBulkMove: async entries => {
                     const target = resolveBrowserTarget(entries[0]!.path);
                     if (target.kind === 'session') await this.familyActions?.move(target.sessionId);
@@ -627,8 +629,7 @@ export class SessionWorkbench implements WorkspaceController {
             onQuickDelete: async item => {
                 const target = resolveBrowserTarget(item.id);
                 if (target.kind !== 'session') return;
-                if (this.inRoot(item.id)) await this.removeManagementSessions([target.sessionId]);
-                else await this.removeSession(target.sessionId);
+                await this.confirmRemoveSessions([item.id], false, false);
             },
             fileCreation: { label: '会话', title: formatDefaultFileTitle(), resolveParent: sessionCreationParent },
             contextMenu: {
@@ -705,7 +706,7 @@ export class SessionWorkbench implements WorkspaceController {
                     if (target.kind === 'session') {
                         if (this.management && this.inRoot(item.id)) return [...this.tagMenuItems(item), ...this.managementSessionMenu(target.sessionId, item.metadata.title, defaults)];
                         return [...this.tagMenuItems(item), ...defaults.filter(entry => !this.familyActions || !('id' in entry) || !['delete', 'create-in-folder-session', 'create-in-folder-folder'].includes(entry.id)),
-                            ...(this.familyActions ? this.familyMenu(target.sessionId) : []),
+                            ...(this.familyActions ? this.familyMenu(target.sessionId, item.id) : []),
                             { id: 'session-tasks', label: t('project.sessionTasks'), onClick: () => { void this.openResource(item.id + '/tasks').catch(error => this.report(error)); } },
                             { id: 'session-files', label: t('project.sessionFiles'), onClick: () => { void this.openResource(item.id + '/files').catch(error => this.report(error)); } },
                             { id: 'rerun-session', label: t('session.rerun.title'),
@@ -1429,6 +1430,7 @@ export class SessionWorkbench implements WorkspaceController {
         }
         const navigationStarted = performance.now();
         const room = roomRoute(resourceId);
+        if (room?.branchId && room.roomId) return this.selectRoomBranch(room.projectId, room.roomId, room.branchId);
         if (room) return this.openRoom(resourceId, room);
         const projectAction=parseProjectAction(resourceId);
         if(projectAction)return this.openProjectAction(projectAction);
@@ -2057,6 +2059,7 @@ export class SessionWorkbench implements WorkspaceController {
             breadcrumbs, openDirectory,
             entries: this.directoryRows(nodes, project, rooms),
             compactActivity: conversationList ? {icon: ACTION_ICONS.clock} : undefined,
+            collapseGroups: conversationList,
             compactToolbar: target.kind === 'project-conversations',
             filterControls: scopes?.element,
             entryFilter: target.kind === 'project-conversations' ? filter(initialScope) : undefined,
@@ -2609,20 +2612,34 @@ export class SessionWorkbench implements WorkspaceController {
         }
     }
     private removeSession(id: string): Promise<void> {return this.removeSessions([id]);}
-    private async confirmRemoveSessions(paths: readonly string[], refreshFromTagDrawer = false): Promise<void | false> {
+    private async confirmRemoveSessions(paths: readonly string[], refreshFromTagDrawer = false, promptSingleton = true): Promise<void | false> {
         const targets = new Map(paths.flatMap(path => {
             const target = resolveBrowserTarget(path);
             return target.kind === 'session' ? [[target.sessionId, this.inRoot(path)] as const] : [];
         }));
         if (!targets.size) return false;
+        const selected = targets.size;
+        await this.includeSessionDescendants(targets);
         const managed = [...targets].filter(([, management]) => management).map(([id]) => id);
         const ordinary = [...targets.keys()].filter(id => !targets.get(id));
-        const prompt = managed.length === targets.size ? t('superadmin.session.deleteConfirm', {count: managed.length})
+        const prompt = targets.size > selected ? t('project.deleteSessionTreeConfirm', {count: targets.size})
+            : managed.length === targets.size ? t('superadmin.session.deleteConfirm', {count: managed.length})
             : `${t('workbench.tags.bulkDelete')} (${targets.size})?`;
-        if (!window.confirm(prompt)) return false;
+        if ((promptSingleton || targets.size > selected) && !window.confirm(prompt)) return false;
         if (managed.length) {
             if (!await this.removeManagementSessions(managed, refreshFromTagDrawer, ordinary)) return false;
         } else await this.removeSessions(ordinary);
+    }
+    private async includeSessionDescendants(targets: Map<string, boolean>): Promise<void> {
+        const manifests = await Promise.all([...targets.keys()].map(id => this.getSessionManifest(id)));
+        const folders = [...new Set(manifests.map(row => row.folder ?? null))];
+        const readFolder = this.repository.listSummariesInFolder;
+        const summaries = readFolder ? (await Promise.all(folders.map(folder => readFolder.call(this.repository, folder)))).flat()
+            : (await this.repository.list()).filter(row => folders.includes(row.folder ?? null));
+        for (const [managed, roots] of [
+            [true, manifests.filter(row => this.inRoot(folderBrowserPath(row.folder))).map(row => row.id)],
+            [false, manifests.filter(row => !this.inRoot(folderBrowserPath(row.folder))).map(row => row.id)],
+        ] as const) for (const id of sessionSubtreeIds(roots, summaries)) targets.set(id, managed);
     }
     private localSessionBulkMenu(items: VFSNodeUI[], defaults: MenuItem<VFSNodeUI>[]): MenuItem<VFSNodeUI>[] {
         const paths = items.map(item => item.id);
@@ -2744,12 +2761,13 @@ export class SessionWorkbench implements WorkspaceController {
         this.favoritesDrawer?.setHostVisible(!this.closed && this.visible && this.navigationVisible
             && this.sidebarLayout.activeView === 'navigation');
     }
-    private familyMenu(id: string) {
+    private familyMenu(id: string, path: string) {
         const run = (action: () => Promise<unknown>) => () => { void action().catch(error => this.report(error)); };
         return [
             { id: 'new-child', label: t('project.newChild'), onClick: run(() => this.createChild(id)) },
             { id: 'move-under', label: t('project.moveUnder'), onClick: run(() => this.familyActions!.move(id)) },
             { id: 'promote-session', label: t('project.promoteSession'), onClick: run(() => this.familyActions!.promote(id)) },
+            { id: 'delete', label: t('project.deleteSessionTree'), onClick: run(() => this.confirmRemoveSessions([path])) },
             { id: 'delete-session-only', label: t('project.deleteSessionOnly'), onClick: run(() => this.familyActions!.remove(id)) },
         ];
     }
@@ -3127,6 +3145,15 @@ export class SessionWorkbench implements WorkspaceController {
         this.tail = work.catch(() => {});
         await work;
     }
+    private async selectRoomBranch(projectId: string, roomId: string, branchId: string): Promise<void> {
+        const {readRoom, changeRoom} = this.backend;
+        if (!readRoom || !changeRoom) throw new Error(t('toolbox.unavailable'));
+        const scope = {projectId, roomId, operationId: randomUUID()};
+        const room = await readRoom(scope);
+        if (room.activeBranchId !== branchId) await changeRoom({...scope, operationId: randomUUID(), kind: 'branch.switch',
+            revision: room.revision, branchId});
+        await this.openResource(roomPath(projectId, roomId), {reload: true, fromSidebar: true});
+    }
 
     private async mountRoom(tab: WorkbenchTab<RetainedEditor>, route: RoomRoute, owner: ProjectFolder, load: ViewLoad): Promise<void> {
         const {RoomPage} = await load.read(() => import('../rooms/page'));
@@ -3135,7 +3162,8 @@ export class SessionWorkbench implements WorkspaceController {
             openNative: (profile, session) => this.openResource(remoteSessionPath(owner.path, profile, session)),
             changed: room => {
                 this.tabs.title(roomPath(route.projectId, room.id), room.settings.title);
-                this.acceptRoomSummary(route.projectId, {id: room.id, title: room.settings.title, createdAt: room.createdAt, updatedAt: room.updatedAt});
+                this.acceptRoomSummary(route.projectId, {id: room.id, title: room.settings.title, createdAt: room.createdAt,
+                    updatedAt: room.updatedAt, branches: room.branches?.filter(branch => branch.id !== 'main')});
             }});
         this.roomPages.set(tab.id, page);
         this.active = tab.id;
@@ -3149,7 +3177,8 @@ export class SessionWorkbench implements WorkspaceController {
     private acceptRoomSummary(projectId: string, room: RoomSummary): void {
         const current = this.roomLists.get(projectId);
         const previous = current?.find(item => item.id === room.id);
-        if (previous?.title === room.title && previous.createdAt === room.createdAt && previous.updatedAt === room.updatedAt) return;
+        if (previous?.title === room.title && previous.createdAt === room.createdAt && previous.updatedAt === room.updatedAt
+            && JSON.stringify(previous.branches) === JSON.stringify(room.branches)) return;
         ++this.roomIndexRevision;
         if (!current) this.roomListDirty.add(projectId);
         const activityAt = room.updatedAt ? undefined : previous?.activityAt;
@@ -3223,9 +3252,8 @@ export class SessionWorkbench implements WorkspaceController {
             }},
             {id: 'archive', label: t('superadmin.session.archive'), onClick: () => this.changeManagementSession('archive', id,
                 operationId => setManagementArchive(options.port, id, true, operationId))},
-            {id: 'delete', label: t('superadmin.session.delete'), onClick: async () => {
-                if (await globalThis.confirm(t('superadmin.session.deleteConfirm', {count: 1})))
-                    await this.changeManagementSession('delete', id, () => this.lifecycle.deleteSession(id));
+            {id: 'delete', label: t('project.deleteSessionTree'), onClick: async () => {
+                await this.confirmRemoveSessions([folderBrowserPath((await this.getSessionManifest(id)).folder) + '/' + id]);
             }},
         ];
     }

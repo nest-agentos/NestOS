@@ -89,6 +89,14 @@ export function protectManagementRepository(repository: ISessionRepository, mana
             const page = await target.listSummaryPage(folder, options);
             return {...page, items: await managementRows(management, page.items)};
         };
+        if (key === 'listChildSummaries') return async (id: string) => {
+            const manifest = await target.getManifest(id);
+            const managed = isManagementFolder(manifest.folder);
+            if (managementProject !== 'all' && managed !== managementProject) return [];
+            if (managed) await authorizeManagementManifestRead(management, manifest);
+            const children = (await target.listChildSummaries!(id)).filter(row => row.folder === manifest.folder);
+            return managed ? (await managementRows(management, children)).map(({hasChildren, ...row}) => row) : children;
+        };
         if (key === 'getManifest') return async (id: string) => {
             const manifest = await target.getManifest(id);
             await authorizeManagementManifestRead(management, manifest);

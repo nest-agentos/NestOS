@@ -89,6 +89,31 @@ it('appends tag pages and ignores a continuation superseded by a new search', as
     } finally {drawer.destroy();}
 });
 
+it('loads each family level only when expanded and keeps the root count', async () => {
+    const row = (id: string, hasChildren = false) => ({key: 'session:' + id, path: '/' + id, kind: 'session' as const,
+        title: id, tags: [], activityAt: 1, projectId: 'p', projectName: 'Project', hasChildren});
+    const readPage = vi.fn(async (query: WorkbenchTagQuery) => ({
+        rows: query.familyParent?.path === '/child' ? [row('grandchild')] : query.familyParent ? [row('child', true)] : [row('parent', true)],
+        failures: [],
+    }));
+    const drawer = new TagDrawer({store: new ResourceTagStore(createMemoryBackend()), projects: async () => [], showDream: false,
+        open: async () => {}, report: error => {throw error;}, readPage});
+    document.body.append(drawer.element);
+    try {
+        drawer.setVisible(true); drawer.setExpanded(true);
+        const toggles = () => drawer.element.querySelectorAll<HTMLButtonElement>('.workbench-tag-family__toggle');
+        await vi.waitFor(() => expect(toggles()).toHaveLength(1));
+        expect(readPage).toHaveBeenCalledTimes(1);
+        toggles()[0]!.click();
+        await vi.waitFor(() => expect(toggles()).toHaveLength(2));
+        expect(drawer.element.textContent).not.toContain('grandchild');
+        toggles()[1]!.click();
+        await vi.waitFor(() => expect(drawer.element.textContent).toContain('grandchild'));
+        expect(drawer.element.textContent).toContain('已显示全部 1 项');
+        expect(readPage.mock.calls.map(([query]) => query.familyParent?.path)).toEqual([undefined, '/parent', '/child']);
+    } finally {drawer.destroy();}
+});
+
 describe('workbench-ui tag primitives', () => {
     it('renders TagChipBar with overflow toggle, attention dots, and selection', () => {
         const selected: string[] = [];

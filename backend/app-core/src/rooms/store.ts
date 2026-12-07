@@ -81,6 +81,11 @@ function setRoomTimes(after: RoomRecord, before?: RoomRecord): void {
     }
 }
 
+function roomBranches(room?: RoomRecord): NonNullable<RoomSummary['branches']> {
+    return (room?.branches ?? []).filter(branch => branch.id !== 'main')
+        .map(({id, name, createdAt, updatedAt}) => ({id, name, createdAt, updatedAt}));
+}
+
 export class RoomStore {
     constructor(private readonly fs: IFileSystem) {}
     private path(projectId: string): string {
@@ -90,7 +95,10 @@ export class RoomStore {
         const path = this.path(projectId);
         if (!await this.fs.driver.exists(path)) return [];
         const index = decode<RoomSummary[]>(await this.fs.meta.seq!.getEntry(path, 'index')) ?? [];
-        return index.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0) || a.id.localeCompare(b.id));
+        const missing = index.filter(item => !item.branches).map(item => item.id);
+        const existing = missing.length ? await this.fs.meta.seq!.getEntries(path, missing) : {};
+        return index.map(item => item.branches ? item : {...item, branches: roomBranches(decode<RoomRecord>(existing[item.id] ?? null))})
+            .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0) || a.id.localeCompare(b.id));
     }
     async read({projectId, roomId}: RoomScope): Promise<RoomRecord> {
         const path = this.path(projectId);
@@ -123,12 +131,13 @@ export class RoomStore {
             if (after === before) return after;
             if (!preserveArchive) delete after.archive;
             setRoomTimes(after, before);
-            if (before?.createdAt !== after.createdAt || before?.updatedAt !== after.updatedAt || before?.settings.title !== after.settings.title || before?.archive !== after.archive) {
+            if (before?.createdAt !== after.createdAt || before?.updatedAt !== after.updatedAt || before?.settings.title !== after.settings.title
+                || before?.archive !== after.archive || before?.branches !== after.branches) {
                 const index = decode<RoomSummary[]>(await tx.getEntry(path, 'index')) ?? [];
                 const next = index.filter(item => item.id !== scope.roomId);
                 if (next.length >= 100) fail('ROOM_COUNT_LIMIT');
                 await tx.setEntry(path, 'index', JSON.stringify([...next, {
-                    id: scope.roomId, title: after.settings.title, createdAt: after.createdAt, updatedAt: after.updatedAt,
+                    id: scope.roomId, title: after.settings.title, createdAt: after.createdAt, updatedAt: after.updatedAt, branches: roomBranches(after),
                     ...(after.archive ? {archivedAt: after.archive.at, archiveExpiresAt: after.archive.expiresAt} : {}),
                 }]));
             }

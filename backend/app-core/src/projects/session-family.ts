@@ -1,4 +1,26 @@
-import type { SessionSummary } from '@nestos/llm-session';
+import type { ISessionRepository, SessionSummary } from '@nestos/llm-session';
+
+export async function folderSessionSummaries(repository: ISessionRepository, folder: string | null): Promise<SessionSummary[]> {
+    if (repository.listSummariesInFolder) return repository.listSummariesInFolder(folder);
+    const items: SessionSummary[] = [];
+    let cursor: string | undefined;
+    do {
+        const page = await repository.listSummaryPage(folder, {cursor, limit: 50, includeParentTitles: false});
+        items.push(...page.items);
+        cursor = page.nextCursor;
+    } while (cursor);
+    return items;
+}
+
+export function sessionFamilies(sessions: SessionSummary[]) {
+    const roots = sessionFamilyRoots(sessions), groups = new Map<string, SessionSummary[]>();
+    for (const session of sessions) {
+        const id = roots.get(session.id)!;
+        const group = groups.get(id) ?? [];
+        group.push(session); groups.set(id, group);
+    }
+    return groups;
+}
 
 /** A damaged relation remains reachable as a root instead of disappearing from navigation. */
 export function sessionFamilyRoots(sessions: SessionSummary[]): Map<string, string> {

@@ -43,7 +43,8 @@ export interface RoomSettings {
     speakingMode?: RoomSpeakingMode;
     conclusionPolicy?: RoomConclusionPolicy;
 }
-export interface RoomSummary {id: string; title: string; createdAt?: number; updatedAt?: number; activityAt?: number; archivedAt?: number; archiveExpiresAt?: number}
+export interface RoomSummary {id: string; title: string; createdAt?: number; updatedAt?: number; activityAt?: number; archivedAt?: number;
+    archiveExpiresAt?: number; branches?: Array<Pick<RoomBranchSummary, 'id' | 'name' | 'createdAt' | 'updatedAt'>>}
 export interface RoomMessage {
     id: string;
     speaker: string;

@@ -13,6 +13,7 @@ export interface WorkbenchTagQuery {
     /** Optional multi-tag selection; when present, supersedes selectedTagId. */
     selectedTagIds?: string[];
     cursor?: string;
+    familyParent?: {projectId: string; path: string};
 }
 
 export interface WorkbenchTagRow {
@@ -26,6 +27,8 @@ export interface WorkbenchTagRow {
     tags: string[];
     phase?: SessionMonitorPhase;
     activityAt: number;
+    children?: WorkbenchTagRow[];
+    hasChildren?: boolean;
 }
 
 export interface WorkbenchTagPage {

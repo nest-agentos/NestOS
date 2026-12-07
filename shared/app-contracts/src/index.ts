@@ -53,6 +53,7 @@ export type {ClozeDocumentRecord} from './presets/cloze-storage';
 export {KANBAN_EXECUTION_SESSION, executionSessionReference} from './presets/kanban-execution';
 export {NATIVE_SESSION_RECOVERY_ENDPOINT, NATIVE_SESSION_RECOVERY_VERSION} from './session/recovery';
 export {roomPath, roomRoute, type RoomRoute} from './session/room-route';
+export {sessionSubtreeIds} from './session/session-subtree';
 export {DISCUSSION_BUILTINS} from './ports/discussion-groups';
 export {ROOM_MAX_OUTPUT_TOKENS} from './ports/rooms';
 export {RESOURCE_TAGS_DOCUMENT, WORKBENCH_TAG_PAGE_SIZE, tagAttention} from './ports/tags';
