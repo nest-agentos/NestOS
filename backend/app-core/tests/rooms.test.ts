@@ -2,6 +2,7 @@ import {expect, it, vi} from 'vitest';
 import {createVFS, MemoryBackend} from '@nestos/vfs-core';
 import {randomUUID} from '@nestos/common';
 import type {LocalApplicationServices, ProjectConversationSnapshot, RoomScope, RoomSettings, RoomView} from '@nestos/app-contracts/services';
+import {changeRoomRecord,effectiveReason,turnDeadline} from '../src/rooms/state';
 import {RoomService} from '../src/rooms/service';
 import {RoomExecution} from '../src/rooms/execution';
 import {roomExecutionSession} from '../src/rooms/execution-session';
@@ -635,4 +636,20 @@ it('supports continuing after turn-limit, requesting moderator synthesis, and ex
         expect(final.messages.at(-1)).toMatchObject({speaker: 'chair', text: 'Final synthesis'});
         expect(final.artifacts).toEqual([{name: 'Consensus', content: 'Agreed', author: 'chair'}]);
     } finally {releaseTurn(); await close();}
+});
+
+it('starts a workflow receipt timeout at dispatch and excludes settled parallel siblings',()=>{
+    const base=changeRoomRecord({projectId:'root',roomId:'room',operationId:'save',kind:'save',settings,revision:0});
+    const active={id:'running',deadline:Date.now()-1,visited:[],speaker:'alpha'};
+    const queued={...base,active,workflowBranchId:'main',reason:'running' as const};
+    expect(effectiveReason(queued)).toBe('running');
+    expect(effectiveReason({...queued,workflowBranchId:undefined})).toBe('unverified');
+    const task={id:'job',connectionId:'alpha',reserve:100,startedAt:Date.now()};
+    expect(effectiveReason({...queued,modelTask:task})).toBe('running');
+    const old={...task,startedAt:0};
+    expect(effectiveReason({...queued,modelTask:old})).toBe('unverified');
+    const batch={context:'',remaining:[],results:{old:{tokens:10}}};
+    expect(effectiveReason({...queued,active:{...active,batch},modelTasks:{old}})).toBe('running');
+    expect(effectiveReason({...queued,nativeDispatch:'native',active:{...active,deadline:turnDeadline()}})).toBe('running');
+    expect(effectiveReason({...queued,nativeDispatch:'native'})).toBe('unverified');
 });

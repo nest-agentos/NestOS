@@ -7,10 +7,16 @@ import {DEFAULT_BRANCH_ID, normalizeBranches} from './branches';
 import type {RoomBatchEntry, RoomRecord, RoomRun} from './store';
 import type {RoomTurnResult} from './turn-result';
 
-export const turnDeadline = (): number => Date.now() + 150_000;
+export const turnDeadline = (startedAt=Date.now()): number => startedAt + 150_000;
 
 export function effectiveReason(room: RoomRecord): RoomReason {
-    return room.active && room.active.deadline <= Date.now() ? 'unverified' : room.reason;
+    const run=room.active;
+    if (!run) return room.reason;
+    if (!room.workflowBranchId || room.nativeDispatch) return run.deadline<=Date.now()?'unverified':room.reason;
+    const pending=Object.entries(room.modelTasks ?? {}).filter(([id])=>!run.batch?.results?.[id]).map(([,task])=>task);
+    if (room.modelTask) pending.push(room.modelTask);
+    const expired=pending.some(task=>(task.startedAt===undefined?run.deadline:turnDeadline(task.startedAt))<=Date.now());
+    return expired?'unverified':room.reason;
 }
 
 export function view(room: RoomRecord, operationId?: string): RoomView {

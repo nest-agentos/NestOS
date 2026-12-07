@@ -275,7 +275,7 @@ export class RoomExecution {
         await store.update(request, current => {
             if (!current || current.active?.id !== request.operationId || current.turns !== turn || current.nativeDispatch)
                 return fail('ROOM_CONFLICT');
-            return {...current, nativeDispatch: id, nativeReceipt: undefined, nativeSession: undefined};
+            return {...current, active:{...current.active,deadline:turnDeadline()}, nativeDispatch: id, nativeReceipt: undefined, nativeSession: undefined};
         });
     }
 
