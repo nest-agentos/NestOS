@@ -1,5 +1,6 @@
 import { createModuleLogger, escapeHTML, t } from '@nestos/common';
 import {renderDetailList} from '@nestos/workbench-ui';
+import {mailConfirmationMatch} from '@nestos/app-contracts/superadmin';
 import type {
     PendingConfirmationRecord,
     SuperadminBatchItemRecord,
@@ -51,6 +52,7 @@ export function renderConfirmationCard(record: PendingConfirmationRecord, discus
             ${record.isBatch ? `<span>${escapeHTML(t('superadmin.confirm.batchCount', {count: record.items.length}))}</span>` : ''}
         </div>
         ${record.conflictReason ? `<p class="superadmin__error">${escapeHTML(record.conflictReason)}</p>` : ''}
+        ${needsMailScope(record, status) ? `<p>${escapeHTML(t('superadmin.confirm.mailMatchRequired'))}</p>` : ''}
         ${renderItems(record, pending)}
         ${renderActions(record, status, discuss && canDiscussDecision(record), review && !!decisionReviewTarget(record))}
         <p class="superadmin__confirm-feedback" role="status" data-confirm-feedback="${escapeHTML(record.requestId)}"></p>
@@ -80,6 +82,10 @@ function renderParameters(record: PendingConfirmationRecord): string {
     if (decision) rows.push([t('kanban.recurrence.mode'), t(record.params.manualStart === false
         ? 'superadmin.confirm.startAfterApproval' : 'kanban.recurrence.manual')]);
     return renderDetailList(rows);
+}
+
+function needsMailScope(record: PendingConfirmationRecord, status: PendingConfirmationRecord['status']): boolean {
+    return record.action === 'mail.delete' && (status === 'expired' || status === 'conflicted') && !mailConfirmationMatch(record.params);
 }
 
 function renderDecisionReview(review: NonNullable<SuperadminBatchItemRecord['decisionReview']>, accepting: boolean): string {
@@ -116,7 +122,8 @@ function renderActions(record: PendingConfirmationRecord, status: PendingConfirm
         : record.action === 'kanban.decision.review' ? decisionReviewLabel(record) : 'superadmin.confirm.approve';
     const legacyHandoff = discuss && record.action === 'kanban.decision.create';
     if (status === 'pending' && !legacyHandoff) buttons.push(needsPreview ? button('repreview', 'superadmin.confirm.repreview', true) : button('approve', approve, true));
-    if (!legacyHandoff && (status === 'conflicted' || status === 'expired')) buttons.push(button('repreview', 'superadmin.confirm.repreview', true));
+    if (!legacyHandoff && !needsMailScope(record, status) && (status === 'conflicted' || status === 'expired'))
+        buttons.push(button('repreview', 'superadmin.confirm.repreview', true));
     if (discuss) buttons.push(button('discuss', legacyHandoff ? 'superadmin.action.kanban.decision.discuss' : 'superadmin.confirm.discuss', legacyHandoff));
     if (status === 'pending') buttons.push(button('reject', 'superadmin.confirm.reject'));
     if (review) buttons.push(button('review', 'superadmin.confirm.prepareDecisionReview', true));
@@ -171,7 +178,7 @@ export function bindConfirmationCards(container: HTMLElement, options: Confirmat
         } catch (error) {
             const currentCard = [...container.querySelectorAll<HTMLElement>('[data-request-id]')].find(row => row.dataset.requestId === requestId);
             const feedback = currentCard?.querySelector<HTMLElement>('.superadmin__confirm-feedback');
-            if (feedback) feedback.textContent = error instanceof Error ? error.message : String(error);
+            if (feedback) feedback.textContent = confirmationError(error);
         } finally {
             setBusy(card, false);
             inflight.delete(requestId);
@@ -218,10 +225,23 @@ async function applyCardAction(record: PendingConfirmationRecord, approve: boole
     }
     if (reject) return port.rejectAction(record.requestId);
     const {action, params, sessionId} = record;
+    if (action === 'mail.delete') {
+        if (!port.repreviewMailDeletion) throw new Error(t('superadmin.confirm.mailMatchRequired'));
+        return port.repreviewMailDeletion({requestId: record.requestId, expectedDigest: record.digest});
+    }
     const targets = record.items.map(item => ({...item.target, revision: undefined}));
     return record.isBatch
         ? port.proposeBatchAction({action, targets, params, sessionId, queryComplete: true})
         : port.proposeAction({action, target: targets[0], params, sessionId});
+}
+
+function confirmationError(error: unknown): string {
+    const code = (error as {remoteCode?: string; code?: string})?.remoteCode ?? (error as {code?: string})?.code;
+    if (code === 'MAIL_MATCH_REQUIRED') return t('superadmin.confirm.mailMatchRequired');
+    if (code === 'MAIL_MATCH_EMPTY') return t('superadmin.confirm.mailMatchEmpty');
+    if (code === 'BATCH_QUERY_INCOMPLETE') return t('superadmin.confirm.mailMatchIncomplete');
+    if (code === 'BATCH_LIMIT_EXCEEDED') return t('superadmin.confirm.mailMatchTooLarge');
+    return error instanceof Error ? error.message : String(error);
 }
 
 function setBusy(card: HTMLElement | null, busy: boolean): void {

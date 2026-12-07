@@ -1,5 +1,6 @@
 import {MAX_MAIL_PREVIEW, queryMaterialMailMessages, snapshotMailDeletion} from './mail-deletion';
 import type {MailMessageMatch} from '@nestos/mail/contracts';
+import {mailConfirmationMatch} from '@nestos/app-contracts/superadmin';
 import {materialStorage, readMaterialFile} from '../session/session-materials';
 import {mailLifecycle} from '../mail/lifecycle';
 import {saveLocalSessionArchive} from '../session/local-archive-yaml';
@@ -458,6 +459,27 @@ export class SuperadminService implements SuperadminPort {
 
     confirmAction(request: SuperadminConfirmRequest): Promise<SuperadminActionReceipt> {
         return this.confirmation.confirm(request);
+    }
+
+    repreviewMailDeletion({requestId, expectedDigest}: Pick<SuperadminConfirmRequest, 'requestId' | 'expectedDigest'>): Promise<PendingConfirmationRecord> {
+        return auditSessionChange(this.hostPort, 'superadmin.mail.repreview', undefined,
+            () => this.rebuildMailPreview(requestId, expectedDigest));
+    }
+
+    private async rebuildMailPreview(requestId: string, expectedDigest: string): Promise<PendingConfirmationRecord> {
+        const record = await this.getConfirmation(requestId);
+        if (!record || record.action !== 'mail.delete' || !record.sessionId || record.initiatorId !== this.hostPort.actorId)
+            throw new FSError('ENOENT', 'Mail confirmation is unavailable');
+        await this.authorizeMailDelete(record.sessionId, true);
+        if (record.digest !== expectedDigest || !['expired', 'conflicted', 'pending'].includes(record.status))
+            throw new FSError('ECONFLICT', 'Mail confirmation changed; reload');
+        if (record.status === 'pending' && record.expiresAt > Date.now()) return record;
+        const match = mailConfirmationMatch(record.params);
+        if (!match) throw Object.assign(new FSError('EINVAL', 'Specify a mail matching field in the conversation'), {remoteCode: 'MAIL_MATCH_REQUIRED'});
+        const result = await this.previewMailDeletion(record.sessionId, match, new AbortController().signal);
+        const refreshed = result.requestId && await this.getConfirmation(result.requestId);
+        if (refreshed) return refreshed;
+        throw Object.assign(new FSError('EINVAL', 'Mail preview could not be rebuilt'), {remoteCode: result.code ?? 'MAIL_MATCH_EMPTY'});
     }
 
     private async notifyMailArchive(operationId: string, stage: 'admitted' | 'settled'): Promise<void> {

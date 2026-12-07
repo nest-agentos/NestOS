@@ -11,6 +11,7 @@ import {NodeSqliteSidecarDb} from '@nestos/node-host/storage';
 import {openLocalFSBackend} from '@nestos/vfsdriver-local';
 import {createSuperadminTools} from '../../../backend/app-core/src/superadmin';
 import {mailLifecycle} from '../../../backend/app-core/src/mail/lifecycle';
+import {SuperadminStore} from '../../../backend/app-core/src/superadmin/store';
 import {RuntimeApi} from '../../node-host/src/http/runtime-api';
 import {authenticatedFetch, close, secureServers} from './tls-fixture';
 
@@ -89,6 +90,8 @@ async function verifyConfirm(runtime: Awaited<ReturnType<typeof createNodeRuntim
     const tools = createSuperadminTools(() => service);
     const invoke = async (id: string, args: Record<string, unknown>) => JSON.parse(await tools.find(tool => tool.meta.id === id)!
         .invoke(args, {sessionId: session.sessionId, abortSignal: new AbortController().signal} as never) as string);
+    await verifyMailRepreview(runtime, app, session.sessionId, await invoke('superadmin_propose_batch_action',
+        {action: 'mail.delete', mailMatch: {field: 'subject', term: 'Unique delete target'}}));
     const read = await invoke('superadmin_query_mail', {mode: 'messages', subjectPattern: '^Unique delete target$'});
     const count = await invoke('superadmin_query_mail', {mode: 'summary', subjectPattern: '^Unique delete target$'});
     expect(count).toMatchObject({status: 'ok', matchingMessages: 1, totalThreads: 1});
@@ -104,6 +107,20 @@ async function verifyConfirm(runtime: Awaited<ReturnType<typeof createNodeRuntim
     expect(targets).toHaveLength(50);
     const confirmation = await service.proposeToolBatchAction({action: 'mail.delete', targets, sessionId: session.sessionId});
     await verifyBackgroundCleanup(runtime, app, mail, http, session.sessionId, confirmation.requestId);
+}
+
+async function verifyMailRepreview(runtime: Awaited<ReturnType<typeof createNodeRuntime>>,
+    app: Awaited<ReturnType<HttpViewClient['start']>>, sessionId: string, preview: {requestId: string}) {
+    const port = app.backend.superadmin!, store = new SuperadminStore(await runtime.vfs.openFileSystem('/'));
+    const expired = await store.updateConfirmation(preview.requestId, row => ({...row!, expiresAt: Date.now() - 1000}));
+    const input = {requestId: expired.requestId, expectedDigest: expired.digest};
+    await expect(port.repreviewMailDeletion!({...input, expectedDigest: 'wrong'})).rejects.toMatchObject({code: 'ECONFLICT'});
+    const next = await port.repreviewMailDeletion!(input);
+    expect(next).toMatchObject({status: 'pending', sessionId, params: {matchField: 'subject', matchTerm: 'Unique delete target'}});
+    expect(next.items.map(item => item.target)).toEqual(expired.items.map(item => item.target));
+    expect(next.operationId).not.toBe(expired.operationId);
+    expect(next.expiresAt).toBeGreaterThan(Date.now());
+    await port.rejectAction(next.requestId);
 }
 
 async function verifyBackgroundCleanup(runtime: Awaited<ReturnType<typeof createNodeRuntime>>,

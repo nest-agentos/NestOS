@@ -61,6 +61,24 @@ it('collapses the confirmation dock locally and keeps the pending count current'
     } finally {view.close();}
 });
 
+it('renews a filtered mail confirmation and asks for a scope on legacy cards', async () => {
+    const old = {...record('old-mail'), action: 'mail.delete' as const, sessionId: 'session', expiresAt: 1};
+    const filtered = {...old, requestId: 'filtered-mail', params: {matchField: 'subject', matchTerm: 'qwen4'}};
+    const refreshed = {...filtered, expiresAt: Date.now() + 60_000};
+    const repreviewMailDeletion = vi.fn(async () => refreshed), proposeBatchAction = vi.fn();
+    const port = {repreviewMailDeletion, proposeBatchAction, onChange: () => () => {}} as unknown as SuperadminPort;
+    const host = document.body.appendChild(document.createElement('div'));
+    const view = mountManagementConfirmations(host, {port, canOperate: true, isAdmin: true}, 'session', vi.fn(), {initial: [old, filtered]});
+    try {
+        expect(host.querySelector('[data-request-id="old-mail"]')?.textContent).toContain('重新指定');
+        expect(host.querySelector('[data-confirm-repreview="old-mail"]')).toBeNull();
+        host.querySelector<HTMLButtonElement>('[data-confirm-repreview="filtered-mail"]')!.click();
+        await vi.waitFor(() => expect(host.querySelector('[data-confirm-approve="filtered-mail"]')).not.toBeNull());
+        expect(repreviewMailDeletion).toHaveBeenCalledExactlyOnceWith({requestId: 'filtered-mail', expectedDigest: filtered.digest});
+        expect(proposeBatchAction).not.toHaveBeenCalled();
+    } finally {view.close();}
+});
+
 it('opens the saved decision contents in the originating confirmation dock before committing review', async () => {
     const board = {kind: 'kanban-board' as const, id: 'development', scope: 'user:admin'};
     const target = {kind: 'kanban-decision' as const, id: 'decision', parentId: board.id, scope: board.scope};

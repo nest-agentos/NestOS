@@ -429,6 +429,13 @@ export interface SuperadminConfirmationFilter {
     limit?: number;
 }
 
+export function mailConfirmationMatch(params: Record<string, unknown>): {field: 'subject' | 'sender' | 'body'; term: string} | undefined {
+    const {matchField, matchTerm} = params;
+    if (matchField !== 'subject' && matchField !== 'sender' && matchField !== 'body') return;
+    if (typeof matchTerm !== 'string' || !matchTerm.trim() || matchTerm.length > 120) return;
+    return {field: matchField, term: matchTerm};
+}
+
 export interface SuperadminChangeEvent {
     kind: 'session' | 'confirmation' | 'schedule' | 'run' | 'permissions' | 'refresh';
     resourceId?: string;
@@ -446,6 +453,7 @@ export interface SuperadminPort {
     proposeAction(input: SuperadminActionProposalInput): Promise<PendingConfirmationRecord>;
     proposeBatchAction(input: SuperadminBatchProposalInput): Promise<PendingConfirmationRecord>;
     confirmAction(request: SuperadminConfirmRequest): Promise<SuperadminActionReceipt>;
+    repreviewMailDeletion?(request: Pick<SuperadminConfirmRequest, 'requestId' | 'expectedDigest'>): Promise<PendingConfirmationRecord>;
     rejectAction(requestId: string, reason?: string): Promise<PendingConfirmationRecord>;
     getConfirmation(requestId: string): Promise<PendingConfirmationRecord | undefined>;
     listConfirmations(filter?: SuperadminConfirmationFilter): Promise<PendingConfirmationRecord[]>;
