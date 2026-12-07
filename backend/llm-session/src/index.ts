@@ -352,7 +352,7 @@ async function resolveSessionConnection(options: ConversationSystemOptions, sess
 export { hasCommittedSubmission } from './persistence/submission-receipt';
 export { createInstructionQueueSessions, type InstructionQueueSessions } from './persistence/instruction-queue-sessions';
 export { SessionExecutionActivity } from './session/session-execution-activity';
-export { readSessionInstructionQueue } from './persistence/instruction-queue-store';
+export { hasAcceptedSessionInstruction, readSessionInstructionQueue } from './persistence/instruction-queue-store';
 
 export * from './contracts';
 export { createSessionHost, type SessionHostPorts, type SessionHost, type SessionLogger, type SessionTextKey } from './utils/host-ports';

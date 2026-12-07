@@ -463,7 +463,7 @@ export interface SuperadminPort {
     listRuns(filter?: SuperadminRunFilter): Promise<SuperadminResourcePage<SuperadminRunRecord>>;
     getRun(runId: string): Promise<SuperadminRunRecord | undefined>;
     listSessions(): Promise<SuperadminSessionSummary[]>;
-    createSessionDraft(input?: { sessionId?: string; title?: string }): Promise<SuperadminSessionSummary>;
+    createSessionDraft(input?: { sessionId?: string; title?: string; reuseUnsent?: true; preferredSessionId?: string }): Promise<SuperadminSessionSummary>;
     openSession(sessionId: string): Promise<SuperadminSessionSummary>;
     renameSession(sessionId: string, title: string): Promise<SuperadminSessionSummary>;
     setSessionsArchived(input: SuperadminSessionArchiveRequest): Promise<SuperadminSessionArchiveResult>;

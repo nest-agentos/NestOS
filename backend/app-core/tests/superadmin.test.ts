@@ -253,6 +253,7 @@ async function setupFixture(options: {
         remoteMounts,
         harnessOps,
         sessionTasks,
+        kernel,
         getInterruptCount: () => interruptCalled,
         setNativeState: (state: typeof nativeState) => {nativeState = state;},
         bumpMountRevision: () => { mountRevision++; },
@@ -556,6 +557,32 @@ describe('SuperadminService core workflows & security boundaries', () => {
         }
         expect(await service.openSession(draft.sessionId)).toMatchObject({title: text.slice(0, 32) + '…'});
         expect(await service.openSession(custom.sessionId)).toMatchObject({title: custom.title});
+    });
+
+    it('resumes a saved composer and leaves accepted or running conversations alone', async () => {
+        const {service, repository, kernel} = await setupFixture();
+        const saved = await service.createSessionDraft();
+        await service.renameSession(saved.sessionId, 'Saved draft');
+        await repository.updateUIState(saved.sessionId, {branchDrafts: {main: {inputText: 'Unsent prompt'}}});
+        const empty = await service.createSessionDraft();
+        const open = (sessionId?: string, preferredSessionId?: string) =>
+            service.createSessionDraft({sessionId, preferredSessionId, reuseUnsent: true});
+        expect((await open()).sessionId).toBe(saved.sessionId);
+        expect((await open(undefined, empty.sessionId)).sessionId).toBe(empty.sessionId);
+
+        const queue = await kernel.openSession(saved.sessionId);
+        await queue.setShared('conversation/instructions', {schemaVersion: 1, sessionId: saved.sessionId,
+            paused: false, items: [], accepted: [{id: 'sent', digest: 'a'.repeat(64)}]});
+        expect((await open(undefined, saved.sessionId)).sessionId).toBe(empty.sessionId);
+
+        await new RoundLog(repository, empty.sessionId).append('main', {id: 'first', sessionId: empty.sessionId,
+            historyParentIds: [], executions: [], input: [{role: 'user', content: 'Sent'}], output: [],
+            createdAt: Date.now(), status: 'running', origin: 'user'});
+        const [first, second] = await Promise.all([open('composer-a', empty.sessionId), open('composer-b', empty.sessionId)]);
+        expect(first.sessionId).toBe(second.sessionId);
+        expect([saved.sessionId, empty.sessionId]).not.toContain(first.sessionId);
+        expect(await service.listSessions()).toHaveLength(3);
+        expect((await open(first.sessionId)).sessionId).toBe(first.sessionId);
     });
 
     it('omits a dangling management binding from the session directory', async () => {

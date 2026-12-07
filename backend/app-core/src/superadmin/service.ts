@@ -9,6 +9,8 @@ import {saveLocalSessionArchive} from '../session/local-archive-yaml';
 import { createModuleLogger, diagnosticContext, formatDefaultFileTitle, randomUUID } from '@nestos/common';
 import type { Kernel } from '@nestos/durable-kernel';
 import type { FlowDefinitionStore, ISessionRepository, VFSAgentService } from '@nestos/llm-session';
+import {hasAcceptedSessionInstruction} from '@nestos/llm-session';
+import {mapConcurrent} from '../utils/map-concurrent';
 import type { LocalApplicationServices, SessionDeletionAcceptance } from '@nestos/app-contracts/services';
 import type { UserModuleAction } from '@nestos/app-contracts/user-permissions';
 import type {
@@ -50,7 +52,7 @@ import { SuperadminConfirmationService } from './confirmation';
 import { SuperadminDispatcher } from './dispatcher';
 import { createDefaultSuperadminHostPort, type SuperadminHostPort } from './host-port';
 import { SuperadminScheduler } from './scheduler';
-import { SuperadminStore } from './store';
+import { SuperadminStore, type SuperadminSessionBinding } from './store';
 import { isSuperadminToolId, isSuperadminWriteToolId, SUPERADMIN_READ_TOOL_IDS, SUPERADMIN_WRITE_TOOL_IDS } from './tools';
 import {auditSessionChange, recordSuperadminAudit, auditErrorCode} from './audit';
 import type {SuperadminAuditEntry} from './host-port';
@@ -109,6 +111,7 @@ export class SuperadminService implements SuperadminPort {
     private mailTimer?: ReturnType<typeof setInterval>;
     private mailMaintenance?: Promise<void>;
     private readonly archivedSessions = new Map<string, number>();
+    private openingComposer?: Promise<SuperadminSessionSummary>;
 
     constructor(private readonly deps: SuperadminServiceDeps) {
         this.hostPort = deps.hostPort ?? createDefaultSuperadminHostPort();
@@ -619,9 +622,50 @@ export class SuperadminService implements SuperadminPort {
         }
     }
 
-    async createSessionDraft(input?: { sessionId?: string; title?: string }): Promise<SuperadminSessionSummary> {
+    async createSessionDraft(input?: Parameters<SuperadminPort['createSessionDraft']>[0]): Promise<SuperadminSessionSummary> {
         const sessionId = input?.sessionId?.trim() || randomUUID();
+        if (input?.reuseUnsent && !input.title?.trim()) {
+            return auditSessionChange(this.hostPort, 'superadmin.session.open-or-create', sessionId,
+                () => this.openComposer(sessionId, input.preferredSessionId), value => value.sessionId);
+        }
         return auditSessionChange(this.hostPort, 'superadmin.session.create', sessionId, () => this.createBoundDraft(sessionId, input?.title));
+    }
+
+    private async openComposer(sessionId: string, preferred?: string): Promise<SuperadminSessionSummary> {
+        const authorization = {capability: 'operate' as const, operation: 'superadmin.session.open-or-create'};
+        await this.authorizer.require(authorization);
+        if (!/^[a-zA-Z0-9_-]{1,128}$/.test(sessionId)) throw new FSError('EINVAL', 'Invalid superadmin session ID');
+        const result = await (this.openingComposer ??= this.selectComposer(sessionId, preferred)
+            .finally(() => {this.openingComposer = undefined;}));
+        await this.authorizer.require({...authorization, sessionId: result.sessionId});
+        return result;
+    }
+
+    private async selectComposer(sessionId: string, preferred?: string): Promise<SuperadminSessionSummary> {
+        const recorded = await this.store.getSession(sessionId);
+        if (recorded) return this.createBoundDraft(sessionId);
+        if (preferred && /^[a-zA-Z0-9_-]{1,128}$/.test(preferred)) {
+            const previous = await this.reusableComposer(await this.store.getSession(preferred));
+            if (previous) return previous.session;
+        }
+        const [bindings, summaries] = await Promise.all([this.store.listSessions(this.hostPort.actorId),
+            this.deps.sessionRepository.listSummariesInFolder?.(SUPERADMIN_SESSIONS_FOLDER)]);
+        const responded = new Set(summaries?.filter(row => row.lastResponseAt !== undefined).map(row => row.id));
+        const drafts = await mapConcurrent(bindings.filter(row => row.sessionId !== preferred && !responded.has(row.sessionId)), 4,
+            row => this.reusableComposer(row));
+        return (drafts.find(draft => draft?.hasInput) ?? drafts.find(Boolean))?.session ?? this.createBoundDraft(sessionId);
+    }
+
+    private async reusableComposer(binding?: SuperadminSessionBinding) {
+        if (!binding || binding.ownerId !== this.hostPort.actorId || binding.analysisOnly || binding.archivedAt !== undefined) return;
+        const repository = this.deps.sessionRepository;
+        const manifest = await this.readSessionMetadata(binding.sessionId);
+        if (manifest?.folder !== SUPERADMIN_SESSIONS_FOLDER || manifest.parentSessionId || manifest.rootRoundId
+            || manifest.currentHead || manifest.lastResponseAt !== undefined || Object.values(manifest.branches).some(Boolean)) return;
+        if (await repository.isSessionDeletionPending?.(binding.sessionId)
+            || await hasAcceptedSessionInstruction(this.deps.kernel, binding.sessionId)) return;
+        const hasInput = Object.values(manifest.uiState?.branchDrafts ?? {}).some(row => !!row.inputText?.trim() || !!row.inputFiles?.length);
+        return {session: {...binding, title: manifest.title, updatedAt: manifest.updatedAt}, hasInput};
     }
 
     private async createBoundDraft(sessionId: string, proposedTitle?: string): Promise<SuperadminSessionSummary> {

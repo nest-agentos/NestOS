@@ -30,12 +30,13 @@ export function auditErrorCode(error: unknown): string {
 }
 
 export async function auditSessionChange<T>(host: SuperadminHostPort, action: string, sessionId: string | undefined,
-    work: () => Promise<T>): Promise<T> {
+    work: () => Promise<T>, resultSessionId?: (value: T) => string): Promise<T> {
     const operationId = randomUUID(), started = Date.now();
     const report = (result: string, code?: string) => recordSuperadminAudit(host, {event: 'superadmin.session',
         operation: action, operationId, sessionId, stage: 'commit', result, code, durationMs: Date.now() - started});
     try {
         const result = await work();
+        sessionId = resultSessionId?.(result) ?? sessionId;
         await report('success');
         return result;
     } catch (error) {

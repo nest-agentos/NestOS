@@ -1,6 +1,7 @@
 import {isHarnessConnectionSnapshot} from '../session/harness-binding';
 import {isAttachmentContentIdentity} from '../contracts/chat';
 import type { JsonValue, Kernel } from '@nestos/durable-kernel';
+import {KernelError, KernelErrorCode} from '@nestos/durable-kernel';
 import type { SessionInstructionQueue } from '../contracts/instruction-queue';
 import { flowRevisionDigest } from '@nestos/llm-flow';
 import { isFlowConnectionSnapshot } from '../session/flow-connection-snapshot';
@@ -26,6 +27,17 @@ export function instructionQueueProjection(queue: SessionInstructionQueue): Sess
 
 export async function readSessionInstructionQueue(kernel: Kernel, sessionId: string): Promise<SessionInstructionQueue> {
     return instructionQueueProjection(await new InstructionQueueStore(kernel).read(sessionId));
+}
+
+/** A durable enqueue counts even if the first model execution has not produced a round. */
+export async function hasAcceptedSessionInstruction(kernel: Kernel, sessionId: string): Promise<boolean> {
+    try {
+        const queue = await new InstructionQueueStore(kernel).read(sessionId);
+        return !!(queue.accepted?.length || queue.items.length || queue.cancelledIds?.length);
+    } catch (error) {
+        if (error instanceof KernelError && error.code === KernelErrorCode.SESSION_NOT_FOUND) return false;
+        throw error;
+    }
 }
 
 /** The Kernel supplies versioned storage; queue semantics stay in llm-session. */

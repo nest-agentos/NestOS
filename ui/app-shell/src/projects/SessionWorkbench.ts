@@ -1430,7 +1430,10 @@ export class SessionWorkbench implements WorkspaceController {
         if (rootPage || this.inRoot(resourceId) || room?.projectId === SUPERADMIN_PROJECT_ID) {
             await this.refreshRootAccess();
             if (rootPage) return this.openManagementPage(rootPage);
-            if (resourceId.endsWith('/@new')) {await this.createResource({...options, parentPath: folderBrowserPath(SUPERADMIN_PROJECT_PATH)}); return;}
+            if (resourceId.endsWith('/@new')) {
+                await this.createResource({...options, parentPath: folderBrowserPath(SUPERADMIN_PROJECT_PATH), reuseUnsent: true});
+                return;
+            }
         }
         const navigationStarted = performance.now();
         if (room?.branchId && room.roomId) return this.selectRoomBranch(room.projectId, room.roomId, room.branchId);
@@ -3666,7 +3669,7 @@ export class SessionWorkbench implements WorkspaceController {
         }, note, {hideName: true, confirmLabel: t('project.resetDraft')});
     }
     private openProjectComposer(path?: string): Promise<void> {
-        if (this.inRoot(path ?? this.getNavigationScope())) return this.createResource({parentPath: path}).then(() => {});
+        if (this.inRoot(path ?? this.getNavigationScope())) return this.createResource({parentPath: path, reuseUnsent: true}).then(() => {});
         return path ? this.openResource(path + '/@new', {fromSidebar: true}) : this.startSessionDraft();
     }
     private async pickTagProject(action: TagProjectAction): Promise<void> {
@@ -3805,14 +3808,17 @@ export class SessionWorkbench implements WorkspaceController {
         if (preferences && receiver && this.editor === receiver) await receiver.commands.inheritDraftPreferences?.(preferences);
     }
 
-    async createResource(options: { title?: string; parentPath?: string | null; initialInputState?: { text?: string; agentId?: string } } = {}): Promise<string> {
+    async createResource(options: { title?: string; parentPath?: string | null; initialInputState?: { text?: string; agentId?: string }; reuseUnsent?: true } = {}): Promise<string> {
         if (this.closed) throw new Error('Session workspace closed');
         const root = this.inRoot(options.parentPath ?? this.getNavigationScope());
         if (root) await this.refreshRootAccess();
-        const id = root && this.management ? (await this.management.port.createSessionDraft({sessionId: randomUUID(), title: options.title})).sessionId
+        const requestedId = root && this.management ? randomUUID() : undefined;
+        const reuse = options.reuseUnsent && !options.initialInputState;
+        const id = requestedId && this.management ? (await this.management.port.createSessionDraft({sessionId: requestedId, title: options.title,
+            ...(reuse && {reuseUnsent: true, preferredSessionId: workbenchSessionId(this.active)})})).sessionId
             : await this.sessions.create(options.title || formatDefaultFileTitle(), await this.creationFolder(options.parentPath));
         const opening = this.openResource(id, { initialInputState: options.initialInputState });
-        await Promise.all([opening, this.sidebarUI?.refresh()]);
+        await Promise.all([opening, !requestedId || requestedId === id ? this.sidebarUI?.refresh() : undefined]);
         if (!this.closed && this.active === id) {
             // The editor can finish before its new sidebar entry is available.
             await this.selectPath(await this.sessionPath(id));
