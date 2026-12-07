@@ -32,6 +32,35 @@ it('relocates existing central conversation data while keeping runtime controls 
     expect(await reopened.readDocument(id, 'round.json')).toBe(JSON.stringify('history'));
 });
 
+it.each([false, true])('deletes the relocated Session and grants after partial cleanup: %s', async partial => {
+    const id = await repository.createSession('Relocated'), central = `/var/lib/sessions/${id}`;
+    const sibling = await repository.createSession('Sibling');
+    await fs.meta.seq!.setEntry(`${central}/session.seq`, 'files', 'runtime grant');
+    repository.setStorageDirectoryResolver(async () => directory);
+    await repository.relocateProjectStorage(id);
+    await repository.requestSessionDeletion(id, 'relocated-cleanup');
+    if (partial) await fs.driver.delete([central], {recursive: true});
+    await repository.deleteSession(id);
+    expect(await fs.driver.exists(central)).toBe(false);
+    expect(await fs.driver.exists(`${directory}/${id}`)).toBe(false);
+    expect(await fs.meta.seq!.transaction!(tx => tx.getEntry(`${central}/session.seq`, 'files'))).toBeNull();
+    expect(await repository.pendingSessionDeletions()).toEqual([]);
+    expect((await repository.getManifest(sibling)).id).toBe(sibling);
+});
+
+it('keeps both storage locations when the central manifest conflicts with the deletion', async () => {
+    const id = await repository.createSession('Relocated'), central = `/var/lib/sessions/${id}`;
+    repository.setStorageDirectoryResolver(async () => directory);
+    await repository.relocateProjectStorage(id);
+    const manifest = await fs.meta.seq!.getEntry(`${directory}/${id}/session.seq`, 'session');
+    await fs.meta.seq!.setEntry(`${central}/session.seq`, 'session', manifest!);
+    await repository.requestSessionDeletion(id, 'location-conflict');
+    await expect(repository.deleteSession(id)).rejects.toMatchObject({code: 'ECONFLICT'});
+    expect(await fs.driver.exists(`${directory}/${id}`)).toBe(true);
+    expect(await fs.meta.seq!.getEntry(`${central}/session.seq`, 'session')).toBe(manifest);
+    expect(await repository.pendingSessionDeletions()).toMatchObject([{id, operationId: 'location-conflict'}]);
+});
+
 it('correlates successful migration phases without writing manifest or attachment content to logs', async () => {
     const id = await repository.createSession('PRIVATE_TITLE'), from = `/var/lib/sessions/${id}`, to = `${directory}/${id}`;
     await repository.writeAttachment(id, 'private.txt', new TextEncoder().encode('PRIVATE_ATTACHMENT').buffer);

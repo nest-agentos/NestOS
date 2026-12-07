@@ -429,19 +429,32 @@ export class SessionRepository implements ISessionRepository {
         });
     }
     async deleteSession(id: string): Promise<void> {
-        const root = await this.root(id);
         const p = await this.paths(id);
         await this.prepareSessionDeletion(id);
+        const central = sessionStorageRoot(id);
+        const roots = p.root === central ? [central] : [central, p.root];
+        await new SessionStorageTrace('session.storage.delete', {sessionId: id}, this.logger).run(async trace => {
+            if (p.root !== central) await trace.step('validate-runtime-storage', () => this.assertDetachedRuntimeStorage(central));
+            await trace.step('delete-directories', () => this.deleteStorageDirectories(roots));
+            await trace.step('clear-records', () => this.clearEntries(roots.flatMap(root => [`${root}/session.seq`, `${root}/history.seq`])));
+            await trace.step('remove-location', () => this.fs.meta.seq!.deleteEntry(FOLDERS_PATH, `storage/${id}`));
+            if (await trace.step('finish-intent', () => this.relations.finishDeletion(id))) this.notifyDeletionProgress();
+            else this.notify();
+        });
+    }
+    private async assertDetachedRuntimeStorage(root: string): Promise<void> {
+        const manifest = await this.fs.meta.seq!.transaction!(tx => tx.getEntry(`${root}/session.seq`, 'session'));
+        if (manifest !== null) {
+            throw new FSError('ECONFLICT', 'Central Session storage still holds a manifest');
+        }
+    }
+    private async deleteStorageDirectories(roots: string[]): Promise<void> {
         // Physical storage goes first. Clearing records before a delete that can
         // still fail (fixed Kernel layout, host permissions) loses the Session
         // while leaving its directory behind, which is unrecoverable.
-        if (await this.fs.driver.exists(root)) await this.fs.driver.delete([root], { recursive: true });
-        // Deleting files does not purge SeqFile records, and stale records would
-        // resurrect the Session if its identity is ever reused.
-        await this.clearEntries([p.session, p.history]);
-        await this.fs.meta.seq!.deleteEntry(FOLDERS_PATH, `storage/${id}`);
-        if (await this.relations.finishDeletion(id)) this.notifyDeletionProgress();
-        else this.notify();
+        for (const root of roots) {
+            if (await this.fs.driver.exists(root)) await this.fs.driver.delete([root], {recursive: true});
+        }
     }
     private deletionNotification?: ReturnType<typeof setTimeout>;
     private notifyDeletionProgress(): void {

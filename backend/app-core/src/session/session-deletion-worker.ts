@@ -35,8 +35,10 @@ export function rejectedDeletion(sessionId: string, error: unknown): SessionDele
 
 export function reportDeletionFailure(record: DeletionDiagnosticSink | undefined, started: number,
     fields: Pick<DiagnosticEvent, 'operationId' | 'stage' | 'sessionId' | 'count'>, error: unknown): void {
-    const event = {...fields, module: 'application', operation: 'session.delete.batch', result: 'failure', level: 'warn',
-        code: failureCode(error, 'SESSION_DELETION_ACCEPT_FAILED'), durationMs: Math.round(performance.now() - started)} as const;
+    const cleanup = fields.stage === 'cleanup';
+    const event = {...fields, module: 'application', operation: cleanup ? 'session.delete' : 'session.delete.batch', result: 'failure', level: 'warn',
+        code: failureCode(error, cleanup ? 'SESSION_DELETION_CLEANUP_FAILED' : 'SESSION_DELETION_ACCEPT_FAILED'),
+        durationMs: Math.round(performance.now() - started)} as const;
     try {record?.(event);}
     catch { /* Diagnostics cannot change an acceptance receipt. */ }
 }
@@ -141,6 +143,7 @@ export class SessionDeletionWorker {
             deletionLog(job, 'cleanup', started);
         } catch (error) {
             const code = failureCode(error, 'SESSION_DELETION_CLEANUP_FAILED');
+            reportDeletionFailure(this.record, started, {operationId: job.operationId, stage: 'cleanup', sessionId: job.id}, error);
             deletionLog(job, 'cleanup', started, code);
             await this.repository.recordSessionDeletionFailure(job.id, job.operationId, code)
                 .catch(error => deletionLog(job, 'failure-receipt', started, failureCode(error, 'SESSION_DELETION_RECEIPT_FAILED')));
