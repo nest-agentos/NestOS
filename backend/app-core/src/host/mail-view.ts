@@ -15,6 +15,7 @@ async function openArchive(vfs: FileSystemsPort) {
         vfs.openFileSystem('/var/lib'), mailLifecycle(vfs)]);
     const archive = new MailArchive({files, storage, indexPath: '/mail/archive.seq', createOperationId: randomUUID,
         hiddenMessages: paths => lifecycle.hidden(paths),
+        isHiddenMessageCleanup: path => lifecycle.isHiddenMessageCleanup(path),
         diagnostic: record => {if (record.result === 'failure') log.warn(record.operation, record); else log.info(record.operation, record);}});
     const stop = lifecycle.observe(() => archive.invalidateMessages());
     return {archive, dispose: async () => {stop(); await archive.dispose();}};
