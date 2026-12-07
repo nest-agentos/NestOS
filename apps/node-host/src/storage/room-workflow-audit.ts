@@ -84,10 +84,12 @@ export class WorkflowAudit {
         } catch {return fail('AUDIT_INTEGRITY');}
     }
 
-    list(run:string,after:string,limit:number):AuditSpan[] {
+    list(run:string,after:string,limit:number,filter:Partial<Pick<AuditSpan,'turnId'|'kind'|'invocationId'>>={}):AuditSpan[] {
         if (!Number.isSafeInteger(limit) || limit<1 || limit>100) return fail('INVALID_AUDIT_PAGE');
-        const rows=this.db.prepare('SELECT metadata FROM audit_spans WHERE run_id=? AND span_id>? AND expires_at>? ORDER BY span_id LIMIT ?')
-            .all(run,after,Date.now(),limit) as {metadata:string}[];
+        const keys=(['turnId','kind','invocationId'] as const).filter(k=>filter[k]!==undefined);
+        const where=keys.map(k=>` AND json_extract(metadata,'$.${k}')=?`).join('');
+        const rows=this.db.prepare('SELECT metadata FROM audit_spans WHERE run_id=? AND span_id>? AND expires_at>?'+where+' ORDER BY span_id LIMIT ?')
+            .all(run,after,Date.now(),...keys.map(k=>filter[k]!),limit) as {metadata:string}[];
         return rows.map(row=>JSON.parse(row.metadata) as AuditSpan);
     }
 

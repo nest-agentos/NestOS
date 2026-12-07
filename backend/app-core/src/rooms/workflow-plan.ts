@@ -1,5 +1,7 @@
 import type {LocalApplicationServices,PendingPlanRevision,RoomWorkflowOperatorPort,RunnableNode,RoomTarget,SubPlanSpec} from '@nestos/app-contracts/services';
 import {expandSavedSubplans} from './workflow-subplan';
+import {validateCoordinator} from './workflow-coordinator';
+import {validateWorkflowTools} from './workflow-tools';
 import {validateWorkflowGate} from './workflow-gate';
 import {pinRoomChainMember,resolveChainStages} from './chain-plan';
 import {digestText} from './chain-store';
@@ -51,6 +53,8 @@ function resolveNode(node:RunnableNode,targets:RoomTarget[]) {
     if (node.executor?.nodeKind==='deterministic_gate') {validateWorkflowGate(node.executor);return {node,providers:[]};}
     if (node.executor?.nodeKind!=='swarm_room')
         return fail('UNSUPPORTED_EXECUTOR');
+    validateCoordinator(node);
+    validateWorkflowTools(node.executor.allowedTools);
     const settings=normalizeSettings(node.executor.settings), pinned=settings.members.map(member=>pinRoomChainMember(member,targets));
     for (const {member} of pinned) {
         const target=targets.find(t=>t.kind===member.target.kind && t.id===member.target.id);
@@ -72,13 +76,13 @@ function resolveNode(node:RunnableNode,targets:RoomTarget[]) {
 export function checkRevision(view:ReturnType<WorkflowRepository['readWorkflow']>,invocation:string,revision:PendingPlanRevision) {
     if (!Array.isArray(revision?.replacements) || revision.replacements.some(r=>!r?.nodeId || !r.executor)) return fail('INVALID_PLAN_REVISION');
     const row=view.invocations.find(item=>item.invocationId===invocation);
-    if (row?.status!=='waiting_approval' || ['REVISION_LIMIT','REDUCER_CONFLICT'].includes(row.errorCode ?? '') || row.proposedPlan) return fail('CHECKPOINT_CHANGED');
+    if (row?.status!=='waiting_approval' || ['REVISION_LIMIT','MAX_ITERATIONS_REACHED','REDUCER_CONFLICT'].includes(row.errorCode ?? '') || row.proposedPlan) return fail('CHECKPOINT_CHANGED');
     if (view.confirmDigest!==revision.expectedConfirmDigest) return fail('CONFIRM_DIGEST_DRIFT');
     const replacements=new Map(revision.replacements.map(item=>[item.nodeId,item.executor]));
     if (!replacements.size || replacements.size!==revision.replacements.length) return fail('INVALID_PLAN_REVISION');
     for (const id of replacements.keys()) {
         if (!view.plan.nodes.some(n=>n.nodeId===id) || view.invocations.some(n=>!n.inherited && n.nodeId===id &&
-            (n.status!=='waiting_approval' || n.errorCode==='REVISION_LIMIT'))) return fail('WORKFLOW_NODE_ALREADY_STARTED');
+            (n.status!=='waiting_approval' || ['REVISION_LIMIT','MAX_ITERATIONS_REACHED'].includes(n.errorCode ?? '')))) return fail('WORKFLOW_NODE_ALREADY_STARTED');
     }
     return replacements;
 }

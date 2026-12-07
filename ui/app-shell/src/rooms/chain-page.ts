@@ -1,6 +1,7 @@
 import {randomUUID, t} from '@nestos/common';
 import type {ApplicationBackend, RoomChainChange, RoomChainConfirmation, RoomChainPlan, RoomChainRead,
     RoomChainStage, RoomChainSummary, RoomWorkflowConfirmation, WorkflowSessionRef,WorkflowPlaybook,WorkflowRunCursor,WorkflowRunSummary} from '@nestos/app-contracts/services';
+import {benchmarkForm} from './workflow-benchmark';
 import {SessionEvidencePicker} from './workflow-session';
 import {WorkflowRunPage} from './workflow-page';
 import {chainButton, chainElement, confirmStageMembers, RoomChainPlanForm} from './chain-plan';
@@ -20,6 +21,7 @@ export class RoomChainPage {
     private readonly continueOperations = new Map<number, string>();
     private workflow?:WorkflowRunPage;
     private legacyOnly=false;
+    private benchmarkOpen=false;
     private materials?:SessionEvidencePicker;
     private playbook?:WorkflowPlaybook;
     private form?: RoomChainPlanForm;
@@ -51,7 +53,7 @@ export class RoomChainPage {
         window.addEventListener('online', this.observe);
     }
     async activate(): Promise<void> {
-        if (this.disposed || !this.visible || this.form || this.running) return;
+        if (this.disposed || !this.visible || this.form || this.benchmarkOpen || this.running) return;
         this.background=this.action(async () => {
             if (this.workflow) {
                 if (this.workflow.element.parentElement!==this.body) this.body.replaceChildren(this.workflow.element);
@@ -156,7 +158,14 @@ export class RoomChainPage {
             }
             if (!this.disposed) this.body.replaceChildren(chainButton(t('room.chain.title'), () => this.backToList()), this.form.element);
         }));
-        this.body.replaceChildren(start, list.childElementCount ? list : chainElement('p', t('room.chain.empty')));
+        const api=this.options.backend.roomWorkflows;
+        const demo=api && !this.legacyOnly && this.options.projectId==='root'?[chainButton(t('room.benchmark.title'),()=>void this.action(async()=>{
+            const form=await benchmarkForm(api,()=>this.options.backend.roomTargets('root'),this.options.source,work=>this.action(work),this.options.open);
+            if (this.disposed) return;
+            this.benchmarkOpen=true;
+            this.body.replaceChildren(chainButton(t('room.chain.title'),()=>this.backToList()),form);
+        }))]:[];
+        this.body.replaceChildren(start,...demo, list.childElementCount ? list : chainElement('p', t('room.chain.empty')));
     }
     private sessionSelection() {
         return this.materials?{sessionSource:{...this.materials.source,keys:[...this.materials.selected.keys()]}}:{};
@@ -219,7 +228,7 @@ export class RoomChainPage {
             ...confirmStageMembers(draft.plan, draft.confirmation, form.targets, plan => void this.review(plan), begin), previous, submit);
     }
     private backToList(): void {
-        this.form = undefined;this.materials=undefined;
+        this.benchmarkOpen=false;this.form = undefined;this.materials=undefined;
         this.draft = undefined;this.playbook=undefined;
         this.body.replaceChildren();
         queueMicrotask(() => this.invalidate());

@@ -77,7 +77,7 @@ export type FanInPolicy = {kind: 'all_must_succeed' | 'best_effort_with_warning'
 export interface RunnableNode {
     readonly nestingDepth?:number;
     readonly nodeId: string;
-    readonly executor: {nodeKind: 'swarm_room'; settings: RoomSettings; fallbackModels: readonly string[]}
+    readonly executor: {nodeKind: 'swarm_room'; proposalOptions?:readonly {id:string;plan:SubPlanSpec}[]; allowedTools?:readonly string[]; settings: RoomSettings; fallbackModels: readonly string[]}
         | {nodeKind: 'single_agent'; agentId: string; fallbackModels: readonly string[]}
         | {nodeKind: 'deterministic_gate'; registeredGateId: string; entryId?:string; schema?:Record<string,unknown>}
         | {nodeKind: 'external_agent'; bindingId: string; protocol: 'MCP' | 'A2A';bindingRevision?:string;budgetCap?:number}
@@ -85,10 +85,12 @@ export interface RunnableNode {
     readonly dependsOn: readonly string[];
     readonly checkpointBeforeStart?: boolean;
     readonly scatterBy?: {sourceNodeId: string; entryId: string; reducerNodeId: string; failurePolicy: FanInPolicy};
-    readonly onSignal: readonly {signal: 'REVISE'; targetNodeId: string; maxIterations: number}[];
+    readonly onSignal: readonly {signal: 'REVISE'; targetNodeId: string; maxIterations: number; iterationBasis?: 'attempts'}[];
 }
 
 export interface ExecutionPolicy {
+    readonly preapprovedSubplans?:boolean;
+    readonly allowedSwarms?:readonly string[];
     readonly maxDepth: number;
     readonly maxConcurrency: number;
     readonly rootTokenBudget: number;
@@ -185,7 +187,8 @@ export interface WorkflowMaterialOption {key:string;kind:'round'|'user'|'assista
 export interface WorkflowSessionCard {runId:string;branchId:string;title:string;summary:string;status:NodeStatus}
 export interface WorkflowSeed {sha:string;body:string;actor:string;title?:string;sourceKey?:string}
 export interface WorkflowSessionBinding {sessionId:string;branch:string;epoch:string}
-export type WorkflowPlanInput = ({plan:SubPlanSpec;playbook?:never} | {playbook:WorkflowPlaybook;plan?:never})
+export interface WorkflowBenchmark {scenario:'proposal'|'revision'|'scatter'|'steering';connectionId:string;modelId?:string}
+export type WorkflowPlanInput = ({plan:SubPlanSpec;playbook?:never;benchmark?:never} | {playbook:WorkflowPlaybook;plan?:never;benchmark?:never} | {benchmark:WorkflowBenchmark;plan?:never;playbook?:never})
     & {evidenceEntryIds:readonly string[];initialInput?:string;sessionSource?:WorkflowSessionSelection};
 export interface WorkflowSnapshotReview {
     entries: BlackboardEntry[];
@@ -244,9 +247,9 @@ export interface RoomWorkflowPort {
         Promise<{operationId: string; snapshotId: string}>;
     requestClarification(request: RoomChainScope & {invocation: InvocationIdentity; targetNodeId: string; question: string; budgetCap: number}):
         Promise<{operationId: string; clarificationInvocationId: string}>;
-    listAudit(request:RoomChainScope & {runId:string;after?:string;limit?:number}):Promise<readonly AuditSpan[]>;
-    readAudit(request: RoomChainScope & {runId: string; spanId: string}): Promise<{
-        span: AuditSpan; payload: AuditPayload;
+    listAudit(request:RoomChainScope & {runId:string;after?:string;limit?:number;turnId?:string;invocationId?:string;kind?:AuditSpan['kind']}):Promise<readonly AuditSpan[]>;
+    readAudit(request: RoomChainScope & {runId: string; spanId: string; withContext?:boolean}): Promise<{
+        span: AuditSpan; payload: AuditPayload; context?:{request?:AuditPayload;diff?:WorkflowSnapshotReview['diff']};
     }>;
 }
 

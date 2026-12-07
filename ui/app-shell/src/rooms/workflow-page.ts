@@ -120,6 +120,7 @@ export class WorkflowRunPage {
         if (row.errorCode) this.nodeError(el,view,row,spec);
         for (const snapshot of view.snapshots.filter(s=>s.producer.invocationId===row.invocationId))
             el.append(this.button(row.nodeId==='$input'?'room.chain.input':'room.chain.board',()=>this.snapshot(snapshot.snapshotId)));
+        if (spec?.executor.nodeKind==='swarm_room') el.append(this.button('room.workflow.audit',()=>this.audit(undefined,undefined,row.invocationId)));
         if (historical) return el;
         if (row.status==='waiting_approval') this.checkpoint(el,view,row);
         if (row.status==='running' && spec?.executor.nodeKind==='swarm_room') el.append(this.button('room.workflow.pause',()=>this.command({kind:'pauseRunningNode',invocationId:row.invocationId})));
@@ -151,7 +152,7 @@ export class WorkflowRunPage {
         el.append(this.button('room.chain.continue',()=>this.command({kind:'approve',invocationId:row.invocationId,
             confirmDigest:view.confirmDigest,snapshotId:row.reviewSnapshotId ?? ''})),
         this.button('room.workflow.editBoard',()=>this.editBoard(view,row)));
-        if (row.errorCode!=='REVISION_LIMIT') el.append(this.button('room.chain.editMembers',()=>this.editPlan(view,row)));
+        if (!['REVISION_LIMIT','MAX_ITERATIONS_REACHED'].includes(row.errorCode ?? '')) el.append(this.button('room.chain.editMembers',()=>this.editPlan(view,row)));
     }
     private async reviewSubplan(view:View,row:NodeInvocation) {
         const preview=await this.api.preview({...this.scope(),plan:row.proposedPlan!,evidenceEntryIds:[]});
@@ -200,7 +201,7 @@ export class WorkflowRunPage {
 
     private async editPlan(view:View,row:NodeInvocation) {
         const targets=await this.targets(), choices=view.plan.nodes.filter(n=>n.executor.nodeKind==='swarm_room' &&
-            !view.invocations.some(r=>!r.inherited && r.nodeId===n.nodeId && (r.status!=='waiting_approval' || r.errorCode==='REVISION_LIMIT')));
+            !view.invocations.some(r=>!r.inherited && r.nodeId===n.nodeId && (r.status!=='waiting_approval' || ['REVISION_LIMIT','MAX_ITERATIONS_REACHED'].includes(r.errorCode ?? ''))));
         const select=chainElement('select'),form=chainElement('div');
         for (const n of choices) if (n.executor.nodeKind==='swarm_room') select.append(new Option(n.executor.settings.title,n.nodeId));
         select.value=row.nodeId;
@@ -296,14 +297,14 @@ export class WorkflowRunPage {
         };
         await page();el.append(text,more);
     }
-    private async audit(after?:string,list=chainElement('ul')) {
-        const spans=await this.api.listAudit({...this.scope(),after,limit:50});
+    private async audit(after?:string,list=chainElement('ul'),invocationId?:string) {
+        const spans=await this.api.listAudit({...this.scope(),after,limit:50,...(invocationId?{invocationId,kind:'model' as const}:{})});
         for (const span of spans) {
             const li=chainElement('li');li.append(chainButton(span.kind+' · '+span.operationId,()=>void this.action(async()=>{
-                const {payload}=await this.api.readAudit({...this.scope(),spanId:span.spanId});
-                li.append(chainElement('pre',JSON.stringify(payload,null,2)));
+                const details=await this.api.readAudit({...this.scope(),spanId:span.spanId,withContext:!!invocationId});
+                li.querySelector('pre')?.remove();li.append(chainElement('pre',JSON.stringify(details,null,2)));
             })));list.append(li);
         }
-        this.show(list,...(spans.length===50?[this.button('room.chain.more',()=>this.audit(spans.at(-1)!.spanId,list))]:[]));
+        this.show(list,...(spans.length===50?[this.button('room.chain.more',()=>this.audit(spans.at(-1)!.spanId,list,invocationId))]:[]));
     }
 }

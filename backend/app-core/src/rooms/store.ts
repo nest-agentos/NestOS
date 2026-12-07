@@ -57,6 +57,7 @@ export interface RoomBranchIO {
 export interface RoomRecord extends RoomView {
     chainId?: string;
     workflowBranchId?: string;
+    workflowTools?:readonly string[];
     handoff?: import('@nestos/llm-context').ChatMessage;
     archive?: RoomArchiveRef;
     archivePurging?: boolean;

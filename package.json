@@ -63,7 +63,8 @@
     "test:kanban-cancel-browser": "node scripts/verify-kanban-decision-filter.mjs operation-cancel",
     "test:kanban-progress-browser": "node scripts/verify-kanban-decision-filter.mjs operation-progress",
     "test:kanban-skips-browser": "node scripts/verify-kanban-decision-filter.mjs operation-skips",
-    "test:kanban-native-browser": "node scripts/verify-kanban-decision-filter.mjs native-activity"
+    "test:kanban-native-browser": "node scripts/verify-kanban-decision-filter.mjs native-activity",
+    "test:swarm-benchmark": "node tools/temporary-process/node/cli.mjs run --scope swarm-benchmark-ci --timeout-ms 600000 -- pnpm --filter @nestos/http-app exec vitest run --root ../node-host tests/room-workflow-store.test.ts tests/room-workflow-gate.test.ts --silent=true"
   },
   "keywords": [],
   "author": "lizlok@gmail.com",

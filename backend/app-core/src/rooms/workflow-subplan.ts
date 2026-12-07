@@ -1,11 +1,13 @@
 import {sha256HexSync} from '@nestos/common';
 import type {SubPlanSpec,RunnableNode} from '@nestos/app-contracts/services';
-import {validateWorkflowGraph} from './workflow-routing';
+import {permittedSubplan,validateWorkflowGraph} from './workflow-routing';
 import {fail} from './rules';
 
 export function insertWorkflowSubplan(plan:SubPlanSpec,parent:RunnableNode,child:SubPlanSpec,identity:string) {
     const depth=(parent.nestingDepth ?? 0)+1;
     if (depth>plan.policy.maxDepth) return fail('SUBPLAN_DEPTH_EXCEEDED');
+    if (!permittedSubplan(plan,child)) return fail('SUBPLAN_SWARM_NOT_ALLOWED');
+    if (child.nodes.some(n=>n.nestingDepth!==undefined && (!Number.isSafeInteger(n.nestingDepth) || n.nestingDepth<0))) return fail('SUBPLAN_DEPTH_EXCEEDED');
     validateWorkflowGraph(child);
     const id=(s:string)=>'nested-'+sha256HexSync(JSON.stringify([parent.nodeId,identity,s])).slice(0,40);
     const leaves=child.nodes.filter(n=>!child.nodes.some(other=>other.dependsOn.includes(n.nodeId))).map(n=>id(n.nodeId));

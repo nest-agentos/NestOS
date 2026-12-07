@@ -19,7 +19,7 @@ export interface WorkflowRepository {
     admitModel(op:string,invocation:string,provider:string,model:string,amount:number):boolean;
     releaseModel(op:string):void;
     rateWaiting():Set<string>;
-    finishGate(row:InvocationIdentity,passed:boolean):void;
+    finishGate(row:InvocationIdentity,passed:boolean,revisionTarget?:string):void;
     reconcileScatter(run:string,branch:string):void;
     sessionCards(binding:WorkflowSessionBinding):WorkflowSessionCard[];
     forkWorkflow(op:string,run:string,branch:string,snapshot:string,target:string,actor:string):unknown;
@@ -34,7 +34,7 @@ export interface WorkflowRepository {
     audit: {
         record(subject:InvocationIdentity,op:string,kind:AuditSpan['kind'],payload:AuditPayload,turnId?:string):string;
         read(run:string,span:string):{span:AuditSpan;payload:AuditPayload};
-        list(run:string,after:string,limit:number):AuditSpan[];
+        list(run:string,after:string,limit:number,filter?:Partial<Pick<AuditSpan,'turnId'|'kind'|'invocationId'>>):AuditSpan[];
     };
     acceptedStart(op:string,command:unknown): boolean;
     startWorkflow(op: string, run: string, branch: string, plan: SubPlanSpec, digest: string, evidenceIds: readonly string[],command:unknown,inputs?:WorkflowSeed[],binding?:WorkflowSessionBinding): unknown;
@@ -56,7 +56,7 @@ export interface WorkflowRepository {
     submitControlSignal(op: string, sender: InvocationIdentity, control: ControlPlaneSignal): {operationId:string;snapshotId:string};
     board: {read(invocation: string): GuardedBoardEntry[]};
     verifyEntries(invocation: string, ids: readonly string[]): GuardedBoardEntry[];
-    readLines(invocation: string, sha: string, start: number, end: number): {lines:string[];totalLines:number;startLine:number};
+    readLines(invocation: string, sha: string, start: number, end: number, shortPage?:boolean): {lines:string[];totalLines:number;startLine:number};
     blobs: {write(bytes: Uint8Array): Promise<string>};
     prepareExchange(round:string, input:WorkflowModelInput): Promise<WorkflowModelInput>;
     exchanges(invocation: string, phase?:string): WorkflowExchange[];

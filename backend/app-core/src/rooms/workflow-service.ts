@@ -1,3 +1,4 @@
+import {readBenchmark} from '../presets/swarm-benchmark';
 import {WorkflowSessionMaterials} from './workflow-session';
 import {createModuleLogger,sha256HexSync} from '@nestos/common';
 import type {LocalApplicationServices, RoomChainScope, RoomWorkflowOperatorPort} from '@nestos/app-contracts/services';
@@ -41,12 +42,17 @@ export class WorkflowOperator implements OperatorPort {
         return {cards,...page};
     }
     private async resolveInput(request:PreviewRequest) {
+        if (request.benchmark && (request.projectId!=='root' || request.plan || request.playbook)) return fail('INVALID_BENCHMARK_SCOPE');
+        const demo=request.benchmark?await readBenchmark(await this.services.vfs.openFileSystem('/home/admin/notes'),request.benchmark):undefined;
         const db=request.plan?.nodes?.some(n=>n?.executor?.nodeKind==='sub_chain')?await this.repository(request.projectId):undefined;
-        const [plan,source]=await Promise.all([previewWorkflowPlan(this.services,request,db,this.external),request.sessionSource &&
+        const input=demo?[demo.instructions,request.initialInput].filter(Boolean).join('\n'):request.initialInput;
+        const spec=demo?{...request,benchmark:undefined,plan:demo.plan,playbook:undefined,initialInput:input}:request;
+        const [plan,source]=await Promise.all([previewWorkflowPlan(this.services,spec,db,this.external),request.sessionSource &&
             this.sessions.resolve(request.projectId,request.sessionSource)]);
-        const preview=source?{...plan,confirmDigest:sha256HexSync(JSON.stringify([plan.confirmDigest,source.binding,
-            source.materials.map(item=>[item.key,item.sha])]))}:plan;
-        return {preview,source};
+        const materials=[...(source?.materials ?? []),...(demo?.materials ?? [])];
+        const preview=source || demo?{...plan,confirmDigest:sha256HexSync(JSON.stringify([plan.confirmDigest,source?.binding,
+            materials.map(item=>[item.key,item.sha])]))}:plan;
+        return {preview,source,materials,input};
     }
     async previewRevision(request:Parameters<OperatorPort['previewRevision']>[0]) {
         return this.review(request,'checkpoint',async()=>{
@@ -150,11 +156,10 @@ export class WorkflowOperator implements OperatorPort {
     private async start(db: Awaited<ReturnType<WorkflowRepositoryFactory>>,command:Extract<WorkflowCommand,{kind:'start'}>) {
         const {operationId,runId,branchId}=command;
         if (db.acceptedStart(operationId,command)) return;
-        const {preview:frozen,source}=await confirmed(this.resolveInput(command));
+        const {preview:frozen,source,materials,input}=await confirmed(this.resolveInput(command));
         if (command.confirmDigest!==frozen.confirmDigest) fail('CONFIRM_DIGEST_DRIFT');
-        const input=command.initialInput;
         const seed=input && {sha:await db.blobs.write(new TextEncoder().encode(input)),body:input.slice(0,2048),actor:this.actor};
-        const seeds=await Promise.all((source?.materials ?? []).map(async item=>({
+        const seeds=await Promise.all(materials.map(async item=>({
             sha:await db.blobs.write(item.bytes),title:item.title,body:item.body,sourceKey:item.key,actor:this.actor})));
         await this.authorize(command.projectId);
         if (source && (await this.sessions.binding(command.projectId,source.binding)).epoch!==source.binding.epoch) return fail('CONFIRM_DIGEST_DRIFT');
@@ -165,14 +170,21 @@ export class WorkflowOperator implements OperatorPort {
         await this.scope(request,true);
         const db=await this.repository(request.projectId);
         await this.authorize(request.projectId);
-        return db.audit.read(request.runId,request.spanId);
+        const result=db.audit.read(request.runId,request.spanId);
+        const {span}=result;
+        if (!request.withContext || span.kind!=='model' || !span.turnId) return result;
+        const related=db.audit.list(request.runId,'',8,{turnId:span.turnId,invocationId:span.invocationId,kind:'model'});
+        const sent=related.find(s=>s.operationId.endsWith('-request'));
+        const row=db.readWorkflow(span.runId,span.branchId).invocations.find(i=>i.invocationId===span.invocationId);
+        return {...result,context:{request:sent && db.audit.read(span.runId,sent.spanId).payload,
+            diff:row?.publishedSnapshotId?db.readSnapshot(span.runId,span.branchId,row.publishedSnapshotId).diff:undefined}};
     }
 
     async listAudit(request:Parameters<OperatorPort['listAudit']>[0]) {
         await this.scope(request,true);
         const db=await this.repository(request.projectId);
         await this.authorize(request.projectId);
-        return db.audit.list(request.runId,request.after ?? '',request.limit ?? 50);
+        return db.audit.list(request.runId,request.after ?? '',request.limit ?? 50,request);
     }
 
     async readBranch(request: Parameters<OperatorPort['readBranch']>[0]) {

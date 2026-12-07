@@ -289,7 +289,7 @@ function closingTools(room: RoomRecord, alias: string, childId?: string) {
     if (!room.workflowBranchId || childId || room.active?.batch && !room.active.synthesizing) return;
     const closer=room.settings.members.find(member=>member.role==='moderator') ?? room.settings.members.at(-1);
     if (alias!==closer?.alias) return;
-    return workflowTools(false);
+    return workflowTools(false,room.workflowTools);
 }
 
 function measureTurn(result: RoomTurnResult, started: number): RoomTurnResult {

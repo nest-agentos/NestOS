@@ -128,6 +128,15 @@ export const zhCN = {
     "room.error.ROOM_MODEL_UNAVAILABLE": "成员绑定的模型已不可用。请在蜂群设置中重新选择模型或改用连接档位。",
     "room.modelByTier": "按档位选择",
     "room.list": "蜂群",
+    "room.benchmark.title": "大促防超卖演示",
+    "room.benchmark.steering": "人工检查点与分叉",
+    "room.benchmark.checkpoint": "开始本阶段前需要人工批准",
+    "room.benchmark.help": "先在“设置 → 系统恢复 → 多蜂群演示”恢复整组材料。预览可核对角色和预算，确认后使用所选模型执行。",
+    "room.benchmark.scenario": "剧本",
+    "room.benchmark.connection": "模型连接",
+    "room.benchmark.proposal": "取证与方案评审",
+    "room.benchmark.revision": "有界打回与复核",
+    "room.benchmark.scatter": "三模块并行归约",
     "room.workflow.budget": "根预算",
     "room.workflow.usage": "已使用 {spent}，已预留 {reserved}，总预算 {limit} tokens",
     "room.workflow.inheritedLimits": "共用根编排预算 {tokens} tokens，最大嵌套深度 {depth}，最多并行 {concurrency} 个阶段",
@@ -2174,6 +2183,7 @@ export const zhCN = {
     'terminal.inputLimit': "输入过长，请分段粘贴。",
     'terminal.truncated': "输出过多，已丢弃较早的未读取内容。",
 
+    'initialFiles.swarmBenchmark': '多蜂群演示 · 大促防超卖',
     'initialFiles.kanban': '看板',
     'initialFiles.kanbanHelp': '首次启动会创建 NestOS 教学看板。恢复仅补回缺失示例，保留已有修改和归档。',
 

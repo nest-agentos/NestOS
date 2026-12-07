@@ -1,3 +1,6 @@
+import {oversellingScript} from '../../../backend/app-core/tests/fixtures/overselling-script';
+import {NestosInitialFiles} from '../../../backend/app-core/src/presets/initial-files';
+import {benchmarkFiles} from '../../../backend/app-core/src/presets/swarm-benchmark';
 import {createServer} from 'node:http';
 import {createHash} from 'node:crypto';
 import {InMemoryOperationStore} from '@nestos/appbus/server';
@@ -32,9 +35,10 @@ const node=(nodeId:string,dependsOn:string[]): RunnableNode=>({nodeId,dependsOn,
 const plan: SubPlanSpec={title:'Gate review',nodes:[node('first',[]),node('second',['first'])],
     policy:{maxDepth:1,maxConcurrency:2,rootTokenBudget:300000,wallClockTimeoutMs:120000,approvalTimeoutMs:120000}};
 
-function modelFixture(options: {batch?:'reads'|'mixed';cite?:{entryId:string;blobSha:string};onClarification?:()=>Promise<void>;flood?:boolean;external?:import('@nestos/app-core').WorkflowExternalPort;proposal?:SubPlanSpec;clarify?:boolean;missing?:boolean;status?:()=>number;beforeResponse?:()=>Promise<void>;authorize?:()=>void}={}) {
+function modelFixture(options: {script?:ReturnType<typeof oversellingScript>;batch?:'reads'|'mixed';cite?:{entryId:string;blobSha:string};onClarification?:()=>Promise<void>;flood?:boolean;external?:import('@nestos/app-core').WorkflowExternalPort;proposal?:SubPlanSpec;clarify?:boolean;missing?:boolean;status?:()=>number;beforeResponse?:()=>Promise<void>;authorize?:()=>void}={}) {
     let revise=true, sequence=0,active=0,peak=0,throttled=0;
     const calls: string[]=[];
+    const turns=new Map<string,number>();
     const fetch=vi.fn(async (_url,init?:RequestInit)=>{
         const request=JSON.parse(String(init?.body)), messages=request.messages, tools=request.tools ?? [];
         if (options.flood) {
@@ -50,7 +54,15 @@ function modelFixture(options: {batch?:'reads'|'mixed';cite?:{entryId:string;blo
         let content:string|null=JSON.stringify({text:'Discussion completed',done:true});
         let tool_calls;
         const inRoom=String(messages[0].content).includes('turn-based collaboration room');
-        if (options.batch && inRoom && closing) {
+        if (options.script && !inRoom) {
+            const input=JSON.parse(messages[1].content),k=input.node+'-'+input.attemptSeq;
+            const turn=(turns.get(k) ?? 0)+1;
+            turns.set(k,turn);
+            const result=await options.script.respond({nodeId:input.node,attemptSeq:input.attemptSeq,turn},request);
+            content=result.content;tool_calls=result.tool_calls;
+        } else if (options.script) {
+            content=JSON.stringify({text:String(messages[0].content).includes('consistency,')?'库存表已强制乐观锁。':'同意楼上意见',done:true});
+        } else if (options.batch && inRoom && closing) {
             const read={name:'read_entries',arguments:JSON.stringify({entryIds:[]})};
             const next=options.batch==='reads'?{name:'search_blackboard',arguments:JSON.stringify({query:'',filters:{}})}:
                 {name:'commit_blackboard_snapshot',arguments:JSON.stringify({entries:[]})};
@@ -357,6 +369,7 @@ it('returns HTTP 403 for fresh writes, cached receipts and audit reads after rev
             const cached=await realFetch(new URL('/api/v1/operations/'+start.operationId,url));
             expect(cached.status).toBe(403);
             for (const [route,body] of [[path,start],['command/roomWorkflows%2Echange',{...start,...scope()}],
+                ...[ 'approve','editBlackboardAndApprove','cancel' ].map(kind=>[path,{...scope(),kind}] as const),
                 ['query/roomWorkflows.listAudit',scope()],['query/roomWorkflows.readAudit',{...scope(),spanId:'unknown'}]] as const) {
                 const denied=await post(route,body);
                 expect(denied.status).toBe(403);
@@ -756,3 +769,63 @@ it('enforces the root nesting policy before asking for a child approval',async()
         await vi.waitFor(async()=>expect((await read()).invocations).toMatchObject([{status:'blocked',errorCode:'SUBPLAN_DEPTH_EXCEEDED'}]),{timeout:8000});
     });
 },15000);
+
+it('restores the benchmark, rejects changed evidence, and holds the second scripted revision',async()=>{
+    const script=oversellingScript();
+    await withHost({script},async({runtime})=>{
+        const api=runtime.roomWorkflows!,fs=await runtime.vfs.openFileSystem('/home/admin/notes');
+        const recovery=new NestosInitialFiles(runtime.commandBus,fs),ids=benchmarkFiles.map(f=>f.id);
+        const scope={projectId:'root',runId:randomUUID(),branchId:randomUUID()},op=()=>({...scope,operationId:randomUUID()});
+        const request={benchmark:{scenario:'revision' as const,connectionId:'review',modelId:'model'},evidenceEntryIds:[]};
+        await expect(api.preview({...op(),...request})).rejects.toMatchObject({code:'BENCHMARK_RESTORE_REQUIRED'});
+        expect((await recovery.restore(ids)).map(r=>r.status)).toEqual(ids.map(()=>'restored'));
+        const preview=await api.preview({...op(),...request});
+        const file=benchmarkFiles.find(f=>f.id.endsWith('promotion.log'))!,path='/'+file.name;
+        await fs.driver.writeContent(path,file.content+'\nQPS SECRET_CANARY_TOKEN_9981');
+        expect((await recovery.restore(ids)).every(r=>r.status==='preserved')).toBe(true);
+        await expect(api.change({...op(),...request,kind:'start',confirmDigest:preview.confirmDigest})).rejects.toMatchObject({code:'CONFIRM_DIGEST_DRIFT'});
+        const {confirmDigest}=await api.preview({...op(),...request});
+        await api.change({...op(),...request,kind:'start',confirmDigest});
+        await vi.waitFor(async()=>{
+            const view=await api.readBranch(op()),rows=view.invocations.filter(i=>i.nodeId==='Swarm_Architect');
+            expect(view.invocations.map(i=>[i.nodeId,i.status,i.errorCode])).toContainEqual(['Swarm_Critic','waiting_approval','MAX_ITERATIONS_REACHED']);
+            expect(rows).toHaveLength(2);
+            expect(rows[0]!.roomId).not.toBe(rows[1]!.roomId);
+            expect(view.invocations.some(i=>i.nodeId==='Gate_CitationCheck')).toBe(false);
+        },{timeout:70000,interval:200});
+        script.assertComplete();
+        expect(JSON.stringify(getLogger().query({}))).not.toContain('SECRET_CANARY_TOKEN_9981');
+        const view=await api.readBranch(op()),architect=view.invocations.find(i=>i.nodeId==='Swarm_Architect')!;
+        const spans=await api.listAudit({...op(),invocationId:architect.invocationId,kind:'model',limit:100});
+        const ordered=[...spans].filter(s=>s.operationId.endsWith('-response')).sort((a,b)=>a.createdAt.localeCompare(b.createdAt));
+        const report=await api.readAudit({...op(),spanId:ordered[1]!.spanId,withContext:true});
+        expect(JSON.stringify(report.payload.modelOutput)).toContain('库存表已强制乐观锁');
+        expect(report.context?.request?.renderedPromptHash).toBe(createHash('sha256').update(JSON.stringify(report.context?.request?.renderedMessages)).digest('hex'));
+        expect(report.context?.request?.modelParameters).toMatchObject({model:'model',temperature:0.2});
+        expect(report.context?.diff?.added).toContain('clm_01');
+        expect(script.calls.filter(c=>c.nodeId==='Swarm_Architect' && c.attemptSeq===2).flatMap(c=>c.tools))
+            .toEqual(['read_entries','commit_blackboard_snapshot','submit_control_signal']);
+    });
+},85000);
+
+it('confines the benchmark coordinator to catalog discovery and an unstarted proposal',async()=>{
+    const {ScriptedMockLLM}=await import('../../../backend/app-core/tests/fixtures/mock-llm-script');
+    const script=new ScriptedMockLLM(['list_swarms','list_playbooks','propose_chain_plan'].map((name,i)=>({
+        match:{nodeId:'Coordinator_Main',attemptSeq:1,turn:i+1},emitToolCalls:[{name,args:i===2?{playbookId:'evidence-design',reason:'先取证再设计'}:{}}],
+    })));
+    await withHost({script},async({runtime})=>{
+        const fs=await runtime.vfs.openFileSystem('/home/admin/notes'),api=runtime.roomWorkflows!;
+        await new NestosInitialFiles(runtime.commandBus,fs).restore(benchmarkFiles.map(f=>f.id));
+        const base={projectId:'root',runId:randomUUID(),branchId:randomUUID()},scope=()=>({...base,operationId:randomUUID()});
+        const input={benchmark:{scenario:'proposal' as const,connectionId:'review',modelId:'model'},evidenceEntryIds:[]};
+        const {confirmDigest}=await api.preview({...scope(),...input});
+        await api.change({...scope(),...input,kind:'start',confirmDigest});
+        await vi.waitFor(async()=>{
+            const rows=(await api.readBranch(scope())).invocations.filter(i=>i.nodeId!=='$input');
+            expect(rows).toHaveLength(1);
+            expect(rows[0]?.errorCode).toBe('SUBPLAN_CONFIRMATION_REQUIRED');
+            expect(rows[0]?.proposedPlan?.nodes.map(n=>n.nodeId)).toEqual(['Swarm_Evidence','Swarm_Architect','Gate_CitationCheck','Swarm_Synthesizer']);
+        },{timeout:12000});
+        script.assertComplete();
+    });
+},20000);

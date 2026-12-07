@@ -60,6 +60,7 @@ function normalizeMember(member: RoomMember, aliases: Set<string>): RoomMember {
     const reasoningEffort = typeof member.reasoningEffort === 'string' ? member.reasoningEffort.trim() : undefined;
     if (member.reasoningEffort !== undefined && (!reasoningEffort || !effortPattern.test(reasoningEffort))) fail('ROOM_MEMBER_INVALID');
     if (member.maxOutputTokens !== undefined && !between(member.maxOutputTokens, 256, ROOM_MAX_OUTPUT_TOKENS)) fail('ROOM_MEMBER_INVALID');
+    if (member.temperature!==undefined && (!Number.isFinite(member.temperature) || member.temperature<0 || member.temperature>2)) fail('ROOM_MEMBER_INVALID');
     aliases.add(key(member.alias));
     return {
         alias: member.alias,
@@ -71,6 +72,7 @@ function normalizeMember(member: RoomMember, aliases: Set<string>): RoomMember {
         ...(modelId ? {modelId} : {}),
         ...(reasoningEffort ? {reasoningEffort} : {}),
         ...(tier && tier !== 'standard' ? {tier} : {}),
+        ...(member.temperature!==undefined ? {temperature:member.temperature} : {}),
         ...(member.maxOutputTokens !== undefined ? {maxOutputTokens: member.maxOutputTokens} : {}),
     };
 }

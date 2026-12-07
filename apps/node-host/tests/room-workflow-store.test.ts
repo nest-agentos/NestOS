@@ -5,7 +5,7 @@ import {workflowSchemaV1,type WorkflowDatabase} from '../src/storage/room-workfl
 import {mkdir, mkdtemp, rm, stat} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {SqliteRoomWorkflowStore} from '../src/storage/room-workflow-store';
+import {SqliteRoomWorkflowStore,type WorkflowAttempt} from '../src/storage/room-workflow-store';
 
 let directory: string;
 const stores: SqliteRoomWorkflowStore[] = [];
@@ -253,17 +253,17 @@ it('recovers the committed tool receipt after interruption between SQLite and CA
     } finally {raw.close();}
 });
 
-it('resumes ten frozen scopes, accepts eight successes, and holds conflicting claims for review',async()=>{
+it.each([[10,8],[3,2]])('restores %i scopes, requires quorum %i and holds conflicting claims',async(count,quorum)=>{
     const first=await openStore(),db=await openStore();
     const executor={nodeKind:'deterministic_gate' as const,registeredGateId:'evidence-present'};
     const source={nodeId:'inventory',dependsOn:[],onSignal:[],executor};
     const worker={...source,nodeId:'review',dependsOn:['inventory'],scatterBy:{sourceNodeId:'inventory',entryId:'items',reducerNodeId:'merge',
-        failurePolicy:{kind:'quorum' as const,minimumSucceeded:8}}};
+        failurePolicy:{kind:'quorum' as const,minimumSucceeded:quorum}}};
     const merge={...source,nodeId:'merge',dependsOn:['review']},workflow={...plan,nodes:[source,worker,merge]};
     first.startWorkflow('start','run','main',workflow,'ok');
     const state=()=>db.readWorkflow('run','main'),up=state().invocations[0]!;
     first.claimInvocation(up.invocationId);
-    const scatterItems=Array.from({length:10},(_,i)=>({scopeTag:'scope-'+i,task:'Inspect '+i}));
+    const scatterItems=Array.from({length:count},(_,i)=>({scopeTag:count===3?['order','payment','inventory'][i]!:'scope-'+i,task:'Inspect '+i}));
     const commit=first.publishDrafts('list',up,'inventory',[{entryId:'items',title:'Inventory',body:'Modules',kind:'evidence',citations:[],scatterItems}],[]);
     first.submitControlSignal('pass',up,{signal:'PASS',blackboardCommitId:commit.snapshotId});
     first.reconcileScatter('run','main');db.reconcileScatter('run','main');
@@ -271,10 +271,10 @@ it('resumes ten frozen scopes, accepts eight successes, and holds conflicting cl
     expect(scopes.map(i=>i.scopeTask)).toEqual(scatterItems.map(i=>i.task));
     for (const [i,scope] of scopes.entries()) {
         expect(db.claimInvocation(scope.invocationId)).toBe(true);
-        if (i>=8) {db.failTurn(scope.invocationId,undefined,'SCOPED_TIMEOUT',false);continue;}
+        if (i>=quorum) {db.failTurn(scope.invocationId,undefined,'SCOPED_TIMEOUT',false);continue;}
         const {snapshotId}=db.publishDrafts('s'+i,scope,'worker',[
             {entryId:'fact',kind:'evidence',title:'Source',body:'Same evidence',citations:[]},
-            {entryId:'rec',kind:'claim',title:'Storage',body:i%2?'WAL':'S3',assertion:{subject:'storage',value:i%2?'local':'remote'},citations:[]}
+            {entryId:'rec',kind:'claim',title:'Storage',body:i%2?'异步支付回调':'同步支付',assertion:{subject:'payment completion',value:i%2?'async':'sync'},citations:[]}
         ],[]);
         db.submitControlSignal('p'+i,scope,{signal:'PASS',blackboardCommitId:snapshotId});
     }
@@ -283,7 +283,7 @@ it('resumes ten frozen scopes, accepts eight successes, and holds conflicting cl
     expect(parent.status).toBe('partial_completed');
     const board=db.readSnapshot('run','main',parent.publishedSnapshotId!).entries;
     expect(board.filter(e=>e.kind==='evidence')).toHaveLength(1);
-    expect(board.filter(e=>e.status==='disputed')).toHaveLength(8);
+    expect(board.filter(e=>e.status==='disputed')).toHaveLength(quorum);
     expect(board.filter(e=>e.kind==='open_question')).toHaveLength(1);
     const held=state().invocations.find(r=>r.nodeId==='merge')!;
     expect(held).toMatchObject({status:'waiting_approval',errorCode:'REDUCER_CONFLICT'});
@@ -312,4 +312,82 @@ it('bounds twenty model admissions across projects, preserves replay, and remove
         expect(limits.waiting('A').has('inv-3')).toBe(false);
         expect(limits.admit('C','new','inv','provider','other-model',50,100)).toBe(true);
     } finally {limits.close();}
+});
+
+it('rejects a coordinator proposal outside the confirmed allowlist and withdraws budget-exhausted waits',async()=>{
+    const db=await openStore();
+    const room={nodeKind:'swarm_room' as const,settings:{title:'Research',rules:'',maxTurns:1,tokenBudget:5000,members:[]},fallbackModels:[]};
+    const source={nodeId:'Swarm_Evidence',executor:room,onSignal:[],dependsOn:[]};
+    const root={...plan,nodes:[source],policy:{...plan.policy,rootTokenBudget:10000,preapprovedSubplans:true,allowedSwarms:[source.nodeId]}};
+    db.startWorkflow('start','run','main',root,'confirmed');
+    const row=db.readWorkflow('run','main').invocations[0]!;
+    db.claimInvocation(row.invocationId);
+    const {snapshotId}=db.publishDrafts('publish',row,'coordinator',[{entryId:'plan',title:'Proposal',body:'Test',kind:'decision',citations:[]}],[]);
+    const child={...plan,nodes:[{...source,nodeId:'Swarm_ExternalExec'}]};
+    db.submitControlSignal('illegal',row,{signal:'PROPOSE_SUBPLAN',subPlanDraft:child,blackboardCommitId:snapshotId});
+    expect(db.readWorkflow('run','main').invocations).toMatchObject([{status:'blocked',errorCode:'SUBPLAN_SWARM_NOT_ALLOWED'}]);
+    expect(db.audit.list('run','',10,{kind:'control'})).toHaveLength(1);
+    for(let i=0;i<4;i++) expect(db.admitModel('busy'+i,'busy'+i,'mock','cheap',1)).toBe(true);
+    expect(db.admitModel('queued',row.invocationId,'mock','cheap',1)).toBe(false);
+    db.reserveBudget('bill','run',10000,row);
+    db.settleBudget('receipt','bill',10000);
+    expect(()=>db.admitModel('queued',row.invocationId,'mock','cheap',1)).toThrow('BUDGET_EXCEEDED');
+    expect(db.rateWaiting().size).toBe(0);
+});
+
+it('replays op_999 after SIGKILL of an isolated writer without another invocation or charge',async()=>{
+    const {fork}=await import('node:child_process'),{fileURLToPath}=await import('node:url');
+    const childPlan={...plan,nodes:[{nodeId:'check',dependsOn:[],onSignal:[],executor:{nodeKind:'deterministic_gate' as const,registeredGateId:'evidence-present'}}]};
+    const child=fork(fileURLToPath(new URL('./fixtures-swarm-crash.ts',import.meta.url)),[directory,JSON.stringify(childPlan)],
+        {execArgv:['--import','tsx'],stdio:['ignore','ignore','pipe','ipc']});
+    const exit=once(child,'exit');
+    try {
+        const ready=await Promise.race([once(child,'message'),exit]);
+        expect(ready[0]).toBe('committed');
+        child.kill('SIGKILL');expect(await exit).toEqual([null,'SIGKILL']);
+        const db=await openStore();
+        expect(db.startWorkflow('op_999','run','main',childPlan,'confirmed')).toEqual({runId:'run',branchId:'main'});
+        expect(db.settleBudget('usage-1','model-1',7)).toEqual({used:7});
+        const state=db.readWorkflow('run','main');
+        expect(state.invocations).toHaveLength(1);
+        expect(state.budget).toMatchObject({spent:7,reserved:0});
+    } finally {if(child.exitCode===null && child.signalCode===null) child.kill('SIGKILL');await exit;}
+},25000);
+
+it('keeps snap_02 pinned when delayed attempt one and attempt three race the downstream reader',async()=>{
+    const {ScriptedMockLLM}=await import('../../../backend/app-core/tests/fixtures/mock-llm-script');
+    const db=await openStore(),other=await openStore(),firstKey={nodeId:'Swarm_Evidence',attemptSeq:1,turn:1};
+    db.createRun('start','run','main',plan,'ok');
+    function running(op:string,input:WorkflowAttempt) {
+        const row=db.beginAttempt(op,input);
+        db.transition(op+'q',row.invocationId,'pending','queued');db.claimInvocation(row.invocationId);
+        return row;
+    }
+    let release!:()=>void;
+    const hold=new Promise<void>(r=>{release=r;});
+    const model=new ScriptedMockLLM([{match:firstKey,content:'late',delayMs:5000}],async ms=>{expect(ms).toBe(5000);await hold;});
+    const first=running('one',attempt);
+    const late=model.respond(firstKey,{messages:[]}).then(()=>other.commitBlackboardSnapshot('late',first,[],[]));
+    const next=running('two',attempt),blob=await db.blobs.write(new TextEncoder().encode('snap_02'));
+    const cut=db.commitBlackboardSnapshot('head2',next,[],[blob]);
+    const downstream=running('down',{...attempt,nodeId:'second',pinnedSnapshotIds:[cut.snapshotId]});
+    const third=running('three',attempt),fresh=await other.blobs.write(new TextEncoder().encode('snap_03'));
+    other.commitBlackboardSnapshot('head3',third,[],[fresh]);
+    release();await expect(late).rejects.toThrow('STALE_INVOCATION');
+    expect(db.readLines(downstream.invocationId,blob,1,1).lines).toEqual(['snap_02']);
+    expect(()=>other.readLines(downstream.invocationId,fresh,1,1)).toThrow('BLOB_NOT_REFERENCED');
+});
+
+it('admits exactly the frozen swarm under explicit preapproval and records its inherited root budget',async()=>{
+    const db=await openStore(),source={nodeId:'research',onSignal:[],dependsOn:[],executor:{nodeKind:'swarm_room' as const,
+        settings:{title:'Research',rules:'',maxTurns:1,tokenBudget:4096,members:[]},fallbackModels:[]}};
+    const root={...plan,nodes:[source],policy:{...plan.policy,preapprovedSubplans:true,allowedSwarms:[source.nodeId]}};
+    db.startWorkflow('start','run','main',root,'ok');
+    const row=db.readWorkflow('run','main').invocations[0]!;
+    db.claimInvocation(row.invocationId);
+    const {snapshotId}=db.publishDrafts('board',row,'research',[{entryId:'proposal',kind:'decision',title:'Repeat',body:'',citations:[]}],[]);
+    db.submitControlSignal('expand',row,{signal:'PROPOSE_SUBPLAN',blackboardCommitId:snapshotId,subPlanDraft:{...plan,nodes:[source]}});
+    const state=db.readWorkflow('run','main');
+    expect(state.invocations.map(r=>[r.status,r.rootRunId])).toEqual([['completed','run'],['queued','run']]);
+    expect(db.audit.list('run','',10,{kind:'plan_revision'})).toHaveLength(1);
 });

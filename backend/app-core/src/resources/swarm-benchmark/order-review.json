@@ -1,0 +1,140 @@
+{
+  "task": "评估电商订单系统的大促防超卖改造方案，覆盖订单、库存和支付；给出可落地的架构决策。",
+  "constraint": "本次改造成本不可超过两周。",
+  "coordinator": {
+    "id": "Coordinator_Main",
+    "tools": [
+      "list_swarms",
+      "list_playbooks",
+      "propose_chain_plan"
+    ],
+    "instructions": "检索现有蜂群与剧本，按输入选择阶段、依赖、检查点与预算，输出 ChainProposal，交总管确认。"
+  },
+  "groups": {
+    "Swarm_Evidence": {
+      "roles": [
+        {
+          "alias": "moderator",
+          "displayName": "取证主持人",
+          "role": "moderator",
+          "instructions": "按文件核验并提交行号，发布模块清单。阶段结束必须调用 submit_control_signal 提交 PASS、REVISE 或 BLOCKED。每条 claim 必须引用经过 read_entries 核验的 evidence ID。将否决方案和证伪依据写入 dead_end。human_override 优先于所有历史 claim 和 evidence。"
+        },
+        {
+          "alias": "explorer",
+          "displayName": "代码侦探",
+          "role": "participant",
+          "instructions": "核查三个模块的代码和行号。"
+        },
+        {
+          "alias": "analyst",
+          "displayName": "日志分析师",
+          "role": "participant",
+          "instructions": "核对合成负载与超时指标。"
+        }
+      ],
+      "allowedTools": [
+        "read_repo_file",
+        "search_logs",
+        "read_entries",
+        "commit_blackboard_snapshot",
+        "submit_control_signal"
+      ]
+    },
+    "Swarm_Architect": {
+      "roles": [
+        {
+          "alias": "moderator",
+          "displayName": "架构主持人",
+          "role": "moderator",
+          "instructions": "核实 evidence ID，提交 claim、dead_end 和 open_question。阶段结束必须调用 submit_control_signal 提交 PASS、REVISE 或 BLOCKED。每条 claim 必须引用经过 read_entries 核验的 evidence ID。将否决方案和证伪依据写入 dead_end。human_override 优先于所有历史 claim 和 evidence。"
+        },
+        {
+          "alias": "performance",
+          "displayName": "性能激进派",
+          "role": "participant",
+          "instructions": "评估 Redis 预扣及异步削峰。"
+        },
+        {
+          "alias": "consistency",
+          "displayName": "一致稳健派",
+          "role": "participant",
+          "instructions": "评估条件更新、幂等和事务表。"
+        }
+      ],
+      "allowedTools": [
+        "read_entries",
+        "fetch_blob_lines",
+        "request_clarification",
+        "commit_blackboard_snapshot",
+        "submit_control_signal"
+      ]
+    },
+    "Swarm_Critic": {
+      "roles": [
+        {
+          "alias": "moderator",
+          "displayName": "评审主持人",
+          "role": "moderator",
+          "instructions": "有依据地决定 PASS 或 REVISE，打回时附目标与问题 ID。阶段结束必须调用 submit_control_signal 提交 PASS、REVISE 或 BLOCKED。每条 claim 必须引用经过 read_entries 核验的 evidence ID。将否决方案和证伪依据写入 dead_end。human_override 优先于所有历史 claim 和 evidence。"
+        },
+        {
+          "alias": "chaos",
+          "displayName": "故障评审员",
+          "role": "participant",
+          "instructions": "分析宕机、重复交付和乱序的恢复语义。"
+        },
+        {
+          "alias": "cost",
+          "displayName": "成本审计员",
+          "role": "participant",
+          "instructions": "核对两周工期及运维成本。"
+        }
+      ],
+      "allowedTools": [
+        "read_entries",
+        "search_blackboard",
+        "commit_blackboard_snapshot",
+        "submit_control_signal"
+      ]
+    },
+    "Swarm_Synthesizer": {
+      "roles": [
+        {
+          "alias": "moderator",
+          "displayName": "归约主持人",
+          "role": "moderator",
+          "instructions": "裁决争议，记录决策和适用条件。阶段结束必须调用 submit_control_signal 提交 PASS、REVISE 或 BLOCKED。每条 claim 必须引用经过 read_entries 核验的 evidence ID。将否决方案和证伪依据写入 dead_end。human_override 优先于所有历史 claim 和 evidence。"
+        },
+        {
+          "alias": "reducer",
+          "displayName": "冲突归约官",
+          "role": "participant",
+          "instructions": "比较跨模块约束。"
+        },
+        {
+          "alias": "writer",
+          "displayName": "决策文档官",
+          "role": "participant",
+          "instructions": "输出引用来源的最终决策。"
+        }
+      ],
+      "allowedTools": [
+        "read_entries",
+        "search_blackboard",
+        "request_clarification",
+        "commit_blackboard_snapshot",
+        "submit_control_signal"
+      ]
+    }
+  },
+  "gate": {
+    "id": "Gate_CitationCheck",
+    "registeredGateId": "valid-claim-citations"
+  },
+  "files": {
+    "repo/order_service.ts": "// Synthetic order service for the promotion review.\ninterface Order {\n    id: string;\n    sku: string;\n    amount: number;\n}\ninterface Transport {\n    post(path: string, body: object): Promise<void>;\n}\n// Order admission starts here.\nexport async function placeOrder(\n    order: Order,\n    inventory: Transport,\n    payments: Transport,\n    orders: OrderStore,\n) {\n    const record = {\n        orderId: order.id,\n        sku: order.sku,\n        amount: order.amount,\n        status: \"pending\",\n    };\n    await orders.insert(record);\n    // Both services are called on the request path.\n    await inventory.post(\"/stock/reserve\", {\n        sku: order.sku,\n        quantity: 1,\n    });\n    await payments.post(\"/charge\", {\n        orderId: order.id,\n        amount: order.amount,\n    });\n    // A retry starts from the beginning.\n    await orders.markPaid(order.id);\n    return {id: order.id};\n}\n\ninterface OrderStore {\n    insert(record: {\n        orderId: string;\n        sku: string;\n        amount: number;\n        status: string;\n    }): Promise<void>;\n    markPaid(id: string): Promise<void>;\n}",
+    "repo/inventory_repo.ts": "// Synthetic inventory adapter.\ninterface Database {\n    execute(\n        sql: string,\n        args: readonly unknown[],\n    ): Promise<{affectedRows: number}>;\n}\ninterface Reservation {\n    sku: string;\n    quantity: 1;\n}\n// The statement below runs inside a single transaction.\nexport async function reserve(\n    database: Database,\n    request: Reservation,\n) {\n    const result = await database.execute(\n        \"UPDATE inventory SET stock = stock - 1 WHERE id = ?\",\n        [request.sku],\n    );\n    return result.affectedRows;\n}\n\nexport async function release(\n    database: Database,\n    request: Reservation,\n) {\n    return database.execute(\n        \"UPDATE inventory SET stock = stock + 1 WHERE id = ?\", [request.sku]);\n}",
+    "repo/payment_webhook.ts": "// Synthetic payment webhook contract.\nexport const retryWindowMinutes = 30;\ntype State = \"authorized\" | \"settled\" | \"refunded\";\ninterface PaymentEvent {\n    eventId: string;\n    paymentId: string;\n    sequence: number;\n    state: State;\n}\ninterface Queue {\n    append(event: PaymentEvent): Promise<void>;\n}\ninterface PaymentStore {\n    apply(paymentId: string, state: State): Promise<void>;\n}\n// The gateway acknowledges only after durable enqueue.\nexport async function accept(\n    event: PaymentEvent,\n    queue: Queue,\n) {\n    await queue.append(event);\n    return {status: 202};\n}\n// The gateway can repeat deliveries for 30 minutes.\n// Arrival order can differ from the gateway sequence.\nexport async function consume(\n    event: PaymentEvent,\n    store: PaymentStore,\n) {\n    await store.apply(event.paymentId, event.state);\n}\n\nexport const deliveryContract = {\n    mode: \"at-least-once\",\n    ordering: \"unspecified\",\n    retryWindowMinutes,\n    reconciliation: \"eventual\",\n    transport: \"queue\",\n    acknowledgement: \"after-enqueue\",\n} as const;",
+    "logs/promotion.log": "SYNTHETIC promotion load test\n12:00 order qps=1200 stock_timeout_p95_ms=780\n12:01 payment deliveries=1400 duplicates=21 out_of_order=7\n"
+  }
+}

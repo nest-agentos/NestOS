@@ -6,7 +6,7 @@ import {roomErrorCode,workflowAuthorizationErrors,type RoomTurnResult} from './t
 import type {RoomTurnGuard} from './workflow-turn';
 import {roomExecutionSession} from './execution-session';
 
-type Prompt = Pick<DurableProgramInput, 'connectionId' | 'model' | 'messages' | 'maxTokens' | 'thinking' | 'reasoningEffort'>;
+type Prompt = Pick<DurableProgramInput, 'connectionId' | 'model' | 'messages' | 'temperature' | 'maxTokens' | 'thinking' | 'reasoningEffort'>;
 type Task = TaskHandle<DurableChatOutput>;
 export type RoomModelResult = RoomTurnResult | 'pending';
 

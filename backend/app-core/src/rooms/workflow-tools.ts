@@ -2,6 +2,7 @@ import {compileToolInput} from '@nestos/tools/contracts';
 import type {AgentBoardDraft, BoardQuery, ControlPlaneSignal, NodeInvocation, RunnableNode} from '@nestos/app-contracts/services';
 import type {ToolCall, ToolDefinition} from '@nestos/llm-context';
 import {queryBlackboard} from './context-compiler';
+import {coordinatorTools,listProposals,proposeWorkflow} from './workflow-coordinator';
 import {fail} from './rules';
 import type {WorkflowRepository} from './workflow-repository';
 
@@ -32,9 +33,18 @@ const clarification=object({targetNodeId:id,question:{type:'string',minLength:1,
 export function parseClarification(call:ToolCall) {
     return checked<{targetNodeId:string;question:string;budgetCap:number}>(clarification,JSON.parse(call.function?.arguments ?? '{}'));
 }
-const definitions={request_clarification:clarification,read_entries:read,search_blackboard:search,fetch_blob_lines:lines,
+const fileRead=object({path:id,startLine:line,endLine:line});
+const logSearch=object({query:{type:'string',minLength:1,maxLength:128}});
+const planning=object({playbookId:id,reason:{type:'string',minLength:1,maxLength:1024}});
+const restricted=new Set<string>([...coordinatorTools,'read_repo_file','search_logs']);
+const definitions={list_swarms:object({}),list_playbooks:object({}),propose_chain_plan:planning,read_repo_file:fileRead,search_logs:logSearch,request_clarification:clarification,read_entries:read,search_blackboard:search,fetch_blob_lines:lines,
     commit_blackboard_snapshot:commit,submit_control_signal:signal};
 const toolDescriptions:Record<keyof typeof definitions,string>={
+    list_swarms:'List the roles available in this confirmed proposal catalog.',
+    list_playbooks:'List graph templates for the current assignment.',
+    propose_chain_plan:'Choose a listed playbook and explain the selection. Submitting a proposal opens human review.',
+    read_repo_file:'Read numbered lines of a pinned repository fixture by its displayed path. Returns verified entry ID and source hash.',
+    search_logs:'Search only the pinned synthetic log. Returns matching lines and its verified source ID.',
     read_entries:'Verify visible entry IDs before citing their evidence.',
     search_blackboard:'Find visible entries by query and filters.',
     fetch_blob_lines:'Read original lines from a visible source blob.',
@@ -44,8 +54,19 @@ const toolDescriptions:Record<keyof typeof definitions,string>={
 };
 const validators=new WeakMap<object,ReturnType<typeof compileToolInput>>();
 
-export function workflowTools(hasSnapshot: boolean): ToolDefinition[] {
+export function validateWorkflowTools(names?:readonly string[]) {
+    if (names===undefined) return;
+    if (!Array.isArray(names) || new Set(names).size!==names.length || names.some(name=>!Object.hasOwn(definitions,name))
+        || !coordinatorTools.every(t=>names.includes(t)) && !['commit_blackboard_snapshot','submit_control_signal'].every(name=>names.includes(name))) fail('INVALID_WORKFLOW_TOOL_POLICY');
+}
+
+export function workflowToolAllowed(node:RunnableNode,name:string) {
+    return node.executor.nodeKind==='swarm_room' && (node.executor.allowedTools?.includes(name) ?? !restricted.has(name));
+}
+
+export function workflowTools(hasSnapshot: boolean,allowed?:readonly string[]): ToolDefinition[] {
     return (Object.keys(definitions) as (keyof typeof definitions)[]).filter(name => name !== (hasSnapshot ? 'commit_blackboard_snapshot' : 'submit_control_signal'))
+        .filter(name=>allowed?allowed.includes(name):!restricted.has(name))
         .map(name => ({type:'function',function:{name,description:toolDescriptions[name],parameters:definitions[name]}}));
 }
 
@@ -55,13 +76,35 @@ export interface WorkflowTurn {
 
 /** Tool authority, identity, transcript and operation ID come from the owning host turn. */
 export function invokeWorkflowTool(turn: WorkflowTurn, op: string, call: ToolCall) {
-    if (call.type!=='function' || !call.function) return fail('INVALID_WORKFLOW_TOOL');
+    if (call.type!=='function' || !call.function?.name) return fail('INVALID_WORKFLOW_TOOL');
+    if (!workflowToolAllowed(turn.node,call.function.name)) return fail('WORKFLOW_TOOL_NOT_ALLOWED');
     let args: unknown;
     try {args=JSON.parse(call.function.arguments);} catch {return fail('INVALID_WORKFLOW_TOOL');}
     const {db,row,author,transcriptSha} = turn;
     const {runId,branchId,nodeId,invocationId,attemptSeq}=row;
     const sender={runId,branchId,nodeId,invocationId,attemptSeq,phaseId:row.phaseId};
     switch (call.function.name) {
+        case 'list_swarms':
+        case 'list_playbooks':
+        case 'propose_chain_plan': {
+            if (turn.node.executor.nodeKind!=='swarm_room' || !turn.node.executor.proposalOptions) return fail('WORKFLOW_TOOL_NOT_ALLOWED');
+            if (call.function.name==='propose_chain_plan') {
+                const {playbookId,reason}=checked<{playbookId:string;reason:string}>(planning,args);
+                return proposeWorkflow(turn,op,turn.node.executor.proposalOptions,playbookId,reason);
+            }
+            checked(definitions[call.function.name],args);
+            return listProposals(turn.node.executor.proposalOptions,call.function.name==='list_swarms');
+        }
+        case 'read_repo_file': {
+            const {path,startLine,endLine}=checked<{path:string;startLine:number;endLine:number}>(fileRead,args);
+            if (!path.startsWith('repo/')) return fail('WORKFLOW_SOURCE_NOT_FOUND');
+            return pinnedFile(turn,path,startLine,endLine);
+        }
+        case 'search_logs': {
+            const {query}=checked<{query:string}>(logSearch,args);
+            const file=pinnedFile(turn,'logs/promotion.log',1,100);
+            return {...file,lines:file.lines.map((text,index)=>({line:index+1,text})).filter(line=>line.text.includes(query))};
+        }
         case 'read_entries': return db.verifyEntries(row.invocationId, checked<{entryIds:string[]}>(read,args).entryIds);
         case 'search_blackboard': return queryBlackboard(db.board.read(row.invocationId),{kind:'search_blackboard',...checked<Omit<Extract<BoardQuery,{kind:'search_blackboard'}>,'kind'>>(search,args)});
         case 'fetch_blob_lines': {
@@ -72,6 +115,16 @@ export function invokeWorkflowTool(turn: WorkflowTurn, op: string, call: ToolCal
         case 'submit_control_signal': return db.submitControlSignal(op,sender,checked<ControlPlaneSignal>(signal,args));
         default: return fail('INVALID_WORKFLOW_TOOL');
     }
+}
+
+function pinnedFile({db,row}:WorkflowTurn,path:string,start:number,end:number) {
+    const entry=db.board.read(row.invocationId).map(r=>r.entry).find(e=>e.kind==='evidence' && e.status==='active'
+        && e.provenance.nodeId==='$input' && e.provenance.sourceKey==='benchmark:'+path);
+    const sha=entry?.provenance.sourceBlobShas?.[0];
+    if (!entry || !sha) return fail('WORKFLOW_SOURCE_NOT_FOUND');
+    const file=db.readLines(row.invocationId,sha,start,Math.min(end,start+199),true);
+    db.verifyEntries(row.invocationId,[entry.entryId]);
+    return {entryId:entry.entryId,blobSha:sha,...file};
 }
 
 function checked<T>(schema: Record<string,unknown>, value: unknown): T {

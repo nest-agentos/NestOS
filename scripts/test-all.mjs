@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 
 const cwd = fileURLToPath(new URL('..', import.meta.url));
 const steps = [
+    ['scripted swarm benchmark', ['test:swarm-benchmark']],
     ['package suites', ['-r', '--workspace-concurrency=1', '--filter', '!@nestos/cli', 'test']],
     // Source consumers launch real CLI processes; run files serially to avoid lease/timeout contention.
     ['CLI suites (no crash matrix)', ['--filter', '@nestos/cli', 'exec', 'vitest', 'run', '--fileParallelism=false', '--exclude', 'tests/crash-matrix.test.ts']],

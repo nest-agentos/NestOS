@@ -161,7 +161,7 @@ async function connectionTurn(services: Services, member: RoomMember, system: st
     const reasoning = member.reasoningEffort === 'off'
         ? {thinking: false as const}
         : member.reasoningEffort ? {thinking: true as const, reasoningEffort: member.reasoningEffort} : {};
-    const result = await execution.run({connectionId: connection.id, model: model.id, maxTokens, ...reasoning,
+    const result = await execution.run({connectionId: connection.id, model: model.id, maxTokens, ...reasoning, ...(member.temperature!==undefined?{temperature:member.temperature}:{}),
         messages: [{role: 'system', content: system}, {role: 'user', content: context}]}, input + maxTokens, signal);
     return result !== 'pending' && result.tokens > available && !result.reason ? {...result, reason: 'budget'} : result;
 }

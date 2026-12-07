@@ -33,6 +33,7 @@ export interface RoomMember {
     reasoningEffort?: string;
     tier?: RoomMemberTier;
     maxOutputTokens?: number;
+    temperature?: number;
 }
 export interface RoomSettings {
     title: string;

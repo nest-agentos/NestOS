@@ -12,7 +12,7 @@ interface InitialDependencyReport {
 }
 
 export interface InitialFilesPort {
-    list(): Promise<Array<{ id: string; group: 'notes' | 'flows' | 'kanban'; name: string; path: string; exists: boolean; overwrite?: boolean }>>;
+    list(): Promise<Array<{ id: string; group: 'notes' | 'flows' | 'kanban' | 'swarmBenchmark'; name: string; path: string; exists: boolean; overwrite?: boolean }>>;
     restore(ids: string[]): Promise<Array<{id: string; status: 'restored' | 'preserved' | 'failed'; error?: string; dependencies?: InitialDependencyReport}>>;
     prepareDependencies?(ids: string[]): Promise<InitialDependencyReport[]>;
 }
@@ -58,7 +58,7 @@ export class InitialFilesSection {
         this.container.innerHTML = `<section class="settings-section initial-files"><h3>${escapeHTML(label('title'))}</h3>
             <p>${escapeHTML(label('help'))}</p><p>${escapeHTML(label('demoHelp'))}</p>
             ${this.entries.some(entry => entry.group === 'kanban') ? `<p>${escapeHTML(label('kanbanHelp'))}</p>` : ''}
-            ${['notes', 'flows', 'kanban'].map(group => this.group(group)).join('')}
+            ${['notes', 'flows', 'kanban','swarmBenchmark'].map(group => this.group(group)).join('')}
             ${this.controls.externalActions ? '' : `<button type="button" class="settings-btn settings-btn--primary" data-initial-restore ${disabled || !count ? 'disabled' : ''}>${escapeHTML(label(this.busy ? 'restoring' : 'restore'))} (${count})</button>
             <button type="button" class="settings-btn settings-btn--secondary" data-initial-refresh ${disabled ? 'disabled' : ''}>${escapeHTML(label('refresh'))}</button>`}
             <p role="alert">${escapeHTML(this.error)}</p><ul class="initial-files__results" role="status">${this.results.map(result => this.resultRow(result, disabled)).join('')}</ul></section>`;
@@ -90,6 +90,7 @@ export class InitialFilesSection {
         const count = entries.filter(entry => this.selected?.has(entry.id)).length;
         return `<details data-group="${group}" ${this.expanded.has(group) ? 'open' : ''}><summary>${escapeHTML(label(group))} (${count}/${entries.length})
             <label class="initial-files__select-all"><input type="checkbox" data-recovery-ignore data-initial-group="${group}" ${count === entries.length ? 'checked' : ''} ${this.busy || this.disabled ? 'disabled' : ''}>${escapeHTML(label('all'))}</label></summary>
+            ${group==='swarmBenchmark'?'<p><a href="#/workbench/root/rooms/chains">'+escapeHTML(t('room.benchmark.title'))+'</a></p>':''}
             ${entries.map(entry => `<label class="initial-files__entry"><input type="checkbox" data-recovery-ignore data-initial-id="${escapeAttr(entry.id)}" ${this.selected?.has(entry.id) ? 'checked' : ''} ${this.busy || this.disabled ? 'disabled' : ''}>
                 <span>${escapeHTML(entry.name)} — ${escapeHTML(label(entry.exists ? entry.group === 'flows' ? 'replaceFlow' : entry.overwrite ? 'replaceFile' : 'exists' : 'missing'))}<code>${escapeHTML(entry.path)}</code></span></label>`).join('')}</details>`;
     }

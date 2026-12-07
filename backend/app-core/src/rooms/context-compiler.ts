@@ -10,11 +10,11 @@ function sorted(entries: readonly BlackboardEntry[]): BlackboardEntry[] {
 }
 
 /** Budget uses the target model's injected token counter. Required context must fit as a whole. */
-export function compileBoardContext(entries: readonly BlackboardEntry[], tokenBudget: number, tokens: (text: string) => number) {
+export function compileBoardContext(entries: readonly BlackboardEntry[], tokenBudget: number, tokens: (text: string) => number, revisions?:readonly unknown[]) {
     const active = sorted(entries.filter(entry => entry.status === 'active' || entry.status === 'disputed'));
     const required = active.map(({entryId,kind,title,status,scopeTag,body,citations}) =>
         ({entryId,kind,title,status,scopeTag,citations,...(kind !== 'evidence' || status === 'disputed' ? {body} : {})}));
-    const render = (details: Array<{entryId:string; body:string}>) => JSON.stringify({verification,entries:required,details});
+    const render = (details: Array<{entryId:string; body:string}>) => JSON.stringify({verification,entries:required,details,...(revisions?.length?{revisionDiffs:revisions}:{})});
     const details: Array<{entryId:string; body:string}> = [];
     if (tokens(render(details)) > tokenBudget) return fail('CONTEXT_BUDGET_EXCEEDED');
     for (const {entryId,kind,status,body} of active) {

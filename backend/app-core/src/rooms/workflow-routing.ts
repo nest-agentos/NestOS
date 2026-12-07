@@ -35,14 +35,20 @@ export function validateWorkflowGraph(plan: SubPlanSpec): void {
     if (!Array.isArray(plan.nodes) || plan.nodes.some(node=>typeof node?.nodeId!=='string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(node.nodeId)
         || !Array.isArray(node.dependsOn) || !Array.isArray(node.onSignal))) fail('INVALID_WORKFLOW_NODE');
     if (!plan.nodes.length || new Set(plan.nodes.map(node => node.nodeId)).size !== plan.nodes.length) fail('INVALID_WORKFLOW_GRAPH');
+    const allowed=plan.policy.allowedSwarms;
+    if (plan.policy.preapprovedSubplans!==undefined && (typeof plan.policy.preapprovedSubplans!=='boolean' ||
+        plan.policy.preapprovedSubplans && !allowed?.length)) fail('INVALID_SWARM_ALLOWLIST');
+    if (allowed!==undefined && (!Array.isArray(allowed) || new Set(allowed).size!==allowed.length ||
+        allowed.some(id=>!plan.nodes.some(n=>n.nodeId===id && n.executor.nodeKind==='swarm_room')))) fail('INVALID_SWARM_ALLOWLIST');
     for (const node of plan.nodes) {
         const upstream = ancestors(plan.nodes, node.nodeId);
         if (upstream.has(node.nodeId)) fail('CYCLIC_WORKFLOW_GRAPH');
         if (node.scatterBy) validateScatter(plan,node);
+        if (node.executor?.nodeKind==='deterministic_gate' && node.onSignal.length>1) fail('AMBIGUOUS_GATE_REVISION');
         const targets = new Set<string>();
         for (const edge of node.onSignal) {
             if (edge.signal !== 'REVISE' || !upstream.has(edge.targetNodeId) || targets.has(edge.targetNodeId)
-                || !Number.isSafeInteger(edge.maxIterations) || edge.maxIterations < 1) fail('INVALID_REVISION_EDGE');
+                || edge.iterationBasis!==undefined && edge.iterationBasis!=='attempts' || !Number.isSafeInteger(edge.maxIterations) || edge.maxIterations < 1) fail('INVALID_REVISION_EDGE');
             targets.add(edge.targetNodeId);
         }
     }
@@ -93,7 +99,13 @@ export function readyWorkflowNodes(view: RoutingView): WorkflowAllocation[] {
     return ready;
 }
 
-export function routeWorkflowSignal(view: RoutingView, sender: NodeInvocation, control: ControlPlaneSignal, revisions: number):
+export function permittedSubplan(root:SubPlanSpec,child:SubPlanSpec) {
+    const allowed=root.policy.allowedSwarms;
+    return !allowed || Array.isArray(child.nodes) && child.nodes.length<=32 && child.nodes.every(n=>n.nestingDepth===undefined && allowed.includes(n.nodeId) && n.executor.nodeKind==='swarm_room' &&
+        JSON.stringify(n.executor)===JSON.stringify(root.nodes.find(template=>template.nodeId===n.nodeId)?.executor));
+}
+
+export function routeWorkflowSignal(view: RoutingView, sender: NodeInvocation, control: ControlPlaneSignal, revisions: number, approved=false):
     {status: NodeStatus; code?: string; allocation?: WorkflowAllocation} {
     if (control.signal === 'PASS') return {status:'completed'};
     if (control.signal === 'BLOCKED') return {status:'blocked',code:control.blockerReasonCode};
@@ -101,14 +113,17 @@ export function routeWorkflowSignal(view: RoutingView, sender: NodeInvocation, c
         const parent=view.plan.nodes.find(n=>n.nodeId===sender.nodeId);
         if ((parent?.nestingDepth ?? 0)>=view.plan.policy.maxDepth) return {status:'blocked',code:'SUBPLAN_DEPTH_EXCEEDED'};
         if (!control.subPlanDraft?.policy) return fail('INVALID_WORKFLOW_PLAN');
+        if (!permittedSubplan(view.plan,control.subPlanDraft)) return {status:'blocked',code:'SUBPLAN_SWARM_NOT_ALLOWED'};
         validateWorkflowGraph(control.subPlanDraft);
-        return {status:'waiting_approval',code:'SUBPLAN_CONFIRMATION_REQUIRED'};
+        return view.plan.policy.preapprovedSubplans?{status:'completed',code:'SUBPLAN_PREAPPROVED'}:{status:'waiting_approval',code:'SUBPLAN_CONFIRMATION_REQUIRED'};
     }
     const source = view.plan.nodes.find(node => node.nodeId === sender.nodeId);
     const edge = source?.onSignal.find(item => item.targetNodeId === control.targetNodeId);
     const target = view.plan.nodes.find(node => node.nodeId === control.targetNodeId);
     if (!edge || !target) return fail('INVALID_REVISION_EDGE');
-    if (revisions >= edge.maxIterations) return {status:'waiting_approval',code:'REVISION_LIMIT'};
+    if (!approved && edge.iterationBasis==='attempts' && (latestAttempts(view).get(target.nodeId)?.attemptSeq ?? 1)>=edge.maxIterations)
+        return {status:'waiting_approval',code:'MAX_ITERATIONS_REACHED'};
+    if (!approved && revisions >= edge.maxIterations) return {status:'waiting_approval',code:'REVISION_LIMIT'};
     const allocation = allocateWorkflowNode(view, target, [sender]);
     return {status:'completed',allocation};
 }

@@ -127,6 +127,15 @@ export const en: LocaleStrings = {
     "room.error.ROOM_MODEL_UNAVAILABLE": "A member’s selected model is unavailable. Choose another model or use the connection tier in swarm settings.",
     "room.modelByTier": "Use model tier",
     "room.list": "Swarms",
+    "room.benchmark.title": "Overselling review demo",
+    "room.benchmark.steering": "Human checkpoint and fork",
+    "room.benchmark.checkpoint": "Human approval is required before this stage",
+    "room.benchmark.help": "Restore all multi-swarm demo materials in Settings → System recovery. Review the roster and budget before starting the selected model.",
+    "room.benchmark.scenario": "Playbook",
+    "room.benchmark.connection": "Model connection",
+    "room.benchmark.proposal": "Evidence and design",
+    "room.benchmark.revision": "Bounded revision",
+    "room.benchmark.scatter": "Scatter by module",
     "room.workflow.budget": "Root token budget",
     "room.workflow.usage": "Used {spent}, reserved {reserved}, total {limit} tokens",
     "room.workflow.inheritedLimits": "Shared root budget {tokens} tokens, maximum nesting depth {depth}, concurrent stages {concurrency}",
@@ -2173,6 +2182,7 @@ export const en: LocaleStrings = {
     'terminal.inputLimit': "Input is too large. Paste smaller sections.",
     'terminal.truncated': "Output overflow: older unread output was discarded.",
 
+    'initialFiles.swarmBenchmark': 'Multi-swarm demo · Overselling review',
     'initialFiles.kanban': 'Kanban',
     'initialFiles.kanbanHelp': 'NestOS creates a tutorial board on first startup. Recovery only adds missing examples and preserves edits and archived items.',
 
