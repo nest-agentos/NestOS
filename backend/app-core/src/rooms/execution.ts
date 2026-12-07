@@ -235,26 +235,26 @@ export class RoomExecution {
         try {
             lifetime.throwIfAborted();
             const guard=room.workflowBranchId ? await this.turnGuard?.(request,room,childId ?? id) : undefined;
-            const readOnly=(room.settings.members.find(m=>m.role==='moderator') ?? room.settings.members.at(-1))?.alias!==member.alias && member.role==='participant' && !!room.workflowTools;
+            const readOnly=(room.settings.members.find(m=>m.role==='moderator') ?? room.settings.members.at(-1))?.alias!==member.alias && member.role!=='moderator' && !!room.workflowTools;
             const tools=readOnly?workflowTools(false,room.workflowTools).filter(t=>participantReadTools.has(t.function!.name)):closingTools(room,member.alias,childId);
             const model = member.target.kind === 'connection'
                 ? roomModelExecution(this.kernel, store, request, room.turns, lifetime, childId,tools,guard,readOnly?member.alias:undefined) : undefined;
             const resumed = await model?.resume(turnSignal);
-            if (resumed) return resumed !== 'pending' && resumed.tokens > available && !resumed.reason ? {...resumed, reason: 'budget'} : resumed;
+            if (resumed) return !guard && resumed !== 'pending' && resumed.tokens > available && !resumed.reason ? {...resumed, reason: 'budget'} : resumed;
             if (room.nativeDispatch === id)
                 return {reason: 'unverified', tokens: room.nativeReceipt ? 0 : available, code: 'ROOM_NATIVE_UNVERIFIED'};
             await guard?.authorize();
             if (turnSignal.aborted) return {reason: 'paused', tokens: 0};
             let nativeReserved=false;
-            const native = {prepare: async (prompt:string) => {
-                await guard?.reserve({messages:[{role:'user',content:prompt}],connectionId:member.target.id,model:member.modelId},available);
+            const native = {prepare: async (prompt:string,maximum:number) => {
+                await guard?.reserve({messages:[{role:'user',content:prompt}],connectionId:member.target.id,model:member.modelId},maximum);
                 nativeReserved=!!guard;
                 await this.markNative(store, request, room.turns, id);
             },
                 record: (receipt: NativeReceipt) => this.recordNative(store, request, room.turns, receipt)};
             const run = room.active!;
             const result=await executeTurn(this.services, request.projectId, room, member, id, turnSignal,
-                native, run.batch?.context, run.references, run.synthesizing, model, budgetLimit);
+                native, run.batch?.context, run.references, run.synthesizing, model, budgetLimit, guard?.allowance);
             if (nativeReserved && result!=='pending') {
                 if (result.reason==='unverified') guard!.uncertain(result);
                 else guard!.finish(result.tokens,result);
@@ -304,7 +304,7 @@ function createBatchPlan(room: RoomRecord): RoomBatchPlan {
     const run = room.active!, batch = run.batch!;
     const aliases = [run.speaker, ...batch.remaining];
     const limited = aliases.slice(0, Math.max(0, room.settings.maxTurns - room.turns));
-    let available = Math.max(0, room.settings.tokenBudget - room.usedTokens);
+    let available = room.workflowBranchId ? Number.MAX_SAFE_INTEGER : Math.max(0, room.settings.tokenBudget - room.usedTokens);
     const entries: PlannedEntry[] = [];
     for (const [index, speaker] of limited.entries()) {
         const member = findMember(room.settings, speaker) ?? fail('ROOM_TARGET_UNAVAILABLE');

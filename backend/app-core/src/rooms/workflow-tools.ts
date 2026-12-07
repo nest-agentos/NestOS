@@ -35,7 +35,7 @@ export function parseClarification(call:ToolCall) {
 }
 const fileRead=object({path:id,startLine:line,endLine:line});
 const logSearch=object({query:{type:'string',minLength:1,maxLength:128},path:id},['query']);
-const planning=object({playbookId:id,reason:{type:'string',minLength:1,maxLength:1024},
+const planning=object({playbookId:id,reason:{type:'string',minLength:1},
     stages:{type:'array',minItems:1,items:object({nodeId:id,dependsOn:ids})}},['playbookId','reason']);
 export const participantReadTools=new Set(['read_repo_file','search_logs','read_entries','search_blackboard','fetch_blob_lines']);
 const restricted=new Set<string>([...coordinatorTools,'read_repo_file','search_logs']);
@@ -50,7 +50,7 @@ const toolDescriptions:Record<keyof typeof definitions,string>={
     read_entries:'Verify visible entry IDs before citing their evidence.',
     search_blackboard:'Find visible entries by query and filters.',
     fetch_blob_lines:'Read original lines from a visible source blob.',
-    commit_blackboard_snapshot:'Publish entries in one call. Cite only existing IDs from the input board. For citationLines use the cited source entry ID and its own blob SHA.',
+    commit_blackboard_snapshot:'Publish entries in one call. Claims require previously read upstream evidence. Other entries may also cite grounded evidence in this same commit. For citationLines use the cited source entry ID and its own blob SHA.',
     submit_control_signal:'Submit one control signal using the returned snapshot ID.',
     request_clarification:'Request a budgeted read-only answer from an upstream node in a separate call.',
 };
@@ -140,5 +140,7 @@ function checked<T>(schema: Record<string,unknown>, value: unknown): T {
     let validator=validators.get(schema);
     if (!validator) {validator=compileToolInput(schema);validators.set(schema,validator);}
     const result=validator.safeParse(value);
-    return result.success ? result.data as T : fail('INVALID_WORKFLOW_TOOL');
+    if (result.success) return result.data as T;
+    const issues=result.error.issues.slice(0,6).map(i=>({field:i.path.map(String).join('.'),rule:i.code}));
+    throw Object.assign(new Error('INVALID_WORKFLOW_TOOL'),{code:'INVALID_WORKFLOW_TOOL',issues});
 }

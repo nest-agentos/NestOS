@@ -8,6 +8,7 @@ import {WorkflowModelLimits} from './room-workflow-limits';
 import {privateDirectory} from '../runtime/paths';
 import type {WorkflowSeed,WorkflowSessionBinding,WorkflowSessionCard,WorkflowRunCursor, WorkflowRunSummary,BlackboardEntry, NodeInvocation, NodeStatus, SubPlanSpec} from '@nestos/app-contracts/services';
 import {canTransitionRoomNode} from '@nestos/app-contracts/services';
+import {localDraftReferences} from './room-workflow-drafts';
 import {WorkflowReplay} from './room-workflow-replay';
 import {WorkflowAudit,workflowAuditKey} from './room-workflow-audit';
 import {WorkflowBlackboard} from './room-workflow-board';
@@ -614,6 +615,7 @@ export class SqliteRoomWorkflowStore {
     publishDrafts(op: string, sender: InvocationIdentity, author: string, drafts: readonly AgentBoardDraft[], blobs: readonly string[]) {
         return this.mutate(op,['publishDrafts',sender,author,drafts,blobs], () => {
             const view = new Map(this.board.read(sender.invocationId).map(row => [row.entry.entryId,row.entry]));
+            const local=localDraftReferences(drafts,view);
             for (const row of drafts) {
                 const previous=view.get(row.entryId);
                 if (previous && (previous.provenance.nodeId!==sender.nodeId
@@ -628,6 +630,7 @@ export class SqliteRoomWorkflowStore {
                     this.readLines(sender.invocationId,range.blobSha,range.startLine,range.endLine);
                 }
                 for (const id of row.citations) {
+                    if (local.has(id) && !view.has(id)) continue;
                     if (!view.has(id)) return fail('ENTRY_NOT_IN_VIEW');
                     if (view.get(id)?.kind==='evidence' && !this.db.prepare('SELECT 1 FROM verified_entries WHERE invocation_id=? AND entry_id=?')
                         .get(sender.invocationId,id)) return fail('EVIDENCE_NOT_VERIFIED');
@@ -635,7 +638,7 @@ export class SqliteRoomWorkflowStore {
             }
             const provenance = {...sender,authorId:author,authorType:'agent' as const,createdAt:new Date().toISOString(),sourceBlobShas:blobs};
             const scope=(this.db.prepare('SELECT scope_tag FROM node_invocations WHERE invocation_id=?').get(sender.invocationId) as {scope_tag:string}).scope_tag;
-            const entries = drafts.map(row => ({...row,...(scope?{scopeTag:scope,entryId:digest([sender.nodeId,scope,row.entryId])}:{}),status:'active' as const,provenance}));
+            const entries = drafts.map(row => ({...row,...(scope?{scopeTag:scope,entryId:digest([sender.nodeId,scope,row.entryId]),citations:row.citations.map(id=>!view.has(id) && local.has(id)?digest([sender.nodeId,scope,id]):id)}:{}),status:'active' as const,provenance}));
             return this.publish(op,sender,entries,blobs);
         });
     }

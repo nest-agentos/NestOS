@@ -169,7 +169,7 @@ function addMessage(room: RoomRecord, id: string, speaker: string, text: string,
 function start(room: RoomRecord, active: RoomRun, turns: number): RoomRecord {
     const reset = {...room, turns, next: undefined, nativeSession: undefined, nativeReceipt: undefined,
         nativeDispatch: undefined, modelTask: undefined, modelTasks: undefined, errorCode: undefined};
-    if (room.usedTokens >= room.settings.tokenBudget) return stop(reset, 'budget');
+    if (!room.workflowBranchId && room.usedTokens >= room.settings.tokenBudget) return stop(reset, 'budget');
     return {...reset, reason: 'running', active: {...active, deadline: turnDeadline()}, speaker: active.speaker};
 }
 
@@ -188,7 +188,7 @@ export function settle(room: RoomRecord, scope: RoomScope, result: RoomTurnResul
     const published = reply && (reply.text || reply.artifact) ? publish(updated, run.speaker, reply, result) : updated;
     if (room.workflowBranchId && result.handoff) return stop({...published,handoff:result.handoff},'concluded');
     if (result.reason) return stop(published, result.reason);
-    if (published.usedTokens >= room.settings.tokenBudget) return stop(published, 'budget');
+    if (!room.workflowBranchId && published.usedTokens >= room.settings.tokenBudget) return stop(published, 'budget');
     if (run.batch) return continueBatch(published, run, run.batch);
     if (reply && reply.done && canConclude(room.settings, run.speaker)) return stop(published, 'concluded');
     if (published.turns >= room.settings.maxTurns) return stop(published, 'turn-limit');
@@ -209,7 +209,7 @@ export function settleBatch(room: RoomRecord): RoomRecord {
     if (room.reason === 'stopping') return room.next ? start(charged, room.next, 0) : stop(charged, 'paused');
     const published = publishBatch(charged, plan.entries, results);
     if (terminal) return stop(published, terminal);
-    if (published.usedTokens >= room.settings.tokenBudget) return stop(published, 'budget');
+    if (!room.workflowBranchId && published.usedTokens >= room.settings.tokenBudget) return stop(published, 'budget');
     if (plan.terminal) return stop(published, plan.terminal);
     return finishBatch(published, run, batch);
 }

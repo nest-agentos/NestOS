@@ -228,7 +228,7 @@ interface BlackboardEntry {
 ### 7.4 幂等恢复与硬熔断
 
 * **Write-Ahead Intent Log（预写意图日志）**：所有写操作（`start`、`approve`、`override`、`retry`、`cancel`、`fork`）携带客户端幂等键 `operationId`；进程崩溃重启后，优先按 `operationId` 与底层执行回执对账，确认终态前绝不盲目重发扣费请求。
-* **根级预算账本（Root Budget Ledger）**：所有子编排、定向补查、重试分支强制绑定至 `rootRunId` 统一扣减预算；按阶段前检 + 每轮发言后检双保险触发 `BUDGET_EXCEEDED` 平滑熔断。
+* **根级预算账本（Root Budget Ledger）**：所有子编排、定向补查、重试分支强制绑定至 `rootRunId` 统一扣减预算；按阶段前检 + 每轮发言后检双保险触发 `BUDGET_EXCEEDED` 平滑熔断。 编排内的普通发言和收口共享根余额。新计划预览移除独立蜂群的成员输出上限；Room 的上下文折叠目标不截断发言。调用按模型能力、可用上下文及扣除在途预留后的根余额准入，按真实用量结算。定向补查保留请求中明确批准的 budgetCap。
 * **服务端零信任鉴权**：所有 HTTP/AppBus 写端口与轨道 B 审计读取端口强制校验用户对目标项目的操作权限，严禁依赖前端隐藏入口。
 
 ---

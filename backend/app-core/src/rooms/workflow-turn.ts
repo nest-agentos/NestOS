@@ -52,7 +52,7 @@ export function workflowTurnGuard(repository:WorkflowRepositoryFactory,authorize
             if (current.status!=='running' || (current.phaseId ?? current.invocationId)!==scope.operationId) return fail('WORKFLOW_TURN_STOPPED');
         };
         return {authorize:check,async memberReads(alias,message){await check();return memberReads(db,row,turn,alias,message);},allowance(minimum,desired) {
-            if (legacy) return desired;
+            if (legacy) return Math.min(desired,Math.max(0,room.settings.tokenBudget-room.usedTokens));
             const {available,waiting}=db.availableBudget(op,row.rootRunId);
             if (available<minimum) return fail(waiting?'WORKFLOW_RATE_QUEUED':'BUDGET_EXCEEDED');
             return Math.min(desired,available);

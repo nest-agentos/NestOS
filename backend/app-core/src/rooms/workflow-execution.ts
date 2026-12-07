@@ -112,7 +112,7 @@ export class WorkflowExecution {
             if (node.executor.nodeKind!=='swarm_room') return fail('UNSUPPORTED_EXECUTOR');
             const changes=snapshots.filter(s=>s.producer.attemptSeq>1 && node.dependsOn.includes(s.producer.nodeId) && row.pinnedSnapshotIds.includes(s.snapshotId))
                 .map(s=>({nodeId:s.producer.nodeId,snapshotId:s.snapshotId,diff:db.readSnapshot(row.runId,row.branchId,s.snapshotId).diff}));
-            const context=compileBoardContext(entries,node.executor.settings.tokenBudget,textSize,changes,row.revisionFocusIds);
+            const context=compileBoardContext(entries,node.executor.settings.tokenBudget,textSize,changes,row.revisionFocusIds,Infinity);
             const outputs=nodes.flatMap(n=>n.scatterBy?.sourceNodeId===row.nodeId?[n.scatterBy.entryId]:[]);
             const board=row.scopeTag || outputs.length?JSON.stringify({scopeTag:row.scopeTag,assignment:row.scopeTask,
                 requestedScatterEntries:outputs.map(entryId=>({entryId,field:'scatterItems',itemFields:['scopeTag','task']})),context:JSON.parse(context)}):context;

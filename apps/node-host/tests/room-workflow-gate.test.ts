@@ -23,7 +23,7 @@ async function modelStorage() {
     for (const path of ['/etc','/etc/llm','/etc/llm/.providers','/etc/llm/.connections']) await storage.mkdir(path);
     const json=(obj:object)=>new TextEncoder().encode(JSON.stringify(obj));
     await storage.write('/etc/llm/.providers/mock.json',json({id:'mock',name:'Mock',implementation:'openai-compatible',
-        apiKey:'fixture',baseURL:'http://localhost:18449',models:[{id:'model',name:'Model'}]}));
+        apiKey:'fixture',baseURL:'http://localhost:18449',models:[{id:'model',name:'Model',maxOutput:32768}]}));
     await storage.write('/etc/llm/.connections/review.json',json({id:'review',name:'Review',providerId:'mock',tiers:{standard:'model'}}));
     return storage;
 }
@@ -318,6 +318,22 @@ it('reconciles an admitted turn after permission restoration without sending it 
         } finally {allowed=true;release();}
     });
 },30000);
+
+it('uses the shared root allowance for discussion and handoff even with a small standalone Room budget',async()=>{
+    const unit=one.nodes[0]!;
+    if (unit.executor.nodeKind!=='swarm_room') throw Error('fixture');
+    const tiny={...unit.executor.settings,tokenBudget:1024,members:unit.executor.settings.members.map(m=>({...m,maxOutputTokens:256}))};
+    const definition={...one,nodes:[{...unit,executor:{...unit.executor,settings:tiny}}]};
+    await withHost({},async({runtime,projectId,model})=>{
+        const api=runtime.roomWorkflows!, {start,read}=await prepared(api,projectId,definition);
+        await api.change(start);
+        await vi.waitFor(async()=>expect((await read()).invocations[0]?.status).toBe('completed'),{timeout:12000});
+        const requests=model.fetch.mock.calls.map(([,init])=>JSON.parse(String(init?.body)));
+        expect(requests.length).toBeGreaterThan(1);
+        for (const req of requests) expect(req.max_tokens ?? req.max_completion_tokens).toBe(32768);
+        expect((await read()).budget.reserved).toBe(0);
+    });
+},20000);
 
 it.each([
     ['BUDGET_EXCEEDED',{...one,policy:{...one.policy,rootTokenBudget:1}}],
@@ -812,7 +828,7 @@ it('restores the benchmark, rejects changed evidence, and holds the second scrip
 it('confines the benchmark coordinator to catalog discovery and an unstarted proposal',async()=>{
     const {ScriptedMockLLM}=await import('../../../backend/app-core/tests/fixtures/mock-llm-script');
     const script=new ScriptedMockLLM(['list_swarms','list_playbooks','propose_chain_plan'].map((name,i)=>({
-        match:{nodeId:'Coordinator_Main',attemptSeq:1,turn:i+1},emitToolCalls:[{name,args:i===2?{playbookId:'evidence-design',reason:'先取证再设计'}:{}}],
+        match:{nodeId:'Coordinator_Main',attemptSeq:1,turn:i+1},emitToolCalls:[{name,args:i===2?{playbookId:'evidence-design',reason:'先取证再设计。'.repeat(200)}:{}}],
     })));
     await withHost({script},async({runtime})=>{
         const fs=await runtime.vfs.openFileSystem('/home/admin/notes'),api=runtime.roomWorkflows!;

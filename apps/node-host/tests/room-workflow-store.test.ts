@@ -429,3 +429,14 @@ it('encrypts frozen requests, keeps them through a long pause and expires termin
         expect(ref()).toBeUndefined();
     } finally {raw.close();}
 });
+
+it('resolves same-publication citations without accepting an unread, invented or circular premise',async()=>{
+    const {localDraftReferences}=await import('../src/storage/room-workflow-drafts');
+    const make=(entryId:string,citations:string[],kind:'evidence'|'claim'|'decision'='decision')=>({entryId,kind,title:entryId,body:entryId,citations});
+    const source=make('source',[],'evidence'),view=new Map([['source',{...source,status:'active' as const,provenance:{
+        ...attempt,invocationId:'input',attemptSeq:1,createdAt:'now',authorId:'host',authorType:'system_reducer' as const}}]]);
+    expect([...localDraftReferences([make('recommend',['observed']),make('observed',['source'],'evidence')],view)]).toEqual(['observed']);
+    expect(()=>localDraftReferences([make('claim',['observed'],'claim'),make('observed',['source'],'evidence')],view)).toThrow('EVIDENCE_NOT_VERIFIED');
+    expect(()=>localDraftReferences([make('one',['two']),make('two',['one'])],view)).toThrow('CYCLIC_DRAFT_CITATION');
+    expect(()=>localDraftReferences([make('one',['raw']),make('raw',[],'evidence')],view)).toThrow('EVIDENCE_NOT_VERIFIED');
+});

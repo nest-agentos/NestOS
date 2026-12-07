@@ -54,7 +54,8 @@ def prepare(scenario):
 
 
 def outcome(scope, scenario, view, rows):
-    failed = next((r for r in rows if r["status"] in ("blocked", "canceled", "paused_auth")), None)
+    current = [r for r in rows if not any(n["nodeId"] == r["nodeId"] and n.get("scopeTag") == r.get("scopeTag") and n["attemptSeq"] > r["attemptSeq"] for n in rows)]
+    failed = next((r for r in current if r["status"] in ("blocked", "canceled", "paused_auth")), None)
     if failed:
         return failed.get("errorCode") or failed["status"]
     if scenario == "revision":
@@ -67,8 +68,8 @@ def outcome(scope, scenario, view, rows):
                 return "revision-limit-confirmed"
     final_ids = {n["nodeId"] for n in view["plan"]["nodes"]
                  if n["executor"].get("settings", {}).get("title") == "Swarm_Synthesizer"}
-    final = next((r for r in rows if r["nodeId"] in final_ids), None)
-    if not final or not final.get("publishedSnapshotId") or any(r["status"] != "completed" for r in rows):
+    final = next((r for r in current if r["nodeId"] in final_ids), None)
+    if not final or not final.get("publishedSnapshotId") or any(r["status"] != "completed" for r in current):
         return "UNEXPECTED_TERMINAL_STATE"
     snapshot = bus("readSnapshot", dict(**scope, operationId=new_id(), snapshotId=final["publishedSnapshotId"]))
     return "completed" if any(e["kind"] == "decision" and e["status"] == "active" for e in snapshot["entries"]) else "MISSING_FINAL_DECISION"

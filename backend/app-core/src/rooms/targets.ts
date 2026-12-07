@@ -13,7 +13,7 @@ const nativeBudgetFloor = 4096;
 const log = createModuleLogger('room-targets');
 export interface RoomTurnBudget {minimum: number; desired: number}
 interface NativeExecution {
-    prepare(prompt:string): Promise<void>;
+    prepare(prompt:string,available:number): Promise<void>;
     record(receipt: NativeReceipt): Promise<void>;
 }
 function rootMount(services: Services, projectId: string) {
@@ -118,20 +118,20 @@ function connectionTierChoices(connection: TierBinding, provider: LLMProvider) {
 export async function executeTurn(services: Services, projectId: string, room: RoomView, member: RoomMember,
     operationId: string, signal: AbortSignal, native: NativeExecution, frozenContext?: string,
     references?: RoomReferencePreview['items'], synthesizing?: boolean, modelExecution?: RoomModelExecution,
-    budgetLimit?: number): Promise<RoomModelResult> {
+    budgetLimit?: number, rootAllowance?: (minimum:number,desired:number)=>number): Promise<RoomModelResult> {
     const {system, context} = turnPrompt(room, member, frozenContext, references, synthesizing);
     const planning=modelExecution?.responseTools?.some(t=>t.function?.name==='propose_chain_plan');
     const research=modelExecution?.responseTools?.length && modelExecution.responseTools.every(t=>!['commit_blackboard_snapshot','propose_chain_plan'].includes(t.function!.name));
     const closing = research?'\nUse the provided read tools to verify the facts assigned to you. The host shares the results with the room.':planning?'\nInspect the catalog, then submit propose_chain_plan with playbookId and reason.':modelExecution?.responseTools?.length ? '\nWhen ready to close the swarm, call commit_blackboard_snapshot with structured entries. Read evidence before citing it.' : '';
     const input = textSize(system+closing) + textSize(context) + (closing ? textSize(JSON.stringify(modelExecution?.responseTools)) : 0) + 128;
     const roomAvailable = room.settings.tokenBudget - room.usedTokens;
-    const available = Math.min(roomAvailable, budgetLimit ?? roomAvailable);
-    const reserve = member.target.kind === 'harness' ? nativeBudgetFloor : 128;
+    const reserve = member.target.kind === 'harness' ? nativeBudgetFloor : rootAllowance ? 1 : 128;
+    const available = rootAllowance ? rootAllowance(input + reserve, Number.MAX_SAFE_INTEGER) : Math.min(roomAvailable, budgetLimit ?? roomAvailable);
     if (available < input + reserve) return {reason: 'budget', tokens: 0};
     const timed = AbortSignal.any([signal, AbortSignal.timeout(120_000)]);
     return member.target.kind === 'harness'
         ? nativeTurn(services, projectId, room, member, `${system}\n\nRoom data (JSON):\n${context}`, available, operationId, timed, native)
-        : connectionTurn(services, member, system+closing, context, input, available, timed, modelExecution ?? fail('ROOM_EXECUTION_UNAVAILABLE'));
+        : connectionTurn(services, member, system+closing, context, input, available, timed, modelExecution ?? fail('ROOM_EXECUTION_UNAVAILABLE'),reserve);
 }
 
 export function roomTurnBudget(room: RoomView, member: RoomMember, frozenContext?: string,
@@ -144,7 +144,7 @@ export function roomTurnBudget(room: RoomView, member: RoomMember, frozenContext
 }
 
 async function connectionTurn(services: Services, member: RoomMember, system: string, context: string,
-    input: number, available: number, signal: AbortSignal, execution: RoomModelExecution): Promise<RoomModelResult> {
+    input: number, available: number, signal: AbortSignal, execution: RoomModelExecution, minimumOutput:number): Promise<RoomModelResult> {
     const connection = await services.agentService.getConnection(member.target.id);
     const provider = connection && services.agentService.getProvider(connection.providerId);
     const explicitModel = member.modelId
@@ -157,7 +157,7 @@ async function connectionTurn(services: Services, member: RoomMember, system: st
     if (!model) return {reason: 'target-unavailable', tokens: 0, code: 'ROOM_MODEL_UNAVAILABLE'};
     const outputCap = member.maxOutputTokens ?? available;
     const maxTokens = Math.min(outputCap, available - input, model.maxOutput ?? available, (model.contextWindow ?? available) - input);
-    if (maxTokens < 128) return {reason: 'budget', tokens: 0};
+    if (maxTokens < minimumOutput) return {reason: 'budget', tokens: 0, ...(model.contextWindow !== undefined && model.contextWindow-input<minimumOutput ? {code:'CONTEXT_BUDGET_EXCEEDED'} : {})};
     if (signal.aborted) return {reason: 'paused', tokens: 0};
     const reasoning = member.reasoningEffort === 'off'
         ? {thinking: false as const}
@@ -192,7 +192,7 @@ async function nativeTurn(services: Services, projectId: string, room: RoomView,
             return {reason: 'target-unavailable', tokens: 0};
         if (signal.aborted) return {reason: 'paused', tokens: 0};
         const selection = resolveNativeSelection(member, target.selection);
-        await native.prepare(prompt);
+        await native.prepare(prompt,available);
         signal.throwIfAborted();
         return await observeNative(port, {profileId: target.profileId, selection}, prompt, available, operationId, signal, async (state) => {
             if (state.sessionId) await native.record({profileId: target.profileId, sessionId: state.sessionId,

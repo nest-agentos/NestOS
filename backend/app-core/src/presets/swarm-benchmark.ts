@@ -48,7 +48,7 @@ function room(spec:Spec,request:WorkflowBenchmark,id:GroupId,dependsOn:string[])
         target:{kind:'connection',id:r.connectionId ?? request.connectionId},tier:'fast',modelId:r.modelId ?? request.modelId,reasoningEffort:'off',temperature:0.2}));
     return {nodeId:id,dependsOn,onSignal:[],checkpointBeforeStart:request.scenario==='steering' && id==='Swarm_Architect',
         executor:{nodeKind:'swarm_room',fallbackModels:[],allowedTools:group.allowedTools,settings:{title:id,
-            rules:[spec.task,spec.constraint,'每位成员限两句。工具写入的 title 限 30 字，body 限 120 字，只提交本阶段必要条目。',direction(id,request.scenario)].join(' '),members,
+            rules:[spec.task,spec.constraint,'只提交本阶段需要的条目，标题简短，附上可复查的证据。',direction(id,request.scenario)].join(' '),members,
             speakingMode:'round-robin',conclusionPolicy:'moderator-only',maxTurns:4,tokenBudget:32000}}};
 }
 
@@ -67,7 +67,8 @@ function benchmarkProposal(spec:Spec,request:WorkflowBenchmark):SubPlanSpec {
 function policy() {return {maxDepth:0,maxConcurrency:3,rootTokenBudget:400000,wallClockTimeoutMs:1800000,approvalTimeoutMs:600000};}
 
 function direction(id:GroupId,scenario:WorkflowBenchmark['scenario']) {
-    if (id==='Swarm_Evidence') return '用 read_repo_file 查看三个源文件，用 search_logs 检索日志。引用文件须保留原始 entryId、blobSha 和精确行号。把订单、库存、支付模块写入 modules 的 scatterItems。';
+    if (id==='Swarm_Evidence') return '本阶段只交付取证结果。用 read_repo_file 查看三个源文件，用 search_logs 检索日志。每个模块写一条 evidence，引用输入文件的 entryId、blobSha 和行号。'+
+        (scenario==='scatter'?'另将三个模块写入 modules 的 scatterItems。':'完成后提交 PASS。');
     if (id==='Swarm_Critic') return '首次评审找出一个具体的故障场景，将淘汰路线写成 dead_end，留下 open_question，以 REVISE 要求对照修订。第二次按新证据评审。';
     if (id==='Swarm_Architect') return '用 read_entries 读取上游证据。claim 的 citations 只填已核实的 evidence ID。比较 Redis 和数据库路线，修订时回应 dead_end。'+
         (scenario==='scatter'?'按当前 scopeTag 单独评估，用 assertion.subject 和 assertion.value 明确支付完成契约。':'');

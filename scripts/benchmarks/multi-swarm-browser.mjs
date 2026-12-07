@@ -63,7 +63,8 @@ async function query(page,name,scope,extra={}) {
     return res.json();
 }
 async function outcome(page,scenario,scope,view,rows) {
-    const failed=rows.find(r=>['blocked','canceled','paused_auth'].includes(r.status));
+    const current=rows.filter(r=>!rows.some(n=>n.nodeId===r.nodeId && n.scopeTag===r.scopeTag && n.attemptSeq>r.attemptSeq));
+    const failed=current.find(r=>['blocked','canceled','paused_auth'].includes(r.status));
     if(failed) return failed.errorCode ?? failed.status;
     const architect=rows.filter(r=>r.nodeId==='Swarm_Architect');
     if(scenario==='revision') {
@@ -71,8 +72,8 @@ async function outcome(page,scenario,scope,view,rows) {
         const held=rows.find(r=>r.nodeId==='Swarm_Critic' && r.attemptSeq===2 && r.status==='waiting_approval');
         if(held?.errorCode==='MAX_ITERATIONS_REACHED' && !rows.some(r=>r.nodeId==='Gate_CitationCheck')) return 'revision-limit-confirmed';
     }
-    if(rows.some(r=>r.status!=='completed')) return 'UNEXPECTED_TERMINAL_STATE';
-    const final=rows.find(r=>view.plan.nodes.find(n=>n.nodeId===r.nodeId)?.executor.settings?.title==='Swarm_Synthesizer');
+    if(current.some(r=>r.status!=='completed')) return 'UNEXPECTED_TERMINAL_STATE';
+    const final=current.find(r=>view.plan.nodes.find(n=>n.nodeId===r.nodeId)?.executor.settings?.title==='Swarm_Synthesizer');
     if(!final?.publishedSnapshotId) return 'MISSING_FINAL_SNAPSHOT';
     const snapshot=await query(page,'readSnapshot',scope,{snapshotId:final.publishedSnapshotId});
     return snapshot.entries.some(e=>e.kind==='decision' && e.status==='active')?'completed':'MISSING_FINAL_DECISION';
