@@ -307,6 +307,28 @@ describe('SuperadminService core workflows & security boundaries', () => {
         expect(JSON.parse(await invoke({days: 7}) as string)).toMatchObject({status: 'unavailable', code: 'SUPERADMIN_PERMISSION_DENIED'});
     });
 
+    it('pins a clipped read window across pages and gives guidance for invalid archive windows', async () => {
+        const f = await setupFixture(), session = await f.service.createSessionDraft({title: 'Mail windows'});
+        const files = await f.vfs.openFileSystem('/home/admin/emails'), now = Date.now();
+        for (const i of [1, 2]) await files.driver.createFile({parentPath: '/source', name: i + '.email', recursive: true,
+            content: `Subject: Report ${i}\nDate: ${new Date(now - i * 60_000).toUTCString()}\n\nBody`});
+        const tool = f.tools.find(row => row.meta.id === 'superadmin_query_mail')!;
+        const signal = new AbortController().signal;
+        const invoke = async (args: Record<string, unknown>) => JSON.parse(await tool.invoke(args, {sessionId: session.sessionId, abortSignal: signal} as never) as string);
+        const window = {startUtc: new Date(now - 3_600_000).toISOString(), endUtc: new Date(now + 3_600_000).toISOString()};
+        const first = await invoke({...window, limit: 1});
+        expect(first).toMatchObject({status: 'ok', windowEndClamped: true, matchingMessages: 2});
+        expect(Date.parse(first.timeWindow.toUtc)).toBeLessThan(Date.parse(window.endUtc));
+        const second = await invoke({...window, limit: 1, cursor: first.nextCursor});
+        expect(second).toMatchObject({status: 'ok', timeWindow: first.timeWindow, items: [{subject: 'Report 2'}]});
+        expect(await invoke({...window, mode: 'summary', keywords: ['Report']})).toMatchObject({matchingMessages: 2, windowEndClamped: true});
+        expect(await invoke({...window, mode: 'messages'})).toMatchObject({status: 'invalid_query', code: 'MAIL_WINDOW_FUTURE'});
+        expect(await invoke({mode: 'summary', endUtc: '2026-02-30T00:00:00Z'})).toMatchObject({status: 'invalid_query', code: 'MAIL_WINDOW_INVALID'});
+        expect(await invoke({mode: 'summary', startUtc: '2020-01-01T00:00:00Z', endUtc: '2030-01-01T00:00:00Z'}))
+            .toMatchObject({status: 'invalid_query', code: 'MAIL_WINDOW_TOO_WIDE', guidance: expect.stringContaining('entire archive')});
+        expect(await invoke({mode: 'summary'})).toMatchObject({status: 'ok', matchingMessages: 2});
+    });
+
     it('confirms exact local mail refs, suppresses collection writes and retains only suppression after three months', async () => {
         const f = await setupFixture(), session = await f.service.createSessionDraft({title: 'Mail'});
         const archive = await f.vfs.openFileSystem('/home/admin/emails');

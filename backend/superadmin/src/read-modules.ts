@@ -53,6 +53,7 @@ export function createNoteModule<Context>(query: Read<Context, NoteActivityQuery
 export function createMailModule<Context>(query: MaterialTool<Context, MailArchiveRequest>): ReadModule<Context> {
     return {id: 'mail', instructions: [
         'For mail counts and coverage, use one summary query. Resolve a calendar day in the operator’s timezone and use explicit startUtc and endUtc.',
+        'For the entire archive omit days, startUtc and endUtc. Explicit windows cover at most 31 days. Summary and items can end at the host clock when the requested end is later. Report the returned timeWindow. Individual message references require an end at or before the host clock.',
         'Use items mode for individual mail lookups. For qualitative summaries across threads, use the material export and report tools when available. Report how many entries were covered and any archive coverage warnings.',
         'For a requested local mail deletion, use messages mode with the exact earlier window and subject keywords or pattern. Reuse its message refs in a confirmation proposal.',
     ], tools: [{

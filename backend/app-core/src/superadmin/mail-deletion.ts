@@ -21,7 +21,8 @@ export async function queryMailMessages(vfs: FileSystemsPort, actorId: string, r
     signal.throwIfAborted();
     if (!page.sourceFound) return {scope: 'emails', status: 'source_not_found', code: 'MAIL_SOURCE_NOT_FOUND', complete: false};
     if (request.mode === 'summary') return {scope: 'emails', status: 'ok', matchingMessages: page.total, totalThreads: page.totalThreads,
-        sourceCount: page.sourceCount, complete: !page.warnings.length, warnings: page.warnings, timeWindow: prepared.timeWindow};
+        sourceCount: page.sourceCount, complete: !page.warnings.length, warnings: page.warnings, timeWindow: prepared.timeWindow,
+        ...(prepared.requestedEndUtc ? {windowEndClamped: true} : {})};
     return boundMessages({messages: page.messages.map(message => messageItem(actorId, message)), total: page.total, revision: page.revision,
         warnings: page.warnings, complete: !page.warnings.length, timeWindow: prepared.timeWindow}, request, prepared);
 }
