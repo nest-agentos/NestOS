@@ -1159,6 +1159,7 @@ export const en: LocaleStrings = {
     "mail.searchConditions": "Search filters",
     "mail.applySearchConditions": "Apply",
     "mail.sender": "Sender",
+    "mail.subject": "Subject",
     "mail.headers": "Subject, sender, recipients and account",
     "mail.content": "Include message bodies",
     "mail.account": "Account",

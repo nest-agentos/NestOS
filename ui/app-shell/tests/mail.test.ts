@@ -15,7 +15,7 @@ it('serves mail through AppBus and keeps list responses free of bodies', async (
     const runtime = await createApplicationRuntime({backend: new MemoryBackend(), ownerKind: 'cli'});
     cleanup.push(() => runtime.dispose());
     const files = await runtime.vfs.openFileSystem('/home/admin/emails');
-    await files.driver.createFile({parentPath: '/', name: 'test.email', content: 'Subject: RPC mail\nFrom: sender@example.test\n\nprivate-body'});
+    await files.driver.createFile({parentPath: '/', name: 'test.email', content: 'Subject: RPC mail\nFrom: sender@example.test\nContent-Type: text/plain\n\nprivate-body'});
     const appBus = await startTestAppBus(runtime); cleanup.push(() => appBus.close());
     const remote = appBusMailClient(appBus.client);
     const page = await remote.queryMail(); expect(page.total).toBe(1); expect(JSON.stringify(page)).not.toContain('private-body');
@@ -69,10 +69,13 @@ it('uses shared navigation to multi-select mail rows without opening or acknowle
     expect(sidebar.querySelectorAll('.vfs-node-item__content.is-selected')).toHaveLength(2);
     expect(readThread).not.toHaveBeenCalled();
     expect(confirmThreadRead).not.toHaveBeenCalled();
-    sidebar.querySelector<HTMLButtonElement>('.mail__pager button:last-child')!.click();
+    expect(sidebar.classList.contains('vfs-sidebar')).toBe(true);
+    const pager = sidebar.querySelector('.vfs-pagination')!;
+    pager.querySelector<HTMLButtonElement>('button:last-child')!.click();
     await vi.waitFor(() => expect(rows()).toHaveLength(1));
     expect(sidebar.querySelectorAll('.vfs-node-item__content.is-selected')).toHaveLength(0);
-    sidebar.querySelector<HTMLButtonElement>('.mail__pager button:first-child')!.click();
+    expect(pager.querySelector<HTMLButtonElement>('button:last-child')!.disabled).toBe(true);
+    pager.querySelector<HTMLButtonElement>('button:first-child')!.click();
     await vi.waitFor(() => expect(rows()).toHaveLength(2));
     rows()[1]!.querySelector<HTMLElement>('.vfs-node-item__title')!.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true}));
     await vi.waitFor(() => expect(confirmThreadRead).toHaveBeenCalledExactlyOnceWith({id: second.id, readSnapshot: 'snapshot'}));

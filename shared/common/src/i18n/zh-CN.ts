@@ -1160,6 +1160,7 @@ export const zhCN = {
     "mail.searchConditions": "搜索条件",
     "mail.applySearchConditions": "应用",
     "mail.sender": "发件人",
+    "mail.subject": "主题",
     "mail.headers": "主题、发件人、收件人与邮箱",
     "mail.content": "包含邮件正文",
     "mail.account": "邮箱",
