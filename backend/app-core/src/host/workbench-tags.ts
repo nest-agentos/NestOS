@@ -276,7 +276,7 @@ async function resolveIndexedLocalSession(project: ProjectFolder, entry: Project
     if (await repository.isSessionDeletionPending?.(id)) return undefined;
     try {
         const manifest = await repository.getManifest(id);
-        return {...localRow(project, {id, title: manifest.title, folder: manifest.folder, updatedAt: manifest.updatedAt} as SessionSummary), tags: entry.tags};
+        return {...localRow(project, {id, title: manifest.title, folder: manifest.folder, createdAt: manifest.createdAt, updatedAt: manifest.updatedAt}), tags: entry.tags};
     } catch {
         return undefined;
     }
@@ -329,7 +329,7 @@ function localRow(project: ProjectFolder, item: SessionSummary): Candidate {
     const path = folderBrowserPath(item.folder ?? null) + '/' + item.id;
     const title = item.id.startsWith('twin-collection-') && item.title === 'Source collection' ? t('twin.sourceCollectionSession') : item.title;
     return {...row(project, {path, key: 'session:' + item.id, kind: 'session', title, activityAt: item.updatedAt}),
-        sessionId: item.id, after: JSON.stringify([item.updatedAt, item.id]), ...(item.hasChildren && {hasChildren: true})};
+        sessionId: item.id, createdAt: item.createdAt, after: JSON.stringify([item.updatedAt, item.id]), ...(item.hasChildren && {hasChildren: true})};
 }
 
 function remoteSource(project: ProjectFolder, source: OrderedSource<FSNode>): Source {
@@ -340,7 +340,7 @@ function remoteSource(project: ProjectFolder, source: OrderedSource<FSNode>): So
             const phase = phaseFromNativeSession({status: meta.remoteStatus as string | undefined,
                 lastTurnResult: meta.remoteLastResult as string | undefined, statusDetails: meta.remoteStatusDetails as {activeFlags?: string[]} | undefined});
             return {...row(project, {kind: 'session', key: 'remote:' + item.path, path: item.path,
-                title: String(meta.title ?? item.name), activityAt: item.modifiedAt}), phase};
+                title: String(meta.title ?? item.name), activityAt: item.modifiedAt}), createdAt: item.createdAt, phase};
         }), nextCursor: page.nextCursor};
     }};
 }
@@ -379,7 +379,7 @@ function swarm(project: ProjectFolder, room: RoomSummary): Candidate {
         title: room.title, activityAt: room.activityAt ?? room.updatedAt ?? room.createdAt ?? 0});
     const children = room.branches?.map(branch => row(project, {kind: 'swarm', key: entry.key + ':' + branch.id,
         path: roomPath(id, room.id, branch.id), title: branch.name, activityAt: branch.updatedAt}));
-    return {...entry, ...(children?.length && {children})};
+    return {...entry, createdAt: room.createdAt, ...(children?.length && {children})};
 }
 
 function matchingSource(source: Source, reader: TagReader, context: Context): Source {

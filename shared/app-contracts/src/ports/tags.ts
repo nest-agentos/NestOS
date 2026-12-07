@@ -26,6 +26,7 @@ export interface WorkbenchTagRow {
     projectName: string;
     tags: string[];
     phase?: SessionMonitorPhase;
+    createdAt?: number;
     activityAt: number;
     children?: WorkbenchTagRow[];
     hasChildren?: boolean;

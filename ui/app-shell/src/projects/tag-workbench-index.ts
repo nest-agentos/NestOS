@@ -23,6 +23,7 @@ export interface TaggedWorkbenchEntry {
     userTags: string[];
     attention: AttentionLevel;
     statusText?: string;
+    createdAt?: number;
     activityAt: number;
     children?: TaggedWorkbenchEntry[];
     hasChildren?: boolean;
@@ -76,7 +77,7 @@ export function buildTaggedEntries(input: {
             key: ref.key, path: session.path, kind: 'session', title: session.title,
             projectId: session.projectId, projectName,
             systemTagId: projectTagId(session.projectId), systemTagLabel: `#${projectName}`,
-            userTags: input.store.getTags(ref.key), attention, statusText, activityAt: session.activityAt || 0,
+            userTags: input.store.getTags(ref.key), attention, statusText, createdAt: session.createdAt, activityAt: session.activityAt || 0,
         });
     }
     for (const [projectId, rooms] of input.roomsByProject) {
@@ -91,7 +92,7 @@ export function buildTaggedEntries(input: {
                 projectId, projectName,
                 systemTagId: projectTagId(projectId), systemTagLabel: `#${projectName}`,
                 userTags: input.store.getTags(ref.key), attention: 'idle',
-                activityAt: room.activityAt ?? room.updatedAt ?? room.createdAt ?? 0,
+                createdAt: room.createdAt, activityAt: room.activityAt ?? room.updatedAt ?? room.createdAt ?? 0,
             });
         }
     }

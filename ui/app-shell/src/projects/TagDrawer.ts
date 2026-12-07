@@ -1,10 +1,11 @@
 import {ACTION_ICONS, ENTITY_ICONS, FILE_BROWSER_ICONS, createModuleLogger, fileTypeIcon, randomUUID, t} from '@nestos/common';
 import {PagedListViewport, TagChipBar, TriStateSelectButton, type TagChipItem} from '@nestos/ui-common';
-import {formatDisplayLabel} from '@nestos/vfs-ui';
+import {createNavigationRow, formatDisplayLabel, navigationTimeDetails} from '@nestos/vfs-ui';
 import {SegmentedControl} from '@nestos/workbench-ui';
 import type {ProjectFolder, RecentProjectSession, RoomSummary, WorkbenchTagPage, WorkbenchTagQuery, WorkbenchTagRow} from '@nestos/app-contracts/services';
 import {roomRoute} from '@nestos/app-contracts';
 import {workbenchTimestamp} from '../workbench/directory-presentation';
+import {nestOSVFSPresentation} from '../browser/vfs-presentation';
 import {decorateButton} from '../workbench/controls';
 import {showNameDialog} from '../files/project-dialog';
 import {compactParentPath, displayRelativePath} from './path-display';
@@ -753,8 +754,7 @@ export class TagDrawer {
     private readonly expandedFamilies = new Set<string>();
 
     private createFamily(entry: TaggedWorkbenchEntry): HTMLElement {
-        const row = this.createRow(entry);
-        if (!entry.hasChildren && !entry.children?.length) return row;
+        if (!entry.hasChildren && !entry.children?.length) return this.createRow(entry);
         const family = document.createElement('div'), children = document.createElement('div');
         children.className = 'workbench-tag-family__children';
         const toggle = document.createElement('button');
@@ -762,7 +762,7 @@ export class TagDrawer {
         const label = t(entry.kind === 'swarm' ? 'workbench.tags.swarmBranches' : 'workbench.tags.childSessions');
         toggle.title = label; toggle.setAttribute('aria-label', label);
         const show = (open: boolean) => {
-            toggle.textContent = open ? '▾' : '▸'; toggle.setAttribute('aria-expanded', String(open));
+            toggle.classList.toggle('is-expanded', open); toggle.setAttribute('aria-expanded', String(open));
             children.hidden = !open;
             if (open && !children.firstChild) this.showFamilyChildren(entry, children);
         };
@@ -771,7 +771,7 @@ export class TagDrawer {
             if (open) this.expandedFamilies.add(entry.key); else this.expandedFamilies.delete(entry.key);
             show(open);
         };
-        row.prepend(toggle); family.append(row, children); show(this.expandedFamilies.has(entry.key));
+        family.append(this.createRow(entry, toggle), children); show(this.expandedFamilies.has(entry.key));
         return family;
     }
 
@@ -792,14 +792,20 @@ export class TagDrawer {
         });
     }
 
-    private createRow(entry: TaggedWorkbenchEntry): HTMLElement {
+    private createRow(entry: TaggedWorkbenchEntry, disclosure?: HTMLButtonElement): HTMLElement {
         const selected = this.selectedKeys.has(entry.key);
-        const row = document.createElement('div');
-        row.className = 'workbench-tag-row';
+        const roomBranch = !!roomRoute(entry.path)?.branchId;
+        const main = this.createOpenButton(entry, roomBranch);
+        const navigation = entry.kind === 'session' || entry.kind === 'swarm';
+        const row = navigation ? this.createConversationRow(entry, main, disclosure, selected) : document.createElement('div');
+        row.classList.add('workbench-tag-row');
         row.classList.toggle('is-selected', selected);
         row.dataset.kind = entry.kind;
         row.dataset.attention = entry.attention;
-        const roomBranch = !!roomRoute(entry.path)?.branchId;
+        if (!navigation) {
+            main.append(this.createTopLine(entry), this.createMetaLine(entry));
+            row.append(main);
+        }
         if (!roomBranch && (this.selectionMode || this.selectedKeys.size > 0)) {
             const check = document.createElement('input');
             check.type = 'checkbox';
@@ -810,22 +816,52 @@ export class TagDrawer {
                 event.stopPropagation();
                 this.toggleRowSelection(entry, event.shiftKey);
             });
-            row.append(check);
+            row.prepend(check);
         }
+        if (!roomBranch) row.append(this.createEditButton(entry));
+        return row;
+    }
+
+    private createOpenButton(entry: TaggedWorkbenchEntry, roomBranch: boolean): HTMLButtonElement {
         const main = document.createElement('button');
         main.type = 'button';
         main.className = 'workbench-tag-row__main';
         const fullRel = entry.relativePath ? displayRelativePath(entry.relativePath) : '';
         main.title = fullRel ? `${entry.projectName} · /${fullRel}` : `${entry.title} · ${entry.projectName}`;
-        main.addEventListener('click', event => {
-            if (!roomBranch && (this.selectionMode || event.ctrlKey || event.metaKey || event.shiftKey)) {
-                event.preventDefault();
-                this.toggleRowSelection(entry, event.shiftKey);
-                return;
-            }
-            void this.options.open(entry.path).catch(this.options.report);
+        main.addEventListener('click', event => this.activateRow(entry, roomBranch, event));
+        return main;
+    }
+
+    private activateRow(entry: TaggedWorkbenchEntry, roomBranch: boolean, event: MouseEvent): void {
+        if (!roomBranch && (this.selectionMode || event.ctrlKey || event.metaKey || event.shiftKey)) {
+            event.preventDefault();
+            this.toggleRowSelection(entry, event.shiftKey);
+        } else void this.options.open(entry.path).catch(this.options.report);
+    }
+
+    private createConversationRow(entry: TaggedWorkbenchEntry, title: HTMLButtonElement, disclosure: HTMLButtonElement | undefined, selected: boolean) {
+        title.classList.add('workbench-tag-row__title');
+        title.textContent = entry.title;
+        const details = navigationTimeDetails({createdAt: entry.createdAt, modifiedAt: entry.activityAt}, nestOSVFSPresentation,
+            {missingText: '—', modifiedLabel: t('project.lastActivity')});
+        const kind = entry.attention === 'attention' ? 'blocked' : entry.attention === 'idle' ? undefined : entry.attention;
+        const {row, content, details: metadata} = createNavigationRow(title, {
+            icon: entry.kind === 'swarm' ? ACTION_ICONS.room : ENTITY_ICONS.chat,
+            details, modifiedAt: entry.activityAt, locale: nestOSVFSPresentation.locale,
+            status: {kind, tooltip: entry.statusText}, disclosure,
         });
-        main.append(this.createTopLine(entry), this.createMetaLine(entry));
+        content.classList.toggle('is-selected', selected);
+        if (entry.statusText && !kind) title.title += '\n' + entry.statusText;
+        const tags = this.createMetaLine(entry, false);
+        if (tags.childElementCount) metadata.append(tags);
+        content.addEventListener('click', event => {
+            if (event.target instanceof Element && !event.target.closest('button'))
+                this.activateRow(entry, !!roomRoute(entry.path)?.branchId, event);
+        });
+        return row;
+    }
+
+    private createEditButton(entry: TaggedWorkbenchEntry): HTMLButtonElement {
         const edit = document.createElement('button');
         edit.type = 'button';
         edit.className = 'workbench-tag-row__edit';
@@ -843,9 +879,7 @@ export class TagDrawer {
                 onError: this.options.report,
             }).catch(this.options.report);
         });
-        row.append(main);
-        if (!roomBranch) row.append(edit);
-        return row;
+        return edit;
     }
 
     private createTopLine(entry: TaggedWorkbenchEntry): HTMLElement {
@@ -871,10 +905,10 @@ export class TagDrawer {
         return top;
     }
 
-    private createMetaLine(entry: TaggedWorkbenchEntry): HTMLElement {
+    private createMetaLine(entry: TaggedWorkbenchEntry, includeStatus = true): HTMLElement {
         const meta = document.createElement('div');
         meta.className = 'workbench-tag-row__meta';
-        if (entry.statusText) {
+        if (includeStatus && entry.statusText) {
             const status = document.createElement('span');
             status.className = `workbench-tag-row__status workbench-tag-row__status--${entry.attention}`;
             status.textContent = entry.statusText;

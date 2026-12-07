@@ -2139,7 +2139,7 @@
     background: var(--mm-border-color, #e5e7eb);
     pointer-events: none;
 }
-.workbench-tag-row {
+.workbench-tag-row:not(.vfs-navigation-row) {
     display: flex;
     align-items: center;
     gap: 4px;
@@ -2148,20 +2148,33 @@
     padding: 4px 6px;
     background: transparent;
 }
-.workbench-tag-row:hover {
+.workbench-tag-row:not(.vfs-navigation-row):hover {
     background: var(--vfs-hover-bg, rgba(99, 102, 241, 0.06));
 }
-.workbench-tag-family__children { margin-inline-start: 18px; }
-.workbench-tag-family__toggle { flex: none; align-self: stretch; border: 0; color: inherit; background: transparent; cursor: pointer; }
-.workbench-tag-row[data-attention="attention"] {
+.workbench-tag-family__children {
+    margin-inline-start: 16px;
+    padding-inline-start: 8px;
+    border-inline-start: 1px solid var(--mm-border-color, #e2e8f0);
+}
+.workbench-tag-family__toggle { min-inline-size: 22px; }
+.workbench-tag-row.vfs-navigation-row .workbench-tag-row__main {
+    display: block;
+    padding: 0;
+    color: var(--color-gray-900);
+    font-weight: 500;
+    font-size: 13px;
+    line-height: 20px;
+}
+.vfs-navigation-row .workbench-tag-row__meta { padding: 0; }
+.workbench-tag-row:not(.vfs-navigation-row)[data-attention="attention"] {
     border-left: 3px solid #f59e0b;
     background: color-mix(in srgb, #f59e0b 6%, transparent);
 }
-.workbench-tag-row[data-attention="failed"] {
+.workbench-tag-row:not(.vfs-navigation-row)[data-attention="failed"] {
     border-left: 3px solid #ef4444;
     background: color-mix(in srgb, #ef4444 6%, transparent);
 }
-.workbench-tag-row[data-attention="running"] {
+.workbench-tag-row:not(.vfs-navigation-row)[data-attention="running"] {
     border-left: 3px solid var(--primary-color, #4f46e5);
 }
 .workbench-tag-row__main {
@@ -2306,7 +2319,7 @@
 .workbench-tag-context-menu__item:hover {
     background: var(--vfs-active-bg, #eef2ff);
 }
-.workbench-tag-row.is-selected {
+.workbench-tag-row.is-selected:not(.vfs-navigation-row) {
     background: var(--vfs-active-bg, #eef2ff);
     border-color: color-mix(in srgb, var(--primary-color, #4f46e5) 35%, transparent);
 }

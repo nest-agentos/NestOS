@@ -91,21 +91,26 @@ it('appends tag pages and ignores a continuation superseded by a new search', as
 
 it('loads each family level only when expanded and keeps the root count', async () => {
     const row = (id: string, hasChildren = false) => ({key: 'session:' + id, path: '/' + id, kind: 'session' as const,
-        title: id, tags: [], activityAt: 1, projectId: 'p', projectName: 'Project', hasChildren});
+        title: id, tags: [], createdAt: Date.UTC(2026, 0, 1), activityAt: Date.UTC(2026, 0, 2), projectId: 'p', projectName: 'Project', hasChildren});
     const readPage = vi.fn(async (query: WorkbenchTagQuery) => ({
         rows: query.familyParent?.path === '/child' ? [row('grandchild')] : query.familyParent ? [row('child', true)] : [row('parent', true)],
         failures: [],
     }));
+    const open = vi.fn(async () => {});
     const drawer = new TagDrawer({store: new ResourceTagStore(createMemoryBackend()), projects: async () => [], showDream: false,
-        open: async () => {}, report: error => {throw error;}, readPage});
+        open, report: error => {throw error;}, readPage});
     document.body.append(drawer.element);
     try {
         drawer.setVisible(true); drawer.setExpanded(true);
         const toggles = () => drawer.element.querySelectorAll<HTMLButtonElement>('.workbench-tag-family__toggle');
         await vi.waitFor(() => expect(toggles()).toHaveLength(1));
         expect(readPage).toHaveBeenCalledTimes(1);
+        expect(toggles()[0]!.previousElementSibling?.textContent).toBe('parent');
+        expect(drawer.element.querySelectorAll('.workbench-tag-row time')).toHaveLength(2);
         toggles()[0]!.click();
         await vi.waitFor(() => expect(toggles()).toHaveLength(2));
+        expect(toggles()[1]!.previousElementSibling?.textContent).toBe('child');
+        expect(open).not.toHaveBeenCalled();
         expect(drawer.element.textContent).not.toContain('grandchild');
         toggles()[1]!.click();
         await vi.waitFor(() => expect(drawer.element.textContent).toContain('grandchild'));
