@@ -445,6 +445,14 @@ export interface SuperadminChangeEvent {
     created?: true;
 }
 
+export interface SuperadminSwarmProject {id: string; name: string}
+
+export interface SuperadminSwarmProjectRequest {
+    requestId: string;
+    expectedDigest: string;
+    projectId: string;
+}
+
 export interface SuperadminPort {
     capabilities(): Promise<SuperadminCapabilitySummary>;
     workbenchProject?(): Promise<import('./ports/projects').ProjectFolder>;
@@ -455,6 +463,8 @@ export interface SuperadminPort {
     proposeAction(input: SuperadminActionProposalInput): Promise<PendingConfirmationRecord>;
     proposeBatchAction(input: SuperadminBatchProposalInput): Promise<PendingConfirmationRecord>;
     confirmAction(request: SuperadminConfirmRequest): Promise<SuperadminActionReceipt>;
+    listSwarmProjects?(): Promise<SuperadminSwarmProject[]>;
+    repreviewSwarmProject?(request: SuperadminSwarmProjectRequest): Promise<PendingConfirmationRecord>;
     repreviewMailDeletion?(request: Pick<SuperadminConfirmRequest, 'requestId' | 'expectedDigest'>): Promise<PendingConfirmationRecord>;
     rejectAction(requestId: string, reason?: string): Promise<PendingConfirmationRecord>;
     getConfirmation(requestId: string): Promise<PendingConfirmationRecord | undefined>;

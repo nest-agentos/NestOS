@@ -22,6 +22,7 @@ import type {
     SuperadminCapabilitySummary,
     SuperadminChangeEvent,
     SuperadminConfirmationFilter,
+    SuperadminSwarmProjectRequest,
     SuperadminConfirmRequest,
     SuperadminOperationReceipt,
     SuperadminOverview,
@@ -440,8 +441,35 @@ export class SuperadminService implements SuperadminPort {
         const swarm = await this.deps.swarm.preview(choice, sessionId, currentBranch ?? 'main');
         signal.throwIfAborted();
         const confirmation = await this.confirmation.propose({action: 'swarm.create', sessionId,
-            summary: choice.title, target: {kind: 'project', scope: `user:${this.hostPort.actorId}`, id: 'root'}, params: {swarm}});
-        return {status: 'pending_confirmation', requestId: confirmation.requestId, title: choice.title, roster: swarm.roster};
+            summary: choice.title, target: this.deps.swarm.target(swarm), params: {swarm}});
+        return {status: 'pending_confirmation', requestId: confirmation.requestId, title: confirmation.summary,
+            roster: (confirmation.params.swarm as {roster: string[]}).roster};
+    }
+
+    async listSwarmProjects() {
+        await this.authorizer.require({capability: 'operate', operation: 'superadmin.swarm.projects'});
+        if (!this.deps.swarm) throw new FSError('ECAPABILITY', 'Swarm workflows unavailable');
+        return this.deps.swarm.projects();
+    }
+
+    async repreviewSwarmProject(request: SuperadminSwarmProjectRequest): Promise<PendingConfirmationRecord> {
+        const started = Date.now();
+        const operation = 'superadmin.swarm.repreview';
+        const record = await this.getConfirmation(request.requestId);
+        if (!record?.sessionId || record.action !== 'swarm.create' || record.initiatorId !== this.hostPort.actorId)
+            throw new FSError('ENOENT', 'Swarm confirmation is unavailable');
+        try {
+            if (record.digest !== request.expectedDigest || !['pending', 'expired', 'conflicted'].includes(record.status))
+                throw new FSError('ECONFLICT', 'Swarm confirmation changed; reload preview');
+            await this.authorizer.require({capability: 'operate', sessionId: record.sessionId, operation});
+            if (!this.deps.swarm) throw new FSError('ECAPABILITY', 'Swarm workflows unavailable');
+            const preview = await this.deps.swarm.repreview(record, request.projectId);
+            return await this.confirmation.repreviewSwarmProject(request, record.sessionId, this.deps.swarm.target(preview), preview);
+        } catch (error) {
+            log.warn(operation, {...diagnosticContext(), operation, operationId: record.operationId, requestId: record.requestId,
+                sessionId: record.sessionId, stage: 'preview', result: 'failure', code: auditErrorCode(error), durationMs: Date.now() - started});
+            throw error;
+        }
     }
 
     async proposeToolAction(input: SuperadminActionProposalInput): Promise<PendingConfirmationRecord> {

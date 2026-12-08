@@ -3641,6 +3641,8 @@ export const zhCN = {
     "superadmin.resources.decisionRationale": "输入决策理由",
     "superadmin.confirm.swarmTitle": "确认蜂群 · {title}",
     "superadmin.confirm.swarmProject": "归属项目",
+    "superadmin.confirm.chooseSwarmProject": "选择项目",
+    "superadmin.confirm.noSwarmProjects": "没有可启动蜂群的项目",
     "superadmin.confirm.swarmImpact": "核对各阶段成员和模型。确认后按所示方案创建并开始。",
     "superadmin.action.swarm.create": "创建蜂群",
     "superadmin.action.session.create": "新建目标会话",

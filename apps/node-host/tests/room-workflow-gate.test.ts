@@ -924,6 +924,37 @@ it('proposes management swarms with frozen member rosters and creates only after
     });
 },35000);
 
+it('repreviews a management swarm in the chosen project before approval', async () => {
+    await withHost({}, async ({runtime, projectId}) => {
+        const manager = runtime.superadmin!, api = runtime.roomWorkflows!;
+        const {sessionId} = await manager.createSessionDraft({title: 'Choose a project'});
+        const choice = {mode: 'discussion' as const, groupIds: ['debate'], title: 'Review the plan', topic: 'Review a synthetic release'};
+        const {requestId} = await manager.proposeSwarm(sessionId, choice, new AbortController().signal);
+        const initial = (await manager.getConfirmation(requestId))!;
+        const retarget = (id: string, expectedDigest: string) => manager.repreviewSwarmProject({requestId, expectedDigest, projectId: id});
+        expect((await manager.listSwarmProjects()).map(project => project.id)).toEqual(expect.arrayContaining(['root', projectId]));
+        const moved = await retarget(projectId, initial.digest);
+        const restored = await retarget('root', moved.digest);
+        expect(restored.digest).not.toBe(initial.digest);
+        expect(restored.params.swarm).toMatchObject({request: {sessionSource: {sessionId, branch: 'main'}}});
+        const pending = await retarget(projectId, restored.digest);
+        expect(pending).toMatchObject({requestId, status: 'pending', operationId: initial.operationId, items: [{target: {id: projectId}}]});
+        expect(pending.params.swarm).toMatchObject({request: {projectId, initialInput: choice.topic}, roster: [expect.any(String)]});
+        expect(pending.params.swarm).not.toHaveProperty('request.sessionSource');
+        const scope = (id: string) => ({projectId: id, operationId: randomUUID()});
+        const stale = {requestId, expectedDigest: initial.digest};
+        await expect(manager.confirmAction(stale)).rejects.toMatchObject({code: 'ECONFLICT'});
+        await expect(retarget('root', initial.digest)).rejects.toMatchObject({code: 'ECONFLICT'});
+        expect((await api.listRuns(scope(projectId))).runs).toHaveLength(0);
+        const receipt = await manager.confirmAction({requestId, expectedDigest: pending.digest});
+        expect(receipt).toMatchObject({status: 'succeeded', items: [{runId: pending.operationId, target: {id: projectId},
+            resultUrl: expect.stringContaining(`/workbench/${projectId}/rooms/`)}]});
+        const run = {runId: pending.operationId, branchId: pending.operationId};
+        expect((await api.readBranch({...scope(projectId), ...run})).plan.nodes).toHaveLength(1);
+        expect((await api.listRuns(scope('root'))).runs).toHaveLength(0);
+    });
+}, 35000);
+
 it('grows an interactive room in place, fences stale confirmation, and forks the sealed discussion on the same ledger',async()=>{
     await withHost({},async({runtime,projectId,model,host,restart})=>{
         let api=runtime.roomWorkflows!;

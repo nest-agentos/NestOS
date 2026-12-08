@@ -650,13 +650,16 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
             if (id==='root' && !(options.superadminHost?.allows('superadmin.view') ?? !options.configurationReadonly))
                 throw new FSError('EACCES','Project requires manager view permission');
         };
-        const authorizeWorkflow=async (id:string) => {
-            await authorizeWorkflowRead(id);
+        const requireWorkflowWrite=(id:string) => {
             options.moduleAuthorization?.('flows.execute',id);
             if (id==='root' && !(options.superadminHost?.allows('superadmin.operate') ?? !options.configurationReadonly))
                 throw new FSError('EACCES','Project operation requires manager permission');
             if (projects.remoteMounts?.list(id).some(mount=>mount.at==='/' && mount.access==='ro'))
                 throw new FSError('EACCES','Project is read-only');
+        };
+        const authorizeWorkflow=async (id:string) => {
+            await authorizeWorkflowRead(id);
+            requireWorkflowWrite(id);
         };
         const roomExecution = new RoomExecution(kernelCore,{vfs,agentService,projects},recovery,
             options.workflowRepository && workflowTurnGuard(options.workflowRepository,authorizeWorkflow,async id=>(await agentService.getConnection(id))?.providerId ?? id),options.workflowRepository);
@@ -846,7 +849,7 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
         const events = await UserEventService.open(systemFS);
         projects.setFileChangeSink(async fact => {await events.journal.append('project-file-browser:' + fact.operationId, fact);});
         superadmin = new SuperadminService({
-            swarm: roomWorkflows && new SuperadminSwarmActions({agentService, projects, vfs}, roomWorkflows, authorizeWorkflow),
+            swarm: roomWorkflows && new SuperadminSwarmActions({agentService, projects, vfs}, roomWorkflows, requireWorkflowWrite, options.superadminHost?.actorId ?? 'admin'),
             sessionArchiveFiles: options.sessionArchiveFiles,
             systemFS,
             notesFiles,

@@ -1,4 +1,5 @@
 import { createModuleLogger, escapeHTML, t } from '@nestos/common';
+import {Modal} from '@nestos/ui-common';
 import {renderDetailList} from '@nestos/workbench-ui';
 import {mailConfirmationMatch} from '@nestos/app-contracts/superadmin';
 import type {
@@ -35,7 +36,7 @@ export function decisionReviewTarget(record: PendingConfirmationRecord) {
 }
 
 /** Renders a structured pending confirmation card and handles idempotent confirm/reject actions. */
-export function renderConfirmationCard(record: PendingConfirmationRecord, discuss = false, review = false): string {
+export function renderConfirmationCard(record: PendingConfirmationRecord, canOperate = false, review = false): string {
     const status = confirmationStatus(record);
     const pending = status === 'pending', deleteMail = record.action === 'mail.delete';
     const summary = record.action === 'swarm.create' ? t('superadmin.confirm.swarmTitle', {title: record.summary}) : deleteMail ? t('superadmin.action.mail.delete') : record.summary;
@@ -54,7 +55,7 @@ export function renderConfirmationCard(record: PendingConfirmationRecord, discus
         ${record.conflictReason ? `<p class="superadmin__error">${escapeHTML(record.conflictReason)}</p>` : ''}
         ${needsMailScope(record, status) ? `<p>${escapeHTML(t('superadmin.confirm.mailMatchRequired'))}</p>` : ''}
         ${renderItems(record, pending)}
-        ${renderActions(record, status, discuss && canDiscussDecision(record), review && !!decisionReviewTarget(record))}
+        ${renderActions(record, status, canOperate, review && !!decisionReviewTarget(record))}
         <p class="superadmin__confirm-feedback" role="status" data-confirm-feedback="${escapeHTML(record.requestId)}"></p>
     </section>`;
 }
@@ -71,7 +72,9 @@ function renderParameters(record: PendingConfirmationRecord): string {
         const swarm = record.params.swarm as {roster?: string[]; request?: {initialInput?: string; playbook?: {policy: {rootTokenBudget: number}}}};
         const roster = (swarm.roster ?? []).map((stage, index): [string, string] => [String(index + 1), stage]);
         const topic = swarm.request?.initialInput;
-        const rows: [string, string][] = [[t('superadmin.confirm.swarmProject'), t('superadmin.title')], ...roster];
+        const item = record.items[0];
+        const project = item.target.id === 'root' ? t('superadmin.title') : item.targetTitle ?? item.target.id;
+        const rows: [string, string][] = [[t('superadmin.confirm.swarmProject'), project], ...roster];
         const tokens = swarm.request?.playbook?.policy.rootTokenBudget;
         if (tokens !== undefined) rows.push([t('room.workflow.policy.rootTokenBudget'), String(tokens)]);
         return renderDetailList(rows) + (topic ? `<details><summary>${escapeHTML(t('room.chain.input'))}</summary><p>${escapeHTML(topic)}</p></details>` : '');
@@ -121,11 +124,12 @@ function renderItem(item: SuperadminBatchItemRecord, pending: boolean, accepting
         </li>`;
 }
 
-function renderActions(record: PendingConfirmationRecord, status: PendingConfirmationRecord['status'], discuss: boolean, review: boolean): string {
+function renderActions(record: PendingConfirmationRecord, status: PendingConfirmationRecord['status'], canOperate: boolean, review: boolean): string {
     const id = escapeHTML(record.requestId);
     const button = (action: string, label: Parameters<typeof t>[0], primary = false) =>
         `<button type="button" class="superadmin__btn${primary ? ' superadmin__btn--primary' : ''}" data-confirm-${action}="${id}">${escapeHTML(t(label))}</button>`;
     const buttons = [];
+    const discuss = canOperate && canDiscussDecision(record);
     const needsPreview = record.action === 'kanban.decision.review' && record.items.some(item => !item.decisionReview);
     const approve = record.action === 'kanban.decision.discuss' ? 'superadmin.confirm.startAndEnterDecision'
         : record.action === 'kanban.decision.review' ? decisionReviewLabel(record) : 'superadmin.confirm.approve';
@@ -134,6 +138,8 @@ function renderActions(record: PendingConfirmationRecord, status: PendingConfirm
     if (!legacyHandoff && record.action !== 'swarm.create' && !needsMailScope(record, status) && (status === 'conflicted' || status === 'expired'))
         buttons.push(button('repreview', 'superadmin.confirm.repreview', true));
     if (discuss) buttons.push(button('discuss', legacyHandoff ? 'superadmin.action.kanban.decision.discuss' : 'superadmin.confirm.discuss', legacyHandoff));
+    if (canOperate && record.action === 'swarm.create' && ['pending', 'expired', 'conflicted'].includes(status))
+        buttons.push(button('swarm-project', 'superadmin.confirm.chooseSwarmProject'));
     if (status === 'pending') buttons.push(button('reject', 'superadmin.confirm.reject'));
     if (review) buttons.push(button('review', 'superadmin.confirm.prepareDecisionReview', true));
     return buttons.length ? `<div class="superadmin__confirm-actions">${buttons.join('')}</div>` : '';
@@ -166,7 +172,8 @@ export function bindConfirmationCards(container: HTMLElement, options: Confirmat
         const rejectId = target.dataset.confirmReject;
         const repreviewId = target.dataset.confirmRepreview;
         const reviewId = target.dataset.confirmReview;
-        const requestId = approveId ?? rejectId ?? repreviewId ?? reviewId;
+        const swarmProjectId = target.dataset.confirmSwarmProject;
+        const requestId = approveId ?? rejectId ?? repreviewId ?? reviewId ?? swarmProjectId;
         if (!requestId || inflight.has(requestId)) return;
 
         inflight.add(requestId);
@@ -179,6 +186,7 @@ export function bindConfirmationCards(container: HTMLElement, options: Confirmat
         try {
             const record = options.getRecord(requestId);
             if (!record) return;
+            if (swarmProjectId) return await chooseSwarmProject(record, options, target);
             const next = reviewId ? await options.onReviewDecision?.(record)
                 : await applyCardAction(record, Boolean(approveId), Boolean(rejectId), options.superadmin);
             if (next) options.onChanged(next);
@@ -195,6 +203,25 @@ export function bindConfirmationCards(container: HTMLElement, options: Confirmat
     };
     container.addEventListener('click', onClick);
     return () => container.removeEventListener('click', onClick);
+}
+
+async function chooseSwarmProject(record: PendingConfirmationRecord, options: ConfirmationCardOptions, anchor: HTMLElement) {
+    const {superadmin: port} = options;
+    const projects = await port.listSwarmProjects?.();
+    if (!anchor.isConnected || anchor.closest('[hidden], [inert]')) return;
+    if (!projects?.length || !port.repreviewSwarmProject) throw new Error(t('superadmin.confirm.noSwarmProjects'));
+    const label = escapeHTML(t('superadmin.confirm.swarmProject'));
+    const current = record.items[0].target.id;
+    const choices = projects.map(({id, name}) => `<option value="${escapeHTML(id)}"${id === current ? ' selected' : ''}>${escapeHTML(id === 'root' ? t('superadmin.title') : name)}</option>`);
+    const form = `<form class="superadmin__decision-fields"><label>${label}<select name="projectId">${choices.join('')}</select></label></form>`;
+    new Modal(t('superadmin.confirm.chooseSwarmProject'), form, {
+        confirmText: t('room.chain.recheck'), cancelText: t('action.cancel'), closeLabel: t('action.close'),
+        onConfirm: async element => {
+            const projectId = element.querySelector<HTMLSelectElement>('select[name=projectId]')!.value;
+            const {requestId, digest: expectedDigest} = record;
+            options.onChanged(await port.repreviewSwarmProject!({requestId, expectedDigest, projectId}));
+        },
+    }).show();
 }
 
 async function discussDecision(target: HTMLButtonElement, options: ConfirmationCardOptions, requestId: string): Promise<void> {

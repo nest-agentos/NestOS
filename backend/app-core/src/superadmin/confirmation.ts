@@ -12,6 +12,7 @@ import type {
     SuperadminConfirmRequest,
     SuperadminOperationReceipt,
     SuperadminScheduleInput,
+    SuperadminSwarmProjectRequest,
     SuperadminRunRecord,
 } from '@nestos/app-contracts/superadmin';
 import type { ProjectService } from '../projects/project-service';
@@ -107,6 +108,27 @@ export class SuperadminConfirmationService {
 
     proposeMailSnapshot(sessionId: string, params: Record<string, unknown>, mailSnapshot: readonly FrozenMailTarget[]) {
         return this.createProposal({sessionId, params, mailSnapshot, action: 'mail.delete', targets: [], isBatch: true});
+    }
+
+    async repreviewSwarmProject(request: SuperadminSwarmProjectRequest, sessionId: string, target: ResourceRef,
+        swarm: object): Promise<PendingConfirmationRecord> {
+        const started = Date.now();
+        const authRevision = await this.deps.authorizer.require({capability: 'operate', sessionId, operation: 'superadmin.swarm.repreview'});
+        const {targetTitle, decisionReview: _unused, ...expectedRevisions} = await this.snapshotTargetRevisions('swarm.create', target, authRevision, {});
+        const params = {swarm: {...swarm, previewId: randomUUID()}};
+        const next = await this.deps.store.updateConfirmation(request.requestId, row => {
+            if (!row || row.action !== 'swarm.create' || row.sessionId !== sessionId || row.isBatch || row.items.length !== 1
+                || row.initiatorId !== this.deps.hostPort.actorId || row.digest !== request.expectedDigest
+                || !['pending', 'expired', 'conflicted'].includes(row.status))
+                throw new FSError('ECONFLICT', 'Swarm confirmation changed; reload preview');
+            const items: SuperadminBatchItemRecord[] = [{operationId: row.items[0].operationId, target, targetTitle,
+                expectedRevisions, status: 'pending'}];
+            return {...row, params, items, digest: computeDigest(row.action, items, params), authorizationRevision: authRevision,
+                status: 'pending', conflictReason: undefined, expiresAt: Date.now() + CONFIRMATION_TTL_MS};
+        });
+        await this.auditConfirmation(next, 'preview', 'pending', Date.now() - started);
+        this.deps.onChanged?.('confirmation', next.requestId);
+        return next;
     }
 
     async confirm(request: SuperadminConfirmRequest): Promise<SuperadminActionReceipt> {
@@ -313,10 +335,8 @@ export class SuperadminConfirmationService {
 
         const drift = current.isBatch || current.status === 'confirmed' ? undefined : await this.detectRevisionsDrift(current, authRevision);
         if (drift) {
-            await this.deps.store.updateConfirmation(current.requestId, row => ({
-                ...(row ?? current),
-                status: 'conflicted',
-                conflictReason: drift,
+            await this.deps.store.updateConfirmation(current.requestId, row => row && row.digest !== current.digest ? row : ({
+                ...(row ?? current), status: 'conflicted', conflictReason: drift,
             }));
             this.deps.onChanged?.('confirmation', current.requestId);
             throw Object.assign(new FSError('ECONFLICT', drift), { remoteCode: 'CONFIRMATION_CONFLICT', latestRevision: authRevision });
@@ -330,7 +350,8 @@ export class SuperadminConfirmationService {
     private async approve(current: PendingConfirmationRecord, request: SuperadminConfirmRequest, started: number) {
         if (current.status === 'confirmed') return current;
         const approved = await this.deps.store.updateConfirmation(current.requestId, row => {
-            if (!row || row.status !== 'pending') throw new FSError('ECONFLICT', 'Confirmation state changed concurrently');
+            if (!row || row.status !== 'pending' || row.digest !== request.expectedDigest)
+                throw new FSError('ECONFLICT', 'Confirmation state changed concurrently');
             return {...row, status: 'confirmed', confirmedBy: this.deps.hostPort.actorId, confirmedAt: Date.now(),
                 ...(request.background && row.action === 'mail.delete' && {background: true})};
         });
@@ -660,7 +681,7 @@ export class SuperadminConfirmationService {
     }
 
     private async markInvalidated(record: PendingConfirmationRecord, reason: string): Promise<void> {
-        await this.deps.store.updateConfirmation(record.requestId, row => ({
+        await this.deps.store.updateConfirmation(record.requestId, row => row && row.digest !== record.digest ? row : ({
             ...(row ?? record),
             status: 'invalidated',
             conflictReason: reason,
@@ -669,7 +690,7 @@ export class SuperadminConfirmationService {
     }
 
     private async markExpired(record: PendingConfirmationRecord): Promise<void> {
-        await this.deps.store.updateConfirmation(record.requestId, row => ({
+        await this.deps.store.updateConfirmation(record.requestId, row => row && row.digest !== record.digest ? row : ({
             ...(row ?? record),
             status: 'expired',
             conflictReason: 'Confirmation expired',
