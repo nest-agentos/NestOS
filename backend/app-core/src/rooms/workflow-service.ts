@@ -1,5 +1,7 @@
 import {readBenchmark} from '../presets/swarm-benchmark';
 import {readIcDemo} from '../presets/ic-due-diligence';
+import {bindDemoDiscussionGroups} from '../presets/swarm-demo-groups';
+import {discussionGroups} from './discussion-groups';
 import {WorkflowSessionMaterials} from './workflow-session';
 import {createModuleLogger,sha256HexSync} from '@nestos/common';
 import type {LocalApplicationServices, RoomChainScope, RoomWorkflowOperatorPort} from '@nestos/app-contracts/services';
@@ -55,8 +57,7 @@ export class WorkflowOperator implements OperatorPort {
     }
     private async resolveInput(request:PreviewRequest) {
         if (request.benchmark && (request.projectId!=='root' || request.plan || request.playbook)) return fail('INVALID_BENCHMARK_SCOPE');
-        const load=request.benchmark?.scenario==='ic-due-diligence'?readIcDemo:readBenchmark;
-        const demo=request.benchmark?await load(await this.services.vfs.openFileSystem('/home/admin/notes'),request.benchmark):undefined;
+        const demo=request.benchmark?await this.resolveDemo(request.benchmark,request.operationId):undefined;
         const db=request.plan?.nodes?.some(n=>n?.executor?.nodeKind==='sub_chain')?await this.repository(request.projectId):undefined;
         const input=demo?[demo.instructions,request.initialInput].filter(Boolean).join('\n'):request.initialInput;
         const spec=demo?{...request,benchmark:undefined,plan:demo.plan,playbook:undefined,initialInput:input}:request;
@@ -66,6 +67,14 @@ export class WorkflowOperator implements OperatorPort {
         const preview=source || demo?{...plan,confirmDigest:sha256HexSync(JSON.stringify([plan.confirmDigest,source?.binding,
             materials.map(item=>[item.key,item.sha])]))}:plan;
         return {preview,source,materials,input};
+    }
+    private async resolveDemo(benchmark: NonNullable<PreviewRequest['benchmark']>, operationId: string) {
+        const load = benchmark.scenario === 'ic-due-diligence' ? readIcDemo : readBenchmark;
+        const [demo, groups] = await Promise.all([
+            this.services.vfs.openFileSystem('/home/admin/notes').then(notes => load(notes, benchmark)),
+            discussionGroups(this.services.vfs, {kind: 'catalog', operationId}),
+        ]);
+        return {...demo, plan: bindDemoDiscussionGroups(demo.plan, benchmark, groups.kind === 'catalog' ? groups.entries : [])};
     }
     async previewRevision(request:Parameters<OperatorPort['previewRevision']>[0]) {
         return this.review(request,'checkpoint',async()=>{

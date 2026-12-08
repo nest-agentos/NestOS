@@ -43,7 +43,7 @@ export class DiscussionGroupsSection {
     }
 
     async refresh(): Promise<void> {
-        if (!this.root?.open || this.busy) return;
+        if (!this.root || (!this.root.open && !this.loaded) || this.busy) return;
         await this.load(async current => {
             const index = await this.port.discussionGroups({kind: 'index', operationId: randomUUID()});
             if (!current() || index.kind !== 'index') return;

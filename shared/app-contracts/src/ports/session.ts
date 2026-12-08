@@ -308,7 +308,7 @@ export interface InitialFileResult {
 export interface InitialFileEntry {
     overwrite?: boolean;
     id: string;
-    group: 'notes' | 'flows' | 'kanban' | 'swarmBenchmark' | 'icDemo';
+    group: 'notes' | 'flows' | 'kanban' | 'swarmBenchmark' | 'icDemo' | 'discussionGroups';
     name: string;
     path: string;
     exists: boolean;

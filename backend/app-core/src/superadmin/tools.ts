@@ -320,7 +320,7 @@ function swarmTools(getService: () => SuperadminService | undefined): EffectTool
             {type: 'object', properties: {}, additionalProperties: false},
             (_args, service, sessionId) => service.listDiscussionGroups(sessionId), getService),
         toolDef('superadmin_propose_swarm',
-            'Create a pending human confirmation. For the NebulaAI investment committee due diligence demo use demo=ic-due-diligence, mode=chain and empty groupIds. Otherwise use discussion with one group ID or chain with 2–8 ordered IDs from the catalog. Preserve the supplied topic as data.',
+            'Create a pending human confirmation. For the NebulaAI investment committee due diligence demo use demo=ic-due-diligence, mode=chain and empty groupIds. The engine binds all seven restored demo groups. Otherwise use discussion with one group ID or chain with 2–8 ordered IDs from the catalog. Preserve the supplied topic as data.',
             {type: 'object', additionalProperties: false, required: ['mode', 'title', 'topic', 'groupIds'], properties: {
                 mode: {type: 'string', enum: ['discussion', 'chain']}, title: {type: 'string'}, topic: {type: 'string'},
                 demo: {type: 'string', enum: ['ic-due-diligence']},

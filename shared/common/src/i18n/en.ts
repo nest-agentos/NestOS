@@ -2212,6 +2212,10 @@ export const en: LocaleStrings = {
 
     'initialFiles.swarmBenchmark': 'Multi-swarm demo · Overselling review',
     'initialFiles.icDemo': 'Multi-swarm demo · NebulaAI investment diligence',
+    'initialFiles.discussionGroups': 'Restore factory discussion groups',
+    'initialFiles.factoryDiscussionGroups': 'Reset built-in and installed demo group roles. Earlier edits are available in version history.',
+    'initialFiles.orderDemoBundle': 'Install four discussion groups for evidence, architecture, red-team review and decisions, with demo materials.',
+    'initialFiles.icDemoBundle': 'Install seven discussion groups for finance, legal, technology, cross-checks, deal terms, red-team review and the memo, plus the demo/蜂群编排.md note.',
     'initialFiles.kanban': 'Kanban',
     'initialFiles.kanbanHelp': 'NestOS creates a tutorial board on first startup. Recovery only adds missing examples and preserves edits and archived items.',
 
@@ -3903,8 +3907,9 @@ export const en: LocaleStrings = {
     "recovery.mergeDuplicates": "For duplicate configurations, keep the /default/ path and remove redundant copies.",
     "recovery.confirmTitle": "Confirm selected restoration",
     "recovery.confirmSelection": "Restore {files} initial files and {configurations} built-in configurations.",
-    "recovery.filesHelp": "Initial file restoration only fills missing files. Existing files and edits are preserved.",
-    "recovery.resetHelp": "Reset all built-in agents, replacing custom edits. This action does not change providers, connections, initial notes or workflow files.",
+    "recovery.filesHelp": "Existing notes are preserved. Recovery fills in missing notes.",
+    "recovery.discussionFactoryHelp": "Selected built-in or demo discussion groups will return to their factory roles. Earlier edits are saved in version history and user-created groups are preserved.",
+    "recovery.resetHelp": "Reset built-in agents, built-in discussion groups and installed demo groups to factory defaults. Earlier discussion group edits stay in version history.",
     "recovery.completed": "Restoration completed",
     "recovery.partialFailure": "{count} restoration operations failed. Check file results or retry the remaining configurations.",
     "initialFiles.title": "Restore initial files",

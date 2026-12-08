@@ -8,6 +8,7 @@ import {projectDiagnosticAccess} from './project-diagnostic-access';
 import {agentProjectScopes} from '../configuration/agent-project-scope';
 import {mailView} from './mail-view';
 import {kanbanConfigurationResources} from '../presets/kanban-configuration-resources';
+import {swarmRecovery} from '../presets/swarm-recovery';
 import {KanbanExamples} from '../presets/kanban-examples';
 import {openPersonalKanbanStore} from '../kanban/store';
 import {studyPrompts} from '../resources/catalog';
@@ -227,8 +228,12 @@ export function bindApplicationBackend(services: LocalApplicationServices, optio
         generateText: async request => (await textGeneration).generateText(request),
         cancelTextGeneration: async id => (await textGeneration).cancelTextGeneration(id),
         ocr: async () => new OcrService(await vfs.openFileSystem('/etc'), agentService, kernel.llmService, options.configurationReadonly),
-        initialFiles: async () => new NestosInitialFiles(commandBus, await vfs.openFileSystem('/home/admin/notes'), services.flowInstallations,
-            kanbanConfigurationResources(await vfs.openFileSystem('/'), services.kanban ? new KanbanExamples(await openPersonalKanbanStore(await vfs.openFileSystem('/')), services.kanban) : undefined)),
+        initialFiles: async () => {
+            const [notes, system] = await Promise.all([vfs.openFileSystem('/home/admin/notes'), vfs.openFileSystem('/')]);
+            const examples = services.kanban ? new KanbanExamples(await openPersonalKanbanStore(system), services.kanban) : undefined;
+            return new NestosInitialFiles(commandBus, notes, services.flowInstallations,
+                swarmRecovery(vfs, notes, kanbanConfigurationResources(system, examples)));
+        },
         projectSessions: async () => projects?.sessions ?? new ProjectSessions(repository),
         skillsFiles: () => scope.own(new SkillsEngine(agentService)),
         toolboxView: () => toolboxView(services, scope),

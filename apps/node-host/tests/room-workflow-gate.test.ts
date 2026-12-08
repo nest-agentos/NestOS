@@ -1,9 +1,9 @@
 import {oversellingScript} from '../../../backend/app-core/tests/fixtures/overselling-script';
 import {NestosInitialFiles} from '../../../backend/app-core/src/presets/initial-files';
 import {benchmarkFiles} from '../../../backend/app-core/src/presets/swarm-benchmark';
-import {icDemoFiles} from '../../../backend/app-core/src/presets/ic-due-diligence';
+import {swarmRecovery} from '../../../backend/app-core/src/presets/swarm-recovery';
 import {createSuperadminTools} from '../../../backend/app-core/src/superadmin/tools';
-import {changeDiscussionGroup} from '../../../backend/app-core/src/rooms/discussion-groups';
+import {changeDiscussionGroup,discussionGroups} from '../../../backend/app-core/src/rooms/discussion-groups';
 import {createServer} from 'node:http';
 import {createHash} from 'node:crypto';
 import {InMemoryOperationStore} from '@nestos/appbus/server';
@@ -880,7 +880,7 @@ it('restores the benchmark, rejects changed evidence, and holds the second scrip
     const script=oversellingScript();
     await withHost({script},async({runtime})=>{
         const api=runtime.roomWorkflows!,fs=await runtime.vfs.openFileSystem('/home/admin/notes');
-        const recovery=new NestosInitialFiles(runtime.commandBus,fs),ids=benchmarkFiles.map(f=>f.id);
+        const recovery=new NestosInitialFiles(runtime.commandBus,fs,undefined,swarmRecovery(runtime.vfs,fs)),ids=['demo:order'];
         const scope={projectId:'root',runId:randomUUID(),branchId:randomUUID()},op=()=>({...scope,operationId:randomUUID()});
         const request={benchmark:{scenario:'revision' as const,connectionId:'review',modelId:'model'},evidenceEntryIds:[]};
         await expect(api.preview({...op(),...request})).rejects.toMatchObject({code:'BENCHMARK_RESTORE_REQUIRED'});
@@ -922,7 +922,7 @@ it('confines the benchmark coordinator to catalog discovery and an unstarted pro
     })));
     await withHost({script},async({runtime})=>{
         const fs=await runtime.vfs.openFileSystem('/home/admin/notes'),api=runtime.roomWorkflows!;
-        await new NestosInitialFiles(runtime.commandBus,fs).restore(benchmarkFiles.map(f=>f.id));
+        await swarmRecovery(runtime.vfs,fs).restore('demo:order');
         const base={projectId:'root',runId:randomUUID(),branchId:randomUUID()},scope=()=>({...base,operationId:randomUUID()});
         const input={benchmark:{scenario:'proposal' as const,connectionId:'review',modelId:'model'},evidenceEntryIds:[]};
         const {confirmDigest}=await api.preview({...scope(),...input});
@@ -981,10 +981,11 @@ it('restores the IC demo and previews the described graph from a management sess
         const propose=async()=>JSON.parse(await tool.invoke(choice,{sessionId,abortSignal:new AbortController().signal} as never) as string);
         await expect(propose()).rejects.toMatchObject({code:'IC_DEMO_RESTORE_REQUIRED'});
         const notes=await runtime.vfs.openFileSystem('/home/admin/notes');
-        const recovery=new NestosInitialFiles(runtime.commandBus,notes);
-        const ids=icDemoFiles.map(file=>file.id);
-        expect((await recovery.restore(ids)).map(item=>item.status)).toEqual(ids.map(()=>'restored'));
-        expect((await recovery.restore(ids)).map(item=>item.status)).toEqual(ids.map(()=>'preserved'));
+        const recovery=new NestosInitialFiles(runtime.commandBus,notes,undefined,swarmRecovery(runtime.vfs,notes));
+        expect((await recovery.list()).filter(row=>row.group==='icDemo').map(row=>row.id)).toEqual(['demo:ic']);
+        expect(await recovery.restore(['demo:ic'])).toMatchObject([{status:'restored'}]);
+        expect(await recovery.restore(['demo:ic'])).toMatchObject([{status:'preserved'}]);
+        expect((await manager.listSwarmGroups()).filter(row=>row.id.startsWith('demo-ic-'))).toHaveLength(7);
         const guide=String(await notes.driver.readContent('/demo/蜂群编排.md',{encoding:'utf-8'}));
         choice.topic=guide.split('\n').find(line=>line.startsWith('> '))!.slice(2);
         expect(choice.topic).toContain('先给我确认卡');
@@ -993,16 +994,50 @@ it('restores the IC demo and previews the described graph from a management sess
         expect(roster).toHaveLength(8);
         expect(record.params.swarm).toMatchObject({demoBudget:450000,request:{initialInput:choice.topic,benchmark:{scenario:choice.demo}}});
         const {request}=record.params.swarm as {request:Omit<Parameters<typeof api.preview>[0],'operationId'>};
-        const {resolvedPlan}=await api.preview({...request,operationId:randomUUID()});
+        const preview=()=>api.preview({...request,operationId:randomUUID()});
+        const {resolvedPlan,confirmDigest}=await preview();
         expect(resolvedPlan.nodes.filter(row=>row.dependsOn.length===0).map(row=>row.nodeId))
             .toEqual(['Swarm_Fin_Audit','Swarm_Legal_DD','Swarm_Tech_DD']);
+        expect(roster[0]).toContain('星云智造 · 财务法证');
         expect(resolvedPlan.nodes.find(row=>row.nodeId==='Swarm_Deal_Structuring')?.checkpointBeforeStart).toBe(true);
         expect(resolvedPlan.nodes.find(row=>row.nodeId==='Swarm_IC_RedTeam')?.onSignal).toMatchObject([{signal:'REVISE',maxIterations:2}]);
+        const finance = await discussionGroups(runtime.vfs, {kind:'history',id:'demo-ic-swarm-fin-audit',operationId:randomUUID()});
+        if (finance.kind!=='history' || !finance.entry.group) throw Error('DEMO_GROUP_NOT_INSTALLED');
+        await changeDiscussionGroup(runtime.vfs,{...finance.entry,kind:'save',operationId:randomUUID(),
+            group:{...finance.entry.group,roles:finance.entry.group.roles.map(role=>({...role,displayName:'核验 '+role.displayName}))}});
+        const revised = await preview();
+        expect(revised.confirmDigest).not.toBe(confirmDigest);
+        expect(revised.resolvedPlan.nodes[0]?.executor).toMatchObject({settings:{members:[expect.objectContaining({displayName:'核验 审计主持人'}),expect.anything(),expect.anything()]}});
+        await recovery.restore(['demo:ic']);
         expect(model.fetch).not.toHaveBeenCalled();
         await expect(manager.confirmAction({requestId,expectedDigest:record.digest})).resolves.toMatchObject({status:'succeeded'});
         expect((await api.readBranch({projectId:'root',runId:record.operationId,operationId:randomUUID()})).plan.nodes).toHaveLength(8);
     });
 },25000);
+
+it('restores built-in and installed demo roles to factory settings and retains the edited version', async () => {
+    await withHost({}, async ({runtime}) => {
+        const notes = await runtime.vfs.openFileSystem('/home/admin/notes');
+        const recovery = swarmRecovery(runtime.vfs, notes);
+        await recovery.restore('demo:ic');
+        await recovery.restore('demo:order');
+        const read = () => discussionGroups(runtime.vfs, {kind:'catalog', operationId:randomUUID()});
+        const entries = (await read()) as Extract<Awaited<ReturnType<typeof read>>, {kind:'catalog'}>;
+        expect(entries.entries.filter(entry => entry.id.startsWith('demo-order-'))).toHaveLength(4);
+        const entry = entries.entries.find(row => row.id==='demo-ic-swarm-fin-audit')!;
+        const group = {...entry.group!, name:'Edited finance team'};
+        const change = (id:string, revision:number) => changeDiscussionGroup(runtime.vfs, {id, revision, group, kind:'save', operationId:randomUUID()});
+        await change(entry.id, entry.revision);
+        await change('debate', 0);
+        const custom = await change(randomUUID(), 0);
+        expect(await recovery.restore('discussion:factory')).toBe(true);
+        const history = await discussionGroups(runtime.vfs, {kind:'history', id:entry.id, version:entry.revision+1, operationId:randomUUID()});
+        expect(history).toMatchObject({entry:{group:entry.group},previous:group});
+        expect(await read()).toMatchObject({entries:expect.arrayContaining([custom])});
+        expect(await discussionGroups(runtime.vfs, {kind:'history', id:'debate', operationId:randomUUID()})).toMatchObject({entry:{group:null}});
+        expect(await recovery.restore('discussion:factory')).toBe(false);
+    });
+},15000);
 
 it('repreviews a management swarm in the chosen project before approval', async () => {
     await withHost({}, async ({runtime, projectId}) => {

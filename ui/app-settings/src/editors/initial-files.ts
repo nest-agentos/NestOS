@@ -12,7 +12,7 @@ interface InitialDependencyReport {
 }
 
 export interface InitialFilesPort {
-    list(): Promise<Array<{ id: string; group: 'notes' | 'flows' | 'kanban' | 'swarmBenchmark' | 'icDemo'; name: string; path: string; exists: boolean; overwrite?: boolean }>>;
+    list(): Promise<Array<{ id: string; group: 'notes' | 'flows' | 'kanban' | 'swarmBenchmark' | 'icDemo' | 'discussionGroups'; name: string; path: string; exists: boolean; overwrite?: boolean }>>;
     restore(ids: string[]): Promise<Array<{id: string; status: 'restored' | 'preserved' | 'failed'; error?: string; dependencies?: InitialDependencyReport}>>;
     prepareDependencies?(ids: string[]): Promise<InitialDependencyReport[]>;
 }
@@ -38,6 +38,7 @@ export class InitialFilesSection {
     constructor(private readonly port: InitialFilesPort, private readonly changed: () => Promise<unknown> = async () => {},
         private readonly controls: InitialFilesControls = {}) {}
     get selectedCount(): number { return this.entries.filter(entry => this.selected?.has(entry.id)).length; }
+    get restoresDiscussionGroups(): boolean { return this.entries.some(entry => !entry.path && this.selected.has(entry.id)); }
     setDisabled(disabled: boolean): void { this.rememberExpansion(); this.disabled = disabled; this.render(); }
     async mount(container: HTMLElement): Promise<void> { this.rememberExpansion(); this.unbind(); this.container = container; await this.refresh(); }
     destroy(): void { this.generation++; this.unbind(); this.container = undefined; }
@@ -58,7 +59,7 @@ export class InitialFilesSection {
         this.container.innerHTML = `<section class="settings-section initial-files"><h3>${escapeHTML(label('title'))}</h3>
             <p>${escapeHTML(label('help'))}</p><p>${escapeHTML(label('demoHelp'))}</p>
             ${this.entries.some(entry => entry.group === 'kanban') ? `<p>${escapeHTML(label('kanbanHelp'))}</p>` : ''}
-            ${['notes', 'flows', 'kanban','swarmBenchmark','icDemo'].map(group => this.group(group)).join('')}
+            ${['discussionGroups', 'swarmBenchmark', 'icDemo', 'notes', 'flows', 'kanban'].map(group => this.group(group)).join('')}
             ${this.controls.externalActions ? '' : `<button type="button" class="settings-btn settings-btn--primary" data-initial-restore ${disabled || !count ? 'disabled' : ''}>${escapeHTML(label(this.busy ? 'restoring' : 'restore'))} (${count})</button>
             <button type="button" class="settings-btn settings-btn--secondary" data-initial-refresh ${disabled ? 'disabled' : ''}>${escapeHTML(label('refresh'))}</button>`}
             <p role="alert">${escapeHTML(this.error)}</p><ul class="initial-files__results" role="status">${this.results.map(result => this.resultRow(result, disabled)).join('')}</ul></section>`;
@@ -87,12 +88,22 @@ export class InitialFilesSection {
     }
     private group(group: string): string {
         const entries = this.entries.filter(entry => entry.group === group); if (!entries.length) return '';
+        if (entries.length === 1 && !entries[0]!.path) return this.bundle(entries[0]!);
         const count = entries.filter(entry => this.selected?.has(entry.id)).length;
         return `<details data-group="${group}" ${this.expanded.has(group) ? 'open' : ''}><summary>${escapeHTML(label(group))} (${count}/${entries.length})
             <label class="initial-files__select-all"><input type="checkbox" data-recovery-ignore data-initial-group="${group}" ${count === entries.length ? 'checked' : ''} ${this.busy || this.disabled ? 'disabled' : ''}>${escapeHTML(label('all'))}</label></summary>
             ${group==='swarmBenchmark'?'<p><a href="#/workbench/root/rooms/chains">'+escapeHTML(t('room.benchmark.title'))+'</a></p>':''}
             ${entries.map(entry => `<label class="initial-files__entry"><input type="checkbox" data-recovery-ignore data-initial-id="${escapeAttr(entry.id)}" ${this.selected?.has(entry.id) ? 'checked' : ''} ${this.busy || this.disabled ? 'disabled' : ''}>
                 <span>${escapeHTML(entry.name)} — ${escapeHTML(label(entry.exists ? entry.group === 'flows' ? 'replaceFlow' : entry.overwrite ? 'replaceFile' : 'exists' : 'missing'))}<code>${escapeHTML(entry.path)}</code></span></label>`).join('')}</details>`;
+    }
+    private bundle(entry: Awaited<ReturnType<InitialFilesPort['list']>>[number]): string {
+        const disabled = this.busy || this.disabled;
+        return `<section data-group="${entry.group}"><label class="initial-files__entry">
+            <input type="checkbox" data-recovery-ignore data-initial-id="${escapeAttr(entry.id)}"
+            ${this.selected.has(entry.id) ? 'checked' : ''} ${disabled ? 'disabled' : ''}>
+            <span><strong>${escapeHTML(label(entry.group))}</strong><br>${escapeHTML(entry.name)}</span></label>
+            ${entry.group === 'swarmBenchmark' ? '<a href="#/workbench/root/rooms/chains">' + escapeHTML(t('room.benchmark.title')) + '</a>' : ''}
+            </section>`;
     }
     private change(event: Event): void {
         if (this.busy || this.disabled) return; const input = event.target as HTMLInputElement;
@@ -107,8 +118,10 @@ export class InitialFilesSection {
             detail.open ? this.expanded.add(detail.dataset.group!) : this.expanded.delete(detail.dataset.group!);
         });
     }
-    async restore(): Promise<boolean> {
-        if (this.busy) return false; const ids = this.entries.filter(entry => this.selected?.has(entry.id)).map(entry => entry.id); if (!ids.length) return true;
+    async restore(factoryDiscussionGroups = false): Promise<boolean> {
+        if (this.busy) return false;
+        const ids = this.entries.filter(entry => factoryDiscussionGroups ? entry.group === 'discussionGroups' : this.selected.has(entry.id)).map(entry => entry.id);
+        if (!ids.length) return true;
         this.rememberExpansion(); this.busy = true; this.error = ''; this.results = []; this.render();
         try { this.results = await this.port.restore(ids); await this.changed(); }
         catch (error) { this.error = String(error); }

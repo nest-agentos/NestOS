@@ -4,40 +4,16 @@ import type {RoomMember,RunnableNode,SubPlanSpec,WorkflowBenchmark} from '@nesto
 import {fail} from '../rooms/rules';
 import data from '../resources/swarm-benchmark/ic-due-diligence.json';
 
-const folder='ic-due-diligence/';
 const {files,guide,...blueprint}=data;
-const rolesFile='roles.json';
 type Group=keyof typeof blueprint.groups;
 type Blueprint=typeof blueprint;
-const materials=Object.entries({...files,[rolesFile]:JSON.stringify(blueprint,null,2)}).map(([name,content])=>({
-    id:'ic-demo:'+name,name:folder+name,content,
-}));
-export const icDemoFiles=[...materials,{id:'ic-demo:guide',name:'demo/蜂群编排.md',content:guide}];
-
-async function readMaterial(notes:IFileSystem,file:typeof icDemoFiles[number]) {
-    const path='/'+file.name,title=file.name.slice(folder.length);
-    if (!await notes.driver.exists(path)) return fail('IC_DEMO_RESTORE_REQUIRED');
-    const content=String(await notes.driver.readContent(path,{encoding:'utf-8'}));
-    const bytes=new TextEncoder().encode(content);
-    if (bytes.length>256*1024) return fail('BENCHMARK_FILE_TOO_LARGE');
-    return {key:file.id,title,bytes,body:title+' ('+content.split('\n').length+' lines)',sha:sha256HexSync(content),content};
-}
-
-function readBlueprint(content:string):Blueprint {
-    let value:Blueprint;
-    try {value=JSON.parse(content);} catch {return fail('INVALID_BENCHMARK_BLUEPRINT');}
-    if (typeof value?.title!=='string' || Object.keys(blueprint.groups).some(name=>{
-        const group=value.groups?.[name as Group];
-        return typeof group?.instructions!=='string' || !Array.isArray(group.roles) || !group.roles.length ||
-            group.roles.length>3 || group.roles.some(role=>typeof role!=='string' || !role.trim());
-    })) return fail('INVALID_BENCHMARK_BLUEPRINT');
-    return value;
-}
+export const icDemoFiles=[{id:'ic-demo:guide',name:'demo/蜂群编排.md',content:guide}];
 
 export async function readIcDemo(notes:IFileSystem,request:WorkflowBenchmark) {
-    const restored=await Promise.all(materials.map(file=>readMaterial(notes,file)));
-    const spec=readBlueprint(restored.at(-1)!.content);
-    return {plan:investigationPlan(spec,request),materials:restored.slice(0,-1),
+    if (!await notes.driver.exists('/'+icDemoFiles[0]!.name)) return fail('IC_DEMO_RESTORE_REQUIRED');
+    const materials=Object.entries(files).map(([title,content])=>({key:'ic-demo:'+title,title,
+        bytes:new TextEncoder().encode(content),body:title+' ('+content.split('\n').length+' lines)',sha:sha256HexSync(content)}));
+    return {plan:investigationPlan(blueprint,request),materials,
         instructions:'使用已恢复的星云智造合成材料完成投委会尽调。核验原始行号，区分已证实事实、测算与待核验假设。'};
 }
 

@@ -150,6 +150,7 @@ export class RecoverySettingsEditor extends BaseSettingsEditor<IAgentManagementS
         if (!items.length && !files) return;
         const messages = [t('recovery.confirmSelection', { files, configurations: items.length })];
         if (files) messages.push(t('recovery.filesHelp'));
+        if (this.initialFiles?.restoresDiscussionGroups) messages.push(t('recovery.discussionFactoryHelp'));
         if (items.length) messages.push(t('recovery.configurationHelp'));
         if (items.some(item => item.duplicatePaths?.length)) messages.push(t('recovery.mergeDuplicates'));
         new Modal(t('recovery.confirmTitle'), messages.map(message => `<p>${escapeHTML(message)}</p>`).join(''), {
@@ -158,17 +159,17 @@ export class RecoverySettingsEditor extends BaseSettingsEditor<IAgentManagementS
         }).show();
     }
 
-    private async restoreSelection(items: RestorableItem[], files: boolean): Promise<void> {
+    private async restoreSelection(items: RestorableItem[], files: boolean, factoryDiscussionGroups = false): Promise<void> {
         const operations = items.map(item => (async () => {
             await this.service.restoreItem(item.type, item.id); this.selectedItems.delete(this.key(item)); return true;
         })());
-        if (files) operations.push(this.initialFiles!.restore());
+        if (files) operations.push(this.initialFiles!.restore(factoryDiscussionGroups));
         const results = await Promise.allSettled(operations);
         const failures = results.filter(result => result.status === 'rejected' || !result.value);
         if (failures.length) Toast.warning(t('recovery.partialFailure', { count: failures.length }));
         else Toast.success(t('recovery.completed'));
         // InitialFilesSection already refreshed its own results and existence state.
-        await this.refreshConfigurations();
+        await Promise.all([this.refreshConfigurations(), files ? this.discussionGroups?.refresh() : undefined]);
     }
 
     private async refreshConfigurations(): Promise<void> {
@@ -203,7 +204,7 @@ export class RecoverySettingsEditor extends BaseSettingsEditor<IAgentManagementS
         if (this.busy || this.disposed) return;
         new Modal(t('recovery.resetAll'), `<p>${escapeHTML(t('recovery.resetHelp'))}</p><p>${escapeHTML(t('recovery.mergeDuplicates'))}</p>`, {
             type: 'danger', confirmText: t('action.confirm'), cancelText: t('action.cancel'),
-            onConfirm: () => this.runBusy(() => this.restoreSelection(this.allItems, false)),
+            onConfirm: () => this.runBusy(() => this.restoreSelection(this.allItems, !!this.initialFiles, true)),
         }).show();
     }
 

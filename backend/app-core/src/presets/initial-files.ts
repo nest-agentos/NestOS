@@ -1,5 +1,3 @@
-import {benchmarkFiles} from './swarm-benchmark';
-import {icDemoFiles} from './ic-due-diligence';
 import {noteResources} from '../resources/catalog';
 import {t, createModuleLogger, randomUUID} from '@nestos/common';
 const log = createModuleLogger('initial-files');
@@ -12,9 +10,9 @@ import { createNestosFlowLibrary } from './flow-library';
 import { restoreAndPublishFlow } from './restore-flows';
 
 const noteWrites = new WeakMap<IFileSystem, Promise<boolean>>();
-const noteTemplates = [...noteResources,...studyFiles,...benchmarkFiles,...icDemoFiles];
+const noteTemplates = [...noteResources, ...studyFiles];
 
-export interface InitialFileEntry { id: string; group: 'notes' | 'flows' | 'kanban' | 'swarmBenchmark' | 'icDemo'; name: string; path: string; exists: boolean; overwrite?: boolean; }
+export interface InitialFileEntry { id: string; group: 'notes' | 'flows' | 'kanban' | 'swarmBenchmark' | 'icDemo' | 'discussionGroups'; name: string; path: string; exists: boolean; overwrite?: boolean; }
 export interface InitialFileResult { id: string; status: 'restored' | 'preserved' | 'failed'; error?: string; dependencies?: FlowInstallationReport; }
 
 export interface InitialResourceProvider {
@@ -28,7 +26,7 @@ export class NestosInitialFiles {
     constructor(private readonly commands: ICommandBus, private readonly notes?: IFileSystem, private readonly installations?: FlowInstallations, private readonly resources?: InitialResourceProvider) {}
     async list(): Promise<InitialFileEntry[]> {
         const entries: InitialFileEntry[] = [];
-        if (this.notes) for (const note of noteTemplates) entries.push({ id: note.id, group: note.id.startsWith('benchmark:')?'swarmBenchmark':note.id.startsWith('ic-demo:')?'icDemo':'notes', name: note.id === 'note:study-prompts' ? t('initialFiles.studyPrompts') : note.name,
+        if (this.notes) for (const note of noteTemplates) entries.push({ id: note.id, group: 'notes', name: note.id === 'note:study-prompts' ? t('initialFiles.studyPrompts') : note.name,
             overwrite: note.id === 'note:study-prompts', path: `/home/admin/notes/${note.name}`, exists: await this.notes.driver.exists('/' + note.name) });
         for (const flow of this.flows) entries.push({ id: 'flow:' + flow.id, group: 'flows', name: `${flow.id}.flow`,
             path: `/home/admin/flows/${flow.id}.flow`, exists: Boolean(await this.commands.execute(FlowCommand.DraftLoad, { id: flow.id })) });

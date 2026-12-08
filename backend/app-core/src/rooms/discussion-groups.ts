@@ -1,15 +1,18 @@
 import {DISCUSSION_BUILTINS} from '@nestos/app-contracts';
 import type {DiscussionGroup, DiscussionGroupChange, DiscussionGroupEntry, DiscussionGroupsRead, DiscussionGroupsView, DiscussionGroupSummary, DiscussionGroupVersion} from '@nestos/app-contracts/services';
-import {createModuleLogger} from '@nestos/common';
+import {createModuleLogger, randomUUID} from '@nestos/common';
 import type {IVFSManager, ISeqFileReadTransaction, ISeqFileTransaction} from '@nestos/vfs-core';
 import {fail, normalizeSettings} from './rules';
 import {roomErrorCode} from './turn-result';
+import {icDemoGroups, orderDemoGroups} from '../presets/swarm-demo-groups';
 
 const path = '/var/lib/discussion-groups.seq';
 const log = createModuleLogger('discussion-groups');
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const builtins = new Set<string>(DISCUSSION_BUILTINS);
-const validId = (value: unknown): value is string => typeof value === 'string' && (uuid.test(value) || builtins.has(value));
+const demoIds = new Set([...icDemoGroups, ...orderDemoGroups].map(group => group.id));
+const managed = (id: string) => builtins.has(id) || demoIds.has(id);
+const validId = (value: unknown): value is string => typeof value === 'string' && (uuid.test(value) || managed(value));
 const revision = (value: unknown): value is number => Number.isSafeInteger(value) && Number(value) >= 0;
 const groupKey = (id: string) => `group:${id}`;
 const versionsKey = (id: string) => `history:${id}`;
@@ -86,7 +89,7 @@ async function commit(tx: ISeqFileTransaction, change: DiscussionGroupChange): P
     const before = !existing && change.kind === 'save' ? undefined : requireGroup(change.id, existing);
     if ((before?.revision ?? 0) !== change.revision) return fail('ROOM_GROUP_CONFLICT');
     const entries = await index(tx);
-    if (!existing && !builtins.has(change.id) && entries.filter(item => !builtins.has(item.id)).length >= 16) return fail('ROOM_GROUP_LIMIT');
+    if (!existing && !managed(change.id) && entries.filter(item => !managed(item.id)).length >= 16) return fail('ROOM_GROUP_LIMIT');
     const group = await resolveChange(tx, change);
     if (before && sameGroup(before.group, group)) return writeReceipt(tx, change, before);
     if (before || builtins.has(change.id)) await remember(tx, before ?? {id: change.id, revision: 0, group: null});
@@ -128,14 +131,36 @@ export function changeDiscussionGroup(vfs: IVFSManager, change: DiscussionGroupC
     return logged(change?.operationId, stage, async () => {
         if (!validId(change.id) || !revision(change.revision) || !validChange(change)) return fail('ROOM_GROUP_INVALID');
         const checked = change.kind === 'save' ? {...change, group: normalizeGroup(change.group)} : change;
-        const fs = await vfs.openFileSystem('/');
-        if (!fs.meta.seq?.transaction) return fail('ROOM_GROUP_UNAVAILABLE');
-        if (!await fs.driver.exists(path)) await fs.driver.createFile({parentPath: '/var/lib', name: 'discussion-groups.seq',
-            type: 'seqfile', recursive: true, overwrite: false}).catch(error => {
-            if ((error as {code?: string})?.code !== 'EEXIST') throw error;
-        });
-        return fs.meta.seq.transaction(tx => commit(tx, checked));
+        return writeGroups(vfs, tx => commit(tx, checked));
     });
+}
+
+export function restoreDiscussionPresets(vfs: IVFSManager, operationId: string, presets?: readonly {id: string; group: DiscussionGroup}[]) {
+    const defaults = (presets ?? [...icDemoGroups, ...orderDemoGroups]).map(({id, group}) => ({id, group: normalizeGroup(group)}));
+    const targets = presets ? defaults : [...DISCUSSION_BUILTINS.map(id => ({id, group: null})), ...defaults];
+    return logged(operationId, 'factory-restore', () => writeGroups(vfs, async tx => {
+        let changed = false;
+        for (const {id, group} of targets) {
+            const entry = decode<DiscussionGroupEntry>(await tx.getEntry(path, groupKey(id)));
+            if (!presets && group && !entry?.group) continue;
+            if (sameGroup(entry?.group ?? null, group)) continue;
+            const base = {id, revision: entry?.revision ?? 0, operationId: randomUUID()};
+            await commit(tx, group ? {...base, kind: 'save', group} : {...base, kind: 'reset'});
+            changed = true;
+        }
+        return changed;
+    }));
+}
+
+async function writeGroups<T>(vfs: IVFSManager, operation: (tx: ISeqFileTransaction) => Promise<T>): Promise<T> {
+    const fs = await vfs.openFileSystem('/');
+    const transaction = fs.meta.seq?.transaction?.bind(fs.meta.seq);
+    if (!transaction) return fail('ROOM_GROUP_UNAVAILABLE');
+    if (!await fs.driver.exists(path)) await fs.driver.createFile({parentPath: '/var/lib', name: 'discussion-groups.seq',
+        type: 'seqfile', recursive: true, overwrite: false}).catch(error => {
+        if ((error as {code?: string})?.code !== 'EEXIST') throw error;
+    });
+    return transaction(operation);
 }
 
 function validChange(change: DiscussionGroupChange): boolean {
