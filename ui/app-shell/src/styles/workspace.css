@@ -2409,6 +2409,17 @@
 .room-chain-page summary { padding-block: 6px; cursor: pointer; }
 .room-chain-page pre { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
 
+.room-chain-roster {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 14px;
+    margin-block: 4px;
+    padding-inline-start: 0;
+    list-style: none;
+}
+.room-chain-member-editor { display: grid; gap: 8px; padding-inline-start: 0; list-style: none; }
+.room-chain-member-editor > li { display: grid; gap: 4px; min-inline-size: 0; }
+
 @media (max-width: 768px) {
     .workbench-tags-drawer__attention-btn,
     .workbench-tags-drawer__filter-action,

@@ -1,4 +1,3 @@
-import {ROOM_MAX_OUTPUT_TOKENS} from '@nestos/app-contracts';
 import {t} from '@nestos/common';
 import type {RoomRoleDefinition, RoomRoleProfile, RoomTemplate} from '@nestos/llm-ui/rooms';
 import type {DiscussionGroup, DiscussionGroupEntry} from '@nestos/app-contracts/services';
@@ -37,7 +36,7 @@ export function roomRoles(): RoomRoleProfile[] {
     return roles.map(([alias, group, avatar, tier]) => {
         const displayName = t(`room.profileName.${avatar}`);
         return {id: 'builtin-' + (alias === 'user_research' ? 'coach' : alias), group,
-            member: {alias, displayName, avatar, instructions: t(`room.profilePrompt.${avatar}`), tier, maxOutputTokens: ROOM_MAX_OUTPUT_TOKENS,
+            member: {alias, displayName, avatar, instructions: t(`room.profilePrompt.${avatar}`), tier,
                 ...(alias === 'lead' ? {role: 'moderator' as const} : {})}};
     });
 }
@@ -80,7 +79,6 @@ type Perspective = 'pro' | 'con' | 'process' | 'impact' | 'evidence' | 'policy' 
     | 'structure' | 'rhetoric' | 'reader' | 'angle' | 'voice' | 'stylecheck' | 'plot' | 'character' | 'cause' | 'sage';
 function perspective(alias: Perspective, avatar: Avatar, tier: Tier = alias === 'impact' ? 'standard' : 'optimal'): RoomRoleDefinition {
     return {alias, displayName: t(`room.perspective.name.${alias}`), avatar, tier,
-        maxOutputTokens: ROOM_MAX_OUTPUT_TOKENS,
         instructions: t(`room.perspective.${alias}`)};
 }
 

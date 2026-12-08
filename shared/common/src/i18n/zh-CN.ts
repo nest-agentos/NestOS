@@ -484,7 +484,7 @@ export const zhCN = {
     "room.state.target-unavailable": "发言目标不可用，请检查成员的连接设置。",
     "room.state.interaction": "Harness 需要人类处理，请打开关联会话。",
     "room.state.failed": "本次发言失败，请检查执行目标后重新发送。",
-    "room.state.outputLimit": "发言达到模型输出上限。请提高该成员的单次篇幅、降低推理级别，或换用输出上限更高的模型。",
+    "room.state.outputLimit": "发言达到本轮可用的输出空间。请检查剩余总预算、模型输出能力或推理设置。",
     "room.state.outputEmpty": "模型未返回可展示的正文。请检查该成员的模型或推理设置后再发送。",
     "room.state.authorizationDenied": "发言连接未通过授权。请检查连接授权，或在蜂群设置中为成员更换连接。",
     "room.state.noReceipt": "上一次发言缺少可核对的回执，蜂群保持暂停。",

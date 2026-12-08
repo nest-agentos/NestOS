@@ -76,7 +76,7 @@ export class RoomPage extends RoomViewPage {
         const {navigation,workflow,roomId,backend,projectId}=this.host;
         if (!roomId && workflow && navigation) {
             this.simple=new SimpleDiscussion(workflow,backend,projectId,room=>navigation.openRoom(room));
-            const custom=chainButton(t('room.customDiscussion'),()=>{this.simple=undefined;void super.mount(this.content);});
+            const custom=chainButton(t('room.customDiscussion'),()=>{this.simple?.destroy();this.simple=undefined;void super.mount(this.content);});
             const advanced=chainButton(t('room.chain.new'),()=>void navigation.openAdvanced());
             this.content.replaceChildren(this.simple.element,custom,advanced);
             await this.simple.mount();
@@ -139,34 +139,43 @@ export class SimpleDiscussion {
         this.status.setAttribute('role','status');
     }
     async mount() {
-        const form=await RoomChainPlanForm.open(this.backend,this.projectId,plan=>void this.start(plan),false,'discussion');
+        const form=await RoomChainPlanForm.open(this.backend,this.projectId,(plan,budget)=>void this.start(plan,budget),false,'discussion');
         if (!this.closed) this.element.replaceChildren(form.element,this.status);
     }
     destroy(){this.closed=true;}
-    private async start(plan:RoomChainPlan) {
+    private async start(plan:RoomChainPlan,rootTokenBudget=32000) {
         if (this.busy || this.closed) return;
         this.busy=true;this.status.textContent='';
+        const operationId=this.pending?.command.operationId ?? randomUUID(),started=performance.now();
+        let stage='preview';
+        const metadata=()=>({operationId,stage,projectId:this.projectId,durationMs:Math.round(performance.now()-started)});
         try {
-            const source=this.selection?.(),key=JSON.stringify([plan,source]),id=randomUUID();
-            if (this.pending && this.pending.key!==key) throw Error('ROOM_CONFIRM_PENDING');
-            if (!this.pending) this.pending={key,command:await this.preview(plan,id,source)};
+            const source=this.selection?.(),key=JSON.stringify([plan,source,rootTokenBudget]);
+            if (this.pending && this.pending.key!==key) throw Object.assign(Error('ROOM_CONFIRM_PENDING'),{code:'ROOM_CONFIRM_PENDING'});
+            if (!this.pending) this.pending={key,command:await this.preview(plan,rootTokenBudget,operationId,source)};
             if (this.closed) return;
+            stage='start';
             const receipt=await this.api.change(this.pending.command);
+            log.info('room.discussionStart',{...metadata(),runId:receipt.runId,result:'success'});
+            stage='open';
             if (!this.closed) await this.open(receipt.runId);
             this.pending=undefined;
         } catch(error) {
             const failure=error as {code?:string;outcome?:string;details?:{workflowCode?:string}};
-            this.status.textContent=t('room.chain.error',{code:failure.details?.workflowCode ?? failure.code ?? 'ROOM_FAILED'});
-            if (failure.outcome!=='unknown') this.pending=undefined;
+            const raw=failure.details?.workflowCode ?? failure.code;
+            const code=typeof raw==='string' && /^[A-Z][A-Z_0-9]{0,79}$/.test(raw) ? raw : 'ROOM_FAILED';
+            log.warn('room.discussionStart',{...metadata(),runId:this.pending?.command.runId,result:'failure',code});
+            this.status.textContent=t('room.chain.error',{code});
+            if (stage!=='open' && code!=='ROOM_CONFIRM_PENDING' && failure.outcome!=='unknown') this.pending=undefined;
         } finally {this.busy=false;}
     }
-    private async preview(plan:RoomChainPlan,id:string,source?:WorkflowSessionSelection):Promise<Extract<RoomWorkflowCommand,{kind:'start'}>> {
-        const settings=plan.stages[0]?.source;
-        const input={projectId:this.projectId,operationId:randomUUID(),initialInput:plan.input,
+    private async preview(plan:RoomChainPlan,rootTokenBudget:number,operationId:string,source?:WorkflowSessionSelection):Promise<Extract<RoomWorkflowCommand,{kind:'start'}>> {
+        const input={projectId:this.projectId,operationId,initialInput:plan.input,
             evidenceEntryIds:[],...(source?{sessionSource:source}:{}),playbook:{title:plan.title,lifecycleMode:'interactive' as const,
-                stages:plan.stages,policy:{maxDepth:1,maxConcurrency:1,rootTokenBudget:settings?.kind==='template'?settings.settings.tokenBudget:32000,
+                stages:plan.stages,policy:{maxDepth:1,maxConcurrency:1,rootTokenBudget,
                     wallClockTimeoutMs:86400000,approvalTimeoutMs:3600000}}};
         const preview=await this.api.preview(input);
+        const id=randomUUID();
         return {...input,kind:'start',runId:id,branchId:id,confirmDigest:preview.confirmDigest};
     }
 }

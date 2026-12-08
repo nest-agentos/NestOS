@@ -29,7 +29,7 @@ export async function clarify(kernel:Kernel,project:string,turn:WorkflowTurn,cal
     if (available<1) return fail('CLARIFICATION_BUDGET_EXCEEDED');
     const sessionId=roomExecutionSession({projectId:project,roomId:row.roomId!}),session=await kernel.openSession(sessionId);
     const input=await db.prepareExchange(op,{sessionId,roundId:op,model:closer.modelId,temperature:closer.temperature,...(closer.reasoningEffort==='off'?{thinking:false}:{}),connectionId:closer.target.id,messages,
-        maxTokens:Math.min(available,binding.maxOutput ?? available,closer.maxOutputTokens ?? available),stream:false,webSearch:false,timeoutMs:120000,llmRetry:{retries:0,backoffMs:0}},row.invocationId);
+        maxTokens:Math.min(available,binding.maxOutput ?? available),stream:false,webSearch:false,timeoutMs:120000,llmRetry:{retries:0,backoffMs:0}},row.invocationId);
     await authorize();
     if (!db.admitModel(op,row.invocationId,binding.provider,closer.modelId,budgetCap)) return;
     try {db.reserveBudget(op,row.rootRunId,budgetCap,row);} catch (error) {db.releaseModel(op);throw error;}

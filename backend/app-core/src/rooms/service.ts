@@ -81,8 +81,6 @@ export class RoomService implements RoomBackend {
         }
     }
     private async applyRequest(store: RoomStore, request: RoomChange): Promise<RoomView> {
-        if (request.kind==='save' && this.workflows)
-            request={...request,settings:{...request.settings,members:request.settings?.members?.map(({maxOutputTokens:_limit,...member})=>member)}};
         if (request.kind==='save' && request.revision===0 && this.workflows) {
             await this.workflows.authorize(request.projectId);
             return view(await store.createDiscussion(request,changeRoomRecord(request)));

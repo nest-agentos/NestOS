@@ -483,7 +483,7 @@ export const en: LocaleStrings = {
     "room.state.target-unavailable": "The speaking target is unavailable. Check its connection settings.",
     "room.state.interaction": "Open the linked session to review the Harness request.",
     "room.state.failed": "The turn failed. Check the execution target and send a new message.",
-    "room.state.outputLimit": "The turn reached the model output limit. Increase the member's output allowance, lower its reasoning effort, or choose a model with a higher output limit.",
+    "room.state.outputLimit": "The turn ran out of output space. Check the remaining total budget, model output capacity, or reasoning settings.",
     "room.state.outputEmpty": "The model returned no visible reply. Check the member's model or reasoning settings before trying again.",
     "room.state.authorizationDenied": "The connection was denied authorization. Check its authorization or switch the member's connection in swarm settings.",
     "room.state.noReceipt": "The previous turn has no receipt to verify. This swarm remains paused.",

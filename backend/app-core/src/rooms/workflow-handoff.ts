@@ -80,7 +80,7 @@ async function exchange(kernel: Kernel, projectId: string, turn: WorkflowTurn, r
         return fail('BUDGET_EXCEEDED');
     }
     const remaining=available-overhead;
-    const maxTokens=Math.min(remaining-(String(remaining).length-1),closer.maxOutputTokens ?? Infinity,turn.maxOutput ?? Infinity,(turn.contextWindow ?? Infinity)-overhead);
+    const maxTokens=Math.min(remaining-(String(remaining).length-1),turn.maxOutput ?? Infinity,(turn.contextWindow ?? Infinity)-overhead);
     if (maxTokens<1) return fail('CONTEXT_BUDGET_EXCEEDED');
     const input=await turn.db.prepareExchange(round,{...request,maxTokens},turn.row.invocationId);
     const reserved=textSize(JSON.stringify(input))+input.maxTokens!;

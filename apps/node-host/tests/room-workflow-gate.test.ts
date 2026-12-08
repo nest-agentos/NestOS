@@ -1,6 +1,7 @@
 import {oversellingScript} from '../../../backend/app-core/tests/fixtures/overselling-script';
 import {NestosInitialFiles} from '../../../backend/app-core/src/presets/initial-files';
 import {benchmarkFiles} from '../../../backend/app-core/src/presets/swarm-benchmark';
+import {changeDiscussionGroup} from '../../../backend/app-core/src/rooms/discussion-groups';
 import {createServer} from 'node:http';
 import {createHash} from 'node:crypto';
 import {InMemoryOperationStore} from '@nestos/appbus/server';
@@ -707,6 +708,10 @@ it.runIf(process.env.NESTOS_WORKFLOW_BROWSER_BUNDLE && process.env.NESTOS_PLAYWR
         } finally {release();}
         await vi.waitFor(async()=>expect((await read()).invocations.at(-1)?.status).toBe('waiting_approval'),{timeout:10000});
         await runtime.superadmin!.deleteSession(sessionId);
+        await changeDiscussionGroup(runtime.vfs,{kind:'save',operationId:randomUUID(),id:randomUUID(),revision:0,group:{
+            name:'试验核对组',settings:{rules:'Review the premise',maxTurns:2,tokenBudget:56000,conclusionPolicy:'moderator-only'},
+            roles:[{alias:'reviewer',displayName:'模板审查员',role:'moderator',instructions:'Verify',maxOutputTokens:512}],
+        }});
         const bus=new AppBusApi(Promise.resolve(runtime),undefined,false,'admin',new InMemoryOperationStore({durable:false}));
         const server=createServer((req,res)=>{
             if (req.url?.startsWith('/api/')) {void bus.handle(req,res).catch(()=>{res.writeHead(500);res.end();});return;}
@@ -753,15 +758,26 @@ it.runIf(process.env.NESTOS_WORKFLOW_BROWSER_BUNDLE && process.env.NESTOS_PLAYWR
             await button('开始讨论').waitFor();
             const simple={ms:Math.round(performance.now()-before.start),http:http-before.http,logical:logical-before.logical};
             await page.getByLabel('讨论主题').fill('单蜂群扩展验收');
-            await page.getByLabel('选择讨论组').selectOption({index:1});
+            const roster=page.getByRole('list',{name:'讨论成员'});
+            await page.getByLabel('选择讨论组').selectOption({label:'方案评审'});
+            await roster.getByText('系统架构',{exact:true}).waitFor();
+            await page.getByLabel('选择讨论组').selectOption({label:'试验核对组'});
+            await roster.getByText('模板审查员 · 主持人',{exact:true}).waitFor();
+            expect(await roster.getByText('系统架构',{exact:true}).count()).toBe(0);
+            await page.getByText('编辑成员',{exact:true}).click();
+            await page.locator('.room-chain-member-editor input').fill('本次审查员');
+            await roster.getByText('本次审查员 · 主持人',{exact:true}).waitFor();
             await button('开始讨论').click();
             await page.waitForURL((url:URL)=>url.searchParams.get('discussion')!=='new');
             const roomId=new URL(page.url()).searchParams.get('discussion')!;
-            await vi.waitFor(async()=>expect(await runtime.roomBackend!.readRoom!({...scope(),roomId})).toMatchObject({activeOperationId:undefined,artifacts:[expect.objectContaining({name:'Fixture decision'})]}),{timeout:12000});
+            await vi.waitFor(async()=>expect(await runtime.roomBackend!.readRoom!({...scope(),roomId})).toMatchObject({activeOperationId:undefined,
+                settings:{members:[expect.objectContaining({alias:'reviewer',displayName:'本次审查员',role:'moderator'})]},
+                workflow:{budget:{limit:56000}},artifacts:[expect.objectContaining({name:'Fixture decision'})]}),{timeout:12000});
             await page.locator('.room__artifact-title').filter({hasText:'Fixture decision'}).waitFor();
             expect(await page.locator('.room-workflow-progress').count()).toBe(0);
             await button('延续下游阶段').click();
-            await page.getByLabel('选择讨论组').selectOption({index:1});
+            await page.getByLabel('选择讨论组').selectOption({label:'方案评审'});
+            await roster.getByText('系统架构',{exact:true}).waitFor();
             await page.getByLabel('先确认上游黑板，再启动此阶段').check();
             await button('核对各阶段成员').click();
             await button('确认并启动下游').click();

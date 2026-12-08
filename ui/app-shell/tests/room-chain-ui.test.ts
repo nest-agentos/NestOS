@@ -21,7 +21,7 @@ it('finds both sources and requires the confirmed roster before submitting', asy
         roomChains: read, changeRoomChain: change, listRooms: async () => [{id: 'room', title: '来源蜂群'}],
         roomTargets: async () => [{kind: 'connection', id: 'model', name: '模型连接', defaultModelId: 'model-v1'}],
         discussionGroups: async () => ({kind: 'catalog', entries: [{id: 'group', revision: 3,
-            group: {name: '核查讨论组', roles: [], settings}}]}),
+            group: {name: '核查讨论组', roles: [{alias: 'qa', displayName: '预设核对员', role: 'moderator', instructions: '查验输入'}], settings}}]}),
         readRoom: async () => {throw new Error('unexpected discussion read');},
     }});
     const panel = document.createElement('div');
@@ -41,12 +41,14 @@ it('finds both sources and requires the confirmed roster before submitting', asy
             expect(select.options).toHaveLength(2);
             select.selectedIndex = 1; select.dispatchEvent(new Event('change'));
         });
+        expect(fields[1]!.querySelector('.room-chain-roster')?.textContent).toBe('预设核对员 · 主持人');
         (fields[1]!.querySelector('input[type=checkbox]') as HTMLInputElement).click();
         button('核对各阶段成员').click();
         await vi.waitFor(() => expect(panel.textContent).toContain('核对成员 · 主持人 · 模型连接 · 模型 A'));
         expect(change).not.toHaveBeenCalled();
         expect(read.mock.calls.at(-1)?.[0]).toMatchObject({plan: {stages: [
-            {source: {kind: 'room', id: 'room'}}, {source: {kind: 'group', id: 'group', revision: 3}, checkpoint: true},
+            {source: {kind: 'room', id: 'room'}}, {source: {kind: 'group', id: 'group', revision: 3}, checkpoint: true,
+                members: [{alias: 'qa', displayName: '预设核对员', role: 'moderator', target: {kind: 'connection', id: 'model'}, instructions: '查验输入'}]},
         ]}});
         button('确认所有成员并开始').click();
         await vi.waitFor(() => expect(open).toHaveBeenCalledWith('run'));

@@ -61,7 +61,7 @@ function resolveNode(node:RunnableNode,targets:RoomTarget[]) {
     validateCoordinator(node);
     validateWorkflowTools(node.executor.allowedTools);
     const settings=normalizeSettings(node.executor.settings);
-    const pinned=settings.members.map(({maxOutputTokens:_roomLimit,...member})=>pinRoomChainMember(member,targets));
+    const pinned=settings.members.map(member=>pinRoomChainMember(member,targets));
     for (const {member} of pinned) {
         const target=targets.find(t=>t.kind===member.target.kind && t.id===member.target.id);
         if (target?.kind==='harness' && target.models?.length && !target.models.some(model=>model.id===member.modelId))

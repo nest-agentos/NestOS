@@ -4,6 +4,7 @@ import {randomUUID} from '@nestos/common';
 import type {LocalApplicationServices, ProjectConversationSnapshot, RoomScope, RoomSettings, RoomView} from '@nestos/app-contracts/services';
 import {changeRoomRecord,effectiveReason,turnDeadline} from '../src/rooms/state';
 import {RoomService} from '../src/rooms/service';
+import {RoomStore} from '../src/rooms/store';
 import {RoomExecution} from '../src/rooms/execution';
 import {roomExecutionSession} from '../src/rooms/execution-session';
 import {roomSummaries} from '../src/rooms/summaries';
@@ -76,7 +77,8 @@ async function fixture(chat: Chat, remoteMounts?: unknown) {
     const a = new RoomService(services), b = new RoomService(services);
     const scope = (): RoomScope => ({projectId: 'work', roomId, operationId: randomUUID()});
     const roomId = randomUUID();
-    return {a, b, scope, close: async () => {a.dispose(); b.dispose(); await stopExecution(); await manager.dispose();}};
+    const store = new RoomStore(await manager.openFileSystem('/'));
+    return {a, b, scope, store, close: async () => {a.dispose(); b.dispose(); await stopExecution(); await manager.dispose();}};
 }
 
 it('persists a project room, follows explicit handoff, filters model internals and stops on DONE', async () => {
@@ -358,12 +360,12 @@ it('executes explicit multi-mention model members concurrently and publishes in 
     } finally {releaseAlpha(); await close();}
 });
 
-it('enforces moderator-led routing, moderator-only conclusion, and member tier/output caps', async () => {
+it('enforces moderator routing and ignores legacy member limits on stored rooms', async () => {
     const chat = vi.fn<Chat>()
         .mockResolvedValueOnce(completion('{"text":"Invite critic","next":"@critic"}') as never)
         .mockResolvedValueOnce(completion('{"text":"Critic tries to end","done":true}') as never)
         .mockResolvedValueOnce(completion('{"text":"Final verdict","done":true}') as never);
-    const {a, scope, close} = await fixture(chat);
+    const {a, scope, store, close} = await fixture(chat);
     try {
         const moderated: RoomSettings = {
             title: 'Design Review', rules: 'Stay concrete.', maxTurns: 6, tokenBudget: 32_000,
@@ -373,13 +375,15 @@ it('enforces moderator-led routing, moderator-only conclusion, and member tier/o
                 {alias: 'critic', tier: 'optimal', maxOutputTokens: 1024, instructions: 'Critique', target: {kind: 'connection', id: 'alpha'}},
             ],
         };
-        await a.changeRoom({...scope(), kind: 'save', revision: 0, settings: moderated});
+        const saved = await a.changeRoom({...scope(), kind: 'save', revision: 0, settings: moderated});
+        expect(saved.settings.members.every(member => member.maxOutputTokens === undefined)).toBe(true);
+        await store.update(scope(), before => ({...before!, settings: moderated}));
         await a.changeRoom({...scope(), kind: 'send', text: 'Review RFC'});
         await waitFor(async () => expect((await a.readRoom(scope())).reason).toBe('concluded'));
         const room = await a.readRoom(scope());
         expect(room.messages.map(m => m.speaker)).toEqual(['user', 'lead', 'critic', 'lead']);
-        expect(chat.mock.calls[0][1].maxTokens).toBeLessThanOrEqual(512);
-        expect(chat.mock.calls[1][1].maxTokens).toBeLessThanOrEqual(1024);
+        expect(chat.mock.calls.map(([, request]) => request.maxTokens)).toEqual([16_384, 16_384, 16_384]);
+        expect(chat.mock.calls[0][1].messages?.[0]?.content).not.toContain('Keep your reply brief and dense.');
     } finally {await close();}
 });
 
@@ -446,17 +450,15 @@ it('shows multiline model text even when its JSON has literal newlines and ignor
 });
 
 it.each([
-    ['length', '{"text":"interrupted', 'ROOM_OUTPUT_LIMIT', 16_384],
-    ['stop', '', 'ROOM_OUTPUT_EMPTY', undefined],
-])('allows a 16K-token turn and classifies a %s response without publishing it', async (finishReason, content, code, maxOutputTokens) => {
+    ['length', '{"text":"interrupted', 'ROOM_OUTPUT_LIMIT'],
+    ['stop', '', 'ROOM_OUTPUT_EMPTY'],
+])('honors provider capabilities and classifies a %s response without publishing it', async (finishReason, content, code) => {
     const result = completion(content);
     const chat = vi.fn<Chat>().mockResolvedValueOnce({...result, choices: [{...result.choices[0], finish_reason: finishReason}]} as never);
     const {a, scope, close} = await fixture(chat);
     try {
-        await expect(a.changeRoom({...scope(), kind: 'save', revision: 0,
-            settings: {...settings, members: [{...members[0], maxOutputTokens: 16_385}]}})).rejects.toMatchObject({code: 'ROOM_MEMBER_INVALID'});
         await a.changeRoom({...scope(), kind: 'save', revision: 0,
-            settings: {...settings, members: [{...members[0], maxOutputTokens}]}});
+            settings: {...settings, members: [{...members[0], maxOutputTokens: 16_385}]}});
         await a.changeRoom({...scope(), kind: 'send', text: 'Review the issue'});
         await waitFor(async () => expect((await a.readRoom(scope())).errorCode).toBe(code));
         expect(chat.mock.calls[0][1].maxTokens).toBe(16_384);

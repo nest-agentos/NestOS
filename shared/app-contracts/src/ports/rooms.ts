@@ -2,6 +2,7 @@ export type RoomSpeakingMode = 'handoff' | 'round-robin' | 'moderator' | 'parall
 export type RoomConclusionPolicy = 'any' | 'moderator-only' | 'turn-limit-only';
 export type RoomMemberRole = 'participant' | 'moderator';
 export type RoomMemberTier = 'fast' | 'standard' | 'optimal';
+/** Historical bound used when reproducing confirmation digests for linear runs. */
 export const ROOM_MAX_OUTPUT_TOKENS = 16_384;
 
 export interface RoomTargetModel {
@@ -32,6 +33,7 @@ export interface RoomMember {
     modelId?: string;
     reasoningEffort?: string;
     tier?: RoomMemberTier;
+    /** @deprecated Serialized by legacy room clients. Execution uses the shared budget and model capabilities. */
     maxOutputTokens?: number;
     temperature?: number;
 }

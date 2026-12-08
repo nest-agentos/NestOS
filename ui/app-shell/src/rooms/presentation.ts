@@ -46,6 +46,7 @@ export function roomPresentation(): RoomPresentation {
     return {
         locale: getLocale(),
         presentButton: presentChatButton,
+        showMemberOutputLimit: false,
         onDictationDiagnostic: diagnoseDictation,
         markdown: mountMarkdown,
         copyMarkdown,

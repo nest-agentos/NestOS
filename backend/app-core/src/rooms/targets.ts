@@ -142,7 +142,7 @@ export function roomTurnBudget(room: RoomView, member: RoomMember, frozenContext
     const {system, context} = turnPrompt(room, member, frozenContext, references, synthesizing);
     const input = textSize(system) + textSize(context) + 128;
     const floor = member.target.kind === 'harness' ? nativeBudgetFloor : 128;
-    const output = member.target.kind === 'harness' ? floor : member.maxOutputTokens ?? room.settings.tokenBudget;
+    const output = member.target.kind === 'harness' ? floor : room.settings.tokenBudget;
     return {minimum: input + floor, desired: input + output};
 }
 
@@ -158,8 +158,7 @@ async function connectionTurn(services: Services, member: RoomMember, system: st
     if (!connection || connection.enabled === false || !hasConnectionCredentials(connection) || !provider
         || provider.enabled === false) return {reason: 'target-unavailable', tokens: 0, code: 'ROOM_TARGET_UNAVAILABLE'};
     if (!model) return {reason: 'target-unavailable', tokens: 0, code: 'ROOM_MODEL_UNAVAILABLE'};
-    const outputCap = member.maxOutputTokens ?? available;
-    const maxTokens = Math.min(outputCap, available - input, model.maxOutput ?? available, (model.contextWindow ?? available) - input);
+    const maxTokens = Math.min(available - input, model.maxOutput ?? available, (model.contextWindow ?? available) - input);
     if (maxTokens < minimumOutput) return {reason: 'budget', tokens: 0, ...(model.contextWindow !== undefined && model.contextWindow-input<minimumOutput ? {code:'CONTEXT_BUDGET_EXCEEDED'} : {})};
     if (signal.aborted) return {reason: 'paused', tokens: 0};
     const reasoning = member.reasoningEffort === 'off'
