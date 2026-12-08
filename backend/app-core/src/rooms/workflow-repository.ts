@@ -78,7 +78,7 @@ export interface WorkflowRepository {
     exchanges(invocation: string, phase?:string): WorkflowExchange[];
     appendExchange(invocation:string,phase:string,index:number,apply:()=>WorkflowExchange): Promise<unknown>;
     pendingHandoffs(branch:string):{op:string;amount:number;phase:string;invocationId:string}[];
-    availableBudget(op:string,run:string,peers?:readonly string[]):{available:number;waiting:boolean;waitingPeers?:number};
+    availableBudget(op:string,run:string,peers?:readonly string[]):{available:number;waiting:boolean;waitingPeers?:number;reservation?:number};
     reserveBudget(op: string, run: string, tokens: number,sender?:InvocationIdentity,waitForReservations?:boolean): unknown;
     settleBudget(op: string, reservation: string, used: number): unknown;
 }

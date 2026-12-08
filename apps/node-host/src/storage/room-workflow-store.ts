@@ -961,7 +961,7 @@ export class SqliteRoomWorkflowStore {
             WHERE NOT EXISTS (SELECT 1 FROM budget_reservations WHERE root_run_id=? AND settled=0
                 AND op IN (peer.value,peer.value || '-reply'))`).get(JSON.stringify(peers),run) as {count:number} : undefined;
         return {available:row.own ?? Math.max(0,row.remaining-row.reserved),waiting:row.own===null && row.reserved>0,
-            waitingPeers:peersWaiting?.count};
+            waitingPeers:peersWaiting?.count,reservation:row.own ?? undefined};
     }
 
     reserveBudget(op: string, run: string, tokens: number, sender?:InvocationIdentity,waitForReservations=false) {

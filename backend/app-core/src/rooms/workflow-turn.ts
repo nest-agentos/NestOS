@@ -1,4 +1,4 @@
-import {sha256HexSync} from '@nestos/common';
+import {createModuleLogger,sha256HexSync} from '@nestos/common';
 import type {RoomScope} from '@nestos/app-contracts/services';
 import type {WorkflowModelInput,WorkflowRepositoryFactory} from './workflow-repository';
 import type {RoomRecord} from './store';
@@ -9,6 +9,8 @@ import {roomErrorCode} from './turn-result';
 import type {WorkflowRepository,WorkflowTurnState} from './workflow-repository';
 import {compileBoardContext} from './context-compiler';
 import {discussionOverrides} from './workflow-discussion';
+
+const budgetLog=createModuleLogger('room-turn-budget');
 
 async function memberReads(db:WorkflowRepository,scope:WorkflowTurnState,turn:string,author:string,message:ChatMessage) {
     const view=db.readWorkflow(scope.runId,scope.branchId),row=view.invocations.find(r=>r.invocationId===scope.invocationId)!;
@@ -65,7 +67,12 @@ export function workflowTurnGuard(repository:WorkflowRepositoryFactory,authorize
         return {authorize:check,discussionContext,async memberReads(alias,message){await check();return memberReads(db,row,turn,alias,message);},allowance(minimum,desired) {
             if (legacy) return Math.min(desired,Math.max(0,room.settings.tokenBudget-room.usedTokens));
             const {available,waiting,waitingPeers}=db.availableBudget(op,row.rootRunId,peers);
-            if (available<minimum) return fail(waiting?'WORKFLOW_RATE_QUEUED':'BUDGET_EXCEEDED');
+            if (available<minimum) {
+                if (waiting) return fail('WORKFLOW_RATE_QUEUED');
+                budgetLog.warn('workflow.turn.budget',{operationId:op,invocationId:row.invocationId,stage:'admission',result:'failure',
+                    code:'BUDGET_EXCEEDED',availableTokens:available,minimumTokens:minimum});
+                return fail('BUDGET_EXCEEDED');
+            }
             const share=Math.floor(available/(1+(waitingPeers ?? 0)));
             if (share<minimum && waiting) return fail('WORKFLOW_RATE_QUEUED');
             return Math.min(desired,share>=minimum?share:available);

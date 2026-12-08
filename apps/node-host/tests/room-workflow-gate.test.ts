@@ -367,6 +367,23 @@ it('uses the shared root allowance for discussion and handoff even with a small 
     });
 },20000);
 
+it('admits a CJK workflow handoff when UTF-8 bytes exceed the remaining token budget',async()=>{
+    await withHost({},async({runtime,projectId,model})=>{
+        const api=runtime.roomWorkflows!,operationId=randomUUID(),runId=randomUUID(),branchId=runId;
+        const limit=4200,definition={...one,policy:{...one.policy,rootTokenBudget:limit}};
+        const request={projectId,operationId,runId,branchId,plan:definition,evidenceEntryIds:[],
+            initialInput:'请核对事实并记录结论。'.repeat(110)};
+        const {confirmDigest}=await api.preview(request);
+        await api.change({...request,kind:'start',confirmDigest});
+        await vi.waitFor(async()=>{
+            const view=await api.readBranch({...request,operationId:randomUUID()});
+            expect(view.invocations.find(row=>row.nodeId===one.nodes[0]!.nodeId)?.status).toBe('completed');
+            expect(view.budget.reserved).toBe(0);
+        },{timeout:12000});
+        expect(model.fetch.mock.calls.some(([,init])=>Buffer.byteLength(String(init?.body))>limit)).toBe(true);
+    });
+},20000);
+
 it.each([
     ['BUDGET_EXCEEDED',{...one,policy:{...one.policy,rootTokenBudget:1}}],
     ['APPROVAL_EXPIRED',{...one,nodes:[{...one.nodes[0]!,checkpointBeforeStart:true}],policy:{...one.policy,approvalTimeoutMs:200}}],

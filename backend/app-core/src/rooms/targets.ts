@@ -5,7 +5,8 @@ import {hasConnectionCredentials, resolveChatModelForTier, resolveChatModelTiers
 import {roomErrorCode, setRoomFailure, type RoomTurnResult} from './turn-result';
 import type {RoomModelExecution, RoomModelResult} from './model-execution';
 import type {NativeReceipt} from './store';
-import {fail, roomToolInstructions, textSize, turnPrompt} from './rules';
+import {fail, roomToolInstructions, turnPrompt} from './rules';
+import {estimateRoomInput} from './token-estimate';
 
 type Services = Pick<LocalApplicationServices, 'projects' | 'agentService'>;
 type NativeReference = NonNullable<RoomView['nativeSession']>;
@@ -127,7 +128,7 @@ export async function executeTurn(services: Services, projectId: string, room: R
     const guidance = discussionContext?'Use the transcript and topic already supplied. Read evidence when needed to verify new facts or citations. You can publish structured entries with one commit_blackboard_snapshot call. A publication leaves the conversation open.':
         research?'Use the provided read tools to verify the facts assigned to you, then give your own contribution.':planning?'Inspect the catalog, then submit propose_chain_plan with playbookId and reason.':modelExecution?.responseTools?.length ? 'When ready to close the swarm, call commit_blackboard_snapshot with structured entries. Read evidence before citing it.' : '';
     const closing = guidance ? roomToolInstructions + guidance : '';
-    const input = textSize(system+closing) + textSize(context) + (closing ? textSize(JSON.stringify(modelExecution?.responseTools)) : 0) + 128;
+    const input = roomInput(system+closing,context,modelExecution?.responseTools);
     const roomAvailable = room.settings.tokenBudget - room.usedTokens;
     const reserve = member.target.kind === 'harness' ? nativeBudgetFloor : rootAllowance ? 1 : 128;
     const available = rootAllowance ? rootAllowance(input + reserve, Number.MAX_SAFE_INTEGER) : Math.min(roomAvailable, budgetLimit ?? roomAvailable);
@@ -141,10 +142,14 @@ export async function executeTurn(services: Services, projectId: string, room: R
 export function roomTurnBudget(room: RoomView, member: RoomMember, frozenContext?: string,
     references?: RoomReferencePreview['items'], synthesizing?: boolean): RoomTurnBudget {
     const {system, context} = turnPrompt(room, member, frozenContext, references, synthesizing);
-    const input = textSize(system) + textSize(context) + 128;
+    const input = roomInput(system,context);
     const floor = member.target.kind === 'harness' ? nativeBudgetFloor : 128;
     const output = member.target.kind === 'harness' ? floor : room.settings.tokenBudget;
     return {minimum: input + floor, desired: input + output};
+}
+
+function roomInput(system:string,context:string,responseTools?:RoomModelExecution['responseTools']):number {
+    return estimateRoomInput({messages:[{role:'system',content:system},{role:'user',content:context}],responseTools});
 }
 
 async function connectionTurn(services: Services, member: RoomMember, system: string, context: string,

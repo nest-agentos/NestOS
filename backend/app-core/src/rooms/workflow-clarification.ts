@@ -3,7 +3,8 @@ import type {DurableChatOutput,DurableProgramInput} from '@nestos/llm-tasks';
 import type {ToolCall} from '@nestos/llm-context';
 import {sha256HexSync} from '@nestos/common';
 import {roomExecutionSession} from './execution-session';
-import {fail,textSize} from './rules';
+import {fail} from './rules';
+import {estimateRoomInput} from './token-estimate';
 import type {WorkflowTurn} from './workflow-tools';
 import {clarificationSources,groundedFinding} from './workflow-clarification-sources';
 import type {WorkflowModelBinding} from './workflow-repository';
@@ -25,7 +26,7 @@ export async function clarify(kernel:Kernel,project:string,turn:WorkflowTurn,cal
     const messages:DurableProgramInput['messages']=[{role:'system',content:'Answer the question using only the supplied upstream records. Return JSON {entryId,quote} with a verbatim source excerpt that answers the question, or {} if the answer is missing.'},
         {role:'user',content:JSON.stringify({question,records})}];
     const binding=await provider(closer.target.id,closer.modelId);
-    const available=Math.min(budgetCap,binding.contextWindow ?? budgetCap)-textSize(JSON.stringify(messages))-32;
+    const available=Math.min(budgetCap,binding.contextWindow ?? budgetCap)-estimateRoomInput({messages});
     if (available<1) return fail('CLARIFICATION_BUDGET_EXCEEDED');
     const sessionId=roomExecutionSession({projectId:project,roomId:row.roomId!}),session=await kernel.openSession(sessionId);
     const input=await db.prepareExchange(op,{sessionId,roundId:op,model:closer.modelId,temperature:closer.temperature,...(closer.reasoningEffort==='off'?{thinking:false}:{}),connectionId:closer.target.id,messages,

@@ -1,15 +1,18 @@
-import {sha256HexSync} from '@nestos/common';
+import {createModuleLogger,sha256HexSync} from '@nestos/common';
 import {bindCapabilities, type Kernel} from '@nestos/durable-kernel';
 import type {ChatMessage} from '@nestos/llm-context';
 import type {DurableChatOutput, DurableProgramInput} from '@nestos/llm-tasks';
 import type {NodeInvocation, RoomMember, RunnableNode} from '@nestos/app-contracts/services';
 import type {RoomRecord} from './store';
-import {fail, textSize} from './rules';
+import {fail} from './rules';
+import {estimateRoomInput} from './token-estimate';
 import {clarify} from './workflow-clarification';
 import {roomExecutionSession} from './execution-session';
 import {invokeWorkflowTool, workflowToolAllowed, workflowTools, type WorkflowTurn} from './workflow-tools';
 import type {WorkflowRepository, WorkflowExchange,WorkflowModelBinding} from './workflow-repository';
 import {roomErrorCode,workflowAuthorizationErrors} from './turn-result';
+
+const log=createModuleLogger('room-handoff-budget');
 
 export async function closeWorkflowRoom(kernel: Kernel, db: WorkflowRepository, projectId: string, row: NodeInvocation,
     node: RunnableNode, room: RoomRecord, board: string, snapshot: string | undefined, authorize: () => Promise<void>,resolveProvider:WorkflowModelBinding) {
@@ -74,16 +77,18 @@ async function exchange(kernel: Kernel, projectId: string, turn: WorkflowTurn, r
     const request={sessionId,roundId:round,connectionId:closer.target.id,model:closer.modelId,temperature:closer.temperature,...(closer.reasoningEffort==='off'?{thinking:false}:{}),
         messages,responseTools:toolSet,timeoutMs:120_000,
         stream:false,webSearch:false,llmRetry:{retries:0,backoffMs:0}};
-    const overhead=textSize(JSON.stringify({...request,maxTokens:0}));
+    const overhead=estimateRoomInput(request);
     if (available<=overhead) {
         if (budget.waiting) return;
+        log.warn('workflow.handoff.budget',{operationId:round,invocationId:turn.row.invocationId,stage:'admission',result:'failure',
+            code:'BUDGET_EXCEEDED',availableTokens:available,estimatedInputTokens:overhead});
         return fail('BUDGET_EXCEEDED');
     }
     const remaining=available-overhead;
-    const maxTokens=Math.min(remaining-(String(remaining).length-1),turn.maxOutput ?? Infinity,(turn.contextWindow ?? Infinity)-overhead);
+    const maxTokens=Math.min(remaining,turn.maxOutput ?? Infinity,(turn.contextWindow ?? Infinity)-overhead);
     if (maxTokens<1) return fail('CONTEXT_BUDGET_EXCEEDED');
     const input=await turn.db.prepareExchange(round,{...request,maxTokens},turn.row.invocationId);
-    const reserved=textSize(JSON.stringify(input))+input.maxTokens!;
+    const reserved=budget.reservation ?? estimateRoomInput(input)+input.maxTokens!;
     await authorize();
     const {messages:renderedMessages,connectionSnapshot:_credentials,...modelParameters}=input;
     if (!turn.db.admitModel(round,turn.row.invocationId,turn.provider,closer.modelId!,reserved)) return;
