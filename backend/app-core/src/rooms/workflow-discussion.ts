@@ -31,8 +31,8 @@ export async function previewAppend(services:Services,store:RoomStore,db:Workflo
     const original=prior?.plan ?? interactivePlan(room.settings);
     const base=prior?{...original,policy:{...original.policy,rootTokenBudget:prior.budget.limit}}:original;
     if (base.nodes.length!==1) return fail('WORKFLOW_ALREADY_EXTENDED');
-    const document=db.roomDocument(roomId);
-    if (!room.artifacts.length && !(document && discussionOverrides(document).length) &&
+    const roomData=db.roomDocument(roomId);
+    if (!room.artifacts.length && !(roomData && discussionOverrides(roomData).length) &&
         !(link && db.board.read(link.invocationId).some(({entry})=>entry.provenance.nodeId!=='$input' && entry.status!=='invalidated')))
         return fail('ROOM_BOARD_EMPTY');
     const [source]=base.nodes;
@@ -48,19 +48,19 @@ export async function previewAppend(services:Services,store:RoomStore,db:Workflo
 }
 
 /** Existing Room artifacts are explicit publications. Transcript lines do not become evidence. */
-export function discussionEntries(document:RoomDocument,row:InvocationIdentity,now:number):BlackboardEntry[] {
-    const {room}=document;
+export function discussionEntries(roomData:RoomDocument,row:InvocationIdentity,now:number):BlackboardEntry[] {
+    const {room}=roomData;
     const artifacts:BlackboardEntry[]=room.artifacts.map(artifact=>({
         entryId:'room-'+sha256HexSync(room.id+'\n'+artifact.name).slice(0,32),kind:'decision',status:'active',title:artifact.name,
         body:artifact.content,citations:[],provenance:{...row,createdAt:new Date(now).toISOString(),authorId:artifact.author,
             authorType:artifact.author==='user'?'human':'agent'},
     }));
-    return [...artifacts,...discussionOverrides(document).map(edit=>({
+    return [...artifacts,...discussionOverrides(roomData).map(edit=>({
         entryId:'steer-'+edit.id,kind:'human_override' as const,status:'active' as const,title:'Human instruction',body:edit.body,citations:[],
         provenance:{...row,createdAt:new Date(edit.createdAt).toISOString(),authorId:edit.actor,authorType:'human' as const},
     }))];
 }
-export function discussionOverrides(document:RoomDocument) {
-    const active=document.room.activeBranchId ?? 'main';
-    return (document.overrides ?? []).filter(edit=>(edit.roomBranchId ?? 'main')===active);
+export function discussionOverrides(roomData:RoomDocument) {
+    const active=roomData.room.activeBranchId ?? 'main';
+    return (roomData.overrides ?? []).filter(edit=>(edit.roomBranchId ?? 'main')===active);
 }

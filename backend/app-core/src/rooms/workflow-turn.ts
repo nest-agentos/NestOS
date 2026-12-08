@@ -58,10 +58,10 @@ export function workflowTurnGuard(repository:WorkflowRepositoryFactory,authorize
             if (current.status!=='running' || (current.phaseId ?? current.invocationId)!==scope.operationId) return fail('WORKFLOW_TURN_STOPPED');
         };
         const discussionContext=room.lifecycleMode==='interactive'?()=>{
-            const document=db.roomDocument(room.id);
+            const roomData=db.roomDocument(room.id);
             const evidence=db.board.read(row.invocationId).map(record=>record.entry);
             const board=compileBoardContext(evidence,room.settings.tokenBudget,textSize,undefined,undefined,Infinity);
-            return JSON.stringify({board:JSON.parse(board),humanInstructions:document?discussionOverrides(document).map(edit=>edit.body):[]});
+            return JSON.stringify({board:JSON.parse(board),humanInstructions:roomData?discussionOverrides(roomData).map(edit=>edit.body):[]});
         }:undefined;
         return {authorize:check,discussionContext,async memberReads(alias,message){await check();return memberReads(db,row,turn,alias,message);},allowance(minimum,desired) {
             if (legacy) return Math.min(desired,Math.max(0,room.settings.tokenBudget-room.usedTokens));

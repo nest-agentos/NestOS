@@ -129,8 +129,8 @@ export class RoomStore {
         return await this.find({projectId, roomId}) ?? fail('ROOM_NOT_FOUND');
     }
     async find({projectId, roomId}: Pick<RoomScope, 'projectId' | 'roomId'>): Promise<RoomRecord | undefined> {
-        const document=(await this.workflow(projectId))?.roomDocument(roomId);
-        if (document) return document.purged?undefined:document.room;
+        const roomData=(await this.workflow(projectId))?.roomDocument(roomId);
+        if (roomData) return roomData.purged?undefined:roomData.room;
         return this.findLegacy(projectId,roomId);
     }
     private async findLegacy(projectId:string,roomId:string) {
@@ -143,16 +143,16 @@ export class RoomStore {
         const activeId = room.activeBranchId ?? 'main';
         if (branchId === activeId) return room;
         if (!room.branches?.some(branch => branch.id === branchId)) return fail('ROOM_BRANCH_NOT_FOUND');
-        const document=(await this.workflow(scope.projectId))?.roomDocument(scope.roomId);
-        const state = document ? document.branches[branchId] : decode<RoomBranchState>(await this.fs.meta.seq!.getEntry(
+        const roomData=(await this.workflow(scope.projectId))?.roomDocument(scope.roomId);
+        const state = roomData ? roomData.branches[branchId] : decode<RoomBranchState>(await this.fs.meta.seq!.getEntry(
             this.path(scope.projectId), branchKey(scope.roomId, branchId),
         ));
         return state ? branchSnapshot(room, state) : fail('ROOM_BRANCH_NOT_FOUND');
     }
     async update(scope: RoomScope, mutate: (before: RoomRecord | undefined, branches: RoomBranchIO) => RoomRecord | Promise<RoomRecord>, create = false, preserveArchive = false, actor?:string): Promise<RoomRecord> {
         const db=await this.workflow(scope.projectId);
-        const document=db?.roomDocument(scope.roomId);
-        if (document) return this.updateManaged(db!,scope,document,mutate,preserveArchive,actor);
+        const roomData=db?.roomDocument(scope.roomId);
+        if (roomData) return this.updateManaged(db!,scope,roomData,mutate,preserveArchive,actor);
         const path = this.path(scope.projectId);
         if (create && !await this.fs.driver.exists(path)) await this.create(path);
         if (!await this.fs.driver.exists(path)) return fail('ROOM_NOT_FOUND');
@@ -187,33 +187,33 @@ export class RoomStore {
     }
     private async updateManaged(db:WorkflowRepository,scope:RoomScope,initial:RoomDocument,
         mutate:Parameters<RoomStore['update']>[1],preserveArchive:boolean,actor?:string) {
-        let document=initial;
+        let roomData=initial;
         for (let attempt=0;attempt<12;attempt++) {
-            const after=await this.updateDocument(document,mutate,preserveArchive);
-            if (after===document) return after.room;
+            const after=await this.updateDocument(roomData,mutate,preserveArchive);
+            if (after===roomData) return after.room;
             try {
-                db.writeRoomDocument(scope.roomId,document.room.revision,after,scope.operationId,actor);
+                db.writeRoomDocument(scope.roomId,roomData.room.revision,after,scope.operationId,actor);
                 return after.room;
             } catch(error) {
                 if (preserveArchive || (error as {code?:string}).code!=='ROOM_CONFLICT') throw error;
-                document=db.roomDocument(scope.roomId) ?? fail('ROOM_NOT_FOUND');
+                roomData=db.roomDocument(scope.roomId) ?? fail('ROOM_NOT_FOUND');
             }
         }
         return fail('ROOM_CONFLICT');
     }
-    private async updateDocument(document:RoomDocument,mutate:Parameters<RoomStore['update']>[1],preserveArchive:boolean) {
-        const {room:before}=document;
+    private async updateDocument(roomData:RoomDocument,mutate:Parameters<RoomStore['update']>[1],preserveArchive:boolean) {
+        const {room:before}=roomData;
         if (before.archivePurging) return fail('ROOM_ARCHIVE_PURGING');
-        const branches={...document.branches};
+        const branches={...roomData.branches};
         const after=await mutate(before,{
             read:async id=>Object.hasOwn(branches,id)?branches[id]:undefined,
             write:async(id,state)=>{branches[id]=state;},
             remove:async id=>{delete branches[id];},
         });
-        if (after===before) return document;
+        if (after===before) return roomData;
         if (!preserveArchive) delete after.archive;
         setRoomTimes(after,before);
-        return {...document,room:{...after,revision:before.revision+1},branches};
+        return {...roomData,room:{...after,revision:before.revision+1},branches};
     }
     async createDiscussion(scope:RoomScope,room:RoomRecord) {
         const db=await this.workflow(scope.projectId,true) ?? fail('ROOM_EXECUTION_UNAVAILABLE');
@@ -249,8 +249,8 @@ export class RoomStore {
     }
     async purgeArchived(scope: RoomScope, now: number, verify: (archive: RoomArchiveRef) => Promise<boolean>,
         releaseExecution: () => Promise<void>): Promise<boolean> {
-        const db=await this.workflow(scope.projectId),document=db?.roomDocument(scope.roomId);
-        if (document) return this.purgeDocument(db!,scope,document,now,verify,releaseExecution);
+        const db=await this.workflow(scope.projectId),roomData=db?.roomDocument(scope.roomId);
+        if (roomData) return this.purgeDocument(db!,scope,roomData,now,verify,releaseExecution);
         const path = this.path(scope.projectId);
         if (!await this.fs.driver.exists(path)) return false;
         const claimed = await this.fs.meta.seq!.transaction!(async tx => {
@@ -263,12 +263,12 @@ export class RoomStore {
         await releaseExecution();
         return this.deleteClaimed(scope, claimed, verify);
     }
-    private async purgeDocument(db:WorkflowRepository,scope:RoomScope,document:RoomDocument,now:number,
+    private async purgeDocument(db:WorkflowRepository,scope:RoomScope,roomData:RoomDocument,now:number,
         verify:(archive:RoomArchiveRef)=>Promise<boolean>,release:()=>Promise<void>) {
-        const {room}=document;
-        if (document.purged || !room.archive || room.archive.expiresAt>now || !roomArchiveSettled(room) || !await verify(room.archive)) return false;
+        const {room}=roomData;
+        if (roomData.purged || !room.archive || room.archive.expiresAt>now || !roomArchiveSettled(room) || !await verify(room.archive)) return false;
         const claimed={...room,archivePurging:true,revision:room.revision+1};
-        db.writeRoomDocument(room.id,room.revision,{...document,room:claimed},scope.operationId);
+        db.writeRoomDocument(room.id,room.revision,{...roomData,room:claimed},scope.operationId);
         await release();
         if (!await verify(room.archive)) return false;
         const removed={...claimed,messages:[],artifacts:[],branches:[],receipts:[],revision:claimed.revision+1};

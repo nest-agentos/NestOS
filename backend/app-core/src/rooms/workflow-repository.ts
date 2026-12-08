@@ -16,9 +16,9 @@ export interface WorkflowRepository {
     roomDocument(roomId:string):RoomDocument|undefined;
     roomLink(roomId:string):RoomWorkflowLink|undefined;
     roomSummaries():RoomSummary[];
-    enrollDiscussion(op:string,document:RoomDocument,plan:SubPlanSpec,confirmation:string,spent:number):void;
-    writeRoomDocument(roomId:string,expected:number,document:RoomDocument,operationId:string,actor?:string):void;
-    openStageRoom(roomId:string,document:RoomDocument):void;
+    enrollDiscussion(op:string,roomData:RoomDocument,plan:SubPlanSpec,confirmation:string,spent:number):void;
+    writeRoomDocument(roomId:string,expected:number,roomData:RoomDocument,operationId:string,actor?:string):void;
+    openStageRoom(roomId:string,roomData:RoomDocument):void;
     acceptedAppend(command:AppendStage):{snapshotId:string}|undefined;
     appendStage(command:AppendStage,plan:SubPlanSpec,actor:string):{snapshotId:string};
     forkDiscussion(command:ForkDiscussion,actor:string):void;
