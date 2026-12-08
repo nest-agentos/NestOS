@@ -92,7 +92,6 @@ export class InitialFilesSection {
         const count = entries.filter(entry => this.selected?.has(entry.id)).length;
         return `<details data-group="${group}" ${this.expanded.has(group) ? 'open' : ''}><summary>${escapeHTML(label(group))} (${count}/${entries.length})
             <label class="initial-files__select-all"><input type="checkbox" data-recovery-ignore data-initial-group="${group}" ${count === entries.length ? 'checked' : ''} ${this.busy || this.disabled ? 'disabled' : ''}>${escapeHTML(label('all'))}</label></summary>
-            ${group==='swarmBenchmark'?'<p><a href="#/workbench/root/rooms/chains">'+escapeHTML(t('room.benchmark.title'))+'</a></p>':''}
             ${entries.map(entry => `<label class="initial-files__entry"><input type="checkbox" data-recovery-ignore data-initial-id="${escapeAttr(entry.id)}" ${this.selected?.has(entry.id) ? 'checked' : ''} ${this.busy || this.disabled ? 'disabled' : ''}>
                 <span>${escapeHTML(entry.name)} — ${escapeHTML(label(entry.exists ? entry.group === 'flows' ? 'replaceFlow' : entry.overwrite ? 'replaceFile' : 'exists' : 'missing'))}<code>${escapeHTML(entry.path)}</code></span></label>`).join('')}</details>`;
     }
@@ -101,9 +100,7 @@ export class InitialFilesSection {
         return `<section data-group="${entry.group}"><label class="initial-files__entry">
             <input type="checkbox" data-recovery-ignore data-initial-id="${escapeAttr(entry.id)}"
             ${this.selected.has(entry.id) ? 'checked' : ''} ${disabled ? 'disabled' : ''}>
-            <span><strong>${escapeHTML(label(entry.group))}</strong><br>${escapeHTML(entry.name)}</span></label>
-            ${entry.group === 'swarmBenchmark' ? '<a href="#/workbench/root/rooms/chains">' + escapeHTML(t('room.benchmark.title')) + '</a>' : ''}
-            </section>`;
+            <span><strong>${escapeHTML(label(entry.group))}</strong><br>${escapeHTML(entry.name)}</span></label></section>`;
     }
     private change(event: Event): void {
         if (this.busy || this.disabled) return; const input = event.target as HTMLInputElement;
