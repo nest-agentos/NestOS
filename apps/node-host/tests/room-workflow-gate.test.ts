@@ -38,8 +38,8 @@ const node=(nodeId:string,dependsOn:string[]): RunnableNode=>({nodeId,dependsOn,
 const plan: SubPlanSpec={title:'Gate review',nodes:[node('first',[]),node('second',['first'])],
     policy:{maxDepth:1,maxConcurrency:2,rootTokenBudget:300000,wallClockTimeoutMs:120000,approvalTimeoutMs:120000}};
 
-function modelFixture(options: {script?:ReturnType<typeof oversellingScript>;batch?:'reads'|'mixed';cite?:{entryId:string;blobSha:string};onClarification?:()=>Promise<void>;flood?:boolean;external?:import('@nestos/app-core').WorkflowExternalPort;proposal?:SubPlanSpec;clarify?:boolean;missing?:boolean;discussionRead?:boolean;status?:()=>number;beforeResponse?:()=>Promise<void>;authorize?:()=>void;pauseStream?:()=>Promise<void>}={}) {
-    let revise=true, sequence=0,active=0,peak=0,throttled=0;
+function modelFixture(options: {script?:ReturnType<typeof oversellingScript>;batch?:'reads'|'mixed';cite?:{entryId:string;blobSha:string};onClarification?:()=>Promise<void>;flood?:boolean;external?:import('@nestos/app-core').WorkflowExternalPort;proposal?:SubPlanSpec;clarify?:boolean;missing?:boolean;malformedCommits?:number;discussionRead?:boolean;status?:()=>number;beforeResponse?:()=>Promise<void>;authorize?:()=>void;pauseStream?:()=>Promise<void>}={}) {
+    let revise=true, sequence=0,active=0,peak=0,throttled=0,malformed=options.malformedCommits ?? 0;
     const calls: string[]=[];
     const turns=new Map<string,number>();
     const fetch=vi.fn(async (_url,init?:RequestInit)=>{
@@ -115,7 +115,9 @@ function modelFixture(options: {script?:ReturnType<typeof oversellingScript>;bat
             if (options.proposal && !publish && input.node==='first') Object.assign(args,{signal:'PROPOSE_SUBPLAN',subPlanDraft:options.proposal});
             if (reviseNow) revise=false;
             calls.push(name);
-            tool_calls=[{id:'call-'+sequence++,type:'function',function:{name,arguments:JSON.stringify(args)}}];
+            const omitEntries=publish&&malformed>0;
+            if(omitEntries) malformed--;
+            tool_calls=[{id:'call-'+sequence++,type:'function',function:{name,arguments:JSON.stringify(omitEntries?{}:args)}}];
             content=null;
         } else calls.push(String(messages.at(-1).content));
         const usage={prompt_tokens:20,completion_tokens:5,total_tokens:25};
@@ -277,6 +279,23 @@ async function prepared(api:Operator,projectId:string,definition:SubPlanSpec) {
     return {start,scope,read:()=>api.readBranch(scope())};
 }
 const one={...plan,nodes:[node('first',[])]};
+
+it.each([[1,'completed'],[2,'blocked']] as const)('gives a structurally invalid handoff one repair with %s malformed commits',async(malformedCommits,status)=>{
+    const unit=one.nodes[0]!;
+    if(unit.executor.nodeKind!=='swarm_room') throw Error('fixture');
+    const members=[{...settings.members[0]!,role:'moderator' as const},
+        {...settings.members[0]!,alias:'specialist',role:'participant' as const}];
+    const definition={...one,nodes:[{...unit,executor:{...unit.executor,participantReads:false,
+        allowedTools:['read_entries','commit_blackboard_snapshot','submit_control_signal'],
+        settings:{...settings,speakingMode:'parallel' as const,members,maxTurns:1}}}]};
+    await withHost({malformedCommits},async({runtime,projectId,model})=>{
+        const api=runtime.roomWorkflows!,{start,read}=await prepared(api,projectId,definition);
+        await api.change(start);
+        await vi.waitFor(async()=>expect((await read()).invocations[0]?.status).toBe(status),{timeout:12000});
+        expect(model.calls.filter(call=>call==='commit_blackboard_snapshot')).toHaveLength(2);
+        if(status==='blocked') expect((await read()).invocations[0]?.errorCode).toBe('MISSING_HANDOFF');
+    });
+},20000);
 
 it('keeps blackboard tools with the closer when participant reads are disabled',async()=>{
     const members=[{...settings.members[0]!,role:'moderator' as const},

@@ -57,7 +57,7 @@
         "投资总监",
         "合规复核员"
       ],
-      "instructions": "依据已经核验的原始证据、最终条款和最新 human_override，提交一页纸投委会备忘录。用 decision 条目记录估值区间、分期条件、未决风险和关键引用。"
+      "instructions": "依据核验过的证据、最终条款和最新 human_override，提交一页纸投委会备忘录。用一次 commit_blackboard_snapshot 提交一条 decision，body 分为估值、分期、交割条件、未决风险四段；citations 只附最直接的黑板条目 ID。"
     }
   },
   "files": {
