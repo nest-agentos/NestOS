@@ -41,7 +41,8 @@ it('keeps legacy workflow evidence echoes out of the transcript and model contex
     const scope = {projectId: 'work', roomId: randomUUID(), operationId: randomUUID()};
     const open = changeRoomRecord({...scope, kind: 'save', settings, revision: 0});
     const text = String.raw`[{\"entry\":{\"entryId\":\"synthetic-evidence\",\"kind\":\"evidence\"`;
-    const messages = [{id:'human',speaker:'user',text}, {id:'tool',speaker:'alpha',text},
+    const messages = [{id:'human',speaker:'user',text}, {id:'escaped',speaker:'alpha',text},
+        {id:'tool',speaker:'alpha',text:text.replaceAll(String.raw`\"`,'"')},
         {id:'speech',speaker:'alpha',text:'Check the premise.'}];
     const room = {...open, lifecycleMode:'interactive' as const, messages};
     expect(discussionTranscript(room).map(message=>message.id)).toEqual(['human','speech']);

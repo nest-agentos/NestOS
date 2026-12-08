@@ -193,9 +193,10 @@ export function roomContext(room: RoomView, references?: RoomReferencePreview['i
 
 export function discussionTranscript(room: RoomView & Partial<Pick<RoomRecord, 'chainId' | 'lifecycleMode'>>): RoomView['messages'] {
     if (!room.lifecycleMode && !room.chainId && !room.chainManaged && !room.workflow) return room.messages;
-    // Earlier workflow rooms could persist the escaped evidence payload as speech.
-    const toolPayload = String.raw`[{\"entry\":{\"entryId\":\"`;
-    return room.messages.filter(message => message.speaker === 'user' || !message.text.startsWith(toolPayload));
+    // Earlier workflow rooms could persist evidence payloads as speech, including clipped JSON.
+    const toolPayload = '[{"entry":{"entryId":"';
+    return room.messages.filter(message => message.speaker === 'user'
+        || !message.text.slice(0, 2 * toolPayload.length).replaceAll(String.raw`\"`, '"').startsWith(toolPayload));
 }
 
 export function roomSynthesisContext(room: RoomView, baseline: string, operationId: string): string {
