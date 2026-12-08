@@ -3639,6 +3639,7 @@ export const en: LocaleStrings = {
     "superadmin.resources.decisionContent": "Enter the decision content",
     "superadmin.resources.decisionRationale": "Enter the decision rationale",
     "superadmin.confirm.swarmTitle": "Confirm swarm · {title}",
+    "superadmin.confirm.swarmProject": "Project",
     "superadmin.confirm.swarmImpact": "Review the members and models for each stage. Confirm to create and start the run.",
     "superadmin.action.swarm.create": "Create swarm",
     "superadmin.action.session.create": "New target session",

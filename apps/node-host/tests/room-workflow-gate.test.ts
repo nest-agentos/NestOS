@@ -906,7 +906,7 @@ it('proposes management swarms with frozen member rosters and creates only after
         const context = await manager.conversationContext(sessionId);
         expect(context?.managedToolIds).toEqual(expect.arrayContaining(['superadmin_list_discussion_groups', 'superadmin_propose_swarm']));
         expect(await manager.listDiscussionGroups(sessionId)).toContainEqual(expect.objectContaining({id: 'debate'}));
-        for (const [mode, groupIds] of [['discussion', ['debate']], ['chain', ['news-event', 'debate']]] as const) {
+        for (const [mode, groupIds] of [['discussion', ['debate']], ['chain', ['public-issue', 'debate']]] as const) {
             const choice = {mode, groupIds: [...groupIds], title: mode, topic: 'Review the bounded test scenario'};
             const proposal = await manager.proposeSwarm(sessionId, choice, new AbortController().signal);
             const pending = (await manager.getConfirmation(proposal.requestId))!;
@@ -917,6 +917,7 @@ it('proposes management swarms with frozen member rosters and creates only after
             expect(receipt).toMatchObject({status: 'succeeded', items: [{runId: pending.operationId}]});
             const view = await api.readBranch({...source, runId: pending.operationId, branchId: pending.operationId});
             expect(view.plan.nodes).toHaveLength(groupIds.length);
+            expect(view.budget.limit).toBe(mode === 'discussion' ? 32_000 : 232_000);
             expect(view.plan.nodes[0]?.lifecycleMode).toBe(mode === 'discussion' ? 'interactive' : undefined);
             expect((await api.inspectSession(source)).cards).toEqual(expect.arrayContaining([expect.objectContaining({runId: pending.operationId})]));
         }

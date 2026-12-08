@@ -30,12 +30,12 @@ export class SuperadminSwarmActions {
     }
 
     async preview(choice: SwarmChoice, sessionId: string, branch: string): Promise<SwarmParams> {
-        const stages = await this.stages(choice.groupIds);
+        const {stages, rootTokenBudget} = await this.stages(choice.groupIds);
         const discussion = choice.mode === 'discussion';
         const request = {projectId, initialInput: choice.topic, evidenceEntryIds: [],
             sessionSource: {sessionId, branch, keys: []},
             playbook: {title: choice.title, stages, ...(discussion ? {lifecycleMode: 'interactive' as const} : {}),
-                policy: {maxDepth: 1, maxConcurrency: 1, rootTokenBudget: discussion ? 48_000 : 96_000,
+                policy: {maxDepth: 1, maxConcurrency: 1, rootTokenBudget,
                     wallClockTimeoutMs: 1_800_000, approvalTimeoutMs: 900_000}}};
         const result = await this.workflows.preview({...request, operationId: randomUUID()});
         const roster = result.resolvedPlan.nodes.flatMap((node, index) => node.executor.nodeKind === 'swarm_room'
@@ -44,19 +44,20 @@ export class SuperadminSwarmActions {
         return {request, confirmDigest: result.confirmDigest, roster, title: choice.title, mode: choice.mode};
     }
 
-    private async stages(groupIds: string[]): Promise<RoomChainStageDraft[]> {
+    private async stages(groupIds: string[]): Promise<{stages: RoomChainStageDraft[]; rootTokenBudget: number}> {
         const [groups, targets] = await Promise.all([this.groups(), listTargets(this.services, projectId, true)]);
         const connections = targets.filter(target => target.kind === 'connection');
         const target = connections.find(row => row.isDefault) ?? connections[0];
         if (!target) throw new FSError('ECAPABILITY', 'No available swarm model connection');
-        return groupIds.map(id => {
+        const selected = groupIds.map(id => {
             const row = groups.find(group => group.id === id);
             if (!row?.group) throw new FSError('ENOENT', 'Discussion group is unavailable');
             const source = row.revision ? {kind: 'group' as const, id, revision: row.revision} :
                 {kind: 'template' as const, id, settings: {...row.group.settings, title: row.group.name,
                     members: row.group.roles.map(role => ({...role, target: {kind: target.kind, id: target.id}}))}};
-            return {source, connectionId: target.id};
+            return {stage: {source, connectionId: target.id}, tokens: row.group.settings.tokenBudget};
         });
+        return {stages: selected.map(item => item.stage), rootTokenBudget: selected.reduce((sum, item) => sum + item.tokens, 0)};
     }
 
     action(scope: string): SuperadminManagedAction {

@@ -68,10 +68,13 @@ function renderItems(record: PendingConfirmationRecord, pending: boolean): strin
 
 function renderParameters(record: PendingConfirmationRecord): string {
     if (record.action === 'swarm.create') {
-        const swarm = record.params.swarm as {roster?: string[]; request?: {initialInput?: string}};
+        const swarm = record.params.swarm as {roster?: string[]; request?: {initialInput?: string; playbook?: {policy: {rootTokenBudget: number}}}};
         const roster = (swarm.roster ?? []).map((stage, index): [string, string] => [String(index + 1), stage]);
         const topic = swarm.request?.initialInput;
-        return renderDetailList(roster) + (topic ? `<details><summary>${escapeHTML(t('room.chain.input'))}</summary><p>${escapeHTML(topic)}</p></details>` : '');
+        const rows: [string, string][] = [[t('superadmin.confirm.swarmProject'), t('superadmin.title')], ...roster];
+        const tokens = swarm.request?.playbook?.policy.rootTokenBudget;
+        if (tokens !== undefined) rows.push([t('room.workflow.policy.rootTokenBudget'), String(tokens)]);
+        return renderDetailList(rows) + (topic ? `<details><summary>${escapeHTML(t('room.chain.input'))}</summary><p>${escapeHTML(topic)}</p></details>` : '');
     }
     if (record.action === 'mail.delete') {
         const {matchField, matchTerm} = record.params;
