@@ -16,6 +16,10 @@ const FOLDERS_PATH = '/var/lib/sessions/folders.seq';
 const FOLDERS_KEY = 'folders';
 
 interface SessionPaths { root: string; session: string; history: string }
+interface SessionInitialization {
+    id: string; title: string; origin: SessionOrigin; folder: string | null; parentSessionId: string | null; now: number; createOnly: boolean;
+    initialState?: ConversationUIState; createdWithAgentId?: string; initialContext?: import('../contracts/content-transfer').ContentTransfer; initialTitlePending?: boolean;
+}
 
 /** Session identity, history and attachments. No document path is a Session identity. */
 export class SessionRepository implements ISessionRepository {
@@ -33,7 +37,8 @@ export class SessionRepository implements ISessionRepository {
     private get relations() { return new SessionRelations(this.fs, () => this.list(), this.structuralWriteGuard); }
     constructor(private readonly fs: IFileSystem,
         private readonly initializeNewSession?: (sessionId: string) => Promise<void>, private readonly logger?: SessionLogger,
-        private readonly initialTitle?: (session: ConversationManifest, round: PersistedRound) => string | undefined) {}
+        private readonly initialTitle?: (session: ConversationManifest, round: PersistedRound) => string | undefined,
+        private readonly hideNavigation?: (session: Pick<SessionSummary, 'id' | 'parentSessionId'>) => boolean) {}
     setStorageDirectoryResolver(resolver: (folder: string | null) => Promise<string | undefined>): void { this.storageDirectory = resolver; }
     private storageDirectory?: (folder: string | null) => Promise<string | undefined>;
     private initialization?: Promise<void>;
@@ -92,6 +97,7 @@ export class SessionRepository implements ISessionRepository {
                 if (!previous) await tx.setEntry(FOLDERS_PATH, `storage/${child.name}`, child.path);
                 const session = sessions[index]!;
                 const key = navigationPrefix(session.folder ?? null) + session.id;
+                if (session.navigationHidden && !stored[key] && !stored[`navigation-location/${session.id}`]) continue;
                 if (stored[key] !== serializeSessionSummary(session) || stored[`navigation-location/${session.id}`] !== key)
                     await indexSessionSummary(tx, session);
             }
@@ -177,9 +183,7 @@ export class SessionRepository implements ISessionRepository {
         return repaired;
     }
     /** Returns whether anything had to be repaired (session, settings or history). */
-    private async initializeSessionTx(tx: ISeqFileTransaction, p: SessionPaths, init: {
-        id: string; title: string; origin: SessionOrigin; folder: string | null; parentSessionId: string | null; now: number; createOnly: boolean; initialState?: ConversationUIState; createdWithAgentId?: string; initialContext?: import('../contracts/content-transfer').ContentTransfer; initialTitlePending?: boolean;
-    }): Promise<boolean> {
+    private async initializeSessionTx(tx: ISeqFileTransaction, p: SessionPaths, init: SessionInitialization): Promise<boolean> {
         await assertSessionAvailable(tx, init.id);
         await assertSessionStorageLocation(tx, init.id, p.root);
         let repaired = false;
@@ -189,22 +193,7 @@ export class SessionRepository implements ISessionRepository {
             const session = JSON.parse(rawSession);
             if (session.storageVersion !== 1 || session.id !== init.id) throw new Error('Session storage version incompatible');
         } else {
-            if (init.parentSessionId) {
-                await assertSessionAvailable(tx, init.parentSessionId);
-                const parent = await readSessionMetadata(tx, init.parentSessionId);
-                init.folder = parent.folder ?? null;
-            }
-            // A new Session must land in an existing folder; otherwise it would be
-            // invisible in every listing without any way to reach it.
-            if (init.folder && !(await this.readFolderEntries(tx)).some(item => item.path === init.folder)) {
-                throw new FSError('ENOENT', 'Session folder not found');
-            }
-            const record = { storageVersion: 1, id: init.id, title: init.title, origin: init.origin, folder: init.folder, parentSessionId: init.parentSessionId,
-                createdAt: init.now, updatedAt: init.now, revision: 0,
-                ...(init.initialTitlePending !== undefined ? {initialTitlePending: init.initialTitlePending} : {}), ...(init.createdWithAgentId ? {createdWithAgentId: init.createdWithAgentId} : {}), ...(init.initialState ? { uiState: init.initialState } : {}), ...(init.initialContext ? { initialContext: init.initialContext } : {}) };
-            await tx.setEntry(p.session, 'session', JSON.stringify(record));
-            await indexSessionSummary(tx, record, null);
-            await touchSessionRelations(tx);
+            await this.writeNewSession(tx, p, init);
             repaired = true;
         }
         if (!await tx.getEntry(p.session, 'settings')) {
@@ -220,6 +209,25 @@ export class SessionRepository implements ISessionRepository {
             repaired = true;
         }
         return repaired;
+    }
+    private async writeNewSession(tx: ISeqFileTransaction, p: SessionPaths, init: SessionInitialization): Promise<void> {
+        const {id, title, origin, parentSessionId, now, initialTitlePending, createdWithAgentId, initialState, initialContext} = init;
+        let folder = init.folder, navigationHidden = this.hideNavigation?.(init) === true;
+        if (parentSessionId) {
+            await assertSessionAvailable(tx, parentSessionId);
+            const parent = await readSessionMetadata(tx, parentSessionId);
+            folder = parent.folder ?? null;
+            navigationHidden ||= parent.navigationHidden === true;
+        }
+        if (folder && !(await this.readFolderEntries(tx)).some(item => item.path === folder)) {
+            throw new FSError('ENOENT', 'Session folder not found');
+        }
+        const record = {storageVersion: 1, id, title, origin, folder, parentSessionId, createdAt: now, updatedAt: now, revision: 0,
+            ...(navigationHidden ? {navigationHidden: true as const} : {}), ...(initialTitlePending !== undefined ? {initialTitlePending} : {}),
+            ...(createdWithAgentId ? {createdWithAgentId} : {}), ...(initialState ? {uiState: initialState} : {}), ...(initialContext ? {initialContext} : {})};
+        await tx.setEntry(p.session, 'session', JSON.stringify(record));
+        await indexSessionSummary(tx, record, null);
+        await touchSessionRelations(tx);
     }
     async getManifest(id: string): Promise<ConversationManifest> {
         return this.fs.meta.seq!.transaction!(async tx => this.readManifestTx(tx, await this.paths(id, tx), id));
@@ -313,17 +321,28 @@ export class SessionRepository implements ISessionRepository {
     private async rebuildNavigationIndex(): Promise<number> {
         for (let attempt = 0; attempt < 3; attempt++) {
             const revision = await this.fs.meta.seq!.getEntry(FOLDERS_PATH, NAVIGATION_REVISION);
-            const summaries = await this.scanSummaries(true);
+            const summaries = await this.scanSummaries({includeHidden: true, includeMoving: true});
             const indexed = await this.fs.meta.seq!.transaction!(async tx => {
                 if (await tx.getEntry(FOLDERS_PATH, NAVIGATION_REVISION) !== revision) return false;
                 await resetFamilyNavigation(tx);
-                for (const summary of summaries) await indexSessionSummary(tx, summary);
+                for (const summary of summaries) await this.rebuildNavigationRow(tx, summary);
                 await tx.setEntry(FOLDERS_PATH, NAVIGATION_VERSION, NAVIGATION_SCHEMA);
                 return true;
             });
             if (indexed) return summaries.length;
         }
         throw new FSError('EBUSY', 'Session navigation changed during indexing');
+    }
+    private async rebuildNavigationRow(tx: ISeqFileTransaction, summary: SessionSummary): Promise<void> {
+        if (!summary.navigationHidden && this.hideNavigation?.(summary)) {
+            const {session} = await this.paths(summary.id, tx);
+            const raw = await tx.getEntry(session, 'session');
+            if (!raw) return;
+            const stored = JSON.parse(raw);
+            summary = {...summary, navigationHidden: true};
+            await tx.setEntry(session, 'session', JSON.stringify({...stored, navigationHidden: true, revision: stored.revision + 1}));
+        }
+        await indexSessionSummary(tx, summary);
     }
     async listSummariesInFolder(folder: string | null): Promise<SessionSummary[]> {
         if (this.closed) throw new FSError('EACCES', 'Session repository is closed');
@@ -395,9 +414,10 @@ export class SessionRepository implements ISessionRepository {
     listSummaries(): Promise<SessionSummary[]> { return this.scanSummaries(); }
     /** Visit cold summaries in storage batches; returning false stops before further reads. */
     async walkSummaries(visit: (summary: SessionSummary) => boolean | void | Promise<boolean | void>): Promise<void> {
-        await this.scanSummaries(false, visit);
+        await this.scanSummaries({}, visit);
     }
-    private async scanSummaries(includeMoving = false, visit?: (summary: SessionSummary) => boolean | void | Promise<boolean | void>): Promise<SessionSummary[]> {
+    private async scanSummaries(options: {includeMoving?: boolean; includeHidden?: boolean} = {},
+        visit?: (summary: SessionSummary) => boolean | void | Promise<boolean | void>): Promise<SessionSummary[]> {
         if (this.closed) throw new FSError('EACCES', 'Session repository is closed');
         if (!await this.fs.driver.exists('/var/lib/sessions')) return [];
         const entries = await this.fs.driver.getChildren('/var/lib/sessions', { fields: 'entry' });
@@ -406,7 +426,7 @@ export class SessionRepository implements ISessionRepository {
         if (await this.fs.driver.exists(FOLDERS_PATH)) await this.fs.meta.seq!.walkEntries(FOLDERS_PATH, entry => { const id = entry.key.slice(8); ids.push(id); locations.set(id, entry.value); return true; }, { keyPrefix: 'storage/' });
         const [moving, deleting] = await Promise.all([this.pendingStorageSessionIds(), this.relations.pending()]);
         const hidden = new Set(deleting.filter(intent => intent.operationId).map(intent => intent.id));
-        const uniqueIds = [...new Set(ids)].filter(id => !hidden.has(id) && (includeMoving || !moving.has(id)));
+        const uniqueIds = [...new Set(ids)].filter(id => !hidden.has(id) && (options.includeMoving || !moving.has(id)));
         const summaries: SessionSummary[] = [];
         for (let start = 0; start < uniqueIds.length; start += 64) {
             const batch = uniqueIds.slice(start, start + 64);
@@ -417,8 +437,10 @@ export class SessionRepository implements ISessionRepository {
                 if (raw === null) continue;
                 const session = JSON.parse(raw);
                 if (session.storageVersion !== 1 || session.id !== batch[index]) throw new Error('Session storage version incompatible');
-                const { id, title, summary, origin, createdAt, updatedAt, lastResponseAt, folder, parentSessionId, createdWithAgentId } = session;
-                const item = { id, title, summary, origin, createdAt, updatedAt, lastResponseAt, folder, parentSessionId, createdWithAgentId };
+                if (!options.includeHidden && (session.navigationHidden || this.hideNavigation?.(session))) continue;
+                const { id, title, summary, origin, createdAt, updatedAt, lastResponseAt, folder, parentSessionId, createdWithAgentId, navigationHidden } = session;
+                const item = { id, title, summary, origin, createdAt, updatedAt, lastResponseAt, folder, parentSessionId, createdWithAgentId,
+                    ...(navigationHidden ? {navigationHidden} : {}) };
                 if (visit) { if (await visit(item) === false) return []; }
                 else summaries.push(item);
             }

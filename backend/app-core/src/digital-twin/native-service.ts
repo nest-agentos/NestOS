@@ -1,5 +1,5 @@
 import type { ProjectService } from '@nestos/app-contracts/services';
-import type { IFileSystem } from '@nestos/vfs-core';
+import {FSError, type IFileSystem} from '@nestos/vfs-core';
 import type { Kernel } from '@nestos/durable-kernel';
 import type { SessionRepository } from '@nestos/llm-session';
 import type { ConnectionMeta, LLMProvider } from '@nestos/driver-llm/contracts';
@@ -24,6 +24,10 @@ export function createNativeDigitalTwin(fs: IFileSystem, repository: SessionRepo
         executionExists: async (sessionId, taskId) => {
             const task = await kernel.task(sessionId, taskId);
             return task.id === taskId && task.sessionId === sessionId;
+        },
+        collectionSessionExists: async sessionId => {
+            try {return (await repository.getManifest(sessionId)).navigationHidden === true;}
+            catch (error) {if (error instanceof FSError && error.code === 'ENOENT') return false; throw error;}
         },
         deleteSession: id => new SessionLifecycleService({ repository, kernel }).deleteSession(id),
         connectionFingerprint: async id => {

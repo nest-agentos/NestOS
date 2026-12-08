@@ -231,6 +231,7 @@ export interface TwinScanRun {
     sourceCount?: number;
     completedSourceCount?: number;
     collectionProgress?: AppContracts.TwinCollectionProgress;
+    collectionSessionId?: string;
     executor?: AppContracts.TwinScannerExecutor;
     collection?: AppContracts.TwinCollectionExecutor;
     maxOutputTokens?: number;

@@ -5,7 +5,7 @@ import type { SessionSummary } from './types';
 export const NAVIGATION_PATH = '/var/lib/sessions/folders.seq';
 export const NAVIGATION_VERSION = 'navigation-version';
 export const NAVIGATION_REVISION = 'navigation-revision';
-export const NAVIGATION_SCHEMA = '3';
+export const NAVIGATION_SCHEMA = '4';
 export const sessionDeletionKey = (id: string) => `deleting/${id}`;
 export const recentNavigationPrefix = (folder: string | null, agentId?: string, rootsOnly = false) =>
     rootsOnly ? `session-roots/${encodeURIComponent(folder ?? '')}/`
@@ -88,6 +88,10 @@ export function serializeSessionSummary(session: SessionSummary): string {
 /** Publish directory rows in the same transaction as the authoritative Session metadata. */
 export async function indexSessionSummary(tx: ISeqFileTransaction, session: SessionSummary, before?: SessionSummary | null): Promise<void> {
     if (await tx.getEntry(NAVIGATION_PATH, sessionDeletionKey(session.id))) return;
+    if (session.navigationHidden) {
+        if (before !== null && !before?.navigationHidden) await removeSessionSummary(tx, session.id);
+        return;
+    }
     const location = `navigation-location/${session.id}`;
     const previous = before === undefined ? await tx.getEntry(NAVIGATION_PATH, location)
         : before ? navigationPrefix(before.folder ?? null) + before.id : null;

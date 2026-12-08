@@ -1,5 +1,6 @@
 import type {MailCollection} from '../mail/collection';
 import {assertCollectionPlan, type TwinCollectionPort} from './scanner-collector';
+import {collectionSessionId} from './collection-session';
 import {acquireCollectionFiles} from './collection-files';
 import {saveScannerText, scannerInputReader} from './scanner-input';
 import {bindScannerSession, scannerJob, authorizeScannerExchange} from './scanner-authority';
@@ -52,6 +53,7 @@ export interface DigitalTwinDependencies {
     deleteSession(sessionId: string): Promise<void>;
     defaultConnection?(): Promise<string>;
     executionExists?(sessionId: string, taskId: string): Promise<boolean>;
+    collectionSessionExists?(sessionId: string): Promise<boolean>;
     connectionFingerprint?(connectionId: string): Promise<string>;
     scanHost?: { kind: string; now?: () => number; leaseMs?: number };
 }
@@ -249,7 +251,13 @@ export class DigitalTwinService {
     }
     async readView(request: import('@nestos/app-contracts/services').TwinViewRequest) {
         const services = await this.services('read');
-        return readTwinView(services.records, services.scans, await this.workspaceView(), request);
+        const view = await readTwinView(services.records, services.scans, await this.workspaceView(), request);
+        const run = request.runId ? view.scans.runs.find(row => row.id === request.runId) : undefined;
+        if (run?.data.collection) {
+            const sessionId = collectionSessionId(run.id);
+            if (await this.deps.collectionSessionExists?.(sessionId)) run.data.collectionSessionId = sessionId;
+        }
+        return view;
     }
 
     /** Internal Dream verification reads the selected plan and source, without activating sessions. */
@@ -627,7 +635,7 @@ export class DigitalTwinService {
             collect: async (run, attached, signal) => {
                 if (!run.data.collection || !this.collector) throw new Error('TWIN_SCANNER_EXECUTOR_UNAVAILABLE');
                 await this.authorizeCollection(run.id);
-                const progress = await this.collector.collect({runId: run.id, sessionId: 'twin-collection-' + run.id, executor: run.data.collection, signal}, attached, async sessionId => {
+                const progress = await this.collector.collect({runId: run.id, sessionId: collectionSessionId(run.id), executor: run.data.collection, signal}, attached, async sessionId => {
                     await this.authorizeCollection(run.id);
                     const old = await records.get<{runId: string}>('checkpoint', 'collection-binding:' + sessionId);
                     if (old) {if (old.data.runId !== run.id) throw new Error('TWIN_COLLECTION_BINDING_CHANGED'); return;}
@@ -636,7 +644,7 @@ export class DigitalTwinService {
                 await this.authorizeCollection(run.id);
                 return progress;
             },
-            cancel: async run => {if (this.collector) await this.collector.cancelCollection('twin-collection-' + run.id);},
+            cancel: async run => {if (this.collector) await this.collector.cancelCollection(collectionSessionId(run.id));},
         });
         this.initializationStage = 'scan-rules.initialize';
         await this.initializeRules(scans);

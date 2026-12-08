@@ -289,6 +289,7 @@ async function resolveIndexedLocalSession(project: ProjectFolder, entry: Project
     if (await repository.isSessionDeletionPending?.(id)) return undefined;
     try {
         const manifest = await repository.getManifest(id);
+        if (manifest.navigationHidden) return undefined;
         return {...localRow(project, {id, title: manifest.title, folder: manifest.folder, createdAt: manifest.createdAt, updatedAt: manifest.updatedAt}), tags: entry.tags};
     } catch {
         return undefined;

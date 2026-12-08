@@ -2,6 +2,8 @@ import {formatDateTime} from '@nestos/ui-common';
 import {viewPagination} from './scan-list';
 import type {CollectionProject} from './collection-destination';
 import {t} from '@nestos/common';
+import {sessionRoute} from '@nestos/app-contracts';
+import {workbenchHash} from '@nestos/app-contracts/routing';
 import {scannerHistory, scanCollectionSummary, scanRunState} from './scan-history';
 import {collectionFields} from './collection-fields';
 import {collectionDestinationSummary} from './collection-destination';
@@ -11,7 +13,7 @@ import type {RootCallTarget} from '@nestos/llm-session/contracts';
 import { twinError } from './error-view';
 import { escapeHTML, escapeAttr } from '@nestos/common';
 import { TWIN_KINDS } from '@nestos/app-contracts';
-import type { TwinScanPlan, TwinDataRecord } from '@nestos/app-contracts/services';
+import type { TwinScanPlan, TwinScanRun, TwinDataRecord } from '@nestos/app-contracts/services';
 import { button, label, select, sources, updateSettings, type TwinSnapshot } from './view';
 import { scanListFilters, scanListPagination } from './scan-list';
 
@@ -140,10 +142,18 @@ export function scanRunPage(snapshot: TwinSnapshot, selected?: string): string {
         ${run.data.mode === 'collect' ? `<p>${escapeHTML(label('scanNoModel'))}</p>` : `<p>${escapeHTML(label('spentTokens'))}: ${run.data.spentTokens} · ${escapeHTML(label('reservedTokens'))}: ${run.data.reservedTokens} · ${escapeHTML(label('tokenLimit'))}: ${run.data.budgetUnlimited ? escapeHTML(label('unlimited')) : run.data.tokenLimit}</p>`}
         ${run.data.runTokenLimit !== undefined ? `<p>${escapeHTML(label('scannerRunLimit'))}: ${run.data.runTokenLimit}</p>` : ''}
         ${button('openScanResults', 'scannerResults', run.id)}
-        <p>${date(run.data.createdAt)} · ${escapeHTML(label('scanFinishedAt'))}: ${date(run.data.finishedAt)}</p>
+        ${collectionSessionLink(run.data, run.id, selected)}
+        <p>${escapeHTML(label('scannerTrigger.' + run.data.trigger))} · ${date(run.data.createdAt)} · ${escapeHTML(label('scanFinishedAt'))}: ${date(run.data.finishedAt)}</p>
         ${['queued', 'running'].includes(run.data.state) ? button('cancelScanRun', 'cancel', run.id) : run.data.planId && snapshot.scans.plans.some(plan => plan.id === run.data.planId && plan.data.enabled) ? button('runScanPlan', 'scanContinue', run.data.planId) : ''}
         <details${selected ? ' open' : ''}><summary>${escapeHTML(label('scanTaskRefs'))}</summary>${snapshot.jobs.filter(job => job.data.scanScope?.runId === run.id).map(job =>
         `<p>${escapeHTML(job.data.sessionId)} / ${escapeHTML(job.data.taskId)} · ${escapeHTML(label(`job.${job.data.state}`))} · ${job.data.offset}–${job.data.end}</p>`).join('') || escapeHTML(label('scanNoModel'))}${snapshot.pagination?.jobs ? viewPagination(snapshot.pagination.jobs) : ''}</details></article>`).join('')}${snapshot.pagination && !selected ? viewPagination(snapshot.pagination.runs) : ''}`;
+}
+function collectionSessionLink(run: TwinScanRun, id: string, selected?: string): string {
+    if (!run.collection) return '';
+    if (!selected) return button('openScanRun', 'scannerRunDetails', id);
+    if (!run.collectionSessionId) return '';
+    const href = workbenchHash(sessionRoute('/' + run.collectionSessionId, 'main'));
+    return `<a href="${escapeAttr(href)}">${escapeHTML(label('collectionSession'))}</a>`;
 }
 const date = (value: number, enabled = true) => value && enabled ? escapeHTML(formatDateTime(new Date(value))) : escapeHTML(label('scanNotScheduled'));
 const input = (name: string, title: string, value: string, type = 'text') => `<label>${escapeHTML(label(title))}<input name="${name}" type="${type}" value="${escapeAttr(value)}" required${type === 'number' ? ' min="1" max="10080" step="1"' : ' maxlength="200"'}></label>`;

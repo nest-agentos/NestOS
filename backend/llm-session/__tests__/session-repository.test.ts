@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createVFS, MemoryBackend, type IVFSManager, type IFileSystem } from '@nestos/vfs-core';
 import { SessionRepository } from '../src/persistence/session-repository';
+import { NAVIGATION_SCHEMA } from '../src/persistence/session-navigation-index';
 import { createSessionDataProjection } from '../src/persistence/session-projection';
 
 let manager: IVFSManager, fs: IFileSystem, repository: SessionRepository;
@@ -32,6 +33,28 @@ describe('Session data repository', () => {
         await Promise.all([first, second]);
         await reader.dispose();
         await expect(reader.init()).rejects.toMatchObject({ code: 'EACCES' });
+    });
+
+    it('moves existing execution sessions out of navigation and keeps their histories addressable', async () => {
+        const owner = 'background-owner';
+        await repository.ensureSession(owner, 'Shared title');
+        const child = await repository.createSession('Delegated', null, owner);
+        const ordinary = await repository.createSession('Shared title');
+        await fs.meta.seq!.setEntry('/var/lib/sessions/folders.seq', 'navigation-version', '3');
+        const reader = new SessionRepository(fs, undefined, undefined, undefined,
+            session => session.id === owner || session.parentSessionId === owner);
+        try {
+            await reader.init();
+            const descendant = await reader.createSession('Child execution', null, child);
+            await reader.updateManifest(owner, {title: 'Updated execution'});
+            expect((await reader.getManifest(owner)).title).toBe('Updated execution');
+            for (const id of [owner, child, descendant]) expect((await reader.getManifest(id)).navigationHidden).toBe(true);
+            expect((await reader.listSummaries()).map(row => row.id)).toEqual([ordinary]);
+            expect((await reader.listSummariesInFolder(null)).map(row => row.id)).toEqual([ordinary]);
+            expect((await reader.listSummaryPage(null, {limit: 1, rootsOnly: true})).items.map(row => row.id)).toEqual([ordinary]);
+            expect(await reader.listChildSummaries(owner)).toEqual([]);
+            expect((await reader.list()).map(row => row.id)).toEqual(expect.arrayContaining([owner, child, descendant, ordinary]));
+        } finally {await reader.dispose();}
     });
 
     it('reindexes unchanged project summaries without rewriting their navigation rows', async () => {
@@ -401,7 +424,7 @@ it('rebuilds the ordered index from existing metadata once and preserves off-pag
         const page = await reader.listSummaryPage('/Indexed', {limit: 15});
         expect(page.items).toHaveLength(15);
         expect(page.items.filter(row => row.parentSessionId === parent).every(row => row.parentTitle === 'Old parent')).toBe(true);
-        expect(await fs.meta.seq!.getEntry(path, 'navigation-version')).toBe('2');
+        expect(await fs.meta.seq!.getEntry(path, 'navigation-version')).toBe(NAVIGATION_SCHEMA);
     } finally {await reader.dispose();}
 });
 

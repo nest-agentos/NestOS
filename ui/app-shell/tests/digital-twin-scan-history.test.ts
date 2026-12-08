@@ -45,8 +45,9 @@ it('does not invent counts or durations for legacy, queued and running records',
 });
 it('keeps recent logs expanded after refresh and opens the selected run from the scanner card', async () => {
     const {manager} = await createVFS({rootBackend: new MemoryBackend()});
+    const collectionSessionExists = vi.fn(async (_id: string) => true);
     const service = new DigitalTwinService({fs: await manager.openFileSystem('/'), reader: {read: vi.fn(), sessions: async () => []},
-        extractor: {run: vi.fn(), cancel: vi.fn(), cleanup: vi.fn()}, deleteSession: vi.fn()});
+        extractor: {run: vi.fn(), cancel: vi.fn(), cleanup: vi.fn()}, deleteSession: vi.fn(), collectionSessionExists});
     const sidebar = document.createElement('aside'), editor = document.createElement('main'); document.body.append(sidebar, editor);
     const selected = vi.fn(), workbench = new TwinWorkbench({service, sidebar, editor, connections: async () => [], selected});
     try {
@@ -64,5 +65,7 @@ it('keeps recent logs expanded after refresh and opens the selected run from the
         await vi.waitFor(() => expect(selected).toHaveBeenLastCalledWith('/runs/' + encodeURIComponent(id)));
         await vi.waitFor(() => expect(editor.querySelector('[data-scan-run]')?.getAttribute('data-scan-run')).toBe(id));
         expect(editor.textContent).toContain('本批归档 0 项');
+        expect(collectionSessionExists).toHaveBeenCalledWith('twin-collection-' + id);
+        expect(editor.querySelector('a[href^="#/workbench/"]')?.getAttribute('href')).toBe(`#/workbench/~/sessions/twin-collection-${id}?branch=main`);
     } finally {await workbench.destroy(); await service.dispose(); await manager.dispose(); document.body.replaceChildren();}
 });

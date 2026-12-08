@@ -4120,6 +4120,7 @@ export const zhCN = {
     "twin.job.cancelPending": "取消已请求，停止状态待确认",
     "twin.title": "数字分身",
     "twin.sourceCollectionSession": "数字分身 · 来源采集",
+    "twin.collectionSession": "查看执行会话",
     "twin.navigationSearch": "搜索数字分身页面",
     "twin.overview": "总览",
     "twin.profile": "人物与关联",

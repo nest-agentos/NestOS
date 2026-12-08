@@ -63,6 +63,7 @@ import {attachRuntimeEvents} from '../events/runtime-events';
 import {DiagnosticJournal} from '../diagnostics/journal';
 import {seedStudyFiles} from '../presets/study-files';
 import {PublishedScannerCollector} from '../digital-twin/scanner-collector';
+import {isCollectionExecutionSession} from '../digital-twin/collection-session';
 import {FlowLibraryCommand,roomPath} from '@nestos/app-contracts';
 import {recoverFlowSchedulers} from './flow-scheduler-recovery';
 import {bindTwinWorkspaces} from '../digital-twin/workspaces';
@@ -371,7 +372,7 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
             if (!options.defaultSessionDirectory) return;
             if (directoryMounts.getHome()) await directoryMounts.mountHome(id);
             else await directoryMounts.setWorkspace(id, options.defaultSessionDirectory);
-        }, createModuleLogger('session-storage'), superadminInitialTitle);
+        }, createModuleLogger('session-storage'), superadminInitialTitle, isCollectionExecutionSession);
         cleanupFns.push(cleanupStep('sessionRepository.dispose', () => sessionRepository.dispose()));
         const repositoryReady = startup.task('sessionRepository.init (parallel)', () => sessionRepository.init())();
         const flowEngine     = new FlowEngine(flowFiles);

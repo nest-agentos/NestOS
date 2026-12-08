@@ -4119,6 +4119,7 @@ export const en: LocaleStrings = {
     "twin.job.cancelPending": "Cancellation requested; stop confirmation pending",
     "twin.title": "Digital twin",
     "twin.sourceCollectionSession": "Digital twin · Source collection",
+    "twin.collectionSession": "View execution session",
     "twin.navigationSearch": "Search digital twin pages",
     "twin.overview": "Overview",
     "twin.profile": "People & connections",
