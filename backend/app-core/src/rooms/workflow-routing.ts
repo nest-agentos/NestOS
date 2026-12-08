@@ -44,6 +44,10 @@ export function validateWorkflowGraph(plan: SubPlanSpec): void {
     for (const node of plan.nodes) {
         const upstream = ancestors(plan.nodes, node.nodeId);
         if (upstream.has(node.nodeId)) fail('CYCLIC_WORKFLOW_GRAPH');
+        if (node.lifecycleMode!==undefined && !['interactive','bounded_stage'].includes(node.lifecycleMode))
+            fail('INVALID_WORKFLOW_NODE');
+        if (node.lifecycleMode==='interactive' && (node.executor.nodeKind!=='swarm_room' || upstream.size ||
+            node.checkpointBeforeStart || node.onSignal.length || node.scatterBy)) fail('INVALID_INTERACTIVE_NODE');
         if (node.scatterBy) validateScatter(plan,node);
         if (node.executor?.nodeKind==='deterministic_gate' && node.onSignal.length>1) fail('AMBIGUOUS_GATE_REVISION');
         const targets = new Set<string>();
@@ -91,7 +95,9 @@ export function readyWorkflowNodes(view: RoutingView): WorkflowAllocation[] {
             const sources = node.dependsOn.map(id => latest.get(id)!);
             const row = latest.get(node.nodeId);
             const allocation = allocateWorkflowNode(view, node, sources);
-            if (!row || !allocation.pinnedSnapshotIds.every(id => row.pinnedSnapshotIds.includes(id))) ready.push(allocation);
+            if (!row || !allocation.pinnedSnapshotIds.every(id => row.pinnedSnapshotIds.includes(id))) {
+                if (node.lifecycleMode!=='interactive') ready.push(allocation);
+            }
             else if (row.status === 'completed' || row.status === 'partial_completed') satisfied.add(node.nodeId);
             waiting.delete(node);
             progress = true;

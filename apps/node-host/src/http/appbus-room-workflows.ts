@@ -22,22 +22,25 @@ export async function checkWorkflowAdmission(runtime:Promise<ApplicationRuntime>
     let name:string;
     try {name=decodeURIComponent(url.pathname.slice(prefix.length));}
     catch {throw new BusError({code:'INVALID_ARGUMENT', message:'Invalid command name'});}
-    if (name !== 'roomWorkflows.change') return;
+    if (name !== 'roomWorkflows.change' && name!=='rooms.change') return;
     const projectId=(body as {projectId?:unknown} | null)?.projectId;
     if (typeof projectId!=='string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(projectId))
         throw new BusError({code:'INVALID_ARGUMENT',message:'Invalid workflow project'});
-    const authorize=(await runtime).authorizeWorkflowWrite;
+    const app=await runtime;
+    if (name==='rooms.change' && !app.roomBackend) return;
+    const authorize=app.authorizeWorkflowWrite;
     if (!authorize) throw new BusError({code:'UNAVAILABLE',message:'Workflow access unavailable'});
     await authorize(projectId).catch(workflowFailure);
 }
 
 export function workflowReceiptAuthorizer(runtime:Promise<ApplicationRuntime>,store:OperationStore):Authorizer {
     return {async authorize(auth,action,scope) {
-        if (action.kind!=='operation' || scope!=='roomWorkflows.change') return true;
+        if (action.kind!=='operation' || !['roomWorkflows.change','rooms.change'].includes(scope ?? '')) return true;
         const receipt=await store.get(auth.userId,action.target);
         if (!receipt?.result) return true;
         const projectId=(receipt.result as {projectId?:string}).projectId;
         const authorize=(await runtime).authorizeWorkflowWrite;
+        if (scope==='rooms.change' && !(await runtime).roomBackend) return true;
         if (!projectId || !authorize) return false;
         await authorize(projectId).catch(workflowFailure);
         return true;
@@ -52,6 +55,7 @@ export function registerRoomWorkflowBus(router:Router,runtime:Promise<Applicatio
     };
     router.registerQuery('roomWorkflows.inspectSession',async input=>(await operator()).inspectSession(input).catch(workflowFailure));
     router.registerQuery('roomWorkflows.previewRevision',async input=>(await operator()).previewRevision(input).catch(workflowFailure));
+    router.registerQuery('roomWorkflows.previewAppend',async input=>(await operator()).previewAppend(input).catch(workflowFailure));
     router.registerQuery('roomWorkflows.readSnapshot',async input=>(await operator()).readSnapshot(input).catch(workflowFailure));
     router.registerQuery('roomWorkflows.readSource',async input=>(await operator()).readSource(input).catch(workflowFailure));
     router.registerQuery('roomWorkflows.listRuns',async input=>(await operator()).listRuns(input).catch(workflowFailure));

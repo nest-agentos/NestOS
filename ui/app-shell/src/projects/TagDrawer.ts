@@ -878,7 +878,7 @@ export class TagDrawer {
 
     private createConversationRow(entry: TaggedWorkbenchEntry, title: HTMLButtonElement, disclosure: HTMLButtonElement | undefined, selected: boolean) {
         title.classList.add('workbench-tag-row__title');
-        title.textContent = entry.title;
+        title.textContent = [entry.title,entry.progress].filter(Boolean).join(' · ');
         const details = navigationTimeDetails({createdAt: entry.createdAt, modifiedAt: entry.activityAt}, nestOSVFSPresentation,
             {missingText: '—', modifiedLabel: t('project.lastActivity')});
         const kind = entry.attention === 'attention' ? 'blocked' : entry.attention === 'idle' ? undefined : entry.attention;

@@ -48,6 +48,10 @@ export class WorkflowExecution {
         const session=await this.kernel.openSession(id);
         await session.submit({program:workflowProgram.manifest, input:{...job,operationId:op},requestId:'workflow-'+op});
     }
+    async armDiscussion(projectId:string,roomId:string,operationId:string) {
+        await this.authorize(projectId);
+        await this.rooms.admit({projectId,roomId,operationId});
+    }
 
     private async advance(job: WorkflowJob) {
         const db=await this.repository(job.projectId);
@@ -84,7 +88,7 @@ export class WorkflowExecution {
             if (db.turnState(row.roomId!).status==='canceling') db.transition(row.invocationId+'-stopped',row.invocationId,'canceling','canceled');
             return;
         }
-        const store=new RoomStore(await this.services.vfs.openFileSystem('/'));
+        const store=new RoomStore(await this.services.vfs.openFileSystem('/'),this.repository);
         const scope={projectId:job.projectId,roomId:row.roomId!,operationId:row.phaseId ?? row.invocationId};
         const room=await store.find(scope);
         if (room && room.chainId!==job.runId) return fail('ROOM_CHAIN_SCOPE');
@@ -145,10 +149,13 @@ export class WorkflowExecution {
     }
 
     private async discuss(job: WorkflowJob, db: WorkflowRepository, row: NodeInvocation, settings: RoomSettings, board: string,allowedTools?:readonly string[]) {
-        const store=new RoomStore(await this.services.vfs.openFileSystem('/'));
+        const store=new RoomStore(await this.services.vfs.openFileSystem('/'),this.repository);
         const scope={projectId:job.projectId,roomId:row.roomId!,operationId:row.phaseId ?? row.invocationId};
-        const room=await store.find(scope) ?? await store.update(scope,before => before ?? {...changeRoomRecord({...scope,
-            operationId:row.roomId!,kind:'save',revision:0,settings}),chainId:job.runId,workflowBranchId:job.branchId,workflowTools:allowedTools},true);
+        if (!await store.find(scope)) {
+            const initial=changeRoomRecord({...scope,operationId:row.roomId!,kind:'save',revision:0,settings});
+            db.openStageRoom(row.roomId!,{room:{...initial,revision:1,chainId:job.runId,workflowBranchId:job.branchId,workflowTools:allowedTools},branches:{}});
+        }
+        const room=await store.read(scope);
         if (room.chainId!==job.runId) return fail('ROOM_CHAIN_SCOPE');
         if (!room.active && db.hasLegacyRoomBudget(row.invocationId) && room.receipts.includes(row.invocationId))
             db.settleBudget(row.invocationId+'-legacy-usage',row.invocationId+'-room',room.usedTokens);

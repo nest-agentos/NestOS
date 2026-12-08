@@ -168,7 +168,9 @@ export type {RoutingView, WorkflowAllocation} from './rooms/workflow-routing';
 export type {WorkflowModelInput, WorkflowExchange, WorkflowRepository, WorkflowRepositoryFactory} from './rooms/workflow-repository';
 
 export {checkRevision} from './rooms/workflow-plan';
-export type {RevisionApproval} from './rooms/workflow-repository';
+export type {RevisionApproval,AppendStage,ForkDiscussion} from './rooms/workflow-repository';
+export type {RoomDocument} from './rooms/store';
+export {discussionEntries,interactivePlan} from './rooms/workflow-discussion';
 
 export type {ExternalRequest,ExternalResult,ExternalNode,WorkflowExternalPort} from './rooms/workflow-external';
 export {insertWorkflowSubplan} from './rooms/workflow-subplan';

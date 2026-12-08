@@ -14,6 +14,8 @@ import type { ProjectSyncService } from './sync';
 
 export interface LocalApplicationServices {
     roomWorkflows?: import('./room-chains').RoomWorkflowOperatorPort;
+    roomBackend?: Pick<import('./application-client').ApplicationBackend,
+        'listRooms'|'roomTargets'|'roomMentions'|'previewRoomReferences'|'readRoom'|'changeRoom'>;
     sessionArchiveFiles?: import('./session-archive').SessionArchiveFiles;
     recordProjectFileChange?(projectId: string, path: string, action: 'renamed' | 'deleted', nextPath?: string): Promise<void>;
     roomExecution?: {admit(scope: import('./rooms').RoomScope): Promise<void>};

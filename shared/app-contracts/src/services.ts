@@ -44,7 +44,7 @@ export type * from './ports/conversation-workbench';
 export type * from './ports/startup-read';
 
 export type * from './ports/game-archive';
-export type {RoomArtifact, RoomBranchSummary, RoomChange, RoomConclusionPolicy, RoomMember, RoomMemberRole, RoomMemberTier, RoomMessage, RoomMention, RoomProgress, RoomReferencePreview, RoomReason, RoomScope, RoomSettings, RoomSpeakingMode, RoomSummary, RoomTarget, RoomTargetModel, RoomView} from './ports/rooms';
+export type {RoomArtifact, RoomBranchSummary, RoomChange, RoomConclusionPolicy, RoomMember, RoomMemberRole, RoomMemberTier, RoomMessage, RoomMention, RoomProgress, RoomReferencePreview, RoomReason, RoomScope, RoomSettings, RoomSpeakingMode, RoomSummary, RoomTarget, RoomTargetModel, RoomView, RoomWorkflowLink} from './ports/rooms';
 export type * from './ports/discussion-groups';
 export type * from './ports/room-chains';
 export {canTransitionRoomNode, roomNodeTransitions} from './ports/room-chains';

@@ -1,16 +1,19 @@
 import type {RoomWorkflowOperatorPort,WorkflowRunSummary} from '../ports/room-chains';
-import {roomChainPath} from './room-route';
+import {roomChainPath,roomPath} from './room-route';
 
 type View=Awaited<ReturnType<RoomWorkflowOperatorPort['readBranch']>>;
-export interface WorkflowFamilyItem {path:string;title:string;at:number;hasChildren:boolean}
+export interface WorkflowFamilyItem {path:string;title:string;at:number;hasChildren:boolean;progress?:string}
 export function workflowRoot(project:string,run:WorkflowRunSummary):WorkflowFamilyItem {
-    return {path:roomChainPath(project,run.runId,run.branchId),title:run.title,at:run.createdAt,hasChildren:!!run.hasChildren};
+    const path=run.roomId && !run.hasChildren?roomPath(project,run.roomId):roomChainPath(project,run.runId,run.branchId);
+    const progress=run.stageCount && run.stageCount>1?`${run.completedStages ?? 0}/${run.stageCount}`:undefined;
+    return {path,title:run.title,at:run.createdAt,hasChildren:!!run.hasChildren,progress};
 }
 
 /** Project and tag navigation share the same branch cut, scope grouping, and attempt identities. */
 export function workflowChildren(project:string,view:View,parent?:string):WorkflowFamilyItem[] {
     const {branchId,runId}=view.branch,path=(i?:string)=>roomChainPath(project,runId,branchId,i);
-    const stages=view.invocations.filter(i=>i.nodeId!=='$input');
+    const single=view.plan.nodes.length===1 && view.plan.nodes[0]?.lifecycleMode==='interactive';
+    const stages=single?[]:view.invocations.filter(i=>i.nodeId!=='$input');
     const heads=new Map<string,string>(),specs=new Map(view.plan.nodes.map(n=>[n.nodeId,n]));
     for(const row of [...stages].sort((a,b)=>a.attemptSeq-b.attemptSeq)) if(!row.scopeTag) heads.set(row.nodeId,row.invocationId);
     const rows=stages.map(r=>{

@@ -5,6 +5,7 @@ import {defaultDiscussionGroups} from './catalog';
 
 type Catalog = Required<Pick<ApplicationBackend, 'listRooms' | 'roomTargets'>> & Pick<ApplicationBackend, 'discussionGroups'>;
 interface Choice {label: string; category: string; source: RoomChainSource}
+type FormMode='sequence'|'append'|'discussion';
 export const chainElement = <K extends keyof HTMLElementTagNameMap>(tag: K, text?: string): HTMLElementTagNameMap[K] => {
     const element = document.createElement(tag);
     if (text !== undefined) element.textContent = text;
@@ -52,27 +53,34 @@ export class RoomChainPlanForm {
     private readonly title = chainElement('input');
     private readonly input = chainElement('textarea');
     private readonly rows = chainElement('div');
-    private readonly selections: Array<{choice: number; checkpoint: boolean; query?: string}> = [{choice: -1, checkpoint: false}, {choice: -1, checkpoint: false}];
+    private readonly selections: Array<{choice: number; checkpoint: boolean; query?: string}> = [];
     private readonly add = chainButton(t('room.chain.add'), () => {
         this.selections.push({choice: -1, checkpoint: false}); this.render();
     });
     private constructor(private readonly choices: Choice[], readonly targets: RoomTarget[],
-        preview: (plan: RoomChainPlan) => void,private readonly flexible:boolean) {
+        preview: (plan: RoomChainPlan) => void,private readonly flexible:boolean,private readonly mode:FormMode) {
+        this.selections.push({choice:-1,checkpoint:false});
+        if (mode==='sequence') this.selections.push({choice:-1,checkpoint:false});
         this.title.required = true; this.title.maxLength = 160;
         this.input.required = true; this.input.maxLength = 120_000; this.input.rows = 5;
-        const submit = chainElement('button', t('room.chain.preview')); submit.type = 'submit';
-        this.element.append(label(t('room.chain.name'), this.title), label(t('room.chain.input'), this.input), this.rows, this.add,...(this.flexible?[this.policyEditor()]:[]),submit);
+        const submit = chainElement('button', t(mode==='discussion'?'room.beginDiscussion':'room.chain.preview')); submit.type = 'submit';
+        if (mode!=='append') this.element.append(label(t(mode==='discussion'?'room.discussionTopic':'room.chain.name'),this.title));
+        if (mode==='sequence') this.element.append(label(t('room.chain.input'),this.input));
+        this.element.append(this.rows);
+        if (mode!=='discussion') this.element.append(this.add);
+        if (mode==='sequence' && flexible) this.element.append(this.policyEditor());
+        this.element.append(submit);
         this.element.onsubmit = event => {
             event.preventDefault();
             if (this.selections.some(row => !this.choices[row.choice])) return;
-            preview({title: this.title.value, input: this.input.value, stages: this.selections.map(({choice, checkpoint}) =>
+            preview({title: this.title.value.trim(), input: mode==='discussion'?this.title.value.trim():this.input.value, stages: this.selections.map(({choice, checkpoint}) =>
                 ({source: this.choices[choice]!.source, checkpoint}))});
         };
         this.render();
     }
-    static async open(backend: Catalog, projectId: string, preview: (plan: RoomChainPlan) => void,flexible=false) {
+    static async open(backend: Catalog, projectId: string, preview: (plan: RoomChainPlan) => void,flexible=false,mode:FormMode='sequence') {
         const {choices, targets} = await chainChoices(backend, projectId);
-        return new RoomChainPlanForm(choices, targets, preview,flexible);
+        return new RoomChainPlanForm(choices, targets, preview,flexible,mode);
     }
     private policyEditor() {
         const details=chainElement('details');details.append(chainElement('summary',t('room.workflow.policy')));
@@ -86,7 +94,7 @@ export class RoomChainPlanForm {
     }
     requireInput(required:boolean) {this.input.required=required;}
     private render(): void {
-        this.add.disabled = !this.flexible && this.selections.length >= 8;
+        this.add.disabled = this.selections.length >= (this.mode==='append'?7:8);
         this.rows.replaceChildren(...this.selections.map((row, index) => this.stage(row, index)));
     }
     private stage(row: RoomChainPlanForm['selections'][number], index: number): HTMLFieldSetElement {
@@ -99,10 +107,10 @@ export class RoomChainPlanForm {
         select.onchange = () => {row.choice = select.value ? Number(select.value) : -1;};
         checkpoint.type = 'checkbox'; checkpoint.checked = row.checkpoint;
         checkpoint.onchange = () => {row.checkpoint = checkpoint.checked;};
-        field.append(chainElement('legend', t('room.chain.stage', {number: index + 1})),
-            label(t('room.chain.search'), search), label(t('room.chain.choose'), select));
-        if (index > 0) field.append(label(t('room.chain.checkpoint'), checkpoint));
-        if (this.selections.length > (this.flexible?1:2)) field.append(chainButton(t('room.chain.remove'), () => {this.selections.splice(index, 1); this.render();}));
+        if (this.mode!=='discussion') field.append(chainElement('legend', t('room.chain.stage', {number: index+(this.mode==='append'?2:1)})));
+        field.append(label(t('room.chain.search'), search), label(t('room.chain.choose'), select));
+        if (this.mode==='append' || index > 0) field.append(label(t('room.chain.checkpoint'), checkpoint));
+        if (this.selections.length > (this.flexible || this.mode==='append'?1:2)) field.append(chainButton(t('room.chain.remove'), () => {this.selections.splice(index, 1); this.render();}));
         return field;
     }
     private renderChoices(select: HTMLSelectElement, selected: number, query: string): void {

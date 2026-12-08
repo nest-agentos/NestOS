@@ -9,6 +9,11 @@ import {queryBlackboard} from './context-compiler';
 import type {WorkflowExecution} from './workflow-execution';
 import type {WorkflowRepositoryFactory} from './workflow-repository';
 import {roomErrorCode} from './turn-result';
+import {RoomStore,type RoomDocument} from './store';
+import {previewAppend} from './workflow-discussion';
+import {changeRoomRecord} from './state';
+import {listTargets} from './targets';
+import type {SubPlanSpec} from '@nestos/app-contracts/services';
 
 type Services = Pick<LocalApplicationServices,'projects'|'agentService'|'vfs'>;
 type OperatorPort = RoomWorkflowOperatorPort;
@@ -20,7 +25,8 @@ type PreviewRequest=Parameters<OperatorPort['preview']>[0];
 export class WorkflowOperator implements OperatorPort {
     constructor(private readonly services: Services, private readonly repository: WorkflowRepositoryFactory,
         private readonly execution: WorkflowExecution, private readonly authorize: (project:string)=>Promise<void>,
-        private readonly actor: string,private readonly authorizeRead:(id:string)=>Promise<void>,private readonly sessions:WorkflowSessionMaterials,private readonly external?:import('./workflow-external').WorkflowExternalPort) {}
+        private readonly actor: string,private readonly authorizeRead:(id:string)=>Promise<void>,private readonly sessions:WorkflowSessionMaterials,
+        private readonly external?:import('./workflow-external').WorkflowExternalPort,private readonly changed?:(request:RoomChainScope)=>void) {}
 
     private async scope(request: RoomChainScope, write=false) {
         if (typeof request.projectId!=='string' || !chainProject.test(request.projectId)
@@ -31,6 +37,11 @@ export class WorkflowOperator implements OperatorPort {
 
     async preview(request: PreviewRequest) {
         return this.review(request,'plan',async()=>(await this.resolveInput(request)).preview);
+    }
+    private async roomStore() {return new RoomStore(await this.services.vfs.openFileSystem('/'),this.repository);}
+    async previewAppend(request:Parameters<OperatorPort['previewAppend']>[0]) {
+        return this.review(request,'append-stage',async()=>previewAppend(this.services,await this.roomStore(),
+            await this.repository(request.projectId),request));
     }
 
     async inspectSession(request:Parameters<OperatorPort['inspectSession']>[0]) {
@@ -47,7 +58,7 @@ export class WorkflowOperator implements OperatorPort {
         const db=request.plan?.nodes?.some(n=>n?.executor?.nodeKind==='sub_chain')?await this.repository(request.projectId):undefined;
         const input=demo?[demo.instructions,request.initialInput].filter(Boolean).join('\n'):request.initialInput;
         const spec=demo?{...request,benchmark:undefined,plan:demo.plan,playbook:undefined,initialInput:input}:request;
-        const [plan,source]=await Promise.all([previewWorkflowPlan(this.services,spec,db,this.external),request.sessionSource &&
+        const [plan,source]=await Promise.all([previewWorkflowPlan(this.services,spec,db,this.external,this.repository),request.sessionSource &&
             this.sessions.resolve(request.projectId,request.sessionSource)]);
         const materials=[...(source?.materials ?? []),...(demo?.materials ?? [])];
         const preview=source || demo?{...plan,confirmDigest:sha256HexSync(JSON.stringify([plan.confirmDigest,source?.binding,
@@ -88,7 +99,7 @@ export class WorkflowOperator implements OperatorPort {
     async listRuns(request:Parameters<OperatorPort['listRuns']>[0]) {
         await this.scope(request);
         const current=this.repository.exists && !await this.repository.exists(request.projectId)?Promise.resolve({runs:[]}):
-            this.repository(request.projectId).then(db=>db.listRuns(request.after,request.rootsOnly));
+            this.repository(request.projectId).then(db=>db.listRuns(request.after,request.rootsOnly,request.status));
         if (!request.includeLegacy || request.after) return current;
         const legacy=this.services.vfs.openFileSystem('/').then(fs=>new RoomChainStore(fs,request.projectId).list());
         const [page,history]=await Promise.all([current,legacy.then(legacyRuns=>({legacyRuns}),
@@ -100,14 +111,20 @@ export class WorkflowOperator implements OperatorPort {
         const started=performance.now();
         try {
             await this.scope(command,true);
-            const {projectId,runId,operationId}=command,branchId=command.kind==='fork'?command.newBranchId:command.branchId;
+            const {projectId,runId,operationId}=command,branchId=command.kind==='fork' || command.kind==='forkDiscussion'?command.newBranchId:command.branchId;
             const db=await this.repository(projectId);
             const receipt=await this.apply(db,command);
-            await this.execution.arm({projectId,runId,branchId},operationId);
+            const discussion=command.kind==='start'?db.roomDocument(runId)?.room:undefined;
+            if (discussion?.lifecycleMode==='interactive') {
+                if (discussion.active?.id===operationId) await this.execution.armDiscussion(projectId,runId,operationId);
+                this.changed?.(command);
+            } else if (command.kind!=='forkDiscussion') await this.execution.arm({projectId,runId,branchId},operationId);
+            if (command.kind==='appendStage' || command.kind==='forkDiscussion') this.changed?.(command);
             log.info('workflow.command',{operationId,stage:command.kind,result:'accepted',durationMs:Math.round(performance.now()-started)});
             const edit=receipt as {snapshotId:string;disputedEntryIds:string[]};
             if (command.kind==='editBlackboardAndApprove' || command.kind==='injectHumanSteerAndResume')
                 return {operationId,runId,branchId,snapshotId:edit.snapshotId,disputedEntryIds:edit.disputedEntryIds};
+            if (command.kind==='appendStage') return {operationId,runId,branchId,snapshotId:edit.snapshotId};
             return {operationId,runId,branchId};
         } catch (error) {
             log.warn('workflow.command',{operationId:chainUUID.test(command.operationId)?command.operationId:undefined,stage:'command',code:roomErrorCode(error),
@@ -120,6 +137,12 @@ export class WorkflowOperator implements OperatorPort {
         const {runId,branchId,operationId}=command;
         if (command.kind==='start') return this.start(db,command);
         await this.authorize(command.projectId);
+        if (command.kind==='appendStage') return this.append(db,command);
+        if (command.kind==='forkDiscussion') {
+            if (![command.roomId,command.newRoomId,command.newBranchId].every(id=>chainUUID.test(id))) return fail('ROOM_CHAIN_INVALID');
+            return db.forkDiscussion(command,this.actor);
+        }
+        this.checkWorkflowAction(db,command);
         if (command.kind==='fork') return db.forkWorkflow(operationId,runId,branchId,command.snapshotId,command.newBranchId,this.actor);
         db.expire(runId,branchId);
         if (command.kind==='pauseRunningNode' || command.kind==='resumeAuth')
@@ -153,6 +176,25 @@ export class WorkflowOperator implements OperatorPort {
         }
         return fail('UNSUPPORTED_WORKFLOW_COMMAND');
     }
+    private checkWorkflowAction(db:Awaited<ReturnType<WorkflowRepositoryFactory>>,command:WorkflowCommand) {
+        if (!['pauseRunningNode','resumeAuth','injectHumanSteerAndResume','retry','cancel'].includes(command.kind)) return;
+        const view=db.readWorkflow(command.runId,command.branchId);
+        const invocation='invocationId' in command?command.invocationId:undefined;
+        const live=view.invocations.find(row=>(!invocation || row.invocationId===invocation) && row.roomId && !row.publishedSnapshotId &&
+            view.plan.nodes.some(node=>node.nodeId===row.nodeId && node.lifecycleMode==='interactive'));
+        if (live) return fail('ROOM_USE_DISCUSSION_CONTROLS');
+    }
+    private async append(db:Awaited<ReturnType<WorkflowRepositoryFactory>>,command:Extract<WorkflowCommand,{kind:'appendStage'}>) {
+        if (!chainUUID.test(command.roomId)) return fail('ROOM_CHAIN_INVALID');
+        const accepted=db.acceptedAppend(command);
+        if (accepted) return accepted;
+        const store=await this.roomStore();
+        const preview=await confirmed(previewAppend(this.services,store,db,command));
+        if (preview.confirmDigest!==command.confirmDigest) return fail('CONFIRM_DIGEST_DRIFT');
+        await this.authorize(command.projectId);
+        await store.adoptDiscussion({...command,roomId:command.roomId},command.revision);
+        return db.appendStage(command,preview.resolvedPlan,this.actor);
+    }
 
     private async start(db: Awaited<ReturnType<WorkflowRepositoryFactory>>,command:Extract<WorkflowCommand,{kind:'start'}>) {
         const {operationId,runId,branchId}=command;
@@ -164,7 +206,21 @@ export class WorkflowOperator implements OperatorPort {
             sha:await db.blobs.write(item.bytes),title:item.title,body:item.body,sourceKey:item.key,actor:this.actor})));
         await this.authorize(command.projectId);
         if (source && (await this.sessions.binding(command.projectId,source.binding)).epoch!==source.binding.epoch) return fail('CONFIRM_DIGEST_DRIFT');
-        return db.startWorkflow(operationId,runId,branchId,frozen.resolvedPlan,frozen.confirmDigest,command.evidenceEntryIds,command,seed?[seed,...seeds]:seeds,source?.binding);
+        const discussion=await this.prepareDiscussion(command,frozen.resolvedPlan,input);
+        return db.startWorkflow(operationId,runId,branchId,frozen.resolvedPlan,frozen.confirmDigest,command.evidenceEntryIds,command,
+            seed?[seed,...seeds]:seeds,source?.binding,discussion);
+    }
+
+    private async prepareDiscussion(command:Extract<WorkflowCommand,{kind:'start'}>,plan:SubPlanSpec,input?:string):Promise<RoomDocument|undefined> {
+        const node=plan.nodes[0];
+        if (node?.lifecycleMode!=='interactive' || node.executor.nodeKind!=='swarm_room') return;
+        const {projectId,runId:roomId,branchId,operationId}=command;
+        const scope={projectId,roomId,operationId};
+        const settings={...node.executor.settings,tokenBudget:plan.policy.rootTokenBudget};
+        const ready={...changeRoomRecord({...scope,kind:'save',settings,revision:0}),chainId:roomId,
+            lifecycleMode:'interactive' as const,workflowBranchId:branchId,revision:1};
+        const room=input ? changeRoomRecord({...scope,kind:'send',text:input},{...ready,receipts:[]},await listTargets(this.services,projectId)) : ready;
+        return {room,branches:{}};
     }
 
     async readAudit(request:Parameters<OperatorPort['readAudit']>[0]) {
@@ -190,8 +246,10 @@ export class WorkflowOperator implements OperatorPort {
 
     async readBranch(request: Parameters<OperatorPort['readBranch']>[0]) {
         await this.scope(request);
-        const {runId,branchId}=request;
-        const db=await this.repository(request.projectId),{invocations,snapshots,plan,confirmDigest,budget}=db.readWorkflow(runId,branchId);
+        const {runId}=request;
+        const db=await this.repository(request.projectId);
+        const branchId=request.branchId ?? db.rootBranch(runId) ?? fail('WORKFLOW_RUN_NOT_FOUND');
+        const {invocations,snapshots,plan,confirmDigest,budget}=db.readWorkflow(runId,branchId);
         const branches=db.branches(runId),waiting=db.rateWaiting();
         return {branches,branch:branches.find(b=>b.branchId===branchId)!,invocations:invocations.map(i=>waiting.has(i.invocationId) && i.status==='running'?{...i,status:'queued' as const,errorCode:'WORKFLOW_RATE_QUEUED'}:i),snapshots,plan,confirmDigest,budget};
     }

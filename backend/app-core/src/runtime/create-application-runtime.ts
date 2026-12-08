@@ -61,7 +61,7 @@ import {attachRuntimeEvents} from '../events/runtime-events';
 import {DiagnosticJournal} from '../diagnostics/journal';
 import {seedStudyFiles} from '../presets/study-files';
 import {PublishedScannerCollector} from '../digital-twin/scanner-collector';
-import {FlowLibraryCommand} from '@nestos/app-contracts';
+import {FlowLibraryCommand,roomPath} from '@nestos/app-contracts';
 import {recoverFlowSchedulers} from './flow-scheduler-recovery';
 import {bindTwinWorkspaces} from '../digital-twin/workspaces';
 import {PublishedScannerExecutor} from '../digital-twin/scanner-executor';
@@ -88,6 +88,8 @@ import {assertProjectSessionFolder} from '../superadmin/session-access';
 import {RoomExecution} from '../rooms/execution';
 import {expireRooms, roomArchiveWorker} from '../rooms/archive';
 import {RoomStore} from '../rooms/store';
+import {RoomService} from '../rooms/service';
+import {bindLocalApplicationServices} from '../host/application-services';
 import {isRoomExecutionSession} from '../rooms/execution-session';
 import {RoomChainExecution} from '../rooms/chain-execution';
 import {workflowTurnGuard} from '../rooms/workflow-turn';
@@ -191,6 +193,7 @@ export interface ApplicationKernelPlatform {
 export interface ApplicationRuntime {
     sessionArchiveFiles?: import('@nestos/app-contracts/services').SessionArchiveFiles;
     roomExecution?: Pick<RoomExecution, 'admit'>;
+    roomBackend?: import('@nestos/app-contracts/services').LocalApplicationServices['roomBackend'];
     roomChainService?: RoomChains;
     authorizeWorkflowWrite?(projectId: string): Promise<void>;
     roomWorkflows?: import('@nestos/app-contracts/services').RoomWorkflowOperatorPort;
@@ -648,13 +651,18 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
                 throw new FSError('EACCES','Project is read-only');
         };
         const roomExecution = new RoomExecution(kernelCore,{vfs,agentService,projects},recovery,
-            options.workflowRepository && workflowTurnGuard(options.workflowRepository,authorizeWorkflow,async id=>(await agentService.getConnection(id))?.providerId ?? id));
+            options.workflowRepository && workflowTurnGuard(options.workflowRepository,authorizeWorkflow,async id=>(await agentService.getConnection(id))?.providerId ?? id),options.workflowRepository);
         const roomChainExecution = new RoomChainExecution(kernelCore, kernel.dagPlugins, {vfs, agentService, projects}, roomExecution, recovery);
         const workflowExecution=options.workflowRepository && new WorkflowExecution(kernelCore,{vfs,agentService,projects},
             roomExecution,recovery,options.workflowRepository,authorizeWorkflow,options.workflowExternal);
+        const changedRoom=(scope:{projectId:string;operationId:string;roomId?:string},index=true)=>{
+            const resourceId=roomPath(scope.projectId,index?undefined:scope.roomId);
+            void events.journal.append(scope.operationId+'-room', {type:'room.changed',resourceId,operationId:scope.operationId})
+                .catch(error=>createModuleLogger('room').warn('room.event',{operationId:scope.operationId,stage:'invalidate',result:'failed',code:(error as {code?:string}).code ?? 'ROOM_EVENT_FAILED'}));
+        };
         const roomWorkflows=workflowExecution && new WorkflowOperator({agentService,projects,vfs},options.workflowRepository!,
             workflowExecution,authorizeWorkflow,options.superadminHost?.actorId ?? 'local',authorizeWorkflowRead,
-            new WorkflowSessionMaterials(sessionRepository,async id=>{if (!superadmin) throw new FSError('EACCES','Management unavailable');return superadmin.openSession(id);}),options.workflowExternal);
+            new WorkflowSessionMaterials(sessionRepository,async id=>{if (!superadmin) throw new FSError('EACCES','Management unavailable');return superadmin.openSession(id);}),options.workflowExternal,changedRoom);
         remoteGuard = async id => {
             if (!await recovery.acquireMetadataLease(id)) throw new Error(`Session is owned by another host: ${id}`);
             await mountGuard(id);
@@ -1051,7 +1059,7 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
         let quiescing: Promise<void> | undefined, disposal: Promise<void> | undefined, kernelQuiescent=false;
         const roomArchiveFiles = options.sessionArchiveFiles;
         const roomArchives = roomArchiveFiles ? roomArchiveWorker(async () => {
-            const rooms = new RoomStore(systemFS);
+            const rooms = new RoomStore(systemFS,options.workflowRepository);
             await expireRooms(rooms, (await projects.list()).map(project => project.project.id), roomArchiveFiles, Date.now(), kernelCore);
         }) : undefined;
         const cleanupOperationId = randomUUID();
@@ -1145,6 +1153,12 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
                 await initializeProjects(); return !await sessionRepository.isSessionDeletionPending(id) && recovery.acquireLater(id);
             },
             projectSync, digitalTwin, dream: dreamHost, superadmin, kanban, kanbanHarnessDefaults:harnessDefaults?.api, dreamHarnessDefaults:dreamHarness.api, createView: createConversationView, openConversation: id => conversationContexts.open(id), conversationObservation: conversationContexts };
+        if (options.workflowRepository) {
+            const rooms=new RoomService(bindLocalApplicationServices(runtime),{repository:options.workflowRepository,authorize:authorizeWorkflow,
+                authorizeRead:authorizeWorkflowRead,actor:options.superadminHost?.actorId ?? 'local',changed:changedRoom});
+            runtime.roomBackend={listRooms:rooms.listRooms.bind(rooms),roomTargets:rooms.roomTargets.bind(rooms),roomMentions:rooms.roomMentions.bind(rooms),
+                previewRoomReferences:rooms.previewRoomReferences.bind(rooms),readRoom:rooms.readRoom.bind(rooms),changeRoom:rooms.changeRoom.bind(rooms)};
+        }
         runtimeServicesRef = {
             events, diagnostics, serviceControl: options.serviceControl, vfs, llmDriver, agentService, configuration,
             sessionRepository, flowEngine, sessionFiles, directoryMounts, projects, projectSync, digitalTwin, kanban,

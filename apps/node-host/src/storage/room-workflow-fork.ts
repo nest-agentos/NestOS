@@ -20,12 +20,15 @@ function inheritInvocation(db:WorkflowDatabase,target:string,row:SourceRow) {
     return id;
 }
 
-export function inheritWorkflowCut(db:WorkflowDatabase,board:WorkflowBlackboard,branch:string,target:string,snapshot:string) {
-    const rows=db.prepare(`SELECT v.snapshot_id,v.invocation_id,v.node_id,v.scope_tag,i.attempt_seq,i.pinned_snapshots,i.pinned_entries,
+export function inheritWorkflowCut(db:WorkflowDatabase,board:WorkflowBlackboard,branch:string,target:string,snapshot:string,ancestorsOnly=false) {
+    const rows=db.prepare(`WITH RECURSIVE ancestors(id) AS (
+        SELECT ? UNION SELECT p.value FROM ancestors a JOIN blackboard_snapshots s ON s.snapshot_id=a.id,json_each(s.parent_ids) p
+    ) SELECT v.snapshot_id,v.invocation_id,v.node_id,v.scope_tag,i.attempt_seq,i.pinned_snapshots,i.pinned_entries,
         c.signal,c.target_node FROM visible_workflow_boards v JOIN node_invocations i ON i.invocation_id=v.invocation_id
         LEFT JOIN workflow_controls c ON c.invocation_id=i.invocation_id AND json_extract(c.signal,'$.blackboardCommitId')=v.snapshot_id
-        WHERE v.branch_id=? AND v.seq<=(SELECT rowid FROM blackboard_snapshots WHERE snapshot_id=?) ORDER BY v.seq`)
-        .all(branch,snapshot) as SourceRow[];
+        WHERE v.branch_id=? AND v.seq<=(SELECT rowid FROM blackboard_snapshots WHERE snapshot_id=?)
+        AND (?=0 OR v.snapshot_id IN (SELECT id FROM ancestors)) ORDER BY v.seq`)
+        .all(snapshot,branch,snapshot,Number(ancestorsOnly)) as SourceRow[];
     const copies=new Map<string,string>();
     for (const row of rows) {
         const id=copies.get(row.invocation_id) ?? inheritInvocation(db,target,row);

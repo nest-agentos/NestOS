@@ -145,7 +145,7 @@ export class AppBusApi {
       if (req.operationId !== ctx.operationId) throw new BusError({code: 'INVALID_ARGUMENT', message: 'Room operation ID does not match its receipt'});
       const backend = await this.getBackend();
       if (!backend.changeRoom) throw new BusError({ code: 'UNAVAILABLE', message: 'Rooms service unavailable' });
-      return backend.changeRoom(req).catch(roomFailure);
+      return {...await backend.changeRoom(req).catch(roomFailure),projectId:req.projectId};
     });
     this.router.registerCommand('tags.mutate', async ({ mutation }) => {
       const backend = await this.getBackend();

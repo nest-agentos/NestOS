@@ -12,6 +12,7 @@ import {settle, settleBatch, turnDeadline} from './state';
 import {RoomStore, type NativeReceipt, type RoomBatch, type RoomBatchEntry, type RoomBatchPlan, type RoomRecord} from './store';
 import {executeTurn, roomTurnBudget} from './targets';
 import {roomErrorCode, setRoomFailure, type RoomTurnResult} from './turn-result';
+import type {WorkflowRepositoryFactory} from './workflow-repository';
 
 type Services = Parameters<typeof executeTurn>[0] & Pick<LocalApplicationServices, 'vfs'>;
 const log = createModuleLogger('room');
@@ -19,7 +20,8 @@ const log = createModuleLogger('room');
 export class RoomExecution {
     constructor(private readonly kernel: Kernel, private readonly services: Services,
         private readonly lease: {acquireMetadataLease(id: string): Promise<boolean>; acquireLater(id: string): Promise<boolean>},
-        private readonly turnGuard?: (scope:RoomScope,room:RoomRecord,turn:string)=>Promise<RoomTurnGuard>) {
+        private readonly turnGuard?: (scope:RoomScope,room:RoomRecord,turn:string)=>Promise<RoomTurnGuard>,
+        private readonly workflows?:WorkflowRepositoryFactory) {
         kernel.registerProgram(roomProgram);
         const effect: EffectAdapter<RoomDiscussion, RoomStep> = {
             kind: 'room.advance', version: '1', recoveryPolicy: 'idempotent-retry',
@@ -58,7 +60,7 @@ export class RoomExecution {
     }
 
     private async roomStore(): Promise<RoomStore> {
-        return new RoomStore(await this.services.vfs.openFileSystem('/'));
+        return new RoomStore(await this.services.vfs.openFileSystem('/'),this.workflows);
     }
 
     private async runStep(request: RoomDiscussion, context: EffectExecutionContext): Promise<RoomStep> {
@@ -236,9 +238,11 @@ export class RoomExecution {
             lifetime.throwIfAborted();
             const guard=room.workflowBranchId ? await this.turnGuard?.(request,room,childId ?? id) : undefined;
             const readOnly=(room.settings.members.find(m=>m.role==='moderator') ?? room.settings.members.at(-1))?.alias!==member.alias && member.role!=='moderator' && !!room.workflowTools;
-            const tools=readOnly?workflowTools(false,room.workflowTools).filter(t=>participantReadTools.has(t.function!.name)):closingTools(room,member.alias,childId);
+            const live=room.lifecycleMode==='interactive' && member.target.kind==='connection';
+            const tools=live?workflowTools(false,['read_entries','search_blackboard','fetch_blob_lines','commit_blackboard_snapshot']):
+                readOnly?workflowTools(false,room.workflowTools).filter(t=>participantReadTools.has(t.function!.name)):closingTools(room,member.alias,childId);
             const model = member.target.kind === 'connection'
-                ? roomModelExecution(this.kernel, store, request, room.turns, lifetime, childId,tools,guard,readOnly?member.alias:undefined) : undefined;
+                ? roomModelExecution(this.kernel, store, request, room.turns, lifetime, childId,tools,guard,live || readOnly?member.alias:undefined) : undefined;
             const resumed = await model?.resume(turnSignal);
             if (resumed) return !guard && resumed !== 'pending' && resumed.tokens > available && !resumed.reason ? {...resumed, reason: 'budget'} : resumed;
             if (room.nativeDispatch === id)
@@ -254,7 +258,7 @@ export class RoomExecution {
                 record: (receipt: NativeReceipt) => this.recordNative(store, request, room.turns, receipt)};
             const run = room.active!;
             const result=await executeTurn(this.services, request.projectId, room, member, id, turnSignal,
-                native, run.batch?.context, run.references, run.synthesizing, model, budgetLimit, guard?.allowance);
+                native, run.batch?.context, run.references, run.synthesizing, model, budgetLimit, guard?.allowance,guard?.discussionContext?.());
             if (nativeReserved && result!=='pending') {
                 if (result.reason==='unverified') guard!.uncertain(result);
                 else guard!.finish(result.tokens,result);
@@ -288,7 +292,7 @@ export class RoomExecution {
 }
 
 function closingTools(room: RoomRecord, alias: string, childId?: string) {
-    if (!room.workflowBranchId || childId || room.active?.batch && !room.active.synthesizing) return;
+    if (!room.workflowBranchId || room.lifecycleMode==='interactive' || childId || room.active?.batch && !room.active.synthesizing) return;
     const closer=room.settings.members.find(member=>member.role==='moderator') ?? room.settings.members.at(-1);
     if (alias!==closer?.alias) return;
     return workflowTools(false,room.workflowTools);

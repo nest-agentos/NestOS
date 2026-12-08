@@ -7,17 +7,22 @@ import type {ChatMessage} from '@nestos/llm-context';
 import {participantReadTools,invokeWorkflowTool} from './workflow-tools';
 import {roomErrorCode} from './turn-result';
 import type {WorkflowRepository,WorkflowTurnState} from './workflow-repository';
+import {compileBoardContext} from './context-compiler';
+import {textSize} from './rules';
+import {discussionOverrides} from './workflow-discussion';
 
 async function memberReads(db:WorkflowRepository,scope:WorkflowTurnState,turn:string,author:string,message:ChatMessage) {
     const view=db.readWorkflow(scope.runId,scope.branchId),row=view.invocations.find(r=>r.invocationId===scope.invocationId)!;
     const node=view.plan.nodes.find(n=>n.nodeId===row.nodeId)!;
     const phase=turn+'-research';
+    const live=node.lifecycleMode==='interactive';
     await db.appendExchange(row.invocationId,phase,0,()=>{
         const results=(message.tool_calls ?? []).map((call,index)=>{
             const name=call.function?.name ?? '',op=phase+'-'+index;
             let output:unknown;
             try {
-                if (!participantReadTools.has(name)) fail('WORKFLOW_TOOL_NOT_ALLOWED');
+                if (!participantReadTools.has(name) && !(live && name==='commit_blackboard_snapshot' && message.tool_calls?.length===1))
+                    fail('WORKFLOW_TOOL_NOT_ALLOWED');
                 output=invokeWorkflowTool({row,node,db,author,transcriptSha:'',provider:''},op,call);
             } catch (error) {output={error:roomErrorCode(error)};}
             db.audit.record(row,op,'tool',{actorId:author,toolExchange:{name,input:call.function?.arguments,output}},turn);
@@ -34,6 +39,7 @@ export interface RoomTurnGuard {
     authorize():Promise<void>;
     reserve(input:Pick<WorkflowModelInput,'messages'> & Partial<WorkflowModelInput>,maximum:number):Promise<void>;
     memberReads(alias:string,message:ChatMessage):Promise<string>;
+    discussionContext?():string;
     allowance(minimum:number,desired:number):number;
     uncertain(output:unknown):void;
     finish(used:number,output:unknown):void;
@@ -51,7 +57,13 @@ export function workflowTurnGuard(repository:WorkflowRepositoryFactory,authorize
             if (Date.now()>=current.deadline) return fail('WORKFLOW_TIMEOUT');
             if (current.status!=='running' || (current.phaseId ?? current.invocationId)!==scope.operationId) return fail('WORKFLOW_TURN_STOPPED');
         };
-        return {authorize:check,async memberReads(alias,message){await check();return memberReads(db,row,turn,alias,message);},allowance(minimum,desired) {
+        const discussionContext=room.lifecycleMode==='interactive'?()=>{
+            const document=db.roomDocument(room.id);
+            const evidence=db.board.read(row.invocationId).map(record=>record.entry);
+            const board=compileBoardContext(evidence,room.settings.tokenBudget,textSize,undefined,undefined,Infinity);
+            return JSON.stringify({board:JSON.parse(board),humanInstructions:document?discussionOverrides(document).map(edit=>edit.body):[]});
+        }:undefined;
+        return {authorize:check,discussionContext,async memberReads(alias,message){await check();return memberReads(db,row,turn,alias,message);},allowance(minimum,desired) {
             if (legacy) return Math.min(desired,Math.max(0,room.settings.tokenBudget-room.usedTokens));
             const {available,waiting}=db.availableBudget(op,row.rootRunId);
             if (available<minimum) return fail(waiting?'WORKFLOW_RATE_QUEUED':'BUDGET_EXCEEDED');
@@ -61,7 +73,8 @@ export function workflowTurnGuard(repository:WorkflowRepositoryFactory,authorize
             const {messages,connectionSnapshot:_credentials,...modelParameters}=input;
             const key=await provider(input.connectionId ?? '');
             if (!db.admitModel(op,row.invocationId,key,input.model ?? '',maximum)) return fail('WORKFLOW_RATE_QUEUED');
-            try {if (!legacy) db.reserveBudget(op,row.rootRunId,maximum,undefined,true);} catch (error) {db.releaseModel(op);throw error;}
+            try {if (!legacy) db.reserveBudget(op,row.rootRunId,maximum,room.lifecycleMode==='interactive'?row:undefined,true);}
+            catch (error) {db.releaseModel(op);throw error;}
             db.audit.record(row,op+'-request','model',{renderedPromptHash:sha256HexSync(JSON.stringify(messages)),
                 renderedMessages:messages,modelParameters},turn);
         },uncertain(output){

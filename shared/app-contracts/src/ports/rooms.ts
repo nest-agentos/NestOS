@@ -45,7 +45,7 @@ export interface RoomSettings {
     conclusionPolicy?: RoomConclusionPolicy;
 }
 export interface RoomSummary {id: string; title: string; createdAt?: number; updatedAt?: number; activityAt?: number; archivedAt?: number;
-    archiveExpiresAt?: number; branches?: Array<Pick<RoomBranchSummary, 'id' | 'name' | 'createdAt' | 'updatedAt'>>}
+    archiveExpiresAt?: number;managed?:boolean;branches?: Array<Pick<RoomBranchSummary, 'id' | 'name' | 'createdAt' | 'updatedAt'>>}
 export interface RoomMessage {
     id: string;
     speaker: string;
@@ -76,6 +76,8 @@ export interface RoomProgress {
     synthesizing?: boolean;
 }
 export interface RoomView {
+    workflow?: RoomWorkflowLink;
+    structuredBoard?: Array<Pick<import('./room-chains').BlackboardEntry,'entryId'|'kind'|'status'|'title'|'body'> & {truncated?:boolean}>;
     chainManaged?: boolean;
     archiveAvailable?: boolean;
     archivedAt?: number;
@@ -98,6 +100,16 @@ export interface RoomView {
     activeBranchId?: string;
     branches?: RoomBranchSummary[];
     progress?: RoomProgress;
+}
+export interface RoomWorkflowLink {
+    runId: string;
+    branchId: string;
+    invocationId: string;
+    lifecycleMode: 'interactive' | 'bounded_stage';
+    stageCount: number;
+    status?:import('./room-chains').NodeStatus;
+    snapshotId?: string;
+    budget: {limit:number;spent:number;reserved:number};
 }
 export interface RoomScope {projectId: string; roomId: string; operationId: string; branchId?: string}
 export type RoomChange = RoomScope & (

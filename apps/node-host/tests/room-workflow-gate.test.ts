@@ -62,6 +62,8 @@ function modelFixture(options: {script?:ReturnType<typeof oversellingScript>;bat
             content=result.content;tool_calls=result.tool_calls;
         } else if (options.script) {
             content=JSON.stringify({text:String(messages[0].content).includes('consistency,')?'库存表已强制乐观锁。':'同意楼上意见',done:true});
+        } else if (inRoom && String(messages[0].content).includes('A publication leaves the conversation open')) {
+            content=JSON.stringify({text:'Discussion completed',done:true,artifact:{name:'Fixture decision',content:'Prefer database validation'}});
         } else if (options.batch && inRoom && closing) {
             const read={name:'read_entries',arguments:JSON.stringify({entryIds:[]})};
             const next=options.batch==='reads'?{name:'search_blackboard',arguments:JSON.stringify({query:'',filters:{}})}:
@@ -745,6 +747,30 @@ it.runIf(process.env.NESTOS_WORKFLOW_BROWSER_BUNDLE && process.env.NESTOS_PLAYWR
             expect(disputedEvidenceMs).toBeLessThan(30000);
             console.info('workflow.browser',{interactiveMs:interactive,evidenceMs:evidence,disputedEvidenceMs,...opening,branches:2});
             expect(interactive).toBeLessThan(5000);expect(opening.logical).toBeLessThan(30);expect(evidence).toBeLessThan(30000);
+            const testUrl='http://127.0.0.1:'+address.port+'/?project=root&discussion=new';
+            const before={http,logical,start:performance.now()};
+            await page.goto(testUrl);
+            await button('开始讨论').waitFor();
+            const simple={ms:Math.round(performance.now()-before.start),http:http-before.http,logical:logical-before.logical};
+            await page.getByLabel('讨论主题').fill('单蜂群扩展验收');
+            await page.getByLabel('选择讨论组').selectOption({index:1});
+            await button('开始讨论').click();
+            await page.waitForURL((url:URL)=>url.searchParams.get('discussion')!=='new');
+            const roomId=new URL(page.url()).searchParams.get('discussion')!;
+            await vi.waitFor(async()=>expect(await runtime.roomBackend!.readRoom!({...scope(),roomId})).toMatchObject({activeOperationId:undefined,artifacts:[expect.objectContaining({name:'Fixture decision'})]}),{timeout:12000});
+            await page.locator('.room__artifact-title').filter({hasText:'Fixture decision'}).waitFor();
+            expect(await page.locator('.room-workflow-progress').count()).toBe(0);
+            await button('延续下游阶段').click();
+            await page.getByLabel('选择讨论组').selectOption({index:1});
+            await page.getByLabel('先确认上游黑板，再启动此阶段').check();
+            await button('核对各阶段成员').click();
+            await button('确认并启动下游').click();
+            await page.waitForURL((url:URL)=>url.searchParams.get('run')===roomId);
+            await page.locator('.room-workflow-progress button').first().click();
+            await page.locator('.room-workflow-discussion .room__chat').waitFor();
+            expect((await api.readBranch({...scope(),runId:roomId})).invocations.at(-1)?.status).toBe('waiting_approval');
+            expect(simple.ms).toBeLessThan(5000);expect(simple.logical).toBeLessThan(30);
+            console.info('workflow.discussion.browser',simple);
         } finally {await bus.close();server.closeAllConnections();await new Promise<void>(r=>server.close(()=>r()));}
     });} finally {await browser.close();}
 },60000);
@@ -855,3 +881,53 @@ it('accepts a clarification only with a verbatim cited source and records the ex
     for (const text of ['资料不足','{}','{"entryId":"payment","quote":"9000 seconds"}'])
         expect(groundedFinding(text,records,'Window?')).toMatchObject({kind:'open_question',ids:[],lines:[]});
 });
+
+it('grows an interactive room in place, fences stale confirmation, and forks the sealed discussion on the same ledger',async()=>{
+    await withHost({},async({runtime,projectId,model,host,restart})=>{
+        let api=runtime.roomWorkflows!;
+        const roomId=randomUUID(),scope=()=>({projectId,roomId,operationId:randomUUID()});
+        const roomApi=()=>host().roomBackend!;
+        const opened=await roomApi().changeRoom!({...scope(),kind:'save',settings,revision:0});
+        expect(opened.workflow).toMatchObject({runId:roomId,branchId:roomId,stageCount:1,lifecycleMode:'interactive'});
+        const prompt='TRANSCRIPT_ONLY_TURN',evidence='BOARD_ONLY_DECISION';
+        await roomApi().changeRoom!({...scope(),kind:'send',text:prompt});
+        await vi.waitFor(async()=>expect((await roomApi().readRoom!(scope())).activeOperationId).toBeUndefined(),{timeout:12000});
+        const live=await roomApi().readRoom!(scope());
+        expect(live.workflow?.invocationId).toBe(opened.workflow!.invocationId);
+        expect(live.workflow!.budget.spent).toBeGreaterThan(0);
+        const artifact=async (revision:number,content:string)=>roomApi().changeRoom!({...scope(),kind:'artifact',revision,name:'Decision',content});
+        const draft=await artifact(live.revision,evidence);
+        const request={...scope(),runId:roomId,branchId:roomId,revision:draft.revision,stages:[{source:{kind:'room' as const,id:roomId}}]};
+        const earlier=await api.previewAppend(request);
+        const revised=await artifact(draft.revision,evidence+' updated');
+        await expect(api.change({...request,kind:'appendStage',confirmDigest:earlier.confirmDigest})).rejects.toMatchObject({code:'ROOM_CUT_CHANGED'});
+        const current={...request,revision:revised.revision,operationId:randomUUID()};
+        const preview=await api.previewAppend(current),command={...current,kind:'appendStage' as const,confirmDigest:preview.confirmDigest};
+        const accepted=await api.change(command);
+        expect(await api.change(command)).toEqual(accepted);
+        await expect(api.change({...command,operationId:randomUUID()})).rejects.toMatchObject({code:'WORKFLOW_ALREADY_EXTENDED'});
+        await expect(roomApi().changeRoom!({...scope(),kind:'send',text:'Late message'})).rejects.toMatchObject({code:'ROOM_SNAPSHOT_SEALED'});
+        const run=()=>api.readBranch({...current,operationId:randomUUID()});
+        await vi.waitFor(async()=>expect((await run()).invocations.at(-1)?.status).toBe('completed'),{timeout:15000});
+        const branch=await run(),[first,next]=branch.invocations;
+        expect(first).toMatchObject({roomId,invocationId:opened.workflow!.invocationId,publishedSnapshotId:accepted.snapshotId});
+        expect(next?.pinnedSnapshotIds).toContain(accepted.snapshotId);
+        expect((await api.listRuns({...scope(),status:'completed',rootsOnly:true})).runs).toMatchObject([
+            {runId:roomId,stageCount:2,completedStages:2,status:'completed'},
+        ]);
+        const review=await api.readSnapshot({...current,snapshotId:accepted.snapshotId!});
+        expect(review.entries.some(entry=>entry.body.startsWith(evidence))).toBe(true);
+        expect(JSON.stringify(review)).not.toContain(prompt);
+        expect(JSON.stringify(model.fetch.mock.calls.at(-1)?.[1])).not.toContain(prompt);
+        const newRoomId=randomUUID(),newBranchId=randomUUID(),fork={...scope(),kind:'forkDiscussion' as const,
+            runId:roomId,branchId:roomId,snapshotId:accepted.snapshotId!,newBranchId,newRoomId};
+        await api.change(fork);
+        api=await restart();
+        expect(await api.change(fork)).toMatchObject({runId:roomId,branchId:newBranchId});
+        const copy=await roomApi().readRoom!({...scope(),roomId:newRoomId});
+        expect(copy.workflow).toMatchObject({runId:roomId,branchId:newBranchId,lifecycleMode:'interactive',stageCount:1,budget:branch.budget});
+        expect(copy.messages.some(message=>message.text===prompt)).toBe(true);
+        expect((await run()).invocations[0]?.publishedSnapshotId).toBe(accepted.snapshotId);
+        expect((await roomApi().listRooms!(projectId)).map(room=>room.id)).not.toContain(roomId);
+    });
+},40000);

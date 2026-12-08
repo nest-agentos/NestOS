@@ -188,6 +188,7 @@ export const NESTOS_APPBUS_CONTRACT = {
     },
     'roomWorkflows.inspectSession': {...workflowMethod('inspectSession'),safeToRetry:true},
     'roomWorkflows.previewRevision': {...workflowMethod('previewRevision'), safeToRetry: true},
+    'roomWorkflows.previewAppend': {...workflowMethod('previewAppend'), safeToRetry: true},
     'roomWorkflows.readSnapshot': {...workflowMethod('readSnapshot'), safeToRetry: true},
     'roomWorkflows.readSource': {...workflowMethod('readSource'), safeToRetry: true},
     'roomWorkflows.listRuns': {...workflowMethod('listRuns'), safeToRetry: true},

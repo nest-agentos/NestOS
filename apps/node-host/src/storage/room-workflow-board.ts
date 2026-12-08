@@ -40,13 +40,17 @@ export class WorkflowBlackboard {
     }
     read(invocationId: string): GuardedBoardEntry[] {
         const rows=this.db.prepare(`WITH reader AS (
-            SELECT invocation_id,branch_id,pinned_entries,pinned_snapshots,CASE WHEN status IN ('waiting_approval','paused_human')
-                THEN published_snapshot END AS reviewing FROM node_invocations WHERE invocation_id=?
+            SELECT invocation_id,branch_id,pinned_entries,pinned_snapshots,
+                coalesce(json_extract(d.document,'$.room.activeBranchId'),'main') AS room_branch,
+                CASE WHEN status IN ('waiting_approval','paused_human') THEN published_snapshot END AS reviewing
+            FROM node_invocations i LEFT JOIN workflow_room_documents d USING(room_id) WHERE invocation_id=?
         ), versions AS (
             SELECT e.entry_id,e.entry,0 AS priority,s.key AS seq FROM reader r,json_each(r.pinned_snapshots) s
             JOIN blackboard_entries e ON e.snapshot_id=s.value WHERE e.entry_id IN (SELECT value FROM json_each(r.pinned_entries))
             UNION ALL
-            SELECT e.entry_id,e.entry,1,0 FROM reader r JOIN workflow_supplements x USING(invocation_id) JOIN blackboard_entries e USING(snapshot_id)
+            SELECT e.entry_id,e.entry,1,s.rowid FROM reader r JOIN workflow_supplements x USING(invocation_id)
+            JOIN blackboard_snapshots s USING(snapshot_id) JOIN blackboard_entries e USING(snapshot_id)
+            WHERE x.room_branch_id IS NULL OR x.room_branch_id=r.room_branch
             UNION ALL
             SELECT e.entry_id,e.entry,1,0 FROM reader r JOIN blackboard_entries e ON e.snapshot_id=r.reviewing
             UNION ALL

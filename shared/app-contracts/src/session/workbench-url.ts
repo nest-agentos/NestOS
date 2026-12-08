@@ -16,6 +16,12 @@ export function workbenchHash(resource?: string | null, projectId?: string): str
     if (rootPage) return prefix + '/root/' + rootPage[1];
     const room = roomRoute(resource);
     if (room?.source) return prefix+'/root/rooms/chains/from/'+encodeURIComponent(room.source.sessionId)+'/'+encodeURIComponent(room.source.branch);
+    if (room?.chainId && room.branchId && projectIdPattern.test(room.projectId)) {
+        const query=new URLSearchParams();
+        if (room.branchId!==room.chainId || room.invocationId) query.set('branch',room.branchId);
+        if (room.invocationId) query.set('stage',room.invocationId);
+        return `${prefix}/${room.projectId}/rooms/${room.chainId}${query.size?'?'+query:''}`;
+    }
     if (room?.chain && projectIdPattern.test(room.projectId))
         return `${prefix}/${room.projectId}/rooms/chains${room.chainId ? '/' + room.chainId + (room.branchId ? '/'+room.branchId+(room.invocationId?'/'+room.invocationId:'') : '') : ''}`;
     if (room && projectIdPattern.test(room.projectId))
@@ -64,6 +70,10 @@ export function workbenchUrlResource(path: string): string | undefined {
             || parts.length===5 && roomIdPattern.test(second) && roomIdPattern.test(third))) return roomChainPath(projectId, second, third);
     if (kind === 'rooms' && query === undefined && (parts.length === 2 || parts.length === 3 && roomIdPattern.test(first)))
         return roomPath(projectId, first);
+    if (kind==='rooms' && parts.length===3 && roomIdPattern.test(first) && query!==undefined) {
+        const params=new URLSearchParams(query),branch=params.get('branch'),stage=params.get('stage');
+        if (branch && roomIdPattern.test(branch) && (!stage || roomIdPattern.test(stage))) return roomChainPath(projectId,first,branch,stage ?? undefined);
+    }
     if (kind === 'harness' && query === undefined && parts.length === 5 && ['sessions', 'archived-sessions'].includes(second)) {
         const resource = harnessPrefix + [projectId, first, second, third].join('/');
         if (workbenchHarnessTarget(resource)) return resource;

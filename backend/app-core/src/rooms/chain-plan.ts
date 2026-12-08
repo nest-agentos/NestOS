@@ -17,12 +17,12 @@ export async function confirmRoomChain(services: Services, scope: RoomChainScope
     return {stages, digest: digestText(JSON.stringify([scope.projectId, plan.title.trim(), digestText(plan.input), stages]))};
 }
 
-export async function resolveChainStages(services:Services,scope:RoomChainScope,drafts:readonly RoomChainStageDraft[],catalog?:RoomTarget[]) {
+export async function resolveChainStages(services:Services,scope:RoomChainScope,drafts:readonly RoomChainStageDraft[],catalog?:RoomTarget[],store?:RoomStore) {
     const [fs,targets,saved] = await Promise.all([services.vfs.openFileSystem('/'), catalog ?? listTargets(services,scope.projectId,true),
         drafts.some(stage => stage?.source?.kind === 'group' || stage?.source?.kind === 'template')
             ? discussionGroups(services.vfs, {kind: 'catalog', operationId: scope.operationId}) : undefined]);
     const groups = saved?.kind === 'catalog' ? saved.entries : [];
-    const rooms = new RoomStore(fs);
+    const rooms = store ?? new RoomStore(fs);
     return Promise.all(drafts.map(async (stage): Promise<RoomChainStagePlan> => {
         if (!stage?.source) return fail('ROOM_CHAIN_INVALID');
         const fallback = targets.find(row => row.kind === 'connection' && row.id === stage.connectionId)
@@ -41,7 +41,7 @@ async function stageSettings(source: RoomChainStageDraft['source'], scope: RoomC
     groups: Extract<Awaited<ReturnType<typeof discussionGroups>>, {kind: 'catalog'}>['entries'], fallback?: RoomTarget): Promise<RoomSettings> {
     if (source.kind === 'room' && chainUUID.test(source.id)) {
         const room = await rooms.read({...scope, roomId: source.id});
-        if (room.archive || room.chainId) return fail('ROOM_CHAIN_ROOM_UNAVAILABLE');
+        if (room.archive || room.chainId && room.lifecycleMode!=='interactive') return fail('ROOM_CHAIN_ROOM_UNAVAILABLE');
         return room.settings;
     }
     if (source.kind === 'group') {

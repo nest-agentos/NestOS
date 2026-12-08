@@ -71,7 +71,7 @@ export interface ApplicationViewOptions extends LocalBackendOptions { preload?: 
 export function createApplicationClient(services: LocalApplicationServices, options: ApplicationViewOptions = {}): ApplicationClient & { close(): Promise<void> } {
     if (options.configurationReadonly) services = {...services, agentService: publicConfiguration(services.agentService), llmDriver: publicConfiguration(services.llmDriver)};
     const scope = new ViewScope(), backend = bindApplicationBackend(services, options, scope);
-    const { acquireConversation: _acquireConversation, roomExecution: _roomExecution, roomChainService: _roomChainService, roomWorkflows: _roomWorkflows, editorSwapStore: _editorSwapStore, diagnostics: _diagnostics, events: _events, serviceControl: _serviceControl, kanbanHarnessDefaults: _kanbanHarnessDefaults, dreamHarnessDefaults: _dreamHarnessDefaults, ...publicServices } = services;
+    const { acquireConversation: _acquireConversation, roomExecution: _roomExecution, roomBackend:_roomBackend, roomChainService: _roomChainService, roomWorkflows: _roomWorkflows, editorSwapStore: _editorSwapStore, diagnostics: _diagnostics, events: _events, serviceControl: _serviceControl, kanbanHarnessDefaults: _kanbanHarnessDefaults, dreamHarnessDefaults: _dreamHarnessDefaults, ...publicServices } = services;
     delete publicServices.sessionLifecycle;
     return { services: { ...publicServices, agentService: withConfigurationImport(services.agentService),
         llmDriver: withConfigurationImport(services.llmDriver), flowEngine: { engine: services.flowEngine.engine }, kernel: { kernel: services.kernel.kernel,
@@ -99,7 +99,7 @@ export function bindApplicationBackend(services: LocalApplicationServices, optio
     };
     const listProjectRooms = projects && vfs
         ? async (project: import('@nestos/app-contracts/services').ProjectFolder) =>
-            roomSummaries(new RoomStore(await vfs.openFileSystem('/')), kernel.kernel, project.project.id)
+            services.roomBackend?.listRooms?.(project.project.id) ?? roomSummaries(new RoomStore(await vfs.openFileSystem('/')), kernel.kernel, project.project.id)
         : undefined;
     const createWorkbench = (request: Parameters<NonNullable<ApplicationBackend['openWorkbench']>>[0]) =>
         new ResourceWorkbench(services, () => prepareChat()).initialize(backend, request);
@@ -190,6 +190,7 @@ export function bindApplicationBackend(services: LocalApplicationServices, optio
             previewRoomReferences: async (request: Parameters<NonNullable<ApplicationBackend['previewRoomReferences']>>[0]) => (await roomService()).previewRoomReferences(request),
             readRoom: async (request: import('@nestos/app-contracts/services').RoomScope) => (await roomService()).readRoom(request),
             changeRoom: async (request: import('@nestos/app-contracts/services').RoomChange) => (await roomService()).changeRoom(request),
+            ...services.roomBackend,
             roomWorkflows: services.roomWorkflows,
             ...(services.roomChainService && {roomChains: services.roomChainService.read.bind(services.roomChainService),
                 changeRoomChain: services.roomChainService.change.bind(services.roomChainService)}),

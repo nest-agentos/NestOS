@@ -332,6 +332,7 @@ export function overlayAppBusBackend(
     roomWorkflows: {
       inspectSession: request => bus.request('roomWorkflows.inspectSession', request),
       previewRevision: request => bus.request('roomWorkflows.previewRevision', request),
+      previewAppend: request => bus.request('roomWorkflows.previewAppend', request),
       readSnapshot: request => bus.request('roomWorkflows.readSnapshot', request),
       readSource: request => bus.request('roomWorkflows.readSource', request),
       listRuns: request => bus.request('roomWorkflows.listRuns', request),

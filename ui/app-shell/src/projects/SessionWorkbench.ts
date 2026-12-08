@@ -3,8 +3,8 @@ import {ACTION_ICONS, harnessSessionDisplayTitle} from '@nestos/common';
 import {mountSessionRunCards} from '../rooms/workflow-session';
 import {sessionRoomChainPath,roomChainPath, roomPath, roomRoute, sessionMonitorLimit, type RoomRoute} from '@nestos/app-contracts';
 import {sessionSubtreeIds} from '@nestos/app-contracts';
-import type {RoomSummary} from '@nestos/app-contracts/services';
-import type {RoomBackend, RoomPage} from '../rooms/page';
+import type {RoomSummary,RoomView,RoomWorkflowOperatorPort} from '@nestos/app-contracts/services';
+import type {PageOptions as RoomPageOptions,RoomBackend,RoomPage} from '../rooms/page';
 import {WorkflowFamilyList} from '../rooms/workflow-family';
 import {roomDirectoryEntries} from '../rooms/sidebar';
 import { fileWindowLabel } from '../workbench/window-identity';
@@ -1183,7 +1183,7 @@ export class SessionWorkbench implements WorkspaceController {
         }
         if (event?.type === 'room.changed') {
             const route = event.resourceId && roomRoute(event.resourceId);
-            if (route && !route.roomId) this.invalidateRoomIndex(route.projectId);
+            if (route && !route.roomId) {this.invalidateRoomIndex(route.projectId);this.invalidateWorkflowLists(route.projectId);}
             if (this.visible && event.resourceId === this.active) this.roomPages.get(event.resourceId!)?.invalidate();
             return;
         }
@@ -1450,7 +1450,10 @@ export class SessionWorkbench implements WorkspaceController {
         }
         const navigationStarted = performance.now();
         if (room?.branchId && room.roomId) return this.selectRoomBranch(room.projectId, room.roomId, room.branchId);
-        if (room) return this.openRoom(resourceId, room);
+        if (room) {
+            const root=room.chainId && room.branchId===room.chainId && !room.invocationId;
+            return this.openRoom(root?roomPath(room.projectId,room.chainId):resourceId,room,options.reload);
+        }
         const projectAction=parseProjectAction(resourceId);
         if(projectAction)return this.openProjectAction(projectAction);
         if (isProjectDreamResource(resourceId)) return this.openProjectDream(resourceId);
@@ -2754,7 +2757,6 @@ export class SessionWorkbench implements WorkspaceController {
             },
             rooms: this.backend.listRooms && (id => this.roomLists.get(id) ?? []),
             workflows:this.createWorkflowList(),
-            roomChains: !!(this.backend.roomChains && this.backend.changeRoomChain),
             refresh: () => this.refresh(),
             projectRenamed: (from, to) => this.remapProjectRoutes(folderBrowserPath(from.path), folderBrowserPath(to.path), to.name),
             projectSettings: id => this.projectSettingsDialog(id),
@@ -3140,7 +3142,7 @@ export class SessionWorkbench implements WorkspaceController {
         else if (this.projectNavigation?.currentProject()?.project.id === projectId) this.refreshRoomList(projectId);
     }
 
-    private async openRoom(id: string, route: RoomRoute): Promise<void> {
+    private async openRoom(id: string, route: RoomRoute,reload=false): Promise<void> {
         this.onBeforeNavigate?.(); ++this.openIntent; this.cancelViewLoad();
         const load = this.viewLoads.begin(), projects = this.projects;
         if (!projects || !this.backend.readRoom || !this.backend.listRooms || !this.backend.roomTargets || !this.backend.roomMentions || !this.backend.previewRoomReferences || !this.backend.changeRoom) throw new Error(t('toolbox.unavailable'));
@@ -3152,6 +3154,7 @@ export class SessionWorkbench implements WorkspaceController {
             const owner = selected?.project.id === route.projectId ? selected : await load.read(() => projects.get(route.projectId));
             const tab = candidate = await this.tabs.open(id, t('room.list'), false, true);
             load.check(); this.setRemoteFileAvailability(false);
+            if (tab.value && reload) {await this.disposeTab(tab);tab.value=undefined;}
             if (tab.value) {
                 await this.restoreEditor(tab.value);
                 await load.read(() => this.roomPages.get(id)!.activate());
@@ -3182,15 +3185,22 @@ export class SessionWorkbench implements WorkspaceController {
 
     private async mountRoom(tab: WorkbenchTab<RetainedEditor>, route: RoomRoute, owner: ProjectFolder, load: ViewLoad): Promise<void> {
         if (route.chain) return this.mountRoomChain(tab, route, owner, load);
+        let initial:RoomView|undefined;
+        if (route.roomId) {
+            const {roomId,projectId}=route,backend=this.backend;
+            initial=await load.read(()=>backend.readRoom!({roomId,projectId,operationId:randomUUID()})).catch(error=>{
+                if ((error as {code?:string}).code!=='ROOM_NOT_FOUND' || !backend.roomWorkflows) throw error;
+                return undefined;
+            });
+            if (initial?.workflow && initial.workflow.stageCount>1) return this.mountRoomChain(tab,
+                {projectId,chain:true,chainId:initial.workflow.runId,branchId:initial.workflow.branchId},owner,load);
+            if (!initial) {
+                const view=await load.read(()=>backend.roomWorkflows!.readBranch({projectId,runId:roomId,operationId:randomUUID()}));
+                return this.mountRoomChain(tab,{projectId,chain:true,chainId:roomId,branchId:view.branch.branchId},owner,load,view);
+            }
+        }
         const {RoomPage} = await load.read(() => import('../rooms/page'));
-        const page = new RoomPage({...route, backend: this.backend as RoomBackend,
-            open: roomId => this.openResource(roomPath(route.projectId, roomId)),
-            openNative: (profile, session) => this.openResource(remoteSessionPath(owner.path, profile, session)),
-            changed: room => {
-                this.tabs.title(roomPath(route.projectId, room.id), room.settings.title);
-                this.acceptRoomSummary(route.projectId, {id: room.id, title: room.settings.title, createdAt: room.createdAt,
-                    updatedAt: room.updatedAt, branches: room.branches?.filter(branch => branch.id !== 'main')});
-            }});
+        const page = new RoomPage({...this.roomOptions(route.projectId,owner),roomId:route.roomId,initial});
         this.roomPages.set(tab.id, page);
         this.active = tab.id;
         this.previewCleanup = () => {this.roomPages.delete(tab.id); return page.destroy();};
@@ -3200,12 +3210,28 @@ export class SessionWorkbench implements WorkspaceController {
         this.retainEditor();
         await load.read(() => page.mount(tab.panel));
     }
-    private async mountRoomChain(tab: WorkbenchTab<RetainedEditor>, route: RoomRoute, owner: ProjectFolder, load: ViewLoad): Promise<void> {
-        const {RoomChainPage} = await load.read(() => import('../rooms/chain-page'));
+    private roomOptions(projectId:string,owner:ProjectFolder):RoomPageOptions {
+        const open=(roomId:string)=>this.openResource(roomPath(projectId,roomId));
+        return {projectId,backend:this.backend as RoomBackend,workflow:this.backend.roomWorkflows,open,
+            navigation:{openRoom:open,openAdvanced:()=>this.openResource(roomChainPath(projectId)),
+                openRun:(run,branch)=>this.openResource(roomChainPath(projectId,run,branch),{reload:true})},
+            openNative: (profile, session) => this.openResource(remoteSessionPath(owner.path, profile, session)),
+            changed: room => {
+                this.tabs.title(roomPath(projectId, room.id), room.settings.title);
+                if (room.workflow?.stageCount && room.workflow.stageCount>1 || room.workflow?.lifecycleMode==='bounded_stage') return;
+                this.acceptRoomSummary(projectId, {id: room.id, title: room.settings.title, createdAt: room.createdAt,
+                    updatedAt: room.updatedAt,managed:!!room.workflow,branches: room.branches?.filter(branch => branch.id !== 'main')});
+            }};
+    }
+    private async mountRoomChain(tab: WorkbenchTab<RetainedEditor>, route: RoomRoute, owner: ProjectFolder, load: ViewLoad,
+        initial?:Awaited<ReturnType<RoomWorkflowOperatorPort['readBranch']>>): Promise<void> {
+        const [{RoomChainPage},{RoomPage}] = await load.read(()=>Promise.all([import('../rooms/chain-page'),import('../rooms/page')]));
         const backend = this.backend;
         if (!backend.roomChains || !backend.changeRoomChain || !backend.listRooms || !backend.roomTargets || !backend.readRoom)
             throw new Error(t('toolbox.unavailable'));
-        const page = new RoomChainPage({...route,changed:()=>this.invalidateWorkflowLists(route.projectId),
+        const room=this.roomOptions(route.projectId,owner);
+        const page = new RoomChainPage({...route,initial,changed:()=>this.invalidateWorkflowLists(route.projectId),openRoom:room.open,
+            renderRoom:(id,readOnly)=>new RoomPage({...room,roomId:id,readOnly,changed:()=>{}}),
             openNative:(profile,session)=>this.openResource(remoteSessionPath(owner.path,profile,session)),backend: {roomWorkflows:backend.roomWorkflows,roomChains: backend.roomChains, changeRoomChain: backend.changeRoomChain,
             readRoom: backend.readRoom, listRooms: backend.listRooms, roomTargets: backend.roomTargets, discussionGroups: backend.discussionGroups},
             open: (id,branch) => this.openResource(roomChainPath(route.projectId, id,branch), {fromSidebar: true}),

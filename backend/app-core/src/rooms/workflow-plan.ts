@@ -8,25 +8,27 @@ import {digestText} from './chain-store';
 import {listTargets} from './targets';
 import {normalizeSettings,fail} from './rules';
 import {validateWorkflowGraph} from './workflow-routing';
-import type {WorkflowRepository} from './workflow-repository';
+import type {WorkflowRepository,WorkflowRepositoryFactory} from './workflow-repository';
+import {RoomStore} from './store';
 
 type Services=Pick<LocalApplicationServices,'vfs'|'projects'|'agentService'>;
 type Preview=Parameters<RoomWorkflowOperatorPort['preview']>[0];
 type Revision=Parameters<RoomWorkflowOperatorPort['previewRevision']>[0];
 
-export async function previewWorkflowPlan(services:Services,request:Preview,db?:WorkflowRepository,external?:import('./workflow-external').WorkflowExternalPort) {
+export async function previewWorkflowPlan(services:Services,request:Preview,db?:WorkflowRepository,external?:import('./workflow-external').WorkflowExternalPort,rooms?:WorkflowRepositoryFactory) {
     if (!Array.isArray(request.evidenceEntryIds) || request.initialInput!==undefined &&
         (typeof request.initialInput!=='string' || !request.initialInput.trim() || request.initialInput.length>120000)) fail('INVALID_WORKFLOW_INPUT');
     const expanded=request.plan?.nodes?.some(n=>n?.executor?.nodeKind==='sub_chain')
         ?expandSavedSubplans(request.plan,key=>db?.confirmedPlan(key) ?? fail('PLAYBOOK_REVISION_NOT_FOUND')):request.plan;
     const needsCatalog=request.playbook || expanded?.nodes?.some(n=>n?.executor?.nodeKind==='swarm_room');
     const targets=needsCatalog?await listTargets(services,request.projectId,true):[];
-    const plan=request.playbook ? await expandPlaybook(services,request,targets) : expanded;
+    const plan=request.playbook ? await expandPlaybook(services,request,targets,rooms) : expanded;
     if (!Array.isArray(plan?.nodes) || !plan.nodes.length || typeof plan.title!=='string' || !plan.title.trim() || plan.title.length>160 || !plan.policy) return fail('INVALID_WORKFLOW_PLAN');
     for (const key of ['maxDepth','maxConcurrency','rootTokenBudget','wallClockTimeoutMs','approvalTimeoutMs'] as const)
         if (!Number.isSafeInteger(plan.policy[key]) || plan.policy[key]<(key==='maxDepth'?0:1)) fail('INVALID_WORKFLOW_POLICY');
     if (plan.nodes.some(n=>n.nestingDepth!==undefined && (!Number.isSafeInteger(n.nestingDepth) || n.nestingDepth<0 || n.nestingDepth>plan.policy.maxDepth))) return fail('SUBPLAN_DEPTH_EXCEEDED');
     validateWorkflowGraph(plan);
+    if (plan.nodes.some(node=>node.lifecycleMode==='interactive') && plan.nodes.length!==1) return fail('INVALID_INTERACTIVE_NODE');
     const resolved=plan.nodes.map(node=>{
         if (node.executor?.nodeKind!=='external_agent') return resolveNode(node,targets);
         const bound=external?.describe(request.projectId,node.executor) ?? fail('EXTERNAL_BINDING_NOT_FOUND');
@@ -38,14 +40,17 @@ export async function previewWorkflowPlan(services:Services,request:Preview,db?:
     return {resolvedPlan,confirmDigest:digestText(JSON.stringify(identity))};
 }
 
-async function expandPlaybook(services:Services,request:Preview,targets:RoomTarget[]):Promise<SubPlanSpec> {
+async function expandPlaybook(services:Services,request:Preview,targets:RoomTarget[],rooms?:WorkflowRepositoryFactory):Promise<SubPlanSpec> {
     const playbook=request.playbook!;
     if (request.plan || !Array.isArray(playbook.stages) || !playbook.stages.length)
         return fail('INVALID_WORKFLOW_PLAYBOOK');
-    const stages=await resolveChainStages(services,request,playbook.stages,targets);
+    const store=rooms?new RoomStore(await services.vfs.openFileSystem('/'),rooms):undefined;
+    const stages=await resolveChainStages(services,request,playbook.stages,targets,store);
+    if (playbook.lifecycleMode==='interactive' && stages.length!==1) return fail('INVALID_INTERACTIVE_NODE');
     return {title:playbook.title,policy:playbook.policy,nodes:stages.map((stage,index)=>({
         nodeId:'stage-'+(index+1),dependsOn:index?['stage-'+index]:[],checkpointBeforeStart:stage.checkpoint,onSignal:[],
-        executor:{nodeKind:'swarm_room',settings:stage.settings,fallbackModels:playbook.stages[index]!.fallbackModels ?? []},
+        ...(playbook.lifecycleMode?{lifecycleMode:playbook.lifecycleMode}:{}),
+        executor:{nodeKind:'swarm_room',settings:playbook.lifecycleMode==='interactive'?{...stage.settings,title:playbook.title,tokenBudget:playbook.policy.rootTokenBudget}:stage.settings,fallbackModels:playbook.stages[index]!.fallbackModels ?? []},
     }))};
 }
 
@@ -63,7 +68,7 @@ function resolveNode(node:RunnableNode,targets:RoomTarget[]) {
             return fail('ROOM_CHAIN_MODEL_UNAVAILABLE');
     }
     const closer=pinned.find(p=>p.member.role==='moderator') ?? pinned.at(-1)!;
-    if (closer.member.target.kind!=='connection') return fail('CLOSER_REQUIRES_TOOL_CALLS');
+    if (node.lifecycleMode!=='interactive' && closer.member.target.kind!=='connection') return fail('CLOSER_REQUIRES_TOOL_CALLS');
     const alternatives=node.executor.fallbackModels;
     if (!Array.isArray(alternatives) || new Set(alternatives).size!==alternatives.length) fail('INVALID_FALLBACK_MODELS');
     for (const {member} of pinned.filter(p=>p.member.target.kind==='connection')) {

@@ -222,7 +222,8 @@ async function projectSources(result: ProjectSources, groups: string[], reader: 
     }
     if (includes('file') && idle) result.sources.push(fileSource(project, reader));
     if (includes('dream') && idle && services.dream) result.sources.push(singlePage(project, 'dream', async () => [dream(project)]));
-    if (includes('swarm') && idle) result.sources.push(singlePage(project, 'swarm', async () => (await readRooms(project)).map(room => swarm(project, room))));
+    if (includes('swarm') && idle) result.sources.push(singlePage(project, 'swarm', async () => (await readRooms(project))
+        .filter(room=>!room.managed || !services.roomWorkflows).map(room => swarm(project, room))));
     if (includes('swarm') && idle && services.roomWorkflows) {
         const workflows=services.roomWorkflows;
         result.sources.push({id:sourceId(project,'workflow'),async read(cursor) {
@@ -387,7 +388,7 @@ function dream(project: ProjectFolder): Candidate {
 
 function workflowRow(project:ProjectFolder,item:WorkflowFamilyItem):Candidate {
     return {...row(project,{kind:'swarm',key:'workflow:'+item.path,path:item.path,title:item.title,activityAt:item.at}),
-        createdAt:item.at,hasChildren:item.hasChildren,orderKey:item.path};
+        progress:item.progress,createdAt:item.at,hasChildren:item.hasChildren,orderKey:item.path};
 }
 function swarm(project: ProjectFolder, room: RoomSummary): Candidate {
     const id = project.project.id;

@@ -5,6 +5,8 @@ import {benchmarkForm} from './workflow-benchmark';
 import {SessionEvidencePicker} from './workflow-session';
 import {WorkflowRunPage} from './workflow-page';
 import {chainButton, chainElement, confirmStageMembers, RoomChainPlanForm} from './chain-plan';
+import type {SimpleDiscussion,RoomPage} from './page';
+import type {RoomWorkflowOperatorPort} from '@nestos/app-contracts/services';
 
 type ChainBackend = Required<Pick<ApplicationBackend, 'roomChains' | 'changeRoomChain' | 'listRooms' | 'roomTargets' | 'readRoom'>>
     & Pick<ApplicationBackend, 'discussionGroups'|'roomWorkflows'>;
@@ -13,6 +15,8 @@ interface Options {
     projectId: string; chainId?: string; branchId?:string;invocationId?:string;source?:WorkflowSessionRef; backend: ChainBackend;
     changed?():void;openNative?(profile:string,session:string):Promise<void>;
     open(id?: string,branch?:string): Promise<void>; title(value: string): void;
+    openRoom?(id:string):Promise<void>;renderRoom?:(id:string,readOnly:boolean)=>RoomPage;
+    initial?:Awaited<ReturnType<RoomWorkflowOperatorPort['readBranch']>>;
 }
 
 export class RoomChainPage {
@@ -34,12 +38,14 @@ export class RoomChainPage {
     private visible = true;
     private disposed = false;
     private view?: string;
+    private simple?:SimpleDiscussion;
 
     constructor(private readonly options: Options) {
         if (options.chainId && options.branchId && options.backend.roomWorkflows) {
             this.workflow=new WorkflowRunPage(options.backend.roomWorkflows,options.projectId,options.chainId,options.branchId,
                 ()=>options.backend.roomTargets(options.projectId),options.title,work=>this.action(work),active=>this.schedule(active),branch=>options.open(options.chainId,branch),
-                options.invocationId,roomId=>options.backend.readRoom({projectId:options.projectId,roomId,operationId:randomUUID()}),options.openNative,options.changed);
+                options.invocationId,roomId=>options.backend.readRoom({projectId:options.projectId,roomId,operationId:randomUUID()}),options.openNative,options.changed,
+                options.renderRoom,options.initial);
         }
         this.element.className = 'room-chain-page';
         this.status.setAttribute('role', 'status');
@@ -55,7 +61,7 @@ export class RoomChainPage {
         window.addEventListener('online', this.observe);
     }
     async activate(): Promise<void> {
-        if (this.disposed || !this.visible || this.form || this.benchmarkOpen || this.running) return;
+        if (this.disposed || !this.visible || this.form || this.benchmarkOpen || this.running || this.simple) return;
         this.background=this.action(async () => {
             if (this.workflow) {
                 if (this.workflow.element.parentElement!==this.body) this.body.replaceChildren(this.workflow.element);
@@ -102,6 +108,7 @@ export class RoomChainPage {
     }
     setVisible(visible: boolean): void {
         this.visible = visible;
+        this.workflow?.setVisible(visible);
         this.observe();
     }
     private readonly observe = (): void => {
@@ -116,7 +123,20 @@ export class RoomChainPage {
         this.disposed = true; clearTimeout(this.timer); this.observer?.disconnect();
         document.removeEventListener('visibilitychange', this.observe);
         window.removeEventListener('online',this.observe);
+        this.simple?.destroy();
+        await this.workflow?.destroy();
         this.element.remove();
+    }
+    private async openSimple() {
+        const {SimpleDiscussion}=await import('./page');
+        const {backend,projectId,source,openRoom}=this.options;
+        if (!backend.roomWorkflows || !source || !openRoom || this.disposed) return;
+        const picker=new SessionEvidencePicker(backend.roomWorkflows,source,work=>this.action(work));
+        const simple=new SimpleDiscussion(backend.roomWorkflows,backend,projectId,openRoom,
+            ()=>({...source,keys:[...picker.selected.keys()]}));
+        this.simple=simple;
+        await Promise.all([picker.load(),simple.mount()]);
+        if (!this.disposed) this.body.replaceChildren(chainButton(t('room.list'),()=>this.backToList()),picker.element,simple.element);
     }
     private read(request: WithScope<RoomChainRead>) {
         return this.options.backend.roomChains({...request, projectId: this.options.projectId, operationId: randomUUID()});
@@ -160,6 +180,8 @@ export class RoomChainPage {
             }
             if (!this.disposed) this.body.replaceChildren(chainButton(t('room.chain.title'), () => this.backToList()), this.form.element);
         }));
+        if (this.options.source && this.options.openRoom && this.options.backend.roomWorkflows)
+            list.prepend(chainButton(t('room.new'),()=>void this.action(()=>this.openSimple())));
         const api=this.options.backend.roomWorkflows;
         const demo=api && !this.legacyOnly && this.options.projectId==='root'?[chainButton(t('room.benchmark.title'),()=>void this.action(async()=>{
             const form=await benchmarkForm(api,()=>this.options.backend.roomTargets('root'),this.options.source,work=>this.action(work),async(id,branch)=>{this.options.changed?.();await this.options.open(id,branch);});
@@ -230,6 +252,7 @@ export class RoomChainPage {
             ...confirmStageMembers(draft.plan, draft.confirmation, form.targets, plan => void this.review(plan), begin), previous, submit);
     }
     private backToList(): void {
+        this.simple?.destroy();this.simple=undefined;
         this.benchmarkOpen=false;this.form = undefined;this.materials=undefined;
         this.draft = undefined;this.playbook=undefined;
         this.body.replaceChildren();

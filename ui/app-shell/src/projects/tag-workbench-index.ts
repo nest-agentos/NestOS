@@ -23,6 +23,7 @@ export interface TaggedWorkbenchEntry {
     userTags: string[];
     attention: AttentionLevel;
     statusText?: string;
+    progress?:string;
     createdAt?: number;
     activityAt: number;
     children?: TaggedWorkbenchEntry[];

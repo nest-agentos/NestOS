@@ -114,7 +114,7 @@ export function invokeWorkflowTool(turn: WorkflowTurn, op: string, call: ToolCal
             const {blobSha,startLine,endLine}=checked<Extract<BoardQuery,{kind:'fetch_blob_lines'}>>(lines,args);
             return db.readLines(row.invocationId,blobSha,startLine,endLine);
         }
-        case 'commit_blackboard_snapshot': return db.publishDrafts(op,sender,author,checked<{entries:AgentBoardDraft[]}>(commit,args).entries,[transcriptSha]);
+        case 'commit_blackboard_snapshot': return db.publishDrafts(op,sender,author,checked<{entries:AgentBoardDraft[]}>(commit,args).entries,transcriptSha?[transcriptSha]:[]);
         case 'submit_control_signal': return db.submitControlSignal(op,sender,checked<ControlPlaneSignal>(signal,args));
         default: return fail('INVALID_WORKFLOW_TOOL');
     }

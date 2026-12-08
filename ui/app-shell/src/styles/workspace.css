@@ -2439,3 +2439,20 @@
 @media (max-width: 768px) {
     .room-workflow-review:has(> aside:not([hidden])) { grid-template-columns: minmax(0, 1fr); }
 }
+
+.room-with-workflow { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+.room-with-workflow__content { flex: 1 1 auto; min-height: 0; }
+.room-discussion-controls { flex: none; padding: 4px 12px; }
+.room-discussion-controls > div:first-child { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.room-discussion-controls > p:empty, .room-discussion-controls > div:empty { display: none; }
+.room-discussion-controls form { display: grid; gap: 8px; margin-block: 6px; }
+.room-discussion-controls label { display: flex; align-items: center; gap: 8px; }
+.room-discussion-controls fieldset { min-inline-size: 0; }
+.room-with-workflow[data-room-readonly] :is(.llm-chat__composer, .room__branch-trigger, .room__quick-action, .room__new-artifact) { display: none; }
+.room-with-workflow[data-room-readonly] .room__actions > button:not(.room__aside-toggle),
+.room-with-workflow[data-room-readonly] .room__artifact-actions > button:not(.room__copy-markdown) { display: none; }
+.room-workflow-discussion { min-height: 22rem; height: min(62dvh, 44rem); }
+.room-workflow--compact > :is(h3, ol, div:not(.room-workflow-review)) { display: none; }
+.room-workflow--compact .room-workflow-discussion { height: calc(100dvh - 11rem); }
+.room-workflow-progress { display: flex; gap: 8px; list-style: none; margin-block: 8px; padding: 0; overflow-x: auto; }
+.room-workflow-progress > button { flex: 0 0 auto; }

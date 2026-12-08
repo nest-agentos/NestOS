@@ -9,9 +9,18 @@ import {listTargets, verifyNative} from './targets';
 import {fail} from './rules';
 import {prepareRoomReferences, searchRoomMentions} from './references';
 import {roomErrorCode} from './turn-result';
+import {roomArchiveSettled} from './archive';
+import type {WorkflowRepositoryFactory} from './workflow-repository';
 
 type RoomBackend = Required<Pick<ApplicationBackend, 'listRooms' | 'roomTargets' | 'roomMentions' | 'previewRoomReferences' | 'readRoom' | 'changeRoom'>>;
 type Services = LocalApplicationServices;
+export interface RoomWorkflowAccess {
+    repository:WorkflowRepositoryFactory;
+    authorize(projectId:string):Promise<void>;
+    authorizeRead(projectId:string):Promise<void>;
+    actor:string;
+    changed?(scope:RoomScope,index:boolean):void;
+}
 const projectPattern = /^[a-zA-Z0-9_-]{1,128}$/;
 const idPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const branchPattern = /^[a-zA-Z0-9_-]{1,128}$/;
@@ -23,7 +32,7 @@ const log = createModuleLogger('room');
 
 export class RoomService implements RoomBackend {
     private disposed = false;
-    constructor(private readonly services: Services) {}
+    constructor(private readonly services: Services,private readonly workflows?:RoomWorkflowAccess) {}
     async listRooms(projectId: string) {
         return roomSummaries(await this.store(projectId), this.services.kernel.kernel, projectId);
     }
@@ -45,9 +54,10 @@ export class RoomService implements RoomBackend {
     }
     async readRoom(scope: RoomScope): Promise<RoomView> {
         this.validateScope(scope);
+        await this.workflows?.authorizeRead(scope.projectId);
         const store = await this.store(scope.projectId);
         const room = scope.branchId ? await store.readBranch(scope, scope.branchId) : await store.read(scope);
-        return {...view(room, scope.operationId), archiveAvailable: !!this.services.sessionArchiveFiles};
+        return this.present(store,scope,view(room,scope.operationId));
     }
     async changeRoom(request: RoomChange): Promise<RoomView> {
         const started = Date.now();
@@ -60,7 +70,9 @@ export class RoomService implements RoomBackend {
             stage = 'persist';
             const result = await this.applyRequest(store, request);
             log.info('room.change', {operationId: request.operationId, stage, kind: request.kind, result: 'success', durationMs: Date.now() - started});
-            return {...result, archiveAvailable: !!this.services.sessionArchiveFiles};
+            const index=['save','archive','unarchive','branch.create','branch.delete','branch.rename','branch.switch'].includes(request.kind);
+            this.workflows?.changed?.(request,index);
+            return this.present(store,request,result);
         } catch (error) {
             const code = roomErrorCode(error);
             log.warn('room.change', {operationId: idPattern.test(request?.operationId ?? '') ? request.operationId : undefined,
@@ -69,8 +81,19 @@ export class RoomService implements RoomBackend {
         }
     }
     private async applyRequest(store: RoomStore, request: RoomChange): Promise<RoomView> {
-        if (request.kind !== 'save' || request.revision !== 0) {
-            if ((await store.read(request)).chainId) return fail('ROOM_CHAIN_MANAGED');
+        if (request.kind==='save' && this.workflows)
+            request={...request,settings:{...request.settings,members:request.settings?.members?.map(({maxOutputTokens:_limit,...member})=>member)}};
+        if (request.kind==='save' && request.revision===0 && this.workflows) {
+            await this.workflows.authorize(request.projectId);
+            return view(await store.createDiscussion(request,changeRoomRecord(request)));
+        }
+        const room=await store.find(request);
+        if (room?.chainId && room.lifecycleMode!=='interactive') return fail('ROOM_CHAIN_MANAGED');
+        if (this.workflows && room?.lifecycleMode==='interactive') await this.workflows.authorize(request.projectId);
+        if (this.workflows && room && !room.chainId && !room.archive && roomArchiveSettled(room)
+            && ['send','save','continue','summarize','artifact'].includes(request.kind)) {
+            await this.workflows.authorize(request.projectId);
+            await store.adoptDiscussion(request,room.revision);
         }
         if (request.kind === 'archive' || request.kind === 'unarchive') {
             const files = this.services.sessionArchiveFiles ?? fail('ROOM_ARCHIVE_UNAVAILABLE');
@@ -101,8 +124,19 @@ export class RoomService implements RoomBackend {
         const room = await store.update(request, before => {
             if (this.disposed) return fail('ROOM_REQUEST_INVALID');
             return changeRoomRecord(request, before, opening?.targets, opening?.references);
-        }, request.kind === 'save' && request.revision === 0);
+        }, request.kind === 'save' && request.revision === 0,false,this.workflows?.actor);
         return view(room);
+    }
+    private async present(store:RoomStore,scope:RoomScope,room:RoomView):Promise<RoomView> {
+        const db=await store.workflow(scope.projectId);
+        const workflow=db?.roomLink(scope.roomId);
+        const structuredBoard=workflow?.lifecycleMode==='interactive' && !scope.branchId
+            ? db?.board.read(workflow.invocationId).filter(row=>row.entry.provenance.nodeId!=='$input' &&
+                row.entry.status!=='invalidated').map(({entry:{entryId,title,kind,status,body}})=>({
+                    entryId,title,kind,status,body:body.slice(0,1024),...(body.length>1024?{truncated:true}:{}),
+                })):undefined;
+        return {...room,...(workflow?{workflow,structuredBoard}:{}),archiveAvailable:!!this.services.sessionArchiveFiles &&
+            (!workflow || workflow.lifecycleMode==='interactive' && !workflow.snapshotId)};
     }
     private async prepareExecution(store: RoomStore, request: Extract<RoomChange, {kind: 'send' | 'continue' | 'summarize'}>) {
         const room = await store.read(request);
@@ -150,7 +184,7 @@ export class RoomService implements RoomBackend {
         return this.openStore();
     }
     private async openStore(): Promise<RoomStore> {
-        return new RoomStore(await this.services.vfs.openFileSystem('/'));
+        return new RoomStore(await this.services.vfs.openFileSystem('/'),this.workflows?.repository);
     }
     dispose(): void {this.disposed = true;}
 }

@@ -2,6 +2,7 @@ import {randomUUID,t} from '@nestos/common';
 import type {BlackboardEntry,HumanBoardEdit,NodeInvocation,PendingPlanRevision,RoomTarget,RoomWorkflowCommand,
     RoomWorkflowOperatorPort,WorkflowSnapshotReview,RoomView,RunnableNode} from '@nestos/app-contracts/services';
 import {addMember,chainButton,chainElement,editMember,label} from './chain-plan';
+import type {RoomPage} from './page';
 
 type View=Awaited<ReturnType<RoomWorkflowOperatorPort['readBranch']>>;
 type Command=RoomWorkflowCommand extends infer C ? C extends RoomWorkflowCommand ? Omit<C,'operationId'|'runId'|'branchId'|'projectId'>:never:never;
@@ -12,6 +13,7 @@ export class WorkflowRunPage {
     private readonly heading=chainElement('h3');
     private readonly summary=chainElement('div');
     private readonly nodes=chainElement('ol');
+    private readonly topology=chainElement('nav');
     private readonly detail=chainElement('div');
     private readonly evidence=chainElement('aside');
     private readonly operations=new Map<string,string>();
@@ -19,22 +21,32 @@ export class WorkflowRunPage {
     private view?:View;
     private readonly forks=new Map<string,{operationId:string;newBranchId:string}>();
     private editing=false;
+    private room?:{id:string;page:RoomPage;panel:HTMLElement};
 
     constructor(private readonly api:RoomWorkflowOperatorPort,private readonly projectId:string,private readonly runId:string,
         private readonly branchId:string,private readonly targets:()=>Promise<RoomTarget[]>,private readonly title:(title:string)=>void,
         private readonly action:Action, private readonly schedule:(active:boolean)=>void,private readonly openBranch:(id:string)=>Promise<void>,
         private readonly focusId?:string,private readonly readRoom?:(id:string)=>Promise<RoomView>,
-        private readonly openNative?:(profile:string,session:string)=>Promise<void>,private readonly changed?:()=>void) {
+        private readonly openNative?:(profile:string,session:string)=>Promise<void>,private readonly changed?:()=>void,
+        private readonly renderRoom?:(id:string,readOnly:boolean)=>RoomPage,private readonly initial?:View) {
         const review=chainElement('div');review.className='room-workflow-review';
-        this.evidence.hidden=true;review.append(this.detail,this.evidence);this.element.append(this.heading,this.summary,this.nodes,review);
+        this.topology.className='room-workflow-progress';this.topology.setAttribute('aria-label',t('room.workflow.children'));
+        this.evidence.hidden=true;review.append(this.detail,this.evidence);this.element.append(this.heading,this.summary,this.topology,this.nodes,review);
     }
     private scope() {return {projectId:this.projectId,branchId:this.branchId,runId:this.runId,operationId:randomUUID()};}
     private button(key:Parameters<typeof t>[0],work:()=>Promise<unknown>) {return chainButton(t(key),()=>void this.action(work));}
 
     async refresh():Promise<boolean> {
-        const view=await this.api.readBranch(this.scope());
+        const view=!this.view && this.initial?this.initial:await this.api.readBranch(this.scope());
         const identity=JSON.stringify([view.confirmDigest,view.invocations,view.budget,view.snapshots,view.branches]);
         const changed=this.previous!==identity;
+        this.view=view;
+        if (view.plan.nodes.length===1 && view.plan.nodes[0]?.lifecycleMode==='interactive') {
+            const live=[...view.invocations].reverse().find(row=>row.nodeId===view.plan.nodes[0]!.nodeId && row.roomId);
+            this.element.classList.add('room-workflow--compact');this.title(view.plan.title);
+            if (live?.roomId) await this.discussion(live.roomId,false);
+            this.schedule(false);return changed;
+        }
         if(this.focusId) {
             const row=view.invocations.find(i=>i.invocationId===this.focusId);
             if(!row) throw Error(t('room.workflow.missingStage'));
@@ -49,6 +61,7 @@ export class WorkflowRunPage {
             this.previous=identity;this.view=view;
             this.heading.textContent=view.plan.title;this.title(view.plan.title);
             this.renderSummary(view);
+            this.renderTopology(view);
             const latest=new Map<string,number>();
             for (const row of view.invocations) if (!row.scopeTag)
                 latest.set(row.nodeId,Math.max(row.attemptSeq,latest.get(row.nodeId) ?? 0));
@@ -59,8 +72,40 @@ export class WorkflowRunPage {
         this.schedule(active);
         return active;
     }
+    private renderTopology(view:View) {
+        this.topology.replaceChildren();
+        if (view.plan.nodes.length<2 || this.focusId) return;
+        for (const node of view.plan.nodes) {
+            const latest=[...view.invocations].reverse().find(row=>row.nodeId===node.nodeId && !row.scopeTag);
+            const name=node.executor.nodeKind==='swarm_room'?node.executor.settings.title:node.nodeId;
+            const button=chainButton(name,()=>void this.action(async()=>{
+                if (!latest) return;
+                if (latest.status==='waiting_approval' && latest.reviewSnapshotId) return this.snapshot(latest.reviewSnapshotId);
+                if (['waiting_approval','queued','pending'].includes(latest.status)) {
+                    const actions=chainElement('ol');actions.append(this.node(view,latest,false));
+                    this.show(actions);
+                    return;
+                }
+                if (latest.roomId && node.executor.nodeKind==='swarm_room') {
+                    this.editing=true;await this.discussion(latest.roomId);
+                } else if (latest.publishedSnapshotId) await this.snapshot(latest.publishedSnapshotId);
+            }));
+            button.disabled=!latest?.roomId && !latest?.publishedSnapshotId;
+            button.title=t(`room.workflow.state.${latest?.status ?? 'pending'}`);
+            this.topology.append(button);
+        }
+    }
 
-    private async discussion(roomId:string) {
+    private async discussion(roomId:string,readOnly=true) {
+        if (this.renderRoom) {
+            if (this.room?.id===roomId && this.room.panel.parentElement===this.detail) return;
+            await this.releaseRoom();
+            const page=this.renderRoom(roomId,readOnly),panel=chainElement('div');
+            panel.className='room-workflow-discussion';
+            this.room={id:roomId,page,panel};this.detail.replaceChildren(panel);
+            await page.mount(panel);
+            return;
+        }
         const room=await this.readRoom?.(roomId);
         if (!room) return;
         const list=chainElement('ol');
@@ -70,6 +115,12 @@ export class WorkflowRunPage {
         this.detail.replaceChildren(chainElement('h4',t('room.chain.transcript')),list);
         const native=room.nativeSession;
         if(native && this.openNative) this.detail.append(chainButton(native.sessionId,()=>void this.action(()=>this.openNative!(native.profileId,native.sessionId))));
+    }
+    setVisible(visible:boolean) {this.room?.page.setVisible(visible);}
+    async destroy() {await this.releaseRoom();}
+    private async releaseRoom() {
+        const old=this.room;this.room=undefined;
+        await old?.page.destroy();
     }
 
     private renderSummary(view:View) {
@@ -205,9 +256,10 @@ export class WorkflowRunPage {
         this.operations.set(key,operationId);
         await this.api.change({...this.scope(),operationId,...command});
         this.changed?.();this.operations.delete(key);
-        this.editing=false;this.detail.replaceChildren();await this.refresh();
+        this.editing=false;await this.releaseRoom();this.detail.replaceChildren();await this.refresh();
     }
     private show(...children:HTMLElement[]) {
+        void this.releaseRoom();
         this.editing=true;this.evidence.hidden=true;this.evidence.replaceChildren();
         this.detail.replaceChildren(...children,chainButton(t('room.workflow.close'),()=>{this.editing=false;this.detail.replaceChildren();this.evidence.hidden=true;this.evidence.replaceChildren();}));
     }

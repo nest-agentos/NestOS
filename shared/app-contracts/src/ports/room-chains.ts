@@ -75,6 +75,7 @@ export type FanInPolicy = {kind: 'all_must_succeed' | 'best_effort_with_warning'
     | {kind: 'quorum'; minimumSucceeded: number};
 
 export interface RunnableNode {
+    readonly lifecycleMode?: 'interactive' | 'bounded_stage';
     readonly nestingDepth?:number;
     readonly nodeId: string;
     readonly executor: {nodeKind: 'swarm_room'; proposalOptions?:readonly {id:string;plan:SubPlanSpec}[]; allowedTools?:readonly string[]; settings: RoomSettings; fallbackModels: readonly string[]}
@@ -180,7 +181,13 @@ export interface PendingPlanRevision {
 export interface WorkflowPlaybook {
     readonly title:string;
     readonly policy:ExecutionPolicy;
+    readonly lifecycleMode?:'interactive';
     readonly stages:readonly (RoomChainStageDraft & {fallbackModels?:readonly string[]})[];
+}
+export interface WorkflowRoomCut {
+    roomId: string;
+    revision: number;
+    stages: WorkflowPlaybook['stages'];
 }
 export interface WorkflowSessionRef {sessionId:string;branch:string}
 export interface WorkflowSessionSelection extends WorkflowSessionRef {keys:string[]}
@@ -197,12 +204,18 @@ export interface WorkflowSnapshotReview {
     diff: {added:string[];modified:string[];removed:string[];overturned:string[];deadEnds:string[]};
     citations: {entryId:string;snapshotId:string;title:string}[];
 }
-export interface WorkflowRunSummary {hasChildren?:boolean;runId:string; branchId:string; title:string; createdAt:number}
+export interface WorkflowRunSummary {
+    hasChildren?:boolean;runId:string;branchId:string;title:string;createdAt:number;
+    stageCount?:number;completedStages?:number;status?:NodeStatus;roomId?:string;
+}
 export interface WorkflowRunCursor {createdAt:number;runId:string;branchId:string}
+export type WorkflowRunFilter='running'|'waiting_approval'|'completed';
 
 /** All commands are authorized in the project and reconciled by operationId and request digest. */
 export type RoomWorkflowCommand = RoomChainScope & {runId: string; branchId: string} & (
     | ({kind:'start';confirmDigest:string} & WorkflowPlanInput)
+    | ({kind:'appendStage';confirmDigest:string} & WorkflowRoomCut)
+    | {kind:'forkDiscussion';roomId:string;snapshotId:string;newBranchId:string;newRoomId:string}
     | {kind: 'approve'; invocationId: string; snapshotId: string; confirmDigest: string; planRevision?: PendingPlanRevision}
     | {kind:'approveSubplan';invocationId:string;snapshotId:string;confirmDigest:string;expectedConfirmDigest:string}
     | {kind: 'editBlackboardAndApprove'; invocationId: string; snapshotId: string; edits: readonly HumanBoardEdit[]; confirmDigest: string}
@@ -224,17 +237,18 @@ export interface RoomWorkflowPort {
     inspectSession(request:RoomChainScope & WorkflowSessionRef & {materials?:boolean;after?:string}):
         Promise<{cards:WorkflowSessionCard[];options:WorkflowMaterialOption[];next?:string}>;
     preview(request: RoomChainScope & WorkflowPlanInput): Promise<RoomWorkflowConfirmation>;
+    previewAppend(request:RoomChainScope & {runId:string;branchId:string} & WorkflowRoomCut):Promise<RoomWorkflowConfirmation>;
     readSnapshot(request:RoomChainScope & {runId:string;branchId:string;snapshotId:string}):Promise<WorkflowSnapshotReview>;
     readSource(request:RoomChainScope & {runId:string;branchId:string;snapshotId:string;blobSha:string;startLine:number;endLine:number}):
         Promise<{lines:readonly string[];startLine:number;totalLines:number;encoding?:'hex'}>;
-    listRuns(request:RoomChainScope & {after?:WorkflowRunCursor;includeLegacy?:boolean;rootsOnly?:boolean}):
+    listRuns(request:RoomChainScope & {after?:WorkflowRunCursor;includeLegacy?:boolean;rootsOnly?:boolean;status?:WorkflowRunFilter}):
         Promise<{runs:WorkflowRunSummary[];next?:WorkflowRunCursor;legacyRuns?:RoomChainSummary[];legacyErrorCode?:string}>;
     previewRevision(request: RoomChainScope & {runId: string; branchId: string; invocationId: string; revision: PendingPlanRevision}):
         Promise<RoomWorkflowConfirmation>;
     change(command: RoomWorkflowCommand): Promise<{
         operationId: string; runId: string; branchId: string; snapshotId?: string; disputedEntryIds?: readonly string[];
     }>;
-    readBranch(request: RoomChainScope & {runId: string; branchId: string}): Promise<{
+    readBranch(request: RoomChainScope & {runId: string; branchId?: string}): Promise<{
         plan:SubPlanSpec;confirmDigest:string;budget:{limit:number;spent:number;reserved:number;overReservation?:number};
         branches?:Branch[];branch: Branch; invocations: readonly NodeInvocation[]; snapshots: readonly BlackboardSnapshot[];
     }>;
@@ -255,7 +269,7 @@ export interface RoomWorkflowPort {
 }
 
 export type RoomWorkflowOperatorPort = Pick<RoomWorkflowPort,
-    'inspectSession' | 'preview' | 'previewRevision' | 'readSnapshot' | 'readSource' | 'listRuns' | 'readBranch' | 'readEntries' | 'fetchBlobLines' | 'listAudit' | 'readAudit' | 'change'>;
+    'inspectSession' | 'preview' | 'previewAppend' | 'previewRevision' | 'readSnapshot' | 'readSource' | 'listRuns' | 'readBranch' | 'readEntries' | 'fetchBlobLines' | 'listAudit' | 'readAudit' | 'change'>;
 
 export interface RoomWorkflowConfirmation {
     readonly confirmDigest: string;

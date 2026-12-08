@@ -7,24 +7,38 @@ import '@nestos/mdxeditor/style.css';
 import {presentChatMention} from '@nestos/llm-ui-adapter/independent';
 import {roomPresentation} from './presentation';
 import {mergeDiscussionTemplates} from './catalog';
+import {DiscussionControls,type DiscussionNavigation} from './workflow-discussion';
+import {chainButton,chainElement,RoomChainPlanForm} from './chain-plan';
+import type {RoomChainPlan,RoomWorkflowCommand,RoomWorkflowOperatorPort,WorkflowSessionSelection} from '@nestos/app-contracts/services';
 
 export type RoomBackend = Required<Pick<ApplicationBackend, 'listRooms' | 'roomTargets' | 'roomMentions' | 'previewRoomReferences' | 'readRoom' | 'changeRoom'>>
     & Pick<ApplicationBackend, 'discussionGroups'>;
 const log = createModuleLogger('workbench-room');
 
-interface PageOptions {
+export interface PageOptions {
     backend: RoomBackend;
     projectId: string;
     roomId?: string;
+    initial?:RoomView;
+    workflow?:RoomWorkflowOperatorPort;
+    navigation?:DiscussionNavigation;
+    readOnly?:boolean;
     open(id: string): Promise<void>;
     openNative(profileId: string, sessionId: string): Promise<void>;
     changed(room: RoomView): void;
 }
 
 export class RoomPage extends RoomViewPage {
-    constructor({backend, projectId, roomId, ...options}: PageOptions) {
+    private readonly container=chainElement('div');
+    private readonly content=chainElement('div');
+    private readonly structured=chainElement('details');
+    private readonly controls?:DiscussionControls;
+    private simple?:SimpleDiscussion;
+    constructor(private readonly host:PageOptions) {
+        const {backend,projectId,roomId,initial,workflow,navigation,readOnly,...options}=host;
         const scope = (operationId = randomUUID()): RoomScope => ({projectId, roomId: roomId!, operationId});
         const presentation = roomPresentation(), defaults = presentation.templates ?? [];
+        let first=initial;
         super({...options, roomId, presentation,
             targets: async () => {
                 const targets = readRoomData('targets', randomUUID(), () => backend.roomTargets(projectId));
@@ -35,16 +49,125 @@ export class RoomPage extends RoomViewPage {
                 if (catalog.kind === 'catalog') presentation.templates = mergeDiscussionTemplates(defaults, catalog.entries);
                 return resolved;
             },
-            read: (operationId, candidateId, branchId) => readRoomData('detail', operationId, () => backend.readRoom({
-                ...scope(operationId), ...(candidateId ? {roomId: candidateId} : {}), ...(branchId ? {branchId} : {}),
-            })),
-            change: (action, operationId, id) => backend.changeRoom({...action, projectId, roomId: id, operationId}),
+            read: async (operationId,candidateId,branchId)=>{
+                const room=first ?? await readRoomData('detail',operationId,()=>backend.readRoom({
+                    ...scope(operationId),...(candidateId?{roomId:candidateId}:{}),...(branchId?{branchId}:{}),
+                }));
+                first=undefined;
+                return this.present(room,!!branchId);
+            },
+            change: async (action,operationId,id)=>this.present(await backend.changeRoom({...action,projectId,roomId:id,operationId})),
             mentions: async query => {
                 const candidates = await backend.roomMentions({...scope(), query});
                 return [...candidates.map(presentChatMention), ...(!query ? referenceHints() : [])];
             },
             preview: text => backend.previewRoomReferences({...scope(), text}),
         });
+        this.container.className='room-with-workflow';
+        this.structured.className='room-structured-board';
+        this.structured.hidden=true;
+        this.content.className='room-with-workflow__content';
+        if (workflow && navigation && roomId) this.controls=new DiscussionControls(workflow,backend,projectId,navigation,()=>this.invalidate());
+        this.container.append(...(this.controls?[this.controls.element]:[]),this.content);
+    }
+
+    async mount(panel:HTMLElement) {
+        panel.replaceChildren(this.container);
+        const {navigation,workflow,roomId,backend,projectId}=this.host;
+        if (!roomId && workflow && navigation) {
+            this.simple=new SimpleDiscussion(workflow,backend,projectId,room=>navigation.openRoom(room));
+            const custom=chainButton(t('room.customDiscussion'),()=>{this.simple=undefined;void super.mount(this.content);});
+            const advanced=chainButton(t('room.chain.new'),()=>void navigation.openAdvanced());
+            this.content.replaceChildren(this.simple.element,custom,advanced);
+            await this.simple.mount();
+            return;
+        }
+        await super.mount(this.content);
+        this.content.querySelector('.room__aside')?.append(this.structured);
+    }
+    async activate() {
+        if (this.simple) return;
+        return super.activate();
+    }
+    async destroy() {
+        this.simple?.destroy();
+        this.container.remove();
+        await super.destroy();
+    }
+    private present(room:RoomView,branch=false) {
+        if (!branch) {
+            this.container.toggleAttribute('data-room-readonly',this.host.readOnly===true || !!room.workflow?.snapshotId);
+            this.controls?.update(room);
+            this.updateStructured(room);
+        }
+        return room;
+    }
+    private updateStructured(room:RoomView) {
+        const entries=room.structuredBoard ?? [];
+        this.structured.hidden=!entries.length;
+        if (!entries.length) return;
+        const body=chainElement('div');
+        const sorted=[...entries].sort((a,b)=>Number(b.status==='disputed')-Number(a.status==='disputed'));
+        for (const entry of sorted) {
+            const article=chainElement('article');
+            const kind=t(`room.workflow.kind.${entry.kind}`);
+            const body=chainElement('p',entry.body);
+            article.append(chainElement('h4',entry.title),chainElement('small',kind),body);
+            if (entry.truncated && room.workflow && this.host.workflow) article.append(this.fullEntry(room,entry.entryId,body));
+            body.append(article);
+        }
+        this.structured.replaceChildren(chainElement('summary',t('room.workflow.structuredBoard')),body);
+    }
+    private fullEntry(room:RoomView,entryId:string,body:HTMLElement) {
+        const button=chainButton(t('room.workflow.readFullEntry'),()=>void this.host.workflow!.readEntries({
+            operationId:randomUUID(),projectId:this.host.projectId,invocationId:room.workflow!.invocationId,query:{kind:'read_entries',entryIds:[entryId]},
+        }).then(([row])=>{if (row) {body.textContent=row.invalidation?.warning ?? row.entry.body;button.remove();}},
+        error=>{button.title=t('room.chain.error',{code:(error as {code?:string}).code ?? 'ROOM_FAILED'});}));
+        return button;
+    }
+}
+
+export class SimpleDiscussion {
+    readonly element=chainElement('section');
+    private readonly status=chainElement('p');
+    private pending?:{key:string;command:Extract<RoomWorkflowCommand,{kind:'start'}>};
+    private busy=false;
+    private closed=false;
+    constructor(private api:RoomWorkflowOperatorPort,private backend:Pick<RoomBackend,'listRooms'|'roomTargets'|'discussionGroups'>,private projectId:string,
+        private open:(roomId:string)=>Promise<void>,private selection?:()=>WorkflowSessionSelection|undefined) {
+        this.element.className='room-chain-page room-discussion-create';
+        this.status.setAttribute('role','status');
+    }
+    async mount() {
+        const form=await RoomChainPlanForm.open(this.backend,this.projectId,plan=>void this.start(plan),false,'discussion');
+        if (!this.closed) this.element.replaceChildren(form.element,this.status);
+    }
+    destroy(){this.closed=true;}
+    private async start(plan:RoomChainPlan) {
+        if (this.busy || this.closed) return;
+        this.busy=true;this.status.textContent='';
+        try {
+            const source=this.selection?.(),key=JSON.stringify([plan,source]),id=randomUUID();
+            if (this.pending && this.pending.key!==key) throw Error('ROOM_CONFIRM_PENDING');
+            if (!this.pending) this.pending={key,command:await this.preview(plan,id,source)};
+            if (this.closed) return;
+            const receipt=await this.api.change(this.pending.command);
+            if (!this.closed) await this.open(receipt.runId);
+            this.pending=undefined;
+        } catch(error) {
+            const failure=error as {code?:string;outcome?:string;details?:{workflowCode?:string}};
+            this.status.textContent=t('room.chain.error',{code:failure.details?.workflowCode ?? failure.code ?? 'ROOM_FAILED'});
+            if (failure.outcome!=='unknown') this.pending=undefined;
+        } finally {this.busy=false;}
+    }
+    private async preview(plan:RoomChainPlan,id:string,source?:WorkflowSessionSelection):Promise<Extract<RoomWorkflowCommand,{kind:'start'}>> {
+        const settings=plan.stages[0]?.source;
+        const input={projectId:this.projectId,operationId:randomUUID(),initialInput:plan.input,
+            evidenceEntryIds:[],...(source?{sessionSource:source}:{}),playbook:{title:plan.title,lifecycleMode:'interactive' as const,
+                stages:plan.stages,policy:{maxDepth:1,maxConcurrency:1,rootTokenBudget:settings?.kind==='template'?settings.settings.tokenBudget:32000,
+                    wallClockTimeoutMs:86400000,approvalTimeoutMs:3600000}}};
+        const preview=await this.api.preview(input);
+        return {...input,kind:'start',runId:id,branchId:id,confirmDigest:preview.confirmDigest};
     }
 }
 

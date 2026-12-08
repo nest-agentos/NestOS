@@ -9,6 +9,7 @@ export function bindLocalApplicationServices(runtime: ApplicationRuntime): Local
     const roomWorkflows = workflows && {
         inspectSession: workflows.inspectSession.bind(workflows),
         previewRevision: workflows.previewRevision.bind(workflows),
+        previewAppend: workflows.previewAppend.bind(workflows),
         readSnapshot: workflows.readSnapshot.bind(workflows),
         readSource: workflows.readSource.bind(workflows),
         listRuns: workflows.listRuns.bind(workflows),
@@ -20,7 +21,7 @@ export function bindLocalApplicationServices(runtime: ApplicationRuntime): Local
         readAudit: workflows.readAudit.bind(workflows),
         change: workflows.change.bind(workflows),
     };
-    return { roomWorkflows, sessionArchiveFiles: runtime.sessionArchiveFiles, roomExecution: runtime.roomExecution, roomChainService: runtime.roomChainService, events: runtime.events, diagnostics: runtime.diagnostics, serviceControl:runtime.serviceControl,editorSwapStore: runtime.editorSwapStore, vfs, llmDriver, agentService, configuration, sessionRepository, flowEngine, sessionFiles, flowInstallations, toolPackages,
+    return { roomWorkflows,roomBackend:runtime.roomBackend, sessionArchiveFiles: runtime.sessionArchiveFiles, roomExecution: runtime.roomExecution, roomChainService: runtime.roomChainService, events: runtime.events, diagnostics: runtime.diagnostics, serviceControl:runtime.serviceControl,editorSwapStore: runtime.editorSwapStore, vfs, llmDriver, agentService, configuration, sessionRepository, flowEngine, sessionFiles, flowInstallations, toolPackages,
         directoryMounts, projects, projectSync, digitalTwin, dream, superadmin, kanban, kanbanHarnessDefaults, dreamHarnessDefaults, kernel, sessionManager, commandBus,
         sessionLifecycle: runtime.sessionLifecycle, recordProjectFileChange: (...args) => projects.recordBrowserFileChange(...args),
         acquireConversation: id => runtime.openConversation(id),

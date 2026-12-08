@@ -9,7 +9,7 @@ import { t, ACTION_ICONS, FILE_BROWSER_ICONS, VFS_TOOLBAR_ICONS, ENTITY_ICONS, F
 import { Toast } from '@nestos/ui-common';
 import { ProjectSyncStatusIndicator, projectSyncIcon } from './sync/indicator';
 import type { ProjectSyncIndicator } from './sync/presentation';
-import { browserTargetFolder, folderBrowserPath, resolveBrowserTarget, roomChainPath, roomPath, PROJECT_SIDEBAR_PREVIEW_LIMIT } from '@nestos/app-contracts';
+import { browserTargetFolder, folderBrowserPath, resolveBrowserTarget, roomPath, PROJECT_SIDEBAR_PREVIEW_LIMIT } from '@nestos/app-contracts';
 import type { ProjectFolder, ProjectNavigationView, ProjectService } from '@nestos/app-contracts/services';
 import { ScopeSelector } from '@nestos/vfs-ui';
 import type { VFSActionDefinition, VFSActionContext, VFSToolbarContext, VFSColumnsOptions, VFSNodeUI, VFSUIShell } from '@nestos/vfs-ui';
@@ -29,7 +29,6 @@ interface Actions {
     projectRenamed?(from: ProjectFolder, to: ProjectFolder): void;
     showDream?: boolean;
     rooms?(projectId: string): RoomSummary[];
-    roomChains?: boolean;
     workflows?:import('../rooms/workflow-family').WorkflowFamilyList;
     projectSettings?(projectId: string): Promise<void>;
     projectStatus?(projectId: string): Promise<void>;
@@ -151,14 +150,6 @@ export class ProjectNavigation {
         this.rooms.setAttribute('aria-label', t('room.new'));
         this.resourceActions.className = 'workbench-project-resource-actions';
         this.resourceActions.append(this.up, this.create, this.rooms);
-        if (this.actions.roomChains) {
-            const chains = document.createElement('button');
-            chains.dataset.projectAction = 'room-chains';
-            this.button(chains, t('room.chain.title'), async () => {
-                if (this.project) await this.actions.navigate?.(roomChainPath(this.project.project.id));
-            });
-            this.resourceActions.append(chains);
-        }
         this.searchControls.className = 'workbench-project-search-controls';
         this.button(this.moreFiles, '… ' + t('project.moreFiles'), async () => {
             const path = this.filesRoot();
@@ -438,7 +429,8 @@ export class ProjectNavigation {
         const root = this.project ? findNode(items, folderBrowserPath(this.project.path)) : undefined;
         const nodes = projectItems(this.project ? root?.children ?? [] : items, query);
         if (this.project && this.actions.rooms) nodes.push(...roomItems(this.project.project.id, null,
-            this.actions.rooms(this.project.project.id), {includeDirectory: !this.actions.navigate}));
+            this.actions.rooms(this.project.project.id).filter(room=>!this.actions.workflows || this.scopeFilter.value!=='swarms' || !showScope || !room.managed),
+            {includeDirectory: !this.actions.navigate}));
         if (this.project && this.actions.showDream) nodes.push(projectDreamItem(this.project.project.id));
         const sorted = this.syncItems(nodes).sort((a, b) => fileFirst(a, b) ?? 0);
         const visible = showScope ? this.scopeFilter.filter(sorted) : sorted;

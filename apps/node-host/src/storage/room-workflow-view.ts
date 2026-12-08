@@ -14,7 +14,7 @@ interface AttemptRow {
 
 export function workflowView(db: WorkflowDatabase, runId: string, branchId: string): RoutingView & {confirmDigest:string; createdAt:number;budget:{limit:number;spent:number;reserved:number;overReservation?:number}} {
     const run = db.prepare(`SELECT coalesce(p.plan,r.plan) AS plan,r.root_run_id,coalesce(p.confirm_digest,r.confirm_digest) AS confirm_digest,
-        created_at,token_limit,spent,reserved,over_reservation FROM chain_runs r JOIN chain_branches b USING(run_id) JOIN budget_ledger USING(root_run_id)
+        coalesce(execution_started_at,created_at) AS created_at,token_limit,spent,reserved,over_reservation FROM chain_runs r JOIN chain_branches b USING(run_id) JOIN budget_ledger USING(root_run_id)
         LEFT JOIN workflow_branch_plans p USING(branch_id) WHERE r.run_id=? AND b.branch_id=?`)
         .get(runId,branchId) as {plan:string;root_run_id:string;confirm_digest:string;created_at:number;token_limit:number;spent:number;reserved:number;over_reservation:number} | undefined;
     if (!run) throw Object.assign(new Error('Unknown workflow branch'), {code:'WORKFLOW_BRANCH_SCOPE'});

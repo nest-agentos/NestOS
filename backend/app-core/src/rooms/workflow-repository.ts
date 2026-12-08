@@ -1,6 +1,8 @@
 import type {WorkflowSeed,WorkflowSessionBinding,WorkflowSessionCard,WorkflowSnapshotReview,AuditSpan, AuditPayload, AgentBoardDraft, ControlPlaneSignal, GuardedBoardEntry, HumanBoardEdit, InvocationIdentity,
     NodeStatus, SubPlanSpec,RoomWorkflowCommand,WorkflowRunCursor,WorkflowRunSummary} from '@nestos/app-contracts/services';
 import type {RoutingView} from './workflow-routing';
+import type {RoomDocument} from './store';
+import type {RoomSummary,RoomWorkflowLink} from '@nestos/app-contracts/services';
 
 export type WorkflowModelBinding=(connection:string,model:string)=>Promise<{provider:string;maxOutput?:number;contextWindow?:number}>;
 
@@ -8,7 +10,19 @@ export type WorkflowModelInput = import('@nestos/llm-tasks').DurableProgramInput
 
 export type WorkflowTurnState = InvocationIdentity & {rootRunId:string;status:NodeStatus;deadline:number};
 export type RevisionApproval=Extract<RoomWorkflowCommand,{kind:'approve'}>;
+export type AppendStage=Extract<RoomWorkflowCommand,{kind:'appendStage'}>;
+export type ForkDiscussion=Extract<RoomWorkflowCommand,{kind:'forkDiscussion'}>;
 export interface WorkflowRepository {
+    roomDocument(roomId:string):RoomDocument|undefined;
+    roomLink(roomId:string):RoomWorkflowLink|undefined;
+    roomSummaries():RoomSummary[];
+    enrollDiscussion(op:string,document:RoomDocument,plan:SubPlanSpec,confirmation:string,spent:number):void;
+    writeRoomDocument(roomId:string,expected:number,document:RoomDocument,operationId:string,actor?:string):void;
+    openStageRoom(roomId:string,document:RoomDocument):void;
+    acceptedAppend(command:AppendStage):{snapshotId:string}|undefined;
+    appendStage(command:AppendStage,plan:SubPlanSpec,actor:string):{snapshotId:string};
+    forkDiscussion(command:ForkDiscussion,actor:string):void;
+    rootBranch(run:string):string|undefined;
     externalReceipt(op:string):{taskId?:string;settled:number;sha?:string;body?:string}|undefined;
     externalIntent(row:import('@nestos/app-contracts/services').NodeInvocation,op:string,cap:number,cancel:boolean):{fresh?:boolean;settled?:number;taskId?:string;sha?:string;body?:string}|undefined;
     stageExternal(op:string,sha:string,body:string):void;
@@ -28,7 +42,7 @@ export interface WorkflowRepository {
     branches(run:string):import('@nestos/app-contracts/services').Branch[];
     readSnapshot(run:string,branch:string,snapshot:string):WorkflowSnapshotReview;
     readSource(run:string,branch:string,snapshot:string,sha:string,start:number,end:number):{lines:string[];startLine:number;totalLines:number};
-    listRuns(after?:WorkflowRunCursor,rootsOnly?:boolean):{runs:WorkflowRunSummary[];next?:WorkflowRunCursor};
+    listRuns(after?:WorkflowRunCursor,rootsOnly?:boolean,status?:import('@nestos/app-contracts/services').WorkflowRunFilter):{runs:WorkflowRunSummary[];next?:WorkflowRunCursor};
     acceptedRevision(command:RevisionApproval):boolean;
     approveRevision(command:RevisionApproval,plan:SubPlanSpec,actorId:string):unknown;
     turnState(roomId:string):WorkflowTurnState;
@@ -39,7 +53,7 @@ export interface WorkflowRepository {
         list(run:string,after:string,limit:number,filter?:Partial<Pick<AuditSpan,'turnId'|'kind'|'invocationId'>>):AuditSpan[];
     };
     acceptedStart(op:string,command:unknown): boolean;
-    startWorkflow(op: string, run: string, branch: string, plan: SubPlanSpec, digest: string, evidenceIds: readonly string[],command:unknown,inputs?:WorkflowSeed[],binding?:WorkflowSessionBinding): unknown;
+    startWorkflow(op: string, run: string, branch: string, plan: SubPlanSpec, digest: string, evidenceIds: readonly string[],command:unknown,inputs?:WorkflowSeed[],binding?:WorkflowSessionBinding,discussion?:RoomDocument): unknown;
     readWorkflow(run: string, branch: string): RoutingView & {confirmDigest:string; createdAt:number;budget:{limit:number;spent:number;reserved:number;overReservation?:number}};
     transition(op: string, invocation: string, from: NodeStatus, to: NodeStatus, code?: string): unknown;
     expire(run:string,branch:string,now?:number): void;
