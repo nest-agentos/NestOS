@@ -1048,6 +1048,11 @@ it('restores the IC demo and previews the described graph from a management sess
         expect(resolvedPlan.nodes.filter(row=>row.dependsOn.length===0).map(row=>row.nodeId))
             .toEqual(['Swarm_Fin_Audit','Swarm_Legal_DD','Swarm_Tech_DD']);
         expect(roster[0]).toContain('星云智造 · 财务法证');
+        expect(resolvedPlan.nodes[0]?.executor).toMatchObject({settings:{maxTurns:2},
+            allowedTools:expect.arrayContaining(['read_repo_file','read_entries'])});
+        const reducer=resolvedPlan.nodes.find(row=>row.nodeId==='Reducer_CrossCheck')?.executor;
+        expect(reducer).toMatchObject({settings:{maxTurns:1},allowedTools:expect.arrayContaining(['read_entries'])});
+        expect(reducer?.nodeKind==='swarm_room' && reducer.allowedTools).not.toContain('read_repo_file');
         expect(resolvedPlan.nodes.find(row=>row.nodeId==='Swarm_Deal_Structuring')?.checkpointBeforeStart).toBe(true);
         expect(resolvedPlan.nodes.find(row=>row.nodeId==='Swarm_IC_RedTeam')?.onSignal).toMatchObject([{signal:'REVISE',maxIterations:2}]);
         const finance = await discussionGroups(runtime.vfs, {kind:'history',id:'demo-ic-swarm-fin-audit',operationId:randomUUID()});

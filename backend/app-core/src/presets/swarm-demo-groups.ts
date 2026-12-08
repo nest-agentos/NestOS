@@ -54,6 +54,11 @@ function bindDemoNode(node: RunnableNode, groupFor: (nodeId: string) => Discussi
             modelId: original?.modelId ?? request.modelId};
     });
     const rules = [executor.settings.rules, group.settings.rules].filter(Boolean).join('\n');
+    const settings = {...executor.settings, ...group.settings, rules, title: group.name, members};
+    if (request.scenario === 'ic-due-diligence' && settings.speakingMode === 'parallel') {
+        const participants = members.filter(member => member.role === 'participant').length;
+        settings.maxTurns = Math.max(1, participants || members.length);
+    }
     return {...node, executor: {...executor, proposalOptions,
-        settings: {...executor.settings, ...group.settings, rules, title: group.name, members}}};
+        settings}};
 }
