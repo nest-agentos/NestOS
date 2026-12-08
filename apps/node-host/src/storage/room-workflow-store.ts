@@ -414,7 +414,7 @@ export class SqliteRoomWorkflowStore {
                 runId:row.runId,branchId:row.branchId,invocationId:row.invocationId,nodeId:row.nodeId,attemptSeq:row.attemptSeq,
                 authorType:'agent',authorId:author,createdAt:new Date().toISOString(),sourceBlobShas:[sha]}};
             this.db.prepare('INSERT INTO blackboard_snapshots VALUES(?,?,?,?)').run(snapshotId,row.invocationId,JSON.stringify(parents),Date.now());
-            this.db.prepare('INSERT INTO workflow_supplements VALUES(?,?)').run(snapshotId,row.invocationId);
+            this.db.prepare('INSERT INTO workflow_supplements(snapshot_id,invocation_id) VALUES(?,?)').run(snapshotId,row.invocationId);
             this.db.prepare('INSERT INTO blackboard_entries VALUES(?,?,?)').run(snapshotId,entryId,JSON.stringify(entry));this.blobs.attach(snapshotId,sha);
             return {entryId,snapshotId};
         });
