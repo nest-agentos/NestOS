@@ -3,6 +3,7 @@ import {NestosInitialFiles} from '../../../backend/app-core/src/presets/initial-
 import {swarmRecovery} from '../../../backend/app-core/src/presets/swarm-recovery';
 import {createSuperadminTools} from '../../../backend/app-core/src/superadmin/tools';
 import {changeDiscussionGroup,discussionGroups} from '../../../backend/app-core/src/rooms/discussion-groups';
+import {RoomExecution} from '../../../backend/app-core/src/rooms/execution';
 import {createServer} from 'node:http';
 import {createHash} from 'node:crypto';
 import {InMemoryOperationStore} from '@nestos/appbus/server';
@@ -276,6 +277,27 @@ async function prepared(api:Operator,projectId:string,definition:SubPlanSpec) {
     return {start,scope,read:()=>api.readBranch(scope())};
 }
 const one={...plan,nodes:[node('first',[])]};
+
+it('retries a temporarily unavailable stage session under the same operation',async()=>{
+    const admit=RoomExecution.prototype.admit;
+    const operations:string[]=[];
+    const fault=vi.spyOn(RoomExecution.prototype,'admit').mockImplementation(async function(this:RoomExecution,scope){
+        operations.push(scope.operationId);
+        await admit.call(this,scope);
+        if (operations.length===1) throw Object.assign(Error('Session is not visible yet'),{code:'SESSION_NOT_FOUND'});
+    });
+    try {
+        await withHost({},async({runtime,projectId})=>{
+            const {start,read}=await prepared(runtime.roomWorkflows!,projectId,one);
+            await runtime.roomWorkflows!.change(start);
+            await vi.waitFor(async()=>expect((await read()).invocations).toEqual([
+                expect.objectContaining({status:'completed',attemptSeq:1}),
+            ]),{timeout:12000});
+            expect(operations.length).toBeGreaterThan(1);
+            expect(new Set(operations)).toEqual(new Set([operations[0]]));
+        });
+    } finally {fault.mockRestore();}
+},20000);
 
 it.each(['reads','mixed'] as const)('records individual receipts for a %s batch at handoff',async batch=>{
     await withHost({batch},async({runtime,projectId})=>{

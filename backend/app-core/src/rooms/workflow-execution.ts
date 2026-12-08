@@ -121,6 +121,7 @@ export class WorkflowExecution {
             const board=row.scopeTag || outputs.length?JSON.stringify({scopeTag:row.scopeTag,assignment:row.scopeTask,
                 requestedScatterEntries:outputs.map(entryId=>({entryId,field:'scatterItems',itemFields:['scopeTag','task']})),context:JSON.parse(context)}):context;
             const room=await this.discuss(job,db,row,node.executor.settings,board,node.executor.allowedTools);
+            if (!room) return;
             const reason=effectiveReason(room);
             if (reason==='running' || reason==='stopping') return;
 
@@ -167,12 +168,25 @@ export class WorkflowExecution {
         changeRoomRecord(send,room,targets,refs);
         await this.authorize(job.projectId);
         this.assertRunning(db,row);
-        await this.rooms.admit(scope);
+        if (!await this.admitDiscussion(scope,row.invocationId)) return;
         return store.update(scope,before => {
             this.assertRunning(db,row);
             if (before?.chainId!==job.runId) return fail('ROOM_CHAIN_SCOPE');
             if (before.receipts.includes(scope.operationId)) return before;
             return changeRoomRecord(send,{...before,handoff:undefined},targets,refs);
         });
+    }
+
+    private async admitDiscussion(scope: Parameters<RoomExecution['admit']>[0], invocationId: string) {
+        const started=performance.now();
+        try {
+            await this.rooms.admit(scope);
+            return true;
+        } catch (error) {
+            if (roomErrorCode(error)!=='SESSION_NOT_FOUND') throw error;
+            log.info('workflow.room.admission',{operationId:scope.operationId,invocationId,stage:'open-session',
+                result:'pending',code:'SESSION_NOT_FOUND',durationMs:Math.round(performance.now()-started)});
+            return false;
+        }
     }
 }
