@@ -2214,7 +2214,7 @@ export const en: LocaleStrings = {
     'initialFiles.icDemo': 'Multi-swarm demo · NebulaAI investment diligence',
     'initialFiles.discussionGroups': 'Restore factory discussion groups',
     'initialFiles.factoryDiscussionGroups': 'Reset built-in and installed demo group roles. Earlier edits are available in version history.',
-    'initialFiles.orderDemoBundle': 'Install four discussion groups for evidence, architecture, red-team review and decisions, with demo materials.',
+    'initialFiles.orderDemoBundle': 'Install four discussion groups for evidence, architecture, red-team review and decisions, and update the demo/蜂群编排.md guide. The workflow includes its own source material.',
     'initialFiles.icDemoBundle': 'Install seven discussion groups for finance, legal, technology, cross-checks, deal terms, red-team review and the memo, plus the demo/蜂群编排.md note.',
     'initialFiles.kanban': 'Kanban',
     'initialFiles.kanbanHelp': 'NestOS creates a tutorial board on first startup. Recovery only adds missing examples and preserves edits and archived items.',

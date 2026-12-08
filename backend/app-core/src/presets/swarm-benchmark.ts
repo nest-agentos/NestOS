@@ -1,44 +1,19 @@
 import {sha256HexSync} from '@nestos/common';
-import type {IFileSystem} from '@nestos/vfs-core';
 import type {RunnableNode,SubPlanSpec,WorkflowBenchmark,RoomMember} from '@nestos/app-contracts/services';
 import data from '../resources/swarm-benchmark/order-review.json';
 import {fail} from '../rooms/rules';
 
-const folder='multi-swarm-demo/';
 const {files,...blueprint}=data;
 type GroupId=keyof typeof blueprint.groups;
 type Role=typeof blueprint.groups.Swarm_Evidence.roles[number] & {modelId?:string;connectionId?:string};
 type Spec=Omit<typeof blueprint,'groups'> & {groups:Record<GroupId,{roles:Role[];allowedTools:string[]}>};
-export const benchmarkFiles=Object.entries({...files,'blueprint.json':JSON.stringify(blueprint,null,2)}).map(([name,content])=>({
-    id:'benchmark:'+name,name:folder+name,content,
-}));
-
-async function readMaterial(notes:IFileSystem,file:typeof benchmarkFiles[number]) {
-    const path='/'+file.name,title=file.name.slice(folder.length);
-    if (!await notes.driver.exists(path)) return fail('BENCHMARK_RESTORE_REQUIRED');
-    const content=String(await notes.driver.readContent(path,{encoding:'utf-8'}));
-    const bytes=new TextEncoder().encode(content);
-    if (bytes.length>256*1024) return fail('BENCHMARK_FILE_TOO_LARGE');
-    return {key:file.id,title,bytes,body:title+' ('+content.split('\n').length+' lines)',sha:sha256HexSync(content),content};
-}
-
-function parseBlueprint(content:string):Spec {
-    let spec:Spec;
-    try {spec=JSON.parse(content);} catch {return fail('INVALID_BENCHMARK_BLUEPRINT');}
-    const ids=Object.keys(blueprint.groups) as GroupId[];
-    if (!spec?.task || !spec.constraint || !Array.isArray(spec.coordinator?.tools) ||
-        ids.some(id=>!Array.isArray(spec.groups?.[id]?.roles) || !Array.isArray(spec.groups[id].allowedTools))) return fail('INVALID_BENCHMARK_BLUEPRINT');
-    return spec;
-}
-
-/** Read one account-scoped set of files for both digest verification and execution. */
-export async function readBenchmark(notes:IFileSystem,request:WorkflowBenchmark) {
+export function readBenchmark(request:WorkflowBenchmark) {
     if (!['proposal','revision','scatter','steering'].includes(request.scenario)) return fail('INVALID_BENCHMARK_SCENARIO');
-    const loaded=await Promise.all(benchmarkFiles.map(file=>readMaterial(notes,file)));
-    const spec=parseBlueprint(loaded.at(-1)!.content);
-    const graph=benchmarkProposal(spec,request);
-    const plan=request.scenario==='proposal'?coordinatorPlan(spec,request,graph):graph;
-    return {plan,materials:loaded.slice(0,-1),instructions:[spec.task,spec.constraint].join('\n')};
+    const materials=Object.entries(files).map(([title,content])=>({key:'benchmark:'+title,title,
+        bytes:new TextEncoder().encode(content),body:title+' ('+content.split('\n').length+' lines)',sha:sha256HexSync(content)}));
+    const graph=benchmarkProposal(blueprint,request);
+    const plan=request.scenario==='proposal'?coordinatorPlan(blueprint,request,graph):graph;
+    return {plan,materials,instructions:[blueprint.task,blueprint.constraint].join('\n')};
 }
 
 function room(spec:Spec,request:WorkflowBenchmark,id:GroupId,dependsOn:string[]):RunnableNode {

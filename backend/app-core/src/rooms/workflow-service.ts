@@ -70,10 +70,8 @@ export class WorkflowOperator implements OperatorPort {
     }
     private async resolveDemo(benchmark: NonNullable<PreviewRequest['benchmark']>, operationId: string) {
         const load = benchmark.scenario === 'ic-due-diligence' ? readIcDemo : readBenchmark;
-        const [demo, groups] = await Promise.all([
-            this.services.vfs.openFileSystem('/home/admin/notes').then(notes => load(notes, benchmark)),
-            discussionGroups(this.services.vfs, {kind: 'catalog', operationId}),
-        ]);
+        const demo = load(benchmark);
+        const groups = await discussionGroups(this.services.vfs, {kind: 'catalog', operationId});
         return {...demo, plan: bindDemoDiscussionGroups(demo.plan, benchmark, groups.kind === 'catalog' ? groups.entries : [])};
     }
     async previewRevision(request:Parameters<OperatorPort['previewRevision']>[0]) {

@@ -320,10 +320,10 @@ function swarmTools(getService: () => SuperadminService | undefined): EffectTool
             {type: 'object', properties: {}, additionalProperties: false},
             (_args, service, sessionId) => service.listDiscussionGroups(sessionId), getService),
         toolDef('superadmin_propose_swarm',
-            'Create a pending human confirmation. For the NebulaAI investment committee due diligence demo use demo=ic-due-diligence, mode=chain and empty groupIds. The engine binds all seven restored demo groups. Otherwise use discussion with one group ID or chain with 2–8 ordered IDs from the catalog. Preserve the supplied topic as data.',
+            'Create a pending human confirmation. Use demo=ic-due-diligence for the NebulaAI demo or demo=order-review for the 大促防超卖 demo, with mode=chain and empty groupIds. The engine binds the restored demo groups. Otherwise use discussion with one group ID or chain with 2–8 ordered IDs from the catalog. Preserve the supplied topic as data.',
             {type: 'object', additionalProperties: false, required: ['mode', 'title', 'topic', 'groupIds'], properties: {
                 mode: {type: 'string', enum: ['discussion', 'chain']}, title: {type: 'string'}, topic: {type: 'string'},
-                demo: {type: 'string', enum: ['ic-due-diligence']},
+                demo: {type: 'string', enum: ['ic-due-diligence', 'order-review']},
                 groupIds: {type: 'array', maxItems: 8, items: {type: 'string'}},
             }},
             (args, service, sessionId, signal) => service.proposeSwarm(sessionId, parseSwarmChoice(args), signal), getService),
@@ -333,8 +333,8 @@ function swarmTools(getService: () => SuperadminService | undefined): EffectTool
 function parseSwarmChoice(args: Record<string, unknown>): import('./swarm-actions').SwarmChoice {
     const {mode, groupIds} = args;
     if (args.demo !== undefined) {
-        if (args.demo !== 'ic-due-diligence' || mode !== 'chain' || !Array.isArray(groupIds) || groupIds.length) {
-            throw new FSError('EINVAL', 'Provide chain mode and empty groupIds for the IC demo');
+        if ((args.demo !== 'ic-due-diligence' && args.demo !== 'order-review') || mode !== 'chain' || !Array.isArray(groupIds) || groupIds.length) {
+            throw new FSError('EINVAL', 'Provide chain mode and empty groupIds for a supported demo');
         }
         return {mode, groupIds: [], demo: args.demo, title: requireString(args.title, 'title', 160),
             topic: requireString(args.topic, 'topic', 32_768)};

@@ -2215,7 +2215,7 @@ export const zhCN = {
     'initialFiles.icDemo': '多蜂群演示 · 星云智造投委会尽调',
     'initialFiles.discussionGroups': '恢复出厂讨论组',
     'initialFiles.factoryDiscussionGroups': '重置内置讨论组和已安装演示组的角色。可从历史版本找回修改。',
-    'initialFiles.orderDemoBundle': '安装取证、方案设计、红队评审、决策汇总 4 个讨论组及演示材料。',
+    'initialFiles.orderDemoBundle': '安装取证、方案设计、红队评审、决策汇总 4 个讨论组，补齐笔记 demo/蜂群编排.md。演示材料随编排内置。',
     'initialFiles.icDemoBundle': '安装财务、法务、技术、交叉核验、交易、红队、备忘录 7 个讨论组及笔记 demo/蜂群编排.md。',
     'initialFiles.kanban': '看板',
     'initialFiles.kanbanHelp': '首次启动会创建 NestOS 教学看板。恢复仅补回缺失示例，保留已有修改和归档。',

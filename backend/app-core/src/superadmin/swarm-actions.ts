@@ -15,7 +15,7 @@ type Preview = Parameters<RoomWorkflowOperatorPort['preview']>[0];
 type Services = Pick<LocalApplicationServices, 'vfs' | 'agentService'> & {projects: ProjectService};
 type SwarmRequest=Omit<Extract<Preview,{playbook:unknown}>,'operationId'> | Omit<Extract<Preview,{benchmark:unknown}>,'operationId'>;
 type SwarmParams = {source?: WorkflowSessionRef; project?: SuperadminSwarmProject & {revision: string}; request: SwarmRequest; confirmDigest: string; roster: string[]; title: string; mode: 'discussion' | 'chain'; demoBudget?:number};
-export type SwarmChoice = {mode: 'discussion' | 'chain'; title: string; topic: string; groupIds: string[]; demo?:'ic-due-diligence'};
+export type SwarmChoice = {mode: 'discussion' | 'chain'; title: string; topic: string; groupIds: string[]; demo?:'ic-due-diligence' | 'order-review'};
 
 export class SuperadminSwarmActions {
     constructor(private readonly services: Services, private readonly workflows: RoomWorkflowOperatorPort,
@@ -69,12 +69,13 @@ export class SuperadminSwarmActions {
     }
 
     private async previewDemo(choice:SwarmChoice,source:WorkflowSessionRef,project:NonNullable<SwarmParams['project']>):Promise<SwarmParams> {
-        if (project.id!==MANAGEMENT_SWARM_PROJECT) throw new FSError('EINVAL','IC demo uses the management project');
+        if (project.id!==MANAGEMENT_SWARM_PROJECT) throw new FSError('EINVAL','Swarm demos use the management project');
         const connections=(await listTargets(this.services,project.id,true)).filter(target=>target.kind==='connection');
         const connection=connections.find(target=>target.isDefault) ?? connections[0];
         if (!connection) throw new FSError('ECAPABILITY','No available swarm model connection');
+        const scenario = choice.demo === 'order-review' ? 'revision' as const : 'ic-due-diligence' as const;
         const request={projectId:project.id,initialInput:choice.topic,evidenceEntryIds:[],
-            benchmark:{scenario:'ic-due-diligence' as const,connectionId:connection.id},sessionSource:{...source,keys:[]}};
+            benchmark:{scenario,connectionId:connection.id},sessionSource:{...source,keys:[]}};
         const {resolvedPlan,confirmDigest}=await this.workflows.preview({...request,operationId:randomUUID()});
         const roster=resolvedPlan.nodes.map((node,index)=>node.executor.nodeKind==='swarm_room'
             ? `${index+1}. ${node.executor.settings.title} · `+node.executor.settings.members.map(member=>`${member.displayName} (${member.modelId})`).join(', ')

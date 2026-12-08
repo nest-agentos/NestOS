@@ -1,16 +1,11 @@
 import {sha256HexSync} from '@nestos/common';
-import type {IFileSystem} from '@nestos/vfs-core';
 import type {RoomMember,RunnableNode,SubPlanSpec,WorkflowBenchmark} from '@nestos/app-contracts/services';
-import {fail} from '../rooms/rules';
 import data from '../resources/swarm-benchmark/ic-due-diligence.json';
 
-const {files,guide,...blueprint}=data;
+const {files,guide: _guide,...blueprint}=data;
 type Group=keyof typeof blueprint.groups;
 type Blueprint=typeof blueprint;
-export const icDemoFiles=[{id:'ic-demo:guide',name:'demo/蜂群编排.md',content:guide}];
-
-export async function readIcDemo(notes:IFileSystem,request:WorkflowBenchmark) {
-    if (!await notes.driver.exists('/'+icDemoFiles[0]!.name)) return fail('IC_DEMO_RESTORE_REQUIRED');
+export function readIcDemo(request:WorkflowBenchmark) {
     const materials=Object.entries(files).map(([title,content])=>({key:'ic-demo:'+title,title,
         bytes:new TextEncoder().encode(content),body:title+' ('+content.split('\n').length+' lines)',sha:sha256HexSync(content)}));
     return {plan:investigationPlan(blueprint,request),materials,

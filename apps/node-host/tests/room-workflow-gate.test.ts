@@ -1,6 +1,5 @@
 import {oversellingScript} from '../../../backend/app-core/tests/fixtures/overselling-script';
 import {NestosInitialFiles} from '../../../backend/app-core/src/presets/initial-files';
-import {benchmarkFiles} from '../../../backend/app-core/src/presets/swarm-benchmark';
 import {swarmRecovery} from '../../../backend/app-core/src/presets/swarm-recovery';
 import {createSuperadminTools} from '../../../backend/app-core/src/superadmin/tools';
 import {changeDiscussionGroup,discussionGroups} from '../../../backend/app-core/src/rooms/discussion-groups';
@@ -876,20 +875,21 @@ it('enforces the root nesting policy before asking for a child approval',async()
     });
 },15000);
 
-it('restores the benchmark, rejects changed evidence, and holds the second scripted revision',async()=>{
+it('restores the benchmark without material files, rejects changed input, and holds the second scripted revision',async()=>{
     const script=oversellingScript();
     await withHost({script},async({runtime})=>{
         const api=runtime.roomWorkflows!,fs=await runtime.vfs.openFileSystem('/home/admin/notes');
         const recovery=new NestosInitialFiles(runtime.commandBus,fs,undefined,swarmRecovery(runtime.vfs,fs)),ids=['demo:order'];
         const scope={projectId:'root',runId:randomUUID(),branchId:randomUUID()},op=()=>({...scope,operationId:randomUUID()});
-        const request={benchmark:{scenario:'revision' as const,connectionId:'review',modelId:'model'},evidenceEntryIds:[]};
+        const request={benchmark:{scenario:'revision' as const,connectionId:'review',modelId:'model'},evidenceEntryIds:[],
+            initialInput:'QPS SECRET_CANARY_TOKEN_9981'};
         await expect(api.preview({...op(),...request})).rejects.toMatchObject({code:'BENCHMARK_RESTORE_REQUIRED'});
         expect((await recovery.restore(ids)).map(r=>r.status)).toEqual(ids.map(()=>'restored'));
+        expect(await fs.driver.exists('/multi-swarm-demo')).toBe(false);
         const preview=await api.preview({...op(),...request});
-        const file=benchmarkFiles.find(f=>f.id.endsWith('promotion.log'))!,path='/'+file.name;
-        await fs.driver.writeContent(path,file.content+'\nQPS SECRET_CANARY_TOKEN_9981');
         expect((await recovery.restore(ids)).every(r=>r.status==='preserved')).toBe(true);
-        await expect(api.change({...op(),...request,kind:'start',confirmDigest:preview.confirmDigest})).rejects.toMatchObject({code:'CONFIRM_DIGEST_DRIFT'});
+        await expect(api.change({...op(),...request,initialInput:'A changed constraint',kind:'start',confirmDigest:preview.confirmDigest}))
+            .rejects.toMatchObject({code:'CONFIRM_DIGEST_DRIFT'});
         const {confirmDigest}=await api.preview({...op(),...request});
         await api.change({...op(),...request,kind:'start',confirmDigest});
         await vi.waitFor(async()=>{
@@ -914,6 +914,33 @@ it('restores the benchmark, rejects changed evidence, and holds the second scrip
             .toEqual(['read_entries','commit_blackboard_snapshot','submit_control_signal']);
     });
 },85000);
+
+it('adds the order demo prompt and both rosters to an existing guide and uses it for a management proposal', async () => {
+    await withHost({}, async ({runtime, model}) => {
+        const notes = await runtime.vfs.openFileSystem('/home/admin/notes');
+        const old = '# 星云智造投委会尽调\n\n> 请创建「星云智造 AI 投委会尽职调查战情室」\n\n已有自定义备注\n';
+        await notes.driver.createFile({name:'蜂群编排.md',parentPath:'/demo',recursive:true,content:old});
+        const recovery = swarmRecovery(runtime.vfs, notes);
+        expect(await recovery.restore('demo:order')).toBe(true);
+        expect(await recovery.restore('demo:order')).toBe(false);
+        const guide = String(await notes.driver.readContent('/demo/蜂群编排.md',{encoding:'utf-8'}));
+        expect(guide.startsWith(old)).toBe(true);
+        expect(guide).toContain('防超卖 · 取证');
+        expect(guide).toContain('星云智造 · 财务法证');
+        expect(await notes.driver.exists('/multi-swarm-demo')).toBe(false);
+        const topic = guide.split('\n').find(line => line.startsWith('> 请创建「大促防超卖」'))!.slice(2);
+        const manager = runtime.superadmin!;
+        const {sessionId} = await manager.createSessionDraft({title:'防超卖演示'});
+        const tool = createSuperadminTools(()=>manager).find(item=>item.meta.id==='superadmin_propose_swarm')!;
+        const proposal = JSON.parse(await tool.invoke({mode:'chain', demo:'order-review', groupIds:[], title:'大促防超卖', topic},
+            {sessionId,abortSignal:new AbortController().signal} as never) as string);
+        const record = await manager.getConfirmation(proposal.requestId);
+        expect(record?.params.swarm).toMatchObject({demoBudget:400000, request:{initialInput:topic, benchmark:{scenario:'revision'}}});
+        expect(proposal.roster).toEqual(expect.arrayContaining(['取证','方案设计','红队评审','决策汇总']
+            .map(name=>expect.stringContaining('防超卖 · '+name))));
+        expect(model.fetch).not.toHaveBeenCalled();
+    });
+},20000);
 
 it('confines the benchmark coordinator to catalog discovery and an unstarted proposal',async()=>{
     const {ScriptedMockLLM}=await import('../../../backend/app-core/tests/fixtures/mock-llm-script');
