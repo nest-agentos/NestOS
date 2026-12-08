@@ -1,4 +1,5 @@
 export {IndependentCallService};
+export {ownsIndependentAgentExecution} from './session/independent-calls';
 export type {IndependentTaskCallPreparation, IndependentTaskCallPolicy, PreparedIndependentTaskCall, IndependentTaskCallAdmission} from './session/independent-call-preparation';
 export {prepareDirectConversationRun, type DirectConversationPreparationInput, type DirectConversationPreparationOptions, type PreparedDirectConversationRun, type PreparedConversationContext} from './session/conversation-preparation';
 export {prepareDirectRun, type DirectRunPreparation} from './session/direct-run-preparation';
@@ -121,6 +122,7 @@ export interface ConversationSystemOptions {
     directAgentPolicy?: import('./contracts').DirectAgentPolicy;
     hostPorts?: SessionHostPorts;
     agentResolution?: import('./session/agent-resolver').AgentResolutionPolicy;
+    scopedAgentName?(agentId: string, sessionId: string): Promise<string | undefined>;
     memoryProvider?: import('./session/session-memory-provider').SessionMemoryProvider;
     retrieveMemory?: import('./session/conversation-run-coordinator').ConversationRunCoordinatorOptions['retrieveMemory'];
     agentService: IAgentConfigService;
@@ -211,6 +213,7 @@ async function initializeInvocations(options: ConversationSystemOptions, system:
         system.independentCalls = new IndependentCallService({kernel: options.kernel, repository: options.sessionEngine,
             transfers, prepareTaskCall: (request, invocation) => system.sessionManager.prepareIndependentTaskCall(request, invocation),
             taskCallPolicy: options.independentTaskCallPolicy,
+            scopedAgentName: options.scopedAgentName,
             resumeExecution: async target => {
                 const task = await options.kernel.task(target.sessionId, target.taskId);
                 if (task.program.kind === 'flow.aggregate') await system.commandBus.execute(FlowCommand.RunResume,

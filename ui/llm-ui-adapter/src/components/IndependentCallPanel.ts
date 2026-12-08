@@ -135,7 +135,7 @@ export class IndependentCallPanel {
         let card = this.cards.get(id);
         if (!card) {
             const element = document.createElement('article'); element.className = 'flow-invocations__card'; element.dataset.independentCall = id;
-            element.innerHTML = '<header><strong></strong><span role="status"></span></header><details><summary></summary><pre data-input></pre></details><p data-execution-state role="status"></p><section data-call-interactions aria-live="polite"></section><div data-call-answers></div><p data-preview-label></p><pre data-output></pre><button type="button" data-open-child></button><div data-artifacts></div><div data-call-control></div><details data-call-descendants></details>';
+            element.innerHTML = '<header><strong></strong><small data-scoped-agent hidden></small><span role="status"></span></header><details><summary></summary><pre data-input></pre></details><p data-execution-state role="status"></p><section data-call-interactions aria-live="polite"></section><div data-call-answers></div><p data-preview-label></p><pre data-output></pre><button type="button" data-open-child></button><div data-artifacts></div><div data-call-control></div><details data-call-descendants></details>';
             card = {element, descendants: new IndependentCallDescendants(element.querySelector('[data-call-descendants]')!, this.controls, () => {void this.refresh();}, this.commands), control: new IndependentCallControl(element.querySelector('[data-call-control]')!, this.controls, () => {void this.refresh();}),
                 answers: new IndependentCallInteractions(element.querySelector('[data-call-answers]')!, this.commands, this.controls, () => {void this.refresh();}, this.options.interactionDrafts),
                 artifacts: new TaskArtifactBrowser(element, this.commands), release: this.options.mountCard?.(element, call)};
@@ -144,6 +144,9 @@ export class IndependentCallPanel {
         }
         const element = card.element;
         element.querySelector('strong')!.textContent = call.input.title;
+        const scopedAgent = element.querySelector<HTMLElement>('[data-scoped-agent]')!;
+        scopedAgent.hidden = !call.scopedAgentName;
+        scopedAgent.textContent = call.scopedAgentName ? t('callable.independent.scopedAgent', {name: call.scopedAgentName}) : '';
         element.querySelector('summary')!.textContent = t('flow.invoke.inputs');
         element.querySelector('[data-input]')!.textContent = JSON.stringify(call.input.request.source, null, 2);
         element.querySelector('[role=status]')!.textContent = statusText(call);

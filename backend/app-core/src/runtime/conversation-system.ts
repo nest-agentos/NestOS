@@ -13,7 +13,7 @@ import {registerInputAssets} from './input-assets';
 import {validateCallAssets} from './call-asset-preflight';
 import { createNestosDirectAgentPolicy } from '../presets/direct-agent-policy';
 import { createFlowCapabilities } from './flow-capabilities';
-import { initializeConversationSystem, type CommandBus, type FlowEngine, type SessionManager, type SessionRepository, type VFSAgentService } from '@nestos/llm-session';
+import { initializeConversationSystem, ownsIndependentAgentExecution, type CommandBus, type FlowEngine, type SessionManager, type SessionRepository, type VFSAgentService } from '@nestos/llm-session';
 import { resolveSessionSkillContext, resolveSessionSelectedSkills } from '@nestos/kernel-adapters';
 import type { IFileSystem, IVFSManager } from '@nestos/vfs-core';
 import type { HeadlessKernelRuntime } from './create-kernel-runtime';
@@ -23,11 +23,14 @@ import { registerFlowLibraryRecovery } from '../presets/restore-flows';
 import {includeDreamMemory} from '../dream/conversation-memory';
 import { isSuperadminToolId, type SuperadminService } from '../superadmin';
 import { FSError } from '@nestos/vfs-core';
+import type {ManagedAgentDirectory} from '../configuration/managed-agent-directory';
+import {assertManagedAgentSession, managedAgentName} from '../kanban/managed-agent-ownership';
 
 export interface OwnedConversationView { sessionManager: SessionManager; commandBus: CommandBus; dispose(): Promise<void> }
 
 export interface ConversationSystemOptions {
     projects?: import('@nestos/app-contracts/services').ProjectService;
+    managedAgents?: ManagedAgentDirectory;
     independentCalls?: import('@nestos/llm-session').IndependentCallService;
     ensureFlowDependencies?(flowId: string): Promise<void>;
     executionActivity?: import('@nestos/llm-session').SessionExecutionActivity;
@@ -73,12 +76,15 @@ export async function createConversationSystem(
         executionActivity: options.executionActivity,
         independentCalls: options.independentCalls,
         independentTaskCallPolicy: async () => ({maxDepth: 8, timeoutMs: null}),
+        scopedAgentName: options.managedAgents && ((agentId, sessionId) => managedAgentName(options.managedAgents!, systemFS, agentId, sessionId)),
         instructionQueueSessions: options.instructionQueueSessions,
         scheduleAgentInitialization: options.scheduleAgentInitialization,
         scheduleInvocationRecovery: options.scheduleInvocationRecovery,
         directAgentPolicy: options.directAgentPolicy ?? createNestosDirectAgentPolicy(),
         agentResolution: {...options.agentResolution, admitAgent: async (agentId, sessionId) => {
-            const folder = (await sessionRepository.getManifest(sessionId)).folder;
+            const manifest = await sessionRepository.getManifest(sessionId), folder = manifest.folder;
+            if (options.managedAgents) await assertManagedAgentSession(options.managedAgents, systemFS, agentId, manifest,
+                caller => ownsIndependentAgentExecution(kernel.kernel, caller, sessionId, agentId));
             const project = folder ? await options.projects?.forFolder(folder) : undefined;
             if (options.projects) await agentProjectScopes(vfs, options.projects).assert(agentId, project?.project.id, sessionId);
             await options.agentResolution?.admitAgent?.(agentId, sessionId);

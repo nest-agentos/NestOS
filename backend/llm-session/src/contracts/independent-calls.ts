@@ -35,6 +35,8 @@ export interface IndependentCallView {
     callerState?: IndependentCallExecutionState;
     historyPending?: boolean;
     input: IndependentCallInput;
+    /** Display name of a managed Agent visible within this call's owning Session. */
+    scopedAgentName?: string;
     receipt: IndependentCallReceipt;
     createdAt: number;
     head: string | null;

@@ -62,6 +62,7 @@ import { createChatConfigurationView } from '../configuration/chat-configuration
 import { taskAttachment } from './task-attachment';
 import {openView} from './open-view';
 import {managementSessionViews} from './management-session-view';
+import {managedAgentConfiguration, managedAgentFiles} from './managed-agent-access';
 import {readSessionExecution} from './session-execution-view';
 import {authorizeManagementManifestRead, authorizeManagementSessionRead, protectManagementLifecycle, protectManagementRepository} from '../superadmin/session-access';
 import type { ApplicationClient, ApplicationBackend, LocalApplicationServices, LocalBackendOptions, RuntimeServiceProject, ToolboxView } from '@nestos/app-contracts/services';
@@ -69,9 +70,12 @@ import type { ApplicationClient, ApplicationBackend, LocalApplicationServices, L
 export interface ApplicationViewOptions extends LocalBackendOptions { preload?: boolean; configurationReadonly?: boolean; diagnosticProjects?:readonly RuntimeServiceProject[] }
 /** Bind construction dependencies once, inside the host rather than across the UI port. */
 export function createApplicationClient(services: LocalApplicationServices, options: ApplicationViewOptions = {}): ApplicationClient & { close(): Promise<void> } {
+    const scope = new ViewScope(), directory = services.managedAgentVisibility;
+    if (directory) services = {...services, agentService: managedAgentConfiguration(services.agentService, directory),
+        vfs: managedAgentFiles(services.vfs, directory, scope)};
     if (options.configurationReadonly) services = {...services, agentService: publicConfiguration(services.agentService), llmDriver: publicConfiguration(services.llmDriver)};
-    const scope = new ViewScope(), backend = bindApplicationBackend(services, options, scope);
-    const { acquireConversation: _acquireConversation, roomExecution: _roomExecution, roomBackend:_roomBackend, roomChainService: _roomChainService, roomWorkflows: _roomWorkflows, editorSwapStore: _editorSwapStore, diagnostics: _diagnostics, events: _events, serviceControl: _serviceControl, kanbanHarnessDefaults: _kanbanHarnessDefaults, dreamHarnessDefaults: _dreamHarnessDefaults, ...publicServices } = services;
+    const backend = bindApplicationBackend(services, options, scope);
+    const { managedAgentVisibility: _visibility, acquireConversation: _acquireConversation, roomExecution: _roomExecution, roomBackend:_roomBackend, roomChainService: _roomChainService, roomWorkflows: _roomWorkflows, editorSwapStore: _editorSwapStore, diagnostics: _diagnostics, events: _events, serviceControl: _serviceControl, kanbanHarnessDefaults: _kanbanHarnessDefaults, dreamHarnessDefaults: _dreamHarnessDefaults, ...publicServices } = services;
     delete publicServices.sessionLifecycle;
     return { services: { ...publicServices, agentService: withConfigurationImport(services.agentService),
         llmDriver: withConfigurationImport(services.llmDriver), flowEngine: { engine: services.flowEngine.engine }, kernel: { kernel: services.kernel.kernel,

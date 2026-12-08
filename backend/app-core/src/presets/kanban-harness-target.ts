@@ -33,6 +33,7 @@ export function kanbanHarnessTarget(options:Options):NonNullable<PersonalKanbanA
         const existing=await options.connections.get(connection.id);
         if(existing)requireValue(JSON.stringify(existing.connection)===JSON.stringify(connection),'WORK_CONNECTION_CHANGED');
         else await options.connections.save(connection,0);
-        return publishManagedAgent(options.agents,journal,{...source.definition,id:connection.id,config:{...source.definition.config,systemPromptId:undefined,systemPrompt:[source.definition.config.systemPrompt,...source.systemPrompt?.content??[]].filter(Boolean).join('\n\n')},execution:{kind:'harness',connectionId:connection.id}});
+        return publishManagedAgent(options.agents,journal,{...source.definition,id:connection.id,config:{...source.definition.config,systemPromptId:undefined,systemPrompt:[source.definition.config.systemPrompt,...source.systemPrompt?.content??[]].filter(Boolean).join('\n\n')},execution:{kind:'harness',connectionId:connection.id}},
+            {directory:options.managedAgents,sessionId:input.dispatch.id});
     });
 }

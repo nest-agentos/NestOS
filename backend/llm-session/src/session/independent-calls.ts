@@ -31,12 +31,26 @@ interface Options {
     prepareExecution?(sessionId: string): Promise<void>; canWrite?(sessionId: string): Promise<boolean>; hostPorts?: SessionHostPorts;
     prepareTaskCall?: IndependentTaskCallPreparation['prepare'];
     taskCallPolicy?(request: SubmissionRequest): Promise<IndependentTaskCallPolicy | undefined>;
+    scopedAgentName?(agentId: string, sessionId: string): Promise<string | undefined>;
     resumeExecution?(target: import('@nestos/durable-kernel').TaskRef): Promise<void>;
 }
 interface ObservedCall {receipt: IndependentCallReceipt; round?: Round; callerState?: import('../contracts/independent-calls').IndependentCallExecutionState; historyPending?: boolean}
 const prefix = 'conversation/call/';
 const RECOVERY_SCOPE = 'session.call.history';
 interface PreparationProgress {stage: string; executionSessionId?: string}
+
+/** An organizational parent alone cannot authorize using a managed execution target. */
+export async function ownsIndependentAgentExecution(kernel: Pick<Kernel, 'listShared'>, caller: string, child: string, agentId: string): Promise<boolean> {
+    const entries = await kernel.listShared(caller, prefix).catch(error => {
+        if (error instanceof KernelError && error.code === KernelErrorCode.SESSION_NOT_FOUND) return [];
+        throw error;
+    });
+    return entries.some(entry => {
+        const route = entry.value as unknown as CallRoute, target = route.childRequest?.expectedTarget;
+        return route.input?.request.expectedSessionId === caller && route.executionSessionId === child
+            && route.childRequest.expectedSessionId === child && target?.kind === 'agent' && target.id === agentId;
+    });
+}
 /** Session routes project the single prepared Kernel call protocol. */
 export class IndependentCallService {
     private readonly legacyCallers = new WeakSet<PreparedIndependentTaskCall>();
@@ -427,8 +441,10 @@ export class IndependentCallService {
             if (query.branchId !== undefined && route.input.request.expectedBranch !== query.branchId) continue;
             const {receipt, round, ...observation} = await this.observe(route);
             const executionView = await this.executionProjection(receipt);
+            const target = route.childRequest.expectedTarget;
+            const scopedAgentName = target?.kind === 'agent' ? await this.options.scopedAgentName?.(target.id, query.sessionId) : undefined;
             views.push({input: structuredClone(route.input), receipt, createdAt: route.createdAt ?? 0, head: route.head ?? null, ...observation, ...executionView,
-                ...(round ? {status: round.status, summary: outputSummary(round)} : {})});
+                ...(scopedAgentName ? {scopedAgentName} : {}), ...(round ? {status: round.status, summary: outputSummary(round)} : {})});
         }
         return views.sort((a, b) => a.createdAt - b.createdAt || a.receipt.operationId.localeCompare(b.receipt.operationId));
     }

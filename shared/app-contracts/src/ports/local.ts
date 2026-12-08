@@ -13,6 +13,11 @@ import type { SessionFilesService, DirectoryMountService } from './files';
 import type { ProjectSyncService } from './sync';
 
 export interface LocalApplicationServices {
+    managedAgentVisibility?: {
+        includes(id: string): boolean;
+        includesPath(absolutePath: string): boolean;
+        refresh(): Promise<void>;
+    };
     roomWorkflows?: import('./room-chains').RoomWorkflowOperatorPort;
     roomBackend?: Pick<import('./application-client').ApplicationBackend,
         'listRooms'|'roomTargets'|'roomMentions'|'previewRoomReferences'|'readRoom'|'changeRoom'>;

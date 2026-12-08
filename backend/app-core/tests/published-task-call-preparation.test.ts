@@ -5,6 +5,11 @@ import {FlowLibraryCommand} from '@nestos/app-contracts';
 import {IndependentCallCommand, SessionCommand, type IndependentCallInput, type IndependentCallReceipt, type IndependentCallView, type RootTargetCatalog} from '@nestos/llm-session/contracts';
 import type {AgentDefinition, HarnessConnectionSnapshot} from '@nestos/kernel-adapters/contracts';
 import {createApplicationRuntime} from '../src/runtime/create-application-runtime';
+import {createApplicationClient} from '../src/host/application-client';
+import {bindLocalApplicationServices} from '../src/host/application-services';
+import {publishManagedAgent} from '../src/configuration/managed-agent';
+import {kanbanJournalOptions} from '../src/kanban/host-policy';
+import {KanbanAutomationJournal} from '@nestos/kanban/integration';
 
 type Runtime = Awaited<ReturnType<typeof createApplicationRuntime>>;
 const cleanup: Runtime[] = [];
@@ -49,6 +54,36 @@ async function childRequest(runtime: Runtime, parent: string) {
     const stored = await (await runtime.kernel.kernel.inspectSession(parent)).getShared('conversation/call/call');
     return (stored!.value as unknown as {childRequest: IndependentCallInput['request']}).childRequest;
 }
+it('hides a managed Agent from public directories while preparing and displaying the owning call', async () => {
+    const {runtime, parent, bodies} = await fixture();
+    const input = await request(runtime, parent, 'managed');
+    const definition: AgentDefinition = {id: 'managed-worker', name: 'Scoped reviewer', type: 'agent', config: {systemPrompt: 'SCOPED_RULE'}};
+    const journal = new KanbanAutomationJournal(await runtime.vfs.openFileSystem('/'), kanbanJournalOptions);
+    await journal.open();
+    const target = await publishManagedAgent(runtime.agentService, journal, definition, {directory: runtime.managedAgents, sessionId: parent});
+    input.request.expectedTarget = target;
+    input.request.target = {kind: 'agent', id: target.id, version: target.version};
+    const application = createApplicationClient(bindLocalApplicationServices(runtime));
+    try {
+        expect((await application.services.agentService.getAgents()).map(agent => agent.id)).not.toContain(target.id);
+        expect(await application.services.agentService.getAgentConfig(target.id)).toBeNull();
+        expect(await application.services.agentService.getAgentRevision!(target.id, target.version)).toBeNull();
+        const catalog = await runtime.commandBus.execute<RootTargetCatalog>(SessionCommand.ListTargets);
+        expect(catalog.entries.map(entry => entry.target.id)).not.toContain(target.id);
+        const files = await application.services.vfs.openFileSystem('/home/admin/agents');
+        const path = runtime.agentService.getAgentResourceId(target.id)!;
+        expect((await files.driver.search({name: {contains: target.id}})).nodes).toEqual([]);
+        await expect(files.driver.readContent(path)).rejects.toMatchObject({code: 'EACCES'});
+        const ready = await runtime.independentCalls!.prepareTaskCall(input, {maxDepth: 3});
+        expect(ready.plan.task.labels?.targetVersion).toBe(target.version);
+        expect((await runtime.independentCalls!.list({sessionId: parent}))[0]?.scopedAgentName).toBe(definition.name);
+        const stranger = await runtime.sessionRepository.createSession('Unrelated');
+        const denied = {...input, request: {...input.request, expectedSessionId: stranger,
+            submission: {id: 'denied', source: {kind: 'conversation' as const, ownerId: stranger, id: 'denied'}}}};
+        await expect(runtime.independentCalls!.prepareTaskCall(denied, {maxDepth: 3})).rejects.toMatchObject({code: 'MANAGED_AGENT_SCOPE_DENIED'});
+        expect(bodies).toEqual([]);
+    } finally {await application.close();}
+});
 it('prepares the real published target without a UI binding, queue, Round, model request or settings mutation', async () => {
     const {runtime, parent, bodies} = await fixture(), input = await request(runtime, parent);
     const before = runtime.sessionManager.getSnapshot();
@@ -102,15 +137,18 @@ it('refuses structured arguments for an ordinary published Agent without silentl
     await expect(runtime.independentCalls!.prepareTaskCall(input, {maxDepth: 3})).rejects.toHaveProperty('code', 'CALL_INPUT_UNBOUND');
     expect(bodies).toEqual([]); expect(await runtime.independentCalls!.inspectPreparedTaskCall(input)).toBeUndefined();
 });
-it('prepares a published Harness Agent through its actual connection resolver without invoking a native turn', async () => {
+it('prepares an already published Harness Agent after recording ownership without invoking a native turn', async () => {
     const {runtime, parent, bodies} = await fixture();
     const connection: HarnessConnectionSnapshot = {version: 1, revision: 1, id: 'remote', name: 'Remote', kind: 'harness', nodeConnectionId: 'node',
         projectId: 'project', profileId: 'codex', project: {root: '/workspace'}};
     runtime.agentService.configureHarnessConnections(async () => connection);
     await publish(runtime, {id: 'native-worker', name: 'Native', type: 'agent', execution: {kind: 'harness', connectionId: 'remote'}, config: {systemPrompt: 'Native rule'}});
-    const ready = await runtime.independentCalls!.prepareTaskCall(await request(runtime, parent, 'native', 'native-worker'), {maxDepth: 3});
+    const frozen = await request(runtime, parent, 'native', 'native-worker');
+    await runtime.managedAgents.record([{id: 'native-worker', sessionId: parent, name: 'Native'}]);
+    const ready = await runtime.independentCalls!.prepareTaskCall(frozen, {maxDepth: 3});
     expect(ready.plan.task.program).toEqual({kind: 'kernel-adapters.harness', version: '1'});
     expect(ready.plan.task.input).toMatchObject({connection, context: {invocationId: ready.invocation.invocationId}});
+    expect(ready.plan.task.labels?.targetVersion).toBe(frozen.request.expectedTarget?.version);
     expect(bodies).toEqual([]); expect(await runtime.kernel.kernel.listSessionTasks(ready.executionSessionId)).toEqual([]);
 });
 it('prepares an explicit Agent loop using the host tool catalog and policy without locking Session preferences', async () => {

@@ -30,6 +30,12 @@ const AGENT_DEFAULT_DIR = '/default';
 
 const VERSION_FILE = '/.defaults_version.json';
 
+interface AgentDirectoryVisibility {
+    includes(id: string): boolean;
+    refresh(): Promise<void>;
+    subscribe(listener: () => void): () => void;
+}
+
 // ─── VFSAgentService ──────────────────────────────────────────────────────────
 
 export class VFSAgentService extends FileBackedService implements IAgentManagementService {
@@ -57,6 +63,7 @@ export class VFSAgentService extends FileBackedService implements IAgentManageme
         fs: IFileSystem,
         private readonly llmService: ILLMManagementService,
         private readonly host: SessionHost = createSessionHost(),
+        private readonly directory?: AgentDirectoryVisibility,
     ) {
         super(fs, host.logger);
         this.flowAvailability = new AgentFlowAvailabilityProjection(host.logger);
@@ -152,6 +159,7 @@ export class VFSAgentService extends FileBackedService implements IAgentManageme
         this._eventUnsubscribers.push(
             this.llmService.onChange(() => this.notify()),
         );
+        if (this.directory) this._eventUnsubscribers.push(this.directory.subscribe(() => this.notify()));
     }
 
     private bindVFSEvents(): void {
@@ -255,7 +263,11 @@ export class VFSAgentService extends FileBackedService implements IAgentManageme
     // ─── IAgentConfigService — reads ────────────────────────────────────────────────
 
     listAgents(): AgentDefinition[] {
-        return this._agents.map(agent => this.flowAvailability.project(agent));
+        return this.directoryAgents().map(agent => this.flowAvailability.project(agent));
+    }
+
+    private directoryAgents(): AgentDefinition[] {
+        return this.directory ? this._agents.filter(agent => this.directory!.includes(agent.id)) : this._agents;
     }
 
     getAgentResourceId(id: string): string | undefined { return this._agentNodeIds.get(id); }
@@ -329,8 +341,10 @@ export class VFSAgentService extends FileBackedService implements IAgentManageme
 
     async getAgents(): Promise<AgentDefinition[]> {
         await this.waitForLoad();
-        await this.flowAvailability.refresh(this._agents);
-        return this._agents.map(agent => this.flowAvailability.project(agent));
+        await this.directory?.refresh();
+        const agents = this.directoryAgents();
+        await this.flowAvailability.refresh(agents);
+        return agents.map(agent => this.flowAvailability.project(agent));
     }
 
     async getAgentConfig(agentId: string): Promise<AgentDefinition | null> {

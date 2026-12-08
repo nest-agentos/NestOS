@@ -9,10 +9,12 @@ import {REMOTE_PROJECT_REFERENCE} from '../kanban/resource-catalog';
 import {decisionHarnessProfile,decisionHarnessModel,freezeKanbanHarness,preferredHarness,readFrozenHarness,harnessRetryTarget,selectProjectHarness,recordHarnessPreparation,coordinationHarnessScope,type ReadHarnessDefault} from './kanban-harness-settings';
 import {developmentStage} from './kanban-development-log';
 import {publishManagedAgent} from '../configuration/managed-agent';
+import type {ManagedAgentDirectory} from '../configuration/managed-agent-directory';
 
 export type NativeWorkInput=Parameters<NonNullable<PersonalKanbanAutomationOptions['prepareWork']>>[0];
 export interface NativeWorkspaceOptions {
     readHarnessDefault?:ReadHarnessDefault;
+    managedAgents: Pick<ManagedAgentDirectory, 'record'>;
     fs:IFileSystem;agents:IAgentManagementService;connections:HarnessConnectionService;remote:ProjectRemoteMountService;
     projects:Pick<import('@nestos/app-contracts/services').ProjectService,'get'|'openWorkspace'>;
 }
@@ -55,7 +57,8 @@ export async function publishNativeWork(options:NativeWorkspaceOptions,journal:K
     const target=await developmentStage(input.dispatch.id,'agent.publish',()=>publishManagedAgent(options.agents,journal,{
         ...definition,id:connection.id,name:input.item.title,
         memoryPolicy:{namespaceId:definition.memoryPolicy?.namespaceId??'agent',readScopes:[],writeScopes:[],retrievalLimit:0},
-        config:{...definition.config,systemPromptId:undefined,systemPrompt},execution:{kind:'harness',connectionId:connection.id}}));
+        config:{...definition.config,systemPromptId:undefined,systemPrompt},execution:{kind:'harness',connectionId:connection.id}},
+        {directory:options.managedAgents,sessionId:input.dispatch.id}));
     await input.reportActivity?.({stage:'agent.prepared',result:'success',fields:{agentId:target.id}});
     return target;
 }

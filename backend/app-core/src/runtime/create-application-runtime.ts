@@ -50,6 +50,8 @@ import {prepareHarnessDraftConnection} from '../projects/harness-draft-connectio
 import {reportKanbanHealth, kanbanFailureCode} from '../kanban/health-events';
 import {withProjectEnvironment} from '../projects/project-environment';
 import {createPersonalKanban} from '../kanban/personal';
+import {initializeManagedAgentDirectory} from '../kanban/managed-agent-ownership';
+import type {ManagedAgentDirectory} from '../configuration/managed-agent-directory';
 import {developmentPreparation,validateSoftwarePlanning} from '../presets/kanban-development';
 import {developmentTaskRecheck} from '../presets/kanban-development-recheck';
 import {observeDevelopmentPermissions,softwareApprovalModule} from '../presets/kanban-execution-permissions';
@@ -218,6 +220,7 @@ export interface ApplicationRuntime {
     vfs: import('@nestos/vfs-core').IVFSManager;
     llmDriver: LLMDeviceDriver;
     agentService: VFSAgentService;
+    managedAgents: ManagedAgentDirectory;
     configuration: ModelConfigurationCommands;
     sessionRepository: SessionRepository;
     sessionLifecycle: import('@nestos/app-contracts/services').SessionLifecycleService;
@@ -271,6 +274,7 @@ export interface ApplicationRuntimeOptions {
     backend: IStorageBackend;
     /** Host-owned shared configuration and per-user accounting storage. */
     configurationReadonly?: boolean;
+    accountId?: string;
     moduleAuthorization?: (action: import('@nestos/app-contracts/user-permissions').UserModuleAction, resourceId?: string) => void;
     personalModels?: import('@nestos/kernel-adapters/llm/core').PersonalModelStorage;
     globalModelAccess?: import('@nestos/kernel-adapters/llm/core').GlobalModelAccess;
@@ -354,7 +358,9 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
         const notesFiles = await vfs.openFileSystem(workspaceRoot('notes'));
         cleanupFns.push(trackNotesCloze(notesFiles));
         await traceBoot('notes.seedStudyFiles', () => seedStudyFiles(notesFiles));
-        const agentService   = new VFSAgentService(agentFiles, llmDriver, { translate: t, logger: createModuleLogger('llm-conversation'), traceBoot });
+        const managedAgents = await traceBoot('agents.directory', () => initializeManagedAgentDirectory(agentFiles, systemFS,
+            options.accountId ?? 'admin', options.configurationReadonly));
+        const agentService = new VFSAgentService(agentFiles, llmDriver, { translate: t, logger: createModuleLogger('llm-conversation'), traceBoot }, managedAgents);
         cleanupFns.push(() => agentService.dispose());
         const projectSync = options.sync ? new ProjectSyncService(options.sync.provider, options.sync.coordinator) : undefined;
         if (projectSync) cleanupFns.push(() => projectSync.dispose());
@@ -711,6 +717,7 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
         let flowInstallations: FlowInstallationService | undefined;
         const conversationOptions = {
                 projects,
+                managedAgents,
                 executionConnections,
                 prepareSessionExecution: prepareChildExecution,
                 ensureFlowDependencies: async (id: string) => {await flowInstallations?.ensure(id);}, executionActivity, instructionQueueSessions, vfs, systemFS, promptHistoryFiles, directAgentPolicy: options.directAgentPolicy, agentResolution: {
@@ -894,7 +901,7 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
         const harnessDefaults=harnessPolicy?kanbanHarnessDefaults(systemFS,harnessPolicy):undefined;
         const dreamHarness=dreamHarnessDefaults(systemFS,harnessPolicy);
         readDreamHarnessDefault = stage => dreamHarness.read(stage);
-        const developmentBindings = remoteConnections && options.remoteSourceProvider ? {fs: systemFS, agents: agentService, readHarnessDefault:harnessDefaults?.preferred,
+        const developmentBindings = remoteConnections && options.remoteSourceProvider ? {fs: systemFS, agents: agentService, managedAgents, readHarnessDefault:harnessDefaults?.preferred,
             connections: executionConnections, remote: remoteConnections, provider: options.remoteSourceProvider, projects} : undefined;
         const decisionModules=approvalModules.map(({decide,...module})=>module);
         const observeApprovals=developmentBindings?observeDevelopmentPermissions(developmentBindings.remote,approvalModules,commandBus.execute.bind(commandBus)):undefined;
@@ -1148,7 +1155,7 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
         const startBackground = () => startup.activate();
         if (policy.workers !== 'after-ready') startBackground();
         diagnostics.record({module: 'application', operation: 'application.runtime', stage: 'ready', result: 'success', level: 'info'});
-        const runtime: ApplicationRuntime = { sessionArchiveFiles: options.sessionArchiveFiles, roomExecution, roomChainService, roomWorkflows, authorizeWorkflowWrite:authorizeWorkflow, sessionRecovery, events, diagnostics, serviceControl:options.serviceControl,vfs, llmDriver, agentService, configuration, sessionRepository, sessionLifecycle, flowEngine, sessionFiles, directoryMounts, projects, executionConnections, toolConnections: options.toolConnections,
+        const runtime: ApplicationRuntime = { sessionArchiveFiles: options.sessionArchiveFiles, roomExecution, roomChainService, roomWorkflows, authorizeWorkflowWrite:authorizeWorkflow, sessionRecovery, events, diagnostics, serviceControl:options.serviceControl,vfs, llmDriver, agentService, managedAgents, configuration, sessionRepository, sessionLifecycle, flowEngine, sessionFiles, directoryMounts, projects, executionConnections, toolConnections: options.toolConnections,
             flowInstallations: installations, toolPackages: installations.toolPackages, kernel, sessionManager, commandBus, independentCalls, runCatalog, quiesce, dispose, startBackground, prepareSession: async id => {
                 await initializeProjects(); return !await sessionRepository.isSessionDeletionPending(id) && recovery.acquireLater(id);
             },
