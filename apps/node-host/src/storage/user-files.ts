@@ -82,7 +82,7 @@ export class UserFiles implements IFsOps {
     async rmdir(value: string): Promise<void> {
         const target = await this.resolve(value);
         if (target === this.home || target === this.state) throw new FSError('EACCES', 'Cannot remove storage roots');
-        await fs.rmdir(target).catch(error => {if (!['ENOENT', 'ENOTEMPTY'].includes(error.code)) throw error;});
+        await this.nodeFiles.rmdir(target);
     }
     async exists(value: string): Promise<boolean> {return Boolean(await this.stat(value));}
 }

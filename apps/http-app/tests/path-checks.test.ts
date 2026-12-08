@@ -39,3 +39,13 @@ it('skips physical prefix walks in normal mode while retaining lexical user boun
     await expect(files.readFile(path.join(home, '../outside'))).rejects.toMatchObject({code: 'EACCES'});
     await expect(files.readFile(path.join(state, 'home/admin/.nestos/private'))).rejects.toMatchObject({code: 'EACCES'});
 });
+
+it('reports a non-empty directory deletion failure and preserves its contents', async () => {
+    const {home, state, logical} = await fixture(), files = new UserFiles(state, home, false);
+    const directory = path.dirname(logical);
+    await expect(files.rmdir(directory)).rejects.toMatchObject({code:'ENOTEMPTY'});
+    expect(await readFile(path.join(home, 'docs/a.txt'), 'utf8')).toBe('safe');
+    await files.unlink(logical);
+    await files.rmdir(directory);
+    expect(await files.exists(directory)).toBe(false);
+});

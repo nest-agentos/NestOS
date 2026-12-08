@@ -6297,6 +6297,7 @@ export const en: LocaleStrings = {
     'action.add':         'Add',
     'action.new':         'New',
     'vfs.action.confirmQuickDelete': 'Click again to delete',
+    'vfs.action.confirmDirectoryDelete': 'Delete the folder “{name}” and all its files and subfolders?',
     'action.delete':      'Delete',
     'action.save':        'Save',
     'action.cancel':      'Cancel',

@@ -6303,6 +6303,7 @@ export const zhCN = {
     'action.add':         '添加',
     'action.new':         '新建',
     'vfs.action.confirmQuickDelete': '再次点击删除',
+    'vfs.action.confirmDirectoryDelete': '确定删除目录「{name}」及其所有文件和子目录？',
     'action.delete':      '删除',
     'action.save':        '保存',
     'action.cancel':      '取消',
