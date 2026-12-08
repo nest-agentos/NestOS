@@ -33,6 +33,37 @@ it('shortens window labels while searching and activating by the complete name a
     } finally {await f.tabs.destroy();}
 });
 
+it('closes the workbench entry alongside sessions and restores it after the last session closes', async () => {
+    const container = document.createElement('div'), dispose = vi.fn(async () => {});
+    document.body.append(container);
+    const tabs = new WorkbenchTabs(container, {defaultWindow: {id: 'workbench', title: 'Workbench'},
+        activate: async id => { tabs.activate(id); }, dispose, empty() {}, error: vi.fn()});
+    try {
+        const entry = tabs.get('workbench');
+        const header = () => container.querySelector('[data-tab-id="workbench"]')!;
+        expect(header().querySelector('.workbench-tabs__close, .workbench-tabs__maximize')).toBeNull();
+        expect(tabs.opened.querySelector<HTMLInputElement>('[data-opened-id="workbench"] input')?.disabled).toBe(true);
+        await tabs.close('workbench');
+        expect(tabs.get('workbench')).toBe(entry);
+        expect(dispose).not.toHaveBeenCalled();
+        await tabs.open('session-first', 'First', false);
+        await tabs.open('session', 'Session', false);
+        const session = container.querySelector('[data-tab-id="session"]')!;
+        expect(session.querySelector('.workbench-tabs__maximize')).not.toBeNull();
+        tabs.activate('workbench');
+        expect(header().querySelector('.workbench-tabs__maximize')).toBeNull();
+        header().querySelector<HTMLButtonElement>('.workbench-tabs__close')!.click();
+        await vi.waitFor(() => expect(tabs.current?.id).toBe('session'));
+        expect(tabs.get('workbench')).toBeUndefined();
+        session.querySelector<HTMLButtonElement>('.workbench-tabs__close')!.click();
+        await vi.waitFor(() => expect(tabs.current?.id).toBe('session-first'));
+        expect(tabs.get('workbench')).toBeUndefined();
+        await tabs.close('session-first');
+        expect(tabs.current?.id).toBe('workbench');
+        expect(header().querySelector('.workbench-tabs__close')).toBeNull();
+    } finally {await tabs.destroy();}
+});
+
 it('shows project context once when a restored conversation title already includes it', () => {
     const container = document.createElement('div'), view = compactNavigation(container, 'Project', () => {}, () => {});
     try {

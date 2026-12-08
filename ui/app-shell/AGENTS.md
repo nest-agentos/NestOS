@@ -112,6 +112,7 @@ const factory = factories[strategyType] ?? defaultEditorFactory;
 - `WorkbenchTabs` 保留每个标签的编辑器 DOM；修改将预览转为保持打开，固定标签受批量关闭保护。`WorkbenchSidebar` 管理互斥导航视图、窗口入口与可访问宽度分隔线；普通单视图工作区只显示标题，布局/非预览标签通过宿主 workbenchPort 存到 etc:/ui。关闭先完成保存，失败保留编辑器及文件租约。
 - `WorkbenchTabs` 通过 ui-common 的 `createWindowTab` 渲染窗口元素。该控件只投影窗口 ID 和显示状态，并发出按钮及指针交互。总管入口直接打开受保护的总管项目，使用 `SessionWorkbench` 的窗口、侧栏与文件、梦境和蜂群入口。管理会话由授权端口创建和打开，兼容已有会话链接。标签关闭先完成编辑保存和受管视图释放，权限撤销移除窗口。窗口注册与固定记录仍由 workbench 协调。
 - 笔记和工作台分别启用 `notebook` 与 `workbench` 默认窗口。切换文件或工作台梦境时，先保存原编辑器，目标就绪后再替换未固定窗口。固定后的窗口 ID 按文件目录和名称生成，同名时用完整路由区分。窗口列表、历史、快照和书签使用资源路由定位，打开会话沿用独立标签与会话身份。
+- 默认入口可以在还有资源窗口时关闭，且不立即重建。关闭最后一个窗口后回到默认入口。默认入口不提供最大化或批量关闭选择。
 - 项目与工具箱分别通过 `createProjectModule` / `createToolboxModule` 装配，返回统一 WorkspaceModule；bootstrap 只消费工作区能力，不用具体工作台类做 instanceof 判断。模块销毁同时释放目录投影和事件订阅，动态移除与应用退出共用一次释放。
 - `loadWorkspace()` 包含去重 — 并发加载同一工作区共享同一个 Promise (`pendingLoads`)
 - 正常 Web/HTTP/Tauri 入口启用 startPage，默认 #/start；显式深链和旧别名保留。onShellReady 在路由绑定后关闭全局提示，不等待工作区加载。工作区和资源加载分开，最新导航代次决定正文打开，隐藏模块不能改写 URL；失败局部重试，部分初始化资源由独立 cleanupGroup 释放。

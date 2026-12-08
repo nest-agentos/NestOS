@@ -338,6 +338,9 @@ export class WorkbenchTabs<T> {
     get(id: string): WorkbenchTab<T> | undefined { return this.entries.get(id); }
     isClosing(id: string): boolean { return this.closing.has(id); }
     private isEmpty(tab: WorkbenchTab<T>): boolean { return tab.id === this.actions.defaultWindow?.id; }
+    private canCloseTab(tab: WorkbenchTab<T>): boolean {
+        return !this.isEmpty(tab) || this.displayed().some(entry => entry !== tab && !this.isClosing(entry.id));
+    }
     windowId(tab: WorkbenchTab<T>): string {
         const slot = this.actions.defaultWindow;
         if (!slot || tab.conversationId || !tab.defaultLabel) return tab.id;
@@ -581,7 +584,11 @@ export class WorkbenchTabs<T> {
     }
     close(id: string, record = true): Promise<void> {
         const pending = this.closing.get(id); if (pending) return pending;
-        const task = this.closeNow(id, record).finally(() => this.closing.delete(id));
+        const tab = this.get(id); if (!tab || record && !this.canCloseTab(tab)) return Promise.resolve();
+        const closing = record && this.isEmpty(tab)
+            ? this.defaultOperation({operationId: randomUUID(), started: performance.now()}, 'close', () => this.closeNow(id, record))
+            : this.closeNow(id, record);
+        const task = closing.finally(() => this.closing.delete(id));
         this.closing.set(id, task); return task;
     }
     private async closeNow(id: string, record: boolean): Promise<void> {
@@ -594,14 +601,12 @@ export class WorkbenchTabs<T> {
         this.recoveryFailures.delete(tab.id);
         this.selected.delete(tab.id);
         if (record && !tab.preview && !this.isEmpty(tab)) { this.closed.push({ id: tab.id, title: tab.title }); this.windows?.registry.noteClosed(this.windows.id); }
+        const slot = this.actions.defaultWindow;
+        if (record && slot && !this.displayed().length && !this.get(slot.id)) this.create(slot.id, slot.title, false);
         if (this.currentId === tab.id) {
             this.setMaximized(false);
             this.currentId = undefined; this.emptyPanel.hidden = false;
             if (record) await this.activateAfterClose();
-        }
-        if (record && !this.values().some(entry => this.isEmpty(entry) || entry.defaultLabel && !entry.pinned)) {
-            const slot = this.actions.defaultWindow;
-            if (slot) this.create(slot.id, slot.title, false);
         }
         this.render();
     }
@@ -716,9 +721,10 @@ export class WorkbenchTabs<T> {
         this.syncPins();
         return this.displayed().map(tab => ({id: this.windowId(tab), resource: tab.id, workspace: this.windows?.id, title: tab.title, scope: this.actions.navigation,
             ...readWindowTimes(tab), context: tab.context, location: tab.location, pinned: tab.pinned, dirty: tab.dirty, failed: tab.failed,
-            selected: this.selected.has(tab.id), active: this.isCurrent(tab.id), activate: () => this.requestActivate(tab.id), header: () => this.tabHeader(tab), row: () => this.openedRow(tab),
+            selected: this.selected.has(tab.id), selectableForClose: !this.isEmpty(tab), active: this.isCurrent(tab.id), activate: () => this.requestActivate(tab.id),
+            header: () => this.tabHeader(tab), row: () => this.openedRow(tab),
             maximize: this.isEmpty(tab) ? undefined : () => this.maximizeOpened(tab.id),
-            select: selected => { if (selected) this.selected.add(tab.id); else this.selected.delete(tab.id); },
+            select: selected => { if (selected && !this.isEmpty(tab)) this.selected.add(tab.id); else this.selected.delete(tab.id); },
             close: () => this.close(tab.id)}));
     }
     private renderWindows(): void {
@@ -752,7 +758,7 @@ export class WorkbenchTabs<T> {
         return row;
     }
     private sharedOpenedToolbar(): HTMLElement {
-        const registry = this.windows!.registry, eligible = registry.items().filter(item => !item.pinned && registry.matches(item));
+        const registry = this.windows!.registry, eligible = registry.items().filter(item => item.selectableForClose && !item.pinned && registry.matches(item));
         const bar = document.createElement('div'); bar.className = 'workbench-tabs__opened-toolbar';
         const all = document.createElement('input'); all.type = 'checkbox'; all.setAttribute('aria-label', t('workbench.selectAllOpened'));
         all.checked = !!eligible.length && eligible.every(item => item.selected);
@@ -790,16 +796,16 @@ export class WorkbenchTabs<T> {
             className: 'workbench-tabs__keep', run: () => this.keep(tab.id)});
         if (selected && !this.isEmpty(tab)) actions.push({label: t('workbench.maximize'), icon: FILE_BROWSER_ICONS.maximize,
             className: 'workbench-tabs__maximize', run: () => this.setMaximized(true)});
-        actions.push({label: t('workbench.close'), icon: FILE_BROWSER_ICONS.close,
+        if (this.canCloseTab(tab)) actions.push({label: t('workbench.close'), icon: FILE_BROWSER_ICONS.close,
             className: 'workbench-tabs__close', run: () => this.run(this.close(tab.id))});
         return actions;
     }
     private openTabMenu(event: MouseEvent, tab: WorkbenchTab<T>): void {
-        const others = this.displayed().some(entry => entry.id !== tab.id && !entry.pinned);
+        const others = this.displayed().some(entry => entry.id !== tab.id && !entry.pinned && this.canCloseTab(entry));
         showTabContextMenu(event, [
             {label: t(tab.pinned ? 'workbench.unpin' : 'workbench.pin'), run: () => this.pin(tab.id)},
             ...(tab.preview ? [{label: t('workbench.keep'), run: () => this.keep(tab.id)}] : []),
-            {label: t('workbench.close'), run: () => this.run(this.close(tab.id))},
+            ...(this.canCloseTab(tab) ? [{label: t('workbench.close'), run: () => this.run(this.close(tab.id))}] : []),
             {label: t('workbench.closeOthers'), disabled: !others, run: () => this.run(this.closeOthers(tab.id))},
             {label: t('workbench.closeSaved'), run: () => this.run(this.windows?.registry.closeSaved() ?? this.closeSaved())},
         ]);
@@ -894,7 +900,7 @@ export class WorkbenchTabs<T> {
     private openedRow(tab: WorkbenchTab<T>): HTMLElement {
         const row = document.createElement('div'); row.className = 'workbench-tabs__opened-row'; row.dataset.openedId = this.windowId(tab); row.dataset.resource = tab.id;
         row.classList.toggle('is-active', this.isCurrent(tab.id));
-        const checkbox = document.createElement('input'); checkbox.type = 'checkbox'; checkbox.checked = this.selected.has(tab.id); checkbox.disabled = tab.pinned;
+        const checkbox = document.createElement('input'); checkbox.type = 'checkbox'; checkbox.checked = this.selected.has(tab.id); checkbox.disabled = tab.pinned || this.isEmpty(tab);
         checkbox.setAttribute('aria-label', `${t('workbench.select')} ${tab.title}`);
         checkbox.onchange = () => { checkbox.checked ? this.selected.add(tab.id) : this.selected.delete(tab.id); this.render(); };
         const label = this.button(tab.title, () => this.run(this.activateOpened(tab.id))); label.title = tab.id;
@@ -906,7 +912,8 @@ export class WorkbenchTabs<T> {
         row.append(checkbox);
         row.append(label, pin);
         if (!this.isEmpty(tab)) row.append(this.openedMaximizeButton(() => this.maximizeOpened(tab.id)));
-        row.append(decorateButton(this.button(t('workbench.close'), () => this.run(this.close(tab.id))), FILE_BROWSER_ICONS.close, t('workbench.close'), true));
+        if (this.canCloseTab(tab)) row.append(
+            decorateButton(this.button(t('workbench.close'), () => this.run(this.close(tab.id))), FILE_BROWSER_ICONS.close, t('workbench.close'), true));
         return row;
     }
     private openedMaximizeButton(action: () => Promise<void>): HTMLButtonElement {
@@ -957,7 +964,7 @@ export class WorkbenchTabs<T> {
         if (this.windows) return this.sharedOpenedToolbar();
         const bar = document.createElement('div'); bar.className = 'workbench-tabs__opened-toolbar';
         const all = document.createElement('input'); all.type = 'checkbox'; all.setAttribute('aria-label', t('workbench.selectAllOpened'));
-        const eligible = this.values().filter(tab => !tab.pinned && this.matchesOpened(tab));
+        const eligible = this.values().filter(tab => !this.isEmpty(tab) && !tab.pinned && this.matchesOpened(tab));
         all.checked = eligible.length > 0 && eligible.every(tab => this.selected.has(tab.id));
         all.indeterminate = !all.checked && eligible.some(tab => this.selected.has(tab.id)); all.disabled = !eligible.length;
         all.onchange = () => { eligible.forEach(tab => {if (all.checked) this.selected.add(tab.id); else this.selected.delete(tab.id);}); this.render(); };

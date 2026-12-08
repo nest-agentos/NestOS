@@ -6,6 +6,7 @@ const log = createModuleLogger('workbench-windows');
 
 /** Application-owned window metadata; editor instances remain in their workspace. */
 export interface WorkbenchWindow extends WindowEntry {
+    selectableForClose: boolean;
     maximize?(): Promise<void>;
     header(): HTMLElement;
     row(): HTMLElement;
