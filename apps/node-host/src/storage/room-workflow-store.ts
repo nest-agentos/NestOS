@@ -16,7 +16,7 @@ import type {AgentBoardDraft, HumanBoardEdit, ControlPlaneSignal, InvocationIden
 import {RoomWorkflowBlobs} from './room-workflow-blobs';
 import {initializeWorkflowSchema, writeTransaction, type WorkflowDatabase} from './room-workflow-schema';
 import {discussionEntries,interactivePlan,type AppendStage,type ForkDiscussion,type RoomDocument} from '@nestos/app-core';
-import {branchPlan,interactiveStatus,readRoomDocument,roomLink,roomSummaryRows,updateInteractivePlan,writeRoomDocument} from './room-workflow-documents';
+import {branchPlan,interactiveStatus,readRoomDocument,roomLink,roomLinkState,roomSummaryRows,updateInteractivePlan,writeRoomDocument} from './room-workflow-documents';
 
 function fail(code: string): never {throw Object.assign(new Error(code), {code});}
 function digest(request: unknown) {
@@ -139,20 +139,22 @@ export class SqliteRoomWorkflowStore {
         writeTransaction(this.db,()=>{
             const before=this.roomDocument(roomId);
             if (!before || before.room.revision!==expected) return fail('ROOM_CONFLICT');
-            const link=this.roomLink(roomId);
-            if (link?.lifecycleMode==='interactive') {
-                if (link.snapshotId) return fail('ROOM_SNAPSHOT_SEALED');
-                this.syncDiscussion(before,document,link,operationId,actor);
+            const binding=roomLinkState(this.db,roomId);
+            if (binding?.link.lifecycleMode==='interactive') {
+                if (binding.link.snapshotId) return fail('ROOM_SNAPSHOT_SEALED');
+                this.syncDiscussion(before,document,binding,operationId,actor);
             }
             writeRoomDocument(this.db,roomId,expected,document);
         });
     }
 
-    private syncDiscussion(before:RoomDocument,document:RoomDocument,link:NonNullable<ReturnType<SqliteRoomWorkflowStore['roomLink']>>,
+    private syncDiscussion(before:RoomDocument,document:RoomDocument,{link,nodeId,planNodeId}:NonNullable<ReturnType<typeof roomLinkState>>,
         operationId:string,actor?:string) {
         const {room}=document;
-        if (JSON.stringify(before.room.settings)!==JSON.stringify(room.settings))
-            updateInteractivePlan(this.db,room.id,document,link,digest(interactivePlan(room.settings)));
+        if (nodeId!==planNodeId || JSON.stringify(before.room.settings)!==JSON.stringify(room.settings)) {
+            const plan=interactivePlan(room.settings,nodeId);
+            updateInteractivePlan(this.db,room.id,plan,link,digest(plan));
+        }
         const status=interactiveStatus(document);
         this.db.prepare('UPDATE node_invocations SET status=?,phase=?,error_code=? WHERE invocation_id=?')
             .run(status,room.active?.id ?? null,room.errorCode ?? null,link.invocationId);

@@ -10,11 +10,11 @@ import type {WorkflowRepository} from './workflow-repository';
 type Services=Pick<LocalApplicationServices,'agentService'|'projects'|'vfs'>;
 type Preview=Parameters<RoomWorkflowOperatorPort['previewAppend']>[0];
 
-export function interactivePlan(settings:RoomSettings):SubPlanSpec {
+export function interactivePlan(settings:RoomSettings,nodeId='discussion'):SubPlanSpec {
     const normalized=normalizeSettings(settings);
     return {title:normalized.title,policy:{maxDepth:1,maxConcurrency:1,rootTokenBudget:normalized.tokenBudget,
         wallClockTimeoutMs:86400000,approvalTimeoutMs:3600000},nodes:[{
-        nodeId:'discussion',lifecycleMode:'interactive',dependsOn:[],onSignal:[],
+        nodeId,lifecycleMode:'interactive',dependsOn:[],onSignal:[],
         executor:{nodeKind:'swarm_room',settings:normalized,fallbackModels:[]},
     }]};
 }

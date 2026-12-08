@@ -968,7 +968,7 @@ it('feeds member tool results back to the model and publishes only its contribut
         const roomId=randomUUID();
         const scope=()=>({projectId,roomId,operationId:randomUUID()});
         const roomApi=runtime.roomBackend!, api=runtime.roomWorkflows!;
-        const definition:SubPlanSpec={...plan,nodes:[{...node('discussion',[]),lifecycleMode:'interactive'}],
+        const definition:SubPlanSpec={...plan,nodes:[{...node('stage-1',[]),lifecycleMode:'interactive'}],
             policy:{...plan.policy,rootTokenBudget:settings.tokenBudget}};
         const input={...scope(),runId:roomId,branchId:roomId,plan:definition,evidenceEntryIds:[],initialInput:'Synthetic premise: the release passed QA.'};
         const {confirmDigest}=await api.preview(input);
@@ -982,8 +982,19 @@ it('feeds member tool results back to the model and publishes only its contribut
         },{timeout:15000});
         await api.change(command);
         expect(model.fetch).toHaveBeenCalledTimes(2);
+        const before=await roomApi.readRoom!(scope());
+        await roomApi.changeRoom!({...scope(),kind:'save',revision:before.revision,settings:{...before.settings,tokenBudget:32000}});
+        const run=await api.readBranch({...scope(),runId:roomId,branchId:roomId});
+        expect(run.plan.nodes.map(item=>item.nodeId)).toEqual(['stage-1']);
+        await roomApi.changeRoom!({...scope(),kind:'continue'});
+        await vi.waitFor(async()=>{
+            const room=await roomApi.readRoom!(scope());
+            expect(room.reason).toBe('concluded');
+            expect(room.messages.at(-1)?.text).toBe('Review the premise before drawing conclusions.');
+            expect(room.workflow?.budget).toEqual({limit:32000,spent:100,reserved:0});
+        },{timeout:15000});
     });
-},25000);
+},45000);
 
 it('grows an interactive room in place, fences stale confirmation, and forks the sealed discussion on the same ledger',async()=>{
     await withHost({},async({runtime,projectId,model,host,restart})=>{
