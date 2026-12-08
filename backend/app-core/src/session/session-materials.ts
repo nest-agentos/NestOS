@@ -6,6 +6,9 @@ import {FSError} from '@nestos/vfs-core';
 type File = Omit<ChatAttachment, 'fileRef'> & {content: {sha256: string; bytes: number}};
 type Scope = {kernel: Kernel; repository: ISessionRepository; sessionId: string};
 type MaterialDocument = {name: string; text: string; type: string};
+type MaterialContinuation = {cursor: string; filters: Record<string, JsonValue>};
+type MaterialContents = {documents: MaterialDocument[]; coverage: Record<string, JsonValue>; evidence?: MaterialDocument;
+    continuation?: MaterialContinuation};
 interface MaterialManifest {
     version: 1;
     materialId: string;
@@ -14,6 +17,7 @@ interface MaterialManifest {
     files: File[];
     evidence?: File;
     coverage: Record<string, JsonValue>;
+    continuation?: MaterialContinuation;
 }
 interface MaterialReceipt {manifest: File; sourceTool: string; requestDigest: string}
 const MAX_FILES = 8;
@@ -55,12 +59,12 @@ export function materialStorage(scope: Scope) {
             return readManifest(repository, sessionId, id, receipt, authorize);
         },
         async publish(id: string, sourceTool: string, requestDigest: string, signal: AbortSignal,
-            authorize: (sourceTool: string) => Promise<void>, produce: () => Promise<{documents: MaterialDocument[]; coverage: Record<string, JsonValue>; evidence?: MaterialDocument}>) {
+            authorize: (sourceTool: string) => Promise<void>, produce: () => Promise<MaterialContents>) {
             const existing = await find(id);
             if (existing) return resumeMaterial(repository, sessionId, id, existing, requestDigest, authorize);
             await authorize(sourceTool);
-            const {documents, coverage, evidence} = await produce();
-            const receipt = await writeMaterial(scope, {id, sourceTool, requestDigest, documents, coverage, evidence}, signal);
+            const contents = await produce();
+            const receipt = await writeMaterial(scope, {...contents, id, sourceTool, requestDigest}, signal);
             signal.throwIfAborted();
             await authorize(sourceTool);
             const session = await kernel.openSession(sessionId);
@@ -75,9 +79,9 @@ export function materialStorage(scope: Scope) {
     };
 }
 
-async function writeMaterial({repository, sessionId}: Scope, input: {id: string; sourceTool: string; requestDigest: string;
-    documents: MaterialDocument[]; coverage: Record<string, JsonValue>; evidence?: MaterialDocument}, signal: AbortSignal) {
-    const {id, sourceTool, requestDigest, documents, coverage, evidence} = input;
+async function writeMaterial({repository, sessionId}: Scope,
+    input: MaterialContents & {id: string; sourceTool: string; requestDigest: string}, signal: AbortSignal) {
+    const {id, sourceTool, requestDigest, documents, coverage, evidence, continuation} = input;
     if (documents.length > MAX_FILES || documents.reduce((sum, file) => sum + encoder.encode(file.text).length, 0) > MAX_INPUT_BYTES) {
         throw new FSError('EINVAL', 'Material exceeds the Session input budget');
     }
@@ -85,7 +89,7 @@ async function writeMaterial({repository, sessionId}: Scope, input: {id: string;
     if (evidence && encoder.encode(evidence.text).length > 512 * 1024) throw new FSError('EFBIG', 'Material evidence exceeds the file budget');
     const evidenceFile = evidence && await storeSessionFile(repository, sessionId, id, evidence, signal);
     const manifest = {version: 1, materialId: id, sourceTool, requestDigest, files, coverage,
-        ...(evidenceFile && {evidence: evidenceFile})} satisfies MaterialManifest;
+        ...(evidenceFile && {evidence: evidenceFile}), ...(continuation && {continuation})} satisfies MaterialManifest;
     const file = await storeSessionFile(repository, sessionId, id, {name: 'manifest.json', text: JSON.stringify(manifest), type: 'application/json'}, signal);
     return {manifest: file, sourceTool, requestDigest} satisfies MaterialReceipt;
 }

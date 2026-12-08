@@ -459,6 +459,32 @@ describe('SuperadminService core workflows & security boundaries', () => {
             {...execution, sessionId: other.sessionId, effectId: 'report'})).rejects.toThrow('unavailable in the requesting Session');
     });
 
+    it('continues mail exports in the same Session with the frozen source and three-day window', async () => {
+        const f = await setupFixture(), {sessionId} = await f.service.createSessionDraft({title: 'Mail pagination'});
+        const other = await f.service.createSessionDraft({title: 'Other'});
+        const archive = await f.vfs.openFileSystem('/home/admin/emails'), signal = new AbortController().signal;
+        const date = new Date(Date.now() - 60_000).toUTCString();
+        for (let i = 0; i < 202; i++) await archive.driver.createFile({parentPath: '/source', name: i + '.email', recursive: true,
+            content: 'Subject: Digest ' + i + '\nDate: ' + date + '\n\nBody'});
+        const queryTool = f.tools.find(row => row.meta.id === 'superadmin_query_mail')!;
+        const sample = JSON.parse(await queryTool.invoke({limit: 1}, {sessionId, abortSignal: signal} as never) as string);
+        const filters = {days: 3, sourceId: sample.items[0].sourceId as string, search: 'Digest'};
+        const run = (query: Parameters<typeof f.service.exportMailMaterials>[0], effectId: string, owner = sessionId) =>
+            f.service.exportMailMaterials(query, signal, {sessionId: owner, taskId: 'pagination', effectId});
+        const first = await run(filters, 'first');
+        if (first.status !== 'ok') throw new Error('First mail export unavailable');
+        expect(first).toMatchObject({status: 'ok', exportedThreads: 200, nextCursor: first.materialId});
+        const second = await run({cursor: first.materialId}, 'second');
+        expect(second).toMatchObject({status: 'ok', exportedThreads: 2, timeWindow: first.timeWindow});
+        expect(second).not.toHaveProperty('nextCursor');
+        expect(await run({cursor: first.materialId, days: 4}, 'changed')).toMatchObject({code: 'MAIL_CURSOR_FILTERS_CHANGED'});
+        await expect(run({cursor: first.materialId}, 'other', other.sessionId)).rejects.toMatchObject({code: 'ENOENT'});
+        const blob = await f.repository.readSessionAsset(sessionId, first.manifestUrl);
+        const legacy = JSON.parse(await blob!.text()).continuation.cursor as string;
+        expect(await run({cursor: legacy}, 'legacy-missing-filters')).toMatchObject({code: 'MAIL_CURSOR_FILTERS_CHANGED'});
+        expect(await run({...filters, cursor: legacy}, 'legacy-same-filters')).toMatchObject({status: 'ok', exportedThreads: 2});
+    }, 20000);
+
     it('keeps a report child visible while denying inherited management tools and instructions', async () => {
         const f = await setupFixture();
         const parent = await f.service.createSessionDraft({title: 'Parent'});

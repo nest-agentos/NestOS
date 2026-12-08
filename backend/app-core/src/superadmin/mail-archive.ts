@@ -21,6 +21,10 @@ const windowGuidance: Record<WindowCode, string> = {
 class MailWindowError extends FSError {
     constructor(readonly remoteCode: WindowCode) {super('EINVAL', windowGuidance[remoteCode]);}
 }
+export class MailCursorMismatchError extends FSError {
+    readonly remoteCode = 'MAIL_CURSOR_FILTERS_CHANGED';
+    constructor() {super('EINVAL', 'Mail cursor filters changed');}
+}
 
 function mailWindow(request: MailArchiveRequest, endUtc: string | undefined, now: number) {
     if (request.days === undefined && endUtc === undefined && request.startUtc === undefined) return;
@@ -63,7 +67,7 @@ export function prepareQuery(request: MailArchiveRequest, now: number, allowClam
     const interval = mailWindow(request, endUtc, now);
     const timeWindow = interval && {fromUtc: new Date(interval.fromDate).toISOString(), toUtc: new Date(interval.toDate).toISOString()};
     const digest = sha256HexSync(JSON.stringify([request.sourceId, request.search, timeWindow, ...(request.mode === 'messages' ? ['messages', request.materialId, request.keywords, request.subjectPattern] : [])]));
-    if (cursor && cursor.digest !== digest) throw new FSError('EINVAL', 'Mail cursor filters changed');
+    if (cursor && cursor.digest !== digest) throw new MailCursorMismatchError();
     const query: MailQuery = {sourceId: request.sourceId, search: request.search, page: request.page, offset: cursor?.offset,
         revision: cursor?.revision, limit: request.limit, summaryOnly: request.mode === 'summary', ...interval};
     return {query, timeWindow, digest, requestedEndUtc};

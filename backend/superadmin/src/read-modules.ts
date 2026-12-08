@@ -75,7 +75,7 @@ export function createMailMaterialModule<Context>(exportMail: MaterialTool<Conte
     return {id: 'mail-materials', tools: [{
         id: MAIL_MATERIAL_TOOL,
         sideEffect: 'local',
-        description: 'Export archived subjects and senders for header-based reports. Pass materialId to superadmin_summarize_materials. Report verified timeWindow and coverage. MAIL_MESSAGE_DATE_MISSING means undated messages were excluded. Use UTC bounds for a calendar day and nextCursor for the same filters.',
+        description: 'Export archived subjects and senders for header-based reports. Pass materialId to superadmin_summarize_materials. To continue, pass nextCursor as cursor in this Session. Legacy cursors also need the original dates, sourceId, and search. Omit cursor when changing filters. Report verified timeWindow and coverage. Use UTC bounds for a calendar day.',
         parameters: schema({...dateFields, startUtc: string, sourceId: string, search: string, cursor: string}),
         read: (args, context, signal, execution) => exportMail(context, mailArgs(args), signal, execution),
         recover: unavailable,
