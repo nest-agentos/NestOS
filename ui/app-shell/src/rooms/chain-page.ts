@@ -1,4 +1,5 @@
 import {randomUUID, t} from '@nestos/common';
+import {createSwarmEmptyState} from '@nestos/workbench-ui';
 import type {ApplicationBackend, RoomChainChange, RoomChainConfirmation, RoomChainPlan, RoomChainRead,
     RoomChainStage, RoomChainSummary, RoomWorkflowConfirmation, WorkflowSessionRef,WorkflowPlaybook,WorkflowRunCursor,WorkflowRunSummary} from '@nestos/app-contracts/services';
 import {benchmarkForm} from './workflow-benchmark';
@@ -48,8 +49,12 @@ export class RoomChainPage {
                 options.renderRoom,options.initial);
         }
         this.element.className = 'room-chain-page';
+        this.status.className = 'swarm-status-banner';
         this.status.setAttribute('role', 'status');
-        this.element.append(chainElement('h2', t('room.chain.title')), this.status, this.body);
+        this.body.className = 'swarm-page-body';
+        const heading = chainElement('h2', t('room.chain.title'));
+        heading.className = 'swarm-page-title';
+        this.element.append(heading, this.status, this.body);
     }
     async mount(panel: HTMLElement): Promise<void> {
         panel.replaceChildren(this.element);
@@ -136,7 +141,11 @@ export class RoomChainPage {
             ()=>({...source,keys:[...picker.selected.keys()]}));
         this.simple=simple;
         await Promise.all([picker.load(),simple.mount()]);
-        if (!this.disposed) this.body.replaceChildren(chainButton(t('room.list'),()=>this.backToList()),picker.element,simple.element);
+        if (!this.disposed) {
+            const back = chainElement('div'); back.className = 'swarm-toolbar';
+            back.append(chainButton(t('room.list'),()=>this.backToList(),'ghost'));
+            this.body.replaceChildren(back,picker.element,simple.element);
+        }
     }
     private read(request: WithScope<RoomChainRead>) {
         return this.options.backend.roomChains({...request, projectId: this.options.projectId, operationId: randomUUID()});
@@ -147,28 +156,33 @@ export class RoomChainPage {
     private scope() {return {projectId:this.options.projectId,operationId:randomUUID()};}
     private workflowRows(list:HTMLElement,page:{runs:WorkflowRunSummary[];next?:WorkflowRunCursor}) {
         for (const run of page.runs) {
-            const row=chainElement('li');
-            row.append(chainButton(run.title,()=>void this.action(()=>this.options.open(run.runId,run.branchId))));
+            const row=chainElement('li'); row.className='swarm-run-row';
+            const openBtn=chainButton(run.title,()=>void this.action(()=>this.options.open(run.runId,run.branchId)),'ghost');
+            openBtn.classList.add('swarm-run-row__title');
+            row.append(openBtn);
             list.append(row);
         }
         if (!page.next) return;
         const more=chainButton(t('room.chain.more'),()=>void this.action(async()=>{
             const next=await this.options.backend.roomWorkflows!.listRuns({...this.scope(),after:page.next});
             more.remove();this.workflowRows(list,next);
-        }));
+        }),'ghost');
         list.append(more);
     }
     private renderList(runs: RoomChainSummary[],current?:{runs:WorkflowRunSummary[];next?:WorkflowRunCursor}): void {
-        const list = chainElement('ul');
+        const list = chainElement('ul'); list.className = 'swarm-run-list';
         if (current) this.workflowRows(list,current);
         for (const run of runs) {
-            const row = chainElement('li');
+            const row = chainElement('li'); row.className = 'swarm-run-row';
             const completed = run.stages.filter(stage => stage.status === 'completed').length;
-            row.append(chainButton(`${run.title} · ${completed}/${run.stages.length}`, () => {
+            const openBtn = chainButton(`${run.title} · ${completed}/${run.stages.length}`, () => {
                 void this.action(() => this.options.open(run.id));
-            }));
+            }, 'ghost');
+            openBtn.classList.add('swarm-run-row__title');
+            row.append(openBtn);
             list.append(row);
         }
+        const toolbar = chainElement('div'); toolbar.className = 'swarm-toolbar';
         const start = chainButton(t('room.chain.new'), () => void this.action(async () => {
             const api=this.options.backend.roomWorkflows,source=this.options.source;
             const picker=(!this.legacyOnly && api && source) ? new SessionEvidencePicker(api,source,work=>this.action(work)):undefined;
@@ -178,18 +192,27 @@ export class RoomChainPage {
                 form.element.prepend(picker.element);
                 picker.element.addEventListener('change',()=>form.requireInput(!picker.selected.size));
             }
-            if (!this.disposed) this.body.replaceChildren(chainButton(t('room.chain.title'), () => this.backToList()), this.form.element);
-        }));
+            if (!this.disposed) {
+                const nav = chainElement('div'); nav.className = 'swarm-toolbar';
+                nav.append(chainButton(t('room.chain.title'), () => this.backToList(), 'ghost'));
+                this.body.replaceChildren(nav, this.form.element);
+            }
+        }), 'primary');
+        toolbar.append(start);
         if (this.options.source && this.options.openRoom && this.options.backend.roomWorkflows)
-            list.prepend(chainButton(t('room.new'),()=>void this.action(()=>this.openSimple())));
+            toolbar.append(chainButton(t('room.new'),()=>void this.action(()=>this.openSimple()),'secondary'));
         const api=this.options.backend.roomWorkflows;
-        const demo=api && !this.legacyOnly && this.options.projectId==='root'?[chainButton(t('room.benchmark.title'),()=>void this.action(async()=>{
-            const form=await benchmarkForm(api,()=>this.options.backend.roomTargets('root'),this.options.source,work=>this.action(work),async(id,branch)=>{this.options.changed?.();await this.options.open(id,branch);});
-            if (this.disposed) return;
-            this.benchmarkOpen=true;
-            this.body.replaceChildren(chainButton(t('room.chain.title'),()=>this.backToList()),form);
-        }))]:[];
-        this.body.replaceChildren(start,...demo, list.childElementCount ? list : chainElement('p', t('room.chain.empty')));
+        if (api && !this.legacyOnly && this.options.projectId==='root') {
+            toolbar.append(chainButton(t('room.benchmark.title'),()=>void this.action(async()=>{
+                const form=await benchmarkForm(api,()=>this.options.backend.roomTargets('root'),this.options.source,work=>this.action(work),async(id,branch)=>{this.options.changed?.();await this.options.open(id,branch);});
+                if (this.disposed) return;
+                this.benchmarkOpen=true;
+                const nav = chainElement('div'); nav.className = 'swarm-toolbar';
+                nav.append(chainButton(t('room.chain.title'),()=>this.backToList(),'ghost'));
+                this.body.replaceChildren(nav,form);
+            }), 'ghost'));
+        }
+        this.body.replaceChildren(toolbar, list.childElementCount ? list : createSwarmEmptyState({title: t('room.chain.empty')}));
     }
     private sessionSelection() {
         return this.materials?{sessionSource:{...this.materials.source,keys:[...this.materials.selected.keys()]}}:{};
@@ -238,18 +261,35 @@ export class RoomChainPage {
                 await this.options.open(run.id);
                 this.backToList();
             }
-        }));
+        }), 'primary');
         const begin = () => {
             if (submit.disabled) return false;
             submit.disabled = true;
             return true;
         };
-        const previous = chainButton(t('room.chain.edit'), () => {this.body.replaceChildren(form.element);});
+        const previous = chainButton(t('room.chain.edit'), () => {this.body.replaceChildren(form.element);}, 'ghost');
         const policy=this.playbook?.policy;
-        const limits=policy?[chainElement('p',t('room.workflow.limits',{tokens:policy.rootTokenBudget,
-            hours:policy.wallClockTimeoutMs/3600000,minutes:policy.approvalTimeoutMs/60000})),chainElement('p',t('room.workflow.policySummary',{depth:policy.maxDepth,concurrency:policy.maxConcurrency}))]:[];
-        this.body.replaceChildren(chainElement('h3', t('room.chain.members')),...limits,...[...this.materials?.selected.values() ?? []].map(name=>chainElement('p',name)),
-            ...confirmStageMembers(draft.plan, draft.confirmation, form.targets, plan => void this.review(plan), begin), previous, submit);
+        const summary = chainElement('div'); summary.className = 'swarm-confirm-summary';
+        if (policy) {
+            summary.append(
+                chainElement('p',t('room.workflow.limits',{tokens:policy.rootTokenBudget,hours:policy.wallClockTimeoutMs/3600000,minutes:policy.approvalTimeoutMs/60000})),
+                chainElement('p',t('room.workflow.policySummary',{depth:policy.maxDepth,concurrency:policy.maxConcurrency})),
+            );
+        }
+        const selectedMaterials = [...this.materials?.selected.values() ?? []];
+        if (selectedMaterials.length) {
+            const chips = chainElement('div'); chips.className = 'swarm-material-chips';
+            for (const name of selectedMaterials) {
+                const chip = chainElement('p', name); chip.className = 'swarm-material-chip';
+                chips.append(chip);
+            }
+            summary.append(chips);
+        }
+        const actions = chainElement('div'); actions.className = 'swarm-form-footer';
+        actions.append(previous, submit);
+        const heading = chainElement('h3', t('room.chain.members')); heading.className = 'swarm-section-title';
+        this.body.replaceChildren(heading, ...(summary.childElementCount ? [summary] : []),
+            ...confirmStageMembers(draft.plan, draft.confirmation, form.targets, plan => void this.review(plan), begin), actions);
     }
     private backToList(): void {
         this.simple?.destroy();this.simple=undefined;

@@ -7,19 +7,24 @@ type Catalog = Required<Pick<ApplicationBackend, 'listRooms' | 'roomTargets'>> &
 interface Choice {label: string; category: string; source: RoomChainSource; preset?: RoomSettings}
 interface StageSelection {choice: number; checkpoint: boolean; query?: string; members?: RoomMember[]; editing?: boolean}
 type FormMode='sequence'|'append'|'discussion';
+export type SwarmButtonVariant = 'primary' | 'secondary' | 'ghost' | 'warning' | 'danger';
 export const chainElement = <K extends keyof HTMLElementTagNameMap>(tag: K, text?: string): HTMLElementTagNameMap[K] => {
     const element = document.createElement(tag);
     if (text !== undefined) element.textContent = text;
     return element;
 };
-export function chainButton(label: string, action: () => void): HTMLButtonElement {
+export function chainButton(label: string, action: () => void, variant: SwarmButtonVariant = 'secondary'): HTMLButtonElement {
     const button = chainElement('button', label);
     button.type = 'button'; button.onclick = action;
+    button.className = `swarm-btn swarm-btn--${variant}`;
     return button;
 }
 export function label(text: string, control: HTMLElement): HTMLLabelElement {
     const element = chainElement('label');
-    element.append(chainElement('span', text), control);
+    element.className = 'swarm-field';
+    const caption = chainElement('span', text);
+    caption.className = 'swarm-field__label';
+    element.append(caption, control);
     return element;
 }
 
@@ -70,20 +75,25 @@ export class RoomChainPlanForm {
     private readonly selections: StageSelection[] = [];
     private readonly add = chainButton(t('room.chain.add'), () => {
         this.selections.push({choice: -1, checkpoint: false}); this.render();
-    });
+    }, 'secondary');
     private constructor(private readonly choices: Choice[], readonly targets: RoomTarget[],
         preview: (plan: RoomChainPlan, presetBudget?: number) => void,private readonly flexible:boolean,private readonly mode:FormMode) {
+        this.element.className = `swarm-plan-form swarm-plan-form--${mode}`;
+        this.rows.className = 'swarm-stage-list';
         this.selections.push({choice:-1,checkpoint:false});
         if (mode==='sequence') this.selections.push({choice:-1,checkpoint:false});
         this.title.required = true; this.title.maxLength = 160;
-        this.input.required = true; this.input.maxLength = 120_000; this.input.rows = 5;
-        const submit = chainElement('button', t(mode==='discussion'?'room.beginDiscussion':'room.chain.preview')); submit.type = 'submit';
+        this.input.required = true; this.input.maxLength = 120_000; this.input.rows = 4;
+        const submit = chainElement('button', t(mode==='discussion'?'room.beginDiscussion':'room.chain.preview'));
+        submit.type = 'submit'; submit.className = 'swarm-btn swarm-btn--primary swarm-plan-form__submit';
         if (mode!=='append') this.element.append(label(t(mode==='discussion'?'room.discussionTopic':'room.chain.name'),this.title));
         if (mode==='sequence') this.element.append(label(t('room.chain.input'),this.input));
         this.element.append(this.rows);
-        if (mode!=='discussion') this.element.append(this.add);
+        const footer = chainElement('div'); footer.className = 'swarm-form-footer';
+        if (mode!=='discussion') footer.append(this.add);
+        footer.append(submit);
         if (mode==='sequence' && flexible) this.element.append(this.policyEditor());
-        this.element.append(submit);
+        this.element.append(footer);
         this.element.onsubmit = event => {event.preventDefault(); this.submit(preview);};
         this.render();
     }
@@ -101,12 +111,14 @@ export class RoomChainPlanForm {
             this.choices[this.selections[0]!.choice]?.preset?.tokenBudget);
     }
     private policyEditor() {
-        const details=chainElement('details');details.append(chainElement('summary',t('room.workflow.policy')));
+        const details=chainElement('details'); details.className='swarm-disclosure swarm-policy';
+        const grid=chainElement('div'); grid.className='swarm-policy__grid';
+        details.append(chainElement('summary',t('room.workflow.policy')),grid);
         for (const [key,unit] of Object.entries({maxDepth:1,maxConcurrency:1,rootTokenBudget:1,wallClockTimeoutMs:60000,approvalTimeoutMs:60000})) {
             const field=key as keyof typeof this.policy,input=chainElement('input');
             input.type='number';input.min=key==='maxDepth'?'0':'1';input.step='1';input.required=true;input.value=String(this.policy[field]/unit);
             input.oninput=()=>{this.policy[field]=input.valueAsNumber*unit;};
-            details.append(label(t(`room.workflow.policy.${field}`),input));
+            grid.append(label(t(`room.workflow.policy.${field}`),input));
         }
         return details;
     }
@@ -117,7 +129,8 @@ export class RoomChainPlanForm {
     }
     private stage(row: StageSelection, index: number): HTMLFieldSetElement {
         const field = chainElement('fieldset'), select = chainElement('select'), checkpoint = chainElement('input');
-        const search = chainElement('input'), roster = chainElement('div');
+        const search = chainElement('input'), roster = chainElement('div'), picker = chainElement('div');
+        field.className = 'swarm-stage-card'; picker.className = 'swarm-stage-card__picker'; roster.className = 'swarm-stage-card__roster';
         search.type = 'search'; search.value = row.query ?? '';
         select.required = true;
         const options = () => this.renderChoices(select, row.choice, search.value);
@@ -140,9 +153,16 @@ export class RoomChainPlanForm {
         checkpoint.type = 'checkbox'; checkpoint.checked = row.checkpoint;
         checkpoint.onchange = () => {row.checkpoint = checkpoint.checked;};
         if (this.mode!=='discussion') field.append(chainElement('legend', t('room.chain.stage', {number: index+(this.mode==='append'?2:1)})));
-        field.append(label(t('room.chain.search'), search), label(t('room.chain.choose'), select), roster);
-        if (this.mode==='append' || index > 0) field.append(label(t('room.chain.checkpoint'), checkpoint));
-        if (this.selections.length > (this.flexible || this.mode==='append'?1:2)) field.append(chainButton(t('room.chain.remove'), () => {this.selections.splice(index, 1); this.render();}));
+        picker.append(label(t('room.chain.search'), search), label(t('room.chain.choose'), select));
+        field.append(picker, roster);
+        const footer = chainElement('div'); footer.className = 'swarm-stage-card__footer';
+        if (this.mode==='append' || index > 0) {
+            const toggle = label(t('room.chain.checkpoint'), checkpoint); toggle.className = 'swarm-checkbox-field';
+            footer.append(toggle);
+        }
+        if (this.selections.length > (this.flexible || this.mode==='append'?1:2))
+            footer.append(chainButton(t('room.chain.remove'), () => {this.selections.splice(index, 1); this.render();}, 'danger'));
+        if (footer.childElementCount) field.append(footer);
         return field;
     }
     private renderChoices(select: HTMLSelectElement, selected: number, query: string): void {
@@ -165,11 +185,15 @@ export class RoomChainPlanForm {
 function presetRoster(row: StageSelection, members: RoomMember[], targets: RoomTarget[]): HTMLElement[] {
     const roster = chainElement('ul'), details = chainElement('details'), editor = chainElement('ul');
     roster.className = 'room-chain-roster';
+    details.className = 'swarm-disclosure';
     editor.className = 'room-chain-member-editor';
     roster.setAttribute('aria-label', t('room.chain.members'));
-    const summary = () => roster.replaceChildren(...members.map(member => chainElement('li',
-        [member.displayName || member.alias, member.role === 'moderator' && roleLabel(member)].filter(Boolean).join(' · '))));
-    const add = chainButton(t('room.chain.addMember'), () => {addMember(members, targets); render();});
+    const summary = () => roster.replaceChildren(...members.map(member => {
+        const chip = chainElement('li', [member.displayName || member.alias, member.role === 'moderator' && roleLabel(member)].filter(Boolean).join(' · '));
+        chip.className = member.role === 'moderator' ? 'swarm-member-chip swarm-member-chip--moderator' : 'swarm-member-chip';
+        return chip;
+    }));
+    const add = chainButton(t('room.chain.addMember'), () => {addMember(members, targets); render();}, 'secondary');
     const render = () => {
         editor.replaceChildren(...members.map((member, index) => editMember(member, targets,
             () => {members.splice(index, 1); render();}, members.length === 1)));
@@ -194,23 +218,28 @@ export function confirmStageMembers(plan: RoomChainPlan, confirmation: RoomChain
     review: (plan: RoomChainPlan) => void, beginEdit: () => boolean): HTMLElement[] {
     return confirmation.stages.map((stage, index) => {
         const field = chainElement('fieldset'), members = chainElement('ul');
+        field.className = 'swarm-stage-card swarm-stage-card--confirm';
+        members.className = 'swarm-confirm-members';
         const drafts = stage.settings.members.map(member => structuredClone(member));
         let editing = false;
-        const render = () => members.replaceChildren(...drafts.map((member, memberIndex) => editing
-            ? editMember(member, targets, () => {drafts.splice(memberIndex, 1); render();})
-            : showMember(member, stage.targets[memberIndex])));
+        const render = () => {
+            members.className = editing ? 'room-chain-member-editor' : 'swarm-confirm-members';
+            members.replaceChildren(...drafts.map((member, memberIndex) => editing
+                ? editMember(member, targets, () => {drafts.splice(memberIndex, 1); render();})
+                : showMember(member, stage.targets[memberIndex])));
+        };
         const toggle = chainButton(t('room.chain.editMembers'), () => {
             if (!beginEdit()) return;
             editing = true; toggle.hidden = true; actions.hidden = false; render();
-        });
-        const actions = chainElement('div'); actions.hidden = true;
-        const add = chainButton(t('room.chain.addMember'), () => {addMember(drafts, targets); render();});
+        }, 'ghost');
+        const actions = chainElement('div'); actions.hidden = true; actions.className = 'swarm-inline-actions';
+        const add = chainButton(t('room.chain.addMember'), () => {addMember(drafts, targets); render();}, 'secondary');
         actions.append(add, chainButton(t('room.chain.recheck'), () => {
             if (!field.reportValidity()) return;
             const stages = [...plan.stages];
             stages[index] = {...stages[index]!, members: drafts} satisfies RoomChainStageDraft;
             review({...plan, stages});
-        }));
+        }, 'primary'));
         field.append(chainElement('legend', `${t('room.chain.stage', {number: index + 1})} · ${stage.title}`), members, toggle, actions);
         render();
         return field;
@@ -219,9 +248,14 @@ export function confirmStageMembers(plan: RoomChainPlan, confirmation: RoomChain
 
 function showMember(member: RoomMember, target?: {name: string; model: string}): HTMLLIElement {
     const row = chainElement('li');
+    row.className = 'swarm-confirm-member';
     row.append(chainElement('strong', member.displayName || member.alias),
         chainElement('span', ` · ${roleLabel(member)} · ${target?.name ?? ''} · ${target?.model ?? member.modelId ?? ''}`));
-    if (member.instructions) row.append(chainElement('p', member.instructions));
+    if (member.instructions) {
+        const desc = chainElement('p', member.instructions);
+        desc.className = 'swarm-confirm-member__desc';
+        row.append(desc);
+    }
     return row;
 }
 const roleLabel = ({role}: RoomMember) => t(role === 'moderator' ? 'room.chain.moderator' : 'room.chain.participant');
@@ -235,17 +269,19 @@ export function addMember(members: RoomMember[], targets: RoomTarget[]): void {
 }
 export function editMember(member: RoomMember, targets: RoomTarget[], remove: () => void, keepMember = false): HTMLLIElement {
     const row = chainElement('li'), name = chainElement('input'), instructions = chainElement('textarea'), role = chainElement('select');
+    row.className = 'swarm-member-card';
     name.value = member.displayName ?? ''; name.placeholder = member.alias; name.maxLength = 64;
     name.oninput = () => {member.displayName = name.value.trim() || undefined;};
-    instructions.value = member.instructions; instructions.maxLength = 2048;
+    instructions.value = member.instructions; instructions.maxLength = 2048; instructions.rows = 2;
     instructions.oninput = () => {member.instructions = instructions.value;};
     role.append(new Option(t('room.chain.participant'), 'participant'), new Option(t('room.chain.moderator'), 'moderator'));
     role.value = member.role ?? 'participant';
     role.onchange = () => {member.role = role.value === 'moderator' ? 'moderator' : 'participant';};
-    const removeButton = chainButton(t('room.chain.removeMember'), remove);
+    const removeButton = chainButton(t('room.chain.removeMember'), remove, 'danger');
     removeButton.disabled = keepMember;
-    row.append(label(t('room.displayName'), name), label(t('room.role'), role),
-        label(t('room.chain.model'), modelChoice(member, targets)), label(t('room.chain.assignment'), instructions), removeButton);
+    const top = chainElement('div'); top.className = 'swarm-member-card__grid';
+    top.append(label(t('room.displayName'), name), label(t('room.role'), role), label(t('room.chain.model'), modelChoice(member, targets)));
+    row.append(top, label(t('room.chain.assignment'), instructions), removeButton);
     return row;
 }
 function modelChoice(member: RoomMember, targets: RoomTarget[]): HTMLSelectElement {

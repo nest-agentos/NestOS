@@ -295,3 +295,40 @@ it('explains a rejected evidence gate and opens only its pinned original input o
     expect(readSnapshot).toHaveBeenCalledWith(expect.objectContaining({snapshotId:'seed',branchId:'practice'}));
     expect(change).not.toHaveBeenCalled();
 });
+
+it('renders connected stage pipeline, budget meter, and status badges via workbench-ui primitives', async () => {
+    setLocale('zh-CN');
+    const {WorkflowRunPage} = await import('../src/rooms/workflow-page');
+    type Api = import('@nestos/app-contracts/services').RoomWorkflowOperatorPort;
+    const settingsA: RoomSettings = {title: '调研组', rules: '', maxTurns: 2, tokenBudget: 10000, members: []};
+    const settingsB: RoomSettings = {title: '评审组', rules: '', maxTurns: 2, tokenBudget: 10000, members: []};
+    const scope = {rootRunId: 'r1', runId: 'r1', branchId: 'b1'};
+    const readBranch: Api['readBranch'] = async () => ({
+        branch: scope,
+        confirmDigest: 'd1',
+        budget: {limit: 10000, spent: 8000, reserved: 0},
+        plan: {
+            title: '双阶段编排',
+            policy: {rootTokenBudget: 10000, maxConcurrency: 1, maxDepth: 1, wallClockTimeoutMs: 60000, approvalTimeoutMs: 60000},
+            nodes: [
+                {nodeId: 'n1', dependsOn: [], onSignal: [], executor: {nodeKind: 'swarm_room', settings: settingsA, fallbackModels: []}},
+                {nodeId: 'n2', dependsOn: ['n1'], onSignal: [], checkpointBeforeStart: true, executor: {nodeKind: 'swarm_room', settings: settingsB, fallbackModels: []}},
+            ],
+        },
+        invocations: [
+            {...scope, invocationId: 'i1', nodeId: 'n1', attemptSeq: 1, status: 'completed', pinnedEntryIds: [], pinnedSnapshotIds: [], publishedSnapshotId: 's1'},
+            {...scope, invocationId: 'i2', nodeId: 'n2', attemptSeq: 1, status: 'waiting_approval', pinnedEntryIds: [], pinnedSnapshotIds: ['s1'], reviewSnapshotId: 's1'},
+        ],
+        snapshots: [{snapshotId: 's1', parentSnapshotIds: [], entryIds: [], producer: {...scope, nodeId: 'n1', invocationId: 'i1', attemptSeq: 1}}],
+    });
+    const page = new WorkflowRunPage({readBranch} as Api, 'root', 'r1', 'b1', async () => [], () => {}, async work => {await work();}, () => {}, async () => {});
+    await page.refresh();
+    expect(page.element.querySelector('.workbench-swarm-budget')?.getAttribute('data-tone')).toBe('warning');
+    expect(page.element.querySelector('.workbench-swarm-budget__percent')?.textContent).toBe('80%');
+    const steps = page.element.querySelectorAll('.workbench-swarm-pipeline__step');
+    expect(steps).toHaveLength(2);
+    expect(steps[0]?.getAttribute('data-tone')).toBe('success');
+    expect(steps[1]?.getAttribute('data-tone')).toBe('warning');
+    expect(page.element.querySelector('.workbench-swarm-pipeline__connector')?.getAttribute('data-checkpoint')).toBe('true');
+    expect(page.element.querySelectorAll('.workbench-swarm-badge').length).toBeGreaterThanOrEqual(2);
+});

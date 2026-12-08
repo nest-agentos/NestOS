@@ -78,9 +78,13 @@ export class RoomPage extends RoomViewPage {
         const {navigation,workflow,roomId,backend,projectId}=this.host;
         if (!roomId && workflow && navigation) {
             this.simple=new SimpleDiscussion(workflow,backend,projectId,room=>navigation.openRoom(room));
-            const custom=chainButton(t('room.customDiscussion'),()=>{this.simple?.destroy();this.simple=undefined;void super.mount(this.content);});
-            const advanced=chainButton(t('room.chain.new'),()=>void navigation.openAdvanced());
-            this.content.replaceChildren(this.simple.element,custom,advanced);
+            const shell = chainElement('div'); shell.className = 'swarm-create-shell';
+            const modeBar = chainElement('div'); modeBar.className = 'swarm-create-shell__modes';
+            const custom=chainButton(t('room.customDiscussion'),()=>{this.simple?.destroy();this.simple=undefined;void super.mount(this.content);},'ghost');
+            const advanced=chainButton(t('room.chain.new'),()=>void navigation.openAdvanced(),'secondary');
+            modeBar.append(custom, advanced);
+            shell.append(this.simple.element, modeBar);
+            this.content.replaceChildren(shell);
             await this.simple.mount();
             return;
         }
@@ -108,17 +112,20 @@ export class RoomPage extends RoomViewPage {
         const entries=room.structuredBoard ?? [];
         this.structured.hidden=!entries.length;
         if (!entries.length) return;
-        const body=chainElement('div');
+        const list=chainElement('div'); list.className='swarm-structured-list';
         const sorted=[...entries].sort((a,b)=>Number(b.status==='disputed')-Number(a.status==='disputed'));
         for (const entry of sorted) {
-            const article=chainElement('article');
+            const article=chainElement('article'); article.className='swarm-board-entry';
+            if (entry.status==='disputed') article.dataset.tone='danger';
             const kind=t(`room.workflow.kind.${entry.kind}`);
-            const body=chainElement('p',entry.body);
-            article.append(chainElement('h4',entry.title),chainElement('small',kind),body);
-            if (entry.truncated && room.workflow && this.host.workflow) article.append(this.fullEntry(room,entry.entryId,body));
-            body.append(article);
+            const text=chainElement('p',entry.body);
+            const head=chainElement('div'); head.className='swarm-board-entry__head';
+            head.append(chainElement('h4',entry.title),chainElement('small',kind));
+            article.append(head,text);
+            if (entry.truncated && room.workflow && this.host.workflow) article.append(this.fullEntry(room,entry.entryId,text));
+            list.append(article);
         }
-        this.structured.replaceChildren(chainElement('summary',t('room.workflow.structuredBoard')),body);
+        this.structured.replaceChildren(chainElement('summary',t('room.workflow.structuredBoard')),list);
     }
     private fullEntry(room:RoomView,entryId:string,body:HTMLElement) {
         const button=chainButton(t('room.workflow.readFullEntry'),()=>void this.host.workflow!.readEntries({

@@ -1,24 +1,32 @@
 import {randomUUID,t} from '@nestos/common';
-import type {BlackboardEntry,HumanBoardEdit,NodeInvocation,PendingPlanRevision,RoomTarget,RoomWorkflowCommand,
+import {createSwarmBudgetMeter,createSwarmPipeline,createSwarmStatusBadge,type SwarmTone} from '@nestos/workbench-ui';
+import type {BlackboardEntry,HumanBoardEdit,NodeInvocation,NodeStatus,PendingPlanRevision,RoomTarget,RoomWorkflowCommand,
     RoomWorkflowOperatorPort,WorkflowSnapshotReview,RoomView,RunnableNode} from '@nestos/app-contracts/services';
-import {addMember,chainButton,chainElement,editMember,label} from './chain-plan';
+import {addMember,chainButton,chainElement,editMember,label,type SwarmButtonVariant} from './chain-plan';
 import type {RoomPage} from './page';
 
 type View=Awaited<ReturnType<RoomWorkflowOperatorPort['readBranch']>>;
 type Command=RoomWorkflowCommand extends infer C ? C extends RoomWorkflowCommand ? Omit<C,'operationId'|'runId'|'branchId'|'projectId'>:never:never;
 type Action=(work:()=>Promise<unknown>)=>Promise<void>;
 
+const statusTone = (status?: NodeStatus): SwarmTone =>
+    status === 'completed' || status === 'partial_completed' ? 'success'
+    : status === 'blocked' ? 'danger'
+    : status === 'waiting_approval' || status === 'paused_human' || status === 'paused_auth' ? 'warning'
+    : status === 'running' || status === 'queued' ? 'info' : 'neutral';
+
 export class WorkflowRunPage {
     readonly element=chainElement('section');
     private readonly heading=chainElement('h3');
     private readonly summary=chainElement('div');
     private readonly nodes=chainElement('ol');
-    private readonly topology=chainElement('nav');
+    private readonly topology=chainElement('div');
     private readonly detail=chainElement('div');
     private readonly evidence=chainElement('aside');
     private readonly operations=new Map<string,string>();
     private previous?:string;
     private view?:View;
+    private selectedNodeId?:string;
     private readonly forks=new Map<string,{operationId:string;newBranchId:string}>();
     private editing=false;
     private room?:{id:string;page:RoomPage;panel:HTMLElement};
@@ -29,12 +37,22 @@ export class WorkflowRunPage {
         private readonly focusId?:string,private readonly readRoom?:(id:string)=>Promise<RoomView>,
         private readonly openNative?:(profile:string,session:string)=>Promise<void>,private readonly changed?:()=>void,
         private readonly renderRoom?:(id:string,readOnly:boolean)=>RoomPage,private readonly initial?:View) {
-        const review=chainElement('div');review.className='room-workflow-review';
-        this.topology.className='room-workflow-progress';this.topology.setAttribute('aria-label',t('room.workflow.children'));
-        this.evidence.hidden=true;review.append(this.detail,this.evidence);this.element.append(this.heading,this.summary,this.topology,this.nodes,review);
+        const review=chainElement('div'); review.className='room-workflow-review';
+        this.element.className='swarm-run-page';
+        this.heading.className='swarm-run-page__title';
+        this.summary.className='swarm-run-summary';
+        this.topology.className='room-workflow-progress';
+        this.nodes.className='swarm-node-list';
+        this.detail.className='swarm-detail-panel';
+        this.evidence.className='swarm-evidence-drawer';
+        this.evidence.hidden=true;
+        review.append(this.detail,this.evidence);
+        this.element.append(this.heading,this.summary,this.topology,this.nodes,review);
     }
     private scope() {return {projectId:this.projectId,branchId:this.branchId,runId:this.runId,operationId:randomUUID()};}
-    private button(key:Parameters<typeof t>[0],work:()=>Promise<unknown>) {return chainButton(t(key),()=>void this.action(work));}
+    private button(key:Parameters<typeof t>[0],work:()=>Promise<unknown>,variant:SwarmButtonVariant='secondary') {
+        return chainButton(t(key),()=>void this.action(work),variant);
+    }
 
     async refresh():Promise<boolean> {
         const view=!this.view && this.initial?this.initial:await this.api.readBranch(this.scope());
@@ -74,26 +92,38 @@ export class WorkflowRunPage {
     }
     private renderTopology(view:View) {
         this.topology.replaceChildren();
-        if (view.plan.nodes.length<2 || this.focusId) return;
-        for (const node of view.plan.nodes) {
+        if (view.plan.nodes.length<2 || this.focusId) {this.topology.hidden=true;return;}
+        this.topology.hidden=false;
+        const steps = view.plan.nodes.map((node, index) => {
             const latest=[...view.invocations].reverse().find(row=>row.nodeId===node.nodeId && !row.scopeTag);
             const name=node.executor.nodeKind==='swarm_room'?node.executor.settings.title:node.nodeId;
-            const button=chainButton(name,()=>void this.action(async()=>{
-                if (!latest) return;
-                if (latest.status==='waiting_approval' && latest.reviewSnapshotId) return this.snapshot(latest.reviewSnapshotId);
-                if (['waiting_approval','queued','pending'].includes(latest.status)) {
-                    const actions=chainElement('ol');actions.append(this.node(view,latest,false));
-                    this.show(actions);
-                    return;
-                }
-                if (latest.roomId && node.executor.nodeKind==='swarm_room') {
-                    this.editing=true;await this.discussion(latest.roomId);
-                } else if (latest.publishedSnapshotId) await this.snapshot(latest.publishedSnapshotId);
-            }));
-            button.disabled=!latest?.roomId && !latest?.publishedSnapshotId;
-            button.title=t(`room.workflow.state.${latest?.status ?? 'pending'}`);
-            this.topology.append(button);
-        }
+            const status=latest?.status ?? 'pending';
+            return {
+                index: index + 1,
+                title: name,
+                statusLabel: t(`room.workflow.state.${status}`),
+                tone: statusTone(status),
+                active: this.selectedNodeId === node.nodeId,
+                disabled: !latest?.roomId && !latest?.publishedSnapshotId && !['waiting_approval','queued','pending'].includes(status),
+                checkpoint: !!node.checkpointBeforeStart,
+                onSelect: () => void this.action(async()=>{
+                    if (!latest) return;
+                    this.selectedNodeId = node.nodeId;
+                    this.renderTopology(view);
+                    if (latest.status==='waiting_approval' && latest.reviewSnapshotId) return this.snapshot(latest.reviewSnapshotId);
+                    if (['waiting_approval','queued','pending'].includes(latest.status)) {
+                        const actions=chainElement('ol'); actions.className='swarm-node-list';
+                        actions.append(this.node(view,latest,false));
+                        this.show(actions);
+                        return;
+                    }
+                    if (latest.roomId && node.executor.nodeKind==='swarm_room') {
+                        this.editing=true;await this.discussion(latest.roomId);
+                    } else if (latest.publishedSnapshotId) await this.snapshot(latest.publishedSnapshotId);
+                }),
+            };
+        });
+        this.topology.append(createSwarmPipeline(steps, t('room.workflow.children')));
     }
 
     private async discussion(roomId:string,readOnly=true) {
@@ -124,15 +154,24 @@ export class WorkflowRunPage {
     }
 
     private renderSummary(view:View) {
-        const {limit,spent,reserved}=view.budget;
-        const budget=chainElement('progress');budget.max=limit;budget.value=Math.min(limit,spent+reserved);
-        budget.setAttribute('aria-label',t('room.workflow.budget'));
-        this.summary.replaceChildren(budget,chainElement('p',t('room.workflow.usage',{spent,reserved,limit})),
-            this.button('room.workflow.audit',()=>this.audit()),this.button('room.chain.refresh',()=>this.refresh()));
-        if (view.budget.overReservation) this.summary.append(chainElement('p',t('room.workflow.overReservation',{tokens:view.budget.overReservation})));
-        this.branchControls(view);
+        const {limit,spent,reserved,overReservation}=view.budget;
+        const meter = createSwarmBudgetMeter({
+            label: t('room.workflow.budget'),
+            summary: t('room.workflow.usage',{spent,reserved,limit}),
+            spent,
+            reserved,
+            limit,
+            overReservationText: overReservation ? t('room.workflow.overReservation',{tokens:overReservation}) : undefined,
+        });
+        const controls = chainElement('div'); controls.className = 'swarm-run-summary__controls';
+        const actions = chainElement('div'); actions.className = 'swarm-inline-actions';
+        actions.append(this.button('room.workflow.audit',()=>this.audit(),'ghost'),
+            this.button('room.chain.refresh',()=>this.refresh(),'ghost'));
         if (view.invocations.some(row=>['queued','running','waiting_approval','paused_auth','paused_human'].includes(row.status)))
-            this.summary.append(this.button('room.workflow.cancel',()=>this.command({kind:'cancel'})));
+            actions.append(this.button('room.workflow.cancel',()=>this.command({kind:'cancel'}),'danger'));
+        this.branchControls(view, controls);
+        controls.append(actions);
+        this.summary.replaceChildren(meter, controls);
     }
 
     private branchName(view:View,id:string) {
@@ -140,13 +179,14 @@ export class WorkflowRunPage {
         return index===0?t('room.workflow.mainBranch'):t('room.workflow.branchNumber',{number:index+1});
     }
 
-    private branchControls(view:View) {
+    private branchControls(view:View, host:HTMLElement) {
         if (!view.branches || view.branches.length<2) return;
+        const group = chainElement('div'); group.className = 'swarm-branch-controls';
         const select=chainElement('select');
         for (const b of view.branches) select.append(new Option(this.branchName(view,b.branchId),b.branchId));
         select.value=this.branchId;
         select.onchange=()=>void this.action(()=>this.openBranch(select.value));
-        this.summary.append(label(t('room.workflow.branch'),select),this.button('room.workflow.compare',async()=>{
+        group.append(label(t('room.workflow.branch'),select),this.button('room.workflow.compare',async()=>{
             const others=chainElement('select');
             for (const b of view.branches!.filter(b=>b.branchId!==this.branchId))
                 others.append(new Option(this.branchName(view,b.branchId),b.branchId));
@@ -155,17 +195,22 @@ export class WorkflowRunPage {
                 result.replaceChildren(...panels);};
             others.onchange=()=>void this.action(compare);
             this.show(label(t('room.workflow.compareWith'),others),result);await compare();
-        }));
+        },'secondary'));
+        host.append(group);
     }
 
     private async comparisonPanel(branchId:string,view:View) {
         const scope={...this.scope(),branchId},state=await this.api.readBranch(scope),panel=chainElement('section');
+        panel.className='swarm-comparison-col';
         panel.append(chainElement('h4',this.branchName(view,branchId)));
         const leaves=state.plan.nodes.filter(node=>!state.plan.nodes.some(n=>n.dependsOn.includes(node.nodeId)));
         const outputs=await Promise.all(leaves.map(async node=>{
             const row=state.invocations.filter(r=>r.nodeId===node.nodeId).at(-1),box=chainElement('article');
-            box.append(chainElement('strong',node.executor.nodeKind==='swarm_room'?node.executor.settings.title:node.nodeId),
-                chainElement('span',' · '+t(`room.workflow.state.${row?.status ?? 'pending'}`)));
+            box.className='swarm-board-entry';
+            const head=chainElement('div'); head.className='swarm-board-entry__head';
+            head.append(chainElement('strong',node.executor.nodeKind==='swarm_room'?node.executor.settings.title:node.nodeId),
+                createSwarmStatusBadge(t(`room.workflow.state.${row?.status ?? 'pending'}`), statusTone(row?.status)));
+            box.append(head);
             if (row?.status==='completed' && row.publishedSnapshotId) {
                 const board=await this.api.readSnapshot({...scope,snapshotId:row.publishedSnapshotId});
                 for (const entry of board.entries) box.append(chainElement('h5',entry.title),chainElement('p',entry.body));
@@ -185,53 +230,73 @@ export class WorkflowRunPage {
     private node(view:View,row:NodeInvocation,historical:boolean) {
         const el=chainElement('li'), spec=view.plan.nodes.find(n=>n.nodeId===row.nodeId);
         const title=spec?.executor.nodeKind==='swarm_room'?spec.executor.settings.title:spec?.nodeId ?? t('room.chain.input');
-        el.append(chainElement('strong',title),chainElement('span',' · '+t(`room.workflow.state.${row.status}`)));
+        el.className='swarm-node-card';
+        el.dataset.tone=statusTone(row.status);
+        if (historical) el.dataset.historical='true';
+        const head=chainElement('div'); head.className='swarm-node-card__head';
+        head.append(chainElement('strong',title), createSwarmStatusBadge(t(`room.workflow.state.${row.status}`), statusTone(row.status)));
+        if (historical) {
+            const hist=chainElement('span',t('room.workflow.historicalAttempt',{attempt:row.attemptSeq}));
+            hist.className='swarm-node-card__meta';
+            head.append(hist);
+        }
+        el.append(head);
         if (!row.inherited && row.statusSince && row.publishedSnapshotId && spec?.executor.nodeKind==='deterministic_gate' &&
             (row.status==='completed' || row.errorCode==='GATE_REJECTED')) {
             const date=new Date(row.statusSince);
             const stamp=chainElement('time',t('room.workflow.gateTime',{time:date.toLocaleString(undefined,{timeZoneName:'short'})}));
-            stamp.dateTime=date.toISOString();el.append(chainElement('br'),stamp);
+            stamp.className='swarm-node-card__meta';
+            stamp.dateTime=date.toISOString();el.append(stamp);
         }
-        if (historical) el.append(chainElement('span',t('room.workflow.historicalAttempt',{attempt:row.attemptSeq})));
         if (row.errorCode) this.nodeError(el,view,row,spec);
+        const actions=chainElement('div'); actions.className='swarm-node-card__actions';
         for (const snapshot of view.snapshots.filter(s=>s.producer.invocationId===row.invocationId))
-            el.append(this.button(row.nodeId==='$input'?'room.chain.input':'room.chain.board',()=>this.snapshot(snapshot.snapshotId)));
-        if (spec?.executor.nodeKind==='swarm_room') el.append(this.button('room.workflow.audit',()=>this.audit(undefined,undefined,row.invocationId)));
-        if (!this.focusId && row.roomId && spec?.executor.nodeKind==='swarm_room') el.append(this.button('room.chain.transcript',async()=>{
+            actions.append(this.button(row.nodeId==='$input'?'room.chain.input':'room.chain.board',()=>this.snapshot(snapshot.snapshotId),'secondary'));
+        if (spec?.executor.nodeKind==='swarm_room') actions.append(this.button('room.workflow.audit',()=>this.audit(undefined,undefined,row.invocationId),'ghost'));
+        if (!this.focusId && row.roomId && spec?.executor.nodeKind==='swarm_room') actions.append(this.button('room.chain.transcript',async()=>{
             this.editing=true;await this.discussion(row.roomId!);
-        }));
-        if (historical) return el;
-        if (row.status==='waiting_approval') this.checkpoint(el,view,row);
-        if (row.status==='running' && spec?.executor.nodeKind==='swarm_room') el.append(this.button('room.workflow.pause',()=>this.command({kind:'pauseRunningNode',invocationId:row.invocationId})));
-        if (row.status==='paused_human') el.append(this.button('room.workflow.steer',()=>this.editBoard(view,row)));
-        if (row.status==='paused_auth') el.append(chainElement('p',t('room.workflow.authHint')),
-            this.button('room.workflow.resumeAuth',()=>this.command({kind:'resumeAuth',invocationId:row.invocationId})));
-        if (!row.inherited && !row.scopeTag && row.errorCode!=='EXTERNAL_RECEIPT_UNKNOWN' && row.status==='blocked') el.append(this.button('room.workflow.retry',()=>this.command({kind:'retry',invocationId:row.invocationId})));
+        },'secondary'));
+        if (!historical) {
+            if (row.status==='waiting_approval') this.checkpoint(actions,view,row);
+            if (row.status==='running' && spec?.executor.nodeKind==='swarm_room') actions.append(this.button('room.workflow.pause',()=>this.command({kind:'pauseRunningNode',invocationId:row.invocationId}),'warning'));
+            if (row.status==='paused_human') actions.append(this.button('room.workflow.steer',()=>this.editBoard(view,row),'primary'));
+            if (row.status==='paused_auth') {
+                const hint=chainElement('p',t('room.workflow.authHint')); hint.className='swarm-callout swarm-callout--warning';
+                el.append(hint);
+                actions.append(this.button('room.workflow.resumeAuth',()=>this.command({kind:'resumeAuth',invocationId:row.invocationId}),'warning'));
+            }
+            if (!row.inherited && !row.scopeTag && row.errorCode!=='EXTERNAL_RECEIPT_UNKNOWN' && row.status==='blocked')
+                actions.append(this.button('room.workflow.retry',()=>this.command({kind:'retry',invocationId:row.invocationId}),'warning'));
+        }
+        if (actions.childElementCount) el.append(actions);
         return el;
     }
     private nodeError(el:HTMLElement,view:View,row:NodeInvocation,spec:RunnableNode|undefined) {
         const gate=spec?.executor;
+        const box=chainElement('div'); box.className='swarm-callout swarm-callout--danger';
         if (row.status==='blocked' && row.errorCode==='GATE_REJECTED' &&
             gate?.nodeKind==='deterministic_gate' && gate.registeredGateId==='evidence-present') {
-            el.append(chainElement('p',t('room.workflow.evidenceGateRejected',{code:row.errorCode})));
+            box.append(chainElement('p',t('room.workflow.evidenceGateRejected',{code:row.errorCode})));
             const input=view.snapshots.find(s=>s.producer.nodeId==='$input' && row.pinnedSnapshotIds.includes(s.snapshotId));
-            if (input) el.append(this.button('room.workflow.reviewOriginalInput',()=>this.snapshot(input.snapshotId)));
+            if (input) box.append(this.button('room.workflow.reviewOriginalInput',()=>this.snapshot(input.snapshotId),'secondary'));
+            el.append(box);
             return;
         }
-        el.append(chainElement('p',t('room.chain.error',{code:row.errorCode!})));
+        box.append(chainElement('p',t('room.chain.error',{code:row.errorCode!})));
+        el.append(box);
     }
 
     private checkpoint(el:HTMLElement,view:View,row:NodeInvocation) {
         if (row.proposedPlan) {
-            el.append(this.button('room.workflow.reviewSubplan',()=>this.reviewSubplan(view,row)));
+            el.append(this.button('room.workflow.reviewSubplan',()=>this.reviewSubplan(view,row),'primary'));
             return;
         }
-        if (row.reviewSnapshotId) el.append(this.button('room.chain.board',()=>this.snapshot(row.reviewSnapshotId!)));
-        if (row.errorCode==='REDUCER_CONFLICT') {el.append(this.button('room.workflow.editBoard',()=>this.editBoard(view,row)));return;}
+        if (row.reviewSnapshotId) el.append(this.button('room.chain.board',()=>this.snapshot(row.reviewSnapshotId!),'secondary'));
+        if (row.errorCode==='REDUCER_CONFLICT') {el.append(this.button('room.workflow.editBoard',()=>this.editBoard(view,row),'warning'));return;}
         el.append(this.button('room.chain.continue',()=>this.command({kind:'approve',invocationId:row.invocationId,
-            confirmDigest:view.confirmDigest,snapshotId:row.reviewSnapshotId ?? ''})),
-        this.button('room.workflow.editBoard',()=>this.editBoard(view,row)));
-        if (!['REVISION_LIMIT','MAX_ITERATIONS_REACHED'].includes(row.errorCode ?? '')) el.append(this.button('room.chain.editMembers',()=>this.editPlan(view,row)));
+            confirmDigest:view.confirmDigest,snapshotId:row.reviewSnapshotId ?? ''}),'primary'),
+        this.button('room.workflow.editBoard',()=>this.editBoard(view,row),'warning'));
+        if (!['REVISION_LIMIT','MAX_ITERATIONS_REACHED'].includes(row.errorCode ?? '')) el.append(this.button('room.chain.editMembers',()=>this.editPlan(view,row),'ghost'));
     }
     private async reviewSubplan(view:View,row:NodeInvocation) {
         const preview=await this.api.preview({...this.scope(),plan:row.proposedPlan!,evidenceEntryIds:[]});
@@ -261,13 +326,18 @@ export class WorkflowRunPage {
     private show(...children:HTMLElement[]) {
         void this.releaseRoom();
         this.editing=true;this.evidence.hidden=true;this.evidence.replaceChildren();
-        this.detail.replaceChildren(...children,chainButton(t('room.workflow.close'),()=>{this.editing=false;this.detail.replaceChildren();this.evidence.hidden=true;this.evidence.replaceChildren();}));
+        const footer=chainElement('div'); footer.className='swarm-detail-panel__footer';
+        footer.append(chainButton(t('room.workflow.close'),()=>{this.editing=false;this.detail.replaceChildren();this.evidence.hidden=true;this.evidence.replaceChildren();},'ghost'));
+        this.detail.replaceChildren(...children,footer);
     }
     private async editBoard(view:View,row:NodeInvocation) {
         const invocationId=row.invocationId,entries=await this.api.readEntries({...this.scope(),invocationId,query:{kind:'search_blackboard',query:'',filters:{}}});
         const title=chainElement('input'),body=chainElement('textarea'),list=chainElement('div');
+        body.rows=4; list.className='swarm-supersede-list';
         const choices=entries.map(({entry})=>{
-            const check=chainElement('input');check.type='checkbox';list.append(label(entry.title,check));
+            const check=chainElement('input');check.type='checkbox';
+            const item=label(entry.title,check); item.className='swarm-checkbox-field';
+            list.append(item);
             return {check,id:entry.entryId};
         });
         this.show(label(t('room.workflow.editTitle'),title),label(t('room.workflow.instruction'),body),list,
@@ -276,7 +346,7 @@ export class WorkflowRunPage {
                 const edits:HumanBoardEdit[]=[{title:title.value,body:body.value,citations:[],supersedes:choices.filter(c=>c.check.checked).map(c=>c.id)}];
                 return this.command(row.status==='paused_human'?{kind:'injectHumanSteerAndResume',invocationId,edits}:
                     {kind:'editBlackboardAndApprove',invocationId,edits,snapshotId:row.reviewSnapshotId ?? '',confirmDigest:view.confirmDigest});
-            }));
+            },'primary'));
     }
 
     private async editPlan(view:View,row:NodeInvocation) {
@@ -299,8 +369,9 @@ export class WorkflowRunPage {
             const revision={expectedConfirmDigest:view.confirmDigest,replacements:[{nodeId:node.nodeId,
                 executor:{...executor,fallbackModels:fallback.value.split(',').map(x=>x.trim()).filter(Boolean)}}]};
             await this.confirmRevision(row,revision);
-        });
-        form.replaceChildren(list,chainButton(t('room.chain.addMember'),()=>{addMember(members,targets);render();}),
+        },'primary');
+        list.className='room-chain-member-editor';
+        form.replaceChildren(list,chainButton(t('room.chain.addMember'),()=>{addMember(members,targets);render();},'secondary'),
             label(t('room.workflow.fallbacks'),fallback),review);
     }
     private async confirmRevision(row:NodeInvocation,revision:PendingPlanRevision) {
@@ -313,41 +384,53 @@ export class WorkflowRunPage {
                 member.target.id,member.modelId,member.instructions].filter(Boolean).join(' · '))),
             ...(fallbackModels.length?[chainElement('p',t('room.workflow.fallbacks')+' · '+fallbackModels.join(', '))]:[]),
             this.button('room.workflow.approveRevision',()=>this.command({kind:'approve',invocationId:row.invocationId,
-                snapshotId:row.reviewSnapshotId ?? '',confirmDigest:result.confirmDigest,planRevision:revision})));
+                snapshotId:row.reviewSnapshotId ?? '',confirmDigest:result.confirmDigest,planRevision:revision}),'primary'));
     }
 
     private async snapshot(id:string) {
         const review=await this.api.readSnapshot({...this.scope(),snapshotId:id});
         const consensus=chainElement('details'),diff=chainElement('details'),urgent:HTMLElement[]=[];
+        consensus.className='swarm-disclosure'; diff.className='swarm-disclosure';
         consensus.append(chainElement('summary',t('room.workflow.otherEntries')));
         diff.append(chainElement('summary',t('room.workflow.diff')));
         const names=new Map(review.entries.map(entry=>[entry.entryId,entry.title]));
         for (const kind of ['added','modified','removed','overturned','deadEnds'] as const) {
             const items=review.diff[kind];
-            if (items.length) diff.append(chainElement('p',t(`room.workflow.diff.${kind}`,{items:items.map(id=>names.get(id) ?? id).join(', ')})));
+            if (items.length) {
+                const line=chainElement('p',t(`room.workflow.diff.${kind}`,{items:items.map(id=>names.get(id) ?? id).join(', ')}));
+                line.className='swarm-diff-line'; line.dataset.kind=kind;
+                diff.append(line);
+            }
         }
         for (const entry of review.entries) {
             const item=this.entry(id,entry,review.citations);
             if (entry.status==='disputed' || entry.kind==='open_question' || entry.status==='invalidated') urgent.push(item);
             else consensus.append(item);
         }
-        this.show(...urgent,diff,consensus,this.button('room.workflow.fork',()=>this.fork(id)));
+        this.show(...urgent,diff,consensus,this.button('room.workflow.fork',()=>this.fork(id),'secondary'));
     }
 
     private entry(snapshotId:string,entry:BlackboardEntry,citations:WorkflowSnapshotReview['citations']) {
-        const el=chainElement('article');
-        if (entry.status==='disputed' || entry.status==='invalidated') el.append(chainElement('strong',t(`room.workflow.entry.${entry.status}`)));
-        if (entry.kind==='open_question') el.append(chainElement('strong',t('room.workflow.entry.openQuestion')));
-        el.append(chainElement('h4',entry.title),chainElement('p',entry.body));
+        const el=chainElement('article'); el.className='swarm-board-entry';
+        if (entry.status==='disputed' || entry.status==='invalidated') el.dataset.tone='danger';
+        else if (entry.kind==='open_question') el.dataset.tone='warning';
+        const head=chainElement('div'); head.className='swarm-board-entry__head';
+        head.append(chainElement('h4',entry.title));
+        if (entry.status==='disputed' || entry.status==='invalidated')
+            head.append(createSwarmStatusBadge(t(`room.workflow.entry.${entry.status}`),'danger'));
+        if (entry.kind==='open_question')
+            head.append(createSwarmStatusBadge(t('room.workflow.entry.openQuestion'),'warning'));
+        el.append(head,chainElement('p',entry.body));
+        const refs=chainElement('div'); refs.className='swarm-inline-actions';
         for (const id of entry.citations) {
             const ref=citations.find(c=>c.entryId===id);
-            if (!ref) {el.append(chainElement('span',id));continue;}
+            if (!ref) {refs.append(chainElement('span',id));continue;}
             const button=chainButton(t('room.workflow.citation',{title:ref.title}),()=>void this.action(async()=>{
                 const review=await this.api.readSnapshot({...this.scope(),snapshotId:ref.snapshotId});
                 const origin=review.entries.find(item=>item.entryId===id);
                 if (origin) {
                     const source=this.entry(ref.snapshotId,origin,[]);
-                    this.evidence.replaceChildren(source,chainButton(t('room.workflow.close'),()=>{this.evidence.hidden=true;button.focus();}));
+                    this.evidence.replaceChildren(source,chainButton(t('room.workflow.close'),()=>{this.evidence.hidden=true;button.focus();},'ghost'));
                     this.evidence.hidden=false;this.evidence.setAttribute('aria-label',ref.title);
                     const ranges=entry.citationLines?.filter(r=>r.entryId===id) ?? [];
                     if (ranges.length) {
@@ -355,11 +438,12 @@ export class WorkflowRunPage {
                     } else if (origin.provenance.sourceBlobShas?.[0]) await this.source(source,ref.snapshotId,origin.provenance.sourceBlobShas[0]);
 
                 }
-            }));
-            el.append(button);
+            }),'secondary');
+            refs.append(button);
         }
         for (const sha of entry.provenance.sourceBlobShas ?? [])
-            el.append(this.button('room.workflow.source',()=>this.source(el,snapshotId,sha)));
+            refs.append(this.button('room.workflow.source',()=>this.source(el,snapshotId,sha),'ghost'));
+        if (refs.childElementCount) el.append(refs);
         return el;
     }
 

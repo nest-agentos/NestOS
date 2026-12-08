@@ -1,6 +1,6 @@
 import {randomUUID,t} from '@nestos/common';
 import type {RoomView,RoomWorkflowCommand,RoomWorkflowConfirmation,RoomWorkflowOperatorPort,WorkflowPlaybook} from '@nestos/app-contracts/services';
-import {chainButton,chainElement,RoomChainPlanForm} from './chain-plan';
+import {chainButton,chainElement,RoomChainPlanForm,type SwarmButtonVariant} from './chain-plan';
 import type {RoomBackend} from './page';
 
 export interface DiscussionNavigation {
@@ -28,22 +28,23 @@ export class DiscussionControls {
         this.element.hidden=link?.lifecycleMode==='bounded_stage';
         const budget=link?.budget ?? {limit:room.settings.tokenBudget,spent:room.usedTokens,reserved:0};
         const usage=chainElement('span',t('room.workflow.discussionBudget',{spent:budget.spent,limit:budget.limit}));
+        usage.className='swarm-budget-pill';
         usage.title=t('room.workflow.usage',budget);
         this.toolbar.replaceChildren(usage);
         if (link?.lifecycleMode==='interactive' && link.status==='paused_auth') this.toolbar.append(this.button('room.workflow.resumeAuth',async()=>{
             await this.backend.changeRoom({projectId:this.projectId,roomId:room.id,operationId:randomUUID(),kind:'continue'});
             this.refresh();
-        }));
+        },'warning'));
         if (this.element.hidden) return;
         if (room.archivedAt) return;
-        if (link?.snapshotId) this.toolbar.append(this.button('room.workflow.forkDiscussion',()=>this.fork(room)));
+        if (link?.snapshotId) this.toolbar.append(this.button('room.workflow.forkDiscussion',()=>this.fork(room),'secondary'));
         if (link && link.stageCount>1) return;
-        this.toolbar.append(this.button('room.workflow.append',()=>this.edit(room)));
+        this.toolbar.append(this.button('room.workflow.append',()=>this.edit(room),'secondary'));
         if (!link?.snapshotId && (room.artifacts.length || room.structuredBoard?.length))
-            this.toolbar.append(this.button('room.workflow.seal',()=>this.preview(room,[])));
+            this.toolbar.append(this.button('room.workflow.seal',()=>this.preview(room,[]),'ghost'));
     }
-    private button(key:Parameters<typeof t>[0],work:()=>Promise<unknown>) {
-        return chainButton(t(key),()=>void this.action(work));
+    private button(key:Parameters<typeof t>[0],work:()=>Promise<unknown>,variant:SwarmButtonVariant='secondary') {
+        return chainButton(t(key),()=>void this.action(work),variant);
     }
     private async action(work:()=>Promise<unknown>) {
         if (this.busy) return;
@@ -63,13 +64,17 @@ export class DiscussionControls {
     }
     private async edit(room:RoomView) {
         const form=await RoomChainPlanForm.open(this.backend,this.projectId,plan=>void this.action(()=>this.preview(room,plan.stages)),false,'append');
-        this.panel.replaceChildren(form.element,this.button('room.workflow.closeReview',async()=>{this.panel.replaceChildren();}));
+        this.panel.className='swarm-discussion-drawer';
+        this.panel.replaceChildren(form.element,this.button('room.workflow.closeReview',async()=>{this.panel.replaceChildren();},'ghost'));
     }
     private async preview(room:RoomView,stages:WorkflowPlaybook['stages']) {
         const request={...this.scope(room),revision:room.revision,stages};
         const preview=await this.api.previewAppend(request);
-        const button=this.button(stages.length?'room.workflow.confirmAppend':'room.workflow.confirmSeal',()=>this.accept(request,preview));
-        this.panel.replaceChildren(appendReview(preview),this.button('room.workflow.closeReview',async()=>this.panel.replaceChildren()),button);
+        const button=this.button(stages.length?'room.workflow.confirmAppend':'room.workflow.confirmSeal',()=>this.accept(request,preview),'primary');
+        const actions=chainElement('div'); actions.className='swarm-form-footer';
+        actions.append(this.button('room.workflow.closeReview',async()=>this.panel.replaceChildren(),'ghost'),button);
+        this.panel.className='swarm-discussion-drawer';
+        this.panel.replaceChildren(appendReview(preview),actions);
     }
     private async accept(request:Parameters<RoomWorkflowOperatorPort['previewAppend']>[0],preview:RoomWorkflowConfirmation) {
         const key=JSON.stringify([request,preview.confirmDigest]);
