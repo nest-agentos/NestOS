@@ -77,7 +77,7 @@ export class WorkflowExecution {
         }
         await Promise.all(candidates.slice(0,view.plan.policy.maxConcurrency).map(async row => {
             const node=view.plan.nodes.find(item=>item.nodeId===row.nodeId)!;
-            await this.step(job,db,row,node,row.publishedSnapshotId,view.plan.nodes,view.snapshots,view.createdAt+view.plan.policy.wallClockTimeoutMs);
+            await this.step(job,db,row,node,row.publishedSnapshotId,view.plan.nodes,view.snapshots,view.createdAt+view.plan.policy.wallClockTimeoutMs,view.plan.policy.maxDepth);
         }));
         return {retryAt:Date.now()+400};
     }
@@ -98,7 +98,7 @@ export class WorkflowExecution {
         db.transition(row.invocationId+'-stopped',row.invocationId,'canceling','canceled');
     }
 
-    private async step(job: WorkflowJob, db: WorkflowRepository, row: NodeInvocation, node: RunnableNode, snapshot: string | undefined, nodes:readonly RunnableNode[], snapshots:readonly BlackboardSnapshot[], end: number) {
+    private async step(job: WorkflowJob, db: WorkflowRepository, row: NodeInvocation, node: RunnableNode, snapshot: string | undefined, nodes:readonly RunnableNode[], snapshots:readonly BlackboardSnapshot[], end: number,maxDepth:number) {
         const started=performance.now();
         try {
             await this.authorize(job.projectId);
@@ -134,7 +134,7 @@ export class WorkflowExecution {
                 const provider=(await this.services.agentService.getConnection(id))?.providerId ?? id;
                 const definition=this.services.agentService.getProvider(provider)?.models?.find(m=>m.id===model);
                 return {provider,maxOutput:definition?.maxOutput,contextWindow:definition?.contextWindow};
-            });
+            },maxDepth);
         } catch (error) {
             const code=roomErrorCode(error);
             if (code==='WORKFLOW_RATE_QUEUED') return;

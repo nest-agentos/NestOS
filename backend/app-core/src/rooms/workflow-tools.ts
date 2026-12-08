@@ -24,7 +24,7 @@ const signal={oneOf:[
     object({signal:{const:'PASS'},blackboardCommitId:id}),
     object({signal:{const:'REVISE'},blackboardCommitId:id,targetNodeId:id,revisionFocusIds:ids},['signal','blackboardCommitId','targetNodeId']),
     object({signal:{const:'BLOCKED'},blackboardCommitId:id,blockerReasonCode:{type:'string',pattern:'^[A-Z][A-Z_0-9]{0,63}$'}}),
-]};
+] as const};
 const read=object({entryIds:ids});
 const search=object({query:{type:'string',maxLength:512},filters:object({kind:{enum:[...kinds,'human_override']},
     scopeTag:id,status:{enum:['active','disputed','superseded','invalidated']}},[])});
@@ -70,6 +70,16 @@ export function workflowTools(hasSnapshot: boolean,allowed?:readonly string[]): 
     return (Object.keys(definitions) as (keyof typeof definitions)[]).filter(name => hasSnapshot ? name==='submit_control_signal' : name!=='submit_control_signal')
         .filter(name=>allowed?allowed.includes(name):!restricted.has(name))
         .map(name => ({type:'function',function:{name,description:toolDescriptions[name],parameters:definitions[name]}}));
+}
+
+export function workflowControlTools(node:RunnableNode,maxDepth:number):ToolDefinition[] {
+    if (node.executor.nodeKind!=='swarm_room') return [];
+    const [proposal,pass,revise,blocked]=signal.oneOf;
+    const alternatives=[pass,blocked];
+    if (node.onSignal.length) alternatives.push(revise);
+    if ((node.nestingDepth ?? 0)<maxDepth) alternatives.push(proposal);
+    return workflowTools(true,node.executor.allowedTools).map(tool=>({...tool,
+        function:{...tool.function!,parameters:{oneOf:alternatives}}}));
 }
 
 export interface WorkflowTurn {

@@ -927,10 +927,13 @@ it('runs twenty independent stages under a provider concurrency limit of two',as
 
 it('enforces the root nesting policy before asking for a child approval',async()=>{
     const child:SubPlanSpec={...plan,nodes:[node('child',[])]};
-    await withHost({proposal:child},async({runtime,projectId})=>{
+    await withHost({proposal:child},async({runtime,projectId,model})=>{
         const api=runtime.roomWorkflows!,definition={...plan,nodes:[node('first',[])],policy:{...plan.policy,maxDepth:0}};
         const {start,read}=await prepared(api,projectId,definition);await api.change(start);
         await vi.waitFor(async()=>expect((await read()).invocations).toMatchObject([{status:'blocked',errorCode:'SUBPLAN_DEPTH_EXCEEDED'}]),{timeout:8000});
+        const request=JSON.parse(String(model.fetch.mock.calls.at(-1)?.[1]?.body));
+        const signals=request.tools[0].function.parameters.oneOf.map((item:{properties:{signal:{const:string}}})=>item.properties.signal.const);
+        expect(signals).toEqual(['PASS','BLOCKED']);
     });
 },15000);
 

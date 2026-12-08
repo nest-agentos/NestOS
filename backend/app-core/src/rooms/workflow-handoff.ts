@@ -8,14 +8,14 @@ import {fail} from './rules';
 import {estimateRoomInput} from './token-estimate';
 import {clarify} from './workflow-clarification';
 import {roomExecutionSession} from './execution-session';
-import {invokeWorkflowTool, workflowToolAllowed, workflowTools, type WorkflowTurn} from './workflow-tools';
+import {invokeWorkflowTool, workflowControlTools, workflowToolAllowed, workflowTools, type WorkflowTurn} from './workflow-tools';
 import type {WorkflowRepository, WorkflowExchange,WorkflowModelBinding} from './workflow-repository';
 import {roomErrorCode,workflowAuthorizationErrors} from './turn-result';
 
 const log=createModuleLogger('room-handoff-budget');
 
 export async function closeWorkflowRoom(kernel: Kernel, db: WorkflowRepository, projectId: string, row: NodeInvocation,
-    node: RunnableNode, room: RoomRecord, board: string, snapshot: string | undefined, authorize: () => Promise<void>,resolveProvider:WorkflowModelBinding) {
+    node: RunnableNode, room: RoomRecord, board: string, snapshot: string | undefined, authorize: () => Promise<void>,resolveProvider:WorkflowModelBinding,maxDepth:number) {
     const closer = room.settings.members.find(member => member.role==='moderator') ?? room.settings.members.at(-1)!;
     if (closer.target.kind!=='connection' || !closer.modelId) return fail('ROOM_CHAIN_MODEL_UNAVAILABLE');
     const phase=row.phaseId ?? row.invocationId, history=db.exchanges(row.invocationId,phase);
@@ -28,7 +28,8 @@ export async function closeWorkflowRoom(kernel: Kernel, db: WorkflowRepository, 
     const binding=await resolveProvider(closer.target.id,closer.modelId);
     const turn={db,row,node,author:closer.alias,transcriptSha,...binding};
     const round=phase+'-handoff-'+history.length;
-    const message=(!history.length && !snapshot && room.handoff) || (await exchange(kernel,projectId,turn,round,closer,messages,!!snapshot,authorize))?.message;
+    const tools=snapshot?workflowControlTools(node,maxDepth):workflowTools(false,node.executor.nodeKind==='swarm_room'?node.executor.allowedTools:undefined);
+    const message=(!history.length && !snapshot && room.handoff) || (await exchange(kernel,projectId,turn,round,closer,messages,tools,authorize))?.message;
     if (!message) return;
     const call=message.tool_calls?.length===1 && message.tool_calls[0];
     let supplement:unknown;
@@ -71,12 +72,11 @@ function signalMessages(node:RunnableNode,board:string,row:NodeInvocation,db:Wor
 }
 
 async function exchange(kernel: Kernel, projectId: string, turn: WorkflowTurn, round: string, closer: RoomMember,
-    messages: ChatMessage[], hasSnapshot: boolean, authorize: () => Promise<void>) {
+    messages: ChatMessage[], toolSet: ReturnType<typeof workflowTools>, authorize: () => Promise<void>) {
     const sessionId=roomExecutionSession({projectId,roomId:turn.row.roomId!});
     const session=await kernel.openSession(sessionId);
     const budget=turn.db.availableBudget(round,turn.row.rootRunId);
     const available=budget.available;
-    const toolSet=workflowTools(hasSnapshot,turn.node.executor.nodeKind==='swarm_room'?turn.node.executor.allowedTools:undefined);
     const request={sessionId,roundId:round,connectionId:closer.target.id,model:closer.modelId,temperature:closer.temperature,...(closer.reasoningEffort==='off'?{thinking:false}:{}),
         messages,responseTools:toolSet,timeoutMs:120_000,
         stream:false,webSearch:false,llmRetry:{retries:0,backoffMs:0}};
