@@ -441,7 +441,7 @@ export class SuperadminService implements SuperadminPort {
         const swarm = await this.deps.swarm.preview(choice, sessionId, currentBranch ?? 'main');
         signal.throwIfAborted();
         const confirmation = await this.confirmation.propose({action: 'swarm.create', sessionId,
-            summary: choice.title, target: this.deps.swarm.target(swarm), params: {swarm}});
+            summary: swarm.title, target: this.deps.swarm.target(swarm), params: {swarm}});
         return {status: 'pending_confirmation', requestId: confirmation.requestId, title: confirmation.summary,
             roster: (confirmation.params.swarm as {roster: string[]}).roster};
     }

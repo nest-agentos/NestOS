@@ -2211,6 +2211,7 @@ export const en: LocaleStrings = {
     'terminal.truncated': "Output overflow: older unread output was discarded.",
 
     'initialFiles.swarmBenchmark': 'Multi-swarm demo · Overselling review',
+    'initialFiles.icDemo': 'Multi-swarm demo · NebulaAI investment diligence',
     'initialFiles.kanban': 'Kanban',
     'initialFiles.kanbanHelp': 'NestOS creates a tutorial board on first startup. Recovery only adds missing examples and preserves edits and archived items.',
 

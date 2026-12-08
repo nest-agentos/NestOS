@@ -9,6 +9,7 @@ import type {
 
 interface SwarmRecordData {
     mode?: 'discussion' | 'chain';
+    demoBudget?:number;
     roster?: string[];
     request?: {
         initialInput?: string;
@@ -27,7 +28,7 @@ export function renderSwarmConfirmationBody(record: PendingConfirmationRecord): 
     const item = record.items[0];
     const project = item?.target.id === 'root' ? t('superadmin.title') : (item?.targetTitle ?? item?.target.id ?? '');
     const modeLabel = swarm.mode === 'chain' ? t('superadmin.confirm.swarmModeChain') : t('superadmin.confirm.swarmModeDiscussion');
-    const tokens = swarm.request?.playbook?.policy?.rootTokenBudget;
+    const tokens = swarm.demoBudget ?? swarm.request?.playbook?.policy?.rootTokenBudget;
     const stages = (swarm.roster ?? []).map((line, index) => renderStageCard(line, index + 1)).join('');
     const topic = swarm.request?.initialInput?.trim();
     return `<div class="superadmin-swarm">

@@ -130,7 +130,8 @@ function renderActions(record: PendingConfirmationRecord, status: PendingConfirm
     if (!legacyHandoff && record.action !== 'swarm.create' && !needsMailScope(record, status) && (status === 'conflicted' || status === 'expired'))
         buttons.push(button('repreview', 'superadmin.confirm.repreview', true));
     if (discuss) buttons.push(button('discuss', legacyHandoff ? 'superadmin.action.kanban.decision.discuss' : 'superadmin.confirm.discuss', legacyHandoff));
-    if (canOperate && record.action === 'swarm.create' && ['pending', 'expired', 'conflicted'].includes(status))
+    if (canOperate && record.action === 'swarm.create' && !(record.params.swarm as {demoBudget?:number})?.demoBudget
+        && ['pending', 'expired', 'conflicted'].includes(status))
         buttons.push(button('swarm-project', 'superadmin.confirm.adjustSwarm'));
     if (status === 'pending') buttons.push(button('reject', 'superadmin.confirm.reject'));
     if (review) buttons.push(button('review', 'superadmin.confirm.prepareDecisionReview', true));

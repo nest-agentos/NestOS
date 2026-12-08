@@ -1,0 +1,70 @@
+{
+  "title": "星云智造 · AI 投委会尽职调查战情室",
+  "coordinator": {
+    "id": "Coordinator_IC_Partner",
+    "name": "总管投委会秘书",
+    "instructions": "根据用户的一段描述选用尽调演示蓝本，列出阶段、成员、预算和检查点，交由用户点击确认。"
+  },
+  "groups": {
+    "Swarm_Fin_Audit": {
+      "roles": [
+        "审计主持人",
+        "收入拆解师",
+        "单位经济模型师"
+      ],
+      "instructions": "查阅 BP 和财务 CSV 第 1–34 行。核对总营收和续期 SaaS ARR，区分硬件与实施款并计算毛利与估值倍数。NRR 与回本周期资料不足时列为待核验项。至少提交一条附原始文件行号的 claim。"
+    },
+    "Swarm_Legal_DD": {
+      "roles": [
+        "法务主持人",
+        "商业条款律师",
+        "知识产权律师"
+      ],
+      "instructions": "对照 BP 与合同第 14.3 和第 18.2 条。核对三年名义期限、30 天解约权、IP 共有及客户集中度。至少提交一条附原始文件行号的 claim。"
+    },
+    "Swarm_Tech_DD": {
+      "roles": [
+        "CTO 主持人",
+        "算法架构师",
+        "开源合规官"
+      ],
+      "instructions": "对照 BP 与白皮书附录 B。核对 99.4% 指标口径、代码来源与修改范围。区分 AGPLv3 待审查义务和已经证实的违约。至少提交一条附原始文件行号的 claim。"
+    },
+    "Reducer_CrossCheck": {
+      "roles": [
+        "交叉核验主持人"
+      ],
+      "instructions": "归约财务、合同、技术三组证据。分别将 ARR 口径、合同期限与解约权、纯自研与 AGPLv3 的矛盾写成三条带引用的 open_question，交给下一阶段启动前的人类检查点。"
+    },
+    "Swarm_Deal_Structuring": {
+      "roles": [
+        "交易主持人",
+        "看多合伙人",
+        "结构化金融专家"
+      ],
+      "instructions": "首次先提交假设方案：25,000,000 美元投前估值，其他条件不变，供红队评审。重试时按 dead_end 和 revisionFocusIds 调整，并遵循人工约束。评估 45,000,000 美元投前、分两期交割、SaaS ARR 里程碑和开源整改交割条件。"
+    },
+    "Swarm_IC_RedTeam": {
+      "roles": [
+        "风控主席",
+        "反方合伙人",
+        "创始人心理博弈手"
+      ],
+      "instructions": "首轮指出单纯砍价的拒签风险和遗漏的开源交割条件，将被否决的方案写入 dead_end，发布黑板后以 REVISE 指向 Swarm_Deal_Structuring，revisionFocusIds 指向具体问题。重审通过后提交 PASS。"
+    },
+    "Swarm_IC_Memo": {
+      "roles": [
+        "投资总监",
+        "合规复核员"
+      ],
+      "instructions": "依据已经核验的原始证据、最终条款和最新 human_override，提交一页纸投委会备忘录。用 decision 条目记录估值区间、分期条件、未决风险和关键引用。"
+    }
+  },
+  "files": {
+    "01_pitch_deck.md": "# 星云智造 A 轮融资简报\n\n本资料为合成演示。\n\n- 产品：工业视觉质检 SaaS，覆盖缺陷检测和产线追溯。\n- 融资：1,500 万美元，投前估值 6,000 万美元。\n- 营收：2026 年 ARR 500 万美元，纯 SaaS 毛利率 82%。\n- 客户：A 车企占总营收 45%，已签订三年长期合作。\n- 技术：自研 Nebula-Vision 底层，演示精度 99.4%。\n",
+    "02_finance_ledger.csv": "entry_id,category,period,amount_usd,gross_margin_pct,description\n01,saas_subscription,2026,150000,82,annual recurring subscription\n02,saas_subscription,2026,150000,82,annual recurring subscription\n03,saas_subscription,2026,150000,82,annual recurring subscription\n04,saas_subscription,2026,150000,82,annual recurring subscription\n05,saas_subscription,2026,150000,82,annual recurring subscription\n06,saas_subscription,2026,150000,82,annual recurring subscription\n07,saas_subscription,2026,150000,82,annual recurring subscription\n08,saas_subscription,2026,150000,82,annual recurring subscription\n09,saas_subscription,2026,150000,82,annual recurring subscription\n10,saas_subscription,2026,150000,82,annual recurring subscription\n11,saas_subscription,2026,150000,82,annual recurring subscription\n12,saas_subscription,2026,150000,82,annual recurring subscription\n13,saas_subscription,2026,150000,82,annual recurring subscription\n14,saas_subscription,2026,150000,82,annual recurring subscription\n15,saas_subscription,2026,150000,82,annual recurring subscription\n16,saas_subscription,2026,150000,82,annual recurring subscription\n17,saas_subscription,2026,200000,82,annual recurring subscription\n18,hardware,2026,150000,28,one-time payment\n19,onsite_implementation,2026,150000,28,one-time payment\n20,hardware,2026,150000,28,one-time payment\n21,onsite_implementation,2026,150000,28,one-time payment\n22,hardware,2026,150000,28,one-time payment\n23,onsite_implementation,2026,150000,28,one-time payment\n24,hardware,2026,150000,28,one-time payment\n25,onsite_implementation,2026,150000,28,one-time payment\n26,hardware,2026,150000,28,one-time payment\n27,onsite_implementation,2026,150000,28,one-time payment\n28,hardware,2026,150000,28,one-time payment\n29,onsite_implementation,2026,150000,28,one-time payment\n30,hardware,2026,150000,28,one-time payment\n31,onsite_implementation,2026,150000,28,one-time payment\n32,hardware,2026,150000,28,one-time payment\n33,onsite_implementation,2026,150000,28,one-time payment\n",
+    "03_clientA_contract.md": "# A 车企合作框架协议\n\n本资料为合成演示。\n\n## 第 4 条 合作期限\n框架有效期三年，具体订单需另行确认。\n\n## 第 14 条 解约\n14.3 甲方可提前 30 日书面通知，无理由终止本协议。\n\n## 第 18 条 知识产权\n18.2 在甲方现场微调生成的缺陷检测模型，知识产权由甲、乙双方共有。\n",
+    "04_tech_whitepaper.md": "# Nebula-Vision 技术白皮书\n\n本资料为合成演示。\n\n99.4% 来自两条选定产线的回放样本，尚无独立跨厂验收。\n\n## 附录 B 依赖清单\n1. Image Decode · MIT\n2. Telemetry SDK · Apache-2.0\n3. Sensor Adapter · BSD-3-Clause\n4. Queue Client · Apache-2.0\n5. Metrics Exporter · MIT\n6. Tensor Utils · BSD-3-Clause\n7. VisionServe · AGPLv3。核心推理服务直接修改自该库；尚未完成许可证义务评估。\n"
+  },
+  "guide": "# 星云智造投委会尽调\n \n在「设置 → 系统恢复」选中「多蜂群演示 · 星云智造投委会尽调」并恢复。系统会补齐四份合成材料和角色蓝本，已有笔记保留原文。\n \n在工作台点盾牌进入总管会话，复制下面这段描述。材料由演示模板读取，直接发送描述即可。\n \n> 请创建「星云智造 AI 投委会尽职调查战情室」蜂群编排演示。使用系统恢复的合成材料，让财务、法务和技术组并行取证，核对 ARR、解约与模型 IP 条款、AGPLv3 依赖，并把文件行号带入交叉核验和人工检查点。再用交易组、红队和备忘录组给出估值与交割条件，红队最多打回两轮。先给我确认卡。\n \n核对确认卡上的成员、模型和总 token 额度后启动。并行取证与引用校验结束后，在交易阶段前的人工检查点核对冲突和证据。\n \n可在交易阶段提供新的合成谈判信息，例如「创始人估值底线为 4,500 万美元。A 车企书面放弃模型 IP 共有权」。在检查点编辑并替换对应条目，或在运行中暂停插话并选中待覆盖条目。也可从检查点分叉，改用「A 车企在 30 天后解约」的假设。\n \n演示使用实际模型。运行时间、用量和结论以回执为准。\n"
+}

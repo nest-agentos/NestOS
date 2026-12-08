@@ -1,6 +1,8 @@
 import {oversellingScript} from '../../../backend/app-core/tests/fixtures/overselling-script';
 import {NestosInitialFiles} from '../../../backend/app-core/src/presets/initial-files';
 import {benchmarkFiles} from '../../../backend/app-core/src/presets/swarm-benchmark';
+import {icDemoFiles} from '../../../backend/app-core/src/presets/ic-due-diligence';
+import {createSuperadminTools} from '../../../backend/app-core/src/superadmin/tools';
 import {changeDiscussionGroup} from '../../../backend/app-core/src/rooms/discussion-groups';
 import {createServer} from 'node:http';
 import {createHash} from 'node:crypto';
@@ -969,6 +971,38 @@ it('proposes management swarms with frozen member rosters and creates only after
         }
     });
 },35000);
+
+it('restores the IC demo and previews the described graph from a management session', async () => {
+    await withHost({},async({runtime,model})=>{
+        const manager=runtime.superadmin!,api=runtime.roomWorkflows!;
+        const {sessionId}=await manager.createSessionDraft({title:'IC demo'});
+        const choice={mode:'chain',groupIds:[],demo:'ic-due-diligence',title:'星云智造',topic:'请创建星云智造投委会尽调演示，先给我确认卡。'};
+        const tool=createSuperadminTools(()=>manager).find(item=>item.meta.id==='superadmin_propose_swarm')!;
+        const propose=async()=>JSON.parse(await tool.invoke(choice,{sessionId,abortSignal:new AbortController().signal} as never) as string);
+        await expect(propose()).rejects.toMatchObject({code:'IC_DEMO_RESTORE_REQUIRED'});
+        const notes=await runtime.vfs.openFileSystem('/home/admin/notes');
+        const recovery=new NestosInitialFiles(runtime.commandBus,notes);
+        const ids=icDemoFiles.map(file=>file.id);
+        expect((await recovery.restore(ids)).map(item=>item.status)).toEqual(ids.map(()=>'restored'));
+        expect((await recovery.restore(ids)).map(item=>item.status)).toEqual(ids.map(()=>'preserved'));
+        const guide=String(await notes.driver.readContent('/demo/蜂群编排.md',{encoding:'utf-8'}));
+        choice.topic=guide.split('\n').find(line=>line.startsWith('> '))!.slice(2);
+        expect(choice.topic).toContain('先给我确认卡');
+        const {requestId,roster}=await propose();
+        const record=(await manager.getConfirmation(requestId))!;
+        expect(roster).toHaveLength(8);
+        expect(record.params.swarm).toMatchObject({demoBudget:450000,request:{initialInput:choice.topic,benchmark:{scenario:choice.demo}}});
+        const {request}=record.params.swarm as {request:Omit<Parameters<typeof api.preview>[0],'operationId'>};
+        const {resolvedPlan}=await api.preview({...request,operationId:randomUUID()});
+        expect(resolvedPlan.nodes.filter(row=>row.dependsOn.length===0).map(row=>row.nodeId))
+            .toEqual(['Swarm_Fin_Audit','Swarm_Legal_DD','Swarm_Tech_DD']);
+        expect(resolvedPlan.nodes.find(row=>row.nodeId==='Swarm_Deal_Structuring')?.checkpointBeforeStart).toBe(true);
+        expect(resolvedPlan.nodes.find(row=>row.nodeId==='Swarm_IC_RedTeam')?.onSignal).toMatchObject([{signal:'REVISE',maxIterations:2}]);
+        expect(model.fetch).not.toHaveBeenCalled();
+        await expect(manager.confirmAction({requestId,expectedDigest:record.digest})).resolves.toMatchObject({status:'succeeded'});
+        expect((await api.readBranch({projectId:'root',runId:record.operationId,operationId:randomUUID()})).plan.nodes).toHaveLength(8);
+    });
+},25000);
 
 it('repreviews a management swarm in the chosen project before approval', async () => {
     await withHost({}, async ({runtime, projectId}) => {

@@ -1,4 +1,5 @@
 import {readBenchmark} from '../presets/swarm-benchmark';
+import {readIcDemo} from '../presets/ic-due-diligence';
 import {WorkflowSessionMaterials} from './workflow-session';
 import {createModuleLogger,sha256HexSync} from '@nestos/common';
 import type {LocalApplicationServices, RoomChainScope, RoomWorkflowOperatorPort} from '@nestos/app-contracts/services';
@@ -54,7 +55,8 @@ export class WorkflowOperator implements OperatorPort {
     }
     private async resolveInput(request:PreviewRequest) {
         if (request.benchmark && (request.projectId!=='root' || request.plan || request.playbook)) return fail('INVALID_BENCHMARK_SCOPE');
-        const demo=request.benchmark?await readBenchmark(await this.services.vfs.openFileSystem('/home/admin/notes'),request.benchmark):undefined;
+        const load=request.benchmark?.scenario==='ic-due-diligence'?readIcDemo:readBenchmark;
+        const demo=request.benchmark?await load(await this.services.vfs.openFileSystem('/home/admin/notes'),request.benchmark):undefined;
         const db=request.plan?.nodes?.some(n=>n?.executor?.nodeKind==='sub_chain')?await this.repository(request.projectId):undefined;
         const input=demo?[demo.instructions,request.initialInput].filter(Boolean).join('\n'):request.initialInput;
         const spec=demo?{...request,benchmark:undefined,plan:demo.plan,playbook:undefined,initialInput:input}:request;

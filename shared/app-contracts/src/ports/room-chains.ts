@@ -195,7 +195,7 @@ export interface WorkflowMaterialOption {key:string;kind:'round'|'user'|'assista
 export interface WorkflowSessionCard {runId:string;branchId:string;title:string;summary:string;status:NodeStatus}
 export interface WorkflowSeed {sha:string;body:string;actor:string;title?:string;sourceKey?:string}
 export interface WorkflowSessionBinding {sessionId:string;branch:string;epoch:string}
-export interface WorkflowBenchmark {scenario:'proposal'|'revision'|'scatter'|'steering';connectionId:string;modelId?:string}
+export interface WorkflowBenchmark {scenario:'proposal'|'revision'|'scatter'|'steering'|'ic-due-diligence';connectionId:string;modelId?:string}
 export type WorkflowPlanInput = ({plan:SubPlanSpec;playbook?:never;benchmark?:never} | {playbook:WorkflowPlaybook;plan?:never;benchmark?:never} | {benchmark:WorkflowBenchmark;plan?:never;playbook?:never})
     & {evidenceEntryIds:readonly string[];initialInput?:string;sessionSource?:WorkflowSessionSelection};
 export interface WorkflowSnapshotReview {

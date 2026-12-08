@@ -2212,6 +2212,7 @@ export const zhCN = {
     'terminal.truncated': "输出过多，已丢弃较早的未读取内容。",
 
     'initialFiles.swarmBenchmark': '多蜂群演示 · 大促防超卖',
+    'initialFiles.icDemo': '多蜂群演示 · 星云智造投委会尽调',
     'initialFiles.kanban': '看板',
     'initialFiles.kanbanHelp': '首次启动会创建 NestOS 教学看板。恢复仅补回缺失示例，保留已有修改和归档。',
 

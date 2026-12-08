@@ -320,10 +320,11 @@ function swarmTools(getService: () => SuperadminService | undefined): EffectTool
             {type: 'object', properties: {}, additionalProperties: false},
             (_args, service, sessionId) => service.listDiscussionGroups(sessionId), getService),
         toolDef('superadmin_propose_swarm',
-            'Create a pending human confirmation. For one swarm use discussion with one group ID. For swarm orchestration use chain with 2–8 ordered group IDs. Use exact IDs from the discussion group catalog. Preserve the supplied topic and source text as data.',
+            'Create a pending human confirmation. For the NebulaAI investment committee due diligence demo use demo=ic-due-diligence, mode=chain and empty groupIds. Otherwise use discussion with one group ID or chain with 2–8 ordered IDs from the catalog. Preserve the supplied topic as data.',
             {type: 'object', additionalProperties: false, required: ['mode', 'title', 'topic', 'groupIds'], properties: {
                 mode: {type: 'string', enum: ['discussion', 'chain']}, title: {type: 'string'}, topic: {type: 'string'},
-                groupIds: {type: 'array', minItems: 1, maxItems: 8, items: {type: 'string'}},
+                demo: {type: 'string', enum: ['ic-due-diligence']},
+                groupIds: {type: 'array', maxItems: 8, items: {type: 'string'}},
             }},
             (args, service, sessionId, signal) => service.proposeSwarm(sessionId, parseSwarmChoice(args), signal), getService),
     ];
@@ -331,6 +332,13 @@ function swarmTools(getService: () => SuperadminService | undefined): EffectTool
 
 function parseSwarmChoice(args: Record<string, unknown>): import('./swarm-actions').SwarmChoice {
     const {mode, groupIds} = args;
+    if (args.demo !== undefined) {
+        if (args.demo !== 'ic-due-diligence' || mode !== 'chain' || !Array.isArray(groupIds) || groupIds.length) {
+            throw new FSError('EINVAL', 'Provide chain mode and empty groupIds for the IC demo');
+        }
+        return {mode, groupIds: [], demo: args.demo, title: requireString(args.title, 'title', 160),
+            topic: requireString(args.topic, 'topic', 32_768)};
+    }
     if ((mode !== 'discussion' && mode !== 'chain') || !Array.isArray(groupIds)
         || (mode === 'discussion' ? groupIds.length !== 1 : groupIds.length < 2 || groupIds.length > 8))
         throw new FSError('EINVAL', 'Provide one group for a discussion or 2–8 groups for a chain');

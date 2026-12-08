@@ -13,8 +13,9 @@ import type {SuperadminManagedAction} from './action-modules';
 const MANAGEMENT_SWARM_PROJECT = 'root';
 type Preview = Parameters<RoomWorkflowOperatorPort['preview']>[0];
 type Services = Pick<LocalApplicationServices, 'vfs' | 'agentService'> & {projects: ProjectService};
-type SwarmParams = {source?: WorkflowSessionRef; project?: SuperadminSwarmProject & {revision: string}; request: Omit<Extract<Preview, {playbook: unknown}>, 'operationId'>; confirmDigest: string; roster: string[]; title: string; mode: 'discussion' | 'chain'};
-export type SwarmChoice = {mode: 'discussion' | 'chain'; title: string; topic: string; groupIds: string[]};
+type SwarmRequest=Omit<Extract<Preview,{playbook:unknown}>,'operationId'> | Omit<Extract<Preview,{benchmark:unknown}>,'operationId'>;
+type SwarmParams = {source?: WorkflowSessionRef; project?: SuperadminSwarmProject & {revision: string}; request: SwarmRequest; confirmDigest: string; roster: string[]; title: string; mode: 'discussion' | 'chain'; demoBudget?:number};
+export type SwarmChoice = {mode: 'discussion' | 'chain'; title: string; topic: string; groupIds: string[]; demo?:'ic-due-diligence'};
 
 export class SuperadminSwarmActions {
     constructor(private readonly services: Services, private readonly workflows: RoomWorkflowOperatorPort,
@@ -50,6 +51,7 @@ export class SuperadminSwarmActions {
 
     async preview(choice: SwarmChoice, sessionId: string, branch: string, projectId = MANAGEMENT_SWARM_PROJECT, budgetOverride?: number): Promise<SwarmParams> {
         const project = await this.project(projectId);
+        if (choice.demo) return this.previewDemo(choice,{sessionId,branch},project);
         const {stages, rootTokenBudget: defaultBudget} = await this.stages(choice.groupIds, projectId);
         const rootTokenBudget = validateBudget(budgetOverride) ?? defaultBudget;
         const source = {sessionId, branch};
@@ -64,6 +66,20 @@ export class SuperadminSwarmActions {
             ? [`${index + 1}. ${node.executor.settings.title} · ` + node.executor.settings.members
                 .map(member => `${member.displayName ?? member.alias} (${member.modelId})`).join(', ')] : []);
         return {source, project, request, confirmDigest: result.confirmDigest, roster, title: choice.title, mode: choice.mode};
+    }
+
+    private async previewDemo(choice:SwarmChoice,source:WorkflowSessionRef,project:NonNullable<SwarmParams['project']>):Promise<SwarmParams> {
+        if (project.id!==MANAGEMENT_SWARM_PROJECT) throw new FSError('EINVAL','IC demo uses the management project');
+        const connections=(await listTargets(this.services,project.id,true)).filter(target=>target.kind==='connection');
+        const connection=connections.find(target=>target.isDefault) ?? connections[0];
+        if (!connection) throw new FSError('ECAPABILITY','No available swarm model connection');
+        const request={projectId:project.id,initialInput:choice.topic,evidenceEntryIds:[],
+            benchmark:{scenario:'ic-due-diligence' as const,connectionId:connection.id},sessionSource:{...source,keys:[]}};
+        const {resolvedPlan,confirmDigest}=await this.workflows.preview({...request,operationId:randomUUID()});
+        const roster=resolvedPlan.nodes.map((node,index)=>node.executor.nodeKind==='swarm_room'
+            ? `${index+1}. ${node.executor.settings.title} · `+node.executor.settings.members.map(member=>`${member.displayName} (${member.modelId})`).join(', ')
+            : `${index+1}. ${node.nodeId}`);
+        return {source,project,request,confirmDigest,roster,title:resolvedPlan.title,mode:'chain',demoBudget:resolvedPlan.policy.rootTokenBudget};
     }
 
     private async stages(groupIds: string[], projectId: string): Promise<{stages: RoomChainStageDraft[]; rootTokenBudget: number}> {
@@ -87,6 +103,7 @@ export class SuperadminSwarmActions {
         const source = previous.source ?? previous.request.sessionSource;
         if (!source || source.sessionId !== record.sessionId)
             throw new FSError('ECONFLICT', 'Swarm proposal source changed');
+        if (!previous.request.playbook) throw new FSError('EINVAL','Re-propose the demo from its management session');
         const previousGroups = previous.request.playbook.stages.map(stage => stage.source.id);
         const groupIds = overrides.groupIds ? validateGroupIds(previous.mode, overrides.groupIds) : previousGroups;
         const budgetOverride = overrides.rootTokenBudget !== undefined
