@@ -452,6 +452,12 @@ export class SuperadminService implements SuperadminPort {
         return this.deps.swarm.projects();
     }
 
+    async listSwarmGroups() {
+        await this.authorizer.require({capability: 'operate', operation: 'superadmin.swarm.groups'});
+        if (!this.deps.swarm) throw new FSError('ECAPABILITY', 'Swarm workflows unavailable');
+        return this.deps.swarm.list();
+    }
+
     async repreviewSwarmProject(request: SuperadminSwarmProjectRequest): Promise<PendingConfirmationRecord> {
         const started = Date.now();
         const operation = 'superadmin.swarm.repreview';
@@ -463,7 +469,11 @@ export class SuperadminService implements SuperadminPort {
                 throw new FSError('ECONFLICT', 'Swarm confirmation changed; reload preview');
             await this.authorizer.require({capability: 'operate', sessionId: record.sessionId, operation});
             if (!this.deps.swarm) throw new FSError('ECAPABILITY', 'Swarm workflows unavailable');
-            const preview = await this.deps.swarm.repreview(record, request.projectId);
+            const preview = await this.deps.swarm.repreview(record, {
+                projectId: request.projectId,
+                rootTokenBudget: request.rootTokenBudget,
+                groupIds: request.groupIds,
+            });
             return await this.confirmation.repreviewSwarmProject(request, record.sessionId, this.deps.swarm.target(preview), preview);
         } catch (error) {
             log.warn(operation, {...diagnosticContext(), operation, operationId: record.operationId, requestId: record.requestId,

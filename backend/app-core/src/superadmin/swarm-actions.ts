@@ -45,12 +45,13 @@ export class SuperadminSwarmActions {
     }
 
     async list() {
-        return (await this.groups()).map(({id, group}) => ({id, name: group!.name}));
+        return (await this.groups()).map(({id, group}) => ({id, name: group!.name, tokenBudget: group!.settings.tokenBudget}));
     }
 
-    async preview(choice: SwarmChoice, sessionId: string, branch: string, projectId = MANAGEMENT_SWARM_PROJECT): Promise<SwarmParams> {
+    async preview(choice: SwarmChoice, sessionId: string, branch: string, projectId = MANAGEMENT_SWARM_PROJECT, budgetOverride?: number): Promise<SwarmParams> {
         const project = await this.project(projectId);
-        const {stages, rootTokenBudget} = await this.stages(choice.groupIds, projectId);
+        const {stages, rootTokenBudget: defaultBudget} = await this.stages(choice.groupIds, projectId);
+        const rootTokenBudget = validateBudget(budgetOverride) ?? defaultBudget;
         const source = {sessionId, branch};
         const discussion = choice.mode === 'discussion';
         const request = {projectId, initialInput: choice.topic, evidenceEntryIds: [],
@@ -81,13 +82,18 @@ export class SuperadminSwarmActions {
         return {stages: selected.map(item => item.stage), rootTokenBudget: selected.reduce((sum, item) => sum + item.tokens, 0)};
     }
 
-    async repreview(record: PendingConfirmationRecord, projectId: string) {
+    async repreview(record: PendingConfirmationRecord, overrides: {projectId: string; rootTokenBudget?: number; groupIds?: readonly string[]}) {
         const previous = record.params.swarm as SwarmParams;
         const source = previous.source ?? previous.request.sessionSource;
         if (!source || source.sessionId !== record.sessionId)
             throw new FSError('ECONFLICT', 'Swarm proposal source changed');
-        return this.preview({title: previous.title, mode: previous.mode, topic: previous.request.initialInput!,
-            groupIds: previous.request.playbook.stages.map(stage => stage.source.id)}, source.sessionId, source.branch, projectId);
+        const previousGroups = previous.request.playbook.stages.map(stage => stage.source.id);
+        const groupIds = overrides.groupIds ? validateGroupIds(previous.mode, overrides.groupIds) : previousGroups;
+        const budgetOverride = overrides.rootTokenBudget !== undefined
+            ? validateBudget(overrides.rootTokenBudget)
+            : (overrides.groupIds ? undefined : previous.request.playbook.policy.rootTokenBudget);
+        return this.preview({title: previous.title, mode: previous.mode, topic: previous.request.initialInput!, groupIds},
+            source.sessionId, source.branch, overrides.projectId, budgetOverride);
     }
 
     target(preview: SwarmParams): ResourceRef {
@@ -127,6 +133,22 @@ export class SuperadminSwarmActions {
             throw error;
         }
     }
+}
+
+function validateBudget(value?: number): number | undefined {
+    if (value === undefined) return undefined;
+    if (!Number.isInteger(value) || value < 1_000 || value > 2_000_000)
+        throw new FSError('EINVAL', 'Root token budget must be an integer between 1,000 and 2,000,000');
+    return value;
+}
+
+function validateGroupIds(mode: 'discussion' | 'chain', groupIds: readonly string[]): string[] {
+    const cleaned = groupIds.map(id => (typeof id === 'string' ? id.trim() : '')).filter(Boolean);
+    const min = mode === 'discussion' ? 1 : 2;
+    const max = mode === 'discussion' ? 1 : 8;
+    if (cleaned.length !== groupIds.length || cleaned.length < min || cleaned.length > max)
+        throw new FSError('EINVAL', mode === 'discussion' ? 'Discussion requires exactly one group' : 'Orchestration requires 2 to 8 groups');
+    return cleaned;
 }
 
 function swarmReceipt(item: SuperadminBatchItemRecord): SuperadminBatchItemRecord {

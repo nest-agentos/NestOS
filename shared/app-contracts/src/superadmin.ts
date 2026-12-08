@@ -446,11 +446,14 @@ export interface SuperadminChangeEvent {
 }
 
 export interface SuperadminSwarmProject {id: string; name: string}
+export interface SuperadminSwarmGroup {id: string; name: string; tokenBudget?: number}
 
 export interface SuperadminSwarmProjectRequest {
     requestId: string;
     expectedDigest: string;
     projectId: string;
+    rootTokenBudget?: number;
+    groupIds?: readonly string[];
 }
 
 export interface SuperadminPort {
@@ -464,6 +467,7 @@ export interface SuperadminPort {
     proposeBatchAction(input: SuperadminBatchProposalInput): Promise<PendingConfirmationRecord>;
     confirmAction(request: SuperadminConfirmRequest): Promise<SuperadminActionReceipt>;
     listSwarmProjects?(): Promise<SuperadminSwarmProject[]>;
+    listSwarmGroups?(): Promise<SuperadminSwarmGroup[]>;
     repreviewSwarmProject?(request: SuperadminSwarmProjectRequest): Promise<PendingConfirmationRecord>;
     repreviewMailDeletion?(request: Pick<SuperadminConfirmRequest, 'requestId' | 'expectedDigest'>): Promise<PendingConfirmationRecord>;
     rejectAction(requestId: string, reason?: string): Promise<PendingConfirmationRecord>;

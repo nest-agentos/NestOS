@@ -300,3 +300,171 @@
     padding: 16px;
     color: var(--text-muted, #667085);
 }
+
+/* Swarm confirmation summary & parameter adjustment modal */
+.superadmin-swarm {
+    display: grid;
+    gap: 10px;
+    margin-top: 8px;
+}
+
+.superadmin-swarm__summary {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+}
+
+.superadmin-swarm__pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 10px;
+    border-radius: 999px;
+    font-size: 0.78rem;
+    font-variant-numeric: tabular-nums;
+    border: 1px solid var(--border-color, #d0d5dd);
+    background: var(--surface-subtle, rgba(0, 0, 0, 0.04));
+}
+
+.superadmin-swarm__pill--mode {
+    border-color: color-mix(in srgb, var(--accent-color, #3b82f6) 40%, transparent);
+    background: color-mix(in srgb, var(--accent-color, #3b82f6) 12%, transparent);
+    color: var(--accent-color, #2563eb);
+    font-weight: 600;
+}
+
+.superadmin-swarm__stages {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: 8px;
+}
+
+.superadmin-swarm__stage {
+    padding: 9px 11px;
+    border-radius: 8px;
+    border: 1px solid var(--border-color, #d0d5dd);
+    background: var(--mm-bg-color, rgba(255, 255, 255, 0.5));
+    display: grid;
+    gap: 6px;
+}
+
+.superadmin-swarm__stage-head {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.superadmin-swarm__stage-index {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 8px;
+    border-radius: 999px;
+    font-size: 0.72rem;
+    font-weight: 650;
+    background: var(--surface-subtle, rgba(0, 0, 0, 0.06));
+    border: 1px solid var(--border-color, #d0d5dd);
+    white-space: nowrap;
+}
+
+.superadmin-swarm__stage-title {
+    font-size: 0.86rem;
+    font-weight: 600;
+}
+
+.superadmin-swarm__members {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+}
+
+.superadmin-swarm__member {
+    padding: 2px 8px;
+    border-radius: 6px;
+    font-size: 0.77rem;
+    line-height: 1.4;
+    background: var(--surface-subtle, rgba(0, 0, 0, 0.04));
+    border: 1px solid color-mix(in srgb, var(--border-color, #d0d5dd) 75%, transparent);
+}
+
+.superadmin-swarm__topic {
+    border: 1px solid var(--border-color, #d0d5dd);
+    border-radius: 8px;
+    padding: 6px 10px;
+    background: var(--surface-subtle, rgba(0, 0, 0, 0.03));
+}
+
+.superadmin-swarm__topic > summary {
+    cursor: pointer;
+    font-size: 0.82rem;
+    font-weight: 550;
+    user-select: none;
+}
+
+.superadmin-swarm__topic-body {
+    margin-top: 8px;
+    max-height: 14rem;
+    overflow: auto;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    font-size: 0.84rem;
+    line-height: 1.6;
+}
+
+.superadmin-swarm-form {
+    display: grid;
+    gap: 14px;
+    min-width: min(460px, 82vw);
+}
+
+.superadmin-swarm-form__field {
+    display: grid;
+    gap: 6px;
+    font-size: 0.85rem;
+}
+
+.superadmin-swarm-form__field > span {
+    font-weight: 600;
+    font-size: 0.82rem;
+}
+
+.superadmin-swarm-form__groups {
+    display: grid;
+    gap: 8px;
+}
+
+.superadmin-swarm-form__group-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+}
+
+.superadmin-swarm-form__group-row > select {
+    flex: 1 1 12rem;
+    min-width: 0;
+}
+
+.superadmin-swarm-form__stage-tools,
+.superadmin-swarm-form__presets {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.superadmin-swarm-form__preset {
+    font-size: 0.78rem;
+    padding: 3px 9px;
+}
+
+.superadmin-swarm-form__hint {
+    font-size: 0.76rem;
+    color: var(--text-muted, #667085);
+    line-height: 1.45;
+}

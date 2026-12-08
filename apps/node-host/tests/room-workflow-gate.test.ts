@@ -960,10 +960,16 @@ it('repreviews a management swarm in the chosen project before approval', async 
         const choice = {mode: 'discussion' as const, groupIds: ['debate'], title: 'Review the plan', topic: 'Review a synthetic release'};
         const {requestId} = await manager.proposeSwarm(sessionId, choice, new AbortController().signal);
         const initial = (await manager.getConfirmation(requestId))!;
-        const retarget = (id: string, expectedDigest: string) => manager.repreviewSwarmProject({requestId, expectedDigest, projectId: id});
+        const retarget = (id: string, expectedDigest: string, extra?: {rootTokenBudget?: number; groupIds?: string[]}) =>
+            manager.repreviewSwarmProject({requestId, expectedDigest, projectId: id, ...extra});
         expect((await manager.listSwarmProjects()).map(project => project.id)).toEqual(expect.arrayContaining(['root', projectId]));
-        const moved = await retarget(projectId, initial.digest);
+        expect((await manager.listSwarmGroups()).map(group => group.id)).toEqual(expect.arrayContaining(['debate', 'review']));
+        const moved = await retarget(projectId, initial.digest, {rootTokenBudget: 96_000, groupIds: ['review']});
+        expect(moved.params.swarm).toMatchObject({request: {playbook: {policy: {rootTokenBudget: 96_000}}}});
+        await expect(retarget(projectId, moved.digest, {rootTokenBudget: 500})).rejects.toMatchObject({code: 'EINVAL'});
+        await expect(retarget(projectId, moved.digest, {groupIds: ['debate', 'review']})).rejects.toMatchObject({code: 'EINVAL'});
         const restored = await retarget('root', moved.digest);
+        expect(restored.params.swarm).toMatchObject({request: {playbook: {policy: {rootTokenBudget: 96_000}}}});
         expect(restored.digest).not.toBe(initial.digest);
         expect(restored.params.swarm).toMatchObject({request: {sessionSource: {sessionId, branch: 'main'}}});
         const pending = await retarget(projectId, restored.digest);
