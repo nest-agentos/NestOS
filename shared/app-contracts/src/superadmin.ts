@@ -34,6 +34,7 @@ export interface ResourceRef {
 }
 
 export const SUPERADMIN_ACTIONS = [
+    'swarm.create',
     'session.create',
     'session.stop',
     'schedule.create',

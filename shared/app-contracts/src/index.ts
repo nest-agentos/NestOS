@@ -64,3 +64,5 @@ export type * from './user-permissions';
 export {SUPERADMIN_MODULE_ID, SUPERADMIN_SESSION_PREFIX} from './superadmin';
 export type * from './superadmin';
 export {sessionMonitorBatchSize, sessionMonitorLimit} from './session/monitor';
+
+export {defaultDiscussionGroups, roomRoleGroups, roomRoles, roomTemplates, upgradeRoomRoles} from './presets/discussion-groups';

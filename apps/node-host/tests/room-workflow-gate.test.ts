@@ -898,6 +898,31 @@ it('accepts a clarification only with a verbatim cited source and records the ex
         expect(groundedFinding(text,records,'Window?')).toMatchObject({kind:'open_question',ids:[],lines:[]});
 });
 
+it('proposes management swarms with frozen member rosters and creates only after confirmation', async () => {
+    await withHost({}, async ({runtime}) => {
+        const manager = runtime.superadmin!, api = runtime.roomWorkflows!;
+        const {sessionId} = await manager.createSessionDraft({title: 'Swarm requests'});
+        const source = {projectId: 'root', sessionId, branch: 'main', operationId: randomUUID()};
+        const context = await manager.conversationContext(sessionId);
+        expect(context?.managedToolIds).toEqual(expect.arrayContaining(['superadmin_list_discussion_groups', 'superadmin_propose_swarm']));
+        expect(await manager.listDiscussionGroups(sessionId)).toContainEqual(expect.objectContaining({id: 'debate'}));
+        for (const [mode, groupIds] of [['discussion', ['debate']], ['chain', ['news-event', 'debate']]] as const) {
+            const choice = {mode, groupIds: [...groupIds], title: mode, topic: 'Review the bounded test scenario'};
+            const proposal = await manager.proposeSwarm(sessionId, choice, new AbortController().signal);
+            const pending = (await manager.getConfirmation(proposal.requestId))!;
+            expect(proposal.roster).toHaveLength(groupIds.length);
+            expect((await manager.proposeSwarm(sessionId, choice, new AbortController().signal)).requestId).toBe(proposal.requestId);
+            expect((await api.inspectSession(source)).cards.some(card => card.title === mode)).toBe(false);
+            const receipt = await manager.confirmAction({requestId: proposal.requestId, expectedDigest: pending.digest});
+            expect(receipt).toMatchObject({status: 'succeeded', items: [{runId: pending.operationId}]});
+            const view = await api.readBranch({...source, runId: pending.operationId, branchId: pending.operationId});
+            expect(view.plan.nodes).toHaveLength(groupIds.length);
+            expect(view.plan.nodes[0]?.lifecycleMode).toBe(mode === 'discussion' ? 'interactive' : undefined);
+            expect((await api.inspectSession(source)).cards).toEqual(expect.arrayContaining([expect.objectContaining({runId: pending.operationId})]));
+        }
+    });
+},35000);
+
 it('grows an interactive room in place, fences stale confirmation, and forks the sealed discussion on the same ledger',async()=>{
     await withHost({},async({runtime,projectId,model,host,restart})=>{
         let api=runtime.roomWorkflows!;

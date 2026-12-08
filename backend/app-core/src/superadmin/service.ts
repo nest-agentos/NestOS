@@ -63,6 +63,7 @@ import {queryMailArchive} from './mail-archive';
 import {exportMailMaterials} from './mail-materials';
 import {runMaterialReport} from '../session/material-report';
 import {superadminModuleInstructions} from './modules';
+import type {SuperadminSwarmActions, SwarmChoice} from './swarm-actions';
 import {createSuperadminActionModules} from './action-modules';
 import type {KanbanActivityQuery} from './kanban-activity';
 
@@ -90,6 +91,7 @@ export interface SuperadminServiceDeps {
     requestSessionDeletions?: SessionDeletionWorker['requestBatch'];
     localServices: () => LocalApplicationServices;
     restoreSessionScope?: (sessionId: string) => Promise<void>;
+    swarm?: SuperadminSwarmActions;
     inspectExecution?: (sessionId: string) => Promise<Record<string, unknown>>;
 }
 
@@ -167,7 +169,7 @@ export class SuperadminService implements SuperadminPort {
             dispatcher: this.dispatcher,
             schedules: () => this.scheduler,
             actions: createSuperadminActionModules({actorId: this.hostPort.actorId, kanban: () => deps.localServices().kanban,
-                events: deps.events, receipt: operationId => this.store.getReceipt(operationId),
+                swarm: deps.swarm?.action(`user:${this.hostPort.actorId}`), events: deps.events, receipt: operationId => this.store.getReceipt(operationId),
                 mail: () => deps.localServices().vfs, authorizeMail: (id, batch) => this.authorizeMailDelete(id, batch)}),
             sessions: deps.sessionRepository,
             stopSession: deps.kernel ? sessionId => new SessionLifecycleService({
@@ -425,6 +427,23 @@ export class SuperadminService implements SuperadminPort {
         this.deps.moduleAuthorization?.('tools.use', batch ? 'superadmin_propose_batch_action' : 'superadmin_propose_action');
     }
 
+    async listDiscussionGroups(sessionId: string) {
+        await this.authorizeToolRequest('superadmin_list_discussion_groups', sessionId);
+        if (!this.deps.swarm) throw new FSError('ECAPABILITY', 'Swarm workflows unavailable');
+        return this.deps.swarm.list();
+    }
+
+    async proposeSwarm(sessionId: string, choice: SwarmChoice, signal: AbortSignal) {
+        await this.authorizeToolRequest('superadmin_propose_swarm', sessionId);
+        if (!this.deps.swarm) throw new FSError('ECAPABILITY', 'Swarm workflows unavailable');
+        const {currentBranch} = await this.deps.sessionRepository.getManifest(sessionId);
+        const swarm = await this.deps.swarm.preview(choice, sessionId, currentBranch ?? 'main');
+        signal.throwIfAborted();
+        const confirmation = await this.confirmation.propose({action: 'swarm.create', sessionId,
+            summary: choice.title, target: {kind: 'project', scope: `user:${this.hostPort.actorId}`, id: 'root'}, params: {swarm}});
+        return {status: 'pending_confirmation', requestId: confirmation.requestId, title: choice.title, roster: swarm.roster};
+    }
+
     async proposeToolAction(input: SuperadminActionProposalInput): Promise<PendingConfirmationRecord> {
         if (input.action === 'mail.delete') await this.authorizeMailDelete(input.sessionId ?? '', false);
         return this.confirmation.propose(input);
@@ -453,11 +472,13 @@ export class SuperadminService implements SuperadminPort {
     }
 
     proposeAction(input: SuperadminActionProposalInput): Promise<PendingConfirmationRecord> {
+        if (input.action === 'swarm.create') return Promise.reject(new FSError('EACCES', 'Swarm creation requires a resolved tool proposal'));
         if (input.action === 'mail.delete') return Promise.reject(new FSError('EACCES', 'Mail deletion requires a management tool invocation'));
         return this.confirmation.propose(input);
     }
 
     proposeBatchAction(input: SuperadminBatchProposalInput): Promise<PendingConfirmationRecord> {
+        if (input.action === 'swarm.create') return Promise.reject(new FSError('EACCES', 'Swarm creation requires a resolved tool proposal'));
         if (input.action === 'mail.delete') return Promise.reject(new FSError('EACCES', 'Mail deletion requires a management tool invocation'));
         return this.confirmation.proposeBatch(input);
     }
@@ -891,6 +912,7 @@ export class SuperadminService implements SuperadminPort {
         const candidates: string[] = [...SUPERADMIN_READ_TOOL_IDS];
         if (caps.canOperate) candidates.push(...SUPERADMIN_WRITE_TOOL_IDS);
         return candidates.filter(toolId => {
+            if (!this.deps.swarm && ['superadmin_list_discussion_groups', 'superadmin_propose_swarm'].includes(toolId)) return false;
             try {
                 this.deps.moduleAuthorization?.('tools.use', toolId);
                 return true;

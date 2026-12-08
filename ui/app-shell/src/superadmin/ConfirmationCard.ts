@@ -38,8 +38,8 @@ export function decisionReviewTarget(record: PendingConfirmationRecord) {
 export function renderConfirmationCard(record: PendingConfirmationRecord, discuss = false, review = false): string {
     const status = confirmationStatus(record);
     const pending = status === 'pending', deleteMail = record.action === 'mail.delete';
-    const summary = deleteMail ? t('superadmin.action.mail.delete') : record.summary;
-    const impact = deleteMail ? t('superadmin.confirm.mailDeleteImpact') : record.impact;
+    const summary = record.action === 'swarm.create' ? t('superadmin.confirm.swarmTitle', {title: record.summary}) : deleteMail ? t('superadmin.action.mail.delete') : record.summary;
+    const impact = record.action === 'swarm.create' ? t('superadmin.confirm.swarmImpact') : deleteMail ? t('superadmin.confirm.mailDeleteImpact') : record.impact;
     return `<section class="superadmin__confirm-card" data-request-id="${escapeHTML(record.requestId)}" data-status="${status}">
         <header class="superadmin__confirm-header">
             <strong class="superadmin__confirm-title">${escapeHTML(summary)}</strong>
@@ -67,6 +67,12 @@ function renderItems(record: PendingConfirmationRecord, pending: boolean): strin
 }
 
 function renderParameters(record: PendingConfirmationRecord): string {
+    if (record.action === 'swarm.create') {
+        const swarm = record.params.swarm as {roster?: string[]; request?: {initialInput?: string}};
+        const roster = (swarm.roster ?? []).map((stage, index): [string, string] => [String(index + 1), stage]);
+        const topic = swarm.request?.initialInput;
+        return renderDetailList(roster) + (topic ? `<details><summary>${escapeHTML(t('room.chain.input'))}</summary><p>${escapeHTML(topic)}</p></details>` : '');
+    }
     if (record.action === 'mail.delete') {
         const {matchField, matchTerm} = record.params;
         const field = matchField === 'subject' ? t('mail.subject') : matchField === 'sender' ? t('mail.sender')
@@ -122,7 +128,7 @@ function renderActions(record: PendingConfirmationRecord, status: PendingConfirm
         : record.action === 'kanban.decision.review' ? decisionReviewLabel(record) : 'superadmin.confirm.approve';
     const legacyHandoff = discuss && record.action === 'kanban.decision.create';
     if (status === 'pending' && !legacyHandoff) buttons.push(needsPreview ? button('repreview', 'superadmin.confirm.repreview', true) : button('approve', approve, true));
-    if (!legacyHandoff && !needsMailScope(record, status) && (status === 'conflicted' || status === 'expired'))
+    if (!legacyHandoff && record.action !== 'swarm.create' && !needsMailScope(record, status) && (status === 'conflicted' || status === 'expired'))
         buttons.push(button('repreview', 'superadmin.confirm.repreview', true));
     if (discuss) buttons.push(button('discuss', legacyHandoff ? 'superadmin.action.kanban.decision.discuss' : 'superadmin.confirm.discuss', legacyHandoff));
     if (status === 'pending') buttons.push(button('reject', 'superadmin.confirm.reject'));

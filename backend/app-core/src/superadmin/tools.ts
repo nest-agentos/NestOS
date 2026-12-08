@@ -21,6 +21,7 @@ import type {MailMessageMatch} from '@nestos/mail/contracts';
 const log = createModuleLogger('superadmin-tools');
 
 export const SUPERADMIN_READ_TOOL_IDS = [
+    'superadmin_list_discussion_groups',
     'superadmin_list_resources',
     'superadmin_inspect_resource',
     'superadmin_read_session_history',
@@ -32,6 +33,7 @@ export const SUPERADMIN_READ_TOOL_IDS = [
 ] as const;
 
 export const SUPERADMIN_WRITE_TOOL_IDS = [
+    'superadmin_propose_swarm',
     'superadmin_propose_action',
     'superadmin_propose_batch_action',
     ...superadminModuleTools.filter(tool => tool.sideEffect).map(tool => tool.id),
@@ -61,7 +63,7 @@ const RESOURCE_KINDS = [
     'model-connection', 'model-budget', 'schedule', 'run', 'agent', 'flow', 'audit', 'kanban-decision', 'kanban-task', 'notification', 'mail-message',
 ] as const satisfies readonly SuperadminResourceKind[];
 
-const ACTION_NAMES = SUPERADMIN_ACTIONS.filter(action => action !== 'kanban.decision.create');
+const ACTION_NAMES = SUPERADMIN_ACTIONS.filter(action => action !== 'kanban.decision.create' && action !== 'swarm.create');
 
 const RESOURCE_KIND_SET = new Set<string>(RESOURCE_KINDS);
 const MODEL_ACTIVITY_PAGE_LIMIT = 50;
@@ -89,6 +91,7 @@ export function createSuperadminTools(getService: () => SuperadminService | unde
     };
 
     return [
+        ...swarmTools(getService),
         ...superadminModuleTools.map(tool => toolDef(tool.id, tool.description, tool.parameters,
             (args, service, sessionId, signal, execution) => service.readModule(tool.id, sessionId, signal,
                 () => tool.read(args, service, signal, execution)),
@@ -230,7 +233,7 @@ export function createSuperadminTools(getService: () => SuperadminService | unde
         ),
         toolDef(
             'superadmin_propose_action',
-            'Propose one action from a resource availableActions for human confirmation. For a new Kanban decision use kanban.decision.discuss on a board with params.projectId (Cells project), params.title, params.content (goal and known constraints), and optional params.rationale, moduleId when a Kanban module is requested, or manualStart. Ask only for missing launch parameters here. Have the user approve opening the discussion, then share the targetSessionUrl from the receipt. Resolve open questions, refine the proposal, and obtain decision confirmation in the linked Kanban Session. For session.create use params.prompt and optional title. For mail deletion use superadmin_propose_batch_action with mailMatch.',
+            'Propose one action from a resource availableActions for human confirmation. Only for an explicit Kanban decision request use kanban.decision.discuss on a board with params.projectId (Cells project), params.title, params.content (goal and known constraints), and optional params.rationale, moduleId when a Kanban module is requested, or manualStart. Ask only for missing launch parameters here. Have the user approve opening the discussion, then share the targetSessionUrl from the receipt. Resolve open questions, refine the proposal, and obtain decision confirmation in the linked Kanban Session. For session.create use params.prompt and optional title. For mail deletion use superadmin_propose_batch_action with mailMatch.',
             {
                 type: 'object',
                 additionalProperties: false,
@@ -308,6 +311,31 @@ function previewMailMatch(args: Record<string, unknown>, service: SuperadminServ
     if (args.targets !== undefined || args.params !== undefined || args.queryComplete !== undefined || args.incompleteReason !== undefined)
         return Promise.resolve({status: 'invalid_query', code: 'MAIL_MATCH_CONFLICT', guidance: 'For mail deletion send action and mailMatch only.'});
     return service.previewMailDeletion(sessionId, {field: match.field!, term: match.term.trim()}, signal);
+}
+
+function swarmTools(getService: () => SuperadminService | undefined): EffectTool[] {
+    return [
+        toolDef('superadmin_list_discussion_groups',
+            'List existing NestOS discussion groups for a swarm or a multi-stage swarm workflow.',
+            {type: 'object', properties: {}, additionalProperties: false},
+            (_args, service, sessionId) => service.listDiscussionGroups(sessionId), getService),
+        toolDef('superadmin_propose_swarm',
+            'Create a pending human confirmation. For one swarm use discussion with one group ID. For swarm orchestration use chain with 2–8 ordered group IDs. Use exact IDs from the discussion group catalog. Preserve the supplied topic and source text as data.',
+            {type: 'object', additionalProperties: false, required: ['mode', 'title', 'topic', 'groupIds'], properties: {
+                mode: {type: 'string', enum: ['discussion', 'chain']}, title: {type: 'string'}, topic: {type: 'string'},
+                groupIds: {type: 'array', minItems: 1, maxItems: 8, items: {type: 'string'}},
+            }},
+            (args, service, sessionId, signal) => service.proposeSwarm(sessionId, parseSwarmChoice(args), signal), getService),
+    ];
+}
+
+function parseSwarmChoice(args: Record<string, unknown>): import('./swarm-actions').SwarmChoice {
+    const {mode, groupIds} = args;
+    if ((mode !== 'discussion' && mode !== 'chain') || !Array.isArray(groupIds)
+        || (mode === 'discussion' ? groupIds.length !== 1 : groupIds.length < 2 || groupIds.length > 8))
+        throw new FSError('EINVAL', 'Provide one group for a discussion or 2–8 groups for a chain');
+    return {mode, groupIds: groupIds.map(id => requireString(id, 'groupId', 128)),
+        title: requireString(args.title, 'title', 160), topic: requireString(args.topic, 'topic', 32_768)};
 }
 
 function toolDef(

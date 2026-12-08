@@ -234,7 +234,8 @@ export class SuperadminConfirmationService {
     private async savePreview(input: ProposalInput, params: Record<string, unknown>, authRevision: number,
         items: SuperadminBatchItemRecord[]): Promise<PendingConfirmationRecord> {
         const now = Date.now();
-        const requestId = input.mailSnapshot ? sha256HexSync(JSON.stringify([input.sessionId, authRevision, params,
+        const stableProposal = input.mailSnapshot || input.action === 'swarm.create';
+        const requestId = stableProposal ? sha256HexSync(JSON.stringify([input.sessionId, authRevision, params,
             items.map(item => item.target)])) : randomUUID();
         const operationId = items.length === 1 ? items[0].operationId : randomUUID();
         const digest = computeDigest(input.action, items, params);
@@ -244,7 +245,7 @@ export class SuperadminConfirmationService {
             action: input.action,
             initiatorId: this.deps.hostPort.actorId,
             sessionId: input.sessionId,
-            summary: formatSummary(input.action, items),
+            summary: input.action === 'swarm.create' ? input.summary ?? formatSummary(input.action, items) : formatSummary(input.action, items),
             impact: formatImpact(input.action, items, params),
             digest,
             authorizationRevision: authRevision,
@@ -255,7 +256,7 @@ export class SuperadminConfirmationService {
             createdAt: now,
             expiresAt: now + CONFIRMATION_TTL_MS,
         };
-        if (input.mailSnapshot) {
+        if (stableProposal) {
             const saved = await this.deps.store.updateConfirmation(requestId, current =>
                 current?.status === 'pending' && current.expiresAt > now || current?.status === 'confirmed' ? current : record);
             if (saved !== record) return saved;
@@ -679,6 +680,11 @@ export class SuperadminConfirmationService {
 
 function sanitizeParams(action: SuperadminActionName, raw: Record<string, unknown>): Record<string, unknown> {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new FSError('EINVAL', 'Action params must be a JSON object');
+    if (action === 'swarm.create') {
+        if (!raw.swarm || typeof raw.swarm !== 'object' || Object.keys(raw).length !== 1)
+            throw new FSError('EINVAL', 'A resolved swarm preview is required');
+        return structuredClone(raw);
+    }
     const text = action === 'session.create' || action === 'schedule.create'
         ? new Set(['prompt', 'title', 'profileId', 'agentId', 'gitCommit']) : new Set(action === 'run.abandon' ? ['reason'] : []);
     for (const [key, value] of Object.entries(raw)) validateParameter(action, key, value, text);
@@ -749,6 +755,8 @@ function formatSummary(action: SuperadminActionName, items: SuperadminBatchItemR
 function formatImpact(action: SuperadminActionName, items: SuperadminBatchItemRecord[], params: Record<string, unknown>): string {
     const scopeSummary = items.slice(0, 3).map(i => `${i.target.kind}:${i.target.id}`).join(', ')
         + (items.length > 3 ? ` (+${items.length - 3})` : '');
+    if (action === 'swarm.create') return (params.swarm as {mode: string}).mode === 'discussion'
+        ? 'Start the discussion with the confirmed members.' : 'Start the workflow with the confirmed stages and members.';
     if (action === 'mail.delete') return 'Remove the listed messages from the local archive and suppress future collection from their sources.';
     if (action === 'kanban.decision.discuss') return 'Open a Kanban decision Session for discussion and confirmation in that Session.';
     if (action === 'schedule.create') {

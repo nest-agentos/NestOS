@@ -63,6 +63,7 @@ import {attachRuntimeEvents} from '../events/runtime-events';
 import {DiagnosticJournal} from '../diagnostics/journal';
 import {seedStudyFiles} from '../presets/study-files';
 import {PublishedScannerCollector} from '../digital-twin/scanner-collector';
+import {SuperadminSwarmActions} from '../superadmin/swarm-actions';
 import {isCollectionExecutionSession} from '../digital-twin/collection-session';
 import {FlowLibraryCommand,roomPath} from '@nestos/app-contracts';
 import {recoverFlowSchedulers} from './flow-scheduler-recovery';
@@ -845,6 +846,7 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
         const events = await UserEventService.open(systemFS);
         projects.setFileChangeSink(async fact => {await events.journal.append('project-file-browser:' + fact.operationId, fact);});
         superadmin = new SuperadminService({
+            swarm: roomWorkflows && new SuperadminSwarmActions({agentService, projects, vfs}, roomWorkflows, authorizeWorkflow),
             sessionArchiveFiles: options.sessionArchiveFiles,
             systemFS,
             notesFiles,
