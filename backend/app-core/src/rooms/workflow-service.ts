@@ -158,7 +158,7 @@ export class WorkflowOperator implements OperatorPort {
             return db.protect(operationId,runId,branchId,command.invocationId,command.kind);
         if (command.kind==='injectHumanSteerAndResume') return db.steer(operationId,runId,branchId,command.invocationId,this.actor,command.edits);
         if (command.kind==='cancel') return db.cancelWorkflow(operationId,runId,branchId,command.invocationId);
-        if (command.kind==='retry') return db.retryWorkflow(operationId,runId,branchId,command.invocationId);
+        if (command.kind==='retry') return db.retryWorkflow(operationId,runId,branchId,command.invocationId,command.tokenBudgetLimit);
         if (command.kind==='approveSubplan') {
             if (db.acceptedSubplan(command)) return;
             const row=db.readWorkflow(runId,branchId).invocations.find(i=>i.invocationId===command.invocationId);

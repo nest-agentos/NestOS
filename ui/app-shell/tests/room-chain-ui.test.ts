@@ -332,3 +332,67 @@ it('renders connected stage pipeline, budget meter, and status badges via workbe
     expect(page.element.querySelector('.workbench-swarm-pipeline__connector')?.getAttribute('data-checkpoint')).toBe('true');
     expect(page.element.querySelectorAll('.workbench-swarm-badge').length).toBeGreaterThanOrEqual(2);
 });
+
+it('groups parallel DAG layers, collapses retried attempts in-place, mutes downstream blocked/stale stages, and supports raising budget on retry', async () => {
+    setLocale('zh-CN');
+    const {WorkflowRunPage} = await import('../src/rooms/workflow-page');
+    type Api = import('@nestos/app-contracts/services').RoomWorkflowOperatorPort;
+    type Row = import('@nestos/app-contracts/services').NodeInvocation;
+    const mkRoom = (title: string): RoomSettings => ({title, rules: '', maxTurns: 2, tokenBudget: 10000, members: []});
+    const scope = {rootRunId: 'r2', runId: 'r2', branchId: 'b2'};
+    const invocations: Row[] = [
+        {...scope, invocationId: 'a1', nodeId: 'fin', attemptSeq: 1, status: 'completed', pinnedEntryIds: [], pinnedSnapshotIds: [], publishedSnapshotId: 's-fin'},
+        {...scope, invocationId: 'b1', nodeId: 'legal', attemptSeq: 1, status: 'blocked', errorCode: 'BUDGET_EXCEEDED', pinnedEntryIds: [], pinnedSnapshotIds: []},
+        {...scope, invocationId: 'b2', nodeId: 'legal', attemptSeq: 2, status: 'completed', pinnedEntryIds: [], pinnedSnapshotIds: [], publishedSnapshotId: 's-legal'},
+        {...scope, invocationId: 'c1', nodeId: 'red', attemptSeq: 1, status: 'blocked', errorCode: 'BUDGET_EXCEEDED', pinnedEntryIds: [], pinnedSnapshotIds: ['s-fin', 's-legal']},
+        {...scope, invocationId: 'c2', nodeId: 'red', attemptSeq: 2, status: 'blocked', errorCode: 'BUDGET_EXCEEDED', pinnedEntryIds: [], pinnedSnapshotIds: ['s-fin', 's-legal']},
+        // Old stale downstream failure from an earlier cut should be hidden when upstream is blocked
+        {...scope, invocationId: 'd1', nodeId: 'memo', attemptSeq: 1, status: 'blocked', errorCode: 'OLD_ERROR', pinnedEntryIds: [], pinnedSnapshotIds: ['s-old']},
+    ];
+    const readBranch: Api['readBranch'] = async () => ({
+        branch: scope,
+        confirmDigest: 'd2',
+        budget: {limit: 450000, spent: 441936, reserved: 0},
+        plan: {
+            title: '尽调战情室',
+            policy: {rootTokenBudget: 450000, maxConcurrency: 3, maxDepth: 1, wallClockTimeoutMs: 60000, approvalTimeoutMs: 60000},
+            nodes: [
+                {nodeId: 'fin', dependsOn: [], onSignal: [], executor: {nodeKind: 'swarm_room', settings: mkRoom('财务法证'), fallbackModels: []}},
+                {nodeId: 'legal', dependsOn: [], onSignal: [], executor: {nodeKind: 'swarm_room', settings: mkRoom('法务合同'), fallbackModels: []}},
+                {nodeId: 'red', dependsOn: ['fin', 'legal'], onSignal: [], executor: {nodeKind: 'swarm_room', settings: mkRoom('投委会红队'), fallbackModels: []}},
+                {nodeId: 'memo', dependsOn: ['red'], onSignal: [], executor: {nodeKind: 'swarm_room', settings: mkRoom('投委会备忘录'), fallbackModels: []}},
+            ],
+        },
+        invocations,
+        snapshots: [],
+    });
+    const change = vi.fn<Api['change']>(async req => ({operationId: req.operationId, runId: req.runId, branchId: req.branchId}));
+    const page = new WorkflowRunPage({readBranch, change} as unknown as Api, 'root', 'r2', 'b2', async () => [], () => {}, async work => {await work();}, () => {}, async () => {});
+    await page.refresh();
+
+    // Parallel layer groups fin & legal into one column
+    const parallelLayers = page.element.querySelectorAll('.workbench-swarm-pipeline__layer[data-parallel="true"]');
+    expect(parallelLayers).toHaveLength(1);
+    expect(parallelLayers[0]!.querySelectorAll('.workbench-swarm-pipeline__step')).toHaveLength(2);
+
+    // Exactly 4 top-level stage cards (not 6 raw invocation cards)
+    const topCards = page.element.querySelectorAll('.swarm-node-list > .swarm-node-card');
+    expect(topCards).toHaveLength(4);
+
+    // Downstream memo card is muted/upstream_blocked and does NOT render its old error callout directly
+    const memoCard = topCards[3]!;
+    expect(memoCard.getAttribute('data-muted')).toBe('true');
+    expect(memoCard.textContent).toContain('上游受阻 · 未执行');
+    expect(memoCard.querySelector(':scope > .swarm-callout--danger')).toBeNull();
+
+    // Budget-exceeded stage offers adding extra budget (+ tokens) and continuing
+    const budgetInput = page.element.querySelector<HTMLInputElement>('.swarm-budget-retry input[type="number"]')!;
+    expect(Number(budgetInput.value)).toBeGreaterThanOrEqual(50000);
+    budgetInput.value = '150000';
+    budgetInput.dispatchEvent(new Event('input'));
+    expect(page.element.textContent).toContain('追加后总预算 600000 tokens');
+    const raiseBtn = [...page.element.querySelectorAll('button')].find(b => b.textContent === '追加预算并继续')!;
+    raiseBtn.click();
+    await vi.waitFor(() => expect(change).toHaveBeenCalledTimes(1));
+    expect(change.mock.calls[0]![0]).toMatchObject({kind: 'retry', invocationId: 'c2', tokenBudgetLimit: 600000});
+});

@@ -62,7 +62,7 @@ export interface WorkflowRepository {
     recoverFailedTurn(invocation:string,phase:string|undefined):boolean;
     steer(op:string,run:string,branch:string,invocation:string,author:string,edits:readonly HumanBoardEdit[]):unknown;
     cancelWorkflow(op:string,run:string,branch:string,invocation?:string): unknown;
-    retryWorkflow(op:string,run:string,branch:string,invocation:string): unknown;
+    retryWorkflow(op:string,run:string,branch:string,invocation:string,tokenBudgetLimit?:number): unknown;
     claimInvocation(invocation:string): boolean;
     releaseRevision(run:string,branch:string,invocation:string): boolean;
     approveWorkflow(op: string, run: string, branch: string, invocation: string, snapshot: string, digest: string): unknown;

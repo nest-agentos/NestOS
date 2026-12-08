@@ -1,19 +1,16 @@
 import {randomUUID,t} from '@nestos/common';
-import {createSwarmBudgetMeter,createSwarmPipeline,createSwarmStatusBadge,type SwarmTone} from '@nestos/workbench-ui';
-import type {BlackboardEntry,HumanBoardEdit,NodeInvocation,NodeStatus,PendingPlanRevision,RoomTarget,RoomWorkflowCommand,
+import {createSwarmBudgetMeter,createSwarmStageGraph,createSwarmStatusBadge,type SwarmPipelineStep} from '@nestos/workbench-ui';
+import type {BlackboardEntry,HumanBoardEdit,NodeInvocation,PendingPlanRevision,RoomTarget,RoomWorkflowCommand,
     RoomWorkflowOperatorPort,WorkflowSnapshotReview,RoomView,RunnableNode} from '@nestos/app-contracts/services';
 import {addMember,chainButton,chainElement,editMember,label,type SwarmButtonVariant} from './chain-plan';
+import {computeStageStates,displayStatusTone,type StageState} from './workflow-stages';
 import type {RoomPage} from './page';
 
 type View=Awaited<ReturnType<RoomWorkflowOperatorPort['readBranch']>>;
 type Command=RoomWorkflowCommand extends infer C ? C extends RoomWorkflowCommand ? Omit<C,'operationId'|'runId'|'branchId'|'projectId'>:never:never;
 type Action=(work:()=>Promise<unknown>)=>Promise<void>;
 
-const statusTone = (status?: NodeStatus): SwarmTone =>
-    status === 'completed' || status === 'partial_completed' ? 'success'
-    : status === 'blocked' ? 'danger'
-    : status === 'waiting_approval' || status === 'paused_human' || status === 'paused_auth' ? 'warning'
-    : status === 'running' || status === 'queued' ? 'info' : 'neutral';
+const statusTone = displayStatusTone;
 
 export class WorkflowRunPage {
     readonly element=chainElement('section');
@@ -79,37 +76,36 @@ export class WorkflowRunPage {
             this.previous=identity;this.view=view;
             this.heading.textContent=view.plan.title;this.title(view.plan.title);
             this.renderSummary(view);
-            this.renderTopology(view);
-            const latest=new Map<string,number>();
-            for (const row of view.invocations) if (!row.scopeTag)
-                latest.set(row.nodeId,Math.max(row.attemptSeq,latest.get(row.nodeId) ?? 0));
-            this.nodes.replaceChildren(...view.invocations.map(row=>this.node(view,row,!row.scopeTag && row.attemptSeq<latest.get(row.nodeId)!)));
+            const {stages,layers}=computeStageStates(view.plan,view.invocations);
+            this.renderTopology(view,layers);
+            this.renderStageCards(view,stages);
             if (!this.editing) this.detail.replaceChildren();
         }
         const active=view.invocations.some(row=>!['completed','partial_completed','blocked','canceled'].includes(row.status));
         this.schedule(active);
         return active;
     }
-    private renderTopology(view:View) {
+    private renderTopology(view:View,layers:StageState[][]) {
         this.topology.replaceChildren();
         if (view.plan.nodes.length<2 || this.focusId) {this.topology.hidden=true;return;}
         this.topology.hidden=false;
-        const steps = view.plan.nodes.map((node, index) => {
-            const latest=[...view.invocations].reverse().find(row=>row.nodeId===node.nodeId && !row.scopeTag);
-            const name=node.executor.nodeKind==='swarm_room'?node.executor.settings.title:node.nodeId;
-            const status=latest?.status ?? 'pending';
+        const graphLayers: SwarmPipelineStep[][] = layers.map(layer => layer.map(stage => {
+            const latest=stage.latest;
+            const name=stage.node.executor.nodeKind==='swarm_room'?stage.node.executor.settings.title:stage.node.nodeId;
             return {
-                index: index + 1,
+                index: stage.index,
                 title: name,
-                statusLabel: t(`room.workflow.state.${status}`),
-                tone: statusTone(status),
-                active: this.selectedNodeId === node.nodeId,
-                disabled: !latest?.roomId && !latest?.publishedSnapshotId && !['waiting_approval','queued','pending'].includes(status),
-                checkpoint: !!node.checkpointBeforeStart,
+                statusLabel: t(`room.workflow.state.${stage.displayStatus}`),
+                tone: statusTone(stage.displayStatus),
+                active: this.selectedNodeId === stage.node.nodeId,
+                disabled: stage.muted || (!latest?.roomId && !latest?.publishedSnapshotId && !['waiting_approval','queued','pending'].includes(stage.displayStatus)),
+                checkpoint: !!stage.node.checkpointBeforeStart,
+                attemptCount: latest?.attemptSeq,
+                muted: stage.muted,
                 onSelect: () => void this.action(async()=>{
-                    if (!latest) return;
-                    this.selectedNodeId = node.nodeId;
-                    this.renderTopology(view);
+                    if (!latest || stage.muted) return;
+                    this.selectedNodeId = stage.node.nodeId;
+                    this.renderTopology(view,layers);
                     if (latest.status==='waiting_approval' && latest.reviewSnapshotId) return this.snapshot(latest.reviewSnapshotId);
                     if (['waiting_approval','queued','pending'].includes(latest.status)) {
                         const actions=chainElement('ol'); actions.className='swarm-node-list';
@@ -117,13 +113,57 @@ export class WorkflowRunPage {
                         this.show(actions);
                         return;
                     }
-                    if (latest.roomId && node.executor.nodeKind==='swarm_room') {
+                    if (latest.roomId && stage.node.executor.nodeKind==='swarm_room') {
                         this.editing=true;await this.discussion(latest.roomId);
                     } else if (latest.publishedSnapshotId) await this.snapshot(latest.publishedSnapshotId);
                 }),
             };
-        });
-        this.topology.append(createSwarmPipeline(steps, t('room.workflow.children')));
+        }));
+        this.topology.append(createSwarmStageGraph(graphLayers, t('room.workflow.children')));
+    }
+    private renderStageCards(view:View,stages:StageState[]) {
+        const cards: HTMLElement[] = [];
+        const inputRow = view.invocations.find(row => row.nodeId === '$input' && !row.scopeTag);
+        if (inputRow) cards.push(this.node(view, inputRow, false));
+        for (const stage of stages) {
+            cards.push(this.stageCard(view, stage));
+            for (const scoped of stage.scoped) cards.push(this.node(view, scoped, false));
+        }
+        this.nodes.replaceChildren(...cards);
+    }
+    private stageCard(view:View,stage:StageState): HTMLLIElement {
+        if (stage.muted || !stage.latest) return this.mutedStageCard(view,stage);
+        const card = this.node(view, stage.latest, false);
+        if (stage.latest.attemptSeq > 1) {
+            const count = chainElement('span', t('room.workflow.attemptCount', {attempt: stage.latest.attemptSeq}));
+            count.className = 'swarm-node-card__meta';
+            card.querySelector('.swarm-node-card__head')?.append(count);
+        }
+        if (stage.history.length) card.append(this.attemptHistory(view, stage.history));
+        return card;
+    }
+    private mutedStageCard(view:View,stage:StageState): HTMLLIElement {
+        const el = chainElement('li');
+        const title = stage.node.executor.nodeKind==='swarm_room' ? stage.node.executor.settings.title : stage.node.nodeId;
+        el.className = 'swarm-node-card';
+        el.dataset.tone = statusTone(stage.displayStatus);
+        if (stage.muted) el.dataset.muted = 'true';
+        const head = chainElement('div'); head.className = 'swarm-node-card__head';
+        head.append(chainElement('strong', title), createSwarmStatusBadge(t(`room.workflow.state.${stage.displayStatus}`), statusTone(stage.displayStatus)));
+        el.append(head);
+        const prior = stage.latest ? [stage.latest, ...stage.history] : stage.history;
+        if (prior.length) el.append(this.attemptHistory(view, prior));
+        return el;
+    }
+    private attemptHistory(view:View,rows:readonly NodeInvocation[]): HTMLElement {
+        const details = chainElement('details');
+        details.className = 'swarm-disclosure swarm-attempt-history';
+        details.append(chainElement('summary', t('room.workflow.attemptHistory', {count: rows.length})));
+        const list = chainElement('ol');
+        list.className = 'swarm-attempt-history__list';
+        for (const row of rows) list.append(this.node(view, row, true));
+        details.append(list);
+        return details;
     }
 
     private async discussion(roomId:string,readOnly=true) {
@@ -267,11 +307,37 @@ export class WorkflowRunPage {
                 el.append(hint);
                 actions.append(this.button('room.workflow.resumeAuth',()=>this.command({kind:'resumeAuth',invocationId:row.invocationId}),'warning'));
             }
-            if (!row.inherited && !row.scopeTag && row.errorCode!=='EXTERNAL_RECEIPT_UNKNOWN' && row.status==='blocked')
-                actions.append(this.button('room.workflow.retry',()=>this.command({kind:'retry',invocationId:row.invocationId}),'warning'));
+            if (!row.inherited && !row.scopeTag && row.errorCode!=='EXTERNAL_RECEIPT_UNKNOWN' && row.status==='blocked') {
+                if (row.errorCode==='BUDGET_EXCEEDED') this.budgetRetry(el,view,row);
+                else actions.append(this.button('room.workflow.retry',()=>this.command({kind:'retry',invocationId:row.invocationId}),'warning'));
+            }
         }
         if (actions.childElementCount) el.append(actions);
         return el;
+    }
+    private budgetRetry(el:HTMLElement,view:View,row:NodeInvocation) {
+        const used=view.budget.spent+view.budget.reserved;
+        const base=Math.max(view.budget.limit,used);
+        const remaining=Math.max(0,view.budget.limit-used);
+        const defaultAdd=Math.ceil(Math.max(50_000,Math.round(view.budget.limit*0.25))/10_000)*10_000;
+        const box=chainElement('div'); box.className='swarm-callout swarm-callout--warning';
+        box.append(chainElement('p',t('room.workflow.budgetRetryHint',{spent:view.budget.spent,limit:view.budget.limit,remaining})));
+        const controls=chainElement('div'); controls.className='swarm-budget-retry';
+        const input=chainElement('input'); input.type='number'; input.min='1'; input.step='10000'; input.value=String(defaultAdd);
+        const preview=chainElement('span',t('room.workflow.budgetAfterAdd',{total:base+defaultAdd}));
+        preview.className='swarm-node-card__meta';
+        input.oninput=()=>{
+            const add=Number.parseInt(input.value,10);
+            preview.textContent=Number.isSafeInteger(add) && add>0 ? t('room.workflow.budgetAfterAdd',{total:base+add}) : '';
+        };
+        const submit=this.button('room.workflow.raiseBudgetAndRetry',()=>{
+            const add=Number.parseInt(input.value,10);
+            if (!Number.isSafeInteger(add) || add<=0) throw Object.assign(new Error('ROOM_BUDGET_BELOW_USAGE'),{code:'ROOM_BUDGET_BELOW_USAGE'});
+            return this.command({kind:'retry',invocationId:row.invocationId,tokenBudgetLimit:base+add});
+        },'primary');
+        controls.append(label(t('room.workflow.addBudgetTokens'),input),preview,submit);
+        box.append(controls);
+        el.append(box);
     }
     private nodeError(el:HTMLElement,view:View,row:NodeInvocation,spec:RunnableNode|undefined) {
         const gate=spec?.executor;

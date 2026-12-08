@@ -336,13 +336,21 @@ export class SqliteRoomWorkflowStore {
         });
     }
 
-    retryWorkflow(op: string, run: string, branch: string, invocation: string) {
-        return this.mutate(op,['retry',run,branch,invocation], () => {
+    retryWorkflow(op: string, run: string, branch: string, invocation: string, tokenBudgetLimit?: number) {
+        return this.mutate(op,['retry',run,branch,invocation,tokenBudgetLimit ?? null], () => {
             const view=workflowView(this.db,run,branch), row=view.invocations.find(item=>item.invocationId===invocation);
             if (!row || row.inherited || row.scopeTag || row.errorCode==='EXTERNAL_RECEIPT_UNKNOWN' || row.status!=='blocked') return fail('INVOCATION_NOT_RETRYABLE');
             const current=this.db.prepare('SELECT allocated_seq FROM node_slots WHERE branch_id=? AND node_id=? AND scope_tag=?')
                 .get(branch,row.nodeId,row.scopeTag ?? '') as {allocated_seq:number};
             if (current.allocated_seq!==row.attemptSeq) return fail('STALE_INVOCATION');
+            if (tokenBudgetLimit !== undefined) {
+                if (!Number.isSafeInteger(tokenBudgetLimit) || tokenBudgetLimit <= view.budget.spent + view.budget.reserved)
+                    return fail('ROOM_BUDGET_BELOW_USAGE');
+                const changed=this.db.prepare('UPDATE budget_ledger SET token_limit=? WHERE root_run_id=? AND spent+reserved<?')
+                    .run(tokenBudgetLimit,row.rootRunId,tokenBudgetLimit);
+                if (!changed.changes) return fail('ROOM_BUDGET_BELOW_USAGE');
+                this.audit.record(row,op,'control',{budgetAdjustment:{previousLimit:view.budget.limit,tokenBudgetLimit}});
+            }
             const node=view.plan.nodes.find(item=>item.nodeId===row.nodeId)!;
             return this.schedule(run,branch,allocateWorkflowNode(view,node,[row])) ?? fail('WORKFLOW_CANCELED');
         });

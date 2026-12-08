@@ -5,8 +5,10 @@ import type {RoomWorkflowOperatorPort} from '@nestos/app-contracts/services';
 import {WorkflowRunPage} from '../src/rooms/workflow-page';
 
 it('shows rate queue waiting and keeps terminal failures distinct', async () => {
+    const nodes = ['queued', 'failed'].map(nodeId => ({nodeId, dependsOn: [], onSignal: [],
+        executor: {nodeKind: 'deterministic_gate', registeredGateId: 'valid-claim-citations'}}));
     const readBranch = vi.fn().mockResolvedValue({
-        plan:{title:'Review',nodes:[]}, snapshots:[], branches:[], budget:{limit:100,spent:0,reserved:0},
+        plan:{title:'Review',nodes}, snapshots:[], branches:[], budget:{limit:100,spent:0,reserved:0},
         invocations:[{invocationId:'queued',nodeId:'queued',status:'queued',errorCode:'WORKFLOW_RATE_QUEUED',attemptSeq:1},
             {invocationId:'failed',nodeId:'failed',status:'blocked',errorCode:'GATE_REJECTED',attemptSeq:1}],
     });

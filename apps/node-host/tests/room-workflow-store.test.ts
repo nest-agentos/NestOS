@@ -486,3 +486,20 @@ it('shrinks a queued handoff quote while preserving a request with an accepted b
     db.reserveBudget(op,'run',15,row);
     expect(await db.prepareExchange(op,{...input,maxTokens:5},row.invocationId,true)).toEqual({...input,maxTokens:12});
 });
+
+it('raises the root token budget atomically when retrying a budget-blocked invocation',async()=>{
+    const db=await openStore();
+    const retryPlan={...plan,nodes:[{nodeId:'one',dependsOn:[],onSignal:[],executor:{nodeKind:'deterministic_gate' as const,registeredGateId:'no-disputes'}}]};
+    db.createRun('start','run','main',retryPlan,'confirmed');
+    const row=db.beginAttempt('begin',attempt);
+    db.transition('q',row.invocationId,'pending','queued');
+    db.transition('r',row.invocationId,'queued','running');
+    db.reserveBudget('op-1','run',18,row);
+    db.settleBudget('settle-1','op-1',18);
+    db.transition('fail',row.invocationId,'running','blocked','BUDGET_EXCEEDED');
+    expect(()=>db.retryWorkflow('retry-low','run','main',row.invocationId,18)).toThrow('ROOM_BUDGET_BELOW_USAGE');
+    db.retryWorkflow('retry-raise','run','main',row.invocationId,200);
+    const view=db.readWorkflow('run','main');
+    expect(view.budget.limit).toBe(200);
+    expect(view.invocations.at(-1)).toMatchObject({nodeId:row.nodeId,attemptSeq:2,status:'queued'});
+});

@@ -220,7 +220,8 @@ export type RoomWorkflowCommand = RoomChainScope & {runId: string; branchId: str
     | {kind: 'approve'; invocationId: string; snapshotId: string; confirmDigest: string; planRevision?: PendingPlanRevision}
     | {kind:'approveSubplan';invocationId:string;snapshotId:string;confirmDigest:string;expectedConfirmDigest:string}
     | {kind: 'editBlackboardAndApprove'; invocationId: string; snapshotId: string; edits: readonly HumanBoardEdit[]; confirmDigest: string}
-    | {kind: 'pauseRunningNode' | 'retry'; invocationId: string}
+    | {kind: 'pauseRunningNode'; invocationId: string}
+    | {kind: 'retry'; invocationId: string; tokenBudgetLimit?: number}
     | {kind: 'injectHumanSteerAndResume'; invocationId: string; edits: readonly HumanBoardEdit[]}
     | {kind: 'resumeAuth'; invocationId: string}
     | {kind: 'cancel'; invocationId?: string}
@@ -291,4 +292,5 @@ export interface AuditPayload {
     readonly planRevision?: PendingPlanRevision;
     readonly confirmDigest?: string;
     readonly humanEdits?: readonly HumanBoardEdit[];
+    readonly budgetAdjustment?: {previousLimit: number; tokenBudgetLimit: number};
 }
