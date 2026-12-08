@@ -36,7 +36,7 @@ const node=(nodeId:string,dependsOn:string[]): RunnableNode=>({nodeId,dependsOn,
 const plan: SubPlanSpec={title:'Gate review',nodes:[node('first',[]),node('second',['first'])],
     policy:{maxDepth:1,maxConcurrency:2,rootTokenBudget:300000,wallClockTimeoutMs:120000,approvalTimeoutMs:120000}};
 
-function modelFixture(options: {script?:ReturnType<typeof oversellingScript>;batch?:'reads'|'mixed';cite?:{entryId:string;blobSha:string};onClarification?:()=>Promise<void>;flood?:boolean;external?:import('@nestos/app-core').WorkflowExternalPort;proposal?:SubPlanSpec;clarify?:boolean;missing?:boolean;status?:()=>number;beforeResponse?:()=>Promise<void>;authorize?:()=>void}={}) {
+function modelFixture(options: {script?:ReturnType<typeof oversellingScript>;batch?:'reads'|'mixed';cite?:{entryId:string;blobSha:string};onClarification?:()=>Promise<void>;flood?:boolean;external?:import('@nestos/app-core').WorkflowExternalPort;proposal?:SubPlanSpec;clarify?:boolean;missing?:boolean;discussionRead?:boolean;status?:()=>number;beforeResponse?:()=>Promise<void>;authorize?:()=>void}={}) {
     let revise=true, sequence=0,active=0,peak=0,throttled=0;
     const calls: string[]=[];
     const turns=new Map<string,number>();
@@ -63,6 +63,13 @@ function modelFixture(options: {script?:ReturnType<typeof oversellingScript>;bat
             content=result.content;tool_calls=result.tool_calls;
         } else if (options.script) {
             content=JSON.stringify({text:String(messages[0].content).includes('consistency,')?'库存表已强制乐观锁。':'同意楼上意见',done:true});
+        } else if (options.discussionRead && inRoom && closing) {
+            tool_calls=[{id:'discussion-search',type:'function',function:{name:'search_blackboard',arguments:JSON.stringify({query:'Synthetic premise',filters:{}})}}];
+            content=null;
+        } else if (options.discussionRead && inRoom) {
+            expect(messages.at(-2)).toMatchObject({role:'assistant',tool_calls:[{id:'discussion-search'}]});
+            expect(messages.at(-1)).toMatchObject({role:'tool',tool_call_id:'discussion-search',content:expect.stringContaining('Synthetic premise')});
+            content=JSON.stringify({text:'Review the premise before drawing conclusions.',done:true});
         } else if (inRoom && String(messages[0].content).includes('A publication leaves the conversation open')) {
             content=JSON.stringify({text:'Discussion completed',done:true,artifact:{name:'Fixture decision',content:'Prefer database validation'}});
         } else if (options.batch && inRoom && closing) {
@@ -954,6 +961,28 @@ it('repreviews a management swarm in the chosen project before approval', async 
         expect((await api.listRuns(scope('root'))).runs).toHaveLength(0);
     });
 }, 35000);
+
+it('feeds member tool results back to the model and publishes only its contribution', async () => {
+    await withHost({discussionRead:true}, async ({runtime, projectId, model}) => {
+        const roomId=randomUUID();
+        const scope=()=>({projectId,roomId,operationId:randomUUID()});
+        const roomApi=runtime.roomBackend!, api=runtime.roomWorkflows!;
+        const definition:SubPlanSpec={...plan,nodes:[{...node('discussion',[]),lifecycleMode:'interactive'}],
+            policy:{...plan.policy,rootTokenBudget:settings.tokenBudget}};
+        const input={...scope(),runId:roomId,branchId:roomId,plan:definition,evidenceEntryIds:[],initialInput:'Synthetic premise: the release passed QA.'};
+        const {confirmDigest}=await api.preview(input);
+        const command={...input,kind:'start' as const,confirmDigest};
+        await api.change(command);
+        await vi.waitFor(async()=>{
+            const room=await roomApi.readRoom!(scope());
+            expect(room.reason).toBe('concluded');
+            expect(room.messages.map(message=>message.text)).toEqual([input.initialInput,'Review the premise before drawing conclusions.']);
+            expect(room.workflow?.budget).toEqual({limit:settings.tokenBudget,spent:50,reserved:0});
+        },{timeout:15000});
+        await api.change(command);
+        expect(model.fetch).toHaveBeenCalledTimes(2);
+    });
+},25000);
 
 it('grows an interactive room in place, fences stale confirmation, and forks the sealed discussion on the same ledger',async()=>{
     await withHost({},async({runtime,projectId,model,host,restart})=>{

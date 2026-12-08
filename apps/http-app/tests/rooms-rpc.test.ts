@@ -20,9 +20,16 @@ it('opens a project-isolated Room over AppBus and lists its summary in project d
     await Promise.all([createCertificates(certificates, ['127.0.0.1']), mkdir(ui)]);
     const {origin, server} = await secureServers(new MemoryBackend(), directoryRoot, ui, certificates, api);
     const auth = await authenticatedFetch(certificates), calls: string[] = [];
-    const bus = createNestosAppBusClient({baseUrl: origin, fetcher: (input, init) => {
-        calls.push(new URL(String(input)).pathname);
-        return auth.fetcher(input, init);
+    let loseRoomReceipt = false;
+    const bus = createNestosAppBusClient({baseUrl: origin, fetcher: async (input, init) => {
+        const path = new URL(String(input)).pathname;
+        calls.push(path);
+        if (loseRoomReceipt && path.startsWith('/api/v1/operations/')) return new Response('{}', {status: 504});
+        const response = await auth.fetcher(input, init);
+        if (!loseRoomReceipt || path !== '/api/v1/bus/command/rooms.change') return response;
+        expect(response.ok).toBe(true);
+        await response.arrayBuffer();
+        return new Response('{}', {status: 504});
     }});
     const client = new HttpViewClient('room-fixture', origin + '/api/application', auth.fetcher);
     try {
@@ -63,7 +70,13 @@ it('opens a project-isolated Room over AppBus and lists its summary in project d
         await expect(remote.readRoom!({...scope(), projectId: other.project.id})).rejects.toMatchObject({code: 'ROOM_NOT_FOUND'});
         await expect(remote.changeRoom!({...scope(), kind: 'send', text: '@missing Check this'}))
             .rejects.toMatchObject({code: 'ROOM_MENTION_UNKNOWN', outcome: 'failed'});
-        await remote.changeRoom!({...scope(), kind: 'save', revision: created.revision, settings: {...created.settings, title: 'Updated review'}});
+        calls.length = 0;
+        loseRoomReceipt = true;
+        const updated = await remote.changeRoom!({...scope(), kind: 'save', revision: created.revision, settings: {...created.settings, title: 'Updated review'}});
+        loseRoomReceipt = false;
+        expect(calls.filter(path => path === '/api/v1/bus/command/rooms.change')).toHaveLength(1);
+        expect(calls).toContain('/api/v1/bus/query/rooms.read');
+        expect(updated.operationAccepted).toBe(true);
         expect((await browser.readDirectory!(directory)).rooms?.items).toMatchObject([{id: roomId, title: 'Updated review'}]);
         expect(fixture.fetch).not.toHaveBeenCalled();
         await vi.waitFor(async () => {

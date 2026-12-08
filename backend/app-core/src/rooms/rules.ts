@@ -3,6 +3,7 @@ import type {
     RoomArtifact, RoomConclusionPolicy, RoomMember, RoomMemberRole,
     RoomMemberTier, RoomReferencePreview, RoomSettings, RoomSpeakingMode, RoomTarget, RoomView,
 } from '@nestos/app-contracts/services';
+import type {RoomRecord} from './store';
 
 export const fail = (code: string): never => {throw Object.assign(new Error(code), {code});};
 export const key = (alias: string): string => alias.toLowerCase();
@@ -182,15 +183,23 @@ export function turnPrompt(
 }
 
 export function roomContext(room: RoomView, references?: RoomReferencePreview['items']): string {
-    const lastUser = room.messages.filter(message => message.speaker === 'user').at(-1);
-    const messages = room.messages.slice(-8);
+    const transcript = discussionTranscript(room);
+    const lastUser = transcript.filter(message => message.speaker === 'user').at(-1);
+    const messages = transcript.slice(-8);
     if (lastUser && !messages.includes(lastUser)) messages.unshift(lastUser);
     return JSON.stringify({messages, references,
         artifacts: room.artifacts.map(({name, content}) => ({name, content}))});
 }
 
+export function discussionTranscript(room: RoomView & Partial<Pick<RoomRecord, 'chainId' | 'lifecycleMode'>>): RoomView['messages'] {
+    if (!room.lifecycleMode && !room.chainId && !room.chainManaged && !room.workflow) return room.messages;
+    // Earlier workflow rooms could persist the escaped evidence payload as speech.
+    const toolPayload = String.raw`[{\"entry\":{\"entryId\":\"`;
+    return room.messages.filter(message => message.speaker === 'user' || !message.text.startsWith(toolPayload));
+}
+
 export function roomSynthesisContext(room: RoomView, baseline: string, operationId: string): string {
-    const reviewContributions = room.messages.filter(message => message.id.startsWith(operationId + '-'));
+    const reviewContributions = discussionTranscript(room).filter(message => message.id.startsWith(operationId + '-'));
     return JSON.stringify({...JSON.parse(baseline), reviewContributions,
         artifacts: room.artifacts.map(({name, content}) => ({name, content}))});
 }

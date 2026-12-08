@@ -51,7 +51,8 @@ export function roomPresentation(): RoomPresentation {
         markdown: mountMarkdown,
         copyMarkdown,
         copyIcon: ACTION_ICONS.copy,
-        translate: (key, params) => t(key as LocaleKey, params),
+        translate: (key, params) => key === 'room.error.default' && params?.code === 'DEADLINE_EXCEEDED'
+            ? t('room.operationTimedOut') : t(key as LocaleKey, params),
         avatars: ROOM_AVATARS,
         roleGroups: roomRoleGroups(),
         builtinRoles,

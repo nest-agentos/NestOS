@@ -1,10 +1,11 @@
 import {bindCapabilities, type Kernel, type TaskHandle} from '@nestos/durable-kernel';
 import type {DurableChatOutput, DurableProgramInput} from '@nestos/llm-tasks';
 import type {RoomScope} from '@nestos/app-contracts/services';
-import type {RoomStore} from './store';
+import type {RoomModelTask, RoomStore} from './store';
 import {roomErrorCode,workflowAuthorizationErrors,type RoomTurnResult} from './turn-result';
 import type {RoomTurnGuard} from './workflow-turn';
 import {roomExecutionSession} from './execution-session';
+import {textSize} from './rules';
 
 type Prompt = Pick<DurableProgramInput, 'connectionId' | 'model' | 'messages' | 'temperature' | 'maxTokens' | 'thinking' | 'reasoningEffort'>;
 type Task = TaskHandle<DurableChatOutput>;
@@ -17,46 +18,80 @@ export interface RoomModelExecution {
 }
 
 export function roomModelExecution(kernel: Kernel, store: RoomStore, scope: RoomScope, turn: number,
-    lifetime: AbortSignal, childId?: string, responseTools?: DurableProgramInput['responseTools'],guard?:RoomTurnGuard,reader?:string): RoomModelExecution {
+    lifetime: AbortSignal, childId?: string, responseTools?: DurableProgramInput['responseTools'],guard?:RoomTurnGuard,
+    reader?:string,replyGuard?:()=>Promise<RoomTurnGuard>): RoomModelExecution {
     const sessionId = roomExecutionSession(scope), roundId = childId ?? scope.operationId + '-' + turn;
-    const marker = () => store.read(scope).then(room => {
+    const resume = async (signal: AbortSignal): Promise<RoomModelResult | undefined> => {
+        const room = await store.read(scope);
         if (room.active?.id !== scope.operationId || room.turns !== turn) return undefined;
-        return childId ? room.modelTasks?.[childId] : room.modelTask;
-    });
+        const saved = childId ? room.modelTasks?.[childId] : room.modelTask;
+        if (!saved) return undefined;
+        const task = await kernel.attachTask<DurableChatOutput>(sessionId, saved.id);
+        const phaseGuard = saved.priorTokens === undefined ? guard : await replyGuard?.();
+        const result = await execute(task, saved, signal, lifetime, phaseGuard);
+        if (result === 'pending') return result;
+        if (saved.priorTokens !== undefined) return {...result,tokens:saved.priorTokens+result.tokens};
+        if (!result.handoff || !reader || !guard || !replyGuard) return result;
+        const followup = await replyGuard();
+        const reply = await prepareReply(task, () => guard.memberReads(reader,result.handoff!), followup);
+        if (!reply) return {reason:'budget',code:'BUDGET_EXCEEDED',tokens:result.tokens};
+        await submit(reply.input, reply.reserve, signal, followup, saved, result.tokens);
+        return 'pending';
+    };
+    const submit = async (input: DurableProgramInput, reserve: number, signal: AbortSignal, phaseGuard?:RoomTurnGuard,
+        prior?:RoomModelTask, priorTokens?:number): Promise<RoomModelResult> => {
+        signal.throwIfAborted();
+        const session = await kernel.openSession(sessionId);
+        await phaseGuard?.reserve(input,reserve);
+        const startedAt = Date.now();
+        const task = await session.submit<DurableProgramInput, DurableChatOutput>({
+            program: {kind: 'llm.chat', version: '1'}, requestId: 'room-model-' + input.roundId, deferStart: true, input,
+        });
+        const saved = {id:task.id,connectionId:input.connectionId,reserve,startedAt,priorTokens};
+        // Persist the task identity before granting the model capability.
+        await store.update(scope, current => {
+            if (!current || current.active?.id !== scope.operationId || current.turns !== turn) throw new Error('ROOM_CONFLICT');
+            const existing = childId ? current.modelTasks?.[childId] : current.modelTask;
+            if (existing?.id !== prior?.id) return current;
+            if (!childId) return {...current,modelTask:saved};
+            return {...current,modelTasks:{...current.modelTasks,[childId]:saved}};
+        });
+        return execute(task,saved,signal,lifetime,phaseGuard);
+    };
     return {responseTools,
-        async resume(signal) {
-            const saved = await marker();
-            if (!saved) return undefined;
-            const task = await kernel.attachTask<DurableChatOutput>(sessionId, saved.id);
-            return execute(task, saved.connectionId, saved.reserve, saved.startedAt, signal, lifetime,guard,reader);
-        },
+        resume,
         async run(prompt, reserve, signal) {
-            signal.throwIfAborted();
-            const session = await kernel.openSession(sessionId);
             const overhead=reserve-(prompt.maxTokens ?? 0);
             reserve=guard?.allowance(overhead+1,reserve) ?? reserve;
             const input: DurableProgramInput = {...prompt,maxTokens:reserve-overhead, ...(responseTools ? {responseTools} : {}), sessionId, roundId, timeoutMs: 120_000, stream: false,
                 webSearch: false, llmRetry: {retries: 0, backoffMs: 0}};
-            await guard?.reserve(input,reserve);
-            const startedAt = Date.now();
-            const task = await session.submit<DurableProgramInput, DurableChatOutput>({
-                program: {kind: 'llm.chat', version: '1'}, requestId: 'room-model-' + roundId, deferStart: true, input,
-            });
-            // Persist the task identity before granting the model capability.
-            await store.update(scope, current => {
-                if (!current || current.active?.id !== scope.operationId || current.turns !== turn) throw new Error('ROOM_CONFLICT');
-                const saved = {id: task.id, connectionId: prompt.connectionId, reserve, startedAt};
-                if (!childId) return current.modelTask ? current : {...current, modelTask: saved};
-                if (current.modelTasks?.[childId]) return current;
-                return {...current, modelTasks: {...current.modelTasks, [childId]: saved}};
-            });
-            return execute(task, prompt.connectionId, reserve, startedAt, signal, lifetime,guard,reader);
+            const result=await submit(input,reserve,signal,guard);
+            return result!=='pending' && result.handoff && reader ? (await resume(signal)) ?? result : result;
         },
     };
 }
 
-async function execute(task: Task, connectionId: string, reserve: number, startedAt: number | undefined,
-    signal: AbortSignal, lifetime: AbortSignal,guard?:RoomTurnGuard,reader?:string): Promise<RoomModelResult> {
+async function prepareReply(task: Task,
+    read:()=>Promise<DurableProgramInput['messages']>, guard:RoomTurnGuard) {
+    const {task: snapshot} = await task.status();
+    const {responseTools: _tools, messages, ...input} = snapshot.input as DurableProgramInput;
+    const exchange = await read();
+    const [system,...history] = messages;
+    const instruction = 'Use the tool results as evidence. Give your own contribution in the required JSON reply format. Never repeat raw tool results.';
+    const reply = [{...system,content: String(system.content)+'\n'+instruction},...history,...exchange];
+    const overhead = textSize(JSON.stringify(reply)) + 128;
+    try {
+        const reserve = guard.allowance(overhead+1,overhead+(input.maxTokens ?? 1));
+        return {reserve,input:{...input,messages:reply,roundId:input.roundId+'-reply',maxTokens:reserve-overhead}};
+    } catch (error) {
+        if (roomErrorCode(error) !== 'BUDGET_EXCEEDED') throw error;
+        return undefined;
+    }
+}
+
+async function execute(task: Task, saved: RoomModelTask,
+    signal: AbortSignal, lifetime: AbortSignal,guard?:RoomTurnGuard): Promise<RoomModelResult> {
+    const {connectionId,reserve,startedAt}=saved;
     lifetime.throwIfAborted();
     const {task: snapshot} = await task.status();
     const effects = Object.values(snapshot.effects);
@@ -74,9 +109,7 @@ async function execute(task: Task, connectionId: string, reserve: number, starte
             return finish({reason:denied ? 'failed' : 'paused',code:denied,tokens:effects.length ? reserve : 0});
         }
         if (snapshot.exit.status==='succeeded' && snapshot.exit.output) {
-            const result=finish(modelResult(snapshot.exit.output as DurableChatOutput,reserve,!!(snapshot.input as DurableProgramInput).responseTools?.length));
-            if (reader && guard && result.handoff) return {tokens:result.tokens,text:await guard.memberReads(reader,result.handoff)};
-            return result;
+            return finish(modelResult(snapshot.exit.output as DurableChatOutput,reserve,!!(snapshot.input as DurableProgramInput).responseTools?.length));
         }
         const code=snapshot.exit.error?.code ?? 'ROOM_MODEL_FAILED';
         return finish({reason:'failed',code,tokens:effects.length && !workflowAuthorizationErrors.has(code) ? reserve : 0});

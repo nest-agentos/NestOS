@@ -241,8 +241,10 @@ export class RoomExecution {
             const live=room.lifecycleMode==='interactive' && member.target.kind==='connection';
             const tools=live?workflowTools(false,['read_entries','search_blackboard','fetch_blob_lines','commit_blackboard_snapshot']):
                 readOnly?workflowTools(false,room.workflowTools).filter(t=>participantReadTools.has(t.function!.name)):closingTools(room,member.alias,childId);
+            const reader=live || readOnly?member.alias:undefined;
+            const replyGuard=reader && guard && this.turnGuard?()=>this.turnGuard!(request,room,(childId ?? id)+'-reply'):undefined;
             const model = member.target.kind === 'connection'
-                ? roomModelExecution(this.kernel, store, request, room.turns, lifetime, childId,tools,guard,live || readOnly?member.alias:undefined) : undefined;
+                ? roomModelExecution(this.kernel, store, request, room.turns, lifetime, childId,tools,guard,reader,replyGuard) : undefined;
             const resumed = await model?.resume(turnSignal);
             if (resumed) return !guard && resumed !== 'pending' && resumed.tokens > available && !resumed.reason ? {...resumed, reason: 'budget'} : resumed;
             if (room.nativeDispatch === id)
@@ -266,11 +268,13 @@ export class RoomExecution {
             return result;
         } catch (error) {
             lifetime.throwIfAborted();
-            if (roomErrorCode(error)==='WORKFLOW_RATE_QUEUED') return 'pending';
+            const code=roomErrorCode(error);
+            if (code==='WORKFLOW_RATE_QUEUED') return 'pending';
             const latest = await store.read(request);
             const marker = childId ? latest.modelTasks?.[childId] : latest.modelTask;
             if (marker || latest.nativeDispatch === id)
                 return setRoomFailure(error, 'unverified', marker?.reserve ?? 0);
+            if (code==='BUDGET_EXCEEDED') return {reason:'budget',tokens:0,code};
             return setRoomFailure(error, turnSignal.aborted ? 'paused' : 'failed', 0);
         }
     }

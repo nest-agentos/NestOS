@@ -30,15 +30,15 @@ async function memberReads(db:WorkflowRepository,scope:WorkflowTurnState,turn:st
         });
         return {message,results,invalid:false};
     });
-    const results=db.exchanges(row.invocationId,phase)[0]!.results.map(r=>r.content);
-    return JSON.stringify({text:results.join('\n')});
+    const exchange=db.exchanges(row.invocationId,phase)[0]!;
+    return [exchange.message,...exchange.results];
 }
 
 
 export interface RoomTurnGuard {
     authorize():Promise<void>;
     reserve(input:Pick<WorkflowModelInput,'messages'> & Partial<WorkflowModelInput>,maximum:number):Promise<void>;
-    memberReads(alias:string,message:ChatMessage):Promise<string>;
+    memberReads(alias:string,message:ChatMessage):Promise<ChatMessage[]>;
     discussionContext?():string;
     allowance(minimum:number,desired:number):number;
     uncertain(output:unknown):void;

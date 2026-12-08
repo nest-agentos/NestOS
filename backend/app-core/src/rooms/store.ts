@@ -57,6 +57,13 @@ export interface RoomBranchIO {
     write(branchId: string, state: RoomBranchState): Promise<void>;
     remove(branchId: string): Promise<void>;
 }
+export interface RoomModelTask {
+    id: string;
+    connectionId: string;
+    reserve: number;
+    startedAt?: number;
+    priorTokens?: number;
+}
 export interface RoomRecord extends RoomView {
     chainId?: string;
     workflowBranchId?: string;
@@ -69,8 +76,8 @@ export interface RoomRecord extends RoomView {
     next?: RoomRun;
     nativeReceipt?: NativeReceipt;
     nativeDispatch?: string;
-    modelTask?: {id: string; connectionId: string; reserve: number; startedAt?: number};
-    modelTasks?: Record<string, {id: string; connectionId: string; reserve: number; startedAt?: number}>;
+    modelTask?: RoomModelTask;
+    modelTasks?: Record<string, RoomModelTask>;
     receipts: string[];
 }
 export interface RoomDocument {

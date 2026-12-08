@@ -1,6 +1,6 @@
 import type {RoomChange, RoomMember, RoomProgress, RoomReason, RoomReferencePreview, RoomScope, RoomTarget, RoomView} from '@nestos/app-contracts/services';
 import {
-    artifact, canConclude, conclusionPolicyOf, fail, findMember, findModerator,
+    artifact, canConclude, conclusionPolicyOf, discussionTranscript, fail, findMember, findModerator,
     humanSpeakers, key, normalizeSettings, putArtifact, readReply, recoverReplyText, roomContext, roomModelUnavailable, roomSynthesisContext, speakingModeOf,
 } from './rules';
 import {DEFAULT_BRANCH_ID, normalizeBranches} from './branches';
@@ -23,7 +23,7 @@ export function view(room: RoomRecord, operationId?: string): RoomView {
     const {active, next: _next, receipts: _receipts, nativeReceipt: _nativeReceipt,
         archive, archivePurging: _archivePurging, nativeDispatch: _nativeDispatch, modelTask: _modelTask, modelTasks: _modelTasks,
         chainId, workflowBranchId: _workflowBranch, handoff: _handoff, ...result} = room;
-    const messages = result.messages.map(message => {
+    const messages = discussionTranscript(room).map(message => {
         const text = message.speaker === 'user' ? undefined : recoverReplyText(message.text);
         return text ? {...message, text: text.slice(0, 6000)} : message;
     });

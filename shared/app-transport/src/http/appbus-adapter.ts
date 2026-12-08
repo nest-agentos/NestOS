@@ -224,6 +224,15 @@ function restoreRoomFailure(error: unknown): never {
     operationId: failure?.operationId, requestId: failure?.requestId});
 }
 
+async function reconcileRoomChange(bus: NestosAppBusClient, scope: Pick<Parameters<NonNullable<ApplicationBackend['changeRoom']>>[0],
+    'projectId' | 'roomId' | 'operationId'>, error: unknown) {
+  if ((error as Partial<BusError> | undefined)?.outcome === 'unknown') {
+    const room = await bus.request('rooms.read', scope).catch(() => undefined);
+    if (room?.operationAccepted) return room;
+  }
+  return restoreRoomFailure(error);
+}
+
 function encodeFileBytes(value: ArrayBuffer): string {
   const bytes = new Uint8Array(value);
   const parts: string[] = [];
@@ -354,7 +363,8 @@ export function overlayAppBusBackend(
     changeRoom: request => {
       const operationId = request.operationId ?? createUuidV4();
       return bus.command('rooms.change', {...request, operationId}, {operationId})
-        .then(op => unwrapCommandResult(op, 'rooms.change')).catch(restoreRoomFailure);
+        .then(op => unwrapCommandResult(op, 'rooms.change'))
+        .catch(error => reconcileRoomChange(bus, {projectId: request.projectId, roomId: request.roomId, operationId}, error));
     },
     writeUiDocuments: appBusUiDocuments(bus).writeUiDocuments,
     setPinnedWindow: backend.setPinnedWindow
