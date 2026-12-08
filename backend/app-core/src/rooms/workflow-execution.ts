@@ -1,7 +1,7 @@
 import {createModuleLogger} from '@nestos/common';
 import {KernelError, KernelErrorCode, type Kernel} from '@nestos/durable-kernel';
 import {sessionDirectoryStorage} from '@nestos/llm-session';
-import type {LocalApplicationServices, NodeInvocation, BlackboardSnapshot, RoomSettings, RunnableNode} from '@nestos/app-contracts/services';
+import type {LocalApplicationServices, NodeInvocation, BlackboardSnapshot, RunnableNode} from '@nestos/app-contracts/services';
 import {compileBoardContext} from './context-compiler';
 import {WorkflowExternalExecution,type WorkflowExternalPort} from './workflow-external';
 import {evaluateWorkflowGate} from './workflow-gate';
@@ -120,7 +120,7 @@ export class WorkflowExecution {
             const outputs=nodes.flatMap(n=>n.scatterBy?.sourceNodeId===row.nodeId?[n.scatterBy.entryId]:[]);
             const board=row.scopeTag || outputs.length?JSON.stringify({scopeTag:row.scopeTag,assignment:row.scopeTask,
                 requestedScatterEntries:outputs.map(entryId=>({entryId,field:'scatterItems',itemFields:['scopeTag','task']})),context:JSON.parse(context)}):context;
-            const room=await this.discuss(job,db,row,node.executor.settings,board,node.executor.allowedTools);
+            const room=await this.discuss(job,db,row,node.executor,board);
             if (!room) return;
             const reason=effectiveReason(room);
             if (reason==='running' || reason==='stopping') return;
@@ -149,12 +149,13 @@ export class WorkflowExecution {
         if (current?.status!=='running' || current.phaseId!==row.phaseId) fail('WORKFLOW_TURN_STOPPED');
     }
 
-    private async discuss(job: WorkflowJob, db: WorkflowRepository, row: NodeInvocation, settings: RoomSettings, board: string,allowedTools?:readonly string[]) {
+    private async discuss(job: WorkflowJob, db: WorkflowRepository, row: NodeInvocation, executor: Extract<RunnableNode['executor'],{nodeKind:'swarm_room'}>, board: string) {
         const store=new RoomStore(await this.services.vfs.openFileSystem('/'),this.repository);
         const scope={projectId:job.projectId,roomId:row.roomId!,operationId:row.phaseId ?? row.invocationId};
         if (!await store.find(scope)) {
-            const initial=changeRoomRecord({...scope,operationId:row.roomId!,kind:'save',revision:0,settings});
-            db.openStageRoom(row.roomId!,{room:{...initial,revision:1,chainId:job.runId,workflowBranchId:job.branchId,workflowTools:allowedTools},branches:{}});
+            const initial=changeRoomRecord({...scope,operationId:row.roomId!,kind:'save',revision:0,settings:executor.settings});
+            db.openStageRoom(row.roomId!,{room:{...initial,revision:1,chainId:job.runId,workflowBranchId:job.branchId,
+                workflowTools:executor.allowedTools,workflowParticipantReads:executor.participantReads},branches:{}});
         }
         const room=await store.read(scope);
         if (room.chainId!==job.runId) return fail('ROOM_CHAIN_SCOPE');

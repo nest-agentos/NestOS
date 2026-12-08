@@ -245,7 +245,7 @@ export class RoomExecution {
             const readOnly=(room.settings.members.find(m=>m.role==='moderator') ?? room.settings.members.at(-1))?.alias!==member.alias && member.role!=='moderator' && !!room.workflowTools;
             const live=room.lifecycleMode==='interactive' && member.target.kind==='connection';
             const tools=live?workflowTools(false,['read_entries','search_blackboard','fetch_blob_lines','commit_blackboard_snapshot']):
-                readOnly?workflowTools(false,room.workflowTools).filter(t=>participantReadTools.has(t.function!.name)):closingTools(room,member.alias,childId);
+                readOnly?discussionReadTools(room):closingTools(room,member.alias,childId);
             const reader=live || readOnly?member.alias:undefined;
             const replyGuard=reader && guard && this.turnGuard?()=>this.turnGuard!(request,room,(childId ?? id)+'-reply'):undefined;
             const index=childId?(room.active?.batch?.plan?.entries.findIndex(entry=>entry.id===childId) ?? 0):0;
@@ -308,6 +308,11 @@ function closingTools(room: RoomRecord, alias: string, childId?: string) {
     const closer=room.settings.members.find(member=>member.role==='moderator') ?? room.settings.members.at(-1);
     if (alias!==closer?.alias) return;
     return workflowTools(false,room.workflowTools);
+}
+
+function discussionReadTools(room: RoomRecord) {
+    if (room.workflowParticipantReads===false) return undefined;
+    return workflowTools(false,room.workflowTools).filter(tool=>participantReadTools.has(tool.function!.name));
 }
 
 function measureTurn(result: RoomTurnResult, started: number): RoomTurnResult {

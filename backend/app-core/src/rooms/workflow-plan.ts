@@ -60,6 +60,7 @@ function resolveNode(node:RunnableNode,targets:RoomTarget[]) {
         return fail('UNSUPPORTED_EXECUTOR');
     validateCoordinator(node);
     validateWorkflowTools(node.executor.allowedTools);
+    if (node.executor.participantReads!==undefined && typeof node.executor.participantReads!=='boolean') fail('INVALID_WORKFLOW_TOOL_POLICY');
     const settings=normalizeSettings(node.executor.settings);
     const pinned=settings.members.map(member=>pinRoomChainMember(member,targets));
     for (const {member} of pinned) {

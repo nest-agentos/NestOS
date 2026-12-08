@@ -78,7 +78,8 @@ export interface RunnableNode {
     readonly lifecycleMode?: 'interactive' | 'bounded_stage';
     readonly nestingDepth?:number;
     readonly nodeId: string;
-    readonly executor: {nodeKind: 'swarm_room'; proposalOptions?:readonly {id:string;plan:SubPlanSpec}[]; allowedTools?:readonly string[]; settings: RoomSettings; fallbackModels: readonly string[]}
+    readonly executor: {nodeKind: 'swarm_room'; proposalOptions?:readonly {id:string;plan:SubPlanSpec}[]; allowedTools?:readonly string[];
+        participantReads?: boolean; settings: RoomSettings; fallbackModels: readonly string[]}
         | {nodeKind: 'single_agent'; agentId: string; fallbackModels: readonly string[]}
         | {nodeKind: 'deterministic_gate'; registeredGateId: string; entryId?:string; schema?:Record<string,unknown>}
         | {nodeKind: 'external_agent'; bindingId: string; protocol: 'MCP' | 'A2A';bindingRevision?:string;budgetCap?:number}

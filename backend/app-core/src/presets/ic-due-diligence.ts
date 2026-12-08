@@ -20,11 +20,11 @@ export function readIcDemo(request:WorkflowBenchmark) {
 function room(spec:Blueprint,request:WorkflowBenchmark,nodeId:Group,dependsOn:string[]):RunnableNode {
     const group=spec.groups[nodeId];
     const investigate=investigations.includes(nodeId);
-    const tools=investigate?['read_repo_file','fetch_blob_lines','search_blackboard']:[];
+    const tools=investigate?['read_repo_file']:[];
     const members:RoomMember[]=group.roles.map((displayName,index)=>({alias:index?'specialist-'+index:'lead',displayName,
         role:index?'participant':'moderator',instructions:group.instructions,target:{kind:'connection',id:request.connectionId},
         tier:'fast',modelId:request.modelId,reasoningEffort:'off',temperature:0.2}));
-    return {nodeId,dependsOn,onSignal:[],executor:{nodeKind:'swarm_room',fallbackModels:[],
+    return {nodeId,dependsOn,onSignal:[],executor:{nodeKind:'swarm_room',fallbackModels:[],participantReads:investigate,
         allowedTools:[...tools,'read_entries','commit_blackboard_snapshot','submit_control_signal'],
         settings:{title:group.roles[0]!,members,speakingMode:'parallel',conclusionPolicy:'moderator-only',
             maxTurns:Math.max(1,members.length-1),tokenBudget:32000,

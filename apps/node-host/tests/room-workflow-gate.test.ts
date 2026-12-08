@@ -278,6 +278,24 @@ async function prepared(api:Operator,projectId:string,definition:SubPlanSpec) {
 }
 const one={...plan,nodes:[node('first',[])]};
 
+it('keeps blackboard tools with the closer when participant reads are disabled',async()=>{
+    const members=[{...settings.members[0]!,role:'moderator' as const},
+        {...settings.members[0]!,alias:'specialist',role:'participant' as const}];
+    const definition:SubPlanSpec={...one,nodes:[{...one.nodes[0]!,executor:{nodeKind:'swarm_room',fallbackModels:[],
+        participantReads:false,allowedTools:['read_entries','commit_blackboard_snapshot','submit_control_signal'],
+        settings:{...settings,members,speakingMode:'parallel',maxTurns:1}}}]};
+    await withHost({},async({runtime,projectId,model})=>{
+        const api=runtime.roomWorkflows!,{start,read}=await prepared(api,projectId,definition);
+        await api.change(start);
+        await vi.waitFor(async()=>expect((await read()).invocations[0]?.status).toBe('completed'),{timeout:12000});
+        const requests=model.fetch.mock.calls.map(([,init])=>JSON.parse(String(init?.body)));
+        const discussion=requests.filter(request=>String(request.messages[0].content).includes('turn-based collaboration room'));
+        expect(discussion).toHaveLength(1);
+        expect(discussion[0].tools ?? []).toEqual([]);
+        expect(model.calls).toContain('submit_control_signal');
+    });
+},20000);
+
 it('retries a temporarily unavailable stage session under the same operation',async()=>{
     const admit=RoomExecution.prototype.admit;
     const operations:string[]=[];
@@ -1048,10 +1066,10 @@ it('restores the IC demo and previews the described graph from a management sess
         expect(resolvedPlan.nodes.filter(row=>row.dependsOn.length===0).map(row=>row.nodeId))
             .toEqual(['Swarm_Fin_Audit','Swarm_Legal_DD','Swarm_Tech_DD']);
         expect(roster[0]).toContain('星云智造 · 财务法证');
-        expect(resolvedPlan.nodes[0]?.executor).toMatchObject({settings:{maxTurns:2,rules:expect.stringContaining('原始文件 citationLines')},
+        expect(resolvedPlan.nodes[0]?.executor).toMatchObject({participantReads:true,settings:{maxTurns:2,rules:expect.stringContaining('原始文件 citationLines')},
             allowedTools:expect.arrayContaining(['read_repo_file','read_entries'])});
         const reducer=resolvedPlan.nodes.find(row=>row.nodeId==='Reducer_CrossCheck')?.executor;
-        expect(reducer).toMatchObject({settings:{maxTurns:1,rules:expect.stringContaining('省略 citationLines')},
+        expect(reducer).toMatchObject({participantReads:false,settings:{maxTurns:1,rules:expect.stringContaining('省略 citationLines')},
             allowedTools:expect.arrayContaining(['read_entries'])});
         expect(reducer?.nodeKind==='swarm_room' && reducer.allowedTools).not.toContain('read_repo_file');
         expect(resolvedPlan.nodes.find(row=>row.nodeId==='Swarm_Deal_Structuring')?.checkpointBeforeStart).toBe(true);
