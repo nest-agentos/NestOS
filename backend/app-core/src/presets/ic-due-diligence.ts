@@ -6,8 +6,10 @@ const {files,guide: _guide,...blueprint}=data;
 type Group=keyof typeof blueprint.groups;
 type Blueprint=typeof blueprint;
 const investigations: readonly Group[]=['Swarm_Fin_Audit','Swarm_Legal_DD','Swarm_Tech_DD'];
-const compactDiscussion='发言只给当前角色的新发现和待核验事项，各用一两句话。已核验材料优先复用，避免复述黑板、合同或台账整段正文。';
-const compactHandoff='黑板每项只写结论、必要数字或条款和引用。引用先用一次 read_entries 批量核验所需 ID，避免逐条重复读取。';
+const compactDiscussion='讨论成员依据当前黑板直接发言，简述本角色的新发现和待核验事项。核验引用由交接主持人统一完成。';
+const compactHandoff='主持人仅用一次 read_entries 批量核验必须引用的 ID，黑板每项只写结论、必要数字或条款和引用。';
+const sourceAnchors='取证 claim 必须同时提供 citations 和原始文件 citationLines。行号锚点的 entryId 取原始材料 ID，blobSha 取同一条目的来源哈希。';
+const upstreamReferences='下游方案、评审和总结用 citations 引用上游黑板条目，沿用已有溯源。下游省略 citationLines；该字段只用于取证组直接锚定原始材料。';
 export function readIcDemo(request:WorkflowBenchmark) {
     const materials=Object.entries(files).map(([title,content])=>({key:'ic-demo:'+title,title,
         bytes:new TextEncoder().encode(content),body:title+' ('+content.split('\n').length+' lines)',sha:sha256HexSync(content)}));
@@ -17,16 +19,18 @@ export function readIcDemo(request:WorkflowBenchmark) {
 
 function room(spec:Blueprint,request:WorkflowBenchmark,nodeId:Group,dependsOn:string[]):RunnableNode {
     const group=spec.groups[nodeId];
-    const tools=investigations.includes(nodeId)?['read_repo_file','fetch_blob_lines']:[];
+    const investigate=investigations.includes(nodeId);
+    const tools=investigate?['read_repo_file','fetch_blob_lines','search_blackboard']:[];
     const members:RoomMember[]=group.roles.map((displayName,index)=>({alias:index?'specialist-'+index:'lead',displayName,
         role:index?'participant':'moderator',instructions:group.instructions,target:{kind:'connection',id:request.connectionId},
         tier:'fast',modelId:request.modelId,reasoningEffort:'off',temperature:0.2}));
     return {nodeId,dependsOn,onSignal:[],executor:{nodeKind:'swarm_room',fallbackModels:[],
-        allowedTools:[...tools,'read_entries','search_blackboard','commit_blackboard_snapshot','submit_control_signal'],
+        allowedTools:[...tools,'read_entries','commit_blackboard_snapshot','submit_control_signal'],
         settings:{title:group.roles[0]!,members,speakingMode:'parallel',conclusionPolicy:'moderator-only',
             maxTurns:Math.max(1,members.length-1),tokenBudget:32000,
-            rules:[group.instructions,compactDiscussion,compactHandoff,
-                '必须先读和核验来源。用 citations 和 citationLines 记录原始文件锚点；用结构化工具发布并提交信号。人工覆盖优先。'].join(' ')}}};
+            rules:[group.instructions,investigate?'按角色分工查证，只讨论新发现。':compactDiscussion,
+                compactHandoff,investigate?sourceAnchors:upstreamReferences,
+                '用结构化工具发布并提交信号。人工覆盖优先。'].join(' ')}}};
 }
 
 function investigationPlan(spec:Blueprint,request:WorkflowBenchmark):SubPlanSpec {
