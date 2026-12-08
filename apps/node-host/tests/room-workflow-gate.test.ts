@@ -67,8 +67,9 @@ function modelFixture(options: {script?:ReturnType<typeof oversellingScript>;bat
             tool_calls=[{id:'discussion-search',type:'function',function:{name:'search_blackboard',arguments:JSON.stringify({query:'Synthetic premise',filters:{}})}}];
             content=null;
         } else if (options.discussionRead && inRoom) {
-            expect(messages.at(-2)).toMatchObject({role:'assistant',tool_calls:[{id:'discussion-search'}]});
-            expect(messages.at(-1)).toMatchObject({role:'tool',tool_call_id:'discussion-search',content:expect.stringContaining('Synthetic premise')});
+            expect(messages.map((message: {role:string})=>message.role)).toEqual(['system','user','user']);
+            expect(messages[0].content).not.toContain('commit_blackboard_snapshot');
+            expect(JSON.parse(messages.at(-1).content).evidence[0]).toContain('Synthetic premise');
             content=JSON.stringify({text:'Review the premise before drawing conclusions.',done:true});
         } else if (inRoom && String(messages[0].content).includes('A publication leaves the conversation open')) {
             content=JSON.stringify({text:'Discussion completed',done:true,artifact:{name:'Fixture decision',content:'Prefer database validation'}});

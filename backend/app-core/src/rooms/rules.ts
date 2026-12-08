@@ -8,6 +8,13 @@ import type {RoomRecord} from './store';
 export const fail = (code: string): never => {throw Object.assign(new Error(code), {code});};
 export const key = (alias: string): string => alias.toLowerCase();
 export const textSize = (value: string): number => new TextEncoder().encode(value).byteLength;
+export const roomToolInstructions = '\nAvailable room tools:\n';
+const modelControl = /<\|{2}DSML\|{2}\s|<｜｜DSML｜｜\s/;
+
+export function modelSpeech(text: string): string {
+    const control = text.search(modelControl);
+    return (control === -1 ? text : text.slice(0, control)).trim();
+}
 const aliasPattern = /^[\p{L}\p{N}_-]{1,24}$/u;
 const effortPattern = /^[A-Za-z0-9_-]{1,64}$/;
 const avatarPattern = /^[a-z0-9_-]{1,32}$/;
@@ -196,7 +203,7 @@ export function discussionTranscript(room: RoomView & Partial<Pick<RoomRecord, '
     // Earlier workflow rooms could persist evidence payloads as speech, including clipped JSON.
     const toolPayload = '[{"entry":{"entryId":"';
     return room.messages.filter(message => message.speaker === 'user'
-        || !message.text.slice(0, 2 * toolPayload.length).replaceAll(String.raw`\"`, '"').startsWith(toolPayload));
+        || (!modelControl.test(message.text) && !message.text.slice(0, 2 * toolPayload.length).replaceAll(String.raw`\"`, '"').startsWith(toolPayload)));
 }
 
 export function roomSynthesisContext(room: RoomView, baseline: string, operationId: string): string {

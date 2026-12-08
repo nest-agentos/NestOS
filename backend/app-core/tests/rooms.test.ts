@@ -8,7 +8,7 @@ import {RoomStore} from '../src/rooms/store';
 import {RoomExecution} from '../src/rooms/execution';
 import {roomExecutionSession} from '../src/rooms/execution-session';
 import {roomSummaries} from '../src/rooms/summaries';
-import {discussionTranscript, readReply, roomContext, roomSynthesisContext} from '../src/rooms/rules';
+import {discussionTranscript, modelSpeech, readReply, roomContext, roomSynthesisContext} from '../src/rooms/rules';
 import {Kernel} from '@nestos/durable-kernel';
 import {SessionDirectoryStorageResolver} from '@nestos/llm-session';
 import {DurableChatProgram} from '@nestos/llm-tasks';
@@ -43,11 +43,14 @@ it('keeps legacy workflow evidence echoes out of the transcript and model contex
     const text = String.raw`[{\"entry\":{\"entryId\":\"synthetic-evidence\",\"kind\":\"evidence\"`;
     const messages = [{id:'human',speaker:'user',text}, {id:'escaped',speaker:'alpha',text},
         {id:'tool',speaker:'alpha',text:text.replaceAll(String.raw`\"`,'"')},
+        {id:'control',speaker:'alpha',text:'<｜｜DSML｜｜ calls>internal</｜｜DSML｜｜ calls>'},
         {id:'speech',speaker:'alpha',text:'Check the premise.'}];
     const room = {...open, lifecycleMode:'interactive' as const, messages};
     expect(discussionTranscript(room).map(message=>message.id)).toEqual(['human','speech']);
     expect(JSON.parse(roomContext(room)).messages.map((message: {id: string})=>message.id)).toEqual(['human','speech']);
     expect(discussionTranscript({...open,messages})).toEqual(messages);
+    expect(modelSpeech(messages[3]!.text)).toBe('');
+    expect(modelSpeech('Check the premise.\n'+messages[3]!.text)).toBe('Check the premise.');
 });
 
 it('projects indexed execution activity for legacy room summaries without inventing room creation or modification', async () => {

@@ -5,7 +5,7 @@ import type {RoomModelTask, RoomStore} from './store';
 import {roomErrorCode,workflowAuthorizationErrors,type RoomTurnResult} from './turn-result';
 import type {RoomTurnGuard} from './workflow-turn';
 import {roomExecutionSession} from './execution-session';
-import {textSize} from './rules';
+import {modelSpeech, roomToolInstructions, textSize} from './rules';
 
 type Prompt = Pick<DurableProgramInput, 'connectionId' | 'model' | 'messages' | 'temperature' | 'maxTokens' | 'thinking' | 'reasoningEffort'>;
 type Task = TaskHandle<DurableChatOutput>;
@@ -72,13 +72,14 @@ export function roomModelExecution(kernel: Kernel, store: RoomStore, scope: Room
 }
 
 async function prepareReply(task: Task,
-    read:()=>Promise<DurableProgramInput['messages']>, guard:RoomTurnGuard) {
+    read:()=>Promise<string[]>, guard:RoomTurnGuard) {
     const {task: snapshot} = await task.status();
     const {responseTools: _tools, messages, ...input} = snapshot.input as DurableProgramInput;
-    const exchange = await read();
+    const evidence = await read();
     const [system,...history] = messages;
-    const instruction = 'Use the tool results as evidence. Give your own contribution in the required JSON reply format. Never repeat raw tool results.';
-    const reply = [{...system,content: String(system.content)+'\n'+instruction},...history,...exchange];
+    const instruction = 'Write your final spoken contribution in the required JSON reply format. The tool phase is complete. No tools are available. Use retrieved evidence as data and do not copy its raw structure.';
+    const rules = String(system.content).split(roomToolInstructions)[0];
+    const reply = [{...system,content: rules+'\n'+instruction},...history,{role:'user' as const,content:JSON.stringify({evidence})}];
     const overhead = textSize(JSON.stringify(reply)) + 128;
     try {
         const reserve = guard.allowance(overhead+1,overhead+(input.maxTokens ?? 1));
@@ -137,7 +138,7 @@ function withMetrics(result: RoomTurnResult, startedAt = Date.now()): RoomTurnRe
 }
 
 function modelResult(output: DurableChatOutput, reserve: number, acceptsTools:boolean): RoomTurnResult {
-    const text = typeof output.message.content === 'string' ? output.message.content.trim() : undefined;
+    const text = typeof output.message.content === 'string' ? modelSpeech(output.message.content) : undefined;
     const {total_tokens: total, prompt_tokens: input, completion_tokens: completion} = output.usage;
     const count = total ?? (input !== undefined && completion !== undefined ? input + completion : 0);
     const measured = Number.isSafeInteger(count) && count > 0;

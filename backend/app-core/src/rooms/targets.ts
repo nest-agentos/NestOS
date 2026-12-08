@@ -5,7 +5,7 @@ import {hasConnectionCredentials, resolveChatModelForTier, resolveChatModelTiers
 import {roomErrorCode, setRoomFailure, type RoomTurnResult} from './turn-result';
 import type {RoomModelExecution, RoomModelResult} from './model-execution';
 import type {NativeReceipt} from './store';
-import {fail, textSize, turnPrompt} from './rules';
+import {fail, roomToolInstructions, textSize, turnPrompt} from './rules';
 
 type Services = Pick<LocalApplicationServices, 'projects' | 'agentService'>;
 type NativeReference = NonNullable<RoomView['nativeSession']>;
@@ -124,8 +124,9 @@ export async function executeTurn(services: Services, projectId: string, room: R
     const context=discussionContext?JSON.stringify({discussion:JSON.parse(prompt.context),workflow:JSON.parse(discussionContext)}):prompt.context;
     const planning=modelExecution?.responseTools?.some(t=>t.function?.name==='propose_chain_plan');
     const research=modelExecution?.responseTools?.length && modelExecution.responseTools.every(t=>!['commit_blackboard_snapshot','propose_chain_plan'].includes(t.function!.name));
-    const closing = discussionContext?'\nUse the transcript and topic already supplied. Read evidence when needed to verify new facts or citations. You can publish structured entries with one commit_blackboard_snapshot call. A publication leaves the conversation open.':
-        research?'\nUse the provided read tools to verify the facts assigned to you, then give your own contribution.':planning?'\nInspect the catalog, then submit propose_chain_plan with playbookId and reason.':modelExecution?.responseTools?.length ? '\nWhen ready to close the swarm, call commit_blackboard_snapshot with structured entries. Read evidence before citing it.' : '';
+    const guidance = discussionContext?'Use the transcript and topic already supplied. Read evidence when needed to verify new facts or citations. You can publish structured entries with one commit_blackboard_snapshot call. A publication leaves the conversation open.':
+        research?'Use the provided read tools to verify the facts assigned to you, then give your own contribution.':planning?'Inspect the catalog, then submit propose_chain_plan with playbookId and reason.':modelExecution?.responseTools?.length ? 'When ready to close the swarm, call commit_blackboard_snapshot with structured entries. Read evidence before citing it.' : '';
+    const closing = guidance ? roomToolInstructions + guidance : '';
     const input = textSize(system+closing) + textSize(context) + (closing ? textSize(JSON.stringify(modelExecution?.responseTools)) : 0) + 128;
     const roomAvailable = room.settings.tokenBudget - room.usedTokens;
     const reserve = member.target.kind === 'harness' ? nativeBudgetFloor : rootAllowance ? 1 : 128;
