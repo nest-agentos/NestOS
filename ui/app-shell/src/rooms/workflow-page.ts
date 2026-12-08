@@ -248,7 +248,9 @@ export class WorkflowRunPage {
             stamp.className='swarm-node-card__meta';
             stamp.dateTime=date.toISOString();el.append(stamp);
         }
-        if (row.errorCode) this.nodeError(el,view,row,spec);
+        if (row.status==='queued' && row.errorCode==='WORKFLOW_RATE_QUEUED')
+            el.append(chainElement('p',t('room.workflow.rateQueued')));
+        else if (row.errorCode) this.nodeError(el,view,row,spec);
         const actions=chainElement('div'); actions.className='swarm-node-card__actions';
         for (const snapshot of view.snapshots.filter(s=>s.producer.invocationId===row.invocationId))
             actions.append(this.button(row.nodeId==='$input'?'room.chain.input':'room.chain.board',()=>this.snapshot(snapshot.snapshotId),'secondary'));

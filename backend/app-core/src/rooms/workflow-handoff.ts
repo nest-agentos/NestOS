@@ -87,7 +87,7 @@ async function exchange(kernel: Kernel, projectId: string, turn: WorkflowTurn, r
     const remaining=available-overhead;
     const maxTokens=Math.min(remaining,turn.maxOutput ?? Infinity,(turn.contextWindow ?? Infinity)-overhead);
     if (maxTokens<1) return fail('CONTEXT_BUDGET_EXCEEDED');
-    const input=await turn.db.prepareExchange(round,{...request,maxTokens},turn.row.invocationId);
+    const input=await turn.db.prepareExchange(round,{...request,maxTokens},turn.row.invocationId,true);
     const reserved=budget.reservation ?? estimateRoomInput(input)+input.maxTokens!;
     await authorize();
     const {messages:renderedMessages,connectionSnapshot:_credentials,...modelParameters}=input;
@@ -117,8 +117,9 @@ async function exchange(kernel: Kernel, projectId: string, turn: WorkflowTurn, r
 
 function finishExchange(db:WorkflowRepository,row:NodeInvocation,op:string,reserved:number,status:string,output?:DurableChatOutput,code?:string) {
     const usage=output?.usage,used=usage?.total_tokens ?? ((usage?.prompt_tokens ?? 0)+(usage?.completion_tokens ?? 0));
-    db.settleBudget(op+'-usage',op,used || (code && workflowAuthorizationErrors.has(code) ? 0 : reserved));
-    db.releaseModel(op);
+    const accounted=used || (code && workflowAuthorizationErrors.has(code) ? 0 : reserved);
+    db.settleBudget(op+'-usage',op,accounted);
+    db.releaseModel(op,accounted);
     db.audit.record(row,op+'-response','model',{modelOutput:output ?? {status,code}},op);
 }
 

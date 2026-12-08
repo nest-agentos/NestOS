@@ -78,7 +78,7 @@ export class SqliteRoomWorkflowStore {
         if (exhausted) {this.limits.withdraw(this.projectId,invocation);return fail('BUDGET_EXCEEDED');}
         return this.limits.admit(this.projectId,op,invocation,provider,model,amount);
     }
-    releaseModel(op:string) {this.limits.release(this.projectId,op);}
+    releaseModel(op:string,used?:number) {this.limits.release(this.projectId,op,used);}
     rateWaiting() {return this.limits.waiting(this.projectId);}
 
     /** Domain writes and the idempotency receipt share one immediate transaction. */
@@ -177,7 +177,7 @@ export class SqliteRoomWorkflowStore {
             .get(op,invocation) as {amount:number}|undefined;
         if (!pending) return;
         this.settleBudget(op+'-usage',op,used>0?used:pending.amount);
-        this.releaseModel(op);
+        this.releaseModel(op,used>0?used:undefined);
     }
 
     acceptedAppend(command:AppendStage) {
@@ -871,18 +871,40 @@ export class SqliteRoomWorkflowStore {
         return this.blobs.fetchBlobLines(owner.owner_id,sha,start,end,shortPage);
     }
 
-    async prepareExchange(round: string, input: WorkflowModelInput, invocation:string): Promise<WorkflowModelInput> {
+    async prepareExchange(round: string, input: WorkflowModelInput, invocation:string, allowRequote=false): Promise<WorkflowModelInput> {
         const owner=round+'-input', request=['prepare',input.sessionId,input.roundId];
         const existing=this.db.prepare('SELECT receipt,request_digest FROM operation_intents WHERE operation_id=?').get(owner) as
             {receipt:string;request_digest:string}|undefined;
         if (existing) {
             if (existing.request_digest!==digest(request)) return fail('IDEMPOTENCY_MISMATCH');
-            return this.replay.read<WorkflowModelInput>(owner,JSON.parse(existing.receipt) as string);
+            const previous=JSON.parse(existing.receipt) as string;
+            const frozen=this.replay.read<WorkflowModelInput>(owner,previous);
+            if (allowRequote && input.maxTokens!==undefined && frozen.maxTokens!==undefined && input.maxTokens<frozen.maxTokens &&
+                !this.db.prepare('SELECT 1 FROM budget_reservations WHERE op=?').get(round))
+                return this.requoteExchange(round,owner,previous,invocation,{...frozen,maxTokens:input.maxTokens});
+            return frozen;
         }
         const sha=await this.blobs.write(this.audit.encrypt(owner,input));
         const selected=this.mutate(owner,request,()=>{
             this.replay.attach(owner,sha,invocation);
             return sha;
+        });
+        return this.replay.read<WorkflowModelInput>(owner,selected);
+    }
+
+    private async requoteExchange(round:string,owner:string,previous:string,invocation:string,input:WorkflowModelInput) {
+        const sha=await this.blobs.write(this.audit.encrypt(owner,input));
+        const selected=writeTransaction(this.db,()=>{
+            const update=this.db.prepare(`UPDATE operation_intents SET receipt=json_quote(?)
+                WHERE operation_id=? AND receipt=json_quote(?) AND NOT EXISTS (SELECT 1 FROM budget_reservations WHERE op=?)`)
+                .run(sha,owner,previous,round);
+            if (update.changes) {
+                this.replay.attach(owner,sha,invocation);
+                this.db.prepare('DELETE FROM blob_refs WHERE owner_id=? AND digest=?').run(owner,previous);
+                return sha;
+            }
+            const current=this.db.prepare('SELECT receipt FROM operation_intents WHERE operation_id=?').get(owner) as {receipt:string};
+            return JSON.parse(current.receipt) as string;
         });
         return this.replay.read<WorkflowModelInput>(owner,selected);
     }
@@ -971,7 +993,7 @@ export class SqliteRoomWorkflowStore {
                 WHERE root_run_id=? AND token_limit-spent-reserved>=?`).run(tokens,run,tokens);
             if (!result.changes) {
                 const {remaining}=this.db.prepare('SELECT token_limit-spent AS remaining FROM budget_ledger WHERE root_run_id=?').get(run) as {remaining:number};
-                return fail(waitForReservations && remaining>=tokens?'WORKFLOW_RATE_QUEUED':'BUDGET_EXCEEDED');
+                return fail(waitForReservations && remaining>0?'WORKFLOW_RATE_QUEUED':'BUDGET_EXCEEDED');
             }
             this.db.prepare('INSERT INTO budget_reservations(op,root_run_id,amount,invocation_id,phase) VALUES (?,?,?,?,?)')
                 .run(op,run,tokens,sender?.invocationId ?? null,sender?.phaseId ?? sender?.invocationId ?? null);

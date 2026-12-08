@@ -220,6 +220,7 @@ export const en: LocaleStrings = {
     "room.workflow.source": "Read source",
     "room.workflow.state.pending": "Pending",
     "room.workflow.state.queued": "Queued",
+    "room.workflow.rateQueued": "Waiting for model quota or a concurrency slot. This stage will resume automatically.",
     "room.workflow.state.running": "Running",
     "room.workflow.state.waiting_approval": "Awaiting approval",
     "room.workflow.state.paused_auth": "Access required",

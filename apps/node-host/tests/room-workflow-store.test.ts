@@ -456,3 +456,33 @@ it('admits an older large request before new small requests in its project and m
         expect(admit('small',10,6000)).toBe(true);
     } finally {queue.close();}
 });
+
+it('reclaims unused tokens once after a model receipt without reclaiming the RPM charge',async()=>{
+    const {WorkflowModelLimits}=await import('../src/storage/room-workflow-limits');
+    const sqlite='node:sqlite',{DatabaseSync}=await import(sqlite);
+    const limit={rpm:3,tpm:600,slots:3},queue=new WorkflowModelLimits(new DatabaseSync(':memory:'),{global:limit,project:limit});
+    const admit=(id:string,tokens:number,project='A')=>queue.admit(project,id,id,'provider','model',tokens,100);
+    try {
+        expect(admit('first',550)).toBe(true);
+        expect(admit('second',500)).toBe(false);
+        queue.release('A','first',30,100);
+        expect(admit('second',500)).toBe(true);
+        queue.release('A','first',0,100);
+        expect(admit('over-remaining',100,'B')).toBe(false);
+        queue.release('A','second',20,100);
+        expect(admit('over-remaining',100,'B')).toBe(true);
+        expect(admit('over-rpm',10,'C')).toBe(false);
+    } finally {queue.close();}
+});
+
+it('shrinks a queued handoff quote while preserving a request with an accepted budget reservation',async()=>{
+    const db=await openStore();
+    db.createRun('start','run','main',plan,'confirmed');
+    const row=db.beginAttempt('begin',attempt);
+    const op=row.invocationId+'-handoff-0',input={sessionId:'test',roundId:op,connectionId:'model',
+        maxTokens:20,messages:[{role:'user' as const,content:'Fixed input'}]};
+    expect(await db.prepareExchange(op,input,row.invocationId,true)).toEqual(input);
+    expect(await db.prepareExchange(op,{...input,maxTokens:12,messages:[]},row.invocationId,true)).toEqual({...input,maxTokens:12});
+    db.reserveBudget(op,'run',15,row);
+    expect(await db.prepareExchange(op,{...input,maxTokens:5},row.invocationId,true)).toEqual({...input,maxTokens:12});
+});

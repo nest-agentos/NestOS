@@ -89,7 +89,7 @@ export function workflowTurnGuard(repository:WorkflowRepositoryFactory,authorize
             db.audit.record(row,op+'-unverified','model',{modelOutput:output},turn);
         },finish(used,output){
             if (!legacy) db.settleBudget(op+'-usage',op,used);
-            db.releaseModel(op);
+            db.releaseModel(op,used);
             db.audit.record(row,op+'-response','model',{modelOutput:output},turn);
         }};
     };

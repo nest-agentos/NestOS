@@ -33,7 +33,7 @@ export interface WorkflowRepository {
     approveSubplan(command:Extract<RoomWorkflowCommand,{kind:'approveSubplan'}>,child:SubPlanSpec,actor:string):unknown;
     addSupplement(op:string,row:InvocationIdentity,question:string,answer:string,sha:string,parents:string[],citations:string[],author:string,kind:'evidence'|'open_question',citationLines:import('@nestos/app-contracts/services').WorkflowCitationLines[]):{entryId:string;snapshotId:string};
     admitModel(op:string,invocation:string,provider:string,model:string,amount:number):boolean;
-    releaseModel(op:string):void;
+    releaseModel(op:string,used?:number):void;
     rateWaiting():Set<string>;
     finishGate(row:InvocationIdentity,passed:boolean,revisionTarget?:string):void;
     reconcileScatter(run:string,branch:string):void;
@@ -74,7 +74,7 @@ export interface WorkflowRepository {
     verifyEntries(invocation: string, ids: readonly string[]): GuardedBoardEntry[];
     readLines(invocation: string, sha: string, start: number, end: number, shortPage?:boolean): {lines:string[];totalLines:number;startLine:number};
     blobs: {write(bytes: Uint8Array): Promise<string>};
-    prepareExchange(round:string, input:WorkflowModelInput,invocation:string): Promise<WorkflowModelInput>;
+    prepareExchange(round:string, input:WorkflowModelInput,invocation:string,allowRequote?:boolean): Promise<WorkflowModelInput>;
     exchanges(invocation: string, phase?:string): WorkflowExchange[];
     appendExchange(invocation:string,phase:string,index:number,apply:()=>WorkflowExchange): Promise<unknown>;
     pendingHandoffs(branch:string):{op:string;amount:number;phase:string;invocationId:string}[];

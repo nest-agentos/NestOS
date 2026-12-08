@@ -221,6 +221,7 @@ export const zhCN = {
     "room.workflow.source": "查看原文",
     "room.workflow.state.pending": "待开始",
     "room.workflow.state.queued": "已排队",
+    "room.workflow.rateQueued": "正在等待模型配额或并发槽位。获得配额后将自动继续。",
     "room.workflow.state.running": "运行中",
     "room.workflow.state.waiting_approval": "等待批准",
     "room.workflow.state.paused_auth": "等待恢复权限",

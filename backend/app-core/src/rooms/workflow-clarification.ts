@@ -43,8 +43,9 @@ export async function clarify(kernel:Kernel,project:string,turn:WorkflowTurn,cal
     }
     if (Object.values(result.effects).some(e=>e.status==='indeterminate')) return fail('ROOM_MODEL_UNVERIFIED');
     const output=result.exit.output as DurableChatOutput|undefined,usage=output?.usage;
-    db.settleBudget(op+'-usage',op,usage?.total_tokens ?? (usage?((usage.prompt_tokens ?? 0)+(usage.completion_tokens ?? 0)):budgetCap));
-    db.releaseModel(op);db.audit.record(row,op+'-response','model',{modelOutput:output ?? {status:result.exit.status}},op);
+    const used=usage?.total_tokens ?? (usage?((usage.prompt_tokens ?? 0)+(usage.completion_tokens ?? 0)):budgetCap);
+    db.settleBudget(op+'-usage',op,used);
+    db.releaseModel(op,used);db.audit.record(row,op+'-response','model',{modelOutput:output ?? {status:result.exit.status}},op);
     if (result.exit.status!=='succeeded' || typeof output?.message.content!=='string' || !output.message.content.trim()) return fail('CLARIFICATION_FAILED');
     const finding=groundedFinding(output.message.content,records,question),sha=await db.blobs.write(new TextEncoder().encode(finding.body));
     await authorize();
