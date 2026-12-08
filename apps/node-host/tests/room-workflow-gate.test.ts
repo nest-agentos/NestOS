@@ -36,7 +36,7 @@ const node=(nodeId:string,dependsOn:string[]): RunnableNode=>({nodeId,dependsOn,
 const plan: SubPlanSpec={title:'Gate review',nodes:[node('first',[]),node('second',['first'])],
     policy:{maxDepth:1,maxConcurrency:2,rootTokenBudget:300000,wallClockTimeoutMs:120000,approvalTimeoutMs:120000}};
 
-function modelFixture(options: {script?:ReturnType<typeof oversellingScript>;batch?:'reads'|'mixed';cite?:{entryId:string;blobSha:string};onClarification?:()=>Promise<void>;flood?:boolean;external?:import('@nestos/app-core').WorkflowExternalPort;proposal?:SubPlanSpec;clarify?:boolean;missing?:boolean;discussionRead?:boolean;status?:()=>number;beforeResponse?:()=>Promise<void>;authorize?:()=>void}={}) {
+function modelFixture(options: {script?:ReturnType<typeof oversellingScript>;batch?:'reads'|'mixed';cite?:{entryId:string;blobSha:string};onClarification?:()=>Promise<void>;flood?:boolean;external?:import('@nestos/app-core').WorkflowExternalPort;proposal?:SubPlanSpec;clarify?:boolean;missing?:boolean;discussionRead?:boolean;status?:()=>number;beforeResponse?:()=>Promise<void>;authorize?:()=>void;pauseStream?:()=>Promise<void>}={}) {
     let revise=true, sequence=0,active=0,peak=0,throttled=0;
     const calls: string[]=[];
     const turns=new Map<string,number>();
@@ -116,11 +116,32 @@ function modelFixture(options: {script?:ReturnType<typeof oversellingScript>;bat
             tool_calls=[{id:'call-'+sequence++,type:'function',function:{name,arguments:JSON.stringify(args)}}];
             content=null;
         } else calls.push(String(messages.at(-1).content));
+        const usage={prompt_tokens:20,completion_tokens:5,total_tokens:25};
+        const finish_reason=tool_calls?.length?'tool_calls':'stop';
+        if (request.stream) return fixtureStream(content,tool_calls,finish_reason,usage,options.pauseStream);
         return new Response(JSON.stringify({id:'result',object:'chat.completion',created:1,model:'model',
-            choices:[{index:0,message:{role:'assistant',content,tool_calls},finish_reason:closing?'tool_calls':'stop'}],
-            usage:{prompt_tokens:20,completion_tokens:5,total_tokens:25}}),{headers:{'Content-Type':'application/json'}});
+            choices:[{index:0,message:{role:'assistant',content,tool_calls},finish_reason}],usage}),{headers:{'Content-Type':'application/json'}});
     });
     return {fetch,calls,pressure:()=>({peak,throttled})};
+}
+
+function fixtureStream(content:string|null,tools:unknown[]|undefined,reason:string,usage:object,pause?:()=>Promise<void>):Response {
+    const encoder=new TextEncoder();
+    const stream=new ReadableStream<Uint8Array>({async start(controller){
+        const push=(data:object)=>controller.enqueue(encoder.encode(`data: ${JSON.stringify(data)}\n\n`));
+        const chunk=(delta:object)=>push({id:'result',model:'model',choices:[{index:0,delta,finish_reason:null}]});
+        if (tools?.length) chunk({tool_calls:tools.map((call,index)=>({...call as object,index}))});
+        if (content) {
+            const middle=Math.floor(content.length/2);
+            chunk({content:content.slice(0,middle)});
+            await pause?.();
+            chunk({content:content.slice(middle)});
+        }
+        push({id:'result',model:'model',choices:[{index:0,delta:{},finish_reason:reason}],usage});
+        controller.enqueue(encoder.encode('data: [DONE]\n\n'));
+        controller.close();
+    }});
+    return new Response(stream,{headers:{'Content-Type':'text/event-stream'}});
 }
 
 async function withHost(options:Parameters<typeof modelFixture>[0],test:(fixture:{
@@ -962,6 +983,38 @@ it('repreviews a management swarm in the chosen project before approval', async 
         expect((await api.listRuns(scope('root'))).runs).toHaveLength(0);
     });
 }, 35000);
+
+it('streams two parallel member replies before either model call finishes', async () => {
+    const {promise,resolve}=Promise.withResolvers<void>();
+    await withHost({pauseStream:()=>promise}, async ({runtime,projectId,model}) => {
+        const roomId=randomUUID(), scope=()=>({projectId,roomId,operationId:randomUUID()});
+        const rooms=runtime.roomBackend!;
+        const parallel={...settings,speakingMode:'parallel' as const,members:[settings.members[0]!,{...settings.members[0]!,alias:'critic'}]};
+        await rooms.changeRoom!({...scope(),kind:'save',settings:parallel,revision:0});
+        try {
+            await rooms.changeRoom!({...scope(),kind:'send',text:'Review the synthetic example'});
+            const started=await vi.waitFor(async()=>{
+                const room=await rooms.readRoom!(scope());
+                expect(model.fetch).toHaveBeenCalledTimes(2);
+                expect(room.reason).toBe('running');
+                expect(room.messages.map(message=>message.speaker)).toEqual(['user']);
+                expect(room.liveMessages?.map(({speaker,text})=>({speaker,text}))).toEqual([
+                    {speaker:'reviewer',text:expect.stringMatching(/^Discussion/)},{speaker:'critic',text:expect.stringMatching(/^Discussion/)},
+                ]);
+                expect(room.workflow!.budget.reserved).toBeLessThanOrEqual(settings.tokenBudget);
+                return room.liveMessages!.map(message=>message.id);
+            },{timeout:12000});
+            resolve();
+            await vi.waitFor(async()=>{
+                const room=await rooms.readRoom!(scope());
+                expect(room.reason).toBe('concluded');
+                expect(room.liveMessages).toBeUndefined();
+                expect(room.messages.slice(1).map(message=>message.id)).toEqual(started);
+                expect(room.workflow?.budget).toEqual({limit:settings.tokenBudget,spent:50,reserved:0});
+            },{timeout:12000});
+        } finally {resolve();}
+    });
+},30000);
 
 it('feeds member tool results back to the model and publishes only its contribution', async () => {
     await withHost({discussionRead:true}, async ({runtime, projectId, model}) => {

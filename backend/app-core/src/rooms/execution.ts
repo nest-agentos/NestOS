@@ -13,6 +13,7 @@ import {RoomStore, type NativeReceipt, type RoomBatch, type RoomBatchEntry, type
 import {executeTurn, roomTurnBudget} from './targets';
 import {roomErrorCode, setRoomFailure, type RoomTurnResult} from './turn-result';
 import type {WorkflowRepositoryFactory} from './workflow-repository';
+import type {RoomSpeech} from './speech';
 
 type Services = Parameters<typeof executeTurn>[0] & Pick<LocalApplicationServices, 'vfs'>;
 const log = createModuleLogger('room');
@@ -21,7 +22,7 @@ export class RoomExecution {
     constructor(private readonly kernel: Kernel, private readonly services: Services,
         private readonly lease: {acquireMetadataLease(id: string): Promise<boolean>; acquireLater(id: string): Promise<boolean>},
         private readonly turnGuard?: (scope:RoomScope,room:RoomRecord,turn:string)=>Promise<RoomTurnGuard>,
-        private readonly workflows?:WorkflowRepositoryFactory) {
+        private readonly workflows?:WorkflowRepositoryFactory,private readonly speech?:RoomSpeech) {
         kernel.registerProgram(roomProgram);
         const effect: EffectAdapter<RoomDiscussion, RoomStep> = {
             kind: 'room.advance', version: '1', recoveryPolicy: 'idempotent-retry',
@@ -92,9 +93,10 @@ export class RoomExecution {
         if (room.active?.id !== request.operationId) {
             if (room.next?.id === request.operationId || (!room.receipts.includes(request.operationId) && request.step < 80))
                 return {kind: 'waiting', retryAt: Date.now() + 250};
+            this.speech?.discard(request);
             return {kind: 'done'};
         }
-        if (room.reason === 'unverified') return {kind: 'done'};
+        if (room.reason === 'unverified') {this.speech?.discard(request);return {kind: 'done'};}
         if (request.turn === undefined) return {kind: 'turn', turn: room.turns};
         if (request.turn !== room.turns) return {kind: 'next'};
         return this.runTurn(store, request, room, context.abortSignal);
@@ -108,13 +110,14 @@ export class RoomExecution {
         // Let the child effect use the Kernel's execution slots while this program waits.
         if (result === 'pending') return {kind: 'waiting', retryAt: Date.now() + 500};
         const measured = measureTurn(result, started);
-        await store.update(request, current => {
+        const settled=await store.update(request, current => {
             if (!current) return fail('ROOM_NOT_FOUND');
             if (current.turns !== request.turn || current.active?.id !== request.operationId) return current;
             if (measured.code === 'ROOM_NATIVE_UNVERIFIED' && current.nativeReceipt)
                 return {...current, reason: 'unverified', next: undefined, errorCode: measured.code};
             return settle(current, request, measured);
         });
+        this.speech?.settled(request,room.turns,settled.revision);
         log.info('room.turn', {operationId: id, stage: 'settle', result: measured.reason ?? 'success',
             phase: room.active?.synthesizing ? 'synthesis' : 'member',
             code: measured.code, tokens: measured.tokens, durationMs: measured.durationMs});
@@ -131,6 +134,7 @@ export class RoomExecution {
             if (current.turns !== request.turn || current.active?.id !== request.operationId) return current;
             return settleBatch(current);
         });
+        this.speech?.settled(request,room.turns,settled.revision);
         log.info('room.batch', {operationId: request.operationId, stage: 'settle', result: settled.reason,
             turns: settled.turns - room.turns, durationMs: Math.round(performance.now() - started)});
         return {kind: 'next'};
@@ -201,7 +205,7 @@ export class RoomExecution {
     private async recordBatchResult(store: RoomStore, request: RoomDiscussion, turn: number,
         entry: RoomBatchEntry, result: RoomTurnResult, target: 'connection' | 'harness', started: number): Promise<void> {
         const measured = measureTurn(result, started);
-        await store.update(request, current => {
+        const settled=await store.update(request, current => {
             if (!current) return fail('ROOM_NOT_FOUND');
             if (!current.active?.batch || current.active.id !== request.operationId || current.turns !== turn) return current;
             const batch = current.active.batch;
@@ -211,6 +215,7 @@ export class RoomExecution {
             return {...current, nativeDispatch: current.nativeDispatch === entry.id ? undefined : current.nativeDispatch,
                 active: {...current.active, deadline: turnDeadline(), batch: next}};
         });
+        this.speech?.settled(request,turn,settled.revision,false);
         log.info('room.batch.member', {operationId: request.operationId, childId: entry.id, stage: 'result',
             result: measured.reason ?? 'success', target, code: measured.code, tokens: measured.tokens,
             durationMs: measured.durationMs});
@@ -243,8 +248,11 @@ export class RoomExecution {
                 readOnly?workflowTools(false,room.workflowTools).filter(t=>participantReadTools.has(t.function!.name)):closingTools(room,member.alias,childId);
             const reader=live || readOnly?member.alias:undefined;
             const replyGuard=reader && guard && this.turnGuard?()=>this.turnGuard!(request,room,(childId ?? id)+'-reply'):undefined;
+            const index=childId?(room.active?.batch?.plan?.entries.findIndex(entry=>entry.id===childId) ?? 0):0;
+            const speechId=`${request.operationId}-${room.turns+index+1}`;
+            const watch=this.speech && ((task:Parameters<RoomSpeech['capture']>[3])=>this.speech!.capture(request,room.turns,speechId,task));
             const model = member.target.kind === 'connection'
-                ? roomModelExecution(this.kernel, store, request, room.turns, lifetime, childId,tools,guard,reader,replyGuard) : undefined;
+                ? roomModelExecution(this.kernel, store, request, room.turns, lifetime, childId,tools,guard,reader,replyGuard,watch) : undefined;
             const resumed = await model?.resume(turnSignal);
             if (resumed) return !guard && resumed !== 'pending' && resumed.tokens > available && !resumed.reason ? {...resumed, reason: 'budget'} : resumed;
             if (room.nativeDispatch === id)

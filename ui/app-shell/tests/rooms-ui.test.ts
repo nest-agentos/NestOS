@@ -62,6 +62,32 @@ it('renders compact duration and token metadata for AI room messages', async () 
     } finally {await chat.destroy(); panel.remove();}
 });
 
+it('updates a member speech in place when its room revision has not changed', async () => {
+    const panel=document.body.appendChild(document.createElement('main'));
+    const draft={id:'speaker-turn',speaker:'review',text:'First excerpt'};
+    let current:RoomView={...room,reason:'running',liveMessages:[draft]};
+    let invalidate=()=>{};
+    const stop=vi.fn();
+    const page=new RoomViewPage({roomId:room.id,presentation:roomPresentation(),targets:async()=>[],read:async()=>current,
+        observeUpdates:listener=>{invalidate=listener;return stop;},change:async()=>current,mentions:async()=>[],
+        preview:async()=>({items:[],digest:'fixture'}),open:vi.fn(),openNative:vi.fn(),changed:vi.fn()});
+    const row=()=>panel.querySelector<HTMLElement>('[data-message-id="speaker-turn"]');
+    try {
+        await page.mount(panel);
+        const original=row();
+        expect(original?.dataset.state).toBe('streaming');
+        current={...current,liveMessages:[{...draft,text:'First excerpt and more'}]};
+        invalidate();
+        await vi.waitFor(()=>expect(row()?.textContent).toContain('and more'));
+        expect(row()).toBe(original);
+        current={...current,revision:2,reason:'concluded',liveMessages:undefined,messages:[{...draft,text:'Final reply'}]};
+        invalidate();
+        await vi.waitFor(()=>expect(row()?.dataset.state).toBe('complete'));
+        expect(row()).toBe(original);
+    } finally {await page.destroy();panel.remove();}
+    expect(stop).toHaveBeenCalledOnce();
+});
+
 it('keeps Rooms at project level and sorts them alongside session resources', () => {
     const summary = {id: room.id, title: room.settings.title, createdAt: 1000, updatedAt: 2000};
     const [entry, row] = roomItems('planning', null, [summary]);

@@ -2,13 +2,12 @@ import {sha256HexSync} from '@nestos/common';
 import type {RoomScope} from '@nestos/app-contracts/services';
 import type {WorkflowModelInput,WorkflowRepositoryFactory} from './workflow-repository';
 import type {RoomRecord} from './store';
-import {fail} from './rules';
+import {fail,findMember,textSize} from './rules';
 import type {ChatMessage} from '@nestos/llm-context';
 import {participantReadTools,invokeWorkflowTool} from './workflow-tools';
 import {roomErrorCode} from './turn-result';
 import type {WorkflowRepository,WorkflowTurnState} from './workflow-repository';
 import {compileBoardContext} from './context-compiler';
-import {textSize} from './rules';
 import {discussionOverrides} from './workflow-discussion';
 
 async function memberReads(db:WorkflowRepository,scope:WorkflowTurnState,turn:string,author:string,message:ChatMessage) {
@@ -49,6 +48,7 @@ export function workflowTurnGuard(repository:WorkflowRepositoryFactory,authorize
         const db=await repository(scope.projectId);
         const lookup=()=>db.turnState(scope.roomId);
         const row=lookup(), op='model-'+turn, legacy=db.hasLegacyRoomBudget(row.invocationId);
+        const peers=batchPeers(room,turn);
         if (row.runId!==room.chainId || row.branchId!==room.workflowBranchId) return fail('ROOM_CHAIN_SCOPE');
         const check=async()=>{
             await authorize(scope.projectId);
@@ -64,9 +64,11 @@ export function workflowTurnGuard(repository:WorkflowRepositoryFactory,authorize
         }:undefined;
         return {authorize:check,discussionContext,async memberReads(alias,message){await check();return memberReads(db,row,turn,alias,message);},allowance(minimum,desired) {
             if (legacy) return Math.min(desired,Math.max(0,room.settings.tokenBudget-room.usedTokens));
-            const {available,waiting}=db.availableBudget(op,row.rootRunId);
+            const {available,waiting,waitingPeers}=db.availableBudget(op,row.rootRunId,peers);
             if (available<minimum) return fail(waiting?'WORKFLOW_RATE_QUEUED':'BUDGET_EXCEEDED');
-            return Math.min(desired,available);
+            const share=Math.floor(available/(1+(waitingPeers ?? 0)));
+            if (share<minimum && waiting) return fail('WORKFLOW_RATE_QUEUED');
+            return Math.min(desired,share>=minimum?share:available);
         },async reserve(input,maximum){
             await check();
             const {messages,connectionSnapshot:_credentials,...modelParameters}=input;
@@ -84,4 +86,10 @@ export function workflowTurnGuard(repository:WorkflowRepositoryFactory,authorize
             db.audit.record(row,op+'-response','model',{modelOutput:output},turn);
         }};
     };
+}
+
+function batchPeers(room:RoomRecord,turn:string):string[] {
+    const batch=room.active?.batch;
+    return batch?.plan?.entries.filter(entry=>turn!==entry.id && turn!==entry.id+'-reply' && !batch.results?.[entry.id] &&
+        findMember(room.settings,entry.speaker)?.target.kind==='connection').map(entry=>'model-'+entry.id) ?? [];
 }

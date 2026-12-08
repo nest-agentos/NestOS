@@ -26,6 +26,7 @@ export interface PageOptions {
     open(id: string): Promise<void>;
     openNative(profileId: string, sessionId: string): Promise<void>;
     changed(room: RoomView): void;
+    observeUpdates?(roomId:string,listener:()=>void):()=>void;
 }
 
 export class RoomPage extends RoomViewPage {
@@ -35,7 +36,7 @@ export class RoomPage extends RoomViewPage {
     private readonly controls?:DiscussionControls;
     private simple?:SimpleDiscussion;
     constructor(private readonly host:PageOptions) {
-        const {backend,projectId,roomId,initial,workflow,navigation,readOnly,...options}=host;
+        const {backend,projectId,roomId,initial,workflow,navigation,readOnly,observeUpdates,...options}=host;
         const scope = (operationId = randomUUID()): RoomScope => ({projectId, roomId: roomId!, operationId});
         const presentation = roomPresentation(), defaults = presentation.templates ?? [];
         let first=initial;
@@ -56,6 +57,7 @@ export class RoomPage extends RoomViewPage {
                 first=undefined;
                 return this.present(room,!!branchId);
             },
+            observeUpdates:roomId && observeUpdates ? listener=>observeUpdates(roomId,listener) : undefined,
             change: async (action,operationId,id)=>this.present(await backend.changeRoom({...action,projectId,roomId:id,operationId})),
             mentions: async query => {
                 const candidates = await backend.roomMentions({...scope(), query});

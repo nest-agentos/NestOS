@@ -11,6 +11,7 @@ import {prepareRoomReferences, searchRoomMentions} from './references';
 import {roomErrorCode} from './turn-result';
 import {roomArchiveSettled} from './archive';
 import type {WorkflowRepositoryFactory} from './workflow-repository';
+import type {RoomSpeech} from './speech';
 
 type RoomBackend = Required<Pick<ApplicationBackend, 'listRooms' | 'roomTargets' | 'roomMentions' | 'previewRoomReferences' | 'readRoom' | 'changeRoom'>>;
 type Services = LocalApplicationServices;
@@ -32,7 +33,7 @@ const log = createModuleLogger('room');
 
 export class RoomService implements RoomBackend {
     private disposed = false;
-    constructor(private readonly services: Services,private readonly workflows?:RoomWorkflowAccess) {}
+    constructor(private readonly services: Services,private readonly workflows?:RoomWorkflowAccess,private readonly speech?:RoomSpeech) {}
     async listRooms(projectId: string) {
         return roomSummaries(await this.store(projectId), this.services.kernel.kernel, projectId);
     }
@@ -57,7 +58,9 @@ export class RoomService implements RoomBackend {
         await this.workflows?.authorizeRead(scope.projectId);
         const store = await this.store(scope.projectId);
         const room = scope.branchId ? await store.readBranch(scope, scope.branchId) : await store.read(scope);
-        return this.present(store,scope,view(room,scope.operationId));
+        const result=view(room,scope.operationId);
+        const liveMessages=result.reason==='running' && !scope.branchId ? this.speech?.live(scope,room) : undefined;
+        return this.present(store,scope,{...result,...(liveMessages?.length && {liveMessages})});
     }
     async changeRoom(request: RoomChange): Promise<RoomView> {
         const started = Date.now();

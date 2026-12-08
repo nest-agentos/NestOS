@@ -19,7 +19,7 @@ export interface RoomModelExecution {
 
 export function roomModelExecution(kernel: Kernel, store: RoomStore, scope: RoomScope, turn: number,
     lifetime: AbortSignal, childId?: string, responseTools?: DurableProgramInput['responseTools'],guard?:RoomTurnGuard,
-    reader?:string,replyGuard?:()=>Promise<RoomTurnGuard>): RoomModelExecution {
+    reader?:string,replyGuard?:()=>Promise<RoomTurnGuard>,watch?: (task:Task)=>Promise<void>): RoomModelExecution {
     const sessionId = roomExecutionSession(scope), roundId = childId ?? scope.operationId + '-' + turn;
     const resume = async (signal: AbortSignal): Promise<RoomModelResult | undefined> => {
         const room = await store.read(scope);
@@ -29,7 +29,7 @@ export function roomModelExecution(kernel: Kernel, store: RoomStore, scope: Room
         const task = await kernel.attachTask<DurableChatOutput>(sessionId, saved.id);
         const phaseGuard = saved.priorTokens === undefined ? guard : await replyGuard?.();
         const result = await execute(task, saved, signal, lifetime, phaseGuard);
-        if (result === 'pending') return result;
+        if (result === 'pending') {if (!signal.aborted) await watch?.(task); return result;}
         if (saved.priorTokens !== undefined) return {...result,tokens:saved.priorTokens+result.tokens};
         if (!result.handoff || !reader || !guard || !replyGuard) return result;
         const followup = await replyGuard();
@@ -63,7 +63,7 @@ export function roomModelExecution(kernel: Kernel, store: RoomStore, scope: Room
         async run(prompt, reserve, signal) {
             const overhead=reserve-(prompt.maxTokens ?? 0);
             reserve=guard?.allowance(overhead+1,reserve) ?? reserve;
-            const input: DurableProgramInput = {...prompt,maxTokens:reserve-overhead, ...(responseTools ? {responseTools} : {}), sessionId, roundId, timeoutMs: 120_000, stream: false,
+            const input: DurableProgramInput = {...prompt,maxTokens:reserve-overhead, ...(responseTools ? {responseTools} : {}), sessionId, roundId, timeoutMs: 120_000, stream: !!watch,
                 webSearch: false, llmRetry: {retries: 0, backoffMs: 0}};
             const result=await submit(input,reserve,signal,guard);
             return result!=='pending' && result.handoff && reader ? (await resume(signal)) ?? result : result;

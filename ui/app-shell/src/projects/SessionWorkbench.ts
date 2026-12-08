@@ -379,6 +379,7 @@ export class SessionWorkbench implements WorkspaceController {
     private readonly sessionsReady: Promise<ProjectSessions>;
     private readonly backend: ApplicationBackend;
     private readonly roomPages = new Map<string, Pick<RoomPage, 'activate' | 'invalidate' | 'setVisible' | 'destroy'>>();
+    private readonly roomListeners = new Map<string,Set<()=>void>>();
     private readonly roomLists = new Map<string, RoomSummary[]>();
     private readonly roomListPending = new Set<string>();
     private readonly roomListDirty = new Set<string>();
@@ -1184,7 +1185,11 @@ export class SessionWorkbench implements WorkspaceController {
         if (event?.type === 'room.changed') {
             const route = event.resourceId && roomRoute(event.resourceId);
             if (route && !route.roomId) {this.invalidateRoomIndex(route.projectId);this.invalidateWorkflowLists(route.projectId);}
-            if (this.visible && event.resourceId === this.active) this.roomPages.get(event.resourceId!)?.invalidate();
+            if (this.visible && event.resourceId) {
+                const listeners=this.roomListeners.get(event.resourceId);
+                if (listeners) listeners.forEach(listener=>listener());
+                else if (event.resourceId===this.active) this.roomPages.get(event.resourceId)?.invalidate();
+            }
             return;
         }
         if (event?.type === 'runtime.reset' || event?.type === 'source.reset') {
@@ -3213,6 +3218,7 @@ export class SessionWorkbench implements WorkspaceController {
     private roomOptions(projectId:string,owner:ProjectFolder):RoomPageOptions {
         const open=(roomId:string)=>this.openResource(roomPath(projectId,roomId));
         return {projectId,backend:this.backend as RoomBackend,workflow:this.backend.roomWorkflows,open,
+            observeUpdates:(id,listener)=>this.watchRoom(roomPath(projectId,id),listener),
             navigation:{openRoom:open,openAdvanced:()=>this.openResource(roomChainPath(projectId)),
                 openRun:(run,branch)=>this.openResource(roomChainPath(projectId,run,branch),{reload:true})},
             openNative: (profile, session) => this.openResource(remoteSessionPath(owner.path, profile, session)),
@@ -3222,6 +3228,12 @@ export class SessionWorkbench implements WorkspaceController {
                 this.acceptRoomSummary(projectId, {id: room.id, title: room.settings.title, createdAt: room.createdAt,
                     updatedAt: room.updatedAt,managed:!!room.workflow,branches: room.branches?.filter(branch => branch.id !== 'main')});
             }};
+    }
+    private watchRoom(path:string,listener:()=>void):()=>void {
+        const listeners=this.roomListeners.get(path) ?? new Set<()=>void>();
+        listeners.add(listener);
+        this.roomListeners.set(path,listeners);
+        return ()=>{listeners.delete(listener);if (!listeners.size) this.roomListeners.delete(path);};
     }
     private async mountRoomChain(tab: WorkbenchTab<RetainedEditor>, route: RoomRoute, owner: ProjectFolder, load: ViewLoad,
         initial?:Awaited<ReturnType<RoomWorkflowOperatorPort['readBranch']>>): Promise<void> {

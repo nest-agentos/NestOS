@@ -90,6 +90,7 @@ import {
 import {isSuperadminSessionFolder, superadminInitialTitle} from '../superadmin/session-context';
 import {assertProjectSessionFolder} from '../superadmin/session-access';
 import {RoomExecution} from '../rooms/execution';
+import {RoomSpeech} from '../rooms/speech';
 import {expireRooms, roomArchiveWorker} from '../rooms/archive';
 import {RoomStore} from '../rooms/store';
 import {RoomService} from '../rooms/service';
@@ -661,16 +662,17 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
             await authorizeWorkflowRead(id);
             requireWorkflowWrite(id);
         };
+        const changedRoom=(scope:{projectId:string;operationId:string;roomId?:string},index=true,key='room')=>{
+            const resourceId=roomPath(scope.projectId,index?undefined:scope.roomId);
+            void events.journal.append(scope.operationId+'-'+key, {type:'room.changed',resourceId,operationId:scope.operationId})
+                .catch(error=>createModuleLogger('room').warn('room.event',{operationId:scope.operationId,stage:'invalidate',result:'failed',code:(error as {code?:string}).code ?? 'ROOM_EVENT_FAILED'}));
+        };
+        const roomSpeech=options.workflowRepository && new RoomSpeech((scope,key)=>changedRoom(scope,false,key));
         const roomExecution = new RoomExecution(kernelCore,{vfs,agentService,projects},recovery,
-            options.workflowRepository && workflowTurnGuard(options.workflowRepository,authorizeWorkflow,async id=>(await agentService.getConnection(id))?.providerId ?? id),options.workflowRepository);
+            options.workflowRepository && workflowTurnGuard(options.workflowRepository,authorizeWorkflow,async id=>(await agentService.getConnection(id))?.providerId ?? id),options.workflowRepository,roomSpeech);
         const roomChainExecution = new RoomChainExecution(kernelCore, kernel.dagPlugins, {vfs, agentService, projects}, roomExecution, recovery);
         const workflowExecution=options.workflowRepository && new WorkflowExecution(kernelCore,{vfs,agentService,projects},
             roomExecution,recovery,options.workflowRepository,authorizeWorkflow,options.workflowExternal);
-        const changedRoom=(scope:{projectId:string;operationId:string;roomId?:string},index=true)=>{
-            const resourceId=roomPath(scope.projectId,index?undefined:scope.roomId);
-            void events.journal.append(scope.operationId+'-room', {type:'room.changed',resourceId,operationId:scope.operationId})
-                .catch(error=>createModuleLogger('room').warn('room.event',{operationId:scope.operationId,stage:'invalidate',result:'failed',code:(error as {code?:string}).code ?? 'ROOM_EVENT_FAILED'}));
-        };
         const roomWorkflows=workflowExecution && new WorkflowOperator({agentService,projects,vfs},options.workflowRepository!,
             workflowExecution,authorizeWorkflow,options.superadminHost?.actorId ?? 'local',authorizeWorkflowRead,
             new WorkflowSessionMaterials(sessionRepository,async id=>{if (!superadmin) throw new FSError('EACCES','Management unavailable');return superadmin.openSession(id);}),options.workflowExternal,changedRoom);
@@ -1168,7 +1170,7 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
             projectSync, digitalTwin, dream: dreamHost, superadmin, kanban, kanbanHarnessDefaults:harnessDefaults?.api, dreamHarnessDefaults:dreamHarness.api, createView: createConversationView, openConversation: id => conversationContexts.open(id), conversationObservation: conversationContexts };
         if (options.workflowRepository) {
             const rooms=new RoomService(bindLocalApplicationServices(runtime),{repository:options.workflowRepository,authorize:authorizeWorkflow,
-                authorizeRead:authorizeWorkflowRead,actor:options.superadminHost?.actorId ?? 'local',changed:changedRoom});
+                authorizeRead:authorizeWorkflowRead,actor:options.superadminHost?.actorId ?? 'local',changed:changedRoom},roomSpeech);
             runtime.roomBackend={listRooms:rooms.listRooms.bind(rooms),roomTargets:rooms.roomTargets.bind(rooms),roomMentions:rooms.roomMentions.bind(rooms),
                 previewRoomReferences:rooms.previewRoomReferences.bind(rooms),readRoom:rooms.readRoom.bind(rooms),changeRoom:rooms.changeRoom.bind(rooms)};
         }

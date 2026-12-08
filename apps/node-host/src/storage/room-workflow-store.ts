@@ -953,11 +953,15 @@ export class SqliteRoomWorkflowStore {
             {op:string;amount:number;phase:string;invocationId:string}[];
     }
 
-    availableBudget(op:string,run:string) {
+    availableBudget(op:string,run:string,peers:readonly string[] = []) {
         const row=this.db.prepare(`SELECT token_limit-spent AS remaining,reserved,
             (SELECT amount FROM budget_reservations WHERE root_run_id=? AND op=?) AS own
             FROM budget_ledger WHERE root_run_id=?`).get(run,op,run) as {remaining:number;reserved:number;own:number|null};
-        return {available:row.own ?? Math.max(0,row.remaining-row.reserved),waiting:row.own===null && row.reserved>0};
+        const peersWaiting=row.own===null && peers.length ? this.db.prepare(`SELECT count(*) AS count FROM json_each(?) peer
+            WHERE NOT EXISTS (SELECT 1 FROM budget_reservations WHERE root_run_id=? AND settled=0
+                AND op IN (peer.value,peer.value || '-reply'))`).get(JSON.stringify(peers),run) as {count:number} : undefined;
+        return {available:row.own ?? Math.max(0,row.remaining-row.reserved),waiting:row.own===null && row.reserved>0,
+            waitingPeers:peersWaiting?.count};
     }
 
     reserveBudget(op: string, run: string, tokens: number, sender?:InvocationIdentity,waitForReservations=false) {

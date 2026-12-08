@@ -89,6 +89,7 @@ export interface RoomView {
     revision: number;
     settings: RoomSettings;
     messages: RoomMessage[];
+    liveMessages?: RoomMessage[];
     artifacts: RoomArtifact[];
     usedTokens: number;
     turns: number;
