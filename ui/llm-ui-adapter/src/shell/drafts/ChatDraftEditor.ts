@@ -164,10 +164,10 @@ export class ChatDraftEditor extends BaseSettingsEditor<IAgentConfigService> {
             upload: this.config.sessionDraft?.attachments ? (file, options) => this.store.upload(file, options) : undefined,
             assets: {read: id => this.store.read(id)}, saveDraft: draft => this.save(draft), onDraftChange: () => this.draftChanged(),
             mountComposerMenu: (root, context) => {
-                const release = mountChatSettings(root, () => this.view, () => this.store.preferences(this.view?.getDraft()).settings, failure => this.report(failure), () => {
+                const settingsMenu = mountChatSettings(root, () => this.view, () => this.store.preferences(this.view?.getDraft()).settings, failure => this.report(failure), () => {
                     const target = this.view?.getDraft().target;
                     const execution = this.executors.find(agent => agent.id === target?.id)?.execution?.kind;
-                    return this.config.sessionDraft?.executorScope !== 'remote' && target?.kind !== 'flow'
+                    return !this.config.readOnly && this.config.sessionDraft?.executorScope !== 'remote' && target?.kind !== 'flow'
                         && execution !== 'flow' && execution !== 'harness';
                 });
                 const actions = this.draftActions(root), menu = mountChatInputMenu(root, {view: context.view,
@@ -177,7 +177,7 @@ export class ChatDraftEditor extends BaseSettingsEditor<IAgentConfigService> {
                     configureAgent: this.config.hostContext?.navigate ? id => this.config.hostContext!.navigate({target: 'chat', resourceId: '@agent/' + encodeURIComponent(id)}) : undefined,
                     available: () => !this.closed && this.active && !this.transferred && !this.config.readOnly,
                     hasFiles: !!this.controls.commands, report: error => this.report(error)});
-                return {update: () => menu.update?.(context), destroy: () => {release(); actions.destroy(); menu.destroy();}};
+                return {update: () => {settingsMenu.update(); menu.update?.(context);}, destroy: () => {settingsMenu.destroy(); actions.destroy(); menu.destroy();}};
             },
             mountHeader: (root, context) => this.toolbar(root, context), onError: error => this.report(error),
             onDiagnostic: event => log.info('chat.draft.operation', event)}, this.imageHost);

@@ -9,24 +9,36 @@ function fixture(supported = true) {
     const root = document.createElement('div'), configureInput = vi.fn(), settings: ChatInputSettings = {executionMode: 'chat'};
     const flushDraft = vi.fn(async () => {});
     const view = {getDraft: () => ({revision: 3, selection: {connectionId: 'saved'}}), configureInput, flushDraft} as unknown as ChatView;
-    mountChatSettings(root, () => view, () => settings, vi.fn(), () => supported);
+    const menu = mountChatSettings(root, () => view, () => settings, vi.fn(), () => supported);
     const details = root.querySelector('details')!; details.open = true; details.dispatchEvent(new Event('toggle'));
     const form = root.querySelector('form')!, toggle = root.querySelector<HTMLInputElement>('[name=allowTools]');
-    return {settings, configureInput, flushDraft, toggle, submit: () => form.dispatchEvent(new Event('submit', {cancelable: true}))};
+    return {settings, configureInput, flushDraft, toggle, root, form, menu};
 }
-it('places the permission in settings and preserves unrelated selection', () => {
+it('shows the switch directly in the menu and saves without opening settings', () => {
     expect(chatSelectors([], {}).some(item => item.id === 'executionMode')).toBe(false);
-    const f = fixture(); f.toggle!.checked = true; f.toggle!.dispatchEvent(new Event('change'));
+    const f = fixture();
+    expect(f.toggle!.closest('details')).toBeNull();
+    expect(f.form.querySelector('[name=allowTools]')).toBeNull();
+    f.toggle!.checked = true; f.toggle!.dispatchEvent(new Event('change'));
     expect(f.flushDraft).toHaveBeenCalledOnce();
     expect(f.configureInput).toHaveBeenCalledWith({selection: expect.objectContaining({connectionId: 'saved', executionMode: 'agent'})}, 3);
+    f.menu.destroy();
+    expect(f.root.children).toHaveLength(0);
 });
-it('rechecks the session lock on save', () => {
-    const f = fixture(); f.toggle!.checked = true; f.settings.executionModeLocked = true; f.submit();
-    expect(f.configureInput.mock.calls[0][0].selection.executionMode).toBeUndefined();
+it('refreshes the switch when the selected mode changes and rechecks the lock before saving', () => {
+    const f = fixture();
+    f.settings.executionMode = 'agent'; f.menu.update();
+    expect(f.toggle!.checked).toBe(true);
+    f.settings.executionModeLocked = true;
+    f.toggle!.checked = false; f.toggle!.dispatchEvent(new Event('change'));
+    expect(f.toggle!.checked).toBe(true);
+    expect(f.toggle!.disabled).toBe(true);
+    expect(f.configureInput).not.toHaveBeenCalled();
 });
-it('does not expose local tool permission for Flow or a remote harness', () => {
-    const f = fixture(false); expect(f.toggle).toBeNull(); f.submit();
-    expect(f.configureInput.mock.calls[0][0].selection.executionMode).toBeUndefined();
+it('hides the local switch for unsupported sessions', () => {
+    const f = fixture(false); expect(f.toggle!.closest('[hidden]')).not.toBeNull();
+    f.toggle!.dispatchEvent(new Event('change'));
+    expect(f.configureInput).not.toHaveBeenCalled();
 });
 it('uses 1600 by default and preserves explicit image preferences', () => {
     expect(resolveChatImageResize()).toEqual({mode: 'max-edge', maxEdge: 1600});

@@ -42,20 +42,11 @@ export function mountChatSettings(root: HTMLElement, view: () => ChatView | unde
     const title = document.createElement('span'); title.textContent = t('chatSettings.title'); summary.append(title);
     const fields = settingsFields();
     const apply = document.createElement('button'), feedback = document.createElement('p'); apply.type = 'submit'; apply.textContent = t('action.save');
+    const permission = mountToolPermission(root, view, settings, error, supportsTools);
     details.append(summary, form); root.append(details);
     details.ontoggle = () => {
         if (!details.open) return;
         form.innerHTML = renderParameterFields(fields, {mode: 'defaults', values: settings()});
-        if (supportsTools()) form.prepend(toolPermission(settings(), async mode => {
-            const current = view();
-            if (!current || !supportsTools() || settings().executionModeLocked) return;
-            try {
-                const draft = current.getDraft();
-                current.configureInput({selection: {...draft.selection, executionMode: mode}}, draft.revision);
-                await current.flushDraft();
-                feedback.textContent = '';
-            } catch (failure) {feedback.textContent = String(failure); error(failure);}
-        }));
         form.append(apply, feedback);
     };
     form.onsubmit = event => {
@@ -63,12 +54,10 @@ export function mountChatSettings(root: HTMLElement, view: () => ChatView | unde
         try {
             const values = readParameterFields(form, fields, {mode: 'defaults'}), draft = current.getDraft();
             const selection = {...draft.selection, ...Object.fromEntries(fields.map(field => [field.name, values[field.name] === undefined ? '' : String(values[field.name])]))};
-            const toggle = form.querySelector<HTMLInputElement>('[name=allowTools]');
-            if (toggle && supportsTools() && !settings().executionModeLocked) selection.executionMode = toggle.checked ? 'agent' : 'chat';
             current.configureInput({selection}, draft.revision); details.open = false; feedback.textContent = '';
         } catch (failure) {feedback.textContent = String(failure); error(failure);}
     };
-    return () => {details.remove();};
+    return {update: permission.update, destroy: () => {permission.destroy(); details.remove();}};
 }
 
 function settingsFields(): FormParameter[] {
@@ -83,13 +72,28 @@ function settingsFields(): FormParameter[] {
     ];
 }
 
-function toolPermission(settings: ChatInputSettings, change: (mode: 'chat' | 'agent') => Promise<void>): HTMLElement {
-    const label = document.createElement('label'), toggle = document.createElement('input');
-    toggle.type = 'checkbox'; toggle.name = 'allowTools'; toggle.checked = settings.executionMode === 'agent';
-    toggle.disabled = !!settings.executionModeLocked;
-    toggle.onchange = () => {void change(toggle.checked ? 'agent' : 'chat');};
-    toggle.title = toggle.disabled ? t('chatInput.executionMode.locked') : '';
-    label.append(toggle, t('chatSettings.allowTools'));
-    if (toggle.disabled) {const hint = document.createElement('small'); hint.textContent = toggle.title; label.append(hint);}
-    return label;
+function mountToolPermission(root: HTMLElement, view: () => ChatView | undefined,
+    settings: () => ChatInputSettings, error: (error: unknown) => void, supportsTools: () => boolean) {
+    const row = document.createElement('div'), label = document.createElement('label'), toggle = document.createElement('input');
+    label.className = 'llm-chat__menu-action';
+    toggle.type = 'checkbox'; toggle.name = 'allowTools'; toggle.setAttribute('role', 'switch');
+    label.append(toggle, t('chatSettings.allowTools')); row.append(label); root.append(row);
+    function update() {
+        row.hidden = !supportsTools();
+        const value = settings();
+        toggle.checked = value.executionMode === 'agent';
+        toggle.disabled = !!value.executionModeLocked;
+        toggle.title = toggle.disabled ? t('chatInput.executionMode.locked') : '';
+    }
+    toggle.onchange = async () => {
+        const current = view();
+        if (!current || !supportsTools() || settings().executionModeLocked) {update(); return;}
+        try {
+            const draft = current.getDraft(), executionMode = toggle.checked ? 'agent' : 'chat';
+            current.configureInput({selection: {...draft.selection, executionMode}}, draft.revision);
+            await current.flushDraft();
+        } catch (failure) {update(); error(failure);}
+    };
+    update();
+    return {update, destroy: () => {row.remove();}};
 }

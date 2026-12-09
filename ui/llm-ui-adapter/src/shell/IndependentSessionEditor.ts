@@ -215,10 +215,10 @@ export class IndependentSessionEditor extends BaseSettingsEditor<LLMEditorOption
             onError: error => this.fail(error), onDiagnostic: event => log.info('chat.operation', {...event, sessionId: this.config.sessionId}),
             onBindingDiagnostic: event => log.info('chat.binding', {...event, sessionId: this.config.sessionId}),
             mountComposerMenu: (root, context) => {
-                const before = new Set(root.childNodes), release = mountChatSettings(root, () => this.view, () => chatSettings(this.view?.getDraft().selection, this.settings), error => this.fail(error), () => {
+                const before = new Set(root.childNodes), settingsMenu = mountChatSettings(root, () => this.view, () => chatSettings(this.view?.getDraft().selection, this.settings), error => this.fail(error), () => {
                     const target = this.view?.getDraft().target;
                     const execution = this.config.agentService.findAgent(target?.id ?? '')?.execution?.kind;
-                    return this.config.allowExecutionModeSelection !== false && !this.settings.harnessConnectionId
+                    return !this.config.readOnly && this.config.allowExecutionModeSelection !== false && !this.settings.harnessConnectionId
                         && target?.kind !== 'flow' && execution !== 'flow' && execution !== 'harness';
                 });
                 inputCommands?.mountSkills(root);
@@ -230,7 +230,7 @@ export class IndependentSessionEditor extends BaseSettingsEditor<LLMEditorOption
                 const releaseTransfer = mountExecutionDraftAction(root, this.config, () => this.view, draft => store.files(draft.attachments.map(item => item.file), this.lifetime.signal),
                     () => this.current() && this.active && !this.config.readOnly, error => this.fail(error));
                 const owned = [...root.childNodes].filter(node => !before.has(node));
-                return {update: () => menu.update?.(context), destroy: () => {release(); releaseTransfer(); menu.destroy(); owned.forEach(node => node.remove());}};
+                return {update: () => {settingsMenu.update(); menu.update?.(context);}, destroy: () => {settingsMenu.destroy(); releaseTransfer(); menu.destroy(); owned.forEach(node => node.remove());}};
             }, mountHeader: (root, context) => this.toolbar(root, taskPanel, context)};
     }
     private trackUsage(operations: import('@nestos/llm-ui').OperationLedger): () => void {
