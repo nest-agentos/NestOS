@@ -46,7 +46,16 @@ export function mountChatSettings(root: HTMLElement, view: () => ChatView | unde
     details.ontoggle = () => {
         if (!details.open) return;
         form.innerHTML = renderParameterFields(fields, {mode: 'defaults', values: settings()});
-        if (supportsTools()) form.prepend(toolPermission(settings()));
+        if (supportsTools()) form.prepend(toolPermission(settings(), async mode => {
+            const current = view();
+            if (!current || !supportsTools() || settings().executionModeLocked) return;
+            try {
+                const draft = current.getDraft();
+                current.configureInput({selection: {...draft.selection, executionMode: mode}}, draft.revision);
+                await current.flushDraft();
+                feedback.textContent = '';
+            } catch (failure) {feedback.textContent = String(failure); error(failure);}
+        }));
         form.append(apply, feedback);
     };
     form.onsubmit = event => {
@@ -74,10 +83,11 @@ function settingsFields(): FormParameter[] {
     ];
 }
 
-function toolPermission(settings: ChatInputSettings): HTMLElement {
+function toolPermission(settings: ChatInputSettings, change: (mode: 'chat' | 'agent') => Promise<void>): HTMLElement {
     const label = document.createElement('label'), toggle = document.createElement('input');
     toggle.type = 'checkbox'; toggle.name = 'allowTools'; toggle.checked = settings.executionMode === 'agent';
     toggle.disabled = !!settings.executionModeLocked;
+    toggle.onchange = () => {void change(toggle.checked ? 'agent' : 'chat');};
     toggle.title = toggle.disabled ? t('chatInput.executionMode.locked') : '';
     label.append(toggle, t('chatSettings.allowTools'));
     if (toggle.disabled) {const hint = document.createElement('small'); hint.textContent = toggle.title; label.append(hint);}

@@ -34,7 +34,7 @@ HistoryView 经 `mountHistorySearch` 按展示顺序向独立 llm-ui 投影已�
 
 标题栏「提问目录」由 `PromptNavigator` 提供，按钮仅显示图标；宽屏与折叠/展开所有按钮并列，窄屏两者进入顶部更多菜单，只保留搜索和更多两个常驻入口。菜单在右上角就近展开，不移到底部；历史始终可见，不恢复旧隐藏状态。目录打开即显示最近提问在前的列表及过滤框，不分页；默认展示全部（超过 100 条时先展示最近 100 条，可继续展开），过滤查询全部已加载提问，重开清除旧过滤。保留开头/中间/最近定位、单行/三行摘要；宽屏浮层、窄屏底部面板。点击仅展开目标用户卡片，再在历史容器内滚动、聚焦和高亮；引用 details 保持折叠。原生摘要依据 contentPartKinds 排除明确来源的注入上下文。若打开目录时已加载片段没有用户提问，RemoteConversationEditor 按需最多向前读 3 页，找到提问即停；错误停止并保留手动重试，其余更早历史仍由用户加载，不随通知/轮询自动补齐。本地目录与批量导航共享历史快照和在途读取；两面板均关闭时变更只标脏，可见时合并刷新，打开时读取最新数据，迟到响应不能覆盖新快照。目录语义属于 llm-ui，不进入 mdxeditor 或 cells。回归见 app-shell 的 prompt-navigation、remote-conversation-editor 和 http-full-shell。
 
-项目草稿直接使用当前项目，输入工具栏提供智能体及模型等控件，工具执行许可放在聊天设置中，不展示项目选择；草稿标题与所属项目在标题栏编辑；输入框不重复项目控件。草稿切换项目由宿主 move 用例迁移，保留原身份、正文、标题与附件，目标草稿冲突明确拒绝；首次提交开始后固定项目和标题。本地项目只显示本地智能体，远程项目分别选择当前项目可创建的远程 harness 与 NestOS Agent/Flow，Agent 只提供提示词，工具权限归 harness；原生直接对话仍可选，无远程执行器时禁止发送；原生会话的 harness 创建后固定。切换项目先保存再打开目标项目独立草稿，正式会话隐藏项目和已固定模式的选择。宿主显式携带输入偏好时，在导航前捕获并转交目标草稿；draft-preferences 按目标智能体候选、连接启用/凭据与模型档位校验后应用，保留目标文字和附件，不复制执行锁、Flow 或分支引用。继承期间有新编辑或视图切换时丢弃迟到结果；恢复草稿时刷新执行器候选。工作流入口位于标题栏更多菜单，先保存草稿再导航现有流程库；参数与连接槽继续由 FlowLauncher 和 FlowParameterForm 提交。Agent 不按 Provider 派生新类型。
+项目草稿直接使用当前项目，输入工具栏提供智能体及模型等控件，工具执行许可放在聊天设置中，不展示项目选择；草稿标题与所属项目在标题栏编辑；输入框不重复项目控件。草稿切换项目由宿主 move 用例迁移，保留原身份、正文、标题与附件，目标草稿冲突明确拒绝；首次提交开始后固定项目和标题。本地项目只显示本地智能体，远程项目分别选择当前项目可创建的远程 harness 与 NestOS Agent/Flow，Agent 只提供提示词，工具权限归 harness；原生直接对话仍可选，无远程执行器时禁止发送；原生会话的 harness 创建后固定。切换项目先保存再打开目标项目独立草稿，正式会话固定所属项目，聊天设置可切换下一次提交的模式。宿主显式携带输入偏好时，在导航前捕获并转交目标草稿；draft-preferences 按目标智能体候选、连接启用/凭据与模型档位校验后应用，保留目标文字和附件，不复制 Flow 或分支引用。继承期间有新编辑或视图切换时丢弃迟到结果；恢复草稿时刷新执行器候选。工作流入口位于标题栏更多菜单，先保存草稿再导航现有流程库；参数与连接槽继续由 FlowLauncher 和 FlowParameterForm 提交。Agent 不按 Provider 派生新类型。
 
 模型菜单按连接及 Provider 分组，展示该连接配置的聊天模型，一次选择原子更新 connectionId/modelTier；`auto` 持久值显示「跟随默认」，不宣称智能选模。模型档位与推理强度独立。harness 按 profile 的 models 能力显示原生模型菜单，目录与每个模型的推理档位由宿主提供；旧节点继续显示只读「原生配置」。选择绑定 executorId，草稿保存且第一条消息在转正前捕获；普通发送与 prompt 类原生命令将选择冻结到提交，action 命令沿用原生控制语义。Flow 显示节点模型并导航流程定义，不展示本地智能体或全局模型设置。智能体指令/工具通过宿主导航配置；设置凭据仍在连接管理。
 
@@ -58,7 +58,7 @@ HistoryView 经 `mountHistorySearch` 按展示顺序向独立 llm-ui 投影已�
 
 Web 首屏仅通过 `@nestos/llm-ui-adapter/startup` 加载 Flow 模板和菜单；完整入口 `@nestos/llm-ui-adapter` 在首次打开聊天、Agent、Flow 或 Skill 正文时异步加载。`vite.startup.config.ts` 为发布包生成独立的 `dist/startup.js`。
 
-ChatInput 工具栏的「对话 / 执行」由 `ExecutionModeControl` 呈现，通过具名 `ExecutionModeViewState` 接收展示状态；模式及 executionModeLocked 随 Session settings 保存；首次直接运行获准入队后固定，停止或失败不解锁，新草稿仍可选择。模式固定后隐藏输入区选择器，经 ChatInputOptions.executionModeInfo 在顶部更多菜单显示只读模式与说明，销毁释放外部挂载；原生执行器不显示本地模式。发送/重新生成显式携带模式，Flow 会话禁用开关。工具由宿主与 llm-session 装配：未配置白名单时执行模式使用宿主默认工具，显式白名单优先；UI 不自行枚举工具或改变目录授权。Task 过滤与预算由 llm-session 固定。相关回归在 app-shell 的 `chat-execution-mode.test.ts`。
+聊天设置的「允许工具执行」保存的是会话偏好。正式本地项目会话的下一次发送或重新生成携带当前模式。Flow、原生执行器与总管使用各自的工具策略。工具由宿主与 llm-session 装配，并在 Task 中固定；UI 只提交模式偏好。相关回归在 chat-settings 和 app-shell 的 chat-execution-mode 测试。
 
 ## 关键边界
 
@@ -170,7 +170,7 @@ Markdown 嵌入统一通过 MDxController 设置 `scrollMode: 'host'`，正文�
 
 - 宿主可注入 readTaskAttachment 读取活动/待审批候选 ID；无候选跳过额外 Flow 查询，活动候选先核对同一 Session 及实时非终态，过期后继续待交互候选；待交互候选核对 Flow 归属、实时非终态及 pending interaction，跳过已解决任务。异步打开和状态读取后仍检查视图和附着代次。不注入时沿用 Kernel 端口，不改变附着和审批语义。
 
-- 草稿控制器创建通过 SessionDraftMaterialization.createEditor 显式注入，不使用模块全局 DOM/WeakMap 交接表。保留输入时仍应用后端固定的 executionMode/Flow 约束；confirmDraft 不根据旧输入推断模式锁。ChatInput 绑定配置不能触发用户配置保存，附件粘贴/拖拽按当前能力动态判断。
+- 草稿控制器创建通过 SessionDraftMaterialization.createEditor 显式注入，不使用模块全局 DOM/WeakMap 交接表。保留输入时应用后端已保存的模式偏好及 Flow 约束。ChatInput 绑定配置不能触发用户配置保存，附件粘贴/拖拽按当前能力动态判断。
 
 独立入口 independent/native 经 NativeComposerCapabilities 将当前原生模型目录投影为 selector/variants，并聚合宿主 NativeCommandProvider 与 harness 命令；commands 的来源 id、局部 commandId、revision 与绑定一起校验。UI/项目/Flow/Agent provider 由宿主显式贡献，不把所有 MCP 工具自动改成 slash。界面 provider 不依赖远程 refresh；原生命令先刷新核对，参数与模型选择直达原生端口。independent/session 的 composerCommands 由命令拥有者核对操作，不能用 Session.Send 的提交证据替代。此路径与仍在工作台使用的兼容编辑器区分验收，不宣称工作台迁移已完成。
 

@@ -753,14 +753,30 @@ export class SessionRepository implements ISessionRepository {
         return (await this.getLoadState(id)).settings;
     }
     async saveSessionSettings(id: string, patch: Partial<ChatSessionSettings>): Promise<void> {
-        await this.fs.meta.seq!.transaction!(async tx => {
-            await assertSessionAvailable(tx, id);
-            const p = await this.paths(id, tx), path = p.session;
-            const manifest = await this.readManifestTx(tx, p, id);
-            const current = sessionSettings(await tx.getEntry(path, 'settings'), manifest);
-            await tx.setEntry(path, 'settings', JSON.stringify(mergeSessionSettings(current, patch)));
-        });
+        const operationId = patch.executionMode === undefined ? undefined : ulid(), started = performance.now();
+        try {
+            await this.fs.meta.seq!.transaction!(async tx => {
+                await assertSessionAvailable(tx, id);
+                const p = await this.paths(id, tx), path = p.session;
+                const manifest = await this.readManifestTx(tx, p, id);
+                const current = sessionSettings(await tx.getEntry(path, 'settings'), manifest);
+                await tx.setEntry(path, 'settings', JSON.stringify(mergeSessionSettings(current, patch)));
+            });
+        } catch (error) {
+            if (operationId) this.traceExecutionPreference(id, operationId, started, error);
+            throw error;
+        }
+        if (operationId) this.traceExecutionPreference(id, operationId, started);
         this.notify({ sessionId: id, kind: 'session' });
+    }
+    private traceExecutionPreference(sessionId: string, operationId: string, started: number, error?: unknown): void {
+        const code = (error as {code?: unknown})?.code;
+        const event = {operation: 'session.execution-preference', operationId, sessionId, stage: 'persist',
+            result: error ? 'failure' : 'success', code: error
+                ? typeof code === 'string' && /^[A-Z][A-Z0-9_]{0,79}$/.test(code) ? code : 'SESSION_SETTINGS_WRITE_FAILED' : undefined,
+            durationMs: Math.round(performance.now() - started)};
+        try {if (error) this.logger?.warn(event.operation, event); else this.logger?.debug(event.operation, event);}
+        catch { /* Diagnostics must not change the write result. */ }
     }
     async readDocument(id: string, name: string): Promise<string | null> {
         const key = `document/${this.name(name)}`;

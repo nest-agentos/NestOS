@@ -132,6 +132,40 @@ it.each([
     } finally { releaseSearch(); unsubscribe(); await runtime.dispose(); }
 });
 
+it('retains the accepted queue mode when a project conversation is switched again', async () => {
+    const catalogs: string[][] = [];
+    let releaseFirst!: () => void;
+    const first = new Promise<void>(resolve => {releaseFirst = resolve;});
+    vi.stubGlobal('fetch', vi.fn(async (_url, options) => {
+        const request = JSON.parse(options.body);
+        catalogs.push((request.tools ?? []).map((tool: {function: {name: string}}) => tool.function.name));
+        if (catalogs.length === 1) await first;
+        return Response.json({id: 'completion', object: 'chat.completion', model: 'mock-model',
+            choices: [{index: 0, message: {role: 'assistant', content: 'Done'}, finish_reason: 'stop'}]});
+    }));
+    const runtime = await createApplicationRuntime({backend: await backend(), ownerKind: 'tauri', digitalTwinAutoStart: false,
+        defaultSessionDirectory: '/home/admin/project'});
+    try {
+        const id = await runtime.sessionRepository.createSession('Switch tool permission');
+        await runtime.commandBus.execute(SessionCommand.Bind, {sessionId: id});
+        const settings = (executionMode: 'chat' | 'agent') => runtime.sessionRepository.saveSessionSettings(id, {executionMode});
+        const send = (text: string) => runtime.commandBus.execute(SessionCommand.Send, {text, files: [], agentId: 'default',
+            overrides: {streamMode: false}});
+        await settings('chat'); await send('First');
+        await vi.waitFor(() => expect(catalogs).toHaveLength(1));
+        await settings('agent'); await send('Queued with tools');
+        await settings('chat'); await send('Queued without tools');
+        releaseFirst();
+        await vi.waitFor(async () => {
+            const tasks = await runtime.kernel.kernel.listSessionTasks(id);
+            expect(tasks).toHaveLength(3);
+            expect(tasks.every(task => task.status === 'succeeded')).toBe(true);
+        }, {timeout: 10_000});
+        expect(catalogs).toEqual([[], expect.arrayContaining(['Write']), []]);
+        expect(await runtime.sessionRepository.getSessionSettings(id)).toMatchObject({executionMode: 'chat'});
+    } finally {releaseFirst(); await runtime.dispose();}
+});
+
 it('answers host status and a follow-up about an older conversation through a chat-mode Superadmin Session', async () => {
     const requests: Array<{tools?: Array<{function: {name: string}}>; messages: Array<{role: string; content: string}>}> = [];
     let earlierSessionId: string;

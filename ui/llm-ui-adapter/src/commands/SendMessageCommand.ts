@@ -209,9 +209,6 @@ export class SendMessageCommand extends Command<SendMessageParams, boolean> {
         if (active.input.independentTitle || queue?.items?.some(item => item.id === acceptedId && item.state !== 'dispatching')) this.ctx.historyView.setSubmission?.();
         else this.present(active, {state: 'accepted'});
         if (this.pending === active.pending) this.pending = undefined;
-        const {input} = active;
-        if (!input.independentTitle && input.target?.kind !== 'flow' && !input.overrides.flowId && this.ctx.getSessionId() === active.pending.sessionId)
-            this.ctx.chatInput.setConfig?.({settings: {executionMode: input.overrides.executionMode, executionModeLocked: true}});
     }
 
     private failed(active: ActiveSend, error: unknown): false {

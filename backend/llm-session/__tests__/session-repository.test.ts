@@ -157,12 +157,12 @@ describe('Session data repository', () => {
     it('persists execution mode across reopening and isolates it between Sessions', async () => {
         const first = await repository.createSession('Execute');
         const second = await repository.createSession('Chat');
-        expect((await repository.getSessionSettings(first)).executionMode).toBe('chat');
+        expect((await repository.getSessionSettings(first)).executionMode).toBeUndefined();
         await repository.saveSessionSettings(first, { executionMode: 'agent' });
         const reopened = new SessionRepository(fs); await reopened.init();
         try {
             expect((await reopened.getSessionSettings(first)).executionMode).toBe('agent');
-            expect((await reopened.getSessionSettings(second)).executionMode).toBe('chat');
+            expect((await reopened.getSessionSettings(second)).executionMode).toBeUndefined();
         } finally { await reopened.dispose(); }
     });
     it('creates independent Sessions whose identities survive a title change', async () => {
@@ -317,15 +317,14 @@ describe('Session data repository', () => {
     });
 });
 
-it('persists the first admitted mode and rejects stale changes without unlocking it', async () => {
+it('reopens a historical session with a mutable execution preference', async () => {
     const id = await repository.createSession('Mode');
-    await repository.saveSessionSettings(id, { executionMode: 'agent' });
-    expect((await repository.getSessionSettings(id)).executionModeLocked).toBe(false);
-    await repository.saveSessionSettings(id, { executionMode: 'agent', executionModeLocked: true });
-    await expect(repository.saveSessionSettings(id, { executionMode: 'chat' })).rejects.toThrow();
-    await repository.saveSessionSettings(id, { executionMode: undefined, executionModeLocked: false, temperature: 0.2 });
+    const path = `/var/lib/sessions/${id}/session.seq`;
+    await fs.meta.seq!.transaction!(tx => tx.setEntry(path, 'settings', JSON.stringify({executionMode: 'agent', executionModeLocked: true})));
+    expect(await repository.getSessionSettings(id)).toMatchObject({executionMode: 'agent', executionModeLocked: false});
+    await repository.saveSessionSettings(id, {executionMode: 'chat', temperature: 0.2});
     const reopened = new SessionRepository(fs);
-    expect((await reopened.getLoadState(id)).settings).toMatchObject({ executionMode: 'agent', executionModeLocked: true, temperature: 0.2 });
+    expect((await reopened.getLoadState(id)).settings).toMatchObject({executionMode: 'chat', executionModeLocked: false, temperature: 0.2});
 });
 
 

@@ -85,7 +85,7 @@ export class SessionInstructions {
     private async prepare(id: string, item: SessionInstruction, immediate: boolean): Promise<SessionInstruction> {
         await this.runs.assertCanSubmit(id);
         const bound = await this.runs.bindQueuedInstruction(id, item);
-        const input = await resolveSessionExecutionMode(this.registry.engine, { ...bound, sessionId: id }, this.registry.host.translate);
+        const input = await resolveSessionExecutionMode(this.registry.engine, { ...bound, sessionId: id });
         if (immediate) await this.runs.validateSubmission({ ...input, instructionConnectionBinding: bound.connectionBinding,
             instructionFlowBinding: bound.flowBinding });
         return { ...bound, overrides: input.overrides, sendIntent: input.sendIntent };

@@ -6,6 +6,11 @@ Sharp Search 使用 Firecracker 的按需服务。工具箱 MCP 和定时采集�
 
 准备完根盘后执行 `firecracker-server service stop sp-search`，再执行 `firecracker-server service up sp-search sp-search --enable`。开机启动的是宿主 HTTP 入口。迁移已有部署时，在宿主安装支持该模式的 Firecracker 管理程序，将 `[on_demand]`、内部转发端口和启动时间配置合入现有服务清单，然后执行 `./tools/fc-server/vmm.sh update sp-search` 复用原根盘。将 NestOS 中这条 MCP 配置的「自动连接」关闭，避免 NestOS 启动时发现工具而提前唤醒 VM。用户主动测试连接和定时采集仍可唤醒服务。
 
+## MCP 工具
+
+- `fetch` 接收一个 HTTP 或 HTTPS URL，把页面内容转成 Markdown。适用于 Reddit 帖子和其他公开网页。长页面按回执给出的 `offset` 续抓。Reddit 折叠回复和网页动态加载内容取决于页面实际返回的内容。
+- `search` 按关键词返回标题、URL 和摘要。拿到 URL 后可以调用 `fetch` 读取页面。写入项目中的 Markdown 文件由会话内获授权的文件工具完成。
+
 ## 定时采集
 
 在「工具箱 → 定时任务」页签管理采集计划和运行记录。可选择定时、手动或应用事件触发，目的地选邮箱。Reddit 采集支持最新帖、热帖、未登录的首页列表、关键词或指定帖子。列表来源填板块名时，`latest` 读取 `/new/`，`hot` 读取 `/hot/`；显式列表 URL 使用其排序。示例每小时取一次最新帖，每 1440 分钟取一次热帖，每批条数为两板块合计。网页采集支持按站点搜索或按指定文章 URL 抓取，例如 Medium。

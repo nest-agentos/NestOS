@@ -34,7 +34,7 @@ import { ConversationRunCoordinator, type ConversationExecution } from './conver
 import { SessionEventBus } from './session-event-bus';
 import { SessionState } from './session-state';
 import { bindFlowNode, type FlowIdentityResolver } from './flow-node-binder';
-import { snapshotTaskInput, directExecutionMode } from './direct-execution-mode';
+import { snapshotTaskInput } from './direct-execution-mode';
 import { resolveSessionExecutionMode } from './session-execution-mode';
 import type { SessionExecutionActivity } from './session-execution-activity';
 import { prepareFlowAgentInput, frozenFlowResolver } from './flow-agent';
@@ -376,8 +376,6 @@ export class SessionRunCoordinator {
 
     private async createTask(input: TaskInput): Promise<ExecutionTask> {
         const task = await this.prepareTask(input);
-        const mode = task.input.overrides?.flowId ? undefined : directExecutionMode(task.input);
-        if (mode) await this.engine.saveSessionSettings(input.sessionId, { executionMode: mode, executionModeLocked: true });
         return {...task, priority: 0, abortController: new AbortController()};
     }
 
@@ -386,7 +384,7 @@ export class SessionRunCoordinator {
         const flow = input.sendIntent?.execution;
         if (flow?.kind === 'flow') await this.agents.assertFlowAdmission(flow.flowId, input.sessionId);
         await this.validateFrozenFlow(input);
-        input = await resolveSessionExecutionMode(this.engine, input, this.host.translate);
+        input = await resolveSessionExecutionMode(this.engine, input);
         const roundLog = this.logs.get(input.sessionId) ?? new RoundLog(this.engine, input.sessionId);
         const manifest = await roundLog.loadManifest();
         if (input.instructionBranch && input.instructionBranch !== manifest.currentBranch) {

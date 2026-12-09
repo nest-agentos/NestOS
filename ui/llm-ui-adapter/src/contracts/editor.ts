@@ -7,6 +7,8 @@ export interface ChatEditorOptions<TSubmission = unknown, TInitial = unknown> ex
     savedPrompts?: Pick<import('@nestos/llm-session/contracts').PromptHistoryPort, 'listSaved' | 'savePrompt'>;
     /** Host projection of selectable executors for this editor's immutable context. */
     filterExecutors?(ids: string[]): Promise<string[]>;
+    /** Whether the host delegates execution-mode selection to this editor. */
+    allowExecutionModeSelection?: boolean;
     conversation?: ConversationControls;
     conversationInitial?: Pick<import('@nestos/app-contracts/services').PreparedConversation, 'draft' | 'models' | 'commands' | 'issues' | 'deferredMetadata'>;
     remoteAgents?: RemoteAgentControls;

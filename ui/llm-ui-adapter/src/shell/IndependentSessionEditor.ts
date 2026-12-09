@@ -217,7 +217,9 @@ export class IndependentSessionEditor extends BaseSettingsEditor<LLMEditorOption
             mountComposerMenu: (root, context) => {
                 const before = new Set(root.childNodes), release = mountChatSettings(root, () => this.view, () => chatSettings(this.view?.getDraft().selection, this.settings), error => this.fail(error), () => {
                     const target = this.view?.getDraft().target;
-                    return !this.settings.harnessConnectionId && target?.kind !== 'flow' && this.config.agentService.findAgent(target?.id ?? '')?.execution?.kind !== 'flow';
+                    const execution = this.config.agentService.findAgent(target?.id ?? '')?.execution?.kind;
+                    return this.config.allowExecutionModeSelection !== false && !this.settings.harnessConnectionId
+                        && target?.kind !== 'flow' && execution !== 'flow' && execution !== 'harness';
                 });
                 inputCommands?.mountSkills(root);
                 const menu = mountChatInputMenu(root, {view: context.view, settings: () => chatSettings(context.view.getDraft().selection, this.settings),

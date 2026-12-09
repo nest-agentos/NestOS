@@ -7,15 +7,17 @@ import {resolveChatImageResize} from '../components/input/image-processing-sessi
 
 function fixture(supported = true) {
     const root = document.createElement('div'), configureInput = vi.fn(), settings: ChatInputSettings = {executionMode: 'chat'};
-    const view = {getDraft: () => ({revision: 3, selection: {connectionId: 'saved'}}), configureInput} as unknown as ChatView;
+    const flushDraft = vi.fn(async () => {});
+    const view = {getDraft: () => ({revision: 3, selection: {connectionId: 'saved'}}), configureInput, flushDraft} as unknown as ChatView;
     mountChatSettings(root, () => view, () => settings, vi.fn(), () => supported);
     const details = root.querySelector('details')!; details.open = true; details.dispatchEvent(new Event('toggle'));
     const form = root.querySelector('form')!, toggle = root.querySelector<HTMLInputElement>('[name=allowTools]');
-    return {settings, configureInput, toggle, submit: () => form.dispatchEvent(new Event('submit', {cancelable: true}))};
+    return {settings, configureInput, flushDraft, toggle, submit: () => form.dispatchEvent(new Event('submit', {cancelable: true}))};
 }
 it('places the permission in settings and preserves unrelated selection', () => {
     expect(chatSelectors([], {}).some(item => item.id === 'executionMode')).toBe(false);
-    const f = fixture(); f.toggle!.checked = true; f.submit();
+    const f = fixture(); f.toggle!.checked = true; f.toggle!.dispatchEvent(new Event('change'));
+    expect(f.flushDraft).toHaveBeenCalledOnce();
     expect(f.configureInput).toHaveBeenCalledWith({selection: expect.objectContaining({connectionId: 'saved', executionMode: 'agent'})}, 3);
 });
 it('rechecks the session lock on save', () => {

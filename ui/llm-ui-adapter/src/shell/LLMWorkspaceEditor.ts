@@ -960,7 +960,7 @@ export class LLMWorkspaceEditor implements IEditor {
             historyTarget: manifest.parentSessionId ? [...snapshot.sessions].reverse().find(group => group.target)?.target : undefined,
             sessionSettings,
         });
-        else if (sessionSettings && (sessionSettings.executionModeLocked || sessionSettings.flowId)) {
+        else if (sessionSettings && (sessionSettings.executionMode !== undefined || sessionSettings.flowId)) {
             this.chatInput.setConfig({settings: {executionMode: sessionSettings.executionMode,
                 executionModeLocked: sessionSettings.executionModeLocked, flowId: sessionSettings.flowId,
                 flowRevision: sessionSettings.flowRevision, flowParameters: sessionSettings.flowParameters}});

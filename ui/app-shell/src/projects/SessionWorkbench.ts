@@ -3616,7 +3616,7 @@ export class SessionWorkbench implements WorkspaceController {
             mountTitleBar: (container, parts) => this.tabs.mountTitleBar(container, parts, () => this.toggleSidebar()),
             mountCompactNavigation: container => this.tabs.mountCompactNavigation(container, scope?.displayName ?? scope?.name ?? '', () => this.toggleSidebar()),
             onStartConversationDraft: !root && manifest.folder ? input => this.startSessionDraft(folderBrowserPath(manifest.folder), input) : undefined,
-            ...(root && {readOnly: !this.management?.canOperate}),
+            ...(root && {readOnly: !this.management?.canOperate, allowExecutionModeSelection: false}),
             initialData: await this.activatePrepared(prepared, branch), remoteAgents: this.remoteAgentControls(manifest.folder, project), initialInputState,
             resolveSubmission: project && !root ? async () => {
                 if (!initialSubmission) return this.projects!.drafts.submissionForSession(project.project.id, id);

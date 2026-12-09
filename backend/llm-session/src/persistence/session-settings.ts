@@ -2,15 +2,16 @@ import { mergeExecutionMode } from '../session/execution-mode-policy';
 import { DEFAULT_SESSION_SETTINGS, type ChatSessionSettings } from '../contracts';
 import type { ConversationManifest } from './types';
 
-/** Older conversations with history retain their saved mode on upgrade. */
+/** Retain legacy preferences while retiring the session-wide lock. */
 export function sessionSettings(raw: string | null | undefined, manifest: ConversationManifest): ChatSessionSettings {
     const saved = JSON.parse(raw ?? '{}') as Partial<ChatSessionSettings>;
     if (!saved || typeof saved !== 'object' || Array.isArray(saved)) throw new Error('Invalid Session settings');
-    return { ...DEFAULT_SESSION_SETTINGS, ...saved,
-        executionModeLocked: saved.executionModeLocked === true || (saved.executionModeLocked === undefined && !!manifest.rootRoundId && !manifest.flow) };
+    const legacyChat = saved.executionModeLocked === true || (saved.executionModeLocked === undefined && !!manifest.rootRoundId && !manifest.flow);
+    return {...DEFAULT_SESSION_SETTINGS, ...saved, executionMode: saved.executionMode ?? (legacyChat ? 'chat' : undefined),
+        executionModeLocked: false};
 }
 
-/** Run inside the settings transaction so stale preferences cannot undo admission. */
+/** Merge within the settings transaction. */
 export function mergeSessionSettings(current: ChatSessionSettings, patch: Partial<ChatSessionSettings>): ChatSessionSettings {
     if (current.harnessConnectionId && Object.hasOwn(patch, 'harnessConnectionId') && patch.harnessConnectionId !== current.harnessConnectionId)
         throw Object.assign(new Error('Harness execution target is fixed for this Session'), {code: 'HARNESS_CONNECTION_CHANGED'});

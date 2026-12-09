@@ -1,12 +1,10 @@
 import { expect, it } from 'vitest';
+import { DEFAULT_SESSION_SETTINGS } from '../src/contracts';
 import { mergeExecutionMode } from '../src/session/execution-mode-policy';
 
-it('keeps an admitted mode despite stale unlock and undefined preference patches', () => {
-    expect(mergeExecutionMode({ executionMode: 'agent', executionModeLocked: true }, { executionMode: undefined, executionModeLocked: false }))
-        .toEqual({ executionMode: 'agent', executionModeLocked: true });
-    expect(() => mergeExecutionMode({ executionMode: 'agent', executionModeLocked: true }, { executionMode: 'chat' })).toThrow();
-});
-it('normalizes an omitted locked mode and rejects invalid new modes', () => {
-    expect(mergeExecutionMode({ executionModeLocked: true }, {})).toEqual({ executionMode: 'chat', executionModeLocked: true });
-    expect(() => mergeExecutionMode({}, { executionMode: 'invalid' as never })).toThrow('Invalid chat execution mode');
+it('changes a persisted preference and ignores a legacy session lock', () => {
+    const legacy = {...DEFAULT_SESSION_SETTINGS, executionMode: 'agent' as const, executionModeLocked: true};
+    expect(mergeExecutionMode(legacy, { executionMode: 'chat' })).toEqual({ executionMode: 'chat', executionModeLocked: false });
+    expect(mergeExecutionMode(legacy, { executionMode: undefined })).toEqual({ executionMode: 'agent', executionModeLocked: false });
+    expect(() => mergeExecutionMode(legacy, { executionMode: 'invalid' as never })).toThrow('Invalid chat execution mode');
 });

@@ -47,7 +47,7 @@ export interface ChatSessionSettings {
     /** Omitted means follow the global default connection. */
     connectionId?: string;
     executionMode?: ChatExecutionMode;
-    /** Fixed after the first accepted direct run. */
+    /** @deprecated Direct execution preferences are mutable. */
     executionModeLocked?: boolean;
     version: '1.0';
     modelId?: string;
@@ -58,7 +58,6 @@ export interface ChatSessionSettings {
 }
 
 export const DEFAULT_SESSION_SETTINGS: ChatSessionSettings = {
-    executionMode: 'chat',
     executionModeLocked: false,
     version: '1.0',
     modelId: undefined,

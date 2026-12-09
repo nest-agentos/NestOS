@@ -166,8 +166,9 @@ export class ChatDraftEditor extends BaseSettingsEditor<IAgentConfigService> {
             mountComposerMenu: (root, context) => {
                 const release = mountChatSettings(root, () => this.view, () => this.store.preferences(this.view?.getDraft()).settings, failure => this.report(failure), () => {
                     const target = this.view?.getDraft().target;
+                    const execution = this.executors.find(agent => agent.id === target?.id)?.execution?.kind;
                     return this.config.sessionDraft?.executorScope !== 'remote' && target?.kind !== 'flow'
-                        && this.executors.find(agent => agent.id === target?.id)?.execution?.kind !== 'flow';
+                        && execution !== 'flow' && execution !== 'harness';
                 });
                 const actions = this.draftActions(root), menu = mountChatInputMenu(root, {view: context.view,
                     settings: () => store.preferences(context.view.getDraft()).settings,

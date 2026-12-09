@@ -55,7 +55,7 @@ it('freezes the send mode before an attachment upload and keeps Flow routing aut
         overrides: expect.objectContaining({ executionMode: 'chat' }),
         sendIntent: expect.objectContaining({ execution: { kind: 'agent', agentId: 'default', mode: 'chat' } }),
     }));
-    expect(context.chatInput.setConfig).toHaveBeenCalledWith({ settings: { executionMode: 'chat', executionModeLocked: true } });
+    expect(context.chatInput.setConfig).not.toHaveBeenCalled();
     await command.run({ text: 'flow', files: [], overrides: { executionMode: 'chat', flowId: 'review', flowRevision: 3 } });
     expect(execute).toHaveBeenCalledWith(SessionCommand.Send, expect.objectContaining({ sendIntent: expect.objectContaining({
         execution: { kind: 'flow', flowId: 'review', revision: 3, parameters: undefined },
