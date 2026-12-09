@@ -187,9 +187,12 @@ export class TagDrawer {
         if (this.isVisible() && this.dirty) void this.refresh();
     }
 
-    invalidate(): void {
+    invalidate(): 'refreshing' | 'pending' | 'hidden' {
         this.dirty = true;
-        if (this.isVisible()) void this.refresh();
+        if (!this.isVisible()) return 'hidden';
+        if (this.loading) return 'pending';
+        void this.refresh();
+        return 'refreshing';
     }
 
     markStaleWhenHidden(): void {
@@ -565,7 +568,7 @@ export class TagDrawer {
         } finally {
             if (generation === this.loadGeneration) {
                 this.loading = false;
-                this.refreshButton.disabled = false;
+                this.finishRefresh();
             }
         }
     }
@@ -664,15 +667,20 @@ export class TagDrawer {
         } finally {
             if (this.acceptsPage(generation)) {
                 this.loading = false;
-                this.refreshButton.disabled = false;
                 if (!cursor) this.renderPaged();
                 else this.renderPageControls();
+                this.finishRefresh();
             }
         }
     }
 
     private acceptsPage(generation: number): boolean {
         return generation === this.loadGeneration && !this.abort.signal.aborted;
+    }
+
+    private finishRefresh(): void {
+        this.refreshButton.disabled = false;
+        if (this.dirty && this.isVisible() && !this.abort.signal.aborted) void this.refresh();
     }
 
     private applyPage(page: WorkbenchTagPage, cursor?: string): void {

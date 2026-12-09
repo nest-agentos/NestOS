@@ -68,7 +68,7 @@ it('keeps all-project sidebar sessions after refresh and shares project rows wit
     } finally { await workbench.destroy(); await mounts.dispose(); await files.dispose(); await repository.dispose(); await manager.dispose(); sidebar.remove(); main.remove(); }
 });
 
-it('refreshes the sidebar after an editor reports the saved title without a repository notification', async () => {
+it('refreshes both sidebar views after a saved title without a repository notification', async () => {
     const {manager} = await createVFS({rootBackend: new MemoryBackend()}), root = await manager.openFileSystem('/');
     const repository = new SessionRepository(root); await repository.init();
     const {projects, mounts, files} = await projectServices(root, repository); await projects.ensureStartup();
@@ -78,14 +78,25 @@ it('refreshes the sidebar after an editor reports the saved title without a repo
     document.body.append(sidebar, main);
     const factory = vi.fn(async (_host: HTMLElement, _options: EditorOptions) => ({commands: {}, destroy() {}}));
     const notifications = vi.spyOn(repository, 'subscribe').mockReturnValue(() => {});
+    const readWorkbenchTags = vi.fn(async () => ({rows: [{key: sessionId, kind: 'session' as const, path: sessionId, tags: [], activityAt: 1,
+        projectId: project.project.id, projectName: project.name, title: (await repository.getManifest(sessionId)).title}], failures: []}));
     const workbench = createTestWorkbench({sidebar, container: main, repository, files, projects, directoryMounts: mounts,
-        kernel: {onChanged: () => () => {}, async *listSessions() {}} as never, factory: factory as never, onSelect() {}});
+        kernel: {onChanged: () => () => {}, async *listSessions() {}} as never, factory: factory as never, onSelect() {}}, {readWorkbenchTags});
     try {
         await workbench.start(); await workbench.openResource(path); await workbench.openResource(sessionId);
-        await vi.waitFor(() => expect(sidebar.textContent).toContain('Original title'));
+        const projectView = sidebar.querySelector('[data-section=navigation]')!;
+        const tagRows = sidebar.querySelector('.workbench-tags-drawer__list')!;
+        await vi.waitFor(() => expect(projectView.textContent).toContain('Original title'));
+        sidebar.querySelector<HTMLButtonElement>('[data-sidebar-view=tags]')!.click();
+        await vi.waitFor(() => expect(tagRows.textContent).toContain('Original title'));
+        const beforeRename = readWorkbenchTags.mock.calls.length;
         await repository.updateManifest(sessionId, {title: 'Saved replacement'});
-        factory.mock.lastCall![1].onConversationTitle!('Saved replacement');
-        await vi.waitFor(() => expect(sidebar.textContent).toContain('Saved replacement'), {timeout: 4000});
+        const notifyTitle = factory.mock.lastCall![1].onConversationTitle!;
+        notifyTitle('Saved replacement'); notifyTitle('Saved replacement');
+        await vi.waitFor(() => expect(tagRows.textContent).toContain('Saved replacement'));
+        expect(readWorkbenchTags).toHaveBeenCalledTimes(beforeRename + 1);
+        sidebar.querySelector<HTMLButtonElement>('[data-sidebar-view=navigation]')!.click();
+        await vi.waitFor(() => expect(projectView.textContent).toContain('Saved replacement'), {timeout: 4000});
         expect(factory).toHaveBeenCalledTimes(1);
     } finally {
         await workbench.destroy(); notifications.mockRestore(); await mounts.dispose(); await files.dispose();

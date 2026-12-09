@@ -1169,6 +1169,13 @@ export class SessionWorkbench implements WorkspaceController {
         }
         this.viewRefresh.mark(source, this.resourceNavigationVisible || !!this.active, delayMs);
     }
+    private refreshSessionTitle(sessionId: string): void {
+        const started = performance.now(), operationId = randomUUID();
+        const tags = this.tagDrawer?.invalidate() ?? 'unavailable';
+        this.scheduleRefresh('session-title');
+        sidebarLog.info('session.title.refresh', {operation: 'session.title.refresh', operationId, sessionId, stage: 'invalidate', result: 'success', tags,
+            project: this.resourceNavigationVisible ? 'scheduled' : 'hidden', durationMs: Math.round(performance.now() - started)});
+    }
     private beginDraftHandoff(): () => void {
         if (!this.draftHandoffs++) this.viewRefresh.pause();
         return () => {
@@ -3611,6 +3618,7 @@ export class SessionWorkbench implements WorkspaceController {
         initialSubmission?: SessionSubmission): Promise<EditorOptions> {
         const manifest = prepared.manifest, id = manifest.id, project = prepared.project, scope = project;
         const root = project?.project.id === SUPERADMIN_PROJECT_ID;
+        let displayedTitle = manifest.title;
         if (root) await this.refreshRootAccess();
         return {signal, filterExecutors: ids => this.filterProjectAgents(project?.project.id, ids),
             mountMoreMenu: root && this.management?.canOperate && this.backend.roomChains && this.backend.changeRoomChain
@@ -3619,7 +3627,10 @@ export class SessionWorkbench implements WorkspaceController {
             mountTitleBar: (container, parts) => this.tabs.mountTitleBar(container, parts, () => this.toggleSidebar()),
             onConversationTitle: title => {
                 for (const tab of this.tabs.values()) if (tab.conversationId === id) this.tabs.title(tab.id, title);
-                this.scheduleRefresh('session-title');
+                if (displayedTitle !== title) {
+                    displayedTitle = title;
+                    this.refreshSessionTitle(id);
+                }
             },
             mountCompactNavigation: container => this.tabs.mountCompactNavigation(container, scope?.displayName ?? scope?.name ?? '', () => this.toggleSidebar()),
             onStartConversationDraft: !root && manifest.folder ? input => this.startSessionDraft(folderBrowserPath(manifest.folder), input) : undefined,
