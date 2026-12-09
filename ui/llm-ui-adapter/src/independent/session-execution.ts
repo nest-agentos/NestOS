@@ -66,12 +66,13 @@ export class SessionExecution {
             const request = task.interactions[interactionId];
             if (!this.usable() || !this.owns(task) || terminal(task) || request?.status !== 'pending' || request.requestedAt !== input.revision)
                 throw Object.assign(new Error('Interaction changed; refresh before answering'), {code: 'STALE_INTERACTION'});
-            if (request.kind !== input.response.kind) throw new Error('Interaction response kind differs');
-            if (input.response.kind === 'approval' && !['approved', 'rejected'].includes(input.response.decisionId))
-                throw new Error('Unknown approval decision');
+            const response = input.response;
+            if (request.kind !== response.kind) throw new Error('Interaction response kind differs');
             const payload = payloadOf(request), fields = agentQuestionFields(payload.questions);
+            if (response.kind === 'approval' && !approvalChoices(payload).some(item => item.id === response.decisionId))
+                throw Object.assign(new Error('Unknown approval decision'), {code: 'TOOL_PERMISSION_DECISION_INVALID'});
             const value: JsonValue = input.response.kind === 'approval'
-                ? {approved: input.response.decisionId === 'approved', ...(input.response.note ? {note: input.response.note} : {})}
+                ? approvalResponse(input.response)
                 : fields.length ? agentQuestionAnswer(fields, input.response) : plainAnswer(input.response, payload);
             await handle.respond({interactionId, value}, {requestId: context.operationId});
         });
@@ -105,10 +106,40 @@ function projectInteraction(taskId: string, request: InteractionRecord<JsonValue
     const payload = payloadOf(request), fields = agentQuestionFields(payload.questions);
     const base = {id: JSON.stringify([taskId, request.id]), revision: request.requestedAt, title: request.prompt, state: 'pending' as const,
         detail: request.payload === undefined ? undefined : JSON.stringify(request.payload, null, 2)};
-    if (request.kind === 'approval') return {...base, kind: 'approval', note: true,
-        decisions: [{id: 'approved', label: t('chatInput.interaction.approve')}, {id: 'rejected', label: t('chatInput.interaction.reject')}]};
+    if (request.kind === 'approval') return {...base, ...toolApprovalPresentation(payload, request.prompt), kind: 'approval', note: true,
+        decisions: approvalChoices(payload)};
 
     return {...base, kind: 'input', fields: fields.length ? fields : [{id: 'answer', kind: 'text', multiline: true, label: payload.fields ? t('callable.independent.answer.json') : t('chatInput.interaction.answer'), required: true}]};
+}
+function toolApprovalPresentation(payload: Record<string, JsonValue>, prompt: string): Partial<Pick<InteractionView, 'title' | 'detail' | 'facts' | 'details'>> {
+    const permission = toolPermissionPayload(payload);
+    if (!permission) return {};
+    const first = Array.isArray(payload.calls) && payload.calls[0] && typeof payload.calls[0] === 'object' && !Array.isArray(payload.calls[0])
+        ? payload.calls[0] as Record<string, JsonValue> : undefined;
+    const tool = typeof first?.tool === 'string' && first.tool ? first.tool : undefined;
+    const accessText = permission.access === 'read' ? t('toolPermission.readAccess')
+        : permission.accessKnown === false ? t('toolPermission.unclassified') : t('toolPermission.writeAccess');
+    const facts = [...(tool ? [{label: t('toolPermission.approvalTool'), value: tool}] : []), {label: t('toolPermission.access'), value: accessText}];
+    const args = first?.args;
+    const hasArgs = args !== undefined && !(typeof args === 'object' && args !== null && !Array.isArray(args) && Object.keys(args).length === 0);
+    const details = hasArgs ? [{label: t('toolPermission.approvalParams'), text: JSON.stringify(args, null, 2)}] : [];
+    return {title: tool ? t('toolPermission.approvalTitle', {tool}) : prompt, detail: t('toolPermission.scope'), facts, details};
+}
+function toolPermissionPayload(payload: Record<string, JsonValue>): {outcome: 'ask'; access?: string; accessKnown?: boolean} | undefined {
+    const permission = payload.toolPermission;
+    if (!permission || typeof permission !== 'object' || Array.isArray(permission) || permission.outcome !== 'ask') return undefined;
+    return permission as {outcome: 'ask'; access?: string; accessKnown?: boolean};
+}
+function approvalChoices(payload: Record<string, JsonValue>): Array<{id: string; label: string}> {
+    if (!toolPermissionPayload(payload))
+        return [{id: 'approved', label: t('chatInput.interaction.approve')}, {id: 'rejected', label: t('chatInput.interaction.reject')}];
+    return [{id: 'rejected', label: t('toolPermission.deny')}, {id: 'approved', label: t('toolPermission.once')},
+        {id: 'read', label: t('toolPermission.read')}, {id: 'all', label: t('toolPermission.all')}];
+}
+function approvalResponse(response: Extract<import('@nestos/llm-ui').InteractionResponse, {kind: 'approval'}>): JsonValue {
+    const decision = response.decisionId;
+    return {approved: decision === 'approved', ...(decision === 'read' || decision === 'all' ? {toolPermission: decision} : {}),
+        ...(response.note ? {note: response.note} : {})};
 }
 function plainAnswer(response: Extract<import('@nestos/llm-ui').InteractionResponse, {kind: 'input'}>, payload: Record<string, JsonValue>): JsonValue {
     const text = String(response.values.answer ?? '');

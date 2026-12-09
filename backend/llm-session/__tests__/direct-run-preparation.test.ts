@@ -51,6 +51,27 @@ it('prepares detached data without a UI state, execution controller, Task admiss
     expect(prepared.task.input).toMatchObject({maxExchanges: 3, allowedToolIds: ['inspect'], messages: [{content: 'Assembled policy'}, {content: 'Hello'}]});
     expect(await kernel.listSessionTasks('target')).toEqual([]); expect(model).not.toHaveBeenCalled(); expect(native).not.toHaveBeenCalled();
 });
+it('uses Session tool approvals for a tool-enabled Agent whose execution mode was omitted', () => {
+    const input = preparation();
+    delete input.execution.task.input.overrides!.executionMode;
+    input.catalog.sessionToolPermissions = true;
+    input.policy = {maxExchanges: 3};
+    const run = prepareDirectRun(input);
+    expect(run.task.labels).toMatchObject({kind: 'agent', executionMode: 'agent'});
+    expect(run.task.input).toMatchObject({sessionToolPermissions: true, allowedToolIds: ['inspect'], maxExchanges: 3});
+});
+
+it('keeps explicit chat selection and uses Session tool approvals for its client WebSearch tool', () => {
+    const input = preparation();
+    input.execution.config.webSearchMode = 'client-tool';
+    input.execution.config.capabilityPolicy!.toolIds!.push('WebSearch');
+    input.catalog.definitions.push({name: 'WebSearch', description: 'Search'});
+    input.catalog.sessionToolPermissions = true;
+    const run = prepareDirectRun(input);
+    expect(run.task.labels).toMatchObject({executionMode: 'chat'});
+    expect(run.task.input).toMatchObject({sessionToolPermissions: true, allowedToolIds: ['WebSearch']});
+});
+
 it('replays an existing deferred direct Task using the exact legacy submission fingerprint', async () => {
     const input = preparation(), {execution, snapshot, catalog} = input;
     const legacy = directTaskSpec(execution, snapshot, catalog, [], snapshotDirectAgentPolicy());

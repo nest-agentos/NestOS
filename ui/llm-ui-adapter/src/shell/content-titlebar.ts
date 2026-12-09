@@ -4,7 +4,7 @@ import type {ToolbarContext} from '@nestos/llm-ui';
 const mounted = new WeakMap<HTMLElement, () => void>();
 
 /** Consume public header slots without querying the independent chat DOM. */
-export function mountEditorTitleBar(root: HTMLElement, options: Pick<EditorOptions, 'mountTitleBar' | 'mountConversationActions'>, context: ToolbarContext, title?: HTMLElement): () => void {
+export function mountEditorTitleBar(root: HTMLElement, options: Pick<EditorOptions, 'mountTitleBar' | 'mountConversationActions'>, context: ToolbarContext, title?: HTMLElement, contextEmbedded = !!title): () => void {
     const header = context.header;
     mounted.get(root)?.();
     const actions = options.mountConversationActions ? document.createElement('span') : undefined;
@@ -16,7 +16,7 @@ export function mountEditorTitleBar(root: HTMLElement, options: Pick<EditorOptio
     }
     const hidden = header.title.hidden; if (title) header.title.hidden = true;
     root.dataset.hostTitlebar = 'true';
-    const release = options.mountTitleBar(root, {title: title ?? header.title, contextEmbedded: !!title, editable: !!title,
+    const release = options.mountTitleBar(root, {title: title ?? header.title, contextEmbedded, editable: !!title,
         actions: [header.status, header.extra, header.primary], trailing: actions ? [actions] : undefined, menu: header.menu, menuBody: header.menuBody});
     let closed = false;
     const destroy = () => {if (closed) return; closed = true;

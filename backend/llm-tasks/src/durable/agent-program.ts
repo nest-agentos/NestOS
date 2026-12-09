@@ -1,4 +1,4 @@
-import { DEFAULT_AGENT_MAX_EXCHANGES } from '../contracts';
+import { DEFAULT_AGENT_MAX_EXCHANGES, TOOL_PERMISSION_EFFECT, type ToolPermissionCheck, type ToolPermissionResult } from '../contracts';
 import { type ChatMessage, type ToolCall } from '@nestos/llm-context';
 import { type ToolInvokeResult } from '@nestos/tools/contracts';
 import {
@@ -54,6 +54,7 @@ export class DurableAgentProgram implements DurableTaskProgram<DurableAgentState
         if (state.phase === 'collecting') return collect(state, event);
         if (state.phase === 'llm') return handleLlm(state, event);
         if (state.phase === 'tool') return handleTool(state, event);
+        if (state.phase === 'tool-permission') return handleToolPermission(state, event);
         if (state.phase === 'approval' || state.phase === 'human') return handleInteraction(state, event);
         return fail(state, `Unsupported Agent phase: ${state.phase}`);
     }
@@ -148,10 +149,37 @@ function dispatchNextCall(
         (tool.definition.function?.name ?? tool.definition.name) === toolName(call))) {
         return fail(state, `Tool is not authorized for this task: ${toolName(call)}`, 'TOOL_NOT_ALLOWED');
     }
-    if (requiresApproval(state, call) && !isCallApproved(state, call)) {
-        return requestInteraction(state, call, false, actions);
+    if (!isCallApproved(state, call)) {
+        if (state.input.sessionToolPermissions) return checkToolPermission(state, call, actions);
+        if (requiresApproval(state, call)) return requestInteraction(state, call, false, actions);
     }
     return requestTool(state, actions);
+}
+
+function checkToolPermission(state: DurableAgentState, call: ToolCall, actions: KernelAction[], response?: ToolPermissionCheck['response']): Decision<DurableAgentState, DurableAgentOutput> {
+    const id = `tool-permission:${state.exchanges}:${state.callIndex}:${response ? 'response' : 'check'}`;
+    state.phase = 'tool-permission';
+    state.toolPermissionEffectId = id;
+    delete state.toolPermission;
+    actions.push({type: 'effect', effect: {id, kind: TOOL_PERMISSION_EFFECT, version: '1', idempotencyKey: id,
+        request: {toolId: toolName(call), ...(response ? {response} : {})}}});
+    return {state, actions, next: {type: 'wait', on: {type: 'effect', id}}};
+}
+
+function handleToolPermission(state: DurableAgentState, event: TaskInputEvent): Decision<DurableAgentState, DurableAgentOutput> {
+    const call = state.pendingCalls[state.callIndex];
+    if (!call || (event.type !== 'effect-completed' && event.type !== 'effect-failed') || event.effectId !== state.toolPermissionEffectId)
+        return fail(state, 'Unexpected tool permission result', 'TOOL_PERMISSION_RESULT_INVALID');
+    delete state.toolPermissionEffectId;
+    if (event.type === 'effect-failed') return {state, next: {type: 'fail', error: event.error}};
+    const result = event.result as ToolPermissionResult;
+    if (result?.outcome === 'allow') return allowCall(state, call);
+    if (result?.outcome === 'deny') return rejectCall(state);
+    if (result?.outcome === 'ask') {
+        state.toolPermission = result;
+        return requestInteraction(state, call, false, []);
+    }
+    return fail(state, 'Unknown tool permission result', 'TOOL_PERMISSION_RESULT_INVALID');
 }
 
 function requestInteraction(
@@ -173,7 +201,8 @@ function requestInteraction(
             prompt: interactionPrompt(args, human),
             payload: jsonValue(human
                 ? { questions: args.questions ?? null, options: args.options ?? null }
-                : { callId: call.id, calls: [{ tool: toolName(call), args }] }),
+                : { callId: call.id, calls: [{ tool: toolName(call), args }],
+                    ...(state.toolPermission ? {toolPermission: state.toolPermission} : {}) }),
         },
     });
     return { state, actions, next: { type: 'wait', on: { type: 'interaction', id: interactionId } } };
@@ -209,13 +238,8 @@ function handleInteraction(
         }
         state.approvalProtocol = 2;
         state.pendingApprovalInteractionId = undefined;
-        if (!interactionApproved(event.value)) {
-            appendRejected(state, 'Tool execution was not authorized');
-            state.phase = 'collecting';
-            return requestLlm(state);
-        }
-        state.approvedCallKeys = [...new Set([...(state.approvedCallKeys ?? []), approvalKey(state, call)])];
-        return dispatchNextCall(state, []);
+        if (state.toolPermission) return answerToolPermission(state, call, event.value);
+        return interactionApproved(event.value) ? allowCall(state, call) : rejectCall(state);
     }
     if (state.phase === 'human') {
         appendHumanResponse(state, event.value);
@@ -223,6 +247,35 @@ function handleInteraction(
         return requestLlm(state);
     }
     return fail(state, `Unexpected interaction phase: ${state.phase}`);
+}
+
+function answerToolPermission(state: DurableAgentState, call: ToolCall, value: JsonValue): Decision<DurableAgentState, DurableAgentOutput> {
+    const pending = state.toolPermission!;
+    const requested = isRecord(value) ? value.toolPermission : undefined;
+    if (requested === 'read' || requested === 'all' || interactionApproved(value)) {
+        const decision = requested === 'read' || requested === 'all' ? requested : 'approved';
+        const {revision, defaultRevision, access} = pending;
+        return checkToolPermission(state, call, [], {decision, revision, defaultRevision, access});
+    }
+    return rejectCall(state);
+}
+
+function allowCall(state: DurableAgentState, call: ToolCall): Decision<DurableAgentState, DurableAgentOutput> {
+    state.approvedCallKeys = [...new Set([...(state.approvedCallKeys ?? []), approvalKey(state, call)])];
+    return dispatchNextCall(state, []);
+}
+
+function rejectCall(state: DurableAgentState): Decision<DurableAgentState, DurableAgentOutput> {
+    delete state.toolPermission;
+    const reason = 'Tool execution was not authorized';
+    if (state.input.sessionToolPermissions) {
+        const call = state.pendingCalls[state.callIndex];
+        state.messages.push({role: 'tool', tool_call_id: call.id, content: reason});
+        return continueToolBatch(state, [emit({type: 'tool:error', call: {...callInfo(call), error: reason}})]);
+    }
+    appendRejected(state, reason);
+    state.phase = 'collecting';
+    return requestLlm(state);
 }
 
 function requestTool(
@@ -255,6 +308,10 @@ function handleTool(state: DurableAgentState, event: TaskInputEvent): Decision<D
     const actions = [emit(result.success
         ? { type: 'tool:success', call: { ...callInfo(call), result: result.output } }
         : { type: 'tool:error', call: { ...callInfo(call), error: result.error ?? result.output } })];
+    return continueToolBatch(state, actions);
+}
+
+function continueToolBatch(state: DurableAgentState, actions: KernelAction[]): Decision<DurableAgentState, DurableAgentOutput> {
     state.callIndex++;
     if (state.callIndex < state.pendingCalls.length) return dispatchNextCall(state, actions);
     state.pendingCalls = [];

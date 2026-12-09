@@ -12,6 +12,7 @@ import { SessionDirectoryStorageResolver } from '../../../backend/llm-session/sr
 import { createLLMFactory } from '../../llm-ui-adapter/src/chat';
 import { LLMWorkspaceEditor } from '../../llm-ui-adapter/src/shell/LLMWorkspaceEditor';
 import type { ICommandBus } from '@nestos/llm-session/contracts';
+import {mountTitleBar} from '@nestos/ui-common';
 
 const cleanup: Array<() => void | Promise<void>> = [];
 afterEach(async () => {
@@ -265,6 +266,29 @@ it('persists Agent and Connection changes to the original Session before disposa
     expect((await fresh.getSessionSettings(f.id))).toMatchObject({ connectionId: 'chosen-connection', modelTier: 'fast' });
     expect((await fresh.getUIState(f.id))?.branchDrafts?.main?.inputAgentId).toBe('chosen');
     expect((await fresh.getSessionSettings(otherId)).connectionId).not.toBe('chosen-connection');
+});
+
+it.each([false, true])('renames the persisted Session while retaining composer input (host title bar: %s)', async hostBar => {
+    const f = await fixture(), container = document.createElement('div'), titleChanged = vi.fn();
+    document.body.append(container);
+    const factory = createLLMFactory(f.agents as never, {sessionManager: f.sessions, sessionRepository: f.repository, commandBus: f.commandBus});
+    const editor = await factory(container, {target: {kind: 'session', sessionId: f.id}, onConversationTitle: titleChanged,
+        ...(hostBar ? {mountTitleBar: (root, parts) => mountTitleBar(root, parts).destroy} : {})});
+    cleanup.push(() => editor.destroy());
+    const title = container.querySelector<HTMLButtonElement>('.llm-chat__rename-title button')!;
+    const name = container.querySelector<HTMLInputElement>('.llm-chat__rename-title input')!;
+    const text = container.querySelector<HTMLTextAreaElement>('textarea')!;
+    text.value = 'Unsent draft'; text.dispatchEvent(new Event('input', {bubbles: true}));
+    title.click(); expect(name.value).toBe('Loaded title');
+    name.value = 'Cancelled';
+    name.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}));
+    expect((await f.repository.getManifest(f.id)).title).toBe('Loaded title');
+    title.click(); name.value = ' Renamed session ';
+    name.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true}));
+    await vi.waitFor(() => expect(title.textContent).toBe('Renamed session'));
+    expect((await f.repository.getManifest(f.id)).title).toBe('Renamed session');
+    expect(titleChanged).toHaveBeenCalledWith('Renamed session');
+    expect(text.value).toBe('Unsent draft');
 });
 
 it('releases layout and shared connection subscriptions after factory initialization fails', async () => {

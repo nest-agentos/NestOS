@@ -11,7 +11,7 @@ import {directHarnessContextIdentity} from '../contracts/context-options';
 
 import type {ChatAttachment, ExecutionTask, ExecutorConfig} from '../core/types';
 
-export interface DirectToolCatalog {definitions: ToolDefinition[]; externalIds: string[];}
+export interface DirectToolCatalog {definitions: ToolDefinition[]; externalIds: string[]; sessionToolPermissions?: boolean;}
 /** Ready context and input only; planning does not require a UI state or a running Task. */
 export interface DirectConversationInput {
     defaultHarnessConversation?: import('@nestos/kernel-adapters/contracts').ConversationSelection;
@@ -97,15 +97,17 @@ function nativeTaskSpec(execution: DirectConversationInput, snapshot: ContextSna
 function modelTaskSpec(execution: DirectConversationInput, snapshot: ContextSnapshot,
     catalog: DirectToolCatalog, skills: LLMSkill[], policy: ResolvedDirectAgentPolicy): TaskSpec<DurableAgentInput> {
     const tools = directToolIds(execution.config, execution.task.input, execution.managedToolIds);
-    const mode = directExecutionMode(execution.task.input);
+    const sessionToolPermissions = tools.length > 0 && catalog.sessionToolPermissions === true && execution.managedToolIds === undefined;
+    const mode = directExecutionMode(execution.task.input) ?? (sessionToolPermissions ? 'agent' : undefined);
     const { definitions, allowedToolIds, skillContexts } = directBindings(execution, catalog, skills, tools);
     return {
         program: { kind: mode === 'agent' || tools.length ? 'llm.agent' : 'llm.chat', version: '1' },
         input: buildLlmTaskInput({
-            ...directInput(execution, snapshot, policy),
+            ...directInput(execution, snapshot, policy, mode),
             tools: definitions,
             allowedToolIds,
             externalToolIds: catalog.externalIds,
+            sessionToolPermissions: sessionToolPermissions ? true : undefined,
             memoryPolicy: execution.config.memoryPolicy,
             ...(skillContexts.length ? { skillContexts } : {}),
         }),
@@ -181,8 +183,8 @@ function directBindings(execution: DirectConversationInput, catalog: DirectToolC
         allowedToolIds, new Set(execution.config.capabilityPolicy?.skillIds ?? []));
     return { definitions, allowedToolIds, skillContexts };
 }
-function directInput(execution: DirectConversationInput, snapshot: ContextSnapshot, policy: ResolvedDirectAgentPolicy) {
-    const mode = directExecutionMode(execution.task.input);
+function directInput(execution: DirectConversationInput, snapshot: ContextSnapshot, policy: ResolvedDirectAgentPolicy,
+    mode: ReturnType<typeof directExecutionMode>) {
     return {
         sessionId: execution.task.sessionId,
         roundId: execution.roundId,

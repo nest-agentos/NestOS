@@ -2,9 +2,46 @@ import {formatDefaultFileTitle} from '@nestos/common';
 import { afterEach, expect, it, vi } from 'vitest';
 import { MemoryBackend } from '@nestos/vfs-core';
 import { RoundLog, SessionCommand, type RegenerateResult, type SessionGroup, type SessionEventEnvelope } from '@nestos/llm-session';
-import { createApplicationRuntime } from '../src/runtime/create-application-runtime';
+import { createApplicationRuntime, type ApplicationRuntime } from '../src/runtime/create-application-runtime';
+import {bindApplicationBackend} from '../src/host/application-client';
+import {ToolPermissionCommand, type ToolPermissionRow} from '@nestos/llm-tasks/contracts';
 
 afterEach(() => vi.unstubAllGlobals());
+
+async function configureGrepDefault(runtime: ApplicationRuntime) {
+    const toolbox = await bindApplicationBackend(runtime).toolboxView();
+    try {
+        expect(await toolbox.resources.getToolPermission('builtin:Grep')).toEqual({
+            permission: null, access: 'read', accessKnown: true, exempt: false, defaultRevision: 0,
+        });
+        expect(await toolbox.resources.getToolPermission('builtin:AskUserQuestion')).toMatchObject({
+            permission: null, exempt: true,
+        });
+        await toolbox.resources.saveToolPermission('builtin:Grep', {permission: 'ask', defaultRevision: 0}, 'grep-default');
+        expect(await toolbox.resources.getToolPermission('builtin:Grep')).toEqual({
+            permission: 'ask', access: 'read', accessKnown: true, exempt: false, defaultRevision: 1,
+        });
+    } finally {await toolbox.dispose();}
+}
+
+async function approveGrep(runtime: ApplicationRuntime, sessionId: string, rememberRead: boolean) {
+    const kernel = runtime.kernel.kernel;
+    const {task, request} = await vi.waitFor(async () => {
+        const tasks = await kernel.listSessionTasks(sessionId);
+        const task = tasks.find(item => Object.values(item.interactions).some(request => request.status === 'pending'));
+        const request = Object.values(task?.interactions ?? {}).find(item => item.status === 'pending');
+        if (!task || !request) throw new Error('Waiting for the tool approval');
+        return {task, request};
+    });
+    expect(request.payload).toMatchObject({toolPermission: {outcome: 'ask', revision: null, defaultRevision: rememberRead ? 1 : 0, access: 'read', accessKnown: true}});
+    const handle = await kernel.openTask(task.id);
+    await handle.respond({interactionId: request.id, value: rememberRead ? {toolPermission: 'read'} : {approved: true}}, {requestId: `${task.id}-grep-approval`});
+    if (rememberRead) await vi.waitFor(async () => {
+        const rows = await runtime.commandBus.execute<ToolPermissionRow[]>(ToolPermissionCommand.List, {sessionId});
+        expect(rows.some(row => row.id === 'AskUserQuestion')).toBe(false);
+        expect(rows.find(row => row.id === 'Grep')).toMatchObject({access: 'read', accessKnown: true, permission: 'ask', override: 'read', revision: 1});
+    });
+}
 
 async function backend() {
     const backend = new MemoryBackend(); await backend.init();
@@ -18,10 +55,11 @@ async function backend() {
 }
 
 it.each([
-    { mode: 'agent', shell: false },
-    { mode: 'agent', shell: true },
-    { mode: 'chat', shell: true },
-] as const)('passes default tools in $mode mode (shell=$shell) and executes a real workspace search', async ({ mode, shell }) => {
+    { mode: 'agent', shell: false, omitMode: false },
+    { mode: 'agent', shell: true, omitMode: false },
+    { mode: 'agent', shell: false, omitMode: true },
+    { mode: 'chat', shell: true, omitMode: false },
+] as const)('runs a workspace search with $mode mode (shell=$shell, omitted mode=$omitMode)', async ({ mode, shell, omitMode }) => {
     const requests: Array<any> = [];
     vi.stubGlobal('fetch', vi.fn(async (_url, options) => {
         requests.push(JSON.parse(options.body));
@@ -54,11 +92,17 @@ it.each([
         await source.driver.createFile({ parentPath: '/outside', name: 'hidden.txt', content: 'hidden mdx evidence', recursive: true });
         const id = await runtime.sessionRepository.createSession('Harness tools');
         await runtime.commandBus.execute(SessionCommand.Bind, { sessionId: id });
+        if (mode === 'agent' && shell) await configureGrepDefault(runtime);
+        const agentId = omitMode ? 'existing-tool-agent' : 'default';
+        if (omitMode) await runtime.agentService.saveAgent({id: agentId, name: 'Existing tool Agent', type: 'agent', config: {},
+            capabilityPolicy: {toolIds: ['Grep'], mcpProfileIds: []}});
+        const overrides = {streamMode: false, webSearchEnabled: false, ...(omitMode ? {} : {executionMode: mode})};
         unsubscribe = runtime.sessionManager.onEvent(event => events.push(event));
-        await runtime.commandBus.execute(SessionCommand.Send, { text: 'current dir which file include mdx string?', files: [], agentId: 'default',
-            overrides: { executionMode: mode, streamMode: false, webSearchEnabled: false },
-            sendIntent: { branch: { mode: 'continue' }, retention: { mode: 'persistent' }, execution: { kind: 'agent', agentId: 'default', mode } } });
+        await runtime.commandBus.execute(SessionCommand.Send, {text: 'current dir which file include mdx string?', files: [], agentId, overrides,
+            sendIntent: {branch: {mode: 'continue'}, retention: {mode: 'persistent'},
+                execution: {kind: 'agent', agentId, ...(omitMode ? {} : {mode})}}});
         if (mode === 'agent') {
+            await approveGrep(runtime, id, shell);
             await vi.waitFor(() => expect(events.some(event => event.type === 'tool:running')).toBe(true));
             const appended = events.findIndex(event => event.type === 'node:appended' && event.payload.node.executorType === 'tool');
             const running = events.findIndex(event => event.type === 'tool:running');
@@ -79,7 +123,8 @@ it.each([
                 && event.payload.call.progress?.message?.includes('cwd: /workspace'));
             expect(progress).toMatchObject({ payload: { call: { toolId: 'grep-mdx', name: 'Grep',
                 input: { pattern: 'mdx', path: '.' }, progress: { message: expect.stringContaining('cwd: /workspace') } } } });
-            expect(input.allowedToolIds).toEqual(['Read', 'Glob', 'Grep', 'Write', 'Edit', ...(shell ? ['Bash'] : [])]);
+            expect(task.labels?.executionMode).toBe('agent');
+            expect(input.allowedToolIds).toEqual(omitMode ? ['Grep'] : ['Read', 'Glob', 'Grep', 'Write', 'Edit', ...(shell ? ['Bash'] : [])]);
             expect(input.tools.map(tool => tool.function?.name ?? tool.name)).toEqual(expect.arrayContaining(input.allowedToolIds));
             expect(requests).toHaveLength(2);
             for (const tool of requests[0].tools) expect(tool).toMatchObject({ type: 'function', function: {
@@ -109,14 +154,20 @@ it.each([
             messageId: fromAssistant ? target.assistantId : target.userMessageId,
         })).toEqual({ allowed: true });
         const rerun = await runtime.commandBus.execute<RegenerateResult>(fromAssistant ? SessionCommand.Regenerate : SessionCommand.RegenerateFromUser, {
-            ...target, options: { overrides: { executionMode: mode, streamMode: false, webSearchEnabled: false } },
+            ...target, options: {overrides},
         });
         expect(rerun.branchCreated).toBe(true);
+        if (mode === 'agent' && !shell) await approveGrep(runtime, id, false);
         await vi.waitFor(async () => {
             const tasks = await runtime.kernel.kernel.listSessionTasks(id);
             expect(tasks).toHaveLength(2);
             expect(tasks.every(record => record.status === 'succeeded')).toBe(true);
         }, { timeout: 10_000 });
+        if (mode === 'agent' && shell) {
+            const input = {sessionId: id, toolId: 'Grep', permission: null, revision: 1, operationId: 'grep-inherit'};
+            expect(await runtime.commandBus.execute(ToolPermissionCommand.Set, input)).toEqual({revision: 2});
+            expect(await runtime.commandBus.execute(ToolPermissionCommand.Set, input)).toEqual({revision: 2});
+        }
         const tasks = await runtime.kernel.kernel.listSessionTasks(id);
         const retry = tasks.find(record => record.id !== task.id)!;
         expect(retry.program).toEqual(task.program);

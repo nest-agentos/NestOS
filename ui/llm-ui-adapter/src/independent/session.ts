@@ -98,6 +98,7 @@ class SessionChatBinding {
     private readonly admissionChecks = new Map<string, Promise<boolean>>();
     private readonly requestingReceipt = new Set<string>();
     private historyRefresh?: Promise<void>;
+    private confirmedTitle?: {title: string; revision?: number; previous: string};
     private closed = false;
     private active = true;
     private presentation?: SessionCallPresentation;
@@ -201,7 +202,7 @@ class SessionChatBinding {
         const records = this.operations.getSnapshot();
         const {messages, hasEarlier, earlierSubmissions} = this.projectHistory(snapshot?.sessions ?? this.options.session.getSessions(), records);
         const running = this.execution?.running || (current ? this.options.session.isGenerating() : snapshot?.isRunning);
-        this.source.publish({ title: snapshot?.view?.manifest.title ?? this.options.title ?? '',
+        this.source.publish({ title: this.snapshotTitle(snapshot?.view?.manifest),
             messages, interactions: this.execution?.interactions ?? [], selectors: this.options.selectors?.(), commands: this.options.composerCommands?.getSnapshot(),
             inputContract: this.options.inputContract?.(), loading: false,
             ...(this.targets ? {callTargets: this.targets.getSnapshot()} : {}),
@@ -473,6 +474,18 @@ class SessionChatBinding {
         if (this.closed) return;
         this.closed = true; this.execution?.dispose(); this.presentation?.destroy(); clearTimeout(this.admissionTimer); this.releases.forEach(release => release());
         this.targets?.dispose();
+    }
+    confirmTitle(manifest: {title: string; revision?: number}): void {
+        this.confirmedTitle = {title: manifest.title, revision: manifest.revision, previous: this.source.getSnapshot().title};
+        this.publish();
+    }
+    private snapshotTitle(manifest?: {title: string; revision?: number}): string {
+        const receipt = this.confirmedTitle;
+        if (!receipt) return manifest?.title ?? this.options.title ?? '';
+        if (!manifest) return receipt.title;
+        if (manifest.revision !== undefined && receipt.revision !== undefined)
+            return manifest.revision < receipt.revision ? receipt.title : manifest.title;
+        return manifest.title === receipt.previous ? receipt.title : manifest.title;
     }
     async refreshTargets(force = true, refreshCalls = force): Promise<void> {
         if (force) await this.targets?.refreshCurrent(); else await this.targets?.refresh();

@@ -1,4 +1,6 @@
 import { t, createModuleLogger } from '@nestos/common';
+import {ToolPermissionDefaults} from '../configuration/tool-permissions';
+import {sessionToolPermissionEffect} from './session-tool-permissions';
 import { Kernel, type KernelDiagnostic, type RecoveryOptions, type SessionStorageResolver } from '@nestos/durable-kernel';
 import {
     createKernelAdaptersRuntime,
@@ -132,6 +134,8 @@ export async function createKernelRuntime(
         };
     }
     await kernel.use(adapters.plugin);
+    kernel.registerEffect(sessionToolPermissionEffect(new ToolPermissionDefaults(options.systemFS),
+        id => adapters.toolCatalog.getToolMeta(id)?.sideEffect));
     if (options.registerPrograms !== false) registerDurablePrograms(options.authorizeProgram
         ? {programs: kernel.programs, registerProgram: program => kernel.registerProgram(guardProgram(program, options.authorizeProgram!))}
         : kernel, undefined, true);

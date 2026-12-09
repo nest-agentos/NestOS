@@ -12,6 +12,7 @@ const reads = new Set<string>([
     "flow.source.check",
     "session.get-snapshot",
     "session.targets.list",
+    "session.tool-permissions.list",
     "session.submission.committed",
     "session.submission.receipt",
     "session.submission.inspect",

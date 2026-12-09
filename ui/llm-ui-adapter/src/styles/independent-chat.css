@@ -51,6 +51,21 @@
 .llm-chat__settings-feedback:empty { display: none; }
 .llm-chat__settings-actions { display: flex; flex-direction: column; align-items: stretch; gap: 2px; margin-top: 4px; padding-top: 6px; border-top: 1px solid var(--llm-border-color, #e5e7eb); }
 .llm-chat__settings-actions:empty, .llm-chat__settings-actions:not(:has(> :not([hidden]))) { display: none; }
+.llm-chat__tool-permissions > summary { list-style: none; }
+.llm-chat__tool-permissions > summary::-webkit-details-marker { display: none; }
+.llm-chat__tool-perm-count { margin-inline-start: auto; }
+.llm-chat__tool-perm-panel { display: flex; flex-direction: column; gap: 4px; padding: 4px 0 2px; }
+.llm-chat__tool-perm-status { margin: 0; padding: 2px 8px; font-size: 11px; color: var(--llm-text-secondary, #64748b); }
+.llm-chat__tool-perm-status:empty { display: none; }
+.llm-chat__tool-perm-list { display: flex; flex-direction: column; gap: 3px; max-height: 240px; overflow-y: auto; padding-right: 2px; }
+.llm-chat__tool-perm-row { gap: 6px; padding: 3px 6px; }
+.llm-chat__tool-perm-row--override { background: color-mix(in srgb, var(--llm-color-primary, #3b82f6) 8%, transparent); }
+.llm-chat__tool-perm-info { display: inline-flex; align-items: center; gap: 5px; min-width: 0; flex: 1 1 auto; }
+.llm-chat__tool-perm-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--llm-text-primary, inherit); }
+.llm-chat__tool-perm-access { flex-shrink: 0; padding: 0 5px; border-radius: 4px; font-size: 10px; font-weight: 600; line-height: 1.5; }
+.llm-chat__tool-perm-access--read { background: color-mix(in srgb, var(--llm-color-primary, #3b82f6) 12%, transparent); color: var(--llm-color-primary, #2563eb); }
+.llm-chat__tool-perm-access--write { background: color-mix(in srgb, #d97706 14%, transparent); color: #b45309; }
+.llm-chat__tool-perm-select { width: 124px; flex-shrink: 0; }
 .llm-chat__composer-menu .workspace-context > button[data-context-action="open"] { display: flex; align-items: center; justify-content: flex-start; gap: 8px; min-height: 30px; width: 100%; padding: 5px 8px; border: 0; border-radius: 6px; background: transparent; color: var(--llm-text-secondary); font: inherit; font-size: 12px; text-align: start; cursor: pointer; }
 .llm-chat__composer-menu .workspace-context > button[data-context-action="open"]:hover { background: var(--llm-bg-tertiary, #f3f4f6); color: var(--llm-text-primary, inherit); }
 
@@ -78,3 +93,13 @@
 .llm-chat__header[data-project-draft] > .llm-chat__status { display: none; }
 .llm-draft-loading { margin: 0; padding: 24px 16px; color: var(--text-secondary, #666); overflow-wrap: anywhere; }
 .llm-draft-submitting { margin: 0; padding: 4px 16px; color: var(--text-secondary, #666); }
+
+.llm-chat__rename-title { min-width: 0; max-width: 100%; flex: 1 1 auto; font-weight: 600; }
+.llm-chat__rename-title > button, .llm-chat__rename-title > input, .llm-chat__rename-title > span {
+    box-sizing: border-box; max-width: 100%; padding: 4px 6px; color: inherit; background: transparent; font: inherit;
+    text-align: start; border: 1px solid transparent; border-radius: 6px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+}
+.llm-chat__rename-title > span:not([hidden]) { display: block; }
+.llm-chat__rename-title > button:hover, .llm-chat__rename-title > input { border-color: var(--llm-border-color); }
+.llm-chat__rename-title > button { cursor: pointer; }
+.llm-chat__rename-title > input { width: 100%; }

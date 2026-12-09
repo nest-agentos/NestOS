@@ -7,7 +7,7 @@ import { operationModelNames, hasConnectionCredentials, resolveChatModelTiers, r
 import { type ToolMeta } from '@nestos/tools/contracts';
 import { type ToolDefinition } from '@nestos/llm-context';
 
-export interface ToolboxTool { id: string; name: string; description: string; source: string; serverId?: string; enabled: boolean; parameters?: unknown }
+export interface ToolboxTool { id: string; name: string; description: string; source: string; serverId?: string; enabled: boolean; sideEffect?: ToolMeta['sideEffect']; parameters?: unknown }
 import type { RemoteHarnessAgent } from '../projects/remote-agent-catalog';
 interface Catalog { listTools(): ToolMeta[]; getToolDefinitions(): ToolDefinition[] }
 const log = createModuleLogger('toolbox-catalog');
@@ -52,6 +52,7 @@ export class ToolboxInventory {
             const definition = definitions.find(item => (item.function?.name ?? item.name) === meta.id);
             const id = 'builtin:' + meta.id;
             this.tools.set(id, { id, name: meta.name || meta.id, description: meta.description, enabled: meta.enabled,
+                sideEffect: meta.sideEffect,
                 source: t(meta.type === 'plugin' ? 'toolbox.plugin' : 'toolbox.builtin'), parameters: definition?.function?.parameters ?? definition?.parameters });
         }
         for (const server of servers) this.addMCPTools(server);

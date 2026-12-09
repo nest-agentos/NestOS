@@ -4,6 +4,7 @@ import {type ConversationControls, type EditorOptions} from '../contracts';
 import {resolveChatImageResize} from '../components/input/image-processing-session';
 import {mountNativeRecovery} from '../independent/native-recovery';
 import {mountEditorTitleBar} from './content-titlebar';
+import {mountEditableChatTitle} from './editable-chat-title';
 import {mountExecutionDraftAction} from './chat-execution-draft';
 import {chatOcrPort} from './ocr-port';
 
@@ -167,10 +168,24 @@ export class IndependentConversationEditor extends BaseSettingsEditor<Conversati
             if (state.sessionId && !this.closed) this.options.onConversationSession?.(state.sessionId);
         }, error => this.fail(error));
         this.branches.element.classList.add('llm-chat__branch'); this.branches.element.dataset.chatOverflow = ''; (context.header?.extra ?? root).append(this.branches.element);
-        cleanups.push(mountEditorTitleBar(root, this.options, context));
-        const update = () => {recovery.update(); const state = this.service.snapshot?.(); if (state) {this.branches?.update(state, !this.active); information?.setSnapshot(state); this.historyBranches?.update(state, !this.active);}};
+        const title = !this.options.readOnly && this.service.rename && context.header && mountEditableChatTitle(context.header.title, {
+            title: context.snapshot.title, available: () => this.canRename(), editValue: () => this.service.snapshot?.()?.title,
+            save: name => this.rename(name), report: error => this.fail(error),
+        });
+        cleanups.push(mountEditorTitleBar(root, this.options, context, title ? title.element : undefined, false));
+        if (title) cleanups.push(title.destroy);
+        const update = (next: typeof context = context) => {if (title) title.update(next.snapshot.title); recovery.update(); const state = this.service.snapshot?.(); if (state) {this.branches?.update(state, !this.active); information?.setSnapshot(state); this.historyBranches?.update(state, !this.active);}};
         update();
         return {update, destroy: () => {this.branches?.destroy(); cleanups.forEach(cleanup => cleanup());}};
+    }
+    private canRename(): boolean {
+        return !this.closed && this.active && !this.options.readOnly && !!this.service.snapshot?.()?.canRename;
+    }
+    private async rename(name: string): Promise<string> {
+        if (!this.canRename() || !this.service.rename)
+            throw Object.assign(new Error(t('project.renameSession')), {code: 'SESSION_RENAME_UNAVAILABLE'});
+        const result = await this.service.rename(name);
+        return harnessSessionDisplayTitle(result);
     }
     private mountMenu(root: HTMLElement, cleanups: (() => void)[], menuHost?: HTMLElement): ConversationInformation {
         const menu = menuHost?.parentElement as HTMLDetailsElement ?? document.createElement('details'), body = menuHost ?? document.createElement('div');

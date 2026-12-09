@@ -15,6 +15,7 @@ export interface ToolboxTool {
     source: string;
     serverId?: string;
     enabled: boolean;
+    sideEffect?: ToolMeta['sideEffect'];
     parameters?: unknown;
 }
 
@@ -38,6 +39,8 @@ export interface ToolboxResources {
     toolGrant: typeof toolGrant;
     getAgents(): Promise<AgentDefinition[]>;
     hasProvider(id: string): boolean;
+    getToolPermission(toolId: string): Promise<import('@nestos/llm-tasks/contracts').ToolPermissionDefault>;
+    saveToolPermission(toolId: string, value: import('@nestos/llm-tasks/contracts').ToolPermissionDefault, operationId: string): Promise<import('@nestos/llm-tasks/contracts').ToolPermissionDefault>;
     setToolGrant(tool: ToolGrantTarget, agentId: string, enabled: boolean): Promise<void>;
     create(kind: ToolboxKind, name: string, providerId?: string, providerTemplateId?: string, projectId?: string): Promise<string>;
     createInDrawer(kind: ToolboxKind, name: string, drawer: string, providerId?: string, providerTemplateId?: string): Promise<string>;

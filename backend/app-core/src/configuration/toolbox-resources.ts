@@ -1,3 +1,6 @@
+import {ToolPermissionDefaults, permissionError} from './tool-permissions';
+import {mcpToolId} from '@nestos/tools/mcp-contracts';
+import {isPermissionExemptTool, resolveToolAccess, type ToolPermissionDefault} from '@nestos/llm-tasks/contracts';
 import { toolGrant, saveToolGrant, type ToolGrantTarget } from './tool-grants';
 import { ToolboxDrawers, drawerKind, ungroupedId, type Drawer, type DrawerKind } from './toolbox-drawers';
 import { randomUUID, t } from '@nestos/common';
@@ -25,6 +28,7 @@ export class ToolboxResources {
     readonly drawers: ToolboxDrawers;
     private initialized?: Promise<void>;
     private readonly templates: ProviderTemplates;
+    private readonly permissions: ToolPermissionDefaults;
     get providerTemplates(): Array<{id: string; name: string}> { return this.templates.list(); }
     constructor(readonly sources: Record<ToolboxKind, IFileSystem>, private readonly agents: ApplicationAgentPort, private readonly commands: ICommandBus, settings: IFileSystem,
         private readonly inventory?: ToolboxInventory & { refresh(): Promise<void> },
@@ -33,6 +37,7 @@ export class ToolboxResources {
         private readonly remoteChanges?: (listener: () => void) => () => void,
         private readonly prepareAgentProject?: (agentId: string, projectId: string) => Promise<void>) {
         this.toolPackages = installation.toolPackages; this.flowInstallations = installation.flowInstallations;
+        this.permissions = new ToolPermissionDefaults(settings, '/');
         this.drawers = new ToolboxDrawers(settings); this.templates = new ProviderTemplates(providerTemplates, () => this.agents.getProviders(), this.agents);
     }
     /** Prepare the whole navigation read model where the source services live. */
@@ -61,6 +66,21 @@ export class ToolboxResources {
     getAgents(): Promise<AgentDefinition[]> { return this.agents.getAgents(); }
     hasProvider(id: string): boolean { return this.agents.getProviders().some(item => item.id === id); }
     setToolGrant(tool: ToolGrantTarget, agentId: string, enabled: boolean): Promise<void> { return saveToolGrant(this.agents, tool, agentId, enabled); }
+    async getToolPermission(toolId: string): Promise<ToolPermissionDefault> {
+        const {id, sideEffect} = this.permissionTarget(toolId);
+        const stored = (await this.permissions.read([id])).get(id)!;
+        return {...stored, ...resolveToolAccess(sideEffect), exempt: isPermissionExemptTool(id)};
+    }
+    async saveToolPermission(toolId: string, value: ToolPermissionDefault, operationId: string): Promise<ToolPermissionDefault> {
+        const {id, sideEffect} = this.permissionTarget(toolId);
+        const saved = await this.permissions.save(id, value, operationId);
+        return {...saved, ...resolveToolAccess(sideEffect), exempt: false};
+    }
+    private permissionTarget(toolId: string): {id: string; sideEffect?: string} {
+        const tool = this.inventory?.tools.get(toolId);
+        if (!tool) throw permissionError('TOOL_PERMISSION_TOOL_UNAVAILABLE');
+        return {id: tool.serverId ? mcpToolId(tool.serverId, tool.name) : tool.id.slice('builtin:'.length), sideEffect: tool.sideEffect};
+    }
     private async prepareGroups(): Promise<string[]> {
         await (this.initialized ??= this.drawers.init().catch(error => { this.initialized = undefined; throw error; }));
         return this.refreshGroups(this.inventory ? defaultToolDrawers(this.inventory) : []);

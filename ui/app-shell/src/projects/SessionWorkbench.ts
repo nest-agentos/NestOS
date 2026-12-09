@@ -3614,6 +3614,9 @@ export class SessionWorkbench implements WorkspaceController {
                 ? container => this.mountManagementRoomChains(container,id,branch ?? manifest.currentBranch ?? 'main')
                 : !root && this.familyActions ? container => this.familyActions!.mount(container, manifest) : undefined,
             mountTitleBar: (container, parts) => this.tabs.mountTitleBar(container, parts, () => this.toggleSidebar()),
+            onConversationTitle: title => {
+                for (const tab of this.tabs.values()) if (tab.conversationId === id) this.tabs.title(tab.id, title);
+            },
             mountCompactNavigation: container => this.tabs.mountCompactNavigation(container, scope?.displayName ?? scope?.name ?? '', () => this.toggleSidebar()),
             onStartConversationDraft: !root && manifest.folder ? input => this.startSessionDraft(folderBrowserPath(manifest.folder), input) : undefined,
             ...(root && {readOnly: !this.management?.canOperate, allowExecutionModeSelection: false}),

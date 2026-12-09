@@ -1,5 +1,6 @@
 import type { EditorOptions } from '@nestos/ui-common-adapter';
 import type { ToolboxResources } from '@nestos/app-contracts/services';
+import {toolPermissionConfiguration} from './tool-permission-configuration';
 import { toolConfiguration } from './tool-configuration';
 import {showToolPackages} from './ToolPackagesDialog';
 import { BaseSettingsEditor, editorResourceId } from '@nestos/ui-common-adapter';
@@ -31,7 +32,12 @@ export class ToolDetailsEditor extends BaseSettingsEditor<ToolboxInventory> {
             summary.textContent = t('toolbox.parameters'); code.textContent = JSON.stringify(item.parameters, null, 2);
             details.append(summary, code); panel.append(details);
         }
-        if (item && this.resources) panel.append(await toolConfiguration(this.resources, item));
+        if (item && this.resources) {
+            const resources = this.resources;
+            const [agent, permissions] = await Promise.all([toolConfiguration(resources, item),
+                toolPermissionConfiguration(resources, item.id)]);
+            panel.append(agent, permissions);
+        }
         this.container.replaceChildren(panel);
     }
 }

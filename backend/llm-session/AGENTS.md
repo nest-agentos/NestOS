@@ -32,7 +32,7 @@ src/
 - 普通 Chat 走 `ConversationRunCoordinator` 的直接任务路径（`directTaskSpec`），不包装成单节点 DAG。
 - 直接运行的 executionMode 是可修改的会话偏好。队列接纳时解析并持久保存本次模式，派发和恢复沿用已接纳的输入。独立调用沿用已准备的任务计划。旧会话保留已保存模式，Flow 沿用自己的执行配置。
 - `session/execution-mode-policy.ts` 校验和合并会话偏好；`session/session-execution-mode.ts` 通过最小仓储端口解析新提交模式；`persistence/session-settings.ts` 负责旧数据解码和设置合并。事务与时间戳留在持久化侧，工具选择留在 `direct-execution-mode.ts`。
-- `SendIntent.execution.mode` 优先于 `ExecutionOverrides.executionMode`；提交前复制并固定。chat 只保留已授权 WebSearch；agent 在未配置 `capabilityPolicy.toolIds` 时经宿主 `resolveHarnessToolIds` 获取默认工具，显式白名单（包括空数组）优先。执行模式无可用工具时拒绝提交，保持 external 审批及 Session 挂载边界；Flow 不消费该偏好，无 mode 的旧 API 调用保持兼容。
+- `SendIntent.execution.mode` 优先于 `ExecutionOverrides.executionMode`；提交前复制并固定。chat 只保留已授权 WebSearch；agent 在未配置 `capabilityPolicy.toolIds` 时经宿主 `resolveHarnessToolIds` 获取默认工具，显式白名单（包括空数组）优先。执行模式无可用工具时拒绝提交，遵循宿主工具审批及 Session 挂载边界；Flow 不消费该偏好。普通会话宿主启用工具审批时，无 mode 的旧调用在已有工具能力的情况下采用工具执行模式。
 - DAG/Flow 依赖 `@nestos/llm-flow`（本包通过它编排，不直接持有动态图语义）。
 - 只通过 `@nestos/durable-kernel` 公开类型（`Kernel` / `SessionHandle` 等）与 Effect 访问内核，不触碰内核内部实现。
 

@@ -97,7 +97,7 @@ export const CAPABILITIES: Readonly<Record<string, CapabilitySchema>> = {
         methods: {"search": "query"} },
     // Navigation rebuilds grouping and inventory; its reply must refresh related configuration handles.
     "ToolboxResources": { lookupDefaults: { hasProvider: false }, observer: 'subscribe', domain: 'configuration', markers: ["drawers", "hasProvider"], fields: ["sources", "drawers", "providerTemplates", "toolPackages", "flowInstallations"],
-        methods: {"subscribe": "subscribe", "setDefaultConnection": "async", "setModelDefault": "async", "getAgents": "query", "hasProvider": "lookup", "setToolGrant": "async", "navigation": "async", "create": "async", "createInDrawer": "async", "export": "async", "import": "async", "importWithReport": "async"} },
+        methods: {"subscribe": "subscribe", "setDefaultConnection": "async", "setModelDefault": "async", "getAgents": "query", "hasProvider": "lookup", "setToolGrant": "async", "getToolPermission": "query", "saveToolPermission": "async", "navigation": "async", "create": "async", "createInDrawer": "async", "export": "async", "import": "async", "importWithReport": "async"} },
     "FlowInstallations": { invalidates: ['configuration'], domain: 'configuration', markers: ["ensure", "check", "list"], fields: [],
         methods: {"list": "query", "check": "query", "ensure": "async"} },
     "ToolConnections": {invalidates: ['configuration', 'twin'], domain: 'configuration', markers: ["snapshot", "save", "remove"], fields: [],

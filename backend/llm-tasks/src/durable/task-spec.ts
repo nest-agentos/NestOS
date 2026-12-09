@@ -33,6 +33,7 @@ export interface LlmTaskInputOptions {
     toolTimeoutMs?: number;
     workingDirectory?: string;
     approval?: DurableAgentInput['approval'];
+    sessionToolPermissions?: boolean;
     tools?: ToolDefinition[];
     allowedToolIds?: string[];
     externalToolIds?: string[];
@@ -68,6 +69,7 @@ export function buildLlmTaskInput(options: LlmTaskInputOptions): DurableAgentInp
         toolTimeoutMs: options.toolTimeoutMs === undefined ? undefined : resolveToolTimeoutMs(options.toolTimeoutMs),
         workingDirectory: options.workingDirectory,
         approval: options.approval ?? 'external',
+        sessionToolPermissions: options.sessionToolPermissions,
         tools: options.tools,
         allowedToolIds: options.allowedToolIds,
         externalToolIds: options.externalToolIds,

@@ -1,4 +1,6 @@
 import {KernelError, KernelErrorCode} from '@nestos/durable-kernel';
+import {ToolPermissionDefaults} from '../configuration/tool-permissions';
+import {registerSessionToolPermissions} from './session-tool-permissions';
 import {agentProjectScopes} from '../configuration/agent-project-scope';
 import {configuredToolCatalog} from '../kernel/tool-commands';
 import {registerInputSourceExecution} from '../host/input-source-execution';
@@ -142,7 +144,7 @@ export async function createConversationSystem(
                 }
                 return capabilities.resolveTools(sessionId, filtered);
             }
-            return capabilities.resolveTools(sessionId, ids);
+            return {...await capabilities.resolveTools(sessionId, ids), sessionToolPermissions: !isSuperadmin};
         },
         resolveHarnessToolIds: capabilities.resolveHarnessToolIds,
         resolveMCPToolIds: capabilities.resolveMCPToolIds,
@@ -152,6 +154,10 @@ export async function createConversationSystem(
     const references = registerResourceReferences(system.commandBus, {vfs: options.vfs, projects: options.projects, repository: options.sessionRepository});
     const inputs = registerInputAssets(system.commandBus, systemFS, reference => createTaskAssetReader(() => kernel.kernel, systemFS)(reference, {...reference, operationId: 'preview', effectId: 'preview'}));
     const artifactCommands = artifacts.register(system.commandBus);
+    const permissions = registerSessionToolPermissions({commands: system.commandBus, sessionId: () => system.sessionManager.id,
+        defaults: new ToolPermissionDefaults(systemFS), kernel: kernel.kernel, writable: options.ensureWritable,
+        toolSideEffect: id => kernel.toolCatalog.getToolMeta(id)?.sideEffect,
+        tools: async () => configuredToolCatalog(kernel.toolCatalog, await agentService.getMCPServers())});
     const recovery = registerFlowLibraryRecovery(system.commandBus, options.ensureFlowDependencies);
-    return { ...system, async dispose() { sourceExecutions.dispose(); references.dispose(); inputs.dispose(); artifactCommands.dispose(); recovery.dispose(); await system.dispose(); } };
+    return { ...system, async dispose() { sourceExecutions.dispose(); references.dispose(); inputs.dispose(); artifactCommands.dispose(); permissions.dispose(); recovery.dispose(); await system.dispose(); } };
 }

@@ -2,6 +2,7 @@ import {composerNavigation} from './composer-navigation';
 import {sessionReferenceCandidates} from '../independent/session-references';
 import {resolveChatImageResize} from '../components/input/image-processing-session';
 import {mountEditorTitleBar} from './content-titlebar';
+import {mountEditableChatTitle} from './editable-chat-title';
 import {chatAttachmentMenu} from './chat-attachment-menu';
 import {mountChatInputMenu} from './chat-input-menu';
 import {refreshDraftTarget, restoreDraftTarget} from '../independent/restore-draft-target';
@@ -11,6 +12,7 @@ import {chatOcrPort} from './ocr-port';
 
 import {SharedChatCommands} from './SharedChatCommands';
 import {SharedChatTaskPanel} from './SharedChatTaskPanel';
+import {mountSessionToolPermissions} from './session-tool-permission-menu';
 import {chatSettings, chatSelectors, mountChatSettings} from './chat-settings';
 import {measureSessionLoad} from './load-metrics';
 import {SessionHistoryActions} from '../independent/session-history-actions';
@@ -219,12 +221,16 @@ export class IndependentSessionEditor extends BaseSettingsEditor<LLMEditorOption
             onError: error => this.fail(error), onDiagnostic: event => log.info('chat.operation', {...event, sessionId: this.config.sessionId}),
             onBindingDiagnostic: event => log.info('chat.binding', {...event, sessionId: this.config.sessionId}),
             mountComposerMenu: (root, context) => {
-                const before = new Set(root.childNodes), settingsMenu = mountChatSettings(root, () => this.view, () => chatSettings(this.view?.getDraft().selection, this.settings), error => this.fail(error), () => {
+                const supportsTools = () => {
                     const target = this.view?.getDraft().target;
                     const execution = this.config.agentService.findAgent(target?.id ?? '')?.execution?.kind;
                     return !this.config.readOnly && this.config.allowExecutionModeSelection !== false && !this.settings.harnessConnectionId
                         && target?.kind !== 'flow' && execution !== 'flow' && execution !== 'harness';
-                });
+                };
+                const before = new Set(root.childNodes);
+                const settingsMenu = mountChatSettings(root, () => this.view, () => chatSettings(this.view?.getDraft().selection, this.settings), error => this.fail(error), supportsTools);
+                const permissions = this.config.commandBus && mountSessionToolPermissions(settingsMenu.actions, this.config.commandBus, this.config.sessionId,
+                    () => this.current() && this.active && supportsTools(), error => this.fail(error));
                 inputCommands?.mountSkills(settingsMenu.actions);
                 const menu = mountChatInputMenu(root, {view: context.view, settings: () => chatSettings(context.view.getDraft().selection, this.settings),
                     prompts: () => this.config.agentService.findAgent(context.view.getDraft().target?.id ?? '')?.defaultPrompts ?? [],
@@ -234,7 +240,7 @@ export class IndependentSessionEditor extends BaseSettingsEditor<LLMEditorOption
                 const releaseTransfer = mountExecutionDraftAction(settingsMenu.actions, this.config, () => this.view, draft => store.files(draft.attachments.map(item => item.file), this.lifetime.signal),
                     () => this.current() && this.active && !this.config.readOnly, error => this.fail(error));
                 const owned = [...root.childNodes].filter(node => !before.has(node));
-                return {update: () => {settingsMenu.update(); menu.update?.(context);}, destroy: () => {settingsMenu.destroy(); releaseTransfer(); menu.destroy(); owned.forEach(node => node.remove());}};
+                return {update: () => {settingsMenu.update(); permissions?.update(); menu.update?.(context);}, destroy: () => {permissions?.destroy(); settingsMenu.destroy(); releaseTransfer(); menu.destroy(); owned.forEach(node => node.remove());}};
             }, mountHeader: (root, context) => this.toolbar(root, taskPanel, context)};
     }
     private trackUsage(operations: import('@nestos/llm-ui').OperationLedger): () => void {
@@ -322,9 +328,28 @@ export class IndependentSessionEditor extends BaseSettingsEditor<LLMEditorOption
         for (const mount of [this.config.mountTitleBar ? undefined : this.config.mountWindowList, this.config.mountConversationNavigation, this.config.mountMoreMenu]) {
             if (mount) releases.push(mount(body));
         }
-        const releaseTitle = mountEditorTitleBar(root, this.config, context);
+        const title = !this.config.readOnly && context.header && mountEditableChatTitle(context.header.title, {
+            title: context.snapshot.title, available: () => this.current() && this.active,
+            save: name => this.rename(name), report: error => this.fail(error),
+        });
+        const releaseTitle = mountEditorTitleBar(root, this.config, context, title ? title.element : undefined, false);
         const owned = [...root.childNodes].filter(node => !previous.has(node));
-        return {destroy: () => {try {releaseTitle(); releases.forEach(release => release());} finally {owned.forEach(node => node.remove()); branches.remove();}}};
+        return {update: (next: typeof context) => {if (title) title.update(next.snapshot.title);},
+            destroy: () => {try {releaseTitle(); if (title) title.destroy(); releases.forEach(release => release());} finally {owned.forEach(node => node.remove()); branches.remove();}}};
+    }
+    private async rename(name: string): Promise<string> {
+        if (!this.current() || !this.active || this.config.readOnly)
+            throw Object.assign(new Error(t('project.renameSession')), {code: 'SESSION_RENAME_UNAVAILABLE'});
+        const sessionId = this.config.sessionId;
+        await this.sessions.renameSession(sessionId, name);
+        const manifest = await this.service.getManifest(sessionId);
+        if (!this.closed && this.config.sessionId === sessionId) {
+            this.config.title = manifest.title;
+            this.binding?.confirmTitle(manifest);
+            this.config.onConversationTitle?.(manifest.title);
+            this.emit('change', undefined);
+        }
+        return manifest.title;
     }
     private async observeBranch(): Promise<void> {
         const branch = this.config.sessionManager.getSnapshot?.().view?.manifest.currentBranch;

@@ -52,6 +52,7 @@ export interface DurableAgentInput extends DurableProgramInput {
     toolTimeoutMs?: number;
     workingDirectory?: string;
     approval?: 'none' | 'external' | 'all';
+    sessionToolPermissions?: boolean;
     tools?: ToolDefinition[];
     /** Explicit capability IDs; dynamically loaded definitions must belong to this set. */
     allowedToolIds?: string[];
@@ -80,7 +81,9 @@ export interface DurableAgentState {
     /** Successful Skill-load snapshots, independent of prunable tool messages. */
     skillContexts?: Array<NonNullable<import('@nestos/tools/contracts').ToolInvokeResult['skillContext']>>;
     input: DurableAgentInput;
-    phase: 'collecting' | 'llm' | 'approval' | 'tool' | 'human';
+    phase: 'collecting' | 'llm' | 'approval' | 'tool' | 'human' | 'tool-permission';
+    toolPermission?: import('../contracts').ToolPermissionResult & { outcome: 'ask' };
+    toolPermissionEffectId?: string;
     messages: ChatMessage[];
     dependencyOutputs: Record<string, JsonValue>;
     resolvedDependencyIds: string[];
