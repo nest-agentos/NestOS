@@ -72,6 +72,7 @@ export interface ProjectSessions {
     }>;
     moveCandidates(id: string): Promise<SessionSummary[]>;
     rename(id: string, title: string): Promise<void>;
+    archive?(id: string, archived: boolean): Promise<void>;
     reparent(id: string, parentSessionId: string | null): Promise<void>;
     create(title: string, folder: string | null): Promise<string>;
     createChild(parentSessionId: string): Promise<string>;

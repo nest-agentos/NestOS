@@ -115,3 +115,42 @@ it('counts a nested session family once and reads one level at a time', async ()
     const afterDeletion = await repo.listSummaryPage(folder, {limit: 50, rootsOnly: true});
     expect(afterDeletion.items).toContainEqual(expect.objectContaining({id: child, hasChildren: false}));
 });
+
+it('archives and restores local project sessions and filters workbench tags by archived state', async () => {
+    app = await createApplicationRuntime({backend: new MemoryBackend(), ownerKind: 'cli', digitalTwinAutoStart: false});
+    const runtime = app, project = await runtime.projects.create('ArchiveTest');
+    const folder = await runtime.projects.sessionFolder(project), repo = runtime.sessionRepository;
+    const activeId = await repo.createSession('Active Chat', folder);
+    const archivedId = await repo.createSession('Archived Chat', folder);
+    const childId = await repo.createSession('Archived Child', folder, archivedId);
+    const grandchildId = await repo.createSession('Archived Grandchild', folder, childId);
+    const read = (query: WorkbenchTagQuery) => readWorkbenchTags(bindLocalApplicationServices(runtime), repo, query, async () => [
+        {id: 'room-active', title: 'Active Swarm', updatedAt: 200},
+        {id: 'room-archived', title: 'Archived Swarm', updatedAt: 100, archivedAt: 150},
+    ]);
+
+    await runtime.projects.sessions.archive(archivedId, true);
+    expect((await repo.getManifest(archivedId)).archivedAt).toEqual(expect.any(Number));
+    expect((await repo.getManifest(childId)).archivedAt).toEqual(expect.any(Number));
+    expect((await repo.getManifest(grandchildId)).archivedAt).toEqual(expect.any(Number));
+
+    const activePage = await read({...filters, kind: 'all'});
+    expect(activePage.rows.map(row => row.key)).toContain('session:' + activeId);
+    expect(activePage.rows.map(row => row.key)).not.toContain('session:' + archivedId);
+    expect(activePage.rows.some(row => row.key.endsWith(':room-active'))).toBe(true);
+    expect(activePage.rows.some(row => row.key.endsWith(':room-archived'))).toBe(false);
+
+    const archivedPage = await read({...filters, kind: 'all', archived: true});
+    expect(archivedPage.rows.map(row => [row.key, row.archived])).toEqual(expect.arrayContaining([
+        ['session:' + archivedId, true],
+        [`swarm:${project.project.id}:room-archived`, true],
+    ]));
+    expect(archivedPage.rows.map(row => row.key)).not.toContain('session:' + activeId);
+
+    await runtime.projects.sessions.archive(archivedId, false);
+    expect((await repo.getManifest(archivedId)).archivedAt).toBeUndefined();
+    expect((await repo.getManifest(childId)).archivedAt).toBeUndefined();
+    expect((await repo.getManifest(grandchildId)).archivedAt).toBeUndefined();
+    const restoredPage = await read({...filters, kind: 'session'});
+    expect(restoredPage.rows.map(row => row.key)).toEqual(expect.arrayContaining(['session:' + activeId, 'session:' + archivedId]));
+});

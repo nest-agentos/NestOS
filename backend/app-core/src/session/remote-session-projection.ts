@@ -11,7 +11,7 @@ import type { ProjectRemoteMount } from '../projects/remote-mounts';
 import type { ConversationSource } from '../projects/conversation-page';
 import {nativeSessionDeletion} from './native-session-delete-policy';
 type Target = Extract<BrowserTarget, {kind: 'remote'}>;
-interface TimelineOptions {includeControls?: boolean; signal?: AbortSignal}
+interface TimelineOptions {includeControls?: boolean; signal?: AbortSignal; archived?: boolean}
 
 /** Only a complete project root binding can expose native conversation profiles. */
 export function remoteSessionRootPath(project: SessionFolder, mounts: readonly ProjectRemoteMount[]): string | undefined {
@@ -76,12 +76,12 @@ export class RemoteSessionProjection {
     }
     private async timelinePage(client: import('@nestos/cells-driver').HarnessClient, project: SessionFolder & {project: {id: string}},
         root: ProjectRemoteMount, profile: HarnessProfile, cursor: string | undefined,
-        {limit, includeControls = true, signal}: TimelineOptions & {limit: number}) {
+        {limit, includeControls = true, signal, archived = false}: TimelineOptions & {limit: number}) {
         try {
-            const page = await client.list(profile.id, {cursor, limit}, {timeoutMs: 3000, signal});
-            return {nodes: page.sessions.map(session => this.sourced(this.sessionNode(remoteSessionPath(project.path, profile.id, session.id), session,
+            const page = await client.list(profile.id, {cursor, limit, ...(archived ? {archived: true} : {})}, {timeoutMs: 3000, signal});
+            return {nodes: page.sessions.map(session => this.sourced(this.sessionNode(remoteSessionPath(project.path, profile.id, session.id, archived), session,
                 includeControls && this.favorite(project.project.id, root, profile.id, session.id),
-                includeControls ? this.management(profile, root, session) : undefined), profile)), nextCursor: page.nextCursor ?? undefined};
+                includeControls ? this.management(profile, root, session, archived) : undefined), profile)), nextCursor: page.nextCursor ?? undefined};
         } catch (error) {reportRemoteFailure(error, {stage: 'session-list', projectId: project.project.id, profileId: profile.id}); throw error;}
     }
     private timelineActions(folder: string, profile: HarnessProfile, root: ProjectRemoteMount): FSNode[] {

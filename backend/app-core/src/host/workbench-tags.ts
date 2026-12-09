@@ -158,7 +158,8 @@ function parseQuery(query: WorkbenchTagQuery): {signature: string; tokens: strin
         throw new FSError('EINVAL', 'Invalid workbench tag query');
     const selection = parseTagSelection(query);
     const tokens = query.query.trim().toLowerCase().split(/\s+/u).filter(Boolean);
-    const signature = JSON.stringify([tokens, query.kind, query.attentionOnly, selection.ids]);
+    const archived = query.archived === true;
+    const signature = JSON.stringify([tokens, query.kind, query.attentionOnly, selection.ids, archived]);
     if (query.cursor === undefined) return {signature, tokens, selection};
     let decoded: unknown;
     try { if (typeof query.cursor === 'string' && query.cursor.length <= 1_048_576) decoded = JSON.parse(query.cursor); } catch { /* Reject below. */ }
@@ -216,29 +217,30 @@ async function projectSources(result: ProjectSources, groups: string[], reader: 
     const {project} = result, {services, repository, query, readRooms, selection} = context;
     const includes = (kind: WorkbenchTagQuery['kind']) => query.kind === 'all' || query.kind === kind;
     const idle = query.attentionOnly === 'all';
+    const wantArchived = query.archived === true;
     if (selection.userTags.length > 0 && !selection.untagged && !hasLegacyTagMatch(context.legacy, selection.userTags)) {
         result.sources.push(matchingSource(indexedTagSource(project, reader, context), reader, context));
         return;
     }
-    if (includes('file') && idle) result.sources.push(fileSource(project, reader));
-    if (includes('dream') && idle && services.dream) result.sources.push(singlePage(project, 'dream', async () => [dream(project)]));
+    if (!wantArchived && includes('file') && idle) result.sources.push(fileSource(project, reader));
+    if (!wantArchived && includes('dream') && idle && services.dream) result.sources.push(singlePage(project, 'dream', async () => [dream(project)]));
     if (includes('swarm') && idle) result.sources.push(singlePage(project, 'swarm', async () => (await readRooms(project))
         .filter(room=>!room.managed || !services.roomWorkflows).map(room => swarm(project, room))));
     if (includes('swarm') && idle && services.roomWorkflows) {
         const workflows=services.roomWorkflows;
         result.sources.push({id:sourceId(project,'workflow'),async read(cursor) {
-            const page=await workflows.listRuns({projectId:project.project.id,operationId:randomUUID(),rootsOnly:true,after:cursor?JSON.parse(cursor):undefined});
+            const page=await workflows.listRuns({projectId:project.project.id,operationId:randomUUID(),rootsOnly:true,archived:wantArchived,after:cursor?JSON.parse(cursor):undefined});
             return {nodes:page.runs.map(r=>workflowRow(project,workflowRoot(project.project.id,r))).sort(compare),
                 nextCursor:page.next && JSON.stringify(page.next)};
         }});
     }
     if (includes('session')) {
-        const unfiltered = idle && !context.tokens.length && !selection.userTags.length && !selection.untagged;
+        const unfiltered = idle && !wantArchived && !context.tokens.length && !selection.userTags.length && !selection.untagged;
         result.sources.push(...groups.map(folder => unfiltered && repository.listChildSummaries && !isManagementFolder(folder)
             ? localRootSource(repository, project, folder) : localSource(repository, project, folder)));
-        const timeline = await new RemoteSessionProjection(services.projects).timeline(project, undefined, batchSize, {includeControls: false});
+        const timeline = await new RemoteSessionProjection(services.projects).timeline(project, undefined, batchSize, {includeControls: false, archived: wantArchived});
         result.close = () => timeline.close();
-        result.sources.push(...timeline.sources.map(source => remoteSource(project, source)));
+        result.sources.push(...timeline.sources.map(source => remoteSource(project, source, wantArchived)));
     }
     result.sources = result.sources.map(source => matchingSource(source, reader, context));
 }
@@ -290,7 +292,7 @@ async function resolveIndexedLocalSession(project: ProjectFolder, entry: Project
     try {
         const manifest = await repository.getManifest(id);
         if (manifest.navigationHidden) return undefined;
-        return {...localRow(project, {id, title: manifest.title, folder: manifest.folder, createdAt: manifest.createdAt, updatedAt: manifest.updatedAt}), tags: entry.tags};
+        return {...localRow(project, {id, title: manifest.title, folder: manifest.folder, createdAt: manifest.createdAt, updatedAt: manifest.updatedAt, archivedAt: manifest.archivedAt}), tags: entry.tags};
     } catch {
         return undefined;
     }
@@ -343,10 +345,11 @@ function localRow(project: ProjectFolder, item: SessionSummary): Candidate {
     const path = folderBrowserPath(item.folder ?? null) + '/' + item.id;
     const title = item.id.startsWith('twin-collection-') && item.title === 'Source collection' ? t('twin.sourceCollectionSession') : item.title;
     return {...row(project, {path, key: 'session:' + item.id, kind: 'session', title, activityAt: item.updatedAt}),
-        sessionId: item.id, createdAt: item.createdAt, after: JSON.stringify([item.updatedAt, item.id]), ...(item.hasChildren && {hasChildren: true})};
+        sessionId: item.id, createdAt: item.createdAt, after: JSON.stringify([item.updatedAt, item.id]),
+        ...(item.archivedAt !== undefined && {archived: true}), ...(item.hasChildren && {hasChildren: true})};
 }
 
-function remoteSource(project: ProjectFolder, source: OrderedSource<FSNode>): Source {
+function remoteSource(project: ProjectFolder, source: OrderedSource<FSNode>, archived = false): Source {
     return {id: sourceId(project, source.id), async read(cursor) {
         const page = await source.read(cursor);
         return {nodes: page.nodes.map(item => {
@@ -354,7 +357,7 @@ function remoteSource(project: ProjectFolder, source: OrderedSource<FSNode>): So
             const phase = phaseFromNativeSession({status: meta.remoteStatus as string | undefined,
                 lastTurnResult: meta.remoteLastResult as string | undefined, statusDetails: meta.remoteStatusDetails as {activeFlags?: string[]} | undefined});
             return {...row(project, {kind: 'session', key: 'remote:' + item.path, path: item.path,
-                title: String(meta.title ?? item.name), activityAt: item.modifiedAt}), createdAt: item.createdAt, phase};
+                title: String(meta.title ?? item.name), activityAt: item.modifiedAt}), createdAt: item.createdAt, phase, ...(archived && {archived: true})};
         }), nextCursor: page.nextCursor};
     }};
 }
@@ -389,7 +392,7 @@ function dream(project: ProjectFolder): Candidate {
 
 function workflowRow(project:ProjectFolder,item:WorkflowFamilyItem):Candidate {
     return {...row(project,{kind:'swarm',key:'workflow:'+item.path,path:item.path,title:item.title,activityAt:item.at}),
-        progress:item.progress,createdAt:item.at,hasChildren:item.hasChildren,orderKey:item.path};
+        progress:item.progress,createdAt:item.at,hasChildren:item.hasChildren,orderKey:item.path,...(item.archived && {archived:true})};
 }
 function swarm(project: ProjectFolder, room: RoomSummary): Candidate {
     const id = project.project.id;
@@ -397,7 +400,7 @@ function swarm(project: ProjectFolder, room: RoomSummary): Candidate {
         title: room.title, activityAt: room.activityAt ?? room.updatedAt ?? room.createdAt ?? 0});
     const children = room.branches?.map(branch => row(project, {kind: 'swarm', key: entry.key + ':' + branch.id,
         path: roomPath(id, room.id, branch.id), title: branch.name, activityAt: branch.updatedAt}));
-    return {...entry, createdAt: room.createdAt, ...(children?.length && {children})};
+    return {...entry, createdAt: room.createdAt, ...(room.archivedAt !== undefined && {archived: true}), ...(children?.length && {children})};
 }
 
 function matchingSource(source: Source, reader: TagReader, context: Context): Source {
@@ -448,7 +451,9 @@ async function matchesPage(nodes: Candidate[], reader: TagReader, context: Conte
     const members = nodes.flatMap(familyRows);
     const tags = await reader.tags(members.filter(node => node.kind !== 'file' && node.kind !== 'directory').map(node => node.key));
     const hydrated = new Map(members.map(node => [node.key, {...node, tags: node.tags.length ? node.tags : tags.get(node.key) ?? context.legacy.items[node.key] ?? []}]));
+    const wantArchived = context.query.archived === true;
     const matching = await mapConcurrent(members, 4, async node => {
+        if (Boolean(node.archived) !== wantArchived) return;
         const tagsForRow = node.tags.length ? node.tags : tags.get(node.key) ?? context.legacy.items[node.key] ?? [];
         if (!matchesTag(tagsForRow, context.selection)) return;
         const withTags = {...node, tags: tagsForRow};

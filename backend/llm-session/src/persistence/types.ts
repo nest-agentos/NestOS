@@ -43,6 +43,8 @@ export interface ConversationManifest extends RoundManifest {
     parentSessionId?: string | null;
     /** Host-owned execution history stays addressable outside ordinary navigation. */
     navigationHidden?: true;
+    /** Timestamp when the user archived this Session; omitted when active. */
+    archivedAt?: number;
     uiState?: ConversationUIState;
     initialContext?: import('../contracts/content-transfer').ContentTransfer;
     /** Workflow instance source: set when the session is created from a workflow run. */
@@ -57,7 +59,7 @@ export interface ConversationManifest extends RoundManifest {
 
 /** Navigation metadata only; history and editor state are loaded on demand. */
 export type SessionSummary = Pick<ConversationManifest,
-    'id' | 'title' | 'summary' | 'origin' | 'createdAt' | 'updatedAt' | 'lastResponseAt' | 'folder' | 'parentSessionId' | 'createdWithAgentId' | 'navigationHidden'> & {parentTitle?: string; hasChildren?: boolean};
+    'id' | 'title' | 'summary' | 'origin' | 'createdAt' | 'updatedAt' | 'lastResponseAt' | 'folder' | 'parentSessionId' | 'createdWithAgentId' | 'navigationHidden' | 'archivedAt'> & {parentTitle?: string; hasChildren?: boolean};
 
 export interface BranchTreeNode {
     id: string;

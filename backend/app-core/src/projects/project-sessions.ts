@@ -1,4 +1,4 @@
-import { t } from '@nestos/common';
+import { createModuleLogger, randomUUID, t } from '@nestos/common';
 import { FSError } from '@nestos/vfs-core';
 import type { ConversationManifest, SessionSummary, ISessionRepository, SessionFolder } from '@nestos/llm-session';
 import { sessionFamilyRoots } from './session-family';
@@ -11,6 +11,8 @@ export interface ProjectNavigationSnapshot {
     pending: readonly { id: string }[];
 }
 type SessionOrganizationStore = Pick<ISessionRepository, 'list' | 'listSummaries' | 'listFolders' | 'pendingSessionDeletions' | 'getManifest' | 'updateManifest' | 'createSession'>;
+const log = createModuleLogger('project-sessions');
+
 /** Organization queries and commands; repository transactions remain the write authority. */
 export class ProjectSessions {
     constructor(private readonly repository: SessionOrganizationStore,
@@ -46,6 +48,41 @@ export class ProjectSessions {
     async rename(id: string, title: string): Promise<void> {
         assertProjectSessionFolder((await this.repository.getManifest(id)).folder);
         return this.repository.updateManifest(id, {title});
+    }
+    async archive(id: string, archived: boolean): Promise<void> {
+        const operationId = randomUUID(), started = performance.now();
+        try {
+            const root = await this.repository.getManifest(id);
+            assertProjectSessionFolder(root.folder);
+            const ids = await this.descendantIds(id);
+            const archivedAt = archived ? Date.now() : undefined;
+            for (const targetId of ids) {
+                if (targetId !== id) assertProjectSessionFolder((await this.repository.getManifest(targetId)).folder);
+                await this.repository.updateManifest(targetId, {archivedAt});
+            }
+            log.info('session.archive', {operationId, sessionId: id, count: ids.length, stage: archived ? 'archive' : 'unarchive', result: 'success', durationMs: Math.round(performance.now() - started)});
+        } catch (error) {
+            const code = typeof (error as {code?: unknown})?.code === 'string' ? (error as {code: string}).code : 'SESSION_ARCHIVE_FAILED';
+            log.warn('session.archive', {operationId, sessionId: id, stage: archived ? 'archive' : 'unarchive', result: 'failure', code, durationMs: Math.round(performance.now() - started)});
+            throw error;
+        }
+    }
+    private async descendantIds(rootId: string): Promise<string[]> {
+        const summaries = await this.summaries();
+        const childrenByParent = new Map<string, string[]>();
+        for (const item of summaries) {
+            if (!item.parentSessionId) continue;
+            const list = childrenByParent.get(item.parentSessionId) ?? [];
+            list.push(item.id);
+            childrenByParent.set(item.parentSessionId, list);
+        }
+        const ordered: string[] = [rootId], seen = new Set<string>([rootId]);
+        for (let i = 0; i < ordered.length; i++) {
+            for (const childId of childrenByParent.get(ordered[i]!) ?? []) {
+                if (!seen.has(childId)) { seen.add(childId); ordered.push(childId); }
+            }
+        }
+        return ordered;
     }
     async reparent(id: string, parentSessionId: string | null): Promise<void> {
         const rows = await Promise.all([this.repository.getManifest(id), parentSessionId ? this.repository.getManifest(parentSessionId) : undefined]);

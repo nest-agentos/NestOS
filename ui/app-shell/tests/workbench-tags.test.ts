@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import {afterEach, describe, expect, it, vi} from 'vitest';
-import {folderBrowserPath, roomPath} from '@nestos/app-contracts';
+import {folderBrowserPath, roomChainPath, roomPath} from '@nestos/app-contracts';
 import {TagChipBar, TagEditorPopover} from '@nestos/ui-common';
 import {CollapsibleSection} from '@nestos/workbench-ui';
 import type {ProjectFolder, RecentProjectSession, RoomSummary, WorkbenchTagPage, WorkbenchTagQuery} from '@nestos/app-contracts/services';
@@ -18,6 +18,7 @@ import {
     userTagId,
 } from '../src/projects/tag-workbench-index';
 import {TagDrawer} from '../src/projects/TagDrawer';
+import {WorkflowFamilyList} from '../src/rooms/workflow-family';
 import {openBulkResourceTagEditor} from '../src/projects/tag-editor-dialog';
 import {WorkbenchSidebar} from '../src/workbench/sidebar';
 import {FavoritesDrawer} from '../src/projects/FavoritesDrawer';
@@ -384,12 +385,13 @@ describe('ResourceTagStore and tag workbench index', () => {
         });
     });
 
-    it('supports multi-select in TagDrawer with footer actions ordered Tags - Move - Delete', async () => {
+    it('supports multi-select in TagDrawer with footer actions ordered Tags - Move - Archive - Delete', async () => {
         const backend = createMemoryBackend();
         const store = new ResourceTagStore(backend);
         const s1 = `${folderBrowserPath('/p1')}/s1`;
         const s2 = `${folderBrowserPath('/p1')}/s2`;
         const onBulkDelete = vi.fn(async () => {});
+        const onBulkArchive = vi.fn(async () => {});
         const onBulkMove = vi.fn(async () => {});
         const drawer = new TagDrawer({
             store,
@@ -402,6 +404,8 @@ describe('ResourceTagStore and tag workbench index', () => {
             open: async () => {},
             canBulkMove: entries => entries.length > 0,
             onBulkMove,
+            canBulkArchive: entries => entries.length > 0,
+            onBulkArchive,
             canBulkDelete: entries => entries.length > 0,
             onBulkDelete,
             report: vi.fn(),
@@ -418,10 +422,186 @@ describe('ResourceTagStore and tag workbench index', () => {
         const footer = drawer.element.querySelector<HTMLElement>('.workbench-tags-drawer__footer')!;
         expect(footer.hidden).toBe(false);
         const actionOrder = [...footer.querySelectorAll<HTMLButtonElement>('[data-bulk-action]')].map(btn => btn.dataset.bulkAction);
-        expect(actionOrder).toEqual(['bulk-edit-tags', 'bulk-move', 'bulk-delete']);
+        expect(actionOrder).toEqual(['bulk-edit-tags', 'bulk-move', 'bulk-archive', 'bulk-delete']);
+        footer.querySelector<HTMLButtonElement>('[data-bulk-action="bulk-archive"]')?.click();
+        await vi.waitFor(() => expect(onBulkArchive).toHaveBeenCalledWith(expect.arrayContaining([expect.objectContaining({path: s1}), expect.objectContaining({path: s2})]), true));
+        const nextRows = [...drawer.element.querySelectorAll<HTMLButtonElement>('.workbench-tag-row__main')];
+        nextRows[0]!.dispatchEvent(new MouseEvent('click', {bubbles: true, ctrlKey: true}));
         footer.querySelector<HTMLButtonElement>('[data-bulk-action="bulk-delete"]')?.click();
         await vi.waitFor(() => expect(onBulkDelete).toHaveBeenCalledOnce());
         drawer.destroy();
+    });
+
+    it('requires two-step inline confirmation for row archive and switches archived view via filter toggle', async () => {
+        const store = new ResourceTagStore(createMemoryBackend());
+        const s1 = `${folderBrowserPath('/p1')}/s1`;
+        const archivedIds = new Set<string>();
+        const readPage = vi.fn(async (query: {archived?: boolean}) => {
+            const want = query.archived === true;
+            const rows = [
+                {key: 'session:s1', path: s1, kind: 'session' as const, title: 'Chat A', projectId: 'p1', projectName: 'Core', tags: [], activityAt: 200, archived: archivedIds.has('s1') || undefined},
+            ].filter(row => Boolean(row.archived) === want);
+            return {rows, facets: {projects: [{id: 'p1', name: 'Core'}], tags: [], pinned: [], hasFiles: false}, failures: []};
+        });
+        const onArchive = vi.fn(async (_entry: {path: string}, archived: boolean) => {
+            if (archived) archivedIds.add('s1');
+            else archivedIds.delete('s1');
+        });
+        const drawer = new TagDrawer({
+            store,
+            projects: async () => [makeProject('p1', 'Core')],
+            readPage,
+            showDream: false,
+            open: async () => {},
+            canArchive: () => true,
+            onArchive,
+            report: vi.fn(),
+        });
+        drawer.setVisible(true);
+        drawer.setExpanded(true);
+        await vi.waitFor(() => expect(drawer.element.querySelectorAll('.workbench-tag-row')).toHaveLength(1));
+
+        const archiveBtn = drawer.element.querySelector<HTMLButtonElement>('.workbench-tag-row__archive')!;
+        expect(archiveBtn.dataset.action).toBe('archive');
+        expect(archiveBtn.dataset.confirming).toBe('false');
+
+        // First click arms confirmation without triggering archive yet
+        archiveBtn.click();
+        expect(onArchive).not.toHaveBeenCalled();
+        expect(archiveBtn.dataset.action).toBe('confirm-archive');
+        expect(archiveBtn.dataset.confirming).toBe('true');
+
+        // Escape cancels confirmation
+        archiveBtn.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}));
+        expect(archiveBtn.dataset.confirming).toBe('false');
+        expect(onArchive).not.toHaveBeenCalled();
+
+        // Two clicks trigger archive and remove row from active view
+        archiveBtn.click();
+        archiveBtn.click();
+        await vi.waitFor(() => expect(onArchive).toHaveBeenCalledWith(expect.objectContaining({path: s1}), true));
+        await vi.waitFor(() => expect(drawer.element.querySelectorAll('.workbench-tag-row')).toHaveLength(0));
+
+        // Open filter panel and toggle Archived switch
+        drawer.element.querySelector<HTMLButtonElement>('.workbench-tags-drawer__toggle')!.click();
+        const archivedToggle = drawer.element.querySelector<HTMLButtonElement>('[data-action="toggle-archived"]')!;
+        expect(archivedToggle.hidden).toBe(false);
+        archivedToggle.click();
+        await vi.waitFor(() => expect(drawer.element.querySelectorAll('.workbench-tag-row')).toHaveLength(1));
+
+        const unarchiveBtn = drawer.element.querySelector<HTMLButtonElement>('.workbench-tag-row__archive')!;
+        expect(unarchiveBtn.dataset.action).toBe('unarchive');
+        unarchiveBtn.click();
+        unarchiveBtn.click();
+        await vi.waitFor(() => expect(onArchive).toHaveBeenCalledWith(expect.objectContaining({path: s1}), false));
+        drawer.destroy();
+    });
+
+    it('selects directly by clicking the left row icon, shows top cancel bar, and exits on uncheck or Escape', async () => {
+        const store = new ResourceTagStore(createMemoryBackend());
+        const s1 = `${folderBrowserPath('/p1')}/s1`;
+        const drawer = new TagDrawer({
+            store,
+            projects: async () => [makeProject('p1', 'Core')],
+            recentSessions: async () => [{path: s1, title: 'Chat A', projectId: 'p1', activityAt: 200, phase: 'idle'}],
+            showDream: false,
+            open: async () => {},
+            report: vi.fn(),
+        });
+        drawer.setVisible(true);
+        drawer.setExpanded(true);
+        await vi.waitFor(() => expect(drawer.element.querySelectorAll('.workbench-tag-row')).toHaveLength(1));
+
+        const selectionBar = drawer.element.querySelector<HTMLElement>('.workbench-tags-drawer__selection-bar')!;
+        const footer = drawer.element.querySelector<HTMLElement>('.workbench-tags-drawer__footer')!;
+        expect(selectionBar.hidden).toBe(true);
+        expect(footer.hidden).toBe(true);
+
+        // Click left lead icon directly to select without opening top select toggle first
+        drawer.element.querySelector<HTMLElement>('.workbench-tag-row__lead')!.click();
+        expect(selectionBar.hidden).toBe(false);
+        expect(footer.hidden).toBe(false);
+        expect(drawer.element.classList.contains('is-selecting')).toBe(true);
+
+        // Unchecking last item auto-exits selection mode
+        drawer.element.querySelector<HTMLElement>('.workbench-tag-row__lead')!.click();
+        expect(selectionBar.hidden).toBe(true);
+        expect(footer.hidden).toBe(true);
+
+        // Selecting again and pressing Escape exits selection mode
+        drawer.element.querySelector<HTMLElement>('.workbench-tag-row__lead')!.click();
+        expect(selectionBar.hidden).toBe(false);
+        drawer.element.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}));
+        expect(selectionBar.hidden).toBe(true);
+        expect(footer.hidden).toBe(true);
+        drawer.destroy();
+    });
+
+    it('shows archive and tag actions on multi-swarm workflow roots in TagDrawer and WorkflowFamilyList', async () => {
+        const store = new ResourceTagStore(createMemoryBackend());
+        const runId = '11111111-1111-4111-8111-111111111111';
+        const branchId = '22222222-2222-4222-8222-222222222222';
+        const roomId = '33333333-3333-4333-8333-333333333333';
+        const workflowRootPath = roomChainPath('p1', runId, branchId);
+        const roomBranchPath = roomPath('p1', roomId, 'branch-1');
+        const onArchive = vi.fn(async () => {});
+        const drawer = new TagDrawer({
+            store,
+            projects: async () => [makeProject('p1', 'Core')],
+            readPage: async () => ({
+                rows: [
+                    {key: `workflow:${workflowRootPath}`, path: workflowRootPath, kind: 'swarm', title: 'Workflow Root', projectId: 'p1', projectName: 'Core', tags: [], activityAt: 200},
+                    {key: `swarm:p1:${roomId}:branch-1`, path: roomBranchPath, kind: 'swarm', title: 'Room Branch', projectId: 'p1', projectName: 'Core', tags: [], activityAt: 100},
+                ],
+                facets: {projects: [{id: 'p1', name: 'Core'}], tags: [], pinned: [], hasFiles: false},
+                failures: [],
+            }),
+            showDream: false,
+            open: async () => {},
+            canArchive: () => true,
+            onArchive,
+            report: vi.fn(),
+        });
+        drawer.setVisible(true);
+        drawer.setExpanded(true);
+        await vi.waitFor(() => expect(drawer.element.querySelectorAll('.workbench-tag-row')).toHaveLength(2));
+
+        const rows = [...drawer.element.querySelectorAll<HTMLElement>('.workbench-tag-row')];
+        // Workflow root has left select lead, # tag button, and inline archive button
+        expect(rows[0]!.querySelector('.workbench-tag-row__lead')).not.toBeNull();
+        expect(rows[0]!.querySelector('.workbench-tag-row__edit')).not.toBeNull();
+        const wfArchive = rows[0]!.querySelector<HTMLButtonElement>('.workbench-tag-row__archive')!;
+        expect(wfArchive).not.toBeNull();
+        wfArchive.click();
+        wfArchive.click();
+        await vi.waitFor(() => expect(onArchive).toHaveBeenCalledWith(expect.objectContaining({path: workflowRootPath}), true));
+
+        // Room sub-branch stays non-selectable without row actions
+        expect(rows[1]!.querySelector('.workbench-tag-row__archive')).toBeNull();
+        expect(rows[1]!.querySelector('.workbench-tag-row__edit')).toBeNull();
+        drawer.destroy();
+
+        // Project sidebar WorkflowFamilyList supports archived toggle and inline archive
+        let archived = false;
+        const listRuns = vi.fn(async (req: {archived?: boolean}) => ({
+            runs: Boolean(req.archived) === archived ? [{runId, branchId, title: 'Workflow Root', createdAt: 200, archivedAt: archived ? 300 : undefined}] : [],
+        }));
+        const change = vi.fn(async (cmd: {kind: string}) => {
+            archived = cmd.kind === 'archive';
+            return {operationId: 'op', runId, branchId};
+        });
+        const familyList = new WorkflowFamilyList({listRuns, change} as never, async () => {}, vi.fn());
+        familyList.show('p1');
+        await vi.waitFor(() => expect(familyList.element.querySelectorAll('.workbench-workflow-row')).toHaveLength(1));
+
+        const sidebarArchive = familyList.element.querySelector<HTMLButtonElement>('.workbench-tag-row__archive')!;
+        sidebarArchive.click();
+        sidebarArchive.click();
+        await vi.waitFor(() => expect(change).toHaveBeenCalledWith(expect.objectContaining({runId, branchId, kind: 'archive'})));
+        await vi.waitFor(() => expect(familyList.element.querySelectorAll('.workbench-workflow-row')).toHaveLength(0));
+
+        familyList.element.querySelector<HTMLButtonElement>('[data-action="toggle-archived"]')!.click();
+        await vi.waitFor(() => expect(familyList.element.querySelectorAll('.workbench-workflow-row')).toHaveLength(1));
     });
 
     it('formats long file paths compactly while preserving trailing segments', () => {

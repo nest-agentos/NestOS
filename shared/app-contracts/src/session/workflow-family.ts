@@ -2,11 +2,11 @@ import type {RoomWorkflowOperatorPort,WorkflowRunSummary} from '../ports/room-ch
 import {roomChainPath,roomPath} from './room-route';
 
 type View=Awaited<ReturnType<RoomWorkflowOperatorPort['readBranch']>>;
-export interface WorkflowFamilyItem {path:string;title:string;at:number;hasChildren:boolean;progress?:string}
+export interface WorkflowFamilyItem {path:string;title:string;at:number;hasChildren:boolean;progress?:string;archived?:boolean}
 export function workflowRoot(project:string,run:WorkflowRunSummary):WorkflowFamilyItem {
     const path=run.roomId && !run.hasChildren?roomPath(project,run.roomId):roomChainPath(project,run.runId,run.branchId);
     const progress=run.stageCount && run.stageCount>1?`${run.completedStages ?? 0}/${run.stageCount}`:undefined;
-    return {path,title:run.title,at:run.createdAt,hasChildren:!!run.hasChildren,progress};
+    return {path,title:run.title,at:run.createdAt,hasChildren:!!run.hasChildren,progress,...(run.archivedAt!==undefined && {archived:true})};
 }
 
 /** Project and tag navigation share the same branch cut, scope grouping, and attempt identities. */

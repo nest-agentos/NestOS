@@ -207,7 +207,7 @@ export interface WorkflowSnapshotReview {
 }
 export interface WorkflowRunSummary {
     hasChildren?:boolean;runId:string;branchId:string;title:string;createdAt:number;
-    stageCount?:number;completedStages?:number;status?:NodeStatus;roomId?:string;
+    stageCount?:number;completedStages?:number;status?:NodeStatus;roomId?:string;archivedAt?:number;
 }
 export interface WorkflowRunCursor {createdAt:number;runId:string;branchId:string}
 export type WorkflowRunFilter='running'|'waiting_approval'|'completed';
@@ -225,6 +225,8 @@ export type RoomWorkflowCommand = RoomChainScope & {runId: string; branchId: str
     | {kind: 'injectHumanSteerAndResume'; invocationId: string; edits: readonly HumanBoardEdit[]}
     | {kind: 'resumeAuth'; invocationId: string}
     | {kind: 'cancel'; invocationId?: string}
+    | {kind: 'archive'}
+    | {kind: 'unarchive'}
     | {kind: 'fork'; snapshotId: string; newBranchId: string}
 );
 
@@ -243,7 +245,7 @@ export interface RoomWorkflowPort {
     readSnapshot(request:RoomChainScope & {runId:string;branchId:string;snapshotId:string}):Promise<WorkflowSnapshotReview>;
     readSource(request:RoomChainScope & {runId:string;branchId:string;snapshotId:string;blobSha:string;startLine:number;endLine:number}):
         Promise<{lines:readonly string[];startLine:number;totalLines:number;encoding?:'hex'}>;
-    listRuns(request:RoomChainScope & {after?:WorkflowRunCursor;includeLegacy?:boolean;rootsOnly?:boolean;status?:WorkflowRunFilter}):
+    listRuns(request:RoomChainScope & {after?:WorkflowRunCursor;includeLegacy?:boolean;rootsOnly?:boolean;status?:WorkflowRunFilter;archived?:boolean}):
         Promise<{runs:WorkflowRunSummary[];next?:WorkflowRunCursor;legacyRuns?:RoomChainSummary[];legacyErrorCode?:string}>;
     previewRevision(request: RoomChainScope & {runId: string; branchId: string; invocationId: string; revision: PendingPlanRevision}):
         Promise<RoomWorkflowConfirmation>;

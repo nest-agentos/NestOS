@@ -8,7 +8,7 @@ import type {DirectoryEntry} from '../workbench/directory-list';
 import {workbenchTimestamp} from '../workbench/directory-presentation';
 
 export function roomDirectoryEntries(projectId: string, rooms: readonly RoomSummary[]): DirectoryEntry[] {
-    return rooms.flatMap(room => [{id: roomPath(projectId, room.id), name: room.title,
+    return rooms.filter(room => room.archivedAt === undefined).flatMap(room => [{id: roomPath(projectId, room.id), name: room.title,
         icon: ACTION_ICONS.room, type: 'room', typeLabel: t('room.directoryType'), created: room.createdAt, modified: room.updatedAt,
         ...(!room.updatedAt && room.activityAt ? {description: t('project.lastActivity') + ' ' + workbenchTimestamp(new Date(room.activityAt)).title} : {})},
         ...room.branches?.map(branch => ({id: roomPath(projectId, room.id, branch.id), parentId: roomPath(projectId, room.id), name: branch.name,
@@ -18,7 +18,7 @@ export function roomDirectoryEntries(projectId: string, rooms: readonly RoomSumm
 export function roomItems(projectId: string, parentId: string | null, rooms: RoomSummary[],
     options: {includeDirectory?: boolean} = {}): VFSNodeUI[] {
     return [...(options.includeDirectory === false ? [] : [roomItem(roomPath(projectId), parentId, t('room.list'))]),
-        ...rooms.map(room => roomItem(roomPath(projectId, room.id), parentId, room.title, room))];
+        ...rooms.filter(room => room.archivedAt === undefined).map(room => roomItem(roomPath(projectId, room.id), parentId, room.title, room))];
 }
 
 function roomItem(id: string, parentId: string | null, title: string, room?: RoomSummary): VFSNodeUI {

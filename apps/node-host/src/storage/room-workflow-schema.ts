@@ -27,8 +27,8 @@ export function initializeWorkflowSchema(db: WorkflowDatabase): void {
     db.exec('PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON');
     writeTransaction(db, () => {
         const {user_version} = db.prepare('PRAGMA user_version').get() as {user_version: number};
-        if (user_version === 9) return;
-        if (!Number.isInteger(user_version) || user_version < 0 || user_version > 8)
+        if (user_version === 10) return;
+        if (!Number.isInteger(user_version) || user_version < 0 || user_version > 9)
             throw Object.assign(new Error('Unsupported workflow schema'), {code: 'WORKFLOW_SCHEMA_VERSION'});
         if (user_version === 0) db.exec(workflowSchemaV1);
         if (user_version < 2) db.exec(protectionSchema);
@@ -79,11 +79,13 @@ export function initializeWorkflowSchema(db: WorkflowDatabase): void {
             CREATE INDEX workflow_replay_expiration ON workflow_replay(expires_at);
             ALTER TABLE budget_ledger ADD COLUMN over_reservation INTEGER NOT NULL DEFAULT 0;
             PRAGMA user_version=8`);
-        db.exec(`ALTER TABLE chain_runs ADD COLUMN execution_started_at INTEGER;
+        if (user_version < 9) db.exec(`ALTER TABLE chain_runs ADD COLUMN execution_started_at INTEGER;
             ALTER TABLE workflow_supplements ADD COLUMN room_branch_id TEXT;
             CREATE TABLE workflow_room_documents(room_id TEXT PRIMARY KEY REFERENCES node_invocations(room_id),
                 revision INTEGER NOT NULL,document TEXT NOT NULL) STRICT;
             PRAGMA user_version=9`);
+        db.exec(`ALTER TABLE chain_branches ADD COLUMN archived_at INTEGER;
+            PRAGMA user_version=10`);
     });
 }
 

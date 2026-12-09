@@ -20,8 +20,9 @@ function recentKeys(session: SessionSummary): string[] {
         ...(session.createdWithAgentId ? [recentNavigationKey(session.folder ?? null, session.updatedAt, session.id, session.createdWithAgentId)] : [])];
 }
 function serializeRecentSummary(session: SessionSummary): string {
-    const {id, title, createdAt, updatedAt, lastResponseAt, folder, parentSessionId, createdWithAgentId} = session;
-    return JSON.stringify({id, title, createdAt, updatedAt, lastResponseAt, folder, parentSessionId, createdWithAgentId});
+    const {id, title, createdAt, updatedAt, lastResponseAt, folder, parentSessionId, createdWithAgentId, archivedAt} = session;
+    return JSON.stringify({id, title, createdAt, updatedAt, lastResponseAt, folder, parentSessionId, createdWithAgentId,
+        ...(archivedAt !== undefined ? {archivedAt} : {})});
 }
 async function indexRecent(tx: ISeqFileTransaction, session: SessionSummary, before?: SessionSummary | null): Promise<void> {
     const location = `recent-location/${session.id}`, keys = recentKeys(session);
@@ -81,8 +82,9 @@ export async function readRecentSummaries(tx: ISeqFileReadTransaction, query: Se
 }
 
 export function serializeSessionSummary(session: SessionSummary): string {
-    const { id, title, summary, origin, createdAt, updatedAt, lastResponseAt, folder, parentSessionId, createdWithAgentId } = session;
-    return JSON.stringify({ id, title, summary, origin, createdAt, updatedAt, lastResponseAt, folder, parentSessionId, createdWithAgentId });
+    const { id, title, summary, origin, createdAt, updatedAt, lastResponseAt, folder, parentSessionId, createdWithAgentId, archivedAt } = session;
+    return JSON.stringify({ id, title, summary, origin, createdAt, updatedAt, lastResponseAt, folder, parentSessionId, createdWithAgentId,
+        ...(archivedAt !== undefined ? {archivedAt} : {}) });
 }
 
 /** Publish directory rows in the same transaction as the authoritative Session metadata. */

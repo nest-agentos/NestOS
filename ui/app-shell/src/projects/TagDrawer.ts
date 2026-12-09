@@ -1,7 +1,7 @@
 import {ACTION_ICONS, ENTITY_ICONS, FILE_BROWSER_ICONS, createModuleLogger, fileTypeIcon, randomUUID, t} from '@nestos/common';
 import {PagedListViewport, TagChipBar, TriStateSelectButton, type TagChipItem} from '@nestos/ui-common';
 import {createNavigationRow, formatDisplayLabel, navigationTimeDetails} from '@nestos/vfs-ui';
-import {SegmentedControl} from '@nestos/workbench-ui';
+import {InlineConfirmButton, SegmentedControl} from '@nestos/workbench-ui';
 import type {ProjectFolder, RecentProjectSession, RoomSummary, WorkbenchTagPage, WorkbenchTagQuery, WorkbenchTagRow} from '@nestos/app-contracts/services';
 import {roomRoute} from '@nestos/app-contracts';
 import {workbenchTimestamp} from '../workbench/directory-presentation';
@@ -46,6 +46,10 @@ export interface TagDrawerOptions {
     createSwarm?: boolean;
     canBulkMove?(entries: readonly TaggedWorkbenchEntry[]): boolean;
     onBulkMove?(entries: readonly TaggedWorkbenchEntry[]): Promise<void>;
+    canArchive?(entry: TaggedWorkbenchEntry): boolean;
+    onArchive?(entry: TaggedWorkbenchEntry, archived: boolean): Promise<void | false>;
+    canBulkArchive?(entries: readonly TaggedWorkbenchEntry[], archived: boolean): boolean;
+    onBulkArchive?(entries: readonly TaggedWorkbenchEntry[], archived: boolean): Promise<void | false>;
     canBulkDelete?(entries: readonly TaggedWorkbenchEntry[]): boolean;
     onBulkDelete?(entries: readonly TaggedWorkbenchEntry[]): Promise<void | false>;
     report(error: unknown): void;
@@ -77,17 +81,21 @@ export class TagDrawer {
     private readonly attentionStrip = document.createElement('div');
     private readonly attentionButton = document.createElement('button');
     private readonly runningButton = document.createElement('button');
+    private readonly archivedButton = document.createElement('button');
     private readonly userChipBar: TagChipBar;
     private readonly projectChipBar: TagChipBar;
     private readonly viewport: PagedListViewport;
     private readonly list: HTMLDivElement;
     private readonly pageStatus = document.createElement('p');
+    private readonly selectionBar = document.createElement('div');
     private readonly bulkFooter = document.createElement('div');
     private readonly bulkCount = document.createElement('span');
     private readonly bulkTagButton = document.createElement('button');
     private readonly bulkMoveButton = document.createElement('button');
+    private readonly bulkArchiveButton = document.createElement('button');
     private readonly bulkDeleteButton = document.createElement('button');
     private readonly bulkCancelButton = document.createElement('button');
+    private readonly rowDisposables: Array<() => void> = [];
     private readonly unsubscribe: () => void;
     private readonly abort = new AbortController();
     private entries: TaggedWorkbenchEntry[] = [];
@@ -202,6 +210,7 @@ export class TagDrawer {
     destroy(): void {
         this.abort.abort();
         clearTimeout(this.searchTimer);
+        this.disposeRows();
         this.unsubscribe();
         this.kindControl.destroy();
         this.selectButton.destroy();
@@ -255,7 +264,13 @@ export class TagDrawer {
         this.buildAttentionStrip();
         this.buildFilterPanel();
         this.buildBulkFooter();
-        this.element.append(toolbar, this.kindControl.element, this.userChipBar.element, this.filterPanel, this.viewport.element, this.bulkFooter);
+        this.element.addEventListener('keydown', event => {
+            if (event.key === 'Escape' && (this.selectionMode || this.selectedKeys.size > 0)) {
+                event.stopPropagation();
+                this.setSelectionMode(false);
+            }
+        }, {signal: this.abort.signal});
+        this.element.append(toolbar, this.kindControl.element, this.userChipBar.element, this.filterPanel, this.selectionBar, this.viewport.element, this.bulkFooter);
     }
 
     private buildActionMenu(): HTMLElement {
@@ -303,6 +318,11 @@ export class TagDrawer {
         this.bulkMoveButton.className = 'workbench-tags-drawer__footer-btn';
         this.bulkMoveButton.textContent = t('workbench.tags.bulkMove');
         this.bulkMoveButton.addEventListener('click', () => { void this.runBulkMove(); }, {signal: this.abort.signal});
+        this.bulkArchiveButton.type = 'button';
+        this.bulkArchiveButton.dataset.bulkAction = 'bulk-archive';
+        this.bulkArchiveButton.className = 'workbench-tags-drawer__footer-btn';
+        this.bulkArchiveButton.textContent = t('workbench.tags.bulkArchive');
+        this.bulkArchiveButton.addEventListener('click', () => { void this.runBulkArchive(); }, {signal: this.abort.signal});
         this.bulkDeleteButton.type = 'button';
         this.bulkDeleteButton.dataset.bulkAction = 'bulk-delete';
         this.bulkDeleteButton.className = 'workbench-tags-drawer__footer-btn workbench-tags-drawer__footer-btn--danger';
@@ -312,11 +332,11 @@ export class TagDrawer {
         this.bulkCancelButton.className = 'workbench-tags-drawer__footer-cancel';
         this.bulkCancelButton.textContent = t('workbench.tags.bulkCancel');
         this.bulkCancelButton.addEventListener('click', () => this.setSelectionMode(false), {signal: this.abort.signal});
-        actions.append(this.bulkTagButton, this.bulkMoveButton, this.bulkDeleteButton);
-        const top = document.createElement('div');
-        top.className = 'workbench-tags-drawer__footer-top';
-        top.append(this.bulkCount, this.bulkCancelButton);
-        this.bulkFooter.append(top, actions);
+        actions.append(this.bulkTagButton, this.bulkMoveButton, this.bulkArchiveButton, this.bulkDeleteButton);
+        this.selectionBar.className = 'workbench-tags-drawer__selection-bar';
+        this.selectionBar.hidden = true;
+        this.selectionBar.append(this.bulkCount, this.bulkCancelButton);
+        this.bulkFooter.append(actions);
     }
 
     private setSelectionMode(enabled: boolean): void {
@@ -341,8 +361,8 @@ export class TagDrawer {
         if (!targets.length) { this.setSelectionMode(false); return; }
         const selectedCount = targets.filter(entry => this.selectedKeys.has(entry.key)).length;
         if (selectedCount === targets.length) {
-            this.selectedKeys.clear();
-            this.lastSelectedKey = undefined;
+            this.setSelectionMode(false);
+            return;
         } else {
             for (const entry of targets) this.selectedKeys.add(entry.key);
         }
@@ -378,7 +398,7 @@ export class TagDrawer {
             this.selectedKeys.add(entry.key);
         }
         this.lastSelectedKey = entry.key;
-        if (this.selectedKeys.size > 0) this.selectionMode = true;
+        this.selectionMode = this.selectedKeys.size > 0;
         this.render();
     }
 
@@ -411,6 +431,19 @@ export class TagDrawer {
             this.setSelectionMode(false);
             await this.refresh(true);
         } catch (error) { this.options.report(error); }
+    }
+
+    private async runBulkArchive(): Promise<void> {
+        const selected = this.selectedEntries(), target = !this.state.archived;
+        if (this.archiving || !selected.length || !this.options.onBulkArchive || !this.options.canBulkArchive?.(selected, target)) return;
+        this.archiving = true;
+        this.updateBulkFooter();
+        try {
+            if (await this.options.onBulkArchive(selected, target) === false) return;
+            this.setSelectionMode(false);
+            await this.refresh(true);
+        } catch (error) { this.options.report(error); }
+        finally { this.archiving = false; this.updateBulkFooter(); }
     }
 
     private async runBulkDelete(): Promise<void> {
@@ -455,9 +488,21 @@ export class TagDrawer {
         this.resetFiltersButton.textContent = t('workbench.tags.resetFilters');
         this.resetFiltersButton.hidden = true;
         this.resetFiltersButton.addEventListener('click', () => this.resetFilters(), {signal: this.abort.signal});
+        this.archivedButton.type = 'button';
+        this.archivedButton.className = 'workbench-tags-drawer__archived-toggle';
+        this.archivedButton.dataset.action = 'toggle-archived';
+        this.archivedButton.textContent = t('workbench.tags.showArchived');
+        this.archivedButton.setAttribute('aria-pressed', 'false');
+        this.archivedButton.addEventListener('click', () => this.toggleArchivedFilter(), {signal: this.abort.signal});
         this.filterActions.append(this.invertProjectsButton, this.resetFiltersButton);
-        this.filterBar.append(this.attentionStrip, this.filterActions);
+        this.filterBar.append(this.archivedButton, this.attentionStrip, this.filterActions);
         this.filterPanel.append(this.filterBar, this.projectChipBar.element);
+    }
+
+    private toggleArchivedFilter(): void {
+        this.state.archived = !this.state.archived;
+        this.updateFilterToggle();
+        this.changeFilter();
     }
 
     private invertProjects(): void {
@@ -470,6 +515,7 @@ export class TagDrawer {
 
     private resetFilters(): void {
         this.state.attentionOnly = 'all';
+        this.state.archived = false;
         const next = toggleTagSelection(activeTagIds(this.state), TAG_ID_ALL_PROJECTS);
         this.state.selectedTagIds = next;
         this.state.selectedTagId = next[0] ?? TAG_ID_ALL;
@@ -479,19 +525,23 @@ export class TagDrawer {
 
     private updateFilterToggle(): void {
         const selectedProjects = activeTagIds(this.state).filter(id => id.startsWith('@project:'));
-        const activeCount = Number(this.state.attentionOnly !== 'all') + selectedProjects.length;
+        const archivedActive = Boolean(this.state.archived);
+        const activeCount = Number(this.state.attentionOnly !== 'all') + Number(archivedActive) + selectedProjects.length;
         this.filterToggle.textContent = activeCount > 0
             ? t('workbench.tags.filtersActive', {count: activeCount})
             : t('workbench.tags.filters');
         this.filterToggle.classList.toggle('is-active', this.showFilters || activeCount > 0);
         this.filterToggle.setAttribute('aria-expanded', String(this.showFilters));
+        this.archivedButton.hidden = !this.showFilters && !archivedActive;
+        this.archivedButton.classList.toggle('is-active', archivedActive);
+        this.archivedButton.setAttribute('aria-pressed', String(archivedActive));
         this.invertProjectsButton.hidden = !this.showFilters
             || this.availableProjectIds.length < 2
             || selectedProjects.length === 0
             || selectedProjects.length >= this.availableProjectIds.length;
         this.resetFiltersButton.hidden = activeCount === 0;
         this.filterActions.hidden = this.invertProjectsButton.hidden && this.resetFiltersButton.hidden;
-        this.filterBar.hidden = this.attentionStrip.hidden && this.filterActions.hidden;
+        this.filterBar.hidden = this.archivedButton.hidden && this.attentionStrip.hidden && this.filterActions.hidden;
     }
 
     private toggleAttentionFilter(target: 'attention' | 'running'): void {
@@ -755,7 +805,12 @@ export class TagDrawer {
         this.viewport.setFooter({mode: 'more', label, disabled: this.loading});
     }
 
+    private disposeRows(): void {
+        for (const dispose of this.rowDisposables.splice(0)) dispose();
+    }
+
     private renderEntries(entries: readonly TaggedWorkbenchEntry[]): void {
+        this.disposeRows();
         this.list.replaceChildren();
         const existingKeys = new Set(this.entries.flatMap(tagFamilyRows).map(item => item.key));
         for (const key of [...this.selectedKeys]) if (!existingKeys.has(key)) this.selectedKeys.delete(key);
@@ -780,18 +835,26 @@ export class TagDrawer {
         }
     }
 
+    private archiving = false;
     private deleting = false;
     private updateBulkFooter(): void {
         const selected = this.selectedEntries();
         const active = this.selectionMode || selected.length > 0;
+        this.element.classList.toggle('is-selecting', active);
+        this.selectionBar.hidden = !active;
         this.bulkFooter.hidden = !active;
         if (!active) return;
+        const targetArchived = !this.state.archived;
         this.bulkCount.textContent = t('workbench.tags.bulkSelectedCount', {count: selected.length});
         this.bulkTagButton.disabled = selected.length === 0;
         const canMove = selected.length > 0 && !!this.options.onBulkMove && !!this.options.canBulkMove?.(selected);
+        const canArchive = selected.length > 0 && !!this.options.onBulkArchive && !!this.options.canBulkArchive?.(selected, targetArchived);
         const canDelete = selected.length > 0 && !!this.options.onBulkDelete && !!this.options.canBulkDelete?.(selected);
         this.bulkMoveButton.hidden = !this.options.onBulkMove;
         this.bulkMoveButton.disabled = !canMove;
+        this.bulkArchiveButton.hidden = !this.options.onBulkArchive;
+        this.bulkArchiveButton.textContent = t(targetArchived ? 'workbench.tags.bulkArchive' : 'workbench.tags.bulkUnarchive');
+        this.bulkArchiveButton.disabled = this.archiving || !canArchive;
         this.bulkDeleteButton.hidden = !this.options.onBulkDelete;
         this.bulkDeleteButton.disabled = this.deleting || !canDelete;
     }
@@ -839,32 +902,78 @@ export class TagDrawer {
 
     private createRow(entry: TaggedWorkbenchEntry, disclosure?: HTMLButtonElement): HTMLElement {
         const selected = this.selectedKeys.has(entry.key);
-        const roomBranch = !!roomRoute(entry.path)?.branchId;
+        const route = roomRoute(entry.path);
+        const roomBranch = Boolean((route?.roomId && route.branchId) || route?.invocationId);
         const main = this.createOpenButton(entry, roomBranch);
         const navigation = entry.kind === 'session' || entry.kind === 'swarm';
-        const row = navigation ? this.createConversationRow(entry, main, disclosure, selected) : document.createElement('div');
+        const row = navigation ? this.createConversationRow(entry, main, disclosure, selected, roomBranch) : document.createElement('div');
         row.classList.add('workbench-tag-row');
         row.classList.toggle('is-selected', selected);
         row.dataset.kind = entry.kind;
         row.dataset.attention = entry.attention;
         if (!navigation) {
-            main.append(this.createTopLine(entry), this.createMetaLine(entry));
+            main.append(this.createTopLine(entry, selected, roomBranch), this.createMetaLine(entry));
             row.append(main);
         }
-        if (!roomBranch && (this.selectionMode || this.selectedKeys.size > 0)) {
-            const check = document.createElement('input');
-            check.type = 'checkbox';
-            check.className = 'workbench-tag-row__check';
-            check.checked = selected;
-            check.setAttribute('aria-label', entry.title);
-            check.addEventListener('click', event => {
-                event.stopPropagation();
-                this.toggleRowSelection(entry, event.shiftKey);
-            });
-            row.prepend(check);
-        }
-        if (!roomBranch) row.append(this.createEditButton(entry));
+        if (!roomBranch) row.append(this.createRowActions(entry));
         return row;
+    }
+
+    private createLeadCheckbox(entry: TaggedWorkbenchEntry, iconHtml: string, selected: boolean): HTMLElement {
+        const lead = document.createElement('span');
+        lead.className = 'workbench-tag-row__lead';
+        const icon = document.createElement('span');
+        icon.className = 'workbench-tag-row__lead-icon';
+        icon.setAttribute('aria-hidden', 'true');
+        icon.innerHTML = iconHtml;
+        const check = document.createElement('input');
+        check.type = 'checkbox';
+        check.className = 'workbench-tag-row__check';
+        check.checked = selected;
+        check.setAttribute('aria-label', entry.title);
+        check.addEventListener('click', event => {
+            event.stopPropagation();
+            this.toggleRowSelection(entry, event.shiftKey);
+        });
+        lead.addEventListener('click', event => {
+            event.stopPropagation();
+            if (event.target !== check) {
+                event.preventDefault();
+                this.toggleRowSelection(entry, event.shiftKey);
+            }
+        });
+        lead.append(icon, check);
+        return lead;
+    }
+
+    private createRowActions(entry: TaggedWorkbenchEntry): HTMLElement {
+        const selecting = this.selectionMode || this.selectedKeys.size > 0;
+        const canArchive = !selecting && !!this.options.onArchive && !!this.options.canArchive?.(entry);
+        if (!canArchive) return this.createEditButton(entry);
+        const actions = document.createElement('div');
+        actions.className = 'workbench-tag-row__actions';
+        actions.append(this.createEditButton(entry), this.createArchiveButton(entry));
+        return actions;
+    }
+
+    private createArchiveButton(entry: TaggedWorkbenchEntry): HTMLButtonElement {
+        const archived = Boolean(entry.archived);
+        const button = new InlineConfirmButton({
+            className: 'workbench-tag-row__archive',
+            action: archived ? 'unarchive' : 'archive',
+            confirmAction: archived ? 'confirm-unarchive' : 'confirm-archive',
+            icon: archived ? ACTION_ICONS.unarchive : ACTION_ICONS.archive,
+            confirmIcon: ACTION_ICONS.markRead,
+            label: t(archived ? 'workbench.tags.unarchive' : 'workbench.tags.archive'),
+            confirmLabel: t(archived ? 'workbench.tags.confirmUnarchive' : 'workbench.tags.confirmArchive'),
+            onConfirm: async () => {
+                if (await this.options.onArchive!(entry, !archived) === false) return;
+                await this.refresh(true);
+            },
+            onError: this.options.report,
+        });
+        this.rowDisposables.push(() => button.destroy());
+        return button.element;
     }
 
     private createOpenButton(entry: TaggedWorkbenchEntry, roomBranch: boolean): HTMLButtonElement {
@@ -884,24 +993,26 @@ export class TagDrawer {
         } else void this.options.open(entry.path).catch(this.options.report);
     }
 
-    private createConversationRow(entry: TaggedWorkbenchEntry, title: HTMLButtonElement, disclosure: HTMLButtonElement | undefined, selected: boolean) {
+    private createConversationRow(entry: TaggedWorkbenchEntry, title: HTMLButtonElement, disclosure: HTMLButtonElement | undefined, selected: boolean, roomBranch: boolean) {
         title.classList.add('workbench-tag-row__title');
         title.textContent = [entry.title,entry.progress].filter(Boolean).join(' · ');
         const details = navigationTimeDetails({createdAt: entry.createdAt, modifiedAt: entry.activityAt}, nestOSVFSPresentation,
             {missingText: '—', modifiedLabel: t('project.lastActivity')});
         const kind = entry.attention === 'attention' ? 'blocked' : entry.attention === 'idle' ? undefined : entry.attention;
+        const iconHtml = entry.kind === 'swarm' ? ACTION_ICONS.room : ENTITY_ICONS.chat;
         const {row, content, details: metadata} = createNavigationRow(title, {
-            icon: entry.kind === 'swarm' ? ACTION_ICONS.room : ENTITY_ICONS.chat,
+            icon: iconHtml,
             details, modifiedAt: entry.activityAt, locale: nestOSVFSPresentation.locale,
             status: {kind, tooltip: entry.statusText}, disclosure,
         });
+        if (!roomBranch) content.querySelector('.vfs-node-item__icon')?.replaceWith(this.createLeadCheckbox(entry, iconHtml, selected));
         content.classList.toggle('is-selected', selected);
         if (entry.statusText && !kind) title.title += '\n' + entry.statusText;
         const tags = this.createMetaLine(entry, false);
         if (tags.childElementCount) metadata.append(tags);
         content.addEventListener('click', event => {
-            if (event.target instanceof Element && !event.target.closest('button'))
-                this.activateRow(entry, !!roomRoute(entry.path)?.branchId, event);
+            if (event.target instanceof Element && !event.target.closest('button, input, .workbench-tag-row__lead'))
+                this.activateRow(entry, roomBranch, event);
         });
         return row;
     }
@@ -927,20 +1038,26 @@ export class TagDrawer {
         return edit;
     }
 
-    private createTopLine(entry: TaggedWorkbenchEntry): HTMLElement {
+    private createTopLine(entry: TaggedWorkbenchEntry, selected = false, roomBranch = false): HTMLElement {
         const top = document.createElement('div');
         top.className = 'workbench-tag-row__top';
-        const icon = document.createElement('span');
-        icon.className = 'workbench-tag-row__icon';
-        icon.setAttribute('aria-hidden', 'true');
-        icon.innerHTML = entry.kind === 'swarm' ? ACTION_ICONS.room
+        const iconHtml = entry.kind === 'swarm' ? ACTION_ICONS.room
             : entry.kind === 'dream' ? ACTION_ICONS.calendarView
             : entry.kind === 'file' || entry.kind === 'directory' ? fileTypeIcon(entry.relativePath ?? entry.path, entry.kind === 'directory')
             : ENTITY_ICONS.chat;
+        if (!roomBranch) {
+            top.append(this.createLeadCheckbox(entry, iconHtml, selected));
+        } else {
+            const icon = document.createElement('span');
+            icon.className = 'workbench-tag-row__icon';
+            icon.setAttribute('aria-hidden', 'true');
+            icon.innerHTML = iconHtml;
+            top.append(icon);
+        }
         const title = document.createElement('span');
         title.className = 'workbench-tag-row__title';
         title.textContent = formatDisplayLabel(entry.title);
-        top.append(icon, title);
+        top.append(title);
         if (entry.activityAt > 0) {
             const time = document.createElement('span');
             time.className = 'workbench-tag-row__time';

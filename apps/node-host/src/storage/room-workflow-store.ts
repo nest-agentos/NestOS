@@ -577,11 +577,12 @@ export class SqliteRoomWorkflowStore {
         return this.blobs.fetchBlobLines(snapshot,sha,start,end,true);
     }
 
-    listRuns(after?:WorkflowRunCursor,rootsOnly=false,status?:WorkflowRunFilter) {
+    listRuns(after?:WorkflowRunCursor,rootsOnly=false,status?:WorkflowRunFilter,archived?:boolean) {
         if (after && (!Number.isSafeInteger(after.createdAt) || typeof after.runId!=='string' || typeof after.branchId!=='string'))
             return fail('INVALID_WORKFLOW_CURSOR');
         const sql=`SELECT run_id AS runId,branch_id AS branchId,r.created_at AS createdAt,
             json_extract(coalesce(p.plan,r.plan),'$.title') AS title,d.room_id AS roomId,
+            coalesce(b.archived_at,json_extract(d.document,'$.room.archive.at')) AS archivedAt,
             (d.room_id IS NULL OR EXISTS(SELECT 1 FROM chain_branches child WHERE child.parent_branch_id=b.branch_id)) AS hasChildren
             FROM chain_runs r JOIN chain_branches b USING(run_id)
             LEFT JOIN workflow_branch_plans p USING(branch_id)
@@ -589,15 +590,30 @@ export class SqliteRoomWorkflowStore {
                 WHERE i.branch_id=b.branch_id AND i.room_id IS NOT NULL ORDER BY i.attempt_seq DESC LIMIT 1)
                 AND json_array_length(coalesce(p.plan,r.plan),'$.nodes')=1
                 AND json_extract(d.document,'$.room.lifecycleMode')='interactive'`;
-        const terms=["json_extract(d.document,'$.purged') IS NULL",...(rootsOnly?['b.parent_branch_id IS NULL']:[])];
+        const archivedExpr="coalesce(b.archived_at,json_extract(d.document,'$.room.archive.at'))";
+        const terms=["json_extract(d.document,'$.purged') IS NULL",
+            ...(archived===true ? [`${archivedExpr} IS NOT NULL`] : archived===false ? [`${archivedExpr} IS NULL`] : []),
+            ...(rootsOnly?['b.parent_branch_id IS NULL']:[])];
         if (status!==undefined) terms.push(runStatusFilter(status));
         if (after) terms.push(rootsOnly?'(r.created_at<? OR (r.created_at=? AND (r.run_id,b.branch_id)>(?,?)))':
             '(r.created_at,r.run_id,b.branch_id)<(?,?,?)');
         const rows=this.db.prepare(sql+' WHERE '+terms.join(' AND ')+(rootsOnly?' ORDER BY r.created_at DESC,r.run_id,b.branch_id':
             ' ORDER BY r.created_at DESC,r.run_id DESC,b.branch_id DESC')+' LIMIT 51')
             .all(...(after?[after.createdAt,...(rootsOnly?[after.createdAt]:[]),after.runId,after.branchId]:[])) as WorkflowRunSummary[];
-        const runs=this.runProgress(rows.slice(0,50)),last=runs.at(-1);
+        const runs=this.runProgress(rows.slice(0,50)).map(row=>({...row,archivedAt:row.archivedAt ?? undefined})),last=runs.at(-1);
         return {runs,next:rows.length>50 && last ? {createdAt:last.createdAt,runId:last.runId,branchId:last.branchId}:undefined};
+    }
+
+    archiveWorkflow(_op:string,run:string,branch:string,archived:boolean):void {
+        writeTransaction(this.db,()=>{
+            const exists=this.db.prepare('SELECT 1 FROM chain_branches WHERE run_id=? AND branch_id=?').get(run,branch);
+            if (!exists) fail('WORKFLOW_BRANCH_NOT_FOUND');
+            const at=archived ? Date.now() : null;
+            this.db.prepare(`WITH RECURSIVE tree(branch_id) AS (
+                SELECT branch_id FROM chain_branches WHERE run_id=? AND branch_id=?
+                UNION ALL SELECT c.branch_id FROM chain_branches c JOIN tree t ON c.parent_branch_id=t.branch_id
+            ) UPDATE chain_branches SET archived_at=? WHERE branch_id IN (SELECT branch_id FROM tree)`).run(run,branch,at);
+        });
     }
 
     private runProgress(rows:WorkflowRunSummary[]):WorkflowRunSummary[] {

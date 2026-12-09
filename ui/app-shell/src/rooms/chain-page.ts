@@ -1,5 +1,5 @@
-import {randomUUID, t} from '@nestos/common';
-import {createSwarmEmptyState} from '@nestos/workbench-ui';
+import {ACTION_ICONS, randomUUID, t} from '@nestos/common';
+import {createSwarmEmptyState, InlineConfirmButton} from '@nestos/workbench-ui';
 import type {ApplicationBackend, RoomChainChange, RoomChainConfirmation, RoomChainPlan, RoomChainRead,
     RoomChainStage, RoomChainSummary, RoomWorkflowConfirmation, WorkflowSessionRef,WorkflowPlaybook,WorkflowRunCursor,WorkflowRunSummary} from '@nestos/app-contracts/services';
 import {benchmarkForm} from './workflow-benchmark';
@@ -38,6 +38,8 @@ export class RoomChainPage {
     private background?:Promise<void>;
     private visible = true;
     private disposed = false;
+    private showArchived = false;
+    private readonly rowDisposables: Array<() => void> = [];
     private view?: string;
     private simple?:SimpleDiscussion;
 
@@ -89,8 +91,12 @@ export class RoomChainPage {
     private async loadIndex(api:NonNullable<ChainBackend['roomWorkflows']>):Promise<void> {
         this.legacyOnly=false;
         try {
-            const page=await api.listRuns({...this.scope(),includeLegacy:true});
+            const page=await api.listRuns({...this.scope(),includeLegacy:!this.showArchived,archived:this.showArchived});
             if (this.disposed) return;
+            if (this.showArchived) {
+                this.renderList([], page);
+                return;
+            }
             if (page.legacyRuns || page.legacyErrorCode) {
                 this.renderList(page.legacyRuns ?? [],page);
                 if (page.legacyErrorCode) this.status.textContent=t('room.chain.error',{code:page.legacyErrorCode});
@@ -126,6 +132,7 @@ export class RoomChainPage {
     }
     async destroy(): Promise<void> {
         this.disposed = true; clearTimeout(this.timer); this.observer?.disconnect();
+        this.disposeRows();
         document.removeEventListener('visibilitychange', this.observe);
         window.removeEventListener('online',this.observe);
         this.simple?.destroy();
@@ -154,22 +161,48 @@ export class RoomChainPage {
         return this.options.backend.changeRoomChain({...request, projectId: this.options.projectId, operationId});
     }
     private scope() {return {projectId:this.options.projectId,operationId:randomUUID()};}
+    private disposeRows(): void {
+        for (const dispose of this.rowDisposables.splice(0)) dispose();
+    }
     private workflowRows(list:HTMLElement,page:{runs:WorkflowRunSummary[];next?:WorkflowRunCursor}) {
+        const api=this.options.backend.roomWorkflows;
         for (const run of page.runs) {
             const row=chainElement('li'); row.className='swarm-run-row';
             const openBtn=chainButton(run.title,()=>void this.action(()=>this.options.open(run.runId,run.branchId)),'ghost');
             openBtn.classList.add('swarm-run-row__title');
             row.append(openBtn);
+            if (api) {
+                const archived=Boolean(run.archivedAt !== undefined || this.showArchived);
+                const archiveBtn=new InlineConfirmButton({
+                    className:'workbench-tag-row__archive',
+                    action:archived?'unarchive':'archive',
+                    confirmAction:archived?'confirm-unarchive':'confirm-archive',
+                    icon:archived?ACTION_ICONS.unarchive:ACTION_ICONS.archive,
+                    confirmIcon:ACTION_ICONS.markRead,
+                    label:t(archived?'workbench.tags.unarchive':'workbench.tags.archive'),
+                    confirmLabel:t(archived?'workbench.tags.confirmUnarchive':'workbench.tags.confirmArchive'),
+                    onConfirm:async()=>{
+                        await this.action(async()=>{
+                            await api.change({projectId:this.options.projectId,runId:run.runId,branchId:run.branchId,operationId:randomUUID(),kind:archived?'unarchive':'archive'});
+                            this.options.changed?.();
+                            await this.activate();
+                        });
+                    },
+                });
+                this.rowDisposables.push(()=>archiveBtn.destroy());
+                row.append(archiveBtn.element);
+            }
             list.append(row);
         }
         if (!page.next) return;
         const more=chainButton(t('room.chain.more'),()=>void this.action(async()=>{
-            const next=await this.options.backend.roomWorkflows!.listRuns({...this.scope(),after:page.next});
+            const next=await this.options.backend.roomWorkflows!.listRuns({...this.scope(),after:page.next,archived:this.showArchived});
             more.remove();this.workflowRows(list,next);
         }),'ghost');
         list.append(more);
     }
     private renderList(runs: RoomChainSummary[],current?:{runs:WorkflowRunSummary[];next?:WorkflowRunCursor}): void {
+        this.disposeRows();
         const list = chainElement('ul'); list.className = 'swarm-run-list';
         if (current) this.workflowRows(list,current);
         for (const run of runs) {
@@ -202,6 +235,17 @@ export class RoomChainPage {
         if (this.options.source && this.options.openRoom && this.options.backend.roomWorkflows)
             toolbar.append(chainButton(t('room.new'),()=>void this.action(()=>this.openSimple()),'secondary'));
         const api=this.options.backend.roomWorkflows;
+        if (api && !this.legacyOnly) {
+            const archivedBtn = chainElement('button');
+            archivedBtn.type = 'button';
+            archivedBtn.className = 'workbench-tags-drawer__archived-toggle';
+            archivedBtn.dataset.action = 'toggle-archived';
+            archivedBtn.textContent = t('workbench.tags.showArchived');
+            archivedBtn.classList.toggle('is-active', this.showArchived);
+            archivedBtn.setAttribute('aria-pressed', String(this.showArchived));
+            archivedBtn.onclick = () => { this.showArchived = !this.showArchived; void this.activate(); };
+            toolbar.append(archivedBtn);
+        }
         if (api && !this.legacyOnly && this.options.projectId==='root') {
             toolbar.append(chainButton(t('room.benchmark.title'),()=>void this.action(async()=>{
                 const form=await benchmarkForm(api,()=>this.options.backend.roomTargets('root'),this.options.source,work=>this.action(work),async(id,branch)=>{this.options.changed?.();await this.options.open(id,branch);});

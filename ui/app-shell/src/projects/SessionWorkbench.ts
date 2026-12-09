@@ -314,7 +314,8 @@ export class SessionWorkbench implements WorkspaceController {
     private readonly workflowLists=new Set<WorkflowFamilyList>();
     private createWorkflowList() {
         if (!this.backend.roomWorkflows) return;
-        const list=new WorkflowFamilyList(this.backend.roomWorkflows,path=>this.openResource(path,{fromSidebar:true}),error=>this.report(error));
+        const list=new WorkflowFamilyList(this.backend.roomWorkflows,path=>this.openResource(path,{fromSidebar:true}),error=>this.report(error),
+            async (path, archived) => { await this.archiveTagEntries([{kind: 'swarm', path}], archived); this.tagDrawer?.invalidate(); });
         this.workflowLists.add(list);
         return list;
     }
@@ -489,6 +490,10 @@ export class SessionWorkbench implements WorkspaceController {
                     const target = resolveBrowserTarget(entries[0]!.path);
                     if (target.kind === 'session') await this.familyActions?.move(target.sessionId);
                 },
+                canArchive: entry => this.canArchiveTagEntry(entry),
+                onArchive: (entry, archived) => this.archiveTagEntries([entry], archived),
+                canBulkArchive: entries => entries.some(entry => this.canArchiveTagEntry(entry)),
+                onBulkArchive: (entries, archived) => this.archiveTagEntries(entries, archived),
                 canBulkDelete: entries => entries.some(entry => entry.kind === 'session' && resolveBrowserTarget(entry.path).kind === 'session'),
                 onBulkDelete: entries => this.confirmRemoveSessions(entries.filter(entry => entry.kind === 'session').map(entry => entry.path), true),
                 report: error => this.report(error),
@@ -3408,6 +3413,59 @@ export class SessionWorkbench implements WorkspaceController {
         if (operation === 'delete') await this.closeDeletedSessionTabs(id).catch(error => this.report(error));
         return true;
     }
+    private canArchiveTagEntry(entry: {kind: string; path: string}): boolean {
+        if (entry.kind === 'swarm') {
+            const route = roomRoute(entry.path);
+            if (route?.chainId && route.branchId && !route.invocationId) return Boolean(this.backend.roomWorkflows);
+            return Boolean(route?.roomId && !route.branchId && !route.chainId && this.backend.changeRoom);
+        }
+        if (entry.kind !== 'session') return false;
+        const target = resolveBrowserTarget(entry.path);
+        if (target.kind === 'remote') return Boolean(target.profileId && target.nativeSessionId && !target.draft);
+        if (target.kind !== 'session') return false;
+        return this.inRoot(entry.path) ? Boolean(this.management?.canOperate) : true;
+    }
+
+    private async archiveTagEntries(entries: readonly {kind: string; path: string}[], archived: boolean): Promise<void | false> {
+        const targets = entries.filter(entry => this.canArchiveTagEntry(entry));
+        if (!targets.length) return false;
+        const sessions = await this.sessionsReady;
+        let changed = false;
+        for (const entry of targets) {
+            if (await this.archiveSingleTagEntry(entry, archived, sessions)) changed = true;
+        }
+        if (!changed) return false;
+        this.scheduleRefresh('session-archive');
+    }
+
+    private async archiveSingleTagEntry(entry: {kind: string; path: string}, archived: boolean,
+        sessions: Awaited<typeof this.sessionsReady>): Promise<boolean> {
+        const kind = archived ? 'archive' : 'unarchive';
+        if (entry.kind === 'swarm') {
+            const route = roomRoute(entry.path);
+            if (route?.chainId && route.branchId && this.backend.roomWorkflows) {
+                await this.backend.roomWorkflows.change({projectId: route.projectId, runId: route.chainId, branchId: route.branchId, operationId: randomUUID(), kind});
+                return true;
+            }
+            if (!route?.roomId || !this.backend.changeRoom) return false;
+            await this.backend.changeRoom({projectId: route.projectId, roomId: route.roomId, operationId: randomUUID(), kind});
+            return true;
+        }
+        const target = resolveBrowserTarget(entry.path);
+        if (target.kind === 'remote' && target.profileId && target.nativeSessionId) {
+            await this.backend.manageRemoteSession(target.folder, target.profileId, target.nativeSessionId, {kind}, {signal: this.dialogs.signal, timeoutMs: 30_000});
+            return true;
+        }
+        if (target.kind !== 'session') return false;
+        if (this.inRoot(entry.path)) {
+            return Boolean(this.management?.canOperate && await this.commitManagementSessionChange('archive', target.sessionId,
+                operationId => setManagementArchive(this.management!.port, target.sessionId, archived, operationId)));
+        }
+        if (!sessions.archive) return false;
+        await sessions.archive(target.sessionId, archived);
+        return true;
+    }
+
     private async refreshManagementSessionList(refreshFromTagDrawer = false): Promise<void> {
         if (!refreshFromTagDrawer) this.tagDrawer?.invalidate();
         this.scheduleRefresh('management-session');

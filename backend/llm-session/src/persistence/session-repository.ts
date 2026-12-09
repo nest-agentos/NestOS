@@ -438,9 +438,9 @@ export class SessionRepository implements ISessionRepository {
                 const session = JSON.parse(raw);
                 if (session.storageVersion !== 1 || session.id !== batch[index]) throw new Error('Session storage version incompatible');
                 if (!options.includeHidden && (session.navigationHidden || this.hideNavigation?.(session))) continue;
-                const { id, title, summary, origin, createdAt, updatedAt, lastResponseAt, folder, parentSessionId, createdWithAgentId, navigationHidden } = session;
+                const { id, title, summary, origin, createdAt, updatedAt, lastResponseAt, folder, parentSessionId, createdWithAgentId, navigationHidden, archivedAt } = session;
                 const item = { id, title, summary, origin, createdAt, updatedAt, lastResponseAt, folder, parentSessionId, createdWithAgentId,
-                    ...(navigationHidden ? {navigationHidden} : {}) };
+                    ...(navigationHidden ? {navigationHidden} : {}), ...(archivedAt !== undefined ? {archivedAt} : {}) };
                 if (visit) { if (await visit(item) === false) return []; }
                 else summaries.push(item);
             }
@@ -694,7 +694,7 @@ export class SessionRepository implements ISessionRepository {
         if (current.storageVersion !== 1) throw new Error('Session storage version incompatible');
         if (expectedRevision !== undefined && current.revision !== expectedRevision)
             throw Object.assign(new Error('Session UI state changed; reload before saving'), {code: 'SESSION_UI_STATE_CONFLICT'});
-        const { id: _id, revision: _revision, title, initialTitlePending, summary, origin, folder, parentSessionId: _parent, uiState, flow, initialContext, createdWithAgentId, createdAt: _created, updatedAt: _updated, lastResponseAt: _lastResponseAt, ...historyPatch } = patch;
+        const { id: _id, revision: _revision, title, initialTitlePending, summary, origin, folder, parentSessionId: _parent, archivedAt, uiState, flow, initialContext, createdWithAgentId, createdAt: _created, updatedAt: _updated, lastResponseAt: _lastResponseAt, ...historyPatch } = patch;
         if ('initialContext' in patch && JSON.stringify(initialContext) !== JSON.stringify(current.initialContext))
             throw new FSError('EINVAL', 'Session initial context is immutable');
         if ('createdWithAgentId' in patch && createdWithAgentId !== current.createdWithAgentId)
@@ -708,13 +708,17 @@ export class SessionRepository implements ISessionRepository {
         const next = { ...current, ...(title !== undefined ? { title } : {}), ...(pending !== undefined ? {initialTitlePending: pending} : {}), ...(summary !== undefined ? { summary } : {}), ...(origin !== undefined ? { origin } : {}),
             ...(normalizedFolder !== undefined ? { folder: normalizedFolder } : {}),
             ...(uiState ? { uiState: { ...current.uiState, ...uiState, ...(uiState.branchDrafts ? { branchDrafts: { ...current.uiState?.branchDrafts, ...uiState.branchDrafts } } : {}) } } : {}), ...(flow ? { flow } : {}) };
+        if ('archivedAt' in patch) {
+            if (archivedAt === undefined) delete next.archivedAt;
+            else next.archivedAt = archivedAt;
+        }
         const historyChanged = await this.writeHistoryPatchTx(tx, p, historyPatch);
         if (!historyChanged && JSON.stringify(current) === JSON.stringify(next))
             return {changed: false, revision: current.revision, uiState: current.uiState};
         const updatedAt = activityChanged(current, next, historyChanged) ? Date.now() : current.updatedAt;
         const revision = current.revision + 1;
         await tx.setEntry(p.session, 'session', JSON.stringify({ ...next, updatedAt, revision }));
-        if (updatedAt !== current.updatedAt || ['title', 'summary', 'origin', 'folder'].some(key => next[key] !== current[key]))
+        if (updatedAt !== current.updatedAt || ['title', 'summary', 'origin', 'folder', 'archivedAt'].some(key => next[key] !== current[key]))
             await indexSessionSummary(tx, { ...next, updatedAt }, current);
         return {changed: true, revision, uiState: next.uiState};
     }

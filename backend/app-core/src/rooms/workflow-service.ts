@@ -108,7 +108,7 @@ export class WorkflowOperator implements OperatorPort {
     async listRuns(request:Parameters<OperatorPort['listRuns']>[0]) {
         await this.scope(request);
         const current=this.repository.exists && !await this.repository.exists(request.projectId)?Promise.resolve({runs:[]}):
-            this.repository(request.projectId).then(db=>db.listRuns(request.after,request.rootsOnly,request.status));
+            this.repository(request.projectId).then(db=>db.listRuns(request.after,request.rootsOnly,request.status,request.archived));
         if (!request.includeLegacy || request.after) return current;
         const legacy=this.services.vfs.openFileSystem('/').then(fs=>new RoomChainStore(fs,request.projectId).list());
         const [page,history]=await Promise.all([current,legacy.then(legacyRuns=>({legacyRuns}),
@@ -124,7 +124,9 @@ export class WorkflowOperator implements OperatorPort {
             const db=await this.repository(projectId);
             const receipt=await this.apply(db,command);
             const discussion=command.kind==='start'?db.roomDocument(runId)?.room:undefined;
-            if (discussion?.lifecycleMode==='interactive') {
+            if (command.kind==='archive' || command.kind==='unarchive') {
+                this.changed?.(command);
+            } else if (discussion?.lifecycleMode==='interactive') {
                 if (discussion.active?.id===operationId) await this.execution.armDiscussion(projectId,runId,operationId);
                 this.changed?.(command);
             } else if (command.kind!=='forkDiscussion') await this.execution.arm({projectId,runId,branchId},operationId);
@@ -147,6 +149,10 @@ export class WorkflowOperator implements OperatorPort {
         if (command.kind==='start') return this.start(db,command);
         await this.authorize(command.projectId);
         if (command.kind==='appendStage') return this.append(db,command);
+        if (command.kind==='archive' || command.kind==='unarchive') {
+            if (!db.archiveWorkflow) return fail('ROOM_CHAIN_UNSUPPORTED');
+            return db.archiveWorkflow(operationId,runId,branchId,command.kind==='archive');
+        }
         if (command.kind==='forkDiscussion') {
             if (![command.roomId,command.newRoomId,command.newBranchId].every(id=>chainUUID.test(id))) return fail('ROOM_CHAIN_INVALID');
             return db.forkDiscussion(command,this.actor);

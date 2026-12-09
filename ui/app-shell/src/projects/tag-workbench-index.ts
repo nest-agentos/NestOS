@@ -26,6 +26,7 @@ export interface TaggedWorkbenchEntry {
     progress?:string;
     createdAt?: number;
     activityAt: number;
+    archived?: boolean;
     children?: TaggedWorkbenchEntry[];
     hasChildren?: boolean;
 }
@@ -36,6 +37,7 @@ export interface TagFilterState {
     attentionOnly: 'all' | 'attention' | 'running';
     selectedTagId: string;
     selectedTagIds?: string[];
+    archived?: boolean;
 }
 
 export const TAG_ID_ALL = '@all';
@@ -93,6 +95,7 @@ export function buildTaggedEntries(input: {
                 projectId, projectName,
                 systemTagId: projectTagId(projectId), systemTagLabel: `#${projectName}`,
                 userTags: input.store.getTags(ref.key), attention: 'idle',
+                ...(room.archivedAt !== undefined ? {archived: true} : {}),
                 createdAt: room.createdAt, activityAt: room.activityAt ?? room.updatedAt ?? room.createdAt ?? 0,
             });
         }
@@ -165,6 +168,7 @@ export function filterTaggedEntries(entries: readonly TaggedWorkbenchEntry[], st
     const tokens = state.query.trim().toLowerCase().split(/\s+/).filter(Boolean);
     const selectedIds = activeTagIds(state);
     return entries.filter(entry => {
+        if (Boolean(entry.archived) !== Boolean(state.archived)) return false;
         if (!matchesKindFilter(entry.kind, state.kind)) return false;
         if (state.attentionOnly === 'attention' && entry.attention !== 'attention' && entry.attention !== 'failed') return false;
         if (state.attentionOnly === 'running' && entry.attention !== 'running') return false;

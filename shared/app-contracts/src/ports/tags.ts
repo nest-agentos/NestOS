@@ -12,6 +12,8 @@ export interface WorkbenchTagQuery {
     selectedTagId: string;
     /** Optional multi-tag selection; when present, supersedes selectedTagId. */
     selectedTagIds?: string[];
+    /** When true, return archived sessions/swarms instead of active ones. */
+    archived?: boolean;
     cursor?: string;
     familyParent?: {projectId: string; path: string};
 }
@@ -29,6 +31,7 @@ export interface WorkbenchTagRow {
     progress?:string;
     createdAt?: number;
     activityAt: number;
+    archived?: boolean;
     children?: WorkbenchTagRow[];
     hasChildren?: boolean;
 }

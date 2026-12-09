@@ -42,7 +42,8 @@ export interface WorkflowRepository {
     branches(run:string):import('@nestos/app-contracts/services').Branch[];
     readSnapshot(run:string,branch:string,snapshot:string):WorkflowSnapshotReview;
     readSource(run:string,branch:string,snapshot:string,sha:string,start:number,end:number):{lines:string[];startLine:number;totalLines:number};
-    listRuns(after?:WorkflowRunCursor,rootsOnly?:boolean,status?:import('@nestos/app-contracts/services').WorkflowRunFilter):{runs:WorkflowRunSummary[];next?:WorkflowRunCursor};
+    listRuns(after?:WorkflowRunCursor,rootsOnly?:boolean,status?:import('@nestos/app-contracts/services').WorkflowRunFilter,archived?:boolean):{runs:WorkflowRunSummary[];next?:WorkflowRunCursor};
+    archiveWorkflow?(op:string,run:string,branch:string,archived:boolean):void;
     acceptedRevision(command:RevisionApproval):boolean;
     approveRevision(command:RevisionApproval,plan:SubPlanSpec,actorId:string):unknown;
     turnState(roomId:string):WorkflowTurnState;
