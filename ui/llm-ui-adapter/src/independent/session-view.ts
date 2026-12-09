@@ -1,3 +1,4 @@
+import {ACTION_ICONS, t} from '@nestos/common';
 import {CHAT_SLOT_CLASSES} from '@nestos/llm-ui';
 import {disposeEditorResources} from '../shell/editor-disposal';
 import {createChatView, type ChatView} from '@nestos/llm-ui';
@@ -22,7 +23,8 @@ function prepare(binding: Binding, options: ImageChatOptions): Parameters<typeof
     if (options.renderers?.[messageOutputsPart] || options.renderers?.[independentCallPart])
         throw new Error('Execution output and independent call renderers are reserved by the Session adapter');
     const queue = sessionQueueToolbar(binding.instructionQueue, options), calls = binding.mountCalls();
-    const mounted = {...options, mountToolbar: queue.mount}; let picker: SessionContextPicker | undefined;
+    const mounted = {...options, mountToolbar: queue.mount};
+    let picker: SessionContextPicker | undefined, independent: ReturnType<typeof mountIndependentRun> | undefined;
     const mountToolbar: ImageChatOptions['mountToolbar'] = calls ? (host, context) => {
         const custom = document.createElement('div'); custom.className = CHAT_SLOT_CLASSES.toolbar; host.append(custom);
         const borrowed = mounted.mountToolbar?.(custom, context);
@@ -30,14 +32,20 @@ function prepare(binding: Binding, options: ImageChatOptions): Parameters<typeof
         return {update: next => {borrowed?.update?.(next);},
             destroy: async () => {try {await borrowed?.destroy();} finally {custom.remove(); calls?.notices.remove();}}};
     } : mounted.mountToolbar;
-    const mountComposerMenu: ImageChatOptions['mountComposerMenu'] = binding.contextSelection ? (host, context) => {
+    const mountComposerMenu: ImageChatOptions['mountComposerMenu'] = binding.independentEnabled || binding.contextSelection ? (host, context) => {
         const borrowed = options.mountComposerMenu?.(host, context);
-        const current = picker = new SessionContextPicker(host, context, () => binding.contextScope(), query => binding.readContextOptions(query));
-        return {update: next => {borrowed?.update?.(next); current.update(next);},
-            destroy: async () => {current.destroy(); if (picker === current) picker = undefined; await borrowed?.destroy();}};
+        const action = independent = binding.independentEnabled ? mountIndependentRun(host, context.view, binding, options.onError) : undefined;
+        const current = picker = binding.contextSelection
+            ? new SessionContextPicker(host, context, () => binding.contextScope(), query => binding.readContextOptions(query)) : undefined;
+        return {update: next => {borrowed?.update?.(next); current?.update(next); action?.update();},
+            destroy: async () => {
+                current?.destroy(); if (picker === current) picker = undefined;
+                action?.destroy(); if (independent === action) independent = undefined;
+                await borrowed?.destroy();
+            }};
     } : options.mountComposerMenu;
     const images = prepareImageChatOptions({...options, mountToolbar, mountComposerMenu,
-        onDraftChange: draft => {picker?.updateDraft(draft); options.onDraftChange?.(draft);},
+        onDraftChange: draft => {picker?.updateDraft(draft); independent?.update(); options.onDraftChange?.(draft);},
         renderers: {...options.renderers, [flowNodeDocumentPart]: flowNodeDocumentRenderer,
             ...(calls ? {[independentCallPart]: calls.renderer} : {}), ...(binding.outputsRenderer ? {[messageOutputsPart]: binding.outputsRenderer} : {})},
         source: binding.source, actions: binding.actions, operations: binding.operations}, options.images ?? binding.images);
@@ -45,6 +53,25 @@ function prepare(binding: Binding, options: ImageChatOptions): Parameters<typeof
         setActive: active => {binding.setActive(active); queue.setActive(active); picker?.setActive(active); options.setActive?.(active);},
         release: () => disposeEditorResources([() => binding.releaseCalls(calls), () => images.release?.()])};
 }
+function mountIndependentRun(host: HTMLElement, view: ChatView, binding: Binding, onError?: (error: unknown) => void) {
+    const row = document.createElement('div'), button = document.createElement('button'), label = document.createElement('span');
+    button.type = 'button'; button.className = 'llm-chat__menu-action'; button.dataset.inputAction = 'run-independent';
+    button.innerHTML = ACTION_ICONS.branch; label.textContent = t('callable.independent.run'); button.append(label);
+    row.append(button); host.append(row);
+    function update() {
+        row.hidden = !binding.canRunIndependent(view.getDraft());
+        button.disabled = view.inputBusy;
+    }
+    button.onclick = () => {
+        update(); if (row.hidden || button.disabled) return;
+        const menu = host.closest<HTMLDetailsElement>('.llm-chat__input-menu');
+        if (menu) menu.open = false;
+        void binding.runIndependent(view).catch(error => onError?.(error));
+    };
+    update();
+    return {update, destroy: () => {button.onclick = null; row.remove();}};
+}
+
 /** Session-specific hooks are replaceable; the underlying ChatView and composer stay mounted. */
 export async function createRetainedSessionChatView(container: HTMLElement, binding: Binding, options: ImageChatOptions = {}): Promise<SessionChatView> {
     const initial = prepare(binding, options);

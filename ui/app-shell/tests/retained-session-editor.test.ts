@@ -34,7 +34,7 @@ it('switches branch drafts through one ChatView and releases only the replaced h
     expect(f.root.querySelector('.llm-chat__header [data-chat-settings]')).toBeNull();
     expect(f.root.querySelector('.llm-chat__input-menu [data-chat-settings]')).not.toBeNull();
     expect(f.root.querySelector('.llm-chat__input-menu .workspace-context')).not.toBeNull();
-    expect(f.root.querySelector('.llm-chat__input-menu [data-selector-id=callMode]')).not.toBeNull();
+    expect(f.root.querySelector('.llm-chat__input-menu [data-selector-id=callMode]')).toBeNull();
     expect(f.root.querySelector('[data-selector-id=modelTier]')).toBeNull();
     expect(f.root.querySelector('[data-input-action=websearch]')).not.toBeNull();
     expect(f.root.querySelector('[data-input-action=help]')).not.toBeNull();

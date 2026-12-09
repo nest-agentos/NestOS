@@ -307,13 +307,15 @@ it.each(['local', 'rpc'])('submits an independent child from ChatView over %s an
     const choice = binding.source.getSnapshot().callTargets!.entries.find(entry => entry.target.kind === 'flow')!;
     const target = host.querySelector<HTMLSelectElement>('[data-call-target]')!;
     target.value = choice.id; target.dispatchEvent(new Event('change', {bubbles: true}));
-    const mode = host.querySelector<HTMLSelectElement>('[data-selector-id="callMode"]')!;
-    mode.value = 'independent'; mode.dispatchEvent(new Event('change', {bubbles: true}));
+    expect(host.querySelector('[data-selector-id="callMode"]')).toBeNull();
+    const independent = host.querySelector<HTMLButtonElement>('[data-input-action=run-independent]')!;
+    expect(independent.closest('[hidden]')).toBeNull();
+    view.setText('/help'); expect(independent.closest('[hidden]')).not.toBeNull();
     view.setText('Child request'); view.setArguments('{"count":0}');
-    const sending = view.submit(); void sending.catch(() => {});
+    expect(independent.closest('[hidden]')).toBeNull(); independent.click();
     await vi.waitFor(() => expect(operations.getSnapshot()[0]?.status).toBe('accepted'), {timeout: 10000});
     expect(view.getDraft().text).toBe('');
-    expect(operations.getSnapshot()[0].input).toMatchObject({selection: {callMode: 'independent'}, independentTitle: 'worker'});
+    expect(operations.getSnapshot()[0].input).toMatchObject({independentTitle: 'worker'});
     const calls = await f.runtime.commandBus.execute<import('@nestos/llm-session/contracts').IndependentCallView[]>('session.calls.list', {sessionId: f.sessionId});
     expect(calls).toHaveLength(1); expect(calls[0].receipt.executionSessionId).not.toBe(f.sessionId);
     const card = host.querySelector<HTMLElement>('[data-independent-call]')!;
@@ -324,8 +326,8 @@ it.each(['local', 'rpc'])('submits an independent child from ChatView over %s an
     expect(binding.source.getSnapshot().messages.find(message => message.id.startsWith('independent-call:'))?.submissionId).toBeUndefined();
     expect((await f.runtime.sessionRepository.readHistoryChain(f.sessionId)).rounds).toEqual([]);
     expect(await f.runtime.commandBus.execute(SessionCommand.GetCurrentId)).toBe(f.sessionId);
-    const currentMode = host.querySelector<HTMLSelectElement>('[data-selector-id="callMode"]')!;
-    currentMode.value = 'current'; currentMode.dispatchEvent(new Event('change', {bubbles: true}));
+    const draft = view.getDraft();
+    view.configureInput({selection: {...draft.selection, callMode: 'independent'}}, draft.revision);
     view.setText('Parent request'); view.setArguments('{"count":0}'); await view.submit();
     await vi.waitFor(async () => expect((await f.runtime.sessionRepository.readHistoryChain(f.sessionId)).rounds).toHaveLength(1));
     const child = (await commands.execute<import('@nestos/llm-session/contracts').IndependentCallView[]>('session.calls.list', {sessionId: f.sessionId}))[0];
@@ -360,8 +362,7 @@ it.each(['local', 'rpc'])('controls a real ChatView over %s with hanging replies
     const view = await createSessionChatView(host, binding); cleanup.push(() => view.destroy()); await binding.refreshTargets();
     const choice = binding.source.getSnapshot().callTargets!.entries.find(entry => entry.target.kind === 'flow')!;
     const target = host.querySelector<HTMLSelectElement>('[data-call-target]')!; target.value = choice.id; target.dispatchEvent(new Event('change', {bubbles: true}));
-    const mode = host.querySelector<HTMLSelectElement>('[data-selector-id="callMode"]')!; mode.value = 'independent'; mode.dispatchEvent(new Event('change', {bubbles: true}));
-    view.setText('First task'); view.setArguments('{"count":0}'); await view.submit();
+    view.setText('First task'); view.setArguments('{"count":0}'); await binding.runIndependent(view);
     await vi.waitFor(() => expect(host.querySelector<HTMLButtonElement>('[data-call-cancel]')?.hidden).toBe(false));
     await vi.waitFor(async () => {await binding.refreshTargets(); expect(host.querySelector('[data-call-answers]')?.textContent).toContain('Wait');});
     view.setText('Next task');
@@ -374,7 +375,7 @@ it.each(['local', 'rpc'])('controls a real ChatView over %s with hanging replies
     host.querySelector<HTMLButtonElement>('[data-call-cancel]')!.click();
     await vi.waitFor(() => expect(operations.getSnapshot().find(record => (record.input as any)?.protocol === 'independent-call-cancel-v1')?.status).toBe('accepted'));
     expect(view.getDraft().text).toBe('Next task'); expect(cancels).toBe(1);
-    view.setArguments('{"count":0}'); await view.submit();
+    view.setArguments('{"count":0}'); await binding.runIndependent(view);
     await vi.waitFor(async () => expect(await f.runtime.commandBus.execute('session.calls.list', {sessionId: f.sessionId})).toHaveLength(2));
     expect(operations.getSnapshot().filter(record => record.kind === 'send')).toHaveLength(2);
     expect(await f.runtime.commandBus.execute(SessionCommand.GetCurrentId)).toBe(f.sessionId);
@@ -445,8 +446,7 @@ it.each(['local', 'rpc'])('stops remaining tasks from the real ChatView over %s 
     const view = await createSessionChatView(host, binding); cleanup.push(() => view.destroy()); await binding.refreshTargets();
     const choice = binding.source.getSnapshot().callTargets!.entries.find(entry => entry.target.kind === 'flow')!;
     const target = host.querySelector<HTMLSelectElement>('[data-call-target]')!; target.value = choice.id; target.dispatchEvent(new Event('change', {bubbles: true}));
-    const mode = host.querySelector<HTMLSelectElement>('[data-selector-id="callMode"]')!; mode.value = 'independent'; mode.dispatchEvent(new Event('change', {bubbles: true}));
-    view.setText('Parent work'); await view.submit(); view.setText('Next draft');
+    view.setText('Parent work'); await binding.runIndependent(view); view.setText('Next draft');
     let call!: import('@nestos/llm-session/contracts').IndependentCallView;
     await vi.waitFor(async () => {call = (await commands.execute<import('@nestos/llm-session/contracts').IndependentCallView[]>('session.calls.list', {sessionId: f.sessionId}))[0]; expect(call?.receipt.execution?.taskId).toBeTruthy();});
     const kernel = f.runtime.kernel.kernel, execution = await kernel.openSession(call.receipt.executionSessionId!);
@@ -461,7 +461,7 @@ it.each(['local', 'rpc'])('stops remaining tasks from the real ChatView over %s 
     await vi.waitFor(() => expect(operations.getSnapshot().find(record => (record.input as any)?.protocol === 'independent-call-tree-cancel-v1')?.status).toBe('accepted'), {timeout: 5000});
     expect(stops).toBe(1); expect((await child.status()).task.status).toBe('cancelled'); expect((await unrelated.status()).task.status).toBe('created');
     expect((await root.status()).task.exit).toEqual(before); expect(view.getDraft().text).toBe('Next draft');
-    await view.submit();
+    await binding.runIndependent(view);
     await vi.waitFor(async () => expect(await commands.execute('session.calls.list', {sessionId: f.sessionId})).toHaveLength(2));
     expect(stops).toBe(1); expect(view.getDraft().text).toBe('');
     expect(await f.runtime.commandBus.execute(SessionCommand.GetCurrentId)).toBe(f.sessionId);

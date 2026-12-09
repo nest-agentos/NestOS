@@ -8,14 +8,15 @@ import type {ContextOptionsQuery, ContextOptionsPage} from '@nestos/llm-session/
 import type {InteractionDraftStorage} from '../domain/interaction-draft';
 import {CallControlOperations} from './call-control';
 import {SessionCallPresentation} from './session-calls';
-import {createModuleLogger, t} from '@nestos/common';
+import {createModuleLogger, randomUUID, t} from '@nestos/common';
+import {isDirectCommandInput} from '../commands/direct-command';
 import {IndependentCallCommand, type IndependentCallReceipt} from '@nestos/llm-session/contracts';
 import {InvocationOperations} from '../flows/invocation-operations';
 import {ControlOperations} from '../flows/control-operations';
 import type {ImageEditingHost} from './image-editing';
 import { type ConversationActions, type MessagePart,
     type OperationContext, type OperationLedger, type OperationReceipt, type OperationRecord, type SelectorView, type ComposerCommand, type CommandSubmission } from '@nestos/llm-ui';
-import {getOperationCallInput, type ComposerInputContract, type ChatSubmission} from '@nestos/llm-ui';
+import {getOperationCallInput, isCommandInput, type ChatView, type ComposerDraft, type ComposerInputContract, type ChatSubmission} from '@nestos/llm-ui';
 import { createAgentSendIntent, type SessionSubmission } from '@nestos/llm-flow/contracts';
 import {isTargetRef, type FlowCallSource} from '@nestos/llm-flow/contracts';
 import {SessionCallTargets} from './session-targets';
@@ -87,6 +88,8 @@ class SessionChatBinding {
     private readonly sessionId: string;
     private readonly branch?: string;
     private readonly releases: (() => void)[];
+    private independentDraft?: ComposerDraft;
+    private readonly independentInputs = new WeakSet<ChatSubmission>();
     private readonly confirmed = new Set<string>();
     private readonly queued = new Set<string>();
     private readonly checking = new Map<string, Promise<boolean>>();
@@ -122,7 +125,7 @@ class SessionChatBinding {
                 if (this.current() && this.active) {this.historyLimit = Infinity; this.publish();}
             };
         }
-        if (options.prepareSend) this.actions.prepareSend = options.prepareSend;
+        if (options.prepareSend || options.independentCalls) this.actions.prepareSend = (input, draft) => this.prepareSend(input, draft);
         if (options.kernel) {
             this.execution = new SessionExecution(options.kernel, this.sessionId, () => options.session.getSessions(),
                 () => this.current() && !options.readOnly, () => this.publish(), error => options.onError?.(error), options.structuredInputDialog, options.readExecution, options.initialExecution);
@@ -154,7 +157,7 @@ class SessionChatBinding {
             const input = record.input as unknown as ChatSubmission;
             if (record.kind !== 'send') return ledger.register(record);
             if (!this.current() || this.options.readOnly) throw Object.assign(new Error('Session input is unavailable'), {code: 'SESSION_INPUT_UNAVAILABLE'});
-            const independent = input?.selection?.callMode === 'independent';
+            const independent = this.independentInputs.delete(input);
             if (independent && (!this.options.independentCalls || !input.target)) throw new Error('Independent calls require an enabled published target');
             if (independent && !this.branch) throw Object.assign(new Error('Independent calls require an observed branch'), {code: 'CALL_BRANCH_REQUIRED'});
             if (input.context !== undefined && (!this.options.contextSelection || !input.target))
@@ -197,7 +200,7 @@ class SessionChatBinding {
         const {messages, hasEarlier, earlierSubmissions} = this.projectHistory(snapshot?.sessions ?? this.options.session.getSessions(), records);
         const running = this.execution?.running || (current ? this.options.session.isGenerating() : snapshot?.isRunning);
         this.source.publish({ title: snapshot?.view?.manifest.title ?? this.options.title ?? '',
-            messages, interactions: this.execution?.interactions ?? [], selectors: this.selectors(), commands: this.options.composerCommands?.getSnapshot(),
+            messages, interactions: this.execution?.interactions ?? [], selectors: this.options.selectors?.(), commands: this.options.composerCommands?.getSnapshot(),
             inputContract: this.options.inputContract?.(), loading: false,
             ...(this.targets ? {callTargets: this.targets.getSnapshot()} : {}),
             operationReceipts: records.filter(record => record.conversationId === this.sessionId && record.kind === 'send'
@@ -306,7 +309,7 @@ class SessionChatBinding {
         if (this.options.readOnly) return rejected(context, 'READ_ONLY', 'Conversation is read-only');
         if (!this.current() || context.viewId !== this.source.getSnapshot().viewId)
             return rejected(context, 'STALE_VIEW', 'Observation binding expired');
-        const checkScope = !this.options.initialTargets || input.selection?.callMode === 'independent';
+        const checkScope = !this.options.initialTargets || !!this.independentTitle(context.operationId);
         if (checkScope && input.target?.kind === 'agent' && this.options.filterAgents &&
             !(await this.options.filterAgents([input.target.id])).includes(input.target.id))
             return rejected(context, 'AGENT_PROJECT_SCOPE_DENIED', t('agentWorkspace.scopeDenied'));
@@ -359,12 +362,34 @@ class SessionChatBinding {
             throw error;
         } finally {this.requestingReceipt.delete(operationId);}
     }
-    private selectors(): readonly SelectorView[] | undefined {
-        const selectors = this.options.selectors?.() ?? [];
-        if (!this.options.independentCalls || !this.targets) return selectors;
-        return [...selectors, {id: 'callMode', placement: 'more', label: t('callable.independent.mode'), value: 'current', choices: [
-            {id: 'current', label: t('callable.independent.current')}, {id: 'independent', label: t('callable.independent.run')}]}];
+    get independentEnabled(): boolean {return this.options.independentCalls === true;}
+
+    canRunIndependent(draft: ComposerDraft): boolean {
+        return !!(this.options.independentCalls && this.active && !this.options.readOnly && this.current() && this.branch
+            && draft.target && this.targets?.find(draft.target) && draft.context?.value == null
+            && !isCommandInput(draft.text) && !isDirectCommandInput(draft.text));
     }
+
+    runIndependent(view: Pick<ChatView, 'getDraft' | 'submit'>): Promise<void> {
+        const draft = view.getDraft();
+        if (!this.canRunIndependent(draft)) return Promise.reject(independentInputError());
+        // ChatView calls prepareSend synchronously before its first await. No choice is written into the draft.
+        this.independentDraft = draft;
+        try {return view.submit();}
+        finally {this.independentDraft = undefined;}
+    }
+
+    private async prepareSend(input: ChatSubmission, draft: ComposerDraft) {
+        const requested = this.independentDraft;
+        this.independentDraft = undefined;
+        if (requested) {
+            if (requested !== draft || !this.canRunIndependent(draft)) throw independentInputError();
+            this.independentInputs.add(input);
+        }
+        return this.options.prepareSend ? this.options.prepareSend(input, draft)
+            : {operationId: randomUUID(), viewId: this.source.getSnapshot().viewId};
+    }
+
     private independentTitle(operationId: string): string | undefined {
         const record = this.options.operations.getSnapshot().find(item => item.context.operationId === operationId
             && item.kind === 'send' && item.conversationId === this.sessionId);
@@ -514,6 +539,10 @@ function splitUserMessages(group: SessionGroup, message: import('@nestos/llm-ui'
                 file: {id: typeof attachment.source === 'string' ? attachment.source : attachment.name ?? attachment.filename ?? '',
                     name: attachment.name ?? attachment.filename ?? '', mimeType: attachment.mimeType}}))]}));
 }
+function independentInputError(): Error {
+    return Object.assign(new Error(t('callable.independent.unsupported')), {code: 'INDEPENDENT_INPUT_UNAVAILABLE'});
+}
+
 function rejected(context: OperationContext, code: string, message: string): OperationReceipt {
     return { status: 'rejected', operationId: context.operationId, code, message };
 }

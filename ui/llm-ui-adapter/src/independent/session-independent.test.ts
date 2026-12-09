@@ -1,5 +1,5 @@
 import {afterEach, expect, it, vi} from 'vitest';
-import {createOperationLedger, type ChatSubmission} from '@nestos/llm-ui';
+import {createOperationLedger, type ChatSubmission, type ComposerDraft} from '@nestos/llm-ui';
 import {IndependentCallCommand, SessionCommand} from '@nestos/llm-session/contracts';
 import {createSessionChatBinding} from './session';
 
@@ -14,22 +14,29 @@ async function fixture() {
         throw new Error(command);
     });
     const operations = createOperationLedger(), onError = vi.fn();
-    const binding = createSessionChatBinding({independentCalls: true, targetSelection: true, operations, onError,
+    const prepareAttachments = vi.fn(async () => [{name: 'note.md', path: '/workspace/note.md', type: 'text/markdown'}]);
+    const binding = createSessionChatBinding({independentCalls: true, targetSelection: true, operations, onError, prepareAttachments,
         commands: {execute} as never, hasCommittedSubmission: vi.fn(async () => false), session: {id: 'parent',
             getSnapshot: () => ({view: {manifest: {currentBranch: 'main'}}}), getSessions: () => [], isGenerating: () => false, onEvent: () => () => {}} as never});
     bindings.push(binding); await binding.refreshTargets();
-    const input: ChatSubmission = {text: 'task', attachments: [], target, selection: {callMode: 'independent'}};
+    const input: ChatSubmission = {text: 'task', attachments: [{id: 'note', name: 'note.md', mimeType: 'text/markdown'}], target};
+    const draft: ComposerDraft = {text: input.text, target, revision: 1, textRevision: 1, attachments: []};
     const context = {viewId: binding.source.getSnapshot().viewId, operationId: 'call'};
-    await binding.operations.register({context, conversationId: 'parent', kind: 'send', status: 'submitting', input: input as never});
-    return {binding, execute, operations, input, context, onError};
+    await binding.runIndependent({getDraft: () => draft, submit: async () => {
+        await binding.actions.prepareSend!(input, draft);
+        await binding.operations.register({context, conversationId: 'parent', kind: 'send', status: 'submitting', input: input as never});
+    }});
+    return {binding, execute, operations, input, context, onError, prepareAttachments};
 }
 
 it('freezes independent mode with the original request and submits to the child route', async () => {
     const f = await fixture();
-    expect(f.binding.source.getSnapshot().selectors?.find(selector => selector.id === 'callMode')?.choices.map(choice => choice.id)).toEqual(['current', 'independent']);
+    expect(f.binding.source.getSnapshot().selectors?.some(selector => selector.id === 'callMode')).toBeFalsy();
     expect(await f.binding.actions.send!({...f.input, selection: {callMode: 'current'}}, f.context)).toMatchObject({status: 'accepted'});
     expect(f.execute).toHaveBeenCalledWith(IndependentCallCommand.Submit, expect.objectContaining({title: 'worker',
-        request: expect.objectContaining({expectedSessionId: 'parent', expectedBranch: 'main'})}));
+        request: expect.objectContaining({expectedSessionId: 'parent', expectedBranch: 'main',
+            attachments: [{name: 'note.md', path: '/workspace/note.md', type: 'text/markdown'}]})}));
+    expect(f.prepareAttachments).toHaveBeenCalledWith(f.input, 'call');
     expect(f.execute.mock.calls.some(([name]) => name === SessionCommand.Submit)).toBe(false);
     expect(f.operations.getSnapshot()[0].input).toMatchObject({independentTitle: 'worker', sessionRequest: {submission: {id: 'call'}}});
     expect(f.binding.source.getSnapshot().messages).toEqual([]);
@@ -72,9 +79,11 @@ it('refuses to freeze an independent call without an observed branch', async () 
         commands: {execute} as never, hasCommittedSubmission: async () => false, session: {id: 'parent', getSnapshot: () => ({}),
             getSessions: () => [], isGenerating: () => false, onEvent: () => () => {}} as never});
     bindings.push(binding);
-    await expect(binding.operations.register({context: {operationId: 'unscoped', viewId: binding.source.getSnapshot().viewId},
-        conversationId: 'parent', kind: 'send', status: 'submitting', input: {text: 'keep', attachments: [], selection: {callMode: 'independent'},
-            target: {kind: 'agent', id: 'worker', version: '1', digest: 'published'}}})).rejects.toMatchObject({code: 'CALL_BRANCH_REQUIRED'});
+    const draft: ComposerDraft = {text: 'keep', revision: 1, textRevision: 1, attachments: [],
+        target: {kind: 'agent', id: 'worker', version: '1', digest: 'published'}};
+    const submit = vi.fn(async () => {});
+    await expect(binding.runIndependent({getDraft: () => draft, submit})).rejects.toMatchObject({code: 'INDEPENDENT_INPUT_UNAVAILABLE'});
+    expect(submit).not.toHaveBeenCalled();
     expect(operations.getSnapshot()).toEqual([]);
     expect(execute.mock.calls.some(([name]) => name === IndependentCallCommand.Submit)).toBe(false);
 });

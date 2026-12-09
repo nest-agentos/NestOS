@@ -187,7 +187,10 @@ export class IndependentSessionEditor extends BaseSettingsEditor<LLMEditorOption
     }
     private async initialDraft(store: SessionChatStore, binding: Binding): Promise<ComposerDraft> {
         const groups = this.config.sessionManager.getSessions(), previous = [...groups].reverse().find(group => group.target)?.target;
-        const draft = store.draft, result = restoreDraftTarget(draft, binding.source.getSnapshot().callTargets,
+        const selection = {...store.draft.selection};
+        delete selection.callMode;
+        const draft = store.draft.selection?.callMode === undefined ? store.draft : {...store.draft, selection};
+        const result = restoreDraftTarget(draft, binding.source.getSnapshot().callTargets,
             previous, this.config.initialInputState?.agentId ?? store.agentId ?? this.initialManifest?.createdWithAgentId
                 ?? this.config.sessionManager.getSnapshot?.().view?.manifest.createdWithAgentId);
         if (result !== draft) log.info('chat.target.restore', {operationId: randomUUID(), stage: 'restore', result: 'success',
