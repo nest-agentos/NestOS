@@ -37,19 +37,20 @@ function buildMailBrowserActions(actions: MailThreadListActions, byId: () => Map
         const lookup = byId();
         return nodes.map(node => lookup.get(node.id)).filter((item): item is MailThread => !!item);
     };
-    const defs: Array<{id: MailThreadActionKind; labelKey: Parameters<typeof t>[0]; icon: string}> = [
-        {id: 'archive', labelKey: 'mail.archive', icon: MAIL_ACTION_ICONS.archive},
-        {id: 'unarchive', labelKey: 'mail.unarchive', icon: MAIL_ACTION_ICONS.unarchive},
+    const defs: Array<{id: MailThreadActionKind; labelKey: Parameters<typeof t>[0]; icon: string; inline?: boolean; confirmKey?: Parameters<typeof t>[0]}> = [
+        {id: 'markRead', labelKey: 'mail.markRead', icon: MAIL_ACTION_ICONS.markRead, inline: true},
+        {id: 'markUnread', labelKey: 'mail.markUnread', icon: MAIL_ACTION_ICONS.markUnread, inline: true},
+        {id: 'archive', labelKey: 'mail.archive', icon: MAIL_ACTION_ICONS.archive, inline: true, confirmKey: 'workbench.tags.confirmArchive'},
+        {id: 'unarchive', labelKey: 'mail.unarchive', icon: MAIL_ACTION_ICONS.unarchive, inline: true, confirmKey: 'workbench.tags.confirmUnarchive'},
         {id: 'move', labelKey: 'mail.move', icon: MAIL_ACTION_ICONS.move},
-        {id: 'markRead', labelKey: 'mail.markRead', icon: ACTION_ICONS.markRead || MAIL_ACTION_ICONS.markRead},
-        {id: 'markUnread', labelKey: 'mail.markUnread', icon: MAIL_ACTION_ICONS.markUnread},
         {id: 'delete', labelKey: 'mail.delete', icon: MAIL_ACTION_ICONS.delete},
     ];
     return defs.map(def => ({
         id: 'mail-' + def.id,
         label: t(def.labelKey),
         iconHTML: def.icon,
-        placements: ['selection', 'menu'] as const,
+        placements: def.inline ? ['selection', 'menu', 'inline'] as const : ['selection', 'menu'] as const,
+        ...(def.confirmKey ? {inlineConfirm: {iconHTML: ACTION_ICONS.markRead, label: t(def.confirmKey)}} : {}),
         state: ctx => {
             const targets = resolve(ctx.selection.length ? ctx.selection : ctx.target ? [ctx.target] : []);
             const visible = actions.available(def.id) && isActionRelevant(def.id, actions.view(), targets);
@@ -74,8 +75,7 @@ function threadNode(thread: MailThread, active: string): BrowserNode {
     const sender = senderDisplayName(thread.from);
     const time = thread.date ? compactMailDate(thread.date, getLocale()) : '';
     const count = thread.count > 1 ? `${thread.count} ${t('mail.messages')}` : '';
-    const unread = thread.unread ? t('mail.unread') : '';
     return {id: thread.id, parentId: null, kind: 'file', label: thread.subject, fileDetails: false, readOnly: true,
-        titleLayout: 'stacked', createdAt: thread.date, modifiedAt: thread.modified,
-        display: {current: active === thread.id, unread: thread.unread, subtitle: [sender, time, count, unread].filter(Boolean).join(' · ')}};
+        navigationMenu: false, titleLayout: 'stacked', createdAt: thread.date, modifiedAt: thread.modified,
+        display: {current: active === thread.id, unread: thread.unread, subtitle: [sender, time, count].filter(Boolean).join(' · ')}};
 }
