@@ -7,7 +7,7 @@ import {materialStorage, readMaterialFile} from '../session/session-materials';
 import {mailLifecycle} from '../mail/lifecycle';
 import {saveLocalSessionArchive} from '../session/local-archive-yaml';
 import { createModuleLogger, diagnosticContext, formatDefaultFileTitle, randomUUID } from '@nestos/common';
-import type { Kernel } from '@nestos/durable-kernel';
+import type { EffectExecutionContext, Kernel } from '@nestos/durable-kernel';
 import type { FlowDefinitionStore, ISessionRepository, VFSAgentService } from '@nestos/llm-session';
 import {hasAcceptedSessionInstruction} from '@nestos/llm-session';
 import {mapConcurrent} from '../utils/map-concurrent';
@@ -57,10 +57,11 @@ import { SuperadminStore, type SuperadminSessionBinding } from './store';
 import { isSuperadminToolId, isSuperadminWriteToolId, SUPERADMIN_READ_TOOL_IDS, SUPERADMIN_WRITE_TOOL_IDS } from './tools';
 import {auditSessionChange, recordSuperadminAudit, auditErrorCode} from './audit';
 import type {SuperadminAuditEntry} from './host-port';
-import {containsLegacyProjectContent} from './model-data';
-import {MAIL_MATERIAL_TOOL, MATERIAL_REPORT_TOOL, readNoteActivity, type NoteActivityQuery, type MailArchiveRequest,
-    type MailDigestRequest, type MaterialReportRequest, type ReadToolExecution} from '@nestos/superadmin';
+import {containsLegacyProjectContent, mailBodyTaskIds} from './model-data';
+import {MAIL_BODY_TOOL, MAIL_MATERIAL_TOOL, MATERIAL_REPORT_TOOL, readNoteActivity, type NoteActivityQuery, type MailArchiveRequest,
+    type MailBodyRequest, type MailDigestRequest, type MaterialReportRequest, type ReadToolExecution} from '@nestos/superadmin';
 import {queryMailArchive} from './mail-archive';
+import {readArchivedMailBody} from './mail-body';
 import {exportMailMaterials} from './mail-materials';
 import {runMaterialReport} from '../session/material-report';
 import {superadminModuleInstructions} from './modules';
@@ -339,6 +340,12 @@ export class SuperadminService implements SuperadminPort {
         return queryMailArchive(this.deps.localServices().vfs, request, signal, undefined, this.hostPort.actorId);
     }
 
+    async readMailBody(request: MailBodyRequest, signal: AbortSignal, execution: EffectExecutionContext) {
+        await this.authorizeToolRequest(MAIL_BODY_TOOL, execution.sessionId);
+        this.deps.moduleAuthorization?.('tools.use', MAIL_BODY_TOOL);
+        return readArchivedMailBody(this.deps.localServices().vfs, this.hostPort.actorId, request, signal, execution);
+    }
+
     private async readMailMaterialSelection(request: MailArchiveRequest, sessionId: string, signal: AbortSignal) {
         const repository = this.deps.sessionRepository;
         const authorize = async (tool: string) => {this.deps.moduleAuthorization?.('tools.use', tool);};
@@ -409,7 +416,14 @@ export class SuperadminService implements SuperadminPort {
         return recordSuperadminAudit(this.hostPort, event);
     }
 
-    async authorizeModelMessages(sessionId: string, messages: readonly {role: string; content?: unknown}[]): Promise<void> {
+    async authorizeModelMessages(sessionId: string, messages: readonly {role: string; content?: unknown}[], taskId?: string): Promise<void> {
+        const bodyTasks = mailBodyTaskIds(messages);
+        if (bodyTasks.length) {
+            await this.authorizeToolRequest(MAIL_BODY_TOOL, sessionId);
+            this.deps.moduleAuthorization?.('tools.use', MAIL_BODY_TOOL);
+            if (bodyTasks.some(id => id !== taskId)) throw Object.assign(new FSError('EACCES', 'Mail body is scoped to its original task'),
+                {remoteCode: 'MAIL_BODY_TASK_SCOPE_DENIED'});
+        }
         const hasBody = containsLegacyProjectContent(messages);
         if (!hasBody && this.authorizer.capabilities().canView || !await this.isSuperadminSession(sessionId)) return;
         await this.requireSessionView(sessionId);

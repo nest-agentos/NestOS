@@ -519,7 +519,7 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
             },
             authorizeLlm: async (request, context) => {
                 if (isRoomExecutionSession(context.sessionId)) return;
-                await superadmin?.authorizeModelMessages(context.sessionId, request.request.messages);
+                await superadmin?.authorizeModelMessages(context.sessionId, request.request.messages, context.taskId);
                 return (await executionTwin(context.sessionId))?.authorizeLlm(request, context);
             },
             authorizeMedia: async (request, context) => (await executionTwin(context.sessionId))?.authorizeMedia(request, context),

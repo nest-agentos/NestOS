@@ -3,12 +3,12 @@ import type {ActivityWindowQuery} from './activity-time-window';
 import type {NoteActivityQuery} from './note-activity';
 import type {SuperadminPlugin} from './plugin-registry';
 
-export interface SuperadminReadTool<Context> {
+export interface SuperadminReadTool<Context, Execution extends ReadToolExecution = ReadToolExecution> {
     id: string;
     description: string;
     sideEffect?: 'local';
     parameters: Readonly<Record<string, unknown>>;
-    read(args: Record<string, unknown>, context: Context, signal: AbortSignal, execution: ReadToolExecution): Promise<unknown>;
+    read(args: Record<string, unknown>, context: Context, signal: AbortSignal, execution: Execution): Promise<unknown>;
     recover?(error: unknown, code: string): unknown;
 }
 

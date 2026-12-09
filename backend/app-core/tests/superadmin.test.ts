@@ -1,7 +1,7 @@
 import {mailLifecycle} from '../src/mail/lifecycle';
 import {remoteSessionPath} from '@nestos/app-contracts/routing';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { formatDefaultFileTitle } from '@nestos/common';
+import { formatDefaultFileTitle, sha256HexSync } from '@nestos/common';
 import { createVFS, FSError, MemoryBackend } from '@nestos/vfs-core';
 import { RoundLog, SessionRepository } from '@nestos/llm-session';
 import {
@@ -16,8 +16,24 @@ import type { ProjectFolder, ProjectService } from '../src/projects/project-serv
 import type { ResourceRef } from '@nestos/app-contracts/superadmin';
 import {createKanbanModule, SeqKanbanStore} from '@nestos/kanban';
 import type {KanbanClient} from '@nestos/kanban/contracts';
+import {KernelErrorCode, type EffectExecutionContext} from '@nestos/durable-kernel';
 
 const cleanups: Array<() => Promise<void>> = [];
+function mailToolInvoker(tools: ReturnType<typeof createSuperadminTools>, sessionId: string) {
+    let effect = 0, version = 0, value: unknown;
+    const sessionState = {
+        async get() {return version ? {value: structuredClone(value), version} : undefined;},
+        async set(_key: string, next: unknown, expected: number | null) {
+            if (expected !== (version || null)) throw Object.assign(new Error('conflict'), {code: KernelErrorCode.CONFLICT});
+            value = structuredClone(next);
+            return {value: structuredClone(value), version: ++version};
+        },
+    } as NonNullable<EffectExecutionContext['sessionState']>;
+    return async (id: string, args: Record<string, unknown>) => JSON.parse(await tools.find(tool => tool.meta.id === id)!.invoke(args, {
+        sessionId, taskId: 'mail-task', effectId: 'effect-' + ++effect, abortSignal: new AbortController().signal, sessionState, grants: [],
+    }));
+}
+
 afterEach(async () => {
     while (cleanups.length) {
         const close = cleanups.pop()!;
@@ -330,6 +346,57 @@ describe('SuperadminService core workflows & security boundaries', () => {
         expect(await invoke({mode: 'summary'})).toMatchObject({status: 'ok', matchingMessages: 2});
     });
 
+    it('previews ten lines, pages complete mail by exact revision, and scopes body output to its task', async () => {
+        const f = await setupFixture(), {sessionId} = await f.service.createSessionDraft();
+        f.setPermissions(true, false);
+        const archive = await f.vfs.openFileSystem('/home/admin/emails');
+        const body = Array.from({length: 10}, (_, index) => `Line ${index + 1}\r\n`).join('') + '正文🙂'.repeat(2200);
+        const raw = 'Subject: Body test\r\n\r\n' + body;
+        await archive.driver.createFile({parentPath: '/mail', name: 'read.email', recursive: true, content: raw});
+        await archive.driver.createFile({parentPath: '/mail', name: 'other.email', content: 'Subject: Body test\n\nOther message'});
+        const invoke = mailToolInvoker(f.tools, sessionId);
+        const query = await invoke('superadmin_query_mail', {mode: 'messages'});
+        const {ref} = query.items.find((item: {ref: ResourceRef}) => item.ref.id === sha256HexSync('/mail/read.email'));
+        expect(JSON.stringify(query)).not.toContain('正文🙂');
+        const preview = await invoke('superadmin_read_mail_body', {ref});
+        expect(preview).toMatchObject({mode: 'preview', lineLimit: 10, hasMore: true, body: body.slice(0, body.indexOf('正文🙂'))});
+        expect(preview.nextCursor).toBeUndefined();
+        const first = await invoke('superadmin_read_mail_body', {ref, mode: 'full'});
+        const second = await invoke('superadmin_read_mail_body', {ref, mode: 'full', cursor: first.nextCursor});
+        expect(first.body + second.body).toBe(body);
+        expect(second.hasMore).toBe(false);
+        const message = {role: 'tool' as const, content: JSON.stringify(first)};
+        const source = await invoke('superadmin_read_mail_body', {ref, mode: 'source'});
+        expect(source.body).toMatch(/^Subject: Body test\r\n\r\nLine 1/);
+        expect(await invoke('superadmin_read_mail_body', {ref, mode: 'source', cursor: first.nextCursor}))
+            .toMatchObject({status: 'invalid_query', code: 'MAIL_BODY_CURSOR_INVALID'});
+        await expect(f.service.authorizeModelMessages(sessionId, [message], first.taskId)).resolves.toBeUndefined();
+        await expect(f.service.authorizeModelMessages(sessionId, [message], 'new-task')).rejects.toMatchObject({remoteCode: 'MAIL_BODY_TASK_SCOPE_DENIED'});
+        await archive.driver.writeContent('/mail/read.email', raw + ' revised');
+        expect(await invoke('superadmin_read_mail_body', {ref, mode: 'full', cursor: first.nextCursor}))
+            .toMatchObject({status: 'stale', code: 'MAIL_MESSAGE_CHANGED'});
+    });
+
+    it('limits mail body access to authorized management sessions and enforces a shared preview budget', async () => {
+        let allowed = true;
+        const toolId = 'superadmin_read_mail_body', f = await setupFixture({toolAllowed: id => allowed || id !== toolId});
+        const {sessionId} = await f.service.createSessionDraft(), ordinary = await f.repository.createSession('Ordinary');
+        const files = await f.vfs.openFileSystem('/home/admin/emails');
+        await files.driver.createFile({parentPath: '/mail', name: 'read.email', recursive: true, content: 'Subject: Budget\n\n' + 'x'.repeat(3000)});
+        const invoke = mailToolInvoker(f.tools, sessionId);
+        const {items: [{ref}]} = await invoke('superadmin_query_mail', {mode: 'messages'});
+        expect(await f.service.allowedToolIdsForSession(ordinary)).not.toContain(toolId);
+        await expect(mailToolInvoker(f.tools, ordinary)(toolId, {ref})).rejects.toMatchObject({remoteCode: 'SUPERADMIN_SESSION_REQUIRED'});
+        expect(await invoke(toolId, {ref: {...ref, scope: 'user:other'}})).toMatchObject({status: 'unavailable', code: 'EACCES'});
+        expect(await invoke(toolId, {ref, cursor: 'fake'})).toMatchObject({status: 'invalid_query', code: 'MAIL_BODY_QUERY_INVALID'});
+        const pages = await Promise.all(Array.from({length: 4}, () => invoke(toolId, {ref})));
+        expect(pages.map(page => page.bytes)).toEqual([2048, 2048, 2048, 2048]);
+        expect(await invoke(toolId, {ref})).toMatchObject({status: 'budget_exceeded', code: 'MAIL_BODY_BUDGET_EXCEEDED'});
+        allowed = false;
+        expect(await f.service.allowedToolIdsForSession(sessionId)).not.toContain(toolId);
+        expect(await invoke(toolId, {ref})).toMatchObject({status: 'unavailable', code: 'EACCES'});
+    });
+
     it('confirms exact local mail refs, suppresses collection writes and retains only suppression after three months', async () => {
         const f = await setupFixture(), session = await f.service.createSessionDraft({title: 'Mail'});
         const archive = await f.vfs.openFileSystem('/home/admin/emails');
@@ -495,6 +562,8 @@ describe('SuperadminService core workflows & security boundaries', () => {
         expect((await f.service.conversationContext(child.sessionId))?.managedToolIds).toEqual([]);
         expect((await f.service.conversationContext(child.sessionId))?.hostInstructions).not.toContain('superadmin_query_mail');
         await expect(f.service.authorizeToolRequest('superadmin_query_mail', child.sessionId))
+            .rejects.toMatchObject({remoteCode: 'SUPERADMIN_REPORT_TOOLS_DENIED'});
+        await expect(f.service.authorizeToolRequest('superadmin_read_mail_body', child.sessionId))
             .rejects.toMatchObject({remoteCode: 'SUPERADMIN_REPORT_TOOLS_DENIED'});
         await expect(f.service.authorizeToolRequest('WebSearch', child.sessionId))
             .rejects.toMatchObject({remoteCode: 'SUPERADMIN_REPORT_TOOLS_DENIED'});
