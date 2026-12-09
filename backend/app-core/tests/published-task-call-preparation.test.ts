@@ -8,6 +8,7 @@ import {createApplicationRuntime} from '../src/runtime/create-application-runtim
 import {createApplicationClient} from '../src/host/application-client';
 import {bindLocalApplicationServices} from '../src/host/application-services';
 import {publishManagedAgent} from '../src/configuration/managed-agent';
+import {assertManagedAgentSession} from '../src/kanban/managed-agent-ownership';
 import {kanbanJournalOptions} from '../src/kanban/host-policy';
 import {KanbanAutomationJournal} from '@nestos/kanban/integration';
 
@@ -84,6 +85,28 @@ it('hides a managed Agent from public directories while preparing and displaying
         expect(bodies).toEqual([]);
     } finally {await application.close();}
 });
+it('ends managed Agent availability on confirmed Session close and keeps the published version', async () => {
+    const {runtime, parent} = await fixture();
+    const system = await runtime.vfs.openFileSystem('/');
+    const journal = new KanbanAutomationJournal(system, kanbanJournalOptions);
+    await journal.open();
+    const conversation = await runtime.openConversation(parent);
+    try {
+        const definition: AgentDefinition = {id: 'scoped-executor', name: 'Scoped executor', type: 'agent', config: {}};
+        const scope = {directory: runtime.managedAgents, sessionId: parent};
+        const target = await publishManagedAgent(runtime.agentService, journal, definition, scope);
+        await expect(assertManagedAgentSession(runtime.managedAgents, system, target.id, {id: parent}, async () => false)).resolves.toBeUndefined();
+        await runtime.sessionLifecycle.closeSession(parent);
+        expect(await runtime.managedAgents.owner(target.id)).toMatchObject({sessionId: parent, ended: true});
+        await expect(assertManagedAgentSession(runtime.managedAgents, system, target.id, {id: parent}, async () => false))
+            .rejects.toMatchObject({code: 'MANAGED_AGENT_SESSION_ENDED'});
+        await expect(publishManagedAgent(runtime.agentService, journal, definition, scope))
+            .rejects.toMatchObject({code: 'MANAGED_AGENT_SESSION_ENDED'});
+        expect((await runtime.agentService.getAgentRevision(target.id, target.version))?.target).toEqual(target);
+        expect((await runtime.agentService.getAgents()).some(agent => agent.id === target.id)).toBe(false);
+    } finally {await conversation.dispose();}
+});
+
 it('prepares the real published target without a UI binding, queue, Round, model request or settings mutation', async () => {
     const {runtime, parent, bodies} = await fixture(), input = await request(runtime, parent);
     const before = runtime.sessionManager.getSnapshot();

@@ -1,3 +1,4 @@
+import {KernelError, KernelErrorCode} from '@nestos/durable-kernel';
 import {agentProjectScopes} from '../configuration/agent-project-scope';
 import {configuredToolCatalog} from '../kernel/tool-commands';
 import {registerInputSourceExecution} from '../host/input-source-execution';
@@ -61,6 +62,15 @@ export interface ConversationSystemOptions {
     superadmin?: () => SuperadminService | undefined;
 }
 
+async function isClosedManagedAgentScope(kernel: HeadlessKernelRuntime['kernel'], sessionId: string): Promise<boolean> {
+    if ((await kernel.sessionStat(sessionId)).phase !== 'closed') return false;
+    try {await kernel.inspectSession(sessionId); return true;}
+    catch (error) {
+        if (error instanceof KernelError && error.code === KernelErrorCode.SESSION_NOT_FOUND) return false;
+        throw error;
+    }
+}
+
 /**
  * Assemble the conversation layer on top of a recovered Kernel: prompt history lives in
  * the VFS, the Kernel owns session context and tools, and the host only supplies the ports.
@@ -84,7 +94,8 @@ export async function createConversationSystem(
         agentResolution: {...options.agentResolution, admitAgent: async (agentId, sessionId) => {
             const manifest = await sessionRepository.getManifest(sessionId), folder = manifest.folder;
             if (options.managedAgents) await assertManagedAgentSession(options.managedAgents, systemFS, agentId, manifest,
-                caller => ownsIndependentAgentExecution(kernel.kernel, caller, sessionId, agentId));
+                caller => ownsIndependentAgentExecution(kernel.kernel, caller, sessionId, agentId),
+                owner => isClosedManagedAgentScope(kernel.kernel, owner));
             const project = folder ? await options.projects?.forFolder(folder) : undefined;
             if (options.projects) await agentProjectScopes(vfs, options.projects).assert(agentId, project?.project.id, sessionId);
             await options.agentResolution?.admitAgent?.(agentId, sessionId);

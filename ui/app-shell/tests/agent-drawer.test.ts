@@ -9,7 +9,7 @@ afterEach(async () => {for (const close of cleanup.splice(0).reverse()) await cl
 function setup(pending?: Promise<unknown>, filter?: (ids: string[]) => Promise<string[]>) {
     const unsubscribe = vi.fn(), dispose = vi.fn(async () => {}), start = vi.fn(async () => {}), navigate = vi.fn(async () => {});
     let changed = () => {};
-    const agents = [{id: 'writer', name: '写作', description: '整理文档'}, {id: 'coder', name: '编程', description: '分析代码'}];
+    const agents: Array<{id: string; name: string; description: string; exposure?: 'global' | 'local'}> = [{id: 'writer', name: '写作', description: '整理文档'}, {id: 'coder', name: '编程', description: '分析代码'}];
     const rename = vi.fn(async (id: string, name: string) => {agents.find(agent => agent.id === id)!.name = name;});
     const remove = vi.fn(async (id: string) => {agents.splice(agents.findIndex(agent => agent.id === id), 1);});
     const subscribe = vi.fn((listener: () => void) => {changed = listener; return unsubscribe;});
@@ -38,6 +38,20 @@ it('loads only on expansion and filters names, descriptions and remote sources w
     f.drawer.element.querySelector<HTMLElement>('[data-item-id="remote"]')!.click();
     await vi.waitFor(() => expect(f.navigate).toHaveBeenCalledWith({target: 'toolbox', resourceId: '/agents/@remote/remote.agent'}));
     expect(f.toolboxView).toHaveBeenCalledOnce();
+});
+
+it('keeps Flow-local agents out of the workbench and labels Kanban templates', async () => {
+    const f = setup();
+    f.agents.push({id: 'acceptance-local', name: '验收临时', description: '', exposure: 'local'},
+        {id: 'kanban-dependency-planner', name: '看板依赖分析', description: ''},
+        {id: 'kanban-development-worker', name: '开发任务执行模板', description: ''},
+        {id: 'kanban-file-planner', name: '文件协议任务规划', description: ''});
+    f.drawer.setExpanded(true);
+    await vi.waitFor(() => expect(f.drawer.element.querySelectorAll('[data-item-id]')).toHaveLength(6));
+    expect(f.drawer.element.querySelector('[data-item-id=acceptance-local]')).toBeNull();
+    expect(f.drawer.element.querySelector('[data-item-id=kanban-dependency-planner]')?.textContent).toContain('看板 · 依赖分析');
+    expect(f.drawer.element.querySelector('[data-item-id=kanban-development-worker]')?.textContent).toContain('看板 · 开发任务执行模板');
+    expect(f.drawer.element.querySelector('[data-item-id=kanban-file-planner]')?.textContent).toContain('看板 · 文件协议任务规划');
 });
 
 it('launches the selected local agent and reuses the existing configuration path', async () => {

@@ -570,6 +570,10 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
             skillToolHandlerFactory: options.kernelPlatform?.skillToolHandlerFactory,
             beforeRecover: async runtime => {
                 harnessKernel = runtime;
+                if (!options.configurationReadonly) await runtime.kernel.use({
+                    id: 'managed-agent-lifecycle', version: '1', install() {},
+                    onSessionClosed: id => managedAgents.endSession(id),
+                });
                 await directoryReady;
                 mountChanged = id => runtime.disposeSession(id);
                 mountGuard = async id => {

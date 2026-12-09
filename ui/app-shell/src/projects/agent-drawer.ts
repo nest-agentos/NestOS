@@ -25,6 +25,15 @@ interface Options {
     usage?: EditorOptions['executorUsage'];
 }
 const log = createModuleLogger('agent-drawer');
+const kanbanTemplates = new Set(['kanban-development-worker', 'kanban-dependency-planner', 'kanban-file-planner']);
+
+function displayName(id: string, name: string): string {
+    if (!kanbanTemplates.has(id)) return name;
+    const prefix = t('kanban.title');
+    const label = name.startsWith(prefix) ? name.slice(prefix.length).replace(/^\s*·?\s*/, '') : name;
+    return label ? prefix + ' · ' + label : prefix;
+}
+
 
 /** Host actions share the browser's selection, menus and batch operation lifecycle. */
 export class AgentDrawer {
@@ -68,7 +77,7 @@ export class AgentDrawer {
             if (this.loaded) await view.resources.navigation();
             const agents = await view.resources.getAgents();
             if (this.abort.signal.aborted || !this.expanded || !this.visible) {this.dirty = true; return;}
-            this.entries = agents.map(agent => ({id: agent.id, name: agent.name, description: agent.description,
+            this.entries = agents.filter(agent => agent.exposure !== 'local').map(agent => ({id: agent.id, name: agent.name, description: agent.description,
                 path: this.options.resourceId(agent.id) ? toolboxPath('agents', this.options.resourceId(agent.id)!) : undefined}));
             for (const agent of this.entries) if (agent.path) {
                 const group = view.resources.drawers.forPath(agent.path);
@@ -86,7 +95,7 @@ export class AgentDrawer {
         finally {this.loading = false; if (succeeded && this.dirty) void this.refresh();}
     }
     private node(agent: AgentEntry): BrowserNode {
-        return {id: agent.id, label: agent.name, parentId: null, kind: 'file', icon: TOOLBOX_ICONS.agents,
+        return {id: agent.id, label: displayName(agent.id, agent.name), parentId: null, kind: 'file', icon: TOOLBOX_ICONS.agents,
             description: [agent.group, agent.description, agent.source].filter(Boolean).join(' · '),
             tags: agent.group ? [agent.group] : [],
             modifiedAt: this.options.usage?.lastUsed(agent.id) ?? 0, readOnly: agent.remote};
@@ -140,7 +149,7 @@ export class AgentDrawer {
     }
     private async local(ids: readonly string[]): Promise<AgentEntry[]> {
         const started = Date.now();
-        const view = await this.view.get(), current = new Set((await view.resources.getAgents()).map(agent => agent.id));
+        const view = await this.view.get(), current = new Set((await view.resources.getAgents()).filter(agent => agent.exposure !== 'local').map(agent => agent.id));
         const entries = ids.map(id => this.entries.find(entry => entry.id === id));
         if (!ids.length || entries.some(agent => !agent || agent.remote || !agent.path || !current.has(agent.id))) {
             log.warn('agent.manage', {operationId: randomUUID(), stage: 'catalog.validate', result: 'failure',

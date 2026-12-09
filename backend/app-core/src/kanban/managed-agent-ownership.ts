@@ -40,9 +40,12 @@ export async function managedAgentName(directory: ManagedAgentDirectory, fs: IFi
 }
 
 export async function assertManagedAgentSession(directory: ManagedAgentDirectory, fs: IFileSystem, agentId: string,
-    session: {id: string; parentSessionId?: string | null}, ownsCall: (caller: string) => Promise<boolean>): Promise<void> {
+    session: {id: string; parentSessionId?: string | null}, ownsCall: (caller: string) => Promise<boolean>,
+    hasEnded?: (sessionId: string) => Promise<boolean>): Promise<void> {
     const owner = await directory.owner(agentId);
     if (!owner) return;
+    if (owner.accountId === directory.accountId && (owner.ended || await hasEnded?.(owner.sessionId)))
+        throw Object.assign(new FSError('EACCES', 'Managed Agent session has ended'), {code: 'MANAGED_AGENT_SESSION_ENDED'});
     if (owner.accountId === directory.accountId && await authorizedSession(fs, owner.sessionId, agentId, session, ownsCall)) return;
     throw Object.assign(new FSError('EACCES', 'Managed Agent belongs to another execution'), {code: 'MANAGED_AGENT_SCOPE_DENIED'});
 }
