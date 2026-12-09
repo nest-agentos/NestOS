@@ -3,6 +3,33 @@ import test from 'node:test';
 import {collectReddit, redditListing, redditPost} from './archive.mjs';
 import {articleUrl, collectWeb} from './web-archive.mjs';
 import {redditContent} from './reddit-content.mjs';
+import {fetchPage} from './sharp-search.mjs';
+
+test('joins both page formats without dropping a real content newline', async () => {
+    const url = 'https://example.org/page';
+    for (const separator of ['\n', '\n\n']) {
+        const client = {async call(_tool, {offset}) {
+            return offset ? 'ending' :
+                url + '\n\n🦀\n' + separator + '[Characters 0-2 of 8. Use offset=2 to continue]';
+        }};
+        assert.equal((await fetchPage(client, url)).text, '🦀\nending');
+    }
+});
+
+test('archives discussion without sponsored blocks or per-request search IDs', () => {
+    const ids = '&cId=5cb65a79-2208-4ac1-a8be-dd0ec2adf566&iId=36aec9bb-b140-46b8-8b9e-677c7966cdb4';
+    const content = redditContent({text: [
+        '# Title', '', '[Search](/search/?q=topic' + ids + '&sort=new)', '',
+        '## Comments Section', '', '[first](/user/first/)', '', 'A genuine reply', '',
+        '[sponsor](/user/sponsor/)', '', '• [Ad](/user/sponsor/)', '', 'Sponsored message', '',
+        '[second](/user/second/)', '', 'A second reply',
+    ].join('\n')});
+    assert.ok(content.hasDiscussion);
+    assert.match(content.text, /\[Search\]\(\/search\/\?q=topic&sort=new\)/);
+    assert.match(content.text, /A genuine reply\n\n\[second\]/);
+    assert.match(content.text, /A second reply/);
+    assert.doesNotMatch(content.text, /Sponsored message|\/user\/sponsor|cId=|iId=/);
+});
 
 test('keeps the public Reddit home and accepts multiple subreddit spellings', () => {
     assert.deepEqual(redditListing('LocalLLaMA'), redditListing('https://www.reddit.com/r/LocalLLaMA/'));

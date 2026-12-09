@@ -8,6 +8,10 @@ tools:
       - {name: query, label: 搜索关键词}
       - {name: urls, label: 帖子链接}
       - {name: limit, label: 每批帖子上限}
+      - {name: connection, label: Reddit Data API 连接, connectionType: reddit-data-api}
+      - {name: minAgeMinutes, label: 发帖最小年龄（分钟）, description: 仅最新帖子模式，包含此边界。}
+      - {name: maxAgeMinutes, label: 发帖最大年龄（分钟）, description: 仅最新帖子模式，不包含此边界。}
+      - {name: minComments, label: 最少评论数, description: 包含此计数，例如要超过 20 条就填 21。}
   web.collect:
     label: 网页采集
     parameters:

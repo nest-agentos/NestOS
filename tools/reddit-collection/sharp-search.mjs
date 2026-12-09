@@ -51,9 +51,20 @@ function splitPage(text) {
     const continuation = /\n\[Characters (\d+)-(\d+) of \d+\. Use offset=(\d+) to continue\]\s*$/.exec(text);
     if (!continuation) return {text};
     const next = Number(continuation[3]);
-    if (next !== Number(continuation[2]) || next <= Number(continuation[1])) throw failure('REDDIT_MCP_PAGE_INVALID');
-    return {text: text.slice(0, continuation.index), next};
+    const start = Number(continuation[1]);
+    if (next !== Number(continuation[2]) || next <= start) throw failure('REDDIT_MCP_PAGE_INVALID');
+    const part = text.slice(0, continuation.index);
+    return {text: removeLegacySeparator(part, start, next), next};
 }
+
+function removeLegacySeparator(part, start, end) {
+    if (!part.endsWith('\n')) return part;
+    const header = start === 0 ? PAGE_HEADER.exec(part)?.[0] ?? '' : '';
+    const length = Array.from(part.slice(header.length)).length;
+    return length === end - start + 1 ? part.slice(0, -1) : part;
+}
+
+const PAGE_HEADER = /^(?:# ([^\n]*)\n)?(https?:\/\/[^\n]+)\n\n/i;
 
 export async function fetchPage(client, url) {
     let text = '', offset = 0;
@@ -69,7 +80,7 @@ export async function fetchPage(client, url) {
 }
 
 function extractPage(text) {
-    const head = /^(?:# ([^\n]*)\n)?(https?:\/\/[^\n]+)\n\n/i.exec(text);
+    const head = PAGE_HEADER.exec(text);
     if (!head || !text.slice(head[0].length).trim()) throw failure('REDDIT_MCP_PAGE_INVALID');
     let url;
     try {url = new URL(head[2]);} catch {throw failure('REDDIT_MCP_PAGE_INVALID');}

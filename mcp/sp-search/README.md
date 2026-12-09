@@ -1,6 +1,8 @@
 # SP Search
 
-Sharp Search 使用 Firecracker 的按需服务。工具箱 MCP 和定时采集共用 `http://127.0.0.1:18881/mcp`，首次请求由宿主入口启动 `sp-search`。VM 就绪后内部经 `127.0.0.1:18882` 转发到 guest 的 8080。guest 就绪超时设为 25 秒，给现有采集客户端的 35 秒 HTTP 超时留出转发时间。空闲 60 秒后 Firecracker 关闭实例，保留根盘和已安装依赖。
+生产 MCP 入口由 [SP Search Rust 服务](../sp-searchc/README.md) 提供，原地址 `http://127.0.0.1:18881/mcp` 供工具箱和定时采集继续使用。以下保留 Python 独立部署方式，用于准备 Reddit 和 SearXNG 后端或回退。
+
+Python 独立部署支持 Firecracker 的按需服务。工具箱 MCP 和定时采集共用 `http://127.0.0.1:18881/mcp`，首次请求由宿主入口启动 `sp-search`。VM 就绪后内部经 `127.0.0.1:18882` 转发到 guest 的 8080。guest 就绪超时设为 25 秒，给现有采集客户端的 35 秒 HTTP 超时留出转发时间。空闲 60 秒后 Firecracker 关闭实例，保留根盘和已安装依赖。
 
 将这里的 `service.toml`、`launch.py`、`markdown_tables.py` 与上游 `src/server.py`、`src/fetch.py`、`searxng/settings.yml` 复制到管理员维护的服务源目录，用 `firecracker-server service install` 和 `service setup sp-search sp-search` 准备持久根盘。按上游 Dockerfile 对应的版本准备 SearXNG 和 Deno 辅助程序。将 SearXNG 源码解包到服务目录的 `searxng/`，在 `searxng/.venv` 安装上游 `requirements.txt` 和 Granian，将编译好的 `challenge` 放在 `fetch.py` 同目录。运行时使用 guest 的 Python。规则整齐的 HTML 数据表格在 MCP 分页前转换为带表头分隔行的 GFM 表格。需要宿主代理时，将已授权的 `proxy = "clash"` 放在服务清单顶层。
 
@@ -24,4 +26,8 @@ apps/cli/node_modules/.bin/tsx mcp/sp-search/apply-schedules.mts \
 
 同名同工具的计划按当前修订更新。Reddit 使用帖子完整链接抓取，以帖子 ID 在 `邮箱/reddit` 去重。采集请求按 Top 排序的原帖页面（`?sort=top`），将帖子正文和页面已展开的热门回帖整理为 Markdown 邮件。原帖正文中的 TL;DR 随正文保存。页面中间的站点导航只截断正文，评论区单独识别。评论区为空或无法提取时，邮件会明确标记，运行结果分开计数。缺少回帖的旧格式邮件在同一帖子再次进入采集批次时原位更新，保留邮件主题与日期。登录或爬虫拦截页记为采集失败。普通网页按最终 URL 在 `邮箱/web/<站点>` 去重。持久结果走邮件模块的既有索引和阅读器。
 
-Reddit 邮件卡片的「下次采集时更新」将当前邮件加入持久队列。相同目标目录的采集会在处理列表前按原帖链接消费队列，请求占用本批条数。重复提交以最后一次接纳的请求为准，较早的执行结果无法发布。抓取失败时保留原文件和请求，成功后沿用原主题、日期和文件路径。
+「Reddit 2–4 小时高讨论帖」使用采集包 `0.1.10` 或更新版本。先在「工具箱 → 网页和 Reddit 采集 → 设置 → 我的数据连接」创建 Reddit Data API 连接，填写获批应用的 Client ID、Client Secret 和联系用户名。把计划的 `connection` 改为该连接 ID，再将 `enabled` 改为 `true`。已有安装从工具箱显式切换到新版，凭据仅保存在个人工具连接中。
+
+筛选计划每 30 分钟读取授权 Reddit Data API 的 `/new` 列表，采用同一轮开始时间筛选 `120 ≤ 年龄（分钟） < 240` 和 `评论数 ≥ 21`。每个板块最多扫描 10 页。运行回执报告扫描条数、匹配数、窗口是否扫完、是否达到归档上限。已归档和已抑制的帖子在应用条数上限前排除，先保存更接近 4 小时边界的帖子。新归档记录真实发帖时间。筛选完成后继续使用现有 Sharp Search `fetch` 抓正文，因此无需更新 `sp-search` 服务。此计划只新增符合条件的邮件，手工排队的刷新由原有普通采集计划处理。
+
+Reddit 邮件卡片的「下次采集时更新」将当前邮件加入持久队列。相同目标目录的普通 Reddit 采集会在处理列表前按原帖链接消费队列，请求占用本批条数。重复提交以最后一次接纳的请求为准，较早的执行结果无法发布。抓取失败时保留原文件和请求，成功后沿用原主题、日期和文件路径。

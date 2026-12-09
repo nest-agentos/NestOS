@@ -36,3 +36,20 @@ schedules:
       mode: search
       query: open source LLM
       limit: 5
+  - name: Reddit 2–4 小时高讨论帖
+    tool: reddit.collect
+    # Set the connection ID and enable after configuring Reddit Data API access.
+    enabled: false
+    trigger: interval
+    intervalMinutes: 30
+    destination: emails
+    parameters:
+      mode: latest
+      sources:
+        - LocalLLaMA
+        - r/singularity
+      connection: reddit-data
+      minAgeMinutes: 120
+      maxAgeMinutes: 240
+      minComments: 21
+      limit: 20

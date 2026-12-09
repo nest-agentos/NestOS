@@ -1,6 +1,7 @@
 import {archiveEmail, linksIn, readExisting, writeArchive} from './mail-archive.mjs';
 import {fetchPage, failure, sharpSearchClient} from './sharp-search.mjs';
 import {isRedditGate, redditContent} from './reddit-content.mjs';
+import {redditFilter, scanNewPosts} from './reddit-listing.mjs';
 
 const HOST = 'https://www.reddit.com';
 const DIRECTORY = 'reddit';
@@ -91,7 +92,7 @@ async function savePost(post, client, vfs, signal, refresh) {
     const content = redditContent(page);
     if (!content) throw failure('REDDIT_POST_BODY_UNAVAILABLE');
     const subject = /^Subject: (.*)$/mi.exec(headers ?? '')?.[1] || content.title;
-    const date = /^Date: (.*)$/mi.exec(headers ?? '')?.[1];
+    const date = /^Date: (.*)$/mi.exec(headers ?? '')?.[1] ?? (post.createdAt === undefined ? undefined : new Date(post.createdAt).toISOString());
     signal?.throwIfAborted();
     const email = archiveEmail({...post, site: 'reddit.com'}, {...content, title: subject}, 'r/' + post.community, 'Reddit', date, [REDDIT_FORMAT]);
     const written = refresh ? await vfs.publishMailRefresh(path, refresh.operationId, email) === 'published' : await writeArchive(vfs, path, email);
@@ -124,11 +125,14 @@ function report(context, stage, result, started, metadata) {
         result, durationMs: Date.now() - started, ...metadata}));
 }
 
-export async function collectReddit(args, context, client = sharpSearchClient(context.signal)) {
+export async function collectReddit(args, context, client = sharpSearchClient(context.signal), dataListing) {
     const {vfs, signal} = context, started = Date.now();
     if (!vfs?.writeFile || !vfs.readFile || !context.operationId) throw failure('REDDIT_WORKSPACE_REQUIRED');
-    let stage = 'connect';
+    let stage = 'filter';
     try {
+        const filter = redditFilter(args);
+        if (filter) return await collectFiltered(args, filter, client, dataListing, context, started);
+        stage = 'connect';
         await client.connect();
         stage = 'refresh';
         const refresh = await refreshPosts(args, client, context);
@@ -150,6 +154,50 @@ export async function collectReddit(args, context, client = sharpSearchClient(co
         report(context, stage, 'failure', started, {code});
         throw failure(code);
     }
+}
+
+async function collectFiltered(args, filter, client, dataListing, context, started) {
+    if (!dataListing) throw failure('REDDIT_DATA_CONNECTION_REQUIRED');
+    const listings = args.sources.map(value => redditListing(value, 'new'));
+    if (listings.some(source => !source.community || !source.url.endsWith('/new/'))) throw failure('REDDIT_FILTER_SOURCE_INVALID');
+    const communities = [...new Set(listings.map(source => source.community))], list = await dataListing();
+    const rows = await Promise.allSettled(communities.map(community => scanNewPosts(community, filter, started, list, redditPost)));
+    const failed = rows.find(row => row.status === 'rejected');
+    if (failed) throw failed.reason;
+    const scans = rows.map(row => row.value);
+    const posts = unique(scans.flatMap(scan => scan.posts).sort((a, b) => a.createdAt - b.createdAt), Infinity);
+    const {vfs, signal} = context;
+    const selected = await selectUnarchived(posts, vfs, args.limit, signal);
+    const listing = {scanned: scans.reduce((sum, scan) => sum + scan.scanned, 0), matched: posts.length,
+        pages: scans.reduce((sum, scan) => sum + scan.pages, 0), coveredWindow: scans.every(scan => scan.coveredWindow),
+        archiveLimitReached: selected.length > args.limit};
+    report(context, 'listing.filter', listing.coveredWindow ? 'success' : 'partial', started,
+        {...listing, ...(!listing.coveredWindow ? {code: 'REDDIT_DATA_LISTING_PAGE_LIMIT'} : {})});
+    const batch = selected.slice(0, args.limit);
+    const saved = batch.length ? await archiveFiltered(batch, client, context) : {written: 0, withDiscussion: 0};
+    return {...reportCoverage(context, started, saved, {queue: [], written: 0, withDiscussion: 0}, batch.length), listing};
+}
+
+async function selectUnarchived(posts, vfs, limit, signal) {
+    const shortlisted = [];
+    for (let index = 0; index < posts.length && shortlisted.length <= limit; index += 8) {
+        signal?.throwIfAborted();
+        const choices = await Promise.all(posts.slice(index, index + 8).map(async post => {
+            const path = DIRECTORY + '/' + post.id + '.email';
+            const archived = vfs.stat ? await vfs.stat(path) : await readExisting(vfs, path, 512 * 1024) !== undefined;
+            return !archived && !await vfs.isFileSuppressed?.(path) ? post : undefined;
+        }));
+        shortlisted.push(...choices.filter(Boolean));
+    }
+    return shortlisted;
+}
+
+async function archiveFiltered(posts, client, {vfs, signal}) {
+    await client.connect();
+    if (!await readExisting(vfs, DIRECTORY + '/.mail-source.json', 8192)) await writeArchive(vfs, DIRECTORY + '/.mail-source.json', SOURCE);
+    const saved = await saveBatch(posts, post => savePost(post, client, vfs, signal), signal);
+    if (saved.failed) throw saved.failed.reason;
+    return saved;
 }
 
 async function discoverAfterRefresh(args, client, queue) {

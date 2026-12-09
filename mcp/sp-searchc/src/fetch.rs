@@ -1,0 +1,294 @@
+use std::{
+    collections::VecDeque,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+use encoding_rs::Encoding;
+use htmd::{
+    HtmlToMarkdown,
+    element_handler::{Element, HandlerResult, Handlers},
+    options::{BulletListMarker, Options},
+};
+use reqwest::{Client, Url, header::CONTENT_TYPE};
+use rmcp::schemars::{self, JsonSchema};
+use scraper::{Html, Selector};
+use serde::{Deserialize, Serialize};
+
+use crate::network::{self, Failure};
+
+const PAGE_CHARS: usize = 40_000;
+const MAX_DOCUMENT_BYTES: usize = 2 * 1024 * 1024;
+const CACHE_PAGES: usize = 8;
+const CACHE_TTL: Duration = Duration::from_secs(120);
+
+#[derive(Deserialize, JsonSchema, Serialize)]
+pub(crate) struct Args {
+    url: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    offset: Option<usize>,
+}
+
+impl Args {
+    pub(crate) fn is_reddit(&self) -> bool {
+        network::public_url(&self.url).is_ok_and(|url| {
+            url.scheme() == "https"
+                && url.port().is_none()
+                && matches!(
+                    url.host_str(),
+                    Some("www.reddit.com" | "old.reddit.com" | "reddit.com")
+                )
+        })
+    }
+}
+
+type CachedPage = (Url, Instant, Arc<Document>);
+
+struct Document {
+    header: String,
+    body: String,
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct PageCache(Arc<Mutex<VecDeque<CachedPage>>>);
+
+impl PageCache {
+    fn get(&self, url: &Url) -> Option<Arc<Document>> {
+        self.0
+            .lock()
+            .expect("page cache lock")
+            .iter()
+            .find(|(key, since, _)| key == url && since.elapsed() < CACHE_TTL)
+            .map(|(_, _, text)| text.clone())
+    }
+
+    fn insert(&self, url: Url, text: Arc<Document>) {
+        let mut pages = self.0.lock().expect("page cache lock");
+        pages.retain(|(key, since, _)| *key != url && since.elapsed() < CACHE_TTL);
+        if pages.len() >= CACHE_PAGES {
+            pages.pop_front();
+        }
+        pages.push_back((url, Instant::now(), text));
+    }
+}
+
+pub(crate) async fn run(client: &Client, cache: &PageCache, args: Args) -> Result<String, Failure> {
+    let mut url = network::public_url(&args.url)?;
+    url.set_fragment(None);
+    let offset = args.offset.unwrap_or(0);
+    let document = if offset > 0 {
+        cache
+            .get(&url)
+            .ok_or_else(|| Failure::new("FETCH_CONTINUATION_EXPIRED"))?
+    } else {
+        let text = Arc::new(fetch(client, url.clone()).await?);
+        if text.body.chars().count() > PAGE_CHARS {
+            cache.insert(url, text.clone());
+        }
+        text
+    };
+    let part = page(&document.body, offset)?;
+    Ok(if offset == 0 {
+        format!("{}{part}", document.header)
+    } else {
+        part
+    })
+}
+
+async fn fetch(client: &Client, url: Url) -> Result<Document, Failure> {
+    let response = client.get(url).send().await.map_err(|error| {
+        Failure::new(if error.is_timeout() {
+            "FETCH_TIMEOUT"
+        } else {
+            "FETCH_UPSTREAM_UNREACHABLE"
+        })
+    })?;
+    network::check_status(&response, "FETCH_UPSTREAM_HTTP")?;
+    let final_url = response.url().clone();
+    let content_type = response
+        .headers()
+        .get(CONTENT_TYPE)
+        .and_then(|header| header.to_str().ok())
+        .unwrap_or("text/html")
+        .to_owned();
+    let bytes = network::bytes(response).await?;
+    render(&final_url, &content_type, &bytes)
+}
+
+fn decode(content_type: &str, bytes: &[u8]) -> String {
+    let charset = content_type.split(';').skip(1).find_map(|param| {
+        let (name, value) = param.trim().split_once('=')?;
+        name.eq_ignore_ascii_case("charset")
+            .then_some(value.trim().trim_matches('"'))
+    });
+    let encoding = charset
+        .and_then(|label| Encoding::for_label(label.as_bytes()))
+        .unwrap_or(encoding_rs::UTF_8);
+    encoding.decode_without_bom_handling(bytes).0.into_owned()
+}
+
+fn render(url: &Url, content_type: &str, bytes: &[u8]) -> Result<Document, Failure> {
+    let mime = content_type
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    let source = decode(content_type, bytes);
+    let (title, body) = match mime.as_str() {
+        "text/html" | "application/xhtml+xml" => html(&source)?,
+        "text/plain" | "text/markdown" => (None, source),
+        _ => return Err(Failure::new("FETCH_CONTENT_TYPE_UNSUPPORTED")),
+    };
+    if body.trim().is_empty() {
+        return Err(Failure::new("FETCH_EMPTY_PAGE"));
+    }
+    if body.len() > MAX_DOCUMENT_BYTES {
+        return Err(Failure::new("FETCH_DOCUMENT_TOO_LARGE"));
+    }
+    let heading = title.map_or_else(String::new, |title| format!("# {title}\n"));
+    Ok(Document {
+        header: format!("{heading}{url}\n\n"),
+        body,
+    })
+}
+
+fn title(document: &Html) -> Option<String> {
+    ["title", "h1"].iter().find_map(|tag| {
+        let selector = Selector::parse(tag).expect("valid title selector");
+        let text = document
+            .select(&selector)
+            .next()?
+            .text()
+            .collect::<String>();
+        let normalized = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        (!normalized.is_empty()).then(|| normalized.chars().take(300).collect())
+    })
+}
+
+fn inline_code(handlers: &dyn Handlers, element: &Element) -> Option<HandlerResult> {
+    if element
+        .node
+        .parent()
+        .is_some_and(|parent| parent.tag_name() == Some("pre"))
+    {
+        return handlers.fallback(element);
+    }
+    Some(handlers.walk_children(element.node, element.context))
+}
+
+fn ordered_list(handlers: &dyn Handlers, element: &Element) -> Option<HandlerResult> {
+    let result = handlers.walk_children_content(element.node, element.context);
+    let result = result.trim();
+    (!result.is_empty()).then(|| format!("\n\n{result}\n\n").into())
+}
+
+fn list_item(handlers: &dyn Handlers, element: &Element) -> Option<HandlerResult> {
+    if !element
+        .node
+        .parent()
+        .is_some_and(|parent| parent.tag_name() == Some("ol"))
+    {
+        return handlers.fallback(element);
+    }
+    let content = handlers.walk_children_content(element.node, element.context);
+    Some(format!("\n- {}", content.trim()).into())
+}
+
+fn markdown_converter() -> HtmlToMarkdown {
+    HtmlToMarkdown::builder()
+        .options(Options {
+            bullet_list_marker: BulletListMarker::Dash,
+            ul_bullet_spacing: 1,
+            ..Options::default()
+        })
+        .skip_tags(vec![
+            "script", "style", "noscript", "template", "nav", "footer", "svg", "aside", "button",
+            "select", "textarea", "object", "iframe", "canvas",
+        ])
+        .add_handler(vec!["code"], inline_code)
+        .add_handler(vec!["ol"], ordered_list)
+        .add_handler(vec!["li"], list_item)
+        .build()
+}
+
+fn main_content(document: &Html) -> Option<scraper::ElementRef<'_>> {
+    let select = |tag| Selector::parse(tag).expect("valid content selector");
+    let main = select("main");
+    let article = select("article");
+    let mut elements = document.select(&main).peekable();
+    if elements.peek().is_none() {
+        elements = document.select(&article).peekable();
+    }
+    let first = elements.next()?;
+    elements.next().is_none().then_some(first)
+}
+
+fn html(source: &str) -> Result<(Option<String>, String), Failure> {
+    let document = Html::parse_document(source);
+    let selector = Selector::parse("body").expect("valid body selector");
+    let body = document
+        .select(&selector)
+        .next()
+        .ok_or_else(|| Failure::new("FETCH_EMPTY_PAGE"))?;
+    let converter = markdown_converter();
+    let render = |element: scraper::ElementRef<'_>| {
+        converter
+            .convert(element.inner_html().as_str())
+            .map_err(|_| Failure::new("FETCH_MARKDOWN_FAILED"))
+    };
+    let whole = render(body)?;
+    let readable = main_content(&document)
+        .map(render)
+        .transpose()?
+        .filter(|main| main.chars().count() > whole.chars().count() / 2);
+    Ok((title(&document), readable.unwrap_or(whole)))
+}
+
+fn page(text: &str, offset: usize) -> Result<String, Failure> {
+    let total = text.chars().count();
+    if offset >= total {
+        return Err(Failure::new("FETCH_OFFSET_OUT_OF_RANGE"));
+    }
+    let end = total.min(offset + PAGE_CHARS);
+    let mut part: String = text.chars().skip(offset).take(end - offset).collect();
+    if end < total {
+        part.push_str(&format!(
+            "\n[Characters {offset}-{end} of {total}. Use offset={end} to continue]"
+        ));
+    }
+    Ok(part)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn renders_headers_and_gfm_tables() {
+        let url = Url::parse("https://example.org/page").unwrap();
+        let source = "<h1>帖子标题</h1><nav>导航</nav><p>正文内容</p><table><tr><th>Model</th><th>RAM</th></tr><tr><td>A</td><td>8</td></tr></table><h2>Comments</h2><p>Reply</p>";
+        let result = render(&url, "text/html; charset=utf-8", source.as_bytes()).unwrap();
+        assert_eq!(result.header, "# 帖子标题\nhttps://example.org/page\n\n");
+        let result = result.body;
+        assert!(result.contains("正文内容") && result.contains("Reply"));
+        assert!(
+            result.contains("| Model | RAM |") && result.contains("| ----- | --- |"),
+            "{result}"
+        );
+        assert!(!result.contains("导航"));
+    }
+
+    #[test]
+    fn pagination_uses_unicode_points_without_changing_text() {
+        let text = format!("{}尾页", "🦀".repeat(PAGE_CHARS));
+        let first = page(&text, 0).unwrap();
+        let (first, marker) = first.rsplit_once('\n').unwrap();
+        assert_eq!(
+            marker,
+            "[Characters 0-40000 of 40002. Use offset=40000 to continue]"
+        );
+        assert_eq!(format!("{first}{}", page(&text, PAGE_CHARS).unwrap()), text);
+        assert!(page(&text, PAGE_CHARS + 2).is_err());
+    }
+}
