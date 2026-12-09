@@ -47,7 +47,7 @@ export interface WorkbenchRefreshView {
     navigation?: WorkbenchNavigationView;
     activity?: Record<string, import('@nestos/durable-kernel/contracts').SessionActivity | null>;
     session?: {id: string; manifest: Pick<import('@nestos/llm-session/contracts').ConversationManifest,
-        'id' | 'currentBranch' | 'createdAt' | 'updatedAt'> | null};
+        'id' | 'currentBranch' | 'createdAt' | 'updatedAt' | 'lastResponseAt'> | null};
 }
 /** Application composition owns observation and resources; command ports stay independent. */
 export interface ResourceWorkbenchView {

@@ -743,7 +743,8 @@ export class SessionWorkbench implements WorkspaceController {
             this.tagDrawer?.markStaleWhenHidden();
             const activeId = workbenchSessionId(this.active);
             const activeRunning = !!activeId && this.localActivity.isRunning(activeId);
-            this.scheduleRefresh('repository', true, activeRunning ? 1000 : 500);
+            const activeChange = change?.kind === 'session' && change.sessionId === activeId;
+            this.scheduleRefresh(activeChange ? 'repository:active-session' : 'repository', true, activeRunning && !activeChange ? 1000 : 500);
         }),
         this.files.subscribe(() => this.scheduleRefresh('files')),
         ...(this.projects ? [this.projects.favorites.subscribe(() => this.scheduleRefresh('favorites'))] : []),
@@ -1232,7 +1233,7 @@ export class SessionWorkbench implements WorkspaceController {
         const active = this.active, activeSessionId = workbenchSessionId(active);
         const activeRunning = !!activeSessionId && this.localActivity.isRunning(activeSessionId);
         const refreshSession = sources.length === 0
-            || sources.some(source => ['visibility-interrupted', 'refresh-failed'].includes(source))
+            || sources.some(source => ['visibility-interrupted', 'refresh-failed', 'repository:active-session'].includes(source))
             || (!activeRunning && sources.some(source => ['repository', 'events'].includes(source)));
         const {prepared, session} = await this.refreshWorkbench(sources, refreshNavigation, refreshSession);
         if (!this.visible || this.closed) { this.viewRefresh.mark('visibility-interrupted', false); return; }
@@ -1932,7 +1933,7 @@ export class SessionWorkbench implements WorkspaceController {
                 if (error?.code !== 'ENOENT') throw error;
                 return null;
             });
-            if (this.closed || !this.visible) return;
+            if (this.closed || !this.visible || this.active !== expected) return;
             if (!manifest) {
                 if (this.tabs.current) await this.tabs.close(this.tabs.current.id, false);
                 else await this.closeEditor();
@@ -1943,7 +1944,9 @@ export class SessionWorkbench implements WorkspaceController {
             if (this.activeBranch === undefined || !this.editor) return;
             this.familyActions?.updateMetadata(manifest);
             const current = manifest.currentBranch ?? 'main';
-            if (current !== this.activeBranch) {
+            if (current === this.activeBranch) {
+                if (manifest.lastResponseAt) await this.editor.commands.refreshCommittedResponse?.(manifest.lastResponseAt);
+            } else {
                 this.activeBranch = current;
                 const tab = this.tabs.current;
                 if (tab?.value) { tab.value.branch = current; }
@@ -3616,6 +3619,7 @@ export class SessionWorkbench implements WorkspaceController {
             mountTitleBar: (container, parts) => this.tabs.mountTitleBar(container, parts, () => this.toggleSidebar()),
             onConversationTitle: title => {
                 for (const tab of this.tabs.values()) if (tab.conversationId === id) this.tabs.title(tab.id, title);
+                this.scheduleRefresh('session-title');
             },
             mountCompactNavigation: container => this.tabs.mountCompactNavigation(container, scope?.displayName ?? scope?.name ?? '', () => this.toggleSidebar()),
             onStartConversationDraft: !root && manifest.folder ? input => this.startSessionDraft(folderBrowserPath(manifest.folder), input) : undefined,

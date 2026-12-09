@@ -160,7 +160,7 @@ export class IndependentSessionEditor extends BaseSettingsEditor<LLMEditorOption
         const configurationGeneration = this.configurationGeneration;
         const binding = createSessionChatBinding({session: this.config.sessionManager, initialSnapshot: presentation?.snapshot, commands: this.config.commandBus!, kernel: this.config.kernel,
             history: history.actions, historyPageSize: 24, title: this.config.title, operations, initialTargets: presentation?.targets,
-            readExecution: this.config.readSessionExecution, initialExecution: presentation?.executionTasks,
+            readExecution: this.config.readSessionExecution, initialExecution: presentation?.executionTasks, reportClientDiagnostic: this.config.reportClientDiagnostic,
             initialCalls: presentation?.independentCalls, initialQueue: presentation?.instructionQueue,
             composerCommands: {subscribe: listener => inputCommands.subscribe(listener), getSnapshot: () => inputCommands.getSnapshot(), execute: (input, context) => inputCommands.execute(input, context),
                 reconcile: async operationId => {const record = operations.getSnapshot().find(item => item.context.operationId === operationId); return record?.status === 'accepted' ? {status: 'accepted', operationId} : {status: 'unknown', operationId, message: t('chat.submission.unconfirmed')};}}, filterAgents: this.config.filterExecutors, targetSelection: true, autoSelectFirstTarget: false, structuredInputDialog: true,

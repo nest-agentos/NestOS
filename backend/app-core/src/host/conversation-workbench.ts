@@ -246,7 +246,7 @@ export class ResourceWorkbench implements ConversationWorkbenchView {
         if (!Array.isArray(ids) || ids.length > 32 || ids.some(id => !validSessionId(id)) || sessionId !== undefined && !validSessionId(sessionId))
             throw new FSError('EINVAL', 'Invalid Session refresh interests');
         const started = performance.now(), operationId = randomUUID();
-        const fields = {operationId, stage: 'refresh', count: ids.length, navigation: !!request.navigation};
+        const fields = {operationId, sessionId, stage: 'refresh', count: ids.length, navigation: !!request.navigation};
         try {
             const [navigation, activity, session] = await Promise.all([
                 request.navigation && this.readNavigation(request.navigation),
@@ -263,8 +263,8 @@ export class ResourceWorkbench implements ConversationWorkbenchView {
     }
     private async readSession(id: string): Promise<NonNullable<WorkbenchRefreshView['session']>> {
         try {
-            const {currentBranch, createdAt, updatedAt} = await this.services.sessionRepository.getManifest(id);
-            return {id, manifest: {id, currentBranch, createdAt, updatedAt}};
+            const {currentBranch, createdAt, updatedAt, lastResponseAt} = await this.services.sessionRepository.getManifest(id);
+            return {id, manifest: {id, currentBranch, createdAt, updatedAt, lastResponseAt}};
         }
         catch (error) {if ((error as {code?: string})?.code === 'ENOENT') return {id, manifest: null}; throw error;}
     }

@@ -26,6 +26,7 @@ import { SessionCommand, type ExecutionNode, type ICommandBus, type SubmissionRe
 import { ChatProjection } from './projection';
 
 const independentLog = createModuleLogger('independent-chat-admission');
+const historyLog = createModuleLogger('session-chat-history');
 
 export interface SessionChatBindingOptions {
     readonly initialSnapshot?: SessionSnapshot;
@@ -41,6 +42,7 @@ export interface SessionChatBindingOptions {
     readonly readExecution?: import('@nestos/app-contracts/services').ReadSessionExecution;
     readonly initialExecution?: import('@nestos/app-contracts/services').SessionExecutionTask[];
     readonly readOnly?: boolean;
+    readonly reportClientDiagnostic?: (diagnostic: import('@nestos/app-contracts/services').ClientDiagnostic) => void | Promise<void>;
     readonly instructionQueue?: boolean;
     readonly structuredInputDialog?: boolean;
     readonly contextSelection?: boolean;
@@ -98,6 +100,7 @@ class SessionChatBinding {
     private readonly admissionChecks = new Map<string, Promise<boolean>>();
     private readonly requestingReceipt = new Set<string>();
     private historyRefresh?: Promise<void>;
+    private observedCompletion = 0;
     private confirmedTitle?: {title: string; revision?: number; previous: string};
     private closed = false;
     private active = true;
@@ -519,11 +522,32 @@ class SessionChatBinding {
             .finally(() => {this.historyRefresh = undefined;});
     }
     async refreshCommittedResponse(completedAt: number): Promise<void> {
-        await this.historyRefresh;
-        if (!this.active || !this.current() || !this.source.refresh) return;
-        const current = this.source.getSnapshot().messages.some(message => message.role === 'assistant'
+        if (!this.active || !this.current() || !this.source.refresh || completedAt <= this.observedCompletion) return;
+        if (this.hasResponseAt(completedAt)) {this.observedCompletion = completedAt; return;}
+        const started = performance.now(), operationId = randomUUID();
+        try {
+            await this.source.refresh();
+            if (!this.active || !this.current()) return;
+            if (this.hasResponseAt(completedAt)) {
+                this.observedCompletion = completedAt;
+                historyLog.debug('chat.history.refresh', {operationId, sessionId: this.sessionId, stage: 'committed-response',
+                    result: 'success', durationMs: Math.round(performance.now() - started)});
+            } else this.reportResponseRefresh(operationId, started, 'SESSION_RESPONSE_NOT_PROJECTED');
+        } catch (error) {
+            if (!this.active || !this.current()) return;
+            const code = (error as {code?: string})?.code;
+            this.reportResponseRefresh(operationId, started, code && /^[A-Z][A-Z0-9_]{0,79}$/.test(code) ? code : 'SESSION_HISTORY_REFRESH_FAILED');
+        }
+    }
+    private hasResponseAt(completedAt: number): boolean {
+        return this.source.getSnapshot().messages.some(message => message.role === 'assistant'
             && message.state === 'complete' && (message.timing?.completedAt ?? 0) >= completedAt);
-        if (!current) await this.source.refresh();
+    }
+    private reportResponseRefresh(operationId: string, started: number, code: string): void {
+        const diagnostic = {operation: 'chat.history.refresh', operationId, sessionId: this.sessionId, stage: 'committed-response',
+            result: 'failure' as const, code, durationMs: Math.round(performance.now() - started)};
+        try {void Promise.resolve(this.options.reportClientDiagnostic?.(diagnostic)).catch(() => {});}
+        catch { /* Diagnostic delivery cannot change the refreshed history. */ }
     }
     get outputsRenderer() {return this.options.openOutputs ? outputRenderer(async taskId => {if (this.current() && this.active) await this.options.openOutputs!(taskId);}) : undefined;}
     get instructionQueue() {

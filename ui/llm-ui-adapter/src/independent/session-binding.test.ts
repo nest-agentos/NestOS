@@ -83,14 +83,14 @@ it('projects restored assistant history into the markdown view', () => {
 });
 
 it('refreshes the bound transcript without replacing the editor or querying targets', async () => {
-    const host = fixture();
+    const host = fixture(), reportClientDiagnostic = vi.fn();
     let groups: SessionGroup[] = [];
     const session = {...host.options.session, getSessions: () => groups, refreshHistory: vi.fn(async () => {
         groups = [{id: 'latest-assistant', role: 'assistant', timestamp: 1,
             executionRoot: {id: 'latest', executorId: '', executorType: 'agent', name: 'Assistant',
                 status: 'success', startTime: 1, endTime: 2, data: {output: 'Refreshed answer'}, children: []}}];
     })};
-    const binding = createSessionChatBinding({...host.options, session, branch: () => 'main',
+    const binding = createSessionChatBinding({...host.options, session, branch: () => 'main', reportClientDiagnostic,
         targetSelection: true, initialTargets: {entries: [], issues: []}});
     const viewId = binding.source.getSnapshot().viewId;
     await Promise.all([binding.source.refresh!(), binding.source.refresh!()]);
@@ -102,6 +102,9 @@ it('refreshes the bound transcript without replacing the editor or querying targ
     groups = []; host.listeners.forEach(listener => listener());
     await binding.refreshCommittedResponse(3);
     expect(session.refreshHistory).toHaveBeenCalledTimes(2);
+    expect(reportClientDiagnostic).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        code: 'SESSION_RESPONSE_NOT_PROJECTED', sessionId: 'session', stage: 'committed-response',
+    }));
     binding.dispose();
 });
 

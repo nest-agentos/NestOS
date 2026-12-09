@@ -11,6 +11,7 @@ import { refreshDirectoryList } from '../src/workbench/directory-list';
 import { conversationResourcePath } from '@nestos/app-contracts';
 import type { DreamService } from '@nestos/app-contracts/services';
 import { t } from '@nestos/common';
+import type { EditorOptions } from '@nestos/ui-common-adapter';
 
 function actions() {
     return { createProject: vi.fn(), createSession: vi.fn(), createChild: vi.fn(), importItems: vi.fn(),
@@ -65,6 +66,56 @@ it('keeps all-project sidebar sessions after refresh and shares project rows wit
         expect(panel.textContent).toContain('Fresh conversation');
         expect(sidebar.textContent).toContain('Fresh conversation');
     } finally { await workbench.destroy(); await mounts.dispose(); await files.dispose(); await repository.dispose(); await manager.dispose(); sidebar.remove(); main.remove(); }
+});
+
+it('refreshes the sidebar after an editor reports the saved title without a repository notification', async () => {
+    const {manager} = await createVFS({rootBackend: new MemoryBackend()}), root = await manager.openFileSystem('/');
+    const repository = new SessionRepository(root); await repository.init();
+    const {projects, mounts, files} = await projectServices(root, repository); await projects.ensureStartup();
+    const project = await projects.create('Rename project'), path = folderBrowserPath(project.path);
+    const sessionId = await projects.sessions.create('Original title', await projects.sessionFolder(project));
+    const sidebar = document.createElement('aside'), main = document.createElement('main');
+    document.body.append(sidebar, main);
+    const factory = vi.fn(async (_host: HTMLElement, _options: EditorOptions) => ({commands: {}, destroy() {}}));
+    const notifications = vi.spyOn(repository, 'subscribe').mockReturnValue(() => {});
+    const workbench = createTestWorkbench({sidebar, container: main, repository, files, projects, directoryMounts: mounts,
+        kernel: {onChanged: () => () => {}, async *listSessions() {}} as never, factory: factory as never, onSelect() {}});
+    try {
+        await workbench.start(); await workbench.openResource(path); await workbench.openResource(sessionId);
+        await vi.waitFor(() => expect(sidebar.textContent).toContain('Original title'));
+        await repository.updateManifest(sessionId, {title: 'Saved replacement'});
+        factory.mock.lastCall![1].onConversationTitle!('Saved replacement');
+        await vi.waitFor(() => expect(sidebar.textContent).toContain('Saved replacement'), {timeout: 4000});
+        expect(factory).toHaveBeenCalledTimes(1);
+    } finally {
+        await workbench.destroy(); notifications.mockRestore(); await mounts.dispose(); await files.dispose();
+        await repository.dispose(); await manager.dispose(); sidebar.remove(); main.remove();
+    }
+});
+
+it('reconciles the open transcript when a persisted reply advances the session summary', async () => {
+    const {manager} = await createVFS({rootBackend: new MemoryBackend()}), root = await manager.openFileSystem('/');
+    const repository = new SessionRepository(root); await repository.init();
+    const {projects, mounts, files} = await projectServices(root, repository); await projects.ensureStartup();
+    const project = await projects.create('Replies'), sessionId = await projects.sessions.create('Active chat', await projects.sessionFolder(project));
+    const sidebar = document.createElement('aside'), main = document.createElement('main');
+    document.body.append(sidebar, main);
+    const refreshCommittedResponse = vi.fn(async (_completedAt: number) => {});
+    const factory = vi.fn(async () => ({commands: {refreshCommittedResponse}, destroy() {}}));
+    const workbench = createTestWorkbench({sidebar, container: main, repository, files, projects, directoryMounts: mounts,
+        kernel: {onChanged: () => () => {}, async *listSessions() {}} as never, factory: factory as never, onSelect() {}});
+    try {
+        await workbench.start(); await workbench.openResource(sessionId);
+        expect(refreshCommittedResponse).not.toHaveBeenCalled();
+        const completedAt = Date.now();
+        await repository.writeDocument(sessionId, 'round-test.json', JSON.stringify({id: 'test', status: 'completed', completedAt,
+            output: [{role: 'assistant', content: 'Committed answer'}]}));
+        await vi.waitFor(() => expect(refreshCommittedResponse).toHaveBeenCalledWith(completedAt), {timeout: 4000});
+        expect(factory).toHaveBeenCalledTimes(1);
+    } finally {
+        await workbench.destroy(); await mounts.dispose(); await files.dispose(); await repository.dispose(); await manager.dispose();
+        sidebar.remove(); main.remove();
+    }
 });
 
 it('resolves project folders from one organization snapshot per sync and refresh', async () => {

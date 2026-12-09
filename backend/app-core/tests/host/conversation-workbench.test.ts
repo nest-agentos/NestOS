@@ -30,10 +30,14 @@ it('combines workbench navigation with only the requested session activities', a
         return {id};
     });
     Object.assign(f.services.kernel.kernel, {sessionActivity});
+    const getManifest = vi.fn(async () => ({currentBranch: 'main', createdAt: 1, updatedAt: 5, lastResponseAt: 4}));
+    Object.assign(f.services.sessionRepository, {getManifest});
     const view = await new ConversationWorkbench(f.services).initialize(f.backend, request);
     try {
-        const result = await view.readRefresh({navigation: {projectId: null}, activity: ['a', 'a', 'removed']});
-        expect(result).toMatchObject({navigation: {statuses: {}}, activity: {a: {id: 'a'}, removed: null}});
+        const result = await view.readRefresh({navigation: {projectId: null}, activity: ['a', 'a', 'removed'], sessionId: 'a'});
+        expect(result).toMatchObject({navigation: {statuses: {}}, activity: {a: {id: 'a'}, removed: null},
+            session: {id: 'a', manifest: {currentBranch: 'main', lastResponseAt: 4}}});
+        expect(getManifest).toHaveBeenCalledExactlyOnceWith('a');
         expect(f.browser.readDirectory).toHaveBeenCalledOnce();
         expect(sessionActivity.mock.calls).toEqual([['a'], ['removed']]);
     } finally {await view.dispose();}
