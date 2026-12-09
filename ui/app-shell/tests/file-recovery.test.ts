@@ -3,6 +3,7 @@ import {createEditorSwapFactory} from '../src/browser/editor-swap';
 import {afterEach, expect, it, vi} from 'vitest';
 import {IDBFactory} from 'fake-indexeddb';
 import {createRecoverableFileEditor} from '../src/browser/file-recovery';
+import {recoverFileSave} from '../src/browser/file-save-recovery';
 import {FileRecoveryStore} from '../src/persistence/file-recovery-store';
 import {t} from '@nestos/common';
 
@@ -54,9 +55,29 @@ it('preserves a conflicting draft as a separate read-only copy without overwriti
 
 it('recognizes a successful save whose response was lost and does not restore or resend it', async () => {
     const first = await file(); first.editor.setText('Already persisted');
-    await vi.waitFor(async () => expect((await first.store.read())?.text).toBe('Already persisted'));
+    first.emit('saveError', {outcome:'unknown', operationId:'lost-reply'});
+    await vi.waitFor(async () => expect((await first.store.read())?.pendingOperation?.operationId).toBe('lost-reply'));
     const second = await file('Already persisted'); expect(second.editor.getText()).toBe('Already persisted');
     expect(second.editor.isDirty()).toBe(false); await vi.waitFor(async () => expect(await second.store.read()).toBeUndefined());
+});
+
+it('keeps a same-sized conflicting draft and checks the original save before sending newer edits', async () => {
+    let remote = 'abc';
+    const write = vi.fn<(path: string, content: string) => Promise<void>>().mockRejectedValueOnce(
+        Object.assign(new Error('Missing receipt'), {outcome:'unknown', operationId:'original-write'})).mockResolvedValue(undefined);
+    const confirmed = vi.fn();
+    const host = recoverFileSave({toggleSidebar() {}, navigate:async()=>{}, saveContent:write,
+        reloadContent:async (_path, accept) => {await accept(remote);},
+    }, {path:'/note.md', content:remote}, confirmed, () => {});
+    const save = host.saveContent!;
+    await expect(save('/note.md', 'def')).rejects.toMatchObject({outcome:'unknown', operationId:'original-write', code:'FILE_SAVE_CONTENT_DIFFERS'});
+    await expect(save('/note.md', 'ghi')).rejects.toMatchObject({operationId:'original-write'});
+    expect(write).toHaveBeenCalledExactlyOnceWith('/note.md', 'def');
+    expect(confirmed).not.toHaveBeenCalled();
+    remote = 'def';
+    await save('/note.md', 'ghi');
+    expect(write.mock.calls).toEqual([['/note.md','def'], ['/note.md','ghi']]);
+    expect(confirmed.mock.calls).toEqual([['def'], ['ghi']]);
 });
 
 it('moves recovery identity with the file instead of leaving its edits under the old name', async () => {

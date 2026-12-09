@@ -22,7 +22,7 @@ export function installFileTransport(peer: RpcPeer, url: string, clientId: strin
                 if (write && error instanceof ViewExpiredError)
                     throw Object.assign(new ViewExpiredError(error.viewReason, error.requestId), {outcome: 'not-started'});
                 if (!abort.aborted && !options?.signal?.aborted) disconnected?.(error);
-                if (write) throw Object.assign(new Error('File upload result unknown; keep local changes and inspect the remote file'), {outcome:'unknown', code:'EIO'});
+                if (write) throw uncertainWrite('File upload result unknown; keep local changes and inspect the remote file', error);
                 throw error;
             });
         if ((response.headers.get('X-NestOS-View-Expired') ?? response.headers.get('X-MindOS-View-Expired')) === '1') disconnected?.(new Error('View expired'));
@@ -31,7 +31,7 @@ export function installFileTransport(peer: RpcPeer, url: string, clientId: strin
             await options?.onRevision?.(header ? JSON.parse(decodeURIComponent(header)) ?? undefined : undefined); return bytes;
         }
         const reply = await response.json().catch(error => {
-            if (write) throw Object.assign(new Error('File upload acknowledgement unavailable; inspect the remote file'), {outcome:'unknown', code:'EIO'});
+            if (write) throw uncertainWrite('File upload acknowledgement unavailable; inspect the remote file', error, response.headers.get('X-Request-ID'));
             throw error;
         }) as Reply & { fileRevision?: string };
         if (!response.ok || reply.error) throw Object.assign(new Error(reply.error?.message ?? 'File transfer failed'), reply.error);
@@ -42,6 +42,12 @@ export function installFileTransport(peer: RpcPeer, url: string, clientId: strin
         if (reply.updates?.length) refreshFileView?.(reply.updates, response.headers.get('X-Request-ID') ?? undefined);
         return peer.decode(reply.value ?? null);
     });
+}
+function uncertainWrite(message: string, error: unknown, requestId?: string | null): Error {
+    const clientRequestId = (error as {clientRequestId?: unknown})?.clientRequestId;
+    const id = requestId ?? clientRequestId;
+    const operationId = typeof id === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(id) ? id : randomUUID();
+    return Object.assign(new Error(message), {outcome:'unknown', code:'EIO', operationId});
 }
 function writeNotStarted(): Error {
     const operationId = randomUUID(), remoteCode = 'FILE_WRITE_NOT_STARTED';

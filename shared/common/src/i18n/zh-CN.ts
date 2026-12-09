@@ -3845,6 +3845,7 @@ export const zhCN = {
     "fileRecovery.copy": "复制恢复副本",
     "fileRecovery.discard": "丢弃恢复副本",
     "fileRecovery.unavailable": "无法保存本地恢复副本。请保留当前页面并复制未保存的内容。",
+    "fileRecovery.verifyFailed": "保存结果尚未确认，草稿已保留。请重试核对，或从文件菜单刷新并比较服务端版本。",
     "httpApp.updated": "页面所需模块加载失败。请先保存已打开的编辑内容，再重新加载。",
     "httpApp.releaseChanged": "服务已更新。请先保存当前编辑内容，再重新加载页面。",
     "httpApp.disconnected": "页面与 HTTP 服务的连接已中断，正在等待服务恢复。聊天保存、会话续租和数字分身更新可能暂不可用。",

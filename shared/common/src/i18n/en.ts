@@ -3844,6 +3844,7 @@ export const en: LocaleStrings = {
     "fileRecovery.copy": "Copy recovery text",
     "fileRecovery.discard": "Discard recovery copy",
     "fileRecovery.unavailable": "Local recovery storage failed. Keep this page open and copy unsaved edits.",
+    "fileRecovery.verifyFailed": "Save could not be confirmed. Your edits are still in the editor. Retry to check again, or refresh from the file menu to compare with the server.",
     "httpApp.updated": "A module needed by this page failed to load. Save open edits before reloading.",
     "httpApp.releaseChanged": "The service has been updated. Save your edits, then reload this page.",
     "httpApp.disconnected": "The page lost its connection to the HTTP service and is waiting for recovery. Chat persistence, session leases and digital twin updates may be unavailable.",

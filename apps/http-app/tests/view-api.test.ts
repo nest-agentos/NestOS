@@ -495,6 +495,53 @@ it('reports a file write rejected before storage on an expired view and never re
     const notes = await fresh.services.vfs.openFileSystem('/home/admin/notes');
     expect(await notes.driver.readContent(file.path, {encoding:'utf-8'})).toBe('original');
 });
+it('verifies a committed editor save through HTTPS after its response is lost', async () => {
+    const {recoverFileSave} = await import('../../../ui/app-shell/src/browser/file-save-recovery');
+    const calls: string[] = [];
+    let loseReply = true;
+    const fetcher: typeof fetch = async (input, init) => {
+        const response = await auth.fetcher(input, init);
+        if (!String(input).includes('/files?')) return response;
+        const method = init?.body ? 'write' : 'read';
+        calls.push(method);
+        if (method === 'write' && loseReply) {
+            loseReply = false;
+            await response.arrayBuffer();
+            throw Object.assign(new TypeError('Connection interrupted'), {clientRequestId:'lost-file-save'});
+        }
+        return response;
+    };
+    const peer = new HttpViewClient('editor-save', server.origin + '/api/application', fetcher); clients.push(peer);
+    const root = await peer.start({deferEvents:true}), fs = await root.services.vfs.openFileSystem('/home/admin/notes');
+    const file = await fs.driver.createFile({name:'save.md', parentPath:'/', content:'a'.repeat(7961)});
+    let revision: string | undefined;
+    const read = async (path: string, onRevision: (value?: string) => void) =>
+        new TextDecoder().decode(await fs.driver.readContent(path, {encoding:'binary', onRevision}));
+    const initial = await read(file.path, value => {revision = value;});
+    const confirmed = vi.fn();
+    const host = recoverFileSave({toggleSidebar() {}, navigate:async()=>{},
+        async saveContent(path, content) {
+            await fs.driver.writeContent(path, new TextEncoder().encode(content).buffer, {ifRevision:revision, onRevision:value => {revision = value;}});
+        },
+        async reloadContent(path, accept) {
+            let latest: string | undefined;
+            if (await accept(await read(path, value => {latest = value;}))) revision = latest;
+        },
+    }, {path:file.path, content:initial}, confirmed, () => {});
+    const save = host.saveContent!, edit = 'b'.repeat(7961), started = performance.now();
+    calls.length = 0;
+    await save(file.path, initial);
+    expect(calls).toEqual([]);
+    await save(file.path, edit);
+    const durationMs = performance.now() - started;
+    expect(calls).toEqual(['write','read']);
+    expect(durationMs).toBeLessThan(5000);
+    expect(confirmed).toHaveBeenCalledExactlyOnceWith(edit);
+    await save(file.path, edit);
+    await save(file.path, 'c'.repeat(7961));
+    expect(calls).toEqual(['write','read','write']);
+    console.info('HTTPS editor save recovery', {durationMs, logicalCalls:2, httpRequests:2, bytes:7961});
+});
 it('updates another browser configuration cache after a backend change without requiring a local subscription', async () => {
     const first = await client('writer'), second = await client('observer');
     await first.services.agentService.saveProvider({ id: 'shared', name: 'Shared', implementation: 'openai-compatible', baseURL: 'https://example.test', models: [] });

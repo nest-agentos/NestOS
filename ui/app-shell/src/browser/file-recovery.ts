@@ -1,6 +1,7 @@
 import {sha256HexSync, t} from '@nestos/common';
 import type {EditorFactory, EditorOptions, IEditor} from '@nestos/ui-common-adapter';
 import {FileRecoveryStore, type FileRecovery} from '../persistence/file-recovery-store';
+import {recoverFileSave} from './file-save-recovery';
 
 /** Read only this file's recovery record before making its editor interactive. */
 export async function createRecoverableFileEditor(factory: EditorFactory, panel: HTMLElement, options: EditorOptions, scope: string): Promise<IEditor> {
@@ -8,22 +9,27 @@ export async function createRecoverableFileEditor(factory: EditorFactory, panel:
     const store = new FileRecoveryStore(scope, options.target.path), original = options.initialContent ?? '';
     let draft: FileRecovery | undefined, unavailable = false;
     try { draft = await store.read(); } catch { unavailable = true; }
-    const editor = await factory(panel, options);
+    let recovery: FileRecoveryBinding | undefined;
+    const hostContext = options.hostContext && !options.fileResource
+        ? recoverFileSave(options.hostContext, {path: options.target.path, content: original},
+            text => recovery?.confirmed(text), () => recovery?.reloaded())
+        : options.hostContext;
+    const editor = await factory(panel, {...options, hostContext});
     if (typeof editor.on !== 'function' || typeof editor.getText !== 'function') return editor;
-    const recovery = new FileRecoveryBinding(editor, panel, store, scope, original, !!options.readOnly, draft, unavailable);
+    const binding = recovery = new FileRecoveryBinding(editor, panel, store, scope, original, !!options.readOnly, draft, unavailable, !options.fileResource);
     if (!editor.captureRecovery) {
-        editor.captureRecovery = () => recovery.snapshot();
-        editor.restoreRecovery = state => recovery.restore(state);
-        editor.suspendForRecovery = () => {editor.flushPendingSave = async () => {}; recovery.release();};
+        editor.captureRecovery = () => binding.snapshot();
+        editor.restoreRecovery = state => binding.restore(state);
+        editor.suspendForRecovery = () => {editor.flushPendingSave = async () => {}; binding.release();};
     }
     const rename = editor.updateNodeId?.bind(editor);
     let path = options.target.path;
     if (rename) editor.updateNodeId = next => {
         if (path === next) return;
-        rename(next); path = next; recovery.move(next);
+        rename(next); path = next; binding.move(next);
     };
     const destroy = editor.destroy.bind(editor);
-    editor.destroy = async () => { await destroy(); recovery.release(); };
+    editor.destroy = async () => { await destroy(); binding.release(); };
     return editor;
 }
 
@@ -40,13 +46,15 @@ class FileRecoveryBinding {
         if (this.pending || this.failed) {event.preventDefault(); event.returnValue = '';}
     };
     constructor(private readonly editor: IEditor, private readonly panel: HTMLElement, private store: FileRecoveryStore,
-        private readonly scope: string, original: string, private readonly readOnly: boolean, private draft?: FileRecovery, unavailable = false) {
+        private readonly scope: string, original: string, private readonly readOnly: boolean, private draft?: FileRecovery,
+        unavailable = false, private readonly verifyByContent = false) {
         this.base = sha256HexSync(original); this.failed = unavailable;
         this.pendingOperation=draft?.pendingOperation;
         this.stops = [editor.on('change', () => this.capture()), editor.on('saveError', error => this.saveFailed(error)),
             editor.on('saved', () => {this.pendingOperation = undefined; this.saved();}), editor.on('contentLoaded', () => this.saved())];
         window.addEventListener('beforeunload', this.guard);
         if (unavailable) this.failure();
+        if (draft && this.alreadyStored(draft, original)) {this.reloaded(); return;}
         if (draft && (draft.text !== original || draft.pendingOperation)) {
             if (draft.base === this.base && !readOnly && !draft.pendingOperation) {editor.setText(draft.text); editor.setDirty?.(true);}
             else {
@@ -55,6 +63,15 @@ class FileRecoveryBinding {
             }
         } else if (draft) this.enqueue(() => this.store.clear());
     }
+    private alreadyStored(draft: FileRecovery, content: string): boolean {
+        return this.verifyByContent && draft.pendingOperation?.outcome === 'unknown'
+            && draft.text === content && sha256HexSync(content) === this.base;
+    }
+    confirmed(content: string): void {
+        this.pendingOperation = undefined;
+        this.base = sha256HexSync(content);
+    }
+    reloaded(): void {this.pendingOperation = undefined; this.saved();}
     private enqueue(write: () => Promise<void>): void {
         ++this.pending;
         this.tail = this.tail.then(write).then(() => {
@@ -96,7 +113,8 @@ class FileRecoveryBinding {
     restore(snapshot: unknown): void {
         const state = snapshot as FileRecovery & {mode: 'edit' | 'render'};
         this.pendingOperation=state.pendingOperation;
-        if (this.editor.getText() === state.text && !state.pendingOperation) {
+        if (this.editor.getText() === state.text && (!state.pendingOperation || this.alreadyStored(state, this.editor.getText()))) {
+            if (state.pendingOperation) this.reloaded();
             void this.editor.switchToMode(state.mode).catch(() => this.failure()); return;
         }
         if (state.base !== this.base || this.readOnly || state.pendingOperation) {

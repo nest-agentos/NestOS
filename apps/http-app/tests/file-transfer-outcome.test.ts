@@ -9,8 +9,11 @@ function transport(fetcher:typeof fetch, refresh?: Parameters<typeof installFile
     return (onRevision?: (revision?:string)=>void)=>call('file','writeContent',['/note.md',new Uint8Array([1]).buffer,{onRevision}]);
 }
 it.each(['disconnect','truncated-reply'])('preserves an uncertain upload on %s without retrying',async failure=>{
-    const fetcher=vi.fn(async()=>{if(failure==='disconnect')throw new Error('connection reset');return new Response('incomplete JSON');});
-    await expect(transport(fetcher as typeof fetch)()).rejects.toMatchObject({code:'EIO',outcome:'unknown'});
+    const fetcher=vi.fn(async()=>{
+        if(failure==='disconnect')throw Object.assign(new Error('connection reset'), {clientRequestId:'first-upload'});
+        return new Response('incomplete JSON', {headers:{'X-Request-ID':'first-upload'}});
+    });
+    await expect(transport(fetcher as typeof fetch)()).rejects.toMatchObject({code:'EIO',outcome:'unknown',operationId:'first-upload'});
     expect(fetcher).toHaveBeenCalledOnce();
 });
 it('reports a write canceled before sending without issuing an HTTP request', async () => {
