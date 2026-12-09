@@ -170,7 +170,7 @@ export class ChatDraftEditor extends BaseSettingsEditor<IAgentConfigService> {
                     return !this.config.readOnly && this.config.sessionDraft?.executorScope !== 'remote' && target?.kind !== 'flow'
                         && execution !== 'flow' && execution !== 'harness';
                 });
-                const actions = this.draftActions(root), menu = mountChatInputMenu(root, {view: context.view,
+                const actions = this.draftActions(settingsMenu.actions), menu = mountChatInputMenu(root, {view: context.view,
                     settings: () => store.preferences(context.view.getDraft()).settings,
                     prompts: () => this.executors.find(agent => agent.id === context.view.getDraft().target?.id)?.defaultPrompts ?? [],
                     agentId: () => context.view.getDraft().target?.kind === 'agent' ? context.view.getDraft().target?.id : undefined,
@@ -403,9 +403,9 @@ export class ChatDraftEditor extends BaseSettingsEditor<IAgentConfigService> {
         const cleanups: (() => void)[] = [];
         const release = this.config.mountMoreMenu?.(root);
         if (release) cleanups.push(release);
-        const discard = document.createElement('button'); discard.type = 'button'; discard.textContent = t('project.draftDiscard');
+        const discard = document.createElement('button'); discard.type = 'button'; discard.className = 'llm-chat__menu-action'; discard.textContent = t('project.draftDiscard');
         if (this.config.hostContext?.navigate) {
-            const flows = document.createElement('button'); flows.type = 'button'; flows.dataset.action = 'open-flows'; flows.textContent = t('chatInput.target.flow');
+            const flows = document.createElement('button'); flows.type = 'button'; flows.className = 'llm-chat__menu-action'; flows.dataset.action = 'open-flows'; flows.textContent = t('chatInput.target.flow');
             flows.onclick = () => {void this.openFlows().catch(error => this.report(error));}; root.append(flows); cleanups.push(() => flows.remove());
         }
         discard.onclick = () => {void this.discard().catch(error => this.report(error));}; root.append(discard);

@@ -162,6 +162,7 @@ export class IndependentSessionEditor extends BaseSettingsEditor<LLMEditorOption
             composerCommands: {subscribe: listener => inputCommands.subscribe(listener), getSnapshot: () => inputCommands.getSnapshot(), execute: (input, context) => inputCommands.execute(input, context),
                 reconcile: async operationId => {const record = operations.getSnapshot().find(item => item.context.operationId === operationId); return record?.status === 'accepted' ? {status: 'accepted', operationId} : {status: 'unknown', operationId, message: t('chat.submission.unconfirmed')};}}, filterAgents: this.config.filterExecutors, targetSelection: true, autoSelectFirstTarget: false, structuredInputDialog: true,
             onTargetsChanged: catalog => {if (this.binding === binding && !this.closed && this.active) refreshDraftTarget(this.view, catalog);}, independentCalls: !this.config.readOnly, instructionQueue: true, contextSelection: true,
+            supportsContext: target => target?.kind === 'agent' && this.config.agentService.findAgent(target.id)?.execution?.kind === 'harness',
             get readOnly() {return !!owner.config.readOnly;}, branch: snapshot => snapshot?.view?.manifest.currentBranch ?? store.branch,
             subscribeInput: listener => {this.inputListeners.add(listener); return () => {this.inputListeners.delete(listener);};},
             selectors: () => this.selectors(), executionOverrides: (input, draft) => this.overrides(input, draft),
@@ -224,13 +225,13 @@ export class IndependentSessionEditor extends BaseSettingsEditor<LLMEditorOption
                     return !this.config.readOnly && this.config.allowExecutionModeSelection !== false && !this.settings.harnessConnectionId
                         && target?.kind !== 'flow' && execution !== 'flow' && execution !== 'harness';
                 });
-                inputCommands?.mountSkills(root);
+                inputCommands?.mountSkills(settingsMenu.actions);
                 const menu = mountChatInputMenu(root, {view: context.view, settings: () => chatSettings(context.view.getDraft().selection, this.settings),
                     prompts: () => this.config.agentService.findAgent(context.view.getDraft().target?.id ?? '')?.defaultPrompts ?? [],
                     agentId: () => context.view.getDraft().target?.kind === 'agent' ? context.view.getDraft().target?.id : undefined,
                     configureAgent: this.config.hostContext?.navigate ? id => this.config.hostContext!.navigate({target: 'chat', resourceId: '@agent/' + encodeURIComponent(id)}) : undefined,
                     available: () => !this.closed && this.active && !this.config.readOnly, hasFiles: !!this.config.commandBus, report: error => this.fail(error)});
-                const releaseTransfer = mountExecutionDraftAction(root, this.config, () => this.view, draft => store.files(draft.attachments.map(item => item.file), this.lifetime.signal),
+                const releaseTransfer = mountExecutionDraftAction(settingsMenu.actions, this.config, () => this.view, draft => store.files(draft.attachments.map(item => item.file), this.lifetime.signal),
                     () => this.current() && this.active && !this.config.readOnly, error => this.fail(error));
                 const owned = [...root.childNodes].filter(node => !before.has(node));
                 return {update: () => {settingsMenu.update(); menu.update?.(context);}, destroy: () => {settingsMenu.destroy(); releaseTransfer(); menu.destroy(); owned.forEach(node => node.remove());}};

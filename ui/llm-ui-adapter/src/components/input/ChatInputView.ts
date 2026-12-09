@@ -881,21 +881,21 @@ export class ChatInput implements IChatInputPresenter {
 
     private syncModelReasoning(caps: import('@nestos/driver-llm/contracts').ReasoningCapabilities | undefined, identity: string, selected: boolean): void {
         const select = this.container.querySelector<HTMLSelectElement>('.llm-input__reasoning-select');
-        const toggle = this.container.querySelector<HTMLInputElement>('.llm-input__thinking-toggle');
-        if (!select || !toggle) return;
+        if (!select) return;
         if (selected && this.reasoningIdentity && this.reasoningIdentity !== identity) {
             this.reasoningPreferences.set(this.reasoningIdentity, { effort: this.config.settings.reasoningEffort, thinking: this.config.settings.thinkingEnabled });
             const saved = this.reasoningPreferences.get(identity);
             this.config.settings.reasoningEffort = saved?.effort ?? 'auto'; this.config.settings.thinkingEnabled = saved?.thinking;
         }
         this.reasoningIdentity = identity;
-        select.replaceChildren(new Option(t('thinking.effort.auto'), 'auto'), ...(caps?.efforts ?? []).map(option => new Option(option.label ?? option.id, option.id)));
-        const effort = this.config.settings.reasoningEffort;
-        select.value = effort && [...select.options].some(option => option.value === effort) ? effort : 'auto';
-        toggle.disabled = !caps || caps.canDisable === false;
-        const row = toggle.closest<HTMLElement>('.llm-input__setting-row')!; row.hidden = !caps; row.style.display = caps ? '' : 'none';
-        toggle.checked = this.config.settings.thinkingEnabled ?? true;
-        select.disabled = !caps?.efforts.length;
+        const options: HTMLOptionElement[] = [];
+        if (caps?.canDisable !== false) options.push(new Option(t('thinking.effort.off'), 'off'));
+        options.push(new Option(t('thinking.effort.auto'), 'auto'), ...(caps?.efforts ?? []).map(option => new Option(option.label ?? option.id, option.id)));
+        select.replaceChildren(...options);
+        const row = select.closest<HTMLElement>('.llm-input__setting-row')!; row.hidden = !caps; row.style.display = caps ? '' : 'none';
+        const desired = this.config.settings.thinkingEnabled === false ? 'off' : (this.config.settings.reasoningEffort ?? 'auto');
+        select.value = [...select.options].some(option => option.value === desired) ? desired : 'auto';
+        select.disabled = !caps || (caps.canDisable === false && !caps.efforts.length);
     }
 
     private bindSettingsEvents(): void {
@@ -924,32 +924,16 @@ export class ChatInput implements IChatInputPresenter {
             this.notifyConfigChange();
         });
 
-        const thinkingToggle = this.container.querySelector('.llm-input__thinking-toggle') as HTMLInputElement | null;
-        const reasoningRow = this.container.querySelector('.llm-input__reasoning-wrapper') as HTMLElement | null;
         const reasoningSelect = this.container.querySelector('.llm-input__reasoning-select') as HTMLSelectElement | null;
-
-        const syncThinkingUI = () => {
-            const on = thinkingToggle?.checked ?? true;
-            if (reasoningRow) reasoningRow.style.display = on ? '' : 'none';
-        };
-
-        thinkingToggle?.addEventListener('change', () => {
-            syncThinkingUI();
-            this.config.settings.thinkingEnabled = thinkingToggle?.checked;
-            if (!thinkingToggle?.checked) { this.config.settings.reasoningEffort = 'auto'; if (reasoningSelect) reasoningSelect.value = 'auto'; }
-            this.notifyConfigChange();
-        });
-
         reasoningSelect?.addEventListener('change', () => {
             const val = reasoningSelect.value;
-            this.config.settings.reasoningEffort = val;
-            this.notifyConfigChange();
-        });
-
-        const webSearchToggle = this.container.querySelector('.llm-input__websearch-toggle') as HTMLInputElement | null;
-        webSearchToggle?.addEventListener('change', () => {
-            this.config.settings.webSearchEnabled = webSearchToggle?.checked;
-            this.syncWebSearchUI(webSearchToggle?.checked ?? true);
+            if (val === 'off') {
+                this.config.settings.thinkingEnabled = false;
+                this.config.settings.reasoningEffort = undefined;
+            } else {
+                this.config.settings.thinkingEnabled = true;
+                this.config.settings.reasoningEffort = val;
+            }
             this.notifyConfigChange();
         });
 
@@ -1357,20 +1341,11 @@ export class ChatInput implements IChatInputPresenter {
             this.streamToggle.checked = !(this.config.settings.streamMode ?? true);
             this.updateStreamToggleLabel();
         }
-        // Sync thinking toggle and reasoning effort from persisted settings.
-        const thinkingToggle = this.container.querySelector('.llm-input__thinking-toggle') as HTMLInputElement | null;
-        const reasoningRow = this.container.querySelector('.llm-input__reasoning-wrapper') as HTMLElement | null;
+        // Sync unified thinking choice from persisted settings.
         const reasoningSelect = this.container.querySelector('.llm-input__reasoning-select') as HTMLSelectElement | null;
-        if (thinkingToggle) {
-            thinkingToggle.checked = this.config.settings.thinkingEnabled ?? true;
-            if (reasoningRow) reasoningRow.style.display = thinkingToggle.checked ? '' : 'none';
-        }
-        if (reasoningSelect && this.config.settings.reasoningEffort) {
-            reasoningSelect.value = this.config.settings.reasoningEffort;
-        }
-        const webSearchToggle = this.container.querySelector('.llm-input__websearch-toggle') as HTMLInputElement | null;
-        if (webSearchToggle) {
-            webSearchToggle.checked = this.config.settings.webSearchEnabled ?? true;
+        if (reasoningSelect) {
+            const desired = this.config.settings.thinkingEnabled === false ? 'off' : (this.config.settings.reasoningEffort ?? 'auto');
+            if ([...reasoningSelect.options].some(option => option.value === desired)) reasoningSelect.value = desired;
         }
         this.syncWebSearchUI(this.config.settings.webSearchEnabled ?? true);
         if (this.systemPromptAppendInput) {
@@ -1390,14 +1365,12 @@ export class ChatInput implements IChatInputPresenter {
         this.config.settings.systemPromptAppend = this.systemPromptAppendInput?.value.trim() || undefined;
     }
 
-    /** 同步联网搜索状态到工具栏快速开关（高亮）与设置面板 toggle。 */
+    /** Sync web search button state in the options menu. */
     private syncWebSearchUI(active: boolean): void {
         if (this.webSearchQuickBtn) {
             this.webSearchQuickBtn.dataset.active = String(active);
             this.webSearchQuickBtn.setAttribute('aria-pressed', String(active));
         }
-        const panelToggle = this.container.querySelector('.llm-input__websearch-toggle') as HTMLInputElement | null;
-        if (panelToggle) panelToggle.checked = active;
     }
 
     private adjustTextareaHeight(): void {

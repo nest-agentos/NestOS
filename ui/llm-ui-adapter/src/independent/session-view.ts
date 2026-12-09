@@ -34,9 +34,11 @@ function prepare(binding: Binding, options: ImageChatOptions): Parameters<typeof
     } : mounted.mountToolbar;
     const mountComposerMenu: ImageChatOptions['mountComposerMenu'] = binding.independentEnabled || binding.contextSelection ? (host, context) => {
         const borrowed = options.mountComposerMenu?.(host, context);
-        const action = independent = binding.independentEnabled ? mountIndependentRun(host, context.view, binding, options.onError) : undefined;
+        const lowFreqHost = host.querySelector<HTMLElement>('[data-chat-settings-actions]') ?? host;
+        const action = independent = binding.independentEnabled ? mountIndependentRun(lowFreqHost, context.view, binding, options.onError) : undefined;
         const current = picker = binding.contextSelection
-            ? new SessionContextPicker(host, context, () => binding.contextScope(), query => binding.readContextOptions(query)) : undefined;
+            ? new SessionContextPicker(lowFreqHost, context, () => binding.contextScope(), query => binding.readContextOptions(query),
+                target => binding.supportsContextTarget(target)) : undefined;
         return {update: next => {borrowed?.update?.(next); current?.update(next); action?.update();},
             destroy: async () => {
                 current?.destroy(); if (picker === current) picker = undefined;

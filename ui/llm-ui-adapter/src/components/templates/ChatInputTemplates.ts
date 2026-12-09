@@ -31,13 +31,11 @@ export const ChatInputTemplates = {
                 </div>
                 <div class="llm-input__settings-body">
                     <section class="llm-input__settings-group" data-local-settings>
-                        <h3>${t('chatSettings.conversation')}</h3>
-                        ${this.renderExecutionMode()}${this.renderConnectionRow()}${this.renderTierRow()}${this.renderContextSetting()}
-                        <div class="llm-input__settings-toggles">${this.renderThinkingSetting()}${this.renderWebSearchSetting()}</div>
+                        ${this.renderExecutionMode()}${this.renderContextSetting()}${this.renderThinkingSetting()}
                     </section>
                     <details class="llm-input__settings-advanced" data-local-settings>
                         <summary>${t('chatSettings.advanced')}</summary>
-                        <div class="llm-input__settings-group">${this.renderSessionProfileSection()}${this.renderAdvancedSection()}${this.renderFlowInvocationRow()}</div>
+                        <div class="llm-input__settings-group">${this.renderConnectionRow()}${this.renderTierRow()}${this.renderSessionProfileSection()}${this.renderAdvancedSection()}${this.renderFlowInvocationRow()}</div>
                     </details>
                 </div>
             </div>`;
@@ -141,39 +139,16 @@ export const ChatInputTemplates = {
         `;
     },
 
-    /**
-     * Thinking 模式 — toggle + 推理强度（同一行）
-     */
-    renderThinkingSetting(): string {        return `
-            <div class="llm-input__setting-row llm-input__setting-row--inline">
-                <label class="llm-input__toggle" title="${t('thinking.tooltip')}">
-                    <input type="checkbox" class="llm-input__thinking-toggle" checked>
-                    <span class="llm-input__toggle-slider"></span>
-                </label>
-                <span>${ENTITY_ICONS.llm} ${t('thinking.label')}</span>
-                <span class="llm-input__setting-spacer"></span>
-                <span class="llm-input__reasoning-wrapper">
-                    <select class="llm-input__reasoning-select" title="${t('thinking.effort.label')}">
-                        <option value="auto" selected>${t('thinking.effort.auto')}</option>
-                    </select>
-                </span>
-            </div>
-        `;
-    },
-
-    /**
-     * 联网搜索 — toggle。provider 支持内置 server-side search 则走底层，
-     * 否则由客户端统一工具（WebSearchTool）实现。
-     */
-    renderWebSearchSetting(): string {
+    /** Unified thinking control combining enable/disable and reasoning effort. */
+    renderThinkingSetting(): string {
         return `
             <div class="llm-input__setting-row llm-input__setting-row--inline">
-                <label class="llm-input__toggle" title="${t('webSearch.tooltip')}">
-                    <input type="checkbox" class="llm-input__websearch-toggle" checked>
-                    <span class="llm-input__toggle-slider"></span>
-                </label>
-                <span>${ACTION_ICONS.search} ${t('webSearch.label')}</span>
+                <span class="llm-input__setting-label">${ENTITY_ICONS.llm} ${t('thinking.label')}</span>
                 <span class="llm-input__setting-spacer"></span>
+                <select class="llm-input__reasoning-select" aria-label="${t('thinking.label')}" title="${t('thinking.tooltip')}">
+                    <option value="off">${t('thinking.effort.off')}</option>
+                    <option value="auto" selected>${t('thinking.effort.auto')}</option>
+                </select>
             </div>
         `;
     },

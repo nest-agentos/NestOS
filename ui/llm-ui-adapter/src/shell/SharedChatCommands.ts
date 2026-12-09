@@ -137,7 +137,7 @@ export class SharedChatCommands {
         return {onSwitchAgent: id => this.options.selectAgent(id), onConnection: args => args.trim() ? this.options.configure({connectionId: args.trim() === '--reset' ? '' : args.trim()}) : this.options.openSettings(),
             onModel: model => this.selectModel(model), onHelp: () => Toast.info(this.definitions.map(item => `/${item.name}: ${item.description}`).join('\n')),
             ...(this.options.config.sessionSkills ? {getSkills: () => this.skills, onSkill: async (id: string) => {this.check(); await this.options.config.sessionSkills!.load(this.options.config.sessionId, id);},
-                onSkills: () => {if (this.skillRoot) {const parent = this.skillRoot.closest<HTMLDetailsElement>('.llm-chat__input-menu'); if (parent) parent.open = true; this.skillRoot.open = true;}}} : {})};
+                onSkills: () => {if (this.skillRoot) {const settings = this.skillRoot.closest<HTMLDetailsElement>('[data-chat-settings]'); if (settings) settings.open = true; const parent = this.skillRoot.closest<HTMLDetailsElement>('.llm-chat__input-menu'); if (parent) parent.open = true; this.skillRoot.open = true;}}} : {})};
     }
     private taskCommands(): Pick<SlashCommandCallbacks, 'onFlow' | 'onAddDirectory' | 'onSetHome' | 'onPlan' | 'onExec' | 'onCancelTask' | 'onResumeTask' | 'onApproveTask' | 'onTool'> {
         return {onFlow: args => invokeFlowText(this.options.config.commandBus!, this.options.config.sessionId, args, this.options.signal,
@@ -178,7 +178,7 @@ export class SharedChatCommands {
         const controls = this.options.config.sessionSkills; if (!controls) return;
         const details = this.skillRoot = document.createElement('details'), summary = document.createElement('summary');
         const section = document.createElement('section'), list = document.createElement('div');
-        details.className = 'llm-chat__host-menu'; summary.textContent = t('chatSettings.skills'); section.className = 'llm-input__skill-section'; list.className = 'llm-input__skills-list';
+        details.className = 'llm-chat__host-menu'; summary.className = 'llm-chat__menu-action'; summary.textContent = t('chatSettings.skills'); section.className = 'llm-input__skill-section'; list.className = 'llm-input__skills-list';
         section.append(list); details.append(summary, section); container.append(details);
         this.skillsPanel = new SkillPanel(details, {onRequestSkills: () => controls.list(this.options.config.sessionId),
             onLoadSkill: async id => {this.check(); return controls.load(this.options.config.sessionId, id);},

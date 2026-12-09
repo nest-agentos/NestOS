@@ -20,12 +20,10 @@ async function fixture() {
             agentId: () => 'assistant', available: () => true, report: error => {throw error;}, hasFiles: true})}));
     views.push(view); return {root, view, send};
 }
-it('restores web search, preset insertion and help without sending or replacing the draft input', async () => {
+it('restores preset insertion and help without sending or replacing the draft input', async () => {
     const f = await fixture(), input = f.root.querySelector<HTMLTextAreaElement>('.llm-chat__input')!;
     f.view.setText('Keep'); input.setSelectionRange(4, 4);
-    f.root.querySelector<HTMLButtonElement>('[data-input-action=websearch]')!.click();
-    expect(f.view.getDraft().selection?.webSearchEnabled).toBe('false');
-    expect(f.root.querySelector('[data-input-action=websearch]')!.getAttribute('aria-pressed')).toBe('false');
+    expect(f.root.querySelector('[data-input-action=websearch]')).toBeNull();
     f.root.querySelector<HTMLButtonElement>('[data-input-action=prompts]')!.click();
     document.querySelector<HTMLElement>('.llm-popup--visible .llm-popup__item')!.click();
     expect(f.view.getDraft().text).toBe('Keep preset'); expect(document.activeElement).toBe(input);

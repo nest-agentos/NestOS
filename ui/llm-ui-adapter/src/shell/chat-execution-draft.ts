@@ -1,5 +1,5 @@
 import type {EditorOptions} from '../contracts';
-import {t} from '@nestos/common';
+import {ENTITY_ICONS, t} from '@nestos/common';
 import type {ChatView, ComposerDraft} from '@nestos/llm-ui';
 
 
@@ -7,8 +7,10 @@ import type {ChatView, ComposerDraft} from '@nestos/llm-ui';
 export function mountExecutionDraftAction(root: HTMLElement, options: EditorOptions, view: () => ChatView | undefined,
     readFiles: (draft: ComposerDraft) => Promise<File[]>, available: () => boolean, report: (error: unknown) => void): () => void {
     if (!options.onStartConversationDraft) return () => {};
-    const control = document.createElement('button'); control.type = 'button';
-    control.textContent = t('chatInput.switchTarget'); control.title = t('chatInput.switchTargetHint');
+    const control = document.createElement('button'), label = document.createElement('span');
+    control.type = 'button'; control.className = 'llm-chat__menu-action';
+    control.innerHTML = ENTITY_ICONS.chat; label.textContent = t('chatInput.switchTarget');
+    control.append(label); control.title = t('chatInput.switchTargetHint');
     control.onclick = () => {void transfer().catch(report);}; root.append(control);
     async function transfer(): Promise<void> {
         const current = view(); if (!current || !available() || current.inputBusy) throw new Error(t('chatInput.switchUnavailable'));

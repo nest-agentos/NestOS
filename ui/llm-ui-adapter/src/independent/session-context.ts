@@ -1,5 +1,5 @@
 import type {ChatView, ComposerDraft, JsonValue, MountedToolbar, ToolbarContext} from '@nestos/llm-ui';
-import {isTargetRef} from '@nestos/llm-flow/contracts';
+import {isTargetRef, type TargetRef} from '@nestos/llm-flow/contracts';
 import {t} from '@nestos/common';
 import {WorkspaceContextPicker, type ContextScope, type ContextOptionsPort} from '../components/input/WorkspaceContextPicker';
 import {readInputContextDraft} from '../domain/context-draft';
@@ -11,7 +11,8 @@ export class SessionContextPicker implements MountedToolbar {
     private readonly clear = document.createElement('button');
     private view: ChatView;
     private active = true;
-    constructor(host: HTMLElement, context: ToolbarContext, private scope: () => ContextScope | undefined, read: ContextOptionsPort) {
+    constructor(host: HTMLElement, context: ToolbarContext, private scope: () => ContextScope | undefined, read: ContextOptionsPort,
+        private readonly supports: (target: TargetRef | undefined) => boolean = () => true) {
         this.view = context.view; this.error.setAttribute('role', 'alert'); this.clear.type = 'button';
         this.clear.textContent = t('callable.context.clear'); this.clear.onclick = () => {if (this.active) this.view.setContext(null);};
         host.append(this.error, this.clear);
@@ -25,12 +26,18 @@ export class SessionContextPicker implements MountedToolbar {
         if (!this.active) {this.picker.element.hidden = true; this.error.hidden = true; this.clear.hidden = true; return;}
         this.error.hidden = false;
         try {
+            const target = isTargetRef(draft.target) ? draft.target : undefined;
             const selected = readInputContextDraft(draft.context?.value ?? undefined);
-            this.picker.update({scope: this.scope(), target: isTargetRef(draft.target) ? draft.target : undefined, draft: selected});
+            if (!selected && !this.supports(target)) {
+                this.picker.invalidate(); this.picker.element.hidden = true;
+                this.error.textContent = ''; this.clear.hidden = true; return;
+            }
+            this.picker.update({scope: this.scope(), target, draft: selected});
             this.error.textContent = ''; this.clear.hidden = true;
         } catch {
             this.picker.invalidate(); this.picker.element.hidden = true;
             this.error.textContent = t('callable.context.invalidDraft'); this.clear.hidden = false;
+            const settings = this.error.closest<HTMLDetailsElement>('[data-chat-settings]'); if (settings) settings.open = true;
             const menu = this.error.closest<HTMLDetailsElement>('.llm-chat__input-menu'); if (menu) menu.open = true;
         }
     }

@@ -4,6 +4,7 @@ import {SessionExecution} from './session-execution';
 import {messageState, toolState} from './message-state';
 import {verifyInputContext} from '../services/verify-input-context';
 import {prepareInputContextDraft} from '../domain/context-draft';
+import type {TargetRef} from '@nestos/llm-flow/contracts';
 import type {ContextOptionsQuery, ContextOptionsPage} from '@nestos/llm-session/contracts';
 import type {InteractionDraftStorage} from '../domain/interaction-draft';
 import {CallControlOperations} from './call-control';
@@ -43,6 +44,7 @@ export interface SessionChatBindingOptions {
     readonly instructionQueue?: boolean;
     readonly structuredInputDialog?: boolean;
     readonly contextSelection?: boolean;
+    readonly supportsContext?: (target: TargetRef | undefined) => boolean;
     readonly interactionDrafts?: InteractionDraftStorage;
     readonly images?: ImageEditingHost;
     readonly session: SessionViewPort;
@@ -497,6 +499,7 @@ class SessionChatBinding {
             snapshot: () => this.current() ? this.options.session.getSnapshot?.().instructionQueue ?? this.options.initialQueue : undefined};
     }
     get contextSelection(): boolean {return !!this.options.contextSelection;}
+    supportsContextTarget(target: TargetRef | undefined): boolean {return this.options.supportsContext ? this.options.supportsContext(target) : true;}
     contextScope() {return this.current() && this.branch ? {sessionId: this.sessionId, branchId: this.branch} : undefined;}
     readContextOptions(query: ContextOptionsQuery): Promise<ContextOptionsPage> {return this.options.commands.execute(SessionCommand.ContextOptions, query);}
     prepareCalls(): void {

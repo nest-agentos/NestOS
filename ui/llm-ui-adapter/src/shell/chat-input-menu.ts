@@ -6,7 +6,7 @@ import type {ChatInputSettings} from '../domain/ports/IChatInputPresenter';
 
 interface Options {
     view: ChatView;
-    settings(): ChatInputSettings;
+    settings?(): ChatInputSettings;
     prompts(): readonly {name?: string; prompt: string}[];
     agentId(): string | undefined;
     configureAgent?(id: string): void | Promise<void>;
@@ -18,9 +18,9 @@ interface Options {
 export function mountChatInputMenu(root: HTMLElement, options: Options): MountedToolbar {return new ChatInputMenu(root, options);}
 class ChatInputMenu implements MountedToolbar {
     private readonly host = document.createElement('div');
+    private readonly lowFreqHost = document.createElement('div');
     private readonly helpHost = document.createElement('div');
     private readonly help: HelpPanel;
-    private readonly search: HTMLButtonElement;
     private readonly configure: HTMLButtonElement;
     private readonly prompts: HTMLButtonElement;
     private popup?: PopupPanel;
@@ -28,24 +28,23 @@ class ChatInputMenu implements MountedToolbar {
     private readonly escape = (event: KeyboardEvent) => {if (event.key === 'Escape') this.help.hide();};
     constructor(private root: HTMLElement, private options: Options) {
         this.host.className = 'llm-chat__menu-actions'; this.helpHost.className = 'llm-chat__help-host';
+        this.lowFreqHost.className = 'llm-chat__menu-actions llm-chat__menu-actions--inline';
         this.helpHost.innerHTML = ChatInputTemplates.renderHelpPanel();
         this.helpHost.querySelector<HTMLButtonElement>('.llm-input__help-close')!.type = 'button';
-        options.view.inputContext().container.prepend(this.helpHost); root.append(this.host);
+        options.view.inputContext().container.prepend(this.helpHost);
+        const settingsDisclosure = root.querySelector<HTMLElement>('[data-chat-settings]');
+        if (settingsDisclosure) root.insertBefore(this.host, settingsDisclosure); else root.append(this.host);
+        const actionsSlot = root.querySelector<HTMLElement>('[data-chat-settings-actions]') ?? this.host;
+        actionsSlot.append(this.lowFreqHost);
         this.help = new HelpPanel(this.helpHost, {hasFiles: () => !!options.hasFiles, onCloseSettings: () => {
             const details = root.querySelector<HTMLDetailsElement>('[data-chat-settings]'); if (details) details.open = false;
         }});
-        this.search = action(this.host, 'websearch', t('webSearch.label'), CHAT_ICONS.search, () => this.toggleSearch());
-        this.configure = action(this.host, 'configure-agent', t('chatInput.configureAgent'), ENTITY_ICONS.agent, () => this.configureAgent());
         this.prompts = action(this.host, 'prompts', t('chatInput.prompts'), CHAT_ICONS.edit, () => this.showPrompts());
-        action(this.host, 'help', t('chatInput.help'), ChatInputTemplates.helpIcon(), event => this.showHelp(event));
+        this.configure = action(this.lowFreqHost, 'configure-agent', t('chatInput.configureAgent'), ENTITY_ICONS.agent, () => this.configureAgent());
+        action(this.lowFreqHost, 'help', t('chatInput.help'), ChatInputTemplates.helpIcon(), event => this.showHelp(event));
         document.addEventListener('keydown', this.escape); this.update();
     }
     private available(): boolean {return !this.closed && this.options.available();}
-    private toggleSearch(): void {
-        if (!this.available()) return;
-        const draft = this.options.view.getDraft();
-        this.options.view.configureInput({selection: {...draft.selection, webSearchEnabled: String(!(this.options.settings().webSearchEnabled ?? true))}}, draft.revision); this.update();
-    }
     private configureAgent(): void {
         const id = this.options.agentId(); if (!id || !this.available()) return;
         void this.options.view.flushDraft().then(() => {
@@ -68,13 +67,12 @@ class ChatInputMenu implements MountedToolbar {
         this.help.show();
     }
     update(): void {
-        this.search.setAttribute('aria-pressed', String(this.options.settings().webSearchEnabled ?? true)); this.search.disabled = !this.available();
         this.configure.hidden = !this.options.configureAgent || !this.options.agentId(); this.configure.disabled = !this.available();
         this.prompts.hidden = !this.options.prompts().length; this.prompts.disabled = !this.available();
     }
     destroy(): void {
         if (this.closed) return; this.closed = true; document.removeEventListener('keydown', this.escape);
-        this.popup?.destroy(); this.help.destroy(); this.helpHost.remove(); this.host.remove();
+        this.popup?.destroy(); this.help.destroy(); this.helpHost.remove(); this.lowFreqHost.remove(); this.host.remove();
     }
 }
 

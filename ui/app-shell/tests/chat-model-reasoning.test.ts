@@ -35,6 +35,8 @@ it('applies incoming model and tier settings together without replacing their re
     view.setConfig({settings: {connectionId: 'a', modelTier: 'optimal', reasoningEffort: 'low'}});
     view.setConfig({settings: {connectionId: 'b', modelTier: 'fast', reasoningEffort: 'high', thinkingEnabled: false}});
     expect(view.getConfig().settings).toMatchObject({connectionId: 'b', modelTier: 'fast', reasoningEffort: 'high', thinkingEnabled: false});
+    expect(root.querySelector<HTMLSelectElement>('.llm-input__reasoning-select')!.value).toBe('off');
+    view.setConfig({settings: {connectionId: 'b', modelTier: 'fast', reasoningEffort: 'high', thinkingEnabled: true}});
     expect(root.querySelector<HTMLSelectElement>('.llm-input__reasoning-select')!.value).toBe('high');
 });
 
