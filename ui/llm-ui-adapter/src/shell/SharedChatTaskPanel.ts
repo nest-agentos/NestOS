@@ -8,6 +8,7 @@ import type {RunAttachmentCallbacks, RunAttachmentController} from './RunAttachm
 import {readDirectCommandOutcome} from '../commands/direct-command';
 import {inputInteraction} from './input-interaction';
 import {agentQuestionAnswer} from '../components/input/agent-questions';
+import {isToolPermissionApproval} from '../independent/session-execution';
 
 /** A view-owned projection of an attached task; hiding or closing never cancels execution. */
 export class SharedChatTaskPanel {
@@ -26,7 +27,8 @@ export class SharedChatTaskPanel {
     private readonly inputDialog?: FlowTaskInputDialog;
     private pendingInput?: InteractionRequest<JsonValue>;
     private outcomeTask?: string;
-    constructor(private readonly fail: (error: unknown) => void, private readonly commands?: ICommandBus, private readonly managedTask?: (task: TaskRecord) => boolean) {
+    constructor(private readonly fail: (error: unknown) => void, private readonly commands?: ICommandBus,
+        private readonly observeManagedTask?: (task: TaskRecord) => boolean) {
         if (commands) this.inputDialog = new FlowTaskInputDialog(commands, fail, () => {this.pendingInput = undefined; this.requests.replaceChildren(); this.element.hidden = true;});
         this.element.hidden = true; this.element.append(this.status, this.output, this.requests);
     }
@@ -45,6 +47,7 @@ export class SharedChatTaskPanel {
             this.dirty = false; const attachment = this.attachment, revision = attachment?.revision;
             const task = await attachment?.current();
             if (!task || this.closed || !this.active || attachment !== this.attachment || revision !== attachment?.revision) return;
+            this.observeManagedTask?.(task);
             if (this.pendingInput && task.interactions?.[this.pendingInput.id]?.status !== 'pending') {
                 this.inputDialog?.close(); this.pendingInput = undefined; this.requests.replaceChildren();
             } else if (this.pendingInput) this.showStructuredInput(this.pendingInput);
@@ -60,12 +63,13 @@ export class SharedChatTaskPanel {
     private async waiting(request: InteractionRequest<JsonValue>): Promise<void> {
         if (this.closed || !this.active) return;
         const attachment = this.attachment, revisionAtStart = attachment?.revision;
-        const task = this.managedTask ? await attachment?.current() : undefined;
+        const task = this.observeManagedTask ? await attachment?.current() : undefined;
         if (this.closed || !this.active || attachment !== this.attachment || attachment?.revision !== revisionAtStart) return;
         if (this.inputDialog && this.attachment) {
             if (this.showStructuredInput(request)) return;
             this.inputDialog.close(); this.pendingInput = undefined;
-            if (!this.managedTask || task && this.managedTask(task)) {this.element.hidden = true; return;}
+            const managed = task && this.observeManagedTask?.(task);
+            if (!this.observeManagedTask || managed || isToolPermissionApproval(request)) {this.element.hidden = true; return;}
         }
         const revision = this.attachment?.revision ?? 0, key = `${revision}:${request.id}`; if (key === this.requestKey) return;
         this.requestKey = key; this.card?.destroy(); this.requests.replaceChildren(); this.element.hidden = false;

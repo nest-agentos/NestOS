@@ -73,6 +73,7 @@ export interface ChatEditorDeps {
     sessionSkills?: import('@nestos/tools/contracts').SessionSkillControls;
     configuration?: import('@nestos/kernel-adapters/contracts').ChatConfigurationView;
     onLoadMetrics?(metrics: {sessionId: string; durationMs: number; stages: Record<string, number>}): void;
+    reportClientDiagnostic?: (diagnostic: import('@nestos/app-contracts/services').ClientDiagnostic) => void | Promise<void>;
 }
 
 export interface FlowEditorDeps {

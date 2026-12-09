@@ -4,6 +4,7 @@ import {type EditorOptions} from '../../contracts';
 import {mountDraftHeader} from './draft-header';
 import {mountEditorTitleBar} from '../content-titlebar';
 import {draftLoading} from './draft-loading';
+import {reportChatDispatchFailure, type ChatDiagnosticReporter} from '../chat-dispatch-diagnostics';
 import {draftPreparationDiagnostics} from './preparation-diagnostics';
 import {remotePromptTargets, draftHarnessTarget} from './remote-prompt-targets';
 import {resolveChatImageResize} from '../../components/input/image-processing-session';
@@ -77,7 +78,7 @@ export class ChatDraftEditor extends BaseSettingsEditor<IAgentConfigService> {
     private executors: Awaited<ReturnType<typeof buildExecutorOptions>> = [];
     constructor(container: HTMLElement, agents: IAgentConfigService, private config: Options,
         private readonly factory: (container: HTMLElement, options: EditorOptions, handoff: RetainedWorkspaceHandoff) => Promise<IEditor>,
-        private readonly controls: {commands?: ICommandBus; configuration?: ChatConfigurationView; ocr?: import('@nestos/app-contracts/services').OcrControls}) {
+        private readonly controls: {commands?: ICommandBus; configuration?: ChatConfigurationView; ocr?: import('@nestos/app-contracts/services').OcrControls; reportClientDiagnostic?: ChatDiagnosticReporter}) {
         super(container, agents, config);
         if (!config.sessionDraft) throw new Error('Project draft controls are required');
         this.store = new ChatDraftStore(config.sessionDraft);
@@ -180,7 +181,10 @@ export class ChatDraftEditor extends BaseSettingsEditor<IAgentConfigService> {
                 return {update: () => {settingsMenu.update(); menu.update?.(context);}, destroy: () => {settingsMenu.destroy(); actions.destroy(); menu.destroy();}};
             },
             mountHeader: (root, context) => this.toolbar(root, context), onError: error => this.report(error),
-            onDiagnostic: event => log.info('chat.draft.operation', event)}, this.imageHost);
+            onDiagnostic: event => {
+                log.info('chat.draft.operation', event);
+                reportChatDispatchFailure(this.controls.reportClientDiagnostic, this.source.conversationId, event);
+            }}, this.imageHost);
     }
     private publish(): void {
         if (this.closed || this.transferred) return;

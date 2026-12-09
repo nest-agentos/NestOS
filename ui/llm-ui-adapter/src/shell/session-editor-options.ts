@@ -12,6 +12,7 @@ export interface LLMEditorOptions extends EditorOptions<import('@nestos/llm-flow
     readSessionExecution?: import('@nestos/app-contracts/services').ReadSessionExecution;
     readTaskAttachment?: import('@nestos/durable-kernel/contracts').ReadTaskAttachment;
     configuration?: import('@nestos/kernel-adapters/contracts').ChatConfigurationView;
+    reportClientDiagnostic?: import('./chat-dispatch-diagnostics').ChatDiagnosticReporter;
     sessionId: string;
     sessionRepository: ISessionRepository;
     sessionManager: SessionViewPort;

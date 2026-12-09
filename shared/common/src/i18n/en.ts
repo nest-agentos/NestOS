@@ -5100,7 +5100,7 @@ export const en: LocaleStrings = {
     'toolPermission.approvalTitle': 'Tool permission: {tool}',
     'toolPermission.approvalTool': 'Tool',
     'toolPermission.approvalParams': 'Parameters',
-    'toolPermission.scope': '"Allow read" and "Allow all" apply to this tool in this session. Tools with unknown access are treated as writable.',
+    'toolPermission.scope': 'Saved permissions apply to this tool in the current session. Tools with unknown access are treated as writable.',
     'chatSettings.allowTools': 'Allow tool execution',
     'chatSettings.title': "Chat settings",
     'chatInput.model': 'Model',

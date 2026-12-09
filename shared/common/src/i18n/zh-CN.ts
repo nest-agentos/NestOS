@@ -5100,7 +5100,7 @@ export const zhCN = {
     'toolPermission.approvalTitle': '工具权限确认：{tool}',
     'toolPermission.approvalTool': '工具',
     'toolPermission.approvalParams': '调用参数',
-    'toolPermission.scope': '「允许读」和「允许所有」将在本会话中记住该工具的权限；无法判断读写的工具按可写处理。',
+    'toolPermission.scope': '记住的授权只适用于当前会话中的此工具。无法判断读写的工具按可写处理。',
     'chatSettings.allowTools': '允许工具执行',
     'chatSettings.title': "聊天设置",
     'chatInput.model': '模型',

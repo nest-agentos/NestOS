@@ -56,3 +56,16 @@ it('keeps approvals for privileged tasks which have no Session message owner', a
     panel.element.querySelector<HTMLButtonElement>('button')!.click();
     await vi.waitFor(() => expect(attachment.respondApproval).toHaveBeenCalledWith('approval', true, '', 1)); panel.destroy();
 });
+it('hands off a tool permission request without rendering generic approval while the branch catches up', async () => {
+    const request = {id: 'approval', kind: 'approval', prompt: 'Authorize tool', requestedAt: 1,
+        payload: {toolPermission: {outcome: 'ask', access: 'write', accessKnown: false}}};
+    const task = {id: 'task', interactions: {approval: request}};
+    const observe = vi.fn(() => false), attachment = {revision: 1, current: async () => task};
+    const panel = new SharedChatTaskPanel(vi.fn(), {execute: vi.fn()} as never, observe);
+    panel.bind(attachment as unknown as RunAttachmentController);
+    try {
+        panel.callbacks.onWaiting?.(request as never);
+        await vi.waitFor(() => expect(observe).toHaveBeenCalledExactlyOnceWith(task));
+        expect(panel.element.querySelector('button')).toBeNull();
+    } finally {panel.destroy();}
+});

@@ -130,7 +130,7 @@ class SessionChatBinding {
         }
         if (options.prepareSend || options.independentCalls) this.actions.prepareSend = (input, draft) => this.prepareSend(input, draft);
         if (options.kernel) {
-            this.execution = new SessionExecution(options.kernel, this.sessionId, () => options.session.getSessions(),
+            this.execution = new SessionExecution(options.kernel, this.sessionId, () => this.historyGroups(),
                 () => this.current() && !options.readOnly, () => this.publish(), error => options.onError?.(error), options.structuredInputDialog, options.readExecution, options.initialExecution);
             const allowed = (context: OperationContext) => !options.readOnly && this.active && this.current() && context.viewId === this.source.getSnapshot().viewId;
             this.actions.cancel = (ref, context) => allowed(context) ? this.execution!.cancel(ref, context) : Promise.resolve(rejected(context, 'STALE_VIEW', 'Execution control unavailable'));
@@ -188,6 +188,20 @@ class SessionChatBinding {
             && (snapshot?.sessionId === undefined || snapshot.sessionId === this.sessionId)
             && this.currentBranch(snapshot) === this.branch;
     }
+    private historyGroups(): SessionGroup[] {
+        const observed = this.options.session.getSnapshot?.();
+        return this.presentationSnapshot(this.current(observed) ? observed : undefined)?.sessions
+            ?? this.options.session.getSessions();
+    }
+    observeAttachedExecution(task: import('@nestos/durable-kernel/contracts').TaskRecord): boolean {
+        return this.execution?.observeAttached(task) ?? false;
+    }
+    async refreshBoundExecution(snapshot: SessionSnapshot): Promise<void> {
+        if (snapshot.sessionId !== this.sessionId || this.currentBranch(snapshot) !== this.branch) return;
+        this.initialSnapshot = snapshot;
+        this.publish();
+        await this.execution?.refresh();
+    }
     private publish(): void {
         if (this.closed) return;
         const observed = this.options.session.getSnapshot?.(), current = this.current(observed);
@@ -223,12 +237,19 @@ class SessionChatBinding {
     private presentationSnapshot(observed?: SessionSnapshot): SessionSnapshot | undefined {
         const initial = this.initialSnapshot;
         if (!initial || !observed) return initial ?? observed;
-        const ids = new Set(observed.sessions.map(group => group.id));
+        const groups = new Map(observed.sessions.map(group => [group.id, group]));
         const revision = observed.view?.manifest.revision ?? 0;
-        if (initial.sessions.every(group => ids.has(group.id)) || revision > (initial.view?.manifest.revision ?? 0)) {
-            this.initialSnapshot = undefined;
-        }
-        return this.initialSnapshot ?? observed;
+        if (revision > (initial.view?.manifest.revision ?? 0)) return this.acceptPresentation(observed);
+        if (!initial.sessions.every(group => groups.has(group.id))) return initial;
+        const executions = new Map(initial.sessions.flatMap(group =>
+            group.execution && !groups.get(group.id)?.execution ? [[group.id, group.execution] as const] : []));
+        if (!executions.size) return this.acceptPresentation(observed);
+        return {...observed, sessions: observed.sessions.map(group =>
+            executions.has(group.id) ? {...group, execution: executions.get(group.id)} : group)};
+    }
+    private acceptPresentation(snapshot: SessionSnapshot): SessionSnapshot {
+        this.initialSnapshot = undefined;
+        return snapshot;
     }
     private projectHistory(groups: SessionGroup[], records: readonly OperationRecord[]) {
         const start = this.historyStart(groups), earlier = groups.slice(0, start), visible = groups.slice(start);

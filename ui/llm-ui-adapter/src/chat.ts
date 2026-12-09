@@ -59,6 +59,7 @@ export type LLMFactoryDependencies = SessionViewBinding & {
     sessionSkills?: import('@nestos/tools/contracts').SessionSkillControls;
     configuration?: import('@nestos/kernel-adapters/contracts').ChatConfigurationView;
     onLoadMetrics?: LLMEditorOptions['onLoadMetrics'];
+    reportClientDiagnostic?: LLMEditorOptions['reportClientDiagnostic'];
 };
 
 export const createLLMFactory = (
@@ -78,7 +79,7 @@ export const createLLMFactory = (
         }
         if (options.sessionDraft) {
             const editor = new ChatDraftEditor(container, agentService, chatOptions, createEditor,
-                {commands: deps.commandBus, configuration: deps.configuration, ocr: deps.ocr});
+                {commands: deps.commandBus, configuration: deps.configuration, ocr: deps.ocr, reportClientDiagnostic: deps.reportClientDiagnostic});
             try {await editor.init(container); return editor;} catch (error) {try {await editor.destroy();} catch (cleanup) {throw new AggregateError([error, cleanup], 'Draft initialization and cleanup failed');} throw error;}
         }
         let pendingCreations = pendingByContainer.get(container);
@@ -115,6 +116,7 @@ export const createLLMFactory = (
             sessionSkills: deps.sessionSkills,
             configuration: deps.configuration,
             onLoadMetrics: deps.onLoadMetrics,
+            reportClientDiagnostic: deps.reportClientDiagnostic,
         };
 
         // 将创建过程包装为 Promise，注册到 pendingCreations

@@ -15,6 +15,7 @@ export class SessionExecution {
     private reading?: Promise<void>;
     private active = true;
     private closed = false;
+    private observationRevision = 0;
     constructor(private kernel: EditorTaskControlPlane, private sessionId: string, private groups: () => readonly SessionGroup[],
         private current: () => boolean, private changed: () => void, private failed: (error: unknown) => void, private readonly structuredInputDialog = false,
         private readonly readExecution?: ReadSessionExecution, initial?: SessionExecutionTask[]) {
@@ -39,17 +40,38 @@ export class SessionExecution {
         if (!this.roots().size) {clearTimeout(this.timer); if (this.tasks.length) {this.tasks = []; this.changed();} return Promise.resolve();}
         return this.reading ??= this.read().finally(() => {this.reading = undefined;});
     }
+    /** An attached task may already have the current interaction record. */
+    observeAttached(task: TaskRecord): boolean {
+        if (!this.usable() || !this.owns(task)) return false;
+        const previous = this.tasks.find(item => item.id === task.id);
+        const epoch = task.control?.epoch ?? 0;
+        const interactions = Object.fromEntries(Object.entries(task.interactions).filter(([, item]) => item.status === 'pending'));
+        if (previous?.status === task.status && previous.epoch === epoch
+            && samePending(previous.interactions, interactions)) return true;
+        const started = Date.now();
+        this.observationRevision++;
+        this.tasks = [...this.tasks.filter(item => item.id !== task.id),
+            ...(terminal(task) ? [] : [{id: task.id, rootTaskId: task.rootTaskId, sessionId: task.sessionId, status: task.status, epoch, interactions}])];
+        this.changed();
+        if (!this.reading && this.tasks.some(item => !terminal(item))) this.scheduleRefresh();
+        log.debug('chat.execution', {operationId: task.id, sessionId: this.sessionId,
+            stage: 'attached-status', result: 'success', durationMs: Date.now() - started, pending: Object.keys(interactions).length});
+        return true;
+    }
     private async read(): Promise<void> {
-        clearTimeout(this.timer); const started = Date.now();
+        clearTimeout(this.timer); const started = Date.now(), observationRevision = this.observationRevision;
         try {
             const tasks = this.readExecution ? await this.readExecution(this.sessionId)
                 : (await this.kernel.listSessionTasks(this.sessionId)).map(task => ({...task, epoch: task.control?.epoch ?? 0}));
-            if (!this.usable()) return;
+            if (!this.usable() || this.observationRevision !== observationRevision) return;
             this.tasks = tasks.filter(task => this.owns(task)); this.changed();
         } catch (error) {if (this.usable()) {trace('observe', '', started, error); this.failed(error);}}
         finally {if (this.usable() && this.tasks.some(task => !terminal(task))) this.scheduleRefresh();}
     }
-    private scheduleRefresh(): void {this.timer = setTimeout(() => {void this.refresh();}, 1500);}
+    private scheduleRefresh(): void {
+        clearTimeout(this.timer);
+        this.timer = setTimeout(() => {void this.refresh();}, 1500);
+    }
     async cancel(executionRef: string, context: OperationContext): Promise<OperationReceipt> {
         const [taskId, epoch] = JSON.parse(executionRef) as [string, number];
         return this.run(context, 'cancel', async () => {
@@ -99,7 +121,12 @@ export class SessionExecution {
     setActive(active: boolean): void {this.active = active; clearTimeout(this.timer); if (active) void this.refresh();}
     dispose(): void {this.closed = true; clearTimeout(this.timer); this.tasks = [];}
 }
-function payloadOf(request: InteractionRecord<JsonValue>): Record<string, JsonValue> {
+function samePending(left: TaskRecord['interactions'], right: TaskRecord['interactions']): boolean {
+    const ids = Object.keys(left);
+    return ids.length === Object.keys(right).length
+        && ids.every(id => right[id]?.requestedAt === left[id].requestedAt && right[id]?.status === left[id].status);
+}
+function payloadOf(request: Pick<InteractionRecord<JsonValue>, 'payload'>): Record<string, JsonValue> {
     return request.payload && typeof request.payload === 'object' && !Array.isArray(request.payload) ? request.payload : {};
 }
 function projectInteraction(taskId: string, request: InteractionRecord<JsonValue>): InteractionView {
@@ -130,11 +157,17 @@ function toolPermissionPayload(payload: Record<string, JsonValue>): {outcome: 'a
     if (!permission || typeof permission !== 'object' || Array.isArray(permission) || permission.outcome !== 'ask') return undefined;
     return permission as {outcome: 'ask'; access?: string; accessKnown?: boolean};
 }
+export function isToolPermissionApproval(request: Pick<InteractionRecord<JsonValue>, 'kind' | 'payload'>): boolean {
+    return request.kind === 'approval' && !!toolPermissionPayload(payloadOf(request));
+}
 function approvalChoices(payload: Record<string, JsonValue>): Array<{id: string; label: string}> {
-    if (!toolPermissionPayload(payload))
+    const permission = toolPermissionPayload(payload);
+    if (!permission)
         return [{id: 'approved', label: t('chatInput.interaction.approve')}, {id: 'rejected', label: t('chatInput.interaction.reject')}];
-    return [{id: 'rejected', label: t('toolPermission.deny')}, {id: 'approved', label: t('toolPermission.once')},
-        {id: 'read', label: t('toolPermission.read')}, {id: 'all', label: t('toolPermission.all')}];
+    const choices = [{id: 'rejected', label: t('toolPermission.deny')}, {id: 'approved', label: t('toolPermission.once')}];
+    if (permission.accessKnown !== false) choices.push({id: 'read', label: t('toolPermission.read')});
+    choices.push({id: 'all', label: t('toolPermission.all')});
+    return choices;
 }
 function approvalResponse(response: Extract<import('@nestos/llm-ui').InteractionResponse, {kind: 'approval'}>): JsonValue {
     const decision = response.decisionId;

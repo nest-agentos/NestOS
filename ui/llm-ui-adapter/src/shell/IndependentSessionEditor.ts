@@ -1,3 +1,4 @@
+import {reportChatDispatchFailure} from './chat-dispatch-diagnostics';
 import {composerNavigation} from './composer-navigation';
 import {sessionReferenceCandidates} from '../independent/session-references';
 import {resolveChatImageResize} from '../components/input/image-processing-session';
@@ -147,8 +148,8 @@ export class IndependentSessionEditor extends BaseSettingsEditor<LLMEditorOption
     }
     private createBinding(store: SessionChatStore, signal: AbortSignal, presentation?: import('@nestos/app-contracts/services').SessionPresentationState & {snapshot?: import('@nestos/llm-session/contracts').SessionSnapshot}): Binding {
         const owner = this, operations = store.ledger();
-        const taskPanel = new SharedChatTaskPanel(error => this.fail(error), this.config.commandBus!, task =>
-            this.config.sessionManager.getSessions().some(group => group.execution?.taskId === task.id || group.execution?.taskId === task.rootTaskId));
+        const taskPanel = new SharedChatTaskPanel(error => this.fail(error), this.config.commandBus!,
+            task => binding.observeAttachedExecution(task));
         const inputCommands = new SharedChatCommands({config: this.config, session: this.config.sessionManager, operations, signal, presentation,
             view: () => this.view, snapshot: () => binding.source.getSnapshot(), current: () => this.binding === binding && this.current() && this.active && !this.config.readOnly,
             taskCallbacks: taskPanel.callbacks, attach: controller => taskPanel.bind(controller), changed: () => this.observeBranch(),
@@ -218,7 +219,10 @@ export class IndependentSessionEditor extends BaseSettingsEditor<LLMEditorOption
             assets: createAssetProvider(undefined, undefined, this.config.assets), upload: this.config.assets ? store.upload.bind(store) : undefined,
             saveDraft: value => this.save(store, value), onDraftChange: value => {this.emit('interactiveChange', undefined); const next = JSON.stringify([value.target, value.selection]);
                 if (next !== inputSignature) {inputSignature = next; for (const listener of this.inputListeners) listener();}},
-            onError: error => this.fail(error), onDiagnostic: event => log.info('chat.operation', {...event, sessionId: this.config.sessionId}),
+            onError: error => this.fail(error), onDiagnostic: event => {
+                log.info('chat.operation', {...event, sessionId: this.config.sessionId});
+                reportChatDispatchFailure(this.config.reportClientDiagnostic, this.config.sessionId, event);
+            },
             onBindingDiagnostic: event => log.info('chat.binding', {...event, sessionId: this.config.sessionId}),
             mountComposerMenu: (root, context) => {
                 const supportsTools = () => {
@@ -399,7 +403,8 @@ export class IndependentSessionEditor extends BaseSettingsEditor<LLMEditorOption
         if (branch !== this.branch) {
             await this.flushPendingSave(); this.settings = snapshot.view?.settings ?? await this.sessions.getSessionSettings(); await this.mount(branch);
         }
-        this.active = true; this.sessionRunsPanel?.setVisible(!!this.container.querySelector<HTMLDetailsElement>('[data-chat-menu]')?.open); this.view?.setActive(true); await this.binding?.refreshTargets();
+        this.active = true; this.sessionRunsPanel?.setVisible(!!this.container.querySelector<HTMLDetailsElement>('[data-chat-menu]')?.open); this.view?.setActive(true);
+        await Promise.all([this.binding?.refreshBoundExecution(snapshot), this.binding?.refreshTargets()]);
     }
     setReadOnly(value: boolean): void {this.config.readOnly = value; void this.binding?.refreshTargets();}
     captureRecovery(): unknown {return this.view?.captureRecovery();}

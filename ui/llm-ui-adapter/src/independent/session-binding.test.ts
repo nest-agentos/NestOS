@@ -266,3 +266,23 @@ it('restores direct Flow nodes as separate editor documents instead of flat Mark
     expect(parts[1]).toMatchObject({data: {text: 'final result'}});
     binding.dispose();
 });
+
+it('loads approval on retained view activation from the bound branch while live rows lack the execution link', async () => {
+    const host = fixture(), user: SessionGroup = {id: 'input', role: 'user', timestamp: 1};
+    const initial = {sessionId: 'session', sessions: [user], status: 'running' as const, isRunning: true};
+    const live = {...initial, sessions: [user, {id: 'reply', role: 'assistant' as const, timestamp: 2, content: 'Latest'}]};
+    const session = {...host.options.session, getSnapshot: () => live, getSessions: () => live.sessions};
+    const approval = {id: 'approval', kind: 'approval', status: 'pending', requestedAt: 1, prompt: 'Authorize tool'};
+    const readExecution = vi.fn(async () => [{id: 'task', sessionId: 'session', rootTaskId: 'task', status: 'waiting',
+        epoch: 0, interactions: {approval}}] as never);
+    const binding = createSessionChatBinding({...host.options, session, branch: () => 'main', readExecution, kernel: {} as never});
+    try {
+        expect(readExecution).not.toHaveBeenCalled();
+        await binding.refreshBoundExecution({...initial, sessions: [{...user, execution: {taskId: 'task', role: 'primary'}}]});
+        expect(readExecution).toHaveBeenCalledExactlyOnceWith('session');
+        expect(binding.source.getSnapshot()).toMatchObject({execution: 'waiting-input',
+            interactions: [{id: JSON.stringify(['task', 'approval']), kind: 'approval', state: 'pending'}]});
+        expect(binding.source.getSnapshot().messages.map(message => message.id)).toEqual(['input', 'reply']);
+        expect(binding.source.getSnapshot().allowed).toContain('respond');
+    } finally {binding.dispose();}
+});
