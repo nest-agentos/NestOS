@@ -79,6 +79,7 @@ export class ProjectNavigation {
     private stopRemote?: () => void;
     private readonly syncStatus: ProjectSyncStatusIndicator;
     private project?: ProjectFolder;
+    private archiveProjectId?: string;
     private path = '/';
     private draftActive = false;
     private revision = 0;
@@ -272,6 +273,7 @@ export class ProjectNavigation {
             ?? this.projects.forFolder(browserTargetFolder(resolveBrowserTarget(path), path)));
         if (signal.aborted || revision !== this.scopeRevision) return;
         this.project = project;
+        this.archiveProjectId = undefined;
         this.updateSelector();
         this.actions.scopeChanged?.(this.project?.project.id);
         if (this.actions.navigate) await this.actions.navigate(path);
@@ -282,7 +284,8 @@ export class ProjectNavigation {
         const project = this.projectChoices.find(item => folderBrowserPath(item.path) === path);
         if (path !== '/' && !project) return;
         this.cancelPending(); this.path = path; this.draftActive = false;
-        this.project = project; this.updateHeader(this.projectChoices, this.pendingDeletions, this.failedDeletions);
+        this.project = project; this.archiveProjectId = undefined;
+        this.updateHeader(this.projectChoices, this.pendingDeletions, this.failedDeletions);
         this.ui()?.setTitle(project?.displayName ?? project?.name ?? t('workbench.allProjects')); this.ui()?.refreshList();
     }
     private showMenu(event: MouseEvent): void {
@@ -304,7 +307,10 @@ export class ProjectNavigation {
         this.create.setAttribute('aria-current', this.draftActive ? 'page' : 'false');
     }
     trackSelection(path: string): void {
+        const archived = this.archiveProjectId;
+        this.updateArchiveSelection(path);
         this.path = path; this.draftActive = false; this.updateCreation();
+        if (archived !== this.archiveProjectId) this.ui()?.refreshList();
     }
     async sync(path: string, options: ProjectNavigationOptions = {}, prepared?: ProjectNavigationView): Promise<void> {
         ++this.scopeRevision;
@@ -318,6 +324,7 @@ export class ProjectNavigation {
         const {project, projects, path} = snapshot;
         if (revision !== this.revision) return;
         this.project = project; this.path = path;
+        this.updateArchiveSelection(path);
         this.defaultProjectId = snapshot.defaultProjectId;
         this.offlinePaths = new Set(projects.filter(item => snapshot.offlineProjectIds.includes(item.project.id)).map(item => folderBrowserPath(item.path)));
         const archive = this.archiveDirectory();
@@ -392,7 +399,7 @@ export class ProjectNavigation {
         this.rooms.hidden = !this.actions.rooms || !this.actions.navigate;
         this.archive.hidden = !project || !this.actions.navigate || !this.projects.remoteMounts?.list(project.project.id)
             .some(mount => mount.at === '/' && mount.serverProjectId);
-        const archiveSelected = !!this.archiveDirectory();
+        const archiveSelected = this.showsArchive();
         this.archive.setAttribute('aria-pressed', String(archiveSelected));
         this.archive.classList.toggle('is-active', archiveSelected);
         const reason = project ? sessionCreationReason(this.projects, project.project.id) : undefined;
@@ -457,14 +464,25 @@ export class ProjectNavigation {
         return visible.flatMap(node => node.id === filesRoot ? children.slice(0, PROJECT_SIDEBAR_PREVIEW_LIMIT) : [node]);
     }
     private archiveDirectory(): string | undefined {
-        if (!this.project || !this.path.includes('/@archived-conversations')) return undefined;
-        const target = resolveBrowserTarget(this.path);
-        if (target.kind === 'project-conversations' && target.archived && target.folder === this.project.path)
-            return projectConversationsPath(target.folder, {archived: true});
+        if (this.project && this.archiveProjectId === this.project.project.id)
+            return projectConversationsPath(this.project.path, {archived: true});
+    }
+    private updateArchiveSelection(path: string): void {
+        const target = path.includes('/@archived') ? resolveBrowserTarget(path) : undefined;
+        if (target?.kind === 'project-conversations' && target.archived && target.folder === this.project?.path) {
+            this.archiveProjectId = this.project.project.id;
+        } else if (!(target?.kind === 'remote' && target.archived && target.nativeSessionId && target.folder === this.project?.path
+            && this.archiveProjectId === this.project.project.id)) {
+            this.archiveProjectId = undefined;
+        }
+    }
+    private showsArchive(): boolean {
+        return !!this.archiveDirectory() && this.scopeFilter.value === 'sessions';
     }
     private async toggleArchive(): Promise<void> {
         if (!this.project || !this.actions.navigate || this.archive.disabled) return;
-        const started = performance.now(), operationId = randomUUID(), archived = !this.archiveDirectory();
+        const started = performance.now(), operationId = randomUUID(), archived = !this.showsArchive();
+        log.info('project.archive.select', {operationId, stage: 'navigate', result: 'started', archived});
         this.archive.disabled = true;
         try {
             await this.actions.navigate(projectConversationsPath(this.project.path, {archived}));
