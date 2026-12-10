@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {mkdtemp,mkdir,readFile,writeFile,rm,readdir} from 'node:fs/promises';
 import {tmpdir} from 'node:os';import path from 'node:path';import {spawn} from 'node:child_process';import {once} from 'node:events';
 import {processIdentity} from '../httpd-process.mjs';
+import {requestFingerprint} from '../httpd-launch-state.mjs';
 const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 async function fixture(managed=false){
  const root=await mkdtemp(path.join(tmpdir(),'httpd-launcher-'));await mkdir(path.join(root,'scripts'));await writeFile(path.join(root,'package.json'),'{"type":"module"}');
@@ -11,7 +12,7 @@ async function fixture(managed=false){
  await writeFile(path.join(root,'scripts/httpd-launch-health.mjs'),`import{existsSync}from'node:fs';export const launchHealth=root=>Object.assign(async id=>id!=='bad'&&(id!=='delayed'||existsSync(root+'/allow')),{timeoutMs:400});`);
  const releases=path.join(root,managed?'release/httpd':'releases');for(const id of ['first','next','bad','delayed']){await mkdir(path.join(releases,id,'server'),{recursive:true});await writeFile(path.join(releases,id,'server/main.js'),`process.on('SIGTERM',()=>process.exit(0));setInterval(()=>{},1000);`);}
  await writeFile(path.join(releases,'current.json'),'{"id":"first"}');
- await writeFile(path.join(root,'runner.mjs'),`import{launcherCommand}from'./scripts/httpd-launcher.mjs';import{setLifecycleLog}from'./scripts/httpd-process.mjs';import{runtimeLog,runtimePaths}from'./scripts/httpd-runtime.mjs';const output=runtimeLog(runtimePaths().runtime);setLifecycleLog(chunk=>output.write(chunk));await launcherCommand(process.cwd(),process.env.NESTOS_HTTPD_TEST_RELEASES,process.argv[2],process.argv.slice(3));`);
+ await writeFile(path.join(root,'runner.mjs'),`import{launcherCommand,runLauncher}from'./scripts/httpd-launcher.mjs';import{setLifecycleLog}from'./scripts/httpd-process.mjs';import{runtimeLog,runtimePaths}from'./scripts/httpd-runtime.mjs';const output=runtimeLog(runtimePaths().runtime);setLifecycleLog(chunk=>output.write(chunk));const [command,...args]=process.argv.slice(2),root=process.cwd(),releases=process.env.NESTOS_HTTPD_TEST_RELEASES;if(command==='deploy-start'){const [version,id,expectedState]=args;await runLauncher(root,releases,[],{version,id,expectedState});}else await launcherCommand(root,releases,command,args);`);
  const env={...process.env,NESTOS_HTTPD_TEST_RELEASES:releases,NESTOS_HTTPD_CONTROL_DIR:path.join(root,'control'),NESTOS_HTTPD_TEST_ROOT:root},runners=[];
  const run=(command,args=[])=>{const child=spawn(process.execPath,['runner.mjs',command,...args],{cwd:root,env,stdio:'ignore'});runners.push(child);return child;};
  const state=async()=>{const dirs=await import('node:fs/promises').then(fs=>fs.readdir(env.NESTOS_HTTPD_CONTROL_DIR)).catch(()=>[]);return dirs.length?readFile(path.join(env.NESTOS_HTTPD_CONTROL_DIR,dirs[0],'release.json'),'utf8').then(JSON.parse).catch(error=>{if(error.code==='ENOENT')return;throw error;}):undefined;};
@@ -21,6 +22,26 @@ async function fixture(managed=false){
  const waitLog=async predicate=>{const end=Date.now()+6000;while(Date.now()<end){const found=(await logs()).find(predicate);if(found)return found;await sleep(20);}throw new Error('LOG_TIMEOUT');};
  return{root,releases,run,state,saveState,wait,logs,waitLog,close:async()=>{const stop=run('stop',['--timeout-ms','3000']);await Promise.race([once(stop,'exit'),sleep(3500)]);for(const p of runners)if(p.exitCode===null&&!p.signalCode)p.kill('SIGKILL');const s=await state();if(s?.child&&await processIdentity(s.child.pid))process.kill(s.child.pid,'SIGKILL');await rm(root,{recursive:true,force:true});}};
 }
+test('cold deploy leaves the selected release intact on failure and commits only a healthy candidate',async()=>{
+ const f=await fixture();const selected=()=>readFile(path.join(f.releases,'current.json'),'utf8').then(JSON.parse);
+ try{
+  const failed=f.run('deploy-start',['bad','cold-bad',requestFingerprint(null)]);
+  const exited=once(failed,'exit');
+  const failure=await f.wait(s=>s.receipts?.['cold-bad']);
+  assert.equal(failure.receipts['cold-bad'].code,'HTTPD_HEALTH_FAILED');
+  assert.equal((await selected()).id,'first');
+  await exited;
+  const stale=f.run('deploy-start',['next','cold-stale',requestFingerprint(null)]);
+  assert.equal((await once(stale,'exit'))[0],1);
+  assert.equal((await selected()).id,'first');
+  const current=await f.state();
+  f.run('deploy-start',['next','cold-good',requestFingerprint(current)]);
+  const good=await f.wait(s=>s.receipts?.['cold-good']);
+  assert.equal(good.receipts['cold-good'].result,'success');
+  assert.equal(good.childRelease,'next');
+  assert.equal((await selected()).id,'next');
+ }finally{await f.close();}
+});
 for(const command of ['start','restart'])test(`${command} resets an exhausted budget after the launcher stopped`,async()=>{const f=await fixture();try{
  const first=f.run('start');await f.wait(s=>s.healthyAt);
  const exited=once(first,'exit'),stop=f.run('stop',['--timeout-ms','5000']);assert.equal((await once(stop,'exit'))[0],0);await exited;

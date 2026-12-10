@@ -478,7 +478,7 @@ SSE 更新早于声明能力的 HTTP 回执时，客户端通过 `updates-sync` 
 pnpm httpd:stop                # 按进程身份停止；先等待安全点，15 秒后强制退出并核对原进程身份
 pnpm httpd:restart             # 确认旧进程退出后启动已选 release；不自动构建
 pnpm httpd:build && pnpm httpd:restart # 先构建，成功后替换运行版本
-pnpm httpd:redeploy            # 构建、切换 HTTP release 并核验运行版本和健康状态
+pnpm httpd:redeploy            # 构建 HTTP release，启动或切换服务并核验健康状态
 pnpm httpd:stop --force        # 兼容参数；默认已在 15 秒超时后强制退出
 pnpm httpd:stop --timeout-ms 5000 # 缩短宽限期；宽限期上限为 15 秒
 pnpm httpd:stop --dev          # 停止源码宿主，和 release 独立登记
@@ -492,7 +492,7 @@ pnpm httpd:list
 pnpm httpd:activate <版本ID>   # 下次启动使用此版本
 ```
 
-`httpd:redeploy` 复用到当前健康运行的 release 时记录 `unchanged`，跳过切换。
+`httpd:redeploy` 复用到当前健康运行的 release 时记录 `unchanged`，跳过切换。启动器未运行时，命令构建后启动受管服务，健康检查成功才更新选用版本并返回成功。部署的健康检查最多尝试四次，逐次记录超时、连接错误、HTTP 状态或版本不符等原因。现有服务在预检查仍失败时结束部署。
 
 `httpd:build` 自动先执行增量 `lib:build`，只重建变化的库及受影响依赖方，无变化时复用快照；库构建失败不会继续 HTTP release 构建或激活。无需再手动串联两条命令。
 
@@ -823,7 +823,7 @@ NestOS 邮件页使用 vfs-ui 的 Sidebar、FilterPanel 和分页控件。搜索
 ./httpd.sh --no-cache      # 显式禁用 HTTP 构建缓存
 ```
 
-脚本自动定位仓库，复用当前运行服务的配置、端口和证书，无需重复传参。终端逐阶段显示 `preflight / build / switch / health`、操作 ID 和版本。构建不提前激活 release，构建或预检查失败不切换服务；切换沿用启动器健康检查和失败回退。构建期间版本或服务身份发生变化会拒绝覆盖。需要已有运行中的持久启动器；首次启动仍按上文配置后执行 `pnpm httpd`。脚本失败保留具体阶段和错误码，不自行强杀会话。
+脚本自动定位仓库，复用已登记服务的配置、端口和证书。首次部署使用当前配置。终端逐阶段显示 `preflight / build / start|switch / health`、操作 ID 和版本。构建完成后才启动候选 release，健康检查通过后更新选用版本。已有服务的切换继续使用健康检查和失败回退。构建期间发生并发启动、版本切换或服务身份变化时，部署拒绝覆盖。失败日志保留具体阶段和错误码。
 
 `pnpm httpd` 常驻启动器管理 release 子进程。`pnpm httpd:status` 返回服务 ID、当前版本和切换回执；`pnpm httpd:switch <release-id> --operation-id <id> --expected-current <version>` 请求版本切换。`httpd:restart` 选取构建后的 release，不重新构建。旧宿主在安全点退出后才启动候选版本，健康检查失败自动回退原版本。
 

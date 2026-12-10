@@ -6,7 +6,7 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {hostArguments,hostEnvironment,runtimePaths,runtimeLog,releaseDirectory,verifyRelease} from './httpd-runtime.mjs';
 import {processIdentity,runningHttpd,registerHttpd,unregisterHttpd,stopHttpd,lifecycleLog} from './httpd-process.mjs';
-import {readLaunch,changeLaunch,launcherAlive,requestLaunch,waitLaunch,pause,launchFailure} from './httpd-launch-state.mjs';
+import {readLaunch,changeLaunch,launcherAlive,requestLaunch,requestFingerprint,waitLaunch,pause,launchFailure} from './httpd-launch-state.mjs';
 import {cleanHealthyRelease,pinSharedReleases,sharedReleaseLease} from './httpd-retention.mjs';
 import {launchHealth} from './httpd-launch-health.mjs';
 import {installProcessDiagnostics,observeChildProcess,processErrorMetadata} from './httpd-diagnostics.mjs';
@@ -20,7 +20,7 @@ async function finish(root,id,result,code){return changeLaunch(root,'release',st
     if(state.operation?.id!==id)return state;
     const operation={...state.operation,phase:result==='success'?'succeeded':code==='HTTPD_SWITCH_ROLLED_BACK'?'rolled-back':'failed'};
     const receipt={operationId:id,fingerprint:operation.fingerprint,result,code,version:state.currentRelease,finishedAt:Date.now(),
-        ...(result==='success'&&operation.action==='switch'?{cleanupScheduled:true}:{})};
+        ...(result==='success'&&['switch','start'].includes(operation.action)?{cleanupScheduled:true}:{})};
     lifecycleLog({operationId:id,stage:'launcher.operation',result,code,version:state.currentRelease,durationMs:Date.now()-operation.createdAt});
     return {...state,operation,receipts:{...state.receipts,[id]:receipt}};
 });}
@@ -80,7 +80,7 @@ async function switchRelease(root,releases,operation,probe,timeoutMs){
     }
     if(await healthy(root,target,probe,timeoutMs)){
         state=await readLaunch(root,'release');if(state.desiredState==='stopped'||state.operation.id!==operation.id)return;
-        await select(releases,target);await changeLaunch(root,'release',old=>({...old,currentRelease:target,restarts:0}));
+        await select(releases,target);await changeLaunch(root,'release',old=>({...old,currentRelease:target,restarts:0,healthyAt:Date.now()}));
         await finish(root,operation.id,rollback?'failure':'success',rollback?'HTTPD_SWITCH_ROLLED_BACK':undefined);
         if(!rollback)void cleanHealthyRelease(root,releases,target,operation.id);
         return;
@@ -89,14 +89,28 @@ async function switchRelease(root,releases,operation,probe,timeoutMs){
     if(!rollback&&operation.previous&&operation.previous!==target){await updateOperation(root,operation.id,{phase:'rollback'});return;}
     await stopChild(root,releases);await changeLaunch(root,'release',old=>({...old,desiredState:'stopped'}));await finish(root,operation.id,'failure','HTTPD_HEALTH_FAILED');
 }
-export async function runLauncher(root,releases,args){
-    const releaseLease=sharedReleaseLease(root,releases);
-    try{return await superviseReleases(root,releases,args);}finally{releaseLease();}
+async function coldLaunchState(root,releases,old,identity,{version,id,expectedState}) {
+    if (!/^[\w-]{1,128}$/.test(id) || !/^[a-f0-9]{64}$/.test(expectedState)) throw launchFailure('HTTPD_OPERATION_INVALID');
+    if (requestFingerprint(old ?? null) !== expectedState) throw launchFailure('HTTPD_VERSION_CHANGED');
+    if (old?.operation && !terminal.has(old.operation.phase)) throw launchFailure('HTTPD_SWITCH_PENDING');
+    if ((await runningHttpd(root,'release',releases)).length) throw launchFailure('HTTPD_ALREADY_RUNNING');
+    verifyRelease(releaseDirectory(releases,version));
+    const args = old?.args ?? [];
+    launchHealth(root,args,'release');
+    return {...old,schema:1,root:path.resolve(root),mode:'release',serviceId:old?.serviceId??'httpd-'+randomUUID(),
+        args,desiredState:'running',launcher:identity,launcherStartedAt:Date.now(),lastLauncherExit:previousLauncherExit(old),
+        receipts:old?.receipts??{},restarts:0,healthyAt:undefined,
+        operation:{id,action:'start',target:version,fingerprint:requestFingerprint({version,expectedState}),phase:'queued',createdAt:Date.now()}};
 }
-async function superviseReleases(root,releases,args){
+export async function runLauncher(root,releases,args,cold){
+    const releaseLease=sharedReleaseLease(root,releases);
+    try{return await superviseReleases(root,releases,args,cold);}finally{releaseLease();}
+}
+async function superviseReleases(root,releases,args,cold){
     const identity=await processIdentity(process.pid,false);
     await changeLaunch(root,'release',async old=>{
         if(await launcherAlive(old))throw launchFailure('HTTPD_ALREADY_RUNNING');
+        if(cold)return coldLaunchState(root,releases,old,identity,cold);
         const hosts=await runningHttpd(root,'release',releases);if(hosts.some(host=>host.birth!==old?.child?.birth))throw launchFailure('HTTPD_ALREADY_RUNNING');
         const fresh=old?.desiredState!=='running'&&(!old?.operation||terminal.has(old.operation.phase));
         if(fresh&&old?.restarts)lifecycleLog({operationId:randomUUID(),stage:'launcher.retry.reset',result:'success',previousRestarts:old.restarts,durationMs:0});
@@ -145,11 +159,29 @@ async function loop(root,releases,probe,diagnostics){
         const state=await readLaunch(root,'release');
         diagnostics.update({version:state.currentRelease});
         if(state.desiredState==='stopped'){await stopChild(root,releases);pinSharedReleases(root,releases,[]);if(state.operation?.action==='stop')await finish(root,state.operation.id,'success');return;}
-        if(state.operation&&!terminal.has(state.operation.phase)){try{await switchRelease(root,releases,state.operation,probe,probe.timeoutMs??120000);}catch(error){const current=await readLaunch(root,'release');if(state.operation.previous&&state.operation.phase!=='rollback'&&(!await alive(current.child)||current.childRelease!==state.operation.previous))await updateOperation(root,state.operation.id,{phase:'rollback',code:error.code??'HTTPD_SWITCH_FAILED'});else await finish(root,state.operation.id,'failure',error.code??'HTTPD_SWITCH_FAILED');}continue;}
+        if(state.operation&&!terminal.has(state.operation.phase)){
+            await runOperation(root,releases,state.operation,probe);
+            continue;
+        }
         if(!await alive(state.child)){
             await restartChild(root,releases,state,probe);
         }else if(state.healthyAt&&Date.now()-state.healthyAt>30000&&state.restarts)await changeLaunch(root,'release',old=>({...old,restarts:0}));
         await pause(200);
+    }
+}
+async function runOperation(root,releases,operation,probe){
+    try{await switchRelease(root,releases,operation,probe,probe.timeoutMs??120000);}
+    catch(error){
+        const current=await readLaunch(root,'release'),code=error.code??'HTTPD_SWITCH_FAILED';
+        if(current.operation?.id!==operation.id)return;
+        if(operation.previous&&operation.phase!=='rollback'&&(!await alive(current.child)||current.childRelease!==operation.previous)){
+            await updateOperation(root,operation.id,{phase:'rollback',code});return;
+        }
+        if(operation.action==='start'){
+            await stopChild(root,releases);
+            await changeLaunch(root,'release',old=>old.operation?.id===operation.id?{...old,desiredState:'stopped'}:old);
+        }
+        await finish(root,operation.id,'failure',code);
     }
 }
 export async function launcherCommand(root,releases,command,args){

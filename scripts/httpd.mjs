@@ -90,7 +90,7 @@ async function supervise(child, mode, entry, args, output) {
     } catch (error) {child.kill('SIGTERM'); throw error;}
 }
 function prepareLifecycleLog(command, args) {
-    if (!['start','stop','restart','switch','status','dev','deploy'].includes(command)) return;
+    if (!['start','stop','restart','switch','status','dev','deploy','deploy-start'].includes(command)) return;
     const mode = command === 'dev' || args.includes('--dev') ? 'dev' : 'release';
     try {
         const output = runtimeLog(runtimePaths(mode).runtime);
@@ -105,8 +105,13 @@ try {
         prepareRestartLocalCells(operationId);
         prepareRestartFirecracker(operationId);
     }
-    if (command === 'deploy' && args.includes('--help')) console.log('Usage: ./httpd.sh [--no-cache]\nBuild, switch the running HTTP service, and verify its version and health.');
+    if (command === 'deploy' && args.includes('--help')) console.log('Usage: ./httpd.sh [--no-cache]\nBuild, start or switch the HTTP service, and verify its version and health.');
     else if (command === 'deploy') await (await import('./httpd-deploy.mjs')).deployHttpd(root, releases, args, build);
+    else if (command === 'deploy-start') {
+        const [version,id,expectedState] = args;
+        if (args.length !== 3 || !process.connected) throw new Error('HTTPD_OPERATION_INVALID');
+        await (await import('./httpd-launcher.mjs')).runLauncher(root,releases,[],{version,id,expectedState});
+    }
     else if (command === 'build') {
         if(!args.includes('--receipt')) await build(args);
         else {
@@ -137,5 +142,6 @@ try {
     else throw new Error('Usage: httpd.mjs deploy [--no-cache] | build [--share-main] [--no-cache] [--no-activate] | start [httpd options] | dev [httpd options] | stop [--dev] | restart [--dev] [httpd options] | switch <release-id> [--expected-current <id>] [--operation-id <id>] [--service-id <id>] | status | list | activate <release-id>');
 } catch (error) {
     lifecycleLog({operationId, stage: command, result: 'failure', code: error.code ?? 'HTTPD_COMMAND_FAILED', durationMs: Date.now() - commandStarted});
+    if (command === 'deploy-start' && process.connected) process.send({code: error.code ?? 'HTTPD_LAUNCHER_START_FAILED'});
     console.error(error.code === 'ENOENT' && command === 'start' ? 'No HTTP release found. Run pnpm httpd:build first.' : error.message); process.exitCode = 1;
 }

@@ -1,9 +1,15 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {createServer} from 'node:http';
+import {once} from 'node:events';
+import {mkdtemp, rm, writeFile} from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import {deployHttpd} from '../httpd-deploy.mjs';
+import {launchHealth} from '../httpd-launch-health.mjs';
 function fixture() {
     const calls = [], logs = [], state = {serviceId: 'service', currentRelease: 'before', desiredState: 'running', args: []};
-    const ports = {read: async () => state, alive: async () => true, health: () => async version => {calls.push(['health', version]); return true;},
+    const ports = {read: async () => state, alive: async () => true, pause: async () => {}, health: () => async version => {calls.push(['health', version]); return true;},
         switch: async args => {calls.push(['switch', args]);}, log: row => logs.push(row)};
     const build = async args => {calls.push(['build', args]); return 'after';};
     return {calls, logs, state, ports, build, run: (args = []) => deployHttpd('/source', '/releases', args, build, ports)};
@@ -28,11 +34,30 @@ test('refuses to deploy over a changed version and preserves the switch failure'
     await assert.rejects(f.run(), {code: 'HTTPD_VERSION_CHANGED'});
     assert.equal(f.logs.at(-1).stage, 'switch'); assert.equal(f.logs.at(-1).result, 'failure');
 });
-test('does not build without a healthy running launcher', async () => {
-    const f = fixture(); f.ports.alive = async () => false;
-    await assert.rejects(f.run(), {code: 'HTTPD_LAUNCHER_NOT_RUNNING'}); assert.equal(f.calls.length, 0);
-    f.ports.alive = async () => true; f.ports.health = () => async () => false;
+test('builds and starts the release without an existing launcher', async () => {
+    const f = fixture(); f.ports.alive = async () => false; f.ports.read = async () => undefined;
+    f.ports.start = async (state, version, id) => {f.calls.push(['start', state, version, id]);};
+    assert.equal(await f.run(), 'after');
+    assert.deepEqual(f.calls, [['build', ['--no-activate']], ['start', undefined, 'after', f.logs[0].operationId], ['health', 'after']]);
+});
+test('does not build over an unhealthy running launcher', async () => {
+    const f = fixture(); f.ports.health = () => async () => false;
     await assert.rejects(f.run(), {code: 'HTTPD_HEALTH_CHECK_FAILED'}); assert.equal(f.calls.length, 0);
+});
+test('retries a transient health failure before building and records the probe cause', async () => {
+    const f = fixture();
+    let missed = 0;
+    f.ports.health = () => async (version, onFailure) => {
+        f.calls.push(['health', version]);
+        if (version !== 'before' || ++missed > 2) return true;
+        onFailure({code: 'HTTPD_HEALTH_PROBE_TIMEOUT'});
+        return false;
+    };
+    assert.equal(await f.run(), 'after');
+    assert.deepEqual(f.calls.map(row => row[0]), ['health', 'health', 'health', 'build', 'switch', 'health']);
+    assert.deepEqual(f.logs.filter(row => row.result === 'probe-failed').map(row => [row.stage, row.attempt, row.code]), [
+        ['preflight', 1, 'HTTPD_HEALTH_PROBE_TIMEOUT'], ['preflight', 2, 'HTTPD_HEALTH_PROBE_TIMEOUT']
+    ]);
 });
 test('does not report successful deployment if the final runtime version is unhealthy', async () => {
     const f = fixture(); f.ports.health = () => async version => version === 'before';
@@ -59,4 +84,30 @@ test('does not report unchanged if the launcher switched while building', async 
     const ports = {...f.ports, read: () => f.ports.read()};
     await assert.rejects(deployHttpd('/source', '/releases', [], build, ports), {code: 'HTTPD_VERSION_CHANGED'});
     assert.deepEqual(f.calls, [['health', 'before']]);
+});
+
+test('health probe classifies a stalled connection, HTTP error and version mismatch', async () => {
+    let attempt = 0;
+    const server = createServer((_request, response) => {
+        attempt++;
+        if (attempt === 1) return;
+        if (attempt === 2) {response.writeHead(503).end(); return;}
+        response.end(JSON.stringify({ready: true, version: attempt === 3 ? 'other' : 'ready'}));
+    });
+    const root = await mkdtemp(path.join(os.tmpdir(), 'httpd-deploy-health-'));
+    try {
+        server.listen(0, '127.0.0.1');
+        await once(server, 'listening');
+        const url = `http://127.0.0.1:${server.address().port}/api/health`;
+        await writeFile(path.join(root, 'nestos.json'), JSON.stringify({http: {launcher: {health: {url}}}}));
+        const probe = launchHealth(root, [], 'release');
+        const codes = [];
+        for (let i = 0; i < 3; i++) assert.equal(await probe('ready', details => codes.push(details.code)), false);
+        assert.deepEqual(codes, ['HTTPD_HEALTH_PROBE_TIMEOUT', 'HTTPD_HEALTH_HTTP_STATUS', 'HTTPD_HEALTH_VERSION_MISMATCH']);
+        assert.equal(await probe('ready'), true);
+    } finally {
+        server.closeAllConnections();
+        await new Promise(resolve => server.close(resolve));
+        await rm(root, {recursive: true, force: true});
+    }
 });
