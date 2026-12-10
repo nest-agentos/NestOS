@@ -2164,6 +2164,8 @@ export class SessionWorkbench implements WorkspaceController {
         if (filters) controls.append(filters);
         const toggle = this.actionButton(controls, t('workbench.tags.showArchived'), () =>
             this.openResource(projectConversationsPath(project.path, {archived: !archived})));
+        toggle.className = 'workbench-project-scopes__tab';
+        toggle.classList.toggle('is-active', archived);
         toggle.dataset.action = 'toggle-project-archive';
         toggle.setAttribute('aria-pressed', String(archived));
         return controls;
