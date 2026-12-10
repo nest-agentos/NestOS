@@ -3,6 +3,9 @@ import {FSError} from '@nestos/vfs-core';
 export const billedHarnesses = ['codex', 'claude', 'agy'] as const;
 export type BilledHarness = typeof billedHarnesses[number];
 export interface HarnessBudgetScope {userId: string; vmId: string; harness: BilledHarness}
+export function billedHarnessForProfile(userId: string, profileId: string): BilledHarness | undefined {
+    return billedHarnesses.find(harness => profileId === harness || profileId === `${userId}-${harness}`);
+}
 interface Policy {revision: number; maximum: number | null}
 interface Month {settled: number; locked: number}
 type Statement = {get(...params: unknown[]): unknown; run(...params: unknown[]): unknown; all(...params: unknown[]): unknown[]};

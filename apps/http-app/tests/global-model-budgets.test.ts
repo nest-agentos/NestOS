@@ -3,7 +3,13 @@ import {mkdtemp, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {GlobalModelBudgets} from '../../node-host/src/storage/global-model-budgets';
-import {type HarnessBudgetScope} from '../../node-host/src/storage/harness-model-budgets';
+import {billedHarnessForProfile, type HarnessBudgetScope} from '../../node-host/src/storage/harness-model-budgets';
+
+it('applies the same budget kind to default profiles and profiles dedicated to the current user', () => {
+    expect(billedHarnessForProfile('han', 'claude')).toBe('claude');
+    expect(billedHarnessForProfile('han', 'han-claude')).toBe('claude');
+    expect(billedHarnessForProfile('han', 'another-user-claude')).toBeUndefined();
+});
 
 it('keeps concurrent reservations atomic, survives restart and accepts an explicit reconciliation', async () => {
     const directory = await mkdtemp(path.join(tmpdir(), 'nestos-model-ledger-'));

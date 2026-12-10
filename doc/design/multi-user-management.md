@@ -56,7 +56,7 @@
 
 ### VMM 内 Harness 月额度
 
-管理员在「设置 → 用户与权限 → 模型权限与额度」给已分配 VMM 的普通用户分别设置 Codex、Claude Code 和 agy 的 UTC 月度 USD 上限。每条策略绑定账号、当前宿主配置中分配的 VM ID 和 Harness profile ID。普通账号只读自己的额度。账本使用已核对的组织用量回执，单位为百万分之一美元。空上限表示不限，零上限禁止提交。达到上限后，本月的停用记录持久化，调高上限也在下个月开始时生效。
+管理员在「设置 → 用户与权限 → 模型权限与额度」给已分配 VMM 的普通用户分别设置 Codex、Claude Code 和 agy 的 UTC 月度 USD 上限。每条策略绑定账号、当前宿主配置中分配的 VM ID 和 Harness 类型。同类型的默认配置与该账号的专用配置共用额度，例如 `claude` 与 `han-claude`。普通账号只读自己的额度。账本使用已核对的组织用量回执，单位为百万分之一美元。空上限表示不限，零上限禁止提交。达到上限后，本月的停用记录持久化，调高上限也在下个月开始时生效。
 
 管理员证书可向 `POST /api/user-permissions/model-budgets` 提交 `settleHarness`，附上 `userId`、`vmId`、`harness`、稳定的账单条目 `receiptId`、原计费 `period`（`YYYY-MM`）和 `actualUsdMicros`。同一回执重复提交不重复扣费。网关或组织账单导入器先将用量映射到已分配的 VMM 和 Harness。返回的策略确认账本更新。宿主使用稳定请求 ID 中断查到的受管回合，并审计中断结果。宿主启动后重新核对本月仍停用的范围。
 

@@ -17,7 +17,7 @@ import {userAccountsApi} from './user-accounts-api';
 import {AUTH_ACTIVITY_ENDPOINT, SERVER_CA_CERTIFICATE_ENDPOINT, USER_ACCOUNTS_ENDPOINT} from '@nestos/app-contracts/user-permissions';
 import type {CertificateAuth} from './certificates';
 import {GlobalModelBudgets} from '../storage/global-model-budgets';
-import {billedHarnesses, type HarnessBudgetScope} from '../storage/harness-model-budgets';
+import {billedHarnessForProfile, type HarnessBudgetScope} from '../storage/harness-model-budgets';
 import {stopManagedHarnessTurns} from './harness-budget-stop';
 import {globalModelBudgetsApi} from './global-model-budgets-api';
 import {personalModelsApi} from './personal-models-api';
@@ -41,7 +41,7 @@ export class UserApplications {
     constructor(private readonly options: HttpHostOptions, private readonly audit: AuditPort, private readonly channelHost?: ChannelHost, identities?: CellsIdentities, private readonly budgets?: GlobalModelBudgets, private readonly modulePermissions?: UserModulePermissions, private readonly superadminFactory?: (userId: string, gate?: UserModuleGate) => SuperadminHostPort) {
         if (identities && options.certificates.users) this.managedCells = new ManagedCells(identities, options.certificates.users,
             async () => (await this.get('admin')).cells, (userId, serverId, profileId) => {
-                const harness = billedHarnesses.find(id => id === profileId);
+                const harness = billedHarnessForProfile(userId, profileId);
                 if (harness && options.sshVmmTargets?.[userId]?.vmId === serverId)
                     budgets?.harnesses.require({userId, vmId: serverId, harness});
             });
