@@ -8,7 +8,7 @@ import {nestOSVFSPresentation} from '../browser/vfs-presentation';
 import {NavigationFilters} from '../workbench/navigation-filters';
 const log = createModuleLogger('mail');
 export {MailWorkbench} from '@nestos/mail/ui';
-interface Options {client: MailClient; sidebar: HTMLElement; editor: HTMLElement; selected(path: string): void; scanners(): Promise<void>; onContentSelection?: import('@nestos/mail/ui').MailUIOptions['onContentSelection']; mountTitleBar?: import('@nestos/mail/ui').MailUIOptions['mountTitleBar']}
+interface Options {downloadFromUrl?: import('@nestos/mail/ui').MailUIOptions['downloadFromUrl']; client: MailClient; sidebar: HTMLElement; editor: HTMLElement; selected(path: string): void; scanners(): Promise<void>; onContentSelection?: import('@nestos/mail/ui').MailUIOptions['onContentSelection']; mountTitleBar?: import('@nestos/mail/ui').MailUIOptions['mountTitleBar']}
 
 /** The first list has already been read. Acquire the mail view only for later operations. */
 export function mailStartupClient(open: () => Promise<MailClient>, first?: MailPage, preview?: MailThreadPage,
@@ -42,6 +42,11 @@ export function mailStartupClient(open: () => Promise<MailClient>, first?: MailP
             const client = await view();
             if (!client.setThreadsArchived) throw Object.assign(new Error('Mail archive unavailable'), {code: 'ECAPABILITY'});
             return client.setThreadsArchived(input);
+        },
+        async setThreadsPinned(input) {
+            const client = await view();
+            if (!client.setThreadsPinned) throw Object.assign(new Error('Mail pin unavailable'), {code: 'ECAPABILITY'});
+            return client.setThreadsPinned(input);
         },
         async moveThreadsToFolder(input) {
             const client = await view();

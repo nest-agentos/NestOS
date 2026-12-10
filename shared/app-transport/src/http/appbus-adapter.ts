@@ -95,6 +95,7 @@ function appResource(route: string, body: string): {path: string; method?: 'POST
   if (operation === 'command/mail.markRead') return {path: APPBUS_MAIL_RESOURCE + '/read-status', method: 'PUT'};
   if (operation === 'command/mail.setThreadsRead') return {path: APPBUS_MAIL_RESOURCE + '/read-status/batch', method: 'PUT'};
   if (operation === 'command/mail.setThreadsArchived') return {path: APPBUS_MAIL_RESOURCE + '/archive', method: 'PUT'};
+  if (operation === 'command/mail.setThreadsPinned') return {path: APPBUS_MAIL_RESOURCE + '/pin', method: 'PUT'};
   if (operation === 'command/mail.moveThreads') return {path: APPBUS_MAIL_RESOURCE + '/folder-assignment', method: 'PUT'};
   if (operation === 'command/mail.createFolder') return {path: APPBUS_MAIL_RESOURCE + '/folders', method: 'POST'};
   if (operation === 'command/mail.deleteFolder') return {path: APPBUS_MAIL_RESOURCE + '/folders/delete', method: 'POST'};
@@ -178,6 +179,7 @@ export function appBusMailClient(bus: NestosAppBusClient): Awaited<ReturnType<Ap
     confirmThreadRead: async input => {await run('mail.markRead', operationId => bus.command('mail.markRead', input, {operationId}));},
     setThreadsRead: ({operationId, ...input}) => run('mail.setThreadsRead', id => bus.command('mail.setThreadsRead', input, {operationId: id}), operationId),
     setThreadsArchived: ({operationId, ...input}) => run('mail.setThreadsArchived', id => bus.command('mail.setThreadsArchived', input, {operationId: id}), operationId),
+    setThreadsPinned: ({operationId, ...input}) => run('mail.setThreadsPinned', id => bus.command('mail.setThreadsPinned', input, {operationId: id}), operationId),
     moveThreadsToFolder: ({operationId, ...input}) => run('mail.moveThreads', id => bus.command('mail.moveThreads', input, {operationId: id}), operationId),
     createFolder: ({operationId, ...input}) => run('mail.createFolder', id => bus.command('mail.createFolder', input, {operationId: id}), operationId),
     deleteFolder: async ({operationId, ...input}) => {await run('mail.deleteFolder', id => bus.command('mail.deleteFolder', input, {operationId: id}), operationId);},

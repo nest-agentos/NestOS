@@ -43,6 +43,10 @@ async function exchange(transport, endpoint, signal, method, params, notificatio
 
 function toolFailure(name, content) {
     const message = content?.[0]?.text ?? '';
+    if (name === 'reddit_filter') {
+        const code = /^(REDDIT_(?:PAGE|FILTER)_[A-Z0-9_]+)\b/.exec(message)?.[1];
+        return failure(code ?? 'REDDIT_PAGE_FILTER_FAILED');
+    }
     const status = /\bHTTP (401|403|404|429)\b/i.exec(message)?.[1];
     return failure(status ? 'REDDIT_UPSTREAM_HTTP_' + status : name === 'fetch' ? 'REDDIT_FETCH_FAILED' : 'REDDIT_SEARCH_FAILED');
 }

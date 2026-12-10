@@ -37,13 +37,14 @@ function buildMailBrowserActions(actions: MailThreadListActions, byId: () => Map
         const lookup = byId();
         return nodes.map(node => lookup.get(node.id)).filter((item): item is MailThread => !!item);
     };
-    const defs: Array<{id: MailThreadActionKind; labelKey: Parameters<typeof t>[0]; icon: string; inline?: boolean; confirmKey?: Parameters<typeof t>[0]}> = [
-        {id: 'markRead', labelKey: 'mail.markRead', icon: MAIL_ACTION_ICONS.markRead, inline: true},
-        {id: 'markUnread', labelKey: 'mail.markUnread', icon: MAIL_ACTION_ICONS.markUnread, inline: true},
-        {id: 'archive', labelKey: 'mail.archive', icon: MAIL_ACTION_ICONS.archive, inline: true, confirmKey: 'workbench.tags.confirmArchive'},
+    const defs: Array<{id: MailThreadActionKind; labelKey: Parameters<typeof t>[0]; icon: string; inline?: boolean; confirmKey?: Parameters<typeof t>[0]; protectedByPin?: boolean}> = [
+        {id: 'pin', labelKey: 'mail.pin', icon: MAIL_ACTION_ICONS.pin, inline: true},
+        {id: 'unpin', labelKey: 'mail.unpin', icon: MAIL_ACTION_ICONS.unpin, inline: true},
+        {id: 'markUnread', labelKey: 'mail.markUnread', icon: MAIL_ACTION_ICONS.markUnread},
+        {id: 'archive', labelKey: 'mail.archive', icon: MAIL_ACTION_ICONS.archive, inline: true, confirmKey: 'workbench.tags.confirmArchive', protectedByPin: true},
         {id: 'unarchive', labelKey: 'mail.unarchive', icon: MAIL_ACTION_ICONS.unarchive, inline: true, confirmKey: 'workbench.tags.confirmUnarchive'},
-        {id: 'move', labelKey: 'mail.move', icon: MAIL_ACTION_ICONS.move},
-        {id: 'delete', labelKey: 'mail.delete', icon: MAIL_ACTION_ICONS.delete},
+        {id: 'move', labelKey: 'mail.move', icon: MAIL_ACTION_ICONS.move, protectedByPin: true},
+        {id: 'delete', labelKey: 'mail.delete', icon: MAIL_ACTION_ICONS.delete, protectedByPin: true},
     ];
     return defs.map(def => ({
         id: 'mail-' + def.id,
@@ -54,7 +55,8 @@ function buildMailBrowserActions(actions: MailThreadListActions, byId: () => Map
         state: ctx => {
             const targets = resolve(ctx.selection.length ? ctx.selection : ctx.target ? [ctx.target] : []);
             const visible = actions.available(def.id) && isActionRelevant(def.id, actions.view(), targets);
-            return {visible, enabled: targets.length > 0};
+            const enabled = targets.length > 0 && (!def.protectedByPin || targets.some(item => !item.pinned));
+            return {visible, enabled};
         },
         run: async ctx => {
             const targets = resolve(ctx.selection.length ? ctx.selection : ctx.target ? [ctx.target] : []);
@@ -64,7 +66,9 @@ function buildMailBrowserActions(actions: MailThreadListActions, byId: () => Map
 }
 
 function isActionRelevant(kind: MailThreadActionKind, view: string, targets: readonly MailThread[]): boolean {
-    if (kind === 'archive') return view !== 'archived' && targets.some(item => !item.archived);
+    if (kind === 'pin') return targets.some(item => !item.pinned);
+    if (kind === 'unpin') return targets.some(item => item.pinned);
+    if (kind === 'archive') return view !== 'archived' && targets.some(item => !item.archived && !item.pinned);
     if (kind === 'unarchive') return view === 'archived' || targets.some(item => item.archived);
     if (kind === 'markRead') return targets.some(item => item.unread);
     if (kind === 'markUnread') return targets.some(item => !item.unread);
@@ -75,7 +79,8 @@ function threadNode(thread: MailThread, active: string): BrowserNode {
     const sender = senderDisplayName(thread.from);
     const time = thread.date ? compactMailDate(thread.date, getLocale()) : '';
     const count = thread.count > 1 ? `${thread.count} ${t('mail.messages')}` : '';
-    return {id: thread.id, parentId: null, kind: 'file', label: thread.subject, fileDetails: false, readOnly: true,
+    const pinPrefix = thread.pinned ? `📌 ` : '';
+    return {id: thread.id, parentId: null, kind: 'file', label: pinPrefix + thread.subject, fileDetails: false, readOnly: true,
         navigationMenu: false, titleLayout: 'stacked', createdAt: thread.date, modifiedAt: thread.modified,
         display: {current: active === thread.id, unread: thread.unread, subtitle: [sender, time, count].filter(Boolean).join(' · ')}};
 }

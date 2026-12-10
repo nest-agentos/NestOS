@@ -22,8 +22,27 @@ export function redditFilter(args) {
         || !Number.isSafeInteger(maxAgeMinutes) || maxAgeMinutes <= minAgeMinutes || maxAgeMinutes > 10080
         || !Number.isSafeInteger(minComments) || minComments < 1 || minComments > 1_000_000)
         throw failure('REDDIT_FILTER_INVALID');
-    if (!args.connection) throw failure('REDDIT_DATA_CONNECTION_REQUIRED');
     return {minAgeMinutes, maxAgeMinutes, minComments};
+}
+
+export async function scanPublicReddit(community, filter, client, parsePost) {
+    const text = await client.call('reddit_filter', {community, ...filter});
+    let result;
+    try {result = JSON.parse(text);}
+    catch {throw failure('REDDIT_PAGE_FILTER_INVALID_REPLY');}
+    if (!Array.isArray(result?.posts) || result.posts.length > 800
+        || !Number.isSafeInteger(result.scanned) || result.scanned < result.posts.length
+        || !Number.isSafeInteger(result.pages) || result.pages < 1 || result.pages > 8
+        || typeof result.coveredWindow !== 'boolean') throw failure('REDDIT_PAGE_FILTER_INVALID_REPLY');
+    const posts = result.posts.map(row => {
+        const post = typeof row?.url === 'string' && parsePost(row.url, community);
+        if (!post || post.id !== row.id || !Number.isSafeInteger(row.createdAt) || row.createdAt <= 0
+            || !Number.isSafeInteger(row.comments) || row.comments < filter.minComments)
+            throw failure('REDDIT_PAGE_FILTER_INVALID_REPLY');
+        return {...post, createdAt: row.createdAt};
+    });
+    const reason = /^REDDIT_PAGE_[A-Z0-9_]+$/.test(result.incompleteReason ?? '') ? result.incompleteReason : undefined;
+    return {posts, scanned: result.scanned, pages: result.pages, coveredWindow: result.coveredWindow, reason};
 }
 
 export async function redditDataListing(connections, connection, signal, transport = fetch) {

@@ -90,6 +90,7 @@ export interface DigitalTwinService {
     workspaces(): Promise<AppContracts.TwinWorkspaceView[]>;
     openWorkspace(id: string): Promise<DigitalTwinService>;
     collectionTools(): Promise<AppContracts.TwinScannerTool[]>;
+    collectOnce?(input: {operationId: string; name: string; collection: AppContracts.TwinCollectionExecutor}): Promise<string>;
     triggerScanPlan(id: string, eventId: string): Promise<string>;
     scannerTargets(): Promise<import('@nestos/llm-session/contracts').RootCallTarget[]>;
     diagnostics(): {

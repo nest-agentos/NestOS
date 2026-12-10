@@ -12,6 +12,7 @@ import {parseWorkspaceHash} from '../navigation/workspace-hash';
 import {mountContentTitleBar} from '../workbench/content-titlebar';
 import {mountWorkspaceLayout} from '../workspaces/layout';
 import {createMailModule, mailStartupClient} from './index';
+import {mailDownloader} from './download';
 
 export {preloadMailThreadReader} from '@nestos/mail/ui';
 
@@ -38,6 +39,7 @@ export async function mountHttpMail(options: Options, resource?: string) {
     const code = options.startup.inboxThread?.code;
     const module = createMailModule({client: mailStartupClient(async () => options.client, inbox, preview, detail && code ? {id: detail, code} : undefined),
         sidebar, editor, selected, onContentSelection: options.onContentSelection,
+        downloadFromUrl: mailDownloader(async () => (await options.actions()).services.digitalTwin),
         scanners: async () => options.navigate('#/twin/%2Fsources'),
         mountTitleBar: (container, parts) => mountContentTitleBar(container, parts, () => () => {}).destroy});
     const mail = module.mail;

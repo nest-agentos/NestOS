@@ -275,6 +275,11 @@ export const NESTOS_APPBUS_CONTRACT = {
       output: passThrough<Awaited<ReturnType<NonNullable<Mail['setThreadsArchived']>>>>(),
       idempotency: 'L1_CONFIG' as const,
     },
+    'mail.setThreadsPinned': {
+      input: objectSchema<Omit<Parameters<NonNullable<Mail['setThreadsPinned']>>[0], 'operationId'>>('mail.setThreadsPinned'),
+      output: passThrough<Awaited<ReturnType<NonNullable<Mail['setThreadsPinned']>>>>(),
+      idempotency: 'L1_CONFIG' as const,
+    },
     'mail.moveThreads': {
       input: objectSchema<Omit<Parameters<NonNullable<Mail['moveThreadsToFolder']>>[0], 'operationId'>>('mail.moveThreads'),
       output: passThrough<Awaited<ReturnType<NonNullable<Mail['moveThreadsToFolder']>>>>(),

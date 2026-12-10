@@ -1,7 +1,7 @@
 import {createFileSystemView, FSError, type IFileSystem} from '@nestos/vfs-core';
 import {collectionExecutor, workspaceRoot, type TwinCollectionExecutor} from '@nestos/app-contracts';
 import type {ToolVFSContext} from '@nestos/tools/contracts';
-import {createModuleLogger} from '@nestos/common';
+import {createModuleLogger, sha256HexSync} from '@nestos/common';
 import {bindMailCollection, type MailCollection} from '../mail/collection';
 import {createVFSToolContext} from '../vfs/tool-context';
 const log = createModuleLogger('twin-scanner');
@@ -36,7 +36,9 @@ function collectionAccess(files: ToolVFSContext, verify: () => Promise<void>, em
     return {
         readFile: checked(files.readFile), async writeFile(path, value) {await publishText(path, value);},
         ...(emails ? {
-            isFileSuppressed: checked(emails.suppressed), publishFile: publish(writeChanged(files)),
+            isFileSuppressed: checked(emails.suppressed),
+            publishFile: checked((path, value, expectedDigest) =>
+                emails.publish(path, () => checked(writeChanged(files))(path, value, expectedDigest), expectedDigest !== undefined)),
             pendingMailRefresh: checked(emails.pendingRefresh),
             publishMailRefresh: checked((path, id, value) => emails.publishRefresh(path, id, value, () => checked(files.writeFile)(path, value))),
         } : {}),
@@ -50,12 +52,15 @@ function collectionAccess(files: ToolVFSContext, verify: () => Promise<void>, em
 }
 
 function writeChanged(files: ToolVFSContext) {
-    return async (path: string, content: string): Promise<void> => {
-        const previous = await files.readFile(path, {maxBytes: 128 * 1024}).catch(error => {
+    return async (path: string, content: string, expectedDigest?: string | null): Promise<void> => {
+        const previous = await files.readFile(path, {maxBytes: 512 * 1024}).catch(error => {
             if (error instanceof FSError && error.code === 'ENOENT') return undefined;
             throw error;
         });
-        if (previous !== content) await files.writeFile(path, content);
+        if (previous === content) return;
+        if (expectedDigest !== undefined && expectedDigest !== (previous === undefined ? null : sha256HexSync(previous)))
+            throw new FSError('ECONFLICT', 'Mail changed while its source was loading');
+        await files.writeFile(path, content);
     };
 }
 

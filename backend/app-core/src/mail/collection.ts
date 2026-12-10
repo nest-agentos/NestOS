@@ -4,7 +4,7 @@ import {isMailSourceMarker, mailLifecycle} from './lifecycle';
 
 export interface MailCollection {
     suppressed(path: string): Promise<boolean>;
-    publish(path: string, write: () => Promise<void>): Promise<'published' | 'suppressed'>;
+    publish(path: string, write: () => Promise<void>, supersedeRefresh?: boolean): Promise<'published' | 'suppressed'>;
     pendingRefresh(directory: string, limit: number): Promise<Array<{path: string; operationId: string}>>;
     publishRefresh(path: string, operationId: string, content: string, write: () => Promise<void>): Promise<'published' | 'obsolete'>;
 }
@@ -19,9 +19,9 @@ export function mailCollection(vfs: FileSystemsPort): MailCollection {
         async publishRefresh(path, operationId, content, write) {
             return (await mailLifecycle(vfs)).publishRefresh(path, operationId, content, write);
         },
-        async publish(path, write) {
+        async publish(path, write, supersedeRefresh) {
             if (isMailSourceMarker(path)) throw new FSError('EACCES', 'Mail source identity is managed by the archive');
-            if (path.endsWith('.email')) return (await mailLifecycle(vfs)).publish(path, write);
+            if (path.endsWith('.email')) return (await mailLifecycle(vfs)).publish(path, write, supersedeRefresh);
             await write();
             return 'published';
         },
@@ -36,7 +36,8 @@ export function bindMailCollection(collection: MailCollection, directory: string
         return directory + target.slice('/workspace'.length);
     };
     return {
-        suppressed: path => collection.suppressed(resolve(path)), publish: (path, write) => collection.publish(resolve(path), write),
+        suppressed: path => collection.suppressed(resolve(path)),
+        publish: (path, write, supersedeRefresh) => collection.publish(resolve(path), write, supersedeRefresh),
         async pendingRefresh(path, limit) {
             const rows = await collection.pendingRefresh(resolve(path), limit);
             return rows.map(row => ({...row, path: row.path.slice(directory.length + 1)}));

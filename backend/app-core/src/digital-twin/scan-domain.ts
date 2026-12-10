@@ -41,6 +41,11 @@ export interface TwinScanCharge { reserve?: number; settle?: { reserved: number;
 export type TwinScanGuardPort = (scope: TwinScanScope, charge?: TwinScanCharge) => Promise<TwinScanGuard>;
 export const SCAN_TERMINAL: readonly TwinScanState[] = ['succeeded', 'paused', 'failed', 'cancelled', 'interrupted'];
 
+export function isStandaloneCollection(id: string, run: TwinScanRun): boolean {
+    return id.startsWith('manual-collection-') && !run.planId && !run.planRevision && run.mode === 'collect'
+        && run.trigger === 'manual' && run.collection?.target.kind === 'tool';
+}
+
 export function scanInput(input: TwinScanPlanInput): TwinScanPlanInput {
     if (!input || typeof input.name !== 'string' || !input.name.trim() || input.name.length > 200
         || typeof input.connectionId !== 'string' || (input.mode !== 'collect' && !input.connectionId.trim()) || input.connectionId.length > 200

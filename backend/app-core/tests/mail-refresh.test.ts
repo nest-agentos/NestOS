@@ -1,6 +1,6 @@
 import {expect, it, vi} from 'vitest';
 import {createVFS, MemoryBackend} from '@nestos/vfs-core';
-import {randomUUID} from '@nestos/common';
+import {randomUUID, sha256HexSync} from '@nestos/common';
 import {mailView} from '../src/host/mail-view';
 import {mailCollection} from '../src/mail/collection';
 import {mailLifecycle, MailLifecycle, stopMailArchiveCleanup} from '../src/mail/lifecycle';
@@ -66,6 +66,21 @@ it('retains the request on a write failure and verifies an unknown successful pu
         expect(await f.queue.pendingRefresh('/reddit', 20)).toEqual([]);
         expect(await f.files.driver.readContent(path, {encoding: 'utf-8'})).toBe(replacement);
     } finally {await f.mail.dispose(); await f.manager.dispose();}
+});
+
+it('replaces a mail immediately and prevents a stale download or queued refresh from overwriting it', async () => {
+    const f = await fixture();
+    const scan = acquireCollectionFiles(await f.manager.openFileSystem('/'), 'mail-replace',
+        {target, destination: 'emails'}, async () => {}, undefined, f.queue);
+    try {
+        const operationId = randomUUID(), expected = sha256HexSync(message('Original'));
+        await f.mail.requestMessageRefresh!({id: path, version: f.version, operationId});
+        await expect(scan.vfs.publishFile!(path.slice(1), message('Direct update'), expected)).resolves.toBe('published');
+        await expect(scan.vfs.publishFile!(path.slice(1), message('Direct update'), expected)).resolves.toBe('published');
+        await expect(scan.vfs.publishFile!(path.slice(1), message('Stale update'), expected)).rejects.toMatchObject({code: 'ECONFLICT'});
+        await expect(scan.vfs.publishMailRefresh!(path.slice(1), operationId, message('Queued update'))).resolves.toBe('obsolete');
+        expect(await f.files.driver.readContent(path, {encoding: 'utf-8'})).toBe(message('Direct update'));
+    } finally {await scan.release(); await f.mail.dispose(); await f.manager.dispose();}
 });
 
 it('resumes accepted archive deletion without a management Session after shutdown', async () => {

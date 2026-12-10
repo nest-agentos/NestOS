@@ -1,3 +1,4 @@
+import type {TwinCollectionExecutor} from '@nestos/app-contracts';
 import {uniqueScanSources} from './scan-plan-sources';
 import { migrateMailDefault } from './default-rules';
 import type { TwinSourceIndex } from './source-index';
@@ -123,6 +124,23 @@ export class TwinScanPlans {
             return this.insert(planId, plan.revision, { ...plan.data, tokenLimit: plan.data.rules ? settings.tokenLimit : plan.data.tokenLimit, sourceIds: sources.map(source => source.id) }, trigger, false, signature, Boolean(plan.data.rules && settings.budgetUnlimited), eventKey, beforeQueue);
         });
     }
+    async enqueueStandalone(input: {operationId: string; name: string; collection: TwinCollectionExecutor}, validate: () => void): Promise<string> {
+        if (typeof input.operationId !== 'string' || !/^[a-zA-Z0-9_-]{1,100}$/.test(input.operationId))
+            throw new Error('TWIN_COLLECTION_OPERATION_INVALID');
+        const id = 'manual-collection-' + input.operationId;
+        const data = scanInput({name: input.name, collection: input.collection, mode: 'collect', trigger: 'manual',
+            enabled: true, sourceIds: [], connectionId: '', kinds: ['fact'], tokenLimit: 0, intervalMinutes: 1});
+        return retry(async () => {
+            const existing = await this.store.records.get<TwinScanRun>('scan-run', id);
+            if (existing) {
+                if (existing.data.name !== data.name || JSON.stringify(existing.data.collection) !== JSON.stringify(data.collection))
+                    throw new Error('TWIN_COLLECTION_OPERATION_CONFLICT');
+                return id;
+            }
+            validate();
+            return this.insert('', '', {...data, connectionFingerprint: ''}, 'manual', true, '', false, undefined, undefined, id);
+        });
+    }
     private async refreshForEnqueue(planId: string, mode: TwinScanPlan['mode'], refresh: boolean): Promise<void> {
         if (!refresh) return;
         const started = Date.now(), operationId = randomUUID();
@@ -146,9 +164,9 @@ export class TwinScanPlans {
             kinds: [...TWIN_KINDS], mode: 'analyze', tokenLimit: 10000000 }, 'manual', true, '', settings.budgetUnlimited === true));
     }
     private async insert(planId: string, planRevision: string, data: Pick<TwinScanPlan, 'name' | 'sourceIds' | 'connectionId' | 'connectionFingerprint' | 'kinds' | 'mode' | 'tokenLimit' | 'rules' | 'autoConfirm' | 'focus' | 'runTokenLimit' | 'executor' | 'collection' | 'maxOutputTokens'>,
-        trigger: TwinScanRun['trigger'], singleBatch: boolean, signature = '', budgetUnlimited = false, eventKey?: string, beforeQueue?: (runId: string) => Promise<void>): Promise<string> {
+        trigger: TwinScanRun['trigger'], singleBatch: boolean, signature = '', budgetUnlimited = false, eventKey?: string, beforeQueue?: (runId: string) => Promise<void>, fixedId?: string): Promise<string> {
         const queue = await this.store.queue(), active = await this.store.active();
-        const existing = active.find(run => (!eventKey || run.data.state === 'queued') && (planId ? run.data.planId === planId : !run.data.planId && run.data.sourceIds[0] === data.sourceIds[0]));
+        const existing = fixedId ? undefined : active.find(run => (!eventKey || run.data.state === 'queued') && (planId ? run.data.planId === planId : !run.data.planId && run.data.sourceIds[0] === data.sourceIds[0]));
         if (existing) {
             await beforeQueue?.(existing.id);
             if (eventKey) await this.store.commit([write('checkpoint', eventKey, {runId: existing.id}, null)],
@@ -156,7 +174,7 @@ export class TwinScanPlans {
             return existing.id;
         }
         if (queue.runIds.length >= 100) throw new Error('TWIN_SCAN_QUEUE_LIMIT');
-        const id = randomUUID(), run: TwinScanRun = { ...(data.collection ? {collection: data.collection} : {}), ...(data.maxOutputTokens !== undefined ? {maxOutputTokens: data.maxOutputTokens} : {}), ...(data.executor ? {executor: data.executor} : {}), ...(data.runTokenLimit !== undefined ? {runTokenLimit: data.runTokenLimit} : {}), name: data.name, sourceIds: data.sourceIds, connectionId: data.connectionId,
+        const id = fixedId ?? randomUUID(), run: TwinScanRun = { ...(data.collection ? {collection: data.collection} : {}), ...(data.maxOutputTokens !== undefined ? {maxOutputTokens: data.maxOutputTokens} : {}), ...(data.executor ? {executor: data.executor} : {}), ...(data.runTokenLimit !== undefined ? {runTokenLimit: data.runTokenLimit} : {}), name: data.name, sourceIds: data.sourceIds, connectionId: data.connectionId,
             connectionFingerprint: data.connectionFingerprint, focus: data.focus ?? '', kinds: data.kinds, mode: data.mode, tokenLimit: data.tokenLimit,
             autoConfirm: data.autoConfirm, ...(data.rules ? { rules: data.rules } : {}), planId, planRevision, state: 'queued', trigger, singleBatch,
             budgetUnlimited, completedSourceIds: [], reservedTokens: 0, spentTokens: 0, createdAt: this.store.now(), startedAt: 0, finishedAt: 0, owner: '', fence: 0, error: '' };

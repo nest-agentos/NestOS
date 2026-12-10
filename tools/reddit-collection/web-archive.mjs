@@ -1,5 +1,5 @@
 import {createHash} from 'node:crypto';
-import {archiveEmail, linksIn, readExisting, writeArchive} from './mail-archive.mjs';
+import {archiveEmail, linksIn, mailHeaders, readExisting, writeArchive} from './mail-archive.mjs';
 import {fetchPage, failure, sharpSearchClient} from './sharp-search.mjs';
 
 const trackers = /^(utm_.*|fbclid|gclid|mc_cid|mc_eid)$/i;
@@ -26,21 +26,32 @@ async function articleLinks(args, client) {
     return [...new Set(urls.filter(Boolean))].slice(0, args.mode === 'links' ? args.limit : args.limit * 2);
 }
 
-async function saveArticle(client, vfs, path, requested, site, signal) {
+async function saveArticle(client, vfs, path, requested, {site, replaceExisting}, signal) {
     const alias = path + '/.aliases/' + digest(requested);
     const knownId = await readExisting(vfs, alias, 128);
     const knownPath = path + '/' + knownId + '.email';
-    if (/^[a-f0-9]{64}$/.test(knownId) && (await vfs.isFileSuppressed?.(knownPath) || await readExisting(vfs, knownPath, 512 * 1024) !== undefined)) return false;
+    const known = /^[a-f0-9]{64}$/.test(knownId);
+    if (known && await vfs.isFileSuppressed?.(knownPath)) return false;
+    const original = known ? await readExisting(vfs, knownPath, 512 * 1024) : undefined;
+    if (original !== undefined && !replaceExisting) return false;
     const page = await fetchPage(client, requested);
     const url = articleUrl(page.url, site);
     if (!url) throw failure('WEB_ARTICLE_REDIRECTED');
     const id = digest(url), file = path + '/' + id + '.email';
     signal?.throwIfAborted();
-    const existing = await readExisting(vfs, file, 512 * 1024);
-    const written = existing === undefined && !await vfs.isFileSuppressed?.(file)
-        && await writeArchive(vfs, file, archiveEmail({url, id, site}, page, site, 'Web'));
+    if (original !== undefined && id !== knownId) throw failure('WEB_ARTICLE_ID_MISMATCH');
+    const existing = knownId === id ? original : await readExisting(vfs, file, 512 * 1024);
+    const written = await publishArticle(vfs, file, {url, id, site}, page, existing, replaceExisting);
     await writeArchive(vfs, alias, id);
     return written;
+}
+
+async function publishArticle(vfs, file, post, page, existing, replaceExisting) {
+    if (await vfs.isFileSuppressed?.(file) || existing !== undefined && !replaceExisting) return false;
+    const headers = mailHeaders(existing, post.id + '@' + post.site);
+    if (existing !== undefined && !headers.matches) throw failure('WEB_ARTICLE_ID_MISMATCH');
+    const content = archiveEmail(post, {...page, title: headers.subject || page.title}, post.site, 'Web', headers.date);
+    return writeArchive(vfs, file, content, replaceExisting ? {content: existing} : undefined);
 }
 
 const digest = value => createHash('sha256').update(value).digest('hex');
@@ -50,6 +61,7 @@ export async function collectWeb(args, context, client = sharpSearchClient(conte
     let stage = 'connect';
     if (!vfs?.readFile || !vfs?.writeFile || !operationId) throw failure('WEB_WORKSPACE_REQUIRED');
     try {
+        if (args.replaceExisting && args.mode !== 'links') throw failure('WEB_REPLACE_REQUIRES_LINK');
         await client.connect();
         stage = 'discover';
         const links = await articleLinks(args, client);
@@ -73,7 +85,7 @@ async function saveArticles(links, args, {client, vfs, path, signal}) {
         if (written + skipped >= args.limit) break;
         signal?.throwIfAborted();
         try {
-            if (await saveArticle(client, vfs, path, link, args.site, signal)) written++;
+            if (await saveArticle(client, vfs, path, link, args, signal)) written++;
             else skipped++;
         } catch (error) {
             if (args.mode !== 'search' || !['WEB_ARTICLE_REDIRECTED', 'REDDIT_FETCH_FAILED', 'REDDIT_UPSTREAM_HTTP_403', 'REDDIT_UPSTREAM_HTTP_404'].includes(error?.code))

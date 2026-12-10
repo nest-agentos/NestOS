@@ -29,7 +29,7 @@ import { TwinSources } from './sources';
 import { TwinScans } from './scans';
 import { TwinScanStore, retry } from './scan-store';
 import { createScanGuard } from './scan-guard';
-import {scanInput, type TwinScanPlanInput, type TwinScanPlan } from './scan-domain';
+import {isStandaloneCollection, scanInput, type TwinScanPlanInput, type TwinScanPlan } from './scan-domain';
 
 interface TwinServices { records: TwinRecords; sources: TwinSources; knowledge: TwinKnowledge; context: TwinContext; analysis: TwinAnalysis; scans: TwinScans; index: TwinSourceIndex; }
 export interface TwinWorkspaceBinding {
@@ -119,6 +119,24 @@ export class DigitalTwinService {
         await this.sourceConnections.remove(id); this.notify();
     }
     async collectionTools() {await this.authorizeWorkspace('read'); return this.collector?.tools?.() ?? [];}
+    async collectOnce(input: {operationId: string; name: string; collection: import('@nestos/app-contracts').TwinCollectionExecutor}): Promise<string> {
+        await this.authorizeWorkspace();
+        if (input?.collection?.target?.kind !== 'tool' || input.collection.projectId) throw new Error('TWIN_COLLECTION_TARGET_INVALID');
+        const started = Date.now(), log = createModuleLogger('twin-scanner');
+        try {
+            const {scans} = await this.services();
+            const runId = await scans.plans.enqueueStandalone(input, () => {
+                if (!this.collector?.validate) throw new Error('TWIN_SCANNER_EXECUTOR_UNAVAILABLE');
+                this.collector.validate(input.collection);
+            });
+            log.info('twin.collection.once', {operationId: input.operationId, stage: 'queue', result: 'success', runId, durationMs: Date.now() - started});
+            this.notify(); void this.scanOnce().catch(() => {}); return runId;
+        } catch (error) {
+            const code = error instanceof Error && /^TWIN_[A-Z_]+$/.test(error.message) ? error.message : 'TWIN_COLLECTION_QUEUE_FAILED';
+            const operationId = typeof input.operationId === 'string' && /^[a-zA-Z0-9_-]{1,100}$/.test(input.operationId) ? input.operationId : undefined;
+            log.warn('twin.collection.once', {operationId, stage: 'queue', result: 'failure', code, durationMs: Date.now() - started}); throw error;
+        }
+    }
     async triggerScanPlan(id: string, eventId: string, beforeQueue?: (runId: string) => Promise<void>): Promise<string> {
         const started = Date.now(), operationId = randomUUID(), log = createModuleLogger('twin-scanner');
         try {
@@ -198,8 +216,11 @@ export class DigitalTwinService {
         await this.authorizeWorkspace();
         const {records, scans} = await this.services('read');
         const run = await records.get<import('./scan-domain').TwinScanRun>('scan-run', runId);
-        const plan = run && await records.get<TwinScanPlan>('scan-plan', run.data.planId);
-        if (!run?.data.collection || run.data.state !== 'running' || !plan?.data.enabled || plan.revision !== run.data.planRevision) throw new Error('TWIN_SCAN_PLAN_STALE');
+        if (!run?.data.collection || run.data.state !== 'running') throw new Error('TWIN_SCAN_PLAN_STALE');
+        if (!isStandaloneCollection(runId, run.data)) {
+            const plan = await records.get<TwinScanPlan>('scan-plan', run.data.planId);
+            if (!plan?.data.enabled || plan.revision !== run.data.planRevision) throw new Error('TWIN_SCAN_PLAN_STALE');
+        }
         await scans.store.fence(run.data.fence);
     }
     private opening?: Promise<TwinServices>;

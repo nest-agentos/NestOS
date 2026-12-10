@@ -58,6 +58,7 @@ export async function mailView(vfs: FileSystemsPort): Promise<MailClient> {
         confirmThreadRead: confirmation => {requireOpen(); return archive.confirmThreadRead(confirmation);},
         setThreadsRead: input => {requireOpen(); return archive.setThreadsRead(input);},
         setThreadsArchived: input => {requireOpen(); return archive.setThreadsArchived(input);},
+        setThreadsPinned: input => {requireOpen(); return archive.setThreadsPinned(input);},
         moveThreadsToFolder: input => {requireOpen(); return archive.moveThreadsToFolder(input);},
         createFolder: input => {requireOpen(); return archive.createFolder(input);},
         deleteFolder: input => {requireOpen(); return archive.deleteFolder(input);},
@@ -72,11 +73,20 @@ async function deleteArchiveThreads(archive: MailArchive, lifecycle: () => Promi
     input: {threadIds: string[]; revision?: number; operationId?: string}): Promise<MailDeleteBatchResult> {
     const operationId = input.operationId || randomUUID();
     if (!/^[a-zA-Z0-9_-]{1,128}$/.test(operationId)) throw new FSError('EINVAL', 'Invalid archive deletion operation ID');
-    const requestHash = sha256HexSync(JSON.stringify([input.revision, input.threadIds]));
+    const pinned = await archive.pinnedThreadIds(input.threadIds);
+    const eligibleIds: string[] = [], blocked: MailDeleteBatchResult['failed'] = [], seen = new Set<string>();
+    for (const id of input.threadIds) {
+        if (seen.has(id)) continue;
+        seen.add(id);
+        if (pinned.has(id)) blocked.push({id, code: 'MAIL_THREAD_PINNED'});
+        else eligibleIds.push(id);
+    }
+    if (!eligibleIds.length) return {succeeded: [], failed: blocked, cleanupPending: false};
+    const requestHash = sha256HexSync(JSON.stringify([input.revision, eligibleIds]));
     const service = await lifecycle();
     const result = await service.archiveDeletionReceipt(operationId, requestHash) ?? await service.admitArchiveThreads(
-        operationId, requestHash, await archive.inspectThreadMessages(input.threadIds, input.revision));
-    return {...result, cleanupPending: result.succeeded.length > 0};
+        operationId, requestHash, await archive.inspectThreadMessages(eligibleIds, input.revision));
+    return {succeeded: result.succeeded, failed: [...blocked, ...result.failed], cleanupPending: result.succeeded.length > 0};
 }
 
 const supportsRefresh = (source: MailSource) => source.providerId === 'reddit' && source.accountId === 'public';

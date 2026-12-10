@@ -1,0 +1,81 @@
+import {mkdtemp, mkdir, rm, writeFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {expect, it, vi} from 'vitest';
+import {appBusMailClient, createNestosAppBusClient, HttpViewClient} from '@nestos/app-transport/http';
+import {createCertificates} from '@nestos/node-host/http';
+import {createNodeRuntime} from '@nestos/node-host/runtime';
+import {NodeSqliteSidecarDb} from '@nestos/node-host/storage';
+import {openLocalFSBackend} from '@nestos/vfsdriver-local';
+import {RuntimeApi} from '../../node-host/src/http/runtime-api';
+import {authenticatedFetch, close, secureServers} from './tls-fixture';
+
+const source = `import {createHash} from 'node:crypto';
+export function createTools({buildTool, z}) {
+    return [buildTool({name: 'fixture.mail-archive', version: '1', inputSchema: z.object({url: z.string().url(), revision: z.number()}),
+        async description() {return 'Fixture mail capture';},
+        async prompt() {return 'Fixture mail capture';},
+        async call({url, revision}, {vfs}) {
+            const path = 'reddit/capture.email';
+            const before = await vfs.readFile(path).catch(error => {if (error.code !== 'ENOENT') throw error;});
+            const digest = before === undefined ? null : createHash('sha256').update(before).digest('hex');
+            await vfs.publishFile(path, 'From: r/example\\nSubject: Captured link\\nContent-Type: text/markdown\\n\\n' + url + ' Revision ' + revision, digest);
+            return {data: {collection: {version: 1, complete: true, processed: 1, batchCount: 1}}};
+        },
+        mapToolResultToToolResultBlockParam(data, id) {
+            return {type: 'tool_result', tool_use_id: id, content: JSON.stringify(data)};
+        }})];
+}`;
+
+it('collects a link once over authenticated HTTPS and reads the resulting inbox entry', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'mail-download-https-'));
+    try {await verifyDownload(directory);}
+    finally {vi.unstubAllEnvs(); await rm(directory, {recursive: true, force: true});}
+}, 30_000);
+
+async function verifyDownload(directory: string) {
+    const root = join(directory, 'data'), ui = join(directory, 'ui'), certs = join(directory, 'certs');
+    const module = join(directory, 'collector.mjs');
+    await Promise.all([mkdir(ui), createCertificates(certs, ['127.0.0.1']), writeFile(module, source)]);
+    vi.stubEnv('NESTOS_TOOL_MODULES', JSON.stringify([module]));
+    vi.stubEnv('NESTOS_TOOL_PACKAGE_DIRS', '[]');
+    const backend = await openLocalFSBackend({rootDir: root, sidecarDir: join(directory, 'meta'), createDb: NodeSqliteSidecarDb.open});
+    const runtime = await createNodeRuntime(backend, root, {startupMode: 'server', ownerKind: 'httpd'});
+    const api = new RuntimeApi(Promise.resolve(runtime));
+    const web = await secureServers(backend, root, ui, certs, api), auth = await authenticatedFetch(certs);
+    let http = 0;
+    const fetcher: typeof fetch = (input, init) => {http++; return auth.fetcher(input, init);};
+    const view = new HttpViewClient('mail-download-test', web.origin + '/api/application', fetcher);
+    const bus = createNestosAppBusClient({baseUrl: web.origin, fetcher});
+    try {await verifyReceipt(view, appBusMailClient(bus), () => http);}
+    finally {
+        await Promise.allSettled([view.close(), bus.close()]);
+        auth.close(); await close(web.server); await api.close(); await backend.close();
+    }
+}
+
+async function verifyReceipt(view: HttpViewClient, mail: ReturnType<typeof appBusMailClient>, http: () => number) {
+    const app = await view.start({deferEvents: true});
+    const twin = app.services.digitalTwin!;
+    const start = performance.now(), before = http();
+    const target = (await twin.collectionTools()).find(tool => tool.target.id === 'fixture.mail-archive')!.target;
+    const input = {operationId: 'download-via-https', name: 'Download mail',
+        collection: {target, destination: 'emails' as const, values: {url: 'https://www.reddit.com/r/example/comments/test/', revision: 1}}};
+    const runId = await twin.collectOnce!(input);
+    await twin.waitScanRun(runId);
+    const viewModel = await twin.readView!({page: 'runs', runId});
+    expect(viewModel.scans.runs[0]?.data).toMatchObject({state: 'succeeded', collectionProgress: {batchCount: 1}});
+    await mail.refreshMail();
+    expect((await mail.queryMail()).threads).toMatchObject([{subject: 'Captured link', from: 'r/example', count: 1}]);
+    const ms = Math.round(performance.now() - start);
+    console.info(JSON.stringify({operation: 'mail.download.https', temperature: 'cold', dataSize: 1, durationMs: ms, logical: 6, http: http() - before}));
+    expect(await twin.collectOnce!(input)).toBe(runId);
+    const update = await twin.collectOnce!({...input, operationId: 'replace-download-via-https',
+        collection: {...input.collection, values: {...input.collection.values, revision: 2}}});
+    await twin.waitScanRun(update);
+    await mail.refreshMail();
+    const result = await mail.queryMail();
+    expect(result.threads).toHaveLength(1);
+    const thread = await mail.readThread({id: result.threads[0]!.id});
+    expect(thread.messages[0]!.body).toContain('Revision 2');
+}

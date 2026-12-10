@@ -56,6 +56,15 @@ it('exposes independently authorized Twin workspace handles and scanner catalogs
         expect(summary.events).toContainEqual(expect.objectContaining({kind: 'scanCompletion', target: {target: 'twin', resourceId: '/workspace/personal/runs/' + encodeURIComponent(run)}}));
         expect(JSON.stringify(summary)).not.toContain('host-private-token');
         expect((await personal.activitySummary()).plans).toContainEqual({id, name: 'RPC collector'});
+        const oneOff = {operationId: 'single-mail-job', name: 'Download mail', collection: {target: selected.target, destination: 'emails'}};
+        const [download, duplicate] = await Promise.all([personal.collectOnce(oneOff), personal.collectOnce(oneOff)]);
+        expect(duplicate).toBe(download);
+        await personal.waitScanRun(download);
+        expect(await personal.collectOnce(oneOff)).toBe(download);
+        expect((await personal.readView({page: 'runs', runId: download})).scans.runs[0].data.state).toBe('succeeded');
+        expect((await personal.activitySummary()).plans).toHaveLength(1);
+        expect(invoke).toHaveBeenCalledTimes(2);
+        await expect(personal.collectOnce({...oneOff, name: 'Different job'})).rejects.toThrow('TWIN_COLLECTION_OPERATION_CONFLICT');
         expect(personal.setCollector).toBeUndefined();
         await expect(personal.openWorkspace('missing')).rejects.toThrow('TWIN_WORKSPACE_ACCESS_DENIED');
     } finally {await client.close(); await server.close(); await view.close(); await runtime.dispose();}

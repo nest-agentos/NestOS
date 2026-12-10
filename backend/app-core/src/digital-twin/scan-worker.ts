@@ -4,7 +4,7 @@ import type { TwinSourceIndex } from './source-index';
 import { sha256HexSync } from '@nestos/llm-context';
 import type { TwinAnalysisJob, TwinSettings, TwinSourceData } from './domain';
 import type { TwinAnalysis } from './analysis';
-import { type TwinScanPlan, type TwinScanRun, type TwinScanScope, scanError } from './scan-domain';
+import { type TwinScanPlan, type TwinScanRun, type TwinScanScope, isStandaloneCollection, scanError } from './scan-domain';
 import { TwinScanStore, conflict } from './scan-store';
 import { TwinScanPlans, scheduleId } from './scan-plans';
 import { TwinSources } from './sources';
@@ -204,6 +204,11 @@ export class TwinScanWorker {
         if (run.data.mode !== 'collect' && !this.stopped) {await this.index?.sync(); await this.sources.reconcile(false, () => !this.stopped);}
         const latest = (await this.store.records.get<TwinScanRun>('scan-run', id))!;
         if (latest.data.state !== 'running') throw new Error('TWIN_SCAN_CANCELLED');
+        if (isStandaloneCollection(id, latest.data)) {
+            if (progress) await this.store.records.save('scan-run', id, {...latest.data, collectionProgress: progress},
+                latest.revision, [await this.store.fence(fence)]);
+            return;
+        }
         const plan = await this.store.records.get<TwinScanPlan>('scan-plan', latest.data.planId);
         if (!plan?.data.enabled || plan.revision !== latest.data.planRevision) throw new Error('TWIN_SCAN_PLAN_STALE');
         const selected = this.stopped ? latest.data.sourceIds : (await this.plans.selected(plan.data)).map(source => source.id);

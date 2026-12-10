@@ -83,11 +83,20 @@ test('uses private app credentials only on the two fixed Reddit API origins', as
     ]);
 });
 
-test('rejects incomplete profiles and invalid filters before network access', async () => {
+test('uses public page filtering without an API connection and validates filter mode first', async () => {
     const vfs = {readFile() {}, writeFile() {}}, operationId = 'invalid';
     const unexpected = () => assert.fail('Unexpected network access');
-    await assert.rejects(collectReddit({...filter, connection: undefined}, {operationId, vfs},
-        {connect: unexpected}, unexpected), {code: 'REDDIT_DATA_CONNECTION_REQUIRED'});
+    const calls = [];
+    const client = {async connect() {}, async call(name, input) {
+        calls.push([name, input]);
+        return JSON.stringify({posts: [], pages: 3, scanned: 12, coveredWindow: false,
+            incompleteReason: 'REDDIT_PAGE_WINDOW_INCOMPLETE'});
+    }};
+    const result = await collectReddit({...filter, connection: undefined}, {operationId, vfs}, client, unexpected);
+    assert.equal(result.written, 0);
+    assert.equal(result.listing.coveredWindow, false);
+    assert.equal(calls[0][0], 'reddit_filter');
+    assert.equal(calls[0][1].minComments, filter.minComments);
     await assert.rejects(collectReddit({...filter, mode: 'hot'}, {operationId, vfs},
         {connect: unexpected}, unexpected), {code: 'REDDIT_FILTER_INVALID'});
 });

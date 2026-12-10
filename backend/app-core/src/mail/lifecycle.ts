@@ -59,12 +59,16 @@ export class MailLifecycle {
         return source !== undefined && await this.state.blocks(suppressionKey(source, path));
     }
 
-    async publish(path: string, write: () => Promise<void>): Promise<'published' | 'suppressed'> {
+    async publish(path: string, write: () => Promise<void>, supersedeRefresh = false): Promise<'published' | 'suppressed'> {
         return this.serial(path, async () => {
             const source = await this.sourceId(path, false);
             if (source && await this.state.blocks(suppressionKey(source, path))) return 'suppressed';
             await write();
             await this.state.archived(suppressionKey(source ?? (await this.sourceId(path, true))!, path));
+            if (supersedeRefresh) {
+                const pending = (await this.state.refreshes([path])).get(path);
+                if (pending) await this.state.saveRefresh(pending);
+            }
             return 'published';
         });
     }

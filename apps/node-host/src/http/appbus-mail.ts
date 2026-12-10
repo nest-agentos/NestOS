@@ -13,6 +13,8 @@ export function mailBusRoute(method: string | undefined, url: URL): {path: strin
         return {path: prefix + 'command/mail.setThreadsRead'};
     if (method === 'PUT' && url.pathname === APPBUS_MAIL_RESOURCE + '/archive')
         return {path: prefix + 'command/mail.setThreadsArchived'};
+    if (method === 'PUT' && url.pathname === APPBUS_MAIL_RESOURCE + '/pin')
+        return {path: prefix + 'command/mail.setThreadsPinned'};
     if (method === 'PUT' && url.pathname === APPBUS_MAIL_RESOURCE + '/folder-assignment')
         return {path: prefix + 'command/mail.moveThreads'};
     if (method === 'POST' && url.pathname === APPBUS_MAIL_RESOURCE + '/folders')
@@ -56,6 +58,11 @@ export function registerMailBus(router: AppBusServerRouter<NestosAppBusContract>
     });
     router.registerCommand('mail.setThreadsArchived', async (input, ctx) => {
         const result = await withMail(mail, client => requireMethod(client.setThreadsArchived, 'setThreadsArchived')({...input, operationId: ctx.operationId}));
+        if (result.succeeded.length) notifyRead(ctx.operationId);
+        return result;
+    });
+    router.registerCommand('mail.setThreadsPinned', async (input, ctx) => {
+        const result = await withMail(mail, client => requireMethod(client.setThreadsPinned, 'setThreadsPinned')({...input, operationId: ctx.operationId}));
         if (result.succeeded.length) notifyRead(ctx.operationId);
         return result;
     });

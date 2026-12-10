@@ -61,7 +61,7 @@ it('uses shared navigation to multi-select mail rows without opening or acknowle
     const module = createMailModule({client, sidebar, editor, selected: vi.fn(), scanners: async () => {}});
     cleanup.push(() => module.dispose());
     await module.workbench.start();
-    const rows = () => [...sidebar.querySelectorAll<HTMLElement>('[data-item-id]')];
+    const rows = () => [...sidebar.querySelectorAll<HTMLElement>('.vfs-node-item[data-item-id]')];
     expect(rows().map(row => row.dataset.itemId)).toEqual([first.id, second.id]);
     sidebar.querySelector<HTMLButtonElement>('[data-action=select-items]')!.click();
     rows()[0]!.click();

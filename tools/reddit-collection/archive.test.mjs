@@ -172,3 +172,44 @@ test('continues a web search after an article redirects out of scope', async () 
     assert.equal(result.unavailable, 1);
     assert.equal([...files.keys()].filter(path => path.endsWith('.email')).length, 1);
 });
+
+test('replaces a directly downloaded Reddit post without resetting its archive identity', async () => {
+    const url = 'https://www.reddit.com/r/LocalLLaMA/comments/abc/title/';
+    const file = 'reddit/abc.email', date = '2026-12-03T04:00:00.000Z';
+    const original = 'Subject: Original\nDate: ' + date + '\nMessage-ID: <abc@reddit.com>\nX-NestOS-Reddit-Format: 3\n\n' + url + '\n\n## 热门讨论\n\nOld reply';
+    const files = new Map([[file, original]]);
+    const vfs = {
+        async readFile(path) {if (files.has(path)) return files.get(path); throw Object.assign(new Error(), {code: 'ENOENT'});},
+        async writeFile(path, value) {files.set(path, value);},
+    };
+    const fetch = async text => collectReddit({mode: 'links', urls: [url], limit: 1, replaceExisting: true},
+        {vfs, operationId: 'replace-test'}, {async connect() {}, async call() {return url + '\n\n' + text;}});
+    await assert.rejects(fetch('# New title\n\nNo comments copied'), {code: 'REDDIT_DISCUSSION_UNAVAILABLE'});
+    assert.equal(files.get(file), original);
+    assert.equal((await fetch('# New title\n\nNew body\n\n## Comments Section\n\nNew reply')).written, 1);
+    assert.match(files.get(file), /^Subject: Original\n/);
+    assert.ok(files.get(file).includes('Date: ' + date));
+    assert.match(files.get(file), /New body[\s\S]+New reply/);
+    assert.doesNotMatch(files.get(file), /Old reply/);
+});
+
+test('replaces a web archive at its canonical path and keeps its original subject and date', async () => {
+    const url = 'https://example.org/article', files = new Map();
+    let draft = 'Initial body', title = 'Original title';
+    const vfs = {
+        async readFile(path) {if (files.has(path)) return files.get(path); throw Object.assign(new Error(), {code: 'ENOENT'});},
+        async writeFile(path, value) {files.set(path, value);},
+    };
+    const context = {vfs, operationId: 'replace-web'};
+    const args = {mode: 'links', urls: [url], limit: 1, site: 'example.org'};
+    const client = {async connect() {}, async call() {return '# ' + title + '\n' + url + '\n\n' + draft;}};
+    assert.equal((await collectWeb(args, context, client)).written, 1);
+    const path = [...files.keys()].find(key => key.endsWith('.email'));
+    const date = files.get(path).match(/^Date: .+$/m)?.[0];
+    draft = 'Updated body'; title = 'Updated title';
+    assert.equal((await collectWeb({...args, replaceExisting: true}, context, client)).written, 1);
+    assert.equal([...files.keys()].filter(key => key.endsWith('.email')).length, 1);
+    assert.match(files.get(path), /^Subject: Original title\n/);
+    assert.equal(files.get(path).match(/^Date: .+$/m)?.[0], date);
+    assert.ok(files.get(path).endsWith('Updated body'));
+});
