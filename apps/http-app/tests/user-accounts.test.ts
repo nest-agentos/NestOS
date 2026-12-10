@@ -91,9 +91,12 @@ it('accepts a password-only ordinary account and revokes its session when the pa
         headers: {origin, 'content-type': 'application/x-www-form-urlencoded'},
         body: new URLSearchParams({userId: id, password: secret}).toString()});
     expect((await fetcher(url)).headers.get('location')).toBe('/login');
-    expect(await (await fetcher(url + '/login')).text()).toContain('autocomplete="current-password"');
+    const page = await fetcher(url + '/login');
+    expect(page.headers.get('referrer-policy')).toBe('same-origin');
+    expect(await page.text()).toContain('autocomplete="current-password"');
     expect((await fetcher(url + '/api/identity')).status).toBe(401);
     expect((await login(userId, password, 'https://foreign.invalid')).status).toBe(403);
+    expect((await login(userId, password, 'null')).status).toBe(403);
     expect((await login('admin', password)).status).toBe(401);
     expect((await login(userId, 'wrong')).status).toBe(401);
     const reply = await login(userId, password);

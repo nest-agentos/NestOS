@@ -46,7 +46,7 @@ function page(response: ServerResponse, status: number, logout: boolean, message
 <label>密码<input name="password" type="password" autocomplete="current-password" required maxlength="1024"></label>`;
     response.writeHead(status, {'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store',
         'Content-Security-Policy': `default-src 'none'; script-src 'sha256-${scriptHash}'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'`,
-        'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer'});
+        'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'same-origin'});
     response.end(`<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${title}</title>
 <style>html{color-scheme:light dark;font:16px system-ui}body{margin:0;min-height:100svh;display:grid;place-items:center}main{width:min(22rem,calc(100vw - 3rem))}form,label{display:grid;gap:.65rem}form{gap:1rem}input,button{font:inherit;padding:.65rem;border:1px solid GrayText;border-radius:.4rem}button{cursor:pointer}h1{font-size:1.5rem}p{line-height:1.5}</style>
 <main><h1>${title}</h1>${message ? `<p role="alert">${message}</p>` : ''}<form method="post" action="${logout ? '/logout' : '/login'}">${fields}<button>${logout ? '退出登录' : '登录'}</button></form></main>${logout ? '' : `<script>${clearIdentity}</script>`}</html>`);
