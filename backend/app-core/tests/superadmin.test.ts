@@ -389,12 +389,32 @@ describe('SuperadminService core workflows & security boundaries', () => {
         await expect(mailToolInvoker(f.tools, ordinary)(toolId, {ref})).rejects.toMatchObject({remoteCode: 'SUPERADMIN_SESSION_REQUIRED'});
         expect(await invoke(toolId, {ref: {...ref, scope: 'user:other'}})).toMatchObject({status: 'unavailable', code: 'EACCES'});
         expect(await invoke(toolId, {ref, cursor: 'fake'})).toMatchObject({status: 'invalid_query', code: 'MAIL_BODY_QUERY_INVALID'});
-        const pages = await Promise.all(Array.from({length: 4}, () => invoke(toolId, {ref})));
-        expect(pages.map(page => page.bytes)).toEqual([2048, 2048, 2048, 2048]);
+        const pages = await Promise.all(Array.from({length: 8}, () => invoke(toolId, {ref})));
+        pages.push(...await Promise.all(Array.from({length: 8}, () => invoke(toolId, {ref}))));
+        expect(pages.map(page => page.bytes)).toEqual(Array(16).fill(2048));
         expect(await invoke(toolId, {ref})).toMatchObject({status: 'budget_exceeded', code: 'MAIL_BODY_BUDGET_EXCEEDED'});
         allowed = false;
         expect(await f.service.allowedToolIdsForSession(sessionId)).not.toContain(toolId);
         expect(await invoke(toolId, {ref})).toMatchObject({status: 'unavailable', code: 'EACCES'});
+    });
+
+    it('reads more than five small messages and stops at the distinct message limit', async () => {
+        const f = await setupFixture(), {sessionId} = await f.service.createSessionDraft();
+        const files = await f.vfs.openFileSystem('/home/admin/emails'), date = new Date().toUTCString();
+        for (let index = 0; index < 33; index++) {
+            await files.driver.createFile({parentPath: '/mail', name: index + '.email', recursive: true,
+                content: `Subject: Budget ${index}\nDate: ${date}\n\nShort message`});
+        }
+        const invoke = mailToolInvoker(f.tools, sessionId), query = {mode: 'messages', limit: 20};
+        const first = await invoke('superadmin_query_mail', query);
+        const second = await invoke('superadmin_query_mail', {...query, cursor: first.nextCursor});
+        const refs = [...first.items, ...second.items].map(item => item.ref);
+        expect(refs).toHaveLength(33);
+        for (const ref of refs.slice(0, 32)) {
+            expect(await invoke('superadmin_read_mail_body', {ref})).toMatchObject({status: 'ok', bytes: 13});
+        }
+        expect(await invoke('superadmin_read_mail_body', {ref: refs[32]}))
+            .toMatchObject({status: 'budget_exceeded', code: 'MAIL_BODY_BUDGET_EXCEEDED'});
     });
 
     it('confirms exact local mail refs, suppresses collection writes and retains only suppression after three months', async () => {

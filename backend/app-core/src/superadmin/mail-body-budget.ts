@@ -5,9 +5,9 @@ type ReadReceipt = {effectId: string; requestId: string; refId: string; mode: Ex
 type BodyRead = Omit<ReadReceipt, 'effectId' | 'bytes'>;
 type State = NonNullable<EffectExecutionContext['sessionState']>;
 
-const MAX_MESSAGES = 5;
+const MAX_MESSAGES = 32;
 const MAX_PAGES = 64;
-const limits = {preview: 8 * 1024, full: 1024 * 1024};
+const limits = {preview: 32 * 1024, full: 1024 * 1024};
 
 export function bodyReadBudget(execution: EffectExecutionContext, request: BodyRead) {
     const {sessionState, taskId, effectId, abortSignal} = execution;
