@@ -2,18 +2,18 @@
 import {fileURLToPath} from 'node:url';
 import {createServiceControl} from './index.mjs';
 import {fail} from './artifact.mjs';
-import {build, finishedTarget, parseRedeployArgs, redeploy, redeployStatus, targetsFor, registeredOptions} from './redeploy.mjs';
+import {build, finishedTarget, includeRegisteredTargets, parseRedeployArgs, redeploy, redeployStatus, targetsFor, registeredOptions} from './redeploy.mjs';
 const root=fileURLToPath(new URL('../..',import.meta.url));
 try{
  const [verb, ...rest] = process.argv.slice(2);
  if (verb === 'redeploy') {
   const {targets, configOnly} = parseRedeployArgs(rest);
-  const report = await redeploy(root, targets, undefined, {configOnly});
+  const report = await redeploy(root, await includeRegisteredTargets(targets), undefined, {configOnly});
   console.log(JSON.stringify(report));
   if (!report.targets.every(finishedTarget)) process.exitCode = 1;
  } else if (verb === 'redeploy-status') {
   const [argument, operation, ...extra] = rest;
-  const targets = targetsFor(argument);
+  const targets = await includeRegisteredTargets(targetsFor(argument));
   if (extra.length) throw fail('CELLS_REDEPLOY_ARGUMENTS_INVALID');
   const report = await redeployStatus(root, targets, operation);
   console.log(JSON.stringify(report));

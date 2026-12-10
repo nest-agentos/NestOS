@@ -2,13 +2,13 @@ import path from 'node:path';
 import {copyFile,rename,chmod,mkdir,readFile,writeFile} from 'node:fs/promises';
 import {DatabaseSync} from 'node:sqlite';
 import {artifact,json,save,fail,validId,digest} from './artifact.mjs';
-import {command,ready,runningHash,runningProcess,guestStorage,installedExecutable,readConfiguration} from './guest.mjs';
+import {command,ready,runningHash,runningProcess,guestStorage,readConfiguration} from './guest.mjs';
 /** External business plugin: its private options grant access to exactly one managed VM. */
 export async function createServiceControl(options,ports){
  if(!validId(options.id)||!validId(options.vm)||options.packageId!==undefined&&!validId(options.packageId)||['root','executable','identity','stateDirectory','server'].some(key=>typeof options[key]!=='string'||!path.isAbsolute(options[key])))throw fail('CELLS_CONTROLLER_CONFIGURATION_INVALID');
  if(options.receiptServiceIds!==undefined&&(!Array.isArray(options.receiptServiceIds)||!options.receiptServiceIds.every(validId)))
   throw fail('CELLS_CONTROLLER_CONFIGURATION_INVALID');
- ports??={command,ready,hash:runningHash,process:runningProcess,...(options.executable===installedExecutable?guestStorage(options):{})};
+ ports??={command,ready,hash:runningHash,process:runningProcess,...guestStorage(options)};
  await mkdir(options.stateDirectory,{recursive:true,mode:0o700});return new CellsDeployment(options,ports);
 }
 class CellsDeployment {

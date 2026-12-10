@@ -4,11 +4,19 @@ import {constants} from 'node:fs';
 import path from 'node:path';
 import {promisify} from 'node:util';
 import {setTimeout as delay} from 'node:timers/promises';
-import {fail} from './artifact.mjs';
+import {fail, validId} from './artifact.mjs';
 
 const exec = promisify(execFile);
 export const installedExecutable = '/usr/local/lib/nestos/cells/cells';
 export const installedConfig = '/usr/local/lib/nestos/cells/cells.toml';
+
+export function guestInstallDirectory(options) {
+    if (options.executable === installedExecutable) return path.dirname(installedExecutable);
+    const packageId = options.packageId ?? options.id;
+    if (!validId(packageId)) return;
+    const directory = `/home/agent/.local/share/firecracker-services/${packageId}/runtime`;
+    if (options.executable === directory + '/cells') return directory;
+}
 
 export async function command(file, args, timeout = 15000, input, maxBuffer = 262144) {
     try {
@@ -31,12 +39,31 @@ export async function command(file, args, timeout = 15000, input, maxBuffer = 26
 
 const quote = value => "'" + value.replaceAll("'", "'\\''") + "'";
 
-export async function ready(options, run = command) {
+async function managedStatus(options, run) {
     const value = JSON.parse(await run('sudo', ['-n', options.server, 'service', 'status', options.vm]));
     const packageId = options.packageId ?? options.id;
     if (value.service !== packageId || value.vm !== options.vm || value.rootDisk?.retained !== true)
         throw Object.assign(fail('SERVICE_BINDING_MISMATCH'), {expectedPackageId: packageId, actualPackageId: value.service});
-    return value.state === 'ready';
+    return value;
+}
+
+export async function ready(options, run = command) {
+    return (await managedStatus(options, run)).state === 'ready';
+}
+
+export async function startManagedForRedeploy(options, run = command, wait = waitForManagedRestart) {
+    const state = (await managedStatus(options, run)).state;
+    if (state === 'ready') return false;
+    if (state === 'stopped') {
+        try {
+            await run('sudo', ['-n', options.server, 'service', 'start', options.vm], 120000);
+        } catch (error) {
+            if (error.code !== 'SERVICE_COMMAND_EXIT_1') throw error;
+        }
+    }
+    const result = await wait(async () => ({state: await ready(options, run) ? 'succeeded' : 'running'}));
+    if (result.state !== 'succeeded') throw fail('SERVICE_NOT_READY');
+    return state === 'stopped';
 }
 
 async function guestCommand(options, args, input, maxBuffer) {
@@ -75,7 +102,8 @@ print(rows[0])
 
 export async function runningProcess(options) {
     const args = ['python3', '-c', hashProcess, options.executable];
-    if (options.executable === installedExecutable) args.push(installedConfig);
+    const directory = guestInstallDirectory(options);
+    if (directory) args.push(directory + '/cells.toml');
     const output = await guestCommand(options, args);
     return {hash: checkedHash(output), generation: checkedGeneration(output.split(/\s+/)[1])};
 }
@@ -240,7 +268,9 @@ export function serviceStorage(run, directory = '/usr/local/lib/nestos/cells') {
 }
 
 export function guestStorage(options) {
-    return {...serviceStorage((args, input, maxBuffer) => guestCommand(options, args, input, maxBuffer)),
+    const directory = guestInstallDirectory(options);
+    if (!directory) return {};
+    return {...serviceStorage((args, input, maxBuffer) => guestCommand(options, args, input, maxBuffer), directory),
         waitForRestart: waitForManagedRestart};
 }
 

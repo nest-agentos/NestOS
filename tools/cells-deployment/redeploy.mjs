@@ -4,15 +4,16 @@ import {mkdir, readFile, readlink, realpath, stat, writeFile} from 'node:fs/prom
 import {homedir} from 'node:os';
 import path from 'node:path';
 import {createServiceControl} from './index.mjs';
-import {checkedGeneration, command, installedConfig, installedExecutable, readConfiguration, serviceStorage} from './guest.mjs';
+import {checkedGeneration, command, guestInstallDirectory, installedConfig, installedExecutable, readConfiguration, serviceStorage, startManagedForRedeploy} from './guest.mjs';
 import {artifact, digest, fail, packageArtifact, validId} from './artifact.mjs';
 
 const localUnit = 'nestos-cells-local.service';
 const vmTarget = 'cell-x1';
+const additionalTargets = ['cell-han'];
 
 export function targetsFor(target = 'all') {
     if (target === 'all') return [vmTarget, 'local'];
-    if (target === vmTarget || target === 'local') return [target];
+    if (target === vmTarget || target === 'local' || additionalTargets.includes(target)) return [target];
     throw fail('CELLS_REDEPLOY_TARGET_INVALID');
 }
 
@@ -119,13 +120,26 @@ export async function registeredOptions(target = vmTarget) {
     return matches[0].options;
 }
 
-async function vmControl(root) {
-    const options = await registeredOptions();
-    if (options?.id !== vmTarget || !validId(options.vm) || typeof options.root !== 'string' || !path.isAbsolute(options.root))
+export async function includeRegisteredTargets(targets, lookup = registeredOptions) {
+    if (targets.length === 1) return targets;
+    const registered = await Promise.all(additionalTargets.map(async target => {
+        try {await lookup(target); return target;}
+        catch (error) {
+            if (!['SERVICE_TARGET_UNAVAILABLE', 'SERVICE_MODULE_CONFIG_MISSING'].includes(error.code)) throw error;
+            return undefined;
+        }
+    }));
+    return [vmTarget, ...registered.filter(Boolean), 'local'];
+}
+
+async function vmControl(root, target) {
+    const options = await registeredOptions(target);
+    if (options?.id !== target || !validId(options.vm) || typeof options.root !== 'string' || !path.isAbsolute(options.root))
         throw fail('SERVICE_BINDING_MISMATCH');
     if (!await sameDirectory(options.root, root)) throw fail('SERVICE_SOURCE_ROOT_MISMATCH');
-    if (options.executable !== installedExecutable) throw fail('CELLS_INSTALL_GUEST_BINDING_MISMATCH');
-    return createServiceControl({...options, configSource: process.env.NESTOS_CELLS_X1_CONFIG ?? options.configSource});
+    if (!guestInstallDirectory(options)) throw fail('CELLS_INSTALL_GUEST_BINDING_MISMATCH');
+    const configSource = target === vmTarget ? process.env.NESTOS_CELLS_X1_CONFIG ?? options.configSource : options.configSource;
+    return createServiceControl({...options, configSource});
 }
 
 async function localPid() {
@@ -209,7 +223,7 @@ export async function deploymentConfiguration(control, resolveSource = vmConfigu
     const {id, configSource, packageId = id} = control.options;
     let source = configSource;
     let kind = id === 'local' ? 'local-file' : 'vm-file';
-    if (id === vmTarget && source === undefined) {
+    if (id !== 'local' && source === undefined) {
         try {source = await resolveSource(packageId);}
         catch (error) {
             if (error.code !== 'CELLS_CONFIG_MANIFEST_UNAVAILABLE') throw error;
@@ -231,12 +245,19 @@ async function validateConfig(binary, bytes, _control, target) {
 
 export const finishedTarget = row => row.state === 'succeeded' || row.state === 'unchanged';
 
-const controlFor = (root, target) => target === 'local' ? localControl(root) : vmControl(root);
+const controlFor = (root, target) => target === 'local' ? localControl(root) : vmControl(root, target);
+
+async function startForRedeploy(control, target) {
+    if (target !== 'local') return startManagedForRedeploy(control.options);
+    if (await localPid() !== undefined) return false;
+    await command('sudo', ['-n', 'systemctl', 'start', localUnit], 120000);
+    return true;
+}
 
 export async function redeploy(root, targets, operations, options = {}) {
     const provided = operations ?? {};
     const resolved = operations === undefined
-        ? {build, controlFor, deploymentConfiguration, validateConfig}
+        ? {build, controlFor, deploymentConfiguration, validateConfig, startForRedeploy}
         : {build, controlFor, ...provided};
     const configOnly = options.configOnly === true;
     const operationId = randomUUID();
@@ -293,6 +314,9 @@ async function preflight(root, targets, operations, operationId) {
             operationId, target, stage: 'preflight', result, code, configurationSource, ...binding, durationMs: Date.now() - started}));
         try {
             const control = await operations.controlFor(root, target);
+            if (await operations.startForRedeploy?.(control, target))
+                console.info(JSON.stringify({operation: 'cells.redeploy', operationId, target, stage: 'start',
+                    result: 'success', durationMs: Date.now() - started}));
             await control.reconcilePending?.(operationId);
             const current = await control.describe();
             const config = await operations.deploymentConfiguration?.(control);

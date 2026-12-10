@@ -6,8 +6,8 @@ import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {createServiceControl} from './index.mjs';
 import {packageArtifact,digest,save} from './artifact.mjs';
-import {build, deploymentConfiguration, parseRedeployArgs, readConfiguration, redeploy, sameDirectory, sameExecutablePath, targetsFor, vmConfigurationSource} from './redeploy.mjs';
-import {command, ready, serviceStorage, waitForManagedRestart} from './guest.mjs';
+import {build, deploymentConfiguration, includeRegisteredTargets, parseRedeployArgs, readConfiguration, redeploy, sameDirectory, sameExecutablePath, targetsFor, vmConfigurationSource} from './redeploy.mjs';
+import {command, guestInstallDirectory, ready, serviceStorage, startManagedForRedeploy, waitForManagedRestart} from './guest.mjs';
 async function fixture(t){
  const root=await mkdtemp(path.join(tmpdir(),'cells-delivery-'));t.after(()=>rm(root,{recursive:true,force:true}));
  await mkdir(root+'/tools/cells/target/release',{recursive:true});await writeFile(root+'/tools/cells/target/release/cells','candidate');
@@ -391,10 +391,45 @@ test('parses redeploy arguments including --config-only in either position', () 
  assert.deepEqual(parseRedeployArgs(['--config-only']), {targets: ['cell-x1', 'local'], configOnly: true});
  assert.deepEqual(parseRedeployArgs(['local', '--config-only']), {targets: ['local'], configOnly: true});
  assert.deepEqual(parseRedeployArgs(['--config-only', 'cell-x1']), {targets: ['cell-x1'], configOnly: true});
+ assert.deepEqual(parseRedeployArgs(['cell-han']), {targets: ['cell-han'], configOnly: false});
  assert.throws(() => parseRedeployArgs(['--config-only', 'unknown-target']), {code: 'CELLS_REDEPLOY_TARGET_INVALID'});
  assert.throws(() => parseRedeployArgs(['--config-only', '--config-only']), {code: 'CELLS_REDEPLOY_ARGUMENTS_INVALID'});
  assert.throws(() => parseRedeployArgs(['local', 'cell-x1']), {code: 'CELLS_REDEPLOY_ARGUMENTS_INVALID'});
  assert.throws(() => parseRedeployArgs(['--unknown']), {code: 'CELLS_REDEPLOY_ARGUMENTS_INVALID'});
+});
+
+test('includes cell-han in the default redeploy only when an administrator registered it', async () => {
+ const registered = async target => ({id: target});
+ const absent = async () => {throw Object.assign(new Error('missing'), {code: 'SERVICE_TARGET_UNAVAILABLE'});};
+ assert.deepEqual(await includeRegisteredTargets(targetsFor(), registered), ['cell-x1', 'cell-han', 'local']);
+ assert.deepEqual(await includeRegisteredTargets(targetsFor(), absent), ['cell-x1', 'local']);
+ assert.deepEqual(await includeRegisteredTargets(['local'], absent), ['local']);
+});
+
+test('restricts private guest installations to the bound package directory', () => {
+ const directory = '/home/agent/.local/share/firecracker-services/cell-han/runtime';
+ const options = {id: 'cell-han', executable: directory + '/cells'};
+ assert.equal(guestInstallDirectory(options), directory);
+ assert.equal(guestInstallDirectory({...options, packageId: 'other'}), undefined);
+ assert.equal(guestInstallDirectory({...options, executable: '/home/li/share/han/cells'}), undefined);
+});
+
+test('redeploy starts a stopped bound VM, leaves a ready VM running, and rejects the wrong package', async () => {
+ const options = {server: '/server', id: 'cell-han', vm: 'cell-han'};
+ const commands = [];
+ const result = {state: 'stopped', vm: 'cell-han', service: 'cell-han', rootDisk: {retained: true}};
+ const run = async (_command, args) => {
+  commands.push(args.slice(2));
+  if (args[3] === 'start') result.state = 'ready';
+  return JSON.stringify(result);
+ };
+ assert.equal(await startManagedForRedeploy(options, run), true);
+ assert.deepEqual(commands, [['service','status','cell-han'],['service','start','cell-han'],['service','status','cell-han']]);
+ commands.length = 0;
+ assert.equal(await startManagedForRedeploy(options, run), false);
+ result.service = 'other-package';
+ await assert.rejects(startManagedForRedeploy(options, run), {code: 'SERVICE_BINDING_MISMATCH'});
+ assert.deepEqual(commands, [['service','status','cell-han'],['service','status','cell-han']]);
 });
 
 test('validates and installs config-only updates without touching the binary or creating binary backups', async t => {
