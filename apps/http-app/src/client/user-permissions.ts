@@ -1,4 +1,4 @@
-import {CELLS_IDENTITY_ENDPOINT, CELLS_PROJECT_ACCESS_ENDPOINT, PERSONAL_MODELS_ENDPOINT, GLOBAL_MODEL_BUDGETS_ENDPOINT, USER_MODULE_PERMISSIONS_ENDPOINT, USER_ACCOUNTS_ENDPOINT, AUTH_ACTIVITY_ENDPOINT, SERVER_CA_CERTIFICATE_ENDPOINT, type CellsIdentityManagement} from '@nestos/app-contracts/user-permissions';
+import {CELLS_IDENTITY_ENDPOINT, CELLS_PROJECT_ACCESS_ENDPOINT, PERSONAL_MODELS_ENDPOINT, GLOBAL_MODEL_BUDGETS_ENDPOINT, USER_MODULE_PERMISSIONS_ENDPOINT, USER_ACCOUNTS_ENDPOINT, AUTH_ACTIVITY_ENDPOINT, SERVER_CA_CERTIFICATE_ENDPOINT, USER_VMM_ENDPOINT, type CellsIdentityManagement} from '@nestos/app-contracts/user-permissions';
 
 export function cellsIdentities(fetcher: typeof fetch, manageAccounts = false): CellsIdentityManagement {
     const request = async <T>(url: string, options?: RequestInit): Promise<T> => {
@@ -15,6 +15,11 @@ export function cellsIdentities(fetcher: typeof fetch, manageAccounts = false): 
                 ...(userId ? {userId} : {}), ...(failuresOnly ? {failuresOnly: 'true'} : {}),
             }), {signal}),
             caCertificate: signal => request(SERVER_CA_CERTIFICATE_ENDPOINT, {signal}),
+        } : undefined,
+        vmms: manageAccounts ? {
+            overview: signal => request(USER_VMM_ENDPOINT, {signal}),
+            change: command => request(USER_VMM_ENDPOINT, post(command)),
+            status: (operationId, signal) => request(USER_VMM_ENDPOINT + '?' + new URLSearchParams({operationId}), {signal}),
         } : undefined,
         modules: {
             overview: (userId, signal) => request(USER_MODULE_PERMISSIONS_ENDPOINT + (userId ? '?' + new URLSearchParams({userId}) : ''), {signal}),

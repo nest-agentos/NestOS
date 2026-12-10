@@ -8,6 +8,7 @@ import {TerminalStore} from './terminal-store';
 import type {TerminalCommand} from '@nestos/app-contracts/services';
 import {LocalTmuxError, localTmuxSessions, runLocalTmux, tmuxEnvironment, tmuxSocket, validLocalTarget} from './local-tmux';
 import {tmuxWindows} from './tmux-windows';
+import {USER_VMM_HELPER, userVmmAvailable, vmmUserId} from '../http/user-vmm-api';
 import {TerminalOutputNotifier} from './output-notifier';
 
 const logger = createModuleLogger('server-terminal');
@@ -43,6 +44,14 @@ export class NodeServerTerminals implements ServerTerminals {
             };
         });
     }
+    openVmmShell(userId: string): Promise<ServerTerminal> {
+        return this.open('openVmmShell', 'vmm', async () => {
+            if (!vmmUserId.safeParse(userId).success || !userVmmAvailable())
+                throw new FSError('ECAPABILITY', 'An approved user VMM is required');
+            return {file:'/usr/bin/sudo', args:['-n', '--', USER_VMM_HELPER, 'shell', userId],
+                env:{PATH:'/usr/bin:/bin', TERM:'xterm-256color'}};
+        });
+    }
     async listLocalSessions(): Promise<string[]> {
         const operationId = randomUUID(), started = Date.now();
         const detail = {operation: 'listLocalSessions', operationId, stage: 'tmux'};
@@ -64,7 +73,7 @@ export class NodeServerTerminals implements ServerTerminals {
             return {file: 'tmux', args: [...tmuxSocket, 'attach-session', '-t', match.id], env: tmuxEnvironment(), tmux: match.id};
         });
     }
-    private async open(operation: string, prepareStage: 'history' | 'tmux',
+    private async open(operation: string, prepareStage: 'history' | 'tmux' | 'vmm',
         prepare: (id: string) => Promise<{file: string; args: string[]; env: NodeJS.ProcessEnv; tmux?: string}>): Promise<ServerTerminal> {
         if (this.closed) throw new FSError('EIO', 'Terminal view is closed');
         if (this.sessions.size + this.opening >= 2) throw new FSError('EBUSY', 'Close an existing server terminal first');
@@ -78,7 +87,7 @@ export class NodeServerTerminals implements ServerTerminals {
             if (this.closed) throw new FSError('EIO', 'Terminal view is closed');
             stage = 'spawn';
             const pty = spawn(file, args, {name: 'xterm-256color', cols: 80, rows: 24, cwd: homedir(), env});
-            const inputHistory = this.store?.inputHistory(tmux ? 'local-tmux' : 'bash', this.lifetime.signal);
+            const inputHistory = prepareStage !== 'vmm' ? this.store?.inputHistory(tmux ? 'local-tmux' : 'bash', this.lifetime.signal) : undefined;
             const terminal = new LiveTerminal(id, pty, () => this.sessions.delete(terminal), inputHistory, tmux);
             this.sessions.add(terminal);
             logger.info('Server terminal opened', {operation, operationId: id, stage, result: 'success', durationMs: Date.now() - started});
@@ -90,6 +99,7 @@ export class NodeServerTerminals implements ServerTerminals {
             if (error instanceof FSError) throw error;
             throw new FSError('ECAPABILITY', stage === 'driver'
                 ? 'Server terminal driver is unavailable; check the node-pty native module'
+                : prepareStage === 'vmm' ? 'Could not start the approved VMM SSH terminal'
                 : prepareStage === 'tmux' ? 'Local tmux could not start; check tmux and the service account’s default socket'
                 : stage === 'history' ? 'Terminal history storage is unavailable; check private storage permissions' : 'Server Bash could not start; check /bin/bash and the service account home directory');
         } finally { this.opening--; }

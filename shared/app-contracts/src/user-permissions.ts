@@ -50,6 +50,7 @@ export interface CellsProjectReceipt extends CellsProjectTarget {
 }
 export interface CellsIdentityManagement {
     accounts?: UserAccountsManagement;
+    vmms?: UserVmmManagement;
     personalModels?: PersonalModelsManagement;
     modules?: UserModulesManagement;
     modelBudgets?: ModelBudgetsManagement;
@@ -198,4 +199,44 @@ export interface UserAccountsManagement {
     change(command: UserAccountCommand): Promise<UserAccountReceipt>;
     activity(filter: {failuresOnly?: boolean; userId?: string}, signal?: AbortSignal): Promise<AuthActivity[]>;
     caCertificate?(signal?: AbortSignal): Promise<ServerCaCertificateBundle>;
+}
+
+export const USER_VMM_ENDPOINT = '/api/user-permissions/vmms';
+export type UserVmmAction = 'create' | 'delete' | 'reset' | 'upgrade' | 'rollback' | 'verify';
+export interface UserVmm {
+    userId: string;
+    vmId: string;
+    state: 'absent' | 'running' | 'stopped';
+    revision: string;
+    rootSizeBytes: number;
+    imageVersion: string | null;
+    rollbackId: string | null;
+    canCreate: boolean;
+    operation?: UserVmmReceipt | null;
+}
+export interface UserVmmOverview {
+    machines: UserVmm[];
+    images: Array<{version: string; latest: boolean}>;
+}
+export interface UserVmmCommand {
+    userId: string;
+    action: UserVmmAction;
+    operationId: string;
+    revision: string;
+    imageVersion?: string;
+}
+export type VmmAuthStatus = 'ready' | 'configured' | 'missing' | 'unverified' | 'unreachable';
+export interface UserVmmReceipt {
+    operationId: string;
+    userId: string;
+    action: UserVmmAction;
+    state: 'queued' | 'running' | 'succeeded' | 'failed' | 'unknown';
+    durationMs?: number;
+    code?: string;
+    authentication?: Record<'codex' | 'claude' | 'agy', VmmAuthStatus>;
+}
+export interface UserVmmManagement {
+    overview(signal?: AbortSignal): Promise<UserVmmOverview>;
+    change(command: UserVmmCommand): Promise<UserVmmReceipt>;
+    status(operationId: string, signal?: AbortSignal): Promise<UserVmmReceipt>;
 }

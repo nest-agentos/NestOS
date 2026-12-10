@@ -14,7 +14,7 @@ import {UserModulePermissions} from '../storage/user-module-permissions';
 import {userModulesApi} from './user-modules-api';
 import {UserAccounts} from './user-accounts';
 import {userAccountsApi} from './user-accounts-api';
-import {AUTH_ACTIVITY_ENDPOINT, SERVER_CA_CERTIFICATE_ENDPOINT, USER_ACCOUNTS_ENDPOINT} from '@nestos/app-contracts/user-permissions';
+import {AUTH_ACTIVITY_ENDPOINT, SERVER_CA_CERTIFICATE_ENDPOINT, USER_ACCOUNTS_ENDPOINT, USER_VMM_ENDPOINT} from '@nestos/app-contracts/user-permissions';
 import type {CertificateAuth} from './certificates';
 import {GlobalModelBudgets} from '../storage/global-model-budgets';
 import {billedHarnessForProfile, type HarnessBudgetScope} from '../storage/harness-model-budgets';
@@ -23,6 +23,7 @@ import {globalModelBudgetsApi} from './global-model-budgets-api';
 import {personalModelsApi} from './personal-models-api';
 import {ManagedCells} from './managed-cells';
 import {CellsIdentities} from './cells-identities';
+import {userVmmApi} from './user-vmm-api';
 import {cellsIdentityApi} from './user-permissions-api';
 import type {HttpHostOptions} from './start-host';
 import {openUserApplication, privateDirectory, userAudit, userErrorCode, validateUserHostPaths} from './user-application';
@@ -234,12 +235,14 @@ export async function startUserHost(options: HttpHostOptions) {
                 server.revokeLogin(id, fingerprint, passwordOnly);
                 passwordServer?.revokeLogin(id, fingerprint, passwordOnly);
             });
+        const vmms = userVmmApi(audit, enrolledUsers);
         const userPermissions: import('./user-permissions-api').UserPermissionsApi = (request, ...args) => {
             const endpoint = new URL(request.url ?? '/', 'https://localhost').pathname;
             if (endpoint === USER_ACCOUNTS_ENDPOINT || endpoint === AUTH_ACTIVITY_ENDPOINT || endpoint === SERVER_CA_CERTIFICATE_ENDPOINT) {
                 if (!accountsApi) throw new FSError('ECAPABILITY', 'Account administration is unavailable');
                 return accountsApi(request, ...args);
             }
+            if (endpoint === USER_VMM_ENDPOINT) return vmms(request, ...args);
             if (endpoint === USER_MODULE_PERMISSIONS_ENDPOINT) return moduleApi(request, ...args);
             if (endpoint === PERSONAL_MODELS_ENDPOINT) return modelPermissions(request, ...args);
             if (endpoint === GLOBAL_MODEL_BUDGETS_ENDPOINT) return modelBudgets(request, ...args);

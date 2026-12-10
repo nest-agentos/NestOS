@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import {afterEach, expect, it, vi} from 'vitest';
 import {t} from '@nestos/common';
-import type {CellsIdentityManagement} from '@nestos/app-contracts/user-permissions';
+import type {CellsIdentityManagement, UserVmmCommand} from '@nestos/app-contracts/user-permissions';
 import {UserManagementEditor} from '../../app-settings/src/editors/UserManagementEditor';
 
 let editor: UserManagementEditor | undefined;
@@ -90,4 +90,34 @@ it('loads registered project names on demand and assigns the selected project fo
         userId: 'alice', projectId: 'docs', serverId: 'node', serverProjectId: 'remote-project', access: 'rw',
     }));
     expect(service.listProjects).toHaveBeenCalledTimes(1);
+});
+
+it('loads VMMs on demand and confirms the selected root version before submitting', async () => {
+    const confirm = vi.spyOn(globalThis, 'confirm').mockReturnValue(false);
+    const vmms: NonNullable<CellsIdentityManagement['vmms']> = {
+        overview: vi.fn(async () => ({
+            images:[{version:'stable', latest:false}, {version:'next', latest:true}],
+            machines:[{userId:'alice', vmId:'cell-alice', state:'running', revision:'f'.repeat(64),
+                rootSizeBytes:2*1024**3, imageVersion:'stable', rollbackId:null, canCreate:true}],
+        })),
+        change: vi.fn(async (command: UserVmmCommand) => ({...command, state:'queued'})),
+        status: vi.fn(),
+    };
+    try {
+        const root = await open({overview: async () => ({
+            account:{id:'admin', home:'/home/admin', canConfigureCellsMounts:true}, nodes:[],
+        }), replace:vi.fn(), vmms});
+        expect(vmms.overview).not.toHaveBeenCalled();
+        [...root.querySelectorAll<HTMLButtonElement>('[role=tab]')]
+            .find(button => button.textContent === t('userManagement.vmm.tab'))!.click();
+        const upgrade = '[data-vmm-user="alice"] [data-action="upgrade"]';
+        await vi.waitFor(() => expect(root.querySelector(upgrade)).toBeTruthy());
+        root.querySelector<HTMLButtonElement>(upgrade)!.click();
+        expect(vmms.change).not.toHaveBeenCalled();
+        confirm.mockReturnValue(true);
+        root.querySelector<HTMLButtonElement>(upgrade)!.click();
+        await vi.waitFor(() => expect(vmms.change).toHaveBeenCalledExactlyOnceWith({
+            action:'upgrade', userId:'alice', imageVersion:'next', revision:'f'.repeat(64), operationId:expect.any(String),
+        }));
+    } finally {confirm.mockRestore();}
 });

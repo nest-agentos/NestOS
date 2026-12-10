@@ -1,4 +1,6 @@
 import { createModuleLogger, randomUUID, t } from '@nestos/common';
+import type {ServerTerminals} from '@nestos/app-contracts/services';
+import {UserVmmTerminal} from './user-vmm-terminal';
 import type { CellsIdentityManagement } from '@nestos/app-contracts/user-permissions';
 import { hasFormChanges } from '@nestos/ui-common';
 import { BaseSettingsEditor, type EditorOptions } from '@nestos/ui-common-adapter';
@@ -8,20 +10,25 @@ const log = createModuleLogger('user-management');
 
 export class UserManagementEditor extends BaseSettingsEditor<CellsIdentityManagement> {
     private view?: UserManagementView;
+    private readonly vmmTerminal?: UserVmmTerminal;
 
     constructor(
         container: HTMLElement,
         service: CellsIdentityManagement,
         options: EditorOptions,
         private readonly initialTab: UserManagementTab = 'users',
+        terminals?: ServerTerminals,
     ) {
         super(container, service, options);
+        if (terminals?.openVmmShell) this.vmmTerminal = new UserVmmTerminal(container, terminals);
     }
 
     override async render(): Promise<void> {
+        await this.vmmTerminal?.destroy();
         this.view?.destroy();
         const services: UserManagementServices = {
             accounts: this.service.accounts,
+            vmms: this.service.vmms,
             modules: this.service.modules,
             modelBudgets: this.service.modelBudgets,
             personalModels: this.service.personalModels,
@@ -34,6 +41,7 @@ export class UserManagementEditor extends BaseSettingsEditor<CellsIdentityManage
                 t: (key, params) => t(key as Parameters<typeof t>[0], params),
                 randomUUID: () => randomUUID(),
                 log,
+                openVmmShell: this.vmmTerminal ? id => {void this.vmmTerminal?.open(id);} : undefined,
                 hasFormChanges: element => hasFormChanges(element),
             },
             { initialTab: this.initialTab },
@@ -56,6 +64,7 @@ export class UserManagementEditor extends BaseSettingsEditor<CellsIdentityManage
     }
 
     override async destroy(): Promise<void> {
+        await this.vmmTerminal?.destroy();
         this.view?.destroy();
         this.view = undefined;
         await super.destroy();

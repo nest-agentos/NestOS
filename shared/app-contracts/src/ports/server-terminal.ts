@@ -35,6 +35,7 @@ export interface TerminalInputHistory {
 
 export interface ServerTerminals {
     openTerminal(): Promise<ServerTerminal>;
+    openVmmShell?(userId: string): Promise<ServerTerminal>;
     listLocalSessions(): Promise<string[]>;
     attachLocalSession(target: string): Promise<ServerTerminal>;
     listCommands(): Promise<TerminalCommand[]>;

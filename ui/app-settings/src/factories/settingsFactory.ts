@@ -77,7 +77,7 @@ export const createSettingsFactory = ({ settingsService, agentService, connectio
                 if (userPermissions) {
                     const { UserManagementEditor } = await import('../editors/UserManagementEditor');
                     const initialTab = nodeId === 'personal-models' ? 'personal-models' : 'users';
-                    editor = new UserManagementEditor(container, userPermissions, options, initialTab);
+                    editor = new UserManagementEditor(container, userPermissions, options, initialTab, serverTerminals);
                 }
                 break;
             }

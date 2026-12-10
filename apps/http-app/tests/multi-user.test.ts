@@ -164,6 +164,14 @@ it('shares definitions while rejecting non-admin configuration writes and cross-
     expect(config).toContain('user.runtime.ready');
     expect(config).not.toContain('admin-private-content'); expect(config).not.toContain('alice-private-content'); expect(config).not.toContain('shared-secret-test');
 });
+it('rejects ordinary users at the VMM inventory and mutation boundary', async () => {
+    const endpoint = origin() + '/api/user-permissions/vmms';
+    expect((await alice.fetcher(endpoint)).status).toBe(403);
+    const response = await alice.fetcher(endpoint, {method:'POST', headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({action:'delete', userId:'alice', revision:'a'.repeat(64), operationId:randomUUID()})});
+    expect(response.status).toBe(403);
+});
+
 it('requires the enrolled administrator to change Cells connections and mounts', async () => {
     const [a, b] = await Promise.all([view(admin.fetcher, 'cells-admin'), view(alice.fetcher, 'cells-alice')]);
     const remote = b.services.projects.remoteMounts!;
