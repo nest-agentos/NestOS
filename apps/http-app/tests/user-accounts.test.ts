@@ -89,13 +89,16 @@ it('accepts a password-only ordinary account and revokes its session when the pa
     const browser = new Agent({ca: await readFile(path.join(certs, 'ca.crt')), keepAlive: true, maxCachedSessions: 0});
     devices.push(browser);
     const fetcher = certificateFetch(browser).fetcher;
-    const login = (id: string, secret: string, origin = url) => fetcher(url + '/login', {method: 'POST',
+    const login = (id: string, secret: string, origin = url, remember = false) => fetcher(url + '/login', {method: 'POST',
         headers: {origin, 'content-type': 'application/x-www-form-urlencoded'},
-        body: new URLSearchParams({userId: id, password: secret}).toString()});
+        body: new URLSearchParams({userId: id, password: secret, ...(remember && {remember: '1'})}).toString()});
     expect((await fetcher(url)).headers.get('location')).toBe('/login');
     const page = await fetcher(url + '/login');
     expect(page.headers.get('referrer-policy')).toBe('same-origin');
-    expect(await page.text()).toContain('autocomplete="current-password"');
+    const form = await page.text();
+    expect(form).toContain('autocomplete="current-password"');
+    expect(form).toContain('name="remember" type="checkbox" value="1"');
+    expect(form).not.toMatch(/<input[^>]+name="remember"[^>]+\bchecked\b/);
     expect((await fetcher(url + '/api/identity')).status).toBe(401);
     expect((await login(userId, password, 'https://foreign.invalid')).status).toBe(403);
     expect((await login(userId, password, 'null')).status).toBe(403);
@@ -105,8 +108,10 @@ it('accepts a password-only ordinary account and revokes its session when the pa
     expect(reply.status).toBe(303);
     const header = reply.headers.get('set-cookie')!;
     expect(header).toMatch(/^__Host-NestOS-Session=.*; Path=\/; Secure; HttpOnly; SameSite=Strict$/);
+    expect(header).not.toMatch(/Max-Age|Expires/i);
     const cookie = header.split(';')[0];
     expect(await (await fetcher(url + '/api/identity', {headers: {cookie}})).json()).toEqual({userId});
+    expect((await fetcher(url + '/login', {headers: {cookie}})).headers.get('location')).toBe('/');
     expect((await fetcher(url + USER_ACCOUNTS_ENDPOINT, {headers: {cookie}})).status).toBe(403);
     expect((await fetcher(url + '/api/application', {method: 'POST', headers: {cookie, origin: url, 'X-NestOS-User': 'admin'}})).status).toBe(403);
     expect(await (await admin.fetcher(url + '/api/identity', {headers: {cookie}})).json()).toEqual({userId: 'admin'});
@@ -124,8 +129,13 @@ it('accepts a password-only ordinary account and revokes its session when the pa
     }
     expect((await fetcher(url + '/api/identity', {headers: {cookie}})).status).toBe(401);
     expect((await login(userId, password)).status).toBe(401);
-    const fresh = (await login(userId, next)).headers.get('set-cookie')!.split(';')[0];
-    expect((await fetcher(url + '/logout', {method: 'POST', headers: {cookie: fresh, origin: url}})).status).toBe(303);
+    const persistent = (await login(userId, next, url, true)).headers.get('set-cookie')!;
+    expect(persistent).toContain('Max-Age=43200');
+    const fresh = persistent.split(';')[0];
+    expect(await (await fetcher(url + '/api/identity', {headers: {cookie: fresh}})).json()).toEqual({userId});
+    const logout = await fetcher(url + '/logout', {method: 'POST', headers: {cookie: fresh, origin: url}});
+    expect(logout.status).toBe(303);
+    expect(logout.headers.get('set-cookie')).toContain('Max-Age=0');
     expect((await fetcher(url + '/api/identity', {headers: {cookie: fresh}})).status).toBe(401);
     await change({action: 'remove-password', userId});
     expect((await login(userId, next)).status).toBe(401);

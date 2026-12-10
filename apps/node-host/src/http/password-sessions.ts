@@ -20,7 +20,7 @@ export class PasswordSessions {
 
     constructor(private readonly credential: (userId: string) => StoredPassword | undefined) {}
 
-    async signIn(userId: string, password: string, address: string) {
+    async signIn(userId: string, password: string, address: string, remember = false) {
         if (this.verifying >= 3 || !this.allowAttempt(address, userId)) return {state: 'throttled'} as const;
         this.verifying++;
         try {
@@ -32,7 +32,7 @@ export class PasswordSessions {
             if (this.sessions.size >= 512) return {state: 'throttled'} as const;
             const token = randomBytes(32).toString('base64url');
             this.sessions.set(keyOf(token), {userId, credential: credential.hash, expires: now + lifetime, connections: new Set()});
-            return {state: 'accepted', header: cookieHeader(token, lifetime / 1000)} as const;
+            return {state: 'accepted', header: cookieHeader(token, remember ? lifetime / 1000 : undefined)} as const;
         } finally {
             this.verifying--;
         }
@@ -86,6 +86,7 @@ function sessionId(header: string | undefined): string | undefined {
     return /^[A-Za-z0-9_-]{43}$/.test(token) ? keyOf(token) : undefined;
 }
 
-function cookieHeader(token: string, age: number): string {
-    return `${cookie}=${token}; Max-Age=${age}; Path=/; Secure; HttpOnly; SameSite=Strict`;
+function cookieHeader(token: string, age?: number): string {
+    const expiry = age === undefined ? '' : `; Max-Age=${age}`;
+    return `${cookie}=${token}${expiry}; Path=/; Secure; HttpOnly; SameSite=Strict`;
 }
