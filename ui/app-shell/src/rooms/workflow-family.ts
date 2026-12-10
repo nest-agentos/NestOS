@@ -20,6 +20,7 @@ export class WorkflowFamilyList {
     constructor(private api:RoomWorkflowOperatorPort,private open:(path:string)=>Promise<unknown>,private report:(error:unknown)=>void,
         private readonly onArchive?:(path:string,archived:boolean)=>Promise<void>) {
         this.element.className='workbench-workflow-families';
+        this.element.hidden=true;
         this.bar.className='workbench-workflow-families__bar';
         this.filter.setAttribute('aria-label',t('room.workflow.runFilter'));
         const statuses=['running','waiting_approval','completed'] as const;

@@ -13,8 +13,9 @@ function aliasNode(directory: string, node: FSNode): FSNode {
 }
 function unavailableNode(folder: string, source: string): FSNode {
     const node = conversationDirectoryNode(folder), profile = source === 'remote' ? undefined : source.replace(/^remote:/, '');
+    const label = harnessPresentation(source.startsWith('@nestos:') ? 'nestos' : profile ?? 'remote').label;
     return {...node, path: remoteSessionPath(folder, profile), type: 'file', size: 0,
-        metadata: {...node.metadata, title: t('project.sourceUnavailable', {name: harnessPresentation(profile ?? 'remote').label}), _disabled: true}};
+        metadata: {...node.metadata, title: t('project.sourceUnavailable', {name: label}), _disabled: true}};
 }
 function continuationNode(directory: string, target: Extract<BrowserTarget, {kind: 'project-conversations'}>, cursor: string): FSNode {
     const node = conversationDirectoryNode(target.folder, false, undefined, target.archived);
@@ -68,7 +69,8 @@ export async function conversationDirectory(directory: string, target: Extract<B
         const nodes = [...folders, ...page.nodes.flatMap(expandFamily), ...errors].map(node => aliasNode(directory, node));
         if (page.cursor) nodes.push(continuationNode(directory, target, agentId ? JSON.stringify({agentId, cursor: page.cursor}) : page.cursor));
         if (operationId) log.info('archive.list', {operationId, stage: 'read', result: errors.length ? 'partial' : 'success',
-            ...(errors.length && {code: 'REMOTE_ARCHIVE_SOURCE_FAILED'}), count: page.nodes.length, sources: timeline.sources.length, durationMs: Date.now() - started});
+            ...(errors.length && {code: page.errors.some(({source}) => source.startsWith('@nestos:')) ? 'LOCAL_ARCHIVE_SOURCE_FAILED' : 'REMOTE_ARCHIVE_SOURCE_FAILED'}),
+            count: page.nodes.length, sources: local.length + timeline.sources.length, durationMs: Date.now() - started});
         return nodes;
     } finally {await timeline.close();}
 }

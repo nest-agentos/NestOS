@@ -4552,6 +4552,7 @@ export const en: LocaleStrings = {
     'workbench.projectSwitcher.unpin': 'Unpin project',
     'workbench.projectScope.all': 'All',
     'workbench.projectScope.sessions': 'Sessions',
+    'workbench.projectScope.unarchived': 'Unarchived',
     'workbench.projectScope.swarms': 'Swarms',
     'workbench.projectScope.files': 'Files',
     'workbench.projectScope.favorites': 'Favorites',

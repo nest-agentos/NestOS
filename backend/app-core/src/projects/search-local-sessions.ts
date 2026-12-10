@@ -12,11 +12,11 @@ export async function searchLocalSessions(repository: ISessionRepository, folder
     query: ProjectSearchQuery, options: OperationOptions): Promise<ProjectSearchResult> {
     const budget: Budget = {matches: [], bytes: 0, rounds: 0, truncated: false};
     const keywords = searchKeywords(query.query);
-    if (query.archived) return {matches: [], truncated: false, nextCursor: null};
     const groups = projectGroups(folder, await repository.listFolders());
     const rows = repository.listSummariesInFolder && groups.length <= 16 ? (await Promise.all(groups.map(group => repository.listSummariesInFolder!(group)))).flat()
         : (await (repository.listSummaries?.() ?? repository.list())).filter(row => groups.includes(row.folder ?? ''));
-    const selected = query.agentId ? rows.filter(row => row.createdWithAgentId === query.agentId) : rows;
+    const selected = rows.filter(row => (row.archivedAt !== undefined) === !!query.archived
+        && (!query.agentId || row.createdWithAgentId === query.agentId));
     selected.sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id));
     for (const [index, row] of selected.entries()) {
         checkOperation(options);

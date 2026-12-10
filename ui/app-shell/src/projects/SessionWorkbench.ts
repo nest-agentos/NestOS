@@ -2157,8 +2157,7 @@ export class SessionWorkbench implements WorkspaceController {
             if (this.tabs.current === owner) this.scheduleRefresh('directory', true, 500);
         }));
     }
-    private archiveListControls(project: ProjectFolder, archived: boolean, filters?: HTMLElement): HTMLElement | undefined {
-        if (!this.projects?.remoteMounts?.list(project.project.id).some(mount => mount.at === '/' && mount.serverProjectId)) return filters;
+    private archiveListControls(project: ProjectFolder, archived: boolean, filters?: HTMLElement): HTMLElement {
         const controls = document.createElement('div');
         controls.className = 'workbench-project-scopes';
         if (filters) controls.append(filters);

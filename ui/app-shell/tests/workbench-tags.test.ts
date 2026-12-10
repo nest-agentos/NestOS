@@ -591,6 +591,9 @@ describe('ResourceTagStore and tag workbench index', () => {
             return {operationId: 'op', runId, branchId};
         });
         const familyList = new WorkflowFamilyList({listRuns, change} as never, async () => {}, vi.fn());
+        familyList.show();
+        expect(familyList.element.hidden).toBe(true);
+        expect(listRuns).not.toHaveBeenCalled();
         familyList.show('p1');
         await vi.waitFor(() => expect(familyList.element.querySelectorAll('.workbench-workflow-row')).toHaveLength(1));
 

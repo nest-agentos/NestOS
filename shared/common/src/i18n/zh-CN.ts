@@ -4553,6 +4553,7 @@ export const zhCN = {
     'workbench.projectSwitcher.unpin': '取消置顶',
     'workbench.projectScope.all': '全部',
     'workbench.projectScope.sessions': '会话',
+    'workbench.projectScope.unarchived': '未归档',
     'workbench.projectScope.swarms': '蜂群',
     'workbench.projectScope.files': '文件',
     'workbench.projectScope.favorites': '收藏',

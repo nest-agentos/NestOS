@@ -205,12 +205,15 @@ class BrowserBackend implements IStorageBackend {
     private sessionBrowserPath(id: string, folder: string | null | undefined): string {
         return `${folderBrowserPath(folder)}/${id}`;
     }
-    private sessionNode(manifest: { id: string; title: string; createdAt: number; updatedAt: number; lastResponseAt?: number; folder?: string | null; parentSessionId?: string | null; createdWithAgentId?: string }): FSNode {
+    private sessionNode(manifest: import('@nestos/llm-session').SessionSummary): FSNode {
         const source = harnessPresentation('nestos');
+        const archived = manifest.archivedAt !== undefined;
         const title = manifest.id.startsWith('twin-collection-') && manifest.title === 'Source collection'
             ? t('twin.sourceCollectionSession') : manifest.title;
         return { ...this.node(this.sessionBrowserPath(manifest.id, manifest.folder), title, true, manifest.updatedAt),
-            createdAt: manifest.createdAt, icon: source.icon, metadata: { title, lastResponseAt: manifest.lastResponseAt, createdWithAgentId: manifest.createdWithAgentId, harnessKind: 'nestos', harnessLabel: source.label, _favorite: this.deps.projects?.favorites.hasSession(manifest.id), _showAll: true, _fileDetails: false, parentSessionId: manifest.parentSessionId ?? null } };
+            createdAt: manifest.createdAt, icon: archived ? ACTION_ICONS.archive : source.icon,
+            metadata: { title, lastResponseAt: manifest.lastResponseAt, createdWithAgentId: manifest.createdWithAgentId, harnessKind: 'nestos', harnessLabel: source.label, _favorite: this.deps.projects?.favorites.hasSession(manifest.id), _showAll: true, _fileDetails: false, parentSessionId: manifest.parentSessionId ?? null,
+                ...(archived && {navigationDescription: t('session.activity.archived')}) } };
     }
     private sessionNodes(sessions: import('@nestos/llm-session').SessionSummary[], folder: string | null, agentId: string | null = this.agentFilter ?? null): FSNode[] {
         sessions = sessions.filter(session => !agentId || session.createdWithAgentId === agentId);
@@ -341,7 +344,8 @@ class BrowserBackend implements IStorageBackend {
                 ...(this.deps.projects && folders.find(folder => folder.path === folderPath)?.project
                     ? [await this.fileEntry(path + '/@files', folderPath), this.favoritesEntry(path + '/@favorites')] : []),
                 ...(this.deps.projects && this.projectDraft(project) ? [this.draftEntry(path + '/@new')] : []),
-                ...(project?.project ? conversationNavigationNodes(project.path) : this.sessionNodes(sessions, folderPath)),
+                ...(project?.project ? conversationNavigationNodes(project.path)
+                    : this.sessionNodes(sessions.filter(session => session.archivedAt === undefined), folderPath)),
             ];
         }
         if (target.kind === 'project-conversations') return this.projectConversations(path, target);
@@ -368,25 +372,26 @@ class BrowserBackend implements IStorageBackend {
     private async projectConversations(path: string, target: Extract<BrowserTarget, {kind: 'project-conversations'}>): Promise<FSNode[]> {
         const project = await this.projectForFolder(target.folder);
         if (!project || project.path !== target.folder) throw new FSError('ENOENT', 'Project unavailable');
-        const agentId = this.agentFilter;
-        if (target.archived) return conversationDirectory(path, target, [], () => this.remoteSessions.timeline(project, undefined,
-            PROJECT_CONVERSATION_PAGE_SIZE, {...this.deps.conversationList, archived: true}));
+        const archived = !!target.archived;
+        const agentId = archived ? undefined : this.agentFilter;
         const folders = await this.folders();
         const navigationGroups = [project.path, ...folders.filter(folder => folder.parentPath === project.path && folder.name === '@sessions').map(folder => folder.path)];
         const groups = target.recent ? navigationGroups : projectSessionGroups(folders, [project.path]).get(project.path)!;
         const limit = target.recent ? PROJECT_SIDEBAR_PREVIEW_LIMIT : PROJECT_CONVERSATION_PAGE_SIZE;
-        const local = groups.map(folder => this.conversationFamilies(folder, agentId));
-        const directories = target.recent || target.cursor ? [] : folders.filter(folder => !folder.project && folder.path !== project.path + '/@sessions'
+        const local = groups.map(folder => this.conversationFamilies(folder, archived, agentId));
+        const directories = archived || target.recent || target.cursor ? [] : folders.filter(folder => !folder.project && folder.path !== project.path + '/@sessions'
             && navigationGroups.some(group => group === folder.parentPath));
-        return conversationDirectory(path, target, local, () => this.remoteSessions.timeline(project, agentId, limit, this.deps.conversationList), agentId,
+        return conversationDirectory(path, target, local, () => this.remoteSessions.timeline(project, agentId, limit,
+            {...this.deps.conversationList, archived}), agentId,
             directories.map(folder => this.folderNode(folder)));
     }
-    private conversationFamilies(folder: string, agentId?: string): ConversationSource {
+    private conversationFamilies(folder: string, archived: boolean, agentId?: string): ConversationSource {
         return {id: '@nestos:' + folder,
             cursorAfter: node => JSON.stringify([node.modifiedAt, browserName(node.path)]),
             read: async cursor => {
                 const boundary = cursor ? JSON.parse(cursor) as [number, string] : undefined;
-                const families = sessionFamilies(await folderSessionSummaries(this.deps.repository, folder));
+                const summaries = await folderSessionSummaries(this.deps.repository, folder);
+                const families = sessionFamilies(summaries.filter(session => (session.archivedAt !== undefined) === archived));
                 const nodes = [...families].flatMap(([id, members]) => {
                     if (agentId && !members.some(member => member.createdWithAgentId === agentId)) return [];
                     const group = this.sessionNodes(members, folder, null);

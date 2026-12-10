@@ -101,8 +101,10 @@ it('keeps healthy harnesses visible after one failure and respects read-only cre
     expect(all.some(row => {const target = resolveBrowserTarget(row.path); return target.kind === 'remote' && target.draft;})).toBe(false);
 });
 
-it('reads and displays individual archived sessions only in the selected archive list', async () => {
-    const {project, peer} = await setup();
+it('reads local and remote archived sessions only in the selected archive list', async () => {
+    const {project, peer, fs} = await setup();
+    const local = await app!.projects.sessions.create('Archived NestOS', await app!.projects.sessionFolder(project));
+    await app!.sessionRepository.updateManifest(local, {archivedAt: 10002, updatedAt: 10002});
     const id = 'archived%name+中文', original = peer.list.getMockImplementation()!;
     peer.list.mockImplementation(async (profile, query) => {
         if ((query as {archived?: boolean})?.archived) return {sessions: profile === 'codex' ? [{id, title: 'Archived',
@@ -115,12 +117,19 @@ it('reads and displays individual archived sessions only in the selected archive
         return target.kind === 'remote' && target.archived;
     });
     expect(archived(view.nodes)).toHaveLength(0);
+    const isLocalArchive = (row: typeof view.nodes[number]) => row.metadata.title === 'Archived NestOS';
+    expect(view.nodes.some(isLocalArchive)).toBe(false);
+    expect((await fs.driver.getChildren(projectConversationsPath(project.path))).some(isLocalArchive)).toBe(false);
     expect(peer.list).not.toHaveBeenCalledWith(expect.anything(), expect.objectContaining({archived: true}), expect.anything());
     await browser!.setSessionFilter!('remote:' + JSON.stringify(['server', 'dsht']));
     const archives = (await browser!.readDirectory!(projectConversationsPath(project.path, {archived: true}))).nodes;
-    expect(archives).toHaveLength(1);
-    expect(archives[0]).toMatchObject({type: 'file', icon: ACTION_ICONS.archive, metadata: {title: 'Archived'}});
-    expect(resolveBrowserTarget(archives[0]!.path)).toMatchObject({kind: 'remote', nativeSessionId: id, archived: true});
+    expect(archives).toHaveLength(2);
+    const [remote] = archived(archives);
+    expect(remote).toMatchObject({type: 'file', icon: ACTION_ICONS.archive, metadata: {title: 'Archived'}});
+    expect(resolveBrowserTarget(remote!.path)).toMatchObject({kind: 'remote', nativeSessionId: id, archived: true});
+    const localRow = archives.find(isLocalArchive)!;
+    expect(localRow.icon).toBe(ACTION_ICONS.archive);
+    expect(resolveBrowserTarget(localRow.path)).toMatchObject({kind: 'session', sessionId: local});
 });
 
 it('filters before recent and full pagination, keeps files/favorites, and isolates another browser view', async () => {
@@ -157,7 +166,7 @@ it('shows one fixed new-conversation entry in remote projects and filters the se
 
 it('keeps an unavailable local source visible without parsing its disabled row as a native identity', async () => {
     const {project} = await setup();
-    vi.spyOn(app!.sessionRepository, 'listSummaryPage').mockRejectedValueOnce(Object.assign(new Error('unavailable'), {code: 'EIO'}));
+    vi.spyOn(app!.sessionRepository, 'listSummariesInFolder').mockRejectedValueOnce(Object.assign(new Error('unavailable'), {code: 'EIO'}));
     const directory = await browser!.readDirectory!(folderBrowserPath(project.path));
     expect(directory.nodes.some(node => node.metadata._disabled)).toBe(true);
     expect(directory.directories.some(seed => seed.path.endsWith('/@recent-conversations'))).toBe(true);

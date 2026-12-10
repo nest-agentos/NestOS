@@ -114,3 +114,13 @@ it('requires all title keywords before counting session matches', async () => {
     const search = new ProjectSearch({forFolder: async () => project} as never, repository as never);
     expect((await search.search('/P', {query: 'needle target', scope: 'session-title'})).matches).toMatchObject([{sessionId: 'target'}]);
 });
+
+it('queries local session titles in the selected archive scope', async () => {
+    const rows = [{id: 'current', title: 'Needle current', updatedAt: 3, folder: '/P'},
+        {id: 'archived', title: 'Needle archived', updatedAt: 1, archivedAt: 2, folder: '/P'}];
+    const repository = {listFolders: async () => [], listSummaries: async () => rows};
+    const search = new ProjectSearch({forFolder: async () => project} as never, repository as never);
+    const query = {query: 'needle', scope: 'session-title' as const};
+    expect((await search.search('/P', query)).matches.map(row => row.sessionId)).toEqual(['current']);
+    expect((await search.search('/P', {...query, archived: true})).matches.map(row => row.sessionId)).toEqual(['archived']);
+});
