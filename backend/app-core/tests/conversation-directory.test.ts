@@ -9,14 +9,17 @@ import {ACTION_ICONS, t} from '@nestos/common';
 
 let app: ApplicationRuntime | undefined, browser: Awaited<ReturnType<typeof createSessionBrowser>> | undefined;
 afterEach(async () => {await browser?.dispose(); await app?.dispose(); browser = undefined; app = undefined;});
-async function setup(extraAgentSessions = 0) {
+async function setup(extraAgentSessions = 0, archiveFirst = false) {
     app = await createApplicationRuntime({backend: new MemoryBackend(), ownerKind: 'cli', digitalTwinAutoStart: false});
     const project = await app.projects.create('Mixed'), group = await app.projects.sessionFolder(project);
     const clock = vi.spyOn(Date, 'now');
+    let archivedLocalId: string | undefined;
     for (let i = 0; i < 20; i++) {
         clock.mockReturnValue(10000 - i * 4);
         const id = await app.projects.sessions.create(`NestOS ${i}`, group);
-        await app.sessionRepository.updateManifest(id, {updatedAt: 10000 - i * 4});
+        if (archiveFirst && i === 0) archivedLocalId = id;
+        await app.sessionRepository.updateManifest(id, {updatedAt: 10000 - i * 4,
+            ...(id === archivedLocalId ? {archivedAt: 10002} : {})});
     }
     clock.mockRestore();
     for (let index = 0; index < extraAgentSessions; index++)
@@ -34,7 +37,7 @@ async function setup(extraAgentSessions = 0) {
         status: () => 'online', degraded: () => false, projectOffline: () => false, connections: () => []} as never;
     vi.spyOn(app.projects, 'workspaceReadOnly').mockResolvedValue(false);
     browser = await createSessionBrowser({repository: app.sessionRepository, projects: app.projects, files: app.sessionFiles, kernel: app.kernel.kernel});
-    return {project, peer, mounts, fs: browser.fs};
+    return {project, peer, mounts, archivedLocalId, fs: browser.fs};
 }
 const isSession = (path: string) => {const target = resolveBrowserTarget(path); return target.kind === 'session' || target.kind === 'remote' && !!target.nativeSessionId;};
 
@@ -102,9 +105,7 @@ it('keeps healthy harnesses visible after one failure and respects read-only cre
 });
 
 it('reads local and remote archived sessions only in the selected archive list', async () => {
-    const {project, peer, fs} = await setup();
-    const local = await app!.projects.sessions.create('Archived NestOS', await app!.projects.sessionFolder(project));
-    await app!.sessionRepository.updateManifest(local, {archivedAt: 10002, updatedAt: 10002});
+    const {project, peer, fs, archivedLocalId} = await setup(0, true);
     const id = 'archived%name+中文', original = peer.list.getMockImplementation()!;
     peer.list.mockImplementation(async (profile, query) => {
         if ((query as {archived?: boolean})?.archived) return {sessions: profile === 'codex' ? [{id, title: 'Archived',
@@ -117,7 +118,7 @@ it('reads local and remote archived sessions only in the selected archive list',
         return target.kind === 'remote' && target.archived;
     });
     expect(archived(view.nodes)).toHaveLength(0);
-    const isLocalArchive = (row: typeof view.nodes[number]) => row.metadata.title === 'Archived NestOS';
+    const isLocalArchive = (row: typeof view.nodes[number]) => row.metadata.title === 'NestOS 0';
     expect(view.nodes.some(isLocalArchive)).toBe(false);
     expect((await fs.driver.getChildren(projectConversationsPath(project.path))).some(isLocalArchive)).toBe(false);
     expect(peer.list).not.toHaveBeenCalledWith(expect.anything(), expect.objectContaining({archived: true}), expect.anything());
@@ -129,7 +130,7 @@ it('reads local and remote archived sessions only in the selected archive list',
     expect(resolveBrowserTarget(remote!.path)).toMatchObject({kind: 'remote', nativeSessionId: id, archived: true});
     const localRow = archives.find(isLocalArchive)!;
     expect(localRow.icon).toBe(ACTION_ICONS.archive);
-    expect(resolveBrowserTarget(localRow.path)).toMatchObject({kind: 'session', sessionId: local});
+    expect(resolveBrowserTarget(localRow.path)).toMatchObject({kind: 'session', sessionId: archivedLocalId});
 });
 
 it('filters before recent and full pagination, keeps files/favorites, and isolates another browser view', async () => {
