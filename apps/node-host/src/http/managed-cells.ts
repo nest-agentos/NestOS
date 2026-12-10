@@ -21,7 +21,8 @@ const change = z.union([
 
 export class ManagedCells {
     constructor(private readonly identities: CellsIdentities, private readonly enrolled: () => Promise<string[]>,
-        private readonly adminCells: () => Promise<ProjectRemoteMountService | undefined>) {}
+        private readonly adminCells: () => Promise<ProjectRemoteMountService | undefined>,
+        private readonly admitHarness?: (userId: string, serverId: string, profileId: string) => void) {}
 
     forUser(userId: string, audit: AuditPort): ManagedCellsAccess {
         const authorize = async (mount: ProjectRemoteMount) => {
@@ -67,7 +68,7 @@ export class ManagedCells {
         }
         const close = client.close.bind(client);
         client.close = async () => {try {await close();} finally {await driver.dispose();}};
-        return restrictProjectClient(client, mount);
+        return restrictProjectClient(client, mount, profileId => this.admitHarness?.(userId, mount.serverId!, profileId));
     }
 
     async harnessOptions(userId: string, serverId: string, serverProjectId: string): Promise<CellsHarnessOptions> {

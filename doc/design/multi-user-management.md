@@ -54,6 +54,14 @@
 
 聊天、Flow 节点、OCR 和 Channel 调用共用这条准入链。历史费用记录按会话、Provider 和日期聚合，只作历史展示。新额度账本按用户、实际付费连接和请求身份归集。原生 Harness 若由远端自行选择供应商，平台计费只有在远端支持可验证的准入和用量回执时才能启用。 [现有费用记录](../../backend/kernel-adapters/src/llm-management/cost/cost-store.ts)
 
+### VMM 内 Harness 月额度
+
+管理员在「设置 → 用户与权限 → 模型权限与额度」给已分配 VMM 的普通用户分别设置 Codex、Claude Code 和 agy 的 UTC 月度 USD 上限。每条策略绑定账号、当前宿主配置中分配的 VM ID 和 Harness profile ID。普通账号只读自己的额度。账本使用已核对的组织用量回执，单位为百万分之一美元。空上限表示不限，零上限禁止提交。达到上限后，本月的停用记录持久化，调高上限也在下个月开始时生效。
+
+管理员证书可向 `POST /api/user-permissions/model-budgets` 提交 `settleHarness`，附上 `userId`、`vmId`、`harness`、稳定的账单条目 `receiptId`、原计费 `period`（`YYYY-MM`）和 `actualUsdMicros`。同一回执重复提交不重复扣费。网关或组织账单导入器先将用量映射到已分配的 VMM 和 Harness。返回的策略确认账本更新。宿主使用稳定请求 ID 中断查到的受管回合，并审计中断结果。宿主启动后重新核对本月仍停用的范围。
+
+这条准入覆盖 NestOS 管理的 Cells 项目会话，保留会话历史、SSH 连接和其他 Harness。SSH 中直接执行 CLI 使用其自己的认证路径。组织计费入口应持有组织凭据，按相同的 VMM 和 Harness 身份核对额度，才能约束 SSH 发起的模型请求及 Cells 节点已经入队的请求。
+
 ## 远端身份映射与 Cells
 
 按远端节点维护本地用户与远端主体的对应关系。它与 NFSv4 的身份翻译思路类似，两端可以有不同的本地标识。NestOS 使用节点实际认证返回的主体作为依据。 [NFSv4.1 的用户和组标识映射](https://www.rfc-editor.org/rfc/rfc8881.html#section-5.9)

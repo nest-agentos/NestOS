@@ -17,6 +17,8 @@ import {userAccountsApi} from './user-accounts-api';
 import {AUTH_ACTIVITY_ENDPOINT, SERVER_CA_CERTIFICATE_ENDPOINT, USER_ACCOUNTS_ENDPOINT} from '@nestos/app-contracts/user-permissions';
 import type {CertificateAuth} from './certificates';
 import {GlobalModelBudgets} from '../storage/global-model-budgets';
+import {billedHarnesses, type HarnessBudgetScope} from '../storage/harness-model-budgets';
+import {stopManagedHarnessTurns} from './harness-budget-stop';
 import {globalModelBudgetsApi} from './global-model-budgets-api';
 import {personalModelsApi} from './personal-models-api';
 import {ManagedCells} from './managed-cells';
@@ -37,7 +39,12 @@ export class UserApplications {
     private backgroundReady = false;
     private readonly managedCells?: ManagedCells;
     constructor(private readonly options: HttpHostOptions, private readonly audit: AuditPort, private readonly channelHost?: ChannelHost, identities?: CellsIdentities, private readonly budgets?: GlobalModelBudgets, private readonly modulePermissions?: UserModulePermissions, private readonly superadminFactory?: (userId: string, gate?: UserModuleGate) => SuperadminHostPort) {
-        if (identities && options.certificates.users) this.managedCells = new ManagedCells(identities, options.certificates.users, async () => (await this.get('admin')).cells);
+        if (identities && options.certificates.users) this.managedCells = new ManagedCells(identities, options.certificates.users,
+            async () => (await this.get('admin')).cells, (userId, serverId, profileId) => {
+                const harness = billedHarnesses.find(id => id === profileId);
+                if (harness && options.sshVmmTargets?.[userId]?.vmId === serverId)
+                    budgets?.harnesses.require({userId, vmId: serverId, harness});
+            });
     }
     listCellsProjects(userId: string, serverId: string) {
         if (!this.managedCells) throw new FSError('ECAPABILITY', 'Managed Cells access unavailable');
@@ -59,6 +66,8 @@ export class UserApplications {
         if (this.closed || this.backgroundReady) return;
         this.backgroundReady = true;
         for (const opening of this.users.values()) void opening.then(user => { if (!this.closed) user.startBackground(); }).catch(() => {});
+        void this.restoreHarnessStops().catch(error => this.audit.write({event: 'harness.budget.stop', operationId: randomUUID(),
+            stage: 'restore', result: 'failure', code: userErrorCode(error, 'HARNESS_QUOTA_RESTORE_FAILED')}));
     }
     get(userId: string): Promise<UserApplication> {
         if (this.closed) return Promise.reject(new FSError('ECAPABILITY', 'User runtimes are stopping'));
@@ -83,6 +92,40 @@ export class UserApplications {
         const enrolled = this.options.certificates.users;
         return enrolled && this.budgets?.forUser(userId, enrolled, this.audit,
             async (providerId, modelId) => (await this.get('admin')).models.getBudgetRates(providerId, modelId));
+    }
+    private readonly harnessStops = new Map<string, Promise<void>>();
+    stopHarness(scope: HarnessBudgetScope, period: string, operationId: string): Promise<void> {
+        const key = JSON.stringify([scope.userId, scope.vmId, scope.harness, period]);
+        const running = this.harnessStops.get(key);
+        if (running) return running;
+        const task = this.interruptHarness(scope, period, operationId).finally(() => this.harnessStops.delete(key));
+        this.harnessStops.set(key, task);
+        return task;
+    }
+    private async restoreHarnessStops() {
+        for (const scope of this.budgets?.harnesses.blocked() ?? []) {
+            if (this.closed) return;
+            await this.stopHarness(scope, scope.period, randomUUID());
+        }
+    }
+    private async interruptHarness(scope: HarnessBudgetScope, period: string, operationId: string): Promise<void> {
+        const started = Date.now(), operation = 'harness.budget.stop';
+        const isBlocked = () => {
+            if (this.closed) return false;
+            const row = this.budgets?.harnesses.overview(scope);
+            return row?.period === period && !!row.blockedUntil
+                && this.options.sshVmmTargets?.[scope.userId]?.vmId === scope.vmId;
+        };
+        const target = {userId: scope.userId, cellsServerId: scope.vmId, targetId: scope.harness};
+        try {
+            if (!isBlocked()) return;
+            const stopped = await stopManagedHarnessTurns((await this.get(scope.userId)).projects, scope, period, isBlocked);
+            this.audit.write({...target, event: operation, operationId, stage: 'interrupt', result: 'success',
+                count: stopped, durationMs: Date.now() - started});
+        } catch (error) {
+            this.audit.write({...target, event: operation, operationId, stage: 'interrupt', result: 'failure',
+                code: userErrorCode(error, 'HARNESS_QUOTA_STOP_PENDING'), durationMs: Date.now() - started});
+        }
     }
     private readonly stoppingUsers = new Map<string, Promise<void>>();
     stopInactive(userId: string, removed = false): Promise<void> {
@@ -183,7 +226,8 @@ export async function startUserHost(options: HttpHostOptions) {
                 harnessOptions: (userId, serverId, projectId) => users.listCellsHarnessOptions(userId, serverId, projectId),
             });
         const modelPermissions = personalModelsApi(audit, async id => (await users.get(id)).models);
-        const modelBudgets = globalModelBudgetsApi(budgets, audit, enrolledUsers, async () => (await users.get('admin')).models);
+        const modelBudgets = globalModelBudgetsApi(budgets, audit, enrolledUsers,
+            async () => (await users.get('admin')).models, userId => options.sshVmmTargets?.[userId]?.vmId, users.stopHarness.bind(users));
         const moduleApi = userModulesApi(modules, audit, enrolledUsers, id => users.stopInactive(id));
         const accountsApi = accounts && userAccountsApi(accounts, effective.certificates, audit, options.auditFile, id => users.stopInactive(id, true),
             (id, fingerprint, passwordOnly) => {

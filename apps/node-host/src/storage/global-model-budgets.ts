@@ -4,6 +4,7 @@ import {diagnosticContext} from '@nestos/common';
 import type {AuditPort} from '../logging/audit-log';
 import {FSError} from '@nestos/vfs-core';
 import type {GlobalModelAccess, GlobalModelRequest, GlobalModelTicket, GlobalModelRates} from '@nestos/kernel-adapters/llm/core';
+import {HarnessModelBudgets, harnessBudgetSchema} from './harness-model-budgets';
 
 type Statement = {get(...params: unknown[]): unknown; all(...params: unknown[]): unknown[]; run(...params: unknown[]): unknown};
 type Database = {exec(sql: string): void; prepare(sql: string): Statement; close(): void};
@@ -21,6 +22,7 @@ export class GlobalModelBudgets {
     private readonly policies = new Map<string, Policy>();
     private readonly listeners = new Map<string, Set<() => void>>();
     private readonly statements = new Map<string, Statement>();
+    readonly harnesses = new HarnessModelBudgets(sql => this.statement(sql), action => this.transaction(action));
     private constructor(private readonly db: Database) {}
 
     static async open(directory: string) {
@@ -31,7 +33,7 @@ export class GlobalModelBudgets {
         const db = new DatabaseSync(file);
         try {
             db.exec('PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;');
-            db.exec(schema);
+            db.exec(schema + harnessBudgetSchema);
             const meter = new GlobalModelBudgets(db);
             meter.restore();
             return meter;

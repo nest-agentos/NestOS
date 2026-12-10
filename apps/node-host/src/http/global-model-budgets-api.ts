@@ -5,6 +5,7 @@ import {z} from 'zod';
 import type {LLMDeviceDriver} from '@nestos/kernel-adapters/llm/core';
 import type {AuditPort} from '../logging/audit-log';
 import type {GlobalModelBudgets} from '../storage/global-model-budgets';
+import {billedHarnesses, type HarnessBudgetScope} from '../storage/harness-model-budgets';
 import type {UserPermissionsApi} from './user-permissions-api';
 import {json, readJson} from './http-response';
 import {userErrorCode} from './user-application';
@@ -12,14 +13,23 @@ import {userErrorCode} from './user-application';
 const userId = z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/);
 const base = z.object({userId});
 const whole = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
+const nativeTarget = base.extend({
+    vmId: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/),
+    harness: z.enum(billedHarnesses),
+});
+type VmmForUser = (userId: string) => string | undefined;
+type StopHarness = (scope: HarnessBudgetScope, period: string, operationId: string) => Promise<void>;
 const command = z.discriminatedUnion('action', [
     base.extend({action: z.literal('save'), expectedRevision: whole,
         allowedConnectionIds: z.array(z.string().min(1).max(256)).max(500).nullable(), monthlyTokens: whole.nullable(), monthlyUsdMicros: whole.nullable().optional()}).strict(),
     base.extend({action: z.literal('reconcile'), requestId: z.string().min(1).max(512), actualTokens: whole, actualUsdMicros: whole.optional()}).strict(),
+    nativeTarget.extend({action: z.literal('saveHarness'), expectedRevision: whole, monthlyUsdMicros: whole.nullable()}).strict(),
+    nativeTarget.extend({action: z.literal('settleHarness'), receiptId: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,191}$/),
+        period: z.string().regex(/^20\d{2}-(?:0[1-9]|1[0-2])$/), actualUsdMicros: whole}).strict(),
 ]);
 
 export function globalModelBudgetsApi(budgets: GlobalModelBudgets, audit: AuditPort, enrolled: () => Promise<string[]>,
-    admin: () => Promise<LLMDeviceDriver>): UserPermissionsApi {
+    admin: () => Promise<LLMDeviceDriver>, vmmForUser: VmmForUser, stopHarness: StopHarness): UserPermissionsApi {
     return async (request, response, actor, authorize) => {
         const operation = request.method === 'GET' ? 'model.global.read' : 'model.global.change';
         const operationId = randomUUID(), started = Date.now();
@@ -29,41 +39,61 @@ export function globalModelBudgetsApi(budgets: GlobalModelBudgets, audit: AuditP
         try {
             if (!await authorize()) throw new FSError('EACCES', 'Model account changed; reload');
             if (request.method === 'GET') {
-                stage = 'read'; const result = await overview(request.url, actor, budgets, enrolled, admin);
+                stage = 'read'; const result = await overview(request.url, actor, budgets, enrolled, admin, vmmForUser);
                 report('success'); json(response, 200, result); return;
             }
             if (actor !== 'admin') throw new FSError('EACCES', 'Model policy requires a NestOS administrator');
             if (request.method !== 'POST') throw new FSError('EINVAL', 'Model policy requires GET or POST');
             stage = 'validate'; const parsed = command.safeParse(await readJson(request));
             if (!parsed.success) throw new FSError('EINVAL', 'Invalid model policy');
-            stage = 'commit'; const result = await apply(parsed.data, budgets, enrolled, admin, authorize);
+            const input = parsed.data;
+            stage = 'commit'; const result = await apply(input, budgets, enrolled, admin, authorize, vmmForUser);
             report('success'); json(response, 200, result);
+            if ('vmId' in input) {
+                const row = result.harnesses.find(item => item.harness === input.harness);
+                if (row?.blockedUntil) void stopHarness(row, row.period, operationId);
+            }
         } catch (error) {report('failure', userErrorCode(error, 'MODEL_POLICY_FAILED')); throw error;}
     };
 }
 
 async function overview(url: string | undefined, actor: string, budgets: GlobalModelBudgets, enrolled: () => Promise<string[]>,
-    admin: () => Promise<LLMDeviceDriver>) {
+    admin: () => Promise<LLMDeviceDriver>, vmmForUser: VmmForUser) {
     const target = new URL(url ?? '/', 'https://localhost').searchParams.get('userId') ?? actor;
     if (!userId.safeParse(target).success || actor !== 'admin' && target !== actor) throw new FSError('EACCES', 'Unknown model account');
-    if (actor !== 'admin') return {policy: budgets.overview(actor)};
+    if (actor !== 'admin') return {policy: policyWithHarnesses(budgets, actor, vmmForUser)};
     const [users, connections] = await Promise.all([enrolled(), platformConnections(admin)]);
     if (!users.includes(target)) throw new FSError('ENOENT', 'Unknown enrolled model account');
-    return {policy: budgets.overview(target, true), users, connections};
+    return {policy: policyWithHarnesses(budgets, target, vmmForUser, true), users, connections};
 }
 
 async function apply(input: z.infer<typeof command>, budgets: GlobalModelBudgets, enrolled: () => Promise<string[]>,
-    admin: () => Promise<LLMDeviceDriver>, authorize: () => Promise<boolean>) {
+    admin: () => Promise<LLMDeviceDriver>, authorize: () => Promise<boolean>, vmmForUser: VmmForUser) {
     if (!(await enrolled()).includes(input.userId)) throw new FSError('ENOENT', 'Unknown enrolled model account');
     if (input.action === 'save' && input.allowedConnectionIds !== null) {
         const ids = new Set((await platformConnections(admin)).map(connection => connection.id));
         if (input.allowedConnectionIds.some(id => !ids.has(id))) throw new FSError('EINVAL', 'Unknown platform model connection');
     }
     if (!await authorize()) throw new FSError('EACCES', 'Administrator enrollment changed; reload');
-    if (input.action === 'reconcile') return budgets.reconcile(input.userId, input.requestId, input.actualTokens, input.actualUsdMicros);
+    if ('vmId' in input) {
+        if (vmmForUser(input.userId) !== input.vmId) throw new FSError('EACCES', 'Harness budget target is outside the assigned VMM');
+        if (input.action === 'saveHarness') budgets.harnesses.save(input, input.monthlyUsdMicros, input.expectedRevision);
+        else budgets.harnesses.settle(input, input.receiptId, input.period, input.actualUsdMicros);
+    } else if (input.action === 'reconcile') budgets.reconcile(input.userId, input.requestId, input.actualTokens, input.actualUsdMicros);
+    else savePlatformBudget(budgets, input);
+    return policyWithHarnesses(budgets, input.userId, vmmForUser, true);
+}
+
+function savePlatformBudget(budgets: GlobalModelBudgets, input: Extract<z.infer<typeof command>, {action: 'save'}>) {
     const {monthlyTokens, monthlyUsdMicros, allowedConnectionIds} = input;
-    return budgets.save(input.userId, {monthlyTokens, ...(monthlyUsdMicros !== undefined ? {monthlyUsdMicros} : {}),
+    budgets.save(input.userId, {monthlyTokens, ...(monthlyUsdMicros !== undefined ? {monthlyUsdMicros} : {}),
         allowedConnectionIds: allowedConnectionIds && [...new Set(allowedConnectionIds)]}, input.expectedRevision);
+}
+
+function policyWithHarnesses(budgets: GlobalModelBudgets, userId: string, vmmForUser: VmmForUser, includeUnresolved = false) {
+    const vmId = vmmForUser(userId), now = new Date();
+    return {...budgets.overview(userId, includeUnresolved),
+        harnesses: vmId ? billedHarnesses.map(harness => budgets.harnesses.overview({userId, vmId, harness}, now)) : []};
 }
 
 async function platformConnections(admin: () => Promise<LLMDeviceDriver>) {

@@ -320,8 +320,9 @@ async function assertAssignedCellsProjects(aliceGrant: {userId: string; projectI
     }
 }
 
-it('requires a dedicated identity and limits a managed project to the chosen Harness', async () => {
+it('applies a monthly budget to the assigned Harness and interrupts only its managed turn', async () => {
     const cells = await managedCellsFixture('harness-user'), peer = await enrollBob('harness-user');
+    sshVmmTargets['harness-user'] = {vmId:'managed-node', host:'127.0.0.1', port:22, fingerprint:'SHA256:' + 'a'.repeat(43)};
     const remote = (await view(admin.fetcher, 'assign-harness-admin')).services.projects.remoteMounts!;
     const connectionId = await remote.saveConnection({name:'Scoped Cells', endpoint:cells.endpoint}, 'SHARED_CELLS_TOKEN');
     try {
@@ -338,16 +339,18 @@ it('requires a dedicated identity and limits a managed project to the chosen Har
         expect((await writeCellsAccess('/projects', {...grant, harnessProfileIds:['missing']})).status).toBe(403);
         expect((await writeCellsAccess('/projects', grant)).status).toBe(200);
         const client = new HttpViewClient('assigned-harness-user', origin() + '/api/application', peer.fetcher);
-        try {await assertManagedHarness(await client.start(), grant, cells);}
+        try {await assertManagedHarness(await client.start(), grant, cells, peer.fetcher);}
         finally {await client.close();}
     } finally {
+        delete sshVmmTargets['harness-user'];
         await remote.removeConnection(connectionId);
         await peer.restore();
         await cells.close();
     }
 }, 30_000);
 
-async function assertManagedHarness(app: Awaited<ReturnType<typeof view>>, grant: {userId:string;projectId:string}, cells: Awaited<ReturnType<typeof managedCellsFixture>>) {
+async function assertManagedHarness(app: Awaited<ReturnType<typeof view>>, grant: {userId:string;projectId:string},
+    cells: Awaited<ReturnType<typeof managedCellsFixture>>, fetcher: typeof fetch) {
     const mounts = app.services.projects.remoteMounts!;
     const client = await mounts.projectHarness(grant.projectId);
     try {
@@ -357,10 +360,33 @@ async function assertManagedHarness(app: Awaited<ReturnType<typeof view>>, grant
         const before = cells.requests.length;
         await expect(client.list('claude')).rejects.toMatchObject({code:'EACCES'});
         expect(cells.requests).toHaveLength(before);
+        await assertHarnessBudget(client, grant.userId, cells, fetcher);
         expect((await writeCellsAccess('/projects', {userId:grant.userId, projectId:grant.projectId, access:'none'})).status).toBe(200);
         await expect(client.list('codex')).rejects.toThrow();
         expect(await readAssignedCellsProjects(grant.userId)).toEqual([]);
     } finally {await client.close();}
+}
+
+async function assertHarnessBudget(client: Awaited<ReturnType<NonNullable<Awaited<ReturnType<typeof view>>['services']['projects']['remoteMounts']>['projectHarness']>>,
+    userId: string, cells: Awaited<ReturnType<typeof managedCellsFixture>>, fetcher: typeof fetch) {
+    const api = origin() + '/api/user-permissions/model-budgets';
+    const scope = {userId, vmId:'managed-node', harness:'codex'};
+    const change = {action:'saveHarness', expectedRevision:0, monthlyUsdMicros:1_000_000, ...scope};
+    expect((await changePersonalModel(api, fetcher, change)).status).toBe(403);
+    expect((await changePersonalModel(api, admin.fetcher, {...change, vmId:'other-vm'})).status).toBe(403);
+    expect((await changePersonalModel(api, admin.fetcher, change)).status).toBe(200);
+    cells.active.set('codex', 'turn-1');
+    cells.active.set('claude', 'turn-2');
+    const period = new Date().toISOString().slice(0, 7);
+    const receipt = {action:'settleHarness', receiptId:'invoice-test', period, actualUsdMicros:1_000_000, ...scope};
+    const response = await changePersonalModel(api, admin.fetcher, receipt);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({harnesses:[{harness:'codex', settledUsdMicros:1_000_000,
+        blockedUntil:expect.any(String)}, {harness:'claude', blockedUntil:null}, {harness:'agy', blockedUntil:null}]});
+    await vi.waitFor(() => expect(cells.interrupted).toEqual(['codex']));
+    expect(cells.active.get('claude')).toBe('turn-2');
+    await expect(client.create('codex', 'alice-native')).rejects.toMatchObject({code:'EACCES'});
+    expect((await client.list('codex')).sessions).toEqual([]);
 }
 
 function measureCellsRequests(fetcher: typeof fetch) {

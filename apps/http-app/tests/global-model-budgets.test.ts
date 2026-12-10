@@ -3,6 +3,7 @@ import {mkdtemp, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {GlobalModelBudgets} from '../../node-host/src/storage/global-model-budgets';
+import {type HarnessBudgetScope} from '../../node-host/src/storage/harness-model-budgets';
 
 it('keeps concurrent reservations atomic, survives restart and accepts an explicit reconciliation', async () => {
     const directory = await mkdtemp(path.join(tmpdir(), 'nestos-model-ledger-'));
@@ -61,5 +62,28 @@ it('limits estimated USD per user, persists priced holds and preserves existing 
         expect(budgets.reconcile('alice', 'restart', 7, 20)).toMatchObject({usdMicros: {settled: 120, unknown: 500, remaining: 380}});
         expect(budgets.save('alice', policy, 1).monthlyUsdMicros).toBe(1_000);
         expect(budgets.save('alice', {...policy, monthlyUsdMicros: null}, 2).usdMicros.remaining).toBeNull();
+    } finally {budgets.close(); await rm(directory, {recursive: true, force: true});}
+});
+
+it('keeps a harness block through restart, duplicate receipts and budget edits until the next month', async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), 'nestos-harness-budget-ledger-'));
+    let budgets = await GlobalModelBudgets.open(directory);
+    const scope: HarnessBudgetScope = {userId:'alice', vmId:'cell-alice', harness:'codex'};
+    const now = new Date('2026-12-31T23:59:00Z'), next = new Date('2027-01-01T00:00:00Z');
+    const period = '2026-12';
+    try {
+        expect(budgets.harnesses.save(scope, 1_000, 0, now).blockedUntil).toBeNull();
+        const receipt = (usd: number) => budgets.harnesses.settle(scope, 'provider-1', period, usd, now);
+        expect(receipt(1_000).blockedUntil).toBe(next.toISOString());
+        expect(receipt(1_000).settledUsdMicros).toBe(1_000);
+        expect(() => receipt(1_001)).toThrow('different value');
+        expect(budgets.harnesses.save(scope, 2_000, 1, now).blockedUntil).toBe(next.toISOString());
+        budgets.close(); budgets = await GlobalModelBudgets.open(directory);
+        expect(budgets.harnesses.blocked(now)).toEqual([{...scope, period}]);
+        for (const other of [{...scope, harness:'claude' as const}, {...scope, vmId:'cell-other'}, {...scope, userId:'bob'}])
+            expect(budgets.harnesses.overview(other, now).blockedUntil).toBeNull();
+        expect(budgets.harnesses.overview(scope, next)).toMatchObject({blockedUntil:null, settledUsdMicros:0, remainingUsdMicros:2_000});
+        expect(budgets.harnesses.settle(scope, 'old-receipt', period, 200, next)
+            .settledUsdMicros).toBe(0);
     } finally {budgets.close(); await rm(directory, {recursive: true, force: true});}
 });

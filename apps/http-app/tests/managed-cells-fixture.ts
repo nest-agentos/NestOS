@@ -4,15 +4,20 @@ import {close, listen} from './tls-fixture';
 export async function managedCellsFixture(principalId = 'shared') {
     const requests: Array<{path: string; project?: string; readonly?: string}> = [], created = new Set<string>();
     const authorization = {principalId, anonymous: false, revision: 'a'.repeat(64)};
-    const server = createServer((request, response) => {void reply(request, response, requests, created, authorization).catch(() => json(response, {code: 'EIO'}, 500));});
-    return {endpoint: 'http://127.0.0.1:' + await listen(server), requests, close: () => close(server)};
+    const active = new Map<string, string>(), interrupted: string[] = [];
+    const server = createServer((request, response) => {
+        void reply(request, response, requests, created, authorization, active, interrupted)
+            .catch(() => json(response, {code: 'EIO'}, 500));
+    });
+    return {endpoint: 'http://127.0.0.1:' + await listen(server), requests, active, interrupted, close: () => close(server)};
 }
 
 type Authorization = {principalId: string; anonymous: boolean; revision: string};
 const harness = {epoch:'managed-test', profiles:['codex', 'claude'].map(id=>({id, kind:id, projectRuntime:true, workspaces:[],
     capabilities:{create:true, resume:true, history:true, interrupt:true, interactions:false}}))};
 
-async function reply(request: IncomingMessage, response: ServerResponse, requests: Awaited<ReturnType<typeof managedCellsFixture>>['requests'], created: Set<string>, authorization: Authorization) {
+async function reply(request: IncomingMessage, response: ServerResponse, requests: Awaited<ReturnType<typeof managedCellsFixture>>['requests'],
+    created: Set<string>, authorization: Authorization, active: Map<string, string>, interrupted: string[]) {
     const node = {version:1, serverId:'managed-node', fileProtocol:'fs-agent-http-v1', api:{version:1}, httpEndpoint:'/',
         harness:true, projects:true, authorization};
     const url = new URL(request.url!, 'http://localhost'), path = url.pathname, project = request.headers['x-fsagent-project'] as string | undefined;
@@ -22,7 +27,19 @@ async function reply(request: IncomingMessage, response: ServerResponse, request
     if (path === '/v1/capabilities') return json(response, {node});
     if (path === '/v1/api/projects/roots') return json(response, {ok:true,value:{roots:[],execution:true,backend:'bubblewrap'}});
     if (path === '/v1/api/harness/profiles') return json(response, {ok:true,value:harness});
-    if (path === '/v1/api/harness/sessions') return json(response, {ok:true,value:{sessions:[],nextCursor:null}});
+    if (path === '/v1/api/harness/sessions') {
+        const input = JSON.parse(await body(request)), turn = active.get(input.profileId);
+        const sessions = turn ? [{id:'native-1',title:'Running',cwd:'/projects/alice-native',status:'active',
+            updatedAt:null,resumable:true,activeTurnId:turn}] : [];
+        return json(response, {ok:true,value:{sessions,nextCursor:null}});
+    }
+    if (path === '/v1/api/harness/interrupt') {
+        const input = JSON.parse(await body(request));
+        if (active.get(input.profileId) !== input.turnId) return json(response, {ok:false,error:{code:'ENOENT',outcome:'not-committed'}});
+        active.delete(input.profileId);
+        interrupted.push(input.profileId);
+        return json(response, {ok:true,value:{requestId:input.requestId,epoch:'managed-test',outcome:'committed',result:{}}});
+    }
     if (path === '/v1/api/harness/create') {
         const input = JSON.parse(await body(request));
         if (input.profileId !== 'codex' || input.projectId !== 'alice-native' || input.workspaceId !== 'alice-native')

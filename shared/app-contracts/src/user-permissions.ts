@@ -98,7 +98,18 @@ export interface ModelBudgetPolicy {
     reserved: number;
     unknown: number;
     remaining: number | null;
+    harnesses?: HarnessBudgetPolicy[];
     unresolved?: Array<{requestId: string; period: string; reserved: number; connectionId: string; model: string; reservedUsdMicros?: number | null}>;
+}
+export interface HarnessBudgetPolicy {
+    vmId: string;
+    harness: 'codex' | 'claude' | 'agy';
+    period: string;
+    revision: number;
+    monthlyUsdMicros: number | null;
+    settledUsdMicros: number;
+    remainingUsdMicros: number | null;
+    blockedUntil: string | null;
 }
 export interface ModelBudgetOverview {
     policy: ModelBudgetPolicy;
@@ -108,6 +119,7 @@ export interface ModelBudgetOverview {
 export type ModelBudgetCommand = {userId: string} & (
     {action: 'save'; expectedRevision: number; allowedConnectionIds: string[] | null; monthlyTokens: number | null; monthlyUsdMicros?: number | null}
     | {action: 'reconcile'; requestId: string; actualTokens: number; actualUsdMicros?: number}
+    | {action: 'saveHarness'; vmId: string; harness: HarnessBudgetPolicy['harness']; expectedRevision: number; monthlyUsdMicros: number | null}
 );
 export interface ModelBudgetsManagement {
     overview(userId?: string, signal?: AbortSignal): Promise<ModelBudgetOverview>;
