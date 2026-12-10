@@ -54,10 +54,16 @@ pub(crate) fn check_page(document: &Html) -> Result<(), Failure> {
         "verifying browser",
         "just a moment",
     ];
-    if blocked.iter().any(|marker| probe.contains(marker)) {
+    if blocked.iter().any(|marker| probe.contains(marker)) || has_verification_form(document) {
         return Err(Failure::new("REDDIT_POST_BLOCKED"));
     }
     Ok(())
+}
+
+fn has_verification_form(document: &Html) -> bool {
+    let form = selector(r#"form input[type="hidden"][name*="challenge" i]"#);
+    let content = selector("shreddit-post, .thing.link, a.title[href]");
+    document.select(&form).next().is_some() && document.select(&content).next().is_none()
 }
 
 pub(crate) fn render(source: &str, url: &Url) -> Result<(Option<String>, String), Failure> {
@@ -354,6 +360,20 @@ mod tests {
         );
         let error = render("<title>Client Challenge</title>", &url).unwrap_err();
         assert_eq!(error.code, "REDDIT_POST_BLOCKED");
+    }
+
+    #[test]
+    fn reports_a_verification_form_with_a_generic_reddit_title() {
+        let form = r#"<title>Reddit</title><main><form method="get">
+            <input type="hidden" name="challenge-response"></form></main>"#;
+        let url = Url::parse("https://www.reddit.com/r/example/new/").unwrap();
+        assert_eq!(render(form, &url).unwrap_err().code, "REDDIT_POST_BLOCKED");
+
+        let listing = format!(
+            r#"{form}<shreddit-post permalink="/r/example/comments/abc/title/"></shreddit-post>"#
+        );
+        let (_, markdown) = render(&listing, &url).unwrap();
+        assert!(markdown.contains("/r/example/comments/abc/title/"));
     }
 
     #[test]

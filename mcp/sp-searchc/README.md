@@ -19,6 +19,10 @@
 3. 用相同 Reddit 板块和帖子对照独立 Python 服务与 Rust，检查帖子 ID、发帖时间、回复数、评论链接和邮件归档回执。两端使用能拿到真实页面的相同出口。
 4. 在相同端口切换服务，实际检查定时抓取的写入数量和邮件页。保留上一个可运行包，回退时重新应用原清单和制品。
 
+2026-12-10 同一 `sp-search` VM 的直连验收中，系统 DNS 和生产 Python 使用的 DoH 返回不同的 IPv4。用两组地址分别请求 `/r/rust/new/`，均收到 8,408 字节的 HTTP 200 验证页，帖子卡片为零。Python 生产后端的列表视图能返回帖子卡片，其抓取流程包含验证处理。
+
+Rust 候选已在该 VM 验证普通网页可读。对于上游验证页，列表和帖子抓取返回 `REDDIT_POST_BLOCKED`，筛选返回 `REDDIT_PAGE_BLOCKED`。真实 Reddit 内容与邮件归档对照仍待通过。已有的获批 Reddit Data API 工具连接可用于列表验收，正文和回复还需接入授权读取再进行对照。 [SP Search 采集配置](../sp-search/README.md#定时采集) · [Reddit Data API 条款](https://redditinc.com/policies/data-api-terms)
+
 在 NestOS 根目录运行以下命令。常规 MCP 验收使用本地 SearXNG 样本。`--reddit` 单独验证 Reddit 列表、筛选、正文和评论。`--live` 另检查普通网页和正文续页。上游失败会使真实验收返回失败。
 
 ```sh
