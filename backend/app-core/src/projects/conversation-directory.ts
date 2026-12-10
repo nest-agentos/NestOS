@@ -9,6 +9,10 @@ function aliasNode(directory: string, node: FSNode): FSNode {
     return {...node, path: projectConversationEntryPath(directory, node.path), parentPath: directory,
         name: '@entry:' + encodeURIComponent(node.path), metadata: {...node.metadata, navigationTarget: node.path}};
 }
+function archiveDirectory(node: FSNode): boolean {
+    const target = resolveBrowserTarget(String(node.metadata.navigationTarget ?? node.path));
+    return target.kind === 'remote' && !!target.archived && !target.nativeSessionId && !target.cursor;
+}
 function unavailableNode(folder: string, source: string): FSNode {
     const node = conversationDirectoryNode(folder);
     return {...node, path: remoteSessionPath(folder, source === 'remote' ? undefined : source.replace(/^remote:/, '')), type: 'file', size: 0,
@@ -47,7 +51,7 @@ export function recentConversationPreview(folder: string, nodes: FSNode[]): FSNo
     const rootPaths = new Set(roots.map(node => String(node.metadata.navigationTarget ?? node.path)));
     const children = nodes.filter(node => node.metadata.familyChild === true && typeof node.metadata.familyRootPath === 'string'
         && rootPaths.has(node.metadata.familyRootPath));
-    const preview = [...roots, ...children].map(node => aliasNode(directory,
+    const preview = [...roots, ...children, ...nodes.filter(archiveDirectory)].map(node => aliasNode(directory,
         {...node, path: String(node.metadata.navigationTarget ?? node.path)}));
     for (const node of nodes.filter(node => node.metadata._disabled))
         preview.push(aliasNode(directory, {...node, path: String(node.metadata.navigationTarget ?? node.path)}));
@@ -62,7 +66,7 @@ export async function conversationDirectory(directory: string, target: Extract<B
     try {
         const page = await readConversationPage([...local, ...timeline.sources], filteredCursor(target.cursor, agentId), target.recent ? PROJECT_SIDEBAR_PREVIEW_LIMIT : PROJECT_CONVERSATION_PAGE_SIZE);
         const errors = page.errors.map(({source}) => unavailableNode(target.folder, source));
-        const actions = target.recent ? [] : timeline.actions.filter(action => !action.path.endsWith('/@new'));
+        const actions = timeline.actions.filter(action => target.recent ? archiveDirectory(action) : !action.path.endsWith('/@new'));
         const nodes = [...folders, ...actions, ...page.nodes.flatMap(expandFamily), ...errors].map(node => aliasNode(directory, node));
         if (page.cursor) nodes.push(continuationNode(directory, target, agentId ? JSON.stringify({agentId, cursor: page.cursor}) : page.cursor));
         return nodes;

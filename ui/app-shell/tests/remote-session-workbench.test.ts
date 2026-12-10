@@ -61,6 +61,7 @@ it.each([
     ['opens a cold native conversation once with no local chat configuration', 'cold'],
     ['browses mounted native history pages, opens their conversations and routes a project draft remotely', 'history'],
     ['renders Codex spawn lineage in the sidebar and the complete conversation table', 'tree'],
+    ['reveals an archived native conversation under its Harness in the sidebar', 'archive'],
 ] as const)('%s', async (_name, mode) => {
     const files = new MemoryBackend(); await files.mkdir('/project');
     const fileSource = await createFileSystemSource({backend: files, viewId: 'server-files', access: 'rw'});
@@ -70,7 +71,8 @@ it.each([
     const sessionList: HarnessSession[] = [{...native,id:'earlier-native',title:'A much older session',updatedAt:1791458500000}, native];
     if (mode === 'tree') sessionList.push({...native, id: 'spawned',
         subagent: {parentSessionId: 'native', nickname: 'Euler', parentTitle: native.title}});
-    const peer: HarnessClient = {subscribe:vi.fn(() => () => {}),profiles:vi.fn(async () => ({epoch:'e',profiles:[profile]})),list:vi.fn(async (_profile, query) => query?.cursor
+    const peer: HarnessClient = {subscribe:vi.fn(() => () => {}),profiles:vi.fn(async () => ({epoch:'e',profiles:[profile]})),list:vi.fn(async (_profile, query) => query?.archived
+        ? {sessions:[{...native,id:'archived',title:'Archived native session',archived:true}],nextCursor:null} : query?.cursor
         ? {sessions:[{...native,id:'older',title:'Older native session'}],nextCursor:null}
         : {sessions:[...sessionList],nextCursor:'older/before+='}),read:vi.fn(async () => ({session:{...native},turns:[{items:[{id:'a',type:'agentMessage',text:'Remote native history'}]}]})),
         fork:vi.fn(async (_profile,id,name) => {const session={...native,id:'branched-native',title:name ?? 'Alternative',parentSessionId:id};sessionList.push(session);return {session};}),create:vi.fn(async () => {const session={...native,id:'new-native'};sessionList.push(session);return {session};}),resume:vi.fn(async () => ({session:{...native}})),turn:vi.fn(async () => ({turnId:'t'})),eventSnapshot:vi.fn(async () => ({epoch:'ev',cursor:0,gap:false,events:[],requests:[]})),respond:vi.fn(),interrupt:vi.fn(),operation:vi.fn(),close:vi.fn(async () => {})};
@@ -186,6 +188,16 @@ it.each([
         expect(sidebar.querySelector(`[data-item-id="${remoteSessionPath(project.path, 'codex')}"]`)).toBeNull();
         expect(sidebar.querySelector(`[data-item-id="${remoteSessionPath(project.path)}"]`)).toBeNull();
         expect(main.querySelector('.workbench-tabs__panel:not([hidden])')!.textContent).toContain('Native session');
+        if (mode === 'archive') {
+            const directory = remoteSessionPath(project.path, 'codex', undefined, true);
+            const path = remoteSessionPath(project.path, 'codex', 'archived', true);
+            expect(sidebar.querySelector(`[data-item-id="${preview(directory)}/archived"]`)).toBeNull();
+            await workbench.openResource(path);
+            await vi.waitFor(() => expect(sidebar.querySelector(`[data-item-id="${preview(directory)}/archived"]`)?.textContent)
+                .toContain('Archived native session'));
+            expect(workbench.getActiveResourceId()).toBe(path);
+            return;
+        }
         if (mode === 'tree') {
             const parentSessionPath = remoteSessionPath(project.path, 'codex', 'native');
             const spawnedPath = remoteSessionPath(project.path, 'codex', 'spawned');

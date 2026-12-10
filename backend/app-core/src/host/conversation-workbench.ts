@@ -279,7 +279,8 @@ export class ResourceWorkbench implements ConversationWorkbenchView {
         if (!Array.isArray(paths) || paths.length > 64 || paths.some(path => typeof path !== 'string' || path.length > 4096)) throw new FSError('EINVAL', 'Invalid navigation interests');
         return [...new Set(paths)].filter(path => {
             const target = resolveBrowserTarget(path);
-            return target.kind === 'folder' || target.kind === 'project-conversations' || target.kind === 'favorites';
+            return target.kind === 'folder' || target.kind === 'project-conversations' || target.kind === 'favorites'
+                || path.includes('/@recent-conversations/@entry:') && target.kind === 'remote' && !!target.archived && !target.cursor && !target.nativeSessionId;
         });
     }
     private async updateProjectInterest(projectId: string): Promise<void> {

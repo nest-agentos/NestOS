@@ -101,6 +101,29 @@ it('keeps healthy harnesses visible after one failure and respects read-only cre
     expect(all.some(row => {const target = resolveBrowserTarget(row.path); return target.kind === 'remote' && target.draft;})).toBe(false);
 });
 
+it('exposes remote archive directories in the sidebar and loads archived sessions only on demand', async () => {
+    const {project, peer, fs} = await setup();
+    const id = 'archived%name+中文', recent = projectConversationsPath(project.path, {recent: true});
+    const original = peer.list.getMockImplementation()!;
+    peer.list.mockImplementation(async (profile, query) => {
+        if ((query as {archived?: boolean})?.archived) return {sessions: [{id, title: 'Archived',
+            updatedAt: 100, status: 'idle', cwd: null, resumable: false}], nextCursor: null};
+        return original(profile, query);
+    });
+    const view = await browser!.readDirectory!(folderBrowserPath(project.path));
+    const seed = view.directories.find(directory => directory.path === recent)!;
+    const rows = seed.nodes ?? (seed.entryIndices ?? []).map(index => view.nodes[index]);
+    const archive = rows.find(row => {
+        const target = resolveBrowserTarget(row.path);
+        return target.kind === 'remote' && target.profileId === 'codex' && target.archived;
+    })!;
+    expect(archive.type).toBe('directory');
+    expect(peer.list).not.toHaveBeenCalledWith('codex', expect.objectContaining({archived: true}), expect.anything());
+    const [session] = await fs.driver.getChildren(archive.path);
+    expect(session?.parentPath).toBe(archive.path);
+    expect(resolveBrowserTarget(session!.path)).toMatchObject({kind: 'remote', nativeSessionId: id, archived: true});
+});
+
 it('filters before recent and full pagination, keeps files/favorites, and isolates another browser view', async () => {
     const {project, fs} = await setup(61), collection = projectConversationsPath(project.path);
     await browser!.setSessionFilter!('writer');

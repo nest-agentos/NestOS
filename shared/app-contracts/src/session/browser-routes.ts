@@ -140,8 +140,15 @@ export function conversationResourcePath(path: string): string {
     if (marker < 0) return path;
     const collection = path.slice(0, marker), target = resolveBrowserTarget(collection);
     if (target.kind !== 'project-conversations') return path;
+    const [entry, ...children] = path.slice(marker + 8).split('/');
     let resource: string;
-    try { resource = decodeURIComponent(path.slice(marker + 8)); } catch { throw new FSError('EINVAL', 'Invalid conversation entry'); }
+    try { resource = decodeURIComponent(entry); } catch { throw new FSError('EINVAL', 'Invalid conversation entry'); }
+    if (children.length) {
+        const target = resolveBrowserTarget(resource);
+        if (target.kind !== 'remote' || !target.archived || target.nativeSessionId || target.cursor)
+            throw new FSError('EINVAL', 'Invalid conversation directory');
+        resource += '/' + children.join('/');
+    }
     if (!resource.startsWith(folderBrowserPath(target.folder) + '/') || normalizeVirtualPath(resource) !== resource || resource.includes('/@entry:') || resource.length > 20000)
         throw new FSError('EINVAL', 'Invalid conversation resource');
     resolveBrowserTarget(resource);
