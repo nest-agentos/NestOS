@@ -1,0 +1,93 @@
+import {discussionLines, isRedditGate} from './reddit-content.mjs';
+import {failure, fetchPage} from './sharp-search.mjs';
+
+const link = /^\s*\[([^\]]+)\]\(([^\s)]+)\)\s*$/;
+const moreReplies = /^(?:(?:load|show|view)\s+)?(?:\d+\s+)?more (?:comments|replies)$/i;
+const author = /^(?:\[[^\]]+\]\(\/user\/[\w-]+\/?\)|\[deleted\])$/i;
+const timestamp = /^(?:\d+\s*(?:[smhdwy]|seconds?|minutes?|hours?|days?|weeks?|months?|years?)\s+ago|just now)\b/i;
+const permalink = /^\/r\/([a-z0-9_]+)\/comments\/([a-z0-9]+)\/comment\/([a-z0-9]+)\/?$/i;
+const host = 'https://www.reddit.com';
+const maxBranches = 48;
+
+function replyLink(value, post) {
+    let url;
+    try {url = new URL(value, host);} catch {return;}
+    if (url.origin !== host || url.username || url.password) return;
+    const path = permalink.exec(url.pathname.toLowerCase());
+    if (path?.[1] !== post.community || path[2] !== post.id) return;
+    return {id: path[3], url: host + url.pathname + '?force-legacy-sct=1'};
+}
+
+function scan(page, post) {
+    const lines = discussionLines(page.text.split('\n'));
+    const branches = new Map(), comments = new Map();
+    let current, label, unlinked = false;
+    for (const line of lines) {
+        const match = link.exec(line), target = match && replyLink(match[2], post);
+        if (moreReplies.test(match?.[1] ?? line.trim())) {
+            if (target) branches.set(target.id, target);
+            else unlinked = true;
+            continue;
+        }
+        if (author.test(line.trim())) {
+            if (label) current?.push(label);
+            label = line;
+            continue;
+        }
+        if (target && (label || timestamp.test(match[1]))) {
+            current = label ? [label, ''] : [];
+            comments.set(target.id, current);
+            label = undefined;
+        }
+        if (label && line.trim()) {
+            current?.push(label, '');
+            label = undefined;
+        }
+        if (!label) current?.push(line);
+    }
+    return {branches, comments, unlinked};
+}
+
+async function loadBranch(client, post, branch) {
+    const page = await fetchPage(client, branch.url);
+    if (isRedditGate(page.text) || replyLink(page.url, post)?.id !== branch.id) throw failure('REDDIT_REPLY_BRANCH_UNAVAILABLE');
+    const result = scan(page, post);
+    if (!result.comments.size) throw failure('REDDIT_REPLY_BRANCH_UNAVAILABLE');
+    return result;
+}
+
+async function readBranch(client, post, branch, signal) {
+    try {return await loadBranch(client, post, branch);}
+    catch (error) {
+        signal?.throwIfAborted();
+        if (error.code === 'REDDIT_UPSTREAM_HTTP_429') throw error;
+        return loadBranch(client, post, branch);
+    }
+}
+
+function mergeBranch(state, branch) {
+    const unseen = [...branch.comments].filter(([id]) => !state.comments.has(id));
+    for (const [id, lines] of unseen) {
+        state.comments.add(id);
+        state.extra.push(lines.join('\n').trim());
+    }
+    for (const [id, target] of branch.branches) if (!state.visited.has(id)) state.pending.set(id, target);
+    state.unlinked ||= branch.unlinked;
+}
+
+export async function expandRedditReplies(page, post, client, signal) {
+    const root = scan(page, post);
+    const state = {comments: new Set(root.comments.keys()), pending: root.branches, visited: new Set(), extra: [], unlinked: root.unlinked};
+    while (state.pending.size) {
+        signal?.throwIfAborted();
+        const batch = [...state.pending.values()].slice(0, 4);
+        if (state.visited.size + batch.length > maxBranches) throw failure('REDDIT_REPLY_BRANCH_LIMIT');
+        for (const {id} of batch) {
+            state.pending.delete(id);
+            state.visited.add(id);
+        }
+        for (const branch of await Promise.all(batch.map(target => readBranch(client, post, target, signal)))) mergeBranch(state, branch);
+    }
+    if (state.unlinked) throw failure('REDDIT_REPLY_CONTINUATION_UNAVAILABLE');
+    return {text: state.extra.join('\n\n'), branches: state.visited.size, added: state.extra.length};
+}

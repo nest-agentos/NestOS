@@ -32,13 +32,17 @@ export function redditContent(page) {
 }
 
 function readDiscussion(content) {
+    const visible = discussionLines(content);
+    return cleanLines(visible.filter(line => !discussionStart.test(line.trim()) && !discussionControl.test(line.trim())));
+}
+
+export function discussionLines(content) {
     const heading = content.findIndex(line => discussionHeading.test(line.trim()));
     const start = heading >= 0 ? heading : content.findIndex(line => discussionStart.test(line.trim()));
-    if (start < 0) return '';
+    if (start < 0) return [];
     const tail = content.slice(start + 1);
     const end = tail.findIndex(line => pageEnd.test(line.trim()));
-    const visible = withoutSponsoredComments(end < 0 ? tail : tail.slice(0, end));
-    return cleanLines(visible.filter(line => !discussionStart.test(line.trim()) && !discussionControl.test(line.trim())));
+    return withoutSponsoredComments(end < 0 ? tail : tail.slice(0, end));
 }
 
 function withoutSponsoredComments(lines) {

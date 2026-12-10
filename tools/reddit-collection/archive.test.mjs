@@ -3,7 +3,33 @@ import test from 'node:test';
 import {collectReddit, redditListing, redditPost} from './archive.mjs';
 import {articleUrl, collectWeb} from './web-archive.mjs';
 import {redditContent} from './reddit-content.mjs';
+import {expandRedditReplies} from './reddit-replies.mjs';
 import {fetchPage} from './sharp-search.mjs';
+
+test('follows nested public Reddit replies, keeping each comment once', async () => {
+    const path = '/r/example/comments/abc/comment/';
+    const post = {community: 'example', id: 'abc'};
+    const comment = id => `[${id}](/user/${id}/)\n\n[1h ago](${path}${id}/)\n\nBody ${id}\n`;
+    const more = (id, root = path) => `[More replies](${root}${id}/?force-legacy-sct=1)\n`;
+    const page = text => ({text: '# Comments Section\n\n' + text});
+    const requested = [];
+    const client = {async call(_name, {url}) {
+        const id = /comment\/([^/]+)/.exec(url)[1];
+        requested.push(id);
+        const text = id === 'parent' ? comment('parent') + comment('child') + more('parent') + more('child') :
+            comment('child') + comment('grandchild');
+        return url + '\n\n' + page(text).text;
+    }};
+    const root = page(comment('parent') + more('parent') + more('parent'));
+    const result = await expandRedditReplies(root, post, client);
+    assert.deepEqual(requested, ['parent', 'child']);
+    assert.equal(result.added, 2);
+    assert.match(result.text, /Body child[\s\S]+Body grandchild/);
+    assert.doesNotMatch(result.text, /Body parent|More replies/);
+    await assert.rejects(expandRedditReplies(page(comment('parent') + more('other', path.replace('abc', 'another'))), post, client),
+        {code: 'REDDIT_REPLY_CONTINUATION_UNAVAILABLE'});
+    assert.deepEqual(requested, ['parent', 'child']);
+});
 
 test('joins both page formats without dropping a real content newline', async () => {
     const url = 'https://example.org/page';

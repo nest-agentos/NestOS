@@ -1,6 +1,7 @@
 import {archiveEmail, linksIn, mailHeaders, readExisting, writeArchive} from './mail-archive.mjs';
 import {fetchPage, failure, sharpSearchClient} from './sharp-search.mjs';
 import {isRedditGate, redditContent} from './reddit-content.mjs';
+import {expandRedditReplies} from './reddit-replies.mjs';
 import {redditFilter, scanNewPosts, scanPublicReddit} from './reddit-listing.mjs';
 
 const HOST = 'https://www.reddit.com';
@@ -93,6 +94,7 @@ async function savePost(post, client, vfs, signal, refresh, replaceExisting = fa
     const content = redditContent(page);
     if (!content) throw failure('REDDIT_POST_BODY_UNAVAILABLE');
     if (replaceExisting && existing && hasArchivedDiscussion(existing) && !content.hasDiscussion) throw failure('REDDIT_DISCUSSION_UNAVAILABLE');
+    if (replaceExisting) await appendReplies(content, page, post, client, signal);
     const subject = headers.subject || content.title;
     const date = headers.date ?? (post.createdAt === undefined ? undefined : new Date(post.createdAt).toISOString());
     signal?.throwIfAborted();
@@ -100,6 +102,12 @@ async function savePost(post, client, vfs, signal, refresh, replaceExisting = fa
     const written = refresh ? await vfs.publishMailRefresh(path, refresh.operationId, email) === 'published'
         : await writeArchive(vfs, path, email, replaceExisting ? {content: existing} : undefined);
     return written && (content.hasDiscussion ? 'with-discussion' : 'without-discussion');
+}
+
+async function appendReplies(content, page, post, client, signal) {
+    const replies = await expandRedditReplies(page, post, client, signal);
+    if (replies.text) content.text += '\n\n### 展开的回复\n\n' + replies.text;
+    if (Buffer.byteLength(content.text) > 480 * 1024) throw failure('REDDIT_POST_TOO_LARGE');
 }
 
 async function fetchRefresh(queue, client, {vfs, signal}) {
