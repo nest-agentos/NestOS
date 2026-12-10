@@ -594,9 +594,16 @@ export class ProjectRemoteMountService {
         });
     }
     forgetProject(projectId: string): Promise<void> {
+        return this.removeProjectMounts(projectId, mounts => this.assertProjectRemoval(mounts));
+    }
+    /** Remove the current account's local attachment without changing its Cells identity. */
+    forgetLocalProject(projectId: string): Promise<void> {
+        return this.removeProjectMounts(projectId, mounts => this.assertLocalProjectRemoval(mounts));
+    }
+    private removeProjectMounts(projectId: string, authorize: (mounts: readonly ProjectRemoteMount[]) => void): Promise<void> {
         return this.trackProject('project.unmount', projectId, () => this.serial(async () => {
             const mounts = this.list(projectId);
-            this.assertProjectRemoval(mounts);
+            authorize(mounts);
             if (!mounts.length) return;
             await this.beforeChange(projectId);
             const projects = { ...this.catalog.projects }; delete projects[projectId];
@@ -1140,8 +1147,12 @@ export class ProjectRemoteMountService {
     connectionStatus(id: string): RemoteConnectionStatus { return this.connectionStates.get(id) ?? 'unknown'; }
     /** Read-only precheck for destructive callers: fails while any affected Session is busy. */
     async assertUnmountable(projectId: string): Promise<void> {
-        this.assertProjectRemoval(this.list(projectId));
+        this.assertLocalProjectRemoval(this.list(projectId));
         await this.beforeChange(projectId);
+    }
+    private assertLocalProjectRemoval(mounts: readonly ProjectRemoteMount[]): void {
+        if (this.managedCellsAccess && mounts.some(mount => mount.at === '/') && mounts.every(mount => !!mount.managed)) return;
+        this.assertProjectRemoval(mounts);
     }
     private assertProjectRemoval(mounts: readonly ProjectRemoteMount[]): void {
         if (mounts.some(mount => mount.protocol !== 'webdav')) this.assertCellsConfiguration('cells.project.remove');

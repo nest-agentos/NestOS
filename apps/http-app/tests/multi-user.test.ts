@@ -301,6 +301,7 @@ it('enforces separate Cells project grants for two users sharing a Cells account
         expect(await readAssignedCellsProjects('bob')).toEqual([]);
         await expect(b.services.projects.openFiles('/bob-native')).rejects.toMatchObject({code: 'EACCES'});
         await expect(bobFiles.fs.driver.readContent('/note.txt')).rejects.toThrow();
+        await assertLocalCellsUnmount(a, b, aliceGrant, cells);
     } finally {
         await bob.close();
         await remote.removeConnection(connectionId);
@@ -308,6 +309,21 @@ it('enforces separate Cells project grants for two users sharing a Cells account
         await cells.close();
     }
 }, 20_000);
+
+async function assertLocalCellsUnmount(a: Awaited<ReturnType<typeof view>>, b: Awaited<ReturnType<typeof view>>,
+    aliceGrant: object, cells: Awaited<ReturnType<typeof managedCellsFixture>>) {
+    await expect(b.backend.unmountProject('assigned-alice')).rejects.toMatchObject({code:'ENOENT'});
+    await expect(b.services.projects.remoteMounts!.forgetProject('assigned-bob')).rejects.toMatchObject({code:'EACCES'});
+    await b.services.projects.remoteMounts!.assertUnmountable('assigned-bob');
+    await b.backend.unmountProject('assigned-bob');
+    await expect(b.services.projects.get('assigned-bob')).rejects.toMatchObject({code:'ENOENT'});
+    expect((await writeCellsAccess('/projects', aliceGrant)).status).toBe(200);
+    const before = cells.requests.length;
+    await a.backend.unmountProject('assigned-alice');
+    await expect(a.services.projects.get('assigned-alice')).rejects.toMatchObject({code:'ENOENT'});
+    expect(await readAssignedCellsProjects('alice')).toEqual([]);
+    expect(cells.requests.slice(before).map(request => request.path)).not.toContain('/v1/api/projects/forget');
+}
 
 async function readAssignedCellsProjects(user: string) {
     const url = origin() + '/api/user-permissions/cells/projects?' + new URLSearchParams({userId:user, serverId:'managed-node', view:'assigned'});

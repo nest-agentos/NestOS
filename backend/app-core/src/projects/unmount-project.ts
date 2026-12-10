@@ -5,8 +5,10 @@ import type { ProjectService, SessionLifecycleService } from '@nestos/app-contra
 export async function unmountRemoteProject(projects: ProjectService, lifecycle: SessionLifecycleService, id: string): Promise<void> {
     const project = await projects.get(id);
     if (project.project.source?.kind !== 'remote') throw new FSError('EACCES', 'Only remote projects can be unmounted');
-    await projects.remoteMounts?.assertUnmountable(id);
-    await projects.remoteMounts?.forgetProject(id);
+    const remote = projects.remoteMounts;
+    await remote?.assertUnmountable(id);
+    if (remote?.forgetLocalProject) await remote.forgetLocalProject(id);
+    else await remote?.forgetProject(id);
     await lifecycle.deleteFolder(project.path, true);
     await projects.removeProjectSource(project);
 }

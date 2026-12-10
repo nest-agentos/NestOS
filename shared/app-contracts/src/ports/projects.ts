@@ -314,6 +314,7 @@ export interface ProjectRemoteMountService {
     bindManagedProject?(projectId: string, mounts: ProjectRemoteMount[]): Promise<void>;
     revokeManagedProject?(projectId: string): Promise<void>;
     discardManagedProject?(projectId: string): Promise<void>;
+    forgetLocalProject?(projectId: string): Promise<void>;
     projectDraft?(projectId: string, input: Parameters<NonNullable<import('@nestos/cells-driver').ProjectClient['draft']>>[1]): ReturnType<NonNullable<import('@nestos/cells-driver').ProjectClient['draft']>>;
     nodeOverview(id: string, options?: OperationOptions): Promise<CellsNodeOverview>;
     confirmAuthorizationRefresh(id: string, proposalId: string, options?: OperationOptions): Promise<void>;
@@ -545,7 +546,7 @@ export declare function exportRemoteSession(projects: ProjectService, folder: st
 
 /** UI capabilities exclude credential injection, host change hooks and source composition. */
 export type ProjectRemoteMountPort = Omit<ProjectRemoteMountService, 'projectDraft' | 'assertCellsConfiguration' | 'verifyCellsIdentity' | 'managedConnection' | 'managedCredential' | 'managedProjectHarnesses' | 'readManagedProject' | 'listManagedProjects'
-    | 'bindManagedProject' | 'revokeManagedProject' | 'discardManagedProject' | 'mountedProjectIds' | 'beforeMCPChange' | 'beforeMCPDelete' | 'setMCPCredential' | 'compose'>;
+    | 'bindManagedProject' | 'revokeManagedProject' | 'discardManagedProject' | 'forgetLocalProject' | 'mountedProjectIds' | 'beforeMCPChange' | 'beforeMCPDelete' | 'setMCPCredential' | 'compose'>;
 
 /** Business recovery uses stable session identities, never browser capability handles. */
 export interface NativeSessionRecoveryTarget {projectId: string; profileId: string; sessionId: string}
