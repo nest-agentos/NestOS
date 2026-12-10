@@ -2326,16 +2326,19 @@
     opacity: 1;
     background: var(--mm-sidebar-bg, #f1f5f9);
 }
-.workbench-workflow-families__bar {
+.workbench-workflow-families__bar,
+.workbench-project-session-filters {
     display: flex;
     align-items: center;
     gap: 6px;
     margin-bottom: 6px;
 }
-.workbench-workflow-families__bar select {
+.workbench-workflow-families__bar select,
+.workbench-project-session-filters > select {
     flex: 1;
     min-width: 0;
 }
+.workbench-project-session-filters[hidden] { display: none; }
 .workbench-workflow-row {
     align-items: center;
 }

@@ -17,6 +17,7 @@ import { decorateButton } from '../workbench/controls';
 import { showProjectDefaultSettings } from './project-default-settings';
 import { ProjectQuickSwitcher, type ProjectSelection } from './project-switcher';
 import { ProjectScopeFilter } from './project-scope-filter';
+import { SESSION_STATUSES, type SessionStatusFilter } from './session-status-filter';
 
 const log = createModuleLogger('project-navigation');
 
@@ -59,6 +60,9 @@ export class ProjectNavigation {
     private readonly create = document.createElement('button');
     private readonly rooms = document.createElement('button');
     private readonly archive = document.createElement('button');
+    private readonly sessionFilters = document.createElement('div');
+    private readonly sessionStatus = document.createElement('select');
+    private statusProjectId?: string;
     private readonly moreFiles = document.createElement('button');
     private readonly loadingFiles = new Set<string>();
     private readonly selector: ScopeSelector;
@@ -160,10 +164,8 @@ export class ProjectNavigation {
         this.moreFiles.className = 'workbench-project-files-more';
         this.moreFiles.dataset.projectAction = 'more-files';
         this.moreFiles.hidden = true;
-        this.button(this.archive, t('workbench.tags.showArchived'), () => this.toggleArchive());
-        this.archive.dataset.projectAction = 'toggle-archive';
-        this.archive.className = 'workbench-project-scopes__tab';
-        this.searchControls.append(this.resourceActions, this.scopeFilter.element, this.archive, this.moreFiles);
+        this.buildSessionFilters();
+        this.searchControls.append(this.resourceActions, this.scopeFilter.element, this.sessionFilters, this.moreFiles);
         if(this.actions.workflows) this.searchControls.append(this.actions.workflows.element);
         this.button(this.retry, '', () => this.actions.retryDeletions()); this.retry.hidden = true;
         this.retry.dataset.projectAction = 'retry-deletion';
@@ -202,6 +204,34 @@ export class ProjectNavigation {
         this.deletionStatus.hidden = true;
         this.context.append(this.selector.element, this.switcher.trigger, this.deletionStatus);
         this.header.append(this.toolbarContainer);
+    }
+    private buildSessionFilters(): void {
+        this.sessionFilters.className = 'workbench-project-session-filters';
+        this.sessionStatus.dataset.projectAction = 'session-status';
+        this.sessionStatus.setAttribute('aria-label', t('workbench.sessionStatus.label'));
+        this.sessionStatus.append(new Option(t('workbench.sessionStatus.all'), ''),
+            ...SESSION_STATUSES.map(status => new Option(t(`workbench.sessionStatus.${status}`), status)));
+        this.sessionStatus.onchange = () => this.applySessionStatus();
+        this.button(this.archive, t('workbench.tags.showArchived'), () => this.toggleArchive());
+        this.archive.dataset.projectAction = 'toggle-archive';
+        this.archive.className = 'workbench-project-scopes__tab';
+        this.sessionFilters.append(this.sessionStatus, this.archive);
+    }
+    private applySessionStatus(): void {
+        const ui = this.ui();
+        if (!ui) return;
+        const started = performance.now(), operationId = randomUUID(), status = this.sessionStatusFilter() ?? 'all';
+        const detail = {operationId, stage: 'render', status};
+        try {
+            ui.refreshList();
+            log.debug('project.sessions.filter', {...detail, result: 'success', durationMs: Math.round(performance.now() - started)});
+        } catch (error) {
+            const code = (error as {code?: string})?.code;
+            log.warn('project.sessions.filter', {...detail, result: 'failure',
+                code: code && /^[A-Z0-9_]{2,80}$/.test(code) ? code : 'SESSION_FILTER_RENDER_FAILED',
+                durationMs: Math.round(performance.now() - started)});
+            this.actions.report(error);
+        }
     }
     private async refreshFromMenu(button: HTMLButtonElement): Promise<void> {
         if (button.disabled) return;
@@ -396,14 +426,27 @@ export class ProjectNavigation {
         this.create.hidden = !project;
         this.resourceActions.hidden = !project;
         this.rooms.hidden = !this.actions.rooms || !this.actions.navigate;
-        this.archive.hidden = !project || !this.actions.navigate || this.scopeFilter.value === 'swarms';
-        const archived = this.showsArchive();
-        this.archive.setAttribute('aria-pressed', String(archived));
-        this.archive.classList.toggle('is-active', archived);
+        this.updateSessionFilters();
         const reason = project ? sessionCreationReason(this.projects, project.project.id) : undefined;
         this.create.disabled = !!reason || this.actions.canCreateSession?.(project) === false;
         this.create.title = reason ?? t('project.createSession');
         this.create.setAttribute('aria-current', this.draftActive ? 'page' : 'false');
+    }
+    private updateSessionFilters(): void {
+        const id = this.project?.project.id;
+        if (this.statusProjectId !== id) {
+            this.statusProjectId = id;
+            this.sessionStatus.value = '';
+        }
+        this.archive.hidden = !id || !this.actions.navigate || this.scopeFilter.value === 'swarms';
+        this.sessionStatus.hidden = !id || this.scopeFilter.value !== 'sessions';
+        this.sessionFilters.hidden = this.archive.hidden && this.sessionStatus.hidden;
+        const archived = this.showsArchive();
+        this.archive.setAttribute('aria-pressed', String(archived));
+        this.archive.classList.toggle('is-active', archived);
+    }
+    sessionStatusFilter(): SessionStatusFilter | undefined {
+        if (!this.sessionStatus.hidden) return (this.sessionStatus.value || undefined) as SessionStatusFilter | undefined;
     }
     private updateSelector(): void {
         const current = this.project ? folderBrowserPath(this.project.path) : '/';

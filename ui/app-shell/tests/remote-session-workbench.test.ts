@@ -69,10 +69,16 @@ it.each([
     const profile = {id:'codex',kind:'codex',projectRuntime:true,workspaces:[{id:record.id}],capabilities:{history:true,create:true,resume:true,interrupt:true,interactions:true,fork:true,archive:true}};
     const native = {id:'native',title:'Native session',cwd:'/projects/server-project',status:'idle',createdAt:1791458500000,updatedAt:1791458565000,resumable:true,owned:true};
     const sessionList: HarnessSession[] = [{...native,id:'earlier-native',title:'A much older session',updatedAt:1791458500000}, native];
+    if (mode === 'archive') {
+        sessionList[0]!.lastTurnResult = 'completed';
+        sessionList.push({...native, id:'active', title:'Active native', status:'active', updatedAt:1791458501000},
+            {...native, id:'approval', title:'Approval native', status:'active', updatedAt:1791458502000,
+                statusDetails: {type:'active', activeFlags:['waitingOnApproval']}});
+    }
     if (mode === 'tree') sessionList.push({...native, id: 'spawned',
         subagent: {parentSessionId: 'native', nickname: 'Euler', parentTitle: native.title}});
     const peer: HarnessClient = {subscribe:vi.fn(() => () => {}),profiles:vi.fn(async () => ({epoch:'e',profiles:[profile]})),list:vi.fn(async (_profile, query) => query?.archived
-        ? {sessions:mode === 'archive' ? [{...native,id:'archived',title:'Archived native session',archived:true}] : [],nextCursor:null} : query?.cursor
+        ? {sessions:mode === 'archive' ? [{...native,id:'archived',title:'Archived native session',archived:true,lastTurnResult:'completed'}] : [],nextCursor:null} : query?.cursor
         ? {sessions:[{...native,id:'older',title:'Older native session'}],nextCursor:null}
         : {sessions:[...sessionList],nextCursor:'older/before+='}),read:vi.fn(async () => ({session:{...native},turns:[{items:[{id:'a',type:'agentMessage',text:'Remote native history'}]}]})),
         fork:vi.fn(async (_profile,id,name) => {const session={...native,id:'branched-native',title:name ?? 'Alternative',parentSessionId:id};sessionList.push(session);return {session};}),create:vi.fn(async () => {const session={...native,id:'new-native'};sessionList.push(session);return {session};}),resume:vi.fn(async () => ({session:{...native}})),turn:vi.fn(async () => ({turnId:'t'})),eventSnapshot:vi.fn(async () => ({epoch:'ev',cursor:0,gap:false,events:[],requests:[]})),respond:vi.fn(),interrupt:vi.fn(),operation:vi.fn(),close:vi.fn(async () => {})};
@@ -194,6 +200,18 @@ it.each([
             const item = projectConversationEntryPath(directory, path);
             const sidebarRow = () => sidebar.querySelector<HTMLElement>(`[data-item-id="${item}"]`);
             const sidebarToggle = sidebar.querySelector<HTMLButtonElement>('[data-project-action="toggle-archive"]')!;
+            const status = sidebar.querySelector<HTMLSelectElement>('[data-project-action="session-status"]')!;
+            const selectStatus = (value: string) => {status.value = value; status.dispatchEvent(new Event('change'));};
+            const previewRow = (id: string) => sidebar.querySelector(`[data-item-id="${preview(remoteSessionPath(project.path, 'codex', id))}"]`);
+            expect(status.selectedOptions[0]?.text).toBe(t('workbench.sessionStatus.all'));
+            expect(previewRow('native')).not.toBeNull();
+            const requests = vi.mocked(peer.list).mock.calls.length;
+            for (const [filter, id] of [['running', 'active'], ['waiting_approval', 'approval'], ['completed', 'earlier-native']]) {
+                selectStatus(filter!);
+                expect(previewRow(id!)).not.toBeNull();
+                for (const excluded of ['active', 'approval', 'earlier-native', 'native'].filter(row => row !== id)) expect(previewRow(excluded)).toBeNull();
+            }
+            expect(peer.list).toHaveBeenCalledTimes(requests);
             const toggle = () => main.querySelector<HTMLButtonElement>('.workbench-tabs__panel:not([hidden]) [data-action="toggle-project-archive"]')!;
             expect(main.textContent).not.toContain('Archived native session');
             expect(sidebar.querySelector(`[data-item-id="${item}"]`)).toBeNull();
@@ -205,6 +223,11 @@ it.each([
             expect(workbench.getActiveResourceId()).toBe(directory);
             expect(toggle().getAttribute('aria-pressed')).toBe('true');
             expect(main.querySelector(`[data-resource-id="${item}"]`)).not.toBeNull();
+            expect(status.value).toBe('completed');
+            selectStatus('running');
+            expect(sidebarRow()).toBeNull();
+            selectStatus('');
+            expect(sidebarRow()).not.toBeNull();
             sidebarRow()!.click();
             await vi.waitFor(() => expect(workbench.getActiveResourceId()).toBe(path));
             await (workbench as unknown as {fileNavigation: Promise<void>}).fileNavigation;

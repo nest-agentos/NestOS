@@ -7,6 +7,7 @@ import type { ProjectService } from '@nestos/app-contracts/services';
 import type { VFSNodeUI } from '@nestos/vfs-ui';
 import {localSessionStatus} from './local-session-status';
 import {nestedSessionTitle} from './session-grouping';
+import {filterSessionRows, localFilterStatus, remoteFilterStatus, type SessionStatusFilter, type SessionStatuses} from './session-status-filter';
 
 /** Host presentation over public tree ports; no access to the library's internal DOM. */
 export class RemoteSessionStatusView {
@@ -88,13 +89,15 @@ export class RemoteSessionStatusView {
             this.refreshTabs(); this.changed(); this.scheduleRefresh();
         }, Math.max(0, next - Date.now()));
     }
-    items(items: VFSNodeUI[]): VFSNodeUI[] {
+    items(items: VFSNodeUI[], filter?: SessionStatusFilter): VFSNodeUI[] {
         this.loadedProjects.clear();
         for (const id of this.deadlines.keys()) if (id.startsWith('tree:')) this.deadlines.delete(id);
-        const projected = this.projectItems(items, this.current);
-        this.sync(); this.scheduleRefresh(); return projected;
+        const statuses: SessionStatuses | undefined = filter ? new Map() : undefined;
+        const projected = this.projectItems(items, statuses, this.current);
+        this.sync(); this.scheduleRefresh();
+        return statuses && filter ? filterSessionRows(projected, statuses, filter) : projected;
     }
-    private projectItems(items: VFSNodeUI[], inherited?: string, parentTitle = ''): VFSNodeUI[] {
+    private projectItems(items: VFSNodeUI[], statuses?: SessionStatuses, inherited?: string, parentTitle = ''): VFSNodeUI[] {
         return items.map(item => {
             const projectId = typeof item.metadata.custom.projectId === 'string' ? item.metadata.custom.projectId : inherited;
             let target;
@@ -102,19 +105,14 @@ export class RemoteSessionStatusView {
             let presentation = item.presentation;
             const local = localSessionStatus(item.metadata.custom.sessionActivity);
             if (target.kind === 'session' || local) {
+                statuses?.set(item.id, localFilterStatus(item.metadata.custom.sessionActivity));
                 const kind = local?.kind === 'completed' && !presentation?.unread ? undefined : local?.kind;
                 const tooltip = [local?.text, presentation?.subtitle].filter(Boolean).join('\n');
                 presentation = {...presentation, subtitle: undefined, rowStatus: {kind, tooltip}};
             }
             if (target.kind === 'remote' && target.profileId && target.nativeSessionId) {
-                const raw = item.metadata.custom;
-                if (projectId && this.loadedProjects.size < 16) this.loadedProjects.add(projectId);
-                const observation = projectId && this.projects?.remoteMounts?.sessionStatus?.get(projectId, target.profileId, target.nativeSessionId);
-                const state = observation || this.harnessObservation({id: target.nativeSessionId, title: '', cwd: null,
-                    status: typeof raw.remoteStatus === 'string' ? raw.remoteStatus : null,
-                    updatedAt: Date.parse(item.metadata.lastModified) || null, resumable: false,
-                    statusDetails: raw.remoteStatusDetails as never, lastTurnResult: raw.remoteLastResult as never}, [],
-                {source: 'list', observedAt: Number(raw.remoteObservedAt) || 0, stale: Date.now() - Number(raw.remoteObservedAt) > 30_000});
+                const state = this.treeObservation(item, projectId, target.profileId, target.nativeSessionId);
+                statuses?.set(item.id, remoteFilterStatus(state));
                 const view = conversationStatus(state);
                 const kind = view.indicator === 'waiting' ? 'blocked' : view.indicator === 'running' ? 'running'
                     : state.nativeError || state.lastResult === 'failed' ? 'failed'
@@ -129,8 +127,19 @@ export class RemoteSessionStatusView {
             const title = !displayTitle ? item.metadata.title : item.metadata.custom.groupedUnderParent === true
                 ? nestedSessionTitle(item.metadata.custom, displayTitle, parentTitle) : displayTitle;
             return {...item, metadata: title !== item.metadata.title ? {...item.metadata, title} : item.metadata, presentation,
-                children: item.children && this.projectItems(item.children, projectId, displayTitle || item.metadata.title)};
+                children: item.children && this.projectItems(item.children, statuses, projectId, displayTitle || item.metadata.title)};
         });
+    }
+    private treeObservation(item: VFSNodeUI, projectId: string | undefined, profileId: string, sessionId: string) {
+        if (projectId && this.loadedProjects.size < 16) this.loadedProjects.add(projectId);
+        const observation = projectId && this.projects?.remoteMounts?.sessionStatus?.get(projectId, profileId, sessionId);
+        const raw = item.metadata.custom;
+        const observedAt = Number(raw.remoteObservedAt) || 0;
+        return observation || this.harnessObservation({id: sessionId, title: '', cwd: null,
+            status: typeof raw.remoteStatus === 'string' ? raw.remoteStatus : null,
+            updatedAt: Date.parse(item.metadata.lastModified) || null, resumable: false,
+            statusDetails: raw.remoteStatusDetails as never, lastTurnResult: raw.remoteLastResult as never}, [],
+        {source: 'list', observedAt, stale: Date.now() - observedAt > 30_000});
     }
     async destroy(): Promise<void> {
         this.visible = false; clearTimeout(this.refreshTimer); this.deadlines.clear();

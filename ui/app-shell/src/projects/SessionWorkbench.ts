@@ -606,7 +606,8 @@ export class SessionWorkbench implements WorkspaceController {
                 this.searchPanel?.setQuery(this.sidebarUI?.getSnapshot().query ?? '', query => this.sidebarUI?.setQuery(query));
                 const selected = this.projectNavigation?.currentProject();
                 this.searchPanel?.sessionSources(selected && this.projects ? remoteSessionSources(this.projects, selected, this.projectNavigation!.registeredProjects()) : []);
-                return this.remoteStatus.items(this.projectNavigation?.navigationItems(items, this.sidebarUI?.getSnapshot().query) ?? items);
+                const rows = this.projectNavigation?.navigationItems(items, this.sidebarUI?.getSnapshot().query) ?? items;
+                return this.remoteStatus.items(rows, this.projectNavigation?.sessionStatusFilter());
             },
             titleHeader: this.projectNavigation?.header, toolbarContainer: this.projectNavigation?.toolbarContainer,
             toolbarOptions: this.projectNavigation?.options.navigationToolbarOptions,

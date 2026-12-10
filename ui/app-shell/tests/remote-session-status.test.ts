@@ -7,6 +7,36 @@ import {formatDateTime} from '@nestos/ui-common';
 import {harnessObservation} from '@nestos/cells-driver';
 import {remoteSessionPath, type ProjectService} from '@nestos/app-core';
 import {RemoteSessionStatusView} from '../src/projects/remote-session-status';
+import {localFilterStatus} from '../src/projects/session-status-filter';
+
+it('filters by confirmed native status, preserving a matching child when its parent differs', () => {
+    const view = new RemoteSessionStatusView(observeHarness, undefined, vi.fn(), vi.fn());
+    const node = (id: string, raw: object) => ({id: remoteSessionPath('/P', 'codex', id), metadata: {
+        custom: {remoteObservedAt: Date.now(), ...raw}}});
+    const running = node('run', {remoteStatus:'active'});
+    const approval = node('approval', {remoteStatus:'active', remoteStatusDetails:{activeFlags:['waitingOnApproval']}});
+    const input = node('input', {remoteStatus:'active', remoteStatusDetails:{activeFlags:['waitingOnUserInput']}});
+    const complete = node('done', {remoteStatus:'idle', remoteLastResult:'completed'});
+    const stale = node('stale', {remoteStatus:'active', remoteObservedAt:1});
+    const idle = node('idle', {remoteStatus:'idle'});
+    const rows = [{...idle, children:[running]}, approval, input, complete, stale] as never;
+    expect(view.items(rows, 'running').map(row => row.id)).toEqual([running.id]);
+    expect(view.items(rows, 'waiting_approval').map(row => row.id)).toEqual([approval.id]);
+    expect(view.items(rows, 'completed').map(row => row.id)).toEqual([complete.id]);
+    expect(view.items(rows)).toHaveLength(5);
+    void view.destroy();
+});
+
+it('keeps local approval, pending input, pending work, and successful completion distinct', () => {
+    const quiet = {counts:{running:0, queued:0, created:0, waiting:0, paused:0, blocked:0},
+        pending:{approval:0,input:0,cleanup:0}, latestExit:{status:'succeeded'}};
+    expect(localFilterStatus(quiet)).toBe('completed');
+    expect(localFilterStatus({...quiet, pending:{...quiet.pending, approval:1}})).toBe('waiting_approval');
+    expect(localFilterStatus({...quiet, pending:{...quiet.pending, input:1}})).toBeUndefined();
+    expect(localFilterStatus({...quiet, counts:{...quiet.counts, running:1}})).toBe('running');
+    expect(localFilterStatus({...quiet, counts:{...quiet.counts, queued:1}})).toBeUndefined();
+    expect(localFilterStatus({unknown:true})).toBeUndefined();
+});
 it('shares visible session observers without reading file versions or refreshing directory contents', () => {
     let callback: (() => void) | undefined, version: string | undefined;
     const stop = vi.fn(), title = vi.fn(), changed = vi.fn();
