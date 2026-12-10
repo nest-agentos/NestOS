@@ -7,6 +7,7 @@ import type {LoginCertificateBundle, UserAccountCommand, UserAccountReceipt} fro
 import {writePrivateJSON} from '../storage/private-json';
 import type {UserModulePermissions} from '../storage/user-module-permissions';
 import {enrollmentDecision, type CertificateAuth, type CertificateDecision} from './certificates';
+import {hashPassword, storedPassword, validPassword} from './password-credentials';
 
 const userId = z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/);
 const fingerprint = z.string().regex(/^[a-f0-9]{64}$/);
@@ -15,10 +16,12 @@ const target = {userId, expectedRevision: revision};
 export const userAccountCommand = z.union([
     z.strictObject({...target, action: z.enum(['add', 'delete', 'enable', 'disable', 'issue'])}),
     z.strictObject({...target, action: z.enum(['rotate', 'enable-certificate', 'disable-certificate', 'revoke']), fingerprint}),
+    z.strictObject({...target, action: z.literal('set-password'), password: z.string().max(1024).refine(validPassword)}),
+    z.strictObject({...target, action: z.literal('remove-password')}),
 ]);
 const storedCertificate = z.strictObject({userId, state: z.enum(['enabled', 'disabled', 'revoked']), issued: z.boolean(), expiresAt: z.iso.datetime().optional()});
 const catalog = z.strictObject({version: z.literal(1), revision, accounts: z.record(userId, z.enum(['present', 'deleted'])),
-    certificates: z.record(fingerprint, storedCertificate)});
+    certificates: z.record(fingerprint, storedCertificate), passwords: z.record(userId, storedPassword).optional()});
 type Catalog = z.infer<typeof catalog>;
 type Enrollment = [string, string];
 
@@ -26,12 +29,12 @@ export class UserAccounts {
     private tail: Promise<unknown> = Promise.resolve();
     private unavailable = false;
     private constructor(private readonly file: string, private state: Catalog, private readonly base: CertificateAuth,
-        private readonly modules: UserModulePermissions, private readonly usersDirectory: string) {}
+        private readonly modules: UserModulePermissions, private readonly usersDirectory: string, private readonly passwordLogin: boolean) {}
 
-    static async open(directory: string, base: CertificateAuth, modules: UserModulePermissions, usersDirectory: string) {
+    static async open(directory: string, base: CertificateAuth, modules: UserModulePermissions, usersDirectory: string, passwordLogin = false) {
         if (!base.enrollments) return undefined;
         const file = path.join(directory, 'accounts.json');
-        return new UserAccounts(file, await load(file), base, modules, usersDirectory);
+        return new UserAccounts(file, await load(file), base, modules, usersDirectory, passwordLogin);
     }
 
     async enrolled(): Promise<string[]> {
@@ -49,10 +52,20 @@ export class UserAccounts {
     async overview(currentCertificate: string) {
         this.requireAvailable();
         const base = await this.base.enrollments!(), certificates = this.permissions(base);
-        return {revision: this.state.revision, currentCertificate, accounts: this.accountIds(base).map(userId => ({
-            userId, active: this.modules.active(userId), certificates: [...certificates].flatMap(([fp, record]) =>
+        return {revision: this.state.revision, currentCertificate, ...(this.passwordLogin ? {passwordLogin: true} : {}), accounts: this.accountIds(base).map(userId => ({
+            userId, active: this.modules.active(userId), ...(this.passwordLogin ? {passwordEnabled: Boolean(this.savedPassword(userId))} : {}), certificates: [...certificates].flatMap(([fp, record]) =>
                 record.userId === userId && record.state !== 'revoked' ? [{fingerprint: fp, enabled: record.state === 'enabled', expiresAt: record.expiresAt}] : []),
         }))};
+    }
+
+    loginPassword(id: string) {
+        if (this.unavailable || this.state.accounts[id] === 'deleted' || !this.modules.active(id)) return undefined;
+        return this.savedPassword(id);
+    }
+
+    private savedPassword(id: string) {
+        const passwords = this.state.passwords;
+        return this.passwordLogin && id !== 'admin' && passwords && Object.hasOwn(passwords, id) ? passwords[id] : undefined;
     }
 
     change(command: UserAccountCommand, current: string, authorize: () => Promise<boolean>): Promise<UserAccountReceipt> {
@@ -107,15 +120,31 @@ export class UserAccounts {
         const next = structuredClone(this.state);
         next.revision++;
         if (action === 'add' || action === 'delete') next.accounts[userId] = action === 'add' ? 'present' : 'deleted';
+        if (action === 'delete' && next.passwords) delete next.passwords[userId];
         if (action === 'enable' || action === 'disable') {
             const {revision: expectedRevision, ...policy} = this.modules.read(userId);
             await this.modules.save({...policy, active: action === 'enable', expectedRevision}, authorize);
+            return;
+        }
+        if (action === 'set-password' || action === 'remove-password') {
+            await this.changePassword(next, command, authorize);
             return;
         }
         const bundle = await this.changeCertificate(next, base, command);
         if (!await authorize()) throw new FSError('EACCES', 'Administrator certificate changed before saving');
         await this.persist(next);
         return bundle;
+    }
+
+    private async changePassword(next: Catalog, input: Extract<UserAccountCommand, {action: 'set-password' | 'remove-password'}>, authorize: () => Promise<boolean>) {
+        if (!this.passwordLogin || input.userId === 'admin') throw new FSError('EACCES', 'Password login is available only to ordinary users');
+        next.passwords ??= {};
+        if (input.action === 'set-password') {
+            next.passwords[input.userId] = await hashPassword(input.password);
+            next.accounts[input.userId] = 'present';
+        } else delete next.passwords[input.userId];
+        if (!await authorize()) throw new FSError('EACCES', 'Administrator certificate changed before saving');
+        await this.persist(next);
     }
 
     private async requireUnclaimedDirectory(id: string) {

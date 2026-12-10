@@ -17,7 +17,7 @@ HTTP 应用薄入口；Node 能力统一位于 apps/node-host，传输统一位�
 
 - `pnpm httpd:build` 先自动执行增量 lib:build，成功后生成独立 release；库构建失败立即停止，构建不重启服务；根目录 `pnpm httpd` 直接运行选定 release，`pnpm httpd:dev` 默认端口 2001、独立数据/凭据/日志；优先读取启动目录的 `nestos.json`，缺失时读取共享 XDG 配置；不查找入口文件旁的配置，数据根优先级为 --root → NESTOS_ROOT → rootDir → 配置目录/data。
 - 默认排查 release 日志 `/var/log/nestos/httpd.runtime.log` 和 `/var/log/nestos/httpd.audit.jsonl`；目录可由 `NESTOS_HTTPD_LOG_DIR` 覆盖，审计可由 `--audit-file` 覆盖。当前运行版本以认证后的 `/api/health` 返回值为准，`release/httpd/current.json` 仅选择下次启动版本。
-- 对外默认 HTTPS 0.0.0.0:2000，TLS 强制验证客户端证书和 http.mtls.clients（未配置时兼容 clients.json）的 SHA-256 指纹；不能提供无认证降级。只保留一个 HTTPS 监听；LocalFS/SQLite 由 Runtime 直接使用，--internal-port 已移除。
+- 对外默认 HTTPS 0.0.0.0:2000，默认验证客户端证书及登记的 SHA-256 指纹。多用户部署可启用 http.passwordLogin，让普通账号用独立密码建立 HTTPS 会话。admin 和账号管理仍要求有效的管理员证书。只保留一个 HTTPS 监听，业务端点必须校验凭据。LocalFS/SQLite 由 Runtime 直接使用。
 - 证书、CA 私钥、浏览器导入包及审计日志必须保存在 VFS 数据根之外；证书不能置于静态目录。日志仅记录认证与请求元数据，不记录请求头、参数、文件正文、模型消息和密钥。
 - `audit-log` 的 JSONL 文件权限 0600；每份 10 MiB，保留当前及 3 份轮转记录。客户端证书撤销在下一次 HTTP 请求重新核对，包括已有连接。
 
@@ -44,7 +44,7 @@ HTTP 应用薄入口；Node 能力统一位于 apps/node-host，传输统一位�
 
 - 手机 visible/pageshow 与 online/focus 唤醒重连；30 秒没有流活动的旧 SSE 会立即替换，健康流不额外重连。服务端 view.expired 按 requestId 区分视图不存在、未初始化、流失效、协议变化与事件历史过期，不记录参数。
 
-- 多用户由 http.usersDir 或 --users-dir 显式启用；http.mtls.clients 将证书指纹映射到稳定 userId（未配置时兼容 clients.json），保留强制 mTLS，旧数组只代表 admin。非 admin 映射不能进入单用户 Runtime。启动先恢复 admin/公共定义，再恢复所有已登记用户，成功后 listen；新用户按需初始化并复用在途 Promise。
+- 多用户由 http.usersDir 或 --users-dir 显式启用；http.mtls.clients 将证书指纹映射到稳定 userId（未配置时兼容 clients.json），旧数组只代表 admin。非 admin 身份不能进入单用户 Runtime。启动先恢复 admin/公共定义，成功后 listen；用户按需初始化并复用在途 Promise。
 - 用户正文位于 <usersDir>/<userId>，私有记录、数据库、OAuth、日志与可选 swap 收在 .nestos；UserFiles 仅映射物理位置，保留 /home/admin 逻辑别名和单用户索引事务。公共 llm/agents/flows 定义由 admin 写入，普通用户只读，查询凭据脱敏。不得把公共配置文件通过设置偏好、文件能力或导出绕回浏览器。
 - 浏览器先认证 /api/identity，再按 userId 隔离 DTO 缓存和文件恢复副本；后续请求钉住该 userId，不能在证书重分配后自动恢复旧页面到新账号。SSE 复验原证书及 userId。公共配置更新目前需重启全部 Runtime。
 - --import-legacy-root 只做离线复制，要求完整旧 _meta/index.db；可显式带 --import-legacy-auth-dir。取得源与目标锁后，通过存储 API 复制 SeqFile 值、完整侧车元数据和标签，暂存成功后发布；源数据保留，不能覆盖现有 admin/etc。详见 doc/http-app.md。

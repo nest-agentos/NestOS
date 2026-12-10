@@ -23,7 +23,7 @@ beforeAll(async () => {
 async function start() {
     host = await startHost({root: path.join(temp, 'root'), sidecar: path.join(temp, 'sidecar'), authDir: path.join(temp, 'auth'),
         usersDir: path.join(temp, 'users'), staticDir: path.join(temp, 'ui'), auditFile: path.join(temp, 'audit.jsonl'),
-        certificates: await loadCertificates(certs), port: 0, host: '127.0.0.1', backlog: 32});
+        certificates: await loadCertificates(certs), passwordLogin: true, port: 0, host: '127.0.0.1', backlog: 32});
     url = 'https://127.0.0.1:' + (host.server.address() as {port: number}).port;
 }
 
@@ -76,6 +76,46 @@ it('manages accounts and PKCS#12 credentials without editing the bootstrap polic
     expect((await identity()).status).toBe(200);
     await verifyRotation(userId, first, identity);
     expect(await readFile(path.join(certs, 'clients.json'), 'utf8')).toBe(initialFile);
+}, 30_000);
+
+it('accepts a password-only ordinary account and revokes its session when the password changes', async () => {
+    const userId = 'password-user', password = 'first outdoor password 194', next = 'second outdoor password 269';
+    await change({action: 'add', userId});
+    expect((await request({action: 'set-password', userId: 'admin', password}, (await overview()).revision)).status).toBe(403);
+    expect((await change({action: 'set-password', userId, password})).overview.accounts
+        .find(account => account.userId === userId)?.passwordEnabled).toBe(true);
+    const browser = new Agent({ca: await readFile(path.join(certs, 'ca.crt')), keepAlive: true, maxCachedSessions: 0});
+    devices.push(browser);
+    const fetcher = certificateFetch(browser).fetcher;
+    const login = (id: string, secret: string, origin = url) => fetcher(url + '/login', {method: 'POST',
+        headers: {origin, 'content-type': 'application/x-www-form-urlencoded'},
+        body: new URLSearchParams({userId: id, password: secret}).toString()});
+    expect((await fetcher(url)).headers.get('location')).toBe('/login');
+    expect(await (await fetcher(url + '/login')).text()).toContain('autocomplete="current-password"');
+    expect((await fetcher(url + '/api/identity')).status).toBe(401);
+    expect((await login(userId, password, 'https://foreign.invalid')).status).toBe(403);
+    expect((await login('admin', password)).status).toBe(401);
+    expect((await login(userId, 'wrong')).status).toBe(401);
+    const reply = await login(userId, password);
+    expect(reply.status).toBe(303);
+    const header = reply.headers.get('set-cookie')!;
+    expect(header).toMatch(/^__Host-NestOS-Session=.*; Path=\/; Secure; HttpOnly; SameSite=Strict$/);
+    const cookie = header.split(';')[0];
+    expect(await (await fetcher(url + '/api/identity', {headers: {cookie}})).json()).toEqual({userId});
+    expect((await fetcher(url + USER_ACCOUNTS_ENDPOINT, {headers: {cookie}})).status).toBe(403);
+    expect((await fetcher(url + '/api/application', {method: 'POST', headers: {cookie, origin: url, 'X-NestOS-User': 'admin'}})).status).toBe(403);
+    expect(await (await admin.fetcher(url + '/api/identity', {headers: {cookie}})).json()).toEqual({userId: 'admin'});
+    await change({action: 'set-password', userId, password: next});
+    expect((await fetcher(url + '/api/identity', {headers: {cookie}})).status).toBe(401);
+    expect((await login(userId, password)).status).toBe(401);
+    const fresh = (await login(userId, next)).headers.get('set-cookie')!.split(';')[0];
+    expect((await fetcher(url + '/logout', {method: 'POST', headers: {cookie: fresh, origin: url}})).status).toBe(303);
+    expect((await fetcher(url + '/api/identity', {headers: {cookie: fresh}})).status).toBe(401);
+    await change({action: 'remove-password', userId});
+    expect((await login(userId, next)).status).toBe(401);
+    const catalog = await readFile(path.join(temp, 'root', '_meta', 'user-permissions', 'accounts.json'), 'utf8');
+    expect(catalog).not.toContain(password);
+    expect(catalog).not.toContain(next);
 }, 30_000);
 
 async function disableWithOpenStream(userId: string, fingerprint: string, fetcher: typeof fetch) {

@@ -17,6 +17,7 @@ export interface HttpHostOptions {
     strictPathChecks?: boolean;
     authorizationRedirectUri?: string;
     usersDir?: string;
+    passwordLogin?: boolean;
     channel?: HttpChannelSettings;
     channelReleaseDir?: string;
     root: string; sidecar: string; certificates: Awaited<ReturnType<typeof loadCertificates>>; staticDir: string;
@@ -27,6 +28,7 @@ export interface HttpHostOptions {
 /** Admit traffic only after the application's server readiness barrier succeeds. */
 export async function startHost(options: HttpHostOptions) {
     if (options.usersDir) return startUserHost({...options, strictPathChecks: options.strictPathChecks ?? true});
+    if (options.passwordLogin) throw new Error('Password login requires http.usersDir');
     if (channelEnabled(options.channel)) throw new Error('Message Channels require http.usersDir');
     if ((await options.certificates.users?.())?.some(user => user !== 'admin'))
         throw new Error('Certificate user mappings require --users-dir; single-user hosting only admits admin');

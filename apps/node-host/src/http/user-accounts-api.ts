@@ -14,7 +14,7 @@ import {userAccountCommand, type UserAccounts} from './user-accounts';
 import type {UserPermissionsApi} from './user-permissions-api';
 
 export function userAccountsApi(accounts: UserAccounts, certs: CertificateAuth, audit: AuditPort, auditFile: string,
-    stop: (id: string) => Promise<void>, revokeLogin: (id: string, fingerprint?: string) => void): UserPermissionsApi {
+    stop: (id: string) => Promise<void>, revokeLogin: (id: string, fingerprint?: string, passwordOnly?: boolean) => void): UserPermissionsApi {
     return async (request, response, actor, authorize) => {
         const operationId = randomUUID(), started = Date.now();
         let stage = 'authorize', operation = request.method === 'POST' ? 'user.account.change' : 'user.account.read';
@@ -34,7 +34,7 @@ export function userAccountsApi(accounts: UserAccounts, certs: CertificateAuth, 
             if (!peer.fingerprint || peer.code) throw new FSError('EACCES', 'Administrator certificate changed; sign in again');
             if (request.method === 'GET') return json(response, 200, await accounts.overview(peer.fingerprint));
             if (request.method !== 'POST') throw new FSError('EINVAL', 'Account administration requires GET or POST');
-            stage = 'validate'; const input = userAccountCommand.safeParse(await readJson(request));
+            stage = 'validate'; const input = userAccountCommand.safeParse(await readJson(request, undefined, 8192));
             if (!input.success) throw new FSError('EINVAL', 'Invalid account or certificate command');
             const {userId, action} = input.data;
             operation = 'user.account.' + action; policyTargetId = userId;
@@ -45,6 +45,7 @@ export function userAccountsApi(accounts: UserAccounts, certs: CertificateAuth, 
                 await stopAccount(stop, userId);
             }
             if (action === 'revoke' || action === 'rotate' || action === 'disable-certificate') revokeLogin(userId, certificate);
+            if (action === 'set-password' || action === 'remove-password') revokeLogin(userId, undefined, true);
             certificate = result.bundle?.fingerprint ?? certificate;
             report('success'); json(response, 200, result);
         } catch (error) {

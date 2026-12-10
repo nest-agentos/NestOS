@@ -122,6 +122,7 @@ export interface UserModulesManagement {
 
 export const USER_ACCOUNTS_ENDPOINT = '/api/user-permissions/accounts';
 export const ACCOUNT_MANAGEMENT_HEADER = 'X-NestOS-Account-Management';
+export const AUTHENTICATED_USER_HINT = 'nestos.authenticated-user';
 export const AUTH_ACTIVITY_ENDPOINT = USER_ACCOUNTS_ENDPOINT + '/activity';
 export const SERVER_CA_CERTIFICATE_ENDPOINT = USER_ACCOUNTS_ENDPOINT + '/ca-certificate';
 
@@ -133,16 +134,20 @@ export interface LoginCertificate {
 export interface UserAccount {
     userId: string;
     active: boolean;
+    passwordEnabled?: boolean;
     certificates: LoginCertificate[];
 }
 export interface UserAccountsOverview {
     revision: number;
     accounts: UserAccount[];
     currentCertificate: string;
+    passwordLogin?: boolean;
 }
 export type UserAccountCommand = {userId: string; expectedRevision: number} & (
     {action: 'add' | 'delete' | 'enable' | 'disable' | 'issue'}
     | {action: 'rotate' | 'enable-certificate' | 'disable-certificate' | 'revoke'; fingerprint: string}
+    | {action: 'set-password'; password: string}
+    | {action: 'remove-password'}
 );
 export interface LoginCertificateBundle {fingerprint: string; fileName: string; base64: string; password: string}
 export interface ServerCaCertificateBundle {fileName: string; pem: string; fingerprint?: string}

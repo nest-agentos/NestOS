@@ -27,9 +27,10 @@ import {openUserApplication, privateDirectory, userAudit, userErrorCode, validat
 import {createMultiUserSuperadminHostPort, SuperadminScheduleIndex} from './superadmin-host';
 import type {SuperadminHostPort} from '@nestos/app-core';
 import type {UserModuleGate} from '../storage/user-module-permissions';
+import {PasswordSessions} from './password-sessions';
 
 type UserApplication = Awaited<ReturnType<typeof openUserApplication>>;
-/** Registry keys come exclusively from an authenticated certificate, never a browser parameter. */
+/** Registry keys come from the HTTP authentication boundary. */
 export class UserApplications {
     private readonly users = new Map<string, Promise<UserApplication>>();
     private closed = false;
@@ -86,11 +87,10 @@ export class UserApplications {
         this.stoppingUsers.set(userId, stopping);
         return stopping;
     }
-    async handle(request: IncomingMessage, response: ServerResponse, authorize?: () => Promise<boolean>): Promise<void> {
-        const userId = await this.options.certificates.identity?.(request.socket as TLSSocket);
-        if (!userId) throw new FSError('EACCES', 'Enrolled user certificate required');
+    async handle(request: IncomingMessage, response: ServerResponse, authorize?: () => Promise<boolean>, userId?: string): Promise<void> {
+        if (!userId || !authorize) throw new FSError('EACCES', 'Authenticated user required');
         if (request.headers['x-nestos-user'] !== undefined && request.headers['x-nestos-user'] !== userId)
-            throw new FSError('EACCES', 'Certificate user changed; reload this page');
+            throw new FSError('EACCES', 'Authenticated user changed; reload this page');
         const pathname = new URL(request.url ?? '/', 'https://localhost').pathname;
         if (authenticatesStartup(pathname, request.method)) response.setHeader('X-NestOS-Authenticated-User', userId);
         const channel = channelRoute(pathname);
@@ -102,8 +102,7 @@ export class UserApplications {
             await app.channel!.handle(request, response);
             return;
         }
-        await app.application.handle(request, response, async () => Boolean(await authorize?.()) &&
-            await this.options.certificates.identity?.(request.socket as TLSSocket) === userId);
+        await app.application.handle(request, response, authorize);
     }
     endStreams(): void {for (const value of this.users.values()) void value.then(user => user.application.endStreams()).catch(() => {});}
     private quiescing?: Promise<void>;
@@ -137,7 +136,9 @@ export async function startUserHost(options: HttpHostOptions) {
         const permissionsDirectory = path.join(options.root, '_meta', 'user-permissions');
         const identities = await CellsIdentities.open(permissionsDirectory);
         const modules = await UserModulePermissions.open(permissionsDirectory, audit);
-        const accounts = await UserAccounts.open(permissionsDirectory, options.certificates, modules, options.usersDir!);
+        const accounts = await UserAccounts.open(permissionsDirectory, options.certificates, modules, options.usersDir!, options.passwordLogin);
+        if (options.passwordLogin && !accounts) throw new Error('Password login requires managed user accounts');
+        const passwords = options.passwordLogin && accounts ? new PasswordSessions(id => accounts.loginPassword(id)) : undefined;
         const enrolledUsers = accounts ? () => accounts.enrolled() : baseUsers;
         const effective = {...options, certificates: accounts?.certificates() ?? activeCertificates(options.certificates, modules)};
         const budgets = await GlobalModelBudgets.open(permissionsDirectory);
@@ -170,7 +171,7 @@ export async function startUserHost(options: HttpHostOptions) {
         const modelBudgets = globalModelBudgetsApi(budgets, audit, enrolledUsers, async () => (await users.get('admin')).models);
         const moduleApi = userModulesApi(modules, audit, enrolledUsers, id => users.stopInactive(id));
         const accountsApi = accounts && userAccountsApi(accounts, effective.certificates, audit, options.auditFile, id => users.stopInactive(id, true),
-            (id, fingerprint) => server.revokeLogin(id, fingerprint));
+            (id, fingerprint, passwordOnly) => server.revokeLogin(id, fingerprint, passwordOnly));
         const userPermissions: import('./user-permissions-api').UserPermissionsApi = (request, ...args) => {
             const endpoint = new URL(request.url ?? '/', 'https://localhost').pathname;
             if (endpoint === USER_ACCOUNTS_ENDPOINT || endpoint === AUTH_ACTIVITY_ENDPOINT || endpoint === SERVER_CA_CERTIFICATE_ENDPOINT) {
@@ -182,7 +183,7 @@ export async function startUserHost(options: HttpHostOptions) {
             if (endpoint === GLOBAL_MODEL_BUDGETS_ENDPOINT) return modelBudgets(request, ...args);
             return cellsPermissions(request, ...args);
         };
-        const server: ReturnType<typeof createHttpServer> = createHttpServer({userPermissions, accountManagement: !!accountsApi, certificates: effective.certificates, staticDir: options.staticDir, audit, application: users, multiUser: true,
+        const server: ReturnType<typeof createHttpServer> = createHttpServer({userPermissions, accountManagement: !!accountsApi, passwords, certificates: effective.certificates, staticDir: options.staticDir, audit, application: users, multiUser: true,
             userAudit: id => userAudit(audit, id), build: {mode: options.logMode ?? 'standalone', version:process.env.NESTOS_HTTPD_VERSION,serviceId:process.env.NESTOS_HTTPD_SERVICE_ID}});
         let serverClosing: Promise<void> | undefined;
         const stopServer = () => serverClosing ??= (async () => {users.endStreams(); await server.stop();})();
@@ -192,7 +193,7 @@ export async function startUserHost(options: HttpHostOptions) {
         if (channel && !options.signal?.aborted) void restoreChannelUsers(users, options, enrolled, audit);
         if (!options.signal?.aborted) void restoreSuperadminUsers(users, scheduleIndex, options, enrolled, modules, audit);
         audit.write({event: 'server.started', operationId, stage: 'listen', result: 'success', count: enrolled.length, durationMs: Date.now() - started});
-        console.log(`NestOS HTTPS UI: https://${options.host}:${(server.address() as {port: number}).port}\nClient certificate required; multi-user hosting enabled\nAudit log: ${options.auditFile}`);
+        console.log(`NestOS HTTPS UI: https://${options.host}:${(server.address() as {port: number}).port}\n${passwords ? 'Administrator certificate required; ordinary user password login enabled' : 'Client certificate required; multi-user hosting enabled'}\nAudit log: ${options.auditFile}`);
         let closing: Promise<void> | undefined;
         return {server, close: () => closing ??= (async () => {
             await Promise.all([stopServer(), users.quiesce()]);

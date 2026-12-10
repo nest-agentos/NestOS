@@ -12,16 +12,19 @@ import type { CertificateAuth, CertificateDecision } from './certificates';
 import { auditRequest, type AuditPort } from '../logging/audit-log';
 import { sendError } from './http-response';
 import { serveStatic } from './static-files';
-export interface HostedApi { handle(request: IncomingMessage, response: ServerResponse, authorize?: () => Promise<boolean>): Promise<void> }
+export interface HostedApi { handle(request: IncomingMessage, response: ServerResponse, authorize?: () => Promise<boolean>, userId?: string): Promise<void> }
 import { json } from './http-response';
 import {channelRoute} from './channel';
 import {isAppBusRoute} from './appbus-api';
 import {APPBUS_PAGES} from '@nestos/app-transport/http';
 import type {UserPermissionsApi} from './user-permissions-api';
+import type {PasswordSessions} from './password-sessions';
+import {passwordLoginPage, redirect} from './password-login-page';
 
 export interface HttpServerOptions {
     multiUser?: boolean;
     accountManagement?: boolean;
+    passwords?: PasswordSessions;
     userPermissions?: UserPermissionsApi;
     userAudit?(userId: string): AuditPort;
     build?: { mode: string; version?: string;serviceId?:string };
@@ -29,15 +32,15 @@ export interface HttpServerOptions {
     certificates: CertificateAuth; staticDir: string; audit: AuditPort;
 }
 export interface NestosHttpServer extends Http2SecureServer {
-    revokeLogin(userId: string, fingerprint?: string): void;
+    revokeLogin(userId: string, fingerprint?: string, passwordOnly?: boolean): void;
     closeAllConnections(): void;
     stop(): Promise<void>;
 }
 
-/** Every public resource requires both TLS client validation and explicit certificate enrollment. */
 export function createHttpServer(options: HttpServerOptions): NestosHttpServer {
     const diagnostics=new ConnectionDiagnostics(options.audit), logins = new Map<TLSSocket, CertificateDecision>();
-    const tls = {...options.certificates.tls, allowHTTP1: true, requestTimeout: HTTP_REQUEST_TIMEOUT_MS, headersTimeout: 30_000};
+    const tls = {...options.certificates.tls, ...(options.passwords ? {requestCert: true, rejectUnauthorized: false} : {}),
+        allowHTTP1: true, requestTimeout: HTTP_REQUEST_TIMEOUT_MS, headersTimeout: 30_000};
     const server = createSecureServer(tls);
     const connections = new TransportConnections(server);
     server.on('request', (request, response) => {
@@ -60,13 +63,16 @@ export function createHttpServer(options: HttpServerOptions): NestosHttpServer {
     return Object.assign(server, {
         stop: () => stopping ??= connections.stop(),
         closeAllConnections: () => connections.closeAll(),
-        revokeLogin(userId: string, fingerprint?: string) {
+        revokeLogin(userId: string, fingerprint?: string, passwordOnly = false) {
+            if (!fingerprint) options.passwords?.revoke(userId);
+            if (passwordOnly) return;
             for (const [socket, login] of logins)
                 if (login.userId === userId && (!fingerprint || fingerprint === login.fingerprint)) socket.destroy();
         },
     });
 }
 async function validateConnection(socket: TLSSocket, options: HttpServerOptions,connectionId:string) {
+    if (allowsPassword(socket, options)) return {accepted: false};
     const started = Date.now(), auth = await authenticate(socket, options.certificates);
     options.audit.write({event: auth.accepted ? 'auth.accepted' : 'auth.rejected', connectionId,remoteAddress: socket.remoteAddress,
         userId: auth.userId, certificate: auth.fingerprint, code: auth.code, alpn: socket.alpnProtocol || undefined,
@@ -75,18 +81,33 @@ async function validateConnection(socket: TLSSocket, options: HttpServerOptions,
     return auth;
 }
 async function serve(request: IncomingMessage, response: ServerResponse, options: HttpServerOptions): Promise<void> {
-    const started = Date.now(), auth = await authenticate(request.socket as TLSSocket, options.certificates);
+    const started = Date.now(), pathname = new URL(request.url ?? '/', 'https://localhost').pathname;
+    const auth = await requestIdentity(request, options);
+    if (options.passwords && (pathname === '/login' || pathname === '/logout')) {
+        if (auth.accepted && !auth.sessionId) return redirect(response, '/');
+        if (allowsPassword(request.socket as TLSSocket, options)) {
+            if (pathname === '/login' && auth.accepted && request.method === 'GET') return redirect(response, '/');
+            return passwordLoginPage(request, response, options.passwords, options.audit, pathname === '/logout');
+        }
+    }
     if (!auth.accepted) {
+        if (allowsPassword(request.socket as TLSSocket, options)) {
+            if (!pathname.startsWith('/api/') && (request.method === 'GET' || request.method === 'HEAD')) return redirect(response, '/login');
+            json(response, 401, {error: {code: 'LOGIN_REQUIRED', message: 'Sign in to continue', outcome: 'not-committed'}}); return;
+        }
         options.audit.write({event: 'auth.rejected', connectionId: connectionId(request), remoteAddress: request.socket.remoteAddress,
             userId: auth.userId, certificate: auth.fingerprint, code: auth.code, operation: 'certificate.authenticate', stage: 'request',
             result: 'failure', durationMs: Date.now() - started});
         request.socket.destroy(); return;
     }
-    const pathname = new URL(request.url ?? '/', 'https://localhost').pathname;
     const channel = channelRoute(pathname);
     const appBus = isAppBusRoute(pathname);
     const route = channel ? '/api/channel' : appBus ? pathname : isUserPermissionsRoute(pathname) ? pathname : ['/api/identity', '/api/vfs', '/api/health', '/api/application', '/api/application/events', '/api/application/files', NATIVE_SESSION_RECOVERY_ENDPOINT, '/api/tool-connections/callback', '/api/tool-connections/result'].includes(pathname) ? pathname : pathname.startsWith('/api/') ? '/api/unknown' : '/ui';
     const userId = auth.userId;
+    const authorize = async () => {
+        const current = await requestIdentity(request, options);
+        return current.accepted && current.userId === userId && current.fingerprint === auth.fingerprint && current.sessionId === auth.sessionId;
+    };
     if (userId && userId !== 'admin' && !options.multiUser) throw new FSError('EACCES', 'User mappings require multi-user hosting');
     if ((pathname.startsWith('/api/application') || appBus || isUserPermissionsRoute(pathname) || channel) && request.headers['x-nestos-user'] !== undefined
         && request.headers['x-nestos-user'] !== (userId ?? 'admin')) {
@@ -100,7 +121,7 @@ async function serve(request: IncomingMessage, response: ServerResponse, options
     if (pathname === '/api/tool-connections/callback' || pathname === '/api/tool-connections/result') {
         if (request.method !== 'GET') throw new FSError('EINVAL', 'Authorization callbacks require GET');
         if (!options.application) throw new FSError('ECAPABILITY', 'Application hosting is disabled');
-        await options.application.handle(request, response); return;
+        await options.application.handle(request, response, authorize, userId); return;
     }
     if (pathname === '/api/identity') {
         if (request.method !== 'GET') throw new FSError('EINVAL', 'Identity requires GET');
@@ -108,13 +129,12 @@ async function serve(request: IncomingMessage, response: ServerResponse, options
     }
     if (request.method === 'POST' || pathname.startsWith('/api/application') || appBus || channel) validateOrigin(request);
     if (isUserPermissionsRoute(pathname) && options.userPermissions && userId) {
-        const authorize = async () => await options.certificates.identity?.(request.socket as TLSSocket) === userId;
         await traceAuthenticatedUser(userId, () => options.userPermissions!(request, response, userId, authorize));
         return;
     }
     if (channel) {
         if (!options.multiUser || !options.application) return unavailableChannel(request, response);
-        await traceAuthenticatedUser(userId ?? 'admin', () => options.application!.handle(request, response));
+        await traceAuthenticatedUser(userId ?? 'admin', () => options.application!.handle(request, response, authorize, userId));
         return;
     }
     if (appBus || ['/api/application', '/api/application/events', '/api/application/files', NATIVE_SESSION_RECOVERY_ENDPOINT].includes(pathname)) {
@@ -125,14 +145,24 @@ async function serve(request: IncomingMessage, response: ServerResponse, options
         }
         if (!options.multiUser && authenticatesStartup(pathname, request.method))
             response.setHeader('X-NestOS-Authenticated-User', userId ?? 'admin');
-        await traceAuthenticatedUser(userId??'admin',()=>options.application!.handle(request,response,
-            ()=>options.certificates.accepts(request.socket as TLSSocket))); return;
+        await traceAuthenticatedUser(userId??'admin',()=>options.application!.handle(request,response,authorize,userId)); return;
     }
     if (pathname === '/api/vfs') throw new FSError('EACCES', 'Storage is private to the daemon');
     if (pathname === '/api/health') { json(response, 200, { ready: true, ...options.build }); return; }
     if (pathname.startsWith('/api/')) throw new FSError('ENOENT', 'Unknown API route');
     if (request.method !== 'GET' && request.method !== 'HEAD') { response.writeHead(405); response.end(); return; }
     await serveStatic(response, request.method, options.staticDir, pathname, request.headers['accept-encoding'] ?? false, request.headers['if-none-match']);
+}
+
+function allowsPassword(socket: TLSSocket, options: HttpServerOptions): boolean {
+    return !!options.passwords && !socket.authorized && !socket.getPeerCertificate()?.raw;
+}
+
+async function requestIdentity(request: IncomingMessage, options: HttpServerOptions): Promise<CertificateDecision & {accepted: boolean; sessionId?: string}> {
+    const socket = request.socket as TLSSocket;
+    if (!allowsPassword(socket, options)) return authenticate(socket, options.certificates);
+    const session = options.passwords?.verify(request.headers.cookie, socket);
+    return {...session, accepted: Boolean(session)};
 }
 
 export function authenticatesStartup(pathname: string, method?: string): boolean {

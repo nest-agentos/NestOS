@@ -9,14 +9,14 @@ import {createModuleLogger, randomUUID} from '@nestos/common';
 const compress = promisify(gzip), log = createModuleLogger('http-response');
 
 export interface JsonReadMetrics {bodyBytes:number;bodyChunks:number;bodyFirstByteMs?:number;bodyReceiveMs:number;bodyParseMs:number}
-export async function readJson(request: IncomingMessage, report?: (metrics:JsonReadMetrics)=>void): Promise<{ method?: unknown; args?: unknown }> {
+export async function readJson(request: IncomingMessage, report?: (metrics:JsonReadMetrics)=>void, limit = MAX_BODY_BYTES): Promise<{ method?: unknown; args?: unknown }> {
     const started=performance.now(),metrics:JsonReadMetrics={bodyBytes:0,bodyChunks:0,bodyReceiveMs:0,bodyParseMs:0};
     let receiving=true;
     try {
         const bytes=await readBytes(request,size=>{
             metrics.bodyBytes+=size;metrics.bodyChunks++;
             if(metrics.bodyChunks===1)metrics.bodyFirstByteMs=Math.round(performance.now()-started);
-        });
+        }, limit);
         metrics.bodyReceiveMs=Math.round(performance.now()-started);receiving=false;
         const parsing=performance.now();
         try {
@@ -27,11 +27,11 @@ export async function readJson(request: IncomingMessage, report?: (metrics:JsonR
         finally{metrics.bodyParseMs=Math.round(performance.now()-parsing);}
     }finally{if(receiving)metrics.bodyReceiveMs=Math.round(performance.now()-started);report?.(metrics);}
 }
-export async function readBytes(request: IncomingMessage, observe?:(size:number)=>void): Promise<Buffer> {
+export async function readBytes(request: IncomingMessage, observe?:(size:number)=>void, limit = MAX_BODY_BYTES): Promise<Buffer> {
     const chunks: Buffer[] = []; let size = 0;
     for await (const chunk of request) {
         const bytes = Buffer.from(chunk); size += bytes.length;observe?.(bytes.length);
-        if (size > MAX_BODY_BYTES) throw new FSError('EFBIG', 'HTTP request is too large');
+        if (size > limit) throw new FSError('EFBIG', 'HTTP request is too large');
         chunks.push(bytes);
     }
     return Buffer.concat(chunks);

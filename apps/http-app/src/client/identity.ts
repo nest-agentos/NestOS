@@ -1,8 +1,9 @@
+import {AUTHENTICATED_USER_HINT} from '@nestos/app-contracts/user-permissions';
+
 let pageUser: string | undefined;
-const userHintKey = 'nestos.authenticated-user';
 export function authenticatedUserHint(): string | undefined {
     try {
-        const value = sessionStorage.getItem(userHintKey);
+        const value = sessionStorage.getItem(AUTHENTICATED_USER_HINT);
         return validUser(value) ? value : undefined;
     } catch {return undefined;}
 }
@@ -10,8 +11,8 @@ export function authenticatedUserHint(): string | undefined {
 export function hasPinnedPageUser(): boolean {return pageUser !== undefined;}
 export function rememberAuthenticatedUser(userId?: string): void {
     try {
-        if (userId) sessionStorage.setItem(userHintKey, userId);
-        else sessionStorage.removeItem(userHintKey);
+        if (userId) sessionStorage.setItem(AUTHENTICATED_USER_HINT, userId);
+        else sessionStorage.removeItem(AUTHENTICATED_USER_HINT);
     } catch { /* Cache storage is optional. */ }
 }
 function validUser(userId: unknown): userId is string {
