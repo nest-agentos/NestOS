@@ -34,3 +34,32 @@ it('keeps concurrent reservations atomic, survives restart and accepts an explic
         await expect(budgets.forUser('alice', enrolled).admit(request('lost-worker', 5))).rejects.toMatchObject({code: 'ECONFLICT'});
     } finally {budgets.close(); await rm(directory, {recursive: true, force: true});}
 });
+
+it('limits estimated USD per user, persists priced holds and preserves existing token policies', async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), 'nestos-model-cost-ledger-'));
+    let budgets = await GlobalModelBudgets.open(directory);
+    const request = (requestId: string, usdMicros?: number) =>
+        ({requestId, connectionId: 'global', model: 'priced', operation: 'chat' as const, estimate: () => ({tokens: 10, usdMicros})});
+    const policy = {allowedConnectionIds: null, monthlyTokens: 100};
+    try {
+        budgets.save('alice', {...policy, monthlyUsdMicros: 1_000}, 0);
+        const alice = budgets.forUser('alice', async () => ['alice']);
+        await expect(alice.admit(request('unpriced'))).rejects.toMatchObject({remoteCode: 'MODEL_COST_PRICE_UNAVAILABLE'});
+        const ticket = await alice.admit(request('first', 600));
+        await expect(alice.admit(request('blocked', 600))).rejects.toMatchObject({remoteCode: 'MODEL_MONTHLY_COST_EXCEEDED'});
+        await ticket!.settle(8, 100);
+        const cancelled = await alice.admit(request('pre-send', 300));
+        await cancelled!.release();
+        const noReceipt = await alice.admit(request('no-receipt', 500));
+        await noReceipt!.settle(6);
+        await alice.admit(request('restart', 300));
+        budgets.close(); budgets = await GlobalModelBudgets.open(directory);
+        expect(budgets.overview('alice', true)).toMatchObject({monthlyUsdMicros: 1000,
+            usdMicros: {settled: 100, reserved: 0, unknown: 800, remaining: 100},
+            unresolved: expect.arrayContaining([expect.objectContaining({requestId: 'restart', reservedUsdMicros: 300})])});
+        expect(() => budgets.reconcile('alice', 'restart', 7)).toThrow('verified USD amount');
+        expect(budgets.reconcile('alice', 'restart', 7, 20)).toMatchObject({usdMicros: {settled: 120, unknown: 500, remaining: 380}});
+        expect(budgets.save('alice', policy, 1).monthlyUsdMicros).toBe(1_000);
+        expect(budgets.save('alice', {...policy, monthlyUsdMicros: null}, 2).usdMicros.remaining).toBeNull();
+    } finally {budgets.close(); await rm(directory, {recursive: true, force: true});}
+});

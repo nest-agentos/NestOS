@@ -14,8 +14,8 @@ const base = z.object({userId});
 const whole = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const command = z.discriminatedUnion('action', [
     base.extend({action: z.literal('save'), expectedRevision: whole,
-        allowedConnectionIds: z.array(z.string().min(1).max(256)).max(500).nullable(), monthlyTokens: whole.nullable()}).strict(),
-    base.extend({action: z.literal('reconcile'), requestId: z.string().min(1).max(512), actualTokens: whole}).strict(),
+        allowedConnectionIds: z.array(z.string().min(1).max(256)).max(500).nullable(), monthlyTokens: whole.nullable(), monthlyUsdMicros: whole.nullable().optional()}).strict(),
+    base.extend({action: z.literal('reconcile'), requestId: z.string().min(1).max(512), actualTokens: whole, actualUsdMicros: whole.optional()}).strict(),
 ]);
 
 export function globalModelBudgetsApi(budgets: GlobalModelBudgets, audit: AuditPort, enrolled: () => Promise<string[]>,
@@ -60,9 +60,10 @@ async function apply(input: z.infer<typeof command>, budgets: GlobalModelBudgets
         if (input.allowedConnectionIds.some(id => !ids.has(id))) throw new FSError('EINVAL', 'Unknown platform model connection');
     }
     if (!await authorize()) throw new FSError('EACCES', 'Administrator enrollment changed; reload');
-    if (input.action === 'reconcile') return budgets.reconcile(input.userId, input.requestId, input.actualTokens);
-    const {monthlyTokens, allowedConnectionIds} = input;
-    return budgets.save(input.userId, {monthlyTokens, allowedConnectionIds: allowedConnectionIds && [...new Set(allowedConnectionIds)]}, input.expectedRevision);
+    if (input.action === 'reconcile') return budgets.reconcile(input.userId, input.requestId, input.actualTokens, input.actualUsdMicros);
+    const {monthlyTokens, monthlyUsdMicros, allowedConnectionIds} = input;
+    return budgets.save(input.userId, {monthlyTokens, ...(monthlyUsdMicros !== undefined ? {monthlyUsdMicros} : {}),
+        allowedConnectionIds: allowedConnectionIds && [...new Set(allowedConnectionIds)]}, input.expectedRevision);
 }
 
 async function platformConnections(admin: () => Promise<LLMDeviceDriver>) {

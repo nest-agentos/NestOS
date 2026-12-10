@@ -372,6 +372,7 @@ it('uses a private personal key and a platform key independently in real model r
         await verifyPersonalModel(owner, api, peer.fetcher, grant.id, templateId);
         await exercisePersonalModel(owner, fixture, grant.id, templateId);
         await applyModelBudget(owner, fixture, templateId, peer.fetcher);
+        await applyMonetaryBudget(owner, fixture, templateId, model, peer.fetcher, a);
         await rotateAndRemovePersonalModel(owner, fixture, api, peer.fetcher, grant.id, input);
     } finally {
         await ownerClient.close();
@@ -464,6 +465,33 @@ async function applyModelBudget(owner: Awaited<ReturnType<typeof view>>, fixture
     });
 }
 
+async function applyMonetaryBudget(owner: Awaited<ReturnType<typeof view>>, fixture: Awaited<ReturnType<typeof modelCredentialFixture>>,
+    providerId: string, model: string, ownerFetch: typeof fetch, administrator: Awaited<ReturnType<typeof view>>) {
+    const api = origin() + '/api/user-permissions/model-budgets', userId = 'model-owner';
+    const global = (await owner.services.agentService.getConnections()).find(connection => connection.providerId === providerId)!;
+    const policy = {action: 'save', userId, allowedConnectionIds: [global.id], monthlyTokens: null};
+    const enabled = await changePersonalModel(api, admin.fetcher, {...policy, expectedRevision: 3, monthlyUsdMicros: 100_000});
+    expect(enabled.status).toBe(200);
+    const sessionId = await owner.backend.createSessionDraft({title: 'Platform cost cap', inputText: ''});
+    const input = {sessionId, connectionId: global.id, prompt: 'Test quota', source: '', previousDraft: ''};
+    const count = fixture.keys.length;
+    await expect(owner.backend.generateText({...input, operationId: 'cost-unpriced'})).rejects.toThrow();
+    expect(fixture.keys).toHaveLength(count);
+    const savedRates = administrator.services.agentService.getPricingConfig();
+    try {
+        await administrator.services.agentService.writePricing({model_pricing: [...savedRates.model_pricing,
+            {id: model, providers: {[providerId]: [model]}, price: [1.25, 4, 0, 0]}]});
+        expect(await owner.backend.generateText({...input, operationId: 'cost-allowed'})).toBe('from platform key');
+        expect(await (await ownerFetch(api)).json()).toMatchObject({policy: {monthlyUsdMicros: 100_000,
+            usdMicros: {settled: 124, reserved: 0, unknown: 0, remaining: 99_876}}});
+    } finally {await administrator.services.agentService.writePricing(savedRates);}
+    const exhausted = await changePersonalModel(api, admin.fetcher, {...policy, expectedRevision: 4, monthlyUsdMicros: 0});
+    expect(exhausted.status).toBe(200);
+    expect((await (await ownerFetch(api)).json()).policy.usdMicros.remaining).toBe(0);
+    await expect(owner.backend.generateText({...input, operationId: 'cost-exhausted'})).rejects.toThrow();
+    expect(fixture.keys).toHaveLength(count + 1);
+}
+
 async function reconcileFixtureModelUsage(api: string, userId: string) {
     const snapshot = await (await admin.fetcher(api + '?userId=' + userId)).json();
     expect(snapshot.policy).toMatchObject({userId, settled: 55, unknown: expect.any(Number), reserved: 0,
@@ -490,7 +518,7 @@ async function rotateAndRemovePersonalModel(owner: Awaited<ReturnType<typeof vie
     expect((await saveModulePolicy(modules, await readModulePolicy(modules, 'model-owner'), {actions: policy.actions})).status).toBe(200);
     expect((await changePersonalModel(api, fetcher, {action: 'remove', id})).status).toBe(200);
     await expect(owner.backend.generateText({...request, operationId: 'removed-key'})).rejects.toMatchObject({code: 'TEXT_MODEL_UNAVAILABLE'});
-    expect(fixture.keys).toEqual(['Bearer PERSONAL_FIXTURE_KEY', 'Bearer GLOBAL_FIXTURE_KEY', 'Bearer GLOBAL_FIXTURE_KEY', 'Bearer GLOBAL_FIXTURE_KEY', 'Bearer PERSONAL_ROTATED_KEY']);
+    expect(fixture.keys).toEqual(['Bearer PERSONAL_FIXTURE_KEY', 'Bearer GLOBAL_FIXTURE_KEY', 'Bearer GLOBAL_FIXTURE_KEY', 'Bearer GLOBAL_FIXTURE_KEY', 'Bearer GLOBAL_FIXTURE_KEY', 'Bearer PERSONAL_ROTATED_KEY']);
 }
 
 it('applies module permissions to existing RPC capabilities and closes a disabled account runtime', async () => {

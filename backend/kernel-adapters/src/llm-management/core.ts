@@ -9,4 +9,4 @@ export type { ProviderAuthorizationHost } from './contracts/provider-authorizati
 
 export type {PersonalModelStorage, PersonalModelRecord, PersonalModelInput} from './device/personal-models';
 
-export type {GlobalModelAccess, GlobalModelRequest, GlobalModelTicket} from './device/global-model-access';
+export type {GlobalModelAccess, GlobalModelRequest, GlobalModelTicket, GlobalModelRates} from './device/global-model-access';

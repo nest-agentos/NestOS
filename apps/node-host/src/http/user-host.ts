@@ -62,7 +62,7 @@ export class UserApplications {
             if (this.users.size >= 100) return Promise.reject(new FSError('EBUSY', 'User runtime limit reached'));
             const gate = this.modulePermissions?.forUser(userId);
             opening = openUserApplication(this.options, userId, this.audit, this.channelHost, this.managedCells,
-                this.options.certificates.users && this.budgets?.forUser(userId, this.options.certificates.users, this.audit), gate, this.superadminFactory?.(userId, gate)).then(user => {
+                this.modelAccess(userId), gate, this.superadminFactory?.(userId, gate)).then(user => {
                 if (this.backgroundReady && !this.closed && this.modulePermissions?.active(userId) !== false) user.startBackground();
                 return user;
             });
@@ -70,6 +70,11 @@ export class UserApplications {
             void opening.catch(() => {if (this.users.get(userId) === opening) this.users.delete(userId);});
         }
         return opening;
+    }
+    private modelAccess(userId: string) {
+        const enrolled = this.options.certificates.users;
+        return enrolled && this.budgets?.forUser(userId, enrolled, this.audit,
+            async (providerId, modelId) => (await this.get('admin')).models.getBudgetRates(providerId, modelId));
     }
     private readonly stoppingUsers = new Map<string, Promise<void>>();
     stopInactive(userId: string, removed = false): Promise<void> {

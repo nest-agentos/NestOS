@@ -1,11 +1,12 @@
-import {authorizeMedia, guardedCompletion, guardedStream, type GlobalModelAccess} from './global-model-access';
+import {authorizeMedia, guardedCompletion, guardedStream, type GlobalModelAccess, type GlobalModelRates} from './global-model-access';
 import {FSError} from '@nestos/vfs-core';
 import {randomUUID} from '../../utils/random';
 import {PersonalModels, isPersonalModelId, type PersonalModelInput, type PersonalModelRecord, type PersonalModelStorage} from './personal-models';
 import { validateLLMIoctlArgument, isConnection, isStoredProvider, isMCPServer, isChatMessage } from './argument-validation';
 import { snapshotMCPConnectionOptions, type MCPConnectionOptions } from '../contracts/mcp-transport';
 import type { ProviderConnectionTestParams } from '@nestos/driver-llm/contracts';
-import { listProviderModels } from '@nestos/driver-llm';
+import { getProviderDefaultProtocol, listProviderModels } from '@nestos/driver-llm';
+import {resolveModelProtocol} from '@nestos/driver-llm/contracts';
 import {completeModelDeclaration} from '../contracts/model-declarations';
 import { ProviderAuthorization } from './provider-authorization';
 import type { ProviderAuthorizationHost } from '../contracts/provider-authorization';
@@ -700,7 +701,7 @@ export class LLMDeviceDriver implements IDeviceDriver, ILLMManagementService {
                     effective => {
                         this.assertModelUse(llmSession);
                         return llmSession.driver.chat.create({...effective, stream: false});
-                    }, this.acceptsTokenLimit(llmSession));
+                    }, this.acceptsTokenLimit(llmSession), this.modelMetering(llmSession));
             }
             case LLM_IOCTL.GET_HISTORY:
                 return llmSession.history.slice();
@@ -759,8 +760,18 @@ export class LLMDeviceDriver implements IDeviceDriver, ILLMManagementService {
             effective => {
                 this.assertModelUse(session);
                 return session.driver.chat.create({...effective, stream: true, signal});
-            }, signal, this.acceptsTokenLimit(session));
+            }, signal, this.acceptsTokenLimit(session), this.modelMetering(session));
     }
+    getBudgetRates(providerId: string, model: string): GlobalModelRates | undefined {
+        return this.providerManager.budgetRates(providerId, model);
+    }
+    private modelMetering(session: LLMSessionState) {
+        const providerId = session.connection.providerId;
+        const provider = this.providerManager.getFullProvider(providerId);
+        return {providerId, protocol: (model: string) => provider &&
+            (resolveModelProtocol(session.connection, provider, model) ?? getProviderDefaultProtocol(provider))};
+    }
+
     private acceptsTokenLimit(session: LLMSessionState): boolean {
         const provider = this.providerManager.getFullProvider(session.connection.providerId);
         return !!provider && provider.id !== 'codex' && provider.implementation !== 'chatgpt' && provider.credentialMode !== 'host';

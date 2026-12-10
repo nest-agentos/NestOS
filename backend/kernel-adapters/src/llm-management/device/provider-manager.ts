@@ -8,8 +8,9 @@ import type { IFileSystem } from '@nestos/vfs-core';
 import { snapshotLlmPresets, type LlmManagementPresets } from '../contracts/presets';
 import { loadPricingConfig, writePricingConfig, applyPricingToModel } from '../constants/pricing';
 import type { ModelPricingConfig } from '../constants/pricing';
-import { ensureProviderPricing } from '../contracts/pricing';
+import { ensureProviderPricing, resolvePricingEntry } from '../contracts/pricing';
 import { VFSHelpers } from './vfs-helpers';
+import type {GlobalModelRates} from './global-model-access';
 import {completeModelDeclaration} from '../contracts/model-declarations';
 
 const PROVIDERS_DIR = '/llm/.providers';
@@ -149,6 +150,16 @@ export class ProviderManager {
         if (this._pricingConfig) this._pricingConfig = ensureProviderPricing(this._pricingConfig, this._providers.keys());
         const config = this._pricingConfig ?? { model_pricing: [] };
         return this.presets.pricing.reference_catalog ? {...config, reference_catalog: structuredClone(this.presets.pricing.reference_catalog)} : config;
+    }
+
+    budgetRates(providerId: string, model: string): GlobalModelRates | undefined {
+        if (!this._pricingConfig || !this._providers.has(providerId)) return;
+        const quote = resolvePricingEntry(this._pricingConfig, providerId, model);
+        if (quote?.basis !== 'model' || !Object.hasOwn(quote.entry.providers, providerId)) return;
+        const ids = quote.entry.providers[providerId], rates = quote.entry.price;
+        if (!(ids.length ? ids.includes(model) : quote.entry.id === model)) return;
+        if (rates.length !== 4 || rates.some(rate => !Number.isFinite(rate) || rate < 0)) return;
+        return [...rates];
     }
 
     getPricingDefaults(): import('@nestos/kernel-adapters/contracts').ModelPricingConfig {

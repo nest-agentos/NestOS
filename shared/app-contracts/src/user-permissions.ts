@@ -81,12 +81,14 @@ export interface ModelBudgetPolicy {
     revision: number;
     allowedConnectionIds: string[] | null;
     monthlyTokens: number | null;
+    monthlyUsdMicros?: number | null;
+    usdMicros?: {settled: number; reserved: number; unknown: number; remaining: number | null};
     period: string;
     settled: number;
     reserved: number;
     unknown: number;
     remaining: number | null;
-    unresolved?: Array<{requestId: string; period: string; reserved: number; connectionId: string; model: string}>;
+    unresolved?: Array<{requestId: string; period: string; reserved: number; connectionId: string; model: string; reservedUsdMicros?: number | null}>;
 }
 export interface ModelBudgetOverview {
     policy: ModelBudgetPolicy;
@@ -94,8 +96,8 @@ export interface ModelBudgetOverview {
     connections?: Array<{id: string; name: string}>;
 }
 export type ModelBudgetCommand = {userId: string} & (
-    {action: 'save'; expectedRevision: number; allowedConnectionIds: string[] | null; monthlyTokens: number | null}
-    | {action: 'reconcile'; requestId: string; actualTokens: number}
+    {action: 'save'; expectedRevision: number; allowedConnectionIds: string[] | null; monthlyTokens: number | null; monthlyUsdMicros?: number | null}
+    | {action: 'reconcile'; requestId: string; actualTokens: number; actualUsdMicros?: number}
 );
 export interface ModelBudgetsManagement {
     overview(userId?: string, signal?: AbortSignal): Promise<ModelBudgetOverview>;
