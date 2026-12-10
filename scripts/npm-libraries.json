@@ -144,6 +144,12 @@
     "workspace": true
   },
   {
+    "directory": "vmmmanager",
+    "name": "@nestos/vmmmanager",
+    "version": "0.1.0",
+    "workspace": true
+  },
+  {
     "directory": "appbus",
     "name": "@nestos/appbus",
     "version": "0.1.0",
