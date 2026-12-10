@@ -8,7 +8,7 @@ import { createHttpServer, type NestosHttpServer } from './http-server';
 import type { loadCertificates } from './certificates';
 import {NodeEditorSwapStore} from '../storage/editor-swaps';
 import {channelEnabled, type HttpChannelSettings} from '../runtime/profile';
-import {SshStore} from '../terminal/ssh-store';
+import {SshStore, type SshVmmTarget} from '../terminal/ssh-store';
 import {createDefaultSuperadminHostPort, type SuperadminHostPort} from '@nestos/app-core';
 import {readSuperadminAudit} from '../logging/superadmin-audit';
 
@@ -20,6 +20,7 @@ export interface HttpHostOptions {
     passwordLogin?: boolean;
     passwordLoginPort?: number;
     passwordLoginAddresses?: readonly string[];
+    sshVmmTargets?: Readonly<Record<string, SshVmmTarget>>;
     channel?: HttpChannelSettings;
     channelReleaseDir?: string;
     root: string; sidecar: string; certificates: Awaited<ReturnType<typeof loadCertificates>>; staticDir: string;

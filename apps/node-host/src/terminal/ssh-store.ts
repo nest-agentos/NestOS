@@ -9,6 +9,13 @@ import type {SshConnection, SshConnectionDraft} from '@nestos/app-contracts/serv
 import {SshError} from './ssh-errors';
 import {privateDirectory} from '../runtime/paths';
 
+export interface SshVmmTarget {
+    vmId: string;
+    host: string;
+    port: number;
+    fingerprint: string;
+}
+
 interface State {
     connections: SshConnection[];
     trust: Record<string, string>;
@@ -54,7 +61,20 @@ function ownedConnection(state: State, id: string): SshConnection {
 /** One instance per authenticated account, shared by its views. */
 export class SshStore {
     private tail = Promise.resolve();
-    constructor(private readonly directory: string) {}
+    constructor(private readonly directory: string, private readonly vmmTarget?: () => SshVmmTarget | undefined) {}
+
+    private requireTarget(connection: Pick<SshConnection, 'host' | 'port'>): SshVmmTarget | undefined {
+        if (!this.vmmTarget) return undefined;
+        const target = this.vmmTarget();
+        if (!target || target.host !== connection.host || target.port !== connection.port)
+            throw new SshError('SSH_VMM_TARGET_DENIED');
+        return target;
+    }
+
+    verifyVmmHost(connection: SshConnection, fingerprint: string): void {
+        const target = this.requireTarget(connection);
+        if (target && target.fingerprint !== fingerprint) throw new SshError('SSH_VMM_HOST_CHANGED');
+    }
 
     private async readFile(name: string, limit: number): Promise<string> {
         const file = await open(path.join(this.directory, name), constants.O_RDONLY | constants.O_NOFOLLOW);
@@ -95,7 +115,8 @@ export class SshStore {
 
     async identify(id: string) {
         const state = await this.read(), connection = ownedConnection(state, id);
-        return {connection, fingerprint: state.trust[endpoint(connection)]};
+        const target = this.requireTarget(connection), trusted = state.trust[endpoint(connection)];
+        return {connection, fingerprint: target && trusted !== target.fingerprint ? undefined : trusted};
     }
 
     resolve(id: string) {
@@ -109,8 +130,10 @@ export class SshStore {
 
     async save(draft: SshConnectionDraft): Promise<SshConnection> {
         const fields = connectionFields(draft), {privateKey} = draft;
+        this.requireTarget(fields);
         if (privateKey !== undefined) await validateKey(privateKey);
         return this.serial(async () => {
+            this.requireTarget(fields);
             const state = await this.read();
             const existing = draft.id === undefined ? undefined : ownedConnection(state, draft.id);
             if (draft.credentialId !== undefined && !state.connections.some(row => row.credentialId === draft.credentialId))
@@ -179,7 +202,10 @@ export class SshStore {
         return this.serial(async () => {
             const state = await this.read();
             const address = endpoint(connection);
-            if (endpoint(ownedConnection(state, connection.id)) !== address || state.trust[address] !== previous)
+            this.verifyVmmHost(connection, fingerprint);
+            const target = this.requireTarget(connection);
+            const trusted = target && state.trust[address] !== target.fingerprint ? undefined : state.trust[address];
+            if (endpoint(ownedConnection(state, connection.id)) !== address || trusted !== previous)
                 throw new FSError('EBUSY', 'The SSH connection or trust changed. Inspect the host again');
             if (!previous && Object.keys(state.trust).length >= MAX_ENTRIES)
                 throw new FSError('EBUSY', 'The SSH host trust limit has been reached');

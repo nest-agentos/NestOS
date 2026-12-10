@@ -1,6 +1,8 @@
 import {FSError} from '@nestos/vfs-core';
 
 const failures = {
+    SSH_VMM_TARGET_DENIED: ['EACCES', 'SSH is only allowed to the VMM assigned to your account'],
+    SSH_VMM_HOST_CHANGED: ['EACCES', 'The assigned VMM host key does not match. Ask the administrator to verify the VMM identity'],
     SSH_UNKNOWN_HOST: ['EACCES', 'Inspect the SSH host and confirm its fingerprint before connecting'],
     SSH_CHANGED_HOST: ['EACCES', 'The SSH host key changed. Verify the new fingerprint with the host administrator before replacing trust'],
     SSH_AUTH_FAILED: ['EACCES', 'SSH authentication failed. Check the SSH username and replace the saved private key if needed'],

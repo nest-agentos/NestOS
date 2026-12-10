@@ -44,7 +44,9 @@ export class NodeRemoteTerminals implements RemoteTerminals {
         const operationId = randomUUID();
         return this.run('inspectHost', 'host-verification', async () => {
             const {connection, fingerprint: trustedFingerprint} = await this.run('inspectHost', 'storage', () => this.store.identify(id), operationId);
-            return {host: connection.host, port: connection.port, fingerprint: await this.probe(connection), trustedFingerprint};
+            const fingerprint = await this.probe(connection);
+            this.store.verifyVmmHost(connection, fingerprint);
+            return {host: connection.host, port: connection.port, fingerprint, trustedFingerprint};
         }, operationId);
     }
 
@@ -56,6 +58,7 @@ export class NodeRemoteTerminals implements RemoteTerminals {
             const {connection} = await this.run('confirmHost', 'storage', () => this.store.identify(id), operationId);
             const {host, port, fingerprint, trustedFingerprint} = identity;
             if (connection.host !== host || connection.port !== port) throw new FSError('EBUSY', 'The SSH host changed. Inspect it again');
+            this.store.verifyVmmHost(connection, fingerprint);
             if (await this.probe(connection) !== fingerprint) throw new SshError('SSH_CHANGED_HOST');
             await this.run('confirmHost', 'storage', () => this.store.confirm(connection, fingerprint, trustedFingerprint), operationId);
         }, operationId);
@@ -120,6 +123,7 @@ export class NodeRemoteTerminals implements RemoteTerminals {
             this.connecting++;
             try {
                 const {connection, privateKey, fingerprint} = await this.run(operation, 'storage', () => this.store.resolve(id), operationId);
+                this.store.verifyVmmHost(connection, fingerprint);
                 const link = await this.run(operation, 'handshake', () => dial(connection, this.lifetime.signal, {privateKey, fingerprint}), operationId);
                 let retained = false;
                 try {

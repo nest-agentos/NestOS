@@ -1,4 +1,5 @@
 import {execFile, spawn} from 'node:child_process';
+import {createHash} from 'node:crypto';
 import {mkdir} from 'node:fs/promises';
 import path from 'node:path';
 import {promisify} from 'node:util';
@@ -21,6 +22,8 @@ export class SshTmuxFixture {
     private server?: InstanceType<typeof ssh2.Server>;
     private readonly processEnv = {...process.env, TERM: 'xterm-256color'};
     authRequests = 0;
+    connectionsSeen = 0;
+    hostFingerprint = '';
     tmuxAvailable = true;
     beforeAttach?: () => Promise<unknown>;
     lastSize?: {cols: number; rows: number};
@@ -43,6 +46,7 @@ export class SshTmuxFixture {
 
     async start(rotate = false): Promise<void> {
         const key = makeKey();
+        this.hostFingerprint = 'SHA256:' + createHash('sha256').update(key.publicKey.getPublicSSH()).digest('base64').replace(/=+$/, '');
         const server = this.server = new ssh2.Server({hostKeys: [key.privateKey]}, client => this.connection(client));
         await new Promise<void>((resolve, reject) => {
             server.once('error', reject);
@@ -52,6 +56,7 @@ export class SshTmuxFixture {
     }
 
     private connection(client: Connection): void {
+        this.connectionsSeen++;
         this.clients.add(client);
         let user = '';
         client.on('error', () => {});

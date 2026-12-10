@@ -88,6 +88,20 @@ it('reads user storage and certificate mappings from JSON and keeps CLI director
 });
 
 
+it('accepts only explicit and distinct SSH VMM assignments', async () => {
+    const han = {vmId:'cell-han', host:'10.203.2.2', port:22, fingerprint:'SHA256:' + 'a'.repeat(43)};
+    const save = (sshVmmTargets: unknown) => writeFile(path.join(config, 'nestos.json'), JSON.stringify({http:{sshVmmTargets}}));
+    await save({han});
+    expect((await resolveHttpDirectories(config, cwd)).sshVmmTargets).toEqual({han});
+    for (const targets of [
+        {admin:han}, {han:{...han, host:'cell-han.example.test'}}, {han:{...han, fingerprint:''}},
+        {han, li:{...han, vmId:'cell-li', host:'10.203.0.2'}},
+    ]) {
+        await save(targets);
+        await expect(resolveHttpDirectories(config, cwd)).rejects.toThrow('sshVmmTargets');
+    }
+});
+
 it('defaults strict storage checks off and accepts only an explicit boolean', async () => {
     const config = await mkdtemp(path.join(tmpdir(), 'nestos-path-check-config-'));
     try {

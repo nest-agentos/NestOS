@@ -20,10 +20,12 @@ import {managedCellsFixture} from './managed-cells-fixture';
 import {authenticatedFetch, listen, close} from './tls-fixture';
 import {resolveHttpDirectories} from '@nestos/node-host/runtime';
 import {createHttpServer} from '@nestos/node-host/http';
+import type {SshVmmTarget} from '../../node-host/src/terminal/ssh-store';
 
 let temp: string, usersDirectory: string, host: Awaited<ReturnType<typeof startHost>>;
 let admin: Awaited<ReturnType<typeof authenticatedFetch>>, alice: typeof admin;
 const clients: HttpViewClient[] = [];
+const sshVmmTargets: Record<string, SshVmmTarget> = {};
 const execute = promisify(execFile);
 beforeAll(async () => {
     temp = await mkdtemp(path.join(tmpdir(), 'nestos-users-'));
@@ -42,7 +44,7 @@ beforeAll(async () => {
     admin = await authenticatedFetch(certs); alice = await authenticatedFetch(second);
     host = await startHost({root: path.join(temp, 'server'), sidecar: path.join(temp, 'unused-meta'), authDir: path.join(temp, 'unused-auth'),
         usersDir: usersDirectory, staticDir: ui, auditFile: path.join(temp, 'audit.jsonl'), certificates: await loadCertificates(certs),
-        port: 0, host: '127.0.0.1', backlog: 32});
+        sshVmmTargets, port: 0, host: '127.0.0.1', backlog: 32});
 }, 30000);
 afterAll(async () => {
     for (const client of clients) await client.close();
@@ -773,6 +775,48 @@ it('isolates SSH connections and exposes host terminals only to the authenticate
     await own.deleteConnection(saved.id);
 });
 
+it('limits ordinary SSH users to their assigned VMM endpoint and administrator-pinned host key', async () => {
+    const {SshTmuxFixture} = await import('./ssh-tmux-fixture');
+    const allowed = new SshTmuxFixture(path.join(temp, 'assigned-vmm')), other = new SshTmuxFixture(path.join(temp, 'other-vmm'));
+    const privateKey = allowed.addUser('alice');
+    try {
+        await Promise.all([allowed.start(), other.start()]);
+        const ssh = (await view(alice.fetcher, 'ssh-vmm-allowed')).backend.remoteTerminals!;
+        const address = (fixture: typeof allowed) => ({vmId:'alice-vmm', host:'127.0.0.1', port:fixture.port, fingerprint:fixture.hostFingerprint});
+        const fields = {host:'127.0.0.1', port:allowed.port, name:'Own VMM', username:'alice', privateKey};
+        await expect(ssh.saveConnection(fields)).rejects.toMatchObject({code:'EACCES'});
+        sshVmmTargets.alice = address(other);
+        const stale = await ssh.saveConnection({...fields, port:other.port});
+        sshVmmTargets.alice = address(allowed);
+        await expect(ssh.saveConnection({...fields, host:'localhost'})).rejects.toMatchObject({code:'EACCES'});
+        await expect(ssh.saveConnection({...fields, port:other.port})).rejects.toMatchObject({code:'EACCES'});
+        await assertStaleSshDenied(ssh, stale, other);
+        const connection = await ssh.saveConnection(fields);
+        const identity = await ssh.inspectHost(connection.id);
+        expect(identity.fingerprint).toBe(allowed.hostFingerprint);
+        await ssh.confirmHost(connection.id, identity);
+        const terminal = await ssh.openShell(connection.id);
+        await terminal.dispose();
+        await allowed.close();
+        await allowed.start(true);
+        await expect(ssh.openShell(connection.id)).rejects.toMatchObject({code:'EACCES'});
+        await expect(ssh.inspectHost(connection.id)).rejects.toMatchObject({code:'EACCES'});
+    } finally {
+        delete sshVmmTargets.alice;
+        await Promise.all([allowed.close(), other.close()]);
+    }
+}, 20_000);
+
+async function assertStaleSshDenied(ssh: NonNullable<Awaited<ReturnType<typeof view>>['backend']['remoteTerminals']>,
+    stale: {id: string; host: string; port: number}, fixture: {connectionsSeen: number; hostFingerprint: string}) {
+    for (const request of [
+        () => ssh.inspectHost(stale.id), () => ssh.confirmHost(stale.id, {...stale, fingerprint:fixture.hostFingerprint}),
+        () => ssh.openShell(stale.id), () => ssh.listSessions(stale.id), () => ssh.attachSession(stale.id),
+    ]) await expect(request()).rejects.toMatchObject({code:'EACCES'});
+    expect(fixture.connectionsSeen).toBe(0);
+    await ssh.deleteConnection(stale.id);
+}
+
 it('wakes the authenticated terminal view over SSE and reads output by cursor', async () => {
     const http: string[] = [];
     const fetcher: typeof fetch = (url, init) => {
@@ -827,6 +871,7 @@ it.skipIf(process.env.NESTOS_TEST_SSH_TMUX !== '1')('resumes real tmux over SSH 
     };
     try {
         await fixture.start();
+        sshVmmTargets.alice = {vmId:'alice-vmm', host:'127.0.0.1', port:fixture.port, fingerprint:fixture.hostFingerprint};
         await Promise.all(users.map(user => fixture.tmux(user, 'new-session', '-d', '-s', 'main')));
         await fixture.tmux('admin', 'new-window', '-d', '-t', 'main', '-n', 'logs');
         await fixture.tmux('alice', 'new-session', '-d', '-s', 'second');
@@ -991,6 +1036,7 @@ it.skipIf(process.env.NESTOS_TEST_SSH_TMUX !== '1')('resumes real tmux over SSH 
         }
         console.info('SSH tmux mTLS RPC timings', JSON.stringify(attempts));
     } finally {
+        delete sshVmmTargets.alice;
         await fixture.close();
         await Promise.allSettled(users.map(user => fixture.tmux(user, 'kill-server')));
     }

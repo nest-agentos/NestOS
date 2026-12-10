@@ -64,7 +64,8 @@ export async function openUserApplication(options: HttpHostOptions, userId: stri
         const channel = channelHost && userChannel(channelHost, host.runtime, internal, options, userId, scoped, modules);
         const closeChannel = onceAsync(() => channel?.close());
         if (channel) cleanup.push(namedCleanup('channel.close', closeChannel));
-        const ssh = new SshStore(path.join(internal, 'private', 'ssh-terminal'));
+        const vmmTarget = admin ? undefined : () => options.sshVmmTargets?.[userId];
+        const ssh = new SshStore(path.join(internal, 'private', 'ssh-terminal'), vmmTarget);
         stage = 'appbus-operations';
         const operations = await SqliteOperationStore.open(path.join(internal, 'private'));
         cleanup.push(namedCleanup('appbus.operations.close', () => operations.close()));

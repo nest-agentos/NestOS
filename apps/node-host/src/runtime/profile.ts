@@ -1,7 +1,8 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
-import {isIP} from 'node:net';
+import {isIP, isIPv4} from 'node:net';
+import type {SshVmmTarget} from '../terminal/ssh-store';
 import {existsSync} from 'node:fs';
 import {adoptLegacyEnvironment} from './legacy-environment';
 import { DEFAULT_NESTOS_SETTINGS, NESTOS_CONFIG_FILE, resolveNestOSProfile, type NestOSProfileSettings } from '@nestos/app-core/profile';
@@ -36,12 +37,12 @@ export const channelEnabled = (settings?: HttpChannelSettings) => Boolean(settin
     (settings.wechat || personalChannelPlatforms.some(platform => settings[platform])));
 
 interface NodeProfileSettings extends NestOSProfileSettings {
-    http?: {certDir?: string; authDir?: string; usersDir?: string; publicOrigin?: string; channel?: unknown; mtls?: {clients?: unknown}; editorSwap?: boolean; swapDir?: string; strictPathChecks?: boolean; passwordLogin?: boolean; passwordLoginPort?: number; passwordLoginAddresses?: string[]};
+    http?: {certDir?: string; authDir?: string; usersDir?: string; publicOrigin?: string; channel?: unknown; mtls?: {clients?: unknown}; editorSwap?: boolean; swapDir?: string; strictPathChecks?: boolean; passwordLogin?: boolean; passwordLoginPort?: number; passwordLoginAddresses?: string[]; sshVmmTargets?: unknown};
 }
 
 /** Configured paths are relative to the config directory; explicit flags are relative to cwd. */
 export async function resolveHttpDirectories(configDir: string, cwd: string,
-    overrides: {certDir?: string; authDir?: string; usersDir?: string} = {}, mode = 'standalone'): Promise<{strictPathChecks: boolean; certDir: string; authDir: string; usersDir?: string; passwordLogin?: boolean; passwordLoginPort?: number; passwordLoginAddresses?: string[]; authorizationRedirectUri?: string; channel?: HttpChannelSettings; certificateClients?: () => Promise<unknown>; editorSwap: {enabled: boolean; directory: string}}> {
+    overrides: {certDir?: string; authDir?: string; usersDir?: string} = {}, mode = 'standalone'): Promise<{strictPathChecks: boolean; certDir: string; authDir: string; usersDir?: string; passwordLogin?: boolean; passwordLoginPort?: number; passwordLoginAddresses?: string[]; sshVmmTargets?: Readonly<Record<string, SshVmmTarget>>; authorizationRedirectUri?: string; channel?: HttpChannelSettings; certificateClients?: () => Promise<unknown>; editorSwap: {enabled: boolean; directory: string}}> {
     const settings = await readSettings(configDir), http = settings.http;
     if (http !== undefined && (!http || typeof http !== 'object' || Array.isArray(http)))
         throw new Error('Expected http to be an object in nestos.json');
@@ -67,6 +68,7 @@ export async function resolveHttpDirectories(configDir: string, cwd: string,
         channel: channelSettings(http?.channel),
         authorizationRedirectUri: http?.publicOrigin === undefined ? undefined : authorizationRedirect(http.publicOrigin),
         usersDir,
+        sshVmmTargets: sshVmmTargets(http?.sshVmmTargets),
         ...(http?.passwordLogin ? {passwordLogin: true} : {}),
         ...(passwordLoginPort !== undefined ? {passwordLoginPort} : {}),
         ...(addresses ? {passwordLoginAddresses: addresses} : {}),
@@ -77,6 +79,26 @@ export async function resolveHttpDirectories(configDir: string, cwd: string,
         authDir: overrides.authDir !== undefined ? path.resolve(cwd, overrides.authDir)
             : mode === 'release' || mode === 'dev' ? path.join(authBase, mode) : authBase,
     };
+}
+
+function sshVmmTargets(value: unknown): Readonly<Record<string, SshVmmTarget>> | undefined {
+    if (value === undefined) return undefined;
+    const fail = () => {throw new Error('Expected http.sshVmmTargets to map ordinary users to distinct VMM IDs, IPv4 SSH endpoints and host key fingerprints');};
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return fail();
+    const targets: Record<string, SshVmmTarget> = Object.create(null);
+    const endpoints = new Set<string>(), vms = new Set<string>(), fingerprints = new Set<string>();
+    for (const [user, entry] of Object.entries(value)) {
+        if (!/^[a-z][a-z0-9_-]{0,63}$/.test(user) || user === 'admin' || !entry || typeof entry !== 'object') return fail();
+        const {vmId, host, port, fingerprint} = entry as Partial<SshVmmTarget>;
+        if (typeof vmId !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(vmId) || typeof host !== 'string' || !isIPv4(host)
+            || typeof port !== 'number' || !Number.isInteger(port) || port < 1 || port > 65535
+            || typeof fingerprint !== 'string' || !/^SHA256:[A-Za-z0-9+/]{43}$/.test(fingerprint)) return fail();
+        const endpoint = host + ':' + port;
+        if (endpoints.has(endpoint) || vms.has(vmId) || fingerprints.has(fingerprint)) return fail();
+        endpoints.add(endpoint); vms.add(vmId); fingerprints.add(fingerprint);
+        targets[user] = Object.freeze({vmId, host, port, fingerprint});
+    }
+    return Object.freeze(targets);
 }
 
 function passwordAddresses(value: unknown): string[] | undefined {

@@ -69,6 +69,8 @@ HTTP release 从已初始化的 Channel checkout 一起构建 `channel/host.mjs`
 
 未设置 `http.passwordLoginPort` 时，密码和证书使用同一个 HTTPS 监听，`http.passwordLoginAddresses` 可按连接的本地地址限制密码登录。独立端口启用时优先采用端口划分。要关闭 NestOS 的密码监听，关闭 `http.passwordLogin` 并移除 `http.passwordLoginPort`。
 
+普通账号的 SSH 目标由宿主在 `nestos.json` 的 `http.sshVmmTargets` 中按账号指定。每项包含 `vmId`、固定 IPv4 `host`、`port` 和从 VMM 核实的 SHA-256 主机密钥 `fingerprint`。没有分配 VMM 的账号不能通过 NestOS 打开 SSH。保存目标、检查或确认指纹、打开 Shell、查询及恢复 tmux 都检查同一授权。VMM 换地址或主机密钥后，管理员核对并更新宿主配置，再重启 HTTP 宿主。已有连接保留在各账号的私有配置中，只有当前授权匹配的目标可以连接。
+
 在线签发使用宿主私有的本地 CA 签名密钥，由管理员下载 `.p12` 和导入密码。页面仅在签发或更新成功后返回证书包，退出页面后重新签发。操作只修改数据根 `_meta/user-permissions/accounts.json` 和现有账户权限策略。部署文件中的基础证书登记继续生效，并受停用和吊销决定约束。
 
 HTTPS 通过 TLS ALPN 协商 HTTP/2，并兼容 HTTP/1.1 客户端。两种协议沿用同一套客户端证书登记、账号固定和同源校验。HTTP/2 将两类 SSE 与文件、查询及写入分配到各自的流，审计可按 ALPN、HTTP 版本和连接 ID 核对。关闭时先结束事件流并排空请求，超过现有 5 秒上限后断开残留连接。
