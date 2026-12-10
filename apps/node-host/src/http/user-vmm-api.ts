@@ -1,5 +1,4 @@
-import {execFile} from 'node:child_process';
-import {existsSync} from 'node:fs';
+import {callUserVmmHelper, userVmmAvailable} from '@nestos/vmmmanager';
 import {randomUUID} from 'node:crypto';
 import {z} from 'zod';
 import {FSError} from '@nestos/vfs-core';
@@ -7,8 +6,6 @@ import type {AuditPort} from '../logging/audit-log';
 import type {UserPermissionsApi} from './user-permissions-api';
 import {json, readJson} from './http-response';
 
-export const USER_VMM_HELPER = '/usr/local/libexec/nestos-firecracker/user-vmm.py';
-export const userVmmAvailable = () => process.platform === 'linux' && existsSync(USER_VMM_HELPER);
 export const vmmUserId = z.string().regex(/^[a-z][a-z0-9-]{0,42}$/).refine(id => id !== 'admin');
 const operationId = z.string().uuid();
 const version = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/);
@@ -17,22 +14,6 @@ const command = z.discriminatedUnion('action', [
     plan.extend({action:z.enum(['create', 'delete', 'rollback', 'verify'])}).strict(),
     plan.extend({action:z.enum(['reset', 'upgrade']), imageVersion:version}).strict(),
 ]);
-
-function helper(request: object): Promise<unknown> {
-    return new Promise((resolve, reject) => {
-        const child = execFile('/usr/bin/sudo', ['-n', '--', USER_VMM_HELPER], {timeout:20_000, maxBuffer:512*1024}, (error, stdout) => {
-            try {
-                const result = JSON.parse(stdout);
-                if (!error) return resolve(result);
-                const reason = typeof result.code === 'string' && /^[A-Z][A-Z0-9_]{0,79}$/.test(result.code)
-                    ? result.code : 'VMM_HELPER_FAILED';
-                reject(Object.assign(new FSError('EIO', reason), {remoteCode:reason}));
-            } catch {reject(new FSError('ECAPABILITY', 'VMM_HELPER_UNAVAILABLE'));}
-        });
-        child.stdin?.on('error', () => {});
-        child.stdin?.end(JSON.stringify(request));
-    });
-}
 
 export function userVmmApi(audit: AuditPort, enrolled: () => Promise<string[]>): UserPermissionsApi {
     return async (request, response, actor, authorize) => {
@@ -47,7 +28,7 @@ export function userVmmApi(audit: AuditPort, enrolled: () => Promise<string[]>):
             stage = 'read'; const read = new URL(request.url ?? '/', 'https://localhost').searchParams;
             if (request.method === 'GET') {
                 const target = read.get('operationId');
-                const result = target ? await readReceipt(target) : await helper({mode:'list', users:(await enrolled()).filter(user => user !== 'admin')});
+                const result = target ? await readReceipt(target) : await callUserVmmHelper({mode:'list', users:(await enrolled()).filter(user => user !== 'admin')});
                 report('success'); json(response, 200, result); return;
             }
             if (request.method !== 'POST') throw new FSError('EINVAL', 'User VMM management requires GET or POST');
@@ -55,7 +36,7 @@ export function userVmmApi(audit: AuditPort, enrolled: () => Promise<string[]>):
             if (!input.success) throw new FSError('EINVAL', 'VMM_COMMAND_INVALID');
             id = input.data.operationId;
             if (!(await enrolled()).includes(input.data.userId) || !await authorize()) throw new FSError('EACCES', 'VMM_ACTION_NOT_AUTHORIZED');
-            stage = 'submit'; const result = await helper({mode:'start', command: input.data});
+            stage = 'submit'; const result = await callUserVmmHelper({mode:'start', command: input.data});
             report('success'); json(response, 202, result);
         } catch (error) {
             const reason = (error as {remoteCode?: string; code?: string});
@@ -67,5 +48,5 @@ export function userVmmApi(audit: AuditPort, enrolled: () => Promise<string[]>):
 
 function readReceipt(value: string) {
     if (!operationId.safeParse(value).success) throw new FSError('EINVAL', 'VMM_OPERATION_ID_INVALID');
-    return helper({mode:'status', operationId:value});
+    return callUserVmmHelper({mode:'status', operationId:value});
 }

@@ -129,3 +129,6 @@
 [submodule "kernel/qemu"]
 	path = kernel/qemu
 	url = https://gitlab.com/qemu-project/qemu.git
+[submodule "libraries/vmmmanager"]
+	path = libraries/vmmmanager
+	url = https://github.com/nest-agentos/vmmmanager.git

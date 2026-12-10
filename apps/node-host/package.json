@@ -19,6 +19,7 @@
   "dependencies": {
     "@exodus/bytes": "1.16.0",
     "@nestos/appbus": "workspace:*",
+    "@nestos/vmmmanager": "workspace:*",
     "@nestos/tools": "workspace:*",
     "zod": "^4.4.2",
     "@nestos/app-core": "workspace:*",

@@ -187,6 +187,7 @@ function compareSessionEntries(a: VFSNodeUI, b: VFSNodeUI): number | undefined {
 }
 
 export interface SessionWorkbenchOptions {
+    ownCellsProjects?: import('@nestos/app-contracts/user-permissions').OwnCellsProjects;
     management?: ManagementPanels;
     opening?: import('@nestos/app-contracts/services').ConversationWorkbenchView;
     sources?: WorkbenchSources;
@@ -282,6 +283,7 @@ export class SessionWorkbench implements WorkspaceController {
     private monitorStateStore?: import('./session-monitor-state').SessionMonitorStateStore;
     private monitorDialog?: import('./recent-session-picker').RecentSessionPickerHandle;
     private readonly agentOptions?: SessionWorkbenchOptions['agents'];
+    private readonly ownCellsProjects?: SessionWorkbenchOptions['ownCellsProjects'];
     private readonly agentCatalog;
     private agentFilter?: string;
     private readonly agentFilterBar = document.createElement('div');
@@ -411,6 +413,7 @@ export class SessionWorkbench implements WorkspaceController {
         this.presentationState = options.workbenchState;
         this.initialResource = options.initialResource; this.opening = options.opening; this.sources = options.sources;
         this.initialFailure = options.opening?.failure;
+        this.ownCellsProjects = options.ownCellsProjects;
         this.initialDraft = options.opening?.draft;
         this.initialConversation = options.opening?.native && options.sources?.conversation(options.opening.native);
         this.taskView = new SessionTaskView(this.backend, {
@@ -2833,7 +2836,7 @@ export class SessionWorkbench implements WorkspaceController {
         const parent = current ? current.parentPath : folder;
         await showProjectDialog(this.projects!, parent, this.dialogs.signal, async () => {
             await this.sidebarUI?.refresh(); await this.projectNavigation?.refresh();
-        });
+        }, this.ownCellsProjects);
     }
     private showWelcome(): void {
         const panel = document.createElement('div'); panel.className = 'mm-placeholder project-workbench__welcome';

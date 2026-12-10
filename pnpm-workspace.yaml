@@ -45,6 +45,7 @@ overrides:
   "@nestos/image-parser": "workspace:*"
   "@nestos/cells-driver": "workspace:*"
   "@nestos/vfs-core": "workspace:*"
+  "@nestos/vmmmanager": "workspace:*"
   "@nestos/vfs-sync": "workspace:*"
   "@nestos/vfs-ui": "workspace:*"
   "@nestos/vfsdriver-indexeddb": "workspace:*"

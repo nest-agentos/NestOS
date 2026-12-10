@@ -19,7 +19,7 @@ import type { ProjectExecutionService } from './execution/service';
 import { ProjectDraftStore } from './drafts/store';
 import { ProjectDraftService } from './drafts/service';
 import {RemoteDraftRecovery} from './drafts/remote-submission';
-import type { ProjectNavigationFavorites, ProjectRemoteMountService } from '@nestos/app-contracts/services';
+import type { ManagedProjectAttachment, ProjectNavigationFavorites, ProjectRemoteMountService } from '@nestos/app-contracts/services';
 import { ProjectSessions } from './project-sessions';
 import { readProjectNavigation } from './navigation-view';
 import { createModuleLogger, randomUUID, t } from '@nestos/common';
@@ -192,10 +192,12 @@ export class ProjectService {
     async list(folders?: readonly SessionFolder[]): Promise<ProjectFolder[]> {
         const navigation = folders ?? await this.repository.listFolders();
         return (await this.projectRepository.list()).map(project => this.projectFolder(project, navigation))
-            .filter(project => project.project.id !== SUPERADMIN_PROJECT_ID || this.canViewManagementProject?.());
+            .filter(project => this.remoteMounts?.projectVisible?.(project.project.id) !== false
+                && (project.project.id !== SUPERADMIN_PROJECT_ID || this.canViewManagementProject?.()));
     }
     async storedProjectSummaries(): Promise<Array<{id: string; name: string; remote: boolean}>> {
-        return (await this.projectRepository.list()).map(({id,name,kind}) => ({id,name,remote:kind === 'remote'}));
+        return (await this.projectRepository.list()).filter(project => this.remoteMounts?.projectVisible?.(project.id) !== false)
+            .map(({id,name,kind}) => ({id,name,remote:kind === 'remote'}));
     }
     private projectFolder(project: StoredProject, folders: readonly SessionFolder[]): ProjectFolder {
         const cached = folders.find(folder => folder.project?.id === project.id);
@@ -209,6 +211,7 @@ export class ProjectService {
     navigationFromIndex = false;
     listNavigation(folders: readonly SessionFolder[]): ProjectFolder[] {
         return projectNavigation(folders, this.remoteMounts).flatMap(project => {
+            if (this.remoteMounts?.projectVisible?.(project.project.id) === false) return [];
             if (project.path !== SUPERADMIN_PROJECT_PATH) return [{...project, protected: project.project.id === this.personalProject.id}];
             return this.canViewManagementProject?.() ? [{...project, name: t('superadmin.title'), displayName: t('superadmin.title'), protected: true, project: {...project.project, id: SUPERADMIN_PROJECT_ID}}] : [];
         });
@@ -276,7 +279,8 @@ export class ProjectService {
         if (next) this.startupId = next.project.id;
     }
     async storedProjectIds(): Promise<string[]> {
-        return (await this.projectRepository.list()).map(project => project.id);
+        return (await this.projectRepository.list()).filter(project => this.remoteMounts?.projectVisible?.(project.id) !== false)
+            .map(project => project.id);
     }
     async get(id: string): Promise<ProjectFolder> {
         const project = (await this.list()).find(item => item.project.id === id);
@@ -428,6 +432,19 @@ export class ProjectService {
             return this.createRemoteCandidate(name, null, projectId, bind, {discard: id => remote.discardManagedProject!(id)});
         });
         this.localCreation = work; return work;
+    }
+    attachOwnCellsProject(name: string, mounts: import('./remote-mounts').ProjectRemoteMount[], expected: ManagedProjectAttachment | null): Promise<ProjectFolder> {
+        const work = this.localCreation.catch(() => {}).then(async () => {
+            const remote = this.remoteMounts, root = mounts.find(mount => mount.at === '/');
+            if (!remote?.bindManagedProject || !remote.discardManagedProject || !root?.serverId || !root.serverProjectId)
+                throw new FSError('ECAPABILITY', 'Managed Cells access unavailable');
+            const current = remote.managedAttachment?.(root.serverId, root.serverProjectId);
+            if (current?.state === 'active') return this.get(current.projectId);
+            return this.createRemoteCandidate(name, null, undefined, id => remote.bindManagedProject!(id, mounts, expected),
+                {serverId: root.serverId, discard: id => remote.discardManagedProject!(id)});
+        });
+        this.localCreation = work;
+        return work;
     }
     private async ensureRemoteNavigation(project: ProjectFolder, parent: string | null): Promise<ProjectFolder> {
         if (!(await this.repository.listFolders()).some(folder=>folder.project?.id===project.project.id)) {

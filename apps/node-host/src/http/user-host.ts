@@ -14,7 +14,7 @@ import {UserModulePermissions} from '../storage/user-module-permissions';
 import {userModulesApi} from './user-modules-api';
 import {UserAccounts} from './user-accounts';
 import {userAccountsApi} from './user-accounts-api';
-import {AUTH_ACTIVITY_ENDPOINT, SERVER_CA_CERTIFICATE_ENDPOINT, USER_ACCOUNTS_ENDPOINT, USER_VMM_ENDPOINT} from '@nestos/app-contracts/user-permissions';
+import {AUTH_ACTIVITY_ENDPOINT, SERVER_CA_CERTIFICATE_ENDPOINT, USER_ACCOUNTS_ENDPOINT, USER_VMM_ENDPOINT, OWN_CELLS_PROJECTS_ENDPOINT} from '@nestos/app-contracts/user-permissions';
 import type {CertificateAuth} from './certificates';
 import {GlobalModelBudgets} from '../storage/global-model-budgets';
 import {billedHarnessForProfile, type HarnessBudgetScope} from '../storage/harness-model-budgets';
@@ -24,6 +24,8 @@ import {personalModelsApi} from './personal-models-api';
 import {ManagedCells} from './managed-cells';
 import {CellsIdentities} from './cells-identities';
 import {userVmmApi} from './user-vmm-api';
+import {ownVmmProjectsApi} from './own-vmm-projects-api';
+import {OwnVmmPreparation} from '@nestos/vmmmanager';
 import {cellsIdentityApi} from './user-permissions-api';
 import type {HttpHostOptions} from './start-host';
 import {openUserApplication, privateDirectory, userAudit, userErrorCode, validateUserHostPaths} from './user-application';
@@ -45,7 +47,7 @@ export class UserApplications {
                 const harness = billedHarnessForProfile(userId, profileId);
                 if (harness && options.sshVmmTargets?.[userId]?.vmId === serverId)
                     budgets?.harnesses.require({userId, vmId: serverId, harness});
-            });
+            }, userId => options.sshVmmTargets?.[userId]?.vmId);
     }
     listCellsProjects(userId: string, serverId: string) {
         if (!this.managedCells) throw new FSError('ECAPABILITY', 'Managed Cells access unavailable');
@@ -62,6 +64,14 @@ export class UserApplications {
     assignCellsProject(input: unknown, authorize: () => Promise<boolean>) {
         if (!this.managedCells) throw new FSError('ECAPABILITY', 'Managed Cells access unavailable');
         return this.managedCells.apply(input, async id => (await this.get(id)).projects, authorize);
+    }
+    ownCellsProjects(userId: string) {
+        if (!this.managedCells) throw new FSError('ECAPABILITY', 'Managed Cells access unavailable');
+        return this.managedCells.ownList(userId, async id => (await this.get(id)).projects);
+    }
+    mountOwnCellsProject(userId: string, project: string, authorize: () => Promise<boolean>, loginStarted?: number) {
+        if (!this.managedCells) throw new FSError('ECAPABILITY', 'Managed Cells access unavailable');
+        return this.managedCells.ownMount(userId, project, async id => (await this.get(id)).projects, authorize, loginStarted);
     }
     markReady(): void {
         if (this.closed || this.backgroundReady) return;
@@ -236,12 +246,17 @@ export async function startUserHost(options: HttpHostOptions) {
                 passwordServer?.revokeLogin(id, fingerprint, passwordOnly);
             });
         const vmms = userVmmApi(audit, enrolledUsers);
+        const ownVmmPreparation = new OwnVmmPreparation(users, audit, id => options.sshVmmTargets?.[id]?.vmId,
+            id => effective.certificates.users!().then(active => active.includes(id)));
+        cleanup.push(namedCleanup('user.vmm.prepare.close', () => ownVmmPreparation.close()));
+        const ownProjects = ownVmmProjectsApi(users, ownVmmPreparation, audit);
         const userPermissions: import('./user-permissions-api').UserPermissionsApi = (request, ...args) => {
             const endpoint = new URL(request.url ?? '/', 'https://localhost').pathname;
             if (endpoint === USER_ACCOUNTS_ENDPOINT || endpoint === AUTH_ACTIVITY_ENDPOINT || endpoint === SERVER_CA_CERTIFICATE_ENDPOINT) {
                 if (!accountsApi) throw new FSError('ECAPABILITY', 'Account administration is unavailable');
                 return accountsApi(request, ...args);
             }
+            if (endpoint === OWN_CELLS_PROJECTS_ENDPOINT) return ownProjects(request, ...args);
             if (endpoint === USER_VMM_ENDPOINT) return vmms(request, ...args);
             if (endpoint === USER_MODULE_PERMISSIONS_ENDPOINT) return moduleApi(request, ...args);
             if (endpoint === PERSONAL_MODELS_ENDPOINT) return modelPermissions(request, ...args);
@@ -253,8 +268,10 @@ export async function startUserHost(options: HttpHostOptions) {
         const passwordPort = options.passwordLoginPort;
         if (passwordPort !== undefined && (!passwords || (passwordPort !== 0 && passwordPort === options.port))) throw new Error('Password listener requires a separate port');
         const server = createHttpServer({...serverOptions, accountManagement: !!accountsApi,
+            onPasswordLogin: id => ownVmmPreparation.start(id, randomUUID()),
             passwords: passwordPort === undefined ? passwords : undefined, passwordLoginAddresses: options.passwordLoginAddresses});
-        const passwordServer = passwordPort === undefined ? undefined : createHttpServer({...serverOptions, passwords, passwordOnly: true});
+        const passwordServer = passwordPort === undefined ? undefined : createHttpServer({...serverOptions, passwords, passwordOnly: true,
+            onPasswordLogin: id => ownVmmPreparation.start(id, randomUUID())});
         let serverClosing: Promise<void> | undefined;
         const stopServer = () => serverClosing ??= (async () => {users.endStreams(); await Promise.all([server.stop(), passwordServer?.stop()]);})();
         cleanup.push(namedCleanup('server.close', stopServer));

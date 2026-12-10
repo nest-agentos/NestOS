@@ -8,7 +8,7 @@ import {fileBindingIdentity, sameFileAuthorization} from './file-binding-identit
 import {verifyDreamAuthorization, type DreamReadCapability} from './dream-authorization';
 import {DiagnosticJournal} from '../diagnostics/journal';
 import {diagnosticFailure} from '../diagnostics/failure';
-import type {DiagnosticEvent, RemoteProjectStatus,ProjectRemoteMountChange} from '@nestos/app-contracts/services';
+import type {DiagnosticEvent, RemoteProjectStatus,ProjectRemoteMountChange, ManagedProjectAttachment} from '@nestos/app-contracts/services';
 import {ConversationRegistry} from './conversation-registry';
 import {ConversationComposerStore, withConversationComposer} from './conversation-composer-store';
 import type { ProjectConversationPort } from '@nestos/app-contracts/services';
@@ -70,6 +70,7 @@ export interface RemoteFileSourceProvider {
 }
 export interface ProjectRemoteMount extends RemoteFileConnection {
     managed?: 'active' | 'revoked';
+    selfManaged?: boolean;
     managedIdentity?: string;
     harnessProfileIds?: string[];
     capabilities?: import('@nestos/cells-driver').RemoteProjectCapabilities;
@@ -214,7 +215,21 @@ export class ProjectRemoteMountService {
         return this.provider.capabilities(await this.resolveConnection(connectionId, options), options);
     }
     mountedProjectIds(): string[] { return Object.keys(this.catalog.projects); }
+    projectVisible(projectId: string): boolean {
+        const mount = this.catalog.projects[projectId]?.find(item => item.at === '/' && item.managed);
+        return !mount?.serverId || this.managedCellsAccess?.allowsServer?.(mount.serverId) !== false;
+    }
+    managedAttachment(serverId: string, serverProjectId: string): ManagedProjectAttachment | undefined {
+        for (const [id, mounts] of Object.entries(this.catalog.projects)) {
+            const root = mounts.find(mount => mount.at === '/' && mount.managed
+                && mount.serverId === serverId && mount.serverProjectId === serverProjectId);
+            if (root) return managedPolicy(id, root, root.managed!);
+        }
+        const remembered = this.catalog.detached?.[attachmentKey(serverId, serverProjectId)];
+        return remembered && structuredClone(remembered);
+    }
     list(projectId: string): ProjectRemoteMount[] {
+        if (!this.projectVisible(projectId)) return [];
         const mounts = this.catalog.projects[projectId] ?? [];
         const managedRoot = mounts.find(mount => mount.at === '/' && mount.managed === 'active' && mount.harnessProfileIds?.length);
         return structuredClone(mounts.map(mount => {
@@ -228,7 +243,8 @@ export class ProjectRemoteMountService {
     connections(): RemoteFileSystemConfig[] {
         const saved = this.catalog.connections ?? [];
         const managed = new Map<string, RemoteFileSystemConfig>();
-        for (const mounts of Object.values(this.catalog.projects)) {
+        for (const [id,mounts] of Object.entries(this.catalog.projects)) {
+            if (!this.projectVisible(id)) continue;
             const root = mounts.find(mount => mount.at === '/' && mount.managed === 'active' && mount.harnessProfileIds?.length);
             if (root?.managedIdentity) managed.set(root.managedIdentity, {
                 id:root.managedIdentity, name:root.serverId!, serverId:root.serverId, endpoint:root.endpoint,
@@ -598,16 +614,19 @@ export class ProjectRemoteMountService {
     }
     /** Remove the current account's local attachment without changing its Cells identity. */
     forgetLocalProject(projectId: string): Promise<void> {
-        return this.removeProjectMounts(projectId, mounts => this.assertLocalProjectRemoval(mounts));
+        return this.removeProjectMounts(projectId, mounts => this.assertLocalProjectRemoval(mounts), true);
     }
-    private removeProjectMounts(projectId: string, authorize: (mounts: readonly ProjectRemoteMount[]) => void): Promise<void> {
+    private removeProjectMounts(projectId: string, authorize: (mounts: readonly ProjectRemoteMount[]) => void, remember = false): Promise<void> {
         return this.trackProject('project.unmount', projectId, () => this.serial(async () => {
             const mounts = this.list(projectId);
             authorize(mounts);
             if (!mounts.length) return;
             await this.beforeChange(projectId);
             const projects = { ...this.catalog.projects }; delete projects[projectId];
-            await this.persist({ ...this.catalog, projects });
+            const root = remember && mounts.find(mount => mount.at === '/' && mount.managed && mount.serverId && mount.serverProjectId);
+            const detached = root ? {...this.catalog.detached, [attachmentKey(root.serverId!, root.serverProjectId!)]:
+                {...managedPolicy(projectId, root, root.managed === 'revoked' ? 'revoked' : 'detached'), detachedAt:Date.now()}} : this.catalog.detached;
+            await this.persist({ ...this.catalog, projects, detached });
             await this.changed(projectId);
             this.diagnostics.delete(projectId); this.projectIssues.delete(projectId);
             this.eventLog.endSource({projectId});
@@ -677,12 +696,17 @@ export class ProjectRemoteMountService {
         }), connectionId);
     }
     /** Host-only assignment. Registers no new resources on Cells. */
-    bindManagedProject(projectId: string, mounts: ProjectRemoteMount[]): Promise<void> {
+    bindManagedProject(projectId: string, mounts: ProjectRemoteMount[], expected?: ManagedProjectAttachment | null): Promise<void> {
         return this.trackProject('cells.project.assign', projectId, () => this.serial(async () => {
             if (!this.managedCellsAccess) throw new FSError('ECAPABILITY', 'Managed Cells access unavailable');
             const root = mounts.find(mount => mount.at === '/'), previous = this.list(projectId);
             if (!root || mounts.some(mount => mount.managed !== 'active' || mount.connectionId || !mount.serverProjectId))
                 throw new FSError('EINVAL', 'A registered Cells project is required');
+            if (expected !== undefined) {
+                const current = this.managedAttachment(root.serverId!, root.serverProjectId!) ?? null;
+                if (current?.state === 'revoked' || JSON.stringify(expected) !== JSON.stringify(current))
+                    throw new FSError('ECONFLICT', 'Cells project access changed; reload the project list');
+            }
             if (previous.some(mount => !(mount.managed || this.isUnmanagedCells(mount))
                 || mount.serverId !== root.serverId || mount.serverProjectId !== root.serverProjectId))
                 throw new FSError('ECONFLICT', 'Project already has a different file source');
@@ -696,7 +720,15 @@ export class ProjectRemoteMountService {
     revokeManagedProject(projectId: string): Promise<void> {
         return this.trackProject('cells.project.revoke', projectId, () => this.serial(async () => {
             const mounts = this.list(projectId);
-            if (!mounts.length || mounts.some(mount => !mount.managed)) throw new FSError('ENOENT', 'Managed Cells project not found');
+            if (!mounts.length) {
+                const entries = Object.entries(this.catalog.detached ?? {}).filter(([,policy]) => policy.projectId === projectId);
+                if (!entries.length) throw new FSError('ENOENT', 'Managed Cells project not found');
+                const detached = {...this.catalog.detached};
+                for (const [key, policy] of entries) detached[key] = {...policy, state:'revoked'};
+                await this.persist({...this.catalog, detached});
+                return;
+            }
+            if (mounts.some(mount => !mount.managed)) throw new FSError('ENOENT', 'Managed Cells project not found');
             if (mounts.every(mount => mount.managed === 'revoked')) return;
             await this.changeManagedProject(projectId, mounts.map(({connectionId: _derived, ...mount}) => ({...mount, managed: 'revoked'})), mounts);
         }));
@@ -1562,6 +1594,14 @@ export class ProjectRemoteMountService {
 
 function fileBindingError(reason: string, message: string): FSError {
     return Object.assign(new FSError('ECONFLICT', message), {remoteCode: 'PROJECT_FILE_BINDING_' + reason});
+}
+
+function attachmentKey(serverId: string, projectId: string): string {
+    return JSON.stringify([serverId, projectId]);
+}
+
+function managedPolicy(projectId: string, root: ProjectRemoteMount, state: ManagedProjectAttachment['state']): ManagedProjectAttachment {
+    return {projectId, state, access:root.access, bindingId:root.managedIdentity!, harnessProfileIds:[...(root.harnessProfileIds ?? [])]};
 }
 
 function sameManagedMounts(before: ProjectRemoteMount[], after: ProjectRemoteMount[]): boolean {

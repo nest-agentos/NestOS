@@ -70,7 +70,7 @@ async function reply(request: IncomingMessage, response: ServerResponse, request
 }
 
 function projectRecord(id: string, authorization: Authorization) {
-    return {id, name: id, alias: 'docs', path: id, access: 'rw', revision: 1, mounts: [], authorization,
+    return {id, owner: id === 'alice-native' ? authorization.principalId : 'other-principal', name: id, alias: 'docs', path: id, access: 'rw', revision: 1, mounts: [], authorization,
         capabilities: {fileRead: true, fileWrite: true, run: true, sessionRead: true, sessionControl: true}};
 }
 function inside(value: string, project: string) {

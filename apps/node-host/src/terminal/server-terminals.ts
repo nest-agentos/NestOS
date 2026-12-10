@@ -8,7 +8,8 @@ import {TerminalStore} from './terminal-store';
 import type {TerminalCommand} from '@nestos/app-contracts/services';
 import {LocalTmuxError, localTmuxSessions, runLocalTmux, tmuxEnvironment, tmuxSocket, validLocalTarget} from './local-tmux';
 import {tmuxWindows} from './tmux-windows';
-import {USER_VMM_HELPER, userVmmAvailable, vmmUserId} from '../http/user-vmm-api';
+import {USER_VMM_HELPER, userVmmAvailable} from '@nestos/vmmmanager';
+import {vmmUserId} from '../http/user-vmm-api';
 import {TerminalOutputNotifier} from './output-notifier';
 
 const logger = createModuleLogger('server-terminal');

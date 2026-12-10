@@ -10,6 +10,8 @@ import {initialView,useAppBusPageEvents} from './initial-view';
 import {createBrowserAppBus} from './browser-appbus';
 export type {ConnectionState} from './connection-status';
 
+let preparedVmmUser: string | undefined;
+
 /** Start authenticated data transfer independently of the UI and RPC implementation. */
 export function connectApplication(terminalUser?: string, demandEvents = false) {
     const terminalOnly = terminalUser !== undefined;
@@ -64,6 +66,10 @@ export function connectApplication(terminalUser?: string, demandEvents = false) 
         if (!terminalOnly) {
             if(report&&!deferEvents)tracing.setReporter(report);
             performance.mark('nestos:data-ready');
+            if (permissionsAvailable && !accountManagement && verifiedUser && !hint && preparedVmmUser !== verifiedUser) {
+                preparedVmmUser = verifiedUser;
+                void cellsIdentities(fetchAuthenticated).ownProjects?.prepare(randomUUID()).catch(() => {});
+            }
         }
         return {...root, initialRead};
     });

@@ -7,7 +7,8 @@ export async function unmountRemoteProject(projects: ProjectService, lifecycle: 
     if (project.project.source?.kind !== 'remote') throw new FSError('EACCES', 'Only remote projects can be unmounted');
     const remote = projects.remoteMounts;
     await remote?.assertUnmountable(id);
-    if (remote?.forgetLocalProject) await remote.forgetLocalProject(id);
+    if (remote && 'forgetLocalProject' in remote && typeof remote.forgetLocalProject === 'function')
+        await remote.forgetLocalProject(id);
     else await remote?.forgetProject(id);
     await lifecycle.deleteFolder(project.path, true);
     await projects.removeProjectSource(project);

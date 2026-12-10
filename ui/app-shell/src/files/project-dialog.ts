@@ -1,4 +1,5 @@
 import { createModuleLogger, randomUUID, t } from '@nestos/common';
+import type {OwnCellsProjects} from '@nestos/app-contracts/user-permissions';
 import type { ProjectService } from '@nestos/app-contracts/services';
 import { createProjectIdSection, deriveProjectNameFromPath } from './project-create-helpers';
 import { remoteProjectFields } from './remote-project-fields';
@@ -37,17 +38,17 @@ export function showNameDialog(title: string, label: string, signal: AbortSignal
 }
 
 export async function showProjectDialog(projects: ProjectService, parent: string | null, signal: AbortSignal,
-    created: (path: string) => Promise<void>): Promise<void> {
+    created: (path: string) => Promise<void>, own?: OwnCellsProjects): Promise<void> {
     if (signal.aborted) return;
     const controller = new AbortController();
     const abort = () => controller.abort();
     signal.addEventListener('abort', abort, { once: true });
-    try { await openProjectCreateDialog(projects, parent, controller.signal, created); }
+    try { await openProjectCreateDialog(projects, parent, controller.signal, created, own); }
     finally { controller.abort(); signal.removeEventListener('abort', abort); }
 }
 
 function openProjectCreateDialog(projects: ProjectService, parent: string | null, signal: AbortSignal,
-    created: (path: string) => Promise<void>): Promise<void> {
+    created: (path: string) => Promise<void>, own?: OwnCellsProjects): Promise<void> {
     return new Promise(resolve => {
         const dialog = document.createElement('dialog'); dialog.className = 'project-dialog project-create-dialog';
         dialog.setAttribute('aria-label', t('project.create'));
@@ -81,6 +82,17 @@ function openProjectCreateDialog(projects: ProjectService, parent: string | null
         const submit = document.createElement('button'); submit.type = 'submit'; submit.textContent = t('project.createConfirm');
         actions.append(cancel, submit); form.append(status, actions);
         const close = () => { dialog.close(); dialog.remove(); signal.removeEventListener('abort', close); resolve(); };
+        if (own && projects.remoteMounts?.cellsConfigurationReadonly) {
+            const mount = document.createElement('button');
+            mount.type = 'button'; mount.textContent = t('project.ownVmm.mount');
+            actions.prepend(mount);
+            mount.onclick = () => {
+                mount.disabled = true; status.textContent = '';
+                void showOwnProjectPicker(own, signal, async path => {await created(path); close();})
+                    .catch(error => {status.textContent = error instanceof Error ? error.message : t('project.ownVmm.unavailable');})
+                    .finally(() => {mount.disabled = false;});
+            };
+        }
         cancel.onclick = close; dialog.oncancel = event => { event.preventDefault(); close(); };
         form.onsubmit = event => {
             event.preventDefault(); if (submit.disabled) return;
@@ -95,6 +107,23 @@ function openProjectCreateDialog(projects: ProjectService, parent: string | null
         dialog.append(heading, form); signal.addEventListener('abort', close, { once: true });
         document.body.append(dialog); dialog.showModal();
     });
+}
+
+async function showOwnProjectPicker(own: OwnCellsProjects, signal: AbortSignal, created: (path: string) => Promise<void>): Promise<void> {
+    const overview = await own.overview(signal);
+    if (signal.aborted) return;
+    const choices = overview.projects.filter(project => !project.mounted);
+    const content = document.createElement('div');
+    const picker = document.createElement('select');
+    picker.setAttribute('aria-label', t('project.ownVmm.project'));
+    for (const project of choices) picker.add(new Option(project.name, project.id));
+    if (choices.length) content.append(picker);
+    else content.textContent = t(overview.serverId ? 'project.ownVmm.empty' : 'project.ownVmm.unavailable');
+    const attach = choices.length ? async () => {
+        const result = await own.mount(picker.value, randomUUID());
+        await created(result.path);
+    } : undefined;
+    await showNameDialog(t('project.ownVmm.mount'), '', signal, attach, content, {hideName:true, confirmLabel:t('project.ownVmm.confirm')});
 }
 
 function buildLocalDirectoryPicker(projects: ProjectService, container: HTMLElement, onPicked: (path: string) => void): { value(): string | undefined } {

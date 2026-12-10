@@ -1,5 +1,6 @@
 export const CELLS_IDENTITY_ENDPOINT = '/api/user-permissions/cells';
 export const CELLS_PROJECT_ACCESS_ENDPOINT = CELLS_IDENTITY_ENDPOINT + '/projects';
+export const OWN_CELLS_PROJECTS_ENDPOINT = CELLS_PROJECT_ACCESS_ENDPOINT + '/own';
 export const PERSONAL_MODELS_ENDPOINT = '/api/user-permissions/models';
 export const GLOBAL_MODEL_BUDGETS_ENDPOINT = '/api/user-permissions/model-budgets';
 export const USER_PERMISSIONS_HEADER = 'X-NestOS-User-Permissions';
@@ -51,6 +52,7 @@ export interface CellsProjectReceipt extends CellsProjectTarget {
 export interface CellsIdentityManagement {
     accounts?: UserAccountsManagement;
     vmms?: UserVmmManagement;
+    ownProjects?: OwnCellsProjects;
     personalModels?: PersonalModelsManagement;
     modules?: UserModulesManagement;
     modelBudgets?: ModelBudgetsManagement;
@@ -60,6 +62,16 @@ export interface CellsIdentityManagement {
     projectHarnessOptions?(userId: string, serverId: string, serverProjectId: string, signal?: AbortSignal): Promise<CellsHarnessOptions>;
     listAssignments?(userId: string, serverId: string, signal?: AbortSignal): Promise<CellsProjectAssignment[]>;
     changeProject?(change: CellsProjectChange): Promise<CellsProjectReceipt>;
+}
+
+export interface OwnCellsProjectsOverview {
+    serverId?: string;
+    projects: Array<CellsProjectChoice & {mounted: boolean; detachedAt?: number}>;
+}
+export interface OwnCellsProjects {
+    overview(signal?: AbortSignal): Promise<OwnCellsProjectsOverview>;
+    mount(serverProjectId: string, operationId: string): Promise<{projectId: string; path: string}>;
+    prepare(operationId: string): Promise<{operationId: string}>;
 }
 
 export interface PersonalModelConnection {
@@ -202,7 +214,7 @@ export interface UserAccountsManagement {
 }
 
 export const USER_VMM_ENDPOINT = '/api/user-permissions/vmms';
-export type UserVmmAction = 'create' | 'delete' | 'reset' | 'upgrade' | 'rollback' | 'verify';
+export type UserVmmAction = 'start' | 'create' | 'delete' | 'reset' | 'upgrade' | 'rollback' | 'verify';
 export interface UserVmm {
     userId: string;
     vmId: string;

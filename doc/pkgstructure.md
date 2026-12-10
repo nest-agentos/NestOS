@@ -63,6 +63,7 @@ llm-session ──▶ llm-flow ──▶ llm-tasks ──▶ durable-kernel ─�
 | `@nestos/superadmin` | 总管内部插件契约与注册、活动时间窗口、基于授权 VFS 的笔记活动投影；由应用宿主接入资源与权限。 |
 | `@nestos/dream` | 位于 `libraries/dream` 的独立库。主入口提供零运行时依赖的有界扫描、授权复验和证据校验；`/vfs` 依赖 vfs-core 的 SeqFile 事务，原子保存证据、游标和回执。项目来源、配置、调度和看板接入由 app-core 装配，项目工作台提供「梦境」入口。 |
 | `@nestos/dream-ui` | 位于 `libraries/dream-ui` 的独立 DOM 界面，包含梦境配置、运行历史、发现与记忆处理。app-shell 注入服务、文案、导航和操作 ID。 |
+| `@nestos/vmmmanager` | 位于 [libraries/vmmmanager](../libraries/vmmmanager/README.md) 的独立 Node 库，封装受管 VMM 的宿主控制与登录准备，账号和项目授权由 NestOS 注入。 |
 | `@nestos/usermanagement-ui` | 位于 `libraries/usermanagement-ui` 的独立 DOM 多用户管理界面，将账号与证书、模块与工具权限、模型权限与额度、个人模型连接、Cells 权限与认证日志整合为统一工作台；零内部包依赖，由 app-settings 注入服务、文案、日志与 ID 生成器。 |
 | `@nestos/app-core` | 无 UI 应用核心：NestOS profile、RunDefinition、共享 Session 文件/目录服务，以及统一装配 `createApplicationRuntime`（VFS/LLM/Session/Flow）与 headless `createKernelRuntime`（durable-kernel + kernel-adapters + Flow programs）。Web/Tauri/CLI 共用。 |
 | `@nestos/app-shell` | Web/Tauri UI shell：`initApp()`（宿主注入 services/localBackend，不创建 Runtime）、workspace 策略、路由、Workbench/编辑器装配；通过 shared/app-contracts 的独立服务接口与宿主注入端口调用后端。 |

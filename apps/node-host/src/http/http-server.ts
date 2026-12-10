@@ -1,6 +1,6 @@
 import {ConnectionDiagnostics,connectionId,countConnectionRequest} from '../logging/connection-diagnostics';
 import {CELLS_IDENTITY_ENDPOINT, CELLS_PROJECT_ACCESS_ENDPOINT, PERSONAL_MODELS_ENDPOINT, GLOBAL_MODEL_BUDGETS_ENDPOINT, USER_MODULE_PERMISSIONS_ENDPOINT, USER_PERMISSIONS_HEADER, NATIVE_SESSION_RECOVERY_ENDPOINT} from '@nestos/app-contracts';
-import {AUTH_ACTIVITY_ENDPOINT, SERVER_CA_CERTIFICATE_ENDPOINT, USER_ACCOUNTS_ENDPOINT, ACCOUNT_MANAGEMENT_HEADER, USER_VMM_ENDPOINT} from '@nestos/app-contracts/user-permissions';
+import {AUTH_ACTIVITY_ENDPOINT, SERVER_CA_CERTIFICATE_ENDPOINT, USER_ACCOUNTS_ENDPOINT, ACCOUNT_MANAGEMENT_HEADER, USER_VMM_ENDPOINT, OWN_CELLS_PROJECTS_ENDPOINT} from '@nestos/app-contracts/user-permissions';
 import {traceAuthenticatedUser,traceRequest} from '../logging/request-trace';
 import {createSecureServer, type Http2SecureServer} from 'node:http2';
 import {HTTP_REQUEST_TIMEOUT_MS, TransportConnections} from './transport-connections';
@@ -26,6 +26,7 @@ export interface HttpServerOptions {
     accountManagement?: boolean;
     passwords?: PasswordSessions;
     passwordOnly?: boolean;
+    onPasswordLogin?(userId: string): void;
     passwordLoginAddresses?: readonly string[];
     userPermissions?: UserPermissionsApi;
     userAudit?(userId: string): AuditPort;
@@ -89,7 +90,7 @@ async function serve(request: IncomingMessage, response: ServerResponse, options
         if (auth.accepted && !auth.sessionId) return redirect(response, '/');
         if (allowsPassword(request.socket as TLSSocket, options)) {
             if (pathname === '/login' && auth.accepted && request.method === 'GET') return redirect(response, '/');
-            return passwordLoginPage(request, response, options.passwords, options.audit, pathname === '/logout');
+            return passwordLoginPage(request, response, options.passwords, options.audit, pathname === '/logout', options.onPasswordLogin);
         }
     }
     if (!auth.accepted) {
@@ -204,5 +205,5 @@ async function authenticate(socket: TLSSocket, certificates: CertificateAuth): P
 }
 
 function isUserPermissionsRoute(pathname: string): boolean {
-    return pathname === USER_VMM_ENDPOINT || pathname === USER_ACCOUNTS_ENDPOINT || pathname === AUTH_ACTIVITY_ENDPOINT || pathname === SERVER_CA_CERTIFICATE_ENDPOINT || pathname === CELLS_IDENTITY_ENDPOINT || pathname === CELLS_PROJECT_ACCESS_ENDPOINT || pathname === PERSONAL_MODELS_ENDPOINT || pathname === GLOBAL_MODEL_BUDGETS_ENDPOINT || pathname === USER_MODULE_PERMISSIONS_ENDPOINT;
+    return pathname === OWN_CELLS_PROJECTS_ENDPOINT || pathname === USER_VMM_ENDPOINT || pathname === USER_ACCOUNTS_ENDPOINT || pathname === AUTH_ACTIVITY_ENDPOINT || pathname === SERVER_CA_CERTIFICATE_ENDPOINT || pathname === CELLS_IDENTITY_ENDPOINT || pathname === CELLS_PROJECT_ACCESS_ENDPOINT || pathname === PERSONAL_MODELS_ENDPOINT || pathname === GLOBAL_MODEL_BUDGETS_ENDPOINT || pathname === USER_MODULE_PERMISSIONS_ENDPOINT;
 }

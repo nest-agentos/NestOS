@@ -344,6 +344,54 @@ async function assertAssignedCellsProjects(aliceGrant: {userId: string; projectI
     }
 }
 
+it('lists and mounts only owned projects on the assigned VMM and retains the admin revocation boundary', async () => {
+    const userId = 'vmm-owner';
+    const cells = await managedCellsFixture(userId), peer = await enrollBob(userId);
+    const remote = (await view(admin.fetcher, 'own-vmm-admin')).services.projects.remoteMounts!;
+    const connectionId = await remote.saveConnection({name:'Own project node', endpoint:cells.endpoint}, 'SHARED_CELLS_TOKEN');
+    const endpoint = origin() + '/api/user-permissions/cells/projects/own';
+    const serverId = 'managed-node';
+    sshVmmTargets[userId] = {vmId:serverId, host:'127.0.0.1', port:22, fingerprint:'SHA256:'+'b'.repeat(43)};
+    try {
+        const existing = await (await admin.fetcher(origin()+'/api/user-permissions/cells')).json();
+        const expectedRevision = existing.nodes.find((node: {serverId:string}) => node.serverId === serverId)?.revision ?? 0;
+        expect((await writeCellsAccess('', {serverId, expectedRevision, mode:'individual', users:[{userId, connectionId}]})).status).toBe(200);
+        await assertOwnVmmProjectIsolation(endpoint, peer.fetcher, userId, serverId);
+    } finally {
+        delete sshVmmTargets[userId];
+        await remote.removeConnection(connectionId);
+        await peer.restore();
+        await cells.close();
+    }
+}, 20_000);
+
+async function assertOwnVmmProjectIsolation(endpoint: string, fetcher: typeof fetch, userId: string, serverId: string) {
+    const send = (input: object) => fetcher(endpoint, {method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({action:'mount',operationId:randomUUID(),...input})});
+    expect((await alice.fetcher(endpoint)).status).toBe(200);
+    expect(await (await alice.fetcher(endpoint)).json()).toEqual({projects:[]});
+    expect(await (await fetcher(endpoint)).json()).toEqual({serverId,projects:[{id:'alice-native',name:'alice-native',access:'rw',mounted:false}]});
+    expect((await send({serverProjectId:'bob-native'})).status).toBe(403);
+    expect((await send({serverProjectId:'alice-native',serverId:'other-vmm'})).status).toBe(400);
+    const first = await send({serverProjectId:'alice-native'});
+    expect(first.status).toBe(200);
+    const receipt = await first.json();
+    expect(await (await send({serverProjectId:'alice-native'})).json()).toEqual(receipt);
+    const client = new HttpViewClient('own-vmm-user', origin() + '/api/application', fetcher);
+    try {
+        const own = await client.start();
+        const mounted = await own.services.projects.get(receipt.projectId);
+        expect(mounted.path).toBe(receipt.path);
+        await own.backend.unmountProject(receipt.projectId);
+        const next = await (await send({serverProjectId:'alice-native'})).json();
+        expect(next.projectId).not.toBe(receipt.projectId);
+        expect((await writeCellsAccess('/projects', {userId, projectId:next.projectId, access:'none'})).status).toBe(200);
+        await own.backend.unmountProject(next.projectId);
+        expect(await (await fetcher(endpoint)).json()).toEqual({serverId,projects:[]});
+        expect((await send({serverProjectId:'alice-native'})).status).toBe(403);
+    } finally {await client.close();}
+}
+
 it('applies a monthly budget to the assigned Harness and interrupts only its managed turn', async () => {
     const cells = await managedCellsFixture('harness-user'), peer = await enrollBob('harness-user');
     sshVmmTargets['harness-user'] = {vmId:'managed-node', host:'127.0.0.1', port:22, fingerprint:'SHA256:' + 'a'.repeat(43)};

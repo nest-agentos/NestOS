@@ -16,7 +16,7 @@ export function redirect(response: ServerResponse, target: '/' | '/login', cooki
 }
 
 export async function passwordLoginPage(request: IncomingMessage, response: ServerResponse, sessions: PasswordSessions,
-    audit: AuditPort, logout: boolean): Promise<void> {
+    audit: AuditPort, logout: boolean, onLogin?: (id: string) => void): Promise<void> {
     if (request.method === 'GET') return page(response, 200, logout);
     if (request.method !== 'POST') return page(response, 405, logout);
     if (!sameOrigin(request)) return page(response, 403, logout, '请从本站页面重新提交。');
@@ -29,7 +29,11 @@ export async function passwordLoginPage(request: IncomingMessage, response: Serv
     audit.write({event: result.state === 'accepted' ? 'auth.accepted' : 'auth.rejected', operation: 'password.authenticate',
         operationId: randomUUID(), stage: 'login', result: result.state, code: result.state === 'accepted' ? undefined : `PASSWORD_LOGIN_${result.state.toUpperCase()}`,
         userId, remoteAddress: request.socket.remoteAddress, connectionId: connectionId(request), durationMs: Date.now() - started});
-    if (result.state === 'accepted') return redirect(response, '/', result.header);
+    if (result.state === 'accepted') {
+        redirect(response, '/', result.header);
+        onLogin?.(userId);
+        return;
+    }
     if (result.state === 'throttled') return page(response, 429, false, '登录尝试过于频繁，请稍后再试。');
     page(response, 401, false, '账号或密码有误。');
 }

@@ -1,11 +1,12 @@
 import { FSError, type IFileSystem, type ISeqFileTransaction } from '@nestos/vfs-core';
+import type {ManagedProjectAttachment} from '@nestos/app-contracts/services';
 import type { ProjectRemoteMount } from './remote-mounts';
 import type { RemoteFileSystemConfig } from './remote-connections';
 
 export interface RemoteMountCatalog {
-    version: 1; revision: number; projects: Record<string, ProjectRemoteMount[]>; connections?: RemoteFileSystemConfig[];
+    version: 1; revision: number; projects: Record<string, ProjectRemoteMount[]>; connections?: RemoteFileSystemConfig[]; detached?: Record<string, ManagedProjectAttachment>;
 }
-interface Index { version: 1; revision: number; connections: string[]; projects: string[]; }
+interface Index { version: 1; revision: number; connections: string[]; projects: string[]; detached?: Record<string, ManagedProjectAttachment>; }
 const indexPath = '/etc/fs/catalog.seq';
 const key = 'config';
 
@@ -30,7 +31,7 @@ export class RemoteMountStore {
                 const passwordPaths = index.connections.map(id => recordPath('remote', id));
                 const passwords = await tx.getEntriesMany(passwordPaths.map(fileIdOrPath => ({ fileIdOrPath, key: 'password' })));
                 this.passwords = new Map(passwordPaths.map((path, i) => [path, passwords[i]]));
-                return { version: 1 as const, revision: index.revision,
+                return { version: 1 as const, revision: index.revision, detached: index.detached,
                     connections: index.connections.map((id, i) => { const value = tolerant(values[i]) as RemoteFileSystemConfig; return value?.id === id ? value : null; }) as RemoteFileSystemConfig[],
                     projects: Object.fromEntries(index.projects.map((id, i) => [id, tolerant(values[index.connections.length + i])])) as Record<string, ProjectRemoteMount[]> };
             });
@@ -42,7 +43,7 @@ export class RemoteMountStore {
         const records = new Map<string, string>();
         for (const connection of catalog.connections ?? []) records.set(recordPath('remote', connection.id), JSON.stringify(connection));
         for (const [id, mounts] of Object.entries(catalog.projects)) records.set(recordPath('projects', id), JSON.stringify(mounts));
-        const index: Index = { version: 1, revision: catalog.revision, connections: (catalog.connections ?? []).map(item => item.id), projects: Object.keys(catalog.projects) };
+        const index: Index = { version: 1, revision: catalog.revision, connections: (catalog.connections ?? []).map(item => item.id), projects: Object.keys(catalog.projects), detached:catalog.detached };
         const passwords = new Map((catalog.connections ?? []).map(item => {
             const path = recordPath('remote', item.id);
             return [path, credential?.id === item.id ? credential.password : this.passwords.get(path) ?? null] as const;
