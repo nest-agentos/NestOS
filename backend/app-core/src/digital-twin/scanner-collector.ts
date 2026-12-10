@@ -9,6 +9,7 @@ import type {DagRunSpec} from '@nestos/llm-flow/contracts';
 import {traceAnalysis, TwinDiagnosticError} from './diagnostics';
 import {collectionProgress} from './collection-progress';
 import {t} from '@nestos/common';
+import {archiveTwinExecution, type ArchivePermit} from './execution-archive';
 type Progress = import('@nestos/app-contracts').TwinCollectionProgress;
 
 export interface TwinCollectionRequest {runId: string; sessionId: string; executor: TwinCollectionExecutor; signal?: AbortSignal}
@@ -17,6 +18,7 @@ export interface TwinCollectionPort {
     validate?(executor: TwinCollectionExecutor): void;
     collect(request: TwinCollectionRequest, attached: (taskId: string) => Promise<void>, bind: (sessionId: string) => Promise<void>): Promise<Progress | void>;
     cancelCollection(sessionId: string, taskId?: string): Promise<void>;
+    archiveCollection?(sessionId: string, kind: TwinCollectionExecutor['target']['kind'], archivedAt: number, active: ArchivePermit): Promise<boolean>;
 }
 interface Options {tools?: ToolCollectorOptions; packages?: Pick<import('@nestos/app-contracts/services').ToolDependencyResolver, 'list'>; kernel: Kernel; repository: SessionRepository; ready(): {calls: IndependentCallService}}
 
@@ -92,6 +94,9 @@ export class PublishedScannerCollector implements TwinCollectionPort {
             const handle = await this.options.kernel.attachTask(sessionId, task.id);
             await handle.cancel(undefined, {requestId: 'collection-cancel'}); await handle.wait({until: 'settled', timeoutMs: 180000});
         }
+    }
+    archiveCollection(sessionId: string, kind: TwinCollectionExecutor['target']['kind'], archivedAt: number, active: ArchivePermit) {
+        return archiveTwinExecution(this.options, sessionId, kind === 'tool' ? 'tool' : 'collect', archivedAt, active);
     }
 }
 export function assertCollectionPlan(value: unknown, expected?: TwinCollectionExecutor): void {

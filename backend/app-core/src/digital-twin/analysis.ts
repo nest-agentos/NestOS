@@ -15,6 +15,9 @@ import type { TwinScanCheckpoint, TwinScanGuardPort, TwinScanScope, TwinScanPlan
 import { retry } from './scan-store';
 import { readProgress } from './read-progress';
 
+type CleanupJob = TwinAnalysisJob & {sessionsArchived?: boolean};
+const needsCleanup = (job: CleanupJob) => !job.cleaned || Boolean(job.executor && !job.sessionsArchived);
+
 export class TwinAnalysis {
     private running = new Map<string, Promise<void>>();
     constructor(private readonly records: TwinRecords, private readonly sources: TwinSources, private readonly extractor: TwinExtractionPort,
@@ -66,24 +69,25 @@ export class TwinAnalysis {
 
     async recoverCleanup(active: () => boolean = () => true): Promise<void> {
         if (!active()) return;
-        for (const job of await this.records.list<TwinAnalysisJob>('job')) {
+        for (const job of await this.records.list<CleanupJob>('job')) {
             if (!active()) return;
-            if (!job.data.cleaned && !this.running.has(job.data.sourceId) && ['committed', 'failed', 'cancelled'].includes(job.data.state)) {
+            if (needsCleanup(job.data) && !this.running.has(job.data.sourceId) && ['committed', 'failed', 'cancelled'].includes(job.data.state)) {
                 if (job.data.state === 'cancelled' && !job.data.cancelConfirmed) await this.extractor.cancel(job.data);
                 await this.cleanup(job, active);
             }
         }
     }
 
-    private async cleanup(job: TwinDataRecord<TwinAnalysisJob>, active: () => boolean = () => true): Promise<void> {
+    private async cleanup(job: TwinDataRecord<CleanupJob>, active: () => boolean = () => true): Promise<void> {
         if (!active()) {traceAnalysis(job.data, 'cleanup.deferred', {jobId: job.id}); return;}
         try {
             const complete = await extractionStep(job.data, 'cleanup', () => this.extractor.cleanup(job.data, active));
             if (complete === false) {traceAnalysis(job.data, 'cleanup.deferred', {jobId: job.id}); return;}
-            await this.records.save('job', job.id, { ...job.data, cleaned: true, cancelConfirmed: job.data.state === 'cancelled', cleanupError: '' }, job.revision);
+            await this.records.save('job', job.id, { ...job.data, cleaned: true, cancelConfirmed: job.data.state === 'cancelled', cleanupError: '',
+                ...(job.data.executor ? {sessionsArchived: true} : {}) }, job.revision);
         } catch (error) {
-            const current = await this.records.get<TwinAnalysisJob>('job', job.id);
-            if (current && !current.data.cleaned) await this.records.save('job', job.id, { ...current.data,
+            const current = await this.records.get<CleanupJob>('job', job.id);
+            if (current && needsCleanup(current.data)) await this.records.save('job', job.id, { ...current.data,
                 cleanupError: safeError(error, 'TWIN_CLEANUP_FAILED') }, current.revision);
         }
     }

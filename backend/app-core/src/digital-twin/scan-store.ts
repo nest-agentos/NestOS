@@ -5,6 +5,8 @@ import { identifiers, SCAN_TERMINAL, type TwinScanRun } from './scan-domain';
 
 export interface ScanSchedule { planRevision: string; nextAt: number; signature: string; }
 type Condition = { family: TwinRecordFamily; id: string; expectedRevision: string | null };
+type CollectionArchives = {runIds: string[]; migrated?: boolean};
+const collectionArchives = 'scan-collection-archives';
 
 /** The queue and host fence are domain records, not a second task execution engine. */
 export class TwinScanStore {
@@ -65,13 +67,36 @@ export class TwinScanStore {
             return runs as TwinDataRecord<TwinScanRun>[];
         });
     }
+    async pendingCollectionArchives(fence: number): Promise<string[]> {
+        return retry(async () => {
+            const record = await this.records.get<CollectionArchives>('checkpoint', collectionArchives);
+            if (record?.data.migrated) return record.data.runIds;
+            const history = await this.records.list<TwinScanRun>('scan-run');
+            const completed = history.filter(run => run.data.collection && SCAN_TERMINAL.includes(run.data.state)).map(run => run.id);
+            const runIds = [...new Set([...(record?.data.runIds ?? []), ...completed])];
+            await this.records.save('checkpoint', collectionArchives, {runIds, migrated: true}, record?.revision ?? null, [await this.fence(fence)]);
+            return runIds;
+        });
+    }
+    async confirmCollectionArchive(id: string, fence: number): Promise<void> {
+        await retry(async () => {
+            const record = await this.records.get<CollectionArchives>('checkpoint', collectionArchives);
+            if (!record?.data.runIds.includes(id)) return;
+            const runIds = record.data.runIds.filter(runId => runId !== id);
+            await this.records.save('checkpoint', collectionArchives, {...record.data, runIds}, record.revision, [await this.fence(fence)]);
+        });
+    }
     async finish(id: string, state: TwinScanRun['state'], error = '', fence?: number, errorDetail = ''): Promise<void> {
         await retry(async () => {
             const run = await this.records.get<TwinScanRun>('scan-run', id), queue = await this.queue();
             if (!run || SCAN_TERMINAL.includes(run.data.state)) return;
-            await this.commit([write('scan-run', id, { ...run.data, state, error, errorDetail, finishedAt: this.now() }, run.revision),
-                write('checkpoint', 'scan-queue', { runIds: queue.runIds.filter(item => item !== id) }, queue.record?.revision ?? null)],
-            fence === undefined ? [] : [await this.fence(fence)]);
+            const writes = [write('scan-run', id, { ...run.data, state, error, errorDetail, finishedAt: this.now() }, run.revision),
+                write('checkpoint', 'scan-queue', { runIds: queue.runIds.filter(item => item !== id) }, queue.record?.revision ?? null)];
+            if (run.data.collection) {
+                const record = await this.records.get<CollectionArchives>('checkpoint', collectionArchives);
+                writes.push(write('checkpoint', collectionArchives, {...record?.data, runIds: [...(record?.data.runIds ?? []), id]}, record?.revision ?? null));
+            }
+            await this.commit(writes, fence === undefined ? [] : [await this.fence(fence)]);
         });
     }
 }

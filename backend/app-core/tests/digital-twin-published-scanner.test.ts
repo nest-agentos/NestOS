@@ -24,6 +24,9 @@ it('propagates the batch receipt from an actual durable Tool call into the scann
         include: [], exclude: [], intervalMinutes: 30, enabled: true, trigger: 'manual'});
     const run = await twin.runScanPlan(plan); await twin.waitScanRun(run);
     expect((await twin.snapshot()).scans.runs.find(item => item.id === run)!.data.collectionProgress).toEqual({version: 1, complete: false, processed: 3});
+    for (const sessionId of [`twin-collection-${run}`, `twin-collection-${run}-tool`]) {
+        expect((await runtime.sessionRepository.getManifest(sessionId)).archivedAt).toEqual(expect.any(Number));
+    }
 }, 30000);
 
 it('retains the specific failure code from a direct collector through the durable call and scanner report', async () => {
@@ -40,6 +43,39 @@ it('retains the specific failure code from a direct collector through the durabl
     const record = (await twin.snapshot()).scans.runs.find(item => item.id === run)!;
     expect(record.data).toMatchObject({state: 'failed', error: 'TWIN_COLLECTION_FAILED', errorDetail: 'RESOURCE_WRITE_DENIED', spentTokens: 0});
     expect(record.data.errorDetail).not.toContain('PRIVATE_FAILURE_DETAIL');
+    for (const sessionId of [`twin-collection-${run}`, `twin-collection-${run}-tool`]) {
+        expect((await runtime.sessionRepository.getManifest(sessionId)).archivedAt).toBe(record.data.finishedAt);
+    }
+}, 30000);
+
+it('retries interrupted collection archiving after restart without running the Tool again', async () => {
+    const collect = vi.fn(async () => ({data: {collection: {version: 1, complete: true, processed: 1}}}));
+    const tool = buildTool({name: 'fixture.archive-collector', version: '1', inputSchema: TaskListTool.inputSchema,
+        async description() {return 'Collect materials';}, async prompt() {return '';}, call: collect,
+        mapToolResultToToolResultBlockParam(data, id) {return {type: 'tool_result', tool_use_id: id, content: JSON.stringify(data)};}});
+    const backend = new MemoryBackend();
+    const close = vi.spyOn(backend, 'close').mockResolvedValue(undefined);
+    cleanup.push(async () => {close.mockRestore(); await backend.close();});
+    const hostOptions = {backend, ownerKind: 'cli' as const, digitalTwinAutoStart: false, kernelPlatform: {additionalTools: [tool]}};
+    const runtime = await createApplicationRuntime(hostOptions); cleanup.push(() => runtime.dispose());
+    const write = runtime.sessionRepository.updateManifest.bind(runtime.sessionRepository);
+    vi.spyOn(runtime.sessionRepository, 'updateManifest').mockImplementation((id, patch) => {
+        if (patch.archivedAt !== undefined && !id.endsWith('-tool')) throw new Error('Archive storage unavailable');
+        return write(id, patch);
+    });
+    const twin = runtime.digitalTwin!, target = (await twin.collectionTools()).find(item => item.target.id === tool.name)!.target;
+    const plan = await twin.saveScanRule(null, null, {name: 'Collect materials', collection: {target}, mode: 'collect',
+        include: [], exclude: [], intervalMinutes: 30, enabled: true, trigger: 'manual'});
+    const run = await twin.runScanPlan(plan); await twin.waitScanRun(run);
+    const caller = `twin-collection-${run}`, archivedAt = (await runtime.sessionRepository.getManifest(`${caller}-tool`)).archivedAt;
+    expect(archivedAt).toEqual(expect.any(Number));
+    expect((await runtime.sessionRepository.getManifest(caller)).archivedAt).toBeUndefined();
+    await runtime.dispose();
+    const reopened = await createApplicationRuntime(hostOptions); cleanup.push(() => reopened.dispose());
+    await reopened.digitalTwin!.waitScanRun(run);
+    expect((await reopened.sessionRepository.getManifest(caller)).archivedAt).toBe(archivedAt);
+    expect((await reopened.sessionRepository.getManifest(`${caller}-tool`)).archivedAt).toBe(archivedAt);
+    expect(collect).toHaveBeenCalledOnce();
 }, 30000);
 const result = {candidates: [{content: '偏好 TypeScript', kind: 'preference', subject: 'self', project: '', eventTime: '', quote: text}]};
 async function setup(withOrganization = false, additionalTools: Tool[] = []) {
@@ -75,6 +111,10 @@ it('runs a published Flow from a text snapshot and accepts its supported result 
     await twin.review(candidate.id, candidate.revision, 'confirm');
     expect((await twin.snapshot()).memories.find(item => item.id === candidate.id)!.data.state).toBe('active');
     expect(snapshot.metering.entries.find(entry => entry.planId === id)).toMatchObject({tokens: 0, usageKind: 'reported'});
+    const job = snapshot.jobs[0].data, children = (await runtime.sessionRepository.list()).filter(row => row.parentSessionId === job.sessionId);
+    expect(children).toHaveLength(1);
+    expect(children[0].archivedAt).toBe(job.finishedAt);
+    expect((await runtime.sessionRepository.getManifest(job.sessionId)).archivedAt).toBe(job.finishedAt);
 }, 20000);
 it('runs a published Agent through the same scanner and accounts model usage', async () => {
     const {runtime, twin, requests} = await setup();

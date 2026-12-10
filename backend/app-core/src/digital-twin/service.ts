@@ -645,7 +645,11 @@ export class DigitalTwinService {
             run: (job, text, attached, progress, lifecycle) => job.executor
                 ? this.requireScanner().run(job, text, attached, progress, lifecycle) : this.deps.extractor.run(job, text, attached, progress, lifecycle),
             cancel: job => job.executor ? this.requireScanner().cancel(job) : this.deps.extractor.cancel(job),
-            cleanup: (job, active) => job.executor ? this.requireScanner().cleanup(job, active) : this.deps.extractor.cleanup(job, active),
+            cleanup: (job, active = () => true) => job.executor ? this.requireScanner().cleanup(job, async () => {
+                if (!active()) return false;
+                await this.authorizeWorkspace();
+                return active();
+            }) : this.deps.extractor.cleanup(job, active),
         };
         const analysis = new TwinAnalysis(records, sources, extraction, () => this.notify(), async (scope, charge) => {
             await this.authorizeWorkspace();
@@ -668,6 +672,14 @@ export class DigitalTwinService {
                 return progress;
             },
             cancel: async run => {if (this.collector) await this.collector.cancelCollection(collectionSessionId(run.id));},
+            archive: async (run, active) => {
+                if (!run.data.collection || !this.collector?.archiveCollection) return false;
+                return this.collector.archiveCollection(collectionSessionId(run.id), run.data.collection.target.kind, run.data.finishedAt, async () => {
+                    if (!await active()) return false;
+                    await this.authorizeWorkspace();
+                    return true;
+                });
+            },
         });
         this.initializationStage = 'scan-rules.initialize';
         await this.initializeRules(scans);

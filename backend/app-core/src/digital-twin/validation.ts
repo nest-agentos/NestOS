@@ -49,6 +49,7 @@ function validateSettings(data: Data): void {
     booleans(data, ['paused', 'useEnabled']); integers(data, ['tokenLimit', 'reservedTokens', 'spentTokens']);
 }
 function validateJob(data: Data): void {
+    if (data.sessionsArchived !== undefined) booleans(data, ['sessionsArchived']);
     for (const key of ['sourceIncarnation', 'sourceConnectionFingerprint']) if (data[key] !== undefined) strings(data, [key]);
     if (data.executionPhase !== undefined) oneOf(data.executionPhase, ['prepared', 'submitted', 'dispatching', 'executing', 'result-ready']);
     validateOutputLimit(data);

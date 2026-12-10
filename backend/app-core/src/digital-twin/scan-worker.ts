@@ -1,10 +1,11 @@
 import {TwinSafePoint, TwinResultPending} from './analysis-lifecycle';
 import { diagnosticDetail } from './diagnostics';
+import type {ArchivePermit} from './execution-archive';
 import type { TwinSourceIndex } from './source-index';
 import { sha256HexSync } from '@nestos/llm-context';
 import type { TwinAnalysisJob, TwinSettings, TwinSourceData } from './domain';
 import type { TwinAnalysis } from './analysis';
-import { type TwinScanPlan, type TwinScanRun, type TwinScanScope, isStandaloneCollection, scanError } from './scan-domain';
+import { type TwinScanPlan, type TwinScanRun, type TwinScanScope, isStandaloneCollection, scanError, SCAN_TERMINAL } from './scan-domain';
 import { TwinScanStore, conflict } from './scan-store';
 import { TwinScanPlans, scheduleId } from './scan-plans';
 import { TwinSources } from './sources';
@@ -13,6 +14,7 @@ import {write, type TwinDataRecord} from './records';
 export interface TwinCollectionRunner {
     collect(run: TwinDataRecord<TwinScanRun>, attached: (taskId: string) => Promise<void>, signal?: AbortSignal): Promise<import('@nestos/app-contracts').TwinCollectionProgress | void>;
     cancel(run: TwinDataRecord<TwinScanRun>): Promise<void>;
+    archive?(run: TwinDataRecord<TwinScanRun>, active: ArchivePermit): Promise<boolean>;
 }
 /** One online host coordinates scans; extraction still runs as native durable tasks. */
 export class TwinScanWorker {
@@ -81,6 +83,7 @@ export class TwinScanWorker {
     private async prepare(fence: number): Promise<boolean> {
         if (this.stopped) return false;
         await this.step('recovery', () => this.recover(fence)); if (this.stopped) return false;
+        await this.step('collection.archive', () => this.recoverCollectionArchives(fence)); if (this.stopped) return false;
         await this.step('maintenance', () => this.maintenance()); if (this.stopped) return false;
         const plans = await this.step('bindings', () => this.plans.refreshBindings(() => !this.stopped));
         for (const plan of plans) {
@@ -97,6 +100,29 @@ export class TwinScanWorker {
     private async step<T>(stage: string, work: () => Promise<T>): Promise<T> {
         const previous = this.stage; this.stage = stage;
         try {return await work();} finally {this.stage = previous;}
+    }
+    private async recoverCollectionArchives(fence: number): Promise<void> {
+        if (!this.collection?.archive) return;
+        for (const id of await this.store.pendingCollectionArchives(fence)) {
+            if (this.stopped) return;
+            await this.archiveCollection(id, fence);
+        }
+    }
+    private async archiveCollection(id: string, fence: number): Promise<void> {
+        if (this.stopped || !this.collection?.archive) return;
+        const started = Date.now(), operation = 'scanner.collection.archive';
+        const log = (result: string, code?: string) => console.info('[DigitalTwin]', {operation, operationId: id, stage: 'archive', result, code, durationMs: Date.now() - started});
+        try {
+            const run = await this.store.records.get<TwinScanRun>('scan-run', id);
+            if (run && !SCAN_TERMINAL.includes(run.data.state)) return;
+            if (run?.data.collection && !await this.collection.archive(run, async () => {
+                if (this.stopped) return false;
+                await this.store.fence(fence);
+                return !this.stopped;
+            })) {log('deferred', 'TWIN_ARCHIVE_PENDING'); return;}
+            await this.store.confirmCollectionArchive(id, fence);
+            log('success');
+        } catch (error) {log('failure', scanError(error) === 'TWIN_SCAN_FAILED' ? 'TWIN_ARCHIVE_FAILED' : scanError(error));}
     }
     private async discoveryDue(): Promise<boolean> {
         if ((await this.store.active()).some(run => run.data.rules && run.data.state === 'queued')) return true;
@@ -182,6 +208,7 @@ export class TwinScanWorker {
             const interrupted = this.stopped && !this.safeStopping;
             await this.store.finish(record.id, interrupted ? 'interrupted' : paused ? 'paused' : 'failed', interrupted ? 'TWIN_SCAN_INTERRUPTED' : code, fence, diagnosticDetail(error));
         }
+        if (record.data.collection) await this.archiveCollection(record.id, fence);
         this.changed();
     }
     private async checkpoint(id: string, fence: number): Promise<void> {

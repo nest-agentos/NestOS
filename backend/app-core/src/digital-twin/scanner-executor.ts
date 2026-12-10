@@ -4,14 +4,16 @@ import type {TwinScannerExecutor} from '@nestos/app-contracts';
 import type {ICommandBus, IndependentCallInput, RootTargetCatalog} from '@nestos/llm-session/contracts';
 import {SessionCommand} from '@nestos/llm-session/contracts';
 import type {IndependentCallService, SessionRepository} from '@nestos/llm-session';
-import type {Kernel, TaskCallResult} from '@nestos/durable-kernel';
+import {KernelError, KernelErrorCode, type Kernel, type TaskCallResult} from '@nestos/durable-kernel';
 import {parseCandidates, type TwinExtractionPort} from './extraction';
 import type {TwinAnalysisJob} from './domain';
 import {traceAnalysis, TwinDiagnosticError} from './diagnostics';
+import {archiveTwinExecution, type ArchivePermit} from './execution-archive';
 
 export interface TwinScannerExecutionPort extends TwinExtractionPort {
     catalog(): Promise<RootTargetCatalog>;
     validate(executor: TwinScannerExecutor): Promise<void>;
+    cleanup(job: TwinAnalysisJob, active?: ArchivePermit): Promise<void | boolean>;
 }
 interface Options {
     kernel: Kernel; repository: SessionRepository;
@@ -115,15 +117,21 @@ export class PublishedScannerExecutor implements TwinScannerExecutionPort {
         return {tokens: known ? total : job.reservedTokens, usageKind: known ? 'reported' as const : 'estimated' as const};
     }
     async cancel(job: TwinAnalysisJob): Promise<void> {
-        const tasks = await this.options.kernel.listSessionTasks(job.sessionId);
+        const tasks = await this.options.kernel.listSessionTasks(job.sessionId).catch(error => {
+            if (!job.taskId && error instanceof KernelError && error.code === KernelErrorCode.SESSION_NOT_FOUND) return [];
+            throw error;
+        });
         const caller = job.taskId ? tasks.find(task => task.id === job.taskId) : tasks.find(task => task.program.kind === 'kernel.call');
-        if (!caller) throw new Error('TWIN_SCANNER_CANCEL_PENDING');
+        if (!caller) {
+            if (job.taskId) throw new Error('TWIN_SCANNER_CANCEL_PENDING');
+            return;
+        }
         const task = await this.options.kernel.attachTask(job.sessionId, caller.id);
         await task.cancel(undefined, {requestId: 'scanner-cancel'});
         await task.wait({until: 'settled', timeoutMs: 150000});
     }
-    async cleanup(_job: TwinAnalysisJob, _active?: () => boolean): Promise<void> {
-        // Keep published-call history and task receipts available for run inspection.
+    async cleanup(job: TwinAnalysisJob, active: ArchivePermit = () => true): Promise<boolean> {
+        return archiveTwinExecution(this.options, job.sessionId, 'scan', job.finishedAt ?? job.createdAt ?? Date.now(), active);
     }
 }
 
