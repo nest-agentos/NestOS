@@ -100,7 +100,9 @@ export class DigitalTwinService {
                 return {...context, release: async () => {try {await context.release();} finally {await project.dispose();}}};
             } catch (error) {await project.dispose(); throw error;}
         }
-        return acquireCollectionFiles(this.deps.fs, sessionId, run.data.collection, () => this.authorizeCollection(run.id), undefined, mailCollection);
+        const values = run.data.collection.values;
+        const restoreOperationId = isStandaloneCollection(run.id, run.data) && values?.mode === 'links' && values.replaceExisting === true ? run.id : undefined;
+        return acquireCollectionFiles(this.deps.fs, sessionId, run.data.collection, () => this.authorizeCollection(run.id), undefined, mailCollection, restoreOperationId);
     }
     private sourceConnections?: import('@nestos/app-contracts/services').ToolConnections;
     setSourceConnections(port?: import('@nestos/app-contracts/services').ToolConnections): void {this.sourceConnections = port;}

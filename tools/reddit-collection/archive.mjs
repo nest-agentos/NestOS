@@ -82,7 +82,7 @@ function unique(posts, limit) {
 async function savePost(post, client, vfs, signal, refresh, replaceExisting = false) {
     const path = DIRECTORY + '/' + post.id + '.email';
     signal?.throwIfAborted();
-    if (await vfs.isFileSuppressed?.(path)) return false;
+    if (!replaceExisting && await vfs.isFileSuppressed?.(path)) return false;
     const existing = refresh?.existing ?? await readExisting(vfs, path, 512 * 1024);
     const headers = mailHeaders(existing, post.id + '@reddit.com');
     if (replaceExisting && existing !== undefined && !headers.matches) throw failure('REDDIT_REFRESH_ID_MISMATCH');

@@ -13,6 +13,7 @@ const services = new WeakMap<FileSystemsPort, Promise<MailLifecycle>>();
 const identity = /^[a-f0-9-]{36}$/u;
 const hash = sha256HexSync;
 type DeletionInput = Omit<MailDeletion, 'suppression' | 'completedAt'>;
+export interface MailPublishOptions {replaceExisting?: boolean; restoreOperationId?: string}
 
 export function mailLifecycle(vfs: FileSystemsPort): Promise<MailLifecycle> {
     let opening = services.get(vfs);
@@ -59,18 +60,27 @@ export class MailLifecycle {
         return source !== undefined && await this.state.blocks(suppressionKey(source, path));
     }
 
-    async publish(path: string, write: () => Promise<void>, supersedeRefresh = false): Promise<'published' | 'suppressed'> {
+    async publish(path: string, write: () => Promise<void>, options: MailPublishOptions = {}): Promise<'published' | 'suppressed'> {
         return this.serial(path, async () => {
             const source = await this.sourceId(path, false);
-            if (source && await this.state.blocks(suppressionKey(source, path))) return 'suppressed';
-            await write();
-            await this.state.archived(suppressionKey(source ?? (await this.sourceId(path, true))!, path));
-            if (supersedeRefresh) {
-                const pending = (await this.state.refreshes([path])).get(path);
-                if (pending) await this.state.saveRefresh(pending);
-            }
+            const suppressed = source !== undefined && await this.state.blocks(suppressionKey(source, path));
+            const publish = () => this.finishPublish(path, source, write, options, suppressed);
+            if (suppressed) {
+                if (!options.restoreOperationId) return 'suppressed';
+                await this.report('download.restore', options.restoreOperationId, publish);
+            } else await publish();
             return 'published';
         });
+    }
+
+    private async finishPublish(path: string, source: string | undefined, write: () => Promise<void>, options: MailPublishOptions, restore: boolean) {
+        if (restore && (await this.state.hidden([path])).has(path)) throw new FSError('ECONFLICT', 'Mail deletion is still pending');
+        await write();
+        await this.state.archived(suppressionKey(source ?? (await this.sourceId(path, true))!, path), restore);
+        if (options.replaceExisting) {
+            const pending = (await this.state.refreshes([path])).get(path);
+            if (pending) await this.state.saveRefresh(pending);
+        }
     }
 
     async requestRefresh(input: Pick<MailRefresh, 'path' | 'version' | 'operationId'>, inspect: () => Promise<void>): Promise<void> {

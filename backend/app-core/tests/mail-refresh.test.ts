@@ -95,15 +95,20 @@ it('resumes accepted archive deletion without a management Session after shutdow
         expect(receipt).toEqual({succeeded: threadIds, failed: [], cleanupPending: true});
         expect(await f.files.driver.exists(path)).toBe(true);
         expect((await f.mail.queryMail()).threads).toEqual([]);
+        const restore = {replaceExisting: true, restoreOperationId: randomUUID()};
+        const write = vi.fn(async () => {});
+        await expect(resumed.publish(path, write, restore)).rejects.toMatchObject({code: 'ECONFLICT'});
+        expect(write).not.toHaveBeenCalled();
         expect(await f.mail.deleteThreads!(input)).toEqual(receipt);
         await expect(f.mail.deleteThreads!({...input, threadIds: ['other']})).rejects.toMatchObject({code: 'ECONFLICT'});
         const authorize = vi.fn(async () => {throw new Error('A management Session is required');});
         await resumed.maintain(authorize);
         await vi.waitFor(async () => expect(await f.files.driver.exists(path)).toBe(false));
         expect(authorize).not.toHaveBeenCalled();
-        const write = vi.fn(async () => {});
         expect(await resumed.publish(path, write)).toBe('suppressed');
         expect(write).not.toHaveBeenCalled();
+        await expect(resumed.publish(path, async () => {throw new Error('Write failed');}, restore)).rejects.toThrow('Write failed');
+        expect(await resumed.suppressed(path)).toBe(true);
     } finally {await resumed.stopArchiveCleanup(); await stopMailArchiveCleanup(f.manager); await f.mail.dispose(); await f.manager.dispose();}
 });
 

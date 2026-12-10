@@ -217,6 +217,10 @@ test('replaces a directly downloaded Reddit post without resetting its archive i
     assert.ok(files.get(file).includes('Date: ' + date));
     assert.match(files.get(file), /New body[\s\S]+New reply/);
     assert.doesNotMatch(files.get(file), /Old reply/);
+    files.delete(file);
+    vfs.isFileSuppressed = async path => path === file;
+    assert.equal((await fetch('# Restored title\n\nRestored body')).written, 1);
+    assert.match(files.get(file), /^Subject: Restored title\n/);
 });
 
 test('replaces a web archive at its canonical path and keeps its original subject and date', async () => {
@@ -237,5 +241,10 @@ test('replaces a web archive at its canonical path and keeps its original subjec
     assert.equal([...files.keys()].filter(key => key.endsWith('.email')).length, 1);
     assert.match(files.get(path), /^Subject: Original title\n/);
     assert.equal(files.get(path).match(/^Date: .+$/m)?.[0], date);
+    assert.ok(files.get(path).endsWith('Updated body'));
+    files.delete(path);
+    vfs.isFileSuppressed = async file => file === path;
+    assert.equal((await collectWeb(args, context, client)).written, 0);
+    assert.equal((await collectWeb({...args, replaceExisting: true}, context, client)).written, 1);
     assert.ok(files.get(path).endsWith('Updated body'));
 });

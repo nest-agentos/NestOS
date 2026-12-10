@@ -7,7 +7,7 @@ import {createVFSToolContext} from '../vfs/tool-context';
 const log = createModuleLogger('twin-scanner');
 
 /** A saved scanner grants one application workspace, without exposing its project or the host root. */
-export function acquireCollectionFiles(fs: IFileSystem, sessionId: string, executor: TwinCollectionExecutor, authorize: () => Promise<void>, projectRoot?: string, mailCollection?: MailCollection) {
+export function acquireCollectionFiles(fs: IFileSystem, sessionId: string, executor: TwinCollectionExecutor, authorize: () => Promise<void>, projectRoot?: string, mailCollection?: MailCollection, restoreOperationId?: string) {
     const started = Date.now();
     const selected = collectionExecutor(executor), destination = selected?.destination;
     if (!destination && !(selected?.projectId && projectRoot)) throw new Error('TWIN_COLLECTION_DESTINATION_INVALID');
@@ -20,10 +20,10 @@ export function acquireCollectionFiles(fs: IFileSystem, sessionId: string, execu
     const verify = () => checkAuthority(authorize, sessionId, directory);
     log.info('twin.collection.files', {operationId: sessionId, sessionId,
         stage: 'destination.bind', result: 'success', destination: directory, mount: '/workspace', durationMs: Date.now() - started});
-    return {cwd: '/workspace', release: () => view.dispose(), vfs: collectionAccess(files, verify, emails)};
+    return {cwd: '/workspace', release: () => view.dispose(), vfs: collectionAccess(files, verify, emails, restoreOperationId)};
 }
 
-function collectionAccess(files: ToolVFSContext, verify: () => Promise<void>, emails?: MailCollection): ToolVFSContext {
+function collectionAccess(files: ToolVFSContext, verify: () => Promise<void>, emails?: MailCollection, restoreOperationId?: string): ToolVFSContext {
     const checked = <A extends unknown[], R>(call: (...args: A) => Promise<R>) => async (...args: A): Promise<R> => {
         await verify(); return call(...args);
     };
@@ -38,7 +38,8 @@ function collectionAccess(files: ToolVFSContext, verify: () => Promise<void>, em
         ...(emails ? {
             isFileSuppressed: checked(emails.suppressed),
             publishFile: checked((path, value, expectedDigest) =>
-                emails.publish(path, () => checked(writeChanged(files))(path, value, expectedDigest), expectedDigest !== undefined)),
+                emails.publish(path, () => checked(writeChanged(files))(path, value, expectedDigest),
+                    expectedDigest === undefined ? undefined : {replaceExisting: true, restoreOperationId})),
             pendingMailRefresh: checked(emails.pendingRefresh),
             publishMailRefresh: checked((path, id, value) => emails.publishRefresh(path, id, value, () => checked(files.writeFile)(path, value))),
         } : {}),

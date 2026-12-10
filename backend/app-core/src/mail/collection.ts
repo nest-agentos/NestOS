@@ -1,10 +1,10 @@
 import {FSError, normalizeVirtualPath, pathUtils} from '@nestos/vfs-core';
 import type {FileSystemsPort} from '@nestos/app-contracts/services';
-import {isMailSourceMarker, mailLifecycle} from './lifecycle';
+import {isMailSourceMarker, mailLifecycle, type MailPublishOptions} from './lifecycle';
 
 export interface MailCollection {
     suppressed(path: string): Promise<boolean>;
-    publish(path: string, write: () => Promise<void>, supersedeRefresh?: boolean): Promise<'published' | 'suppressed'>;
+    publish(path: string, write: () => Promise<void>, options?: MailPublishOptions): Promise<'published' | 'suppressed'>;
     pendingRefresh(directory: string, limit: number): Promise<Array<{path: string; operationId: string}>>;
     publishRefresh(path: string, operationId: string, content: string, write: () => Promise<void>): Promise<'published' | 'obsolete'>;
 }
@@ -19,9 +19,9 @@ export function mailCollection(vfs: FileSystemsPort): MailCollection {
         async publishRefresh(path, operationId, content, write) {
             return (await mailLifecycle(vfs)).publishRefresh(path, operationId, content, write);
         },
-        async publish(path, write, supersedeRefresh) {
+        async publish(path, write, options) {
             if (isMailSourceMarker(path)) throw new FSError('EACCES', 'Mail source identity is managed by the archive');
-            if (path.endsWith('.email')) return (await mailLifecycle(vfs)).publish(path, write, supersedeRefresh);
+            if (path.endsWith('.email')) return (await mailLifecycle(vfs)).publish(path, write, options);
             await write();
             return 'published';
         },
@@ -37,7 +37,7 @@ export function bindMailCollection(collection: MailCollection, directory: string
     };
     return {
         suppressed: path => collection.suppressed(resolve(path)),
-        publish: (path, write, supersedeRefresh) => collection.publish(resolve(path), write, supersedeRefresh),
+        publish: (path, write, options) => collection.publish(resolve(path), write, options),
         async pendingRefresh(path, limit) {
             const rows = await collection.pendingRefresh(resolve(path), limit);
             return rows.map(row => ({...row, path: row.path.slice(directory.length + 1)}));

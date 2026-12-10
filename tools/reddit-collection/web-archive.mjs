@@ -31,7 +31,7 @@ async function saveArticle(client, vfs, path, requested, {site, replaceExisting}
     const knownId = await readExisting(vfs, alias, 128);
     const knownPath = path + '/' + knownId + '.email';
     const known = /^[a-f0-9]{64}$/.test(knownId);
-    if (known && await vfs.isFileSuppressed?.(knownPath)) return false;
+    if (!replaceExisting && known && await vfs.isFileSuppressed?.(knownPath)) return false;
     const original = known ? await readExisting(vfs, knownPath, 512 * 1024) : undefined;
     if (original !== undefined && !replaceExisting) return false;
     const page = await fetchPage(client, requested);
@@ -47,7 +47,7 @@ async function saveArticle(client, vfs, path, requested, {site, replaceExisting}
 }
 
 async function publishArticle(vfs, file, post, page, existing, replaceExisting) {
-    if (await vfs.isFileSuppressed?.(file) || existing !== undefined && !replaceExisting) return false;
+    if (!replaceExisting && (existing !== undefined || await vfs.isFileSuppressed?.(file))) return false;
     const headers = mailHeaders(existing, post.id + '@' + post.site);
     if (existing !== undefined && !headers.matches) throw failure('WEB_ARTICLE_ID_MISMATCH');
     const content = archiveEmail(post, {...page, title: headers.subject || page.title}, post.site, 'Web', headers.date);

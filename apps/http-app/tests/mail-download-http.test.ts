@@ -12,15 +12,16 @@ import {authenticatedFetch, close, secureServers} from './tls-fixture';
 
 const source = `import {createHash} from 'node:crypto';
 export function createTools({buildTool, z}) {
-    return [buildTool({name: 'fixture.mail-archive', version: '1', inputSchema: z.object({url: z.string().url(), revision: z.number()}),
+    return [buildTool({name: 'fixture.mail-archive', version: '1', inputSchema: z.object({url: z.string().url(), revision: z.number(),
+        mode: z.literal('links'), replaceExisting: z.literal(true)}),
         async description() {return 'Fixture mail capture';},
         async prompt() {return 'Fixture mail capture';},
         async call({url, revision}, {vfs}) {
             const path = 'reddit/capture.email';
             const before = await vfs.readFile(path).catch(error => {if (error.code !== 'ENOENT') throw error;});
             const digest = before === undefined ? null : createHash('sha256').update(before).digest('hex');
-            await vfs.publishFile(path, 'From: r/example\\nSubject: Captured link\\nContent-Type: text/markdown\\n\\n' + url + ' Revision ' + revision, digest);
-            return {data: {collection: {version: 1, complete: true, processed: 1, batchCount: 1}}};
+            const status = await vfs.publishFile(path, 'From: r/example\\nSubject: Captured link\\nContent-Type: text/markdown\\n\\n' + url + ' Revision ' + revision, digest);
+            return {data: {collection: {version: 1, complete: true, processed: 1, batchCount: status === 'published' ? 1 : 0}}};
         },
         mapToolResultToToolResultBlockParam(data, id) {
             return {type: 'tool_result', tool_use_id: id, content: JSON.stringify(data)};
@@ -60,7 +61,8 @@ async function verifyReceipt(view: HttpViewClient, mail: ReturnType<typeof appBu
     const start = performance.now(), before = http();
     const target = (await twin.collectionTools()).find(tool => tool.target.id === 'fixture.mail-archive')!.target;
     const input = {operationId: 'download-via-https', name: 'Download mail',
-        collection: {target, destination: 'emails' as const, values: {url: 'https://www.reddit.com/r/example/comments/test/', revision: 1}}};
+        collection: {target, destination: 'emails' as const,
+            values: {url: 'https://www.reddit.com/r/example/comments/test/', revision: 1, mode: 'links', replaceExisting: true}}};
     const runId = await twin.collectOnce!(input);
     await twin.waitScanRun(runId);
     const viewModel = await twin.readView!({page: 'runs', runId});
@@ -78,4 +80,22 @@ async function verifyReceipt(view: HttpViewClient, mail: ReturnType<typeof appBu
     expect(result.threads).toHaveLength(1);
     const thread = await mail.readThread({id: result.threads[0]!.id});
     expect(thread.messages[0]!.body).toContain('Revision 2');
+    await verifyRedownload(twin, mail, input);
+}
+
+async function verifyRedownload(twin: NonNullable<Awaited<ReturnType<HttpViewClient['start']>>['services']['digitalTwin']>,
+    mail: ReturnType<typeof appBusMailClient>, input: Parameters<NonNullable<typeof twin.collectOnce>>[0]) {
+    const page = await mail.queryMail();
+    const threadIds = page.threads.map(thread => thread.id);
+    expect((await mail.deleteThreads!({threadIds, revision: page.revision, operationId: 'delete-before-redownload'})).succeeded).toEqual(threadIds);
+    expect((await mail.queryMail()).threads).toEqual([]);
+    const runId = await twin.collectOnce!({...input, operationId: 'restore-download-via-https',
+        collection: {...input.collection, values: {...input.collection.values, revision: 3}}});
+    await twin.waitScanRun(runId);
+    const receipt = await twin.readView!({page: 'runs', runId});
+    expect(receipt.scans.runs[0]?.data).toMatchObject({state: 'succeeded', collectionProgress: {batchCount: 1}});
+    await mail.refreshMail();
+    const restored = await mail.queryMail();
+    expect(restored.threads).toHaveLength(1);
+    expect((await mail.readThread({id: restored.threads[0]!.id})).messages[0]!.body).toContain('Revision 3');
 }

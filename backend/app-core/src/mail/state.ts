@@ -86,10 +86,11 @@ export class MailState {
         });
     }
 
-    async archived(key: string): Promise<void> {
+    async archived(key: string, restore = false): Promise<void> {
         await (this.creating ??= this.create().catch(error => {this.creating = undefined; throw error;}));
         await this.transaction(async tx => {
-            if (!await tx.getEntry(file, key)) await tx.setEntry(file, archivedKey(key), '1');
+            if (restore) await tx.deleteEntry(file, key);
+            if (restore || !await tx.getEntry(file, key)) await tx.setEntry(file, archivedKey(key), '1');
         });
     }
 
