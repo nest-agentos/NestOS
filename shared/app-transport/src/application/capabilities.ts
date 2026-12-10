@@ -132,7 +132,7 @@ export const CAPABILITIES: Readonly<Record<string, CapabilitySchema>> = {
     "EditorSwap": {invalidates: [], markers: ['writeSwap', 'readSwap', 'closeSwap', 'dispose'], fields: [],
         methods: {writeSwap: 'async', readSwap: 'async', clearSwap: 'async', closeSwap: 'async', dispose: 'async'}},
     "ApplicationDiagnostics": {invalidates: [], markers: ['query', 'onChange'], fields: [], methods: {query: 'query', onChange: 'subscribe'}},
-    "RemoteTerminals": {invalidates: [], markers: ['attachSession'], fields: [],
+    "RemoteTerminals": {invalidates: [], markers: ['openShell', 'listConnections'], fields: [],
         methods: {listConnections: 'query', saveConnection: 'async', deleteConnection: 'async', inspectHost: 'query', confirmHost: 'async', listSessions: 'query', openShell: 'async', attachSession: 'async'}},
     "ServerTerminals": {invalidates: [], markers: ['openTerminal'], fields: [], methods: {openTerminal: 'async', listLocalSessions: 'query', attachLocalSession: 'async', listCommands: 'query', saveCommand: 'async', deleteCommand: 'async', listHistory: 'query'}},
     "TmuxWindows": {invalidates: [], markers: ['listWindows', 'selectWindow'], fields: [],

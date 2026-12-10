@@ -74,7 +74,7 @@ export interface RemoteTerminals {
     deleteConnection(id: string): Promise<void>;
     inspectHost(id: string): Promise<SshHostIdentity>;
     confirmHost(id: string, identity: SshHostIdentity): Promise<void>;
-    listSessions(id: string): Promise<string[]>;
+    listSessions?(id: string): Promise<string[]>;
     openShell(id: string): Promise<ServerTerminal>;
-    attachSession(id: string, target?: string): Promise<ServerTerminal>;
+    attachSession?(id: string, target?: string): Promise<ServerTerminal>;
 }

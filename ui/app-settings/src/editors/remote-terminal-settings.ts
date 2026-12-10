@@ -119,13 +119,7 @@ export class RemoteTerminalSettings {
         this.toggleConfigBtn.textContent = tr('configure');
         this.toggleConfigBtn.onclick = () => this.setConfigOpen(!this.configOpen);
 
-        const connectTmux = button(tr('connectTmux'), () => void this.run(() => this.connect(true)));
-        connectTmux.className = 'settings-ssh__primary';
-        this.bar.append(this.picker, this.sessions,
-            button(tr('list'), () => void this.run(() => this.listSessions())),
-            connectTmux,
-            button(tr('openShell'), () => void this.run(() => this.connect(false))),
-            this.toggleConfigBtn);
+        this.renderActions();
 
         const actions = element('div');
         actions.className = 'settings-ssh__config-actions';
@@ -141,6 +135,17 @@ export class RemoteTerminalSettings {
         return this.run(() => this.reload());
     }
 
+    private renderActions(): void {
+        const shell = button(tr('openShell'), () => void this.run(() => this.connect(false)));
+        this.bar.append(this.picker);
+        if (this.service.attachSession && this.service.listSessions) {
+            const tmux = button(tr('connectTmux'), () => void this.run(() => this.connect(true)));
+            tmux.className = 'settings-ssh__primary';
+            this.bar.append(this.sessions, button(tr('list'), () => void this.run(() => this.listSessions())), tmux);
+        } else shell.className = 'settings-ssh__primary';
+        this.bar.append(shell, this.toggleConfigBtn);
+    }
+
     private setConfigOpen(open: boolean): void {
         this.configOpen = open;
         this.config.hidden = !open;
@@ -148,9 +153,11 @@ export class RemoteTerminalSettings {
     }
 
     private connectionFields(): HTMLLabelElement[] {
-        return [labeled(tr('name'), this.name), labeled(tr('host'), this.host), labeled(tr('port'), this.port),
+        const fields = [labeled(tr('name'), this.name), labeled(tr('host'), this.host), labeled(tr('port'), this.port),
             labeled(tr('user'), this.user), labeled(tr('credential'), this.credentials), labeled(tr('key'), this.key),
-            labeled(tr('target'), this.target)];
+        ];
+        if (this.service.attachSession) fields.push(labeled(tr('target'), this.target));
+        return fields;
     }
 
     private connectionActions(): HTMLButtonElement[] {
@@ -198,7 +205,8 @@ export class RemoteTerminalSettings {
         if (this.closed) return;
         const row = await this.service.saveConnection({
             id: this.picker.value || undefined, name: this.name.value, host: this.host.value,
-            port: this.port.valueAsNumber, username: this.user.value, target: this.target.value || undefined,
+            port: this.port.valueAsNumber, username: this.user.value,
+            target: this.service.attachSession && this.target.value ? this.target.value : undefined,
             credentialId: this.credentials.value || undefined, privateKey,
         });
         this.connections = [...this.connections.filter(item => item.id !== row.id), row];
@@ -239,6 +247,7 @@ export class RemoteTerminalSettings {
     }
 
     private async listSessions(): Promise<void> {
+        if (!this.service.listSessions) return;
         const id = this.savedConnection(), preferred = this.sessions.value || this.connections.find(row => row.id === id)?.target;
         this.showSessions([]);
         this.showSessions(await this.service.listSessions(id), preferred);
@@ -246,6 +255,8 @@ export class RemoteTerminalSettings {
 
     private async connect(tmux: boolean): Promise<void> {
         const id = this.savedConnection(), target = this.sessions.value;
+        const attach = this.service.attachSession?.bind(this.service);
+        if (tmux && !attach) return;
         if (tmux && !target) throw new Error(tr('select'));
         writeStored(LAST_SSH_CONN_KEY, id);
         this.setConfigOpen(false);
@@ -255,7 +266,7 @@ export class RemoteTerminalSettings {
         this.form.hidden = true;
         this.widget = new TerminalWidget(
             this.screen,
-            {openTerminal: () => tmux ? this.service.attachSession(id, target) : this.service.openShell(id)},
+            {openTerminal: () => tmux && attach ? attach(id, target) : this.service.openShell(id)},
             key => translateTerminal(key, tmux),
             undefined,
             randomUUID,
@@ -273,7 +284,10 @@ export class RemoteTerminalSettings {
     setVisible(visible: boolean): void { this.visible = visible; this.widget?.setVisible(visible); }
 
     private savedConnection(): string {
-        if (!this.picker.value) throw new Error(tr('save'));
+        if (!this.picker.value) {
+            this.setConfigOpen(true);
+            throw new Error(tr('connectionRequired'));
+        }
         return this.picker.value;
     }
 
@@ -281,7 +295,7 @@ export class RemoteTerminalSettings {
         if (this.busy || this.closed) return;
         this.busy = this.fields.disabled = true;
         this.status.textContent = tr('busy');
-        try { await action(); this.status.textContent = ''; }
+        try { await action(); this.status.textContent = this.connections.length ? '' : tr('connectionRequired'); }
         catch (error) { this.status.textContent = error instanceof Error ? error.message : t('terminal.failed'); }
         finally { this.busy = this.fields.disabled = false; }
     }

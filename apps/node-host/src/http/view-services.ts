@@ -20,7 +20,8 @@ export async function createHostedView(runtime: ApplicationRuntime, configuratio
         allowsSwarms: modules && (() => modules.allows('swarms.use')) });
     const client = restrictApplicationFiles(view, ROOTS, configurationReadonly, userId);
     const terminals = !configurationReadonly && allowHostTerminals ? new NodeServerTerminals(terminalDirectory) : undefined;
-    const remoteTerminals = remoteStore ? new NodeRemoteTerminals(remoteStore, terminalDirectory ? new TerminalStore(terminalDirectory) : undefined, modules) : undefined;
+    const remoteTerminals = remoteStore ? new NodeRemoteTerminals(remoteStore,
+        terminalDirectory ? new TerminalStore(terminalDirectory) : undefined, modules, allowHostTerminals) : undefined;
     try {
         const root: HostedApplicationClient = { ...client, backend: {...client.backend, serverTerminals: terminals, remoteTerminals}, services: { ...client.services, startBackground: undefined },
             flowLibrary: createNestosFlowLibrary(), fileTemplates: { agent: JSON.stringify(createNestosLlmPresets().agents, null, 2) } };

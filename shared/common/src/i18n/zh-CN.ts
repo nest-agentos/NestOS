@@ -2151,6 +2151,7 @@ export const zhCN = {
     'terminal.inputDisconnected': "终端已断开，请重新连接后发送。",
     'terminal.multilineUnavailable': "当前程序不支持括号粘贴，请逐行发送。",
     'terminal.ssh.connections': "SSH 连接",
+    'terminal.ssh.connectionRequired': "请先保存 SSH 连接，再打开终端。",
     'terminal.ssh.new': "新建连接",
     'terminal.ssh.name': "连接名称",
     'terminal.ssh.host': "主机",

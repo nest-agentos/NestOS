@@ -713,6 +713,9 @@ it('auto-selects saved SSH connection and keeps its config form collapsed until 
     await editor.render();
     const panel = container.querySelector<HTMLElement>('[role=tabpanel]:not([hidden])')!;
     await vi.waitFor(() => expect(panel.querySelector<HTMLSelectElement>('select')?.value).toBe('srv-1'));
+    const labels = [...panel.querySelectorAll('button')].map(button => button.textContent);
+    expect(labels).not.toContain(t('terminal.ssh.connectTmux'));
+    expect(labels).not.toContain(t('terminal.ssh.list'));
     const config = panel.querySelector<HTMLElement>('.settings-ssh__config')!;
     const configureBtn = [...panel.querySelectorAll('button')].find(button => button.textContent === t('terminal.ssh.configure'))!;
     expect(config.hidden).toBe(true);
@@ -727,6 +730,15 @@ it('auto-selects saved SSH connection and keeps its config form collapsed until 
     expect(statusBtn.textContent).toContain('Prod');
     statusBtn.click();
     expect(form.hidden).toBe(false);
+});
+it('shows how to configure SSH when no saved connection exists', async () => {
+    const openShell = vi.fn();
+    const {editor, container} = fixture(undefined, undefined, {listConnections: vi.fn(async () => []), openShell});
+    await editor.render();
+    [...container.querySelectorAll('button')].find(button => button.textContent === t('terminal.ssh.openShell'))!.click();
+    expect(container.querySelector<HTMLElement>('.settings-ssh__config')!.hidden).toBe(false);
+    await vi.waitFor(() => expect(container.querySelector('.settings-ssh__status')?.textContent).toBe(t('terminal.ssh.connectionRequired')));
+    expect(openShell).not.toHaveBeenCalled();
 });
 it('supports terminal output search and font zoom', async () => {
     const session = {id: 'features', readOutput: vi.fn(async () => ({output: '', cursor: 0, truncated: false, exited: false, exitCode: null})),

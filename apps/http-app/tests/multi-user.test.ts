@@ -745,10 +745,13 @@ it('reopens both user runtimes after moving the complete home directory', async 
 it('isolates SSH connections and exposes host terminals only to the authenticated admin', async () => {
     const {makeKey} = await import('./ssh-tmux-fixture');
     const [a, b] = await Promise.all([view(admin.fetcher, 'ssh-isolation-admin'), view(alice.fetcher, 'ssh-isolation-alice')]);
+    expect(a.backend.remoteTerminals?.attachSession).toBeTypeOf('function');
     expect(a.backend.serverTerminals?.attachLocalSession).toBeTypeOf('function');
     expect(a.backend.serverTerminals?.openTerminal).toBeTypeOf('function');
     expect(b.backend.serverTerminals).toBeUndefined();
     const own = a.backend.remoteTerminals!, other = b.backend.remoteTerminals!, {privateKey} = makeKey();
+    expect(other.listSessions).toBeUndefined();
+    expect(other.attachSession).toBeUndefined();
     const fields = {name: 'Admin remote', host: 'localhost', port: 22, username: 'admin'};
     await expect(own.saveConnection({...fields, privateKey: 'invalid'})).rejects.toThrow('valid unencrypted SSH private key');
     const saved = await own.saveConnection({...fields, privateKey});
@@ -761,8 +764,7 @@ it('isolates SSH connections and exposes host terminals only to the authenticate
         other.deleteConnection(saved.id),
         other.inspectHost(saved.id),
         other.confirmHost(saved.id, {host: fields.host, port: 22, fingerprint: 'SHA256:' + 'a'.repeat(43)}),
-        other.listSessions(saved.id),
-        other.attachSession(saved.id, 'main'),
+        other.openShell(saved.id),
     ]);
     for (const reply of denied) expect(reply).toMatchObject({status: 'rejected', reason: {code: 'EACCES'}});
     const home = await a.services.vfs.openFileSystem('/home/admin');
@@ -811,7 +813,7 @@ async function assertStaleSshDenied(ssh: NonNullable<Awaited<ReturnType<typeof v
     stale: {id: string; host: string; port: number}, fixture: {connectionsSeen: number; hostFingerprint: string}) {
     for (const request of [
         () => ssh.inspectHost(stale.id), () => ssh.confirmHost(stale.id, {...stale, fingerprint:fixture.hostFingerprint}),
-        () => ssh.openShell(stale.id), () => ssh.listSessions(stale.id), () => ssh.attachSession(stale.id),
+        () => ssh.openShell(stale.id),
     ]) await expect(request()).rejects.toMatchObject({code:'EACCES'});
     expect(fixture.connectionsSeen).toBe(0);
     await ssh.deleteConnection(stale.id);
@@ -849,7 +851,7 @@ it('wakes the authenticated terminal view over SSE and reads output by cursor', 
     } finally { await terminal.dispose(); }
 });
 
-it.skipIf(process.env.NESTOS_TEST_SSH_TMUX !== '1')('resumes real tmux over SSH after close and disconnection for two mTLS users', async () => {
+it.skipIf(process.env.NESTOS_TEST_SSH_TMUX !== '1')('resumes admin tmux over SSH and isolates the ordinary user shell', async () => {
     const {SshTmuxFixture, makeKey} = await import('./ssh-tmux-fixture');
     const fixture = new SshTmuxFixture(path.join(temp, 'tmux'));
     const users = ['admin', 'alice'];
@@ -874,7 +876,6 @@ it.skipIf(process.env.NESTOS_TEST_SSH_TMUX !== '1')('resumes real tmux over SSH 
         sshVmmTargets.alice = {vmId:'alice-vmm', host:'127.0.0.1', port:fixture.port, fingerprint:fixture.hostFingerprint};
         await Promise.all(users.map(user => fixture.tmux(user, 'new-session', '-d', '-s', 'main')));
         await fixture.tmux('admin', 'new-window', '-d', '-t', 'main', '-n', 'logs');
-        await fixture.tmux('alice', 'new-session', '-d', '-s', 'second');
         const [a, b] = await Promise.all([view(measured, 'ssh-tmux-admin'), view(alice.fetcher, 'ssh-tmux-alice')]);
         const own = a.backend.remoteTerminals!, other = b.backend.remoteTerminals!;
         const fields = {host: '127.0.0.1', port: fixture.port};
@@ -897,15 +898,14 @@ it.skipIf(process.env.NESTOS_TEST_SSH_TMUX !== '1')('resumes real tmux over SSH 
         expect(await (await view(admin.fetcher, 'ssh-reload-admin')).backend.remoteTerminals!.listConnections()).toContainEqual(first);
         expect(await (await view(alice.fetcher, 'ssh-reload-alice')).backend.remoteTerminals!.listConnections()).toContainEqual(second);
         const beforeAuth = fixture.authRequests;
-        await expect(own.attachSession(first.id)).rejects.toThrow('confirm its fingerprint');
+        await expect(own.attachSession!(first.id)).rejects.toThrow('confirm its fingerprint');
         const fingerprint = await own.inspectHost(first.id);
         await own.confirmHost(first.id, fingerprint);
         expect(fixture.authRequests).toBe(beforeAuth);
-        await expect(other.listSessions(second.id)).rejects.toThrow('confirm its fingerprint');
+        await expect(other.openShell(second.id)).rejects.toThrow('confirm its fingerprint');
         await other.confirmHost(second.id, await other.inspectHost(second.id));
-        expect(await measure('listSessions', () => own.listSessions(first.id))).toEqual(['main']);
-        expect(await other.listSessions(second.id)).toEqual(['main', 'second']);
-        const terminal = await measure('attachSession', () => own.attachSession(first.id));
+        expect(await measure('listSessions', () => own.listSessions!(first.id))).toEqual(['main']);
+        const terminal = await measure('attachSession', () => own.attachSession!(first.id));
         const windows = await measure('listWindows', () => terminal.tmux!.listWindows());
         const logs = windows.find(window => window.name === 'logs')!;
         const original = windows.find(window => window.active)!;
@@ -913,7 +913,7 @@ it.skipIf(process.env.NESTOS_TEST_SSH_TMUX !== '1')('resumes real tmux over SSH 
         await measure('selectWindow', () => terminal.tmux!.selectWindow(logs.id));
         expect(await fixture.tmux('admin', 'display-message', '-p', '-t', 'main:', '#{window_name}')).toBe('logs');
         await terminal.tmux!.selectWindow(original.id);
-        await expect((await view(admin.fetcher, 'ssh-other-browser')).backend.remoteTerminals!.attachSession(second.id, 'main')).rejects.toMatchObject({code: 'EACCES'});
+        await expect((await view(admin.fetcher, 'ssh-other-browser')).backend.remoteTerminals!.attachSession!(second.id, 'main')).rejects.toMatchObject({code: 'EACCES'});
         await measure('readOutput', () => terminal.readOutput(0));
         await terminal.resizeTerminal(117, 33);
         await terminal.sendInput("export NESTOS_TMUX_STATE=PRIVATE_TMUX_MARKER\r");
@@ -982,44 +982,37 @@ it.skipIf(process.env.NESTOS_TEST_SSH_TMUX !== '1')('resumes real tmux over SSH 
         expect(await adminShell.inputHistory!.listInputs()).toEqual([]);
         await adminShell.dispose();
 
-        const secondTerminal = await other.attachSession(second.id, 'second');
-        await secondTerminal.sendInput("export NESTOS_TMUX_STATE=ALICE_TMUX_MARKER\r");
-        await vi.waitFor(async () => expect(await fixture.tmux('alice', 'capture-pane', '-pJ', '-t', 'second')).toContain('ALICE_TMUX_MARKER'));
+        const interrupted = await other.openShell(second.id);
         fixture.disconnect();
         await vi.waitFor(async () => {
-            const output = await secondTerminal.readOutput(0).catch(error => error as Error);
+            const output = await interrupted.readOutput(0).catch(error => error as Error);
             if (output instanceof Error) expect(output.message).toContain('Reconnect');
-            else await expect(secondTerminal.readOutput(output.cursor)).rejects.toThrow('Reconnect');
+            else await expect(interrupted.readOutput(output.cursor)).rejects.toThrow('Reconnect');
         });
-        await secondTerminal.dispose();
-        const resumed = await measure('reattachSession', () => own.attachSession(first.id));
+        await interrupted.dispose();
+        const resumed = await measure('reattachSession', () => own.attachSession!(first.id));
         await resumed.sendInput("printf '%s%s\\n' \"$NESTOS_TMUX_STATE\" _RESUMED\r");
         await vi.waitFor(async () => expect(await fixture.tmux('admin', 'capture-pane', '-pJ', '-t', 'main')).toContain('PRIVATE_TMUX_MARKER_RESUMED'));
         await resumed.dispose();
-        const otherResumed = await other.attachSession(second.id, 'second');
-        await otherResumed.sendInput("printf '%s%s\\n' \"$NESTOS_TMUX_STATE\" _RESUMED\r");
-        await vi.waitFor(async () => expect(await fixture.tmux('alice', 'capture-pane', '-pJ', '-t', 'second')).toContain('ALICE_TMUX_MARKER_RESUMED'));
-        await otherResumed.dispose();
-
         const incorrect = await own.saveConnection({...fields, username: 'admin', name: 'Wrong key', privateKey: makeKey().privateKey});
-        await expect(own.listSessions(incorrect.id)).rejects.toThrow('authentication failed');
+        await expect(own.listSessions!(incorrect.id)).rejects.toThrow('authentication failed');
         fixture.tmuxAvailable = false;
-        await expect(own.listSessions(first.id)).rejects.toThrow('Install tmux');
+        await expect(own.listSessions!(first.id)).rejects.toThrow('Install tmux');
         fixture.tmuxAvailable = true;
-        await expect(own.attachSession(first.id, 'missing')).rejects.toThrow('session is unavailable');
+        await expect(own.attachSession!(first.id, 'missing')).rejects.toThrow('session is unavailable');
         fixture.beforeAttach = () => fixture.tmux('admin', 'kill-session', '-t', 'main');
-        const raced = await own.attachSession(first.id);
+        const raced = await own.attachSession!(first.id);
         await vi.waitFor(async () => {
             const page = await raced.readOutput(0).catch(error => error as Error);
             if (page instanceof Error) expect(page.message).toContain('session is unavailable');
             else await expect(raced.readOutput(page.cursor)).rejects.toThrow('session is unavailable');
         });
         await raced.dispose();
-        await expect(own.listSessions(first.id)).rejects.toThrow('Start a tmux session');
+        await expect(own.listSessions!(first.id)).rejects.toThrow('Start a tmux session');
         await fixture.close();
         await fixture.start(true);
         const authBeforeRotation = fixture.authRequests;
-        await expect(own.listSessions(first.id)).rejects.toThrow('host key changed');
+        await expect(own.listSessions!(first.id)).rejects.toThrow('host key changed');
         expect(fixture.authRequests).toBe(authBeforeRotation);
         const changed = await own.inspectHost(first.id);
         expect(changed.trustedFingerprint).toBe(fingerprint.fingerprint);

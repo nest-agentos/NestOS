@@ -52,4 +52,4 @@ External Tool business call/reconcile execute in an owned child process group th
 
 Runtime service controllers load only from trusted NESTOS_SERVICE_MODULES or the administrator private ~/.config/nestos/service-modules.json. Core dispatches by explicit target ID; component build/switch rules remain in external modules. Task runtime version checks must use the selected target, never assume the board host is the deployment target.
 
-- 单用户和多用户 HTTP 仅向认证的 admin 视图开放宿主 Bash 和本机 tmux；其他账号没有对应 RPC 能力。RemoteTerminals 向每个账号绑定独占私有目录，提供 SSH Shell 和远程 tmux。先校验主机密钥，再认证；配置投影只含凭据引用，连接对象仅属本视图。关闭只分离 tmux 客户端，远端窗口查询与切换复用已有 SSH 连接。编辑框历史按账号和终端目标持久保存在私有 terminal 目录，原始按键不写入此历史。
+- 单用户和多用户 HTTP 仅向认证的 admin 视图开放宿主 Bash 和本机 tmux；其他账号没有对应 RPC 能力。RemoteTerminals 向每个账号绑定独占私有目录；普通账号的 SSH Shell 仅能到管理员分配的 VMM，远程 tmux 能力仅授予 admin。先校验主机密钥，再认证；配置投影只含凭据引用，连接对象仅属本视图。关闭只分离 tmux 客户端，远端窗口查询与切换复用已有 SSH 连接。编辑框历史按账号和终端目标持久保存在私有 terminal 目录，原始按键不写入此历史。

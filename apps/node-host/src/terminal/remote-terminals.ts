@@ -19,7 +19,15 @@ export class NodeRemoteTerminals implements RemoteTerminals {
     private readonly terminals = new Set<SshTerminal>();
     private connecting = 0;
     private readonly stopPolicy?: () => void;
-    constructor(private readonly store: SshStore, private readonly history?: TerminalStore, private readonly policy?: UserModuleGate) {
+    readonly listSessions?: RemoteTerminals['listSessions'];
+    readonly attachSession?: RemoteTerminals['attachSession'];
+    constructor(private readonly store: SshStore, private readonly history?: TerminalStore,
+        private readonly policy?: UserModuleGate, allowTmux = true) {
+        if (allowTmux) {
+            this.listSessions = id => this.withConnection('listSessions', id,
+                async link => ({value: (await tmuxSessions(link)).map(session => session.name)}));
+            this.attachSession = (id, target) => this.attachTmuxSession(id, target);
+        }
         this.stopPolicy = policy?.subscribe(() => {
             if (policy.allows('ssh.view') && policy.allows('ssh.execute')) return;
             for (const terminal of this.terminals) void terminal.dispose();
@@ -78,10 +86,6 @@ export class NodeRemoteTerminals implements RemoteTerminals {
         throw new SshError('SSH_UNKNOWN_HOST');
     }
 
-    listSessions(id: string) {
-        return this.withConnection('listSessions', id, async link => ({value: (await tmuxSessions(link)).map(session => session.name)}));
-    }
-
     openShell(id: string) {
         return this.withConnection('openShell', id, async (link, _connection, operationId) => {
             const channel = await openShell(link);
@@ -89,7 +93,7 @@ export class NodeRemoteTerminals implements RemoteTerminals {
         }, 'shell');
     }
 
-    attachSession(id: string, target?: string) {
+    private attachTmuxSession(id: string, target?: string) {
         return this.withConnection('attachSession', id, async (link, connection, operationId) => {
             const selected = target ?? connection.target;
             if (!validSessionName(selected)) throw new FSError('EINVAL', 'Choose an existing tmux session first');

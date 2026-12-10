@@ -2150,6 +2150,7 @@ export const en: LocaleStrings = {
     'terminal.inputDisconnected': "The terminal disconnected. Reconnect before sending.",
     'terminal.multilineUnavailable': "This program does not support bracketed paste. Send one line at a time.",
     'terminal.ssh.connections': "SSH connections",
+    'terminal.ssh.connectionRequired': "Save an SSH connection before opening a shell.",
     'terminal.ssh.new': "New connection",
     'terminal.ssh.name': "Connection name",
     'terminal.ssh.host': "Host",

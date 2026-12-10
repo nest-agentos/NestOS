@@ -69,7 +69,7 @@ HTTP release 从已初始化的 Channel checkout 一起构建 `channel/host.mjs`
 
 未设置 `http.passwordLoginPort` 时，密码和证书使用同一个 HTTPS 监听，`http.passwordLoginAddresses` 可按连接的本地地址限制密码登录。独立端口启用时优先采用端口划分。要关闭 NestOS 的密码监听，关闭 `http.passwordLogin` 并移除 `http.passwordLoginPort`。
 
-普通账号的 SSH 目标由宿主在 `nestos.json` 的 `http.sshVmmTargets` 中按账号指定。每项包含 `vmId`、固定 IPv4 `host`、`port` 和从 VMM 核实的 SHA-256 主机密钥 `fingerprint`。没有分配 VMM 的账号不能通过 NestOS 打开 SSH。保存目标、检查或确认指纹、打开 Shell、查询及恢复 tmux 都检查同一授权。VMM 换地址或主机密钥后，管理员核对并更新宿主配置，再重启 HTTP 宿主。已有连接保留在各账号的私有配置中，只有当前授权匹配的目标可以连接。
+普通账号的 SSH 目标由宿主在 `nestos.json` 的 `http.sshVmmTargets` 中按账号指定。每项包含 `vmId`、固定 IPv4 `host`、`port` 和从 VMM 核实的 SHA-256 主机密钥 `fingerprint`。没有分配 VMM 的账号不能通过 NestOS 打开 SSH。保存目标、检查或确认指纹、打开 Shell 都检查同一授权。VMM 换地址或主机密钥后，管理员核对并更新宿主配置，再重启 HTTP 宿主。已有连接保留在各账号的私有配置中，只有当前授权匹配的目标可以连接。
 
 在线签发使用宿主私有的本地 CA 签名密钥，由管理员下载 `.p12` 和导入密码。页面仅在签发或更新成功后返回证书包，退出页面后重新签发。操作只修改数据根 `_meta/user-permissions/accounts.json` 和现有账户权限策略。部署文件中的基础证书登记继续生效，并受停用和吊销决定约束。
 
@@ -751,7 +751,7 @@ HTTP 工作台以 `nestos@0.1.0` 发布，使用 `npm install -g nestos@0.1.0` �
 
 ## 设置中的服务器 Terminal
 
-HTTP 的 `admin` 账号在「设置 → Terminal」有「Bash」「tmux」「远程 SSH」三个入口。其他账号只能访问自己配置的远程 SSH，可打开远端 Shell 或接入远端 tmux。宿主在创建认证视图时检查账号，宿主 Bash 和本机 tmux 能力只授予 `admin`。两项本机能力都在 NestOS **服务器**上以 httpd 系统账号运行，拥有该账号可用的文件和进程权限。Bash 初始目录为该账号的 home。再次打开 Terminal 时恢复上次选择的模式，Bash 自动启动，tmux 自动附着到上次成功连接的会话。Web/桌面独立宿主显示终端不可用原因。
+HTTP 的 `admin` 账号在「设置 → Terminal」有「Bash」「tmux」「远程 SSH」三个入口。其他账号的 Terminal 只开放 SSH Shell，连接目标由宿主绑定到各自分配的 VMM。HTTP 仅向 admin 提供远程 tmux 的会话查询与附着能力。宿主在创建认证视图时检查账号，宿主 Bash 和本机 tmux 能力只授予 `admin`。两项本机能力都在 NestOS **服务器**上以 httpd 系统账号运行，拥有该账号可用的文件和进程权限。Bash 初始目录为该账号的 home。再次打开 Terminal 时恢复上次选择的模式，Bash 自动启动，tmux 自动附着到上次成功连接的会话。Web/桌面独立宿主显示终端不可用原因。
 
 终端通过既有 mTLS 应用 RPC 传输输入与输出，采用 node-pty 和 xterm。每个浏览器视图最多有两个本机终端和三个 SSH 终端，输出缓冲有界，超过缓冲时提示截断。切换入口保留连接，隐藏后暂停输出和窗口读取。关闭终端、关闭设置页或释放认证视图会结束 Bash，重开创建新进程。连接失败和重新连接时均不自动重发输入。
 
@@ -781,11 +781,11 @@ Bash 和本机 tmux 共用当前账号的「⋯ → 常用命令」列表。点�
 
 ### 远程 SSH 与 tmux
 
-在「远程 SSH」新建连接，填写名称、主机、端口和 SSH 用户名，并导入一个不带口令的 OpenSSH 私钥文件，或选择本账号已保存的私钥引用。连接可指定已有的 tmux 会话名称。私钥只在导入时提交，配置列表和返回值只显示引用。多用户的连接、主机信任和私钥存放在各自 `.nestos/private/ssh-terminal`，单用户存放在认证目录的 `ssh-terminal`。目录为 0700，文件为 0600，应用文件浏览器无权读取。最后一条引用被删除或移走时，对应私钥或主机信任不再可用。
+在「远程 SSH」新建连接，填写名称、主机、端口和 SSH 用户名，并导入一个不带口令的 OpenSSH 私钥文件，或选择本账号已保存的私钥引用。管理员的连接可指定已有的远程 tmux 会话名称。私钥只在导入时提交，配置列表和返回值只显示引用。多用户的连接、主机信任和私钥存放在各自 `.nestos/private/ssh-terminal`，单用户存放在认证目录的 `ssh-terminal`。目录为 0700，文件为 0600，应用文件浏览器无权读取。最后一条引用被删除或移走时，对应私钥或主机信任不再可用。
 
 首次连接时，点击「查看主机指纹」，通过独立渠道与远端管理员核对 SHA-256 指纹，然后确认。信任范围是当前 NestOS 账号和主机/端口。每次连接先校验主机密钥，再尝试私钥认证。密钥发生变化时连接会停止，核对后才能显式替换信任。
 
-「打开 SSH Shell」启动远端交互 Shell。「接入远程 tmux」可直接使用预选会话或从「刷新会话」列表选择。远端需要在 PATH 中提供 tmux。网页用同一条 SSH 连接读取和切换 tmux 窗口。关闭终端、释放浏览器视图或 SSH 断线时，服务只关闭 SSH 连接。按「重新连接」会重新验证身份并接回原 tmux 会话，普通 SSH Shell 则启动新的 Shell。tmux 会话是否在所有客户端分离后继续运行由该会话的 `destroy-unattached` 设置决定。
+「打开 SSH Shell」启动远端交互 Shell。尚无连接时页面展开配置并提示保存。管理员的「接入远程 tmux」可直接使用预选会话或从「刷新会话」列表选择。远端需要在 PATH 中提供 tmux。网页用同一条 SSH 连接读取和切换 tmux 窗口。关闭终端、释放浏览器视图或 SSH 断线时，服务只关闭 SSH 连接。按「重新连接」会重新验证身份并接回原 tmux 会话，普通 SSH Shell 则启动新的 Shell。tmux 会话是否在所有客户端分离后继续运行由该会话的 `destroy-unattached` 设置决定。
 
 `remote-terminal` 日志记录关联 ID、阶段、结果、错误分类及耗时。SSH 私钥、终端内容和远端命令输出不写入日志。
 
