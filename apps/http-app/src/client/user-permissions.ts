@@ -32,6 +32,7 @@ export function cellsIdentities(fetcher: typeof fetch, manageAccounts = false): 
         overview: signal => request(CELLS_IDENTITY_ENDPOINT, {signal}),
         replace: change => request(CELLS_IDENTITY_ENDPOINT, post(change)),
         listProjects: (userId, serverId, signal) => request(CELLS_PROJECT_ACCESS_ENDPOINT + '?' + new URLSearchParams({userId, serverId}), {signal}),
+        listAssignments: (userId, serverId, signal) => request(CELLS_PROJECT_ACCESS_ENDPOINT + '?' + new URLSearchParams({userId, serverId, view: 'assigned'}), {signal}),
         changeProject: change => request(CELLS_PROJECT_ACCESS_ENDPOINT, post(change)),
     };
 }

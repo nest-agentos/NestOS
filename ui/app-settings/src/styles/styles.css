@@ -11,6 +11,11 @@
 
 @import './_cells.css';
 
+.settings-root:has(> .um-root) {
+    overflow: auto;
+    overscroll-behavior-y: contain;
+}
+
 .discussion-groups__field {
     display: flex;
     flex-wrap: wrap;

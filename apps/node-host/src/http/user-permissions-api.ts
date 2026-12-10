@@ -14,6 +14,7 @@ export type UserPermissionsApi = (request: IncomingMessage, response: ServerResp
 interface ProjectPermissions {
     assign(input: unknown, authorize: () => Promise<boolean>): Promise<unknown>;
     list(userId: string, serverId: string): Promise<unknown>;
+    listAssigned(userId: string, serverId: string): Promise<unknown>;
 }
 export function cellsIdentityApi(identities: CellsIdentities, audit: AuditPort, enrolled: () => Promise<string[]>,
     adminCells: () => Promise<ProjectRemoteMountService | undefined>,
@@ -69,7 +70,10 @@ function projectAccessApi(audit: AuditPort, projects: ProjectPermissions): UserP
             if (actor !== 'admin' || !await authorize()) throw new FSError('EACCES', 'Cells project assignment requires a NestOS administrator');
             if (request.method === 'GET') {
                 const query = new URL(request.url ?? '/', 'https://localhost').searchParams;
-                stage = 'list'; const choices = await projects.list(query.get('userId') ?? '', query.get('serverId') ?? '');
+                const user = query.get('userId') ?? '', node = query.get('serverId') ?? '';
+                const assigned = query.get('view') === 'assigned';
+                stage = assigned ? 'list-assigned' : 'list';
+                const choices = await (assigned ? projects.listAssigned(user, node) : projects.list(user, node));
                 event('success'); json(response, 200, choices);
                 return;
             }

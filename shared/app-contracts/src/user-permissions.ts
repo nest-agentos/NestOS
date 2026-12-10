@@ -36,6 +36,10 @@ export interface CellsProjectChoice {
     name: string;
     access: 'ro' | 'rw';
 }
+export interface CellsProjectAssignment extends CellsProjectChoice {
+    serverProjectId: string;
+}
+
 export interface CellsProjectReceipt extends CellsProjectTarget {
     name?: string;
     access: CellsProjectChange['access'];
@@ -48,6 +52,7 @@ export interface CellsIdentityManagement {
     overview(signal?: AbortSignal): Promise<CellsIdentityOverview>;
     replace(change: CellsIdentityChange): Promise<CellsIdentityNode>;
     listProjects?(userId: string, serverId: string, signal?: AbortSignal): Promise<CellsProjectChoice[]>;
+    listAssignments?(userId: string, serverId: string, signal?: AbortSignal): Promise<CellsProjectAssignment[]>;
     changeProject?(change: CellsProjectChange): Promise<CellsProjectReceipt>;
 }
 

@@ -279,6 +279,7 @@ it('enforces separate Cells project grants for two users sharing a Cells account
         const bobGrant = {userId: 'bob', projectId: 'assigned-bob', serverId: mapping.serverId, serverProjectId: 'bob-native', access: 'rw'};
         expect((await writeCellsAccess('/projects', aliceGrant, alice.fetcher)).status).toBe(403);
         for (const grant of [aliceGrant, bobGrant]) expect((await writeCellsAccess('/projects', grant)).status).toBe(200);
+        await assertAssignedCellsProjects(aliceGrant, bobGrant);
         const [a, b] = await Promise.all([view(alice.fetcher, 'managed-cells-alice'), bob.start()]);
         const [aliceFiles, bobFiles] = await measured.read(() => openManagedPair(a, b), () => cells.requests.length);
         await assertManagedPair(a, b, aliceFiles, bobFiles, cells);
@@ -287,6 +288,7 @@ it('enforces separate Cells project grants for two users sharing a Cells account
         expect((await writeCellsAccess('', {...mapping, expectedRevision: 2})).status).toBe(200);
         await expect(aliceFiles.fs.driver.readContent('/note.txt')).rejects.toMatchObject({code: 'EACCES'});
         expect((await writeCellsAccess('/projects', {userId: 'bob', projectId: 'assigned-bob', access: 'none'})).status).toBe(200);
+        expect(await readAssignedCellsProjects('bob')).toEqual([]);
         await expect(b.services.projects.openFiles('/bob-native')).rejects.toMatchObject({code: 'EACCES'});
         await expect(bobFiles.fs.driver.readContent('/note.txt')).rejects.toThrow();
     } finally {
@@ -296,6 +298,25 @@ it('enforces separate Cells project grants for two users sharing a Cells account
         await cells.close();
     }
 }, 20_000);
+
+async function readAssignedCellsProjects(user: string) {
+    const url = origin() + '/api/user-permissions/cells/projects?' + new URLSearchParams({userId:user, serverId:'managed-node', view:'assigned'});
+    const response = await admin.fetcher(url);
+    expect(response.status).toBe(200);
+    return response.json();
+}
+
+async function assertAssignedCellsProjects(aliceGrant: {userId: string; projectId: string; serverProjectId: string; access: string}, bobGrant: typeof aliceGrant) {
+    const assignments = origin() + '/api/user-permissions/cells/projects?userId=alice&serverId=managed-node&view=assigned';
+    expect((await alice.fetcher(assignments)).status).toBe(403);
+    const item = (grant: typeof aliceGrant) => ({id:grant.projectId, name:grant.serverProjectId, serverProjectId:grant.serverProjectId, access:grant.access});
+    expect(await readAssignedCellsProjects('alice')).toEqual([item(aliceGrant)]);
+    expect(await readAssignedCellsProjects('bob')).toEqual([item(bobGrant)]);
+    for (const access of ['rw', 'ro']) {
+        expect((await writeCellsAccess('/projects', {...aliceGrant, access})).status).toBe(200);
+        expect(await readAssignedCellsProjects('alice')).toEqual([item({...aliceGrant, access})]);
+    }
+}
 
 function measureCellsRequests(fetcher: typeof fetch) {
     let logical = 0, http = 0;

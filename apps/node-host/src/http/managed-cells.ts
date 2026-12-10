@@ -4,7 +4,7 @@ import type {ApplicationRuntime, ManagedCellsAccess, ProjectRemoteMount} from '@
 import type {ProjectRemoteMountService, RemoteFileSystemConfig} from '@nestos/app-contracts/services';
 import {FSError, normalizeVirtualPath} from '@nestos/vfs-core';
 import {z} from 'zod';
-import type {CellsProjectChoice} from '@nestos/app-contracts/user-permissions';
+import type {CellsProjectAssignment, CellsProjectChoice} from '@nestos/app-contracts/user-permissions';
 import type {AuditPort} from '../logging/audit-log';
 import {tracedCellsFetch} from '../logging/request-trace';
 import type {CellsIdentities} from './cells-identities';
@@ -54,6 +54,16 @@ export class ManagedCells {
         return (await remote.listManagedProjects(mapping.connectionId, serverId)).map(project => ({
             id: project.id, name: project.name, access: project.access === 'rw' && project.capabilities?.fileWrite ? 'rw' : 'ro',
         }));
+    }
+
+    async listAssigned(userId: string, serverId: string, openUser: (id: string) => Promise<ApplicationRuntime['projects']>): Promise<CellsProjectAssignment[]> {
+        if (!(await this.enrolled()).includes(userId)) throw new FSError('EACCES', 'An enrolled user is required');
+        const projects = await openUser(userId);
+        return (await projects.storedProjectSummaries()).flatMap(({id, name}) => {
+            const root = projects.remoteMounts?.list(id).find(mount => mount.at === '/');
+            return root?.managed === 'active' && root.serverId === serverId && root.serverProjectId
+                ? [{id, name, serverProjectId: root.serverProjectId, access: root.access}] : [];
+        });
     }
 
     async apply(input: unknown, openUser: (id: string) => Promise<ApplicationRuntime['projects']>, authorize: () => Promise<boolean>) {
