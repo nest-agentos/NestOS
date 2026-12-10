@@ -58,6 +58,7 @@ export class ProjectNavigation {
     private readonly up = document.createElement('button');
     private readonly create = document.createElement('button');
     private readonly rooms = document.createElement('button');
+    private readonly archive = document.createElement('button');
     private readonly moreFiles = document.createElement('button');
     private readonly loadingFiles = new Set<string>();
     private readonly selector: ScopeSelector;
@@ -158,7 +159,11 @@ export class ProjectNavigation {
         this.moreFiles.className = 'workbench-project-files-more';
         this.moreFiles.dataset.projectAction = 'more-files';
         this.moreFiles.hidden = true;
-        this.searchControls.append(this.resourceActions, this.scopeFilter.element, this.moreFiles);
+        this.button(this.archive, t('workbench.tags.showArchived'), () => this.toggleArchive());
+        this.archive.dataset.projectAction = 'toggle-archive';
+        this.archive.className = 'workbench-project-scopes__tab';
+        this.archive.hidden = true;
+        this.searchControls.append(this.resourceActions, this.scopeFilter.element, this.archive, this.moreFiles);
         if(this.actions.workflows) this.searchControls.append(this.actions.workflows.element);
         this.button(this.retry, '', () => this.actions.retryDeletions()); this.retry.hidden = true;
         this.retry.dataset.projectAction = 'retry-deletion';
@@ -385,6 +390,11 @@ export class ProjectNavigation {
         this.create.hidden = !project;
         this.resourceActions.hidden = !project;
         this.rooms.hidden = !this.actions.rooms || !this.actions.navigate;
+        this.archive.hidden = !project || !this.actions.navigate || !this.projects.remoteMounts?.list(project.project.id)
+            .some(mount => mount.at === '/' && mount.serverProjectId);
+        const archiveSelected = !!this.archiveDirectory();
+        this.archive.setAttribute('aria-pressed', String(archiveSelected));
+        this.archive.classList.toggle('is-active', archiveSelected);
         const reason = project ? sessionCreationReason(this.projects, project.project.id) : undefined;
         this.create.disabled = !!reason || this.actions.canCreateSession?.(project) === false;
         this.create.title = reason ?? t('project.createSession');
@@ -451,6 +461,21 @@ export class ProjectNavigation {
         const target = resolveBrowserTarget(this.path);
         if (target.kind === 'project-conversations' && target.archived && target.folder === this.project.path)
             return projectConversationsPath(target.folder, {archived: true});
+    }
+    private async toggleArchive(): Promise<void> {
+        if (!this.project || !this.actions.navigate || this.archive.disabled) return;
+        const started = performance.now(), operationId = randomUUID(), archived = !this.archiveDirectory();
+        this.archive.disabled = true;
+        try {
+            await this.actions.navigate(projectConversationsPath(this.project.path, {archived}));
+            log.info('project.archive.select', {operationId, stage: 'navigate', result: 'success', archived,
+                durationMs: Math.round(performance.now() - started)});
+        } catch (error) {
+            const code = (error as {code?: string})?.code;
+            log.warn('project.archive.select', {operationId, stage: 'navigate', result: 'failure', archived,
+                code: code && /^[A-Z_]{2,80}$/.test(code) ? code : 'ARCHIVE_NAVIGATION_FAILED', durationMs: Math.round(performance.now() - started)});
+            throw error;
+        } finally {this.archive.disabled = false;}
     }
     refreshSyncIndicators(): void {
         this.syncStatus.update(this.project && this.actions.syncIndicator?.(this.project.project.id));

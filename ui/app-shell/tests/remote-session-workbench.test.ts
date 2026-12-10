@@ -210,6 +210,12 @@ it.each([
             await vi.waitFor(() => expect(sidebar.querySelector(`[data-item-id="${preview(remoteSessionPath(project.path, 'codex', 'native'))}"]`)).not.toBeNull());
             expect(workbench.getActiveResourceId()).toBe(path);
             expect(sidebar.querySelector(`[data-item-id="${item}"]`)).toBeNull();
+            const sidebarToggle = sidebar.querySelector<HTMLButtonElement>('[data-project-action="toggle-archive"]')!;
+            expect(sidebarToggle.hidden).toBe(false);
+            expect(sidebarToggle.getAttribute('aria-pressed')).toBe('false');
+            sidebarToggle.click();
+            await vi.waitFor(() => expect(sidebar.querySelector(`[data-item-id="${item}"]`)).not.toBeNull());
+            expect(sidebarToggle.getAttribute('aria-pressed')).toBe('true');
             return;
         }
         if (mode === 'tree') {
