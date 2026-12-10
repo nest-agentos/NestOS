@@ -1,12 +1,17 @@
 import {createHash, randomBytes} from 'node:crypto';
-import type {TLSSocket} from 'node:tls';
 import {matchPassword, type StoredPassword} from './password-credentials';
+import type {IncomingMessage} from './message-types';
 
 const cookie = '__Host-NestOS-Session';
 const lifetime = 12 * 60 * 60 * 1000;
 const windowMs = 5 * 60 * 1000;
-type Session = {userId: string; credential: string; expires: number; sockets: Set<TLSSocket>};
+type PasswordConnection = {destroy(): unknown; once(event: 'close', listener: () => void): unknown};
+type Session = {userId: string; credential: string; expires: number; connections: Set<PasswordConnection>};
 const keyOf = (token: string) => createHash('sha256').update(token).digest('hex');
+
+export function passwordConnection(request: IncomingMessage): PasswordConnection | undefined {
+    return 'stream' in request ? request.stream.session : request.socket;
+}
 
 export class PasswordSessions {
     private readonly sessions = new Map<string, Session>();
@@ -26,29 +31,29 @@ export class PasswordSessions {
             for (const [id, session] of this.sessions) if (session.expires <= now) this.drop(id);
             if (this.sessions.size >= 512) return {state: 'throttled'} as const;
             const token = randomBytes(32).toString('base64url');
-            this.sessions.set(keyOf(token), {userId, credential: credential.hash, expires: now + lifetime, sockets: new Set()});
+            this.sessions.set(keyOf(token), {userId, credential: credential.hash, expires: now + lifetime, connections: new Set()});
             return {state: 'accepted', header: cookieHeader(token, lifetime / 1000)} as const;
         } finally {
             this.verifying--;
         }
     }
 
-    verify(header: string | undefined, socket?: TLSSocket) {
+    verify(header: string | undefined, connection?: PasswordConnection) {
         const id = sessionId(header);
         const session = id && this.sessions.get(id);
         if (!session || session.userId === 'admin' || session.expires <= Date.now() || this.credential(session.userId)?.hash !== session.credential)
             return undefined;
-        if (socket && !session.sockets.has(socket)) {
-            if (session.sockets.size >= 128) return undefined;
-            session.sockets.add(socket);
-            socket.once('close', () => session.sockets.delete(socket));
+        if (connection && !session.connections.has(connection)) {
+            if (session.connections.size >= 128) return undefined;
+            session.connections.add(connection);
+            connection.once('close', () => session.connections.delete(connection));
         }
         return {userId: session.userId, sessionId: id};
     }
 
-    signOut(header: string | undefined, socket: TLSSocket): string {
+    signOut(header: string | undefined, connection?: PasswordConnection): string {
         const id = sessionId(header);
-        if (id) this.drop(id, socket);
+        if (id) this.drop(id, connection);
         return cookieHeader('', 0);
     }
 
@@ -56,10 +61,10 @@ export class PasswordSessions {
         for (const [id, session] of this.sessions) if (session.userId === userId) this.drop(id);
     }
 
-    private drop(id: string, except?: TLSSocket): void {
+    private drop(id: string, except?: PasswordConnection): void {
         const session = this.sessions.get(id);
         this.sessions.delete(id);
-        for (const socket of session?.sockets ?? []) if (socket !== except) socket.destroy();
+        for (const connection of session?.connections ?? []) if (connection !== except) connection.destroy();
     }
 
     private allowAttempt(address: string, userId: string): boolean {

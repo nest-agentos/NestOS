@@ -18,7 +18,7 @@ import {channelRoute} from './channel';
 import {isAppBusRoute} from './appbus-api';
 import {APPBUS_PAGES} from '@nestos/app-transport/http';
 import type {UserPermissionsApi} from './user-permissions-api';
-import type {PasswordSessions} from './password-sessions';
+import {passwordConnection, type PasswordSessions} from './password-sessions';
 import {passwordLoginPage, redirect} from './password-login-page';
 
 export interface HttpServerOptions {
@@ -164,7 +164,7 @@ function allowsPassword(socket: TLSSocket, options: HttpServerOptions): boolean 
 async function requestIdentity(request: IncomingMessage, options: HttpServerOptions): Promise<CertificateDecision & {accepted: boolean; sessionId?: string}> {
     const socket = request.socket as TLSSocket;
     if (!allowsPassword(socket, options)) return authenticate(socket, options.certificates);
-    const session = options.passwords?.verify(request.headers.cookie, socket);
+    const session = options.passwords?.verify(request.headers.cookie, passwordConnection(request));
     return {...session, accepted: Boolean(session)};
 }
 

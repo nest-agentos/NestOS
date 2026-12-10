@@ -1,12 +1,11 @@
 import {createHash, randomUUID} from 'node:crypto';
-import type {TLSSocket} from 'node:tls';
 import {AUTHENTICATED_USER_HINT} from '@nestos/app-contracts/user-permissions';
 import type {AuditPort} from '../logging/audit-log';
 import {connectionId} from '../logging/connection-diagnostics';
 import {validUserId} from './certificates';
 import {readBytes} from './http-response';
 import type {IncomingMessage, ServerResponse} from './message-types';
-import type {PasswordSessions} from './password-sessions';
+import {passwordConnection, type PasswordSessions} from './password-sessions';
 
 const clearIdentity = `try{sessionStorage.removeItem(${JSON.stringify(AUTHENTICATED_USER_HINT)})}catch{}`;
 const scriptHash = createHash('sha256').update(clearIdentity).digest('base64');
@@ -21,7 +20,7 @@ export async function passwordLoginPage(request: IncomingMessage, response: Serv
     if (request.method === 'GET') return page(response, 200, logout);
     if (request.method !== 'POST') return page(response, 405, logout);
     if (!sameOrigin(request)) return page(response, 403, logout, '请从本站页面重新提交。');
-    if (logout) return redirect(response, '/login', sessions.signOut(request.headers.cookie, request.socket as TLSSocket));
+    if (logout) return redirect(response, '/login', sessions.signOut(request.headers.cookie, passwordConnection(request)));
     if (request.headers['content-type']?.split(';')[0] !== 'application/x-www-form-urlencoded') return page(response, 400, false);
     const form = new URLSearchParams((await readBytes(request, undefined, 8192)).toString('utf8'));
     const userId = form.get('userId'), password = form.get('password');

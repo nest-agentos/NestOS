@@ -1,5 +1,7 @@
 import {afterAll, beforeAll, expect, it} from 'vitest';
 import {Agent} from 'node:https';
+import {connect} from 'node:http2';
+import {once} from 'node:events';
 import {mkdtemp, mkdir, readFile, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
@@ -108,7 +110,18 @@ it('accepts a password-only ordinary account and revokes its session when the pa
     expect((await fetcher(url + USER_ACCOUNTS_ENDPOINT, {headers: {cookie}})).status).toBe(403);
     expect((await fetcher(url + '/api/application', {method: 'POST', headers: {cookie, origin: url, 'X-NestOS-User': 'admin'}})).status).toBe(403);
     expect(await (await admin.fetcher(url + '/api/identity', {headers: {cookie}})).json()).toEqual({userId: 'admin'});
-    await change({action: 'set-password', userId, password: next});
+    const h2 = connect(url, {ca: await readFile(path.join(certs, 'ca.crt'))});
+    try {
+        const stream = h2.request({':path': '/api/identity', cookie});
+        const [headers] = await once(stream, 'response');
+        expect(headers[':status']).toBe(200);
+        stream.resume();
+        const closed = once(h2, 'close');
+        await change({action: 'set-password', userId, password: next});
+        await closed;
+    } finally {
+        h2.destroy();
+    }
     expect((await fetcher(url + '/api/identity', {headers: {cookie}})).status).toBe(401);
     expect((await login(userId, password)).status).toBe(401);
     const fresh = (await login(userId, next)).headers.get('set-cookie')!.split(';')[0];
