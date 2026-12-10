@@ -5,7 +5,7 @@ import { createApplicationRuntime, type ApplicationRuntime } from '../src/runtim
 import { createSessionBrowser } from '../src/session/session-browser';
 import {bindLocalApplicationServices} from '../src/host/application-services';
 import {readWorkbenchTags} from '../src/host/workbench-tags';
-import {t} from '@nestos/common';
+import {ACTION_ICONS, t} from '@nestos/common';
 
 let app: ApplicationRuntime | undefined, browser: Awaited<ReturnType<typeof createSessionBrowser>> | undefined;
 afterEach(async () => {await browser?.dispose(); await app?.dispose(); browser = undefined; app = undefined;});
@@ -101,27 +101,31 @@ it('keeps healthy harnesses visible after one failure and respects read-only cre
     expect(all.some(row => {const target = resolveBrowserTarget(row.path); return target.kind === 'remote' && target.draft;})).toBe(false);
 });
 
-it('exposes remote archive directories in the sidebar and loads archived sessions only on demand', async () => {
+it('shows individual archived sessions with an archive icon in the project and sidebar', async () => {
     const {project, peer, fs} = await setup();
     const id = 'archived%name+中文', recent = projectConversationsPath(project.path, {recent: true});
-    const original = peer.list.getMockImplementation()!;
+    const original = peer.list.getMockImplementation()!, profiles = peer.profiles.getMockImplementation()!;
+    vi.mocked(peer.profiles).mockImplementation(async () => ({profiles: (await profiles()).profiles.map(profile => ({
+        ...profile, capabilities: {...profile.capabilities, archive: profile.id === 'codex'},
+    }))}));
     peer.list.mockImplementation(async (profile, query) => {
         if ((query as {archived?: boolean})?.archived) return {sessions: [{id, title: 'Archived',
-            updatedAt: 100, status: 'idle', cwd: null, resumable: false}], nextCursor: null};
+            updatedAt: 10001, status: 'idle', cwd: null, resumable: false}], nextCursor: null};
         return original(profile, query);
     });
     const view = await browser!.readDirectory!(folderBrowserPath(project.path));
     const seed = view.directories.find(directory => directory.path === recent)!;
     const rows = seed.nodes ?? (seed.entryIndices ?? []).map(index => view.nodes[index]);
-    const archive = rows.find(row => {
+    const archived = (entries: typeof rows) => entries.filter(row => {
         const target = resolveBrowserTarget(row.path);
-        return target.kind === 'remote' && target.profileId === 'codex' && target.archived;
-    })!;
-    expect(archive.type).toBe('directory');
-    expect(peer.list).not.toHaveBeenCalledWith('codex', expect.objectContaining({archived: true}), expect.anything());
-    const [session] = await fs.driver.getChildren(archive.path);
-    expect(session?.parentPath).toBe(archive.path);
-    expect(resolveBrowserTarget(session!.path)).toMatchObject({kind: 'remote', nativeSessionId: id, archived: true});
+        return target.kind === 'remote' && target.archived;
+    });
+    for (const entries of [view.nodes, rows, await fs.driver.getChildren(recent)]) {
+        const archives = archived(entries);
+        expect(archives).toHaveLength(1);
+        expect(archives[0]).toMatchObject({type: 'file', icon: ACTION_ICONS.archive, metadata: {title: 'Archived'}});
+        expect(resolveBrowserTarget(archives[0]!.path)).toMatchObject({kind: 'remote', nativeSessionId: id, archived: true});
+    }
 });
 
 it('filters before recent and full pagination, keeps files/favorites, and isolates another browser view', async () => {

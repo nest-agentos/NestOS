@@ -76,7 +76,7 @@ import {nestedSessionTitle, visibleSessionParents} from './session-grouping';
 import {localSessionStatus} from './local-session-status';
 import {LocalSessionActivityView} from './local-session-activity';
 import { projectDirectoryNodes } from './project-directory';
-import { conversationResourcePath, projectConversationEntryPath, projectConversationsPath } from '@nestos/app-contracts';
+import { conversationResourcePath, projectConversationsPath } from '@nestos/app-contracts';
 import { WORKSPACE_PATH, projectRelativePath, reportRemoteFailure } from '@nestos/app-contracts';
 import { createProjectDraftControls } from './project-draft-editor';
 import {remoteDraftCatalog} from './remote-draft-catalog';
@@ -2468,8 +2468,6 @@ export class SessionWorkbench implements WorkspaceController {
         if (!this.resourceNavigationVisible || !this.navigationReady) {
             this.pendingNavigation = {path, options: {reveal: true, preserveProject: true}, select: true}; return;
         }
-        const archived = await this.selectArchivedPath(path);
-        if (archived) return;
         const project = this.projectNavigation?.registeredProjects().filter(item => path.startsWith(folderBrowserPath(item.path) + '/'))
             .sort((a, b) => b.path.length - a.path.length)[0];
         const recent = project && this.sidebarUI?.getNode(projectConversationsPath(project.path, {recent: true}));
@@ -2478,21 +2476,6 @@ export class SessionWorkbench implements WorkspaceController {
         const selected=navigationSelectionPath(path,project?folderBrowserPath(project.path):undefined,!!this.sidebarUI?.getNode(path),row?.id);
         if(selected!==path&&!row)sidebarLog.debug('project.sidebar.target',{operationId:randomUUID(),stage:'navigation.resolve',result:'success',reason:'SESSION_NOT_IN_NAVIGATION',target:selected==='/'?'all-projects':'project-root',durationMs:0});
         await this.sidebarUI?.selectPath(selected);
-    }
-    private async selectArchivedPath(path: string): Promise<boolean> {
-        if (!path.includes('/@archived')) return false;
-        const ui = this.sidebarUI, target = resolveBrowserTarget(path);
-        if (!ui || target.kind !== 'remote' || !target.archived || !target.profileId) return false;
-        const root = remoteSessionPath(target.folder, target.profileId, undefined, true);
-        const alias = projectConversationEntryPath(projectConversationsPath(target.folder, {recent: true}), root);
-        if (!ui.getNode(alias)) return false;
-        const active = this.active, revision = this.directorySelectionRevision;
-        if (ui.getNode(alias)?.children === undefined) await ui.expandPath(alias);
-        if (active !== this.active || revision !== this.directorySelectionRevision) return true;
-        ui.setProjectedExpanded(alias);
-        const row = alias + path.slice(root.length);
-        await ui.selectPath(ui.getNode(row) ? row : alias);
-        return true;
     }
     private revealSessionFamily(id: string, rows: readonly VFSNodeUI[]): void {
         const parents = visibleSessionParents(rows.map(row => ({id: row.id, custom: row.metadata.custom})));
@@ -4139,9 +4122,5 @@ function isManagedDirectory(target: ReturnType<typeof resolveBrowserTarget>): bo
 /** Persisted expansion can name routes this build no longer serves; drop those instead of failing boot. */
 function isExpandableDirectory(path: string): boolean {
     if (isFlowPath(path)) return true;
-    try {
-        const target = resolveBrowserTarget(path);
-        return target.kind === 'folder' || path.includes('/@recent-conversations/@entry:')
-            && target.kind === 'remote' && !!target.archived && !target.cursor && !target.nativeSessionId;
-    } catch { return false; }
+    try { return resolveBrowserTarget(path).kind === 'folder'; } catch { return false; }
 }

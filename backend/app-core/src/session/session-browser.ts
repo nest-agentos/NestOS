@@ -376,7 +376,8 @@ class BrowserBackend implements IStorageBackend {
         const local = groups.map(folder => this.conversationFamilies(folder, agentId));
         const directories = target.recent || target.cursor ? [] : folders.filter(folder => !folder.project && folder.path !== project.path + '/@sessions'
             && navigationGroups.some(group => group === folder.parentPath));
-        return conversationDirectory(path, target, local, () => this.remoteSessions.timeline(project, agentId, limit, this.deps.conversationList), agentId,
+        const options = {...this.deps.conversationList, includeArchived: this.deps.conversationList?.includeControls !== false};
+        return conversationDirectory(path, target, local, () => this.remoteSessions.timeline(project, agentId, limit, options), agentId,
             directories.map(folder => this.folderNode(folder)));
     }
     private conversationFamilies(folder: string, agentId?: string): ConversationSource {

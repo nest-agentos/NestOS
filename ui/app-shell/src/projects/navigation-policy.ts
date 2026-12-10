@@ -31,7 +31,7 @@ export function navigationPriority(path: string): number {
     if (target.kind === 'project-conversations') return 20;
     if (target.kind === 'project-files' && target.path === WORKSPACE_PATH) return -20;
     if (target.kind === 'project-draft' || target.kind === 'remote' && (target.draft || !target.profileId)) return -10;
-    if (target.kind === 'remote' && (target.cursor || target.archived)) return 10;
+    if (target.kind === 'remote' && (target.cursor || target.archived && !target.nativeSessionId)) return 10;
     return 0;
 }
 export function fileFirst(a: VFSNodeUI, b: VFSNodeUI): number | undefined {
