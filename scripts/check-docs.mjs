@@ -7,7 +7,7 @@
  *   2. 反引号里的仓库文件路径不存在（悬空引用）；
  *   3. 相对 Markdown 链接失效。
  *
- * 活文档 = doc/*.md + doc/design/*.md + 工作区各目录的 AGENTS.md / README.md / doc(s)/*.md。
+ * Active docs include doc, doc/design, doc/review, and workspace documentation.
  * Historical protocol background in doc/feat/ checks links only, preserving historical API examples.
  *
  * 用法：node scripts/check-docs.mjs   （或 pnpm docs:check）
@@ -40,8 +40,10 @@ function collectDocs() {
     for (const name of readdirSync(join(ROOT, 'doc'))) {
         if (name.endsWith('.md') && statSync(join(ROOT, 'doc', name)).isFile()) docs.push(`doc/${name}`);
     }
-    for (const name of readdirSync(join(ROOT, 'doc/design'))) {
-        if (name.endsWith('.md')) docs.push(`doc/design/${name}`);
+    for (const folder of ['doc/design', 'doc/review']) {
+        for (const name of readdirSync(join(ROOT, folder))) {
+            if (name.endsWith('.md')) docs.push(`${folder}/${name}`);
+        }
     }
     for (const directory of workspaceDirs()) {
         for (const filename of ['AGENTS.md', 'README.md']) {

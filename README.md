@@ -1,206 +1,89 @@
 # NestOS
 
-**一个由 AI 驱动的个人知识操作系统**
+**NestOS 是一个让人与 AI 围绕项目协作的工作台，从查资料、讨论方案，到执行任务、验收成果，都可以在同一个地方完成。**
 
-[English Version](README_en.md) · [命名与迁移](doc/nestos-rename.md)
+[English](README_en.md) · [项目文档](doc/README.md) · [系统架构](doc/runtime-architecture.md)
 
----
+## 能做什么
 
-### 项目简介
+| 功能 | 使用方式 |
+| --- | --- |
+| **项目与文档** | 在工作台管理项目文件、笔记、附件和会话。用基于 CodeMirror 6 的 Markdown/MDX 编辑器写作，插入图表、公式和附件，在文档中选中文字向 AI 提问。 [文档内 AI](doc/design/document-ai-chat.md) · [编辑器](libraries/mdxeditor/) |
+| **AI 会话与原生 Harness** | 选择模型、Agent 或已发布的 Flow，引用授权材料，在不同分支继续对话。连接 Cells 后，也可在工作台打开和续接节点上的 Codex、Claude Code 或 DSH 会话。 [会话](doc/llm-session-api.md) · [远程 Harness](doc/design/remote-harness-connections.md) |
+| **工作流与工具** | 用 Flow 组合模型、工具、条件路由和人工检查点，通过界面或 CLI 运行。Tool、Skill、MCP 和外部工具包扩展能力，模型与工具按宿主和项目授权接入。 [Flow](doc/llm-flow-api.md) · [Tool、Skill 与 MCP](doc/design/tool-skill-mcp-capabilities.md) |
+| **蜂群讨论与编排** | 组织不同角色围绕同一主题讨论并维护共享黑板。装配编排仓库的 Node 宿主支持将讨论接成多阶段运行，按快照交接证据，并在检查点审查和继续。 [蜂群](doc/design/swarm-discussion-lifecycle.md) |
+| **Kanban 与交付** | 把确认的决策拆成有依赖和验收标准的任务，跟踪认领、派发、产物和验收。支持循环决策，授权的软件交付插件可以接入 Git 工作树、合并、构建、部署和验证。 [Kanban 架构](doc/design/kanban-architecture.md) · [开发交付](doc/design/kanban-session-coordination.md) |
+| **远程文件与执行** | 通过 Cells 挂载授权目录、同步项目文件或运行远程命令。节点负责原生队列和执行回执，可部署在 Firecracker microVM 中。也可通过独立的 WebDAV 接口挂载文件。 [Cells](tools/cells/README.md) · [项目同步](doc/design/project-sync.md) · [WebDAV](doc/webdav.md) |
+| **知识与内容** | 归档和检索邮件，使用扫描器按规则采集资料，在数字分身中审核有来源的知识。项目梦境可从授权的项目资料和会话中发现可复用经验。 [邮件](libraries/mail/README.md) · [扫描器](doc/design/digital-twin-scanners.md) · [项目梦境](doc/design/dream.md) |
+| **学习与辅助工具** | 在笔记中挖空复习，或使用 Anki Flow 生成卡包。宿主按能力提供图片编辑和交互式终端。 [Anki Flow](doc/design/anki-flow.md) · [图片编辑](doc/design/chat-image-editing.md) · [终端](libraries/terminal-ui/) |
+| **账号与消息通道** | HTTP 宿主可配置多用户、模块权限、模型额度和个人连接。启用并配置消息通道后，可用绑定的 Bot 访问指定项目与 Agent。 [多用户](doc/design/multi-user-management.md) · [消息通道](doc/http-app.md#消息通道) |
 
-NestOS 以"操作系统"的理念重新定义 AI 应用：所有内容——对话、笔记、Agent 配置、记忆卡片、项目——都存储在一个统一的**虚拟文件系统（VFS）**中。AI Agent 不只是回答问题，它能直接读写你的工作区文件，形成真正的人机协作闭环。
+例如，先从项目文档和对话收集需求，让蜂群审查方案，再把确认的决定交给看板。开发任务可由已授权的远程 Agent 执行，随后分别核对源码、部署版本和验收结果。
 
-- **当前版本**：v3.1
-- **运行方式**：Web（浏览器）+ 桌面（Tauri / macOS · Windows）
-- **技术栈**：TypeScript · pnpm monorepo · Vite · Tauri · CodeMirror 6
+## 快速开始
 
----
+### 使用 npm 运行 HTTPS 工作台
 
-### 通过 npm 运行 HTTP 工作台
-
-```bash
-npm install -g nestos@0.1.0
-nestos init-certs --cert-host 192.168.31.10
-nestos httpd
-```
-
-Node.js >=22.13；初始化证书需要 OpenSSL。将示例 IP 换成实际地址，导入生成的 CA 和浏览器个人证书后，
-打开 `https://<地址>:2000`。已有证书时无需重新生成。支持聊天、Agent/Flow、Markdown 与文档 AI、附件和项目文件。
-配置、启动参数、功能与升级见 [NestOS npm 说明](./apps/http-app/npm/README.md)。
-
-### 源码编译部署
-
-已有 HTTP 服务运行时，在仓库根目录执行：
+需要 Node.js 22.13 或更高版本。首次生成证书需要 OpenSSL。以下命令在本机启动已发布的 [`nestos@0.5.4`](https://www.npmjs.com/package/nestos/v/0.5.4)。
 
 ```bash
-./httpd.sh
+npm install -g nestos@0.5.4
+nestos init-certs --cert-host 127.0.0.1
+nestos httpd --host 127.0.0.1
 ```
 
-自动完成增量构建、版本切换和健康检查，并显示各阶段进度。配置和首次启动见 [HTTP 宿主](./doc/http-app.md#持久启动器与服务替换)。
+在浏览器或系统证书设置中信任生成的 `ca.crt`，并导入个人证书 `browser-client.p12`。导入密码见生成目录中的 `client-password.txt`。访问 `https://127.0.0.1:2000`，选择客户端证书。已有有效证书时可直接启动。如果从其他设备访问，证书和监听地址都应使用实际访问地址。
 
-### 工作区
+npm 包包含 HTTPS 服务和网页。上面的功能表描述本仓库源码，npm 制品的功能以安装的版本为准。模型调用需要配置可用的模型连接，原生远程执行需要可访问且已授权的 Cells 节点。 [HTTP 宿主配置](doc/http-app.md)
 
-| 图标 | 名称 | 用途 |
-|---|---|---|
-| 🤖 | **Agents** | 创建、配置、管理 AI Agent；支持多轮工具调用 |
-| 💬 | **AI Sessions** | 多会话对话；分支消息历史；持久化上下文 |
-| 🔮 | **Minds** | 知识笔记，Markdown + Frontmatter + 富文本渲染 |
-| ⚡ | **Skills** | 可复用 AI 技能（prompt / shell / http / MCP 协议）|
-| 🃏 | **Anki** | 间隔重复记忆卡片，挖空（Cloze）语法 |
-| 📁 | **Projects** | 项目文档管理 |
-| ✉️ | **Email Drafts** | AI 辅助邮件草稿 |
-| 🔒 | **Private** | 本地加密私有笔记 |
+### 从源码运行
 
----
-
-### 核心特色
-
-#### 1. 虚拟文件系统（VFS）— `libraries/vfs-core`
-
-VFS 是 NestOS 的底层基础，提供了独特的文件系统抽象：
-
-- **模块隔离（Module Isolation）**：每个工作区（Agents / Minds / Chats …）是一个独立的 VFS 模块，通过 `chroot` 机制相互隔离。模块内路径 `/notes.md` 映射到系统路径 `/module/minds/notes.md`，工作区之间无法直接访问对方的文件。
-
-- **虚拟设备节点（Virtual Device Nodes）**：`/dev/llm/connection/<id>`、`/dev/llm/skills/<id>` 等设备节点以文件方式暴露 LLM 连接和技能资源。AI 工具调用可以像读写文件一样操作 LLM 连接，天然适合 Agent 工具编排。
-
-- **AssetDir（伴生目录）机制**：每个文件 `note.md` 自动拥有一个对应的伴生目录 `_note.md/`，用于存储附件、SRS 记忆数据、会话节点等结构化元数据。伴生目录的生命周期与主文件完全耦合——随主文件重命名/移动/删除而自动同步，无需手动维护。
-
-- **可插拔存储后端**：同一套 VFS 接口，后端可切换为 IndexedDB（Web）、SQLite + LocalFS（Tauri 桌面）或内存（测试），业务代码零修改。
-
-- **与 AI 深度结合**：Agent 的文件读写工具（`file_read` / `file_write` / `glob_search`）直接操作 VFS；会话历史、技能定义、连接配置全部以 VFS 文件方式持久化，Agent 可以用相同的工具接口读取自己的配置文件。
-
-#### 2. MDx 编辑器 — [@nestos/mdxeditor](https://github.com/nest-agentos/mdxeditor)
-
-基于 **CodeMirror 6** 构建的下一代 Markdown 编辑器，兼顾书写体验与强大的扩展能力：
-
-- **GFM 全支持**：表格（含排序/筛选）、任务列表、删除线、代码块语法高亮
-- **Frontmatter**：YAML 元数据解析，支持标签、SRS 调度参数等结构化数据
-- **图表渲染**：Mermaid 流程图、PlantUML、Vega 可视化图表、MathJax 数学公式、SVG
-- **富媒体**：图片 / 视频 / 音频内联，拖拽上传自动存入 AssetDir
-- **挖空（Cloze）**：`{{答案}}` 语法，与 Anki 工作区联动，支持间隔重复记忆
-- **`@` 文件引用**：输入 `@` 触发文件选择器，插入跨模块文件链接；AI Agent 发送消息时自动附加文件内容
-- **可折叠块**：长文档节点折叠/展开，保持阅读焦点
-- **插件架构**：基于 `PluginManager` + `EventBus` + `ServiceContainer` 的微内核，所有功能均为插件，业务代码可按需组合
-
-#### 3. 对话分支系统 — `ui/llm-ui-adapter`
-
-Chat 工作区支持**消息树状分支**，让你在同一个会话中探索多条不同的对话路径：
-
-- **从任意节点创建分支**：在消息气泡上右键选择「从此处分支」，生成一条独立的对话路径，原有对话不受影响
-- **命名分支**：每条分支可以自定义名称（如 `main` / `approach-A` / `approach-B`），方便管理多轮探索
-- **切换分支**：在分支间自由切换，查看不同路径的对话历史；`/branchprev` / `/branchnext` 快速循环
-- **分支列表**：`/branches` 命令列出当前会话的所有分支及其起始节点
-- **持久化存储**：分支结构以消息有向图的形式存入 VFS AssetDir（`.chat` 格式），完整保留每条路径
-- **适用场景**：A/B 测试不同 prompt 策略、在不破坏现有上下文的前提下"回退重试"、并行探索多个方向
-
-```
-main ──→ Q1 ──→ A1 ──→ Q2 ──→ A2 (main branch)
-                  └──→ Q2' ──→ A2' (approach-B branch, different question)
-```
-
-#### 4. LLM 三层配置架构（v3.1）
-
-```
-Provider   ──  云提供商（apiKey + 模型目录）
-    ↓
-Connection ──  命名连接（引用 Provider + ModelTier 映射）
-    ↓
-Agent      ──  个性化定制（system prompt + tier 偏好）
-```
-
-**ModelTier 成本分级**：同一 API Key 可配置三档模型，预算超限时自动降级：
-
-| Tier | 用途 | 示例 |
-|---|---|---|
-| `optimal` | 复杂推理、规划 | claude-opus-4.6 / gemini-3.1-pro |
-| `standard` | 日常工作 | claude-sonnet-4.6 |
-| `fast` | 简单/廉价任务 | claude-haiku-4.5 |
-
-同一 Provider 可创建多个 Connection（如 `deepseek-reasoner` / `deepseek-chat`），灵活应对多模型混用场景。
-
-#### 5. 多轮 Agent 循环 — `backend/llm-tasks`
-
-- 工具调用（file_read / file_write / shell_exec / glob_search / grep_search）
-- 四层渐进式上下文压缩（history_snip → cache_prune → llm_summarize → sliding_window）
-- 预算控制（turns / tokens / cost / duration / tool_calls 六维监控）
-- 计划确认（Q1）/ 崩溃恢复（Q2）/ 执行中注入（Q3）
-- MCP 协议支持（Model Context Protocol）
-- TTY 交互式 Shell 会话（Python REPL / psql / ssh 等）
-
-#### 6. 技能系统 — `backend/kernel-adapters`
-
-技能（Skill）让 Agent 具备可复用的专项能力：
-
-| 类型 | 运行方式 |
-|---|---|
-| `prompt` | 注入 system prompt，无需 function-calling |
-| `shell` | 执行本地 Shell 命令，`{{参数}}` 模板 |
-| `http` | 调用 REST API，结果返回 Agent |
-| `mcp` | 通过 MCP 协议连接外部工具服务器 |
-
----
-
-### 快速开始
+使用 Node.js 22.13 或更高版本和 pnpm 10.20.0。以下命令检出项目开发分支并装配工作区依赖。
 
 ```bash
-# 克隆项目
-git clone <repo-url>
-cd itookit
-
-# 安装依赖
+git clone --branch v5.3 https://github.com/nest-agentos/NestOS.git
+cd NestOS
+git submodule update --init --recursive -- libraries channel
 pnpm install
-
-# Web 开发
 pnpm dev
-
-# Tauri 桌面应用开发
-pnpm tau
-
-# 构建所有包
-pnpm build:libs
-
-# 运行测试
-pnpm --filter @nestos/vfs-core test
 ```
 
----
+| 入口 | 命令与运行方式 |
+| --- | --- |
+| **浏览器本地模式** | `pnpm dev` 启动 Web 开发服务器。工作台运行在浏览器中，使用 IndexedDB。 |
+| **Tauri 桌面端** | `pnpm tauri:dev`。需要 Rust 和平台对应的 Tauri 构建依赖，可使用本地文件与原生进程能力。 |
+| **HTTP 源码联调** | `pnpm httpd:dev`。默认使用 HTTPS 端口 2001，Node 宿主持有文件、SQLite 和后台执行。 |
+| **HTTP 发布制品** | 初次运行先执行 `pnpm httpd:build`，再用 `pnpm httpd` 启动已选制品。受管服务更新使用 `pnpm httpd:redeploy`。 |
+| **CLI** | `pnpm cli help`。支持本地应用操作和 YAML/.flow 执行，远程应用命令可用 `--connect` 调用已启动的 httpd。 |
 
-### 包结构
+HTTP 默认使用客户端证书认证。当前源码的多用户宿主可为普通账号启用 HTTPS 密码登录，管理员仍使用已登记的客户端证书。运行和部署所需的原生依赖、证书、数据目录及配置见对应宿主文档。 [HTTP 宿主](doc/http-app.md) · [CLI 连接模式](doc/http-mode.md) · [桌面与最小系统](doc/minimal-system.md)
 
-```
-libraries/               # 独立 Git 库，统一源码工作区
-├── driver-llm/ # 模型通信
-├── mdxeditor/ # 独立 Markdown 编辑器
-├── cells-driver/ # cells 文件、同步和执行客户端
-├── vfs-core/ # VFS 引擎与协议
-├── vfs-sync/ # 多端文件同步核心
-├── vfs-ui/ # 文件与资源浏览 UI
-├── vfsdriver-indexeddb/ # IndexedDB 存储后端
-└── vfsdriver-local/ # 本地 FS 与 SQLite 后端
-ui/                      # NestOS 业务 UI
-├── app-shell/
-├── app-settings/
-├── llm-ui/
-├── mdx-adapter/
-└── ui-common/
-backend/                 # 应用用例、执行与持久化
-├── app-core/
-├── durable-kernel/
-├── llm-session/
-└── ...
-shared/                  # 共享应用契约与基础工具
-├── app-contracts/
-└── common/
-apps/
-├── web-app/
-├── tauri-app/
-├── cli/
-├── http-app/
-└── demo/
+无需模型凭据即可校验仓库中的[双节点工作流示例](apps/cli/examples/minimal-dag.yml)。`pnpm cli` 在 CLI 包目录下解析相对路径。
+
+```bash
+pnpm cli validate -f examples/minimal-dag.yml --offline
 ```
 
----
+## 技术架构
 
-### License
+| 目录 | 职责 |
+| --- | --- |
+| [apps/](apps/) | Web、Tauri、HTTP 和 CLI 入口。CLI 与 httpd 共用 Node 宿主。 |
+| [ui/](ui/) 与 [shared/](shared/) | 原生 DOM 工作台及编辑器适配、共享类型、应用接口与传输。HTTP 使用 AppBus、View RPC 和 SSE。 |
+| [backend/](backend/) | 应用装配、授权、Session、Flow、模型任务和工具适配。NestOS 通过公开端口调用独立库。 |
+| [libraries/](libraries/) | Durable Kernel、VFS、存储驱动、模型驱动、Cells 客户端、Kanban、编辑器等独立库。 |
+| [tools/](tools/)、[mcp/](mcp/) 与 [channel/](channel/) | Rust Cells 节点、Firecracker 管理、外部 Tool/MCP 与消息通道。 |
+
+Session 保存用户可见的历史和分支，Flow 编排任务，Durable Kernel 持久记录 Task、Effect、审批与回执。恢复时按原身份读取任务和结果。外部动作发生与否无法核实时，保留待核对状态。VFS 提供统一的文件、授权视图和记录接口，由宿主接入 IndexedDB、本地文件与 SQLite 或远端来源。 [运行时装配](doc/runtime-architecture.md) · [执行恢复](doc/review/13-interaction-task-recovery.md) · [VFS](doc/design/VFS-design.md)
+
+## 文档与开发
+
+- [文档导航](doc/README.md)与[包结构](doc/pkgstructure.md)覆盖功能、API 与实现入口。
+- [架构与设计复盘](doc/review/README.md)串起执行恢复、Harness、Cells、蜂群、Kanban 和性能验收。
+- [源码、独立库与发布制品](doc/design/npm-library-consumption.md)说明 Git 子模块、源码联调、快照构建与 npm 发布。
+- [开发与验收规则](doc/agent-workflows.md)汇总 `pnpm typecheck`、`pnpm test`、`pnpm docs:check` 和性能检查。
+- [命名与历史数据迁移](doc/nestos-rename.md)说明已有安装和数据根的兼容路径。
+
+## 许可证
 
 [GNU General Public License v3.0](LICENSE)

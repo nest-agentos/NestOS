@@ -9,6 +9,7 @@
 | [包结构](pkgstructure.md) | 工作区、独立库与职责分层 |
 | [开发与验收规则](agent-workflows.md) | 按任务查阅启动、接口、日志、身份、部署和性能验收约束 |
 | [系统架构](architecture.md) / [运行时装配](runtime-architecture.md) | 服务所有权、宿主装配与生命周期 |
+| [面试设计复盘](review/README.md) | 架构、技术决策与会话证据、开发验收、面试讲稿和追问 |
 | [前后端模块边界](design/frontend-backend-modules.md) / [策略与机制](design/application-policy-boundaries.md) | 目录、依赖与公共契约 |
 | [接口契约](interface-contracts.md) / [集成链](integration-chains.md) / [事件流](event-flows.md) | 跨模块调用和事件消费 |
 | [开发模式](dev-patterns.md) / [文件索引](file-index.md) | 常用扩展方式与源码入口 |

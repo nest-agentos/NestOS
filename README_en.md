@@ -1,184 +1,89 @@
 # NestOS
 
-**An AI-powered personal knowledge operating system**
+**NestOS is a workspace where people and AI can work together on a project, from finding information and discussing options to running tasks and reviewing results.**
 
-[中文版本](README.md)
+[中文](README.md) · [Project documentation](doc/README.md) · [Runtime architecture](doc/runtime-architecture.md)
 
----
+## What you can do
 
-### Overview
+| Feature | How it works |
+| --- | --- |
+| **Projects and documents** | Manage project files, notes, attachments, and conversations in the workbench. Write Markdown or MDX in a CodeMirror 6 editor, insert diagrams, formulas, and attachments, and ask AI about selected text in a document. [Document AI](doc/design/document-ai-chat.md) · [Editor](libraries/mdxeditor/) |
+| **AI sessions and native harnesses** | Choose a model, Agent, or published Flow, reference authorized materials, and continue conversations on separate branches. Connect a Cells node to open and resume its Codex, Claude Code, or DSH sessions from the workbench. [Sessions](doc/llm-session-api.md) · [Remote harnesses](doc/design/remote-harness-connections.md) |
+| **Workflows and tools** | Use Flows to combine models, tools, conditional routing, and human checkpoints. Run them from the UI or CLI. Tools, Skills, MCP, and external tool packages extend what agents can do under host and project permissions. [Flows](doc/llm-flow-api.md) · [Tools, Skills, and MCP](doc/design/tool-skill-mcp-capabilities.md) |
+| **Swarm discussions and orchestration** | Bring multiple roles together around a topic and keep their findings on a shared blackboard. A Node host with the workflow store can chain discussions into multiple stages, hand off evidence through snapshots, and pause for review at checkpoints. [Swarm lifecycle](doc/design/swarm-discussion-lifecycle.md) |
+| **Kanban and delivery** | Turn approved decisions into tasks with dependencies and acceptance criteria. Track claims, dispatch, artifacts, and review. Recurring decisions are supported, and authorized software delivery plugins can handle Git worktrees, merges, builds, deployments, and verification. [Kanban architecture](doc/design/kanban-architecture.md) · [Software delivery](doc/design/kanban-session-coordination.md) |
+| **Remote files and execution** | Use Cells to mount authorized directories, sync project files, or run remote commands. The node owns native queues and execution receipts and can run inside a Firecracker microVM. A separate WebDAV integration provides file mounts. [Cells](tools/cells/README.md) · [Project sync](doc/design/project-sync.md) · [WebDAV](doc/webdav.md) |
+| **Knowledge and content** | Archive and search email, collect materials with configurable scanners, and review source-backed knowledge in Digital Twin. Project Dream can surface reusable findings from authorized project materials and conversations. [Mail](libraries/mail/README.md) · [Scanners](doc/design/digital-twin-scanners.md) · [Project Dream](doc/design/dream.md) |
+| **Learning and utilities** | Review cloze cards in notes or use the Anki Flow to generate decks. Image editing and interactive terminals are available on hosts that provide the required capabilities. [Anki Flow](doc/design/anki-flow.md) · [Image editing](doc/design/chat-image-editing.md) · [Terminal](libraries/terminal-ui/) |
+| **Accounts and messaging channels** | Configure multiple users, module permissions, model quotas, and personal connections on the HTTP host. Once messaging is enabled and configured, a bound bot can access its assigned project and Agent. [Multi-user hosting](doc/design/multi-user-management.md) · [Messaging channels](doc/http-app.md#消息通道) |
 
-NestOS reimagines AI applications with an "operating system" philosophy: all content—conversations, notes, agent configs, flashcards, projects—is stored in a unified **Virtual File System (VFS)**. AI Agents don't just answer questions; they can read and write your workspace files directly, creating a true human-AI collaboration loop.
+For example, collect requirements from documents and conversations, ask a swarm to review the options, and move the approved decision to Kanban. An authorized remote agent can run the development task, while the delivery workflow verifies the source changes, deployed version, and acceptance results.
 
-- **Current version**: v3.1
-- **Platforms**: Web (browser) + Desktop (Tauri / macOS · Windows)
-- **Tech stack**: TypeScript · pnpm monorepo · Vite · Tauri · CodeMirror 6
+## Quick start
 
----
+### Run the HTTPS workbench from npm
 
-### Workspaces
-
-| Icon | Name | Purpose |
-|---|---|---|
-| 🤖 | **Agents** | Create, configure, manage AI Agents with multi-turn tool calling |
-| 💬 | **AI Sessions** | Multi-session conversations; branching message history; persistent context |
-| 🔮 | **Minds** | Knowledge notes with Markdown + Frontmatter + rich rendering |
-| ⚡ | **Skills** | Reusable AI skills (prompt / shell / http / MCP protocol) |
-| 🃏 | **Anki** | Spaced-repetition flashcards with Cloze syntax |
-| 📁 | **Projects** | Project document management |
-| ✉️ | **Email Drafts** | AI-assisted email drafting |
-| 🔒 | **Private** | Locally encrypted private notes |
-
----
-
-### Key Features
-
-#### 1. Virtual File System (VFS) — `libraries/vfs-core`
-
-VFS is the foundation of NestOS, providing a unique filesystem abstraction:
-
-- **Module Isolation**: Each workspace (Agents / Minds / Chats …) is an isolated VFS module with a `chroot`-like boundary. The path `/notes.md` inside the Minds module maps to `/module/minds/notes.md` in the system tree—modules cannot access each other's files directly.
-
-- **Virtual Device Nodes**: Resources like LLM connections and skills are exposed as device files at paths such as `/dev/llm/connection/<id>` and `/dev/llm/skills/<id>`. AI tools can operate on LLM connections as if reading/writing files—naturally suited for agent tool orchestration.
-
-- **AssetDir (Companion Directory)**: Every file `note.md` automatically gets a companion directory `_note.md/` for storing attachments, SRS scheduling data, session nodes, and other structured metadata. The companion directory lifecycle is fully coupled to its owner file—it is automatically renamed, moved, or deleted in sync, requiring zero manual maintenance.
-
-- **Pluggable Storage Backends**: The same VFS interface works over IndexedDB (Web), SQLite + LocalFS (Tauri desktop), or in-memory (tests)—no changes to business logic required.
-
-- **Deep AI Integration**: Agent file tools (`file_read` / `file_write` / `glob_search`) operate directly on VFS. Session history, skill definitions, and connection configs are all persisted as VFS files, letting Agents read their own configuration with the same tool interface.
-
-#### 2. MDx Editor — [@nestos/mdxeditor](https://github.com/nest-agentos/mdxeditor)
-
-A next-generation Markdown editor built on **CodeMirror 6**, balancing writing experience with powerful extensibility:
-
-- **Full GFM support**: Tables (with sort/filter), task lists, strikethrough, syntax-highlighted code blocks
-- **Frontmatter**: YAML metadata parsing for tags, SRS scheduling parameters, and other structured data
-- **Diagram rendering**: Mermaid flowcharts, PlantUML, Vega visualizations, MathJax math, SVG
-- **Rich media**: Inline images/video/audio; drag-and-drop upload automatically stored in AssetDir
-- **Cloze notation**: `{{answer}}` syntax integrated with the Anki workspace for spaced-repetition learning
-- **`@` file references**: Type `@` to open a cross-module file picker; AI Agent messages automatically attach file contents when referenced
-- **Foldable blocks**: Fold/unfold long document sections to maintain reading focus
-- **Plugin architecture**: Micro-kernel built on `PluginManager` + `EventBus` + `ServiceContainer`—all features are plugins, combinable on demand
-
-#### 3. Conversation Branch System — `ui/llm-ui-adapter`
-
-The Chat workspace supports a **message tree branching system**, letting you explore multiple distinct conversation paths within the same session:
-
-- **Branch from any node**: Right-click a message bubble and choose "Branch from here" to create an independent conversation path without affecting the original
-- **Named branches**: Each branch has a custom name (e.g. `main` / `approach-A` / `approach-B`) for easy management of parallel explorations
-- **Branch switching**: Switch freely between branches to review different conversation histories; use `/branchprev` / `/branchnext` for quick cycling
-- **Branch listing**: `/branches` command lists all branches in the current session with their origin nodes
-- **Persistent storage**: The branch structure is stored as a message directed graph in the VFS AssetDir (`.chat` format), preserving every path completely
-- **Use cases**: A/B testing different prompt strategies, "rewind and retry" without losing existing context, exploring multiple directions in parallel
-
-```
-main ──→ Q1 ──→ A1 ──→ Q2 ──→ A2 (main branch)
-                  └──→ Q2' ──→ A2' (approach-B branch, different question)
-```
-
-#### 4. Three-Tier LLM Configuration (v3.1)
-
-```
-Provider   ── Cloud vendor (apiKey + model catalog)
-    ↓
-Connection ── Named config (references Provider + ModelTier mapping)
-    ↓
-Agent      ── Functional customization (system prompt + tier preference)
-```
-
-**ModelTier cost scaling**: A single API key supports three model tiers with automatic budget-triggered downgrade:
-
-| Tier | Use case | Example |
-|---|---|---|
-| `optimal` | Complex reasoning, planning | claude-opus-4.6 / gemini-3.1-pro |
-| `standard` | Most daily work | claude-sonnet-4.6 |
-| `fast` | Simple / low-cost tasks | claude-haiku-4.5 |
-
-A single Provider can have multiple Connections (e.g., `deepseek-reasoner` / `deepseek-chat`), enabling flexible multi-model setups.
-
-#### 5. Multi-turn Agent Loop — `backend/llm-tasks`
-
-- Tool calling (file_read / file_write / shell_exec / glob_search / grep_search)
-- Four-layer progressive context compression (history_snip → cache_prune → llm_summarize → sliding_window)
-- Six-dimensional budget control (turns / tokens / cost / duration / tool_calls)
-- Plan confirmation (Q1) / crash recovery (Q2) / mid-run injection (Q3)
-- MCP Protocol support (Model Context Protocol)
-- TTY interactive shell sessions (Python REPL / psql / ssh, etc.)
-
-#### 6. Skill System — `backend/kernel-adapters`
-
-Skills give Agents reusable specialized capabilities:
-
-| Type | Execution |
-|---|---|
-| `prompt` | Injected into system prompt—no function-calling required |
-| `shell` | Runs local shell commands with `{{parameter}}` templates |
-| `http` | Calls a REST API endpoint and returns the result to the Agent |
-| `mcp` | Connects to external tool servers via the MCP protocol |
-
----
-
-### Getting Started
+Use Node.js 22.13 or later. Generating the initial certificates requires OpenSSL. These commands start the published [`nestos@0.5.4`](https://www.npmjs.com/package/nestos/v/0.5.4) package on your local machine.
 
 ```bash
-# Clone
-git clone <repo-url>
-cd itookit
+npm install -g nestos@0.5.4
+nestos init-certs --cert-host 127.0.0.1
+nestos httpd --host 127.0.0.1
+```
 
-# Install dependencies
+Trust the generated `ca.crt` and import `browser-client.p12` in your browser or system certificate settings. The import password is in `client-password.txt` in the generated directory. Open `https://127.0.0.1:2000` and select the client certificate. If you already have valid certificates, start the server directly. For access from another device, configure the certificate and listener for the address that device uses.
+
+The npm package includes the HTTPS server and browser UI. The feature table describes the source in this repository. npm features depend on the installed release. Model calls require a configured connection, and native remote execution requires a reachable, authorized Cells node. [HTTP host configuration](doc/http-app.md)
+
+### Run from source
+
+Use Node.js 22.13 or later and pnpm 10.20.0. These commands check out the development branch and install the workspace dependencies.
+
+```bash
+git clone --branch v5.3 https://github.com/nest-agentos/NestOS.git
+cd NestOS
+git submodule update --init --recursive -- libraries channel
 pnpm install
-
-# Web development
 pnpm dev
-
-# Tauri desktop development
-pnpm tau
-
-# Build all packages
-pnpm build:libs
-
-# Run tests
-pnpm --filter @nestos/vfs-core test
 ```
 
----
+| Entry point | Command and runtime |
+| --- | --- |
+| **Browser-local mode** | `pnpm dev` starts the web development server. The workbench runs in the browser and stores data in IndexedDB. |
+| **Tauri desktop app** | `pnpm tauri:dev`. Requires Rust and the platform-specific Tauri build dependencies. The desktop host provides local file and native process capabilities. |
+| **HTTP development host** | `pnpm httpd:dev`. Uses HTTPS port 2001 by default. The Node host owns files, SQLite storage, and background execution. |
+| **HTTP release** | Run `pnpm httpd:build` for the initial build and `pnpm httpd` to start the selected release. Use `pnpm httpd:redeploy` to update the managed service. |
+| **CLI** | `pnpm cli help`. Run application commands and YAML/.flow definitions locally. Use `--connect` to run remote application commands against a running httpd. |
 
-### Package Structure
+HTTP uses client certificates by default. The current source also supports optional HTTPS password sign-in for ordinary accounts on multi-user hosts. Administrators still use registered client certificates. See the host guides for native dependencies, certificates, data directories, and configuration. [HTTP host](doc/http-app.md) · [CLI connection mode](doc/http-mode.md) · [Desktop and minimal system](doc/minimal-system.md)
 
-```
-libraries/               # Independent Git libraries in the source workspace
-├── driver-llm/ # LLM transport
-├── mdxeditor/ # Standalone Markdown editor
-├── cells-driver/ # cells files, sync and execution client
-├── vfs-core/ # VFS engine and contracts
-├── vfs-sync/ # Multi-device file sync
-├── vfs-ui/ # File and resource browsing UI
-├── vfsdriver-indexeddb/ # IndexedDB storage backend
-└── vfsdriver-local/ # Local FS and SQLite backend
-ui/                      # NestOS business UI
-├── app-shell/
-├── app-settings/
-├── llm-ui/
-├── mdx-adapter/
-└── ui-common/
-backend/                 # Application use cases, execution and persistence
-├── app-core/
-├── durable-kernel/
-├── llm-session/
-└── ...
-shared/                  # Shared application contracts and utilities
-├── app-contracts/
-└── common/
-apps/
-├── web-app/
-├── tauri-app/
-├── cli/
-├── http-app/
-└── demo/
+Validate the included [two-node workflow](apps/cli/examples/minimal-dag.yml) without model credentials. Relative paths passed to `pnpm cli` resolve from the CLI package directory.
+
+```bash
+pnpm cli validate -f examples/minimal-dag.yml --offline
 ```
 
----
+## Architecture
 
-### License
+| Directory | Responsibility |
+| --- | --- |
+| [apps/](apps/) | Web, Tauri, HTTP, and CLI entry points. The CLI and httpd share the Node host. |
+| [ui/](ui/) and [shared/](shared/) | Native DOM workbench, editor adapters, shared types, application interfaces, and transport. HTTP uses AppBus, View RPC, and SSE. |
+| [backend/](backend/) | Application composition, authorization, Sessions, Flows, model tasks, and tool adapters. NestOS consumes the independent libraries through public ports. |
+| [libraries/](libraries/) | Independent libraries for Durable Kernel, VFS, storage drivers, model transports, the Cells client, Kanban, and editors. |
+| [tools/](tools/), [mcp/](mcp/), and [channel/](channel/) | The Rust Cells node, Firecracker management, external tools and MCP integrations, and messaging channels. |
+
+Sessions own conversation history and branches. Flows orchestrate tasks, and Durable Kernel persists Tasks, Effects, approvals, and receipts. Recovery looks up the original task and outcome. External actions with an unconfirmed outcome remain pending verification. VFS provides shared file, authorized view, and record interfaces backed by browser IndexedDB, local files and SQLite, or remote sources. [Runtime architecture](doc/runtime-architecture.md) · [Task recovery](doc/review/13-interaction-task-recovery.md) · [VFS](doc/design/VFS-design.md)
+
+## Documentation and development
+
+- The [documentation index](doc/README.md) and [package map](doc/pkgstructure.md) cover features, APIs, and implementation entry points.
+- The [architecture and design review](doc/review/README.md) covers recovery, native harnesses, Cells, swarms, Kanban, and performance evidence.
+- The [library and release guide](doc/design/npm-library-consumption.md) explains Git submodules, source development, snapshot builds, and independent npm releases.
+- The [development guide](doc/agent-workflows.md) covers `pnpm typecheck`, `pnpm test`, `pnpm docs:check`, and performance checks.
+- The [rename and migration guide](doc/nestos-rename.md) covers existing installs and data roots.
+
+## License
 
 [GNU General Public License v3.0](LICENSE)
