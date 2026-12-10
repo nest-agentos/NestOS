@@ -22,18 +22,14 @@ struct SearchService {
     backend: search::Search,
     web: reqwest::Client,
     pages: fetch::PageCache,
-    reddit: Option<reddit::RedditRelay>,
+    reddit: reqwest::Client,
     work: Arc<tokio::sync::Semaphore>,
     tool_router: ToolRouter<Self>,
 }
 
 #[tool_router]
 impl SearchService {
-    fn new(
-        backend: search::Search,
-        web: reqwest::Client,
-        reddit: Option<reddit::RedditRelay>,
-    ) -> Self {
+    fn new(backend: search::Search, web: reqwest::Client, reddit: reqwest::Client) -> Self {
         Self {
             backend,
             web,
@@ -57,11 +53,11 @@ impl SearchService {
         annotations(read_only_hint = true, open_world_hint = true)
     )]
     async fn fetch(&self, Parameters(args): Parameters<fetch::Args>) -> CallToolResult {
-        if let Some(relay) = self.reddit.as_ref().filter(|_| args.is_reddit()) {
-            return self.run("fetch.reddit_relay", relay.fetch(args)).await;
-        }
-        self.run("fetch", fetch::run(&self.web, &self.pages, args))
-            .await
+        self.run(
+            "fetch",
+            fetch::run(&self.web, &self.reddit, &self.pages, args),
+        )
+        .await
     }
 
     #[tool(
@@ -72,11 +68,8 @@ impl SearchService {
         &self,
         Parameters(args): Parameters<reddit_filter::Args>,
     ) -> CallToolResult {
-        self.run(
-            "reddit.filter",
-            reddit_filter::run(&self.web, self.reddit.as_ref(), args),
-        )
-        .await
+        self.run("reddit.filter", reddit_filter::run(&self.reddit, args))
+            .await
     }
 
     async fn run(
@@ -133,6 +126,38 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let bind = std::env::var("SP_SEARCHC_BIND").unwrap_or_else(|_| "127.0.0.1:8080".into());
     let upstream = std::env::var("SP_SEARCHC_SEARXNG_URL")?;
     let service = configured_service(&upstream)?;
+    let mut engine = configure_search_engine(&upstream).await?;
+    match &mut engine {
+        Some(engine) => {
+            tokio::select! { result = serve(&bind, service) => result, result = engine.watch() => result }
+        }
+        None => serve(&bind, service).await,
+    }
+}
+
+async fn configure_search_engine(
+    upstream: &str,
+) -> Result<Option<search::LocalSearxng>, Box<dyn Error>> {
+    let Some(directory) = std::env::var_os("SP_SEARCHC_LOCAL_SEARXNG_DIR") else {
+        return Ok(None);
+    };
+    let operation_id = uuid::Uuid::new_v4();
+    let start = Instant::now();
+    let engine = search::LocalSearxng::start(std::path::Path::new(&directory), upstream).await;
+    let elapsed_ms = start.elapsed().as_millis();
+    match engine {
+        Ok(engine) => {
+            tracing::info!(%operation_id, operation = "search", phase = "startup", result = "ready", elapsed_ms);
+            Ok(Some(engine))
+        }
+        Err(error) => {
+            tracing::warn!(%operation_id, operation = "search", phase = "startup", result = "error", code = %error, elapsed_ms);
+            Err(error)
+        }
+    }
+}
+
+async fn serve(bind: &str, service: SearchService) -> Result<(), Box<dyn Error>> {
     let config = StreamableHttpServerConfig::default()
         .with_legacy_session_mode(false)
         .with_json_response(true);
@@ -148,13 +173,16 @@ async fn main() -> Result<(), Box<dyn Error>> {
 }
 
 fn configured_service(upstream: &str) -> Result<SearchService, Box<dyn Error>> {
-    let reddit = std::env::var("SP_SEARCHC_REDDIT_MCP_URL")
-        .ok()
-        .map(|endpoint| reddit::RedditRelay::new(&endpoint))
-        .transpose()?;
+    let proxy = match std::env::var("SP_SEARCHC_REDDIT_PROXY") {
+        Ok(proxy) => Some(proxy),
+        Err(_) if std::env::var("SP_SEARCHC_USE_MANAGED_REDDIT_PROXY").as_deref() == Ok("1") => {
+            Some(std::env::var("HTTPS_PROXY")?)
+        }
+        Err(_) => None,
+    };
     Ok(SearchService::new(
         search::Search::new(upstream)?,
         network::public_client()?,
-        reddit,
+        reddit::client(proxy.as_deref())?,
     ))
 }

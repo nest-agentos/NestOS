@@ -12,7 +12,8 @@ const rfcUrl = 'https://www.rfc-editor.org/rfc/rfc9111.txt';
 const redditUrl = 'https://www.reddit.com/r/rust/comments/1iu3l0a/?sort=top';
 const args = process.argv.slice(2);
 const live = args.includes('--live');
-const binary = args.find(arg => arg !== '--live') ??
+const liveReddit = live || args.includes('--reddit');
+const binary = args.find(arg => !arg.startsWith('--')) ??
     fileURLToPath(new URL('target/release/sp-searchc', import.meta.url));
 
 function fixture() {
@@ -75,14 +76,19 @@ async function verifyLive(client, counts) {
     assert.ok(counts.methods.length - before > 1);
     console.log(JSON.stringify({case: 'public-pages', rfcCharacters: [...rfc.text].length,
         rfcFetchCalls: counts.methods.length - before, httpRequests: counts.methods.length}));
+}
+
+async function verifyReddit(client) {
     const start = performance.now();
-    try {
-        const post = await fetchPage(client, redditUrl);
-        assert.match(post.title ?? '', /Rust 1\.85/i);
-        console.log(JSON.stringify({case: 'reddit-public-post', result: 'response-received', elapsedMs: Math.round(performance.now() - start)}));
-    } catch (error) {
-        console.log(JSON.stringify({case: 'reddit-public-post', result: 'failed', code: error.code, elapsedMs: Math.round(performance.now() - start)}));
-    }
+    const posts = await fetchPage(client, 'https://www.reddit.com/r/rust/new/');
+    assert.match(posts.text, /\/r\/rust\/comments\//i);
+    const filtered = JSON.parse(await client.call('reddit_filter', {community: 'rust', minAgeMinutes: 0, maxAgeMinutes: 120, minComments: 1}));
+    assert.ok(filtered.pages > 0 && filtered.scanned > 0 && Array.isArray(filtered.posts));
+    const post = await fetchPage(client, redditUrl);
+    assert.match(post.title ?? '', /Rust 1\.85/i);
+    assert.match(post.text, /## Comments Section/);
+    console.log(JSON.stringify({case: 'reddit-live', result: 'success', pages: filtered.pages, scanned: filtered.scanned,
+        elapsedMs: Math.round(performance.now() - start)}));
 }
 
 const server = fixture();
@@ -94,7 +100,7 @@ const child = spawn(binary, [], {env: {...process.env, NO_COLOR: '1',
 stdio: ['ignore', 'pipe', 'inherit']});
 try {
     process.env.NESTOS_SP_SEARCH_MCP_URL = await endpoint(child);
-    console.log(JSON.stringify({case: 'environment', fixtureRows: 2, advertisedVersion: '0.1.0',
+    console.log(JSON.stringify({case: 'environment', fixtureRows: 2,
         loadAverage: loadavg(), cpus: availableParallelism(), node: process.version}));
     const counts = {methods: []};
     const exchange = (url, request) => {
@@ -110,6 +116,7 @@ try {
     await client.call('search', {query: 'fixture query', limit: 2});
     console.log(JSON.stringify({case: 'warm-search', elapsedMs: Math.round(performance.now() - warm), rpcRequests: 1, httpRequests: 1}));
     if (live) await verifyLive(client, counts);
+    if (liveReddit) await verifyReddit(client);
 } finally {
     child.kill('SIGTERM');
     server.close();

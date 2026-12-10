@@ -1,3 +1,9 @@
+use std::{
+    path::Path,
+    process::{Child, Command},
+    time::{Duration, Instant},
+};
+
 use reqwest::{Client, Url, redirect::Policy};
 use rmcp::schemars::{self, JsonSchema};
 use serde::Deserialize;
@@ -26,6 +32,82 @@ struct Hit {
     url: String,
     title: Option<String>,
     content: Option<String>,
+}
+
+pub(crate) struct LocalSearxng(Child);
+
+impl LocalSearxng {
+    pub(crate) async fn start(
+        directory: &Path,
+        upstream: &str,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
+        let endpoint = network::http_url(upstream)?;
+        if endpoint.scheme() != "http" || endpoint.host_str() != Some("127.0.0.1") {
+            return Err("SEARCH_LOCAL_UPSTREAM_INVALID".into());
+        }
+        let port = endpoint.port().ok_or("SEARCH_LOCAL_PORT_REQUIRED")?;
+        if Self::listening(port).await {
+            return Err("SEARCH_LOCAL_PORT_IN_USE".into());
+        }
+        let directory = directory.canonicalize()?;
+        let settings = directory
+            .parent()
+            .ok_or("SEARCH_LOCAL_SETTINGS_REQUIRED")?
+            .join("settings.yml");
+        let mut child = Self(
+            Command::new(directory.join(".venv/bin/granian"))
+                .arg("searx.webapp:app")
+                .current_dir(&directory)
+                .env("GRANIAN_INTERFACE", "wsgi")
+                .env("GRANIAN_HOST", "127.0.0.1")
+                .env("GRANIAN_PORT", port.to_string())
+                .env("SEARXNG_SETTINGS_PATH", settings)
+                .spawn()
+                .map_err(|_| "SEARCH_LOCAL_START_FAILED")?,
+        );
+        child.wait_ready(port).await?;
+        Ok(child)
+    }
+
+    async fn listening(port: u16) -> bool {
+        tokio::time::timeout(
+            Duration::from_millis(150),
+            tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)),
+        )
+        .await
+        .is_ok_and(|result| result.is_ok())
+    }
+
+    async fn wait_ready(&mut self, port: u16) -> Result<(), Box<dyn std::error::Error>> {
+        let deadline = Instant::now() + Duration::from_secs(12);
+        while Instant::now() < deadline {
+            if self.0.try_wait()?.is_some() {
+                return Err("SEARCH_LOCAL_EXITED".into());
+            }
+            if Self::listening(port).await {
+                return Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        Err("SEARCH_LOCAL_NOT_READY".into())
+    }
+
+    pub(crate) async fn watch(&mut self) -> Result<(), Box<dyn std::error::Error>> {
+        loop {
+            if self.0.try_wait()?.is_some() {
+                return Err("SEARCH_LOCAL_EXITED".into());
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    }
+}
+
+impl Drop for LocalSearxng {
+    fn drop(&mut self) {
+        if self.0.kill().is_ok() {
+            let _ = self.0.wait();
+        }
+    }
 }
 
 impl Search {

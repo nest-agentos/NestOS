@@ -10,7 +10,7 @@ use rmcp::schemars::{self, JsonSchema};
 use scraper::{ElementRef, Html, Selector};
 use serde::{Deserialize, Serialize};
 
-use crate::{network::Failure, reddit::RedditRelay};
+use crate::{network, network::Failure, reddit};
 
 const MAX_PAGES: usize = 8;
 const MINUTE_MS: u64 = 60_000;
@@ -138,7 +138,8 @@ fn next_page(document: &Html, base: &Url, args: &Args) -> Option<Url> {
 }
 
 fn parse_listing(body: &[u8], url: &Url, args: &Args) -> Result<Listing, Failure> {
-    let document = Html::parse_document(&String::from_utf8_lossy(body));
+    let document = reddit::parse(&String::from_utf8_lossy(body));
+    reddit::check_page(&document).map_err(|_| Failure::new("REDDIT_PAGE_BLOCKED"))?;
     let mut listing = Listing {
         posts: Vec::new(),
         missing_metadata: false,
@@ -170,32 +171,22 @@ fn parse_listing(body: &[u8], url: &Url, args: &Args) -> Result<Listing, Failure
 
 async fn page(
     client: &Client,
-    relay: Option<&RedditRelay>,
     args: &Args,
     url: &Url,
     remaining: Duration,
 ) -> Result<Listing, Failure> {
-    let body = if let Some(relay) = relay {
-        relay.listing_html(url, remaining).await?
-    } else {
-        let response = client
-            .get(url.clone())
-            .timeout(remaining)
-            .send()
-            .await
-            .map_err(|_| Failure::new("REDDIT_PAGE_UNREACHABLE"))?;
-        crate::network::check_status(&response, "REDDIT_PAGE_HTTP")?;
-        crate::network::bytes(response).await?
-    };
+    let response = client
+        .get(url.clone())
+        .timeout(remaining)
+        .send()
+        .await
+        .map_err(|_| Failure::new("REDDIT_PAGE_UNREACHABLE"))?;
+    network::check_status(&response, "REDDIT_PAGE_HTTP")?;
+    let body = network::bytes(response).await?;
     parse_listing(&body, url, args)
 }
 
-async fn scan(
-    client: &Client,
-    relay: Option<&RedditRelay>,
-    args: &Args,
-    window: Window,
-) -> Result<Scan, Failure> {
+async fn scan(client: &Client, args: &Args, window: Window) -> Result<Scan, Failure> {
     let started = Instant::now();
     let mut cursor =
         Url::parse(&format!("https://www.reddit.com/r/{}/new/", args.community)).unwrap();
@@ -210,7 +201,7 @@ async fn scan(
             break;
         }
         let remaining = SCAN_BUDGET.saturating_sub(started.elapsed());
-        let listing = match page(client, relay, args, &cursor, remaining).await {
+        let listing = match page(client, args, &cursor, remaining).await {
             Ok(listing) => listing,
             Err(error) if result.pages > 0 => {
                 result.incomplete_reason = Some(error.code);
@@ -262,11 +253,7 @@ fn apply_posts(
     }
 }
 
-pub(crate) async fn run(
-    client: &Client,
-    relay: Option<&RedditRelay>,
-    args: Args,
-) -> Result<String, Failure> {
+pub(crate) async fn run(client: &Client, args: Args) -> Result<String, Failure> {
     let now: u64 = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|_| Failure::new("REDDIT_FILTER_CLOCK_INVALID"))?
@@ -274,7 +261,7 @@ pub(crate) async fn run(
         .try_into()
         .map_err(|_| Failure::new("REDDIT_FILTER_CLOCK_INVALID"))?;
     let window = args.window(now)?;
-    let mut result = scan(client, relay, &args, window).await?;
+    let mut result = scan(client, &args, window).await?;
     if !result.covered_window {
         result
             .incomplete_reason

@@ -1791,10 +1791,11 @@ dependencies = [
 
 [[package]]
 name = "sp-searchc"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "axum",
  "chrono",
+ "ego-tree 0.10.0",
  "encoding_rs",
  "htmd",
  "ipnet",

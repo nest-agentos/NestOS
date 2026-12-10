@@ -134,11 +134,15 @@ pub(crate) fn client_builder() -> reqwest::ClientBuilder {
 }
 
 pub(crate) fn public_client() -> Result<Client, reqwest::Error> {
+    public_client_for(is_public_url)
+}
+
+pub(crate) fn public_client_for(allowed: fn(&Url) -> bool) -> Result<Client, reqwest::Error> {
     let redirects = Policy::limited(5);
     client_builder()
         .dns_resolver(Arc::new(PublicDns))
         .redirect(Policy::custom(move |attempt| {
-            if is_public_url(attempt.url()) {
+            if allowed(attempt.url()) {
                 redirects.redirect(attempt)
             } else {
                 attempt.stop()

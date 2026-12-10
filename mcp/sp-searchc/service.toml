@@ -1,39 +1,21 @@
 id = "sp-search"
 profile = "services"
 proxy = "clash"
-working_directory = "/home/agent"
-command = ["{service_dir}/searxng/.venv/bin/python", "{service_dir}/run-stack.py"]
+working_directory = "{service_dir}"
+command = ["{service_dir}/sp-searchc"]
 ready_port = 8080
 startup_timeout_secs = 60
 
 [environment]
 SP_SEARCHC_BIND = "0.0.0.0:8080"
 SP_SEARCHC_SEARXNG_URL = "http://127.0.0.1:8888"
-SP_SEARCHC_REDDIT_MCP_URL = "http://127.0.0.1:8081/mcp"
+SP_SEARCHC_LOCAL_SEARXNG_DIR = "{service_dir}/searxng"
+SP_SEARCHC_USE_MANAGED_REDDIT_PROXY = "1"
 
 [[files]]
-source = "sp-searchc.gz"
-target = "sp-searchc.gz"
-overwrite = true
-
-[[files]]
-source = "run-stack.py"
-target = "run-stack.py"
-overwrite = true
-
-[[files]]
-source = "launch.py"
-target = "launch.py"
-overwrite = true
-
-[[files]]
-source = "markdown_tables.py"
-target = "markdown_tables.py"
-overwrite = true
-
-[[files]]
-source = "reddit_html.py"
-target = "reddit_html.py"
+source = "sp-searchc"
+target = "sp-searchc"
+executable = true
 overwrite = true
 
 [[publish]]

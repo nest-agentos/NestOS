@@ -13,33 +13,22 @@ use htmd::{
 use reqwest::{Client, Url, header::CONTENT_TYPE};
 use rmcp::schemars::{self, JsonSchema};
 use scraper::{Html, Selector};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
-use crate::network::{self, Failure};
+use crate::{
+    network::{self, Failure},
+    reddit,
+};
 
 const PAGE_CHARS: usize = 40_000;
 const MAX_DOCUMENT_BYTES: usize = 2 * 1024 * 1024;
 const CACHE_PAGES: usize = 8;
 const CACHE_TTL: Duration = Duration::from_secs(120);
 
-#[derive(Deserialize, JsonSchema, Serialize)]
+#[derive(Deserialize, JsonSchema)]
 pub(crate) struct Args {
     url: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
     offset: Option<usize>,
-}
-
-impl Args {
-    pub(crate) fn is_reddit(&self) -> bool {
-        network::public_url(&self.url).is_ok_and(|url| {
-            url.scheme() == "https"
-                && url.port().is_none()
-                && matches!(
-                    url.host_str(),
-                    Some("www.reddit.com" | "old.reddit.com" | "reddit.com")
-                )
-        })
-    }
 }
 
 type CachedPage = (Url, Instant, Arc<Document>);
@@ -72,16 +61,23 @@ impl PageCache {
     }
 }
 
-pub(crate) async fn run(client: &Client, cache: &PageCache, args: Args) -> Result<String, Failure> {
+pub(crate) async fn run(
+    client: &Client,
+    reddit_client: &Client,
+    cache: &PageCache,
+    args: Args,
+) -> Result<String, Failure> {
     let mut url = network::public_url(&args.url)?;
     url.set_fragment(None);
+    let is_reddit = reddit::supports(&url);
+    let client = if is_reddit { reddit_client } else { client };
     let offset = args.offset.unwrap_or(0);
     let document = if offset > 0 {
         cache
             .get(&url)
             .ok_or_else(|| Failure::new("FETCH_CONTINUATION_EXPIRED"))?
     } else {
-        let text = Arc::new(fetch(client, url.clone()).await?);
+        let text = Arc::new(fetch(client, url.clone(), is_reddit).await?);
         if text.body.chars().count() > PAGE_CHARS {
             cache.insert(url, text.clone());
         }
@@ -95,7 +91,7 @@ pub(crate) async fn run(client: &Client, cache: &PageCache, args: Args) -> Resul
     })
 }
 
-async fn fetch(client: &Client, url: Url) -> Result<Document, Failure> {
+async fn fetch(client: &Client, url: Url, is_reddit: bool) -> Result<Document, Failure> {
     let response = client.get(url).send().await.map_err(|error| {
         Failure::new(if error.is_timeout() {
             "FETCH_TIMEOUT"
@@ -112,7 +108,7 @@ async fn fetch(client: &Client, url: Url) -> Result<Document, Failure> {
         .unwrap_or("text/html")
         .to_owned();
     let bytes = network::bytes(response).await?;
-    render(&final_url, &content_type, &bytes)
+    render(&final_url, &content_type, &bytes, is_reddit)
 }
 
 fn decode(content_type: &str, bytes: &[u8]) -> String {
@@ -127,7 +123,12 @@ fn decode(content_type: &str, bytes: &[u8]) -> String {
     encoding.decode_without_bom_handling(bytes).0.into_owned()
 }
 
-fn render(url: &Url, content_type: &str, bytes: &[u8]) -> Result<Document, Failure> {
+fn render(
+    url: &Url,
+    content_type: &str,
+    bytes: &[u8],
+    is_reddit: bool,
+) -> Result<Document, Failure> {
     let mime = content_type
         .split(';')
         .next()
@@ -136,6 +137,7 @@ fn render(url: &Url, content_type: &str, bytes: &[u8]) -> Result<Document, Failu
         .to_ascii_lowercase();
     let source = decode(content_type, bytes);
     let (title, body) = match mime.as_str() {
+        "text/html" | "application/xhtml+xml" if is_reddit => reddit::render(&source, url)?,
         "text/html" | "application/xhtml+xml" => html(&source)?,
         "text/plain" | "text/markdown" => (None, source),
         _ => return Err(Failure::new("FETCH_CONTENT_TYPE_UNSUPPORTED")),
@@ -195,7 +197,7 @@ fn list_item(handlers: &dyn Handlers, element: &Element) -> Option<HandlerResult
     Some(format!("\n- {}", content.trim()).into())
 }
 
-fn markdown_converter() -> HtmlToMarkdown {
+pub(crate) fn markdown_converter() -> HtmlToMarkdown {
     HtmlToMarkdown::builder()
         .options(Options {
             bullet_list_marker: BulletListMarker::Dash,
@@ -268,7 +270,7 @@ mod tests {
     fn renders_headers_and_gfm_tables() {
         let url = Url::parse("https://example.org/page").unwrap();
         let source = "<h1>帖子标题</h1><nav>导航</nav><p>正文内容</p><table><tr><th>Model</th><th>RAM</th></tr><tr><td>A</td><td>8</td></tr></table><h2>Comments</h2><p>Reply</p>";
-        let result = render(&url, "text/html; charset=utf-8", source.as_bytes()).unwrap();
+        let result = render(&url, "text/html; charset=utf-8", source.as_bytes(), false).unwrap();
         assert_eq!(result.header, "# 帖子标题\nhttps://example.org/page\n\n");
         let result = result.body;
         assert!(result.contains("正文内容") && result.contains("Reply"));

@@ -12,7 +12,8 @@ import {sharpSearchClient} from '../../tools/reddit-collection/sharp-search.mjs'
 const [outputArg, binary = fileURLToPath(new URL('target/release/sp-searchc', import.meta.url))] = process.argv.slice(2);
 assert.ok(outputArg, 'Pass a new output directory');
 const output = resolve(outputArg);
-const python = process.env.SP_SEARCH_COMPARE_PYTHON_URL ?? 'http://127.0.0.1:18881/mcp';
+const python = process.env.SP_SEARCH_COMPARE_PYTHON_URL;
+assert.ok(python, 'Set SP_SEARCH_COMPARE_PYTHON_URL to the separate Python MCP endpoint');
 const deployed = process.env.SP_SEARCH_COMPARE_RUST_URL;
 const rust = deployed ?? 'http://127.0.0.1:18883/mcp';
 const cases = [
@@ -94,7 +95,7 @@ function comparison(previous, next) {
 
 await mkdir(output);
 const child = deployed ? undefined : spawn(binary, [], {env: {...process.env, SP_SEARCHC_BIND: '127.0.0.1:18883',
-    SP_SEARCHC_SEARXNG_URL: 'http://127.0.0.1:1', SP_SEARCHC_REDDIT_MCP_URL: python},
+    SP_SEARCHC_SEARXNG_URL: 'http://127.0.0.1:1'},
 stdio: ['ignore', 'inherit', 'inherit']});
 try {
     if (child) await ready(child);
