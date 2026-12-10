@@ -15,6 +15,7 @@ interface ProjectPermissions {
     assign(input: unknown, authorize: () => Promise<boolean>): Promise<unknown>;
     list(userId: string, serverId: string): Promise<unknown>;
     listAssigned(userId: string, serverId: string): Promise<unknown>;
+    harnessOptions(userId: string, serverId: string, projectId: string): Promise<unknown>;
 }
 export function cellsIdentityApi(identities: CellsIdentities, audit: AuditPort, enrolled: () => Promise<string[]>,
     adminCells: () => Promise<ProjectRemoteMountService | undefined>,
@@ -71,9 +72,9 @@ function projectAccessApi(audit: AuditPort, projects: ProjectPermissions): UserP
             if (request.method === 'GET') {
                 const query = new URL(request.url ?? '/', 'https://localhost').searchParams;
                 const user = query.get('userId') ?? '', node = query.get('serverId') ?? '';
-                const assigned = query.get('view') === 'assigned';
-                stage = assigned ? 'list-assigned' : 'list';
-                const choices = await (assigned ? projects.listAssigned(user, node) : projects.list(user, node));
+                const view = query.get('view');
+                stage = view === 'assigned' ? 'list-assigned' : view === 'harnesses' ? 'list-harnesses' : 'list';
+                const choices = await readProjectAccess(projects, user, node, view, query.get('serverProjectId'));
                 event('success'); json(response, 200, choices);
                 return;
             }
@@ -83,4 +84,13 @@ function projectAccessApi(audit: AuditPort, projects: ProjectPermissions): UserP
             event('success'); json(response, 200, receipt);
         } catch (error) {event('failure', userErrorCode(error, 'CELLS_PROJECT_ACCESS_FAILED')); throw error;}
     };
+}
+
+
+function readProjectAccess(projects: ProjectPermissions, userId: string, serverId: string, view: string | null, projectId: string | null) {
+    if (view === 'harnesses') {
+        if (!projectId || !/^[a-zA-Z0-9_-]{1,128}$/.test(projectId)) throw new FSError('EINVAL', 'Invalid Cells project ID');
+        return projects.harnessOptions(userId, serverId, projectId);
+    }
+    return view === 'assigned' ? projects.listAssigned(userId, serverId) : projects.list(userId, serverId);
 }

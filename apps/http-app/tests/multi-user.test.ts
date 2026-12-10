@@ -318,6 +318,49 @@ async function assertAssignedCellsProjects(aliceGrant: {userId: string; projectI
     }
 }
 
+it('requires a dedicated identity and limits a managed project to the chosen Harness', async () => {
+    const cells = await managedCellsFixture('harness-user'), peer = await enrollBob('harness-user');
+    const remote = (await view(admin.fetcher, 'assign-harness-admin')).services.projects.remoteMounts!;
+    const connectionId = await remote.saveConnection({name:'Scoped Cells', endpoint:cells.endpoint}, 'SHARED_CELLS_TOKEN');
+    try {
+        const grant = {userId:'harness-user', projectId:'chosen-harness', serverId:'managed-node', serverProjectId:'alice-native', access:'rw', harnessProfileIds:['codex']};
+        const identity = await (await admin.fetcher(origin() + '/api/user-permissions/cells')).json();
+        const expectedRevision = identity.nodes.find((node: {serverId:string}) => node.serverId === grant.serverId)?.revision ?? 0;
+        const mapping = {serverId:grant.serverId, mode:'individual', expectedRevision, users:[{userId:grant.userId, connectionId}]};
+        expect((await writeCellsAccess('', mapping)).status).toBe(200);
+        const options = origin() + '/api/user-permissions/cells/projects?' + new URLSearchParams({
+            userId:grant.userId,serverId:grant.serverId,serverProjectId:grant.serverProjectId,view:'harnesses',
+        });
+        expect(await (await admin.fetcher(options)).json()).toEqual({profiles:[{id:'codex',kind:'codex'},{id:'claude',kind:'claude'}]});
+        expect((await writeCellsAccess('/projects', {...grant, access:'ro'})).status).toBe(400);
+        expect((await writeCellsAccess('/projects', {...grant, harnessProfileIds:['missing']})).status).toBe(403);
+        expect((await writeCellsAccess('/projects', grant)).status).toBe(200);
+        const client = new HttpViewClient('assigned-harness-user', origin() + '/api/application', peer.fetcher);
+        try {await assertManagedHarness(await client.start(), grant, cells);}
+        finally {await client.close();}
+    } finally {
+        await remote.removeConnection(connectionId);
+        await peer.restore();
+        await cells.close();
+    }
+}, 30_000);
+
+async function assertManagedHarness(app: Awaited<ReturnType<typeof view>>, grant: {userId:string;projectId:string}, cells: Awaited<ReturnType<typeof managedCellsFixture>>) {
+    const mounts = app.services.projects.remoteMounts!;
+    const client = await mounts.projectHarness(grant.projectId);
+    try {
+        expect((await client.profiles()).profiles.map(profile=>profile.id)).toEqual(['codex']);
+        expect((await client.list('codex')).sessions).toEqual([]);
+        expect((await client.create('codex', 'alice-native')).session.id).toBe('native-1');
+        const before = cells.requests.length;
+        await expect(client.list('claude')).rejects.toMatchObject({code:'EACCES'});
+        expect(cells.requests).toHaveLength(before);
+        expect((await writeCellsAccess('/projects', {userId:grant.userId, projectId:grant.projectId, access:'none'})).status).toBe(200);
+        await expect(client.list('codex')).rejects.toThrow();
+        expect(await readAssignedCellsProjects(grant.userId)).toEqual([]);
+    } finally {await client.close();}
+}
+
 function measureCellsRequests(fetcher: typeof fetch) {
     let logical = 0, http = 0;
     const measured: typeof fetch = (input, init) => {

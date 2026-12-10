@@ -43,6 +43,10 @@ export class UserApplications {
         if (!this.managedCells) throw new FSError('ECAPABILITY', 'Managed Cells access unavailable');
         return this.managedCells.list(userId, serverId);
     }
+    listCellsHarnessOptions(userId: string, serverId: string, serverProjectId: string) {
+        if (!this.managedCells) throw new FSError('ECAPABILITY', 'Managed Cells access unavailable');
+        return this.managedCells.harnessOptions(userId, serverId, serverProjectId);
+    }
     listAssignedCellsProjects(userId: string, serverId: string) {
         if (!this.managedCells) throw new FSError('ECAPABILITY', 'Managed Cells access unavailable');
         return this.managedCells.listAssigned(userId, serverId, async id => (await this.get(id)).projects);
@@ -176,6 +180,7 @@ export async function startUserHost(options: HttpHostOptions) {
                 assign: (input, authorize) => users.assignCellsProject(input, authorize),
                 list: (userId, serverId) => users.listCellsProjects(userId, serverId),
                 listAssigned: (userId, serverId) => users.listAssignedCellsProjects(userId, serverId),
+                harnessOptions: (userId, serverId, projectId) => users.listCellsHarnessOptions(userId, serverId, projectId),
             });
         const modelPermissions = personalModelsApi(audit, async id => (await users.get(id)).models);
         const modelBudgets = globalModelBudgetsApi(budgets, audit, enrolledUsers, async () => (await users.get('admin')).models);

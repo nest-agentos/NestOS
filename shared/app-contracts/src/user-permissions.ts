@@ -29,7 +29,7 @@ export interface CellsProjectTarget {
     projectId: string;
 }
 export type CellsProjectChange = CellsProjectTarget & (
-    {access: 'none'} | {access: 'ro' | 'rw'; serverId: string; serverProjectId: string}
+    {access: 'none'} | {access: 'ro' | 'rw'; serverId: string; serverProjectId: string; harnessProfileIds?: string[]}
 );
 export interface CellsProjectChoice {
     id: string;
@@ -38,7 +38,11 @@ export interface CellsProjectChoice {
 }
 export interface CellsProjectAssignment extends CellsProjectChoice {
     serverProjectId: string;
+    harnessProfileIds?: string[];
 }
+
+export interface CellsHarnessChoice {id: string; kind: string}
+export interface CellsHarnessOptions {profiles: CellsHarnessChoice[]; reason?: string}
 
 export interface CellsProjectReceipt extends CellsProjectTarget {
     name?: string;
@@ -52,6 +56,7 @@ export interface CellsIdentityManagement {
     overview(signal?: AbortSignal): Promise<CellsIdentityOverview>;
     replace(change: CellsIdentityChange): Promise<CellsIdentityNode>;
     listProjects?(userId: string, serverId: string, signal?: AbortSignal): Promise<CellsProjectChoice[]>;
+    projectHarnessOptions?(userId: string, serverId: string, serverProjectId: string, signal?: AbortSignal): Promise<CellsHarnessOptions>;
     listAssignments?(userId: string, serverId: string, signal?: AbortSignal): Promise<CellsProjectAssignment[]>;
     changeProject?(change: CellsProjectChange): Promise<CellsProjectReceipt>;
 }

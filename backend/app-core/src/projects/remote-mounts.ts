@@ -71,6 +71,7 @@ export interface RemoteFileSourceProvider {
 export interface ProjectRemoteMount extends RemoteFileConnection {
     managed?: 'active' | 'revoked';
     managedIdentity?: string;
+    harnessProfileIds?: string[];
     capabilities?: import('@nestos/cells-driver').RemoteProjectCapabilities;
     serverProjectId?: string; serverProjectRevision?: number; fileBindingIdentity?: string; serverId?: string; mountId: string; at: string; root: string; access: 'ro' | 'rw'; connectionId?: string;
 }
@@ -214,14 +215,28 @@ export class ProjectRemoteMountService {
     }
     mountedProjectIds(): string[] { return Object.keys(this.catalog.projects); }
     list(projectId: string): ProjectRemoteMount[] {
-        return structuredClone((this.catalog.projects[projectId] ?? []).map(mount => {
+        const mounts = this.catalog.projects[projectId] ?? [];
+        const managedRoot = mounts.find(mount => mount.at === '/' && mount.managed === 'active' && mount.harnessProfileIds?.length);
+        return structuredClone(mounts.map(mount => {
+            if (mount.managed && managedRoot) return {...mount, connectionId: managedRoot.managedIdentity};
             const connection = mount.connectionId && this.connections().find(item => item.id === mount.connectionId);
             if (connection) return { ...mount, ...(connection.protocol==='webdav'?{anonymous:connection.anonymous,authorization:undefined}:{}),
                 protocol:connection.protocol, endpoint:connection.endpoint, username:connection.username, credentialRef:connection.credentialRef,serverId:connection.serverId };
             return mount.connectionId ? { ...mount, endpoint:'',credentialRef:'' } : mount;
         }));
     }
-    connections(): RemoteFileSystemConfig[] { return structuredClone(this.catalog.connections ?? []); }
+    connections(): RemoteFileSystemConfig[] {
+        const saved = this.catalog.connections ?? [];
+        const managed = new Map<string, RemoteFileSystemConfig>();
+        for (const mounts of Object.values(this.catalog.projects)) {
+            const root = mounts.find(mount => mount.at === '/' && mount.managed === 'active' && mount.harnessProfileIds?.length);
+            if (root?.managedIdentity) managed.set(root.managedIdentity, {
+                id:root.managedIdentity, name:root.serverId!, serverId:root.serverId, endpoint:root.endpoint,
+                credentialRef:'', authorization:root.authorization, projects:true,
+            });
+        }
+        return structuredClone([...saved, ...managed.values()]);
+    }
     async nodeOverview(id: string, options?: OperationOptions): Promise<import('@nestos/app-contracts/services').CellsNodeOverview> {
         const started = performance.now(), operationId = randomUUID(), connection = this.connection(id);
         checkOperation(options);
@@ -274,7 +289,7 @@ export class ProjectRemoteMountService {
             this.recordFailure(error, {stage: 'connection-lookup', connectionId: id});
             throw error;
         }
-        if (this.isUnmanagedCells(connection)) this.denyUnmanagedCells('cells.connection.open', {connectionId: id});
+        if (this.isUnmanagedCells(connection) && connection.credentialRef) this.denyUnmanagedCells('cells.connection.open', {connectionId: id});
         return connection;
     }
     async resolveConnection(id: string, options?: OperationOptions): Promise<RemoteFileSystemConfig> {
@@ -312,6 +327,22 @@ export class ProjectRemoteMountService {
             const projects = await client.list({timeoutMs: 5000});
             return projects.filter(project => project.capabilities?.fileRead && sameFileAuthorization(connection.authorization, project.authorization));
         } finally {await client.close();}
+    }
+    async managedProjectHarnesses(connectionId: string, serverId: string, projectId: string) {
+        const connection = await this.verifiedManagedConnection(connectionId, serverId);
+        const client = this.provider.projects!(connection);
+        let harness: HarnessClient | undefined;
+        try {
+            const [roots, project] = await Promise.all([client.roots({timeoutMs:5000}), client.read(projectId, {timeoutMs:5000})]);
+            if (roots.backend !== 'bubblewrap' || !roots.execution) return {profiles: [], reason: 'sandboxRequired'};
+            if (!project.capabilities?.sessionControl || project.access !== 'rw'
+                || !sameFileAuthorization(connection.authorization, project.authorization))
+                return {profiles: [], reason: 'sessionGrantRequired'};
+            harness = client.harness(project);
+            const {profiles} = await harness.profiles({timeoutMs:5000});
+            return {profiles: profiles.filter(profile => profile.projectRuntime && profile.capabilities.create
+                && profile.capabilities.history && profile.capabilities.interrupt).map(({id,kind}) => ({id,kind}))};
+        } finally {try {await harness?.close();} finally {await client.close();}}
     }
     async readManagedProject(connectionId: string, serverId: string, serverProjectId: string) {
         const connection = await this.verifiedManagedConnection(connectionId, serverId);
@@ -660,7 +691,7 @@ export class ProjectRemoteMountService {
             const mounts = this.list(projectId);
             if (!mounts.length || mounts.some(mount => !mount.managed)) throw new FSError('ENOENT', 'Managed Cells project not found');
             if (mounts.every(mount => mount.managed === 'revoked')) return;
-            await this.changeManagedProject(projectId, mounts.map(mount => ({...mount, managed: 'revoked'})), mounts);
+            await this.changeManagedProject(projectId, mounts.map(({connectionId: _derived, ...mount}) => ({...mount, managed: 'revoked'})), mounts);
         }));
     }
     private async changeManagedProject(projectId: string, mounts: ProjectRemoteMount[], previous: ProjectRemoteMount[]) {
@@ -721,7 +752,7 @@ export class ProjectRemoteMountService {
         if (options?.requireRegistered && (!mount.serverProjectId || !Number.isSafeInteger(mount.serverProjectRevision) || mount.serverProjectRevision! < 1 || !mount.authorization))
             throw new FSError('ECAPABILITY','Project harness requires an existing authorized registration');
         const fingerprint = JSON.stringify(this.list(projectId));
-        const client=this.provider.projects(await this.resolveConnection(mount.connectionId, options));
+        const client=await this.projectClientFor(mount, options);
         try {
             const project=options?.requireRegistered || mount.serverProjectId ? await (client.readForHarness ?? client.read).call(client, mount.serverProjectId!, options)
                 : await client.register({name:projectId,alias:mount.alias,path:mount.root.replace(/^\//,''),access:mount.access},options);
@@ -735,6 +766,16 @@ export class ProjectRemoteMountService {
                 throw new FSError('ECONFLICT', 'Project authorization changed');
             return {client, project, mount, fingerprint, connectionId: mount.connectionId};
         } catch(error) {await client.close();throw error;}
+    }
+    private async projectClientFor(mount: ProjectRemoteMount, options?: OperationOptions): Promise<ProjectClient> {
+        if (mount.managed) {
+            if (!this.managedCellsAccess?.projects || !mount.harnessProfileIds?.length)
+                throw new FSError('EACCES', 'No remote Harness profiles are assigned');
+            await this.authorizeManaged(mount);
+            return this.managedCellsAccess.projects(mount, () => this.authorizeManaged(mount));
+        }
+        if (!this.provider.projects || !mount.connectionId) throw new FSError('ECAPABILITY', 'Project binding unavailable');
+        return this.provider.projects(await this.resolveConnection(mount.connectionId, options));
     }
     async executionSettings(projectId: string, options?: OperationOptions) {
         const root = this.list(projectId).find(m => m.at === '/');
@@ -923,7 +964,7 @@ export class ProjectRemoteMountService {
         const root=this.list(target.projectId).find(m=>m.at==='/');
         if (!root?.connectionId || !root.serverProjectId) throw new FSError('EACCES','Session project is not mounted');
         const fingerprint=JSON.stringify(this.list(target.projectId));
-        const client=this.provider.projects(await this.resolveConnection(root.connectionId,{timeoutMs:10000}));
+        const client=await this.projectClientFor(root, {timeoutMs:10000});
         let harness: HarnessClient | undefined;
         try {
             const project=await client.read(root.serverProjectId,{timeoutMs:10000});
@@ -959,7 +1000,7 @@ export class ProjectRemoteMountService {
         if (!root?.connectionId || !root.serverProjectId || !this.provider.projects) throw new FSError('ECAPABILITY', 'Cells project drafts are unavailable');
         const fingerprint = JSON.stringify(this.list(projectId));
         this.checkHarnessAccess(projectId, fingerprint, root.connectionId);
-        const client = this.provider.projects(await this.resolveConnection(root.connectionId, {timeoutMs: 10000}));
+        const client = await this.projectClientFor(root, {timeoutMs: 10000});
         try {
             this.checkHarnessAccess(projectId, fingerprint, root.connectionId);
             const project = {id: root.serverProjectId, revision: root.serverProjectRevision!};
@@ -979,7 +1020,8 @@ export class ProjectRemoteMountService {
         };
         checkAccess();
         if (!this.provider.projects) throw new FSError('ECAPABILITY', 'Remote draft recovery is unavailable');
-        const client = this.provider.projects(await this.resolveConnection(target.connectionId, {timeoutMs: 10000}));
+        const mount = this.list(projectId).find(item => item.at === '/')!;
+        const client = await this.projectClientFor(mount, {timeoutMs: 10000});
         try {
             const project = await client.read(target.serverProjectId, {timeoutMs: 10000});
             if (project.revision !== this.list(projectId).find(mount => mount.at === '/')!.serverProjectRevision)
@@ -1145,7 +1187,7 @@ export class ProjectRemoteMountService {
         } catch (error) {
             if (cancelledByCaller(parent)) {this.setStatus(mount.mountId, previous); return;}
             const current = mount.connectionId ? this.connections().find(item => item.id === mount.connectionId) : undefined;
-            if (current && !this.isMountAuthorizationOutdated(mount, current)) await this.detectAuthorizationChange(error, current, scoped);
+            if (!mount.managed && current && !this.isMountAuthorizationOutdated(mount, current)) await this.detectAuthorizationChange(error, current, scoped);
             const failure = this.recordFailure(error, {...context, durationMs: Date.now() - started}, scoped.signal?.aborted ? 'timeout' : undefined);
             this.observations.set(mount.mountId, {...this.observations.get(mount.mountId), checkedAt: Date.now(), failure});
             // The remote file gate can reject reads during execution while the connection stays usable.
@@ -1173,7 +1215,7 @@ export class ProjectRemoteMountService {
     }
     async inspectProjectAccess(projectId: string, options?: OperationOptions): Promise<void> {
         const root = this.list(projectId).find(mount => mount.at === '/');
-        if (!root?.connectionId || !this.provider.projects) return;
+        if (root?.managed || !root?.connectionId || !this.provider.projects) return;
         const started = Date.now(), operationId = randomUUID(), fingerprint = JSON.stringify(this.list(projectId));
         try {
             const connection = await this.resolveConnection(root.connectionId, options);
@@ -1512,7 +1554,7 @@ function fileBindingError(reason: string, message: string): FSError {
 }
 
 function sameManagedMounts(before: ProjectRemoteMount[], after: ProjectRemoteMount[]): boolean {
-    const fingerprint = (mounts: ProjectRemoteMount[]) => JSON.stringify(mounts.map(({mountId: _id, credentialRef: _ref, ...grant}) => grant));
+    const fingerprint = (mounts: ProjectRemoteMount[]) => JSON.stringify(mounts.map(({mountId: _id, credentialRef: _ref, connectionId: _derived, ...grant}) => grant));
     return fingerprint(before) === fingerprint(after);
 }
 
@@ -1524,6 +1566,10 @@ function validateMount(mount: ProjectRemoteMount): void {
     if (mount.managed !== undefined && (!['active', 'revoked'].includes(mount.managed) || !mount.serverId
         || !mount.authorization || mount.authorization.anonymous || typeof mount.managedIdentity !== 'string' || !mount.managedIdentity || mount.connectionId || mount.protocol === 'webdav'))
         throw new FSError('EINVAL', 'Invalid managed Cells mount');
+    if (mount.harnessProfileIds !== undefined && (!mount.managed || mount.at !== '/' || mount.access !== 'rw'
+        || !Array.isArray(mount.harnessProfileIds) || !mount.harnessProfileIds.length || mount.harnessProfileIds.length > 32
+        || mount.harnessProfileIds.some(id => !/^[a-zA-Z0-9_-]{1,128}$/.test(id))))
+        throw new FSError('EINVAL','Invalid managed Harness profile list');
     normalizeVirtualPath(mount.root);
     const url = new URL(mount.endpoint);
     if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password || url.search || url.hash

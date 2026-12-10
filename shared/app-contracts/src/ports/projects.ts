@@ -167,6 +167,7 @@ export type ProjectFolder = SessionFolder & {
 export interface ProjectRemoteMount extends RemoteFileConnection {
     managed?: 'active' | 'revoked';
     managedIdentity?: string;
+    harnessProfileIds?: string[];
     capabilities?: import('@nestos/cells-driver').RemoteProjectCapabilities;
     serverProjectId?: string;
     serverProjectRevision?: number;
@@ -305,6 +306,7 @@ export interface ProjectRemoteMountService {
     verifyCellsIdentity?(id: string, serverId: string): Promise<{principalId: string; authorizationRevision: string}>;
     managedConnection?(id: string, serverId: string, principalId: string, authorizationRevision: string): RemoteFileSystemConfig;
     managedCredential?(reference: string): Promise<string>;
+    managedProjectHarnesses?(connectionId: string, serverId: string, projectId: string): Promise<import('../user-permissions').CellsHarnessOptions>;
     listManagedProjects?(connectionId: string, serverId: string): Promise<HarnessContracts.RemoteProject[]>;
     readManagedProject?(connectionId: string, serverId: string, serverProjectId: string): Promise<{
         connection: RemoteFileSystemConfig; project: HarnessContracts.RemoteProject;
@@ -542,7 +544,7 @@ export declare function exportRemoteSession(projects: ProjectService, folder: st
 }>;
 
 /** UI capabilities exclude credential injection, host change hooks and source composition. */
-export type ProjectRemoteMountPort = Omit<ProjectRemoteMountService, 'projectDraft' | 'assertCellsConfiguration' | 'verifyCellsIdentity' | 'managedConnection' | 'managedCredential' | 'readManagedProject' | 'listManagedProjects'
+export type ProjectRemoteMountPort = Omit<ProjectRemoteMountService, 'projectDraft' | 'assertCellsConfiguration' | 'verifyCellsIdentity' | 'managedConnection' | 'managedCredential' | 'managedProjectHarnesses' | 'readManagedProject' | 'listManagedProjects'
     | 'bindManagedProject' | 'revokeManagedProject' | 'discardManagedProject' | 'mountedProjectIds' | 'beforeMCPChange' | 'beforeMCPDelete' | 'setMCPCredential' | 'compose'>;
 
 /** Business recovery uses stable session identities, never browser capability handles. */

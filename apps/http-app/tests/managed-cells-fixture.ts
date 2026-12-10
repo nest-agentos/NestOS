@@ -1,27 +1,41 @@
 import {createServer, type IncomingMessage, type ServerResponse} from 'node:http';
 import {close, listen} from './tls-fixture';
 
-export async function managedCellsFixture() {
+export async function managedCellsFixture(principalId = 'shared') {
     const requests: Array<{path: string; project?: string; readonly?: string}> = [], created = new Set<string>();
-    const server = createServer((request, response) => {void reply(request, response, requests, created).catch(() => json(response, {code: 'EIO'}, 500));});
+    const authorization = {principalId, anonymous: false, revision: 'a'.repeat(64)};
+    const server = createServer((request, response) => {void reply(request, response, requests, created, authorization).catch(() => json(response, {code: 'EIO'}, 500));});
     return {endpoint: 'http://127.0.0.1:' + await listen(server), requests, close: () => close(server)};
 }
 
-const authorization = {principalId: 'shared', anonymous: false, revision: 'a'.repeat(64)};
-const node = {version: 1, serverId: 'managed-node', fileProtocol: 'fs-agent-http-v1', api: {version: 1}, httpEndpoint: '/',
-    harness: true, projects: true, authorization};
+type Authorization = {principalId: string; anonymous: boolean; revision: string};
+const harness = {epoch:'managed-test', profiles:['codex', 'claude'].map(id=>({id, kind:id, projectRuntime:true, workspaces:[],
+    capabilities:{create:true, resume:true, history:true, interrupt:true, interactions:false}}))};
 
-async function reply(request: IncomingMessage, response: ServerResponse, requests: Awaited<ReturnType<typeof managedCellsFixture>>['requests'], created: Set<string>) {
+async function reply(request: IncomingMessage, response: ServerResponse, requests: Awaited<ReturnType<typeof managedCellsFixture>>['requests'], created: Set<string>, authorization: Authorization) {
+    const node = {version:1, serverId:'managed-node', fileProtocol:'fs-agent-http-v1', api:{version:1}, httpEndpoint:'/',
+        harness:true, projects:true, authorization};
     const url = new URL(request.url!, 'http://localhost'), path = url.pathname, project = request.headers['x-fsagent-project'] as string | undefined;
     const readonly = request.headers['x-fsagent-project-readonly'] as string | undefined;
     requests.push({path, project, readonly});
     if (request.headers.authorization !== 'Bearer SHARED_CELLS_TOKEN') return json(response, {code: 'EACCES'}, 403);
     if (path === '/v1/capabilities') return json(response, {node});
-    if (path === '/v1/api/projects/list') return json(response, {ok: true, value: {projects: ['alice-native', 'bob-native'].map(projectRecord)}});
+    if (path === '/v1/api/projects/roots') return json(response, {ok:true,value:{roots:[],execution:true,backend:'bubblewrap'}});
+    if (path === '/v1/api/harness/profiles') return json(response, {ok:true,value:harness});
+    if (path === '/v1/api/harness/sessions') return json(response, {ok:true,value:{sessions:[],nextCursor:null}});
+    if (path === '/v1/api/harness/create') {
+        const input = JSON.parse(await body(request));
+        if (input.profileId !== 'codex' || input.projectId !== 'alice-native' || input.workspaceId !== 'alice-native')
+            return json(response, {ok:false,error:{code:'EACCES',outcome:'not-committed'}});
+        return json(response,{ok:true,value:{requestId:input.requestId,epoch:'managed-test',outcome:'committed',
+            result:{session:{id:'native-1',title:'New managed session',cwd:'/projects/alice-native',status:'idle',updatedAt:null,resumable:true}}}});
+    }
+
+    if (path === '/v1/api/projects/list') return json(response, {ok: true, value: {projects: ['alice-native', 'bob-native'].map(id => projectRecord(id, authorization))}});
     if (path === '/v1/api/projects/read') {
         const {projectId} = JSON.parse(await body(request));
         if (!['alice-native', 'bob-native'].includes(projectId)) return json(response, {ok: false, error: {code: 'ENOENT'}});
-        return json(response, {ok: true, value: {node, project: projectRecord(projectId)}});
+        return json(response, {ok: true, value: {node, project: projectRecord(projectId, authorization), harness}});
     }
     if (!project || request.headers['x-fsagent-project-revision'] !== '1') return json(response, {code: 'EACCES'}, 403);
     if (path === '/v1/exports') return json(response, {version: 1, exports: [{alias: 'docs', access: 'rw', strongRevision: true, nameSemantics: 'source'}]});
@@ -38,7 +52,7 @@ async function reply(request: IncomingMessage, response: ServerResponse, request
     return json(response, {code: 'ENOENT'}, 404);
 }
 
-function projectRecord(id: string) {
+function projectRecord(id: string, authorization: Authorization) {
     return {id, name: id, alias: 'docs', path: id, access: 'rw', revision: 1, mounts: [], authorization,
         capabilities: {fileRead: true, fileWrite: true, run: true, sessionRead: true, sessionControl: true}};
 }

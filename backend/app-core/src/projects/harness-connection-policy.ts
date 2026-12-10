@@ -34,7 +34,10 @@ export function harnessProjectIdentity(connection: HarnessExecutionConnection, m
     const authorization = validateAuthorization(node.authorization), granted = validateAuthorization(root.authorization);
     if (!authorization || !granted || canonical(authorization) !== canonical(granted))
         throw new FSError('EACCES', 'Remote project authorization is unavailable or changed');
-    if (root.capabilities && (!root.capabilities.run || !root.capabilities.sessionControl))
+    if (root.managed) {
+        if (!root.capabilities?.sessionControl || !root.harnessProfileIds?.includes(connection.profileId))
+            throw new FSError('EACCES', 'Harness profile is not assigned for this project');
+    } else if (root.capabilities && (!root.capabilities.run || !root.capabilities.sessionControl))
         throw new FSError('EACCES', 'Remote project does not authorize Agent execution');
     const grants = [...mounts].sort((a, b) => a.at < b.at ? -1 : a.at > b.at ? 1 : 0).map(mount => ({
         mountId: mount.mountId, connectionId: mount.connectionId!, alias: mount.alias, root: mount.root, at: mount.at, access: mount.access,

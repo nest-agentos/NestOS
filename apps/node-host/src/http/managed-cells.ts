@@ -1,20 +1,22 @@
 import {randomUUID} from 'node:crypto';
-import {createCellsDriver, type RemoteProject} from '@nestos/cells-driver';
+import {createCellsDriver, type ProjectClient, type RemoteProject} from '@nestos/cells-driver';
 import type {ApplicationRuntime, ManagedCellsAccess, ProjectRemoteMount} from '@nestos/app-core';
 import type {ProjectRemoteMountService, RemoteFileSystemConfig} from '@nestos/app-contracts/services';
 import {FSError, normalizeVirtualPath} from '@nestos/vfs-core';
 import {z} from 'zod';
-import type {CellsProjectAssignment, CellsProjectChoice} from '@nestos/app-contracts/user-permissions';
+import type {CellsHarnessOptions, CellsProjectAssignment, CellsProjectChoice} from '@nestos/app-contracts/user-permissions';
 import type {AuditPort} from '../logging/audit-log';
 import {tracedCellsFetch} from '../logging/request-trace';
 import type {CellsIdentities} from './cells-identities';
+import {restrictProjectClient} from './managed-cells-harness';
 
 const target = z.object({userId: z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/),
     projectId: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/)});
 const change = z.union([
     target.extend({access: z.literal('none')}).strict(),
     target.extend({access: z.enum(['ro', 'rw']), serverId: z.string().min(1).max(256),
-        serverProjectId: z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/)}).strict(),
+        serverProjectId: z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/),
+        harnessProfileIds: z.array(z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/)).max(32).optional()}).strict(),
 ]);
 
 export class ManagedCells {
@@ -26,7 +28,7 @@ export class ManagedCells {
             if (!(await this.enrolled()).includes(userId)) throw new FSError('EACCES', 'Cells project owner is no longer enrolled');
             await this.connection(userId, mount);
         };
-        return {authorize, open: async (mount, revalidate, options) => {
+        return {authorize, projects: (mount, revalidate) => this.openSessions(userId, mount, revalidate, audit), open: async (mount, revalidate, options) => {
             const source = await this.connection(userId, mount);
             const fetch = tracedCellsFetch(undefined, event => audit.write({...event, cellsServerId: mount.serverId,
                 cellsPrincipalId: mount.authorization?.principalId, cellsProjectId: mount.serverProjectId}));
@@ -47,6 +49,36 @@ export class ManagedCells {
         }};
     }
 
+    private async openSessions(userId: string, mount: ProjectRemoteMount, revalidate: () => Promise<void>, audit: AuditPort): Promise<ProjectClient> {
+        const connection = (await this.connection(userId, mount)).connection;
+        const fetch = tracedCellsFetch(undefined, event => audit.write({...event, cellsServerId:mount.serverId, cellsProjectId:mount.serverProjectId}));
+        const driver = createCellsDriver(async () => {
+            const current = await this.connection(userId, mount);
+            if (current.connection.endpoint !== connection.endpoint) throw new FSError('ECONFLICT', 'Cells connection changed');
+            return current.remote.managedCredential!(current.connection.credentialRef);
+        }, revalidatedSessionFetch(connection.endpoint, fetch, revalidate));
+        const client = driver.projects(connection);
+        try {
+            const roots = await client.roots({timeoutMs:5000});
+            if (roots.backend !== 'bubblewrap' || !roots.execution) throw new FSError('EACCES','Cells Harnesses require a sandbox');
+        } catch (error) {
+            await driver.dispose();
+            throw error;
+        }
+        const close = client.close.bind(client);
+        client.close = async () => {try {await close();} finally {await driver.dispose();}};
+        return restrictProjectClient(client, mount);
+    }
+
+    async harnessOptions(userId: string, serverId: string, serverProjectId: string): Promise<CellsHarnessOptions> {
+        if (!(await this.enrolled()).includes(userId)) throw new FSError('EACCES', 'An enrolled user is required');
+        const mapping = this.identities.mapping(userId, serverId);
+        if (!mapping.dedicated) return {profiles: [], reason: 'dedicatedIdentity'};
+        const remote = await this.adminCells();
+        if (!remote?.readManagedProject || !remote.managedProjectHarnesses) return {profiles: [], reason: 'unsupportedNode'};
+        return remote.managedProjectHarnesses(mapping.connectionId, serverId, serverProjectId);
+    }
+
     async list(userId: string, serverId: string): Promise<CellsProjectChoice[]> {
         if (!(await this.enrolled()).includes(userId)) throw new FSError('EACCES', 'An enrolled user is required');
         const mapping = this.identities.mapping(userId, serverId), remote = await this.adminCells();
@@ -62,7 +94,7 @@ export class ManagedCells {
         return (await projects.storedProjectSummaries()).flatMap(({id, name}) => {
             const root = projects.remoteMounts?.list(id).find(mount => mount.at === '/');
             return root?.managed === 'active' && root.serverId === serverId && root.serverProjectId
-                ? [{id, name, serverProjectId: root.serverProjectId, access: root.access}] : [];
+                ? [{id, name, serverProjectId: root.serverProjectId, access: root.access, ...(root.harnessProfileIds?.length && {harnessProfileIds: root.harnessProfileIds})}] : [];
         });
     }
 
@@ -73,11 +105,24 @@ export class ManagedCells {
         if (!await authorize() || !(await this.enrolled()).includes(request.userId))
             throw new FSError('EACCES', 'Verified administrator and enrolled user required');
         if (request.access === 'none') return this.revoke(request, openUser);
+        if (request.access === 'ro' && request.harnessProfileIds?.length)
+            throw new FSError('EINVAL', 'Read-only file grants cannot start native sessions');
         const mapping = this.identities.mapping(request.userId, request.serverId), remote = await this.adminCells();
         if (!remote?.readManagedProject) throw new FSError('ECAPABILITY', 'Registered Cells project inspection unavailable');
         const {connection, project} = await remote.readManagedProject(mapping.connectionId, request.serverId, request.serverProjectId);
-        const mounts = projectMounts(connection, project, request.access, mapping.bindingId);
         const projects = await openUser(request.userId);
+        const previous = projects.remoteMounts?.list(request.projectId).find(mount => mount.at === '/' && mount.managed);
+        const harnessProfileIds = request.access === 'rw'
+            ? [...new Set(request.harnessProfileIds ?? previous?.harnessProfileIds)].sort() : [];
+        if (harnessProfileIds.length) {
+            if (!mapping.dedicated)
+                throw new FSError('EACCES', 'Harness sessions require a dedicated Cells identity and writable project');
+            if (!remote.managedProjectHarnesses) throw new FSError('ECAPABILITY', 'Cells Harness catalog unavailable');
+            const available = await remote.managedProjectHarnesses(mapping.connectionId, request.serverId, request.serverProjectId);
+            if (harnessProfileIds.some(id => !available.profiles.some(profile => profile.id === id)))
+                throw new FSError('EACCES', 'A selected Harness profile is unavailable for the project');
+        }
+        const mounts = projectMounts(connection, project, request.access, mapping.bindingId, harnessProfileIds);
         if (!await authorize()) throw new FSError('EACCES', 'Administrator enrollment changed during verification');
         const result = await projects.assignManagedCellsProject(request.projectId, project.name, mounts);
         return {userId: request.userId, projectId: result.project.id, name: result.name, access: request.access};
@@ -92,6 +137,7 @@ export class ManagedCells {
 
     private async connection(userId: string, mount: ProjectRemoteMount) {
         const mapping = this.identities.mapping(userId, mount.serverId!);
+        if (mount.harnessProfileIds?.length && !mapping.dedicated) throw new FSError('EACCES', 'Cells session identity is no longer dedicated');
         if (mapping.bindingId !== mount.managedIdentity || mapping.principalId !== mount.authorization?.principalId
             || mapping.authorizationRevision !== mount.authorization.revision)
             throw new FSError('EACCES', 'Cells identity mapping changed; assign the project again');
@@ -102,7 +148,7 @@ export class ManagedCells {
     }
 }
 
-function projectMounts(connection: RemoteFileSystemConfig, project: RemoteProject, access: 'ro' | 'rw', managedIdentity: string): ProjectRemoteMount[] {
+function projectMounts(connection: RemoteFileSystemConfig, project: RemoteProject, access: 'ro' | 'rw', managedIdentity: string, harnessProfileIds: string[]): ProjectRemoteMount[] {
     if (access === 'rw' && (project.access !== 'rw' || !project.capabilities?.fileWrite))
         throw new FSError('EROFS', 'The mapped Cells account has read-only access to this project');
     const declarations = [{alias: project.alias, path: project.path, at: '/workspace', access: project.access}, ...project.mounts];
@@ -113,7 +159,10 @@ function projectMounts(connection: RemoteFileSystemConfig, project: RemoteProjec
             credentialRef: randomUUID(), mountId: randomUUID(), alias: item.alias, root: normalizeVirtualPath('/' + item.path),
             at: item.at.slice('/workspace'.length) || '/', access: access === 'ro' ? 'ro' : item.access,
             serverProjectId: project.id, serverProjectRevision: project.revision,
-            capabilities: {fileRead: true, fileWrite: access === 'rw' && item.access === 'rw', run: false, sessionRead: false, sessionControl: false}};
+            ...(item.at === '/workspace' && harnessProfileIds.length && {harnessProfileIds}),
+            capabilities: {fileRead: true, fileWrite: access === 'rw' && item.access === 'rw', run: false,
+                sessionRead: item.at === '/workspace' && harnessProfileIds.length > 0,
+                sessionControl: item.at === '/workspace' && harnessProfileIds.length > 0}};
     });
 }
 
@@ -126,4 +175,21 @@ function assertProjectRequest(input: Parameters<typeof fetch>[0], init: RequestI
         || headers.get('x-fsagent-project-revision') !== String(mount.serverProjectRevision)
         || headers.get('x-fsagent-project-readonly') !== String(mount.access === 'ro'))
         throw new FSError('EACCES', 'Request is outside the assigned Cells project');
+}
+
+
+function revalidatedSessionFetch(endpoint: string, fetch: typeof globalThis.fetch, revalidate: () => Promise<void>): typeof globalThis.fetch {
+    const base = new URL(endpoint.replace(/\/$/, '') + '/');
+    return async (input, init) => {
+        const url = new URL(input instanceof Request ? input.url : String(input));
+        if (url.origin !== base.origin || !url.pathname.startsWith(base.pathname))
+            throw new FSError('EACCES', 'Cells session transport left the assigned server');
+        await revalidate();
+        const response = await fetch(input, {...init, redirect:'error'});
+        if (!response.body || !response.headers.get('content-type')?.startsWith('text/event-stream')) return response;
+        const body = response.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+            async transform(chunk, stream) {await revalidate(); stream.enqueue(chunk);},
+        }));
+        return new Response(body, {status:response.status, headers:response.headers});
+    };
 }

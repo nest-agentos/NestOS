@@ -41,9 +41,12 @@ export class CellsIdentities {
     }
 
     mapping(ownerId: string, serverId: string) {
-        const user = this.state.nodes.find(node => node.serverId === serverId)?.users.find(user => user.userId === ownerId);
+        const node = this.state.nodes.find(node => node.serverId === serverId);
+        const user = node?.users.find(user => user.userId === ownerId);
         if (!user) throw new FSError('EACCES', 'No Cells identity mapping for this user');
-        return {...user, bindingId: user.bindingId ?? legacyBinding(serverId, user.userId)};
+        const dedicated = node!.mode === 'individual' && user.principalId === ownerId && ownerId !== 'owner'
+            && node!.users.filter(entry => entry.principalId === user.principalId).length === 1;
+        return {...user, dedicated, bindingId: user.bindingId ?? legacyBinding(serverId, user.userId)};
     }
 
     replace(input: unknown, enrolled: ReadonlySet<string>, verify: Verify, authorize: () => Promise<boolean>) {
