@@ -447,9 +447,9 @@ export class ProjectNavigation {
         return visible.flatMap(node => node.id === filesRoot ? children.slice(0, PROJECT_SIDEBAR_PREVIEW_LIMIT) : [node]);
     }
     private archiveDirectory(): string | undefined {
-        if (!this.project || !this.path.includes('/@archived')) return undefined;
+        if (!this.project || !this.path.includes('/@archived-conversations')) return undefined;
         const target = resolveBrowserTarget(this.path);
-        if ((target.kind === 'project-conversations' || target.kind === 'remote') && target.archived && target.folder === this.project.path)
+        if (target.kind === 'project-conversations' && target.archived && target.folder === this.project.path)
             return projectConversationsPath(target.folder, {archived: true});
     }
     refreshSyncIndicators(): void {

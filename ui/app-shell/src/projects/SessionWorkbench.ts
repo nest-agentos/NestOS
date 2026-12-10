@@ -2484,9 +2484,7 @@ export class SessionWorkbench implements WorkspaceController {
         }
         const project = this.projectNavigation?.registeredProjects().filter(item => path.startsWith(folderBrowserPath(item.path) + '/'))
             .sort((a, b) => b.path.length - a.path.length)[0];
-        const target = path.includes('/@harness/') && path.includes('/@archived') ? resolveBrowserTarget(path) : undefined;
-        const archived = target?.kind === 'remote' && target.archived;
-        const recent = project && this.sidebarUI?.getNode(projectConversationsPath(project.path, {recent: !archived, archived}));
+        const recent = project && this.sidebarUI?.getNode(projectConversationsPath(project.path, {recent: true}));
         const row = recent?.children?.find(item => item.metadata.custom.navigationTarget === path);
         if (row && recent?.children) this.revealSessionFamily(row.id, recent.children);
         const selected=navigationSelectionPath(path,project?folderBrowserPath(project.path):undefined,!!this.sidebarUI?.getNode(path),row?.id);

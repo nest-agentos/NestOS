@@ -205,6 +205,11 @@ it.each([
             toggle().click();
             await vi.waitFor(() => expect(sidebar.querySelector(`[data-item-id="${item}"]`)).toBeNull());
             expect(toggle().getAttribute('aria-pressed')).toBe('false');
+            await workbench.openResource(path);
+            await (workbench as unknown as {fileNavigation: Promise<void>}).fileNavigation;
+            await vi.waitFor(() => expect(sidebar.querySelector(`[data-item-id="${preview(remoteSessionPath(project.path, 'codex', 'native'))}"]`)).not.toBeNull());
+            expect(workbench.getActiveResourceId()).toBe(path);
+            expect(sidebar.querySelector(`[data-item-id="${item}"]`)).toBeNull();
             return;
         }
         if (mode === 'tree') {
