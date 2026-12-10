@@ -173,6 +173,38 @@ it('separates certificate and password authentication across two listeners', asy
     expect((await identity()).status).toBe(401);
 }, 30_000);
 
+it('restores password sessions across host restart and does not restore revoked sessions', async () => {
+    await host.close(); await start(0);
+    const userId = 'restart-login-user', password = 'restart fixture password 873';
+    await change({action: 'add', userId});
+    await change({action: 'set-password', userId, password});
+    const browser = new Agent({ca: await readFile(path.join(certs, 'ca.crt')), maxCachedSessions: 0});
+    devices.push(browser);
+    const {fetcher} = certificateFetch(browser);
+    const origin = () => {
+        if (!('passwordServer' in host) || !host.passwordServer) throw new Error('Missing password listener');
+        return 'https://127.0.0.1:' + (host.passwordServer.address() as {port: number}).port;
+    };
+    const send = async (route: string, body?: URLSearchParams, cookie?: string) => fetcher(origin() + route, {method: 'POST',
+        headers: {origin: origin(), ...(cookie && {cookie}), 'content-type': 'application/x-www-form-urlencoded'}, body: body?.toString()});
+    const login = async (remember: boolean) => {
+        const reply = await send('/login', new URLSearchParams({userId, password, ...(remember && {remember: '1'})}));
+        expect(reply.status).toBe(303);
+        return reply.headers.get('set-cookie')!.split(';')[0];
+    };
+    const identity = (cookie: string) => fetcher(origin() + '/api/identity', {headers: {cookie}});
+    const session = await login(false), remembered = await login(true), ended = await login(true);
+    expect((await send('/logout', undefined, ended)).status).toBe(303);
+    await host.close(); await start(0);
+    expect(await (await identity(session)).json()).toEqual({userId});
+    expect(await (await identity(remembered)).json()).toEqual({userId});
+    expect((await identity(ended)).status).toBe(401);
+    await change({action: 'disable', userId}); await host.close(); await start(0);
+    await change({action: 'enable', userId});
+    expect((await identity(remembered)).status).toBe(401);
+    expect((await identity(await login(false))).status).toBe(200);
+}, 30_000);
+
 async function disableWithOpenStream(userId: string, fingerprint: string, fetcher: typeof fetch) {
     const stream = await fetcher(url + '/api/application/events?clientId=login-revocation-fixture');
     expect(stream.status).toBe(200);

@@ -205,7 +205,9 @@ export async function startUserHost(options: HttpHostOptions) {
         const modules = await UserModulePermissions.open(permissionsDirectory, audit);
         const accounts = await UserAccounts.open(permissionsDirectory, options.certificates, modules, options.usersDir!, options.passwordLogin, options.passwordLoginPort);
         if (options.passwordLogin && !accounts) throw new Error('Password login requires managed user accounts');
-        const passwords = options.passwordLogin && accounts ? new PasswordSessions(id => accounts.loginPassword(id)) : undefined;
+        const passwords = options.passwordLogin && accounts
+            ? await PasswordSessions.open(permissionsDirectory, id => accounts.loginPassword(id), audit) : undefined;
+        if (passwords) cleanup.push(namedCleanup('password.sessions.close', async () => passwords.close()));
         const enrolledUsers = accounts ? () => accounts.enrolled() : baseUsers;
         const effective = {...options, certificates: accounts?.certificates() ?? activeCertificates(options.certificates, modules)};
         const budgets = await GlobalModelBudgets.open(permissionsDirectory);
@@ -239,7 +241,10 @@ export async function startUserHost(options: HttpHostOptions) {
         const modelPermissions = personalModelsApi(audit, async id => (await users.get(id)).models);
         const modelBudgets = globalModelBudgetsApi(budgets, audit, enrolledUsers,
             async () => (await users.get('admin')).models, userId => options.sshVmmTargets?.[userId]?.vmId, users.stopHarness.bind(users));
-        const moduleApi = userModulesApi(modules, audit, enrolledUsers, id => users.stopInactive(id));
+        const moduleApi = userModulesApi(modules, audit, enrolledUsers, async id => {
+            passwords?.revoke(id);
+            await users.stopInactive(id);
+        });
         const accountsApi = accounts && userAccountsApi(accounts, effective.certificates, audit, options.auditFile, id => users.stopInactive(id, true),
             (id, fingerprint, passwordOnly) => {
                 server.revokeLogin(id, fingerprint, passwordOnly);

@@ -34,13 +34,18 @@ const storedActions = z.object(
 ).strict();
 const values = {userId, active: z.boolean(), actions: z.record(z.enum(USER_MODULE_ACTIONS), z.boolean()),
     allowedToolIds: z.array(z.string().regex(/^[a-zA-Z0-9_.:/-]{1,160}$/)).max(500).nullable()};
-const storedPolicy = z.strictObject({...values, actions: storedActions, revision});
+const storedPolicy = z.strictObject({...values, actions: storedActions, revision, passwordSessionEpoch: revision.optional()});
 export const userModuleChange = z.strictObject({...values, actions: storedActions.extend({
     'superadmin.view': z.boolean(), 'superadmin.operate': z.boolean(),
 }), expectedRevision: revision});
 type UserModuleChange = z.infer<typeof userModuleChange>;
 const catalog = z.strictObject({version: z.literal(1), users: z.array(storedPolicy).max(1000)});
-type Catalog = {version: 1; users: UserModulePolicy[]};
+type StoredPolicy = UserModulePolicy & {passwordSessionEpoch?: number};
+type Catalog = {version: 1; users: StoredPolicy[]};
+
+function publicPolicy({passwordSessionEpoch: _epoch, ...policy}: StoredPolicy): UserModulePolicy {
+    return structuredClone(policy);
+}
 
 export interface UserModuleGate {
     allows(action: UserModuleAction, resourceId?: string): boolean;
@@ -59,8 +64,9 @@ export class UserModulePermissions {
         return new UserModulePermissions(file, await load(file), audit);
     }
     active(id: string): boolean {return this.record(id)?.active ?? true;}
+    passwordSessionEpoch(id: string): number {return this.record(id)?.passwordSessionEpoch ?? 0;}
     read(id: string): UserModulePolicy {
-        return structuredClone(this.record(id) ?? {userId: id, revision: 0, active: true,
+        return publicPolicy(this.record(id) ?? {userId: id, revision: 0, active: true,
             actions: defaultModuleActions(id), allowedToolIds: null});
     }
 
@@ -87,7 +93,10 @@ export class UserModulePermissions {
         if (current.revision !== expectedRevision) throw new FSError('ECONFLICT', 'User permissions changed; reload before editing');
         if (!await authorize()) throw new FSError('EACCES', 'Administrator enrollment changed; reload');
         const actions = normalizeActions(next.userId, {...next.actions, 'swarms.use': next.actions['swarms.use'] ?? current.actions['swarms.use']});
-        const updated = {...next, actions, allowedToolIds: next.allowedToolIds && [...new Set(next.allowedToolIds)], revision: expectedRevision + 1};
+        const previousEpoch = this.passwordSessionEpoch(next.userId);
+        const epoch = current.active && !next.active ? expectedRevision + 1 : previousEpoch;
+        const updated = {...next, actions, allowedToolIds: next.allowedToolIds && [...new Set(next.allowedToolIds)], revision: expectedRevision + 1,
+            ...(epoch > 0 && {passwordSessionEpoch: epoch})};
         const state: Catalog = {version: 1, users: [...this.state.users.filter(row => row.userId !== next.userId), updated]};
         catalog.parse(state);
         try {await writePrivateJSON(this.file, state);}
@@ -98,7 +107,7 @@ export class UserModulePermissions {
         }
         this.state = state;
         this.publish(next.userId);
-        return structuredClone(updated);
+        return publicPolicy(updated);
     }
     private record(id: string) {return this.state.users.find(row => row.userId === id);}
     private allows(id: string, action: UserModuleAction, resourceId?: string): boolean {

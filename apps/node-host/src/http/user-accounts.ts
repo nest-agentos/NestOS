@@ -60,7 +60,8 @@ export class UserAccounts {
 
     loginPassword(id: string) {
         if (this.unavailable || this.state.accounts[id] === 'deleted' || !this.modules.active(id)) return undefined;
-        return this.savedPassword(id);
+        const password = this.savedPassword(id);
+        return password && {...password, epoch: this.modules.passwordSessionEpoch(id)};
     }
 
     private savedPassword(id: string) {
