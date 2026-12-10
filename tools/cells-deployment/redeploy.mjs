@@ -5,7 +5,7 @@ import {homedir} from 'node:os';
 import path from 'node:path';
 import {createServiceControl} from './index.mjs';
 import {checkedGeneration, command, guestInstallDirectory, installedConfig, installedExecutable, readConfiguration, serviceStorage, startManagedForRedeploy} from './guest.mjs';
-import {artifact, digest, fail, packageArtifact, validId} from './artifact.mjs';
+import {artifact, digest, fail, packageStrippedArtifact, validId} from './artifact.mjs';
 
 const localUnit = 'nestos-cells-local.service';
 const vmTarget = 'cell-x1';
@@ -45,24 +45,27 @@ function rustcFingerprint() {
 async function tryReuseCellsBuild(root, output, commit, cellsCommit, rustc, rustflags) {
     try {
         const cache = JSON.parse(await readFile(path.join(output, '.build-cache.json'), 'utf8'));
-        if (cache.format !== 1 || cache.cellsCommit !== cellsCommit || cache.rustc !== rustc || cache.rustflags !== rustflags) return null;
-        if (cache.commit === commit && cache.artifactId) {
+        if (![1, 2].includes(cache.format) || cache.cellsCommit !== cellsCommit || cache.rustc !== rustc || cache.rustflags !== rustflags) return null;
+        if (cache.format === 2 && cache.commit === commit && cache.artifactId) {
             const existing = await artifact(root, cache.artifactId);
             console.info(JSON.stringify({operation: 'cells.build', stage: 'cache', result: 'hit', mode: 'artifact', version: existing.value.id}));
-            return existing;
+            return {packaged: existing, binarySha256: cache.binarySha256};
         }
-        const binary = path.join(output, 'release/cells');
-        if (cache.binarySha256 && digest(await readFile(binary)) === cache.binarySha256) {
+        const bytes = await readFile(path.join(output, 'release/cells'));
+        if (cache.binarySha256 && digest(bytes) === cache.binarySha256) {
             console.info(JSON.stringify({operation: 'cells.build', stage: 'cache', result: 'hit', mode: 'binary', commit}));
-            return await packageArtifact(root, commit, binary);
+            return {packaged: await packageStrippedArtifact(root, commit, bytes), binarySha256: cache.binarySha256};
         }
-    } catch { /* Missing or stale build cache falls back to cargo build. */ }
+    } catch (error) {
+        if (error.code === 'CELLS_STRIP_FAILED') throw error;
+        // A missing or stale build cache falls back to cargo build.
+    }
     return null;
 }
 
 async function writeCellsBuildCache(output, data) {
     await mkdir(output, {recursive: true});
-    await writeFile(path.join(output, '.build-cache.json'), JSON.stringify({format: 1, ...data}) + '\n');
+    await writeFile(path.join(output, '.build-cache.json'), JSON.stringify({format: 2, ...data}) + '\n');
 }
 
 export async function build(root, compile, options = {}) {
@@ -76,18 +79,17 @@ export async function build(root, compile, options = {}) {
     const rustc = useCache ? rustcFingerprint() : '', rustflags = process.env.RUSTFLAGS ?? '';
     const reused = useCache ? await tryReuseCellsBuild(root, output, commit, before, rustc, rustflags) : null;
     if (reused) {
-        if (reused.value.commit !== commit || reused.value.id !== undefined) {
-            await writeCellsBuildCache(output, {commit, cellsCommit: before, rustc, rustflags, binarySha256: reused.value.sha256, artifactId: reused.value.id});
-        }
-        return reused;
+        await writeCellsBuildCache(output, {commit, cellsCommit: before, rustc, rustflags, binarySha256: reused.binarySha256, artifactId: reused.packaged.value.id});
+        return reused.packaged;
     }
     if (compile) await compile({root, cells, output});
     else execFileSync('cargo', ['build', '--locked', '--release', '--manifest-path', path.join(cells, 'Cargo.toml'),
         '--target-dir', output], {cwd: root, stdio: 'inherit', timeout: 600000});
     if (git(root, 'rev-parse', 'HEAD') !== commit || dirty() || git(cells, 'rev-parse', 'HEAD') !== before)
         throw fail('BUILD_SOURCE_CHANGED');
-    const packaged = await packageArtifact(root, commit, path.join(output, 'release/cells'));
-    if (useCache) await writeCellsBuildCache(output, {commit, cellsCommit: before, rustc, rustflags, binarySha256: packaged.value.sha256, artifactId: packaged.value.id});
+    const bytes = await readFile(path.join(output, 'release/cells'));
+    const packaged = await packageStrippedArtifact(root, commit, bytes);
+    if (useCache) await writeCellsBuildCache(output, {commit, cellsCommit: before, rustc, rustflags, binarySha256: digest(bytes), artifactId: packaged.value.id});
     return packaged;
 }
 

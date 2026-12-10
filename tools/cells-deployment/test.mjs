@@ -1,11 +1,13 @@
 import {test} from 'node:test';
 import {execFileSync} from 'node:child_process';
 import assert from 'node:assert/strict';
-import {mkdtemp,mkdir,writeFile,readFile,rm,symlink,stat,chmod} from 'node:fs/promises';
+import {mkdtemp,mkdir,writeFile,readFile,rm,symlink,stat,chmod,copyFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {createServiceControl} from './index.mjs';
 import {packageArtifact,digest,save} from './artifact.mjs';
+import {packWorkload} from './bootstrap.mjs';
+import {seedCells} from './seed-cells.mjs';
 import {build, deploymentConfiguration, includeRegisteredTargets, parseRedeployArgs, readConfiguration, redeploy, sameDirectory, sameExecutablePath, targetsFor, vmConfigurationSource} from './redeploy.mjs';
 import {command, guestInstallDirectory, ready, serviceStorage, startManagedForRedeploy, waitForManagedRestart} from './guest.mjs';
 async function fixture(t){
@@ -366,7 +368,7 @@ test('scopes build source cleanliness to tools/cells instead of unrelated worksp
  commit(workspace, 'Initial workspace');
  const compile = async ({output}) => {
   await mkdir(path.join(output, 'release'), {recursive: true});
-  await writeFile(path.join(output, 'release/cells'), 'compiled-binary');
+  await copyFile('/usr/bin/true', path.join(output, 'release/cells'));
  };
  await writeFile(path.join(workspace, 'backend/app.ts'), 'export const v = 2;\n');
  const built = await build(workspace, compile);
@@ -535,7 +537,7 @@ test('skips cells compilation when tools/cells is unchanged and rebuilds when su
  const compile = async ({output}) => {
   compiles++;
   await mkdir(path.join(output, 'release'), {recursive: true});
-  await writeFile(path.join(output, 'release/cells'), `compiled-${compiles}`);
+  await copyFile(compiles === 1 ? '/usr/bin/true' : '/usr/bin/false', path.join(output, 'release/cells'));
  };
  const first = await build(workspace, compile, {cache: true});
  assert.equal(compiles, 1);
@@ -558,6 +560,33 @@ test('skips cells compilation when tools/cells is unchanged and rebuilds when su
  const fourth = await build(workspace, compile, {cache: true});
  assert.equal(compiles, 2);
  assert.notEqual(fourth.value.sha256, first.value.sha256);
+});
+
+test('seeds the verified compressed release and replaces only the declared legacy build', async t => {
+ const root = await mkdtemp(path.join(tmpdir(), 'cells-bootstrap-'));
+ t.after(() => rm(root, {recursive: true, force: true}));
+ const legacy = path.join(root, 'legacy');
+ const input = Buffer.concat([await readFile('/usr/bin/true'), Buffer.from('legacy marker')]);
+ await writeFile(legacy, input, {mode: 0o755});
+ const release = await packageArtifact(root, 'a'.repeat(40), legacy);
+ const bundle = path.join(root, 'bundle'), runtime = path.join(root, 'runtime');
+ const built = await packWorkload(root, release.value.id, bundle);
+ assert.notEqual(built.sha256, release.value.sha256);
+ await mkdir(runtime, {mode: 0o700});
+ const binary = path.join(runtime, 'cells');
+ assert.equal(await seedCells(bundle, runtime), true);
+ assert.equal(digest(await readFile(binary)), built.sha256);
+ assert.equal((await stat(binary)).mode & 0o777, 0o755);
+ assert.equal(await seedCells(bundle, runtime), false);
+ await writeFile(binary, input);
+ assert.equal(await seedCells(bundle, runtime), true);
+ await writeFile(binary, 'newer release');
+ assert.equal(await seedCells(bundle, runtime), false);
+ assert.equal(await readFile(binary, 'utf8'), 'newer release');
+ await writeFile(binary, input);
+ await writeFile(path.join(bundle, 'cells.zst'), 'corrupt');
+ await assert.rejects(seedCells(bundle, runtime));
+ assert.deepEqual(await readFile(binary), input);
 });
 
 test('keeps the logical target while verifying the explicitly rebound Firecracker package', async () => {

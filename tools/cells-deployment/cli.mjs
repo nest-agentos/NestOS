@@ -18,6 +18,11 @@ try{
   const report = await redeployStatus(root, targets, operation);
   console.log(JSON.stringify(report));
   if (!report.targets.every(finishedTarget)) process.exitCode = 1;
+ } else if(verb==='pack-workload'){
+  if(rest.length!==2)throw fail('CELLS_PACK_ARGUMENTS_INVALID');
+  const {packWorkload}=await import('./bootstrap.mjs');
+  const result=await packWorkload(root,...rest);
+  console.log(JSON.stringify({operation:'cells.pack-workload',result:'success',...result}));
  } else if(verb==='describe'){
   if(rest.length!==1)throw fail('CELLS_REDEPLOY_ARGUMENTS_INVALID');
   console.log(JSON.stringify(await(await createServiceControl(await registeredOptions(rest[0]))).describe()));

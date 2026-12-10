@@ -1,5 +1,7 @@
 import {createHash,randomUUID} from 'node:crypto';
-import {readFile,stat,lstat,copyFile,mkdir,writeFile,rename,rm,open} from 'node:fs/promises';
+import {execFileSync} from 'node:child_process';
+import {readFile,stat,lstat,copyFile,mkdir,mkdtemp,writeFile,rename,rm,open} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
 import path from 'node:path';
 export const fail=code=>Object.assign(new Error(code),{code});
 export const digest=bytes=>createHash('sha256').update(bytes).digest('hex');
@@ -30,4 +32,21 @@ export async function packageArtifact(root,commit,binary=path.join(root,'tools/c
   try{await rename(temporary,directory);}catch(error){if(!['EEXIST','ENOTEMPTY'].includes(error.code))throw error;}
  }finally{await rm(temporary,{recursive:true,force:true});}
  return artifact(root,id);
+}
+
+export async function packageStrippedArtifact(root, commit, bytes) {
+    const temporary = await mkdtemp(path.join(tmpdir(), 'cells-strip-'));
+    try {
+        const binary = path.join(temporary, 'unstripped');
+        await writeFile(binary, bytes, {mode: 0o755, flag: 'wx'});
+        const stripped = path.join(temporary, 'cells');
+        try {
+            execFileSync('strip', ['--strip-all', '-o', stripped, '--', binary], {stdio: 'ignore', timeout: 10000});
+        } catch {
+            throw fail('CELLS_STRIP_FAILED');
+        }
+        return await packageArtifact(root, commit, stripped);
+    } finally {
+        await rm(temporary, {recursive: true, force: true});
+    }
 }
