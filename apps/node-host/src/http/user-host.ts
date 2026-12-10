@@ -183,7 +183,8 @@ export async function startUserHost(options: HttpHostOptions) {
             if (endpoint === GLOBAL_MODEL_BUDGETS_ENDPOINT) return modelBudgets(request, ...args);
             return cellsPermissions(request, ...args);
         };
-        const server: ReturnType<typeof createHttpServer> = createHttpServer({userPermissions, accountManagement: !!accountsApi, passwords, certificates: effective.certificates, staticDir: options.staticDir, audit, application: users, multiUser: true,
+        const server: ReturnType<typeof createHttpServer> = createHttpServer({userPermissions, accountManagement: !!accountsApi,
+            passwords, passwordLoginAddresses: options.passwordLoginAddresses, certificates: effective.certificates, staticDir: options.staticDir, audit, application: users, multiUser: true,
             userAudit: id => userAudit(audit, id), build: {mode: options.logMode ?? 'standalone', version:process.env.NESTOS_HTTPD_VERSION,serviceId:process.env.NESTOS_HTTPD_SERVICE_ID}});
         let serverClosing: Promise<void> | undefined;
         const stopServer = () => serverClosing ??= (async () => {users.endStreams(); await server.stop();})();

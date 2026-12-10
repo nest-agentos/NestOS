@@ -23,7 +23,7 @@ beforeAll(async () => {
 async function start() {
     host = await startHost({root: path.join(temp, 'root'), sidecar: path.join(temp, 'sidecar'), authDir: path.join(temp, 'auth'),
         usersDir: path.join(temp, 'users'), staticDir: path.join(temp, 'ui'), auditFile: path.join(temp, 'audit.jsonl'),
-        certificates: await loadCertificates(certs), passwordLogin: true, port: 0, host: '127.0.0.1', backlog: 32});
+        certificates: await loadCertificates(certs), passwordLogin: true, passwordLoginAddresses: ['127.0.0.1'], port: 0, host: '127.0.0.1', backlog: 32});
     url = 'https://127.0.0.1:' + (host.server.address() as {port: number}).port;
 }
 

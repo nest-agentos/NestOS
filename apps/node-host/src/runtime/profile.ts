@@ -1,6 +1,7 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
+import {isIP} from 'node:net';
 import {existsSync} from 'node:fs';
 import {adoptLegacyEnvironment} from './legacy-environment';
 import { DEFAULT_NESTOS_SETTINGS, NESTOS_CONFIG_FILE, resolveNestOSProfile, type NestOSProfileSettings } from '@nestos/app-core/profile';
@@ -35,12 +36,12 @@ export const channelEnabled = (settings?: HttpChannelSettings) => Boolean(settin
     (settings.wechat || personalChannelPlatforms.some(platform => settings[platform])));
 
 interface NodeProfileSettings extends NestOSProfileSettings {
-    http?: {certDir?: string; authDir?: string; usersDir?: string; publicOrigin?: string; channel?: unknown; mtls?: {clients?: unknown}; editorSwap?: boolean; swapDir?: string; strictPathChecks?: boolean; passwordLogin?: boolean};
+    http?: {certDir?: string; authDir?: string; usersDir?: string; publicOrigin?: string; channel?: unknown; mtls?: {clients?: unknown}; editorSwap?: boolean; swapDir?: string; strictPathChecks?: boolean; passwordLogin?: boolean; passwordLoginAddresses?: string[]};
 }
 
 /** Configured paths are relative to the config directory; explicit flags are relative to cwd. */
 export async function resolveHttpDirectories(configDir: string, cwd: string,
-    overrides: {certDir?: string; authDir?: string; usersDir?: string} = {}, mode = 'standalone'): Promise<{strictPathChecks: boolean; certDir: string; authDir: string; usersDir?: string; passwordLogin?: boolean; authorizationRedirectUri?: string; channel?: HttpChannelSettings; certificateClients?: () => Promise<unknown>; editorSwap: {enabled: boolean; directory: string}}> {
+    overrides: {certDir?: string; authDir?: string; usersDir?: string} = {}, mode = 'standalone'): Promise<{strictPathChecks: boolean; certDir: string; authDir: string; usersDir?: string; passwordLogin?: boolean; passwordLoginAddresses?: string[]; authorizationRedirectUri?: string; channel?: HttpChannelSettings; certificateClients?: () => Promise<unknown>; editorSwap: {enabled: boolean; directory: string}}> {
     const settings = await readSettings(configDir), http = settings.http;
     if (http !== undefined && (!http || typeof http !== 'object' || Array.isArray(http)))
         throw new Error('Expected http to be an object in nestos.json');
@@ -54,6 +55,7 @@ export async function resolveHttpDirectories(configDir: string, cwd: string,
     if (http?.swapDir !== undefined && (typeof http.swapDir !== 'string' || !http.swapDir.trim())) throw new Error('Expected http.swapDir to be a non-empty path');
     if (http?.strictPathChecks !== undefined && typeof http.strictPathChecks !== 'boolean') throw new Error('Expected http.strictPathChecks to be a boolean');
     if (http?.passwordLogin !== undefined && typeof http.passwordLogin !== 'boolean') throw new Error('Expected http.passwordLogin to be a boolean');
+    const addresses = passwordAddresses(http?.passwordLoginAddresses);
     const swapDir = http?.swapDir ?? path.join(homedir(), 'swap');
     const usersDir = overrides.usersDir !== undefined ? path.resolve(cwd, overrides.usersDir)
         : http?.usersDir ? path.resolve(configDir, http.usersDir) : undefined;
@@ -63,6 +65,7 @@ export async function resolveHttpDirectories(configDir: string, cwd: string,
         authorizationRedirectUri: http?.publicOrigin === undefined ? undefined : authorizationRedirect(http.publicOrigin),
         usersDir,
         ...(http?.passwordLogin ? {passwordLogin: true} : {}),
+        ...(addresses ? {passwordLoginAddresses: addresses} : {}),
         certificateClients: http?.mtls !== undefined ? () => readCertificateClients(configDir) : undefined,
         editorSwap: {enabled: http?.editorSwap === true, directory: swapDir === '~' ? homedir()
             : swapDir.startsWith('~/') ? path.join(homedir(), swapDir.slice(2)) : path.resolve(configDir, swapDir)},
@@ -70,6 +73,13 @@ export async function resolveHttpDirectories(configDir: string, cwd: string,
         authDir: overrides.authDir !== undefined ? path.resolve(cwd, overrides.authDir)
             : mode === 'release' || mode === 'dev' ? path.join(authBase, mode) : authBase,
     };
+}
+
+function passwordAddresses(value: unknown): string[] | undefined {
+    if (value === undefined) return undefined;
+    if (!Array.isArray(value) || value.length < 1 || value.length > 32 || value.some(address => typeof address !== 'string' || !isIP(address)))
+        throw new Error('Expected http.passwordLoginAddresses to be a nonempty list of IP addresses');
+    return value.map((address: string) => address.replace(/^::ffff:/i, ''));
 }
 
 function channelSettings(value: unknown): HttpChannelSettings | undefined {

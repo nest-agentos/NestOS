@@ -18,6 +18,7 @@ export interface HttpHostOptions {
     authorizationRedirectUri?: string;
     usersDir?: string;
     passwordLogin?: boolean;
+    passwordLoginAddresses?: readonly string[];
     channel?: HttpChannelSettings;
     channelReleaseDir?: string;
     root: string; sidecar: string; certificates: Awaited<ReturnType<typeof loadCertificates>>; staticDir: string;

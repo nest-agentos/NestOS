@@ -25,6 +25,7 @@ export interface HttpServerOptions {
     multiUser?: boolean;
     accountManagement?: boolean;
     passwords?: PasswordSessions;
+    passwordLoginAddresses?: readonly string[];
     userPermissions?: UserPermissionsApi;
     userAudit?(userId: string): AuditPort;
     build?: { mode: string; version?: string;serviceId?:string };
@@ -155,7 +156,9 @@ async function serve(request: IncomingMessage, response: ServerResponse, options
 }
 
 function allowsPassword(socket: TLSSocket, options: HttpServerOptions): boolean {
-    return !!options.passwords && !socket.authorized && !socket.getPeerCertificate()?.raw;
+    if (!options.passwords || socket.authorized || socket.getPeerCertificate()?.raw) return false;
+    const localAddress = socket.localAddress?.replace(/^::ffff:/i, '');
+    return !options.passwordLoginAddresses || (!!localAddress && options.passwordLoginAddresses.includes(localAddress));
 }
 
 async function requestIdentity(request: IncomingMessage, options: HttpServerOptions): Promise<CertificateDecision & {accepted: boolean; sessionId?: string}> {

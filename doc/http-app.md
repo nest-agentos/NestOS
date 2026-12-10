@@ -65,6 +65,8 @@ HTTP release 从已初始化的 Channel checkout 一起构建 `channel/host.mjs`
 
 登录密码只保存带盐的 scrypt 校验值。密码会话由宿主签发和验证，HTTPS Cookie 使用 `Secure`、`HttpOnly` 和 `SameSite=Strict`。会话最多持续 12 小时，宿主重启、密码重设或关闭、账号停用或删除都会使相关会话失效。登录尝试按来源和账号限速。TLS 握手允许浏览器省略客户端证书只用于进入密码认证流程，业务请求仍由服务端凭据绑定到对应的用户 Runtime。
 
+使用 `http.passwordLoginAddresses` 可指定允许密码登录的宿主目标 IP。例如指定 WireGuard 地址时，转发到宿主回环地址的 SSH 隧道仍只接受客户端证书。限制依据 TLS 连接的实际本地地址。
+
 在线签发使用宿主私有的本地 CA 签名密钥，由管理员下载 `.p12` 和导入密码。页面仅在签发或更新成功后返回证书包，退出页面后重新签发。操作只修改数据根 `_meta/user-permissions/accounts.json` 和现有账户权限策略。部署文件中的基础证书登记继续生效，并受停用和吊销决定约束。
 
 HTTPS 通过 TLS ALPN 协商 HTTP/2，并兼容 HTTP/1.1 客户端。两种协议沿用同一套客户端证书登记、账号固定和同源校验。HTTP/2 将两类 SSE 与文件、查询及写入分配到各自的流，审计可按 ALPN、HTTP 版本和连接 ID 核对。关闭时先结束事件流并排空请求，超过现有 5 秒上限后断开残留连接。
