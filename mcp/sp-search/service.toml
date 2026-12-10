@@ -30,6 +30,11 @@ target = "markdown_tables.py"
 overwrite = true
 
 [[files]]
+source = "reddit_dns.py"
+target = "reddit_dns.py"
+overwrite = true
+
+[[files]]
 source = "settings.yml"
 target = "settings.yml"
 overwrite = true

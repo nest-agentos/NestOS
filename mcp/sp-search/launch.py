@@ -1,14 +1,9 @@
 import os
 import sys
-from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 import server
 from markdown_tables import install
-
-
-def loopback_server(address, handler):
-    return ThreadingHTTPServer(("127.0.0.1", address[1]), handler)
 
 
 if __name__ == "__main__":
@@ -18,10 +13,9 @@ if __name__ == "__main__":
     os.environ["GRANIAN_INTERFACE"] = "wsgi"
     server.HTTP_PORT = int(os.environ.get("SP_SEARCH_HTTP_PORT", server.HTTP_PORT))
     install(server.fetch)
-    if os.environ.get("SP_SEARCH_HTTP_LOOPBACK") == "1":
-        from reddit_html import install_listing
+    if endpoint := os.environ.get("SP_SEARCH_REDDIT_DOH_URL"):
+        from reddit_dns import install as install_reddit_dns
 
-        install_listing(server)
-        server.ThreadingHTTPServer = loopback_server
+        install_reddit_dns(server.fetch, endpoint, os.environ.get("HTTPS_PROXY"))
     sys.argv[1:] = ["--http"]
     server.main()

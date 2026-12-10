@@ -4,7 +4,9 @@
 
 Python 独立部署支持 Firecracker 的按需服务。工具箱 MCP 和定时采集共用 `http://127.0.0.1:18881/mcp`，首次请求由宿主入口启动 `sp-search`。VM 就绪后内部经 `127.0.0.1:18882` 转发到 guest 的 8080。guest 就绪超时设为 25 秒，给现有采集客户端的 35 秒 HTTP 超时留出转发时间。空闲 60 秒后 Firecracker 关闭实例，保留根盘和已安装依赖。
 
-将这里的 `service.toml`、`launch.py`、`markdown_tables.py` 与上游 `src/server.py`、`src/fetch.py`、`searxng/settings.yml` 复制到管理员维护的服务源目录，用 `firecracker-server service install` 和 `service setup sp-search sp-search` 准备持久根盘。按上游 Dockerfile 对应的版本准备 SearXNG 和 Deno 辅助程序。将 SearXNG 源码解包到服务目录的 `searxng/`，在 `searxng/.venv` 安装上游 `requirements.txt` 和 Granian，将编译好的 `challenge` 放在 `fetch.py` 同目录。运行时使用 guest 的 Python。规则整齐的 HTML 数据表格在 MCP 分页前转换为带表头分隔行的 GFM 表格。需要宿主代理时，将已授权的 `proxy = "clash"` 放在服务清单顶层。
+将这里的 `service.toml`、`launch.py`、`markdown_tables.py`、`reddit_dns.py` 与上游 `src/server.py`、`src/fetch.py`、`searxng/settings.yml` 复制到管理员维护的服务源目录，用 `firecracker-server service install` 和 `service setup sp-search sp-search` 准备持久根盘。按上游 Dockerfile 对应的版本准备 SearXNG 和 Deno 辅助程序。将 SearXNG 源码解包到服务目录的 `searxng/`，在 `searxng/.venv` 安装上游 `requirements.txt` 和 Granian，将编译好的 `challenge` 放在 `fetch.py` 同目录。运行时使用 guest 的 Python。规则整齐的 HTML 数据表格在 MCP 分页前转换为带表头分隔行的 GFM 表格。需要宿主代理时，将已授权的 `proxy = "clash"` 放在服务清单顶层。
+
+使用 Python 抓取后端且 VM 的 DNS 无法可靠解析 Reddit 时，可在服务清单的 `[environment]` 设置 `SP_SEARCH_REDDIT_DOH_URL`。抓取进程向该 DoH 接口解析 Reddit 的固定域名，按 DNS TTL 缓存经校验的公开 IPv4。已配置 `HTTPS_PROXY` 时走显式代理，其余情况使用 VM 自身的路由。其他站点沿用原有 DNS 解析。服务日志记录解析阶段和错误码。
 
 准备完根盘后执行 `firecracker-server service stop sp-search`，再执行 `firecracker-server service up sp-search sp-search --enable`。开机启动的是宿主 HTTP 入口。迁移已有部署时，在宿主安装支持该模式的 Firecracker 管理程序，将 `[on_demand]`、内部转发端口和启动时间配置合入现有服务清单，然后执行 `./tools/fc-server/vmm.sh update sp-search` 复用原根盘。将 NestOS 中这条 MCP 配置的「自动连接」关闭，避免 NestOS 启动时发现工具而提前唤醒 VM。用户主动测试连接和定时采集仍可唤醒服务。
 
@@ -15,7 +17,7 @@ Python 独立部署支持 Firecracker 的按需服务。工具箱 MCP 和定时�
 
 ## 定时采集
 
-邮箱侧栏的「⋯ → 下载邮件」可按 HTTPS 链接一次归档一篇帖子或文章。Reddit 帖子的发件人使用板块名，归档到 `邮箱/reddit/<帖子 ID>.email`。其他网页按最终 URL 去重，从域名派生发件人及 `邮箱/web/<站点>/` 目录。邮件文件包含 Markdown 正文和邮件头。再次提交同一链接时立即抓取并原位更新，保留原主题、日期和邮件路径。失败保留原内容。手动下载只处理指定链接，与定时筛选计划独立。
+邮箱侧栏的「⋯ → 下载邮件」可按 HTTPS 链接一次归档一篇帖子或文章。Reddit 帖子的发件人使用板块名，归档到 `邮箱/reddit/<帖子 ID>.email`。其他网页按最终 URL 去重，从域名派生发件人及 `邮箱/web/<站点>/` 目录。邮件文件包含 Markdown 正文和邮件头。再次提交同一链接时立即抓取，原邮件仍在时原位更新并保留主题和日期。使用支持此功能的宿主和采集包 `0.1.14` 起，手动下载也可重新保存已删除的邮件，写入成功后解除该邮件的排除记录。抓取失败时保留原内容或排除记录。定时采集继续跳过已排除的邮件。
 
 在「工具箱 → 定时任务」页签管理采集计划和运行记录。可选择定时、手动或应用事件触发，目的地选邮箱。Reddit 采集支持最新帖、热帖、未登录的首页列表、关键词或指定帖子。列表来源填板块名时，`latest` 读取 `/new/`，`hot` 读取 `/hot/`；显式列表 URL 使用其排序。示例每小时取一次最新帖，每 1440 分钟取一次热帖，每批条数为两板块合计。网页采集支持按站点搜索或按指定文章 URL 抓取，例如 Medium。
 
