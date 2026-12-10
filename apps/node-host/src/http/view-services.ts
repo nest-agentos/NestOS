@@ -16,7 +16,8 @@ export interface HostedView { root: HostedApplicationClient; prepare(peer: RpcPe
 const ROOTS = ['/etc', '/home/admin', ...APPLICATION_WORKSPACES.map(name => `/home/admin/${name}`)];
 /** Each browser owns view resources and bindings; execution remains daemon-owned. */
 export async function createHostedView(runtime: ApplicationRuntime, configurationReadonly = false, terminalDirectory?: string, remoteStore?: SshStore, allowHostTerminals = !remoteStore, userId?: string, modules?: UserModuleGate): Promise<HostedView> {
-    const view = await openApplicationView(runtime, { preload: true, configurationReadonly });
+    const view = await openApplicationView(runtime, { preload: true, configurationReadonly,
+        allowsSwarms: modules && (() => modules.allows('swarms.use')) });
     const client = restrictApplicationFiles(view, ROOTS, configurationReadonly, userId);
     const terminals = !configurationReadonly && allowHostTerminals ? new NodeServerTerminals(terminalDirectory) : undefined;
     const remoteTerminals = remoteStore ? new NodeRemoteTerminals(remoteStore, terminalDirectory ? new TerminalStore(terminalDirectory) : undefined, modules) : undefined;

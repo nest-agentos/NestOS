@@ -68,7 +68,7 @@ import {readSessionExecution} from './session-execution-view';
 import {authorizeManagementManifestRead, authorizeManagementSessionRead, protectManagementLifecycle, protectManagementRepository} from '../superadmin/session-access';
 import type { ApplicationClient, ApplicationBackend, LocalApplicationServices, LocalBackendOptions, RuntimeServiceProject, ToolboxView } from '@nestos/app-contracts/services';
 
-export interface ApplicationViewOptions extends LocalBackendOptions { preload?: boolean; configurationReadonly?: boolean; diagnosticProjects?:readonly RuntimeServiceProject[] }
+export interface ApplicationViewOptions extends LocalBackendOptions { preload?: boolean; configurationReadonly?: boolean; allowsSwarms?: () => boolean; diagnosticProjects?:readonly RuntimeServiceProject[] }
 /** Bind construction dependencies once, inside the host rather than across the UI port. */
 export function createApplicationClient(services: LocalApplicationServices, options: ApplicationViewOptions = {}): ApplicationClient & { close(): Promise<void> } {
     const scope = new ViewScope(), directory = services.managedAgentVisibility;
@@ -104,7 +104,8 @@ export function bindApplicationBackend(services: LocalApplicationServices, optio
     };
     const listProjectRooms = projects && vfs
         ? async (project: import('@nestos/app-contracts/services').ProjectFolder) =>
-            services.roomBackend?.listRooms?.(project.project.id) ?? roomSummaries(new RoomStore(await vfs.openFileSystem('/')), kernel.kernel, project.project.id)
+            options.allowsSwarms?.() === false ? [] :
+                services.roomBackend?.listRooms?.(project.project.id) ?? roomSummaries(new RoomStore(await vfs.openFileSystem('/')), kernel.kernel, project.project.id)
         : undefined;
     const createWorkbench = (request: Parameters<NonNullable<ApplicationBackend['openWorkbench']>>[0]) =>
         new ResourceWorkbench(services, () => prepareChat()).initialize(backend, request);
@@ -113,6 +114,7 @@ export function bindApplicationBackend(services: LocalApplicationServices, optio
         () => ({sessionSkills: createSessionSkillControls(kernel.kernel, kernel.sessions)}));
     let opening = false;
     const backend: ApplicationBackend = {
+        swarmsAvailable: options.allowsSwarms?.(),
         ...services.kanbanHarnessDefaults,
         ...services.dreamHarnessDefaults,
         events: services.events,
@@ -189,16 +191,18 @@ export function bindApplicationBackend(services: LocalApplicationServices, optio
             return agentProjectScopes(vfs, projects).save(id, value);
         },
         ...(projects && vfs ? {
-            listRooms: async (id: string) => (await roomService()).listRooms(id),
-            roomTargets: async (id: string) => (await roomService()).roomTargets(id),
-            roomMentions: async (request: Parameters<NonNullable<ApplicationBackend['roomMentions']>>[0]) => (await roomService()).roomMentions(request),
-            previewRoomReferences: async (request: Parameters<NonNullable<ApplicationBackend['previewRoomReferences']>>[0]) => (await roomService()).previewRoomReferences(request),
-            readRoom: async (request: import('@nestos/app-contracts/services').RoomScope) => (await roomService()).readRoom(request),
-            changeRoom: async (request: import('@nestos/app-contracts/services').RoomChange) => (await roomService()).changeRoom(request),
-            ...services.roomBackend,
-            roomWorkflows: services.roomWorkflows,
-            ...(services.roomChainService && {roomChains: services.roomChainService.read.bind(services.roomChainService),
-                changeRoomChain: services.roomChainService.change.bind(services.roomChainService)}),
+            ...(options.allowsSwarms?.() !== false && {
+                listRooms: async (id: string) => (await roomService()).listRooms(id),
+                roomTargets: async (id: string) => (await roomService()).roomTargets(id),
+                roomMentions: async (request: Parameters<NonNullable<ApplicationBackend['roomMentions']>>[0]) => (await roomService()).roomMentions(request),
+                previewRoomReferences: async (request: Parameters<NonNullable<ApplicationBackend['previewRoomReferences']>>[0]) => (await roomService()).previewRoomReferences(request),
+                readRoom: async (request: import('@nestos/app-contracts/services').RoomScope) => (await roomService()).readRoom(request),
+                changeRoom: async (request: import('@nestos/app-contracts/services').RoomChange) => (await roomService()).changeRoom(request),
+                ...services.roomBackend,
+                roomWorkflows: services.roomWorkflows,
+                ...(services.roomChainService && {roomChains: services.roomChainService.read.bind(services.roomChainService),
+                    changeRoomChain: services.roomChainService.change.bind(services.roomChainService)}),
+            }),
             readProjectTags: async (projectIds?: string[]) => {
                 const allowed = (await projects.list()).map(item => item.project.id);
                 const allowedSet = new Set(allowed);

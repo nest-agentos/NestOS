@@ -10,7 +10,7 @@ import {createCertificates, loadCertificates, startHost, importLegacyUser, creat
 import {openLocalFSBackend} from '@nestos/vfsdriver-local';
 import {NodeSqliteSidecarDb} from '@nestos/node-host/storage';
 import {openUserApplication} from '../../node-host/src/http/user-application';
-import {createNestosAppBusClient, HttpViewClient} from '@nestos/app-transport/http';
+import {createNestosAppBusClient, HttpViewClient, overlayAppBusBackend} from '@nestos/app-transport/http';
 import {readPageStartup} from '@nestos/app-transport/http/startup';
 import {folderBrowserPath, projectConversationsPath} from '@nestos/app-contracts';
 import {SUPERADMIN_PROJECT_ID, SUPERADMIN_PROJECT_PATH} from '@nestos/app-contracts/superadmin';
@@ -567,6 +567,29 @@ it('applies module permissions to existing RPC capabilities and closes a disable
         expect(await (await peer.fetcher(origin() + '/api/identity')).json()).toEqual({userId});
     } finally {
         await client.close().catch(() => {});
+        await peer.restore();
+    }
+}, 20_000);
+
+it('revokes swarm access without preventing local session creation', async () => {
+    const peer = await enrollBob('swarm-test');
+    const client = new HttpViewClient('swarm-before', origin() + '/api/application', peer.fetcher);
+    const fresh = new HttpViewClient('swarm-after', origin() + '/api/application', peer.fetcher);
+    const api = origin() + '/api/user-permissions/modules';
+    try {
+        const {backend, services} = await client.start();
+        const bus = createNestosAppBusClient({baseUrl: origin(), fetcher: peer.fetcher});
+        const exposed = overlayAppBusBackend(backend, bus);
+        const projectId = (await services.projects.personal()).project.id;
+        expect(await exposed.listRooms!(projectId)).toEqual([]);
+        const policy = await readModulePolicy(api, 'swarm-test');
+        expect((await saveModulePolicy(api, policy, {actions: {...policy.actions, 'swarms.use': false}})).status).toBe(200);
+        await expect(exposed.listRooms!(projectId)).rejects.toThrow(/swarms.use|access|permission/i);
+        const updated = await fresh.start();
+        expect(overlayAppBusBackend(updated.backend, bus).listRooms).toBeUndefined();
+        expect(await updated.backend.createSessionDraft({title:'Local conversation with swarms disabled', inputText:''})).toBeTruthy();
+    } finally {
+        await Promise.allSettled([client.close(), fresh.close()]);
         await peer.restore();
     }
 }, 20_000);

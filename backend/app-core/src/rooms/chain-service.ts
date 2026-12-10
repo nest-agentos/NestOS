@@ -11,7 +11,7 @@ type Services = Pick<LocalApplicationServices, 'vfs' | 'projects' | 'agentServic
 const log = createModuleLogger('room-chain');
 
 export class RoomChains {
-    constructor(private readonly services: Services, private readonly execution: Pick<RoomChainExecution, 'submit' | 'signal' | 'terminalError'>) {}
+    constructor(private readonly services: Services, private readonly execution: Pick<RoomChainExecution, 'submit' | 'signal' | 'terminalError'>, private readonly requireAccess?: () => void) {}
 
     read(request: RoomChainRead): Promise<RoomChainReadResult> {
         return this.logged(request, async store => {
@@ -85,6 +85,7 @@ export class RoomChains {
         try {
             if (!request || typeof request.projectId !== 'string' || !chainProject.test(request.projectId)
                 || typeof operationId !== 'string' || !chainUUID.test(operationId)) return fail('ROOM_CHAIN_INVALID');
+            this.requireAccess?.();
             await this.services.projects.get(request.projectId);
             const result = await run(new RoomChainStore(await this.services.vfs.openFileSystem('/'), request.projectId));
             log.debug('room-chain.request', {...fields(), result: 'success'});

@@ -110,7 +110,7 @@ export interface ModelBudgetsManagement {
 }
 
 export const USER_MODULE_PERMISSIONS_ENDPOINT = '/api/user-permissions/modules';
-export const USER_MODULE_ACTIONS = ['agents.execute', 'flows.execute', 'models.use', 'tools.use', 'dream.execute', 'channel.use', 'ssh.view', 'ssh.configure', 'ssh.execute', 'superadmin.view', 'superadmin.operate'] as const;
+export const USER_MODULE_ACTIONS = ['agents.execute', 'flows.execute', 'models.use', 'tools.use', 'dream.execute', 'swarms.use', 'channel.use', 'ssh.view', 'ssh.configure', 'ssh.execute', 'superadmin.view', 'superadmin.operate'] as const;
 export type UserModuleAction = typeof USER_MODULE_ACTIONS[number];
 
 export interface UserModulePolicy {

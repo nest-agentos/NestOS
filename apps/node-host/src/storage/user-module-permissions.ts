@@ -4,7 +4,7 @@ import path from 'node:path';
 import {z} from 'zod';
 import {FSError} from '@nestos/vfs-core';
 import {diagnosticContext} from '@nestos/common';
-import {USER_MODULE_ACTIONS, type UserModuleAction, type UserModulePolicy, type UserModuleChange} from '@nestos/app-contracts/user-permissions';
+import {USER_MODULE_ACTIONS, type UserModuleAction, type UserModulePolicy} from '@nestos/app-contracts/user-permissions';
 import {writePrivateJSON} from './private-json';
 import type {AuditPort} from '../logging/audit-log';
 
@@ -29,13 +29,16 @@ function normalizeActions(id: string, stored: Partial<Record<UserModuleAction, b
 const storedActions = z.object(
     Object.fromEntries(USER_MODULE_ACTIONS.map(action => [
         action,
-        DEFAULT_DENIED_ACTIONS.has(action) ? z.boolean().optional() : z.boolean(),
+        action === 'swarms.use' || DEFAULT_DENIED_ACTIONS.has(action) ? z.boolean().optional() : z.boolean(),
     ])) as unknown as Record<UserModuleAction, z.ZodType<boolean | undefined>>,
 ).strict();
 const values = {userId, active: z.boolean(), actions: z.record(z.enum(USER_MODULE_ACTIONS), z.boolean()),
     allowedToolIds: z.array(z.string().regex(/^[a-zA-Z0-9_.:/-]{1,160}$/)).max(500).nullable()};
 const storedPolicy = z.strictObject({...values, actions: storedActions, revision});
-export const userModuleChange = z.strictObject({...values, expectedRevision: revision});
+export const userModuleChange = z.strictObject({...values, actions: storedActions.extend({
+    'superadmin.view': z.boolean(), 'superadmin.operate': z.boolean(),
+}), expectedRevision: revision});
+type UserModuleChange = z.infer<typeof userModuleChange>;
 const catalog = z.strictObject({version: z.literal(1), users: z.array(storedPolicy).max(1000)});
 type Catalog = {version: 1; users: UserModulePolicy[]};
 
@@ -83,7 +86,8 @@ export class UserModulePermissions {
             throw new FSError('EACCES', 'The administrator account must retain superadmin permissions');
         if (current.revision !== expectedRevision) throw new FSError('ECONFLICT', 'User permissions changed; reload before editing');
         if (!await authorize()) throw new FSError('EACCES', 'Administrator enrollment changed; reload');
-        const updated = {...next, allowedToolIds: next.allowedToolIds && [...new Set(next.allowedToolIds)], revision: expectedRevision + 1};
+        const actions = normalizeActions(next.userId, {...next.actions, 'swarms.use': next.actions['swarms.use'] ?? current.actions['swarms.use']});
+        const updated = {...next, actions, allowedToolIds: next.allowedToolIds && [...new Set(next.allowedToolIds)], revision: expectedRevision + 1};
         const state: Catalog = {version: 1, users: [...this.state.users.filter(row => row.userId !== next.userId), updated]};
         catalog.parse(state);
         try {await writePrivateJSON(this.file, state);}

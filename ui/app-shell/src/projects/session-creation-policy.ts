@@ -5,6 +5,8 @@ import { t } from '@nestos/common';
 export function sessionCreationReason(projects: ProjectService, projectId: string): string | undefined {
     const remote = projects.remoteMounts;
     if (remote?.projectOffline(projectId)) return t('remote.projectOffline');
-    if (remote?.list(projectId).some(mount => mount.at === '/' && mount.access === 'ro')) return t('project.creationReadOnly');
+    const root = remote?.list(projectId).find(mount => mount.at === '/');
+    if (root?.managed && !root.capabilities?.sessionControl) return t('project.creationManagedFilesOnly');
+    if (root?.access === 'ro') return t('project.creationReadOnly');
     return;
 }

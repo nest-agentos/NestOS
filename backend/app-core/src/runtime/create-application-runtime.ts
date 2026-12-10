@@ -486,6 +486,7 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
         const kernel: HeadlessKernelRuntime = await traceBoot('createKernelRuntime', () => createKernelRuntime({
             authorizeProgram: options.moduleAuthorization ? kind => {
                 if (kind.startsWith('flow.')) options.moduleAuthorization?.('flows.execute');
+                if (kind.startsWith('room.')) options.moduleAuthorization?.('swarms.use');
                 if (kind === 'llm.agent' || kind === 'llm.plan') options.moduleAuthorization?.('agents.execute');
             } : undefined,
             additionalEffectTools: [
@@ -650,12 +651,15 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
         const requestDeletion = (id: string) => sessionDeletions.request(id);
         const sessionLifecycle = Object.assign(sessionLifecycleService, {requestSessionDeletion: requestDeletion,
             requestSessionDeletions: (ids: readonly string[]) => sessionDeletions.requestBatch(ids)});
+        const requireSwarms = () => options.moduleAuthorization?.('swarms.use');
         const authorizeWorkflowRead=async(id:string)=>{
+            requireSwarms();
             await projects.get(id);
             if (id==='root' && !(options.superadminHost?.allows('superadmin.view') ?? !options.configurationReadonly))
                 throw new FSError('EACCES','Project requires manager view permission');
         };
         const requireWorkflowWrite=(id:string) => {
+            requireSwarms();
             options.moduleAuthorization?.('flows.execute',id);
             if (id==='root' && !(options.superadminHost?.allows('superadmin.operate') ?? !options.configurationReadonly))
                 throw new FSError('EACCES','Project operation requires manager permission');
@@ -755,7 +759,7 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
                 superadmin: () => superadmin } satisfies import('./conversation-system').ConversationSystemOptions;
         const { sessionManager, commandBus, independentCalls, dispose: disposeConversations } = await traceBoot('initializeConversationSystem',
             () => createConversationSystem(conversationOptions));
-        const roomChainService = new RoomChains({vfs, agentService, projects, commandBus}, roomChainExecution);
+        const roomChainService = new RoomChains({vfs, agentService, projects, commandBus}, roomChainExecution, requireSwarms);
         for (const twin of twinServices) twin.setSourceConnections(options.toolConnections);
         if (independentCalls) for (const twin of twinServices) {
             twin.setCollector(new PublishedScannerCollector({kernel: kernelCore, packages: options.toolDependencies, repository: sessionRepository, ready: () => ({calls: independentCalls}),
@@ -1174,7 +1178,7 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
             projectSync, digitalTwin, dream: dreamHost, superadmin, kanban, kanbanHarnessDefaults:harnessDefaults?.api, dreamHarnessDefaults:dreamHarness.api, createView: createConversationView, openConversation: id => conversationContexts.open(id), conversationObservation: conversationContexts };
         if (options.workflowRepository) {
             const rooms=new RoomService(bindLocalApplicationServices(runtime),{repository:options.workflowRepository,authorize:authorizeWorkflow,
-                authorizeRead:authorizeWorkflowRead,actor:options.superadminHost?.actorId ?? 'local',changed:changedRoom},roomSpeech);
+                authorizeRead:authorizeWorkflowRead,actor:options.superadminHost?.actorId ?? 'local',changed:changedRoom},roomSpeech,requireSwarms);
             runtime.roomBackend={listRooms:rooms.listRooms.bind(rooms),roomTargets:rooms.roomTargets.bind(rooms),roomMentions:rooms.roomMentions.bind(rooms),
                 previewRoomReferences:rooms.previewRoomReferences.bind(rooms),readRoom:rooms.readRoom.bind(rooms),changeRoom:rooms.changeRoom.bind(rooms)};
         }

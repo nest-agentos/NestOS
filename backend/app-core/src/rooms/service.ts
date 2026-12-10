@@ -33,7 +33,7 @@ const log = createModuleLogger('room');
 
 export class RoomService implements RoomBackend {
     private disposed = false;
-    constructor(private readonly services: Services,private readonly workflows?:RoomWorkflowAccess,private readonly speech?:RoomSpeech) {}
+    constructor(private readonly services: Services,private readonly workflows?:RoomWorkflowAccess,private readonly speech?:RoomSpeech, private readonly requireAccess?: () => void) {}
     async listRooms(projectId: string) {
         return roomSummaries(await this.store(projectId), this.services.kernel.kernel, projectId);
     }
@@ -177,6 +177,7 @@ export class RoomService implements RoomBackend {
             fail('ROOM_REQUEST_INVALID');
     }
     private async authorize(projectId: string) {
+        this.requireAccess?.();
         if (typeof projectId !== 'string' || !projectPattern.test(projectId)) fail('ROOM_PROJECT_INVALID');
         return this.services.projects.get(projectId);
     }

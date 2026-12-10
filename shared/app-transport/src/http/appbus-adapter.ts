@@ -332,42 +332,44 @@ export function overlayAppBusBackend(
       }),
     assistantOverview: () => bus.request('assistant.overview', {}),
     mailView: async () => appBusMailClient(bus),
-    listRooms: projectId => bus.request('rooms.list', {projectId}).catch(restoreRoomFailure),
     readProjectTags: projectIds => bus.request('tags.read', projectIds ? {projectIds} : {}),
     mutateProjectTags: mutation => bus.command('tags.mutate', {mutation}, {operationId: createUuidV4()})
       .then(op => unwrapCommandResult(op, 'tags.mutate')),
-    roomTargets: projectId => bus.request('rooms.targets', {projectId}).catch(restoreRoomFailure),
-    roomMentions: request => bus.request('rooms.mentions', request).catch(restoreRoomFailure),
-    previewRoomReferences: request => bus.request('rooms.previewReferences', request).catch(restoreRoomFailure),
-    readRoom: request => bus.request('rooms.read', request).catch(restoreRoomFailure),
-    roomWorkflows: {
-      inspectSession: request => bus.request('roomWorkflows.inspectSession', request),
-      previewRevision: request => bus.request('roomWorkflows.previewRevision', request),
-      previewAppend: request => bus.request('roomWorkflows.previewAppend', request),
-      readSnapshot: request => bus.request('roomWorkflows.readSnapshot', request),
-      readSource: request => bus.request('roomWorkflows.readSource', request),
-      listRuns: request => bus.request('roomWorkflows.listRuns', request),
-      preview: request => bus.request('roomWorkflows.preview', request),
-      readBranch: request => bus.request('roomWorkflows.readBranch', request),
-      readEntries: request => bus.request('roomWorkflows.readEntries', request),
-      fetchBlobLines: request => bus.request('roomWorkflows.fetchBlobLines', request),
-      listAudit: request => bus.request('roomWorkflows.listAudit', request),
-      readAudit: request => bus.request('roomWorkflows.readAudit', request),
-      change: request => bus.command('roomWorkflows.change', request, {operationId: request.operationId})
-        .then(op => unwrapCommandResult(op, 'roomWorkflows.change')),
-    },
-    roomChains: request => bus.request('roomChains.read', request).catch(restoreRoomFailure),
-    changeRoomChain: request => bus.command('roomChains.change', request, {operationId: request.operationId})
-      .then(op => unwrapCommandResult(op, 'roomChains.change')).catch(restoreRoomFailure),
+    ...(backend.swarmsAvailable !== false && {
+      listRooms: projectId => bus.request('rooms.list', {projectId}).catch(restoreRoomFailure),
+      roomTargets: projectId => bus.request('rooms.targets', {projectId}).catch(restoreRoomFailure),
+      roomMentions: request => bus.request('rooms.mentions', request).catch(restoreRoomFailure),
+      previewRoomReferences: request => bus.request('rooms.previewReferences', request).catch(restoreRoomFailure),
+      readRoom: request => bus.request('rooms.read', request).catch(restoreRoomFailure),
+      roomWorkflows: {
+        inspectSession: request => bus.request('roomWorkflows.inspectSession', request),
+        previewRevision: request => bus.request('roomWorkflows.previewRevision', request),
+        previewAppend: request => bus.request('roomWorkflows.previewAppend', request),
+        readSnapshot: request => bus.request('roomWorkflows.readSnapshot', request),
+        readSource: request => bus.request('roomWorkflows.readSource', request),
+        listRuns: request => bus.request('roomWorkflows.listRuns', request),
+        preview: request => bus.request('roomWorkflows.preview', request),
+        readBranch: request => bus.request('roomWorkflows.readBranch', request),
+        readEntries: request => bus.request('roomWorkflows.readEntries', request),
+        fetchBlobLines: request => bus.request('roomWorkflows.fetchBlobLines', request),
+        listAudit: request => bus.request('roomWorkflows.listAudit', request),
+        readAudit: request => bus.request('roomWorkflows.readAudit', request),
+        change: request => bus.command('roomWorkflows.change', request, {operationId: request.operationId})
+          .then(op => unwrapCommandResult(op, 'roomWorkflows.change')),
+      },
+      roomChains: request => bus.request('roomChains.read', request).catch(restoreRoomFailure),
+      changeRoomChain: request => bus.command('roomChains.change', request, {operationId: request.operationId})
+        .then(op => unwrapCommandResult(op, 'roomChains.change')).catch(restoreRoomFailure),
+      changeRoom: request => {
+        const operationId = request.operationId ?? createUuidV4();
+        return bus.command('rooms.change', {...request, operationId}, {operationId})
+          .then(op => unwrapCommandResult(op, 'rooms.change'))
+          .catch(error => reconcileRoomChange(bus, {projectId: request.projectId, roomId: request.roomId, operationId}, error));
+      },
+    }),
     discussionGroups: request => bus.request('discussionGroups.read', request).catch(restoreRoomFailure),
     changeDiscussionGroup: request => bus.command('discussionGroups.change', request, {operationId: request.operationId})
       .then(op => unwrapCommandResult(op, 'discussionGroups.change')).catch(restoreRoomFailure),
-    changeRoom: request => {
-      const operationId = request.operationId ?? createUuidV4();
-      return bus.command('rooms.change', {...request, operationId}, {operationId})
-        .then(op => unwrapCommandResult(op, 'rooms.change'))
-        .catch(error => reconcileRoomChange(bus, {projectId: request.projectId, roomId: request.roomId, operationId}, error));
-    },
     writeUiDocuments: appBusUiDocuments(bus).writeUiDocuments,
     setPinnedWindow: backend.setPinnedWindow
       ? async (change) => {
