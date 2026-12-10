@@ -369,8 +369,8 @@ class BrowserBackend implements IStorageBackend {
         const project = await this.projectForFolder(target.folder);
         if (!project || project.path !== target.folder) throw new FSError('ENOENT', 'Project unavailable');
         const agentId = this.agentFilter;
-        if (target.archived) return conversationDirectory(path, target, [], () => this.remoteSessions.timeline(project, agentId,
-            PROJECT_CONVERSATION_PAGE_SIZE, {...this.deps.conversationList, archived: true}), agentId);
+        if (target.archived) return conversationDirectory(path, target, [], () => this.remoteSessions.timeline(project, undefined,
+            PROJECT_CONVERSATION_PAGE_SIZE, {...this.deps.conversationList, archived: true}));
         const folders = await this.folders();
         const navigationGroups = [project.path, ...folders.filter(folder => folder.parentPath === project.path && folder.name === '@sessions').map(folder => folder.path)];
         const groups = target.recent ? navigationGroups : projectSessionGroups(folders, [project.path]).get(project.path)!;

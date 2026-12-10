@@ -116,6 +116,7 @@ it('reads and displays individual archived sessions only in the selected archive
     });
     expect(archived(view.nodes)).toHaveLength(0);
     expect(peer.list).not.toHaveBeenCalledWith(expect.anything(), expect.objectContaining({archived: true}), expect.anything());
+    await browser!.setSessionFilter!('remote:' + JSON.stringify(['server', 'dsht']));
     const archives = (await browser!.readDirectory!(projectConversationsPath(project.path, {archived: true}))).nodes;
     expect(archives).toHaveLength(1);
     expect(archives[0]).toMatchObject({type: 'file', icon: ACTION_ICONS.archive, metadata: {title: 'Archived'}});

@@ -1,9 +1,11 @@
-import { CHAT_ICONS, harnessPresentation, t } from '@nestos/common';
+import { CHAT_ICONS, createModuleLogger, harnessPresentation, randomUUID, t } from '@nestos/common';
 import { PROJECT_CONVERSATION_PAGE_SIZE, PROJECT_SIDEBAR_PREVIEW_LIMIT, projectConversationsPath, projectConversationEntryPath, remoteSessionPath, resolveBrowserTarget, type BrowserTarget } from '@nestos/app-contracts';
 import type { FSNode } from '@nestos/vfs-core';
 import type { RemoteSessionProjection } from '../session/remote-session-projection';
 import { readConversationPage, type ConversationSource } from './conversation-page';
 import { FSError } from '@nestos/vfs-core';
+
+const log = createModuleLogger('conversation-directory');
 
 function aliasNode(directory: string, node: FSNode): FSNode {
     return {...node, path: projectConversationEntryPath(directory, node.path), parentPath: directory,
@@ -58,12 +60,15 @@ export function recentConversationPreview(folder: string, nodes: FSNode[]): FSNo
 
 export async function conversationDirectory(directory: string, target: Extract<BrowserTarget, {kind: 'project-conversations'}>,
     local: ConversationSource[], remote: () => ReturnType<RemoteSessionProjection['timeline']>, agentId?: string, folders: FSNode[] = []): Promise<FSNode[]> {
+    const started = Date.now(), operationId = target.archived ? randomUUID() : undefined;
     const timeline = await remote();
     try {
         const page = await readConversationPage([...local, ...timeline.sources], filteredCursor(target.cursor, agentId), target.recent ? PROJECT_SIDEBAR_PREVIEW_LIMIT : PROJECT_CONVERSATION_PAGE_SIZE);
         const errors = page.errors.map(({source}) => unavailableNode(target.folder, source));
         const nodes = [...folders, ...page.nodes.flatMap(expandFamily), ...errors].map(node => aliasNode(directory, node));
         if (page.cursor) nodes.push(continuationNode(directory, target, agentId ? JSON.stringify({agentId, cursor: page.cursor}) : page.cursor));
+        if (operationId) log.info('archive.list', {operationId, stage: 'read', result: errors.length ? 'partial' : 'success',
+            ...(errors.length && {code: 'REMOTE_ARCHIVE_SOURCE_FAILED'}), count: page.nodes.length, sources: timeline.sources.length, durationMs: Date.now() - started});
         return nodes;
     } finally {await timeline.close();}
 }

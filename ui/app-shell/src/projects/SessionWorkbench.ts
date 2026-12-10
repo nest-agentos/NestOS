@@ -2081,7 +2081,7 @@ export class SessionWorkbench implements WorkspaceController {
         if (this.closed || generation !== this.contentVersion) return;
         const search = this.projects && this.search ? await createProjectDirectorySearch(path, this.projects, this.search,
             (row, query) => this.openSearchMatch(row, query), project) : undefined;
-        search?.setSessionFilter(this.agentFilter);
+        if (target.kind !== 'project-conversations' || !target.archived) search?.setSessionFilter(this.agentFilter);
         if (this.closed || generation !== this.contentVersion) { search?.destroy(); return; }
         if (search) this.tabs.current!.subscriptions.push(() => search.destroy());
         const favorites = this.projects ? directoryFavoriteAction(this.projects, this.repository, nodes) : undefined;
