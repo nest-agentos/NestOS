@@ -25,6 +25,7 @@ export interface HttpServerOptions {
     multiUser?: boolean;
     accountManagement?: boolean;
     passwords?: PasswordSessions;
+    passwordOnly?: boolean;
     passwordLoginAddresses?: readonly string[];
     userPermissions?: UserPermissionsApi;
     userAudit?(userId: string): AuditPort;
@@ -40,7 +41,7 @@ export interface NestosHttpServer extends Http2SecureServer {
 
 export function createHttpServer(options: HttpServerOptions): NestosHttpServer {
     const diagnostics=new ConnectionDiagnostics(options.audit), logins = new Map<TLSSocket, CertificateDecision>();
-    const tls = {...options.certificates.tls, ...(options.passwords ? {requestCert: true, rejectUnauthorized: false} : {}),
+    const tls = {...options.certificates.tls, ...(options.passwords ? {requestCert: !options.passwordOnly, rejectUnauthorized: false} : {}),
         allowHTTP1: true, requestTimeout: HTTP_REQUEST_TIMEOUT_MS, headersTimeout: 30_000};
     const server = createSecureServer(tls);
     const connections = new TransportConnections(server);
@@ -156,6 +157,7 @@ async function serve(request: IncomingMessage, response: ServerResponse, options
 }
 
 function allowsPassword(socket: TLSSocket, options: HttpServerOptions): boolean {
+    if (options.passwordOnly) return Boolean(options.passwords);
     if (!options.passwords || socket.authorized || socket.getPeerCertificate()?.raw) return false;
     const localAddress = socket.localAddress?.replace(/^::ffff:/i, '');
     return !options.passwordLoginAddresses || (!!localAddress && options.passwordLoginAddresses.includes(localAddress));

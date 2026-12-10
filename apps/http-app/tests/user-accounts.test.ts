@@ -22,10 +22,10 @@ beforeAll(async () => {
     await start();
 }, 30_000);
 
-async function start() {
+async function start(passwordLoginPort?: number) {
     host = await startHost({root: path.join(temp, 'root'), sidecar: path.join(temp, 'sidecar'), authDir: path.join(temp, 'auth'),
         usersDir: path.join(temp, 'users'), staticDir: path.join(temp, 'ui'), auditFile: path.join(temp, 'audit.jsonl'),
-        certificates: await loadCertificates(certs), passwordLogin: true, passwordLoginAddresses: ['127.0.0.1'], port: 0, host: '127.0.0.1', backlog: 32});
+        certificates: await loadCertificates(certs), passwordLogin: true, passwordLoginPort, passwordLoginAddresses: ['127.0.0.1'], port: 0, host: '127.0.0.1', backlog: 32});
     url = 'https://127.0.0.1:' + (host.server.address() as {port: number}).port;
 }
 
@@ -132,6 +132,35 @@ it('accepts a password-only ordinary account and revokes its session when the pa
     const catalog = await readFile(path.join(temp, 'root', '_meta', 'user-permissions', 'accounts.json'), 'utf8');
     expect(catalog).not.toContain(password);
     expect(catalog).not.toContain(next);
+}, 30_000);
+
+it('separates certificate and password authentication across two listeners', async () => {
+    await host.close();
+    await start(0);
+    if (!('passwordServer' in host) || !host.passwordServer) throw new Error('Missing password listener');
+    const address = host.passwordServer.address() as {address: string; port: number};
+    expect(address.address).toBe('127.0.0.1');
+    const passwordUrl = 'https://127.0.0.1:' + address.port;
+    const browser = new Agent({ca: await readFile(path.join(certs, 'ca.crt')), maxCachedSessions: 0});
+    devices.push(browser);
+    const fetcher = certificateFetch(browser).fetcher;
+    const userId = 'split-login-user', password = 'separate listener password 350';
+    await change({action: 'add', userId});
+    await change({action: 'set-password', userId, password});
+    expect(await (await admin.fetcher(url + '/api/identity')).json()).toEqual({userId: 'admin'});
+    await expect(fetcher(url + '/login')).rejects.toThrow();
+    expect((await admin.fetcher(passwordUrl + '/api/identity')).status).toBe(401);
+    const login = (id: string) => fetcher(passwordUrl + '/login', {method: 'POST',
+        headers: {origin: passwordUrl, 'content-type': 'application/x-www-form-urlencoded'},
+        body: new URLSearchParams({userId: id, password}).toString()});
+    expect((await login('admin')).status).toBe(401);
+    const reply = await login(userId);
+    expect(reply.status).toBe(303);
+    const cookie = reply.headers.get('set-cookie')!.split(';')[0];
+    const identity = () => fetcher(passwordUrl + '/api/identity', {headers: {cookie}});
+    expect(await (await identity()).json()).toEqual({userId});
+    await change({action: 'remove-password', userId});
+    expect((await identity()).status).toBe(401);
 }, 30_000);
 
 async function disableWithOpenStream(userId: string, fingerprint: string, fetcher: typeof fetch) {

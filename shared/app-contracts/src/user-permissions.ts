@@ -142,6 +142,7 @@ export interface UserAccountsOverview {
     accounts: UserAccount[];
     currentCertificate: string;
     passwordLogin?: boolean;
+    passwordLoginPort?: number;
 }
 export type UserAccountCommand = {userId: string; expectedRevision: number} & (
     {action: 'add' | 'delete' | 'enable' | 'disable' | 'issue'}

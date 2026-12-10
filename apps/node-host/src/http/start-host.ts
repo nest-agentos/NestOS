@@ -18,6 +18,7 @@ export interface HttpHostOptions {
     authorizationRedirectUri?: string;
     usersDir?: string;
     passwordLogin?: boolean;
+    passwordLoginPort?: number;
     passwordLoginAddresses?: readonly string[];
     channel?: HttpChannelSettings;
     channelReleaseDir?: string;

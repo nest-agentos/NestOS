@@ -29,12 +29,12 @@ export class UserAccounts {
     private tail: Promise<unknown> = Promise.resolve();
     private unavailable = false;
     private constructor(private readonly file: string, private state: Catalog, private readonly base: CertificateAuth,
-        private readonly modules: UserModulePermissions, private readonly usersDirectory: string, private readonly passwordLogin: boolean) {}
+        private readonly modules: UserModulePermissions, private readonly usersDirectory: string, private readonly passwordLogin: boolean, private readonly passwordLoginPort?: number) {}
 
-    static async open(directory: string, base: CertificateAuth, modules: UserModulePermissions, usersDirectory: string, passwordLogin = false) {
+    static async open(directory: string, base: CertificateAuth, modules: UserModulePermissions, usersDirectory: string, passwordLogin = false, passwordLoginPort?: number) {
         if (!base.enrollments) return undefined;
         const file = path.join(directory, 'accounts.json');
-        return new UserAccounts(file, await load(file), base, modules, usersDirectory, passwordLogin);
+        return new UserAccounts(file, await load(file), base, modules, usersDirectory, passwordLogin, passwordLoginPort);
     }
 
     async enrolled(): Promise<string[]> {
@@ -52,7 +52,7 @@ export class UserAccounts {
     async overview(currentCertificate: string) {
         this.requireAvailable();
         const base = await this.base.enrollments!(), certificates = this.permissions(base);
-        return {revision: this.state.revision, currentCertificate, ...(this.passwordLogin ? {passwordLogin: true} : {}), accounts: this.accountIds(base).map(userId => ({
+        return {revision: this.state.revision, currentCertificate, ...(this.passwordLogin ? {passwordLogin: true, passwordLoginPort: this.passwordLoginPort} : {}), accounts: this.accountIds(base).map(userId => ({
             userId, active: this.modules.active(userId), ...(this.passwordLogin ? {passwordEnabled: Boolean(this.savedPassword(userId))} : {}), certificates: [...certificates].flatMap(([fp, record]) =>
                 record.userId === userId && record.state !== 'revoked' ? [{fingerprint: fp, enabled: record.state === 'enabled', expiresAt: record.expiresAt}] : []),
         }))};

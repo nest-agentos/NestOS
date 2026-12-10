@@ -136,7 +136,7 @@ export async function startUserHost(options: HttpHostOptions) {
         const permissionsDirectory = path.join(options.root, '_meta', 'user-permissions');
         const identities = await CellsIdentities.open(permissionsDirectory);
         const modules = await UserModulePermissions.open(permissionsDirectory, audit);
-        const accounts = await UserAccounts.open(permissionsDirectory, options.certificates, modules, options.usersDir!, options.passwordLogin);
+        const accounts = await UserAccounts.open(permissionsDirectory, options.certificates, modules, options.usersDir!, options.passwordLogin, options.passwordLoginPort);
         if (options.passwordLogin && !accounts) throw new Error('Password login requires managed user accounts');
         const passwords = options.passwordLogin && accounts ? new PasswordSessions(id => accounts.loginPassword(id)) : undefined;
         const enrolledUsers = accounts ? () => accounts.enrolled() : baseUsers;
@@ -171,7 +171,10 @@ export async function startUserHost(options: HttpHostOptions) {
         const modelBudgets = globalModelBudgetsApi(budgets, audit, enrolledUsers, async () => (await users.get('admin')).models);
         const moduleApi = userModulesApi(modules, audit, enrolledUsers, id => users.stopInactive(id));
         const accountsApi = accounts && userAccountsApi(accounts, effective.certificates, audit, options.auditFile, id => users.stopInactive(id, true),
-            (id, fingerprint, passwordOnly) => server.revokeLogin(id, fingerprint, passwordOnly));
+            (id, fingerprint, passwordOnly) => {
+                server.revokeLogin(id, fingerprint, passwordOnly);
+                passwordServer?.revokeLogin(id, fingerprint, passwordOnly);
+            });
         const userPermissions: import('./user-permissions-api').UserPermissionsApi = (request, ...args) => {
             const endpoint = new URL(request.url ?? '/', 'https://localhost').pathname;
             if (endpoint === USER_ACCOUNTS_ENDPOINT || endpoint === AUTH_ACTIVITY_ENDPOINT || endpoint === SERVER_CA_CERTIFICATE_ENDPOINT) {
@@ -183,20 +186,26 @@ export async function startUserHost(options: HttpHostOptions) {
             if (endpoint === GLOBAL_MODEL_BUDGETS_ENDPOINT) return modelBudgets(request, ...args);
             return cellsPermissions(request, ...args);
         };
-        const server: ReturnType<typeof createHttpServer> = createHttpServer({userPermissions, accountManagement: !!accountsApi,
-            passwords, passwordLoginAddresses: options.passwordLoginAddresses, certificates: effective.certificates, staticDir: options.staticDir, audit, application: users, multiUser: true,
-            userAudit: id => userAudit(audit, id), build: {mode: options.logMode ?? 'standalone', version:process.env.NESTOS_HTTPD_VERSION,serviceId:process.env.NESTOS_HTTPD_SERVICE_ID}});
+        const serverOptions: Parameters<typeof createHttpServer>[0] = {userPermissions, certificates: effective.certificates, staticDir: options.staticDir, audit, application: users, multiUser: true,
+            userAudit: id => userAudit(audit, id), build: {mode: options.logMode ?? 'standalone', version:process.env.NESTOS_HTTPD_VERSION,serviceId:process.env.NESTOS_HTTPD_SERVICE_ID}};
+        const passwordPort = options.passwordLoginPort;
+        if (passwordPort !== undefined && (!passwords || (passwordPort !== 0 && passwordPort === options.port))) throw new Error('Password listener requires a separate port');
+        const server = createHttpServer({...serverOptions, accountManagement: !!accountsApi,
+            passwords: passwordPort === undefined ? passwords : undefined, passwordLoginAddresses: options.passwordLoginAddresses});
+        const passwordServer = passwordPort === undefined ? undefined : createHttpServer({...serverOptions, passwords, passwordOnly: true});
         let serverClosing: Promise<void> | undefined;
-        const stopServer = () => serverClosing ??= (async () => {users.endStreams(); await server.stop();})();
+        const stopServer = () => serverClosing ??= (async () => {users.endStreams(); await Promise.all([server.stop(), passwordServer?.stop()]);})();
         cleanup.push(namedCleanup('server.close', stopServer));
         await listenUserServer(server, options);
+        if (passwordServer && passwordPort !== undefined)
+            await listenUserServer(passwordServer, {...options, host: '127.0.0.1', port: passwordPort});
         users.markReady();
         if (channel && !options.signal?.aborted) void restoreChannelUsers(users, options, enrolled, audit);
         if (!options.signal?.aborted) void restoreSuperadminUsers(users, scheduleIndex, options, enrolled, modules, audit);
         audit.write({event: 'server.started', operationId, stage: 'listen', result: 'success', count: enrolled.length, durationMs: Date.now() - started});
-        console.log(`NestOS HTTPS UI: https://${options.host}:${(server.address() as {port: number}).port}\n${passwords ? 'Administrator certificate required; ordinary user password login enabled' : 'Client certificate required; multi-user hosting enabled'}\nAudit log: ${options.auditFile}`);
+        console.log(`NestOS HTTPS UI: https://${options.host}:${(server.address() as {port: number}).port}\n${passwordServer ? `Ordinary user password login: https://127.0.0.1:${(passwordServer.address() as {port: number}).port}/login` : passwords ? 'Ordinary user password login enabled on the shared listener' : 'Client certificate required'}\nAudit log: ${options.auditFile}`);
         let closing: Promise<void> | undefined;
-        return {server, close: () => closing ??= (async () => {
+        return {server, passwordServer, close: () => closing ??= (async () => {
             await Promise.all([stopServer(), users.quiesce()]);
             await closeHostResources(cleanup);
         })()};

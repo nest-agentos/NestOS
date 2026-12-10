@@ -36,12 +36,12 @@ export const channelEnabled = (settings?: HttpChannelSettings) => Boolean(settin
     (settings.wechat || personalChannelPlatforms.some(platform => settings[platform])));
 
 interface NodeProfileSettings extends NestOSProfileSettings {
-    http?: {certDir?: string; authDir?: string; usersDir?: string; publicOrigin?: string; channel?: unknown; mtls?: {clients?: unknown}; editorSwap?: boolean; swapDir?: string; strictPathChecks?: boolean; passwordLogin?: boolean; passwordLoginAddresses?: string[]};
+    http?: {certDir?: string; authDir?: string; usersDir?: string; publicOrigin?: string; channel?: unknown; mtls?: {clients?: unknown}; editorSwap?: boolean; swapDir?: string; strictPathChecks?: boolean; passwordLogin?: boolean; passwordLoginPort?: number; passwordLoginAddresses?: string[]};
 }
 
 /** Configured paths are relative to the config directory; explicit flags are relative to cwd. */
 export async function resolveHttpDirectories(configDir: string, cwd: string,
-    overrides: {certDir?: string; authDir?: string; usersDir?: string} = {}, mode = 'standalone'): Promise<{strictPathChecks: boolean; certDir: string; authDir: string; usersDir?: string; passwordLogin?: boolean; passwordLoginAddresses?: string[]; authorizationRedirectUri?: string; channel?: HttpChannelSettings; certificateClients?: () => Promise<unknown>; editorSwap: {enabled: boolean; directory: string}}> {
+    overrides: {certDir?: string; authDir?: string; usersDir?: string} = {}, mode = 'standalone'): Promise<{strictPathChecks: boolean; certDir: string; authDir: string; usersDir?: string; passwordLogin?: boolean; passwordLoginPort?: number; passwordLoginAddresses?: string[]; authorizationRedirectUri?: string; channel?: HttpChannelSettings; certificateClients?: () => Promise<unknown>; editorSwap: {enabled: boolean; directory: string}}> {
     const settings = await readSettings(configDir), http = settings.http;
     if (http !== undefined && (!http || typeof http !== 'object' || Array.isArray(http)))
         throw new Error('Expected http to be an object in nestos.json');
@@ -56,6 +56,9 @@ export async function resolveHttpDirectories(configDir: string, cwd: string,
     if (http?.strictPathChecks !== undefined && typeof http.strictPathChecks !== 'boolean') throw new Error('Expected http.strictPathChecks to be a boolean');
     if (http?.passwordLogin !== undefined && typeof http.passwordLogin !== 'boolean') throw new Error('Expected http.passwordLogin to be a boolean');
     const addresses = passwordAddresses(http?.passwordLoginAddresses);
+    const passwordLoginPort = http?.passwordLoginPort;
+    if (passwordLoginPort !== undefined && (!Number.isInteger(passwordLoginPort) || passwordLoginPort < 1 || passwordLoginPort > 65535 || !http?.passwordLogin))
+        throw new Error('http.passwordLoginPort requires enabled password login and a valid port');
     const swapDir = http?.swapDir ?? path.join(homedir(), 'swap');
     const usersDir = overrides.usersDir !== undefined ? path.resolve(cwd, overrides.usersDir)
         : http?.usersDir ? path.resolve(configDir, http.usersDir) : undefined;
@@ -65,6 +68,7 @@ export async function resolveHttpDirectories(configDir: string, cwd: string,
         authorizationRedirectUri: http?.publicOrigin === undefined ? undefined : authorizationRedirect(http.publicOrigin),
         usersDir,
         ...(http?.passwordLogin ? {passwordLogin: true} : {}),
+        ...(passwordLoginPort !== undefined ? {passwordLoginPort} : {}),
         ...(addresses ? {passwordLoginAddresses: addresses} : {}),
         certificateClients: http?.mtls !== undefined ? () => readCertificateClients(configDir) : undefined,
         editorSwap: {enabled: http?.editorSwap === true, directory: swapDir === '~' ? homedir()

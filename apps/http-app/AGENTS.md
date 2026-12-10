@@ -17,7 +17,7 @@ HTTP 应用薄入口；Node 能力统一位于 apps/node-host，传输统一位�
 
 - `pnpm httpd:build` 先自动执行增量 lib:build，成功后生成独立 release；库构建失败立即停止，构建不重启服务；根目录 `pnpm httpd` 直接运行选定 release，`pnpm httpd:dev` 默认端口 2001、独立数据/凭据/日志；优先读取启动目录的 `nestos.json`，缺失时读取共享 XDG 配置；不查找入口文件旁的配置，数据根优先级为 --root → NESTOS_ROOT → rootDir → 配置目录/data。
 - 默认排查 release 日志 `/var/log/nestos/httpd.runtime.log` 和 `/var/log/nestos/httpd.audit.jsonl`；目录可由 `NESTOS_HTTPD_LOG_DIR` 覆盖，审计可由 `--audit-file` 覆盖。当前运行版本以认证后的 `/api/health` 返回值为准，`release/httpd/current.json` 仅选择下次启动版本。
-- 对外默认 HTTPS 0.0.0.0:2000，默认验证客户端证书及登记的 SHA-256 指纹。多用户部署可启用 http.passwordLogin，让普通账号用独立密码建立 HTTPS 会话。admin 和账号管理仍要求有效的管理员证书。只保留一个 HTTPS 监听，业务端点必须校验凭据。LocalFS/SQLite 由 Runtime 直接使用。
+- 对外默认 HTTPS 0.0.0.0:2000，默认验证客户端证书及登记的 SHA-256 指纹。多用户部署可启用 http.passwordLogin，让普通账号用独立密码建立 HTTPS 会话。admin 和账号管理仍要求有效的管理员证书。主监听与可选的回环密码监听共享同一 HTTP 宿主和用户 Runtime，业务端点必须校验凭据。LocalFS/SQLite 由 Runtime 直接使用。
 - 证书、CA 私钥、浏览器导入包及审计日志必须保存在 VFS 数据根之外；证书不能置于静态目录。日志仅记录认证与请求元数据，不记录请求头、参数、文件正文、模型消息和密钥。
 - `audit-log` 的 JSONL 文件权限 0600；每份 10 MiB，保留当前及 3 份轮转记录。客户端证书撤销在下一次 HTTP 请求重新核对，包括已有连接。
 
