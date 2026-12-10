@@ -63,7 +63,7 @@ async function listTools(exchange) {
     });
     assert.equal(response.status, 200);
     const {result} = await response.json();
-    assert.deepEqual(result.tools.map(tool => tool.name).sort(), ['fetch', 'search']);
+    assert.deepEqual(result.tools.map(tool => tool.name).sort(), ['fetch', 'reddit_filter', 'search']);
 }
 
 async function verifyLive(client, counts) {

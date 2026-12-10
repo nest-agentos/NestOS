@@ -17,8 +17,11 @@ if __name__ == "__main__":
     os.environ["SEARXNG_SETTINGS_PATH"] = str(directory / "settings.yml")
     os.environ["GRANIAN_INTERFACE"] = "wsgi"
     server.HTTP_PORT = int(os.environ.get("SP_SEARCH_HTTP_PORT", server.HTTP_PORT))
-    if os.environ.get("SP_SEARCH_HTTP_LOOPBACK") == "1":
-        server.ThreadingHTTPServer = loopback_server
     install(server.fetch)
+    if os.environ.get("SP_SEARCH_HTTP_LOOPBACK") == "1":
+        from reddit_html import install_listing
+
+        install_listing(server)
+        server.ThreadingHTTPServer = loopback_server
     sys.argv[1:] = ["--http"]
     server.main()

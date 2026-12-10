@@ -31,6 +31,11 @@ source = "markdown_tables.py"
 target = "markdown_tables.py"
 overwrite = true
 
+[[files]]
+source = "reddit_html.py"
+target = "reddit_html.py"
+overwrite = true
+
 [[publish]]
 listen = "127.0.0.1"
 host_port = 18881

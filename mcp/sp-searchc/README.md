@@ -1,12 +1,14 @@
 # SP Search Rust 服务
 
-`sp-searchc` 提供 Streamable HTTP MCP 入口 `/mcp`。现有 NestOS 网页和 Reddit 采集客户端可以调用 `search` 和 `fetch`。搜索使用管理员配置的 SearXNG JSON 接口，返回标题、网址和摘要，默认 8 条，最多 20 条。抓取直接请求公开网页，支持 HTML、纯文本和 Markdown。返回格式包含可选标题、最终 URL 和正文。
+`sp-searchc` 提供 Streamable HTTP MCP 入口 `/mcp`。现有 NestOS 网页和 Reddit 采集客户端可以调用 `search`、`fetch` 和 `reddit_filter`。搜索使用管理员配置的 SearXNG JSON 接口，返回标题、网址和摘要，默认 8 条，最多 20 条。抓取直接请求公开网页，支持 HTML、纯文本和 Markdown。返回格式包含可选标题、最终 URL 和正文。
 
 长正文每页最多 40,000 个 Unicode 字符，正文偏移从 0 开始。后续使用 `offset` 复用首段缓存，缓存最多 8 篇、有效期 120 秒。收到 `FETCH_CONTINUATION_EXPIRED` 后可从首段重新读取。服务最多同时执行四个工具调用，单次上游请求超时 22 秒，响应体最大 2 MiB。
 
 原生网页抓取仅支持公开 HTTP(S) 地址，并对 DNS 结果及跳转应用地址限制。它使用直连网络，不读取系统代理变量。HTML 抓取优先提取占主体的 `main` 或 `article`。采集客户端按字符偏移重组长文，兼容 Python 服务的续页分隔符。
 
 为 Reddit 保留现有的帖子和评论提取能力时，将 `SP_SEARCHC_REDDIT_MCP_URL` 配置为从 Rust 进程可达的 [Python SP Search](../sp-search/README.md) MCP 地址，例如同一宿主进程使用的 `http://127.0.0.1:18881/mcp`。此配置只转发 Reddit HTTPS 抓取。搜索及普通网页抓取继续由 Rust 处理。Reddit 邮件正文保留帖子和讨论，剔除标明的广告及搜索链接中每次请求生成的追踪 ID。
+
+`reddit_filter` 接收板块名、最小与最大帖子年龄（分钟）和最小回复数。从公开 `/new/` 页的帖子卡片读取精确时间和回复总数，按页面提供的续页最多读 8 页。输出包括匹配的帖子、已扫描页数及是否覆盖整个时间窗口。抓不到精确字段时返回明确错误，部分覆盖时仅返回已核实的匹配。
 
 ## 本地验证
 
@@ -39,7 +41,7 @@ CC_x86_64_unknown_linux_musl=musl-gcc cargo build --locked --release \
 gzip -n -6 -c mcp/sp-searchc/target/x86_64-unknown-linux-musl/release/sp-searchc > /path/to/private/service-source/sp-searchc.gz
 ```
 
-将压缩二进制、[服务清单](service.toml)、[启动器](run-stack.py) 和 Python 的 [launch.py](../sp-search/launch.py)、[markdown_tables.py](../sp-search/markdown_tables.py) 放到同一个私有服务源目录。已有服务默认使用 `/etc/nestos/firecracker/service-sources/sp-search/`。保留切换前的私有服务源作为回退版本。
+将压缩二进制、[服务清单](service.toml)、[启动器](run-stack.py)、[reddit_html.py](reddit_html.py) 和 Python 的 [launch.py](../sp-search/launch.py)、[markdown_tables.py](../sp-search/markdown_tables.py) 放到同一个私有服务源目录。已有服务默认使用 `/etc/nestos/firecracker/service-sources/sp-search/`。保留切换前的私有服务源作为回退版本。
 
 ```sh
 ./tools/fc-server/vmm.sh update sp-search

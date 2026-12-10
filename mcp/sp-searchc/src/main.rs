@@ -1,6 +1,7 @@
 mod fetch;
 mod network;
 mod reddit;
+mod reddit_filter;
 mod search;
 
 use std::{error::Error, future::Future, sync::Arc, time::Instant};
@@ -61,6 +62,21 @@ impl SearchService {
         }
         self.run("fetch", fetch::run(&self.web, &self.pages, args))
             .await
+    }
+
+    #[tool(
+        description = "Filter the public Reddit new-post listing by exact age in minutes and minimum reply count.",
+        annotations(read_only_hint = true, open_world_hint = true)
+    )]
+    async fn reddit_filter(
+        &self,
+        Parameters(args): Parameters<reddit_filter::Args>,
+    ) -> CallToolResult {
+        self.run(
+            "reddit.filter",
+            reddit_filter::run(&self.web, self.reddit.as_ref(), args),
+        )
+        .await
     }
 
     async fn run(

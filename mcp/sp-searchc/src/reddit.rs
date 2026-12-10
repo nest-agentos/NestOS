@@ -43,6 +43,32 @@ impl RedditRelay {
         })
     }
 
+    pub(crate) async fn listing_html(
+        &self,
+        url: &Url,
+        timeout: std::time::Duration,
+    ) -> Result<Vec<u8>, Failure> {
+        let endpoint = self
+            .endpoint
+            .join("reddit-html")
+            .map_err(|_| Failure::new("REDDIT_PAGE_RELAY_INVALID"))?;
+        let mut path = url.path().to_owned();
+        if let Some(query) = url.query() {
+            path.push('?');
+            path.push_str(query);
+        }
+        let response = self
+            .client
+            .get(endpoint)
+            .query(&[("path", path)])
+            .timeout(timeout)
+            .send()
+            .await
+            .map_err(|_| Failure::new("REDDIT_PAGE_RELAY_UNREACHABLE"))?;
+        network::check_status(&response, "REDDIT_PAGE_RELAY_HTTP")?;
+        network::bytes(response).await
+    }
+
     pub(crate) async fn fetch(&self, args: Args) -> Result<String, Failure> {
         let id = uuid::Uuid::new_v4().to_string();
         let request = json!({"jsonrpc":"2.0","id":id,"method":"tools/call",
