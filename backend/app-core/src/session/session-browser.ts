@@ -634,7 +634,11 @@ class BrowserBackend implements IStorageBackend {
         if (isFileTarget(target)) {
             if (target.path === '/' || target.kind === 'project-files' && target.path === WORKSPACE_PATH) throw new FSError('EACCES', 'Cannot delete a file root');
             const projectId = await this.assertOrdinaryFile(target);
-            await this.withFiles(target, fs => fs.driver.delete([target.path], { recursive: true }));
+            await this.withFiles(target, async fs => {
+                const {driver} = fs;
+                const node = await (driver.getNodeType ? driver.getNodeType(target.path) : driver.getNode(target.path));
+                await driver.delete([target.path], {recursive:node?.type === 'directory'});
+            });
             if (target.kind === 'project-files' && projectId) await this.deps.recordProjectFileChange?.(projectId, path, 'deleted');
             return;
         }

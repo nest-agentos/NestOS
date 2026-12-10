@@ -52,6 +52,23 @@ describe('Session browser projection', () => {
         await f.repository.createSession('New directory member');
         await f.browser.fs.driver.getChildren('/'); expect(list).toHaveBeenCalledTimes(2);
     });
+    it('sends a nonrecursive removal for a regular file in a mounted workspace', async () => {
+        const f = await setup(), original = f.files.acquireFiles.bind(f.files);
+        const deleted = vi.fn();
+        vi.spyOn(f.files, 'acquireFiles').mockImplementation(async (...args) => {
+            const handle = await original(...args);
+            const driver = handle.context.fs.driver;
+            if (vi.isMockFunction(driver.delete)) return handle;
+            const remove = driver.delete.bind(driver);
+            vi.spyOn(driver, 'delete').mockImplementation((...input) => {deleted(...input); return remove(...input);});
+            return handle;
+        });
+        const path = `/${f.a}/files/workspace/same.md`;
+        await f.browser.fs.driver.delete([path]);
+        expect(deleted).toHaveBeenCalledExactlyOnceWith(['/workspace/same.md'], {recursive:false});
+        expect(await f.browser.fs.driver.getNode(path)).toBeNull();
+    });
+
     it('reads Session directory rows and their header with one file lease', async () => {
         const f = await setup(), acquire = vi.spyOn(f.files, 'acquireFiles');
         const directory = await f.browser.readFileDirectory(`/${f.a}/files`);
