@@ -273,7 +273,7 @@ class BrowserBackend implements IStorageBackend {
         if (target.kind === 'remote') return this.remoteSessions.stat(path, target);
         if (target.kind === 'project-conversations') {
             const project = await this.projectForFolder(target.folder);
-            const node = conversationDirectoryNode(target.folder, target.recent, target.cursor);
+            const node = conversationDirectoryNode(target.folder, target.recent, target.cursor, target.archived);
             return project?.path === target.folder ? {...node, path, parentPath: parentBrowserPath(path), name: browserName(path)} : null;
         }
         if (target.kind === 'project-draft') {
@@ -368,16 +368,17 @@ class BrowserBackend implements IStorageBackend {
     private async projectConversations(path: string, target: Extract<BrowserTarget, {kind: 'project-conversations'}>): Promise<FSNode[]> {
         const project = await this.projectForFolder(target.folder);
         if (!project || project.path !== target.folder) throw new FSError('ENOENT', 'Project unavailable');
+        const agentId = this.agentFilter;
+        if (target.archived) return conversationDirectory(path, target, [], () => this.remoteSessions.timeline(project, agentId,
+            PROJECT_CONVERSATION_PAGE_SIZE, {...this.deps.conversationList, archived: true}), agentId);
         const folders = await this.folders();
         const navigationGroups = [project.path, ...folders.filter(folder => folder.parentPath === project.path && folder.name === '@sessions').map(folder => folder.path)];
         const groups = target.recent ? navigationGroups : projectSessionGroups(folders, [project.path]).get(project.path)!;
-        const agentId = this.agentFilter;
         const limit = target.recent ? PROJECT_SIDEBAR_PREVIEW_LIMIT : PROJECT_CONVERSATION_PAGE_SIZE;
         const local = groups.map(folder => this.conversationFamilies(folder, agentId));
         const directories = target.recent || target.cursor ? [] : folders.filter(folder => !folder.project && folder.path !== project.path + '/@sessions'
             && navigationGroups.some(group => group === folder.parentPath));
-        const options = {...this.deps.conversationList, includeArchived: this.deps.conversationList?.includeControls !== false};
-        return conversationDirectory(path, target, local, () => this.remoteSessions.timeline(project, agentId, limit, options), agentId,
+        return conversationDirectory(path, target, local, () => this.remoteSessions.timeline(project, agentId, limit, this.deps.conversationList), agentId,
             directories.map(folder => this.folderNode(folder)));
     }
     private conversationFamilies(folder: string, agentId?: string): ConversationSource {

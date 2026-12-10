@@ -61,7 +61,7 @@ it.each([
     ['opens a cold native conversation once with no local chat configuration', 'cold'],
     ['browses mounted native history pages, opens their conversations and routes a project draft remotely', 'history'],
     ['renders Codex spawn lineage in the sidebar and the complete conversation table', 'tree'],
-    ['shows an individual archived conversation in the project list and sidebar', 'archive'],
+    ['shows individual archived conversations only after selecting the archive filter', 'archive'],
 ] as const)('%s', async (_name, mode) => {
     const files = new MemoryBackend(); await files.mkdir('/project');
     const fileSource = await createFileSystemSource({backend: files, viewId: 'server-files', access: 'rw'});
@@ -189,17 +189,22 @@ it.each([
         expect(sidebar.querySelector(`[data-item-id="${remoteSessionPath(project.path)}"]`)).toBeNull();
         expect(main.querySelector('.workbench-tabs__panel:not([hidden])')!.textContent).toContain('Native session');
         if (mode === 'archive') {
-            const directory = remoteSessionPath(project.path, 'codex', undefined, true);
+            const directory = projectConversationsPath(project.path, {archived: true});
             const path = remoteSessionPath(project.path, 'codex', 'archived', true);
-            expect(sidebar.querySelector(`[data-item-id="${preview(directory)}"]`)).toBeNull();
-            await vi.waitFor(() => expect(sidebar.querySelector(`[data-item-id="${preview(path)}"]`)?.textContent)
+            const item = projectConversationEntryPath(directory, path);
+            const toggle = () => main.querySelector<HTMLButtonElement>('.workbench-tabs__panel:not([hidden]) [data-action="toggle-project-archive"]')!;
+            expect(main.textContent).not.toContain('Archived native session');
+            expect(sidebar.querySelector(`[data-item-id="${item}"]`)).toBeNull();
+            expect(toggle().getAttribute('aria-pressed')).toBe('false');
+            toggle().click();
+            await vi.waitFor(() => expect(sidebar.querySelector(`[data-item-id="${item}"]`)?.textContent)
                 .toContain('Archived native session'));
-            expect(main.querySelector(`[data-resource-id="${projectConversationEntryPath(projectConversationsPath(project.path), directory)}"]`)).toBeNull();
-            expect(main.textContent).toContain('Archived native session');
-            await workbench.openResource(path);
-            await vi.waitFor(() => expect(sidebar.querySelector(`[data-item-id="${preview(path)}"]`)?.textContent)
-                .toContain('Archived native session'));
-            expect(workbench.getActiveResourceId()).toBe(path);
+            expect(workbench.getActiveResourceId()).toBe(directory);
+            expect(toggle().getAttribute('aria-pressed')).toBe('true');
+            expect(main.querySelector(`[data-resource-id="${item}"]`)).not.toBeNull();
+            toggle().click();
+            await vi.waitFor(() => expect(sidebar.querySelector(`[data-item-id="${item}"]`)).toBeNull());
+            expect(toggle().getAttribute('aria-pressed')).toBe('false');
             return;
         }
         if (mode === 'tree') {

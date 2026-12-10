@@ -39,7 +39,7 @@ async function prepareDirectoryProject(path: string, source: Promise<ProjectNavi
     const project = navigation?.projects.filter(item => folder === item.path || folder.startsWith(item.path + '/'))
         .sort((a, b) => b.path.length - a.path.length)[0] ?? null;
     const showRooms = project && (path === folderBrowserPath(project.path)
-        || target.kind === 'project-conversations' && target.folder === project.path && !target.recent && !target.cursor);
+        || target.kind === 'project-conversations' && target.folder === project.path && !target.recent && !target.cursor && !target.archived);
     const rooms = showRooms && listRooms ? await readRoomSummaries(listRooms, project, operationId) : undefined;
     return {project, navigation, rooms};
 }

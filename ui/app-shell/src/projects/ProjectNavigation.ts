@@ -9,7 +9,7 @@ import { t, ACTION_ICONS, FILE_BROWSER_ICONS, VFS_TOOLBAR_ICONS, ENTITY_ICONS, F
 import { Toast } from '@nestos/ui-common';
 import { ProjectSyncStatusIndicator, projectSyncIcon } from './sync/indicator';
 import type { ProjectSyncIndicator } from './sync/presentation';
-import { browserTargetFolder, folderBrowserPath, resolveBrowserTarget, roomPath, PROJECT_SIDEBAR_PREVIEW_LIMIT } from '@nestos/app-contracts';
+import { browserTargetFolder, folderBrowserPath, projectConversationsPath, resolveBrowserTarget, roomPath, PROJECT_SIDEBAR_PREVIEW_LIMIT } from '@nestos/app-contracts';
 import type { ProjectFolder, ProjectNavigationView, ProjectService } from '@nestos/app-contracts/services';
 import { ScopeSelector } from '@nestos/vfs-ui';
 import type { VFSActionDefinition, VFSActionContext, VFSToolbarContext, VFSColumnsOptions, VFSNodeUI, VFSUIShell } from '@nestos/vfs-ui';
@@ -315,12 +315,14 @@ export class ProjectNavigation {
         this.project = project; this.path = path;
         this.defaultProjectId = snapshot.defaultProjectId;
         this.offlinePaths = new Set(projects.filter(item => snapshot.offlineProjectIds.includes(item.project.id)).map(item => folderBrowserPath(item.path)));
+        const archive = this.archiveDirectory();
+        if (archive) this.scopeFilter.select('sessions');
         this.updateHeader(projects, snapshot.pendingDeletions, snapshot.failedDeletions ?? 0);
         this.actions.projectsChanged?.(projects);
         this.ui()?.setTitle(project?.displayName ?? project?.name ?? t('workbench.allProjects')); this.ui()?.refreshList();
         if (project) {
             await this.ui()?.expandPath(folderBrowserPath(project.path));
-            for (const group of snapshot.loadPaths) {
+            for (const group of archive ? [archive] : snapshot.loadPaths) {
                 if (revision !== this.revision) return;
                 if (this.ui()?.getNode(group)?.children === undefined) await this.ui()?.loadDirectory(group);
             }
@@ -427,6 +429,11 @@ export class ProjectNavigation {
         this.actions.workflows?.show(showScope && this.scopeFilter.value==='swarms'?this.project?.project.id:undefined);
         this.scopeFilter.setVisible(showScope, !!this.actions.showDream, !!this.actions.rooms);
         const root = this.project ? findNode(items, folderBrowserPath(this.project.path)) : undefined;
+        const archive = this.archiveDirectory();
+        if (archive && this.scopeFilter.value === 'sessions') {
+            this.moreFiles.hidden = true;
+            return projectItems(findNode(root?.children ?? [], archive)?.children ?? [], query).sort((a, b) => fileFirst(a, b) ?? 0);
+        }
         const nodes = projectItems(this.project ? root?.children ?? [] : items, query);
         if (this.project && this.actions.rooms) nodes.push(...roomItems(this.project.project.id, null,
             this.actions.rooms(this.project.project.id).filter(room=>!this.actions.workflows || this.scopeFilter.value!=='swarms' || !showScope || !room.managed),
@@ -438,6 +445,12 @@ export class ProjectNavigation {
         const children = visible.find(node => node.id === filesRoot)?.children ?? [];
         this.moreFiles.hidden = !showScope || children.length <= PROJECT_SIDEBAR_PREVIEW_LIMIT || !this.actions.navigate;
         return visible.flatMap(node => node.id === filesRoot ? children.slice(0, PROJECT_SIDEBAR_PREVIEW_LIMIT) : [node]);
+    }
+    private archiveDirectory(): string | undefined {
+        if (!this.project || !this.path.includes('/@archived')) return undefined;
+        const target = resolveBrowserTarget(this.path);
+        if ((target.kind === 'project-conversations' || target.kind === 'remote') && target.archived && target.folder === this.project.path)
+            return projectConversationsPath(target.folder, {archived: true});
     }
     refreshSyncIndicators(): void {
         this.syncStatus.update(this.project && this.actions.syncIndicator?.(this.project.project.id));

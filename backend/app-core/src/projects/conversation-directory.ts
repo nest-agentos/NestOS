@@ -10,30 +10,28 @@ function aliasNode(directory: string, node: FSNode): FSNode {
         name: '@entry:' + encodeURIComponent(node.path), metadata: {...node.metadata, navigationTarget: node.path}};
 }
 function unavailableNode(folder: string, source: string): FSNode {
-    const node = conversationDirectoryNode(folder), archived = source.startsWith('remote-archive:');
-    const profile = source === 'remote' ? undefined : source.replace(/^remote(?:-archive)?:/, '');
-    const label = harnessPresentation(profile ?? 'remote').label;
-    return {...node, path: remoteSessionPath(folder, profile, undefined, archived), type: 'file', size: 0,
-        metadata: {...node.metadata, title: t('project.sourceUnavailable', {name: archived ? `${label} · ${t('harness.archived')}` : label}), _disabled: true}};
+    const node = conversationDirectoryNode(folder), profile = source === 'remote' ? undefined : source.replace(/^remote:/, '');
+    return {...node, path: remoteSessionPath(folder, profile), type: 'file', size: 0,
+        metadata: {...node.metadata, title: t('project.sourceUnavailable', {name: harnessPresentation(profile ?? 'remote').label}), _disabled: true}};
 }
 function continuationNode(directory: string, target: Extract<BrowserTarget, {kind: 'project-conversations'}>, cursor: string): FSNode {
-    const node = conversationDirectoryNode(target.folder);
+    const node = conversationDirectoryNode(target.folder, false, undefined, target.archived);
     if (target.recent) return aliasNode(directory, {...node, metadata: {...node.metadata, title: t('project.moreConversations'), conversationMore: true}});
     const path = directory + '/@page:' + encodeURIComponent(cursor);
     return {...node, path, name: path.slice(path.lastIndexOf('/') + 1), parentPath: directory,
-        metadata: {...node.metadata, title: t('harness.more'), conversationMore: true, navigationTarget: projectConversationsPath(target.folder, {cursor})}};
+        metadata: {...node.metadata, title: t('harness.more'), conversationMore: true, navigationTarget: projectConversationsPath(target.folder, {cursor, archived: target.archived})}};
 }
 
-export function conversationDirectoryNode(folder: string, recent = false, cursor?: string): FSNode {
-    const path = projectConversationsPath(folder, {recent, cursor});
+export function conversationDirectoryNode(folder: string, recent = false, cursor?: string, archived = false): FSNode {
+    const path = projectConversationsPath(folder, {recent, cursor, archived});
     return {path, name: path.slice(path.lastIndexOf('/') + 1), parentPath: path.slice(0, path.lastIndexOf('/')), type: 'directory',
         createdAt: 0, modifiedAt: 0, version: 1, tags: [], icon: CHAT_ICONS.more,
-        metadata: {title: t('project.conversations'), _readOnly: true, _fixedEntry: true, _showAll: true, _fileDetails: false,
+        metadata: {title: t(archived ? 'harness.archivedSessions' : 'project.conversations'), _readOnly: true, _fixedEntry: true, _showAll: true, _fileDetails: false,
             ...(recent ? {navigationTransparent: true, directoryPath: projectConversationsPath(folder)} : {})}};
 }
 export function conversationNavigationNodes(folder: string): FSNode[] {
-    const full = conversationDirectoryNode(folder);
-    return [conversationDirectoryNode(folder, true), {...full, metadata: {...full.metadata, navigationHidden: true}}];
+    const hidden = [conversationDirectoryNode(folder), conversationDirectoryNode(folder, false, undefined, true)];
+    return [conversationDirectoryNode(folder, true), ...hidden.map(node => ({...node, metadata: {...node.metadata, navigationHidden: true}}))];
 }
 
 /** Derive the sidebar window from an already requested full page, keeping canonical identities. */

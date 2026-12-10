@@ -5,7 +5,7 @@ import { workspacePath } from '../vfs/workspace-namespace';
 export type BrowserTarget =
     | { kind: 'folder'; path: string }
     | { kind: 'project-draft'; folder: string }
-    | { kind: 'project-conversations'; folder: string; recent?: boolean; cursor?: string }
+    | { kind: 'project-conversations'; folder: string; recent?: boolean; archived?: boolean; cursor?: string }
     | { kind: 'remote'; folder: string; profileId?: string; nativeSessionId?: string; draft?: boolean; cursor?: string; archived?: boolean }
     | { kind: 'project-files'; folder: string; path: string }
     | { kind: 'favorites'; folder: string }
@@ -75,8 +75,8 @@ export function resolveBrowserTarget(path: string): BrowserTarget {
     if (segments[index] === '@new' && index > 0 && segments.length === index + 1)
         return { kind: 'project-draft', folder: folderPathFromBrowserPath(folderPrefix)! };
     if (segments[index] === '@harness' && index > 0) return remoteTarget(segments.slice(index + 1), folderPathFromBrowserPath(folderPrefix)!);
-    if (['@conversations', '@recent-conversations'].includes(segments[index]!) && index > 0) {
-        return conversationTarget(segments.slice(index + 1), folderPathFromBrowserPath(folderPrefix)!, segments[index] === '@recent-conversations');
+    if (['@conversations', '@recent-conversations', '@archived-conversations'].includes(segments[index]!) && index > 0) {
+        return conversationTarget(segments.slice(index + 1), folderPathFromBrowserPath(folderPrefix)!, segments[index]!);
     }
     if (segments[index] === '@favorites' && index > 0) {
         const favoriteId = segments[index + 1];
@@ -120,16 +120,19 @@ export function remoteSessionPath(folder: string, profileId?: string, nativeSess
         + (archived && profileId ? '/@archived' : '')
         + (nativeSessionId ? '/' + encodeURIComponent(nativeSessionId) : '');
 }
-export function projectConversationsPath(folder: string, options: {recent?: boolean; cursor?: string} = {}): string {
-    return folderBrowserPath(folder) + (options.recent ? '/@recent-conversations' : '/@conversations') + (options.cursor ? '/@page:' + encodeURIComponent(options.cursor) : '');
+export function projectConversationsPath(folder: string, options: {recent?: boolean; archived?: boolean; cursor?: string} = {}): string {
+    const view = options.archived ? '@archived-conversations' : options.recent ? '@recent-conversations' : '@conversations';
+    return folderBrowserPath(folder) + '/' + view + (options.cursor ? '/@page:' + encodeURIComponent(options.cursor) : '');
 }
-function conversationTarget(pages: string[], folder: string, recent: boolean): Extract<BrowserTarget, {kind: 'project-conversations'}> {
+function conversationTarget(pages: string[], folder: string, view: string): Extract<BrowserTarget, {kind: 'project-conversations'}> {
+    const recent = view === '@recent-conversations';
     if (pages.some(page => !page.startsWith('@page:')) || recent && pages.length) throw new FSError('EINVAL', 'Invalid conversation directory');
     let cursor: string | undefined;
     try { cursor = pages.length ? decodeURIComponent(pages.at(-1)!.slice(6)) : undefined; }
     catch { throw new FSError('EINVAL', 'Invalid conversation cursor'); }
     if (cursor !== undefined && (!cursor || cursor.length > 16384 || /[\x00-\x1f]/.test(cursor))) throw new FSError('EINVAL', 'Invalid conversation cursor');
-    return {kind: 'project-conversations', folder, recent: recent || undefined, cursor};
+    return {kind: 'project-conversations', folder, recent: recent || undefined, cursor,
+        ...(view === '@archived-conversations' && {archived: true})};
 }
 /** Collection rows keep VFS parent containment while retaining canonical resource identity. */
 export function projectConversationEntryPath(directory: string, resource: string): string {

@@ -11,7 +11,7 @@ import type { ProjectRemoteMount } from '../projects/remote-mounts';
 import type { ConversationSource } from '../projects/conversation-page';
 import {nativeSessionDeletion} from './native-session-delete-policy';
 type Target = Extract<BrowserTarget, {kind: 'remote'}>;
-interface TimelineOptions {includeControls?: boolean; signal?: AbortSignal; archived?: boolean; includeArchived?: boolean}
+interface TimelineOptions {includeControls?: boolean; signal?: AbortSignal; archived?: boolean}
 
 /** Only a complete project root binding can expose native conversation profiles. */
 export function remoteSessionRootPath(project: SessionFolder, mounts: readonly ProjectRemoteMount[]): string | undefined {
@@ -70,20 +70,13 @@ export class RemoteSessionProjection {
             if (includeControls && root.serverId) await (this.reads?.loadFavorites(project.project.id) ?? this.projects!.favorites.list(project.project.id));
             const active = client;
             const sources = profiles.filter(profile => profile.capabilities.history)
-                .flatMap(profile => this.timelineSources(active, project, root, profile, {limit, ...options}));
+                .map(profile => ({id: 'remote:' + profile.id,
+                    read: (cursor?: string) => this.timelinePage(active, project, root, profile, cursor, {limit, ...options})}));
             return {sources, close: () => active.close()};
         } catch (error) {
             await client?.close(); reportRemoteFailure(error, {stage: 'session-list', projectId: project.project.id});
             return {sources: [{id: 'remote', async read() {throw error;}}], async close() {}};
         }
-    }
-    private timelineSources(client: HarnessClient, project: SessionFolder & {project: {id: string}}, root: ProjectRemoteMount,
-        profile: HarnessProfile, options: TimelineOptions & {limit: number}): ConversationSource[] {
-        const current = {id: 'remote:' + profile.id,
-            read: (cursor?: string) => this.timelinePage(client, project, root, profile, cursor, options)};
-        const showArchive = profile.capabilities.archive || profile.capabilities.unarchive || profile.projectCapabilities?.sessionControl === false;
-        return options.includeArchived && !options.archived && showArchive ? [current, {id: 'remote-archive:' + profile.id,
-            read: cursor => this.timelinePage(client, project, root, profile, cursor, {...options, archived: true})}] : [current];
     }
     private async timelinePage(client: HarnessClient, project: SessionFolder & {project: {id: string}},
         root: ProjectRemoteMount, profile: HarnessProfile, cursor: string | undefined,

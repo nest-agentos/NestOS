@@ -2090,7 +2090,8 @@ export class SessionWorkbench implements WorkspaceController {
         const monitorAction = this.directoryMonitorAction();
         const conversationList = target.kind === 'project-conversations' || !!project && path === folderBrowserPath(project.path);
         const files = target.kind === 'project-files' || target.kind === 'files';
-        const primaryList = target.kind === 'project-conversations' && !target.recent && !target.cursor;
+        const archiveSelected = target.kind === 'project-conversations' && !!target.archived;
+        const primaryList = target.kind === 'project-conversations' && !target.recent && !target.cursor && !archiveSelected;
         const initialScope = primaryList && project && this.backend.listRooms
             ? this.conversationScopes.get(project.project.id) ?? 'sessions' : 'sessions';
         const filter = (scope: 'sessions' | 'swarms') => ({
@@ -2113,7 +2114,7 @@ export class SessionWorkbench implements WorkspaceController {
             compactActivity: conversationList ? {icon: ACTION_ICONS.clock} : undefined,
             collapseGroups: conversationList,
             compactToolbar: target.kind === 'project-conversations',
-            filterControls: scopes?.element,
+            filterControls: conversationList && project ? this.archiveListControls(project, archiveSelected, scopes?.element) : scopes?.element,
             entryFilter: target.kind === 'project-conversations' ? filter(initialScope) : undefined,
             initialSort: conversationList || target.kind === 'folder' && nodes.some(node => node.metadata.harnessKind)
                 || target.kind === 'remote' && target.profileId ? {key: 'modified', ascending: false} : undefined,
@@ -2155,6 +2156,17 @@ export class SessionWorkbench implements WorkspaceController {
         owner.subscriptions.push(source.subscribe(() => {
             if (this.tabs.current === owner) this.scheduleRefresh('directory', true, 500);
         }));
+    }
+    private archiveListControls(project: ProjectFolder, archived: boolean, filters?: HTMLElement): HTMLElement | undefined {
+        if (!this.projects?.remoteMounts?.list(project.project.id).some(mount => mount.at === '/' && mount.serverProjectId)) return filters;
+        const controls = document.createElement('div');
+        controls.className = 'workbench-project-scopes';
+        if (filters) controls.append(filters);
+        const toggle = this.actionButton(controls, t('workbench.tags.showArchived'), () =>
+            this.openResource(projectConversationsPath(project.path, {archived: !archived})));
+        toggle.dataset.action = 'toggle-project-archive';
+        toggle.setAttribute('aria-pressed', String(archived));
+        return controls;
     }
     private createContentScopes(project: ProjectFolder, initial: ProjectResourceScope, filter?: (scope: 'sessions' | 'swarms') => void): ProjectScopeFilter {
         const {id} = project.project;
@@ -2470,7 +2482,9 @@ export class SessionWorkbench implements WorkspaceController {
         }
         const project = this.projectNavigation?.registeredProjects().filter(item => path.startsWith(folderBrowserPath(item.path) + '/'))
             .sort((a, b) => b.path.length - a.path.length)[0];
-        const recent = project && this.sidebarUI?.getNode(projectConversationsPath(project.path, {recent: true}));
+        const target = path.includes('/@harness/') && path.includes('/@archived') ? resolveBrowserTarget(path) : undefined;
+        const archived = target?.kind === 'remote' && target.archived;
+        const recent = project && this.sidebarUI?.getNode(projectConversationsPath(project.path, {recent: !archived, archived}));
         const row = recent?.children?.find(item => item.metadata.custom.navigationTarget === path);
         if (row && recent?.children) this.revealSessionFamily(row.id, recent.children);
         const selected=navigationSelectionPath(path,project?folderBrowserPath(project.path):undefined,!!this.sidebarUI?.getNode(path),row?.id);
@@ -2591,8 +2605,8 @@ export class SessionWorkbench implements WorkspaceController {
         return (['delete', 'archive'] as const).map(kind => ({
             id: kind, label: t(kind === 'delete' ? 'harness.delete' : 'harness.bulkArchive'), placements: ['selection'],
             state: ({selection}) => {
-                const visible = selection.some(row => row.actionCapabilities !== undefined);
                 const allAllow = (capability: string) => selection.length > 0 && selection.every(row => row.actionCapabilities?.includes(capability));
+                const visible = selection.some(row => row.actionCapabilities !== undefined);
                 return {visible, enabled: allAllow(kind) || kind === 'delete' && allAllow('archive')};
             },
             run: async ({selection}, signal) => {

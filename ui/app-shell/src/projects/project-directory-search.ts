@@ -15,7 +15,8 @@ export async function createProjectDirectorySearch(path: string, projects: Proje
     const directory = files ? projectRelativePath(target.path).replace(/^\//, '') : undefined;
     const panel = new ProjectSearchPanel(search, open, undefined, {
         scopes: files ? ['file-name', 'file-content', 'file-path'] : ['session-title', 'session-content', 'session-prompt'],
-        query: files ? {directory} : target.kind === 'remote' ? {profileId: target.profileId, archived: target.archived} : undefined,
+        query: files ? {directory} : target.kind === 'remote' ? {profileId: target.profileId, archived: target.archived}
+            : target.kind === 'project-conversations' && target.archived ? {archived: true} : undefined,
         sessions: !files, archived: false, compact: true,
     });
     panel.project(project.path);
