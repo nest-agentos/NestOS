@@ -193,12 +193,11 @@ it.each([
             const path = remoteSessionPath(project.path, 'codex', 'archived', true);
             const item = projectConversationEntryPath(directory, path);
             const sidebarRow = () => sidebar.querySelector<HTMLElement>(`[data-item-id="${item}"]`);
-            const sidebarArchived = sidebar.querySelector<HTMLButtonElement>('[data-project-archive="archived"]')!;
-            const sidebarCurrent = sidebar.querySelector<HTMLButtonElement>('[data-project-archive="current"]')!;
+            const sidebarToggle = sidebar.querySelector<HTMLButtonElement>('[data-project-action="toggle-archive"]')!;
             const toggle = () => main.querySelector<HTMLButtonElement>('.workbench-tabs__panel:not([hidden]) [data-action="toggle-project-archive"]')!;
             expect(main.textContent).not.toContain('Archived native session');
             expect(sidebar.querySelector(`[data-item-id="${item}"]`)).toBeNull();
-            expect(sidebarCurrent.getAttribute('aria-pressed')).toBe('true');
+            expect(sidebarToggle.getAttribute('aria-pressed')).toBe('false');
             expect(toggle().getAttribute('aria-pressed')).toBe('false');
             toggle().click();
             await vi.waitFor(() => expect(sidebar.querySelector(`[data-item-id="${item}"]`)?.textContent)
@@ -210,8 +209,8 @@ it.each([
             await vi.waitFor(() => expect(workbench.getActiveResourceId()).toBe(path));
             await (workbench as unknown as {fileNavigation: Promise<void>}).fileNavigation;
             expect(sidebarRow()?.textContent ?? '').toContain('Archived native session');
-            expect(sidebarArchived.getAttribute('aria-pressed')).toBe('true');
-            sidebarCurrent.click();
+            expect(sidebarToggle.getAttribute('aria-pressed')).toBe('true');
+            sidebarToggle.click();
             await vi.waitFor(() => expect(sidebarRow()).toBeNull());
             expect(toggle().getAttribute('aria-pressed')).toBe('false');
             await workbench.openResource(path);
@@ -219,17 +218,19 @@ it.each([
             await vi.waitFor(() => expect(sidebar.querySelector(`[data-item-id="${preview(remoteSessionPath(project.path, 'codex', 'native'))}"]`)).not.toBeNull());
             expect(workbench.getActiveResourceId()).toBe(path);
             expect(sidebar.querySelector(`[data-item-id="${item}"]`)).toBeNull();
-            expect(sidebarArchived.closest('[hidden]')).toBeNull();
-            expect(sidebarCurrent.getAttribute('aria-pressed')).toBe('true');
-            sidebarArchived.click();
+            expect(sidebarToggle.hidden).toBe(false);
+            expect(sidebarToggle.getAttribute('aria-pressed')).toBe('false');
+            sidebarToggle.click();
             await vi.waitFor(() => expect(sidebar.querySelector(`[data-item-id="${item}"]`)).not.toBeNull());
-            expect(sidebarArchived.getAttribute('aria-pressed')).toBe('true');
+            expect(sidebarToggle.getAttribute('aria-pressed')).toBe('true');
             sidebar.querySelector<HTMLButtonElement>('[data-project-scope="files"]')!.click();
             expect(sidebarRow()).toBeNull();
-            expect(sidebarArchived.closest('[hidden]')).not.toBeNull();
-            sidebar.querySelector<HTMLButtonElement>('[data-project-scope="sessions"]')!.click();
+            expect(sidebarToggle.getAttribute('aria-pressed')).toBe('false');
+            sidebarToggle.click();
             await vi.waitFor(() => expect(sidebarRow()).not.toBeNull());
-            expect(sidebarArchived.getAttribute('aria-pressed')).toBe('true');
+            expect(sidebarToggle.getAttribute('aria-pressed')).toBe('true');
+            sidebar.querySelector<HTMLButtonElement>('[data-project-scope="swarms"]')!.click();
+            expect(sidebarToggle.hidden).toBe(true);
             return;
         }
         if (mode === 'tree') {

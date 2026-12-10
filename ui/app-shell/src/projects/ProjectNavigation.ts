@@ -17,7 +17,6 @@ import { decorateButton } from '../workbench/controls';
 import { showProjectDefaultSettings } from './project-default-settings';
 import { ProjectQuickSwitcher, type ProjectSelection } from './project-switcher';
 import { ProjectScopeFilter } from './project-scope-filter';
-import { SegmentedControl } from '@nestos/workbench-ui';
 
 const log = createModuleLogger('project-navigation');
 
@@ -59,18 +58,7 @@ export class ProjectNavigation {
     private readonly up = document.createElement('button');
     private readonly create = document.createElement('button');
     private readonly rooms = document.createElement('button');
-    private readonly archiveFilter = new SegmentedControl<'current' | 'archived'>({
-        label: t('project.conversations'),
-        items: [
-            {id: 'current', label: t('workbench.projectScope.unarchived')},
-            {id: 'archived', label: t('workbench.tags.showArchived')},
-        ],
-        value: 'current',
-        className: 'workbench-project-scopes',
-        itemClassName: 'workbench-project-scopes__tab',
-        datasetKey: 'projectArchive',
-        onChange: scope => {void this.selectArchive(scope === 'archived').catch(this.actions.report);},
-    });
+    private readonly archive = document.createElement('button');
     private readonly moreFiles = document.createElement('button');
     private readonly loadingFiles = new Set<string>();
     private readonly selector: ScopeSelector;
@@ -172,7 +160,10 @@ export class ProjectNavigation {
         this.moreFiles.className = 'workbench-project-files-more';
         this.moreFiles.dataset.projectAction = 'more-files';
         this.moreFiles.hidden = true;
-        this.searchControls.append(this.resourceActions, this.scopeFilter.element, this.archiveFilter.element, this.moreFiles);
+        this.button(this.archive, t('workbench.tags.showArchived'), () => this.toggleArchive());
+        this.archive.dataset.projectAction = 'toggle-archive';
+        this.archive.className = 'workbench-project-scopes__tab';
+        this.searchControls.append(this.resourceActions, this.scopeFilter.element, this.archive, this.moreFiles);
         if(this.actions.workflows) this.searchControls.append(this.actions.workflows.element);
         this.button(this.retry, '', () => this.actions.retryDeletions()); this.retry.hidden = true;
         this.retry.dataset.projectAction = 'retry-deletion';
@@ -307,7 +298,7 @@ export class ProjectNavigation {
     mountFavorites(element: HTMLElement): void {
         this.scopeFilter.element.before(element);
     }
-    destroy(): void { this.stopRemote?.(); this.cancelPending(); this.selector.destroy(); this.switcher.destroy(); this.scopeFilter.destroy(); this.archiveFilter.destroy(); this.menuEvents.abort(); }
+    destroy(): void { this.stopRemote?.(); this.cancelPending(); this.selector.destroy(); this.switcher.destroy(); this.scopeFilter.destroy(); this.menuEvents.abort(); }
     cancelPending(): void { ++this.revision; ++this.scopeRevision; this.menu.open = false; }
     showDraft(project: ProjectFolder): void {
         this.cancelPending();
@@ -405,7 +396,10 @@ export class ProjectNavigation {
         this.create.hidden = !project;
         this.resourceActions.hidden = !project;
         this.rooms.hidden = !this.actions.rooms || !this.actions.navigate;
-        this.syncArchiveFilter();
+        this.archive.hidden = !project || !this.actions.navigate || this.scopeFilter.value === 'swarms';
+        const archived = this.showsArchive();
+        this.archive.setAttribute('aria-pressed', String(archived));
+        this.archive.classList.toggle('is-active', archived);
         const reason = project ? sessionCreationReason(this.projects, project.project.id) : undefined;
         this.create.disabled = !!reason || this.actions.canCreateSession?.(project) === false;
         this.create.title = reason ?? t('project.createSession');
@@ -449,7 +443,6 @@ export class ProjectNavigation {
         const showScope = !!this.project && !query.trim();
         this.actions.workflows?.show(showScope && this.scopeFilter.value==='swarms'?this.project?.project.id:undefined);
         this.scopeFilter.setVisible(showScope, !!this.actions.showDream, !!this.actions.rooms);
-        this.syncArchiveFilter(showScope);
         const root = this.project ? findNode(items, folderBrowserPath(this.project.path)) : undefined;
         const archive = this.archiveDirectory();
         if (archive && this.scopeFilter.value === 'sessions') {
@@ -485,16 +478,14 @@ export class ProjectNavigation {
             || target.kind === 'remote' && target.archived && target.nativeSessionId && target.folder === project.path))
             this.archiveProjectId = undefined;
     }
-    private syncArchiveFilter(visible = !!this.project): void {
-        this.archiveFilter.setVisible(visible && this.scopeFilter.value === 'sessions' && !!this.actions.navigate);
-        this.archiveFilter.select(this.archiveDirectory() ? 'archived' : 'current', false);
+    private showsArchive(): boolean {
+        return this.scopeFilter.value === 'sessions' && !!this.archiveDirectory();
     }
-    private async selectArchive(archived: boolean): Promise<void> {
-        this.syncArchiveFilter(!this.archiveFilter.element.hidden);
-        if (!this.project || !this.actions.navigate || this.archiveFilter.element.inert) return;
-        const started = performance.now(), operationId = randomUUID();
+    private async toggleArchive(): Promise<void> {
+        if (!this.project || !this.actions.navigate || this.archive.hidden || this.archive.disabled) return;
+        const started = performance.now(), operationId = randomUUID(), archived = !this.showsArchive();
         log.info('project.archive.select', {operationId, stage: 'navigate', result: 'started', archived});
-        this.archiveFilter.element.inert = true;
+        this.archive.disabled = true;
         try {
             await this.actions.navigate(projectConversationsPath(this.project.path, {archived}));
             log.info('project.archive.select', {operationId, stage: 'navigate', result: 'success', archived,
@@ -504,7 +495,7 @@ export class ProjectNavigation {
             log.warn('project.archive.select', {operationId, stage: 'navigate', result: 'failure', archived,
                 code: code && /^[A-Z_]{2,80}$/.test(code) ? code : 'ARCHIVE_NAVIGATION_FAILED', durationMs: Math.round(performance.now() - started)});
             throw error;
-        } finally {this.archiveFilter.element.inert = false;}
+        } finally {this.archive.disabled = false;}
     }
     refreshSyncIndicators(): void {
         this.syncStatus.update(this.project && this.actions.syncIndicator?.(this.project.project.id));
