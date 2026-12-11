@@ -44,7 +44,7 @@ const SPARSE_LINKS: usize = 10;
 const REFUSALS: [u16; 5] = [202, 401, 403, 405, 429];
 /// Anubis and Akamai, which answer 200.
 const BOT_MARKS: [&str; 2] = ["id=\"anubis_version\"", "id=\"sec-if-cpt-container\""];
-const PRIMARY_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15";
+const PRIMARY_AGENT: &str = network::BROWSER_AGENT;
 /// The link previews of Slack and iMessage.
 const FALLBACK_AGENTS: [&str; 2] = [
     "Slackbot-LinkExpanding 1.0 (+https://api.slack.com/robots)",

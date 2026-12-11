@@ -167,7 +167,9 @@ fn parse_listing(body: &[u8], url: &Url, args: &Args) -> Result<Listing, Failure
             listing.missing_metadata = true;
         }
     }
-    if listing.posts.is_empty() {
+    // A listing head can be a scripted shell whose posts load from the next-page partial:
+    // keep following the cursor instead of failing the scan on an empty first page.
+    if listing.posts.is_empty() && listing.next.is_none() {
         return Err(Failure::new("REDDIT_PAGE_METADATA_UNAVAILABLE"));
     }
     Ok(listing)
@@ -219,7 +221,11 @@ async fn scan(client: &Client, args: &Args, window: Window) -> Result<Scan, Fail
             Err(error) => return Err(error),
         };
         result.pages += 1;
-        ordered &= !listing.missing_metadata;
+        // A shell page that contributed no posts says nothing about ordering; its posts
+        // come from the next partial, so only reason about ordering for pages with posts.
+        if !listing.posts.is_empty() {
+            ordered &= !listing.missing_metadata;
+        }
         apply_posts(
             &mut result,
             listing.posts,
@@ -331,5 +337,22 @@ mod tests {
             ["included"]
         );
         assert!(parse_listing(b"<p>Comments</p>", &base, &args).is_err());
+    }
+
+    #[test]
+    fn follows_the_next_cursor_when_the_first_page_has_no_cards() {
+        let base = Url::parse("https://www.reddit.com/r/LocalLLaMA/new/").unwrap();
+        let args = Args {
+            community: "LocalLLaMA".into(),
+            min_age_minutes: 300,
+            max_age_minutes: 420,
+            min_comments: 8,
+        };
+        // A scripted shell: cards load from the community-more-posts partial.
+        let shell = "<shreddit-post post-title='Loading'></shreddit-post>\
+            <faceplate-partial slot='load-after' src='/svc/shreddit/community-more-posts/new/?after=abc&amp;name=LocalLLaMA'></faceplate-partial>";
+        let listing = parse_listing(shell.as_bytes(), &base, &args).unwrap();
+        assert!(listing.posts.is_empty());
+        assert!(listing.next.is_some(), "cursor should keep the scan going");
     }
 }

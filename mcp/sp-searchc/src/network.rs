@@ -15,6 +15,10 @@ use reqwest::{
 
 pub(crate) const MAX_BODY: usize = 2 * 1024 * 1024;
 
+/// Browser user agent, matching `fetch.py`'s Safari impersonation so bot-guarded sites (Reddit)
+/// serve the same page a real browser gets instead of a reduced shell.
+pub(crate) const BROWSER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15";
+
 #[derive(Debug)]
 pub(crate) struct Failure {
     pub(crate) code: &'static str,
@@ -130,7 +134,7 @@ pub(crate) fn client_builder() -> reqwest::ClientBuilder {
         .no_proxy()
         .connect_timeout(Duration::from_secs(8))
         .timeout(Duration::from_secs(22))
-        .user_agent("sp-searchc/0.1.0")
+        .user_agent(BROWSER_AGENT)
 }
 
 pub(crate) fn public_client() -> Result<Client, reqwest::Error> {

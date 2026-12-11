@@ -36,6 +36,15 @@ struct SearchResponse {
 
 pub(crate) struct LocalSearxng(Child);
 
+/// A random secret for SearXNG, matching `secrets.token_hex(32)` in `server.py`.
+fn secret_key() -> String {
+    format!(
+        "{}{}",
+        uuid::Uuid::new_v4().simple(),
+        uuid::Uuid::new_v4().simple()
+    )
+}
+
 impl LocalSearxng {
     pub(crate) async fn start(
         directory: &Path,
@@ -62,6 +71,8 @@ impl LocalSearxng {
                 .env("GRANIAN_HOST", "127.0.0.1")
                 .env("GRANIAN_PORT", port.to_string())
                 .env("SEARXNG_SETTINGS_PATH", settings)
+                // SearXNG exits when the secret is the bundled default; provide one like server.py.
+                .env("SEARXNG_SECRET", secret_key())
                 .spawn()
                 .map_err(|_| "SEARCH_LOCAL_START_FAILED")?,
         );

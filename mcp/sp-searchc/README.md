@@ -32,8 +32,11 @@
 - 所有 HTML 页面都做 React 流式内容（`$RC`/`$RS`）重排，不只 Reddit。
 - 渲染时丢弃装饰性图片（无 alt 的图标 sprite），保留有 alt 的内容图片；去掉标题/段落自锚点（`[text](#x)`）和 `¶` 标记，与 `fetch.py` 的正文体积接近。IANA 根域名表正文由约 433 KB 降到 193 KB（Python 189 KB），仍保留全部 1,605 行。
 - 搜索输出补齐 answers、infoboxes、编号结果和失败引擎提示。
+- 出站请求使用 Safari 用户代理，与 `fetch.py` 的 `impersonate="safari"` 对齐；Reddit 等有机器人防护的站点因此返回接近浏览器看到的完整页面，而不是给 `sp-searchc` UA 的精简骨架页。
+- `reddit_filter` 的列表首页可能是随脚本加载正文的骨架页：首页解析不到卡片但存在 `community-more-posts` 续页游标时继续翻页，而不是直接报 `REDDIT_PAGE_METADATA_UNAVAILABLE`；续页请求沿用挑战阶段的会话 cookie。
 - MCP 传输只放行本机来源的浏览器请求（`Origin` 为回环地址），与 `server.py` 一致；续页缓存为 16 篇。
-- 仍存在的差异：`challenge`/fallback 用 reqwest 发送，未复刻 curl_cffi 的 TLS 指纹，按指纹拦截的站点仍可能失败；Reddit 走显式代理而非 `fetch.py` 的 DoH；本地 SearXNG 进程退出时服务整体退出，未做惰性重启。
+- 本地 SearXNG 启动时注入随机 `SEARXNG_SECRET`，与 `server.py` 一致；缺少该密钥时 SearXNG 会以 `ultrasecretkey` 退出。
+- 仍存在的差异：`challenge`/fallback 用 reqwest 发送，未复刻 curl_cffi 的 Safari TLS 指纹（仅 UA 对齐），按指纹拦截的站点仍可能失败；Reddit 走显式代理而非 `fetch.py` 的 DoH；本地 SearXNG 进程退出时服务整体退出，未做惰性重启。
 
 ## 分阶段验收
 
