@@ -8,6 +8,9 @@ import {resourceTagKey, type ResourceTagStore} from './resource-tags';
 import {openResourceTagEditor} from './tag-editor-dialog';
 
 const log = createModuleLogger('workbench-tag-files');
+const snapshotLifetimeMs = 30_000;
+const maxSnapshots = 12;
+const maxSnapshotRows = 200;
 
 export interface TagFileDirectorySnapshot {
     node: FSNode | null;
@@ -50,6 +53,9 @@ export class TagFilesBrowser {
     private readonly listEl = document.createElement('div');
     private readonly abort = new AbortController();
     private readAbort?: AbortController;
+    private readonly snapshots = new Map<string, {projectId: string; readAt: number; nodes: FSNode[]}>();
+    private visible = false;
+    private invalidationQueued = false;
     private activeProject?: ProjectFolder;
     private activePath?: string;
     private dirNode: FSNode | null = null;
@@ -80,12 +86,48 @@ export class TagFilesBrowser {
     }
 
     async enterProject(project: ProjectFolder, directoryPath?: string): Promise<void> {
+        this.readAbort?.abort();
         this.activeProject = project;
         this.activePath = directoryPath ?? filesRoot(project);
-        this.dirNode = null;
-        this.entries = [];
+        this.clearEntries();
+        const snapshot = this.snapshots.get(this.activePath);
+        if (snapshot?.projectId === project.project.id && performance.now() - snapshot.readAt < snapshotLifetimeMs
+            && !this.options.port.isProjectOffline?.(project.project.id)) {
+            this.entries = snapshot.nodes;
+            this.snapshots.delete(this.activePath);
+            this.snapshots.set(this.activePath, snapshot);
+        }
         this.options.onStateChange();
         await this.reload();
+    }
+
+    setVisible(visible: boolean): void {
+        if (this.visible === visible) return;
+        this.visible = visible;
+        if (!visible) this.invalidate();
+        else if (this.isBrowsingDirectory()) void this.reload();
+    }
+
+    invalidate(projectId?: string): void {
+        for (const [path, snapshot] of this.snapshots)
+            if (!projectId || snapshot.projectId === projectId) this.snapshots.delete(path);
+        if (!this.activeProject || (projectId && this.activeProject.project.id !== projectId)) return;
+        this.readAbort?.abort();
+        this.clearEntries();
+        this.renderChrome();
+        if (!this.visible || this.invalidationQueued) return;
+        this.invalidationQueued = true;
+        queueMicrotask(() => {
+            this.invalidationQueued = false;
+            if (this.visible && this.isBrowsingDirectory() && !this.loading) void this.reload();
+        });
+    }
+
+    private clearEntries(): void {
+        this.dirNode = null;
+        this.entries = [];
+        this.loading = false;
+        this.listEl.replaceChildren();
     }
 
     exitProject(): void {
@@ -94,9 +136,7 @@ export class TagFilesBrowser {
         this.readAbort = undefined;
         this.activeProject = undefined;
         this.activePath = undefined;
-        this.dirNode = null;
-        this.entries = [];
-        this.loading = false;
+        this.clearEntries();
         this.options.onStateChange();
     }
 
@@ -114,26 +154,34 @@ export class TagFilesBrowser {
 
     async reload(): Promise<void> {
         const project = this.activeProject, path = this.activePath;
-        if (!project || !path) return;
+        if (!this.visible || !project || !path) return;
         this.readAbort?.abort();
         const controller = this.readAbort = new AbortController();
         const gen = ++this.generation, started = performance.now(), operationId = randomUUID();
+        const cached = this.entries.length > 0;
         this.loading = true;
         this.renderChrome();
-        this.setStatus(t('workbench.tags.directoryLoading'));
+        this.renderEntries();
+        await this.readSnapshot(project, path, controller, {gen, started, operationId, cached});
+    }
+
+    private async readSnapshot(project: ProjectFolder, path: string, controller: AbortController,
+        {gen, started, operationId, cached}: {gen: number; started: number; operationId: string; cached: boolean}): Promise<void> {
         try {
             const snapshot = await this.options.port.readDirectory(path, controller.signal);
             if (controller.signal.aborted || gen !== this.generation) return;
             this.dirNode = snapshot.node;
             this.entries = [...snapshot.nodes].sort(compareFsNodes);
+            this.remember(path, project.project.id, snapshot.node);
             this.loading = false;
             this.renderChrome();
             this.renderEntries();
             log.debug('tag.files.read', {operationId, projectId: project.project.id, stage: 'read',
-                result: 'success', count: this.entries.length, durationMs: Math.round(performance.now() - started)});
+                result: 'success', cached, count: this.entries.length, durationMs: Math.round(performance.now() - started)});
         } catch (error) {
             if (controller.signal.aborted || gen !== this.generation) return;
-            this.loading = false;
+            this.snapshots.delete(path);
+            this.clearEntries();
             this.renderChrome();
             this.setStatus(error instanceof Error ? error.message : t('workbench.tags.partial'));
             log.warn('tag.files.read', {operationId, projectId: project.project.id, stage: 'read',
@@ -141,9 +189,18 @@ export class TagFilesBrowser {
         }
     }
 
+    private remember(path: string, projectId: string, node: FSNode | null): void {
+        this.snapshots.delete(path);
+        if (!node || node.metadata._disabled === true || this.entries.length > maxSnapshotRows) return;
+        this.snapshots.set(path, {projectId, readAt: performance.now(), nodes: this.entries});
+        if (this.snapshots.size > maxSnapshots) this.snapshots.delete(this.snapshots.keys().next().value!);
+    }
+
     destroy(): void {
+        this.visible = false;
         this.abort.abort();
         this.readAbort?.abort();
+        this.snapshots.clear();
         this.element.remove();
         this.projectList.remove();
     }
@@ -236,7 +293,7 @@ export class TagFilesBrowser {
         const project = this.activeProject;
         if (!project) return t('workbench.tags.directoryReadOnly');
         if (this.options.port.isProjectOffline?.(project.project.id)) return t('remote.projectOffline');
-        if (this.dirNode && (this.dirNode.metadata._readOnly === true || this.dirNode.metadata._disabled === true))
+        if (!this.dirNode || this.dirNode.metadata._readOnly === true || this.dirNode.metadata._disabled === true)
             return t('workbench.tags.directoryReadOnly');
         return undefined;
     }
@@ -262,15 +319,14 @@ export class TagFilesBrowser {
     }
 
     private renderEntries(): void {
-        if (this.loading) return;
         this.listEl.replaceChildren();
         const needle = this.query.trim().toLocaleLowerCase();
         const matched = needle ? this.entries.filter(item => item.name.toLocaleLowerCase().includes(needle)) : this.entries;
-        if (!matched.length) {
+        if (this.loading) this.setStatus(t('workbench.tags.directoryLoading'));
+        else if (!matched.length) {
             this.setStatus(t(this.entries.length ? 'workbench.tags.directoryNoMatch' : 'workbench.tags.directoryEmpty'));
             return;
-        }
-        this.setStatus('');
+        } else this.setStatus('');
         for (const node of matched) this.listEl.append(this.createEntryRow(node));
     }
 
@@ -339,6 +395,7 @@ export class TagFilesBrowser {
         btn.title = t('workbench.tags.edit');
         btn.setAttribute('aria-label', t('workbench.tags.edit'));
         btn.textContent = '#';
+        btn.disabled = this.loading;
         btn.addEventListener('click', event => {
             event.stopPropagation();
             const projectLabel = `#${project.displayName ?? project.name}`;

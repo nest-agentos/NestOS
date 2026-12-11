@@ -149,7 +149,7 @@ export interface ProjectService {
     /** Resolve and prepare one authorized file under a single project read scope. */
     openSystemPath(projectId: string, path: string, operationId: string): Promise<{project: ProjectFolder; path: string; workspace: Awaited<ReturnType<ProjectService['openWorkspace']>>}>;
     /** Optionally prepare file metadata beside storage, without reading its content. */
-    openWorkspace(folder: string, options?: {initialPath?: string}): Promise<{
+    openWorkspace(folder: string, options?: {initialPath?: string; catalog?: readonly ProjectFolder[]}): Promise<{
         fs: VfsContracts.FileSystemView;
         initialFile?: {node: VfsContracts.FSNode | null; readonly: boolean};
         dispose(): Promise<void>;
@@ -207,6 +207,8 @@ export interface ProjectFavorites {
     snapshot(): Readonly<Record<string, readonly ProjectFavorite[]>>;
     subscribe(listener: () => void): () => void;
     list(projectId: string): Promise<ProjectFavorite[]>;
+    /** Read stored shortcuts without reconciling Session titles or membership. */
+    readShortcuts(projectId: string): Promise<ProjectFavorite[]>;
     hasSession(sessionId: string): boolean;
     has(projectId: string, target: ProjectFavoriteTarget): boolean;
     toggle(projectId: string, target: ProjectFavoriteTarget, title: string): Promise<void>;

@@ -279,6 +279,8 @@ export abstract class IEditor {
      * @returns {boolean} 如果内容已修改，则返回 true。
      */
     abstract isDirty(): boolean;
+    /** Guard automatic window eviction when the editor still holds an active draft or interaction. */
+    canAutoClose?(): boolean;
 
     /** Save all pending edits; reject without disposing the editor on failure. */
     flushPendingSave?(): Promise<void>;

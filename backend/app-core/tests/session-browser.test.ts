@@ -1,9 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createVFS, MemoryBackend } from '@nestos/vfs-core';
+import { createVFS, MemoryBackend, type IFileSystem, type ReadOptions } from '@nestos/vfs-core';
 import { SessionRepository } from '@nestos/llm-session';
 import { createSessionBrowser, resolveBrowserTarget } from '../src/session/session-browser';
 import { SessionLifecycleService } from '@nestos/llm-session';
 import { SessionFilesService } from '../src/vfs/session-files';
+import {DirectoryIgnoreCache, DirectoryVisibility} from '../src/session/directory-visibility';
 import { t } from '@nestos/common';
 let cleanup: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const close of cleanup.reverse()) await close(); cleanup = []; });
@@ -361,4 +362,29 @@ it('hydrates only the latest preview window and never opens nested directories',
     expect(getChildren).toHaveBeenCalledOnce();
     expect(getChildren).toHaveBeenCalledWith('/workspace', expect.objectContaining({fields: 'entry'}));
     await expect(f.browser.readFileDirectory(`/${f.a}/files/workspace`, {fs, limit: 0})).rejects.toMatchObject({code: 'EINVAL'});
+});
+
+it('starts ancestor rule reads before enumeration and reuses bytes only under the same live revision and scope', async () => {
+    let revision = 'first', text = '*.tmp', deleted = false;
+    const getNode = vi.fn(async (path: string) => path === '/.gitignore' && !deleted ? {type: 'file', revision, size: text.length} : null);
+    const readContent = vi.fn(async (_: string, options: ReadOptions) => {options.onRevision?.(revision); return text;});
+    const fs = {driver: {getNode, readContent}} as unknown as IFileSystem;
+    const cache = new DirectoryIgnoreCache();
+    const row = {path: '/doc/a.tmp', type: 'file'} as const;
+    const read = async (scope: string) => {
+        const rules = new DirectoryVisibility(fs, '/doc', cache, scope);
+        expect(getNode).toHaveBeenCalledWith('/.gitignore', expect.anything());
+        try {return await rules.visible([row as never]);} finally {await rules.settle();}
+    };
+    expect(await read('one')).toEqual([]);
+    expect(await read('one')).toEqual([]);
+    expect(readContent).toHaveBeenCalledTimes(1);
+    expect(getNode).toHaveBeenCalledTimes(4);
+    text = ''; revision = 'second';
+    expect(await read('one')).toEqual([row]);
+    expect(await read('other')).toEqual([row]);
+    expect(readContent).toHaveBeenCalledTimes(3);
+    deleted = true;
+    expect(await read('one')).toEqual([row]);
+    expect(readContent).toHaveBeenCalledTimes(3);
 });

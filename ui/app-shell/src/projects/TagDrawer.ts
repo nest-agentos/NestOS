@@ -191,6 +191,7 @@ export class TagDrawer {
         this.pageStatus.className = 'workbench-tags-drawer__empty';
         this.pageStatus.setAttribute('role', 'status');
         this.buildLayout();
+        document.addEventListener('visibilitychange', () => this.syncFilesVisibility(), {signal: this.abort.signal});
         this.unsubscribe = options.store.subscribe(() => {
             if (this.isVisible()) void this.refresh(true);
             else this.dirty = true;
@@ -199,12 +200,14 @@ export class TagDrawer {
 
     setVisible(visible: boolean): void {
         this.hostVisible = visible;
+        this.syncFilesVisibility();
         if (!visible) this.actionMenu.open = false;
         if (this.isVisible() && this.dirty) void this.refresh();
     }
 
     setExpanded(expanded: boolean): void {
         this.expanded = expanded;
+        this.syncFilesVisibility();
         if (!expanded) this.actionMenu.open = false;
         if (this.isVisible() && this.dirty) void this.refresh();
     }
@@ -219,6 +222,10 @@ export class TagDrawer {
 
     markStaleWhenHidden(): void {
         if (!this.isVisible()) this.dirty = true;
+    }
+    invalidateFiles(projectId?: string): void {this.filesBrowser?.invalidate(projectId);}
+    private syncFilesVisibility(): void {
+        this.filesBrowser?.setVisible(this.isVisible() && document.visibilityState !== 'hidden');
     }
 
     destroy(): void {

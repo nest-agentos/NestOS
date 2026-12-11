@@ -130,6 +130,9 @@ export class RoomChainPage {
         if (this.workflow && this.running) {this.schedule(true);return;}
         if (!document.hidden && !this.element.closest('[hidden]')) void this.activate();
     }
+    canAutoClose(): boolean {
+        return !(this.running && !this.background) && !this.draft && !this.continueOperations.size && this.workflow?.canAutoClose() !== false;
+    }
     async destroy(): Promise<void> {
         this.disposed = true; clearTimeout(this.timer); this.observer?.disconnect();
 

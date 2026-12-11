@@ -1087,6 +1087,9 @@ export class LLMWorkspaceEditor implements IEditor {
     }
 
     isDirty(): boolean {return this.stateManager?.hasPendingInput() ?? false;}
+    canAutoClose(): boolean {
+        return !this.historyView?.hasPendingEdits?.() && !this.chatInput?.getConfig().text && !this.chatInput?.getDraftFiles?.().length;
+    }
     captureRecovery(): unknown {
         if (this.historyView.hasPendingEdits?.()) throw Object.assign(new Error(t('httpApp.recoveryBusy')), {code: 'RECOVERY_BUSY'});
         return this.chatInput.captureRecovery();

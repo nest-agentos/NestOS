@@ -619,6 +619,7 @@ export class RemoteConversationEditor extends BaseSettingsEditor<ConversationCon
         throw new Error(t('project.search.navigateFailed'));
     }
     focus() { this.view.input.focus(); }
+    canAutoClose(): boolean {return !this.view?.input.getConfig().text && !this.draftFiles.length;}
     isDirty() { return (this.composer && JSON.stringify(this.view?.input.getConfig()) !== this.savedConfig) || (this.view?.input.getConfig().text ?? '') !== this.savedDraft || this.draftFiles.length !== this.savedFiles.length || this.draftFiles.some((file, index) => file !== this.savedFiles[index]); }
     async flushPendingSave(force = false) {
         if (!force && !this.isDirty() || this.closed) return;

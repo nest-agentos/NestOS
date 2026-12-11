@@ -54,11 +54,19 @@ it('completes an empty project identity marker without replacing existing record
 it('reads a directory header and rows from one workspace and one projection', async () => {
     const r = await setup(), project = (await r.projects.current())!, path = folderBrowserPath(project.path) + '/@files';
     await r.browser.fs.driver.createFile({parentPath: path, name: 'fast.md', content: 'Ready'});
-    const open = vi.spyOn(r.projects, 'openWorkspace'), favorites = vi.spyOn(r.projects.favorites, 'list');
+    const session = await r.sessionRepository.createSession('Live title', await r.projects.sessionFolder(project));
+    await r.projects.favorites.toggle(project.project.id, {kind: 'session', sessionId: session}, 'Previous title');
+    await r.projects.favorites.toggle(project.project.id, {kind: 'file', path: '/workspace/fast.md', nodeType: 'file'}, 'Fast');
+    const open = vi.spyOn(r.projects, 'openWorkspace'), catalog = vi.spyOn(r.projects, 'list');
+    const favorites = vi.spyOn(r.projects.favorites, 'list'), shortcuts = vi.spyOn(r.projects.favorites, 'readShortcuts');
+    const summaries = vi.spyOn(r.sessionRepository, 'listSummaries');
     const directory = await r.browser.readFileDirectory(path);
-    expect(open).toHaveBeenCalledOnce(); expect(favorites).toHaveBeenCalledOnce();
+    expect(open).toHaveBeenCalledOnce(); expect(catalog).toHaveBeenCalledOnce();
+    expect(shortcuts).toHaveBeenCalledOnce(); expect(favorites).not.toHaveBeenCalled();
+    expect(summaries).not.toHaveBeenCalled();
     expect(directory.node).toMatchObject({path, parentPath: folderBrowserPath(project.path), type: 'directory', metadata: {_fixedEntry: true, _readOnly: false}});
-    expect(directory.nodes.map(node => node.name)).toContain('fast.md');
+    expect(directory.nodes).toContainEqual(expect.objectContaining({name: 'fast.md', metadata: expect.objectContaining({_favorite: true})}));
+    expect((await r.projects.favorites.readShortcuts(project.project.id)).find(item => item.target.kind === 'session')?.title).toBe('Previous title');
 });
 
 it('reuses the catalog when opening a workspace and reuses a caller-owned directory source', async () => {
@@ -651,10 +659,10 @@ it('prepares workspace metadata without reading file content and keeps missing f
 it('prepares a project directory once per query and reads fresh membership on the next query', async () => {
     const r = await setup(), project = (await r.projects.current())!, path = folderBrowserPath(project.path);
     const navigation = vi.spyOn(r.projects, 'navigation'), workspace = vi.spyOn(r.projects, 'openWorkspace');
-    const favorites = vi.spyOn(r.projects.favorites, 'list'), unusedSummaries = vi.spyOn(r.sessionRepository, 'listSummariesInFolder');
+    const shortcuts = vi.spyOn(r.projects.favorites, 'readShortcuts'), summaries = vi.spyOn(r.sessionRepository, 'listSummaries');
     await r.browser.readDirectory!(path);
-    expect(navigation).toHaveBeenCalledOnce(); expect(workspace).toHaveBeenCalledOnce(); expect(favorites).toHaveBeenCalledOnce();
-    expect(unusedSummaries).not.toHaveBeenCalled();
+    expect(navigation).toHaveBeenCalledOnce(); expect(workspace).toHaveBeenCalledOnce(); expect(shortcuts).toHaveBeenCalledOnce();
+    expect(summaries).not.toHaveBeenCalled();
     const session = await r.sessionRepository.createSession('Fresh member', project.path);
     const next = await r.browser.readDirectory!(path);
     expect(next.nodes.map(node => ({path: node.path, title: node.metadata.title}))).toEqual(expect.arrayContaining([

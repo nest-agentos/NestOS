@@ -108,6 +108,7 @@ export function connectEditorLifecycle(vfs: VFSUIShell, engine: IFileSystem, con
         toggleSidebar: () => vfs.toggleSidebar(),
         navigation: navigationLabel,
         defaultWindow: defaultWindowId ? {id: defaultWindowId, title: navigationLabel ?? t('project.files')} : undefined,
+        retention: defaultWindowId === 'notebook' ? tab => tab.defaultLabel ? 'file' : undefined : undefined,
         showEmpty: async () => {
             onBeforeNavigate?.(); loads.cancel();
             await openingTail; await flush(tabs.current?.value?.editor); pendingItem = undefined;

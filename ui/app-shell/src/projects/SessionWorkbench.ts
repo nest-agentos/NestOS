@@ -382,7 +382,7 @@ export class SessionWorkbench implements WorkspaceController {
     private sessions!: ProjectSessions;
     private readonly sessionsReady: Promise<ProjectSessions>;
     private readonly backend: ApplicationBackend;
-    private readonly roomPages = new Map<string, Pick<RoomPage, 'activate' | 'invalidate' | 'setVisible' | 'destroy'>>();
+    private readonly roomPages = new Map<string, Pick<RoomPage, 'activate' | 'invalidate' | 'setVisible' | 'destroy' | 'canAutoClose'>>();
     private readonly roomListeners = new Map<string,Set<()=>void>>();
     private readonly roomLists = new Map<string, RoomSummary[]>();
     private readonly roomListPending = new Set<string>();
@@ -458,6 +458,8 @@ export class SessionWorkbench implements WorkspaceController {
             toggleSidebar: () => this.toggleSidebar(),
             navigation: t('project.workspace'),
             defaultWindow: {id: 'workbench', title: t('project.workspace')},
+            retention: tab => this.retentionGroup(tab),
+            canEvict: tab => this.roomPages.get(tab.id)?.canAutoClose() !== false,
             showEmpty: () => this.leaveForEmptyWindow(),
             describe: tab => isProjectDreamResource(tab.id) ? this.describeDream(tab.id) : this.describeOpenTab(tab.id),
             canGoUp: tab => tab.id !== '/' && !tab.id.startsWith('@agent/'),
@@ -529,6 +531,17 @@ export class SessionWorkbench implements WorkspaceController {
             if (this.initialResource?.startsWith('@agent/')) this.sidebarLayout.selectView('agents');
         }
         this.sidebarLayout.setViewChanged(kind => this.syncSidebarView(kind));
+    }
+    private retentionGroup(tab: WorkbenchTab<RetainedEditor>): 'file' | 'conversation' | undefined {
+        const room = roomRoute(tab.id);
+        if (room) return room.roomId || room.chainId ? 'conversation' : undefined;
+        if (tab.value?.draft || tab.id.startsWith('@') || tab.id.startsWith('draft:') || tab.id === 'workbench') return;
+        if (tab.conversationId) return 'conversation';
+        let target: ReturnType<typeof resolveBrowserTarget>;
+        try {target = resolveBrowserTarget(tab.id.startsWith('/') ? tab.id : '/' + tab.id);}
+        catch {return;}
+        if (target.kind === 'session' || target.kind === 'remote' && target.nativeSessionId) return 'conversation';
+        if (tab.defaultLabel && (target.kind === 'project-files' || target.kind === 'files')) return 'file';
     }
     private syncSidebarView(kind: string): void {
         const operationId = randomUUID(), started = performance.now();
@@ -807,6 +820,7 @@ export class SessionWorkbench implements WorkspaceController {
         };
         if (this.projects?.remoteMounts) this.subscriptions.add(
             this.projects.remoteMounts.onChange(change => {
+                this.tagDrawer?.invalidateFiles(change?.projectId);
                 this.updateRemoteAvailability();
                 if(change?.kind==='status'){
                     if (!this.visible) this.remoteAvailabilityDirty = true;
@@ -1218,10 +1232,12 @@ export class SessionWorkbench implements WorkspaceController {
             return;
         }
         if (event?.type === 'project.file.changed' && event.projectFile) {
+            this.tagDrawer?.invalidateFiles(event.projectFile.projectId);
             for (const listener of this.projectFileListeners) listener(event);
             if (event.projectFile.action !== 'updated') this.scheduleRefresh('events:project-file');
             return;
         }
+        if (!event || ['runtime.reset', 'source.reset', 'project.changed'].includes(event.type)) this.tagDrawer?.invalidateFiles();
         if (event?.type === 'room.changed') {
             const route = event.resourceId && roomRoute(event.resourceId);
             if (route && !route.roomId) {this.invalidateRoomIndex(route.projectId);this.invalidateWorkflowLists(route.projectId);}
@@ -1824,6 +1840,7 @@ export class SessionWorkbench implements WorkspaceController {
                 const tab = this.tabs.current;
                 if (conversation && tab.id === id && tab.value && !tab.failed) {
                     await this.tabs.claimEmpty(tab);
+                    await this.tabs.trimRecent(tab);
                     reportWindowOpen('conversation', windowOperationId, navigationStarted);
                 }
             }

@@ -235,6 +235,7 @@ export class IndependentConversationEditor extends BaseSettingsEditor<Conversati
     setText(text: string): void {this.view?.setText(text);}
     focus(): void {this.view?.focus();}
     isDirty(): boolean {return !!this.view && this.store.dirty(this.view.getDraft());}
+    canAutoClose(): boolean {return !this.view?.hasPendingInput();}
     async flushPendingSave(): Promise<void> {if (!this.suspended) {await this.view?.flushDraft(); this.emit('saved', undefined);}}
     cancelPendingRender(): void {this.active = false; this.cancelPaint(); clearTimeout(this.timer); this.view?.setActive(false); this.historyBranches?.setActive(false);}
     async activate(): Promise<void> {

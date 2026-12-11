@@ -187,6 +187,9 @@ export class WorkflowRunPage {
         if(native && this.openNative) this.detail.append(chainButton(native.sessionId,()=>void this.action(()=>this.openNative!(native.profileId,native.sessionId))));
     }
     setVisible(visible:boolean) {this.room?.page.setVisible(visible);}
+    canAutoClose(): boolean {
+        return !this.operations.size && !this.forks.size && !(this.editing && !this.room) && this.room?.page.canAutoClose() !== false;
+    }
     async destroy() {await this.releaseRoom();}
     private async releaseRoom() {
         const old=this.room;this.room=undefined;

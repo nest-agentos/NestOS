@@ -911,8 +911,14 @@ describe('ResourceTagStore and tag workbench index', () => {
 
             // Navigate up to /alpha/@files, then back to All projects
             const upBtn = drawer.element.querySelector<HTMLButtonElement>('[data-action="tag-files-up"]')!;
+            const latest = Promise.withResolvers<Awaited<ReturnType<typeof readDirectory>>>();
+            readDirectory.mockReturnValueOnce(latest.promise);
             upBtn.click();
-            await vi.waitFor(() => expect(drawer.element.querySelector('.workbench-tag-files__subpath')?.textContent).toBe(''));
+            expect(drawer.element.querySelector('.workbench-tag-files__subpath')?.textContent).toBe('');
+            expect(drawer.element.querySelectorAll('.workbench-tag-files__entry-row')).toHaveLength(2);
+            expect(drawer.element.querySelector<HTMLButtonElement>('[data-action="create-file"]')!.disabled).toBe(true);
+            latest.resolve({node: fsNode(alphaRoot, '@files', 'directory'), nodes: [fsNode(`${alphaRoot}/src`, 'src', 'directory')]});
+            await vi.waitFor(() => expect(drawer.element.querySelectorAll('.workbench-tag-files__entry-row')).toHaveLength(1));
             upBtn.click();
             expect(drawer.element.querySelector<HTMLElement>('.workbench-tag-files')!.hidden).toBe(true);
 

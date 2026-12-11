@@ -23,6 +23,8 @@ export class DiscussionControls {
         this.element.append(this.toolbar,this.status,this.panel);
     }
 
+    hasPendingInput(): boolean {return this.busy || !!this.pending || this.panel.childElementCount > 0;}
+
     update(room:RoomView) {
         const link=room.workflow;
         this.element.hidden=link?.lifecycleMode==='bounded_stage';

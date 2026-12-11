@@ -1,5 +1,5 @@
-import {BrowserReadContext} from './browser-read-context';
-import { filterDirectoryFiles } from './directory-visibility';
+import {BrowserReadContext, favoriteFilePaths} from './browser-read-context';
+import {DirectoryIgnoreCache, DirectoryVisibility} from './directory-visibility';
 import {readDirectoryView} from './directory-view';
 import { SessionActivityProjection } from './session-activity';
 import { RemoteSessionProjection } from './remote-session-projection';
@@ -15,7 +15,7 @@ import { folderSessionSummaries, sessionFamilies, sessionFamilyRoots } from '../
 import {compareConversations, type ConversationSource} from '../projects/conversation-page';
 import { containedProjectRoots, projectFileLocation, type ProjectFileLocation, type ProjectFileRoot } from '../projects/file-location';
 import { transferFileSystemEntry, checkOperation, createFileSystemSource, FSError, type FSNode, type IStorageBackend, type IFileSystem, type OperationOptions } from '@nestos/vfs-core';
-import { t, ENTITY_ICONS, ACTION_ICONS, FILE_ICONS, fileTypeIcon, harnessPresentation } from '@nestos/common';
+import { t, ENTITY_ICONS, ACTION_ICONS, FILE_ICONS, createModuleLogger, fileTypeIcon, harnessPresentation } from '@nestos/common';
 import type { ISessionRepository, SessionFolder } from '@nestos/llm-session';
 import type { EventEnvelope, TaskRecord } from '@nestos/durable-kernel';
 import { taskStat } from '@nestos/durable-kernel';
@@ -25,6 +25,8 @@ import type { ProjectRemoteMount } from '../projects/remote-mounts';
 import type { ProjectService } from '@nestos/app-contracts/services';
 import { SessionLifecycleService } from '@nestos/llm-session';
 import {readRemoteSessionTitles} from './remote-session-titles';
+
+const log = createModuleLogger('session-browser');
 
 /**
  * Project-owned state a file listing or file projection needs. Resolved once per call,
@@ -37,7 +39,7 @@ interface FileProjection {
     roots: ProjectFileRoot[];
     mounts: readonly ProjectRemoteMount[];
     offline: boolean;
-    favorite(path: string, type: 'file' | 'directory'): boolean;
+    favorite(path: string): boolean;
 }
 
 export function taskSummary(task: TaskRecord) {
@@ -90,7 +92,8 @@ class BrowserBackend implements IStorageBackend {
     private directorySnapshots = new Map<string | null, Promise<import('@nestos/llm-session').SessionSummary[]>>();
     private subscriptions: Array<() => void> = [];
     private readonly activity: SessionActivityProjection;
-    constructor(private readonly deps: SessionBrowserDependencies, private readonly queryContext?: BrowserReadContext) {
+    constructor(private readonly deps: SessionBrowserDependencies, private readonly queryContext?: BrowserReadContext,
+        private readonly ignoreCache = new DirectoryIgnoreCache()) {
         this.activity = new SessionActivityProjection(deps.kernel);
         this.lifecycle = deps.lifecycle ?? new SessionLifecycleService({ repository: deps.repository, kernel: deps.kernel });
     }
@@ -164,8 +167,7 @@ class BrowserBackend implements IStorageBackend {
     }
     /**
      * Project-owned state a file listing needs. Resolved once per listing: the project,
-     * its remote grants and — for project file paths — the favorite lookup. Favorites are
-     * listed first so the cache-backed query and Session title reconciliation are current.
+     * its remote grants and, for project file paths, the stored file shortcuts.
      */
     private async fileProjection(folder: string | null, withFavorites: boolean): Promise<FileProjection | undefined> {
         const projects = this.deps.projects;
@@ -179,8 +181,8 @@ class BrowserBackend implements IStorageBackend {
                 location: projectFileLocation(item, '/', projects.remoteMounts?.list(item.project.id) ?? []) })),
             offline: !!projects.remoteMounts?.projectOffline(id), favorite: () => false };
         if (!withFavorites) return projection;
-        await (this.queryContext?.loadFavorites(id) ?? projects.favorites.list(id));
-        return { ...projection, favorite: (path, type) => projects.favorites.has(id, { kind: 'file', path, nodeType: type }) };
+        const paths = await (this.queryContext?.fileFavoritePaths(id) ?? projects.favorites.readShortcuts(id).then(favoriteFilePaths));
+        return { ...projection, favorite: path => paths.has(path) };
     }
     /** Folder that owns a Session or project file listing. */
     private async filesFolder(target: FileTarget): Promise<string | null> {
@@ -194,7 +196,7 @@ class BrowserBackend implements IStorageBackend {
     private async mapped(fs: import('@nestos/vfs-core').IFileSystem, node: FSNode, prefix: string, projection?: FileProjection): Promise<FSNode> {
         const readOnly = node.metadata?._readOnly === true || (await fs.capabilitiesAt(node.path)).readonly;
         const routePath = (path: string) => prefix.endsWith('/@files') ? projectRelativePath(path) : path;
-        const favorite = !!projection?.favorite(node.path, node.type === 'directory' ? 'directory' : 'file');
+        const favorite = !!projection?.favorite(node.path);
         const path = routePath(node.path), parent = path !== '/' && node.parentPath ? routePath(node.parentPath) : '/';
         const protectedRoots = projection && node.type === 'directory' && (node.path === WORKSPACE_PATH || node.path.startsWith(WORKSPACE_PATH + '/'))
             ? containedProjectRoots(projection.location(node.path), projection.roots) : [];
@@ -408,23 +410,33 @@ class BrowserBackend implements IStorageBackend {
         return this.withFiles(target, fs => this.fileNodes(path, target, fs));
     }
     private async fileNodes(path: string, target: FileTarget, fs: IFileSystem, options?: OperationOptions & {limit?: number},
-        projection = this.fileProjectionFor(target)): Promise<FSNode[]> {
+        projection = this.fileProjectionFor(target), cacheRules = true): Promise<FSNode[]> {
         const prefix = filesBrowserPrefix(path);
-        const bounded = options?.limit !== undefined && (!this.deps.filterDisplayedFiles || this.deps.filterDisplayedFiles === filterDirectoryFiles);
-        const pending = [projection, bounded ? this.previewFileNodes(fs, target.path, options!, projection)
-            : fs.driver.getChildren(target.path, options)] as const;
-        let state: FileProjection | undefined, raw: FSNode[];
-        try { [state, raw] = await Promise.all(pending); } finally { await Promise.allSettled(pending); }
-        const visible = this.deps.filterDisplayedFiles && !bounded ? await this.deps.filterDisplayedFiles(fs, raw, options?.signal) : raw;
-        const nodes = await Promise.all(visible.filter(node => node.path !== '/workspace/.nestos' && !this.isOtherProjectRoot(node, state))
-            .map(node => this.mapped(fs, node, prefix, state)));
-        return nodes.map(node => this.withMountStatus(node, prefix, target, state));
+        const gitignore = this.deps.displayedFilesPolicy === 'gitignore';
+        const scope = cacheRules && target.kind === 'project-files' ? JSON.stringify([target.folder, fs.viewId, fs.revision]) : undefined;
+        const rules = gitignore ? new DirectoryVisibility(fs, target.path, this.ignoreCache, scope, options?.signal) : undefined;
+        const bounded = options?.limit !== undefined && (gitignore || !this.deps.filterDisplayedFiles);
+        try {
+            const pending = [projection, bounded ? this.previewFileNodes(fs, target.path, options!, projection, rules)
+                : this.visibleFileNodes(fs, target.path, options, rules)] as const;
+            let state: FileProjection | undefined, visible: FSNode[];
+            try { [state, visible] = await Promise.all(pending); } finally { await Promise.allSettled(pending); }
+            const nodes = await Promise.all(visible.filter(node => node.path !== '/workspace/.nestos' && !this.isOtherProjectRoot(node, state))
+                .map(node => this.mapped(fs, node, prefix, state)));
+            return nodes.map(node => this.withMountStatus(node, prefix, target, state));
+        } finally {await rules?.settle();}
     }
-    private async previewFileNodes(fs: IFileSystem, path: string, options: OperationOptions & {limit?: number}, projection: Promise<FileProjection | undefined>): Promise<FSNode[]> {
+    private async visibleFileNodes(fs: IFileSystem, path: string, options?: OperationOptions, rules?: DirectoryVisibility): Promise<FSNode[]> {
+        const nodes = await fs.driver.getChildren(path, options);
+        if (rules) return rules.visible(nodes);
+        return this.deps.filterDisplayedFiles?.(fs, nodes, options?.signal) ?? nodes;
+    }
+    private async previewFileNodes(fs: IFileSystem, path: string, options: OperationOptions & {limit?: number},
+        projection: Promise<FileProjection | undefined>, rules?: DirectoryVisibility): Promise<FSNode[]> {
         const limit = options.limit!;
         const entries = await fs.driver.getChildren(path, {...options, fields: 'entry'});
         const lightweight = entries.map(entry => ({...entry, parentPath: path, createdAt: 0, version: 1, tags: [], metadata: {}} as FSNode));
-        const visible = this.deps.filterDisplayedFiles ? await this.deps.filterDisplayedFiles(fs, lightweight, options.signal) : lightweight;
+        const visible = rules ? await rules.visible(lightweight) : lightweight;
         const state = await projection;
         const selected = visible.filter(node => node.path !== '/workspace/.nestos' && !this.isOtherProjectRoot(node, state))
             .sort((a, b) => b.modifiedAt - a.modifiedAt || a.path.localeCompare(b.path)).slice(0, limit);
@@ -442,9 +454,10 @@ class BrowserBackend implements IStorageBackend {
         if (options.limit !== undefined && (!Number.isSafeInteger(options.limit) || options.limit < 1 || options.limit > 100))
             throw new FSError('EINVAL', 'Invalid directory preview limit');
         const {fs: supplied, node: known, ...operation} = options;
+        const projection = this.fileProjectionFor(target);
+        void projection.catch(() => {});
         const read = async (fs: IFileSystem) => {
-            const projection = this.fileProjectionFor(target);
-            const pending = [known ?? fs.driver.getNode(target.path, operation), this.fileNodes(path, target, fs, operation, projection), projection] as const;
+            const pending = [known ?? fs.driver.getNode(target.path, operation), this.fileNodes(path, target, fs, operation, projection, !supplied), projection] as const;
             let node: FSNode | null, nodes: FSNode[], state: FileProjection | undefined;
             try { [node, nodes, state] = await Promise.all(pending); } finally { await Promise.allSettled(pending); }
             checkOperation(options);
@@ -456,7 +469,8 @@ class BrowserBackend implements IStorageBackend {
                 ...(target.kind === 'project-files' ? {_fixedEntry: true, _fileDetails: false} : {}), title: t('project.files')}} : mapped;
             return {node: this.withMountStatus(directory, filesBrowserPrefix(path), target, state), nodes};
         };
-        return supplied ? read(supplied) : this.withFiles(target, read);
+        try {return await (supplied ? read(supplied) : this.withFiles(target, read));}
+        finally {await Promise.allSettled([projection]);}
     }
     private isOtherProjectRoot(node: FSNode, projection?: FileProjection): boolean {
         if (!projection || node.type !== 'directory' || !(node.path === WORKSPACE_PATH || node.path.startsWith(WORKSPACE_PATH + '/'))) return false;
@@ -506,7 +520,7 @@ class BrowserBackend implements IStorageBackend {
         const disabled = offline || !!availability.reason;
         const node = this.node(path, t('project.files'), true);
         return { ...node, icon: FILE_ICONS.folder, metadata: { ...node.metadata,
-            _favorite: projection?.favorite(WORKSPACE_PATH, 'directory') ?? false, _fixedEntry: true, _disabled: disabled, _readOnly: availability.readOnly,
+            _favorite: projection?.favorite(WORKSPACE_PATH) ?? false, _fixedEntry: true, _disabled: disabled, _readOnly: availability.readOnly,
             ...(disabled ? { navigationDescription: offline ? t('remote.projectOffline') : t('project.filesUnavailable', { reason: availability.reason! }) } : {}) } };
     }
     private async fileAvailability(folder: string | null): Promise<{ readOnly: boolean; reason?: string }> {
@@ -524,7 +538,7 @@ class BrowserBackend implements IStorageBackend {
     }
     async readQuery<T>(path: string, options: {projectId?: string | null}, run: (backend: BrowserBackend, fs: IFileSystem, context: BrowserReadContext) => Promise<T>): Promise<T> {
         const context = new BrowserReadContext(this.deps.repository, this.deps.projects, path, options, this.deps.scopeProject);
-        const backend = new BrowserBackend(this.deps, context); backend.agentFilter = this.agentFilter;
+        const backend = new BrowserBackend(this.deps, context, this.ignoreCache); backend.agentFilter = this.agentFilter;
         const source = await createFileSystemSource({tags: false, backend, viewId: 'session-browser:query', access: 'ro'});
         let failure: unknown;
         try { return await run(backend, source.fs, context); }
@@ -778,7 +792,7 @@ class BrowserBackend implements IStorageBackend {
     async getAllTags(): Promise<string[]> { return []; }
 }
 export async function createSessionBrowser(deps: SessionBrowserDependencies): Promise<import('@nestos/app-contracts/services').SessionBrowserPort> {
-    const backend = new BrowserBackend(deps.displayedFilesPolicy === 'gitignore' ? { ...deps, filterDisplayedFiles: filterDirectoryFiles } : deps);
+    const backend = new BrowserBackend(deps);
     const owner = await createFileSystemSource({ tags: false, backend, viewId: 'session-browser:admin', access: 'rw' });
     const rename = owner.fs.driver.rename.bind(owner.fs.driver);
     owner.fs.driver.rename = async (path, name, options) => {
@@ -801,7 +815,19 @@ export async function createSessionBrowser(deps: SessionBrowserDependencies): Pr
             return backend.readQuery(path, options ?? {}, (_backend, fs, context) =>
                 readDirectoryView(fs, deps.projects, path, options, () => context.navigation(), context.operationId, deps.listProjectRooms));
         },
-        readFileDirectory: (path: string, options?: FileDirectoryOptions) => backend.readQuery(path, {}, scoped => scoped.readFileDirectory(path, options)),
+        readFileDirectory: (path: string, options?: FileDirectoryOptions) => backend.readQuery(path, {}, async (scoped, _fs, context) => {
+            const started = performance.now();
+            const details = {operation: 'files.directory.read', operationId: context.operationId, stage: 'directory', preview: options?.limit !== undefined};
+            try {
+                const directory = await scoped.readFileDirectory(path, options);
+                log.debug('files.directory.read', {...details, result: 'success', count: directory.nodes.length, durationMs: Math.round(performance.now() - started)});
+                return directory;
+            } catch (error) {
+                const code = error instanceof FSError ? error.code : 'FILE_DIRECTORY_READ_FAILED';
+                log.warn('files.directory.read', {...details, result: 'failure', code, durationMs: Math.round(performance.now() - started)});
+                throw error;
+            }
+        }),
         invalidateNavigation: async (options?: {activity?: boolean}) => { backend.refreshNavigation(options); },
         setSessionFilter: async (agentId?: string) => { backend.setSessionFilter(agentId); } });
 }

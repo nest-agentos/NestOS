@@ -100,6 +100,7 @@ export class IndependentSessionEditor extends BaseSettingsEditor<LLMEditorOption
         try {
             if (!presentation?.targets) await binding.refreshTargets(false);
             const draft = await this.initialDraft(store, binding); this.checkAlive();
+            if (!this.handoff || this.view) store.presentInitialDraft(draft);
             this.branch = branch; this.store = store; this.binding = binding; this.lifetime = lifetime;
             if (this.config.target?.kind === 'session') this.config.target = {...this.config.target, branch};
             const options = this.viewOptions(store, draft);
@@ -394,6 +395,7 @@ export class IndependentSessionEditor extends BaseSettingsEditor<LLMEditorOption
     setText(text: string): void {this.view?.setText(text);}
     focus(): void {this.view?.focus();}
     isDirty(): boolean {return !!this.view && !!this.store?.dirty(this.view.getDraft());}
+    canAutoClose(): boolean {return !this.view?.hasPendingInput();}
     async flushPendingSave(): Promise<void> {if (!this.suspended) await this.view?.flushDraft();}
     cancelPendingRender(): void {this.active = false; this.sessionRunsPanel?.setVisible(false); this.view?.setActive(false);}
     async activate(): Promise<void> {

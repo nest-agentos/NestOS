@@ -20,6 +20,7 @@ export class BrowserReadContext {
     private folderRead?: ReturnType<ISessionRepository['listFolders']>;
     private readonly workspaces = new Map<string, Promise<FileSystemSourceOwner>>();
     private readonly favorites = new Map<string, ReturnType<ProjectService['favorites']['list']>>();
+    private readonly fileFavorites = new Map<string, Promise<ReadonlySet<string>>>();
     constructor(private readonly repository: ISessionRepository, private readonly projects: ProjectService | undefined,
         private readonly path: string, private readonly options: {projectId?: string | null} = {}, private readonly scope?: ProjectFolder) {}
     navigation(): Promise<ProjectNavigationView | undefined> {
@@ -50,12 +51,22 @@ export class BrowserReadContext {
         if (!pending) {pending = this.projects?.favorites.list(id) ?? Promise.resolve([]); this.favorites.set(id, pending);}
         return pending;
     }
+    fileFavoritePaths(id: string): Promise<ReadonlySet<string>> {
+        let pending = this.fileFavorites.get(id);
+        if (!pending) {
+            const shortcuts = this.favorites.get(id) ?? this.projects!.favorites.readShortcuts(id);
+            pending = shortcuts.then(favoriteFilePaths);
+            this.fileFavorites.set(id, pending);
+        }
+        return pending;
+    }
     workspace(folder: string): Promise<FileSystemSourceOwner> {
         if (this.closed) return Promise.reject(new FSError('EACCES', 'Browser query is closed'));
         let pending = this.workspaces.get(folder);
         if (!pending) {
             if (!this.projects) return Promise.reject(new FSError('ENOENT', 'Projects unavailable'));
-            pending = this.track('workspace.open', () => this.projects!.openWorkspace(folder)); this.workspaces.set(folder, pending);
+            pending = this.track('workspace.open', async () => this.projects!.openWorkspace(folder, {catalog: await this.catalog()}));
+            this.workspaces.set(folder, pending);
         }
         return pending;
     }
@@ -76,7 +87,7 @@ export class BrowserReadContext {
     private async release(): Promise<void> {
         this.closed = true;
         const opened = await Promise.allSettled(this.workspaces.values()); this.workspaces.clear();
-        await Promise.allSettled([this.navigationRead, this.catalogRead, this.folderRead, ...this.favorites.values()]);
+        await Promise.allSettled([this.navigationRead, this.catalogRead, this.folderRead, ...this.favorites.values(), ...this.fileFavorites.values()]);
         const closed = await Promise.allSettled(opened.map(result => result.status === 'fulfilled' ? result.value.dispose() : undefined));
         log.info('browser.query', {operation: 'browser.query', operationId: this.operationId, stage: 'release',
             result: closed.some(row => row.status === 'rejected') ? 'failure' : 'success', workspaceCount: opened.length, favoriteCount: this.favorites.size,
@@ -84,4 +95,8 @@ export class BrowserReadContext {
         const errors = closed.filter((result): result is PromiseRejectedResult => result.status === 'rejected');
         if (errors.length) throw new AggregateError(errors.map(result => result.reason), 'Browser query workspace cleanup failed');
     }
+}
+
+export function favoriteFilePaths(items: Awaited<ReturnType<ProjectService['favorites']['readShortcuts']>>): ReadonlySet<string> {
+    return new Set(items.flatMap(({target}) => target.kind === 'file' ? [target.path] : []));
 }

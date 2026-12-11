@@ -95,6 +95,7 @@ export class RoomPage extends RoomViewPage {
         if (this.simple) return;
         return super.activate();
     }
+    override canAutoClose(): boolean {return super.canAutoClose() && !this.controls?.hasPendingInput();}
     async destroy() {
         this.simple?.destroy();
         this.container.remove();

@@ -631,7 +631,7 @@ export class ProjectService {
         return this.workspaceFileScope(source);
     }
     private workspaceFileScope(source: Awaited<ReturnType<ProjectService['openFiles']>>) {
-        const fs = createFileSystemView({viewId: `project-workspace:${source.fs.viewId}`, mounts: [
+        const fs = createFileSystemView({viewId: `project-workspace:${source.fs.viewId}`, revision: source.fs.revision, mounts: [
             {mountId: 'workspace', at: WORKSPACE_PATH, fs: source.fs, access: 'rw'},
         ]});
         return {fs, async dispose() {try {await fs.dispose();} finally {await source.dispose();}}};
@@ -667,8 +667,8 @@ export class ProjectService {
     private systemPathBindings(catalog: readonly ProjectFolder[]): string {
         return JSON.stringify(catalog.map(project => [project.project.id, this.remote?.list(project.project.id) ?? []]));
     }
-    async openWorkspace(folder: string, options?: {initialPath?: string}) {
-        const catalog = await this.list(), project = catalog.find(item => item.path === folder);
+    async openWorkspace(folder: string, options?: {initialPath?: string; catalog?: readonly ProjectFolder[]}) {
+        const catalog = options?.catalog ?? await this.list(), project = catalog.find(item => item.path === folder);
         if (!project) throw new FSError('ENOENT', 'Project not found');
         return this.openWorkspaceFor(project, catalog, options);
     }

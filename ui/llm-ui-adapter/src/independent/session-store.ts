@@ -23,6 +23,7 @@ export class SessionChatStore {
     private tail: Promise<void> = Promise.resolve();
     private raw?: ConversationUIState;
     private saved!: ComposerDraft;
+    private initialPresentation?: string;
     private suspended = false;
     private constructor(private repository: ISessionRepository, readonly sessionId: string, readonly branch: string, readonly assets: AssetService) {
         this.writer = new SessionUIStateWriter(repository, sessionId);
@@ -52,6 +53,8 @@ export class SessionChatStore {
     }
     get agentId(): string | undefined {return readBranchDraft(this.raw, this.branch)?.inputAgentId;}
     get draft(): ComposerDraft {return structuredClone(this.saved);}
+    /** Resolved defaults belong to the presented draft and do not advance the persisted baseline. */
+    presentInitialDraft(draft: ComposerDraft): void {this.initialPresentation = canonicalJson(draft);}
     ledger(): OperationLedger {
         return createOperationLedger({initial: this.raw?.operationRecords as unknown as import('@nestos/llm-ui').OperationRecord[] | undefined,
             save: records => persistOperations(this.repository, this.sessionId, records, this.writer)});
@@ -72,10 +75,14 @@ export class SessionChatStore {
             const patch = {branchDrafts: {[this.branch]: branch}};
             await this.persistence.save(this.sessionId, this.branch, patch);
             this.raw = {...this.raw, branchDrafts: {...this.raw?.branchDrafts, ...patch.branchDrafts}}; this.saved = captured;
+            this.initialPresentation = undefined;
         });
         this.tail = next; return next;
     }
-    dirty(draft: ComposerDraft): boolean {return JSON.stringify(draft) !== JSON.stringify(this.saved);}
+    dirty(draft: ComposerDraft): boolean {
+        const current = canonicalJson(draft);
+        return current !== this.initialPresentation && current !== canonicalJson(this.saved);
+    }
     suspend(): void {this.suspended = true;}
     async upload(file: File, {signal}: {signal: AbortSignal}): Promise<AttachmentRef> {
         const operationId = randomUUID(), started = Date.now(); let stage = 'file-read';

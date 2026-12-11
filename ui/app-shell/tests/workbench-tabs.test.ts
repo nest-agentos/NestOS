@@ -730,7 +730,7 @@ it('moves one editable draft label between desktop and mobile navigation without
     } finally {close(); await tabs.destroy(); vi.unstubAllGlobals();}
 });
 
-it('opens notebook files through one default window and preserves pinned resources and failed saves', async () => {
+it('retains recent notebook files and preserves pinned resources and failed saves', async () => {
     const {manager} = await createVFS({rootBackend: new MemoryBackend()});
     const fs = await manager.openFileSystem('/');
     for (const owner of ['a', 'b']) {
@@ -770,8 +770,8 @@ it('opens notebook files through one default window and preserves pinned resourc
         await workbench.openFile('/third.md');
         await workbench.openFile('/fourth.md');
         expect(active().dataset.tabId).toBe('notebook');
-        expect(main.querySelector('[data-tab-id][data-resource="/third.md"]')).toBeNull();
-        expect(destroy).toHaveBeenCalledTimes(2);
+        expect(main.querySelector('[data-tab-id][data-resource="/third.md"]')).not.toBeNull();
+        expect(destroy).toHaveBeenCalledTimes(1);
         flush.mockRejectedValueOnce(new Error('Disk full'));
         await expect(workbench.openFile('/third.md')).rejects.toThrow('Disk full');
         await expect(workbench.openFile('/failure.md')).rejects.toThrow();
@@ -781,4 +781,40 @@ it('opens notebook files through one default window and preserves pinned resourc
         expect(active().dataset.tabId).toBe('notebook-a/notes/same.md');
         expect(factory).toHaveBeenCalledTimes(6);
     } finally { await workbench.destroy(); await manager.dispose(); }
+});
+
+it('evicts least recently accessed clean files and caps sessions and swarms independently of files', async () => {
+    const host = document.createElement('main'), dispose = vi.fn(async () => {});
+    const tabs = new WorkbenchTabs(host, {defaultWindow: {id: 'workbench', title: 'Workbench'},
+        retention: tab => tab.defaultLabel ? 'file' : /^(session|room)/.test(tab.id) ? 'conversation' : undefined,
+        activate: async id => tabs.activate(id), dispose, empty() {}, error: vi.fn()});
+    async function file(id: string) {
+        const tab = await tabs.open(id, id, true, true);
+        await tabs.commitDefault(tab, id);
+        return tab;
+    }
+    try {
+        for (const id of ['a', 'b', 'c', 'd', 'pinned', 'edited']) {
+            const tab = await tabs.open(id, id, true, true);
+            if (id === 'pinned') tab.pinned = true;
+            if (id === 'edited') tab.modifiedAt = tab.createdAt! + 1;
+            await tabs.commitDefault(tab, id);
+        }
+        tabs.activate('a');
+        await file('e');
+        expect(tabs.get('b')).toBeUndefined();
+        expect(tabs.values().map(tab => tab.id)).toEqual(['a', 'c', 'd', 'pinned', 'edited', 'e']);
+        for (const id of ['session-draft', 'session-saved', 'session-pinned', 'session1', 'room1', 'session2', 'session3', 'room2', 'room3']) {
+            if (id === 'room3') tabs.activate('room1');
+            const tab = await tabs.open(id, id, false);
+            if (id === 'session-draft') tab.dirty = true;
+            if (id === 'session-saved') tabs.bind(tab, {canAutoClose: () => false, isDirty: () => false} as never);
+            if (id === 'session-pinned') tab.pinned = true;
+            await tabs.trimRecent(tab);
+        }
+        expect(tabs.get('session1')).toBeUndefined();
+        expect(tabs.values().map(tab => tab.id)).toEqual([
+            'a', 'c', 'd', 'pinned', 'edited', 'e', 'session-draft', 'session-saved', 'session-pinned', 'room1', 'session2', 'session3', 'room2', 'room3',
+        ]);
+    } finally {await tabs.destroy();}
 });

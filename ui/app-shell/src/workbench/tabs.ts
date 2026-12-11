@@ -22,6 +22,8 @@ import {bindOpenedKeyboardNavigation, captureFocus, restoreFocus, showTabContext
 import {appendWindowTimes, compareWindows, readWindowTimes, windowTimeFields, type WindowTimeField} from './window-times';
 
 const navigationLog = createModuleLogger('window-navigation');
+const retentionLimits = {file: 4, conversation: 5} as const;
+type RetentionGroup = keyof typeof retentionLimits;
 
 interface TabsRecovery {
     tabs: NonNullable<WorkbenchSnapshot['tabs']>;
@@ -45,6 +47,8 @@ interface TabActions<T> {
     toggleSidebar?(): void;
     navigation?: string;
     defaultWindow?: {id: string; title: string};
+    retention?(tab: WorkbenchTab<T>): RetentionGroup | undefined;
+    canEvict?(tab: WorkbenchTab<T>): boolean;
     parent?(tab: WorkbenchTab<T>): Promise<void>;
     canGoUp?(tab: WorkbenchTab<T>): boolean;
     describe?(tab: WorkbenchTab<T>): Promise<{ context?: string; location?: string }>;
@@ -82,6 +86,9 @@ export class WorkbenchTabs<T> {
     private readonly emptyPanel = document.createElement('div');
     private readonly entries = new Map<string, WorkbenchTab<T>>();
     private readonly pinWrites = new WeakMap<WorkbenchTab<T>, Promise<void>>();
+    private readonly visits = new WeakMap<WorkbenchTab<T>, number>();
+    private readonly edited = new WeakSet<WorkbenchTab<T>>();
+    private retentionTail = Promise.resolve();
     private readonly candidates = new WeakSet<WorkbenchTab<T>>();
     private readonly retainedCandidates = new WeakSet<WorkbenchTab<T>>();
     private readonly closed: { id: string; title: string }[] = [];
@@ -375,7 +382,7 @@ export class WorkbenchTabs<T> {
                 }
                 this.activate(id); return existing;
             }
-            const previous = !candidate && this.values().find(tab => tab.preview && !tab.defaultLabel);
+            const previous = !candidate && this.values().find(tab => tab.preview && !tab.defaultLabel && !this.actions.retention?.(tab));
             if (previous) await this.close(previous.id, false);
             const tab = this.create(id, title, preview);
             if (candidate) this.candidates.add(tab);
@@ -392,7 +399,8 @@ export class WorkbenchTabs<T> {
     async commitDefault(tab: WorkbenchTab<T>, label: string): Promise<void> {
         const slot = this.actions.defaultWindow;
         if (!slot) return;
-        const previous = this.values().filter(entry => entry !== tab && (this.isEmpty(entry) || entry.defaultLabel && !entry.conversationId));
+        const previous = this.values().filter(entry => entry !== tab && (this.isEmpty(entry)
+            || entry.defaultLabel && !entry.conversationId && !this.actions.retention?.(entry)));
         const stage = {operationId: randomUUID(), started: performance.now()};
         await this.defaultOperation(stage, 'replace', async () => {
             const empty = this.get(slot.id);
@@ -403,8 +411,10 @@ export class WorkbenchTabs<T> {
                 if (entry === empty ? useEmpty : !entry.pinned && !tab.pinned) await this.close(entry.id, false);
             }
             tab.defaultLabel = label;
+            if (this.actions.retention?.(tab)) tab.preview = false;
             this.publishCandidate(tab);
         });
+        await this.trimRecent(tab);
     }
     publishCandidate(tab: WorkbenchTab<T>): void {
         this.candidates.delete(tab); this.retainedCandidates.delete(tab);
@@ -448,7 +458,7 @@ export class WorkbenchTabs<T> {
     activate(id: string): void {
         this.container.dataset.workbenchActivation = String(++this.activation);
         const tab = this.get(id);
-        if (tab) tab.accessedAt = Date.now();
+        if (tab) {tab.accessedAt = Date.now(); this.visits.set(tab, this.activation);}
         if (this.currentId !== id) this.setMaximized(false);
         this.currentId = id; this.emptyPanel.hidden = true;
         for (const tab of this.values()) tab.panel.hidden = tab.id !== id;
@@ -456,9 +466,52 @@ export class WorkbenchTabs<T> {
     }
     keep(id: string): void { const tab = this.get(id); if (tab) { tab.preview = false; this.render(); } }
     pin(id: string): void {
-        const tab = this.get(id); if (!tab || this.candidates.has(tab)) return;
+        const tab = this.get(id); if (!tab || this.candidates.has(tab) || this.isClosing(id)) return;
         const work = this.savePin(tab, !tab.pinned);
-        this.run(work);
+        this.run(work.then(() => tab.pinned ? undefined : this.trimRecent(tab)));
+    }
+    private canEvict(tab: WorkbenchTab<T>, group: RetentionGroup): boolean {
+        if (tab.pinned || tab.dirty || tab.failed || this.edited.has(tab) || this.hasPendingWindowOperation(tab)) return false;
+        const editor = this.editors.get(tab);
+        if (editor?.isDirty?.() || editor?.canAutoClose?.() === false || this.actions.canEvict?.(tab) === false) return false;
+        return group !== 'file' || (tab.modifiedAt ?? 0) <= (tab.createdAt ?? 0);
+    }
+    private hasPendingWindowOperation(tab: WorkbenchTab<T>): boolean {
+        return this.pinWrites.has(tab) || this.recovery.has(tab.id) || this.isClosing(tab.id);
+    }
+    trimRecent(opened: WorkbenchTab<T>): Promise<void> {
+        const group = this.actions.retention?.(opened);
+        if (!group) return Promise.resolve();
+        const work = this.retentionTail.then(() => this.evictExcess(group));
+        this.retentionTail = work.catch(() => {});
+        return work;
+    }
+    private async evictExcess(group: RetentionGroup): Promise<void> {
+        if (this.disposing || this.recovering) return;
+        const eligible = this.displayed().filter(tab => this.actions.retention?.(tab) === group && this.canEvict(tab, group));
+        const excess = eligible.length - retentionLimits[group];
+        if (excess <= 0) return;
+        const started = performance.now(), operationId = randomUUID();
+        eligible.sort((a, b) => (a.accessedAt ?? a.createdAt ?? 0) - (b.accessedAt ?? b.createdAt ?? 0)
+            || (this.visits.get(a) ?? 0) - (this.visits.get(b) ?? 0));
+        let count = 0;
+        for (const tab of eligible) {
+            if (count >= excess || this.disposing || this.recovering) break;
+            if (tab === this.current || this.get(tab.id) !== tab || !this.canEvict(tab, group)) continue;
+            if (await this.evictRecent(tab, {operationId, group, started})) ++count;
+        }
+        navigationLog.debug('window.retention', {operationId, group, stage: 'trim', result: 'complete', count,
+            durationMs: Math.round(performance.now() - started)});
+    }
+    private async evictRecent(tab: WorkbenchTab<T>, trace: {operationId: string; group: RetentionGroup; started: number}): Promise<boolean> {
+        try {await this.close(tab.id); return true;}
+        catch (error) {
+            const code = (error as {code?: unknown})?.code;
+            navigationLog.warn('window.retention', {operationId: trace.operationId, group: trace.group, stage: 'close', result: 'failure',
+                code: typeof code === 'string' && /^[A-Z][A-Z_0-9]{0,79}$/.test(code) ? code : 'WINDOW_CLOSE_FAILED',
+                durationMs: Math.round(performance.now() - trace.started)});
+            return false;
+        }
     }
     private savePin(tab: WorkbenchTab<T>, pinned: boolean): Promise<void> {
         const pending = this.pinWrites.get(tab);
@@ -549,8 +602,8 @@ export class WorkbenchTabs<T> {
         }
         if (!editor?.on) return;
         tab.subscriptions.push(editor.on('interactiveChange', () => {
-            tab.preview = false; tab.dirty = true; this.render();
-        }), editor.on('saved', () => { tab.modifiedAt = Date.now(); tab.dirty = false; tab.failed = false; this.render(); }),
+            this.edited.add(tab); tab.preview = false; tab.dirty = true; this.render();
+        }), editor.on('saved', () => { tab.modifiedAt = Math.max(Date.now(), (tab.createdAt ?? 0) + 1); tab.dirty = false; tab.failed = false; this.render(); }),
         editor.on('saveError', error => { tab.preview = false; tab.dirty = true; tab.failed = true; this.render(); this.actions.error(error); }));
     }
     private restoreEditorState(tab: WorkbenchTab<T>, editor: IEditor): void {
