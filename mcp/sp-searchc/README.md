@@ -27,16 +27,17 @@
 
 普通网页抓取对齐上游行为：
 
-- 拒绝状态（202、401、403、405、429）或 Anubis/Akamai 标记按机器人校验处理，改用 Slackbot、facebookexternalhit 的 UA 重试；短小、多脚本、几乎无链接的稀疏页也重试，取正文更长的一次。
-- 非 HTML 的文本响应（`text/*`、`application/json|xml|javascript`）按原文返回；未声明字符集时先按 UTF-8、失败再按 Latin-1 解码。
+- 拒绝状态（202、401、403、405、429）或 Anubis/Akamai 标记按机器人校验处理，改用 Slackbot、facebookexternalhit 的 UA 重试；短小、多脚本、几乎无链接的稀疏页也重试，取正文更长的一次。Reddit 帖子正文同样在 403 等拒绝时用这些 UA 重试，与 `fetch.py` 一致。
+- 非 HTML 的文本响应（`text/*`、`application/json|xml|javascript`）按原文返回；未声明字符集时先按 UTF-8、失败再按 Latin-1 解码（截断在字符中间的 UTF-8 保留为 UTF-8，尾部替换）。
+- 响应体超过 2 MiB 时按 `fetch.py` 的 `MAX_BYTES` 截断并继续渲染（保留前缀），不再整体报 `UPSTREAM_BODY_TOO_LARGE`；HTML 超过 2 MiB 但正文小于采集器 480 KiB 上限的帖子因此不再被误判为 `REDDIT_FETCH_FAILED`。
 - 所有 HTML 页面都做 React 流式内容（`$RC`/`$RS`）重排，不只 Reddit。
 - 渲染时丢弃装饰性图片（无 alt 的图标 sprite），保留有 alt 的内容图片；去掉标题/段落自锚点（`[text](#x)`）和 `¶` 标记，与 `fetch.py` 的正文体积接近。IANA 根域名表正文由约 433 KB 降到 193 KB（Python 189 KB），仍保留全部 1,605 行。
 - 搜索输出补齐 answers、infoboxes、编号结果和失败引擎提示。
-- 出站请求使用 Safari 用户代理，与 `fetch.py` 的 `impersonate="safari"` 对齐；Reddit 等有机器人防护的站点因此返回接近浏览器看到的完整页面，而不是给 `sp-searchc` UA 的精简骨架页。
-- `reddit_filter` 的列表首页可能是随脚本加载正文的骨架页：首页解析不到卡片但存在 `community-more-posts` 续页游标时继续翻页，而不是直接报 `REDDIT_PAGE_METADATA_UNAVAILABLE`；续页请求沿用挑战阶段的会话 cookie。
+- 出站请求启用 HTTP/2（ALPN 同时提供 h2 与 http/1.1），并使用 Safari 用户代理与导航请求头（`Accept`、`Accept-Language`、`Accept-Encoding: gzip, deflate, br, zstd`、`Upgrade-Insecure-Requests`、`sec-fetch-*`），尽量贴近 `fetch.py` 的 `impersonate="safari"`；爬虫回退 UA 只换 `User-Agent`，与 `fetch.py` 的回退会话一致。Reddit 帖子正文在 403 时同样用这些 UA 重试。每次请求尝试在被拒时记录 `phase="attempt"`、`agent`、`status`、`target`（只含 scheme+host+path，不含查询参数或凭据，符合日志约定），便于对照哪篇帖子、哪次尝试被拒。
+- `reddit_filter` 的列表首页可能是脚本加载的骨架页。首页没有可解析卡片时：有续页游标就继续翻页；没有游标（即使是既无卡片也无 `shreddit-feed` 标记的精简页）则在列表头直接取 `community-more-posts` 续页（优先 `reload-url`，否则合成 `?name=`），续页沿用会话 cookie。遇到缺少发帖时间或评论数的真实帖子时，已筛到的帖子照常返回，扫描结果标记为覆盖不完整并报告 `REDDIT_PAGE_METADATA_UNAVAILABLE`；只有在续页也取不到帖子时才作为错误返回。
 - MCP 传输只放行本机来源的浏览器请求（`Origin` 为回环地址），与 `server.py` 一致；续页缓存为 16 篇。
-- 本地 SearXNG 启动时注入随机 `SEARXNG_SECRET`，与 `server.py` 一致；缺少该密钥时 SearXNG 会以 `ultrasecretkey` 退出。
-- 仍存在的差异：`challenge`/fallback 用 reqwest 发送，未复刻 curl_cffi 的 Safari TLS 指纹（仅 UA 对齐），按指纹拦截的站点仍可能失败；Reddit 走显式代理而非 `fetch.py` 的 DoH；本地 SearXNG 进程退出时服务整体退出，未做惰性重启。
+- 本地 SearXNG 启动时沿用显式配置的非空 `SEARXNG_SECRET`。环境变量缺失或为空时，为该次启动生成随机值。
+- 仍存在的差异：`challenge`/fallback 用 reqwest + rustls 发送，已启用 HTTP/2 与 Safari 请求头，但 TLS ClientHello 指纹（JA3/JA4）仍是 rustls 的，未复刻 curl_cffi 的 Safari TLS 指纹。按 TLS 指纹评分的站点仍可能偶发 403（例如 Reddit 在短窗口内对非浏览器指纹限流），而 Python 的 Safari 指纹稳定通过。Reddit 走显式代理而非 `fetch.py` 的 DoH；本地 SearXNG 进程退出时服务整体退出，未做惰性重启。
 
 ## 分阶段验收
 
@@ -113,7 +114,25 @@ IANA 根域名表原先耗尽七次续页额度。Rust 压缩 Markdown 表格的
 
 在同一份热缓存上连续请求 200 次相同的 40,000 字符续页，两版页内容一致，本轮进程 CPU 时间为 110 / 90 ms。端到端耗时受上游请求影响，本轮确认的是抓取调用数下降。Rust `0.2.1` 复测 Reddit 评论链接仍返回 `REDDIT_POST_BLOCKED`。
 
-在 NestOS 根目录运行以下命令。常规 MCP 验收使用本地 SearXNG 样本。`--web` 检查普通网页、长文本续页和 IANA 大表格，`--reddit` 检查 Reddit 列表、筛选、正文和评论。`--live` 运行两组真实验收，上游失败会使对应验收返回失败。
+在 NestOS 根目录运行自动化验收。默认模式使用本地样本，检查 Rust 格式、单测、采集回归、验收门槛、当前源码构建和 MCP 冒烟。
+
+```sh
+node mcp/sp-searchc/accept.mjs
+```
+
+真实对照接收三个已启动的 MCP 端点。`--baseline` 指提供 `reddit_filter` 的旧生产入口，`--python` 指独立 Python MCP，`--candidate` 指待切换制品的旁路入口。用计划发布的配置启动候选，再从宿主直接运行验收命令。验收器自行管理临时进程作用域。
+
+```sh
+node mcp/sp-searchc/accept.mjs --live \
+  --baseline "$BASELINE_MCP_URL" --python "$PYTHON_MCP_URL" \
+  --candidate "$CANDIDATE_MCP_URL" --output "_nestos/tmp/sp-search-accept-$(date +%s)"
+```
+
+真实对照检查 MCP 工具及旧参数、三条搜索查询、五组网页归档和 Reddit 帖子及两种评论链接。它从 [定时任务配置](../sp-search/schedules.yaml) 读取启用的 `reddit.collect`，普通任务用一封邮件验证，带时间窗的任务按原参数跑两轮。两端都须覆盖窗口并实际归档，筛选任务还须核对匹配数及归档身份集合。基线未归档、候选失败、窗口不完整或结果不一致均返回非零退出码。
+
+新目录内的 `summary.json` 是整次验收结论，`comparison.json` 记录版本、每项结果、耗时和 MCP 调用数。成对的 `.email` 和 `.md` 放在同一目录。固定纯文本核对正文哈希，HTML 记录渲染差异，IANA 大表另核对完整域名集合。所有写入均进入测试工作区。正式发布和回退按下面的部署流程另行核验。
+
+也可以单独运行以下检查。常规 MCP 验收使用本地 SearXNG 样本。`--web` 检查普通网页、长文本续页和 IANA 大表格，`--reddit` 检查 Reddit 列表、筛选、正文和评论。`--live` 运行两组真实冒烟，上游失败会使对应验收返回失败。
 
 ```sh
 cargo test --locked --manifest-path mcp/sp-searchc/Cargo.toml

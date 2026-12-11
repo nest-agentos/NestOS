@@ -188,6 +188,28 @@ pub(crate) async fn bytes(mut response: Response) -> Result<Vec<u8>, Failure> {
     Ok(body)
 }
 
+/// Read at most `limit` bytes and keep the prefix, like `fetch.py`'s `MAX_BYTES` handling: a page
+/// larger than the cap still renders from its prefix instead of failing the whole fetch. A split
+/// trailing UTF-8 character is tolerated by the decoder.
+pub(crate) async fn bytes_truncated(
+    mut response: Response,
+    limit: usize,
+) -> Result<Vec<u8>, Failure> {
+    let mut body = Vec::new();
+    while body.len() < limit {
+        let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|_| Failure::new("UPSTREAM_BODY_READ_FAILED"))?
+        else {
+            break;
+        };
+        let remaining = limit - body.len();
+        body.extend_from_slice(&chunk[..chunk.len().min(remaining)]);
+    }
+    Ok(body)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

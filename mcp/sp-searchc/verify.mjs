@@ -5,6 +5,7 @@ import {createServer} from 'node:http';
 import {availableParallelism, loadavg} from 'node:os';
 import {createInterface} from 'node:readline';
 import {fileURLToPath} from 'node:url';
+import {parseArgs} from 'node:util';
 import {discussionLines, redditContent} from '../../tools/reddit-collection/reddit-content.mjs';
 import {replyLink} from '../../tools/reddit-collection/reddit-replies.mjs';
 import {fetchPage, sharpSearchClient} from '../../tools/reddit-collection/sharp-search.mjs';
@@ -17,12 +18,14 @@ const replyId = '19txm5vroccp0';
 const replyPost = {community: 'devops', id: '1yhu6us'};
 const replyUrl = `https://www.reddit.com/r/devops/comments/1yhu6us/comment/${replyId}/`;
 const legacyReplyUrl = `https://www.reddit.com/r/devops/comments/1yhu6us/what_separates_a_junior_engineer_that_uses_al/${replyId}/`;
-const args = process.argv.slice(2);
-const live = args.includes('--live');
-const liveWeb = live || args.includes('--web');
-const liveReddit = live || args.includes('--reddit');
-const binary = args.find(arg => !arg.startsWith('--')) ??
+const {values, positionals} = parseArgs({options: {
+    live: {type: 'boolean'}, web: {type: 'boolean'}, reddit: {type: 'boolean'}, endpoint: {type: 'string'},
+}, allowPositionals: true});
+const liveWeb = values.live || values.web;
+const liveReddit = values.live || values.reddit;
+const binary = positionals[0] ??
     fileURLToPath(new URL('target/release/sp-searchc', import.meta.url));
+assert.ok(positionals.length <= 1 && (!values.endpoint || !positionals.length), 'Pass a binary or --endpoint');
 
 function fixture() {
     const server = createServer((request, response) => {
@@ -157,23 +160,23 @@ async function reportCheck(name, check) {
     return result.result === 'success';
 }
 
-const server = fixture();
-await once(server, 'listening');
-const start = performance.now();
-const child = spawn(binary, [], {env: {...process.env, NO_COLOR: '1',
-    SP_SEARCHC_BIND: '127.0.0.1:0',
-    SP_SEARCHC_SEARXNG_URL: `http://127.0.0.1:${server.address().port}`},
-stdio: ['ignore', 'pipe', 'inherit']});
-try {
-    process.env.NESTOS_SP_SEARCH_MCP_URL = await endpoint(child);
-    console.log(JSON.stringify({case: 'environment', fixtureRows: 2,
-        loadAverage: loadavg(), cpus: availableParallelism(), node: process.version}));
+function measuredClient() {
     const counts = {methods: []};
     const exchange = (url, request) => {
         counts.methods.push(JSON.parse(request.body).method);
         return fetch(url, request);
     };
-    const client = sharpSearchClient(undefined, exchange);
+    return {counts, exchange, client: sharpSearchClient(undefined, exchange)};
+}
+
+async function runLiveChecks(client, counts) {
+    const publicPassed = !liveWeb || await reportCheck('public-pages', () => verifyLive(client, counts));
+    const tablePassed = !liveWeb || await reportCheck('large-table', () => verifyLargeTable(client, counts));
+    const redditPassed = !liveReddit || await verifyReddit(client);
+    assert.ok(publicPassed && tablePassed && redditPassed, 'Live verification failed');
+}
+
+async function checkFixture(client, counts, exchange, start) {
     await verify(client, counts);
     await listTools(exchange);
     console.log(JSON.stringify({case: 'cold-mcp', elapsedMs: Math.round(performance.now() - start),
@@ -181,11 +184,33 @@ try {
     const warm = performance.now();
     await client.call('search', {query: 'fixture query', limit: 2});
     console.log(JSON.stringify({case: 'warm-search', elapsedMs: Math.round(performance.now() - warm), rpcRequests: 1, httpRequests: 1}));
-    const publicPassed = !liveWeb || await reportCheck('public-pages', () => verifyLive(client, counts));
-    const tablePassed = !liveWeb || await reportCheck('large-table', () => verifyLargeTable(client, counts));
-    const redditPassed = !liveReddit || await verifyReddit(client);
-    assert.ok(publicPassed && tablePassed && redditPassed, 'Live verification failed');
-} finally {
-    child.kill('SIGTERM');
-    server.close();
 }
+
+async function verifyBinary() {
+    const server = fixture();
+    await once(server, 'listening');
+    const start = performance.now();
+    const env = {...process.env, NO_COLOR: '1', SP_SEARCHC_BIND: '127.0.0.1:0',
+        SP_SEARCHC_SEARXNG_URL: `http://127.0.0.1:${server.address().port}`};
+    delete env.SP_SEARCHC_LOCAL_SEARXNG_DIR;
+    const child = spawn(binary, [], {env, stdio: ['ignore', 'pipe', 'inherit']});
+    try {
+        process.env.NESTOS_SP_SEARCH_MCP_URL = await endpoint(child);
+        console.log(JSON.stringify({case: 'environment', fixtureRows: 2,
+            loadAverage: loadavg(), cpus: availableParallelism(), node: process.version}));
+        const {client, counts, exchange} = measuredClient();
+        await checkFixture(client, counts, exchange, start);
+        await runLiveChecks(client, counts);
+    } finally {
+        child.kill('SIGTERM');
+        server.close();
+    }
+}
+
+if (values.endpoint) {
+    assert.ok(liveWeb || liveReddit, 'Pass --web, --reddit or --live with --endpoint');
+    process.env.NESTOS_SP_SEARCH_MCP_URL = values.endpoint;
+    const {client, counts} = measuredClient();
+    await client.connect();
+    await runLiveChecks(client, counts);
+} else await verifyBinary();

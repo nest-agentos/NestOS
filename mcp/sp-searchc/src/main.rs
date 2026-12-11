@@ -5,7 +5,14 @@ mod reddit;
 mod reddit_filter;
 mod search;
 
-use std::{error::Error, future::Future, sync::Arc, time::Instant};
+use std::{
+    error::Error,
+    future::Future,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use tokio::time::timeout;
 
 use rmcp::{
     ServerHandler,
@@ -16,7 +23,14 @@ use rmcp::{
         StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
     },
 };
+use tracing::Instrument;
 use tracing_subscriber::{Layer, filter::Targets, layer::SubscriberExt, util::SubscriberInitExt};
+
+/// How long a tool call waits for one of the four work slots. Python queues without a bound, so the
+/// client's own 35 s deadline (compare-services.mjs) is the effective cap. This bound is longer than
+/// that, so a queued call never turns into a premature SERVICE_BUSY within the client's window; it
+/// only stops a pathologically stuck caller that the client has long since abandoned.
+const QUEUE_WAIT: Duration = Duration::from_secs(60);
 
 #[derive(Clone)]
 struct SearchService {
@@ -78,12 +92,21 @@ impl SearchService {
         operation: &str,
         action: impl Future<Output = Result<String, network::Failure>>,
     ) -> CallToolResult {
+        let operation_id = uuid::Uuid::new_v4();
         let start = Instant::now();
-        let result = match self.work.try_acquire() {
-            Ok(_slot) => action.await,
+        // Queue for a slot like `server.py`'s blocking `BoundedSemaphore(4)`: a concurrent diagnostic
+        // must wait, not abort the caller with SERVICE_BUSY. Only a client that has already given up
+        // (its HTTP timeout is shorter than this queue bound) is refused.
+        let result = match timeout(QUEUE_WAIT, self.work.acquire()).await {
+            Ok(Ok(_slot)) => {
+                action
+                    .instrument(tracing::info_span!("mcp_tool", %operation_id))
+                    .await
+            }
+            Ok(Err(_)) => Err(network::Failure::new("SERVICE_BUSY")),
             Err(_) => Err(network::Failure::new("SERVICE_BUSY")),
         };
-        report(operation, start, result)
+        report(operation_id, operation, start, result)
     }
 }
 
@@ -104,11 +127,11 @@ impl ServerHandler for SearchService {
 }
 
 fn report(
+    operation_id: uuid::Uuid,
     operation: &str,
     start: Instant,
     result: Result<String, network::Failure>,
 ) -> CallToolResult {
-    let operation_id = uuid::Uuid::new_v4();
     let elapsed_ms = start.elapsed().as_millis();
     match result {
         Ok(text) => {

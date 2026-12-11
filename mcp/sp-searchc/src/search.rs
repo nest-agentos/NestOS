@@ -1,4 +1,5 @@
 use std::{
+    ffi::OsString,
     path::Path,
     process::{Child, Command},
     time::{Duration, Instant},
@@ -36,13 +37,31 @@ struct SearchResponse {
 
 pub(crate) struct LocalSearxng(Child);
 
-/// A random secret for SearXNG, matching `secrets.token_hex(32)` in `server.py`.
-fn secret_key() -> String {
-    format!(
-        "{}{}",
-        uuid::Uuid::new_v4().simple(),
-        uuid::Uuid::new_v4().simple()
-    )
+fn secret_key(configured: Option<OsString>) -> OsString {
+    configured.filter(|key| !key.is_empty()).unwrap_or_else(|| {
+        format!(
+            "{}{}",
+            uuid::Uuid::new_v4().simple(),
+            uuid::Uuid::new_v4().simple()
+        )
+        .into()
+    })
+}
+
+fn searxng_command(directory: &Path, settings: &Path, port: u16) -> Command {
+    let mut command = Command::new(directory.join(".venv/bin/granian"));
+    command
+        .arg("searx.webapp:app")
+        .current_dir(directory)
+        .env("GRANIAN_INTERFACE", "wsgi")
+        .env("GRANIAN_HOST", "127.0.0.1")
+        .env("GRANIAN_PORT", port.to_string())
+        .env("SEARXNG_SETTINGS_PATH", settings)
+        .env(
+            "SEARXNG_SECRET",
+            secret_key(std::env::var_os("SEARXNG_SECRET")),
+        );
+    command
 }
 
 impl LocalSearxng {
@@ -64,15 +83,7 @@ impl LocalSearxng {
             .ok_or("SEARCH_LOCAL_SETTINGS_REQUIRED")?
             .join("settings.yml");
         let mut child = Self(
-            Command::new(directory.join(".venv/bin/granian"))
-                .arg("searx.webapp:app")
-                .current_dir(&directory)
-                .env("GRANIAN_INTERFACE", "wsgi")
-                .env("GRANIAN_HOST", "127.0.0.1")
-                .env("GRANIAN_PORT", port.to_string())
-                .env("SEARXNG_SETTINGS_PATH", settings)
-                // SearXNG exits when the secret is the bundled default; provide one like server.py.
-                .env("SEARXNG_SECRET", secret_key())
+            searxng_command(&directory, &settings, port)
                 .spawn()
                 .map_err(|_| "SEARCH_LOCAL_START_FAILED")?,
         );
@@ -263,6 +274,23 @@ fn format_hits(response: SearchResponse, limit: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preserves_an_explicit_searxng_secret() {
+        let configured = OsString::from("test-configured-secret");
+        assert_eq!(secret_key(Some(configured.clone())), configured);
+    }
+
+    #[test]
+    fn generates_a_searxng_secret_when_the_environment_is_unset_or_empty() {
+        let unset = secret_key(None).into_string().unwrap();
+        let empty = secret_key(Some(OsString::new())).into_string().unwrap();
+        for key in [&unset, &empty] {
+            assert_eq!(key.len(), 64);
+            assert!(key.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        }
+        assert_ne!(unset, empty);
+    }
 
     #[test]
     fn formats_answers_infoboxes_and_numbered_results() {

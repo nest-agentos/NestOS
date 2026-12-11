@@ -45,6 +45,19 @@ const REFUSALS: [u16; 5] = [202, 401, 403, 405, 429];
 /// Anubis and Akamai, which answer 200.
 const BOT_MARKS: [&str; 2] = ["id=\"anubis_version\"", "id=\"sec-if-cpt-container\""];
 const PRIMARY_AGENT: &str = network::BROWSER_AGENT;
+/// Headers a Safari navigation sends, applied alongside the browser user agent.
+const BROWSER_HEADERS: [(&str, &str); 7] = [
+    (
+        "accept",
+        "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    ),
+    ("accept-language", "en-US,en;q=0.9"),
+    ("accept-encoding", "gzip, deflate, br, zstd"),
+    ("upgrade-insecure-requests", "1"),
+    ("sec-fetch-dest", "document"),
+    ("sec-fetch-mode", "navigate"),
+    ("sec-fetch-site", "none"),
+];
 /// The link previews of Slack and iMessage.
 const FALLBACK_AGENTS: [&str; 2] = [
     "Slackbot-LinkExpanding 1.0 (+https://api.slack.com/robots)",
@@ -306,34 +319,15 @@ impl LoadCodes {
 }
 
 async fn fetch(client: &Client, url: Url, is_reddit: bool) -> Result<Document, Failure> {
-    if !is_reddit {
-        return fetch_public(client, url).await;
-    }
-    let (page, shown) = load_page(
-        client,
-        url,
-        LoadCodes::fetch(true),
-        None,
-        None,
-        &mut Vec::new(),
-    )
-    .await?;
-    let (title, body) = if page.html() {
-        reddit::render(&page.source, &page.url)?
-    } else {
-        page.text()?
-    };
-    to_document(title, body, shown.as_ref().unwrap_or(&page.url))
-}
-
-/// Fetch a public page, retrying with link-preview user agents when the first answer is a bot check.
-async fn fetch_public(client: &Client, url: Url) -> Result<Document, Failure> {
+    // Try the browser UA first, then link-preview agents on a refusal, like `fetch.py` does for
+    // both public pages and Reddit: Reddit answers a refused `fetch` better to a crawler UA.
     let deadline = Instant::now() + FETCH_SECONDS;
     let mut best: Option<Document> = None;
     let mut refusal: Option<Failure> = None;
-    match fetch_once(client, &url, PRIMARY_AGENT, deadline).await {
+    match fetch_once(client, &url, PRIMARY_AGENT, deadline, is_reddit).await {
         AttemptOutcome::Page(document, sparse) => {
-            if !sparse {
+            // A sparse page is a plausible JavaScript app for the web; a Reddit post is complete.
+            if !(sparse && !is_reddit) {
                 return Ok(document);
             }
             best = Some(document);
@@ -342,7 +336,8 @@ async fn fetch_public(client: &Client, url: Url) -> Result<Document, Failure> {
         AttemptOutcome::Failed(failure) => return Err(failure),
     }
     for agent in FALLBACK_AGENTS {
-        if let AttemptOutcome::Page(document, _) = fetch_once(client, &url, agent, deadline).await
+        if let AttemptOutcome::Page(document, _) =
+            fetch_once(client, &url, agent, deadline, is_reddit).await
             && best
                 .as_ref()
                 .is_none_or(|current| document.characters > current.characters)
@@ -362,11 +357,22 @@ enum AttemptOutcome {
     Failed(Failure),
 }
 
-async fn fetch_once(client: &Client, url: &Url, agent: &str, deadline: Instant) -> AttemptOutcome {
+async fn fetch_once(
+    client: &Client,
+    url: &Url,
+    agent: &str,
+    deadline: Instant,
+    is_reddit: bool,
+) -> AttemptOutcome {
+    let kind = if agent == PRIMARY_AGENT {
+        "browser"
+    } else {
+        "crawler"
+    };
     let (page, shown) = match load_page(
         client,
         url.clone(),
-        LoadCodes::fetch(false),
+        LoadCodes::fetch(is_reddit),
         Some(deadline),
         Some(agent),
         &mut Vec::new(),
@@ -374,7 +380,19 @@ async fn fetch_once(client: &Client, url: &Url, agent: &str, deadline: Instant) 
     .await
     {
         Ok(pair) => pair,
-        Err(error) => return blocked(error),
+        Err(error) => {
+            tracing::info!(
+                operation = "fetch",
+                phase = "attempt",
+                agent = kind,
+                result = "error",
+                code = error.code,
+                status = ?error.status,
+                reddit = is_reddit,
+                target = %log_target(url)
+            );
+            return blocked(error);
+        }
     };
     if REFUSALS.contains(&page.status) || BOT_MARKS.iter().any(|mark| page.source.contains(mark)) {
         let failure = StatusCode::from_u16(page.status).ok().map_or_else(
@@ -384,9 +402,23 @@ async fn fetch_once(client: &Client, url: &Url, agent: &str, deadline: Instant) 
                 status: Some(status),
             },
         );
+        tracing::info!(
+            operation = "fetch",
+            phase = "attempt",
+            agent = kind,
+            result = "blocked",
+            status = page.status,
+            reddit = is_reddit,
+            target = %log_target(url)
+        );
         return AttemptOutcome::Blocked(failure);
     }
-    let (title, body) = match page.text() {
+    let rendered = if is_reddit && page.html() {
+        reddit::render(&page.source, &page.url)
+    } else {
+        page.text()
+    };
+    let (title, body) = match rendered {
         Ok(parts) => parts,
         Err(error) => return AttemptOutcome::Failed(error),
     };
@@ -412,6 +444,21 @@ fn blocked(error: Failure) -> AttemptOutcome {
     } else {
         AttemptOutcome::Failed(error)
     }
+}
+
+/// A URL safe for logs: scheme, host and path only. Query strings, fragments and credentials are
+/// dropped per the project log convention (doc/http-mode.md:83), so no search terms or tokens leak.
+fn log_target(url: &Url) -> String {
+    let mut clean = url.clone();
+    clean.set_query(None);
+    clean.set_fragment(None);
+    if clean.password().is_some() {
+        let _ = clean.set_password(None);
+    }
+    if !clean.username().is_empty() {
+        let _ = clean.set_username("");
+    }
+    clean.to_string()
 }
 
 /// How many links lead to other pages, like `links` in `fetch.py`. A bot check has next to none.
@@ -496,6 +543,13 @@ async fn load(
     }
     if let Some(agent) = agent {
         request = request.header(USER_AGENT, agent);
+        // The browser attempt also sends the headers a Safari navigation carries, matching
+        // `fetch.py`'s impersonation; crawler fallbacks stay UA-only, as in `fetch.py`.
+        if agent == PRIMARY_AGENT {
+            for (name, value) in BROWSER_HEADERS {
+                request = request.header(name, value);
+            }
+        }
     }
     if !attempt.cookies.is_empty() {
         request = request.header(COOKIE, cookie_line(&attempt.cookies));
@@ -533,7 +587,7 @@ async fn load(
         .and_then(|header| header.to_str().ok())
         .unwrap_or("text/html")
         .to_owned();
-    let bytes = network::bytes(response).await?;
+    let bytes = network::bytes_truncated(response, network::MAX_BODY).await?;
     let mut page = Loaded::new(url, &content_type, decode(&content_type, &bytes));
     page.status = status;
     page.cookies = cookies;
@@ -585,14 +639,19 @@ fn decode(content_type: &str, bytes: &[u8]) -> String {
     if let Some(encoding) = charset.and_then(|label| Encoding::for_label(label.as_bytes())) {
         return encoding.decode_without_bom_handling(bytes).0.into_owned();
     }
-    // Like `fetch.py`: fall back to UTF-8 when the bytes are valid, otherwise Latin-1.
-    if let Ok(text) = std::str::from_utf8(bytes) {
-        return text.to_owned();
+    // Like `fetch.py`: keep UTF-8 when the bytes are valid, or when only the tail is an incomplete
+    // sequence (a truncation split a character). Otherwise fall back to Latin-1.
+    match std::str::from_utf8(bytes) {
+        Ok(text) => text.to_owned(),
+        Err(error) if error.error_len().is_none() => {
+            // Incomplete final sequence: decode lossily so the readable prefix stays UTF-8.
+            String::from_utf8_lossy(bytes).into_owned()
+        }
+        Err(_) => encoding_rs::WINDOWS_1252
+            .decode_without_bom_handling(bytes)
+            .0
+            .into_owned(),
     }
-    encoding_rs::WINDOWS_1252
-        .decode_without_bom_handling(bytes)
-        .0
-        .into_owned()
 }
 
 #[cfg(test)]
@@ -983,6 +1042,45 @@ mod tests {
         let utf8 = "héllo".as_bytes();
         assert_eq!(decode("text/html", utf8), "héllo");
         assert_eq!(decode("text/html", &[0xE9, 0xFF]), "éÿ");
+        // A truncation split the last multibyte character: the readable prefix stays UTF-8 with a
+        // replacement tail, rather than switching the whole document to Latin-1.
+        let split = [b'h', 0xC3]; // "hé" minus the final byte of "é" (0xA9)
+        assert_eq!(decode("text/html", &split), "h\u{fffd}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn oversized_body_is_truncated_not_rejected() {
+        use tokio::net::TcpListener;
+
+        // A page whose HTML exceeds MAX_BODY still renders from its prefix, like fetch.py.
+        let padding = "x".repeat(network::MAX_BODY + 4096);
+        let body = format!(
+            "<html><body><main><p>Kept.</p><noscript>{padding}</noscript></main></body></html>"
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let _ = request_line(&mut socket).await;
+            use tokio::io::AsyncWriteExt;
+            let head = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: text/html; charset=utf-8\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                body.len()
+            );
+            socket.write_all(head.as_bytes()).await.unwrap();
+            socket.write_all(body.as_bytes()).await.unwrap();
+        });
+        let client = Client::builder().no_proxy().build().unwrap();
+        let url = Url::parse(&format!("http://{address}/big")).unwrap();
+        let document = fetch(&client, url, false).await.unwrap();
+        assert!(
+            document.body.contains("Kept."),
+            "{}",
+            &document.body[..64.min(document.body.len())]
+        );
+        server.abort();
+        let _ = server.await;
     }
 
     #[test]
@@ -1025,6 +1123,20 @@ mod tests {
         assert!(text.contains("Body text."), "{text}");
     }
 
+    #[test]
+    fn log_target_drops_query_fragment_and_credentials() {
+        let url = Url::parse(
+            "https://www.reddit.com/r/rust/comments/abc/title/?sort=top&context=3&utm_source=x#frag",
+        )
+        .unwrap();
+        assert_eq!(
+            log_target(&url),
+            "https://www.reddit.com/r/rust/comments/abc/title/"
+        );
+        let creds = Url::parse("https://user:secret@example.org/p?q=1").unwrap();
+        assert_eq!(log_target(&creds), "https://example.org/p");
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn retries_with_another_agent_after_a_refusal() {
@@ -1059,12 +1171,53 @@ mod tests {
         });
         let client = Client::builder().no_proxy().build().unwrap();
         let url = Url::parse(&format!("http://{address}/page")).unwrap();
-        let document = fetch_public(&client, url).await.unwrap();
+        let document = fetch(&client, url, false).await.unwrap();
         assert!(
             document.body.contains("Preview agent page."),
             "{}",
             document.body
         );
+        assert_eq!(server.await.unwrap(), [false, true]);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn reddit_fetch_retries_a_refusal_with_a_crawler_agent() {
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let mut agents = Vec::new();
+            for _ in 0..2 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let request = request_line(&mut socket).await;
+                let preview =
+                    request.contains("Slackbot") || request.contains("facebookexternalhit");
+                agents.push(preview);
+                // The browser UA is refused; the crawler UA gets the real post.
+                let (status, body) = if preview {
+                    (
+                        "200 OK",
+                        "<html><body><shreddit-post post-title='Post'><div slot='text-body'><p>Body.</p></div></shreddit-post></body></html>",
+                    )
+                } else {
+                    ("403 Forbidden", "")
+                };
+                let response = format!(
+                    "HTTP/1.1 {status}\r\ncontent-type: text/html; charset=utf-8\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                use tokio::io::AsyncWriteExt;
+                socket.write_all(response.as_bytes()).await.unwrap();
+            }
+            agents
+        });
+        let client = Client::builder().no_proxy().build().unwrap();
+        // A Reddit-shaped URL; is_reddit forces the Reddit renderer and error codes.
+        let url = Url::parse(&format!("http://{address}/r/x/comments/abc/")).unwrap();
+        let document = fetch(&client, url, true).await.unwrap();
+        assert!(document.body.contains("Body."), "{}", document.body);
         assert_eq!(server.await.unwrap(), [false, true]);
     }
 
@@ -1113,5 +1266,36 @@ mod tests {
             .unwrap();
         // The second request carries the first page's Set-Cookie.
         assert_eq!(server.await.unwrap(), ["", "sid=abc"]);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn browser_attempt_sends_navigation_headers() {
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let request = request_line(&mut socket).await.to_ascii_lowercase();
+            let body = "<html><body><main><p>Body.</p></main></body></html>";
+            let response = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: text/html; charset=utf-8\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            use tokio::io::AsyncWriteExt;
+            socket.write_all(response.as_bytes()).await.unwrap();
+            request
+        });
+        let client = Client::builder().no_proxy().build().unwrap();
+        let url = Url::parse(&format!("http://{address}/page")).unwrap();
+        fetch(&client, url, false).await.unwrap();
+        let request = server.await.unwrap();
+        assert!(request.contains("accept: text/html"), "{request}");
+        assert!(
+            request.contains("upgrade-insecure-requests: 1"),
+            "{request}"
+        );
+        assert!(request.contains("sec-fetch-mode: navigate"), "{request}");
     }
 }
