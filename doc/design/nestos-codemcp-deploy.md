@@ -68,9 +68,15 @@ CA 文件保存在扩展私有状态目录，模式为 0600。登记每跳的精
 
 本地 Git 提交在 guest 工作树设置 `gitCommitEnabled: true`，并在宿主通过 `gitCommitSources` 显式登记。管理员签发凭据时同时勾选工作树编辑和受管分支提交权限。分支按项目定位为 `refs/heads/codemcp/<projectId>`，提交可在 guest 独立克隆中审查。
 
-启用项目配置发布时，在 guest 配置中加入 `binding_state_dir`，指向预创建的 0700 私有目录，例如受管服务私有目录下的 `binding-receipts`。放在项目根、任务工作树与任务回执目录之外。宿主设置 `publishBindings: true`，并为每个 `sources` 条目配置 `sourceLayouts`，包括实际 `guestPath`、`mode` 和 `access`。快照来源使用 `snapshot` 和 `read-only`，VirtioFS 来源填写实际挂载权限。先部署受管 guest，再导入并启用宿主扩展。宿主以已有项目版本发布初始绑定，收到 guest 的目录身份与版本回执后才允许签发凭据和转发调用。底层目录导出继续由 Firecracker 管理配置提供。
+启用项目配置发布时，在 guest 配置中加入 `binding_state_dir`，指向预创建的 0700 私有目录，例如受管服务私有目录下的 `binding-receipts`。放在项目根、任务工作树与任务回执目录之外。宿主设置 `publishBindings: true`，并为每个 `sources` 条目配置 `sourceLayouts`，包括实际 `guestPath`、`mode` 和 `access`。快照来源使用 `snapshot` 和 `read-only`，VirtioFS 来源填写实际挂载权限。先部署受管 guest，再导入并启用宿主扩展。宿主以已有项目版本发布初始绑定，收到 guest 的目录身份与版本回执后才允许签发凭据和转发调用。底层目录导出由 Firecracker 管理配置提供。共享导出可对具体子目录设为只读。此时如果 VirtioFS 在 guest 报告父挂载为可写，在对应来源登记相对路径 `readOnlyWitness`。Rust 固定已有普通文件的句柄，并要求不截断的写打开明确收到 `EROFS`，全程不改动文件。
 
 完成 Firecracker 受管服务绑定后，在宿主配置中将 `manageVmm` 设为 `true`，并由系统管理员安装 [Polkit 规则](https://github.com/nest-agentos/codemcp/blob/main/deploy/50-nestos-codemcp.rules)。规则限定专用宿主服务组和一个工作负载的启动、停止和重启。页面显示的是 VMM 监督单元状态；MCP 入口是否可用由该项目的实际请求判定。 [systemctl 手册](https://www.freedesktop.org/software/systemd/man/latest/systemctl.html) · [systemd D-Bus 授权](https://www.freedesktop.org/software/systemd/man/latest/org.freedesktop.systemd1.html)
+
+### VMM 目录布局
+
+在 Firecracker profile 登记带明确子目录读写模式的布局。root 安装 CodeMCP 仓库的 [布局助手](https://github.com/nest-agentos/codemcp/blob/main/deploy/nestos-codemcp-layout) 到 `/usr/local/libexec/nestos-codemcp-layout`，在 `/etc/nestos/host-extensions/codemcp/layouts.json` 填写允许的布局 ID JSON 数组，并安装 [受限 sudoers 配置](https://github.com/nest-agentos/codemcp/blob/main/deploy/nestos-codemcp-layout.sudoers)，仅授权实际运行 NestOS httpd 的账号。
+
+在扩展私有 `host.json` 声明 `vmmLayouts`，例如 `{"view-x1":["x1"],"view-pair":["x1","nkvm"]}`。各成员引用 `sources` 和 `sourceLayouts` 中已登记的相应来源。guest 启动器只注册实际挂载的来源。网页先选布局并确认，再等待原操作回执，随后可绑定新出现的来源。运行时布局变更只重启 `cell-cmcp`。生产原地替换 Firecracker 二进制时，旧守护进程如仍按原路径启动 VirtioFS，需要先安排更新守护进程。
 
 从「设置 → 扩展 → CodeMCP → 审计」查看按 IP 分组的近期操作，支持按项目、结果和时间过滤。SeqFile 审计查询覆盖最多 4,000 条最近事件中的 14 天，一次操作可能出现准入和执行两条记录，VMM 操作使用同一操作 ID 关联。
 
