@@ -37,6 +37,7 @@ export interface LLMUIEditors {
 export interface SettingsFactoryOptions {
     hostExtensions?: import('@nestos/app-contracts').HostExtensionAdmin;
     channelSettingsPath?: string;
+    cellsManagement?: import('@nestos/app-contracts').CellsManagement;
     userPermissions?: import('@nestos/app-contracts').CellsIdentityManagement;
     saveLanguage?: (locale: import('@nestos/common').Locale) => Promise<void>;
     cells?: import('@nestos/app-contracts/services').ProjectRemoteMountPort;
@@ -58,7 +59,7 @@ export interface SettingsFactoryOptions {
     requestDelete?: import('@nestos/ui-common-adapter').EditorHostContext['requestDelete'];
 }
 export const createSettingsFactory = ({ settingsService, agentService, connectionService, llmUiEditors,
-    connectBrowser, restoreFlows, initialFiles, discussionGroups, requestDelete, ocr, mediaProbeExamples, diagnostics, serverTerminals, remoteTerminals, cells, hostExtensions, channelSettingsPath, userPermissions, saveLanguage, modelDefaultsSection, dreamDefaultsSection }: SettingsFactoryOptions): EditorFactory => {
+    connectBrowser, restoreFlows, initialFiles, discussionGroups, requestDelete, ocr, mediaProbeExamples, diagnostics, serverTerminals, remoteTerminals, cells, cellsManagement, hostExtensions, channelSettingsPath, userPermissions, saveLanguage, modelDefaultsSection, dreamDefaultsSection }: SettingsFactoryOptions): EditorFactory => {
     const settings = () => typeof settingsService === 'function' ? settingsService() : settingsService;
     return async (container: HTMLElement, options: EditorOptions) => {
         if (requestDelete) options = { ...options, hostContext: { toggleSidebar: () => {}, navigate: async () => {}, ...options.hostContext, requestDelete } };
@@ -87,10 +88,18 @@ export const createSettingsFactory = ({ settingsService, agentService, connectio
                 break;
             }
             case 'cells': editor = new CellsSettingsEditor(container, cells, options); break;
+            case 'cells-management': {
+                if (cellsManagement) {
+                    const {CellsManagementEditor} = await import('../editors/CellsManagementEditor');
+                    editor = new CellsManagementEditor(container, cellsManagement, options, cells, userPermissions);
+                }
+                break;
+            }
+            case 'audit':
             case 'extensions': {
                 if (hostExtensions) {
                     const {HostExtensionsEditor} = await import('../editors/HostExtensionsEditor');
-                    editor = new HostExtensionsEditor(container, hostExtensions, options);
+                    editor = new HostExtensionsEditor(container, hostExtensions, options, nodeId === 'audit');
                 }
                 break;
             }

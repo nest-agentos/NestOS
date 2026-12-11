@@ -1,0 +1,1 @@
+%nestos-cells-admin ALL=(root) NOPASSWD: /usr/local/libexec/nestos-firecracker/cells-manager.py ""

@@ -135,6 +135,7 @@ export interface BootWorkspaceParts {
 
 export interface AppOptions {
     channelSettingsPath?: string;
+    cellsManagement?: import('@nestos/app-contracts').CellsManagement;
     hostExtensions?: import('@nestos/app-contracts').HostExtensionAdmin;
     userPermissions?: import('@nestos/app-contracts').CellsIdentityManagement;
     studyGeneration?: StudyCreationOptions;

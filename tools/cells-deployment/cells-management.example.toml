@@ -1,0 +1,14 @@
+[cells.cell-x1]
+layouts = ["prj"]
+
+[cells.cell-han]
+layouts = ["han"]
+
+[cells.cell-han.upgrades.cells-approved]
+manifest = "/etc/nestos/firecracker/service-sources/cell-han/service.toml"
+identity = "/var/lib/nestos-firecracker/services/runtime/cell-han.identity"
+# Replace with the SHA-256 of the staged manifest.
+sha256 = "replace-with-manifest-sha256"
+
+[cells.cell-cmcp]
+layouts = ["view-x1", "view-pair"]

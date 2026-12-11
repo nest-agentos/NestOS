@@ -1,3 +1,4 @@
+import {showHostAudit} from './host-audit-view';
 import {randomUUID, t} from '@nestos/common';
 import {HOST_EXTENSIONS_ENDPOINT, type HostExtensionAction, type HostExtensionAdmin, type HostExtensionReceipt, type HostExtensionView} from '@nestos/app-contracts';
 import {BaseSettingsEditor, type EditorOptions} from '@nestos/ui-common-adapter';
@@ -10,17 +11,20 @@ export class HostExtensionsEditor extends BaseSettingsEditor<HostExtensionAdmin>
     private readonly list = document.createElement('section');
     private readonly content = document.createElement('section');
     private frame?: {node: HTMLIFrameElement; extension: string; controller: AbortController};
+    private auditSource?: AbortController;
     private running = false;
     private pending?: () => Promise<HostExtensionReceipt>;
-    constructor(container: HTMLElement, service: HostExtensionAdmin, options: EditorOptions) {super(container, service, options);}
+    constructor(container: HTMLElement, service: HostExtensionAdmin, options: EditorOptions, private readonly auditOnly = false) {super(container, service, options);}
 
     async render() {
         const page = document.createElement('div');
         page.className = 'settings-page'; this.status.setAttribute('role', 'status');
-        const heading = document.createElement('h2'); heading.textContent = t('extensions.title');
+        const heading = document.createElement('h2'); heading.textContent = t(this.auditOnly ? 'settings.pages.audit' : 'extensions.title');
         const file = document.createElement('input'); file.type = 'file'; file.accept = '.json';
         const label = document.createElement('label'); label.textContent = t('extensions.bundle') + ' '; label.append(file);
-        page.append(heading, label, makeButton(t('extensions.import'), () => this.install(file)), this.status, this.list, this.content);
+        page.append(heading);
+        if (!this.auditOnly) page.append(label, makeButton(t('extensions.import'), () => this.install(file)));
+        page.append(this.status, this.list, this.content);
         this.container.replaceChildren(page);
         window.addEventListener('message', this.onMessage, {signal: this.lifetime.signal});
         await this.refresh();
@@ -29,8 +33,25 @@ export class HostExtensionsEditor extends BaseSettingsEditor<HostExtensionAdmin>
     private async refresh() {
         try {
             const entries = await this.service.list(this.lifetime.signal);
-            if (!this.lifetime.signal.aborted) this.list.replaceChildren(...entries.map(view => this.row(view)));
+            if (this.lifetime.signal.aborted) return;
+            if (this.auditOnly) return this.showAudit(entries);
+            this.list.replaceChildren(...entries.map(view => this.row(view)));
         } catch (error) {if (!this.lifetime.signal.aborted) this.display(error);}
+    }
+    private async showAudit(entries: HostExtensionView[]) {
+        const available = entries.filter(view => view.pages.some(page => page.id === 'audit'));
+        const sources = available.map(view => makeButton(view.title, () => this.openFrame(view.id, 'audit', view.title)));
+        if (this.service.audit) sources.unshift(makeButton(t('hostAudit.title'), () => this.openHostAudit()));
+        this.list.replaceChildren(...sources);
+        if (available.length === 1) return this.openFrame(available[0].id, 'audit', available[0].title);
+        if (this.service.audit) return this.openHostAudit();
+        if (!sources.length) this.status.textContent = t('extensions.noAuditSources');
+    }
+    private async openHostAudit() {
+        this.closeFrame();
+        this.auditSource = new AbortController();
+        this.content.classList.add('host-audit');
+        if (this.service.audit) showHostAudit(this.content, this.service.audit, this.auditSource.signal);
     }
     private async install(input: HTMLInputElement) {
         const file = input.files?.[0];
@@ -81,7 +102,11 @@ export class HostExtensionsEditor extends BaseSettingsEditor<HostExtensionAdmin>
         this.frame = {node, extension: id, controller: new AbortController()};
         this.content.append(node);
     }
-    private closeFrame() {this.frame?.controller.abort(); this.frame?.node.remove(); this.frame = undefined;}
+    private closeFrame() {
+        this.frame?.controller.abort(); this.frame = undefined;
+        this.auditSource?.abort(); this.auditSource = undefined;
+        this.content.replaceChildren();
+    }
     private onMessage = (event: MessageEvent) => {
         const frame = this.frame;
         if (!frame || event.source !== frame.node.contentWindow || event.origin !== 'null' || !isInvoke(event.data)) return;

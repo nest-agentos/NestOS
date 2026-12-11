@@ -215,6 +215,7 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
         cells: services.projects.remoteMounts,
         channelSettingsPath: options.channelSettingsPath,
         hostExtensions: options.hostExtensions,
+        cellsManagement: options.cellsManagement,
         userPermissions: options.userPermissions,
         saveLanguage: locale => saveInterfaceLanguage(backend, locale),
         modelDefaultsSection: services.kanban?.boardSettings && backend.readKanbanHarnessDefaults && backend.saveKanbanHarnessDefaults ? async container =>
@@ -234,7 +235,8 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
         excludedPages: [
             ...(toolboxId ? ['cells', 'providers', 'connections', 'mcp-servers', 'system-prompts'] : []),
             ...(options.channelSettingsPath ? [] : ['channel']),
-            ...(options.hostExtensions ? [] : ['extensions']),
+            ...(options.hostExtensions ? [] : ['extensions', 'audit']),
+            ...(options.cellsManagement ? [] : ['cells-management']),
             ...(options.userPermissions ? [] : ['user-permissions']),
         ],
         connectBrowser: (browser, fs, container, factory) => connectEditorLifecycle(browser, fs, container, factory, { readOnly: true }),
@@ -841,7 +843,8 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
             ws.classList.toggle('active', ws.id === workspaceId);
         });
         document.querySelectorAll('.app-nav-btn').forEach(btn => {
-            btn.classList.toggle('active', (btn as HTMLElement).dataset.target === workspaceId);
+            const {target, resource} = (btn as HTMLElement).dataset;
+            btn.classList.toggle('active', target === workspaceId && (resource ? resourceId === resource : resourceId !== 'audit'));
         });
 
         const container = document.getElementById(workspaceId);
@@ -1046,12 +1049,19 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
         revealWorkspaceNavigation(layout); updateHistory(workspaceId, null, 'push', 'list'); rememberCurrentPage();
         await manager?.setNavigationVisible?.(true);
     };
+    const auditNavigation = document.querySelectorAll<HTMLElement>('[data-admin-audit]');
+    auditNavigation.forEach(item => {item.hidden = !options.hostExtensions;});
+    cleanupFns.push(() => auditNavigation.forEach(item => {item.hidden = true;}));
     document.querySelectorAll('.app-nav-btn[data-target]').forEach(btn => {
         btn.addEventListener('click', (e) => {
             e.preventDefault();
             e.stopPropagation(); // prevent bubbling to delegated handler in app-specific main.ts
-            const targetId = (e.currentTarget as HTMLElement).dataset.target;
+            const {target: targetId, resource} = (e.currentTarget as HTMLElement).dataset;
             if (!targetId) return;
+            if (resource === 'audit' && options.hostExtensions) {
+                void handleNavigationRequest({target:'settings', resourceId:resource}).catch(error => console.error('[Shell] Navigation failed', error));
+                return;
+            }
             void navigateWorkspace(targetId);
         }, { signal: navigationSignal });
     });

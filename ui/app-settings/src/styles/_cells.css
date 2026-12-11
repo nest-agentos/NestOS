@@ -47,3 +47,29 @@
 .cells-node__authorization dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px 12px; font-size: 12px; }
 .cells-node__authorization dd { margin: 0; }
 .cells-node__authorization button { margin: 4px 8px 0 0; }
+
+.cells-management__row {
+    border-block-start: 1px solid var(--color-border, #8886);
+    margin-block: 1rem;
+    padding-block-start: 1rem;
+}
+.cells-management__row dl {
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr);
+    gap: 0.35rem 1rem;
+}
+.cells-management__row dd { margin: 0; }
+.cells-management form, .cells-management__controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: end;
+    gap: 0.6rem;
+    margin-block: 0.6rem;
+}
+.cells-management form label { display: grid; gap: 0.25rem; }
+.cells-management li { overflow-wrap: anywhere; }
+
+.host-audit__filters { display: flex; flex-wrap: wrap; gap: 0.6rem; margin-block: 0.8rem; }
+.host-audit__table { overflow-x: auto; }
+.host-audit__table table { width: 100%; border-collapse: collapse; text-align: start; }
+.host-audit__table :is(th, td) { text-align: start; padding: 0.45rem; border-bottom: 1px solid var(--color-border, #8886); }

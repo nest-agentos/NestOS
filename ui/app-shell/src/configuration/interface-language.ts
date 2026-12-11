@@ -20,7 +20,7 @@ export async function applyInterfaceLanguage(value: unknown) {
 
 function translateNavigation() {
     for (const node of document.querySelectorAll<HTMLElement>('.app-nav-btn[data-target], #mobile-more-button')) {
-        const key = node.id === 'mobile-more-button' ? 'ui.nav.more' : workspaceLabels[node.dataset.target ?? ''];
+        const key = node.dataset.resource === 'audit' ? 'settings.pages.audit' : node.id === 'mobile-more-button' ? 'ui.nav.more' : workspaceLabels[node.dataset.target ?? ''];
         if (!key) continue;
         const value = t(key);
         node.setAttribute('title', value);

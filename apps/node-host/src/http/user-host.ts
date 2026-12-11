@@ -1,3 +1,6 @@
+import {CELLS_MANAGEMENT_ENDPOINT, HOST_AUDIT_ENDPOINT} from '@nestos/app-contracts';
+import {hostAuditApi} from './host-audit-api';
+import {cellsManagementApi} from './cells-management-api';
 import {traceHostCleanup} from '../runtime/host-cleanup';
 import {HostExtensions} from '../extensions/registry';
 import type {IncomingMessage, ServerResponse} from './message-types';
@@ -253,6 +256,8 @@ export async function startUserHost(options: HttpHostOptions) {
                 passwordServer?.revokeLogin(id, fingerprint, passwordOnly);
             });
         const vmms = userVmmApi(audit, enrolledUsers);
+        const cellsManagement = cellsManagementApi(audit);
+        const hostAudit = hostAuditApi(options.auditFile);
         const ownVmmPreparation = new OwnVmmPreparation(users, audit, id => options.sshVmmTargets?.[id]?.vmId,
             id => effective.certificates.users!().then(active => active.includes(id)));
         cleanup.push(namedCleanup('user.vmm.prepare.close', () => ownVmmPreparation.close()));
@@ -264,6 +269,8 @@ export async function startUserHost(options: HttpHostOptions) {
                 return accountsApi(request, ...args);
             }
             if (endpoint === OWN_CELLS_PROJECTS_ENDPOINT) return ownProjects(request, ...args);
+            if (endpoint === HOST_AUDIT_ENDPOINT) return hostAudit(request, ...args);
+            if (endpoint === CELLS_MANAGEMENT_ENDPOINT) return cellsManagement(request, ...args);
             if (endpoint === USER_VMM_ENDPOINT) return vmms(request, ...args);
             if (endpoint === USER_MODULE_PERMISSIONS_ENDPOINT) return moduleApi(request, ...args);
             if (endpoint === PERSONAL_MODELS_ENDPOINT) return modelPermissions(request, ...args);

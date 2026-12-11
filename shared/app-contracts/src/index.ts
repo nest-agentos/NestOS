@@ -67,5 +67,7 @@ export {sessionMonitorBatchSize, sessionMonitorLimit} from './session/monitor';
 
 export {defaultDiscussionGroups, roomRoleGroups, roomRoles, roomTemplates, upgradeRoomRoles} from './presets/discussion-groups';
 
-export {HOST_EXTENSIONS_ENDPOINT} from './host-extensions';
+export {HOST_AUDIT_ENDPOINT, HOST_EXTENSIONS_ENDPOINT} from './host-extensions';
 export type * from './host-extensions';
+export type {HostAuditRecord} from './host-extensions';
+export * from './cells-management';

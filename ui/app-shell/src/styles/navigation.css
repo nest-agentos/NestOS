@@ -420,3 +420,5 @@ textarea {
 @media (max-width: 600px) { .harness-control__body { grid-template-columns: 1fr; } .harness-control__sessions { max-height: 140px; } .harness-control__form { flex-wrap: wrap; } }
 .mcp-status-icon { display: inline-block; position: relative; padding-right: .2rem; }
 .mcp-status-icon__badge { position: absolute; right: -.2rem; bottom: -.15rem; font-size: .7rem; line-height: 1; background: var(--bg-primary, white); border-radius: 50%; }
+
+[data-admin-audit][hidden] { display: none; }

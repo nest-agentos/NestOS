@@ -30,3 +30,16 @@ Enable `host_log = true` in the installed Cells service definition to mirror sta
 新的发布命令在构建前核对上一笔待确认操作。能确认原目标版本时记回原回执并继续，仍缺少运行证据时返回 `SERVICE_OPERATION_PENDING`，诊断中的 `pendingOperationId` 可用于查询原操作。
 
 受管 VM 的重启命令返回退出码 1 时，发布会在有限窗口内继续核对同一次操作，等待 systemd 自行恢复。只有新进程的运行版本与配置核对通过才继续下一个目标。
+
+
+## 管理员设置入口
+
+通过「设置 → Cells 管理」查看受管 VMM 的运行状态、自启状态、vCPU、内存和导出目录。允许切换预设布局、在 Firecracker profile 的上限内修改计算资源，以及选择已经登记的升级清单。目录按宿主路径、guest 路径和实际读写权限显示。展开 Cells 连接可以读取关联项目，并通过已有权限接口调整已分配成员的项目权限。
+
+部署时由 root 安装 `host-manager.py` 到 `/usr/local/libexec/nestos-firecracker/cells-manager.py`，安装 Firecracker 的 `scripts/update-service.py` 到同目录的 `update-service.py`。将 [授权清单示例](cells-management.example.toml) 调整后保存到 `/etc/nestos/firecracker/cells-management.toml`，升级清单登记可信制品目录、SSH 身份和清单 SHA-256。按 [sudoers 示例](cells-management.sudoers) 仅授权 HTTP 服务账号运行固定助手。Firecracker CLI 需支持 `service remount` 和 `service resize`。操作者使用管理员客户端证书，通过页面提交稳定操作 ID。后台工作单元与持久回执独立于浏览器连接，访问权限仍由 NestOS 管理。
+
+开机自启与运行状态分别控制。资源和布局变更会短暂重启正在运行的 VMM。升级使用既有受管服务更新流程，并在开始前核对清单摘要、项目导出配置和生效的 CPU、内存。目录授权和资源上限由 Firecracker 管理。页面只开放登记的本地受管服务，异地 Cells 连接沿用连接及项目授权接口。
+
+## 集中审计
+
+管理员可从主导航「审计」、移动端「更多 → 审计」或「设置 → 审计」打开同一页面。宿主审计按 IP 分组，支持筛选认证、Cells 管理和扩展操作，从轮转日志最多投影 100 条安全元数据。已启用的扩展可提供独立的审计视图。CodeMCP 的视图继续读取其 SeqFile，同一入口能在宿主记录和 CodeMCP 记录间切换。

@@ -1,3 +1,4 @@
+import {CELLS_MANAGEMENT_ENDPOINT, HOST_AUDIT_ENDPOINT} from '@nestos/app-contracts';
 import {ConnectionDiagnostics,connectionId,countConnectionRequest} from '../logging/connection-diagnostics';
 import {CELLS_IDENTITY_ENDPOINT, CELLS_PROJECT_ACCESS_ENDPOINT, PERSONAL_MODELS_ENDPOINT, GLOBAL_MODEL_BUDGETS_ENDPOINT, USER_MODULE_PERMISSIONS_ENDPOINT, USER_PERMISSIONS_HEADER, NATIVE_SESSION_RECOVERY_ENDPOINT} from '@nestos/app-contracts';
 import {AUTH_ACTIVITY_ENDPOINT, SERVER_CA_CERTIFICATE_ENDPOINT, USER_ACCOUNTS_ENDPOINT, ACCOUNT_MANAGEMENT_HEADER, USER_VMM_ENDPOINT, OWN_CELLS_PROJECTS_ENDPOINT} from '@nestos/app-contracts/user-permissions';
@@ -140,6 +141,8 @@ async function serve(request: IncomingMessage, response: ServerResponse, options
         json(response, 200, {userId: userId ?? 'admin'}); return;
     }
     if (request.method === 'POST' || pathname.startsWith('/api/application') || appBus || channel) validateOrigin(request);
+    if ((pathname === CELLS_MANAGEMENT_ENDPOINT || pathname === HOST_AUDIT_ENDPOINT) && (auth.sessionId || userId !== 'admin'))
+        throw new FSError('EACCES', 'Administrator certificate required');
     if (isUserPermissionsRoute(pathname) && options.userPermissions && userId) {
         await traceAuthenticatedUser(userId, () => options.userPermissions!(request, response, userId, authorize));
         return;
@@ -214,5 +217,5 @@ async function authenticate(socket: TLSSocket, certificates: CertificateAuth): P
 }
 
 function isUserPermissionsRoute(pathname: string): boolean {
-    return pathname === OWN_CELLS_PROJECTS_ENDPOINT || pathname === USER_VMM_ENDPOINT || pathname === USER_ACCOUNTS_ENDPOINT || pathname === AUTH_ACTIVITY_ENDPOINT || pathname === SERVER_CA_CERTIFICATE_ENDPOINT || pathname === CELLS_IDENTITY_ENDPOINT || pathname === CELLS_PROJECT_ACCESS_ENDPOINT || pathname === PERSONAL_MODELS_ENDPOINT || pathname === GLOBAL_MODEL_BUDGETS_ENDPOINT || pathname === USER_MODULE_PERMISSIONS_ENDPOINT;
+    return pathname === CELLS_MANAGEMENT_ENDPOINT || pathname === HOST_AUDIT_ENDPOINT || pathname === OWN_CELLS_PROJECTS_ENDPOINT || pathname === USER_VMM_ENDPOINT || pathname === USER_ACCOUNTS_ENDPOINT || pathname === AUTH_ACTIVITY_ENDPOINT || pathname === SERVER_CA_CERTIFICATE_ENDPOINT || pathname === CELLS_IDENTITY_ENDPOINT || pathname === CELLS_PROJECT_ACCESS_ENDPOINT || pathname === PERSONAL_MODELS_ENDPOINT || pathname === GLOBAL_MODEL_BUDGETS_ENDPOINT || pathname === USER_MODULE_PERMISSIONS_ENDPOINT;
 }
