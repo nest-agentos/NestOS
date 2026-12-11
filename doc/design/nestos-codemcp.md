@@ -10,7 +10,7 @@
 
 「CodeMCP」显示专用 `cell-cmcp` 受管单元的状态，用稳定操作 ID 发起启动、停止和重启。宿主只调用固定的 systemd 工作负载。服务端先保存准入，再等待 systemd 作业和状态复验写入终态回执。宿主重启或等待超时后保留待核对状态，查询原操作无需重新派发。
 
-配置下发与版本回执、旧协议兼容、SSE 与显式取消、Git 写入、文件补丁与删除和代理 IP 属于待实施范围。专用工作树已支持版本条件新建和整文件替换。已交付的构建、验证和运行命令见 [NestOS 项目 MCP 化](codemcp-project-tasks.md)。安装步骤、证书配置与可运行验收见 [CodeMCP 部署说明](nestos-codemcp-deploy.md)。
+配置下发与版本回执、旧协议兼容、SSE 与协议级取消、Git 写入和代理 IP 属于待实施范围。专用工作树已支持带版本条件的新建、整文件替换、唯一文本替换、单文件补丁和删除。已交付的构建、验证和运行命令见 [NestOS 项目 MCP 化](codemcp-project-tasks.md)。安装步骤、证书配置与可运行验收见 [CodeMCP 部署说明](nestos-codemcp-deploy.md)。
 
 ## 架构决策
 
