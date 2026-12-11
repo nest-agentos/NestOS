@@ -10,7 +10,7 @@ export function parseWorkspaceHash(hash: string, fallback: string): { slug: stri
     if (resourceAddress) return {slug: slug === 'minds' ? 'notes' : slug, resource: resourceAddress};
     let resource = raw;
     try { resource = decodeURIComponent(raw); } catch { /* Let the workbench report a malformed address. */ }
-    if (slug === 'workbench' && resource === '/') return {slug};
+    if (slug === 'workbench' && (!resource || resource === '/')) return {slug, resource: '/'};
     if (slug === 'superadmin') {
         if (!resource || resource === '/' || resource === 'sessions') resource = folderBrowserPath(SUPERADMIN_PROJECT_PATH);
         else if (['resources', 'schedules', 'archive'].includes(resource)) resource = '@root/' + resource;

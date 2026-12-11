@@ -875,10 +875,7 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
             const navigation = {operationId:completeNavigation.operationId, source:openSource??(historyReplay?'history-restore' as const:'navigation' as const)};
             const mgr = wsConfig ? await loadWorkspace(wsConfig, resourceId, navigation) : undefined;
             if (closed || revision !== navigationRevision) return;
-            if (mgr && !initialMobile) {
-                if (!resourceId && sourceSlug === 'workbench') resourceId = '/';
-                if (revision === 1) resourceId = initialWorkspaceResource(mgr, resourceId);
-            }
+            if (mgr && revision === 1 && !initialMobile) resourceId = initialWorkspaceResource(mgr, resourceId);
             if (mgr && resourceId) {
                 stage = 'resource';
                 const wasAlreadyOpen = mgr.getActiveResourceId() === resourceId;
@@ -1110,7 +1107,8 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
             const layout = document.getElementById(initWs)?.querySelector<HTMLElement>('.mm-layout');
             if (layout && ['list', 'detail'].includes(presentation.mobileView ?? '')) layout.dataset.mobileView = presentation.mobileView;
         }
-        const mobileList = initialMobile && !initialRoute.resource;
+        const mobileList = initialMobile && (!initialRoute.resource
+            || initialRoute.slug === 'workbench' && initialRoute.resource === '/');
         if (mobileList) {
             const layout = document.getElementById(initWs)?.querySelector<HTMLElement>('.mm-layout');
             if (layout) layout.dataset.mobileView = 'list';

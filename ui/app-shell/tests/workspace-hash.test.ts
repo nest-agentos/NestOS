@@ -25,6 +25,6 @@ it.each([
 it.each(['workbench', 'private', 'notes', 'kanban', 'toolbox', 'emails'])('uses the bare workspace address at the %s root', slug => {
     const hash = workspaceHash(slug, '/');
     expect(hash).toBe('#/' + slug);
-    expect(parseWorkspaceHash(hash, 'start')).toEqual({slug, resource: undefined});
-    expect(parseWorkspaceHash(hash + '/%2F', 'start')).toEqual({slug, resource: slug === 'workbench' ? undefined : '/'});
+    expect(parseWorkspaceHash(hash, 'start')).toEqual({slug, resource: slug === 'workbench' ? '/' : undefined});
+    expect(parseWorkspaceHash(hash + '/%2F', 'start')).toEqual({slug, resource: '/'});
 });

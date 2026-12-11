@@ -206,7 +206,7 @@ it.each(['#/chat/%2F', '#/workbench/%2F', '#/workbench', '#/workbench/'])('opens
     try {
         expect(document.querySelector('.workbench-directory')).not.toBeNull();
         expect(location.hash).toBe('#/workbench');
-        expect(parseWorkspaceHash(location.hash, 'workbench').resource).toBeUndefined();
+        expect(parseWorkspaceHash(location.hash, 'workbench').resource).toBe('/');
         await app.navigate('chat'); expect(parseWorkspaceHash(location.hash, 'workbench').slug).toBe('workbench');
     } finally {await app.destroy(); await f.dispose();}
 });

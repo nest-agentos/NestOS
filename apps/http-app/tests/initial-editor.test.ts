@@ -42,7 +42,7 @@ it('defers native catalogs and the hidden sidebar on a compact deep link', () =>
 it('retains flow preloading and skips chat on the workspace landing page', () => {
     expect(initialView('#/flows').editor).toBe('flows');
     expect(initialView('#/workbench').editor).toBeUndefined();
-    expect(initialView('#/workbench').request?.workbench.initialNavigation).toBe(true);
+    expect(initialView('#/workbench').request?.workbench.initialNavigation).toBe(false);
     expect(initialView('#/workbench')).toEqual(initialView('#/workbench/%2F'));
 });
 it('prepares settings presentation only for routes that stay in settings', () => {
