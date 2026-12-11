@@ -41,6 +41,10 @@ pub(crate) fn client(proxy: Option<&str>) -> Result<Client, Box<dyn std::error::
 }
 
 pub(crate) fn check_page(document: &Html) -> Result<(), Failure> {
+    let content = "shreddit-post[permalink], shreddit-post[post-title], .thing.link, a.title[href]";
+    if first(document, content).is_some() {
+        return Ok(());
+    }
     let title = first(document, "title").map(label).unwrap_or_default();
     let head = document.root_element().text().take(24).collect::<String>();
     let probe = format!("{title} {head}").to_ascii_lowercase();
@@ -54,16 +58,17 @@ pub(crate) fn check_page(document: &Html) -> Result<(), Failure> {
         "verifying browser",
         "just a moment",
     ];
-    if blocked.iter().any(|marker| probe.contains(marker)) || has_verification_form(document) {
+    let verification_form = r#"form input[type="hidden"][name*="challenge" i]"#;
+    if blocked.iter().any(|marker| probe.contains(marker))
+        || first(document, verification_form).is_some()
+    {
         return Err(Failure::new("REDDIT_POST_BLOCKED"));
     }
     Ok(())
 }
 
-fn has_verification_form(document: &Html) -> bool {
-    let form = selector(r#"form input[type="hidden"][name*="challenge" i]"#);
-    let content = selector("shreddit-post, .thing.link, a.title[href]");
-    document.select(&form).next().is_some() && document.select(&content).next().is_none()
+pub(crate) fn is_login_page(url: &Url) -> bool {
+    supports(url) && url.path().trim_end_matches('/') == "/login"
 }
 
 pub(crate) fn render(source: &str, url: &Url) -> Result<(Option<String>, String), Failure> {
@@ -377,6 +382,15 @@ mod tests {
     }
 
     #[test]
+    fn reads_posts_whose_titles_discuss_captchas() {
+        let url = Url::parse("https://www.reddit.com/r/example/comments/abc/title/").unwrap();
+        let article = r#"<title>How CAPTCHAs work</title><shreddit-post post-title="How CAPTCHAs work">
+            <div slot="text-body"><p>Article content.</p></div></shreddit-post>"#;
+        let (_, markdown) = render(article, &url).unwrap();
+        assert!(markdown.contains("Article content."));
+    }
+
+    #[test]
     fn limits_the_reddit_proxy_to_fixed_https_hosts() {
         assert!(supports(
             &Url::parse("https://old.reddit.com/r/rust/").unwrap()
@@ -388,6 +402,22 @@ mod tests {
             "https://name@www.reddit.com/",
         ] {
             assert!(!supports(&Url::parse(url).unwrap()));
+        }
+    }
+
+    #[test]
+    fn identifies_reddit_login_redirects_without_treating_posts_as_login_pages() {
+        for url in [
+            "https://old.reddit.com/login/?dest=%2Fr%2Frust%2Fnew%2F",
+            "https://www.reddit.com/login",
+        ] {
+            assert!(is_login_page(&Url::parse(url).unwrap()));
+        }
+        for url in [
+            "https://www.reddit.com/r/rust/comments/abc/login/",
+            "https://example.org/login/",
+        ] {
+            assert!(!is_login_page(&Url::parse(url).unwrap()));
         }
     }
 }

@@ -182,6 +182,9 @@ async fn page(
         .await
         .map_err(|_| Failure::new("REDDIT_PAGE_UNREACHABLE"))?;
     network::check_status(&response, "REDDIT_PAGE_HTTP")?;
+    if reddit::is_login_page(response.url()) {
+        return Err(Failure::new("REDDIT_PAGE_BLOCKED"));
+    }
     let body = network::bytes(response).await?;
     parse_listing(&body, url, args)
 }

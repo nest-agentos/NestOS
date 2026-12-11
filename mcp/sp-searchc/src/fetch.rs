@@ -101,6 +101,9 @@ async fn fetch(client: &Client, url: Url, is_reddit: bool) -> Result<Document, F
     })?;
     network::check_status(&response, "FETCH_UPSTREAM_HTTP")?;
     let final_url = response.url().clone();
+    if is_reddit && reddit::is_login_page(&final_url) {
+        return Err(Failure::new("REDDIT_POST_BLOCKED"));
+    }
     let content_type = response
         .headers()
         .get(CONTENT_TYPE)

@@ -59,6 +59,8 @@ Rust 候选已在该 VM 验证普通网页可读。对于上游验证页，列�
 
 同一 VM 的隔离归档对照中，Python 写入两封普通网页邮件和两封带讨论的 Reddit 邮件。Rust 写入两封普通网页邮件，两个 Reddit 样本均因 `REDDIT_POST_BLOCKED` 未归档。宿主通过配置的 HTTP 出口复测，Rust 候选仍收到验证页。Playwright 在匿名浏览器里收到 HTTP 200 验证页后转为 403，没有读到帖子或评论。
 
+同一 VM 上，`old.reddit.com` 的列表和帖子跳转到 HTTP 200 的登录页，公开列表和帖子 RSS 样本均返回 404。Rust 在读取登录页正文前返回访问受限。带实际帖子标记的页面按正文解析，标题中的验证相关词汇不会误判为验证页。
+
 生产 `0.1.0` 上，评论 `19txm5vroccp0` 的标准链接能解析 23 个评论 ID，固定加 `force-legacy-sct=1` 后为零。采集 Tool 在旧版讨论页缺少目标评论时用标准链接补采。该样本补采后与原流程均新增 11 个唯一 ID，仍有未展开的回复。生产切换还需在计划使用的出口上通过真实列表、正文、折叠回复和邮件归档对照。
 
 当前验收账户没有配置 Reddit Data API 连接。现有采集包使用该连接读取列表，真实正文、回复及邮件归档还需要涵盖相应用途的获批入口。Reddit 已于 2026-10-31 停止接收新的公开 Data API 准入申请，既有应用按官方时间表迁移至开发者平台。通过 Data API 归档须同步清理 Reddit 侧已删除的内容。 [SP Search 采集配置](../sp-search/README.md#定时采集) · [Reddit API 迁移时间表](https://support.reddithelp.com/hc/en-us/articles/54353370049684-Changelog-October-8-2026) · [Reddit Data API 说明](https://support.reddithelp.com/hc/en-us/articles/16160319875092-Reddit-Data-API-Wiki)
