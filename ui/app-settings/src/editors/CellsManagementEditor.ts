@@ -26,7 +26,9 @@ export class CellsManagementEditor extends BaseSettingsEditor<CellsManagement> {
         const page = element('div'); page.className = 'settings-page cells-management';
         this.status.setAttribute('role', 'status');
         this.reconcile.hidden = true;
-        page.append(element('h2', t('settings.pages.cellsManagement')), this.refreshButton, this.reconcile, this.status, this.rows, this.connections());
+        const heading = element('header'); heading.className = 'cells-management__header';
+        heading.append(element('h2', t('settings.pages.cellsManagement')), this.refreshButton);
+        page.append(heading, this.status, this.reconcile, this.rows, this.connections());
         this.container.replaceChildren(page);
         await this.refresh();
     }
@@ -44,7 +46,7 @@ export class CellsManagementEditor extends BaseSettingsEditor<CellsManagement> {
         const signal = this.lifetime.signal;
         try {
             const view = await this.service.list(signal);
-            if (!signal.aborted) this.rows.replaceChildren(...(view.length ? view.map(row => this.renderCell(row)) : [element('p', t('cellsManagement.empty'))]));
+            if (!signal.aborted) this.renderInventory(view);
             log.debug('cells.loaded', {operationId, operation:'cells.list',stage:'read',result:'success',durationMs:Date.now()-started});
         } catch (error) {
             if (!signal.aborted) this.status.textContent = code(error);
@@ -52,59 +54,104 @@ export class CellsManagementEditor extends BaseSettingsEditor<CellsManagement> {
         } finally {this.refreshButton.disabled = false;}
     }
 
+    private renderInventory(view: ManagedCellRow[]) {
+        const opened = new Set(Array.from(this.rows.querySelectorAll<HTMLDetailsElement>('details[open][data-cell-panel]'),
+            panel => panel.dataset.cellPanel));
+        this.rows.replaceChildren(...(view.length ? view.map(row => this.renderCell(row)) : [element('p', t('cellsManagement.empty'))]));
+        this.rows.querySelectorAll<HTMLDetailsElement>('details[data-cell-panel]').forEach(panel => {
+            if (opened.has(panel.dataset.cellPanel)) panel.open = true;
+        });
+    }
+
     private renderCell(row: ManagedCellRow) {
         const section = element('section'); section.className = 'cells-management__row';
-        section.append(element('h3', row.id));
+        const title = element('h3', row.id);
         if ('code' in row) {
-            section.append(element('p', row.code));
+            section.append(title, element('p', row.code));
             return section;
         }
-        const details = element('dl');
-        const runningLabel = stateLabel(row.state);
-        appendPair(details, t('cellsManagement.runtime'), runningLabel);
-        appendPair(details, t('cellsManagement.autostart'), t(row.enabled ? 'cellsManagement.enabled' : 'cellsManagement.disabled'));
-        appendPair(details, t('cellsManagement.profile'), row.profile);
-        appendPair(details, t('cellsManagement.resources'), [row.vcpus === null ? null : row.vcpus + ' vCPU', row.memoryMiB === null ? null : row.memoryMiB + ' MiB'].filter(Boolean).join(' · ') || '—');
-        section.append(details, this.lifecycle(row), exportList(row.exports));
+        const heading = element('header'); heading.className = 'cells-management__header';
+        const meta = element('div');
+        const state = element('span', stateLabel(row.state)); state.className = 'cells-management__state';
+        state.dataset.state = row.state;
+        const titleRow = element('div'); titleRow.className = 'cells-management__title';
+        titleRow.append(title, state);
+        const resources = [row.vcpus === null ? null : row.vcpus + ' vCPU', row.memoryMiB === null ? null : row.memoryMiB + ' MiB'];
+        const autostart = t(row.enabled ? 'cellsManagement.autostartOn' : 'cellsManagement.autostartOff');
+        meta.append(titleRow, element('p', resources.filter(Boolean).join(' · ') || '—'), element('p', autostart));
+        heading.append(meta, this.lifecycle(row));
+        section.append(heading, this.directoryPanel(row));
         if (row.configurable) section.append(this.settings(row));
-        if (row.lastOperation) {
-            const receipt = row.lastOperation;
-            section.append(element('p', [t('cellsManagement.lastOperation'), receipt.code, receipt.operationId].join(' · ')));
-        }
+        if (row.lastOperation) section.append(this.receiptPanel(row.lastOperation));
         return section;
     }
 
     private lifecycle(row: ManagedCell) {
         const actions = element('div'); actions.className = 'cells-management__controls';
-        const lifecycle: Array<'enable' | 'disable' | 'start' | 'stop'> = [row.enabled ? 'disable' : 'enable','start','stop'];
-        for (const action of lifecycle) {
-            const item = button(t(`cellsManagement.${action}`), () => this.change(row, {action}));
-            actions.append(item);
-        }
+        const power = row.state === 'stopped' || row.state === 'failed' ? 'start' : 'stop';
+        const autostart = row.enabled ? 'disable' : 'enable';
+        const powerButton = button(t(`cellsManagement.${power}`), () => this.change(row, {action:power}));
+        powerButton.className = 'settings-btn';
+        actions.append(powerButton, button(t(`cellsManagement.${autostart}`), () => this.change(row, {action:autostart})));
         return actions;
     }
 
-    private settings(row: ManagedCell) {
-        const panel = element('details'); panel.append(element('summary', t('cellsManagement.configuration')));
-        const cpu = numeric(row.vcpus, 1, row.maxVcpus), ram = numeric(row.memoryMiB, 128, row.maxMemoryMiB);
-        panel.append(form(t('cellsManagement.applyResources'), [label(t('cellsManagement.cpu'), cpu), label(t('cellsManagement.memory'), ram)],
-            () => this.change(row, {action:'resources',vcpus:cpu.valueAsNumber,memoryMiB:ram.valueAsNumber})));
+    private directoryPanel(row: ManagedCell) {
+        const names = row.exports.map(entry => entry.guestPath.split('/').filter(Boolean).at(-1) ?? entry.guestPath);
+        const label = [t('cellsManagement.directories'), ...names].join(' · ');
+        const panel = disclosure(label, row.id + ':directories');
         const layouts = Object.keys(row.layouts);
-        if (layouts.length && row.directories.length === 1) panel.append(this.layoutForm(row, layouts));
-        const upgrade = choices(row.upgrades, '');
-        if (row.upgrades.length) panel.append(form(t('cellsManagement.applyUpgrade'), [label(t('cellsManagement.upgrade'), upgrade)],
-            () => this.change(row, {action:'upgrade',upgrade:upgrade.value})));
+        if (row.configurable && layouts.some(key => !row.directories.includes(key)) && row.directories.length === 1)
+            panel.append(this.layoutForm(row, layouts));
+        else panel.append(exportList(row.exports));
+        return panel;
+    }
+
+    private settings(row: ManagedCell) {
+        const panel = disclosure(t('cellsManagement.computeUpgrade'), row.id + ':configuration');
+        const cpu = numeric(row.vcpus, 1, row.maxVcpus), ram = numeric(row.memoryMiB, 128, row.maxMemoryMiB);
+        panel.append(element('p', t('cellsManagement.profile') + ' · ' + row.profile));
+        const resources = form(t('cellsManagement.applyResources'), [label(t('cellsManagement.cpu'), cpu), label(t('cellsManagement.memory'), ram)],
+            () => this.change(row, {action:'resources',vcpus:cpu.valueAsNumber,memoryMiB:ram.valueAsNumber}));
+        const update = () => {
+            resources.submit.disabled = cpu.valueAsNumber === row.vcpus && ram.valueAsNumber === row.memoryMiB;
+        };
+        resources.node.oninput = update; update();
+        panel.append(resources.node);
+        if (row.upgrades.length) {
+            const upgrade = choices(['', ...row.upgrades], '');
+            upgrade.required = true;
+            upgrade.options[0].textContent = t('cellsManagement.chooseUpgrade');
+            panel.append(form(t('cellsManagement.applyUpgrade'), [label(t('cellsManagement.upgrade'), upgrade)],
+                () => this.change(row, {action:'upgrade',upgrade:upgrade.value})).node);
+        }
         return panel;
     }
 
     private layoutForm(row: ManagedCell, layouts: string[]) {
         const current = row.directories[0];
-        const control = choices([...new Set([current, ...layouts])], current);
+        const available = [...new Set([current, ...layouts])];
+        const control = choices(available, current);
+        for (const option of control.options) {
+            const names = row.layouts[option.value]?.map(entry => entry.guestPath.split('/').at(-1)).filter(Boolean);
+            if (names?.length) option.textContent = names.join(' + ') + ' (' + option.value + ')';
+        }
         const preview = exportList(row.layouts[current] ?? row.exports);
         const layout = form(t('cellsManagement.applyLayout'), [label(t('cellsManagement.layout'), control), preview],
             () => this.change(row, {action:'layout', layout:control.value}));
-        control.onchange = () => preview.replaceChildren(...Array.from(exportList(row.layouts[control.value] ?? row.exports).childNodes));
-        return layout;
+        layout.submit.disabled = true;
+        control.onchange = () => {
+            preview.replaceChildren(...Array.from(exportList(row.layouts[control.value] ?? row.exports).childNodes));
+            layout.submit.disabled = control.value === current;
+        };
+        return layout.node;
+    }
+
+    private receiptPanel(receipt: CellReceipt) {
+        const panel = disclosure(t('cellsManagement.lastOperation'), receipt.id + ':receipt');
+        panel.append(element('p', [receipt.code, receipt.operationId].join(' · ')));
+        panel.open = ['failed','unknown'].includes(receipt.state);
+        return panel;
     }
 
     private connections() {
@@ -172,7 +219,8 @@ export class CellsManagementEditor extends BaseSettingsEditor<CellsManagement> {
 
     private change(row: ManagedCell, input: Change) {
         if (this.waiting || this.command) return;
-        if (!window.confirm(t('cellsManagement.confirm', {id:row.id}))) return;
+        const message = confirmChange(row, input);
+        if (message && !window.confirm(message)) return;
         this.command = {...input, id: row.id, revision: row.revision, operationId: randomUUID()};
         void this.complete(true);
     }
@@ -182,7 +230,7 @@ export class CellsManagementEditor extends BaseSettingsEditor<CellsManagement> {
         if (!command || this.waiting) return;
         this.waiting = true; this.reconcile.hidden = true;
         this.rows.inert = true;
-        this.status.textContent = t('cellsManagement.waiting');
+        this.status.textContent = command.id + ' · ' + t('cellsManagement.waiting');
         try {
             let receipt = submit ? await this.service.change(command, signal) : await this.service.receipt(command.operationId, signal);
             while (pending(receipt) && !signal.aborted) {
@@ -202,7 +250,8 @@ export class CellsManagementEditor extends BaseSettingsEditor<CellsManagement> {
 
     private async finish(receipt: CellReceipt) {
         this.command = undefined;
-        this.status.textContent = [receipt.state === 'succeeded' ? t('cellsManagement.completed') : receipt.code, receipt.operationId].join(' · ');
+        this.status.textContent = [receipt.id, receipt.state === 'succeeded' ? t('cellsManagement.completed') : receipt.code].join(' · ');
+        this.status.title = receipt.operationId;
         await this.refresh();
     }
 }
@@ -223,8 +272,11 @@ function button(text: string, click: () => void) {
     node.onclick = click;
     return node;
 }
-function appendPair(target: HTMLDListElement, key: string, value: string) {
-    target.append(element('dt', key), element('dd', value));
+function disclosure(label: string, key: string) {
+    const node = element('details');
+    node.dataset.cellPanel = key;
+    node.append(element('summary', label));
+    return node;
 }
 function label(text: string, input: HTMLElement) {
     const node = element('label', text); node.append(input); return node;
@@ -243,7 +295,7 @@ function form(text: string, fields: HTMLElement[], apply: () => void) {
     const node = element('form'), submit = element('button', text);
     submit.type = 'submit'; submit.className = 'settings-btn';
     node.append(...fields, submit); node.onsubmit = event => {event.preventDefault(); apply();};
-    return node;
+    return {node, submit};
 }
 function access(readOnly: boolean) {return t(readOnly ? 'cellsManagement.readOnly' : 'cellsManagement.readWrite');}
 function exportList(rows: ManagedCell['exports']) {
@@ -255,4 +307,13 @@ function exportList(rows: ManagedCell['exports']) {
 function code(error: unknown) {
     const message = error instanceof Error ? error.message : '';
     return /^[A-Z_]{3,80}$/.test(message) ? message : 'CELLS_MANAGEMENT_FAILED';
+}
+
+function confirmChange(row: ManagedCell, change: Change) {
+    const id = row.id;
+    if (change.action === 'stop') return t('cellsManagement.confirmStop', {id});
+    if (change.action === 'layout') return t('cellsManagement.confirmLayout', {id, layout:change.layout});
+    if (change.action === 'upgrade') return t('cellsManagement.confirmUpgrade', {id, version:change.upgrade});
+    if (change.action === 'resources') return t('cellsManagement.confirmResources', {id, cpu:change.vcpus, memory:change.memoryMiB});
+    return undefined;
 }
