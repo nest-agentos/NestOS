@@ -1,7 +1,7 @@
 id = "sp-search"
 profile = "services"
 proxy = "clash"
-working_directory = "{service_dir}"
+working_directory = "/home/agent/.local/share/firecracker-services/sp-search"
 command = ["{service_dir}/sp-searchc"]
 ready_port = 8080
 startup_timeout_secs = 60
