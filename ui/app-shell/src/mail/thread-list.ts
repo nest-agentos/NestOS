@@ -1,4 +1,4 @@
-import {ACTION_ICONS, getLocale, t} from '@nestos/common';
+import {getLocale, t} from '@nestos/common';
 import type {MailThread} from '@nestos/mail/contracts';
 import {compactMailDate, MAIL_ACTION_ICONS, senderDisplayName, type MailThreadActionKind, type MailThreadList, type MailThreadListActions} from '@nestos/mail/ui';
 import {createVFSNavigation, VFS_DOM_EVENTS, type BrowserAction, type BrowserNode} from '@nestos/vfs-ui';
@@ -37,12 +37,12 @@ function buildMailBrowserActions(actions: MailThreadListActions, byId: () => Map
         const lookup = byId();
         return nodes.map(node => lookup.get(node.id)).filter((item): item is MailThread => !!item);
     };
-    const defs: Array<{id: MailThreadActionKind; labelKey: Parameters<typeof t>[0]; icon: string; inline?: boolean; confirmKey?: Parameters<typeof t>[0]; protectedByPin?: boolean}> = [
+    const defs: Array<{id: MailThreadActionKind; labelKey: Parameters<typeof t>[0]; icon: string; inline?: boolean; protectedByPin?: boolean}> = [
         {id: 'pin', labelKey: 'mail.pin', icon: MAIL_ACTION_ICONS.pin, inline: true},
         {id: 'unpin', labelKey: 'mail.unpin', icon: MAIL_ACTION_ICONS.unpin, inline: true},
         {id: 'markUnread', labelKey: 'mail.markUnread', icon: MAIL_ACTION_ICONS.markUnread},
-        {id: 'archive', labelKey: 'mail.archive', icon: MAIL_ACTION_ICONS.archive, inline: true, confirmKey: 'workbench.tags.confirmArchive', protectedByPin: true},
-        {id: 'unarchive', labelKey: 'mail.unarchive', icon: MAIL_ACTION_ICONS.unarchive, inline: true, confirmKey: 'workbench.tags.confirmUnarchive'},
+        {id: 'archive', labelKey: 'mail.archive', icon: MAIL_ACTION_ICONS.archive, inline: true, protectedByPin: true},
+        {id: 'unarchive', labelKey: 'mail.unarchive', icon: MAIL_ACTION_ICONS.unarchive, inline: true},
         {id: 'move', labelKey: 'mail.move', icon: MAIL_ACTION_ICONS.move, protectedByPin: true},
         {id: 'delete', labelKey: 'mail.delete', icon: MAIL_ACTION_ICONS.delete, protectedByPin: true},
     ];
@@ -51,7 +51,6 @@ function buildMailBrowserActions(actions: MailThreadListActions, byId: () => Map
         label: t(def.labelKey),
         iconHTML: def.icon,
         placements: def.inline ? ['selection', 'menu', 'inline'] as const : ['selection', 'menu'] as const,
-        ...(def.confirmKey ? {inlineConfirm: {iconHTML: ACTION_ICONS.markRead, label: t(def.confirmKey)}} : {}),
         state: ctx => {
             const targets = resolve(ctx.selection.length ? ctx.selection : ctx.target ? [ctx.target] : []);
             const visible = actions.available(def.id) && isActionRelevant(def.id, actions.view(), targets);

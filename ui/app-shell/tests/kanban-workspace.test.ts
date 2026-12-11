@@ -57,7 +57,7 @@ it('creates durable boards and cards, claims, completes, archives and restores u
     input(f.editor, 'resultRef', 'record://verified'); await submit(f.editor, 'submit');
     expect((await f.service.item(boardId, child.id)).item.status).toBe('completed');
     await click(f.editor,`[data-panel] [data-item="${id}"]`);
-    f.editor.querySelector<HTMLButtonElement>('[data-action=archive]')!.click();await vi.waitFor(()=>expect(document.querySelector('.settings-modal-confirm')).not.toBeNull());document.querySelector<HTMLButtonElement>('.settings-modal-confirm')!.click();await idle(f.editor); expect((await f.service.item(boardId, id)).archive).toBeDefined();
+    f.editor.querySelector<HTMLButtonElement>('[data-action=archive]')!.click();expect(document.querySelector('.settings-modal-confirm')).toBeNull();await idle(f.editor); expect((await f.service.item(boardId, id)).archive).toBeDefined();
     await click(f.editor, '[data-action=restore]'); expect((await f.service.item(boardId, id)).archive).toBeUndefined();
 });
 it('preserves unsaved input on notifications, failed writes and rejected navigation', async () => {

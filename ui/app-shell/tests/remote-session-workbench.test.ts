@@ -367,16 +367,9 @@ it.each([
             const checkbox = list.querySelector<HTMLInputElement>(`[data-selection-id="${remoteSessionPath(project.path, 'codex', id)}"]`)!;
             checkbox.click();
         }
-        const bulkDelete = activePanel().querySelector<HTMLButtonElement>('[data-action="bulk-delete"]')!;
-        expect(bulkDelete.hidden).toBe(false); bulkDelete.click();
-        await vi.waitFor(() => expect(document.querySelector('dialog')?.textContent).toContain(t('harness.deleteToArchivePrompt', {count: '2'})));
-        document.querySelector<HTMLButtonElement>('dialog button[type=button]')!.click();
-        await vi.waitFor(() => expect(document.querySelector('dialog')).toBeNull());
+        expect(activePanel().querySelector<HTMLButtonElement>('[data-action="bulk-archive"]')!.hidden).toBe(false);
+        expect(activePanel().querySelector<HTMLButtonElement>('[data-action="bulk-delete"]')!.hidden).toBe(true);
         const bulkUI = (workbench as unknown as {sidebarUI: VFSUIShell}).sidebarUI;
-        const nativeIds = ['native', 'earlier-native'].map(id => preview(remoteSessionPath(project.path, 'codex', id)));
-        const deleting = bulkUI.runBulkAction('delete', nativeIds);
-        await vi.waitFor(() => expect(document.querySelector('dialog')?.textContent).toContain(t('harness.deleteToArchivePrompt', {count: '2'})));
-        document.querySelector<HTMLButtonElement>('dialog button[type=button]')!.click(); await deleting;
         bulkUI.setSelection([]);
         sessionList.push({...native, id: 'refreshed-native', title: 'Fresh native session'});
         await workbench.refresh();

@@ -17,7 +17,7 @@ import {conversationLifetime} from './conversation-lifetime';
 import {beginNavigationTiming} from '../navigation/navigation-timing';
 import {parseProjectAction, type ProjectActionRoute} from './project-action-route';
 import type {ChatEditorFactory as EditorFactory, ChatEditorOptions as EditorOptions} from '@nestos/llm-ui-adapter/contracts';
-import {canArchiveRemoteSessions, canRemoveRemoteSessions, confirmRemoteArchive, confirmRemoteRemoval, remoteRemovalItems, remoteRemovalTarget, remoteSessionActionCapabilities} from './remote-session-removal';
+import {archiveRemoteSelection, canArchiveRemoteSessions, canRemoveRemoteSessions, confirmRemoteRemoval, remoteRemovalItems, remoteRemovalTarget, remoteSessionActionCapabilities} from './remote-session-removal';
 import {archivedSessionMenu, nativeBatchTargets, sessionSelectionBarActions} from './archived-session-actions';
 import { PROJECT_ACTION_ICONS } from '@nestos/common';
 import {projectFileSource, type ConversationOpenTrace, type WorkspaceOpenOptions} from '@nestos/app-contracts';
@@ -2141,7 +2141,7 @@ export class SessionWorkbench implements WorkspaceController {
             contextMenu: (event, id) => { void this.showDirectoryMenu(event, id).catch(error => this.report(error)); },
             selection: this.sidebarUI?.selectionPort(ids => this.selectDirectoryItems(ids)),
             observation: this.observeDirectory(owner, target, files),
-            bulkActions: this.sidebarUI && files ? directoryBulkActions(this.sidebarUI, ids => this.selectDirectoryItems(ids)) : monitorAction ? [monitorAction] : undefined,
+            bulkActions: this.sidebarUI && files ? directoryBulkActions(this.sidebarUI, ids => this.selectDirectoryItems(ids), true) : monitorAction ? [monitorAction] : undefined,
             selectionActions: files ? undefined : this.remoteDirectoryActions(),
             favorite: favorites, search, actions });
         const list = view.element;
@@ -2748,7 +2748,7 @@ export class SessionWorkbench implements WorkspaceController {
     private async archiveRemoteSessions(items: NonNullable<ReturnType<typeof remoteRemovalItems>>): Promise<void> {
         const removed = new Set<string>(), committed = new Map<string, Awaited<ReturnType<ApplicationBackend['manageRemoteSession']>>>();
         try {
-            await confirmRemoteArchive(items, this.dialogs.signal, (item, command) => this.applyRemoteSessionCommand(item, command, removed, committed),
+            await archiveRemoteSelection(items, this.dialogs.signal, (item, command) => this.applyRemoteSessionCommand(item, command, removed, committed),
                 this.backend.manageRemoteSessions ? (pending, command, operationId) => this.applyRemoteBatch(pending, command, operationId) : undefined);
         } finally {
             if (committed.size > 0) await this.refreshAfterRemoteBatch();
@@ -3735,6 +3735,9 @@ export class SessionWorkbench implements WorkspaceController {
     }
     private nativeSessionActions(id: string, target: Extract<ReturnType<typeof resolveBrowserTarget>, {kind: 'remote'}>,
         title: string, capability: unknown) {
+        const selected = target.archived && this.backend.requestArchivedNativeDeletion && remoteRemovalItems([
+            {id: remoteSessionPath(target.folder, target.profileId, target.nativeSessionId, true), metadata: {custom: {nativeManagement: capability}}},
+        ]);
         return nativeSessionMenu(this.backend.manageRemoteSession, target, title, capability, this.dialogs.signal,
             () => this.tabs.close(id, false), async (command, resultTitle, deletedSessionIds) => {
                 if (command.kind === 'delete') await this.closeManagedSessionTabs(target, 'delete', deletedSessionIds);
@@ -3743,7 +3746,7 @@ export class SessionWorkbench implements WorkspaceController {
                 const next = command.kind === 'delete' ? remoteSessionPath(target.folder, target.profileId, undefined, target.archived)
                     : remoteSessionPath(target.folder, target.profileId, target.nativeSessionId, command.kind === 'rename' ? target.archived : command.kind === 'archive');
                 await this.openResource(next, {reload: command.kind !== 'delete'}).catch(error => this.report(error));
-            }, error => this.report(error));
+            }, error => this.report(error), selected ? () => this.deleteArchivedSessions({local: [], remote: selected}) : undefined);
     }
     private mountNativeSessionMenu(container: HTMLElement, tab: WorkbenchTab<RetainedEditor>,
         target: Extract<ReturnType<typeof resolveBrowserTarget>, {kind: 'remote'}>, project: ProjectFolder): () => void {

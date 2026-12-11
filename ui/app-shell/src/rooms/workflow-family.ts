@@ -2,7 +2,7 @@ import {ACTION_ICONS,randomUUID,t} from '@nestos/common';
 import {roomRoute,workflowRoot,workflowChildren,type WorkflowFamilyItem} from '@nestos/app-contracts';
 import type {RoomWorkflowOperatorPort,WorkflowRunCursor,WorkflowRunFilter} from '@nestos/app-contracts/services';
 import {createNavigationRow,navigationTimeDetails} from '@nestos/vfs-ui';
-import {InlineConfirmButton} from '@nestos/workbench-ui';
+import {archiveButton} from '../workbench/archive-button';
 import {nestOSVFSPresentation} from '../browser/vfs-presentation';
 import {chainButton,chainElement} from './chain-plan';
 
@@ -13,7 +13,6 @@ export class WorkflowFamilyList {
     private readonly rows=chainElement('div');
     private readonly filter=chainElement('select');
     private readonly archivedToggle=chainElement('button');
-    private readonly disposables: Array<() => void> = [];
     private generation=0;
     private project?:string;
     private showArchived=false;
@@ -43,16 +42,12 @@ export class WorkflowFamilyList {
     show(project?:string) {
         if(project===this.project) return;
         this.project=project;const version=++this.generation;
-        this.disposeRows();
         this.rows.replaceChildren();this.element.hidden=!project;
         if(project) void this.page(project,version).catch(this.report);
     }
     invalidate(project?:string) {
         if (!this.project || project && this.project!==project) return;
         void this.reload(this.project).catch(this.report);
-    }
-    private disposeRows() {
-        for (const dispose of this.disposables.splice(0)) dispose();
     }
     private async reload(project:string) {
         const version=++this.generation;
@@ -62,7 +57,7 @@ export class WorkflowFamilyList {
         const status=(this.filter.value || undefined) as WorkflowRunFilter|undefined;
         const result=await this.api.listRuns({projectId:project,operationId:randomUUID(),rootsOnly:true,after,status,archived:this.showArchived});
         if(this.generation!==version) return;
-        if (!after) { this.disposeRows(); this.rows.replaceChildren(); }
+        if (!after) { this.rows.replaceChildren(); }
         else this.rows.querySelector('[data-workflow-more]')?.remove();
         for(const item of result.runs) this.rows.append(this.row(project,workflowRoot(project,item),true));
         if(result.next) {
@@ -86,26 +81,16 @@ export class WorkflowFamilyList {
         const canArchive=Boolean(route && !route.invocationId && (route.chainId && route.branchId || route.roomId && !route.branchId && this.onArchive));
         if (!canArchive) return;
         const archived=Boolean(item.archived ?? this.showArchived);
-        const button=new InlineConfirmButton({
-            className:'workbench-tag-row__archive',
-            action:archived?'unarchive':'archive',
-            confirmAction:archived?'confirm-unarchive':'confirm-archive',
-            icon:archived?ACTION_ICONS.unarchive:ACTION_ICONS.archive,
-            confirmIcon:ACTION_ICONS.markRead,
-            label:t(archived?'workbench.tags.unarchive':'workbench.tags.archive'),
-            confirmLabel:t(archived?'workbench.tags.confirmUnarchive':'workbench.tags.confirmArchive'),
-            onConfirm:async()=>{
-                if (this.onArchive) await this.onArchive(item.path,!archived);
-                else if (route?.chainId && route.branchId) {
-                    await this.api.change({projectId:route.projectId,runId:route.chainId,branchId:route.branchId,operationId:randomUUID(),kind:archived?'unarchive':'archive'});
-                }
-                this.invalidate();
-            },
-            onError:this.report,
-        });
-        this.disposables.push(()=>button.destroy());
+        const button = archiveButton(archived, async () => {
+            if (this.onArchive) await this.onArchive(item.path, !archived);
+            else if (route?.chainId && route.branchId) {
+                await this.api.change({projectId:route.projectId,runId:route.chainId,branchId:route.branchId,
+                    operationId:randomUUID(),kind:archived?'unarchive':'archive'});
+            }
+            this.invalidate();
+        }, this.report);
         row.classList.add('workbench-workflow-row');
-        row.append(button.element);
+        row.append(button);
     }
     private async toggle(project:string,item:WorkflowFamilyItem,button:HTMLButtonElement,children:HTMLElement) {
         const opening=children.hidden;children.hidden=!opening;button.setAttribute('aria-expanded',String(opening));

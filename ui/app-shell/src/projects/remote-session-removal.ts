@@ -40,7 +40,7 @@ export function canArchiveRemoteSessions(items: readonly RemoteRemovalItem[]): b
 }
 
 export function canRemoveRemoteSessions(items: readonly RemoteRemovalItem[]): boolean {
-    return items.length > 0 && (items.every(item => item.capability?.delete) || canArchiveRemoteSessions(items));
+    return items.length > 0 && items.every(item => item.capability?.delete);
 }
 
 export function remoteSessionActionCapabilities(node: {id: string; metadata: {custom: Record<string, unknown>}}): string[] | undefined {
@@ -92,58 +92,51 @@ async function applyConfirmedBatch(items: readonly RemoteRemovalItem[], command:
         {count: String(rows.filter(row => row.outcome === 'not-committed').length), code: failure.code ?? 'EIO'})), {code: failure.code});
 }
 
-/** Never replace deletion with archiving without the user's explicit confirmation. */
+/** Confirm deletion before submitting the actual native mutation. */
 export async function confirmRemoteRemoval(items: readonly RemoteRemovalItem[], signal: AbortSignal,
-    apply: (item: RemoteRemovalItem, command: {kind: 'delete' | 'archive'}) => Promise<void>, batch?: ApplyBatch): Promise<void> {
+    apply: (item: RemoteRemovalItem, command: {kind: 'delete'}) => Promise<void>, batch?: ApplyBatch): Promise<void> {
     if (!items.length || signal.aborted) return;
-    const archive = items.some(item => !item.capability?.delete);
-    if (archive && !canArchiveRemoteSessions(items))
+    if (!canRemoveRemoteSessions(items))
         throw new Error(t('harness.removalUnavailable'));
     const detail = document.createElement('p');
-    detail.textContent = t(archive ? 'harness.deleteToArchivePrompt' : 'harness.bulkDeletePrompt', {count: String(items.length)});
+    detail.textContent = t('harness.bulkDeletePrompt', {count: String(items.length)});
     const operationId = randomUUID(), completed = new Set<string>(), uncertain = new Set<string>();
-    await showNameDialog(t(archive ? 'harness.archive' : 'harness.delete'), '', signal, async () => {
+    await showNameDialog(t('harness.delete'), '', signal, async () => {
         const started = Date.now();
         try {
             const pending = items.filter(item => !completed.has(item.id) && !uncertain.has(item.id));
-            const command = {kind: archive ? 'archive' : 'delete'} as const;
+            const command = {kind: 'delete'} as const;
             if (batch) await applyConfirmedBatch(pending, command, operationId, batch, completed, uncertain);
             else await runBounded(pending, BATCH_CONCURRENCY, signal, async item => {
                 await apply(item, command);
                 completed.add(item.id);
             });
-            log.info('remote.sessions.remove', {operationId, stage: archive ? 'archive' : 'delete', result: 'success', count: completed.size, durationMs: Date.now() - started});
+            log.info('remote.sessions.remove', {operationId, stage: 'delete', result: 'success', count: completed.size, durationMs: Date.now() - started});
         } catch (error) {
-            log.warn('remote.sessions.remove', {operationId, stage: archive ? 'archive' : 'delete', result: 'failure', completed: completed.size,
+            log.warn('remote.sessions.remove', {operationId, stage: 'delete', result: 'failure', completed: completed.size,
                 code: removalErrorCode(error), durationMs: Date.now() - started});
             throw error;
         }
-    }, detail, {hideName: true, confirmLabel: t(archive ? 'harness.archive' : 'harness.delete')});
+    }, detail, {hideName: true, confirmLabel: t('harness.delete')});
 }
 
-/** Archive selected remote sessions explicitly after verifying every item supports archiving. */
-export async function confirmRemoteArchive(items: readonly RemoteRemovalItem[], signal: AbortSignal,
+export async function archiveRemoteSelection(items: readonly RemoteRemovalItem[], signal: AbortSignal,
     apply: (item: RemoteRemovalItem, command: {kind: 'archive'}) => Promise<void>, batch?: ApplyBatch): Promise<void> {
     if (!items.length || signal.aborted) return;
-    if (!canArchiveRemoteSessions(items))
-        throw new Error(t('harness.removalUnavailable'));
-    const detail = document.createElement('p');
-    detail.textContent = t('harness.bulkArchivePrompt', {count: String(items.length)});
-    const operationId = randomUUID(), completed = new Set<string>(), uncertain = new Set<string>();
-    await showNameDialog(t('harness.archive'), '', signal, async () => {
-        const started = Date.now();
-        try {
-            const pending = items.filter(item => !completed.has(item.id) && !uncertain.has(item.id));
-            if (batch) await applyConfirmedBatch(pending, {kind: 'archive'}, operationId, batch, completed, uncertain);
-            else await runBounded(pending, BATCH_CONCURRENCY, signal, async item => {
-                await apply(item, {kind: 'archive'});
-                completed.add(item.id);
-            });
-            log.info('remote.sessions.archive', {operationId, stage: 'archive', result: 'success', count: completed.size, durationMs: Date.now() - started});
-        } catch (error) {
-            log.warn('remote.sessions.archive', {operationId, stage: 'archive', result: 'failure', completed: completed.size,
-                code: removalErrorCode(error), durationMs: Date.now() - started});
-            throw error;
-        }
-    }, detail, {hideName: true, confirmLabel: t('harness.archive')});
+    if (!canArchiveRemoteSessions(items)) throw new Error(t('harness.removalUnavailable'));
+    const operationId = randomUUID(), started = performance.now(), completed = new Set<string>();
+    const command = {kind: 'archive'} as const;
+    try {
+        if (batch) await applyConfirmedBatch(items, command, operationId, batch, completed, new Set());
+        else await runBounded(items, BATCH_CONCURRENCY, signal, async item => {
+            await apply(item, command);
+            completed.add(item.id);
+        });
+        log.info('remote.sessions.archive', {operationId, stage: 'archive', result: 'success', count: completed.size,
+            durationMs: Date.now() - started});
+    } catch (error) {
+        log.warn('remote.sessions.archive', {operationId, stage: 'archive', result: 'failure', completed: completed.size,
+            code: removalErrorCode(error), durationMs: Date.now() - started});
+        throw error;
+    }
 }

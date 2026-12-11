@@ -1,7 +1,8 @@
 import {ACTION_ICONS, ENTITY_ICONS, FILE_BROWSER_ICONS, createModuleLogger, fileTypeIcon, randomUUID, t} from '@nestos/common';
 import {PagedListViewport, TagChipBar, TriStateSelectButton, type TagChipItem} from '@nestos/ui-common';
 import {createNavigationRow, formatDisplayLabel, navigationTimeDetails} from '@nestos/vfs-ui';
-import {InlineConfirmButton, SegmentedControl} from '@nestos/workbench-ui';
+import {SegmentedControl} from '@nestos/workbench-ui';
+import {archiveButton} from '../workbench/archive-button';
 import type {ProjectFolder, RecentProjectSession, RoomSummary, WorkbenchTagPage, WorkbenchTagQuery, WorkbenchTagRow} from '@nestos/app-contracts/services';
 import {roomRoute} from '@nestos/app-contracts';
 import {workbenchTimestamp} from '../workbench/directory-presentation';
@@ -95,7 +96,6 @@ export class TagDrawer {
     private readonly bulkArchiveButton = document.createElement('button');
     private readonly bulkDeleteButton = document.createElement('button');
     private readonly bulkCancelButton = document.createElement('button');
-    private readonly rowDisposables: Array<() => void> = [];
     private readonly unsubscribe: () => void;
     private readonly abort = new AbortController();
     private entries: TaggedWorkbenchEntry[] = [];
@@ -210,7 +210,6 @@ export class TagDrawer {
     destroy(): void {
         this.abort.abort();
         clearTimeout(this.searchTimer);
-        this.disposeRows();
         this.unsubscribe();
         this.kindControl.destroy();
         this.selectButton.destroy();
@@ -805,12 +804,7 @@ export class TagDrawer {
         this.viewport.setFooter({mode: 'more', label, disabled: this.loading});
     }
 
-    private disposeRows(): void {
-        for (const dispose of this.rowDisposables.splice(0)) dispose();
-    }
-
     private renderEntries(entries: readonly TaggedWorkbenchEntry[]): void {
-        this.disposeRows();
         this.list.replaceChildren();
         const existingKeys = new Set(this.entries.flatMap(tagFamilyRows).map(item => item.key));
         for (const key of [...this.selectedKeys]) if (!existingKeys.has(key)) this.selectedKeys.delete(key);
@@ -958,22 +952,9 @@ export class TagDrawer {
 
     private createArchiveButton(entry: TaggedWorkbenchEntry): HTMLButtonElement {
         const archived = Boolean(entry.archived);
-        const button = new InlineConfirmButton({
-            className: 'workbench-tag-row__archive',
-            action: archived ? 'unarchive' : 'archive',
-            confirmAction: archived ? 'confirm-unarchive' : 'confirm-archive',
-            icon: archived ? ACTION_ICONS.unarchive : ACTION_ICONS.archive,
-            confirmIcon: ACTION_ICONS.markRead,
-            label: t(archived ? 'workbench.tags.unarchive' : 'workbench.tags.archive'),
-            confirmLabel: t(archived ? 'workbench.tags.confirmUnarchive' : 'workbench.tags.confirmArchive'),
-            onConfirm: async () => {
-                if (await this.options.onArchive!(entry, !archived) === false) return;
-                await this.refresh(true);
-            },
-            onError: this.options.report,
-        });
-        this.rowDisposables.push(() => button.destroy());
-        return button.element;
+        return archiveButton(archived, async () => {
+            if (await this.options.onArchive!(entry, !archived) !== false) await this.refresh(true);
+        }, this.options.report);
     }
 
     private createOpenButton(entry: TaggedWorkbenchEntry, roomBranch: boolean): HTMLButtonElement {

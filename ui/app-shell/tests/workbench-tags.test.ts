@@ -432,7 +432,7 @@ describe('ResourceTagStore and tag workbench index', () => {
         drawer.destroy();
     });
 
-    it('requires two-step inline confirmation for row archive and switches archived view via filter toggle', async () => {
+    it('archives on the first click and switches archived view via filter toggle', async () => {
         const store = new ResourceTagStore(createMemoryBackend());
         const s1 = `${folderBrowserPath('/p1')}/s1`;
         const archivedIds = new Set<string>();
@@ -463,21 +463,6 @@ describe('ResourceTagStore and tag workbench index', () => {
 
         const archiveBtn = drawer.element.querySelector<HTMLButtonElement>('.workbench-tag-row__archive')!;
         expect(archiveBtn.dataset.action).toBe('archive');
-        expect(archiveBtn.dataset.confirming).toBe('false');
-
-        // First click arms confirmation without triggering archive yet
-        archiveBtn.click();
-        expect(onArchive).not.toHaveBeenCalled();
-        expect(archiveBtn.dataset.action).toBe('confirm-archive');
-        expect(archiveBtn.dataset.confirming).toBe('true');
-
-        // Escape cancels confirmation
-        archiveBtn.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}));
-        expect(archiveBtn.dataset.confirming).toBe('false');
-        expect(onArchive).not.toHaveBeenCalled();
-
-        // Two clicks trigger archive and remove row from active view
-        archiveBtn.click();
         archiveBtn.click();
         await vi.waitFor(() => expect(onArchive).toHaveBeenCalledWith(expect.objectContaining({path: s1}), true));
         await vi.waitFor(() => expect(drawer.element.querySelectorAll('.workbench-tag-row')).toHaveLength(0));
@@ -491,7 +476,6 @@ describe('ResourceTagStore and tag workbench index', () => {
 
         const unarchiveBtn = drawer.element.querySelector<HTMLButtonElement>('.workbench-tag-row__archive')!;
         expect(unarchiveBtn.dataset.action).toBe('unarchive');
-        unarchiveBtn.click();
         unarchiveBtn.click();
         await vi.waitFor(() => expect(onArchive).toHaveBeenCalledWith(expect.objectContaining({path: s1}), false));
         drawer.destroy();

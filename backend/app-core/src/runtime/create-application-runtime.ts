@@ -478,6 +478,7 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
         let dreamRecompute: DreamRecompute | undefined;
         let superadmin: SuperadminService | undefined;
         let runtimeServicesRef: import('@nestos/app-contracts/services').LocalApplicationServices | undefined;
+        let notifyMailDownload: ((operationId: string) => Promise<void>) | undefined;
         const twinServices: DigitalTwinService[] = [];
         const executionTwin = async (sessionId: string) => {
             const dream = await dreamHost?.forSession(sessionId);
@@ -530,11 +531,7 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
             maxConcurrent: 20,
             sessionWithoutFiles: isRoomExecutionSession,
             fileContextForSession: async id => {
-                const collection = await (await executionTwin(id))?.collectionFiles(id, mailCollection(vfs, async operationId => {
-                    await runtimeServicesRef?.events?.journal.append('mail-download:' + operationId, {type: 'mail.archive.changed', operationId})
-                        .catch(error => diagnostics.record({module: 'application', operationId, operation: 'mail.download',
-                            stage: 'notify', result: 'failure', level: 'warn', code: error instanceof FSError ? error.code : 'MAIL_DOWNLOAD_NOTIFY_FAILED'}));
-                }));
+                const collection = await (await executionTwin(id))?.collectionFiles(id, mailCollection(vfs, notifyMailDownload));
                 if (collection) return collection;
                 const project = await projects.forFolder((await sessionRepository.getManifest(id)).folder);
                 const started = performance.now(), projectId = project?.project.id;
@@ -865,6 +862,11 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
 
         const runCatalog = new RunCatalog(sessionRepository, kernel.kernel);
         const events = await UserEventService.open(systemFS);
+        notifyMailDownload = async operationId => {
+            await events.journal.append('mail-download:' + operationId, {type: 'mail.archive.changed', operationId})
+                .catch(error => diagnostics.record({module: 'application', operationId, operation: 'mail.download',
+                    stage: 'notify', result: 'failure', level: 'warn', code: error instanceof FSError ? error.code : 'MAIL_DOWNLOAD_NOTIFY_FAILED'}));
+        };
         const archivedNativeDeletion = remoteConnections && createArchivedNativeDeletion(systemFS, projects,
             (id, event) => events.journal.append(id, event));
         cleanupFns.push(async () => {await archivedNativeDeletion?.close();});

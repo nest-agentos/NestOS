@@ -2,7 +2,7 @@
 import {afterEach, beforeEach, expect, it, vi} from 'vitest';
 import {projectConversationEntryPath, projectConversationsPath, remoteSessionPath} from '@nestos/app-contracts';
 import {t} from '@nestos/common';
-import {confirmRemoteRemoval, remoteRemovalItems, type RemoteRemovalItem} from '../src/projects/remote-session-removal';
+import {archiveRemoteSelection, confirmRemoteRemoval, remoteRemovalItems, type RemoteRemovalItem} from '../src/projects/remote-session-removal';
 import {mountNativeSessionActions, nativeSessionMenu} from '../src/projects/remote-session-management';
 
 const methods = new Map<string, PropertyDescriptor | undefined>();
@@ -25,16 +25,16 @@ const item = (id: string, capability: RemoteRemovalItem['capability'] = {delete:
 const submit = () => document.querySelector('dialog form')!.dispatchEvent(new Event('submit', {bubbles: true, cancelable: true}));
 const cancel = () => document.querySelector<HTMLButtonElement>('dialog button[type=button]')!.click();
 
-it.each([{delete: true}, {archive: true}])('confirms native removal and cancels without mutating: %j', async capability => {
-    const apply = vi.fn(), pending = confirmRemoteRemoval([item('a', capability), item('b', capability)], signal(), apply);
+it('confirms native removal and cancels without mutating', async () => {
+    const apply = vi.fn(), pending = confirmRemoteRemoval([item('a'), item('b')], signal(), apply);
     expect(document.querySelector('dialog')).not.toBeNull();
     expect(apply).not.toHaveBeenCalled(); cancel(); await pending; expect(apply).not.toHaveBeenCalled();
 });
-it('offers archiving without invoking deletion when the native profile cannot delete', async () => {
+it('archives the selection immediately and requires delete capability for removal', async () => {
     const apply = vi.fn(async () => {}), rows = [item('a', {archive: true}), item('b', {archive: true})];
-    const pending = confirmRemoteRemoval(rows, signal(), apply);
-    expect(document.querySelector('dialog')?.textContent).toContain(t('harness.deleteToArchivePrompt', {count: '2'}));
-    expect(apply).not.toHaveBeenCalled(); submit(); await pending;
+    await expect(confirmRemoteRemoval(rows, signal(), apply)).rejects.toThrow(t('harness.removalUnavailable'));
+    await archiveRemoteSelection(rows, signal(), apply);
+    expect(document.querySelector('dialog')).toBeNull();
     expect(apply.mock.calls).toEqual([[rows[0], {kind: 'archive'}], [rows[1], {kind: 'archive'}]]);
 });
 it('reports unavailable sessions and never silently archives a busy selection', async () => {
@@ -64,12 +64,12 @@ it('classifies remote rows and their aliases without parsing other workbench res
         expect(remoteRemovalItems([row(remote), row(id)])).toBeUndefined();
     }
 });
-it('uses the same archive fallback confirmation from the single-session delete menu', async () => {
+it('offers immediate single-session archive when delete is unavailable', async () => {
     const manage = vi.fn(async () => ({title: 'A', deletedSessionIds: []})), changed = vi.fn(async () => {}), report = vi.fn();
     const menu = nativeSessionMenu(manage as any, item('a').target, 'A', {archive: true}, signal(), async () => {}, changed, report);
-    menu.find(entry => entry.id === 'native-delete')!.onClick();
-    expect(document.querySelector('dialog')?.textContent).toContain(t('harness.deleteToArchivePrompt', {count: '1'}));
-    expect(manage).not.toHaveBeenCalled(); submit();
+    expect(menu.find(entry => entry.id === 'native-delete')).toBeUndefined();
+    menu.find(entry => entry.id === 'native-archive')!.onClick();
+    expect(document.querySelector('dialog')).toBeNull();
     await vi.waitFor(() => expect(changed).toHaveBeenCalled());
     expect(manage).toHaveBeenCalledWith('/P', 'dsh', 'a', {kind: 'archive'}, expect.anything()); expect(report).not.toHaveBeenCalled();
 });

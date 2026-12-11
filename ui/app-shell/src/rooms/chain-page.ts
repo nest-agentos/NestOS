@@ -1,5 +1,6 @@
-import {ACTION_ICONS, randomUUID, t} from '@nestos/common';
-import {createSwarmEmptyState, InlineConfirmButton} from '@nestos/workbench-ui';
+import {randomUUID, t} from '@nestos/common';
+import {createSwarmEmptyState} from '@nestos/workbench-ui';
+import {archiveButton} from '../workbench/archive-button';
 import type {ApplicationBackend, RoomChainChange, RoomChainConfirmation, RoomChainPlan, RoomChainRead,
     RoomChainStage, RoomChainSummary, RoomWorkflowConfirmation, WorkflowSessionRef,WorkflowPlaybook,WorkflowRunCursor,WorkflowRunSummary} from '@nestos/app-contracts/services';
 import {benchmarkForm} from './workflow-benchmark';
@@ -39,7 +40,6 @@ export class RoomChainPage {
     private visible = true;
     private disposed = false;
     private showArchived = false;
-    private readonly rowDisposables: Array<() => void> = [];
     private view?: string;
     private simple?:SimpleDiscussion;
 
@@ -132,7 +132,7 @@ export class RoomChainPage {
     }
     async destroy(): Promise<void> {
         this.disposed = true; clearTimeout(this.timer); this.observer?.disconnect();
-        this.disposeRows();
+
         document.removeEventListener('visibilitychange', this.observe);
         window.removeEventListener('online',this.observe);
         this.simple?.destroy();
@@ -161,9 +161,6 @@ export class RoomChainPage {
         return this.options.backend.changeRoomChain({...request, projectId: this.options.projectId, operationId});
     }
     private scope() {return {projectId:this.options.projectId,operationId:randomUUID()};}
-    private disposeRows(): void {
-        for (const dispose of this.rowDisposables.splice(0)) dispose();
-    }
     private workflowRows(list:HTMLElement,page:{runs:WorkflowRunSummary[];next?:WorkflowRunCursor}) {
         const api=this.options.backend.roomWorkflows;
         for (const run of page.runs) {
@@ -173,24 +170,12 @@ export class RoomChainPage {
             row.append(openBtn);
             if (api) {
                 const archived=Boolean(run.archivedAt !== undefined || this.showArchived);
-                const archiveBtn=new InlineConfirmButton({
-                    className:'workbench-tag-row__archive',
-                    action:archived?'unarchive':'archive',
-                    confirmAction:archived?'confirm-unarchive':'confirm-archive',
-                    icon:archived?ACTION_ICONS.unarchive:ACTION_ICONS.archive,
-                    confirmIcon:ACTION_ICONS.markRead,
-                    label:t(archived?'workbench.tags.unarchive':'workbench.tags.archive'),
-                    confirmLabel:t(archived?'workbench.tags.confirmUnarchive':'workbench.tags.confirmArchive'),
-                    onConfirm:async()=>{
-                        await this.action(async()=>{
-                            await api.change({projectId:this.options.projectId,runId:run.runId,branchId:run.branchId,operationId:randomUUID(),kind:archived?'unarchive':'archive'});
-                            this.options.changed?.();
-                            await this.activate();
-                        });
-                    },
-                });
-                this.rowDisposables.push(()=>archiveBtn.destroy());
-                row.append(archiveBtn.element);
+                row.append(archiveButton(archived, () => this.action(async () => {
+                    await api.change({projectId:this.options.projectId,runId:run.runId,branchId:run.branchId,
+                        operationId:randomUUID(),kind:archived?'unarchive':'archive'});
+                    this.options.changed?.();
+                    await this.activate();
+                })));
             }
             list.append(row);
         }
@@ -202,7 +187,7 @@ export class RoomChainPage {
         list.append(more);
     }
     private renderList(runs: RoomChainSummary[],current?:{runs:WorkflowRunSummary[];next?:WorkflowRunCursor}): void {
-        this.disposeRows();
+
         const list = chainElement('ul'); list.className = 'swarm-run-list';
         if (current) this.workflowRows(list,current);
         for (const run of runs) {
