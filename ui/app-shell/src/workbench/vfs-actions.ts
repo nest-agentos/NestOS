@@ -1,10 +1,8 @@
 import { t } from '@nestos/common';
 import type { VFSUIShell, DirectoryBulkAction } from '@nestos/vfs-ui';
 
-/** Use the same selection policy in the directory table and navigation list. */
-export function directoryBulkActions(ui: VFSUIShell, beforeRun?: (ids: string[]) => void, sessions = false): DirectoryBulkAction[] {
-    const commands = {export: 'action.export', copy: 'workbench.copy', move: 'workbench.move', delete: 'workbench.delete'} as const;
-    const labels = sessions ? {...commands, archive: 'harness.archive', unarchive: 'project.restoreArchived'} as const : commands;
-    return Object.entries(labels).map(([id, label]) => ({id, label: t(label),
+/** Reuses VFS menu policy and the existing export, delete and move commands. */
+export function directoryBulkActions(ui: VFSUIShell, beforeRun?: (ids: string[]) => void): DirectoryBulkAction[] {
+    return (['export', 'copy', 'move', 'delete'] as const).map(id => ({ id, label: t(id === 'export' ? 'action.export' : `workbench.${id}`),
         allows: ids => ui.allowsBulkAction(id, ids), run: ids => {beforeRun?.(ids); return ui.runBulkAction(id, ids);} }));
 }

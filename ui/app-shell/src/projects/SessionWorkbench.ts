@@ -2141,7 +2141,7 @@ export class SessionWorkbench implements WorkspaceController {
             contextMenu: (event, id) => { void this.showDirectoryMenu(event, id).catch(error => this.report(error)); },
             selection: this.sidebarUI?.selectionPort(ids => this.selectDirectoryItems(ids)),
             observation: this.observeDirectory(owner, target, files),
-            bulkActions: this.sidebarUI && files ? directoryBulkActions(this.sidebarUI, ids => this.selectDirectoryItems(ids), true) : monitorAction ? [monitorAction] : undefined,
+            bulkActions: this.sidebarUI && files ? directoryBulkActions(this.sidebarUI, ids => this.selectDirectoryItems(ids)) : monitorAction ? [monitorAction] : undefined,
             selectionActions: files ? undefined : this.remoteDirectoryActions(),
             favorite: favorites, search, actions });
         const list = view.element;
@@ -2616,19 +2616,23 @@ export class SessionWorkbench implements WorkspaceController {
         return () => stops.forEach(stop => stop());
     }
     private remoteDirectoryActions(): BrowserAction[] {
-        return (['delete', 'archive'] as const).map(kind => ({
-            id: kind, label: t(kind === 'delete' ? 'harness.delete' : 'harness.bulkArchive'), placements: ['selection'],
+        const labels = {archive: 'harness.bulkArchive', unarchive: 'project.restoreArchived', delete: 'harness.delete'} as const;
+        return (['archive', 'unarchive', 'delete'] as const).map(kind => ({
+            id: kind, label: t(labels[kind]), placements: ['selection'],
             state: ({selection}) => {
-                const allAllow = (capability: string) => selection.length > 0 && selection.every(row => row.actionCapabilities?.includes(capability));
-                const visible = selection.some(row => row.actionCapabilities !== undefined);
-                return {visible, enabled: allAllow(kind) || kind === 'delete' && allAllow('archive')};
+                const allowed = selection.length > 0 && selection.every(row => row.actionCapabilities?.includes(kind));
+                return {visible: allowed, enabled: allowed};
             },
             run: async ({selection}, signal) => {
                 const nodes = await Promise.all(selection.map(row => this.navigationFiles!.driver.getNode(row.id, {signal})));
                 signal.throwIfAborted();
                 const items = remoteRemovalItems(nodes.flatMap(node => node ? [{id: node.path, metadata: {custom: node.metadata}}] : []));
                 if (!items || items.length !== selection.length) throw new Error(t('harness.removalUnavailable'));
-                await (kind === 'delete' ? this.removeRemoteSessions(items) : this.archiveRemoteSessions(items));
+                if (kind === 'archive') await this.archiveRemoteSessions(items);
+                else if (kind === 'unarchive') await this.restoreArchivedSessions({local: [], remote: items});
+                else if (items.every(item => item.target.archived) && this.backend.requestArchivedNativeDeletion)
+                    await this.deleteArchivedSessions({local: [], remote: items});
+                else await this.removeRemoteSessions(items);
             },
         }));
     }

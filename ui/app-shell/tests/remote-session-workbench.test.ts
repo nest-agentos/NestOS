@@ -286,9 +286,7 @@ it.each([
             expect(archive.disabled).toBe(false);
             expect(peer.list).toHaveBeenCalledTimes(listCalls);
             archive.click();
-            await vi.waitFor(() => expect(document.querySelector('dialog')?.textContent).toContain(t('harness.bulkArchivePrompt', {count: '1'})));
-            document.querySelector<HTMLButtonElement>('dialog button[type=button]')!.click();
-            await vi.waitFor(() => expect(document.querySelector('dialog')).toBeNull());
+            expect(document.querySelector('dialog')).toBeNull();
             childRow()?.querySelector<HTMLButtonElement>('.workbench-directory__name')?.click();
             await vi.waitFor(() => expect(workbench.getActiveResourceId()).toBe(spawnedPath));
             return;
@@ -368,7 +366,7 @@ it.each([
             checkbox.click();
         }
         expect(activePanel().querySelector<HTMLButtonElement>('[data-action="bulk-archive"]')!.hidden).toBe(false);
-        expect(activePanel().querySelector<HTMLButtonElement>('[data-action="bulk-delete"]')!.hidden).toBe(true);
+        expect(activePanel().querySelector<HTMLButtonElement>('[data-action="bulk-delete"]')?.hidden ?? true).toBe(true);
         const bulkUI = (workbench as unknown as {sidebarUI: VFSUIShell}).sidebarUI;
         bulkUI.setSelection([]);
         sessionList.push({...native, id: 'refreshed-native', title: 'Fresh native session'});

@@ -46,7 +46,8 @@ export function canRemoveRemoteSessions(items: readonly RemoteRemovalItem[]): bo
 export function remoteSessionActionCapabilities(node: {id: string; metadata: {custom: Record<string, unknown>}}): string[] | undefined {
     const items = remoteRemovalItems([node]);
     if (!items) return;
-    return [...items[0].capability?.delete ? ['delete'] : [], ...canArchiveRemoteSessions(items) ? ['archive'] : []];
+    return [...items[0].capability?.delete ? ['delete'] : [], ...canArchiveRemoteSessions(items) ? ['archive'] : [],
+        ...items[0].target.archived && items[0].capability?.unarchive ? ['unarchive'] : []];
 }
 
 const BATCH_CONCURRENCY = 4;
