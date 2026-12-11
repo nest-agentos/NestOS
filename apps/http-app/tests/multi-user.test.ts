@@ -1238,6 +1238,7 @@ it('shows root and its Sessions in the ordinary workbench only with management a
     try {
         const path = folderBrowserPath(root.path);
         const workbench = await allowed.backend.workbenchView();
+        if (!workbench.browser.readDirectory) throw new Error('Expected the hosted directory query');
         const directory = await workbench.browser.readDirectory(projectConversationsPath(root.path), {projectId: root.project.id});
         expect(directory.project?.project.id).toBe('root');
         expect(directory.nodes.some(node => node.name === session.sessionId || node.metadata.title === session.title)).toBe(true);

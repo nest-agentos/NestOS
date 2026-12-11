@@ -27,15 +27,19 @@ it('requires an injected view even when another session instance exists', async 
     })).toThrow('Chat editor requires an injected session view');
 });
 
-async function fixture(backend: IStorageBackend = new MemoryBackend()) {
+async function fixture(backend: IStorageBackend = new MemoryBackend(), rescanMs?: number) {
     vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
     vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
     HTMLElement.prototype.scrollTo = vi.fn();
+    if (!Range.prototype.getClientRects) {
+        Object.defineProperty(Range.prototype, 'getClientRects', {configurable: true, value: () => [] as unknown as DOMRectList});
+        cleanup.push(() => {Reflect.deleteProperty(Range.prototype, 'getClientRects');});
+    }
     const { manager } = await createVFS({ rootBackend: backend });
     cleanup.push(() => manager.dispose());
     const fs = await manager.openFileSystem('/');
     const repository = new SessionRepository(fs); await repository.init();
-    const kernel = new Kernel({ catalog: { fs }, pollMs: 0 });
+    const kernel = new Kernel({ catalog: { fs }, pollMs: 0, rescanMs });
     kernel.registerStorageResolver(new SessionDirectoryStorageResolver(fs)); await kernel.initialize();
     cleanup.push(async () => { kernel.dispose(); await kernel.waitIdle(); });
     const agents = { listAgents: () => [], getDefaultConnection: async () => null, getConnections: vi.fn(async () => []), findAgent: () => undefined, onChange: () => () => {} };
@@ -143,7 +147,8 @@ it('measures A → B → A with retained session state and fresh editor preferen
         readDir: vi.spyOn(fsOps, 'readDir'), stat: vi.spyOn(fsOps, 'stat'), statMany: vi.spyOn(fsOps, 'statMany') };
     const fileCounts = () => Object.fromEntries(Object.entries(fileCalls).map(([name, spy]) => [name, spy.mock.calls.length]));
     const backend = await openLocalFSBackend({ rootDir: join(root, 'data'), sidecarDir: join(root, 'db'), createFs: () => fsOps });
-    const f = await fixture(backend);
+    // Measure foreground editor I/O separately from the kernel's periodic repair scan.
+    const f = await fixture(backend, 60_000);
     const second = await f.repository.createSession('Session B');
     for (const id of [f.id, second]) {
         for (let index = 0; index < 100; index++) await f.repository.writeDocument(id, `round-r${index}.json`, JSON.stringify({

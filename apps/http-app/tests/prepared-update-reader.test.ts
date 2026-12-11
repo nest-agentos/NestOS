@@ -8,7 +8,7 @@ const lost = () => Object.assign(new Error('Connection interrupted'), {code: 'HT
 
 it('backs off repeatable reads up to fifteen seconds and cancels every pending retry with its owner', async () => {
     vi.useFakeTimers();const lifetime = new AbortController(), fetch = vi.fn(async () => {throw lost();}), report = vi.fn();
-    const reader = new PreparedUpdateReader(lifetime.signal, fetch, report), result = reader.read('prepared-id').catch(error => error);
+    const reader = new PreparedUpdateReader(lifetime.signal, fetch, report), result = reader.read({id:'prepared-id'}).catch(error => error);
     await vi.advanceTimersByTimeAsync(0);expect(fetch).toHaveBeenCalledTimes(1);
     for (const delay of [1000,2000,4000,8000,15000,15000]) {
         const count = fetch.mock.calls.length;await vi.advanceTimersByTimeAsync(delay-1);expect(fetch).toHaveBeenCalledTimes(count);
@@ -21,20 +21,20 @@ it('backs off repeatable reads up to fifteen seconds and cancels every pending r
 
 it('wakes the same prepared read on foreground recovery and does not repeat completed callbacks', async () => {
     vi.useFakeTimers();const lifetime = new AbortController(), fetch = vi.fn().mockRejectedValueOnce(lost()).mockResolvedValueOnce({updates:[]});
-    const reader = new PreparedUpdateReader(lifetime.signal, fetch, vi.fn()), result = reader.read('same-id');
+    const reader = new PreparedUpdateReader(lifetime.signal, fetch, vi.fn()), result = reader.read({id:'same-id'});
     await vi.advanceTimersByTimeAsync(0);reader.retry();await expect(result).resolves.toEqual({updates:[]});
-    expect(fetch.mock.calls).toEqual([['same-id'],['same-id']]);expect(vi.getTimerCount()).toBe(0);
+    expect(fetch.mock.calls).toEqual([[{id:'same-id'}],[{id:'same-id'}]]);expect(vi.getTimerCount()).toBe(0);
 });
 
 it.each(['EIO','HTTP_RESPONSE_INVALID','ECAPABILITY'])('does not retry a real %s server or protocol failure', async code => {
     const failure = Object.assign(new Error('Real failure'), {code}), fetch = vi.fn(async () => {throw failure;}), report = vi.fn();
     const reader = new PreparedUpdateReader(new AbortController().signal, fetch, report);
-    await expect(reader.read('prepared-id')).rejects.toBe(failure);expect(fetch).toHaveBeenCalledOnce();expect(report).not.toHaveBeenCalled();
+    await expect(reader.read({id:'prepared-id'})).rejects.toBe(failure);expect(fetch).toHaveBeenCalledOnce();expect(report).not.toHaveBeenCalled();
 });
 
 it('retries a prepared update body lost in transit without treating it as invalid JSON', async () => {
     vi.useFakeTimers();const fetch = vi.fn().mockRejectedValueOnce(Object.assign(new Error('Body lost'), {code:'HTTP_RESPONSE_READ_FAILED'})).mockResolvedValue({updates:[]});
-    const reader = new PreparedUpdateReader(new AbortController().signal, fetch, vi.fn()), result = reader.read('prepared-id');
+    const reader = new PreparedUpdateReader(new AbortController().signal, fetch, vi.fn()), result = reader.read({id:'prepared-id'});
     await vi.advanceTimersByTimeAsync(1000);await expect(result).resolves.toEqual({updates:[]});expect(fetch).toHaveBeenCalledTimes(2);
 });
 
@@ -44,14 +44,16 @@ it.each([false,true])('preserves saving on transient TLS failure and classifies 
     const bootstrap = await server.bootstrap({backend:{workbenchView:async()=>{},toolboxView:async()=>{},taskDetails:async()=>{},writeUiDocuments:saved}});
     let stream!: ReadableStreamDefaultController<Uint8Array>, finishSave!:()=>void, saveSignal!:AbortSignal, reads=0;
     const readIds:string[]=[], updateError=vi.fn(), disconnected=vi.fn();
-    const fetcher:typeof fetch=async(_url,init)=>{
+    const fetcher:typeof fetch=async(url,init)=>{
         if(!init?.method)return new Response(new ReadableStream({start(c){stream=c;}}));
+        if(init.method==='GET'){
+            const update = new URL(String(url),'https://nestos.test').searchParams.get('update');
+            expect(update).toBeTruthy();
+            if(fatal)return Response.json({error:{code:'EIO',requestId:'prepared-failed-read'}},{status:500});
+            readIds.push(update!);if(++reads===1)throw new TypeError('TLS transport failed');return Response.json({updates:[]});
+        }
         const body=JSON.parse(String(init.body));
         if(body.kind==='bootstrap')return Response.json(bootstrap);
-        if(body.kind==='updates-read'){
-            if(fatal)return Response.json({error:{code:'EIO',requestId:'prepared-failed-read'}},{status:500});
-            readIds.push(body.id);if(++reads===1)throw new TypeError('TLS transport failed');return Response.json({updates:[]});
-        }
         if(body.kind==='call'){
             saveSignal=init.signal!;await new Promise<void>((resolve,reject)=>{finishSave=resolve;init.signal!.addEventListener('abort',()=>reject(init.signal!.reason),{once:true});});
             return Response.json(await server.handle(body.call));

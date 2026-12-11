@@ -109,7 +109,8 @@ it('keeps filter, scroll and unsaved forms when switching windows and refuses to
     const boardElement = f.active(), form = boardElement.querySelector<HTMLFormElement>('[data-form=filter]')!;
     form.querySelector<HTMLInputElement>('[name=search]')!.value = 'A long';
     form.dispatchEvent(new Event('submit', {bubbles: true, cancelable: true})); await idle(f.active);
-    const column = boardElement.querySelector<HTMLElement>('[data-column=backlog]')!; column.scrollTop = 123;
+    const column = boardElement.querySelector<HTMLElement>('[data-column=queued]')!;
+    expect(column).not.toBeNull(); column.scrollTop = 123;
     await f.workbench.openResource('/board/b/card', {newTab: true}); await f.workbench.openResource('/board/b');
     expect(f.active()).toBe(boardElement); expect(column.scrollTop).toBe(123);
     expect(boardElement.querySelector<HTMLInputElement>('[name=search]')!.value).toBe('A long');

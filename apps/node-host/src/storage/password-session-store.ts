@@ -1,7 +1,11 @@
 import {lstat, open} from 'node:fs/promises';
 import path from 'node:path';
 import {FSError} from '@nestos/vfs-core';
-import type {DatabaseSync} from 'node:sqlite';
+interface PasswordDatabase {
+    exec(sql: string): void;
+    prepare(sql: string): {all(): unknown[]; run(...parameters: Array<string | number>): unknown};
+    close(): void;
+}
 
 export interface StoredPasswordSession {
     id: string;
@@ -11,7 +15,7 @@ export interface StoredPasswordSession {
 }
 
 export class PasswordSessionStore {
-    private constructor(private readonly db: DatabaseSync) {}
+    private constructor(private readonly db: PasswordDatabase) {}
 
     static async open(directory: string) {
         const file = path.join(directory, 'password-sessions.sqlite');
@@ -21,7 +25,7 @@ export class PasswordSessionStore {
         if (!info.isFile() || process.platform !== 'win32' && (info.mode & 0o077 || info.uid !== process.getuid?.()))
             throw new FSError('EACCES', 'Password session storage must be private');
         const sqlite = 'node:sqlite';
-        const {DatabaseSync} = await import(sqlite) as typeof import('node:sqlite');
+        const {DatabaseSync} = await import(sqlite) as {DatabaseSync: new (file: string) => PasswordDatabase};
         const db = new DatabaseSync(file);
         try {
             db.exec(`PRAGMA synchronous=FULL;
@@ -34,7 +38,7 @@ export class PasswordSessionStore {
 
     read(now: number): StoredPasswordSession[] {
         this.removeExpired(now);
-        return this.db.prepare('SELECT id, user_id AS userId, credential, expires FROM password_session').all() as unknown as StoredPasswordSession[];
+        return this.db.prepare('SELECT id, user_id AS userId, credential, expires FROM password_session').all() as StoredPasswordSession[];
     }
 
     insert(session: StoredPasswordSession): void {

@@ -6,7 +6,6 @@ function eventDescriptor(events: Array<{ sequence: number; topic: string; payloa
         id: 'wb-1',
         kind: 'ConversationWorkbenchView',
         version,
-        methods: ['eventSnapshot'],
         fields: {},
         snapshots: {
             eventSnapshot: {
@@ -56,7 +55,7 @@ describe('view-cache sliding window array patch', () => {
     it('truncates shrunk history arrays without re-sending unchanged large prefixes', () => {
         const heavy = { $object: { id: 'm1', output: 'z'.repeat(80_000) } };
         const prev: Descriptor = {
-            id: 'sm-1', kind: 'SessionManagementPort', version: 1, methods: ['getSnapshot'], fields: {}, lookups: {},
+            id: 'sm-1', kind: 'SessionManagementPort', version: 1, fields: {}, lookups: {},
             snapshots: { getSnapshot: { $object: { histories: { $object: { s: [heavy, { $object: { id: 'm2', output: 'ok' } }, { $object: { id: 'temp', output: '' } }] } } } } },
         };
         const next: Descriptor = {
