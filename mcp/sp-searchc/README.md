@@ -65,6 +65,10 @@ Rust 候选已在该 VM 验证普通网页可读。对于上游验证页，列�
 
 首次手动下载遇到无法展开的回复时，采集 Tool 还会尝试同帖的最新排序，并按评论 ID 补入漏掉的评论。用该帖已记录的评论 ID 和测试正文回放，归档覆盖从 35 个唯一 ID 增至 52 个，部分保存标记仍在。遇到 429 停止补采。重新下载已有邮件时沿用原有覆盖检查。
 
+`0.2.2` 把同一条评论的旧式 `.../<title>/<comment-id>/` 与标准 `.../comment/<comment-id>/` 统一到标准请求，保留查询参数并共用正文续页缓存。渲染按评论 ID 去重，折叠回复链接限定在同一帖子。目标回复缺失时返回 `REDDIT_REPLY_BRANCH_UNAVAILABLE`。本地对照中，两种链接生成相同的 Markdown 和归档邮件正文。
+
+同一台 1 vCPU `sp-search` VM 上的冷启动对照，起始负载为 0.00。生产 `0.1.0` 的两个标准评论链接分别读到 24 和 25 个唯一评论 ID，并包含各自目标评论。同一条评论的旧式路径在生产读到 0 个评论。Rust `0.2.2` 的三个请求均返回 `REDDIT_POST_BLOCKED`。每个样本均使用一次 `fetch` 调用及一次 MCP HTTP 请求，另有各自的握手。
+
 当前验收账户没有配置 Reddit Data API 连接。现有采集包使用该连接读取列表，真实正文、回复及邮件归档还需要涵盖相应用途的获批入口。Reddit 已于 2026-10-31 停止接收新的公开 Data API 准入申请，既有应用按官方时间表迁移至开发者平台。通过 Data API 归档须同步清理 Reddit 侧已删除的内容。 [SP Search 采集配置](../sp-search/README.md#定时采集) · [Reddit API 迁移时间表](https://support.reddithelp.com/hc/en-us/articles/54353370049684-Changelog-October-8-2026) · [Reddit Data API 说明](https://support.reddithelp.com/hc/en-us/articles/16160319875092-Reddit-Data-API-Wiki)
 
 ### 普通网页归档对照

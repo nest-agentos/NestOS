@@ -53,6 +53,52 @@ test('falls back to the canonical thread when the legacy page omits the requeste
     assert.doesNotMatch(result.text, /Body unrelated/);
 });
 
+test('expands duplicate legacy and canonical links through one canonical request', async () => {
+    const path = '/r/example/comments/abc/';
+    const legacy = `https://old.reddit.com${path}title/parent/?context=3`;
+    const canonical = `https://www.reddit.com${path}comment/parent/`;
+    const heading = '## Comments Section\n\n';
+    const root = {text: `${heading}[More replies](${legacy})\n[More replies](${canonical})`};
+    const urls = [];
+    const client = {async call(_name, {url}) {
+        urls.push(url);
+        const parent = `[User](/user/user/)\n\n[1h ago](${legacy})\n\nParent reply.`;
+        return `${legacy}\n\n${heading}${parent}`;
+    }};
+    const result = await expandRedditReplies(root, {community: 'example', id: 'abc'}, client);
+    assert.deepEqual(urls, [canonical + '?force-legacy-sct=1']);
+    assert.equal(result.added, 1);
+    assert.match(result.text, /Parent reply\./);
+});
+
+test('archives the same reply and retains the same mail identity for either link layout', async () => {
+    const root = 'https://www.reddit.com/r/example/comments/abc/';
+    const post = root + 'title/';
+    const comment = id => `[User](/user/user/)\n\n[Comment](${root}comment/${id}/)\n\nReply ${id}.`;
+    const archives = [];
+    for (const branch of [root + 'comment/child/', root + 'title/child/']) {
+        const files = new Map();
+        const vfs = {
+            async readFile(path) {if (files.has(path)) return files.get(path); throw Object.assign(new Error(), {code: 'ENOENT'});},
+            async writeFile(path, content) {files.set(path, content);},
+        };
+        const client = {async connect() {}, async call(_name, {url}) {
+            const rootPage = url === post + '?sort=top';
+            const target = rootPage ? url : branch;
+            const discussion = rootPage ?
+                comment('parent') + `\n\n[More replies](${branch})` : comment('child');
+            return `${target}\n\n# Example\n\nPost text.\n\n## Comments Section\n\n${discussion}`;
+        }};
+        const options = {mode: 'links', urls: [post], limit: 1, replaceExisting: true};
+        const result = await collectReddit(options, {vfs, operationId: 'comment-link-parity'}, client);
+        assert.equal(result.written, 1);
+        const mail = files.get('reddit/abc.email');
+        assert.match(mail, /Reply parent\.[\s\S]+Reply child\./);
+        archives.push(mail.replace(/^Date: .+\n/m, ''));
+    }
+    assert.equal(archives[0], archives[1]);
+});
+
 test('reports an exhausted branch fetch without discarding other available comments', async () => {
     const post = {community: 'example', id: 'abc'};
     const root = {text: '## Comments Section\n\n[More replies](/r/example/comments/abc/comment/unavailable/)'};

@@ -5,19 +5,20 @@ const link = /^\s*\[([^\]]+)\]\(([^\s)]+)\)\s*$/;
 const moreReplies = /^(?:(?:load|show|view)\s+)?(?:\d+\s+)?more (?:comments|replies)$/i;
 const author = /^(?:\[[^\]]+\]\(\/user\/[\w-]+\/?\)|\[deleted\])$/i;
 const timestamp = /^(?:\d+\s*(?:[smhdwy]|seconds?|minutes?|hours?|days?|weeks?|months?|years?)\s+ago|just now)\b/i;
-const permalink = /^\/r\/([a-z0-9_]+)\/comments\/([a-z0-9]+)\/comment\/([a-z0-9]+)\/?$/i;
+const permalink = /^\/r\/([a-z0-9_]+)\/comments\/([a-z0-9]+)\/[^/]+\/([a-z0-9]+)\/?$/i;
 const host = 'https://www.reddit.com';
+const origins = new Set([host, 'https://old.reddit.com', 'https://reddit.com']);
 const maxBranches = 48;
 const rateLimit = 'REDDIT_UPSTREAM_HTTP_429';
 const unavailableReply = /^(?:REDDIT_REPLY_BRANCH_UNAVAILABLE|REDDIT_FETCH_FAILED|REDDIT_POST_BLOCKED|REDDIT_POST_BODY_UNAVAILABLE|REDDIT_UPSTREAM_HTTP_(?:401|403|404|429))$/;
 
-function replyLink(value, post) {
+export function replyLink(value, post) {
     let url;
     try {url = new URL(value, host);} catch {return;}
-    if (url.origin !== host || url.username || url.password) return;
+    if (!origins.has(url.origin) || url.username || url.password) return;
     const path = permalink.exec(url.pathname.toLowerCase());
     if (path?.[1] !== post.community || path[2] !== post.id) return;
-    return {id: path[3], url: host + url.pathname};
+    return {id: path[3], url: `${host}/r/${path[1]}/comments/${path[2]}/comment/${path[3]}/`};
 }
 
 function scan(page, post) {

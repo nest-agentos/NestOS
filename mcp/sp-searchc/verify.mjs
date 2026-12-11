@@ -5,7 +5,8 @@ import {createServer} from 'node:http';
 import {availableParallelism, loadavg} from 'node:os';
 import {createInterface} from 'node:readline';
 import {fileURLToPath} from 'node:url';
-import {redditContent} from '../../tools/reddit-collection/reddit-content.mjs';
+import {discussionLines, redditContent} from '../../tools/reddit-collection/reddit-content.mjs';
+import {replyLink} from '../../tools/reddit-collection/reddit-replies.mjs';
 import {fetchPage, sharpSearchClient} from '../../tools/reddit-collection/sharp-search.mjs';
 
 const returnedUrl = 'https://example.com/';
@@ -13,7 +14,9 @@ const rfcUrl = 'https://www.rfc-editor.org/rfc/rfc9111.txt';
 const tableUrl = 'https://www.iana.org/domains/root/db';
 const redditUrl = 'https://www.reddit.com/r/LocalLLaMA/comments/1uc3wg9/local_llm_inference_optimization_the_complete/?sort=top';
 const replyId = '19txm5vroccp0';
+const replyPost = {community: 'devops', id: '1yhu6us'};
 const replyUrl = `https://www.reddit.com/r/devops/comments/1yhu6us/comment/${replyId}/`;
+const legacyReplyUrl = `https://www.reddit.com/r/devops/comments/1yhu6us/what_separates_a_junior_engineer_that_uses_al/${replyId}/`;
 const args = process.argv.slice(2);
 const live = args.includes('--live');
 const liveWeb = live || args.includes('--web');
@@ -116,6 +119,7 @@ async function verifyReddit(client) {
         }],
         ['reddit-post', async () => verifyRedditPost(await fetchPage(client, redditUrl))],
         ['reddit-comment', async () => verifyRedditComment(await fetchPage(client, replyUrl))],
+        ['reddit-legacy-comment', async () => verifyRedditComment(await fetchPage(client, legacyReplyUrl))],
     ];
     let passed = true;
     for (const [name, check] of checks) {
@@ -125,12 +129,14 @@ async function verifyReddit(client) {
 }
 
 function verifyRedditComment(page) {
-    const path = new URL(replyUrl).pathname;
-    assert.equal(new URL(page.url).pathname, path);
+    assert.equal(replyLink(page.url, replyPost)?.id, replyId);
     const content = redditContent(page);
     assert.equal(content?.hasDiscussion, true);
-    const discussion = content.text.split('\n').filter(line => !/^\[[^\]]*\bmore (?:replies|comments)\b/i.test(line));
-    assert.ok(discussion.some(line => line.endsWith(`](${path})`) || line.endsWith(`](${replyUrl})`)), 'Target comment missing');
+    const discussion = discussionLines(page.text.split('\n'));
+    assert.ok(discussion.some(line => {
+        const match = /^\s*\[([^\]]+)\]\(([^\s)]+)\)\s*$/.exec(line);
+        return match && !/\bmore (?:replies|comments)\b/i.test(match[1]) && replyLink(match[2], replyPost)?.id === replyId;
+    }), 'Target comment missing');
     return {archiveCharacters: [...content.text].length};
 }
 

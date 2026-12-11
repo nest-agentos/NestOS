@@ -143,6 +143,9 @@ pub(crate) async fn run(
     let mut url = network::public_url(&args.url)?;
     url.set_fragment(None);
     let is_reddit = reddit::supports(&url);
+    if is_reddit {
+        reddit::normalize_comment_url(&mut url);
+    }
     let client = if is_reddit { reddit_client } else { client };
     let offset = args.offset.unwrap_or(0);
     let document = if offset > 0 {
@@ -421,5 +424,25 @@ mod tests {
             ),
             text
         );
+    }
+
+    #[tokio::test]
+    async fn a_legacy_comment_url_continues_the_same_cached_page() {
+        let canonical =
+            Url::parse("https://www.reddit.com/r/example/comments/abc/comment/def/?context=3")
+                .unwrap();
+        let legacy = "https://old.reddit.com/r/example/comments/abc/title/def/?context=3";
+        let cache = PageCache::default();
+        cache.insert(
+            canonical,
+            Arc::new(Document::new(String::new(), "A reply.".into())),
+        );
+        let client = network::public_client().unwrap();
+        let args = Args {
+            url: legacy.into(),
+            offset: Some(2),
+            max_characters: None,
+        };
+        assert_eq!(run(&client, &client, &cache, args).await.unwrap(), "reply.");
     }
 }

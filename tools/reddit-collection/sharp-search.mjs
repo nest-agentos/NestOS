@@ -56,7 +56,7 @@ function toolFailure(name, content) {
         return failure(code ?? 'REDDIT_PAGE_FILTER_FAILED');
     }
     const status = /\bHTTP (401|403|404|429)\b/i.exec(message)?.[1];
-    const reddit = /^(REDDIT_(?:POST_BLOCKED|LISTING_EMPTY|POST_BODY_UNAVAILABLE))\b/.exec(message)?.[1];
+    const reddit = /^(REDDIT_(?:POST_BLOCKED|LISTING_EMPTY|POST_BODY_UNAVAILABLE|REPLY_BRANCH_UNAVAILABLE))\b/.exec(message)?.[1];
     if (name === 'fetch' && reddit) return failure(reddit);
     return failure(status ? 'REDDIT_UPSTREAM_HTTP_' + status : name === 'fetch' ? 'REDDIT_FETCH_FAILED' : 'REDDIT_SEARCH_FAILED');
 }

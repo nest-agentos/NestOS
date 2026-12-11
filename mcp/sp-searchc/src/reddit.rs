@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use ego_tree::NodeId;
 use htmd::HtmlToMarkdown;
@@ -242,21 +242,22 @@ fn render_comments(
 ) -> Result<Vec<String>, Failure> {
     let comments = selector("shreddit-comment:not([is-promoted]), .thing.comment");
     let body = selector("[slot=comment], .entry > .usertext > .usertext-body");
+    let mut seen = HashSet::new();
     let mut output = Vec::new();
     for comment in document.select(&comments) {
         if let Some(text) = own_comment_body(comment, &comments, &body) {
-            output.push(render_comment(
-                comment,
-                render_content(converter, text)?,
-                url,
-            ));
+            output.extend(render_comment(converter, comment, text, url, &mut seen)?);
         }
     }
-    let replies = selector("a[href*='/comment/']");
+    if linked_comment_id(url, url).is_some_and(|id| !seen.contains(&id.to_ascii_lowercase())) {
+        return Err(Failure::new("REDDIT_REPLY_BRANCH_UNAVAILABLE"));
+    }
+    let replies = selector("a[href*='/comments/']");
+    let mut reply_paths = HashSet::new();
     output.extend(
         document
             .select(&replies)
-            .filter_map(|anchor| reply_link(anchor, url)),
+            .filter_map(|anchor| reply_link(anchor, url, &mut reply_paths)),
     );
     Ok(output)
 }
@@ -274,11 +275,40 @@ fn own_comment_body<'a>(
     })
 }
 
-fn render_comment(comment: ElementRef<'_>, text: String, url: &Url) -> String {
-    let author = comment
+fn render_comment(
+    converter: &HtmlToMarkdown,
+    comment: ElementRef<'_>,
+    body: ElementRef<'_>,
+    post: &Url,
+    seen: &mut HashSet<String>,
+) -> Result<Option<String>, Failure> {
+    let target = comment
+        .attr("permalink")
+        .or_else(|| comment.attr("data-permalink"))
+        .and_then(|href| post.join(href).ok());
+    if target
+        .as_ref()
+        .is_some_and(|target| !same_thread(post, target))
+    {
+        return Ok(None);
+    }
+    let id = comment_id(comment, post, target.as_ref());
+    let path = id.as_deref().and_then(|id| comment_path(post, id));
+    if id.is_some_and(|id| !seen.insert(id)) {
+        return Ok(None);
+    }
+    let author = comment_author(comment);
+    let text = render_content(converter, body)?;
+    Ok(Some(match path {
+        Some(path) => format!("{author}\n\n[Comment]({path})\n\n{text}"),
+        None => format!("{author}\n\n{text}"),
+    }))
+}
+
+fn comment_author(comment: ElementRef<'_>) -> String {
+    comment
         .attr("author")
-        .or_else(|| comment.attr("data-author"));
-    let author = author
+        .or_else(|| comment.attr("data-author"))
         .filter(|value| {
             value
                 .bytes()
@@ -287,36 +317,82 @@ fn render_comment(comment: ElementRef<'_>, text: String, url: &Url) -> String {
         .map_or_else(
             || "[deleted]".into(),
             |value| format!("[{value}](/user/{value}/)"),
-        );
-    let Some(link) = comment
-        .attr("permalink")
-        .or_else(|| comment.attr("data-permalink"))
-        .and_then(|path| url.join(path).ok())
-        .filter(supports)
-        .or_else(|| comment_link(comment, url))
-    else {
-        return format!("{author}\n\n{text}");
-    };
-    format!("{author}\n\n[Comment]({})\n\n{text}", link.path())
+        )
 }
 
-fn comment_link(comment: ElementRef<'_>, url: &Url) -> Option<Url> {
-    let id = comment.attr("thingid")?.strip_prefix("t1_")?;
-    if !id.bytes().all(|c| c.is_ascii_alphanumeric()) || id.is_empty() {
+fn comment_id(comment: ElementRef<'_>, post: &Url, target: Option<&Url>) -> Option<String> {
+    if let Some(id) = target.and_then(|url| linked_comment_id(post, url)) {
+        return Some(id.to_ascii_lowercase());
+    }
+    let id = comment
+        .attr("thingid")
+        .or_else(|| comment.attr("data-fullname"))?
+        .strip_prefix("t1_")?;
+    valid_comment_id(id).then(|| id.to_ascii_lowercase())
+}
+
+fn valid_comment_id(id: &str) -> bool {
+    !id.is_empty() && id.bytes().all(|c| c.is_ascii_alphanumeric())
+}
+
+fn thread(url: &Url) -> Option<(&str, &str)> {
+    let mut path = url.path_segments()?;
+    path.next()?.eq_ignore_ascii_case("r").then_some(())?;
+    let community = path.next()?;
+    path.next()?
+        .eq_ignore_ascii_case("comments")
+        .then_some(())?;
+    Some((community, path.next()?))
+}
+
+fn same_thread(post: &Url, target: &Url) -> bool {
+    supports(target)
+        && thread(post)
+            .zip(thread(target))
+            .is_some_and(|((left, left_id), (right, right_id))| {
+                left.eq_ignore_ascii_case(right) && left_id.eq_ignore_ascii_case(right_id)
+            })
+}
+
+fn linked_comment_id<'a>(post: &Url, target: &'a Url) -> Option<&'a str> {
+    if !same_thread(post, target) {
         return None;
     }
-    let post = url.path_segments()?.take(4).collect::<Vec<_>>().join("/");
-    url.join(&format!("/{post}/comment/{id}/")).ok()
+    let mut path = target.path_segments()?.skip(4);
+    let section = path.next()?;
+    let id = path.next()?;
+    (!section.is_empty()
+        && valid_comment_id(id)
+        && matches!(path.next(), None | Some(""))
+        && path.next().is_none())
+    .then_some(id)
 }
 
-fn reply_link(anchor: ElementRef<'_>, url: &Url) -> Option<String> {
+fn comment_path(post: &Url, id: &str) -> Option<String> {
+    let (community, post_id) = thread(post)?;
+    Some(format!("/r/{community}/comments/{post_id}/comment/{id}/").to_ascii_lowercase())
+}
+
+pub(crate) fn normalize_comment_url(url: &mut Url) {
+    if let Some(path) = linked_comment_id(url, url).and_then(|id| comment_path(url, id)) {
+        url.set_host(Some("www.reddit.com"))
+            .expect("canonical Reddit host");
+        url.set_path(&path);
+    }
+}
+
+fn reply_link(anchor: ElementRef<'_>, url: &Url, paths: &mut HashSet<String>) -> Option<String> {
     let title = label(anchor);
     let lower = title.to_ascii_lowercase();
     if !lower.contains("more replies") && !lower.contains("more comments") {
         return None;
     }
     let target = url.join(anchor.attr("href")?).ok()?;
-    supports(&target).then(|| format!("[{title}]({target})"))
+    let id = linked_comment_id(url, &target)?;
+    let path = comment_path(url, id)?;
+    paths
+        .insert(path.clone())
+        .then(|| format!("[{title}](https://www.reddit.com{path})"))
 }
 
 #[cfg(test)]
@@ -349,6 +425,58 @@ mod tests {
             "[More replies](https://www.reddit.com/r/example/comments/abc/comment/ghi/)"
         ));
         assert_eq!(markdown.matches("Nested reply").count(), 1);
+    }
+
+    #[test]
+    fn classic_and_current_comment_links_render_equivalent_markdown() {
+        let post = Url::parse("https://www.reddit.com/r/example/comments/abc/title/").unwrap();
+        let modern = r#"<shreddit-post post-title="Example"><div slot="text-body">Article.</div></shreddit-post>
+            <shreddit-comment author="writer" thingid="t1_def"><div slot="comment">First reply.</div></shreddit-comment>
+            <a href="/r/example/comments/abc/comment/ghi/">More replies</a>"#;
+        let classic = r#"<div class="thing link"><h1>Example</h1><div class="usertext-body">Article.</div></div>
+            <div class="thing comment" data-author="writer" data-fullname="t1_def"
+                data-permalink="https://old.reddit.com/r/Example/comments/abc/title/DEF/?context=3">
+                <div class="entry"><div class="usertext"><div class="usertext-body">First reply.</div></div></div>
+            </div>
+            <shreddit-comment author="writer" thingid="t1_def"><div slot="comment">Repeated reply.</div></shreddit-comment>
+            <a href="https://old.reddit.com/r/example/comments/abc/title/ghi/?context=3">More replies</a>
+            <a href="/r/example/comments/abc/comment/ghi/">More replies</a>
+            <a href="/r/example/comments/another/title/ghi/">More replies</a>"#;
+        assert_eq!(
+            render(modern, &post).unwrap(),
+            render(classic, &post).unwrap()
+        );
+    }
+
+    #[test]
+    fn normalizes_comment_requests_without_changing_their_query_or_post_links() {
+        for initial in [
+            "https://old.reddit.com/r/Example/comments/abc/title/DEF/?context=3&sort=top",
+            "https://www.reddit.com/r/example/comments/abc/comment/def/?context=3&sort=top",
+        ] {
+            let mut url = Url::parse(initial).unwrap();
+            normalize_comment_url(&mut url);
+            assert_eq!(
+                url.as_str(),
+                "https://www.reddit.com/r/example/comments/abc/comment/def/?context=3&sort=top"
+            );
+        }
+        let post = "https://old.reddit.com/r/example/comments/abc/title/?sort=top";
+        let mut url = Url::parse(post).unwrap();
+        normalize_comment_url(&mut url);
+        assert_eq!(url.as_str(), post);
+    }
+
+    #[test]
+    fn a_comment_request_requires_the_target_in_the_discussion_body() {
+        let url = Url::parse("https://www.reddit.com/r/example/comments/abc/comment/def/").unwrap();
+        let source = r#"<shreddit-post post-title="Example"><div slot="text-body">Article.</div></shreddit-post>
+            <shreddit-comment author="other" thingid="t1_ghi"><div slot="comment">Other reply.</div></shreddit-comment>
+            <a href="/r/example/comments/abc/comment/def/">More replies</a>"#;
+        assert_eq!(
+            render(source, &url).unwrap_err().code,
+            "REDDIT_REPLY_BRANCH_UNAVAILABLE"
+        );
     }
 
     #[test]
