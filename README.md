@@ -4,21 +4,27 @@
 
 [English](README_en.md) · [项目文档](doc/README.md) · [系统架构](doc/runtime-architecture.md)
 
-## 能做什么
+## 用总管会话统筹项目
+
+在 HTTP 工作台打开「总管」，就能用自然语言查询当前账号有权访问的项目、会话、看板、计划和运行状态。总管可以提出新建会话、发起看板决策讨论、启动蜂群或安排受支持的定时任务。需要批准的操作会生成确认卡，确认后可沿回执打开实际会话或运行。 [工作台总管](doc/design/workbench-superadmin.md)
+
+- **Kanban** 把确认的决策拆成有依赖和验收标准的任务。看板跟踪负责人、派发、产物、循环执行与验收。授权的软件交付插件可接入 Git 工作树、合并、构建和部署。 [Kanban 架构](doc/design/kanban-architecture.md) · [开发交付](doc/design/kanban-session-coordination.md)
+- **蜂群** 让不同角色围绕一个主题讨论，在共享黑板上记录证据、分歧与结论。 [蜂群生命周期](doc/design/swarm-discussion-lifecycle.md)
+- **蜂群编排** 将多个讨论组串成可审查的工作流。在装配编排仓库的 Node 宿主上，可以从总管会话提出编排，核对目标项目、成员、模型和预算后启动。各阶段通过黑板快照交接证据，可在检查点审查、纠偏和继续。 [从总管发起蜂群编排](doc/design/multi-swarm-task.md#总管会话的自然语言提案)
+
+例如，在总管会话里发起两组方案评审，让第一组整理证据，第二组独立复核风险。得到结论后，从总管发起 Kanban 决策讨论，在原决策会话确认目标与验收条件，再回总管查看授权看板上的执行进度和待验证事项。
+
+## 工作台功能
 
 | 功能 | 使用方式 |
 | --- | --- |
 | **项目与文档** | 在工作台管理项目文件、笔记、附件和会话。用基于 CodeMirror 6 的 Markdown/MDX 编辑器写作，插入图表、公式和附件，在文档中选中文字向 AI 提问。 [文档内 AI](doc/design/document-ai-chat.md) · [编辑器](libraries/mdxeditor/) |
 | **AI 会话与原生 Harness** | 选择模型、Agent 或已发布的 Flow，引用授权材料，在不同分支继续对话。连接 Cells 后，也可在工作台打开和续接节点上的 Codex、Claude Code 或 DSH 会话。 [会话](doc/llm-session-api.md) · [远程 Harness](doc/design/remote-harness-connections.md) |
 | **工作流与工具** | 用 Flow 组合模型、工具、条件路由和人工检查点，通过界面或 CLI 运行。Tool、Skill、MCP 和外部工具包扩展能力，模型与工具按宿主和项目授权接入。 [Flow](doc/llm-flow-api.md) · [Tool、Skill 与 MCP](doc/design/tool-skill-mcp-capabilities.md) |
-| **蜂群讨论与编排** | 组织不同角色围绕同一主题讨论并维护共享黑板。装配编排仓库的 Node 宿主支持将讨论接成多阶段运行，按快照交接证据，并在检查点审查和继续。 [蜂群](doc/design/swarm-discussion-lifecycle.md) |
-| **Kanban 与交付** | 把确认的决策拆成有依赖和验收标准的任务，跟踪认领、派发、产物和验收。支持循环决策，授权的软件交付插件可以接入 Git 工作树、合并、构建、部署和验证。 [Kanban 架构](doc/design/kanban-architecture.md) · [开发交付](doc/design/kanban-session-coordination.md) |
 | **远程文件与执行** | 通过 Cells 挂载授权目录、同步项目文件或运行远程命令。节点负责原生队列和执行回执，可部署在 Firecracker microVM 中。也可通过独立的 WebDAV 接口挂载文件。 [Cells](tools/cells/README.md) · [项目同步](doc/design/project-sync.md) · [WebDAV](doc/webdav.md) |
 | **知识与内容** | 归档和检索邮件，使用扫描器按规则采集资料，在数字分身中审核有来源的知识。项目梦境可从授权的项目资料和会话中发现可复用经验。 [邮件](libraries/mail/README.md) · [扫描器](doc/design/digital-twin-scanners.md) · [项目梦境](doc/design/dream.md) |
 | **学习与辅助工具** | 在笔记中挖空复习，或使用 Anki Flow 生成卡包。宿主按能力提供图片编辑和交互式终端。 [Anki Flow](doc/design/anki-flow.md) · [图片编辑](doc/design/chat-image-editing.md) · [终端](libraries/terminal-ui/) |
 | **账号与消息通道** | HTTP 宿主可配置多用户、模块权限、模型额度和个人连接。启用并配置消息通道后，可用绑定的 Bot 访问指定项目与 Agent。 [多用户](doc/design/multi-user-management.md) · [消息通道](doc/http-app.md#消息通道) |
-
-例如，先从项目文档和对话收集需求，让蜂群审查方案，再把确认的决定交给看板。开发任务可由已授权的远程 Agent 执行，随后分别核对源码、部署版本和验收结果。
 
 ## 快速开始
 
@@ -34,7 +40,7 @@ nestos httpd --host 127.0.0.1
 
 在浏览器或系统证书设置中信任生成的 `ca.crt`，并导入个人证书 `browser-client.p12`。导入密码见生成目录中的 `client-password.txt`。访问 `https://127.0.0.1:2000`，选择客户端证书。已有有效证书时可直接启动。如果从其他设备访问，证书和监听地址都应使用实际访问地址。
 
-npm 包包含 HTTPS 服务和网页。上面的功能表描述本仓库源码，npm 制品的功能以安装的版本为准。模型调用需要配置可用的模型连接，原生远程执行需要可访问且已授权的 Cells 节点。 [HTTP 宿主配置](doc/http-app.md)
+npm 包包含 HTTPS 服务和网页。上述功能按本仓库源码描述，npm 制品的功能以安装的版本为准。模型调用需要配置可用的模型连接，原生远程执行需要可访问且已授权的 Cells 节点。 [HTTP 宿主配置](doc/http-app.md)
 
 ### 从源码运行
 

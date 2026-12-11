@@ -4,21 +4,27 @@
 
 [中文](README.md) · [Project documentation](doc/README.md) · [Runtime architecture](doc/runtime-architecture.md)
 
-## What you can do
+## Coordinate projects from a Superadmin session
+
+Open Superadmin in the HTTP workbench to ask about the projects, sessions, boards, schedules, and runs your account can access. From the conversation, you can propose a new session, start a Kanban decision discussion, launch a swarm, or schedule a supported task. Actions that require approval show a confirmation card. The receipt links back to the resulting session or run. [Superadmin workbench](doc/design/workbench-superadmin.md)
+
+- **Kanban** turns approved decisions into tasks with dependencies and acceptance criteria. Boards track ownership, dispatch, artifacts, recurring work, and verification. Authorized software delivery plugins can handle Git worktrees, merges, builds, and deployments. [Kanban architecture](doc/design/kanban-architecture.md) · [Software delivery](doc/design/kanban-session-coordination.md)
+- **Swarms** bring different roles together to discuss a topic and record evidence, disagreements, and conclusions on a shared blackboard. [Swarm lifecycle](doc/design/swarm-discussion-lifecycle.md)
+- **Swarm orchestration** connects multiple discussion groups into a reviewable workflow. On a Node host with the workflow store, propose a run from Superadmin and review the target project, participants, models, and budget before launching it. Stages hand off evidence through blackboard snapshots and can pause at checkpoints for review and correction. [Propose a swarm workflow from Superadmin](doc/design/multi-swarm-task.md#总管会话的自然语言提案)
+
+For example, propose a two-group review in Superadmin. One group collects evidence and the second independently reviews the risks. Then open a Kanban decision discussion from Superadmin, confirm the goal and acceptance criteria in that session, and return to Superadmin to check progress and see what still needs verification.
+
+## Workbench features
 
 | Feature | How it works |
 | --- | --- |
 | **Projects and documents** | Manage project files, notes, attachments, and conversations in the workbench. Write Markdown or MDX in a CodeMirror 6 editor, insert diagrams, formulas, and attachments, and ask AI about selected text in a document. [Document AI](doc/design/document-ai-chat.md) · [Editor](libraries/mdxeditor/) |
 | **AI sessions and native harnesses** | Choose a model, Agent, or published Flow, reference authorized materials, and continue conversations on separate branches. Connect a Cells node to open and resume its Codex, Claude Code, or DSH sessions from the workbench. [Sessions](doc/llm-session-api.md) · [Remote harnesses](doc/design/remote-harness-connections.md) |
 | **Workflows and tools** | Use Flows to combine models, tools, conditional routing, and human checkpoints. Run them from the UI or CLI. Tools, Skills, MCP, and external tool packages extend what agents can do under host and project permissions. [Flows](doc/llm-flow-api.md) · [Tools, Skills, and MCP](doc/design/tool-skill-mcp-capabilities.md) |
-| **Swarm discussions and orchestration** | Bring multiple roles together around a topic and keep their findings on a shared blackboard. A Node host with the workflow store can chain discussions into multiple stages, hand off evidence through snapshots, and pause for review at checkpoints. [Swarm lifecycle](doc/design/swarm-discussion-lifecycle.md) |
-| **Kanban and delivery** | Turn approved decisions into tasks with dependencies and acceptance criteria. Track claims, dispatch, artifacts, and review. Recurring decisions are supported, and authorized software delivery plugins can handle Git worktrees, merges, builds, deployments, and verification. [Kanban architecture](doc/design/kanban-architecture.md) · [Software delivery](doc/design/kanban-session-coordination.md) |
 | **Remote files and execution** | Use Cells to mount authorized directories, sync project files, or run remote commands. The node owns native queues and execution receipts and can run inside a Firecracker microVM. A separate WebDAV integration provides file mounts. [Cells](tools/cells/README.md) · [Project sync](doc/design/project-sync.md) · [WebDAV](doc/webdav.md) |
 | **Knowledge and content** | Archive and search email, collect materials with configurable scanners, and review source-backed knowledge in Digital Twin. Project Dream can surface reusable findings from authorized project materials and conversations. [Mail](libraries/mail/README.md) · [Scanners](doc/design/digital-twin-scanners.md) · [Project Dream](doc/design/dream.md) |
 | **Learning and utilities** | Review cloze cards in notes or use the Anki Flow to generate decks. Image editing and interactive terminals are available on hosts that provide the required capabilities. [Anki Flow](doc/design/anki-flow.md) · [Image editing](doc/design/chat-image-editing.md) · [Terminal](libraries/terminal-ui/) |
 | **Accounts and messaging channels** | Configure multiple users, module permissions, model quotas, and personal connections on the HTTP host. Once messaging is enabled and configured, a bound bot can access its assigned project and Agent. [Multi-user hosting](doc/design/multi-user-management.md) · [Messaging channels](doc/http-app.md#消息通道) |
-
-For example, collect requirements from documents and conversations, ask a swarm to review the options, and move the approved decision to Kanban. An authorized remote agent can run the development task, while the delivery workflow verifies the source changes, deployed version, and acceptance results.
 
 ## Quick start
 
@@ -34,7 +40,7 @@ nestos httpd --host 127.0.0.1
 
 Trust the generated `ca.crt` and import `browser-client.p12` in your browser or system certificate settings. The import password is in `client-password.txt` in the generated directory. Open `https://127.0.0.1:2000` and select the client certificate. If you already have valid certificates, start the server directly. For access from another device, configure the certificate and listener for the address that device uses.
 
-The npm package includes the HTTPS server and browser UI. The feature table describes the source in this repository. npm features depend on the installed release. Model calls require a configured connection, and native remote execution requires a reachable, authorized Cells node. [HTTP host configuration](doc/http-app.md)
+The npm package includes the HTTPS server and browser UI. The features above describe the source in this repository. npm features depend on the installed release. Model calls require a configured connection, and native remote execution requires a reachable, authorized Cells node. [HTTP host configuration](doc/http-app.md)
 
 ### Run from source
 
