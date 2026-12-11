@@ -50,6 +50,10 @@ test('loads the approved module in process, restores it without a browser, and s
         const receipt = await host.install(operation, input, authorize);
         expect(receipt).toMatchObject({result: 'succeeded', operationId: operation});
         expect(await host.install(operation, input, authorize)).toEqual(receipt);
+        expect(await host.list()).toMatchObject([{state: 'disabled', ready: false, pages: []}]);
+        await expect(host.page(id)).rejects.toMatchObject({code: 'EXTENSION_NOT_ENABLED'});
+        expect(await host.control(randomUUID(), id, 'enable', authorize)).toMatchObject({result: 'succeeded'});
+        expect(await host.install(randomUUID(), input, authorize)).toMatchObject({result: 'succeeded'});
         expect(await host.page(id)).toMatchObject({title: 'Fixture'});
         const requestId = randomUUID(), body = Buffer.from(JSON.stringify({requestId}));
         await expect(host.invoke(id, 'POST', '/', body, '127.0.0.1', deny)).rejects.toMatchObject({code: 'ADMIN_REQUIRED'});
@@ -67,7 +71,12 @@ test('revokes ingress, retries managed cleanup and removes extension data and co
     await scope(async host => {
         await approve(host, true);
         expect(await host.install(randomUUID(), input, authorize)).toMatchObject({result:'succeeded'});
-        expect(resources).toHaveBeenCalledWith(id, 'check');
+        expect(resources.mock.calls).toEqual([[id, 'check']]);
+        expect(await host.list()).toMatchObject([{state:'disabled', ready:false}]);
+        resources.mockRejectedValueOnce(new Error('resources unavailable'));
+        expect(await host.control(randomUUID(), id, 'enable', authorize)).toMatchObject({result:'failed'});
+        expect(await host.list()).toMatchObject([{state:'disabled', ready:false}]);
+        expect(await host.control(randomUUID(), id, 'enable', authorize)).toMatchObject({result:'succeeded'});
         expect(await host.control(randomUUID(), id, 'disable', authorize)).toMatchObject({result:'succeeded'});
         await expect(host.page(id)).rejects.toMatchObject({code:'EXTENSION_NOT_ENABLED'});
         expect(await host.control(randomUUID(), id, 'enable', authorize)).toMatchObject({result:'succeeded'});
@@ -79,7 +88,7 @@ test('revokes ingress, retries managed cleanup and removes extension data and co
         const removed = await host.control(operation, id, 'remove', authorize);
         expect(removed).toMatchObject({result:'succeeded'});
         expect(await host.control(operation, id, 'remove', authorize)).toEqual(removed);
-        expect(resources.mock.calls).toEqual([[id, 'check'], [id, 'purge'], [id, 'purge']]);
+        expect(resources.mock.calls).toEqual([[id, 'check'], [id, 'check'], [id, 'check'], [id, 'check'], [id, 'purge'], [id, 'purge']]);
         expect(await host.list()).toEqual([]);
         await expect(access(host.storage.directory(id))).rejects.toMatchObject({code:'ENOENT'});
         await expect(access(join(host.storage.root, 'approved', id + '.json'))).rejects.toMatchObject({code:'ENOENT'});

@@ -40,7 +40,7 @@ export class ExtensionStorage {
     }
     async install(bundle: ExtensionBundle, bytes: Buffer, digest: string, approval: Approval, operationId: string) {
         const stage = join(this.root, 'installed', '.stage-' + operationId);
-        const entry: ExtensionEntry = {id: bundle.id, sha256: digest, managed: approval.managed ?? false, state: 'enabled'};
+        const entry: ExtensionEntry = {id: bundle.id, sha256: digest, managed: approval.managed ?? false, state: 'disabled'};
         await rm(stage, {recursive:true, force:true});
         await mkdir(stage, {mode: 0o700});
         try {

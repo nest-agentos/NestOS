@@ -58,10 +58,10 @@ export class HostExtensions {
             const existing = await this.storage.entry(bundle.id);
             if (existing?.state === 'removing') throw new ExtensionError(409, 'EXTENSION_REMOVE_PENDING');
             if (existing && existing.sha256 !== digest) throw new ExtensionError(409, 'EXTENSION_VERSION_ALREADY_INSTALLED');
+            if (existing) return;
             if (approval.managed) await this.resources(bundle.id, 'check');
             if (!await authorize()) throw new ExtensionError(403, 'ADMIN_REQUIRED');
-            const entry = existing ?? await this.storage.install(bundle, bytes, digest, approval, operationId);
-            await this.enable(entry);
+            await this.storage.install(bundle, bytes, digest, approval, operationId);
         });
     }
     control(operationId: string, id: string, action: HostExtensionAction, authorize: () => Promise<boolean>) {
@@ -75,7 +75,7 @@ export class HostExtensions {
             }
             if (entry.state === 'removing' && action !== 'remove') throw new ExtensionError(409, 'EXTENSION_REMOVE_PENDING');
             if (!await authorize()) throw new ExtensionError(403, 'ADMIN_REQUIRED');
-            if (action === 'enable') return this.enable(entry);
+            if (action === 'enable') return this.enable(entry, authorize);
             await this.storage.setState(entry, action === 'remove' ? 'removing' : 'disabled');
             await this.stop(id);
             if (action === 'remove') {
@@ -101,10 +101,14 @@ export class HostExtensions {
         if (!entry || entry.state !== 'enabled' || this.closed) throw new ExtensionError(404, 'EXTENSION_NOT_ENABLED');
         return entry;
     }
-    private async enable(entry: ExtensionEntry) {
+    private async enable(entry: ExtensionEntry, authorize: () => Promise<boolean>) {
+        await this.storage.approval(entry.id, entry.sha256);
+        if (entry.managed) await this.resources(entry.id, 'check');
+        if (!await authorize()) throw new ExtensionError(403, 'ADMIN_REQUIRED');
         await this.storage.prepareState(entry);
         const updated = await this.storage.setState(entry, 'enabled');
-        await this.start(updated);
+        try {await this.start(updated);}
+        catch (error) {await this.storage.setState(updated, entry.state); throw error;}
     }
     private start(entry: ExtensionEntry): Promise<ExtensionModule> {
         const current = this.modules.get(entry.id);
