@@ -5,11 +5,12 @@ import {createServer} from 'node:http';
 import {availableParallelism, loadavg} from 'node:os';
 import {createInterface} from 'node:readline';
 import {fileURLToPath} from 'node:url';
+import {redditContent} from '../../tools/reddit-collection/reddit-content.mjs';
 import {fetchPage, sharpSearchClient} from '../../tools/reddit-collection/sharp-search.mjs';
 
 const returnedUrl = 'https://example.com/';
 const rfcUrl = 'https://www.rfc-editor.org/rfc/rfc9111.txt';
-const redditUrl = 'https://www.reddit.com/r/rust/comments/1iu3l0a/?sort=top';
+const redditUrl = 'https://www.reddit.com/r/LocalLLaMA/comments/1uc3wg9/local_llm_inference_optimization_the_complete/?sort=top';
 const args = process.argv.slice(2);
 const live = args.includes('--live');
 const liveReddit = live || args.includes('--reddit');
@@ -79,16 +80,45 @@ async function verifyLive(client, counts) {
 }
 
 async function verifyReddit(client) {
-    const start = performance.now();
-    const posts = await fetchPage(client, 'https://www.reddit.com/r/rust/new/');
-    assert.match(posts.text, /\/r\/rust\/comments\//i);
-    const filtered = JSON.parse(await client.call('reddit_filter', {community: 'rust', minAgeMinutes: 0, maxAgeMinutes: 120, minComments: 1}));
-    assert.ok(filtered.pages > 0 && filtered.scanned > 0 && Array.isArray(filtered.posts));
-    const post = await fetchPage(client, redditUrl);
-    assert.match(post.title ?? '', /Rust 1\.85/i);
-    assert.match(post.text, /## Comments Section/);
-    console.log(JSON.stringify({case: 'reddit-live', result: 'success', pages: filtered.pages, scanned: filtered.scanned,
-        elapsedMs: Math.round(performance.now() - start)}));
+    const checks = [
+        ['reddit-listing', async () => {
+            const page = await fetchPage(client, 'https://www.reddit.com/r/rust/new/');
+            const posts = new Set(page.text.match(/\/r\/rust\/comments\/[a-z0-9]+\//gi));
+            assert.ok(posts.size > 0);
+            return {posts: posts.size};
+        }],
+        ['reddit-filter', async () => {
+            const filter = {community: 'rust', minAgeMinutes: 0, maxAgeMinutes: 120, minComments: 1};
+            const result = JSON.parse(await client.call('reddit_filter', filter));
+            const {pages, scanned, posts, coveredWindow} = result;
+            assert.ok(pages > 0 && pages <= 8 && scanned > 0 && Array.isArray(posts));
+            assert.equal(coveredWindow, true);
+            return {pages, scanned, posts: posts.length};
+        }],
+        ['reddit-post', async () => verifyRedditPost(await fetchPage(client, redditUrl))],
+    ];
+    let passed = true;
+    for (const [name, check] of checks) {
+        passed = await reportCheck(name, check) && passed;
+    }
+    assert.ok(passed, 'Reddit live verification failed');
+}
+
+function verifyRedditPost(page) {
+    assert.ok(new URL(page.url).pathname.includes('/comments/1uc3wg9/'));
+    const content = redditContent(page);
+    assert.ok(content?.title?.toLowerCase().includes('inference optimization'));
+    assert.equal(content.hasDiscussion, true);
+    return {archiveCharacters: [...content.text].length};
+}
+
+async function reportCheck(name, check) {
+    const started = performance.now();
+    let result;
+    try {result = {result: 'success', ...await check()};}
+    catch (error) {result = {result: 'failure', code: error.code ?? error.name};}
+    console.log(JSON.stringify({case: name, ...result, elapsedMs: Math.round(performance.now() - started)}));
+    return result.result === 'success';
 }
 
 const server = fixture();

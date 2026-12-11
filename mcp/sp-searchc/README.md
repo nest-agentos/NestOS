@@ -1,6 +1,6 @@
 # SP Search Rust 服务
 
-`sp-searchc` 提供兼容现有工具箱与采集客户端的 Streamable HTTP MCP 入口 `/mcp`。Rust 处理请求、搜索结果、公开网页和 Reddit 抓取、正文转换、列表筛选与续页。搜索通过配置的 SearXNG JSON 接口获得搜索结果。SearXNG 是独立搜索引擎，仍可使用现有安装。
+`sp-searchc` 提供兼容现有工具箱与采集客户端的 Streamable HTTP MCP 入口 `/mcp`。Rust 处理请求、搜索结果、公开网页和 Reddit 抓取、正文转换、列表筛选与续页。搜索读取兼容 SearXNG 的 JSON 接口，生产使用独立的 SearXNG。
 
 | MCP 工具 | 行为 |
 | --- | --- |
@@ -14,14 +14,40 @@
 
 ## 分阶段验收
 
-1. 先在临时端口验证 MCP 发现、搜索响应、拒绝本地地址和工具数量。
+1. 先在临时端口验证 MCP 发现、搜索响应、拒绝本地地址和工具数量。替换搜索引擎时，对照同一台 VM 上的真实搜索结果和延迟。
 2. 验证普通网页的标题、正文和长正文续页。
 3. 用相同 Reddit 板块和帖子对照独立 Python 服务与 Rust，检查帖子 ID、发帖时间、回复数、评论链接和邮件归档回执。两端使用能拿到真实页面的相同出口。
 4. 在相同端口切换服务，实际检查定时抓取的写入数量和邮件页。保留上一个可运行包，回退时重新应用原清单和制品。
 
+### 搜索引擎对照
+
+2026-12-10 在同一台 `sp-search` VM，用透明 TUN 出口，分别把临时 `sp-searchc 0.2.0` 实例连到生产 SearXNG 8888 和 RustXNG 0.40.1。RustXNG 使用 `standard` 配置，启用 35 个搜索源，未加载本地索引。VM 有 1 个 vCPU，测试时一分钟负载为 0.00。两个后端均通过 MCP 工具发现和三个真实搜索样本。每次 MCP 搜索使用一次 HTTP 请求、一次逻辑调用，`limit=3` 均返回三条与原始 JSON 匹配的结果。RustXNG 的 `limit=1` 也通过。
+
+| 样本 | RustXNG / SearXNG 唯一结果数 | 本轮首次 JSON 查询耗时 | 后续 MCP 查询耗时 | 前十 URL 重合数 |
+| --- | --- | --- | --- | --- |
+| Tokio 运行时文档 | 54 / 24 | 2,410 / 2,429 ms | 793 / 864 ms | 1 |
+| HTTP Semantics RFC 9110 | 30 / 25 | 715 / 986 ms | 16 / 1,043 ms | 0 |
+| Rust 所有权与借用 | 10 / 27 | 859 / 890 ms | 13 / 993 ms | 0 |
+
+RustXNG 前十条结果在两个英文样本均命中预期文档域名，中文 Rust 样本没有命中 `rust-lang.org` 或 `rustwiki.org`。逐源复测中，默认语言的十条结果全部来自 MDN，单独查询中文维基百科和 Mwmbl 均返回零条。维基百科对照样本「中国科学院」在默认语言走 `ja.wikipedia.org`，指定 `zh-CN` 后走 `zh.wikipedia.org`，分别返回十条。RustXNG 0.40.1 会在自动语言检测中把汉字归入日语。 [RustXNG 0.40.1 语言识别实现](https://gitlab.com/sahenjp/rustxng-mirror/-/blob/v0.40.1/src/query.rs)
+
+MDN 适配器会把 `zh-CN` 缩成 `zh`。在临时 RustXNG 上用 `--config` 为简体中文样本叠加以下配置，MDN 的 `fetch` 查询从 HTTP 错误、零条结果变为十条简体中文结果。MCP 查询 `!mdn :zh-CN fetch` 返回三条简体中文结果。此配置将 MDN 的中文请求统一映射到简体中文，Rust 专门文档的覆盖仍待通过，生产继续使用 SearXNG。 [MDN 本地化说明](https://developer.mozilla.org/en-US/docs/MDN/Community/Translated_content)
+
+```toml
+[[engines]]
+name = "mdn"
+language_map = { en = "en-US", zh = "zh-CN" }
+```
+
+同一 VM 临时索引了 Rust 中文手册的四页。显式使用 `!local_index` 时，所有权与借用、生命周期、哈希表三个样本均在 MCP 前三条命中对应章节，耗时 6–10 ms。标准配置把索引结果与其他来源混合后，所有权与借用、生命周期两个样本仍命中，哈希表样本前十没有命中。该结果只涵盖已收录的文档。 [Rust 中文手册源码及许可](https://github.com/rust-lang-cn/book-cn) · [RustXNG 本地索引说明](https://gitlab.com/sahenjp/rustxng-mirror/-/blob/v0.40.1/docs/LOCAL-INDEX.md)
+
+### Reddit 与邮件归档对照
+
 2026-12-10 同一 `sp-search` VM 的直连验收中，系统 DNS 和生产 Python 使用的 DoH 返回不同的 IPv4。用两组地址分别请求 `/r/rust/new/`，均收到 8,408 字节的 HTTP 200 验证页，帖子卡片为零。Python 生产后端的列表视图能返回帖子卡片，其抓取流程包含验证处理。
 
-Rust 候选已在该 VM 验证普通网页可读。对于上游验证页，列表和帖子抓取返回 `REDDIT_POST_BLOCKED`，筛选返回 `REDDIT_PAGE_BLOCKED`。真实 Reddit 内容与邮件归档对照仍待通过。已有的获批 Reddit Data API 工具连接可用于列表验收，正文和回复还需接入授权读取再进行对照。 [SP Search 采集配置](../sp-search/README.md#定时采集) · [Reddit Data API 条款](https://redditinc.com/policies/data-api-terms)
+Rust 候选已在该 VM 验证普通网页可读。对于上游验证页，列表和帖子抓取返回 `REDDIT_POST_BLOCKED`，筛选返回 `REDDIT_PAGE_BLOCKED`。采集和列表的 19 个本地用例通过，覆盖续页、回复、已存邮件重下载及验证页错误。真实 Reddit 内容与邮件归档对照仍待通过。
+
+当前验收账户没有配置 Reddit Data API 连接。现有采集包使用该连接读取列表，真实正文、回复及邮件归档还需要涵盖相应用途的获批入口。Reddit 已于 2026-10-31 停止接收新的公开 Data API 准入申请，既有应用按官方时间表迁移至开发者平台。通过 Data API 归档须同步清理 Reddit 侧已删除的内容。 [SP Search 采集配置](../sp-search/README.md#定时采集) · [Reddit API 迁移时间表](https://support.reddithelp.com/hc/en-us/articles/54353370049684-Changelog-October-8-2026) · [Reddit Data API 说明](https://support.reddithelp.com/hc/en-us/articles/16160319875092-Reddit-Data-API-Wiki)
 
 在 NestOS 根目录运行以下命令。常规 MCP 验收使用本地 SearXNG 样本。`--reddit` 单独验证 Reddit 列表、筛选、正文和评论。`--live` 另检查普通网页和正文续页。上游失败会使真实验收返回失败。
 
