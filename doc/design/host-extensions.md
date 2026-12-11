@@ -19,6 +19,6 @@
 ## 导入与移除
 
 1. 运维核对包的 SHA-256，在 httpd 私有 `authDir/host-extensions/approved/<id>.json` 写入权限为 0600 的 `{"sha256":"…","managed":true}`。纯宿主扩展可省略 `managed`。按包说明准备 `prepared/<id>`，目录权限为 0700。
-2. 有 OS 资源的扩展由 root 注册清理程序 `/etc/nestos/host-extensions/<id>/cleanup`，实现 `check`、`purge`、`verify`。安装 [通用资源控制器](../../tools/host-extensions/nestos-extension-resources) 至 `/usr/local/libexec/nestos-extension-resources`，创建 root 所有的 `/var/lib/nestos/host-extension-removals`。用 sudoers 为 httpd 服务账号授予该控制器的固定 `check <id>` 和 `purge <id>`。清理程序只处理扩展专属资源及明确登记的目标。
+2. 有 OS 资源的扩展由 root 注册清理程序 `/etc/nestos/host-extensions/<id>/cleanup`，实现 `check`、`purge`、`verify`。安装 [通用资源控制器](../../tools/host-extensions/nestos-extension-resources) 至 `/usr/local/libexec/nestos-extension-resources`，创建 root 所有的 `/var/lib/nestos/host-extension-removals`。用 sudoers 为 httpd 服务账号授予该控制器的 `check <id>` 和 `purge <id>`，可按扩展逐项授权，也可由该账号管理全部 root 登记的清理计划。清理程序只处理扩展专属资源及明确登记的目标。
 3. 管理员进入「设置 → 扩展」导入已审批包。权限与资源就绪时立即启用。停用关闭适配器请求入口，保留配置、凭据、审计及资源。
 4. 移除先撤销入口并排空在途工作，再执行 OS 清理与核对。随后删除已安装制品、私有状态、审计和审批。清理中断时显示移除中，重新发起移除继续核对。宿主保留最小操作回执。
