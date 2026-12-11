@@ -44,7 +44,25 @@ guest 创建无登录 `codemcp` 服务账号。以该账号可读、项目内用
 }
 ```
 
-`guestName` 对应 guest TLS 证书的 DNS SAN。部署专用 CA 并在 guest 配置中固定 NestOS 客户端证书指纹。轮换时先登记旧、新两个指纹，重新启动 guest 服务并更新 NestOS 证书，验证新连接后移除旧指纹。现行版本从直连地址取源 IP。反代部署显示对端代理 IP，适合直连用户区分的部署应保留客户端直连入口。
+`guestName` 对应 guest TLS 证书的 DNS SAN。部署专用 CA 并在 guest 配置中固定 NestOS 客户端证书指纹。轮换时先登记旧、新两个指纹，重新启动 guest 服务并更新 NestOS 证书，验证新连接后移除旧指纹。
+
+默认以实际 TLS 对端地址审计。有反代的部署在私有 `host.json` 中添加 `trustedProxy`，然后在扩展页停用并重新启用 CodeMCP。以下值由部署替换为实际的私有 CA 路径、代理地址和证书指纹。
+
+```json
+{
+  "trustedProxy": {
+    "ca": "/absolute/private/authDir/host-extensions/installed/codemcp/state/proxy-client-ca.pem",
+    "peers": [
+      {
+        "address": "192.0.2.10",
+        "fingerprints": ["1111111111111111111111111111111111111111111111111111111111111111"]
+      }
+    ]
+  }
+}
+```
+
+CA 文件保存在扩展私有状态目录，模式为 0600。登记每跳的精确 IPv4 或 IPv6，以无冒号的 64 位十六进制填写客户端证书 SHA-256 指纹。面向客户端的边缘代理用对端地址覆盖入站 `X-Forwarded-For`，内部代理向链右侧追加对端地址。末跳与 CodeMCP 建立双向 TLS 后，网关才考虑此转发链。代理须保留 CodeMCP 配置的 HTTPS authority 和项目路径。证书轮换可先并列登记新旧指纹，再更换代理证书并移除旧指纹。
 
 从「设置 → 扩展 → CodeMCP」绑定项目 ID、选择部署登记的来源、为启用的 NestOS 账号签发令牌。客户端使用页面给出的项目 HTTPS URL 和 Bearer。新令牌默认 30 天到期，可选 1 至 90 天，签发时一次展示。停用单个项目时撤销该项目已签发的凭据。关闭总开关时拒绝 MCP 请求，保留项目、未撤销凭据、审计和 VMM 管理。重新启用后客户端重新初始化会话。
 
