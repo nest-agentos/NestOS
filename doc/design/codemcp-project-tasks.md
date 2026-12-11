@@ -1,0 +1,38 @@
+# NestOS 项目的 CodeMCP 接入
+
+NestOS 使用 CodeMCP 提供项目读取、构建、验证和运行。项目凭据默认只有读取权限。管理员先绑定已登记的来源，再按凭据授权「允许执行已批准的项目任务」。源码和已安装依赖由运维准备，浏览器管理授权、启停和恢复。
+
+## 源码直通与任务工作树
+
+生产将宿主 `/home/li/share/prj` 设为授权根，仅把其中的 `x1` 以读写 VirtioFS 挂载到 `cell-cmcp:/workspace/projects/x1`。同共享组中，`cell-x1` 可继续挂载父目录 `/home/li/share/prj`。CodeMCP 只将 x1 的根目录登记为该项目来源。VMM 设置展示宿主路径、guest 路径、来源类型和挂载权限。备选布局可明确加入 `nkvm` 并指定其只读或读写权限。未登记的同级项目在 guest 的挂载视图中不可见。
+
+Firecracker 的目录授权保持独占默认值。显式将同组绑定设为 `single-writer` 可允许一个读写挂载和多个只读挂载。设为 `multi-writer` 可允许两个读写挂载。共享绑定使用 `cache = "never"`，不同组的重叠目录和无法确定的 mount 别名继续拒绝。多写运行环境的 Git、依赖安装和制品输出应使用独立工作树。
+
+项目任务在单独的工作树中执行。任务开始前核对 Git HEAD，工作树映射到沙箱内的 `/work`，操作的独立输出目录映射到 `/out`。管理员登记命令及参数数组，客户端选择任务 ID。任务沙箱关闭网络、限制运行时间和输出。扩展可以开放多个来源，当前 guest 同时运行一个项目任务。
+
+## MCP 工具与操作流程
+
+| 需要 | MCP 工具 |
+| --- | --- |
+| 确认项目、绑定修订、任务权限和工作树版本 | `get_project_info` |
+| 读取可授权的源码 | `read_file`、`list_directory`、`search_files` |
+| 发现项目提供的构建和验证命令 | `list_project_tasks` |
+| 用稳定 UUID 启动和重试同一个任务 | `start_project_task` |
+| 核对退出码、状态、有界输出和产物列表 | `get_project_task` |
+| 请求取消并等待实际终态 | `cancel_project_task` |
+| 读取编译任务声明的文本产物和摘要 | `read_project_artifact` |
+
+同一操作 ID 重试时返回原回执。断连后用原 ID 查询，guest 重启后未完成的记录可核对为待确认。任务提交和查询绑定项目、来源及凭据。宿主 SeqFile 记录项目、工具、状态码和操作 ID，stdout/stderr 仅通过授权任务回执交付。
+
+## NestOS 任务和实施顺序
+
+| 任务 | 已提供的命令及验收 |
+| --- | --- |
+| 编译共享包 | `pnpm --filter @nestos/common build`，读取带 SHA-256 的 `build.json` |
+| HTTP 类型检查 | `pnpm --filter @nestos/http-app typecheck`，核对退出码 |
+| 文档验证 | `pnpm docs:check`，核对退出码和有界输出 |
+| CLI 执行 | `pnpm cli help`，核对 CLI 入口实际启动 |
+| HTTP 完整 release | 部署示例提供 `pnpm httpd:build --no-activate --receipt`，需预置离线依赖缓存和更大制品空间 |
+| 源码写入 | 文件写入工具需另接单独授权、版本条件和可核对回执。挂载读写权限可承载该能力。 |
+
+宿主扩展导入后默认停用。更新已有包时先停用，再导入并确认新版本，随后手动启用。升级保留项目、凭据、设置和审计。操作路径和独立仓库示例见 [部署说明](nestos-codemcp-deploy.md)。
