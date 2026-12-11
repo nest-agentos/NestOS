@@ -47,7 +47,8 @@ export class UserApplications {
                 const harness = billedHarnessForProfile(userId, profileId);
                 if (harness && options.sshVmmTargets?.[userId]?.vmId === serverId)
                     budgets?.harnesses.require({userId, vmId: serverId, harness});
-            }, userId => options.sshVmmTargets?.[userId]?.vmId);
+            }, userId => options.sshVmmTargets?.[userId]?.vmId,
+            serverId => Object.keys(options.sshVmmTargets ?? {}).find(userId => options.sshVmmTargets?.[userId]?.vmId === serverId));
     }
     listCellsProjects(userId: string, serverId: string) {
         if (!this.managedCells) throw new FSError('ECAPABILITY', 'Managed Cells access unavailable');

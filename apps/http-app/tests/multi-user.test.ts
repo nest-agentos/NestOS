@@ -364,23 +364,44 @@ async function assertAssignedCellsProjects(aliceGrant: {userId: string; projectI
 it('lists and mounts only owned projects on the assigned VMM and retains the admin revocation boundary', async () => {
     const userId = 'vmm-owner';
     const cells = await managedCellsFixture(userId), peer = await enrollBob(userId);
-    const remote = (await view(admin.fetcher, 'own-vmm-admin')).services.projects.remoteMounts!;
+    const administrator = await view(admin.fetcher, 'own-vmm-admin');
+    const projects = administrator.services.projects, remote = projects.remoteMounts!;
     const connectionId = await remote.saveConnection({name:'Own project node', endpoint:cells.endpoint}, 'SHARED_CELLS_TOKEN');
     const endpoint = origin() + '/api/user-permissions/cells/projects/own';
+    const legacy = await projects.createRemote('Legacy VMM project', null, connectionId, '/docs/alice-native');
+    const openFiles = await projects.openFiles(legacy.path);
+    expect(await openFiles.fs.driver.readContent('/note.txt')).toBeDefined();
     const serverId = 'managed-node';
     sshVmmTargets[userId] = {vmId:serverId, host:'127.0.0.1', port:22, fingerprint:'SHA256:'+'b'.repeat(43)};
     try {
+        const before = cells.requests.length;
+        await assertLegacyVmmDenied(projects, legacy.project.id, legacy.path, connectionId);
+        await expect(openFiles.fs.driver.readContent('/note.txt')).rejects.toMatchObject({code:'EACCES'});
+        expect(cells.requests).toHaveLength(before);
         const existing = await (await admin.fetcher(origin()+'/api/user-permissions/cells')).json();
         const expectedRevision = existing.nodes.find((node: {serverId:string}) => node.serverId === serverId)?.revision ?? 0;
         expect((await writeCellsAccess('', {serverId, expectedRevision, mode:'individual', users:[{userId, connectionId}]})).status).toBe(200);
         await assertOwnVmmProjectIsolation(endpoint, peer.fetcher, userId, serverId);
     } finally {
         delete sshVmmTargets[userId];
+        await openFiles.dispose();
+        await administrator.backend.unmountProject(legacy.project.id);
         await remote.removeConnection(connectionId);
         await peer.restore();
         await cells.close();
     }
 }, 20_000);
+
+async function assertLegacyVmmDenied(projects: Awaited<ReturnType<typeof view>>['services']['projects'], id: string, folder: string, connectionId: string) {
+    expect((await projects.list()).map(project => project.project.id)).not.toContain(id);
+    expect((await projects.navigation({path:'/'})).projects.map(project => project.project.id)).not.toContain(id);
+    await expect(projects.openFiles(folder)).rejects.toMatchObject({code:'ENOENT'});
+    await expect(projects.createRemote('Duplicate VMM', null, connectionId, '/docs/alice-native')).rejects.toMatchObject({code:'EACCES'});
+    const remote = projects.remoteMounts!;
+    await expect(remote.projectHarness(id)).rejects.toMatchObject({code:'ECAPABILITY'});
+    await expect(remote.browseDirectories(connectionId, '/')).rejects.toMatchObject({code:'EACCES'});
+    await expect(remote.removeConnection(connectionId)).rejects.toMatchObject({code:'EBUSY'});
+}
 
 async function assertOwnVmmProjectIsolation(endpoint: string, fetcher: typeof fetch, userId: string, serverId: string) {
     const send = (input: object) => fetcher(endpoint, {method:'POST',headers:{'Content-Type':'application/json'},

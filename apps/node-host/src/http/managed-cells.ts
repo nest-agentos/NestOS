@@ -22,7 +22,9 @@ const change = z.union([
 export class ManagedCells {
     constructor(private readonly identities: CellsIdentities, private readonly enrolled: () => Promise<string[]>,
         private readonly adminCells: () => Promise<ProjectRemoteMountService | undefined>,
-        private readonly admitHarness?: (userId: string, serverId: string, profileId: string) => void, private readonly assignedVmm?: (userId: string) => string | undefined) {}
+        private readonly admitHarness?: (userId: string, serverId: string, profileId: string) => void,
+        private readonly assignedVmm?: (userId: string) => string | undefined,
+        private readonly vmmOwner?: (serverId: string) => string | undefined) {}
 
     forUser(userId: string, audit: AuditPort): ManagedCellsAccess {
         const authorize = async (mount: ProjectRemoteMount) => {
@@ -73,7 +75,8 @@ export class ManagedCells {
 
     serverAllowed(userId: string, serverId: string): boolean {
         const assigned = userId === 'admin' ? undefined : this.assignedVmm?.(userId);
-        return !assigned || assigned === serverId;
+        const owner = this.vmmOwner?.(serverId);
+        return (!owner || owner === userId) && (!assigned || assigned === serverId);
     }
 
     private ownScope(userId: string) {

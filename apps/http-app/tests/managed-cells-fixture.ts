@@ -49,6 +49,11 @@ async function reply(request: IncomingMessage, response: ServerResponse, request
     }
 
     if (path === '/v1/api/projects/list') return json(response, {ok: true, value: {projects: ['alice-native', 'bob-native'].map(id => projectRecord(id, authorization))}});
+    if (path === '/v1/api/projects/register') {
+        const input = JSON.parse(await body(request));
+        if (input.alias !== 'docs' || input.path !== 'alice-native') return json(response, {ok: false, error: {code: 'EINVAL'}});
+        return json(response, {ok: true, value: {node, project: projectRecord(input.path, authorization)}});
+    }
     if (path === '/v1/api/projects/read') {
         const {projectId} = JSON.parse(await body(request));
         if (!['alice-native', 'bob-native'].includes(projectId)) return json(response, {ok: false, error: {code: 'ENOENT'}});
