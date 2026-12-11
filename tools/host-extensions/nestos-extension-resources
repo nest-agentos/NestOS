@@ -1,0 +1,71 @@
+#!/usr/bin/python3 -I
+import os
+import re
+import stat
+import subprocess
+import sys
+from pathlib import Path
+
+PLANS = Path("/etc/nestos/host-extensions")
+RECEIPTS = Path("/var/lib/nestos/host-extension-removals")
+SAFE_ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LANG": "C.UTF-8"}
+
+
+def trusted(path, kind):
+    info = path.lstat()
+    if info.st_uid != 0 or info.st_mode & 0o022 or not kind(info.st_mode):
+        raise ValueError("Unsafe extension resource registration")
+
+
+def directory(path):
+    for parent in reversed(path.parents):
+        trusted(parent, stat.S_ISDIR)
+    trusted(path, stat.S_ISDIR)
+
+
+def run(plan, action):
+    trusted(plan, stat.S_ISREG)
+    subprocess.run([str(plan), action], check=True, env=SAFE_ENV,
+                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+
+
+def retire(plan, receipt):
+    with receipt.open("a"):
+        os.chmod(receipt, 0o600)
+    plan.unlink(missing_ok=True)
+    plan.parent.rmdir()
+
+
+def main(action, extension):
+    if os.geteuid() != 0 or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,47}", extension):
+        raise ValueError("Invalid extension resource request")
+    directory(PLANS)
+    directory(RECEIPTS)
+    receipt = RECEIPTS / extension
+    plan = PLANS / extension / "cleanup"
+    if action == "check":
+        directory(plan.parent)
+        run(plan, "check")
+        receipt.unlink(missing_ok=True)
+        return "ready"
+    if action != "purge":
+        raise ValueError("Invalid extension resource action")
+    if receipt.exists():
+        trusted(receipt, stat.S_ISREG)
+        if plan.parent.exists():
+            directory(plan.parent)
+            retire(plan, receipt)
+        return "purged"
+    directory(plan.parent)
+    run(plan, "purge")
+    run(plan, "verify")
+    retire(plan, receipt)
+    return "purged"
+
+
+if __name__ == "__main__":
+    try:
+        print(main(*sys.argv[1:]))
+    except (OSError, ValueError, TypeError, subprocess.CalledProcessError):
+        print("Extension resource operation did not complete", file=sys.stderr)
+        sys.exit(1)

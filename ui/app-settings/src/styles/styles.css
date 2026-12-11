@@ -10,7 +10,6 @@
 @import '@nestos/usermanagement-ui/style.css';
 
 @import './_cells.css';
-@import './_codemcp.css';
 
 .settings-root:has(> .um-root) {
     overflow: auto;

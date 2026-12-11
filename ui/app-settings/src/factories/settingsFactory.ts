@@ -35,7 +35,7 @@ export interface LLMUIEditors {
 }
 
 export interface SettingsFactoryOptions {
-    codeMcp?: import('@nestos/app-contracts').CodeMcpAdmin;
+    hostExtensions?: import('@nestos/app-contracts').HostExtensionAdmin;
     channelSettingsPath?: string;
     userPermissions?: import('@nestos/app-contracts').CellsIdentityManagement;
     saveLanguage?: (locale: import('@nestos/common').Locale) => Promise<void>;
@@ -58,7 +58,7 @@ export interface SettingsFactoryOptions {
     requestDelete?: import('@nestos/ui-common-adapter').EditorHostContext['requestDelete'];
 }
 export const createSettingsFactory = ({ settingsService, agentService, connectionService, llmUiEditors,
-    connectBrowser, restoreFlows, initialFiles, discussionGroups, requestDelete, ocr, mediaProbeExamples, diagnostics, serverTerminals, remoteTerminals, cells, codeMcp, channelSettingsPath, userPermissions, saveLanguage, modelDefaultsSection, dreamDefaultsSection }: SettingsFactoryOptions): EditorFactory => {
+    connectBrowser, restoreFlows, initialFiles, discussionGroups, requestDelete, ocr, mediaProbeExamples, diagnostics, serverTerminals, remoteTerminals, cells, hostExtensions, channelSettingsPath, userPermissions, saveLanguage, modelDefaultsSection, dreamDefaultsSection }: SettingsFactoryOptions): EditorFactory => {
     const settings = () => typeof settingsService === 'function' ? settingsService() : settingsService;
     return async (container: HTMLElement, options: EditorOptions) => {
         if (requestDelete) options = { ...options, hostContext: { toggleSidebar: () => {}, navigate: async () => {}, ...options.hostContext, requestDelete } };
@@ -87,17 +87,10 @@ export const createSettingsFactory = ({ settingsService, agentService, connectio
                 break;
             }
             case 'cells': editor = new CellsSettingsEditor(container, cells, options); break;
-            case 'codemcp': {
-                if (codeMcp) {
-                    const {CodeMcpSettingsEditor} = await import('../editors/CodeMcpSettingsEditor');
-                    editor = new CodeMcpSettingsEditor(container, codeMcp, options);
-                }
-                break;
-            }
-            case 'audit': {
-                if (codeMcp) {
-                    const {CodeMcpAuditEditor} = await import('../editors/CodeMcpAuditEditor');
-                    editor = new CodeMcpAuditEditor(container, codeMcp, options);
+            case 'extensions': {
+                if (hostExtensions) {
+                    const {HostExtensionsEditor} = await import('../editors/HostExtensionsEditor');
+                    editor = new HostExtensionsEditor(container, hostExtensions, options);
                 }
                 break;
             }

@@ -6,7 +6,7 @@
 
 0.1 已在临时 Firecracker VM 验证 NestOS、固定转发代理、Rust guest 服务和两个独立项目。首版用 NestOS 管理员设置登记项目来源、启停项目、签发或撤销凭据，审计支持按 IP 展开和分页。Rust 实现状态化的 `2025-11-25`、`2025-06-18` JSON 交互，提供文件读取、目录列表和单目录字面检索。首版以 guest 静态根目录清单限定可用项目来源，项目授权和凭据状态保存在 NestOS。应用数据读出前复验授权。短时读取由服务限额约束。
 
-设置有独立的「CodeMCP」和「审计」入口。CodeMCP 总开关在 NestOS 持久保存，关闭时拒绝所有项目请求和在途结果交付。重新启用时保留项目与未撤销凭据，已有 MCP 会话须重新握手。管理员仍可通过设置读取审计、签发凭据及独立管理 VM。
+「设置 → 扩展 → CodeMCP」提供「CodeMCP」与「审计」两个扩展页面。CodeMCP 总开关在 NestOS 持久保存，关闭时拒绝所有项目请求和在途结果交付。重新启用时保留项目与未撤销凭据，已有 MCP 会话须重新握手。管理员仍可通过设置读取审计、签发凭据及独立管理 VM。
 
 「CodeMCP」显示专用 `cell-cmcp` 受管单元的状态，用稳定操作 ID 发起启动、停止和重启。宿主只调用固定的 systemd 工作负载。服务端先保存准入，再等待 systemd 作业和状态复验写入终态回执。宿主重启或等待超时后保留待核对状态，查询原操作无需重新派发。
 
@@ -16,13 +16,14 @@
 
 新增一个独立的 Rust `codemcp` 服务，运行于专用的 `cell-cmcp`，由 guest 内的 systemd 管理。一个服务可承载多个项目，每个项目有独立的根目录、能力范围和请求预算。每条 MCP 会话绑定一个 NestOS 项目，客户端用该项目的 URL 连接。
 
-NestOS httpd 提供唯一的客户端入口，负责认证、项目授权、请求转发、配置发布和审计。Rust 服务负责 MCP 协议、工具执行、目录隔离和实际结果。「设置 → CodeMCP」管理服务开关、项目、认证和 VMM。「设置 → 审计」按 IP 展开最近操作，并按项目、时间和结果过滤。
+NestOS httpd 在进程内加载已审批的 TypeScript 适配器。适配器为 MCP 客户端注册 HTTPS 入口，处理项目 Bearer、授权和时限，通过已有 vsock 通道调用 guest，直接使用 NestOS 的 SeqFile 审计接口。Rust 服务负责 MCP 协议、工具执行、目录隔离和实际结果。管理员通过扩展页面管理服务、项目、认证与 VMM，并按 IP 查询近期操作。
 
 ~~~mermaid
 flowchart LR
     Client["MCP 客户端"] -->|"HTTPS · 项目 URL"| Gateway["NestOS httpd · CodeMCP 网关"]
     Admin["NestOS 设置"] -->|"现有管理员认证"| Gateway
-    Gateway <-->|"项目配置、授权、审计索引"| Store["宿主私有存储"]
+    Gateway <-->|"项目配置、授权"| Store["扩展私有状态"]
+    Gateway -->|"进程内审计接口"| Audit["NestOS SeqFile"]
     Gateway <-->|"TLS 1.3 双向认证，经固定 vsock 通道"| CodeMCP
     subgraph VM["cell-cmcp"]
         CodeMCP["Rust CodeMCP 服务"]
@@ -34,10 +35,10 @@ flowchart LR
 
 | 所在层 | 职责与复用点 |
 | --- | --- |
-| NestOS Node 宿主 | 在 [HTTP 宿主](../../apps/node-host/src/http/http-server.ts)装配专用 MCP 入口和管理员 API。使用现有项目身份及管理员权限校验。存放凭据、项目授权版本、应用回执和审计索引。 |
+| NestOS Node 宿主 | 使用 [通用宿主扩展](host-extensions.md)注册管理接口、专用 MCP 入口和设置页面。NestOS 复用现有管理员认证及 SeqFile 审计，项目授权规则由扩展提供。 |
 | VMM 与部署 | 复用 [Firecracker vsock](../../tools/fc-server/README.md#边界与接口)、受管 VM 和制品升级流程。独立宿主代理固定 Firecracker socket 路径与端口，部署配置提供可绑定的目录来源。 |
-| Rust 独立服务 | [独立 Cargo crate](../../mcp/codemcp/Cargo.toml)使用 Tokio、Axum、Serde 和 rustls，随 Cargo.lock 产出 Linux 二进制。首版含精简 MCP 方法分派，协议扩展阶段评估 SDK 复用。[CodeMCP 独立仓库](https://github.com/nest-agentos/codemcp) |
-| 设置与共享契约 | [app-settings](../../ui/app-settings/AGENTS.md)提供原生 DOM 页面，共享契约只含管理员读模型、命令和回执。沿用[用户与权限](multi-user-management.md#权限配置页面)的管理员入口与校验。 |
+| Rust 独立服务 | [独立 Cargo crate](https://github.com/nest-agentos/codemcp/blob/main/Cargo.toml)使用 Tokio、Axum、Serde 和 rustls，随 Cargo.lock 产出 Linux 二进制。首版含精简 MCP 方法分派，协议扩展阶段评估 SDK 复用。[CodeMCP 独立仓库](https://github.com/nest-agentos/codemcp) |
+| 设置与共享契约 | 扩展提供原生 DOM 设置及审计页面，共享契约处理宿主管理员读模型、命令和回执。沿用[用户与权限](multi-user-management.md#权限配置页面)的管理员入口与校验。 |
 
 CodeMCP 业务留在独立服务及其宿主适配层。NestOS 内部的 Session 或 Flow 若要使用它，按[现有 MCP 客户端配置](tool-skill-mcp-capabilities.md)登记同一个项目 URL。Cells 文件、Harness 与 durable-kernel 继续各自拥有生命周期。
 
@@ -112,19 +113,6 @@ CodeMCP 业务留在独立服务及其宿主适配层。NestOS 内部的 Session
 
 ## 插件化与生命周期
 
-建议把 CodeMCP 做成独立仓库发布的 **NestOS 宿主扩展包**。Rust 制品、宿主适配器、设置 UI 和部署资产由同一个版本发布。NestOS 核心只提供通用扩展注册、能力授权、路由、设置导航、审计与卸载事务。现有专用导入、HTTP 分支、菜单、文案和存储均迁出 NestOS 仓库。NestOS 仓库在迁移后可以直接构建纯宿主，CodeMCP 实现只存在于独立仓库和已安装制品中。
+[CodeMCP 独立仓库](https://github.com/nest-agentos/codemcp)包含 Rust guest、TypeScript 宿主适配器和设置页面。NestOS 直接调用适配器函数，由宿主管理 HTTPS 入口与审计端口。插件启用后在 httpd 启动时自动恢复，界面只负责配置和观察。沿用 Rust 的固定目的 Unix socket 代理跨过 Firecracker jail 的权限边界，它只搬运同一条 mTLS 会话的字节流。
 
-| 现有机制 | 可复用的扩展点 |
-| --- | --- |
-| [可信工具包安装](function-extensions.md) | 复用包 ID、版本、指纹、原子落盘、依赖检查与上次可用版本。新增宿主扩展描述，声明 API 前缀、设置入口、审计事件和必需能力。 |
-| [宿主服务控制](../../apps/node-host/src/runtime/service-control-modules.ts) | 注册固定工作负载的启动、状态、停止与资源回收；控制权绑定已批准的目标 ID。 |
-| [设置工厂](../../ui/app-settings/src/factories/settingsFactory.ts) | 消费已启用扩展的安全元数据；CodeMCP 管理页加载包内 UI，通用审计页按注册来源查询。 |
-| NestOS HTTPS 入口 | 单次装配通用路由表，通过命名空间、管理员权限、超时和审计端口调度扩展；Rust 继续独立运行。 |
-
-导入先校验包版本、宿主兼容范围、指纹与发行者信任，再写入可恢复回执。权限与依赖已有确认时，导入完成即可激活，通过同一注册快照发布路由、菜单和审计来源，现有 HTTP 宿主无需重启。新增权限、证书或 VM 尚未准备好时显示待配置，由管理员完成授权或部署后继续激活。设置与凭据用插件命名空间，凭据经宿主私密端口注入。升级保留上次可用版本，失败可回滚。
-
-宿主适配器按插件版本运行在可终止的独立进程，主 httpd 通过受限 IPC 调度。直接把插件 JS 导入常驻 Node 进程会留下 ESM 模块缓存。设置页优先使用宿主渲染的声明式表单与表格，确有定制交互时使用独立页面生命周期和按版本隔离的静态资源。卸载撤下入口并释放视图和订阅，再终止插件进程并移除专用缓存。
-
-卸载由宿主根据已生效版本的资源登记执行，先封闭路由并排空或核对在途操作，再释放观察与 UI。按登记身份停止和删除插件专属的 VM、卷、目录挂载、代理 socket、systemd 单元、权限规则、密钥和令牌、设置、数据库、版本化二进制及包缓存。资源创建时写入所有权和回执，清理时逐一核实归属。借用的项目源目录、通用 VMM 服务和其他插件资产保持各自的所有权。插件内部审计存储随卸载回收，宿主管理审计按既定策略保留最小卸载事实。若卸载也要求删除这类宿主记录，须按宿主独立的数据清理权限和留存策略执行。
-
-每个清理阶段可按原操作 ID 恢复，失败时记录尚未清理的资源，禁止再次激活并显示「卸载待清理」。只有确认插件文件、资源、授权与注册项均已移除，才提交卸载完成回执。宿主中的通用回执无需携带插件运行代码。验收覆盖导入前后重启、重复导入与卸载、清理途中崩溃、同一宿主多个插件、卸载后重新安装，以及空白 NestOS 检出在缺少 CodeMCP 仓库时独立构建。宿主依赖清单、锁文件、静态产物和运行包也须通过无 CodeMCP 实现的检查。
+管理员可在 CodeMCP 页面暂停所有项目访问，保留审计和 VMM 管理。扩展目录中的停用操作关闭适配器监听和管理接口，保留数据供再次启用。卸载还执行预登记的资源清理计划，销毁独占 VM、软件包、凭据、审计和部署单元。挂载的共享项目数据保留。通用包格式、宿主授权和资源移除流程见[宿主扩展](host-extensions.md)。

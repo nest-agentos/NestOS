@@ -20,10 +20,11 @@ import {APPBUS_PAGES} from '@nestos/app-transport/http';
 import type {UserPermissionsApi} from './user-permissions-api';
 import {passwordConnection, type PasswordSessions} from './password-sessions';
 import {passwordLoginPage, redirect} from './password-login-page';
-import {isCodeMcpSettings, type CodeMcpHost} from '../codemcp/host';
+import {isHostExtensionRoute, serveHostExtension} from '../extensions/http';
+import type {HostExtensions} from '../extensions/registry';
 
 export interface HttpServerOptions {
-    codeMcp?: Pick<CodeMcpHost, 'manage'>;
+    extensions?: HostExtensions;
     multiUser?: boolean;
     accountManagement?: boolean;
     passwords?: PasswordSessions;
@@ -107,14 +108,14 @@ async function serve(request: IncomingMessage, response: ServerResponse, options
     }
     const channel = channelRoute(pathname);
     const appBus = isAppBusRoute(pathname);
-    const route = channel ? '/api/channel' : appBus ? pathname : isUserPermissionsRoute(pathname) || isCodeMcpSettings(pathname) ? pathname : ['/api/identity', '/api/vfs', '/api/health', '/api/application', '/api/application/events', '/api/application/files', NATIVE_SESSION_RECOVERY_ENDPOINT, '/api/tool-connections/callback', '/api/tool-connections/result'].includes(pathname) ? pathname : pathname.startsWith('/api/') ? '/api/unknown' : '/ui';
+    const route = channel ? '/api/channel' : appBus ? pathname : isHostExtensionRoute(pathname) ? '/api/host-extensions' : isUserPermissionsRoute(pathname) ? pathname : ['/api/identity', '/api/vfs', '/api/health', '/api/application', '/api/application/events', '/api/application/files', NATIVE_SESSION_RECOVERY_ENDPOINT, '/api/tool-connections/callback', '/api/tool-connections/result'].includes(pathname) ? pathname : pathname.startsWith('/api/') ? '/api/unknown' : '/ui';
     const userId = auth.userId;
     const authorize = async () => {
         const current = await requestIdentity(request, options);
         return current.accepted && current.userId === userId && current.fingerprint === auth.fingerprint && current.sessionId === auth.sessionId;
     };
     if (userId && userId !== 'admin' && !options.multiUser) throw new FSError('EACCES', 'User mappings require multi-user hosting');
-    if ((pathname.startsWith('/api/application') || appBus || isUserPermissionsRoute(pathname) || channel) && request.headers['x-nestos-user'] !== undefined
+    if ((pathname.startsWith('/api/application') || appBus || isUserPermissionsRoute(pathname) || isHostExtensionRoute(pathname) || channel) && request.headers['x-nestos-user'] !== undefined
         && request.headers['x-nestos-user'] !== (userId ?? 'admin')) {
         options.audit.write({event: 'auth.rejected', operation: 'certificate.authenticate', stage: 'user-pin', result: 'failure',
             connectionId: connectionId(request), remoteAddress: request.socket.remoteAddress, userId, certificate: auth.fingerprint,
@@ -123,11 +124,11 @@ async function serve(request: IncomingMessage, response: ServerResponse, options
     }
     const audit = userId && options.userAudit ? options.userAudit(userId) : options.audit;
     auditRequest(audit, request, response, route);
-    if (isCodeMcpSettings(pathname)) {
+    if (isHostExtensionRoute(pathname)) {
         validateOrigin(request);
         if (auth.sessionId || (userId ?? 'admin') !== 'admin') throw new FSError('EACCES', 'Administrator certificate required');
-        if (!options.codeMcp) return json(response, 404, {code: 'CODEMCP_DISABLED'});
-        return options.codeMcp.manage(request, response, userId ?? 'admin', authorize);
+        if (!options.extensions) return json(response, 404, {code: 'EXTENSION_HOST_UNAVAILABLE'});
+        return serveHostExtension(options.extensions, request, response, authorize);
     }
     if (pathname === '/api/tool-connections/callback' || pathname === '/api/tool-connections/result') {
         if (request.method !== 'GET') throw new FSError('EINVAL', 'Authorization callbacks require GET');

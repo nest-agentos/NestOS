@@ -1,5 +1,5 @@
 import {traceHostCleanup} from '../runtime/host-cleanup';
-import {startCodeMcp} from '../codemcp/host';
+import {HostExtensions} from '../extensions/registry';
 import type {IncomingMessage, ServerResponse} from './message-types';
 import type {TLSSocket} from 'node:tls';
 import path from 'node:path';
@@ -270,9 +270,9 @@ export async function startUserHost(options: HttpHostOptions) {
             if (endpoint === GLOBAL_MODEL_BUDGETS_ENDPOINT) return modelBudgets(request, ...args);
             return cellsPermissions(request, ...args);
         };
-        const codeMcp = await startCodeMcp(options.authDir, audit, () => effective.certificates.users!(), options.codeMcpConfig);
-        if (codeMcp) cleanup.push(namedCleanup('codemcp.close', () => codeMcp.close()));
-        const serverOptions: Parameters<typeof createHttpServer>[0] = {userPermissions, certificates: effective.certificates, staticDir: options.staticDir, audit, application: users, multiUser: true, codeMcp,
+        const extensions = await HostExtensions.open(options.authDir, audit, () => effective.certificates.users!());
+        cleanup.push(namedCleanup('extensions.close', () => extensions.close()));
+        const serverOptions: Parameters<typeof createHttpServer>[0] = {userPermissions, certificates: effective.certificates, staticDir: options.staticDir, audit, application: users, multiUser: true, extensions,
             userAudit: id => userAudit(audit, id), build: {mode: options.logMode ?? 'standalone', version:process.env.NESTOS_HTTPD_VERSION,serviceId:process.env.NESTOS_HTTPD_SERVICE_ID}};
         const passwordPort = options.passwordLoginPort;
         if (passwordPort !== undefined && (!passwords || (passwordPort !== 0 && passwordPort === options.port))) throw new Error('Password listener requires a separate port');

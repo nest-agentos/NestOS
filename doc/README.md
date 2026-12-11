@@ -40,6 +40,7 @@
 | 助手入口 | [事件数、前三项待处理与个人快捷访问](design/assistant-menu.md) |
 | 导航与编辑器 | [项目导航](design/project-session-navigation.md)、[工具箱](design/toolbox-navigation.md)、[浏览器边界](design/vfs-ui-boundary-review.md)、[编辑器生命周期](design/ui-lifecycle-refactoring.md) |
 | LLM 能力 | [Tool / Skill / MCP](design/tool-skill-mcp-capabilities.md)、[Skill](design/skill-design.md)、[Context GC](design/context-gc.md) |
+| 宿主扩展 | [通用宿主扩展](design/host-extensions.md) |
 | CodeMCP | [NestOS 接入设计](design/nestos-codemcp.md)、[实施任务](design/nestos-codemcp-tasks.md)、[部署](design/nestos-codemcp-deploy.md) |
 | 项目协作房间 | [蜂群运行与渐进式界面](design/swarm-discussion-lifecycle.md)、[Room 成员、发言、预算和共享黑板](design/project-rooms.md) |
 | 多蜂群编排 | [现行总管会话与蜂群编排](design/room-chain-design.md)、[v4 设计](design/multi-swarm-design.md)、[实施任务](design/multi-swarm-task.md)、[M0 契约评审](design/multi-swarm-m0-review.md) |

@@ -11,7 +11,7 @@ import {channelEnabled, type HttpChannelSettings} from '../runtime/profile';
 import {SshStore, type SshVmmTarget} from '../terminal/ssh-store';
 import {createDefaultSuperadminHostPort, type SuperadminHostPort} from '@nestos/app-core';
 import {readSuperadminAudit} from '../logging/superadmin-audit';
-import {startCodeMcp} from '../codemcp/host';
+import {HostExtensions} from '../extensions/registry';
 
 export interface HttpHostOptions {
     signal?: AbortSignal;
@@ -24,7 +24,6 @@ export interface HttpHostOptions {
     sshVmmTargets?: Readonly<Record<string, SshVmmTarget>>;
     channel?: HttpChannelSettings;
     channelReleaseDir?: string;
-    codeMcpConfig?: string;
     root: string; sidecar: string; certificates: Awaited<ReturnType<typeof loadCertificates>>; staticDir: string;
     auditFile: string; authDir: string; logMode?: string; port: number; host: string; backlog: number;
     editorSwap?: {enabled: boolean; directory: string};
@@ -63,9 +62,9 @@ export async function startHost(options: HttpHostOptions) {
         cleanup.push(namedCleanup('appbus.operations.close', () => operations.close()));
         const application = new RuntimeApi(Promise.resolve(host.runtime), audit, false, false, path.join(options.authDir, 'terminal'), ssh, true, undefined, undefined, operations);
         cleanup.push(namedCleanup('views.close', () => application.close()));
-        const codeMcp = await startCodeMcp(options.authDir, audit, async () => options.certificates.users?.() ?? ['admin'], options.codeMcpConfig);
-        if (codeMcp) cleanup.push(namedCleanup('codemcp.close', () => codeMcp.close()));
-        const server = createHttpServer({ certificates: options.certificates, staticDir: options.staticDir, audit, application, codeMcp,
+        const extensions = await HostExtensions.open(options.authDir, audit, async () => options.certificates.users?.() ?? ['admin']);
+        cleanup.push(namedCleanup('extensions.close', () => extensions.close()));
+        const server = createHttpServer({ certificates: options.certificates, staticDir: options.staticDir, audit, application, extensions,
             build: { mode: options.logMode ?? process.env.NESTOS_HTTPD_MODE ?? 'standalone', version:process.env.NESTOS_HTTPD_VERSION,serviceId:process.env.NESTOS_HTTPD_SERVICE_ID } });
         const stopServer = () => {application.endStreams(); return server.stop();};
         cleanup.push(namedCleanup('server.close', async () => {

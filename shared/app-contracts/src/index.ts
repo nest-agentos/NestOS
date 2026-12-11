@@ -67,5 +67,5 @@ export {sessionMonitorBatchSize, sessionMonitorLimit} from './session/monitor';
 
 export {defaultDiscussionGroups, roomRoleGroups, roomRoles, roomTemplates, upgradeRoomRoles} from './presets/discussion-groups';
 
-export {CODEMCP_SETTINGS} from './codemcp';
-export type * from './codemcp';
+export {HOST_EXTENSIONS_ENDPOINT} from './host-extensions';
+export type * from './host-extensions';

@@ -37,16 +37,16 @@ export const channelEnabled = (settings?: HttpChannelSettings) => Boolean(settin
     (settings.wechat || personalChannelPlatforms.some(platform => settings[platform])));
 
 interface NodeProfileSettings extends NestOSProfileSettings {
-    http?: {certDir?: string; authDir?: string; usersDir?: string; codeMcpConfig?: string; publicOrigin?: string; channel?: unknown; mtls?: {clients?: unknown}; editorSwap?: boolean; swapDir?: string; strictPathChecks?: boolean; passwordLogin?: boolean; passwordLoginPort?: number; passwordLoginAddresses?: string[]; sshVmmTargets?: unknown};
+    http?: {certDir?: string; authDir?: string; usersDir?: string; publicOrigin?: string; channel?: unknown; mtls?: {clients?: unknown}; editorSwap?: boolean; swapDir?: string; strictPathChecks?: boolean; passwordLogin?: boolean; passwordLoginPort?: number; passwordLoginAddresses?: string[]; sshVmmTargets?: unknown};
 }
 
 /** Configured paths are relative to the config directory; explicit flags are relative to cwd. */
 export async function resolveHttpDirectories(configDir: string, cwd: string,
-    overrides: {certDir?: string; authDir?: string; usersDir?: string} = {}, mode = 'standalone'): Promise<{strictPathChecks: boolean; certDir: string; authDir: string; codeMcpConfig?: string; usersDir?: string; passwordLogin?: boolean; passwordLoginPort?: number; passwordLoginAddresses?: string[]; sshVmmTargets?: Readonly<Record<string, SshVmmTarget>>; authorizationRedirectUri?: string; channel?: HttpChannelSettings; certificateClients?: () => Promise<unknown>; editorSwap: {enabled: boolean; directory: string}}> {
+    overrides: {certDir?: string; authDir?: string; usersDir?: string} = {}, mode = 'standalone'): Promise<{strictPathChecks: boolean; certDir: string; authDir: string; usersDir?: string; passwordLogin?: boolean; passwordLoginPort?: number; passwordLoginAddresses?: string[]; sshVmmTargets?: Readonly<Record<string, SshVmmTarget>>; authorizationRedirectUri?: string; channel?: HttpChannelSettings; certificateClients?: () => Promise<unknown>; editorSwap: {enabled: boolean; directory: string}}> {
     const settings = await readSettings(configDir), http = settings.http;
     if (http !== undefined && (!http || typeof http !== 'object' || Array.isArray(http)))
         throw new Error('Expected http to be an object in nestos.json');
-    for (const key of ['certDir', 'authDir', 'usersDir', 'codeMcpConfig'] as const) {
+    for (const key of ['certDir', 'authDir', 'usersDir'] as const) {
         if (http?.[key] !== undefined && (typeof http[key] !== 'string' || !http[key]!.trim()))
             throw new Error(`Expected http.${key} to be a non-empty path in nestos.json`);
     }
@@ -68,7 +68,6 @@ export async function resolveHttpDirectories(configDir: string, cwd: string,
         channel: channelSettings(http?.channel),
         authorizationRedirectUri: http?.publicOrigin === undefined ? undefined : authorizationRedirect(http.publicOrigin),
         usersDir,
-        ...(http?.codeMcpConfig ? {codeMcpConfig: path.resolve(configDir, http.codeMcpConfig)} : {}),
         sshVmmTargets: sshVmmTargets(http?.sshVmmTargets),
         ...(http?.passwordLogin ? {passwordLogin: true} : {}),
         ...(passwordLoginPort !== undefined ? {passwordLoginPort} : {}),

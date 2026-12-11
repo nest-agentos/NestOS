@@ -214,7 +214,7 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
     const settings = createSettingsAccess(backend, () => workspaces, {
         cells: services.projects.remoteMounts,
         channelSettingsPath: options.channelSettingsPath,
-        codeMcp: options.codeMcp,
+        hostExtensions: options.hostExtensions,
         userPermissions: options.userPermissions,
         saveLanguage: locale => saveInterfaceLanguage(backend, locale),
         modelDefaultsSection: services.kanban?.boardSettings && backend.readKanbanHarnessDefaults && backend.saveKanbanHarnessDefaults ? async container =>
@@ -234,7 +234,7 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
         excludedPages: [
             ...(toolboxId ? ['cells', 'providers', 'connections', 'mcp-servers', 'system-prompts'] : []),
             ...(options.channelSettingsPath ? [] : ['channel']),
-            ...(options.codeMcp ? [] : ['codemcp', 'audit']),
+            ...(options.hostExtensions ? [] : ['extensions']),
             ...(options.userPermissions ? [] : ['user-permissions']),
         ],
         connectBrowser: (browser, fs, container, factory) => connectEditorLifecycle(browser, fs, container, factory, { readOnly: true }),
