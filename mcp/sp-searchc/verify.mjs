@@ -11,6 +11,8 @@ import {fetchPage, sharpSearchClient} from '../../tools/reddit-collection/sharp-
 const returnedUrl = 'https://example.com/';
 const rfcUrl = 'https://www.rfc-editor.org/rfc/rfc9111.txt';
 const redditUrl = 'https://www.reddit.com/r/LocalLLaMA/comments/1uc3wg9/local_llm_inference_optimization_the_complete/?sort=top';
+const replyId = '19txm5vroccp0';
+const replyUrl = `https://www.reddit.com/r/devops/comments/1yhu6us/comment/${replyId}/`;
 const args = process.argv.slice(2);
 const live = args.includes('--live');
 const liveReddit = live || args.includes('--reddit');
@@ -75,8 +77,8 @@ async function verifyLive(client, counts) {
     const rfc = await fetchPage(client, rfcUrl);
     assert.match(rfc.text, /HTTP Caching/i);
     assert.ok(counts.methods.length - before > 1);
-    console.log(JSON.stringify({case: 'public-pages', rfcCharacters: [...rfc.text].length,
-        rfcFetchCalls: counts.methods.length - before, httpRequests: counts.methods.length}));
+    return {rfcCharacters: [...rfc.text].length,
+        rfcFetchCalls: counts.methods.length - before, httpRequests: counts.methods.length};
 }
 
 async function verifyReddit(client) {
@@ -96,12 +98,23 @@ async function verifyReddit(client) {
             return {pages, scanned, posts: posts.length};
         }],
         ['reddit-post', async () => verifyRedditPost(await fetchPage(client, redditUrl))],
+        ['reddit-comment', async () => verifyRedditComment(await fetchPage(client, replyUrl))],
     ];
     let passed = true;
     for (const [name, check] of checks) {
         passed = await reportCheck(name, check) && passed;
     }
-    assert.ok(passed, 'Reddit live verification failed');
+    return passed;
+}
+
+function verifyRedditComment(page) {
+    const path = new URL(replyUrl).pathname;
+    assert.equal(new URL(page.url).pathname, path);
+    const content = redditContent(page);
+    assert.equal(content?.hasDiscussion, true);
+    const discussion = content.text.split('\n').filter(line => !/^\[[^\]]*\bmore (?:replies|comments)\b/i.test(line));
+    assert.ok(discussion.some(line => line.endsWith(`](${path})`) || line.endsWith(`](${replyUrl})`)), 'Target comment missing');
+    return {archiveCharacters: [...content.text].length};
 }
 
 function verifyRedditPost(page) {
@@ -145,8 +158,9 @@ try {
     const warm = performance.now();
     await client.call('search', {query: 'fixture query', limit: 2});
     console.log(JSON.stringify({case: 'warm-search', elapsedMs: Math.round(performance.now() - warm), rpcRequests: 1, httpRequests: 1}));
-    if (live) await verifyLive(client, counts);
-    if (liveReddit) await verifyReddit(client);
+    const publicPassed = !live || await reportCheck('public-pages', () => verifyLive(client, counts));
+    const redditPassed = !liveReddit || await verifyReddit(client);
+    assert.ok(publicPassed && redditPassed, 'Live verification failed');
 } finally {
     child.kill('SIGTERM');
     server.close();
