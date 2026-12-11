@@ -248,9 +248,11 @@ it.each([
             expect(sidebarToggle.getAttribute('aria-pressed')).toBe('true');
             sidebar.querySelector<HTMLButtonElement>('[data-project-scope="files"]')!.click();
             expect(sidebarRow()).toBeNull();
+            expect(sidebarToggle.hidden).toBe(true);
             expect(sidebarToggle.getAttribute('aria-pressed')).toBe('false');
-            sidebarToggle.click();
+            sidebar.querySelector<HTMLButtonElement>('[data-project-scope="sessions"]')!.click();
             await vi.waitFor(() => expect(sidebarRow()).not.toBeNull());
+            expect(sidebarToggle.hidden).toBe(false);
             expect(sidebarToggle.getAttribute('aria-pressed')).toBe('true');
             sidebar.querySelector<HTMLButtonElement>('[data-project-scope="swarms"]')!.click();
             expect(sidebarToggle.hidden).toBe(true);
