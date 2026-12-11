@@ -10,7 +10,11 @@ use rmcp::schemars::{self, JsonSchema};
 use scraper::{ElementRef, Html, Selector};
 use serde::{Deserialize, Serialize};
 
-use crate::{network, network::Failure, reddit};
+use crate::{
+    fetch::{self, LoadCodes},
+    network::Failure,
+    reddit,
+};
 
 const MAX_PAGES: usize = 8;
 const MINUTE_MS: u64 = 60_000;
@@ -173,20 +177,17 @@ async fn page(
     client: &Client,
     args: &Args,
     url: &Url,
-    remaining: Duration,
+    deadline: Instant,
 ) -> Result<Listing, Failure> {
-    let response = client
-        .get(url.clone())
-        .timeout(remaining)
-        .send()
-        .await
-        .map_err(|_| Failure::new("REDDIT_PAGE_UNREACHABLE"))?;
-    network::check_status(&response, "REDDIT_PAGE_HTTP")?;
-    if reddit::is_login_page(response.url()) {
-        return Err(Failure::new("REDDIT_PAGE_BLOCKED"));
-    }
-    let body = network::bytes(response).await?;
-    parse_listing(&body, url, args)
+    let (page, _) = fetch::load_page(
+        client,
+        url.clone(),
+        LoadCodes::filter(),
+        Some(deadline),
+        None,
+    )
+    .await?;
+    parse_listing(page.source.as_bytes(), url, args)
 }
 
 async fn scan(client: &Client, args: &Args, window: Window) -> Result<Scan, Failure> {
@@ -204,7 +205,7 @@ async fn scan(client: &Client, args: &Args, window: Window) -> Result<Scan, Fail
             break;
         }
         let remaining = SCAN_BUDGET.saturating_sub(started.elapsed());
-        let listing = match page(client, args, &cursor, remaining).await {
+        let listing = match page(client, args, &cursor, Instant::now() + remaining).await {
             Ok(listing) => listing,
             Err(error) if result.pages > 0 => {
                 result.incomplete_reason = Some(error.code);

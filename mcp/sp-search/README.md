@@ -1,6 +1,6 @@
 # SP Search
 
-生产 MCP 入口由 [SP Search Rust 服务](../sp-searchc/README.md) 提供，原地址 `http://127.0.0.1:18881/mcp` 供工具箱和定时采集继续使用。以下保留 Python 独立部署方式，用于准备 Reddit 和 SearXNG 后端或回退。
+生产 MCP 入口由 [SP Search Rust 服务](../sp-searchc/README.md) 提供，原地址 `http://127.0.0.1:18881/mcp` 供工具箱和定时采集继续使用。以下保留 Python 独立部署方式，用于准备 Reddit 和 SearXNG 后端或回退。两套服务的机器人校验共用服务目录内编译好的 `challenge` 制品和同一套调用约定。
 
 Python 独立部署支持 Firecracker 的按需服务。工具箱 MCP 和定时采集共用 `http://127.0.0.1:18881/mcp`，首次请求由宿主入口启动 `sp-search`。VM 就绪后内部经 `127.0.0.1:18882` 转发到 guest 的 8080。guest 就绪超时设为 25 秒，给现有采集客户端的 35 秒 HTTP 超时留出转发时间。空闲 60 秒后 Firecracker 关闭实例，保留根盘和已安装依赖。
 

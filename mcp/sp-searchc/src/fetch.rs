@@ -10,12 +10,16 @@ use htmd::{
     element_handler::{Element, HandlerResult, Handlers},
     options::{BulletListMarker, Options},
 };
-use reqwest::{Client, Url, header::CONTENT_TYPE};
+use reqwest::{
+    Client, Method, StatusCode, Url,
+    header::{CONTENT_TYPE, COOKIE, SET_COOKIE, USER_AGENT},
+};
 use rmcp::schemars::{self, JsonSchema};
 use scraper::{Html, Selector};
 use serde::Deserialize;
 
 use crate::{
+    challenge,
     network::{self, Failure},
     reddit,
 };
@@ -23,8 +27,28 @@ use crate::{
 const PAGE_CHARS: usize = 40_000;
 pub(crate) const MAX_PAGE_CHARS: usize = 120_000;
 const MAX_DOCUMENT_BYTES: usize = 2 * 1024 * 1024;
-const CACHE_PAGES: usize = 8;
+/// Pages kept for offset continuation, matching `KEPT_PAGES` in `server.py`.
+const CACHE_PAGES: usize = 16;
 const CACHE_TTL: Duration = Duration::from_secs(120);
+/// Solver rounds after the first load, so a page is loaded at most three times.
+const CHALLENGE_ROUNDS: usize = 2;
+
+// Fallbacks for sites that block a fetch, mirroring `fetch.py`. Only the public fetch uses them.
+/// Seconds for a whole fetch, including the fallback agents.
+const FETCH_SECONDS: Duration = Duration::from_secs(30);
+/// A page with scripts, less text and fewer links than this may be a bot check that answers like a page.
+const SPARSE: usize = 1000;
+const SPARSE_LINKS: usize = 10;
+/// 202 and 405 are AWS WAF's challenge and CAPTCHA.
+const REFUSALS: [u16; 5] = [202, 401, 403, 405, 429];
+/// Anubis and Akamai, which answer 200.
+const BOT_MARKS: [&str; 2] = ["id=\"anubis_version\"", "id=\"sec-if-cpt-container\""];
+const PRIMARY_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15";
+/// The link previews of Slack and iMessage.
+const FALLBACK_AGENTS: [&str; 2] = [
+    "Slackbot-LinkExpanding 1.0 (+https://api.slack.com/robots)",
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_11_1) AppleWebKit/601.2.4 (KHTML, like Gecko) Version/9.0.1 Safari/601.2.4 facebookexternalhit/1.1 Facebot Twitterbot/1.0",
+];
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -162,19 +186,330 @@ pub(crate) async fn run(
     document.page(offset, max_characters)
 }
 
-async fn fetch(client: &Client, url: Url, is_reddit: bool) -> Result<Document, Failure> {
-    let response = client.get(url).send().await.map_err(|error| {
-        Failure::new(if error.is_timeout() {
-            "FETCH_TIMEOUT"
+/// The request a page is loaded with: the fetch itself, or the navigation a bot check triggers.
+struct Attempt {
+    method: Method,
+    url: Url,
+    body: Option<String>,
+    content_type: Option<String>,
+    cookies: Vec<(String, String)>,
+}
+
+impl Attempt {
+    fn new(url: Url) -> Self {
+        Self {
+            method: Method::GET,
+            url,
+            body: None,
+            content_type: None,
+            cookies: Vec::new(),
+        }
+    }
+
+    fn follow(mut self, navigation: challenge::Navigation) -> Self {
+        self.method = navigation.method;
+        self.url = navigation.url;
+        self.body = navigation.body;
+        self.content_type = navigation.content_type;
+        for (name, value) in navigation.cookies {
+            self.set_cookie(name, value);
+        }
+        self
+    }
+
+    fn set_cookie(&mut self, name: String, value: String) {
+        if let Some(index) = self.cookies.iter().position(|(key, _)| key == &name) {
+            self.cookies[index].1 = value;
         } else {
-            "FETCH_UPSTREAM_UNREACHABLE"
+            self.cookies.push((name, value));
+        }
+    }
+}
+
+/// One loaded response: where it ended up, and the page it carries.
+pub(crate) struct Loaded {
+    url: Url,
+    mime: String,
+    status: u16,
+    pub(crate) source: String,
+    scripted: bool,
+    /// `Set-Cookie` pairs from this response, replayed on the next request like a session would.
+    cookies: Vec<(String, String)>,
+}
+
+impl Loaded {
+    fn new(url: Url, content_type: &str, source: String) -> Self {
+        let mime = content_type
+            .split(';')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        Self {
+            url,
+            mime,
+            status: 200,
+            scripted: contains_ignore_ascii_case(&source, "<script"),
+            source,
+            cookies: Vec::new(),
+        }
+    }
+
+    fn html(&self) -> bool {
+        matches!(self.mime.as_str(), "text/html" | "application/xhtml+xml")
+    }
+
+    fn text(&self) -> Result<(Option<String>, String), Failure> {
+        if self.html() {
+            return html(&self.source);
+        }
+        // Any other textual body is returned as-is, like `fetch.py` does for non-HTML pages.
+        let textual = self.mime.starts_with("text/")
+            || ["json", "xml", "javascript"]
+                .iter()
+                .any(|kind| self.mime.ends_with(kind));
+        if textual {
+            Ok((None, self.source.clone()))
+        } else {
+            Err(Failure::new("FETCH_CONTENT_TYPE_UNSUPPORTED"))
+        }
+    }
+}
+
+/// Error codes a load reports, so the web fetch and the listing filter keep their own vocabulary.
+pub(crate) struct LoadCodes {
+    timeout: &'static str,
+    unreachable: &'static str,
+    http: &'static str,
+    login: Option<&'static str>,
+}
+
+impl LoadCodes {
+    fn fetch(is_reddit: bool) -> Self {
+        Self {
+            timeout: "FETCH_TIMEOUT",
+            unreachable: "FETCH_UPSTREAM_UNREACHABLE",
+            http: "FETCH_UPSTREAM_HTTP",
+            login: is_reddit.then_some("REDDIT_POST_BLOCKED"),
+        }
+    }
+
+    pub(crate) fn filter() -> Self {
+        Self {
+            timeout: "REDDIT_PAGE_UNREACHABLE",
+            unreachable: "REDDIT_PAGE_UNREACHABLE",
+            http: "REDDIT_PAGE_HTTP",
+            login: Some("REDDIT_PAGE_BLOCKED"),
+        }
+    }
+}
+
+async fn fetch(client: &Client, url: Url, is_reddit: bool) -> Result<Document, Failure> {
+    if !is_reddit {
+        return fetch_public(client, url).await;
+    }
+    let (page, shown) = load_page(client, url, LoadCodes::fetch(true), None, None).await?;
+    let (title, body) = if page.html() {
+        reddit::render(&page.source, &page.url)?
+    } else {
+        page.text()?
+    };
+    to_document(title, body, shown.as_ref().unwrap_or(&page.url))
+}
+
+/// Fetch a public page, retrying with link-preview user agents when the first answer is a bot check.
+async fn fetch_public(client: &Client, url: Url) -> Result<Document, Failure> {
+    let deadline = Instant::now() + FETCH_SECONDS;
+    let mut best: Option<Document> = None;
+    let mut refusal: Option<Failure> = None;
+    match fetch_once(client, &url, PRIMARY_AGENT, deadline).await {
+        AttemptOutcome::Page(document, sparse) => {
+            if !sparse {
+                return Ok(document);
+            }
+            best = Some(document);
+        }
+        AttemptOutcome::Blocked(failure) => refusal = Some(failure),
+        AttemptOutcome::Failed(failure) => return Err(failure),
+    }
+    for agent in FALLBACK_AGENTS {
+        if let AttemptOutcome::Page(document, _) = fetch_once(client, &url, agent, deadline).await
+            && best
+                .as_ref()
+                .is_none_or(|current| document.characters > current.characters)
+        {
+            return Ok(document);
+        }
+    }
+    best.map_or_else(
+        || Err(refusal.unwrap_or_else(|| Failure::new("FETCH_UPSTREAM_UNREACHABLE"))),
+        Ok,
+    )
+}
+
+enum AttemptOutcome {
+    Page(Document, bool),
+    Blocked(Failure),
+    Failed(Failure),
+}
+
+async fn fetch_once(client: &Client, url: &Url, agent: &str, deadline: Instant) -> AttemptOutcome {
+    let (page, shown) = match load_page(
+        client,
+        url.clone(),
+        LoadCodes::fetch(false),
+        Some(deadline),
+        Some(agent),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(error) => return blocked(error),
+    };
+    if REFUSALS.contains(&page.status) || BOT_MARKS.iter().any(|mark| page.source.contains(mark)) {
+        let failure = StatusCode::from_u16(page.status).ok().map_or_else(
+            || Failure::new("FETCH_UPSTREAM_HTTP"),
+            |status| Failure {
+                code: "FETCH_UPSTREAM_HTTP",
+                status: Some(status),
+            },
+        );
+        return AttemptOutcome::Blocked(failure);
+    }
+    let (title, body) = match page.text() {
+        Ok(parts) => parts,
+        Err(error) => return AttemptOutcome::Failed(error),
+    };
+    // Short scripted pages look the same as JavaScript apps; another user agent may do better.
+    let sparse = page.html()
+        && page.scripted
+        && body.chars().count() < SPARSE
+        && links(&page.source) < SPARSE_LINKS;
+    match to_document(title, body, shown.as_ref().unwrap_or(&page.url)) {
+        Ok(document) => AttemptOutcome::Page(document, sparse),
+        Err(error) => AttemptOutcome::Failed(error),
+    }
+}
+
+/// A refusal status means another agent may get through; anything else fails the fetch.
+fn blocked(error: Failure) -> AttemptOutcome {
+    if error.code == "FETCH_UPSTREAM_HTTP"
+        && error
+            .status
+            .is_some_and(|status| REFUSALS.contains(&status.as_u16()))
+    {
+        AttemptOutcome::Blocked(error)
+    } else {
+        AttemptOutcome::Failed(error)
+    }
+}
+
+/// How many links lead to other pages, like `links` in `fetch.py`. A bot check has next to none.
+fn links(source: &str) -> usize {
+    static ANCHORS: std::sync::LazyLock<Selector> =
+        std::sync::LazyLock::new(|| Selector::parse("a[href]").expect("anchor selector"));
+    Html::parse_document(source)
+        .select(&ANCHORS)
+        .filter(|anchor| {
+            let href = anchor
+                .value()
+                .attr("href")
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
+            !href.is_empty()
+                && !href.starts_with('#')
+                && !href.starts_with("javascript:")
+                && !href.starts_with("mailto:")
+                && !href.starts_with("tel:")
+        })
+        .count()
+}
+
+/// Load a page, following the navigation a bot check triggers, and remember the requested URL.
+pub(crate) async fn load_page(
+    client: &Client,
+    url: Url,
+    codes: LoadCodes,
+    deadline: Option<Instant>,
+    agent: Option<&str>,
+) -> Result<(Loaded, Option<Url>), Failure> {
+    let mut attempt = Attempt::new(url);
+    let mut shown: Option<Url> = None;
+    for round in 0..=CHALLENGE_ROUNDS {
+        let page = load(client, &attempt, &codes, deadline, agent).await?;
+        for (name, value) in &page.cookies {
+            attempt.set_cookie(name.clone(), value.clone());
+        }
+        if page.html() && page.scripted && round < CHALLENGE_ROUNDS && is_empty(&page.text()) {
+            match challenge::solve(&page.url, &page.source).await {
+                Ok(Some(navigation)) => {
+                    // Report the requested page, not the bot check's.
+                    shown.get_or_insert_with(|| page.url.clone());
+                    attempt = attempt.follow(navigation);
+                    continue;
+                }
+                Ok(None) => {}
+                Err(error) => tracing::warn!(
+                    operation = "fetch",
+                    phase = "challenge",
+                    result = "error",
+                    code = error.code
+                ),
+            }
+        }
+        return Ok((page, shown));
+    }
+    unreachable!("the final challenge round returns the page")
+}
+
+async fn load(
+    client: &Client,
+    attempt: &Attempt,
+    codes: &LoadCodes,
+    deadline: Option<Instant>,
+    agent: Option<&str>,
+) -> Result<Loaded, Failure> {
+    let mut request = client.request(attempt.method.clone(), attempt.url.clone());
+    if let Some(body) = &attempt.body {
+        request = request.body(body.clone());
+    }
+    if let Some(content_type) = &attempt.content_type {
+        request = request.header(CONTENT_TYPE, content_type);
+    }
+    if let Some(agent) = agent {
+        request = request.header(USER_AGENT, agent);
+    }
+    if !attempt.cookies.is_empty() {
+        request = request.header(COOKIE, cookie_line(&attempt.cookies));
+    }
+    if let Some(deadline) = deadline {
+        // A zero timeout means no limit, so keep at least a millisecond.
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        request = request.timeout(remaining.max(Duration::from_millis(1)));
+    }
+    let response = request.send().await.map_err(|error| {
+        Failure::new(if error.is_timeout() {
+            codes.timeout
+        } else {
+            codes.unreachable
         })
     })?;
-    network::check_status(&response, "FETCH_UPSTREAM_HTTP")?;
-    let final_url = response.url().clone();
-    if is_reddit && reddit::is_login_page(&final_url) {
-        return Err(Failure::new("REDDIT_POST_BLOCKED"));
+    let status = response.status().as_u16();
+    network::check_status(&response, codes.http)?;
+    let url = response.url().clone();
+    if let Some(code) = codes.login
+        && reddit::is_login_page(&url)
+    {
+        return Err(Failure::new(code));
     }
+    let cookies = response
+        .headers()
+        .get_all(SET_COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .filter_map(cookie_pair)
+        .collect();
     let content_type = response
         .headers()
         .get(CONTENT_TYPE)
@@ -182,40 +517,38 @@ async fn fetch(client: &Client, url: Url, is_reddit: bool) -> Result<Document, F
         .unwrap_or("text/html")
         .to_owned();
     let bytes = network::bytes(response).await?;
-    render(&final_url, &content_type, &bytes, is_reddit)
+    let mut page = Loaded::new(url, &content_type, decode(&content_type, &bytes));
+    page.status = status;
+    page.cookies = cookies;
+    Ok(page)
 }
 
-fn decode(content_type: &str, bytes: &[u8]) -> String {
-    let charset = content_type.split(';').skip(1).find_map(|param| {
-        let (name, value) = param.trim().split_once('=')?;
-        name.eq_ignore_ascii_case("charset")
-            .then_some(value.trim().trim_matches('"'))
-    });
-    let encoding = charset
-        .and_then(|label| Encoding::for_label(label.as_bytes()))
-        .unwrap_or(encoding_rs::UTF_8);
-    encoding.decode_without_bom_handling(bytes).0.into_owned()
+/// The name and value of a `Set-Cookie` header, without its attributes.
+fn cookie_pair(header: &str) -> Option<(String, String)> {
+    let (name, value) = header.split(';').next()?.trim().split_once('=')?;
+    (!name.is_empty()).then(|| (name.to_owned(), value.to_owned()))
 }
 
-fn render(
-    url: &Url,
-    content_type: &str,
-    bytes: &[u8],
-    is_reddit: bool,
-) -> Result<Document, Failure> {
-    let mime = content_type
-        .split(';')
-        .next()
-        .unwrap_or("")
-        .trim()
-        .to_ascii_lowercase();
-    let source = decode(content_type, bytes);
-    let (title, body) = match mime.as_str() {
-        "text/html" | "application/xhtml+xml" if is_reddit => reddit::render(&source, url)?,
-        "text/html" | "application/xhtml+xml" => html(&source)?,
-        "text/plain" | "text/markdown" => (None, source),
-        _ => return Err(Failure::new("FETCH_CONTENT_TYPE_UNSUPPORTED")),
-    };
+fn cookie_line(cookies: &[(String, String)]) -> String {
+    cookies
+        .iter()
+        .map(|(name, value)| format!("{name}={value}"))
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+fn is_empty(text: &Result<(Option<String>, String), Failure>) -> bool {
+    text.as_ref().is_ok_and(|(_, body)| body.trim().is_empty())
+}
+
+fn contains_ignore_ascii_case(haystack: &str, needle: &str) -> bool {
+    haystack
+        .as_bytes()
+        .windows(needle.len())
+        .any(|window| window.eq_ignore_ascii_case(needle.as_bytes()))
+}
+
+fn to_document(title: Option<String>, body: String, url: &Url) -> Result<Document, Failure> {
     if body.trim().is_empty() {
         return Err(Failure::new("FETCH_EMPTY_PAGE"));
     }
@@ -224,6 +557,41 @@ fn render(
     }
     let heading = title.map_or_else(String::new, |title| format!("# {title}\n"));
     Ok(Document::new(format!("{heading}{url}\n\n"), body))
+}
+
+fn decode(content_type: &str, bytes: &[u8]) -> String {
+    let charset = content_type.split(';').skip(1).find_map(|param| {
+        let (name, value) = param.trim().split_once('=')?;
+        name.eq_ignore_ascii_case("charset")
+            .then_some(value.trim().trim_matches('"'))
+    });
+    if let Some(encoding) = charset.and_then(|label| Encoding::for_label(label.as_bytes())) {
+        return encoding.decode_without_bom_handling(bytes).0.into_owned();
+    }
+    // Like `fetch.py`: fall back to UTF-8 when the bytes are valid, otherwise Latin-1.
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        return text.to_owned();
+    }
+    encoding_rs::WINDOWS_1252
+        .decode_without_bom_handling(bytes)
+        .0
+        .into_owned()
+}
+
+#[cfg(test)]
+fn render(
+    url: &Url,
+    content_type: &str,
+    bytes: &[u8],
+    is_reddit: bool,
+) -> Result<Document, Failure> {
+    let page = Loaded::new(url.clone(), content_type, decode(content_type, bytes));
+    let (title, body) = if is_reddit && page.html() {
+        reddit::render(&page.source, url)?
+    } else {
+        page.text()?
+    };
+    to_document(title, body, url)
 }
 
 fn title(document: &Html) -> Option<String> {
@@ -332,19 +700,22 @@ fn main_content(document: &Html) -> Option<scraper::ElementRef<'_>> {
 }
 
 fn html(source: &str) -> Result<(Option<String>, String), Failure> {
-    let document = Html::parse_document(source);
+    // Re-order React streamed chunks for every HTML page, like `place_streamed` in `fetch.py`.
+    let document = reddit::parse(source);
     let selector = Selector::parse("body").expect("valid body selector");
-    let body = document
-        .select(&selector)
-        .next()
-        .ok_or_else(|| Failure::new("FETCH_EMPTY_PAGE"))?;
     let converter = markdown_converter();
     let render = |element: scraper::ElementRef<'_>| {
         converter
             .convert(element.inner_html().as_str())
             .map_err(|_| Failure::new("FETCH_MARKDOWN_FAILED"))
     };
-    let whole = render(body)?;
+    // A bot check has no body yet: the solver turns it into a navigation first.
+    let whole = document
+        .select(&selector)
+        .next()
+        .map(render)
+        .transpose()?
+        .unwrap_or_default();
     let readable = main_content(&document)
         .map(render)
         .transpose()?
@@ -444,5 +815,169 @@ mod tests {
             max_characters: None,
         };
         assert_eq!(run(&client, &client, &cache, args).await.unwrap(), "reply.");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn solves_a_bot_check_and_keeps_the_requested_url() {
+        use std::os::unix::fs::PermissionsExt;
+
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let solver =
+            std::env::temp_dir().join(format!("sp-searchc-solver-{}", uuid::Uuid::new_v4()));
+        std::fs::write(
+            &solver,
+            format!(
+                "#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' '{{\"method\":\"GET\",\"url\":\"http://{address}/unlocked\",\"cookie\":\"session=abc\"}}'\n"
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&solver, std::fs::Permissions::from_mode(0o755)).unwrap();
+        challenge::override_solver(Some(solver));
+        let server = tokio::spawn(answer(listener));
+        let client = Client::builder().no_proxy().build().unwrap();
+        let url = Url::parse(&format!("http://{address}/page")).unwrap();
+        let document = fetch(&client, url, false).await.unwrap();
+        challenge::override_solver(None);
+        assert!(
+            document.body.contains("Unlocked page."),
+            "{}",
+            document.body
+        );
+        assert!(document.header.contains("/page"), "{}", document.header);
+        assert_eq!(server.await.unwrap(), ["", "gate=1; session=abc"]);
+    }
+
+    #[cfg(unix)]
+    async fn answer(listener: tokio::net::TcpListener) -> Vec<String> {
+        use tokio::io::AsyncWriteExt;
+
+        const CHECK: &str = "<html><head><title>Client Challenge</title></head><body><script>go()</script></body></html>";
+        const UNLOCKED: &str =
+            "<html><head><title>Unlocked</title></head><body><p>Unlocked page.</p></body></html>";
+        let mut cookies = Vec::new();
+        for body in [CHECK, UNLOCKED] {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let request = request_line(&mut socket).await;
+            let cookie = request
+                .lines()
+                .find(|line| line.to_ascii_lowercase().starts_with("cookie:"))
+                .map(|line| line[7..].trim().to_owned())
+                .unwrap_or_default();
+            cookies.push(cookie);
+            let set_cookie = if body == CHECK {
+                "set-cookie: gate=1; Path=/; HttpOnly\r\n"
+            } else {
+                ""
+            };
+            let response = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: text/html; charset=utf-8\r\ncontent-length: {}\r\n{set_cookie}connection: close\r\n\r\n{body}",
+                body.len()
+            );
+            socket.write_all(response.as_bytes()).await.unwrap();
+        }
+        cookies
+    }
+
+    #[cfg(unix)]
+    async fn request_line(socket: &mut tokio::net::TcpStream) -> String {
+        use tokio::io::AsyncReadExt;
+
+        let mut buffer = Vec::new();
+        let mut chunk = [0u8; 2048];
+        loop {
+            let read = socket.read(&mut chunk).await.unwrap();
+            buffer.extend_from_slice(&chunk[..read]);
+            if read == 0 || buffer.windows(4).any(|window| window == b"\r\n\r\n") {
+                return String::from_utf8_lossy(&buffer).into_owned();
+            }
+        }
+    }
+
+    #[test]
+    fn non_html_textual_bodies_are_returned_verbatim() {
+        let url = Url::parse("https://example.org/data").unwrap();
+        for (kind, body) in [
+            ("text/plain; charset=utf-8", "plain text"),
+            ("application/json", "{\"a\":1}"),
+            ("application/ld+json", "{}"),
+            ("application/xml", "<x/>"),
+            ("application/javascript", "go()"),
+            ("text/csv", "a,b"),
+        ] {
+            let page = Loaded::new(url.clone(), kind, body.to_owned());
+            assert_eq!(page.text().unwrap(), (None, body.to_owned()), "{kind}");
+        }
+        let binary = Loaded::new(url, "application/octet-stream", "x".into());
+        assert_eq!(
+            binary.text().unwrap_err().code,
+            "FETCH_CONTENT_TYPE_UNSUPPORTED"
+        );
+    }
+
+    #[test]
+    fn decode_uses_declared_charset_then_utf8_then_latin1() {
+        assert_eq!(decode("text/html; charset=iso-8859-1", &[0xE9]), "é");
+        // No declaration: valid UTF-8 is kept, invalid bytes fall back to Latin-1.
+        let utf8 = "héllo".as_bytes();
+        assert_eq!(decode("text/html", utf8), "héllo");
+        assert_eq!(decode("text/html", &[0xE9, 0xFF]), "éÿ");
+    }
+
+    #[test]
+    fn generic_html_places_streamed_chunks() {
+        let source = r#"<html><body><main>
+            <template id="B:0"></template>
+            <div hidden id="S:0"><p>Chunk body</p></div>
+            <script>$RC("B:0","S:0")</script>
+        </main></body></html>"#;
+        let (_, text) = html(source).unwrap();
+        assert!(text.contains("Chunk body"), "{text}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn retries_with_another_agent_after_a_refusal() {
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let mut agents = Vec::new();
+            for _ in 0..2 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let request = request_line(&mut socket).await;
+                let preview =
+                    request.contains("Slackbot") || request.contains("facebookexternalhit");
+                agents.push(preview);
+                let (status, body) = if preview {
+                    (
+                        "200 OK",
+                        "<html><body><main><p>Preview agent page.</p></main></body></html>",
+                    )
+                } else {
+                    ("403 Forbidden", "")
+                };
+                let response = format!(
+                    "HTTP/1.1 {status}\r\ncontent-type: text/html; charset=utf-8\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                use tokio::io::AsyncWriteExt;
+                socket.write_all(response.as_bytes()).await.unwrap();
+            }
+            agents
+        });
+        let client = Client::builder().no_proxy().build().unwrap();
+        let url = Url::parse(&format!("http://{address}/page")).unwrap();
+        let document = fetch_public(&client, url).await.unwrap();
+        assert!(
+            document.body.contains("Preview agent page."),
+            "{}",
+            document.body
+        );
+        assert_eq!(server.await.unwrap(), [false, true]);
     }
 }

@@ -24,14 +24,14 @@ pub(crate) struct Search {
 
 #[derive(Deserialize)]
 struct SearchResponse {
-    results: Vec<Hit>,
-}
-
-#[derive(Deserialize)]
-struct Hit {
-    url: String,
-    title: Option<String>,
-    content: Option<String>,
+    #[serde(default)]
+    results: Vec<serde_json::Value>,
+    #[serde(default)]
+    answers: Vec<serde_json::Value>,
+    #[serde(default)]
+    infoboxes: Vec<serde_json::Value>,
+    #[serde(default)]
+    unresponsive_engines: Vec<serde_json::Value>,
 }
 
 pub(crate) struct LocalSearxng(Child);
@@ -144,36 +144,147 @@ impl Search {
     }
 }
 
+/// One line, capped at `limit` characters, like `clean` in `server.py`.
 fn one_line(value: &str, limit: usize) -> String {
-    value
-        .lines()
-        .map(str::trim)
-        .collect::<Vec<_>>()
-        .join(" ")
-        .chars()
-        .take(limit)
-        .collect()
+    let line = value.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.chars().count() > limit {
+        format!("{}…", line.chars().take(limit).collect::<String>())
+    } else {
+        line
+    }
+}
+
+fn answer_text(value: &serde_json::Value) -> Option<String> {
+    let raw = value
+        .as_str()
+        .or_else(|| value.get("answer").and_then(serde_json::Value::as_str))?;
+    let text = one_line(raw, 500);
+    (!text.is_empty()).then_some(text)
 }
 
 fn format_hits(response: SearchResponse, limit: usize) -> String {
-    let mut seen = std::collections::HashSet::new();
-    let hits: Vec<_> = response
-        .results
-        .into_iter()
-        .filter_map(|hit| {
-            let url = network::http_url(&hit.url).ok()?;
-            if !seen.insert(url.clone()) {
-                return None;
-            }
-            let title = one_line(hit.title.as_deref().unwrap_or(""), 300);
-            let content = one_line(hit.content.as_deref().unwrap_or(""), 500);
-            Some(format!("{title}\n{url}\n{content}"))
+    let mut blocks = Vec::new();
+    // SearXNG puts direct answers and knowledge boxes above the result list.
+    for answer in &response.answers {
+        if let Some(text) = answer_text(answer) {
+            blocks.push(text);
+        }
+    }
+    for info in &response.infoboxes {
+        let title = info
+            .get("infobox")
+            .and_then(serde_json::Value::as_str)
+            .map(|value| one_line(value, 500))
+            .unwrap_or_default();
+        let content = info
+            .get("content")
+            .and_then(serde_json::Value::as_str)
+            .map(|value| one_line(value, 500))
+            .unwrap_or_default();
+        let joined = [title, content]
+            .into_iter()
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join(": ");
+        if !joined.is_empty() {
+            blocks.push(joined);
+        }
+    }
+    let results = response.results.iter().filter_map(|hit| {
+        let url = hit.get("url").and_then(serde_json::Value::as_str)?.trim();
+        (!url.is_empty()).then_some(hit)
+    });
+    for (rank, hit) in results.take(limit).enumerate() {
+        let url = hit
+            .get("url")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("");
+        let title = one_line(
+            hit.get("title")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or(""),
+            500,
+        );
+        let snippet = one_line(
+            hit.get("content")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or(""),
+            500,
+        );
+        let mut block = format!(
+            "{}. {}\n   {url}",
+            rank + 1,
+            if title.is_empty() { url } else { &title }
+        );
+        if !snippet.is_empty() {
+            block.push_str(&format!("\n   {snippet}"));
+        }
+        blocks.push(block);
+    }
+    if !blocks.is_empty() {
+        return blocks.join("\n\n");
+    }
+    let failed = response
+        .unresponsive_engines
+        .iter()
+        .filter_map(serde_json::Value::as_array)
+        .filter(|pair| !pair.is_empty())
+        .map(|pair| {
+            pair.iter()
+                .map(|value| match value {
+                    serde_json::Value::String(text) => text.clone(),
+                    other => other.to_string(),
+                })
+                .collect::<Vec<_>>()
+                .join(": ")
         })
-        .take(limit)
-        .collect();
-    if hits.is_empty() {
+        .collect::<Vec<_>>();
+    if failed.is_empty() {
         "No search results.".into()
     } else {
-        hits.join("\n\n")
+        format!(
+            "No results found. Engines that failed: {}",
+            failed.join("; ")
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formats_answers_infoboxes_and_numbered_results() {
+        let response = SearchResponse {
+            answers: vec![serde_json::json!("Direct answer")],
+            infoboxes: vec![serde_json::json!({"infobox": "Rust", "content": "A language"})],
+            results: vec![
+                serde_json::json!({"url": "https://a.example/", "title": "A", "content": "first"}),
+                serde_json::json!({"url": "https://b.example/"}),
+            ],
+            unresponsive_engines: vec![],
+        };
+        let output = format_hits(response, 5);
+        assert!(output.starts_with("Direct answer"), "{output}");
+        assert!(output.contains("Rust: A language"), "{output}");
+        assert!(
+            output.contains("1. A\n   https://a.example/\n   first"),
+            "{output}"
+        );
+        assert!(output.contains("2. https://b.example/"), "{output}");
+    }
+
+    #[test]
+    fn reports_failed_engines_when_nothing_matched() {
+        let response = SearchResponse {
+            answers: vec![],
+            infoboxes: vec![],
+            results: vec![serde_json::json!({"title": "no url"})],
+            unresponsive_engines: vec![serde_json::json!(["google", "timeout"])],
+        };
+        assert_eq!(
+            format_hits(response, 5),
+            "No results found. Engines that failed: google: timeout"
+        );
     }
 }

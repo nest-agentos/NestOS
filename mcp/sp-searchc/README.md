@@ -12,12 +12,35 @@
 
 `SP_SEARCHC_REDDIT_PROXY` 可显式指定 Reddit 的出站 HTTP 代理。Firecracker 清单通过 `SP_SEARCHC_USE_MANAGED_REDDIT_PROXY=1` 使用服务获配的 `HTTPS_PROXY`。代理客户端只访问 Reddit 的固定 HTTPS 主机，并验证每次跳转。普通网页使用公开 DNS 和直连。Reddit 返回访问挑战、缺少正文、缺少列表元数据或上游拒绝时，返回相应错误。生产运行日志应与 VM 代理、DNS 和实际采集回执对照。
 
+### 机器人校验
+
+`0.2.3` 起，正文为空、页面又带脚本时按机器人校验处理：服务运行编译好的 `challenge`，读回脚本触发的跳转并在同一站点内继续抓取，处理方式与上游 `fetch.py` 一致。`fetch` 与 `reddit_filter` 共用同一段加载与校验逻辑，`fetch` 的帖子/评论和 `reddit_filter` 的公开列表都会在读到校验页时求解。`challenge` 与 Python 服务用的是同一个制品，放在服务目录内 `sp-searchc` 旁边即可，`SP_SEARCHC_CHALLENGE` 可指向其他路径。制品缺失时按原页面处理。
+
+- 启动方式与 `fetch.py` 相同：`/bin/sh -c 'ulimit -d 786432 && exec "$0"' <challenge>`，`RLIMIT_DATA` 为 768 MiB，单轮 10 秒超时，超时或非零退出按未解决处理。
+- stdin 写 `{"url", "html"}`；stdout 读 `{"method", "url", "body"?, "type"?, "cookie"?}`，`{}` 表示脚本没有触发跳转。
+- 跳转目标限 http 或 https，主机和端口与校验页相同且不含用户名和口令。`cookie` 按 `name=value; name=value` 解析后作为 `Cookie` 头，`type` 作为 `Content-Type`，`body` 作为请求体。
+- 校验页响应里的 `Set-Cookie` 与求解器回传的 `cookie` 合并，按名称去重后带进下一轮请求，与 `fetch.py` 的会话一致。
+- 首轮加载加两轮校验，最多请求三次。回执里的 URL 仍是用户请求的地址，标题和正文取最终页面。校验后仍无正文时，`fetch` 返回 `FETCH_EMPTY_PAGE`、Reddit 保持 `REDDIT_POST_BLOCKED`；`reddit_filter` 仍是 `REDDIT_PAGE_BLOCKED`。
+- 求解失败不改变原有错误，日志记录 `operation="fetch"`、`phase="challenge"` 和 `CHALLENGE_UNAVAILABLE`、`CHALLENGE_TIMEOUT`、`CHALLENGE_FAILED`、`CHALLENGE_OUTPUT_INVALID`、`CHALLENGE_NAVIGATION_REJECTED`。
+
+### 与 `fetch.py` 的对齐
+
+普通网页抓取对齐上游行为：
+
+- 拒绝状态（202、401、403、405、429）或 Anubis/Akamai 标记按机器人校验处理，改用 Slackbot、facebookexternalhit 的 UA 重试；短小、多脚本、几乎无链接的稀疏页也重试，取正文更长的一次。
+- 非 HTML 的文本响应（`text/*`、`application/json|xml|javascript`）按原文返回；未声明字符集时先按 UTF-8、失败再按 Latin-1 解码。
+- 所有 HTML 页面都做 React 流式内容（`$RC`/`$RS`）重排，不只 Reddit。
+- 搜索输出补齐 answers、infoboxes、编号结果和失败引擎提示。
+- MCP 传输只放行本机来源的浏览器请求（`Origin` 为回环地址），与 `server.py` 一致；续页缓存为 16 篇。
+- 仍存在的差异：`challenge`/fallback 用 reqwest 发送，未复刻 curl_cffi 的 TLS 指纹，按指纹拦截的站点仍可能失败；Reddit 走显式代理而非 `fetch.py` 的 DoH；本地 SearXNG 进程退出时服务整体退出，未做惰性重启。
+
 ## 分阶段验收
 
 1. 先在临时端口验证 MCP 发现、搜索响应、拒绝本地地址和工具数量。替换搜索引擎时，对照同一台 VM 上的真实搜索结果和延迟。
 2. 验证普通网页的标题、正文和长正文续页。
 3. 用相同 Reddit 板块和帖子对照独立 Python 服务与 Rust，检查帖子 ID、发帖时间、回复数、评论链接和邮件归档回执。两端使用能拿到真实页面的相同出口。
-4. 在相同端口切换服务，实际检查定时抓取的写入数量和邮件页。保留上一个可运行包，回退时重新应用原清单和制品。
+4. 在能读到校验页的出口上对照两端的 `challenge` 处理：同一 Reddit 链接的列表、`reddit_filter` 筛选、正文和评论，Python 与 Rust 都应在校验后读到结果，并各自记录校验失败码。
+5. 在相同端口切换服务，实际检查定时抓取的写入数量和邮件页。保留上一个可运行包，回退时重新应用原清单和制品。
 
 ### 搜索引擎对照
 

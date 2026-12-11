@@ -1,3 +1,4 @@
+mod challenge;
 mod fetch;
 mod network;
 mod reddit;
@@ -167,7 +168,16 @@ async fn configure_search_engine(
 async fn serve(bind: &str, service: SearchService) -> Result<(), Box<dyn Error>> {
     let config = StreamableHttpServerConfig::default()
         .with_legacy_session_mode(false)
-        .with_json_response(true);
+        .with_json_response(true)
+        // Match `server.py`: reject browser requests from non-loopback origins.
+        .with_allowed_origins([
+            "http://localhost:*",
+            "http://127.0.0.1:*",
+            "http://[::1]:*",
+            "https://localhost:*",
+            "https://127.0.0.1:*",
+            "https://[::1]:*",
+        ]);
     let mcp = StreamableHttpService::new(
         move || Ok(service.clone()),
         LocalSessionManager::default().into(),
