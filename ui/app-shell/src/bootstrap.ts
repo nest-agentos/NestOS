@@ -1,3 +1,4 @@
+import {showAuditNavigation} from './navigation/audit-navigation';
 import {SUPERADMIN_PROJECT_ID, SUPERADMIN_PROJECT_PATH} from '@nestos/app-contracts/superadmin';
 import {remoteSessionPath, workbenchHarnessTarget, workbenchSessionProject, workspaceHash} from '@nestos/app-contracts/routing';
 import {ClientWorkbenchState} from './persistence/client-workbench-state';
@@ -1049,9 +1050,7 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
         revealWorkspaceNavigation(layout); updateHistory(workspaceId, null, 'push', 'list'); rememberCurrentPage();
         await manager?.setNavigationVisible?.(true);
     };
-    const auditNavigation = document.querySelectorAll<HTMLElement>('[data-admin-audit]');
-    auditNavigation.forEach(item => {item.hidden = !options.hostExtensions;});
-    cleanupFns.push(() => auditNavigation.forEach(item => {item.hidden = true;}));
+    cleanupFns.push(showAuditNavigation(Boolean(options.hostExtensions)));
     document.querySelectorAll('.app-nav-btn[data-target]').forEach(btn => {
         btn.addEventListener('click', (e) => {
             e.preventDefault();

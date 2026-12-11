@@ -16,7 +16,7 @@ export function openDirectPage(route: Page, result: Promise<StartupReadResult>, 
     signal.addEventListener('abort', () => {void Promise.allSettled([unmount?.(), actions.close()]);}, {once: true});
     const ready = Promise.all([result, stylesReady(), loadPage(route, appBusMailClient(appBus), preloadThread)]).then(async ([startup, , mount]) => {
         signal.throwIfAborted();
-        const close = await mount({startup, events, documents: appBusUiDocuments(appBus), actions: actions.get, navigate,
+        const close = await mount({startup, adminAudit: verifiedUser() === 'admin', events, documents: appBusUiDocuments(appBus), actions: actions.get, navigate,
             assistantOverview: () => appBus.request('assistant.overview', {})});
         if (signal.aborted) {await close(); return;}
         unmount = close;

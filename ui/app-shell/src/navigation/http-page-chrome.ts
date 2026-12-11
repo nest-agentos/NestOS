@@ -1,3 +1,4 @@
+import {showAuditNavigation} from './audit-navigation';
 import {workspaceHash} from '@nestos/app-contracts/routing';
 import '../styles/workspace.css';
 import {ACTION_ICONS, t} from '@nestos/common';
@@ -15,6 +16,7 @@ import {installAssistantMenu} from './assistant-menu';
 
 export interface HttpPageOptions {
     startup: StartupReadResult;
+    adminAudit?: boolean;
     events: ApplicationEvents;
     documents: Pick<ApplicationBackend, 'readUiDocuments' | 'writeUiDocuments'>;
     assistantOverview: NonNullable<ApplicationBackend['assistantOverview']>;
@@ -27,11 +29,12 @@ export async function prepareHttpPage(options: HttpPageOptions) {
     if (initial) documents.seed(initial);
     await Promise.all([applyInterfaceLanguage(initial?.[UI_LOCALE_DOCUMENT]), themeService.init(documents)]);
     installMobileNavigation();
+    const hideAudit = showAuditNavigation(options.adminAudit === true);
     for (const [target, icon] of Object.entries({kanban: ACTION_ICONS.kanbanView, calendar: ACTION_ICONS.calendarView, superadmin: ACTION_ICONS.superadminView}))
         document.querySelectorAll<HTMLElement>(`[data-${target}-icon]`).forEach(node => {node.innerHTML = icon;});
     renderEntertainmentNavigation(document, {title: t('application.entertainment'), icon: ACTION_ICONS.entertainmentView});
     const viewport = installMobileViewport(), shell = installMobileShellState();
-    return {documents, close: () => {viewport(); shell(); themeService.destroy();}};
+    return {documents, close: () => {hideAudit(); viewport(); shell(); themeService.destroy();}};
 }
 
 export function activateHttpPage(workspace: HTMLElement): void {
