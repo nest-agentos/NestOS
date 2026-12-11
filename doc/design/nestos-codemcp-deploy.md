@@ -66,6 +66,8 @@ CA 文件保存在扩展私有状态目录，模式为 0600。登记每跳的精
 
 从「设置 → 扩展 → CodeMCP」绑定项目 ID、选择部署登记的来源、为启用的 NestOS 账号签发令牌。客户端使用页面给出的项目 HTTPS URL 和 Bearer。新令牌默认 30 天到期，可选 1 至 90 天，签发时一次展示。停用单个项目时撤销该项目已签发的凭据。关闭总开关时拒绝 MCP 请求，保留项目、未撤销凭据、审计和 VMM 管理。重新启用后客户端重新初始化会话。
 
+启用项目配置发布时，在 guest 配置中加入 `binding_state_dir`，指向预创建的 0700 私有目录，例如受管服务私有目录下的 `binding-receipts`。放在项目根、任务工作树与任务回执目录之外。宿主设置 `publishBindings: true`，并为每个 `sources` 条目配置 `sourceLayouts`，包括实际 `guestPath`、`mode` 和 `access`。快照来源使用 `snapshot` 和 `read-only`，VirtioFS 来源填写实际挂载权限。先部署受管 guest，再导入并启用宿主扩展。宿主以已有项目版本发布初始绑定，收到 guest 的目录身份与版本回执后才允许签发凭据和转发调用。底层目录导出继续由 Firecracker 管理配置提供。
+
 完成 Firecracker 受管服务绑定后，在宿主配置中将 `manageVmm` 设为 `true`，并由系统管理员安装 [Polkit 规则](https://github.com/nest-agentos/codemcp/blob/main/deploy/50-nestos-codemcp.rules)。规则限定专用宿主服务组和一个工作负载的启动、停止和重启。页面显示的是 VMM 监督单元状态；MCP 入口是否可用由该项目的实际请求判定。 [systemctl 手册](https://www.freedesktop.org/software/systemd/man/latest/systemctl.html) · [systemd D-Bus 授权](https://www.freedesktop.org/software/systemd/man/latest/org.freedesktop.systemd1.html)
 
 从「设置 → 扩展 → CodeMCP → 审计」查看按 IP 分组的近期操作，支持按项目、结果和时间过滤。SeqFile 审计查询覆盖最多 4,000 条最近事件中的 14 天，一次操作可能出现准入和执行两条记录，VMM 操作使用同一操作 ID 关联。

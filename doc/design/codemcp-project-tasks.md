@@ -88,3 +88,11 @@ SeqFile 验证了 `CANCELLATION_REQUESTED`、`REQUEST_CANCELLED`、`CANCELLATION
 0.3.13 通过实际 HTTPS 扩展设置页导入并启用。使用 `x1` 编辑凭据发起带稳定操作 ID 的写入，收到 SSE 游标后断开 POST。携带原游标重连后获得已提交回执。SeqFile 确认只执行一次写入，并记录 POST 断开和 GET 恢复。终态游标返回空响应，其他会话或凭据不能读取该终态。关闭原会话后游标失效。官方 TypeScript SDK 1.12.1 仍可完成旧版会话初始化与查询。
 
 在常规后台负载、已建立会话下，POST 游标首帧用时 13 ms，恢复终态用时 12 ms。通过实际设置页撤销凭据后，原 GET 监听流在 439 ms 内关闭。测试文件和两枚临时凭据已清理。
+
+## 绑定发布验收
+
+0.3.16 迁移并发布 `demo-alpha`、`demo-beta` 和 `x1` 三条现有绑定。Rust 对固定目录句柄读取挂载 ID，核对文件系统类型和挂载属性。现场核对 `x1` 应用回执中的设备号和 inode 与读写 VirtioFS 挂载一致。 [Linux 文件描述符信息](https://man7.org/linux/man-pages/man5/proc_pid_fdinfo.5.html) · [Linux 挂载信息](https://man7.org/linux/man-pages/man5/proc_pid_mountinfo.5.html)
+
+在实际设置页停止 VMM，停用 `x1` 时旧凭据立即失效。离线提交启用后，页面保留待办理的版本，凭据签发返回 `BINDING_NOT_APPLIED`。启动 VMM 后，原操作 ID `94fcdefc-c869-4bda-a6f6-9ac99986e198` 的配置确认应用到修订 7。相同操作 ID 返回原回执，改变参数或提交过期修订会被拒绝。被取代的离线停用请求终态为 `BINDING_SUPERSEDED`。SeqFile 已核对待确认、取代和应用的三个状态，两枚临时凭据已撤销。
+
+Chrome 156.0.8078.47 使用实际 HTTPS 管理入口，三条绑定、常规后台负载。冷打开扩展页用时 540 ms、7 次逻辑 API、39 个 HTTP 请求。首次打开 CodeMCP 设置用时 307 ms、2 次逻辑 API、3 个 HTTP 请求。
