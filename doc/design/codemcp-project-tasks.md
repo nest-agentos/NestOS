@@ -18,6 +18,7 @@ Firecracker 的目录授权保持独占默认值。显式将同组绑定设为 `
 | 读取可授权的源码 | `read_file`、`list_directory`、`search_files` |
 | 读取专用工作树、条件写入并查询回执 | `read_worktree_file`、`write_file`、`edit_file`、`delete_file`、`get_file_write` |
 | 审查工作树状态、单文件差异与提交 ID | `git_inspect` 的 `status`、`diff`、`log` |
+| 提交明确选择的文件并查询原回执 | `get_git_head`、`git_commit`、`get_git_commit` |
 | 发现项目提供的构建和验证命令 | `list_project_tasks` |
 | 用稳定 UUID 启动和重试同一个任务 | `start_project_task` |
 | 核对退出码、状态、有界输出和产物列表 | `get_project_task` |
@@ -96,3 +97,11 @@ SeqFile 验证了 `CANCELLATION_REQUESTED`、`REQUEST_CANCELLED`、`CANCELLATION
 在实际设置页停止 VMM，停用 `x1` 时旧凭据立即失效。离线提交启用后，页面保留待办理的版本，凭据签发返回 `BINDING_NOT_APPLIED`。启动 VMM 后，原操作 ID `94fcdefc-c869-4bda-a6f6-9ac99986e198` 的配置确认应用到修订 7。相同操作 ID 返回原回执，改变参数或提交过期修订会被拒绝。被取代的离线停用请求终态为 `BINDING_SUPERSEDED`。SeqFile 已核对待确认、取代和应用的三个状态，两枚临时凭据已撤销。
 
 Chrome 156.0.8078.47 使用实际 HTTPS 管理入口，三条绑定、常规后台负载。冷打开扩展页用时 540 ms、7 次逻辑 API、39 个 HTTP 请求。首次打开 CodeMCP 设置用时 307 ms、2 次逻辑 API、3 个 HTTP 请求。
+
+## 本地 Git 提交验收
+
+0.3.17 在实际设置页为 `x1` 签发不同权限的凭据。只读和仅有工作树编辑权限的凭据都无法访问 Git 提交工具。工作树中创建两个临时文件，仅把所选文件纳入第一个提交，再用第二个提交记录该文件删除。旧分支头、错误内容摘要、保护路径以及复用操作 ID 修改提交参数均被拒绝。
+
+从 guest Git 仓库核对两次提交的文件差异，确认原 HEAD、暂存区和宿主仓库未被提交操作改动。首次提交 268 ms，随后共享包构建 4.8 秒。原写入回执操作 ID 为 `be291d4b-dbba-4975-84fb-4d6df33e229c`。SeqFile 记录提交和回执查询，排除提交说明和文件列表。验收后移除临时分支引用，删除临时文件并撤销三枚临时凭据。 [条件更新 Git 引用](https://git-scm.com/docs/git-update-ref)
+
+Chrome 156.0.8078.47 在三条绑定和常规后台负载下，冷打开扩展页用时 560 ms、7 次逻辑 API、39 个 HTTP 请求。首次打开 CodeMCP 设置用时 321 ms、2 次逻辑 API、3 个 HTTP 请求。
