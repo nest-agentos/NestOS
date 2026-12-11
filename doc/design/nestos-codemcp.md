@@ -10,7 +10,7 @@
 
 「CodeMCP」显示专用 `cell-cmcp` 受管单元的状态，用稳定操作 ID 发起启动、停止和重启。宿主只调用固定的 systemd 工作负载。服务端先保存准入，再等待 systemd 作业和状态复验写入终态回执。宿主重启或等待超时后保留待核对状态，查询原操作无需重新派发。
 
-配置下发与版本回执、独立 GET SSE 与续流和 Git 写入属于待实施范围。专用工作树已支持带版本条件的新建、整文件替换、唯一文本替换、单文件补丁和删除。为独立克隆显式启用 Git 检查后，编辑凭据可查看经过过滤的状态、指定文件的差异和提交 ID。协议级取消已覆盖在途项目文件读取、目录枚举、检索和 Git 检查。IP 审计支持直连与显式登记的双向 TLS 代理链。构建、验证和运行命令见 [NestOS 项目 MCP 化](codemcp-project-tasks.md)。安装步骤、证书配置与可运行验收见 [CodeMCP 部署说明](nestos-codemcp-deploy.md)。
+配置下发与版本回执和 Git 写入属于待实施范围。专用工作树已支持带版本条件的新建、整文件替换、唯一文本替换、单文件补丁和删除。为独立克隆显式启用 Git 检查后，编辑凭据可查看经过过滤的状态、指定文件的差异和提交 ID。协议级取消已覆盖在途项目文件读取、目录枚举、检索和 Git 检查。Streamable HTTP 支持 GET 监听与基于游标的短期续流。IP 审计支持直连与显式登记的双向 TLS 代理链。构建、验证和运行命令见 [NestOS 项目 MCP 化](codemcp-project-tasks.md)。安装步骤、证书配置与可运行验收见 [CodeMCP 部署说明](nestos-codemcp-deploy.md)。
 
 ## 架构决策
 
@@ -65,11 +65,11 @@ CodeMCP 业务留在独立服务及其宿主适配层。NestOS 内部的 Session
 
 ## MCP 转发与回执
 
-现网通过 `2025-11-25`、`2025-06-18`、`2025-03-26` 客户端契约验收。Rust 负责版本协商、JSON-RPC 和会话，宿主转发会话和版本头。Streamable HTTP 支持 `POST` JSON 或 SSE 终态事件，以及 `DELETE` 关闭已授权的会话。`2025-03-26` 支持限额批次及旧工具结果格式。当前 `GET` 返回 `405`，独立 SSE 和 `Last-Event-ID` 续流按能力交付。独立 stdio 适配可作为后续客户端实验。 [Rust MCP SDK](https://github.com/modelcontextprotocol/rust-sdk) · [2025-11-25 传输](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports) · [2025-06-18 传输](https://modelcontextprotocol.io/specification/2025-06-18/basic/transports) · [2025-03-26 传输](https://modelcontextprotocol.io/specification/2025-03-26/basic/transports)
+现网通过 `2025-11-25`、`2025-06-18`、`2025-03-26` 客户端契约验收。Rust 负责版本协商、JSON-RPC 和会话，宿主转发会话和版本头。Streamable HTTP 支持 `POST` JSON 或 SSE、`GET` 监听及 `DELETE` 关闭会话。`2025-11-25` 的 POST SSE 先发送游标，客户端可用 `Last-Event-ID` 续流。`2025-03-26` 支持限额批次及旧工具结果格式。独立 stdio 适配可作为后续客户端实验。 [Rust MCP SDK](https://github.com/modelcontextprotocol/rust-sdk) · [2025-11-25 传输](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports) · [2025-06-18 传输](https://modelcontextprotocol.io/specification/2025-06-18/basic/transports) · [2025-03-26 传输](https://modelcontextprotocol.io/specification/2025-03-26/basic/transports)
 
 1. 网关验证 Host、Origin、来源 IP、凭据和项目权限，限制请求体、并发、队列与速率。认证通过后只解析 MCP 审计和准入所需的有界字段，保留原有 JSON-RPC ID 和工具参数的协议语义。
 2. 网关固定服务目的端、主体、项目和授权快照，保存审计准入记录，再经 mTLS 转发。Rust 将会话绑定到主体、凭据 ID、项目、binding/grant revision 与进程 epoch。普通调用、取消与会话关闭都检查同一绑定。服务重启后用 `404` 告知已授权的客户端重新初始化。
-3. 网关白名单转发协议头、状态和响应，用对应的 JSON-RPC 终态和已验证的结果码记审计。POST SSE 当前交付终态事件，独立事件流的帧转发与背压控制随续流能力交付。客户端断连记录送达中断，执行继续接受显式取消或服务期限。取消通知绑定同一已授权会话和原 JSON-RPC ID。Rust 确认停止后以空响应结束原请求。后台任务使用自己的取消指令，持久写入按原操作 ID 核对。 [MCP 传输的断连处理](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports#sending-messages-to-the-server) · [MCP 取消](https://modelcontextprotocol.io/specification/2025-11-25/basic/utilities/cancellation)
+3. 网关白名单转发协议头，按同一会话和授权快照签发并查找 SSE 游标，复验交付权限。断连只中断送达，原请求继续执行并保留终态。恢复游标只读取原流，执行与恢复分别写入审计。终态内存缓存保留最多 120 秒，每会话四条，全局八条，宿主重启后按原操作 ID 查询持久回执。取消通知绑定同一已授权会话和原 JSON-RPC ID。后台任务使用自己的取消指令。 [MCP 传输的断连处理](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports#sending-messages-to-the-server) · [MCP 取消](https://modelcontextprotocol.io/specification/2025-11-25/basic/utilities/cancellation)
 4. 每次 HTTP 请求用 NestOS 生成的 `requestId` 关联两端。写工具额外要求客户端提供稳定的 `operation_id` 作为工具参数，客户端保存后才能跨断线按同一标识查询。Rust 以主体、绑定、操作 ID 及输入摘要去重，摘要只留私有回执库。同 ID 不同输入返回 `OPERATION_ID_CONFLICT`。授权变化不恢复旧操作的执行权，仍有当前查账权限的调用者可用原 ID 从只读工具 `get_operation` 核对原回执。
 
 | 情况 | 对外结果与动作 |
