@@ -12,6 +12,7 @@ import {showNameDialog} from '../files/project-dialog';
 import {compactParentPath, displayRelativePath} from './path-display';
 import type {ResourceTagMeta, ResourceTagStore} from './resource-tags';
 import {openBulkResourceTagEditor, openResourceTagEditor} from './tag-editor-dialog';
+import {TagFilesBrowser, type TagFileBrowserPort} from './tag-files-browser';
 import {monitorPhaseLabel} from './session-monitor-status';
 import {
     TAG_ID_ALL,
@@ -44,6 +45,7 @@ export interface TagDrawerOptions {
     open(path: string): Promise<void>;
     createSuperadminSession?(): Promise<void>;
     chooseProject?(action: TagProjectAction): Promise<void>;
+    files?: TagFileBrowserPort;
     createSwarm?: boolean;
     canBulkMove?(entries: readonly TaggedWorkbenchEntry[]): boolean;
     onBulkMove?(entries: readonly TaggedWorkbenchEntry[]): Promise<void>;
@@ -56,7 +58,7 @@ export interface TagDrawerOptions {
     report(error: unknown): void;
 }
 
-export type TagProjectAction = 'create-session' | 'create-swarm' | 'open-project';
+export type TagProjectAction = 'create-session' | 'create-swarm' | 'open-project' | 'browse-files';
 
 function tagFamilyRows(entry: TaggedWorkbenchEntry): TaggedWorkbenchEntry[] {
     return [entry, ...entry.children?.flatMap(tagFamilyRows) ?? []];
@@ -85,7 +87,10 @@ export class TagDrawer {
     private readonly archivedButton = document.createElement('button');
     private readonly userChipBar: TagChipBar;
     private readonly projectChipBar: TagChipBar;
+    private readonly filesBrowser?: TagFilesBrowser;
     private readonly viewport: PagedListViewport;
+    private knownProjects: ProjectFolder[] = [];
+    private loadingProjects = false;
     private readonly list: HTMLDivElement;
     private readonly pageStatus = document.createElement('p');
     private readonly selectionBar = document.createElement('div');
@@ -127,7 +132,7 @@ export class TagDrawer {
                 {id: 'session', label: t('workbench.projectScope.sessions')},
                 {id: 'swarm', label: t('workbench.projectScope.swarms'), hidden: !options.listRooms},
                 {id: 'dream', label: t('workbench.projectScope.dream'), hidden: !options.showDream},
-                {id: 'file', label: t('workbench.projectScope.files'), hidden: true},
+                {id: 'file', label: t('workbench.projectScope.files'), hidden: !options.files},
             ],
             value: 'all',
             className: 'workbench-project-scopes workbench-tags-drawer__kinds',
@@ -135,10 +140,18 @@ export class TagDrawer {
             datasetKey: 'tagKind',
             onChange: kind => {
                 this.state.kind = kind;
+                if (kind !== 'file') this.filesBrowser?.exitProject();
+                else void this.ensureProjectsForFiles();
                 if (kind !== 'all' && kind !== 'session') this.state.attentionOnly = 'all';
                 this.changeFilter();
             },
         });
+        if (options.files) {
+            this.filesBrowser = new TagFilesBrowser({
+                port: options.files, store: options.store, openFile: options.open,
+                onStateChange: () => this.syncFilesBrowserLayout(), report: options.report,
+            });
+        }
         this.selectButton = new TriStateSelectButton({
             className: 'workbench-tags-drawer__select-box',
             action: 'toggle-bulk-select',
@@ -162,6 +175,7 @@ export class TagDrawer {
             moreLabel: count => t('workbench.tags.more', {count}),
             lessLabel: t('workbench.tags.less'),
             onSelect: id => this.selectTag(id),
+            onContextMenu: (item, event) => this.openProjectChipMenu(item, event),
         });
         this.viewport = new PagedListViewport({
             className: 'workbench-tags-drawer__list-wrap',
@@ -215,8 +229,49 @@ export class TagDrawer {
         this.selectButton.destroy();
         this.userChipBar.destroy();
         this.projectChipBar.destroy();
+        this.filesBrowser?.destroy();
         this.viewport.destroy();
         this.element.remove();
+    }
+
+    async browseProjectFiles(project: ProjectFolder, directoryPath?: string): Promise<void> {
+        if (!this.filesBrowser) return;
+        if (this.state.kind !== 'file') {
+            this.state.kind = 'file';
+            this.state.attentionOnly = 'all';
+            this.kindControl.select('file', false);
+        }
+        await this.filesBrowser.enterProject(project, directoryPath);
+    }
+
+    private async ensureProjectsForFiles(): Promise<void> {
+        if (!this.filesBrowser || this.loadingProjects) return;
+        this.loadingProjects = true;
+        try {
+            const projects = await this.options.projects();
+            if (this.abort.signal.aborted) return;
+            this.knownProjects = [...projects];
+            if (this.state.kind === 'file' && !this.filesBrowser.isBrowsingDirectory()) this.render();
+        } catch (error) {
+            this.options.report(error);
+        } finally {
+            this.loadingProjects = false;
+        }
+    }
+
+    private syncFilesBrowserLayout(): void {
+        const browsing = Boolean(this.filesBrowser?.isBrowsingDirectory() && this.state.kind === 'file');
+        if (this.filesBrowser) this.filesBrowser.element.hidden = !browsing;
+        this.userChipBar.element.hidden = browsing;
+        this.viewport.element.hidden = browsing;
+        this.filterToggle.hidden = browsing;
+        if (browsing) {
+            this.filterPanel.hidden = true;
+            this.selectionBar.hidden = true;
+            this.bulkFooter.hidden = true;
+        } else {
+            this.render();
+        }
     }
 
     private isVisible(): boolean {
@@ -246,6 +301,8 @@ export class TagDrawer {
         this.searchInput.setAttribute('aria-label', t('workbench.tags.searchPlaceholder'));
         this.searchInput.addEventListener('input', () => {
             this.state.query = this.searchInput.value;
+            this.filesBrowser?.setQuery(this.state.query);
+            if (this.filesBrowser?.isBrowsingDirectory() && this.state.kind === 'file') return;
             this.changeFilter(200);
         }, {signal: this.abort.signal});
         this.filterToggle.type = 'button';
@@ -269,7 +326,8 @@ export class TagDrawer {
                 this.setSelectionMode(false);
             }
         }, {signal: this.abort.signal});
-        this.element.append(toolbar, this.kindControl.element, this.userChipBar.element, this.filterPanel, this.selectionBar, this.viewport.element, this.bulkFooter);
+        this.element.append(toolbar, this.kindControl.element, this.userChipBar.element, this.filterPanel,
+            ...(this.filesBrowser ? [this.filesBrowser.element] : []), this.selectionBar, this.viewport.element, this.bulkFooter);
     }
 
     private buildActionMenu(): HTMLElement {
@@ -293,6 +351,7 @@ export class TagDrawer {
         if (choose) {
             add('create-session', FILE_BROWSER_ICONS.newSession, t('workbench.tags.createProjectSession'), () => choose('create-session'));
             if (this.options.createSwarm) add('create-swarm', ACTION_ICONS.room, t('workbench.tags.createProjectSwarm'), () => choose('create-swarm'));
+            if (this.options.files) add('browse-project-files', FILE_BROWSER_ICONS.addFolder, t('workbench.tags.browseProjectFiles'), () => choose('browse-files'));
             add('open-project', FILE_BROWSER_ICONS.root, t('workbench.tags.openProject'), () => choose('open-project'));
         }
         const {signal} = this.abort;
@@ -599,6 +658,7 @@ export class TagDrawer {
                 this.readRooms(projectIds),
             ]);
             if (generation !== this.loadGeneration || this.abort.signal.aborted) return;
+            this.knownProjects = [...projects];
             this.entries = buildTaggedEntries({
                 projects, sessions, roomsByProject,
                 showDream: this.options.showDream,
@@ -640,7 +700,7 @@ export class TagDrawer {
 
     private render(): void {
         if (this.options.readPage) {this.renderPaged(); return;}
-        const hasTaggedFiles = this.entries.some(entry => entry.kind === 'file' || entry.kind === 'directory');
+        const hasTaggedFiles = Boolean(this.options.files) || this.entries.some(entry => entry.kind === 'file' || entry.kind === 'directory');
         this.kindControl.setItemHidden('file', !hasTaggedFiles);
         if (!hasTaggedFiles && this.state.kind === 'file') {
             this.state.kind = 'all';
@@ -756,7 +816,7 @@ export class TagDrawer {
 
     private renderPaged(): void {
         const facets = this.facets;
-        this.kindControl.setItemHidden('file', !facets?.hasFiles && this.state.kind !== 'file');
+        this.kindControl.setItemHidden('file', !this.options.files && !facets?.hasFiles && this.state.kind !== 'file');
         this.renderPagedChips();
         const supportsAttention = this.state.kind === 'all' || this.state.kind === 'session';
         this.attentionStrip.hidden = !supportsAttention || (!this.showFilters && this.state.attentionOnly === 'all');
@@ -811,8 +871,21 @@ export class TagDrawer {
         this.visibleEntries = [...entries];
         this.updateSelectToggle();
         this.updateBulkFooter();
+        const showFileProjects = Boolean(this.filesBrowser && this.state.kind === 'file' && !this.filesBrowser.isBrowsingDirectory());
+        if (showFileProjects) {
+            const selectedProjects = new Set(activeTagIds(this.state).filter(id => id.startsWith('@project:')).map(id => id.slice(9)));
+            this.filesBrowser!.updateProjectOverview(this.knownProjects, selectedProjects, entries.length > 0);
+            if (!this.filesBrowser!.projectList.hidden) this.list.append(this.filesBrowser!.projectList);
+        }
         if (!entries.length && !this.loading && !this.partial) {
-            this.renderMessage(t('workbench.tags.empty'));
+            if (showFileProjects && !this.filesBrowser!.projectList.hidden) {
+                const hint = document.createElement('p');
+                hint.className = 'workbench-tags-drawer__empty';
+                hint.textContent = t('workbench.tags.emptyFiles');
+                this.list.append(hint);
+            } else {
+                this.renderMessage(t('workbench.tags.empty'));
+            }
             return;
         }
         const visible = this.options.readPage || this.showAllRows ? entries : entries.slice(0, INITIAL_RENDER_LIMIT);
@@ -971,6 +1044,10 @@ export class TagDrawer {
         if (!roomBranch && (this.selectionMode || event.ctrlKey || event.metaKey || event.shiftKey)) {
             event.preventDefault();
             this.toggleRowSelection(entry, event.shiftKey);
+        } else if (entry.kind === 'directory' && this.filesBrowser) {
+            const project = this.knownProjects.find(item => item.project.id === entry.projectId);
+            if (project) void this.browseProjectFiles(project, entry.path);
+            else void this.options.open(entry.path).catch(this.options.report);
         } else void this.options.open(entry.path).catch(this.options.report);
     }
 
@@ -1117,6 +1194,31 @@ export class TagDrawer {
             this.state.selectedTagIds = next;
             this.state.selectedTagId = next[0] ?? TAG_ID_ALL;
         });
+        document.body.append(menu);
+        setTimeout(() => document.addEventListener('click', close, true), 0);
+    }
+
+    private openProjectChipMenu(item: TagChipItem, event: MouseEvent): void {
+        if (!this.filesBrowser || !item.id.startsWith('@project:')) return;
+        const projectId = item.id.slice(9);
+        const menu = document.createElement('div');
+        menu.className = 'workbench-tag-context-menu';
+        menu.style.left = `${Math.min(event.clientX, window.innerWidth - 180)}px`;
+        menu.style.top = `${Math.min(event.clientY, window.innerHeight - 90)}px`;
+        const close = () => { menu.remove(); document.removeEventListener('click', close, true); };
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'workbench-tag-context-menu__item';
+        button.textContent = t('workbench.tags.browseProjectFiles');
+        button.onclick = () => {
+            close();
+            void (async () => {
+                if (!this.knownProjects.length) this.knownProjects = [...await this.options.projects()];
+                const project = this.knownProjects.find(entry => entry.project.id === projectId);
+                if (project) await this.browseProjectFiles(project);
+            })().catch(this.options.report);
+        };
+        menu.append(button);
         document.body.append(menu);
         setTimeout(() => document.addEventListener('click', close, true), 0);
     }

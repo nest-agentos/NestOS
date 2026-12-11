@@ -508,3 +508,31 @@ it('keeps mounted Cells endpoint identity protected independently of MCP configu
         expect(remote.connection(id).endpoint).toBe('https://files.test');
     } finally {await runtime.dispose();}
 });
+
+it('disables and re-enables a Cells connection while preserving credentials, project bindings, and overview inspection',async()=>{
+    const runtime=await createApplicationRuntime({backend:new MemoryBackend(),ownerKind:'web',remoteSourceProvider:memoryProvider()});
+    try {
+        const remote=runtime.projects.remoteMounts!;
+        const id=await remote.saveConnection({name:'Toggleable',endpoint:'https://files.test',username:'alice'},'secret');
+        const project=await runtime.projects.createRemote('Bound',null,id,'/docs/a','ro');
+        await remote.checkConnection(id);
+        expect(remote.connectionStatus(id)).toBe('online');
+        expect(remote.projectOffline(project.project.id)).toBe(false);
+
+        await remote.setConnectionEnabled!(id,false);
+        expect(remote.connection(id).enabled).toBe(false);
+        expect(remote.projectOffline(project.project.id)).toBe(true);
+        await expect(remote.resolveConnection(id)).rejects.toMatchObject({code:'CELLS_CONNECTION_DISABLED'});
+        await expect(remote.checkConnection(id)).rejects.toMatchObject({code:'CELLS_CONNECTION_DISABLED'});
+
+        // Overview inspection stays readable without hitting live nodeStatus
+        const overview=await remote.nodeOverview(id);
+        expect(overview.mounts).toHaveLength(1);
+        expect(overview.statistics).toEqual({state:'unavailable',code:'CELLS_CONNECTION_DISABLED'});
+
+        await remote.setConnectionEnabled!(id,true);
+        expect(remote.connection(id).enabled).toBeUndefined();
+        expect(remote.connectionStatus(id)).toBe('online');
+        expect(remote.projectOffline(project.project.id)).toBe(false);
+    } finally {await runtime.dispose();}
+});

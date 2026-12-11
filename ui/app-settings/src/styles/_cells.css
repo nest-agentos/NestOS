@@ -4,7 +4,16 @@
 .cells-node__endpoint, .cells-node__hint { color: var(--text-secondary, #64748b); overflow-wrap: anywhere; font-size: 13px; line-height: 1.6; margin: 4px 0; }
 .cells-node__status { padding: 4px 10px; border: 1px solid var(--border-color, #ddd); border-radius: 999px; white-space: nowrap; font-size: 12px; }
 .cells-node__status[data-state="online"] { color: var(--color-success, #16803c); }
+.cells-node__status[data-state="disabled"] { color: var(--text-secondary, #64748b); opacity: 0.85; }
 .cells-node__status[data-state="offline"], .cells-node__feedback[data-error="true"] { color: var(--color-danger, #c23434); }
+.cells-node__user-list { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 6px 0; }
+.cells-node__user-pill { display: inline-flex; align-items: center; gap: 4px; padding: 3px 10px; border: 1px solid var(--border-color, #ddd); border-radius: 999px; font-size: 12px; background: var(--bg-secondary, transparent); }
+.cells-node__assignments { margin-top: 12px; display: grid; gap: 8px; }
+.cells-node__assignments-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.cells-node__assignments-bar select, .cells-node__user-projects select { min-height: 36px; padding: 4px 10px; color: inherit; border: 1px solid var(--border-color, #ddd); border-radius: 6px; background: var(--bg-primary, transparent); font: inherit; }
+.cells-node__user-projects { list-style: none; padding: 0; margin: 0; }
+.cells-node__user-projects li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 0; border-top: 1px solid var(--border-color, #ddd); }
+.cells-node__user-projects form { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .cells-node__toolbar, .cells-node__actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .cells-node__metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; margin: 0; }
 .cells-node__metric { padding: 16px; border: 1px solid var(--border-color, #ddd); border-radius: 10px; background: var(--bg-secondary, transparent); }

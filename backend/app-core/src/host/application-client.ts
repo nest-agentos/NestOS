@@ -284,7 +284,13 @@ async function toolboxView(services: LocalApplicationServices, scope: ViewScope)
     const { agentService, kernel, vfs, projects } = services;
     const inventory = new ToolboxInventory(() => agentService.getMCPServers(), kernel.toolCatalog, agentService,
         () => agentService.listSystemPrompts(), () => listRemoteHarnessAgents(projects?.remoteMounts), async () => ({total: 0, offline: 0, degraded: 0, unknown: 0}),
-        () => projects?.remoteMounts?.connections().map(node => ({id:node.id,name:node.name,endpoint:node.endpoint,status:projects.remoteMounts!.connectionStatus(node.id)})) ?? []);
+        () => projects?.remoteMounts?.connections().map(node => ({
+            id: node.id, name: node.name, endpoint: node.endpoint,
+            status: projects.remoteMounts!.connectionStatus(node.id),
+            enabled: node.enabled !== false,
+            principal: node.authorization?.principalId ?? node.username,
+            serverId: node.serverId,
+        })) ?? []);
     const resources = new ViewScope(); await resources.own(inventory);
     try {
         await inventory.init();

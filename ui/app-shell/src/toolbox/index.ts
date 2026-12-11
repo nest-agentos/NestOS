@@ -20,6 +20,7 @@ import type { MediaProbeExamples } from '@nestos/kernel-adapters/contracts';
 
 interface Options {
     backend: import('@nestos/app-contracts/services').ApplicationBackend;
+    userPermissions?: import('@nestos/app-contracts').CellsIdentityManagement;
     ocr?: import('../configuration/ocr-controls').OcrConfigurationControls;
     services: Pick<ApplicationServices, 'vfs' | 'agentService' | 'commandBus' | 'kernel' | 'flowEngine' | 'configuration' | 'projects' | 'digitalTwin'>;
     ui: Pick<AppUI, 'llmUiEditors' | 'createFlowContextMenu'>;
@@ -59,6 +60,7 @@ function configurationFactories(options: Options, inventory: ToolboxInventory, r
     return { ...options.factories, cells: async (element: HTMLElement, config: import('@nestos/ui-common-adapter').EditorOptions) => {
         const editor = new CellsSettingsEditor(element, options.services.projects?.remoteMounts, config, {saved: id => openCells(id), removed: () => openCells(),
             mount: id => showWebDavMountDialog(options.services.projects!,id),
+            users: options.userPermissions,
             project: (mount,action) => options.navigate({target:'chat',resourceId:projectActionPath(mount.projectId,action,mount.mountId)})}); await editor.init(element); return editor;
     }, agents: async (element: HTMLElement, config: import('@nestos/ui-common-adapter').EditorOptions) => {
         if (config.target?.kind === 'file' && config.target.path.startsWith('/@remote/')) {

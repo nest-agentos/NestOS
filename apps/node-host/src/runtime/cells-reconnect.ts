@@ -26,9 +26,9 @@ export function startCellsReconnect(remote: ProjectRemoteMountPort): () => Promi
 
 async function poll(remote: ProjectRemoteMountPort, signal: AbortSignal): Promise<void> {
     try {
-        for (const {id, protocol} of remote.connections()) {
+        for (const {id, protocol, enabled} of remote.connections()) {
             if (signal.aborted) break;
-            if (protocol === 'webdav' || remote.connectionStatus(id) === 'checking') continue;
+            if (protocol === 'webdav' || enabled === false || remote.connectionStatus(id) === 'checking') continue;
             await check(remote, id, signal);
         }
     } catch (error) {

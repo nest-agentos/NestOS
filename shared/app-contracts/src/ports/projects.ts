@@ -355,6 +355,7 @@ export interface ProjectRemoteMountService {
         nextCursor: string | null;
     }>;
     saveConnection(input: RemoteFileSystemInput, password: string, id?: string, options?: {requireTested?:boolean}): Promise<string>;
+    setConnectionEnabled?(id: string, enabled: boolean, options?: OperationOptions): Promise<void>;
     removeConnection(id: string): Promise<void>;
     sessionChannel(projectId: string, operation: 'open' | 'messages' | 'close' | 'requests' | 'respond' | 'current' | 'acknowledge', input: Record<string, unknown>): Promise<unknown>;
     reconcileReferences(): Promise<void>;
@@ -424,6 +425,7 @@ export type RemoteFileSystemInput = Pick<RemoteFileSystemConfig, 'name' | 'endpo
 
 export interface RemoteFileSystemConfig {
     protocol?: 'cells' | 'webdav';
+    enabled?: boolean;
     anonymous?: boolean;
     authorization?: import('@nestos/cells-driver').RemoteAuthorization;
     id: string;

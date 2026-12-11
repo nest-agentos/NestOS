@@ -5,7 +5,7 @@ export interface RemoteHarnessAgent { id: string; name: string; description: str
 /** Only verified cells connections and server-advertised project harnesses appear. */
 export async function listRemoteHarnessAgents(remote?: ProjectRemoteMountPort): Promise<RemoteHarnessAgent[]> {
     if (!remote) return [];
-    const results = await Promise.allSettled(remote.connections().filter(c => c.projects).map(async connection => {
+    const results = await Promise.allSettled(remote.connections().filter(c => c.projects && c.enabled !== false).map(async connection => {
         const client = await remote.harness(connection.id);
         try { const result = await client.profiles({timeoutMs: 3000});
             return result.profiles.filter(profile => profile.projectRuntime).map(profile => ({

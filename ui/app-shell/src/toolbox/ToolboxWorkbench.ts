@@ -18,10 +18,11 @@ import { modelDrawers, compareModelItems, modelDrawerId, modelDrawerProvider } f
 import { invalidConnectionsId, invalidConnectionPaths } from './model-orphans';
 import { CapabilityFilters, capabilityLabel, capabilityLabels } from './capability-filters';
 import { CategoryFilters } from './category-filters';
+import { CellsUserDirectory, buildCellContextMenu, isCellNodeEnabled, refreshCellNode } from './cells-controls';
 import { NavigationFilters } from '../workbench/navigation-filters';
 import { type VFSUIShell, type VFSNodeUI, type VFSToolbarContext, type UIPersistencePort } from '@nestos/vfs-ui';
 import type { IFileSystem } from '@nestos/vfs-core';
-import { ACTION_ICONS, createModuleLogger, ENTITY_ICONS, randomUUID, t, type NavigationRequest } from '@nestos/common';
+import { ACTION_ICONS, createModuleLogger, ENTITY_ICONS, t, type NavigationRequest } from '@nestos/common';
 import { editorResourceId, type EditorFactory, type MenuItem, type ContextMenuConfig } from '@nestos/ui-common-adapter';
 import type { WorkspaceController } from '@nestos/app-contracts';
 import { showToolboxCreationDialog } from './create-resource-dialog';
@@ -36,6 +37,7 @@ import type { ToolboxNavigation } from '@nestos/app-contracts/services';
 
 interface Options {
     ocr?: import('../configuration/ocr-controls').OcrConfigurationControls;
+    userPermissions?: import('@nestos/app-contracts').CellsIdentityManagement;
     sidebar: HTMLElement; editor: HTMLElement; resources: ToolboxResources; inventory: ToolboxInventory;
     files: IFileSystem;
     initial?: ToolboxNavigation;
@@ -86,6 +88,7 @@ export class ToolboxWorkbench implements WorkspaceController {
     private readonly prefs: ToolboxPreferences;
     private readonly searchFilters = document.createElement('div');
     private readonly categories: CategoryFilters;
+    private readonly cellsUsers: CellsUserDirectory;
     private readonly filterPanel = new NavigationFilters(t('toolbox.capability.filter'), {iconOnly: true});
     private readonly capabilities = new CapabilityFilters(() => this.ui?.getQuery() ?? '', query => this.ui.setQuery(query), (tags, visible) => {
         this.filterPanel.trigger.hidden = !visible;
@@ -106,6 +109,8 @@ export class ToolboxWorkbench implements WorkspaceController {
     constructor(private readonly options: Options) {
         this.prefs = preferences(this.options.uiPreferences?.load()); this.snapshot = directorySnapshot(options.files);
         this.categories = new CategoryFilters(kind => this.setFilter(kind), options.agentsInWorkbench);
+        this.cellsUsers = new CellsUserDirectory(options.userPermissions);
+        this.cleanups.push(() => this.cellsUsers.destroy());
         if (options.agentsInWorkbench && this.prefs.filter === 'agents') this.prefs.filter = 'all';
     }
     async start(): Promise<void> {
@@ -138,30 +143,15 @@ export class ToolboxWorkbench implements WorkspaceController {
         const stopUsage = this.options.executorUsage?.subscribe?.(() => this.ui.refreshList());
         if (stopUsage) this.cleanups.push(stopUsage);
         await this.ui.start(); this.setFilter(this.prefs.filter, false);
+        void this.cellsUsers.reload(this.abort.signal, () => this.ui?.refreshList());
     }
     private cellConnectionAction(): import('@nestos/vfs-ui').DirectoryAction | undefined {
         const remote = this.options.projects?.remoteMounts;
         if (!remote) return;
         return {
-            itemType: 'file', label: t('cells.check'), icon: ACTION_ICONS.refreshView, iconOnly: true,
-            visible: path => toolboxKind(path) === 'cells' && path !== '/cells/manage',
-            run: async path => {
-                const connectionId = decodeURIComponent(path.slice('/cells/'.length));
-                const operationId = randomUUID(), started = performance.now();
-                const context = {operation: 'cells.check', operationId, connectionId, stage: 'check'};
-                const log = createModuleLogger('toolbox-cells');
-                try {
-                    await remote.checkConnection(connectionId, {signal: this.abort.signal, timeoutMs: 10000});
-                    if (!this.abort.signal.aborted) {
-                        log.info('cells.check.completed', {...context, result: 'completed', durationMs: Math.round(performance.now() - started)});
-                        this.scheduleRefresh();
-                    }
-                } catch (error) {
-                    log.warn('cells.check.failed', {...context, result: 'failure', code: (error as {code?: string})?.code ?? 'CELLS_CHECK_FAILED',
-                        durationMs: Math.round(performance.now() - started)});
-                    throw error;
-                }
-            },
+            itemType: 'file', label: t('cells.refreshConnection'), icon: ACTION_ICONS.refreshView, iconOnly: true,
+            visible: path => toolboxKind(path) === 'cells' && path !== '/cells/manage' && isCellNodeEnabled(path, remote),
+            run: path => refreshCellNode(remote, decodeURIComponent(path.slice('/cells/'.length)), this.abort.signal, () => this.scheduleRefresh()),
         };
     }
     private connectSources(): void {
@@ -270,8 +260,9 @@ export class ToolboxWorkbench implements WorkspaceController {
             const description = this.descriptions.get(kind + '/' + id);
             const summary = description?.description ?? String(node.metadata.custom.description ?? '');
             const source = String(node.metadata.custom.source ?? '');
-            const status = kind === 'cells' && ['unknown', 'checking', 'online', 'offline'].includes(source)
-                ? t(`cells.status.${source as 'unknown' | 'checking' | 'online' | 'offline'}`) : source;
+            const status = kind === 'cells' && ['unknown', 'checking', 'online', 'offline', 'disabled'].includes(source)
+                ? t(`cells.status.${source as 'unknown' | 'checking' | 'online' | 'offline' | 'disabled'}`) : source;
+            const cellUsers = kind === 'cells' && id !== 'manage' ? this.cellsUsers.summaryFor(decodeURIComponent(id), node.metadata.custom) : undefined;
             const capabilities = (kind === 'providers' ? this.options.inventory.providers : kind === 'connections' ? this.options.inventory.connections : undefined)
                 ?.get(decodeURIComponent(id))?.capabilityTags ?? [];
             this.titles.set(node.id, description?.name ?? node.metadata.title);
@@ -279,7 +270,7 @@ export class ToolboxWorkbench implements WorkspaceController {
                 metadata: { ...node.metadata, title: description?.name ?? node.metadata.title,
                     tags: [...new Set([...node.metadata.tags, ...capabilities])], custom: { ...node.metadata.custom, toolboxKind: kind, navigationMenu: true,
                         ...(kind === 'agents' ? {executorLastUsed: this.options.executorUsage?.lastUsed(decodeURIComponent(id)) ?? 0} : {}) } },
-                content: node.type === 'file' ? { ...node.content!, summary: [['connections', 'tools'].includes(kind) ? '' : status, summary.split('\n')[0].slice(0, 160)].filter(Boolean).join(' · '), searchableText: [source, summary, id, ...capabilities, ...capabilityLabels(capabilities)].join(' ') } : node.content };
+                content: node.type === 'file' ? { ...node.content!, summary: [['connections', 'tools'].includes(kind) ? '' : status, cellUsers?.label ?? '', summary.split('\n')[0].slice(0, 160)].filter(Boolean).join(' · '), searchableText: [source, cellUsers?.searchText ?? '', summary, id, ...capabilities, ...capabilityLabels(capabilities)].join(' ') } : node.content };
         });
         const decorated = decorate(roots.flatMap(node => node.children ?? []).flatMap(node =>
             node.id === '/agents/default' ? node.children ?? [] : [node]));
@@ -326,7 +317,11 @@ export class ToolboxWorkbench implements WorkspaceController {
     }
     private menu(item: VFSNodeUI, defaults: MenuItem<VFSNodeUI>[]): MenuItem<VFSNodeUI>[] {
         const kind = toolboxKind(item.id), provider = modelDrawerProvider(item.id);
-        if (kind === 'cells') return [];
+        if (kind === 'cells') return buildCellContextMenu(item, this.options.projects?.remoteMounts, {
+            signal: this.abort.signal,
+            scheduleRefresh: () => this.scheduleRefresh(),
+            openOverview: () => this.openCellsNode(),
+        });
         const actions = [this.exportMenu([item.id])];
         if (item.id === invalidConnectionsId) return [...actions, { id: 'delete-invalid-connections', label: t('action.delete'),
             onClick: async () => { await this.selectionDeletion.run([item.id], this.abort.signal); } }];
@@ -408,6 +403,7 @@ export class ToolboxWorkbench implements WorkspaceController {
             this.dirty = false; this.refreshing = true;
             try {
                 const navigation = await this.options.resources.navigation();
+                void this.cellsUsers.reload(this.abort.signal, () => this.ui?.refreshList());
                 if (!this.closed) this.applyNavigation(navigation);
                 if (!this.closed) await this.ui.refresh();
             } finally { this.refreshing = false; }

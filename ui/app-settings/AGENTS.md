@@ -44,7 +44,7 @@ InitialFilesPort.restore 的资源结果可附带独立依赖报告；页面分�
 
 TerminalSettingsEditor 装配独立 `@nestos/terminal-ui`，注入 ServerTerminals、命令存储、文案和身份生成；控件按需加载 xterm 与 FitAddon。原始输入不持久化、不重放，Bash 命令历史由宿主集成采集；关闭编辑器释放终端。设置包不直接创建进程；缺少终端能力的视图显示不可用原因。输出游标读取有界，隐藏/尺寸变化由公开 ResizeObserver 与 FitAddon 处理。
 
-CellsSettingsEditor 的连接测试和保存分开：参数改变后先 checkDraft，再以 requireTested 保存；状态和概览刷新不重绘未保存表单。项目挂载与指标从 nodeOverview 单次聚合读取，旧节点缺少统计时明确显示不可用；不扫描会话历史。
+CellsSettingsEditor 的连接测试和保存分开：参数改变后先 checkDraft，再以 requireTested 保存；状态和概览刷新不重绘未保存表单。支持通过 setConnectionEnabled 启用或停用节点连接（停用保留凭据与挂载记录但跳过网络探测并阻断工作区访问），并通过可选 CellsUsersPort 展示当前节点关联的用户及调整/撤销其在该节点上的项目读写权限。项目挂载与指标从 nodeOverview 单次聚合读取，旧节点缺少统计时明确显示不可用；不扫描会话历史。
 
 Cells 授权变化通过概览显示待确认候选；自动发现不自动保存。确认按钮只提交 proposalId，后端重新检查身份与最新指纹。发现失败、身份不一致、过期/再次变化须显示具体操作指引；刷新不覆盖未保存连接表单，节点授权确认不替代项目绑定刷新。
 

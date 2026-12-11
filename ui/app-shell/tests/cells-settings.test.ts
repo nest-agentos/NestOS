@@ -142,3 +142,77 @@ it('offers in-place per-project and batch binding refresh when project bindings 
     expect(f.refreshProjectBinding).toHaveBeenLastCalledWith('x1',{timeoutMs:10000});
     expect(f.root.querySelector('[data-cells-action="refresh-bindings"]')).toBeNull();
 });
+
+it('displays bound users for the Cell, manages their assigned projects, and toggles connection enabled state',async()=>{
+    let enabled=true;
+    let assigned:Array<{id:string;name:string;access:'ro'|'rw';serverProjectId:string}>=[
+        {id:'private',name:'<private project>',access:'ro',serverProjectId:'native'},
+    ];
+    const connection={id:'node-a',name:'VM cells',endpoint:'http://127.0.0.1:18787',serverId:'srv-a',credentialRef:'private-ref',get enabled(){return enabled;}};
+    const setConnectionEnabled=vi.fn(async(_id:string,next:boolean)=>{enabled=next;});
+    const service={
+        connections:()=>[connection],
+        connectionStatus:()=>enabled?'online':'offline',
+        nodeOverview:vi.fn(async()=>snapshot()),
+        setConnectionEnabled,
+        saveConnection:vi.fn(async()=>connection.id),
+        checkDraft:vi.fn(async()=>{}),
+        checkConnection:vi.fn(async()=>{}),
+        onChange:()=>()=>{},
+    } as unknown as ProjectRemoteMountPort;
+    const change=vi.fn(async(cmd:import('@nestos/app-contracts/user-permissions').CellsProjectChange)=>{
+        if(cmd.access==='none')assigned=[];
+        else assigned=assigned.map(p=>p.id===cmd.projectId?{...p,access:cmd.access}:p);
+        return {userId:cmd.userId,projectId:cmd.projectId,access:cmd.access};
+    });
+    const usersPort={
+        overview:vi.fn(async()=>({
+            account:{id:'admin',home:'/home/admin',canConfigureCellsMounts:true},
+            nodes:[{serverId:'srv-a',revision:1,mode:'individual' as const,users:[
+                {userId:'alice',connectionId:'node-a',principalId:'alice',authorizationRevision:'a'.repeat(64)},
+            ]}],
+        })),
+        managedProjects:{
+            scopes:vi.fn(async()=>[{userId:'alice',serverId:'srv-a',serverName:'VM cells'}]),
+            projects:vi.fn(async()=>[...assigned]),
+            change,
+        },
+    };
+    const root=document.createElement('div');document.body.append(root);
+    const editor=new CellsSettingsEditor(root,service,{target:{kind:'file',path:'/node-a'}} as EditorOptions,{users:usersPort});
+    cleanups.push(()=>editor.destroy());
+    await editor.init(root);
+
+    expect(root.querySelector('[data-cells-bound-user="alice"]')?.textContent).toContain('alice');
+    await vi.waitFor(()=>expect(root.querySelector('.cells-node__user-projects strong')?.textContent).toBe('<private project>'));
+    expect(root.querySelector('.cells-node__user-projects a')).toBeNull();
+
+    // Update user project access from ro to rw
+    const accessSelect=root.querySelector<HTMLSelectElement>('.cells-node__user-projects form select')!;
+    accessSelect.value='rw';accessSelect.dispatchEvent(new Event('change'));
+    root.querySelector<HTMLButtonElement>('.cells-node__user-projects form button[type="submit"]')!.click();
+    await vi.waitFor(()=>expect(root.querySelector('.cells-node__user-projects form select')).not.toBe(accessSelect));
+    await vi.waitFor(()=>expect(root.querySelector<HTMLSelectElement>('.cells-node__user-projects form select')?.value).toBe('rw'));
+    expect(change).toHaveBeenCalledWith({
+        userId:'alice',projectId:'private',serverId:'srv-a',serverProjectId:'native',access:'rw',
+    });
+
+    // Revoke user project access with confirmation
+    vi.spyOn(window,'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
+    const revokeBtn=()=>root.querySelector<HTMLButtonElement>('.cells-node__user-projects form button[type="button"]')!;
+    revokeBtn().click();
+    expect(change).toHaveBeenCalledTimes(1);
+    revokeBtn().click();
+    await vi.waitFor(()=>expect(change).toHaveBeenLastCalledWith({userId:'alice',projectId:'private',access:'none'}));
+
+    // Toggle connection disabled / enabled while keeping unsaved draft inputs intact
+    const nameInput=root.querySelector<HTMLInputElement>('[name=name]')!;
+    nameInput.value='Draft Name';nameInput.dispatchEvent(new Event('input',{bubbles:true}));
+    root.querySelector<HTMLButtonElement>('[data-cells-action="toggle-enabled"]')!.click();
+    await vi.waitFor(()=>expect(root.querySelector('[data-cells-state]')?.getAttribute('data-state')).toBe('disabled'));
+    expect(setConnectionEnabled).toHaveBeenCalledWith('node-a',false,{timeoutMs:5000});
+    expect(nameInput.value).toBe('Draft Name');
+    root.querySelector<HTMLButtonElement>('[data-cells-action="toggle-enabled"]')!.click();
+    await vi.waitFor(()=>expect(root.querySelector('[data-cells-state]')?.getAttribute('data-state')).toBe('online'));
+    expect(setConnectionEnabled).toHaveBeenCalledWith('node-a',true,{timeoutMs:5000});
+});

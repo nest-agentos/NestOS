@@ -11,6 +11,8 @@ const MAX_RECENT = 5;
 export interface ProjectSwitcherOptions {
     select(path: string): Promise<void>;
     createProject(): Promise<void>;
+    loadProjects?(): Promise<readonly ProjectFolder[]>;
+    onError?(error: unknown): void;
     isOffline?(projectId: string): boolean;
     label(project: ProjectFolder): string;
 }
@@ -134,6 +136,18 @@ export class ProjectQuickSwitcher {
         this.renderList();
         dialog.showModal();
         search.focus();
+        if (!selection && !this.projects.length && this.options.loadProjects) void this.ensureProjectsLoaded(dialog);
+    }
+
+    private async ensureProjectsLoaded(dialog: HTMLDialogElement): Promise<void> {
+        try {
+            const loaded = await this.options.loadProjects!();
+            if (this.dialog !== dialog || !dialog.open || this.projects.length) return;
+            this.projects = [...loaded];
+            this.renderList();
+        } catch (error) {
+            this.options.onError?.(error);
+        }
     }
 
     private buildFooter(): HTMLElement {

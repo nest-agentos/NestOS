@@ -817,4 +817,110 @@ describe('ResourceTagStore and tag workbench index', () => {
         } finally { drawer.destroy(); }
     });
 
+    it('browses project files inside TagDrawer, navigates subdirectories, and creates files and folders', async () => {
+        const backend = createMemoryBackend();
+        const store = new ResourceTagStore(backend);
+        const alpha = makeProject('alpha', 'Alpha Project');
+        const beta = makeProject('beta', 'Beta Offline');
+        const alphaRoot = `${folderBrowserPath(alpha.path)}/@files`;
+        const betaRoot = `${folderBrowserPath(beta.path)}/@files`;
+        const fsTree: Record<string, Array<{name: string; path: string; type: 'file' | 'directory'}>> = {
+            [alphaRoot]: [
+                {name: 'README.md', path: `${alphaRoot}/README.md`, type: 'file'},
+                {name: 'src', path: `${alphaRoot}/src`, type: 'directory'},
+            ],
+            [`${alphaRoot}/src`]: [
+                {name: 'index.ts', path: `${alphaRoot}/src/index.ts`, type: 'file'},
+            ],
+            [betaRoot]: [],
+        };
+        const fsNode = (path: string, name: string, type: 'file' | 'directory') => ({
+            path, name, type, size: 0, createdAt: 1, modifiedAt: 1, metadata: {},
+        });
+        const readDirectory = vi.fn(async (path: string) => ({
+            node: fsNode(path, path.split('/').pop() || '', 'directory'),
+            nodes: (fsTree[path] ?? []).map(item => fsNode(item.path, item.name, item.type)),
+        }));
+        const createEntry = vi.fn(async (dirPath: string, type: 'file' | 'directory') => {
+            const name = type === 'file' ? 'notes.md' : 'components';
+            const created = `${dirPath}/${name}`;
+            (fsTree[dirPath] ??= []).push({name, path: created, type});
+            if (type === 'directory') fsTree[created] = [];
+            return created;
+        });
+        const openDirectoryTab = vi.fn(async () => {});
+        const open = vi.fn(async () => {});
+        const chooseProject = vi.fn(async () => {});
+        const drawer = new TagDrawer({
+            store, projects: async () => [alpha, beta], showDream: false, open, chooseProject,
+            files: {
+                readDirectory: readDirectory as never,
+                createEntry,
+                openDirectoryTab,
+                isProjectOffline: id => id === 'beta',
+            },
+            report: error => { throw error; },
+        });
+        document.body.append(drawer.element);
+        try {
+            drawer.setVisible(true);
+            drawer.setExpanded(true);
+            const fileKindBtn = drawer.element.querySelector<HTMLButtonElement>('[data-tag-kind="file"]')!;
+            expect(fileKindBtn.hidden).toBe(false);
+            expect(drawer.element.querySelector('[data-action="browse-project-files"]')).not.toBeNull();
+
+            fileKindBtn.click();
+            await vi.waitFor(() => expect(drawer.element.querySelectorAll('.workbench-tag-files__project-row')).toHaveLength(2));
+
+            // Enter Alpha Project files
+            drawer.element.querySelector<HTMLButtonElement>('.workbench-tag-files__project-row[data-project-id="alpha"] [data-action="enter-project-files"]')!.click();
+            await vi.waitFor(() => expect(drawer.element.querySelectorAll('.workbench-tag-files__entry-row')).toHaveLength(2));
+            // Directories sort before files
+            const entryPaths = [...drawer.element.querySelectorAll<HTMLElement>('.workbench-tag-files__entry-row')].map(el => el.dataset.entryPath);
+            expect(entryPaths).toEqual([`${alphaRoot}/src`, `${alphaRoot}/README.md`]);
+
+            // Open file in main tabs
+            drawer.element.querySelector<HTMLButtonElement>(`.workbench-tag-files__entry-row[data-entry-path="${alphaRoot}/README.md"] .workbench-tag-row__main`)!.click();
+            expect(open).toHaveBeenCalledWith(`${alphaRoot}/README.md`);
+
+            // Drill into subdirectory src
+            drawer.element.querySelector<HTMLButtonElement>(`.workbench-tag-files__entry-row[data-entry-path="${alphaRoot}/src"] .workbench-tag-row__main`)!.click();
+            await vi.waitFor(() => expect(drawer.element.querySelector('.workbench-tag-files__subpath')?.textContent).toBe(' / src'));
+            expect(drawer.element.querySelectorAll('.workbench-tag-files__entry-row')).toHaveLength(1);
+
+            // Create file and directory inside /@f~alpha/@files/src
+            drawer.element.querySelector<HTMLButtonElement>('[data-action="create-file"]')!.click();
+            await vi.waitFor(() => expect(createEntry).toHaveBeenCalledWith(`${alphaRoot}/src`, 'file'));
+            await vi.waitFor(() => expect(drawer.element.querySelectorAll('.workbench-tag-files__entry-row')).toHaveLength(2));
+
+            drawer.element.querySelector<HTMLButtonElement>('[data-action="create-directory"]')!.click();
+            await vi.waitFor(() => expect(createEntry).toHaveBeenCalledWith(`${alphaRoot}/src`, 'directory'));
+            await vi.waitFor(() => expect(drawer.element.querySelectorAll('.workbench-tag-files__entry-row')).toHaveLength(3));
+
+            // Search input filters current directory entries without leaving folder view
+            const search = drawer.element.querySelector<HTMLInputElement>('input[type="search"]')!;
+            search.value = 'notes';
+            search.dispatchEvent(new Event('input'));
+            expect(drawer.element.querySelectorAll('.workbench-tag-files__entry-row')).toHaveLength(1);
+            search.value = '';
+            search.dispatchEvent(new Event('input'));
+
+            // Open current folder in right-hand directory tab
+            drawer.element.querySelector<HTMLButtonElement>('[data-action="open-directory-tab"]')!.click();
+            expect(openDirectoryTab).toHaveBeenCalledWith(`${alphaRoot}/src`);
+
+            // Navigate up to /alpha/@files, then back to All projects
+            const upBtn = drawer.element.querySelector<HTMLButtonElement>('[data-action="tag-files-up"]')!;
+            upBtn.click();
+            await vi.waitFor(() => expect(drawer.element.querySelector('.workbench-tag-files__subpath')?.textContent).toBe(''));
+            upBtn.click();
+            expect(drawer.element.querySelector<HTMLElement>('.workbench-tag-files')!.hidden).toBe(true);
+
+            // Offline project disables file/directory creation buttons
+            await drawer.browseProjectFiles(beta);
+            expect(drawer.element.querySelector<HTMLButtonElement>('[data-action="create-file"]')!.disabled).toBe(true);
+            expect(drawer.element.querySelector<HTMLButtonElement>('[data-action="create-directory"]')!.disabled).toBe(true);
+        } finally { drawer.destroy(); }
+    });
+
 });

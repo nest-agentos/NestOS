@@ -106,6 +106,8 @@ export class ProjectNavigation {
         this.switcher = new ProjectQuickSwitcher({
             select: async path => { await this.choose(path, this.menuEvents.signal); },
             createProject: async () => { await actions.createProject('/'); },
+            loadProjects: () => projects.list(),
+            onError: actions.report,
             isOffline: id => !!this.projects.remoteMounts?.projectOffline(id),
             label: project => this.projectLabel(project),
         });

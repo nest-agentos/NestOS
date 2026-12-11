@@ -2,6 +2,7 @@ import { FSError, normalizeVirtualPath } from '@nestos/vfs-core';
 
 export interface RemoteFileSystemConfig {
     protocol?: 'cells' | 'webdav';
+    enabled?: boolean;
     anonymous?: boolean;
     authorization?: import('@nestos/cells-driver').RemoteAuthorization;
     id: string; name: string; endpoint: string; username?: string; credentialRef: string; serverId?: string; projects?: boolean;
@@ -39,6 +40,8 @@ export function normalizeConnection(input: RemoteFileSystemInput): RemoteFileSys
         throw new FSError('EINVAL', 'Invalid remote endpoint');
     if (input.anonymous !== undefined && typeof input.anonymous !== 'boolean' || input.anonymous && username)
         throw new FSError('EINVAL', 'Invalid anonymous connection');
+    const enabled = (input as {enabled?: unknown}).enabled;
+    if (enabled !== undefined && typeof enabled !== 'boolean') throw new FSError('EINVAL', 'Invalid connection enabled state');
     return { name, ...(input.protocol ? {protocol: input.protocol} : {}), ...(username ? {username} : {}), ...(input.anonymous ? {anonymous: true} : {}), endpoint: endpoint.href.replace(/\/+$/, '') };
 }
 

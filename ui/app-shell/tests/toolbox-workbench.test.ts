@@ -31,7 +31,8 @@ const cleanup: Array<() => unknown> = [];
 afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await close(); await runtime?.dispose(); document.body.replaceChildren(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 class Editor extends BaseSettingsEditor<object> { async render() { this.container.textContent = editorResourceId(this.options) ?? ''; } }
 async function setup(ocr?: import('../src/configuration/ocr-controls').OcrConfigurationControls,
-    uiPreferences?: import('../src/toolbox/ToolboxWorkbench').ToolboxPreferencesPort, executorUsage?: EditorOptions['executorUsage'], agentsInWorkbench = false, cells?: import('@nestos/app-contracts/services').ProjectRemoteMountPort, withSchedules = false) {
+    uiPreferences?: import('../src/toolbox/ToolboxWorkbench').ToolboxPreferencesPort, executorUsage?: EditorOptions['executorUsage'], agentsInWorkbench = false, cells?: import('@nestos/app-contracts/services').ProjectRemoteMountPort, withSchedules = false,
+    userPermissions?: import('@nestos/app-contracts').CellsIdentityManagement) {
     vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => setTimeout(() => callback(0), 0));
     vi.stubGlobal('cancelAnimationFrame', clearTimeout);
     HTMLDialogElement.prototype.showModal ??= function () { this.setAttribute('open', ''); };
@@ -43,12 +44,12 @@ async function setup(ocr?: import('../src/configuration/ocr-controls').OcrConfig
     await runtime.commandBus.execute(FlowCommand.DraftCreate, { id: 'review', name: 'English review' });
     await runtime.agentService.saveMCPServer({ id: 'docs', name: 'Documentation', transport: 'http', autoConnect: false, endpoint: 'https://example.invalid/mcp', tools: [{ name: 'lookup', description: 'Find docs', inputSchema: { type: 'object' } }] });
     const skills = new SkillsEngine(runtime.agentService); cleanup.push(() => skills.dispose());
-    const inventory = new ToolboxInventory(() => runtime.agentService.getMCPServers(), runtime.kernel.toolCatalog, runtime.agentService, () => runtime.agentService.listSystemPrompts(), undefined, undefined, () => cells?.connections().map(node => ({id:node.id,name:node.name,endpoint:node.endpoint,status:cells.connectionStatus(node.id)})) ?? []); await inventory.init(); cleanup.push(() => inventory.dispose());
+    const inventory = new ToolboxInventory(() => runtime.agentService.getMCPServers(), runtime.kernel.toolCatalog, runtime.agentService, () => runtime.agentService.listSystemPrompts(), undefined, undefined, () => cells?.connections().map(node => ({id:node.id,name:node.name,endpoint:node.endpoint,status:cells.connectionStatus(node.id),enabled:node.enabled!==false,principal:node.authorization?.principalId??node.username,serverId:node.serverId})) ?? []); await inventory.init(); cleanup.push(() => inventory.dispose());
     const resources = new ToolboxResources({ agents: await runtime.vfs.openFileSystem('/home/admin/agents'), skills,
         flows: runtime.flowEngine.engine, ...inventory.sources }, runtime.agentService, runtime.commandBus, await runtime.vfs.openFileSystem('/etc'), inventory, createNestosFlowDrawers(), createNestosProviderTemplates());
     const sidebar = document.createElement('div'), main = document.createElement('div'); document.body.append(sidebar, main);
     const factory = vi.fn(async (container: HTMLElement, options: EditorOptions) => { const editor = new Editor(container, {}, options); await editor.init(container); return editor; });
-    const factories = { cells: async (container: HTMLElement, options: EditorOptions) => {const editor = new CellsSettingsEditor(container, cells, options); await editor.init(container); return editor;}, prompts: async (container: HTMLElement, options: EditorOptions) => { const editor = new SystemPromptSettingsEditor(container, runtime.agentService, options); await editor.init(container); return editor; }, agents: factory, skills: factory, flows: factory,
+    const factories = { cells: async (container: HTMLElement, options: EditorOptions) => {const editor = new CellsSettingsEditor(container, cells, options, {users: userPermissions}); await editor.init(container); return editor;}, prompts: async (container: HTMLElement, options: EditorOptions) => { const editor = new SystemPromptSettingsEditor(container, runtime.agentService, options); await editor.init(container); return editor; }, agents: factory, skills: factory, flows: factory,
         providers: async (container: HTMLElement, options: EditorOptions) => { const editor = new ProviderSettingsEditor(container, runtime.agentService, options, mediaProbeExamples); await editor.init(container); return editor; },
         connections: async (container: HTMLElement, options: EditorOptions) => { const editor = new ConnectionSettingsEditor(container, runtime.agentService, options); await editor.init(container); return editor; },
         mcp: async (container: HTMLElement, options: EditorOptions) => { const editor = new MCPSettingsEditor(container, runtime.agentService, options); await editor.init(container); return editor; },
@@ -58,7 +59,7 @@ async function setup(ocr?: import('../src/configuration/ocr-controls').OcrConfig
     const flowMenu = createFlowContextMenuConfig({ commands: runtime.commandBus, navigate: vi.fn() });
     const navigate = vi.fn();
     const scheduledTasks = withSchedules ? {service: runtime.digitalTwin!} : undefined;
-    const workbench = new ToolboxWorkbench({ ocr, sidebar, editor: main, resources, inventory, files, configuration: runtime.configuration, projects: cells ? {remoteMounts: cells, list: () => runtime.projects!.list()} : runtime.projects, factories, flowMenu, navigate, selected: vi.fn(), uiPreferences, executorUsage, agentsInWorkbench, scheduledTasks });
+    const workbench = new ToolboxWorkbench({ ocr, userPermissions, sidebar, editor: main, resources, inventory, files, configuration: runtime.configuration, projects: cells ? {remoteMounts: cells, list: () => runtime.projects!.list()} : runtime.projects, factories, flowMenu, navigate, selected: vi.fn(), uiPreferences, executorUsage, agentsInWorkbench, scheduledTasks });
     cleanup.push(() => workbench.destroy()); await workbench.start();
     return { workbench, sidebar, main, factory, resources, inventory, navigate };
 }
@@ -1215,8 +1216,8 @@ it('lists actual Cells nodes in the sidebar and opens only the selected node ove
     const check = f.sidebar.querySelector<HTMLButtonElement>('[data-directory-action="/cells/vm-node"]')!;
     expect(check.textContent).toBe('');
     expect(check.querySelector('svg')).not.toBeNull();
-    expect(check.title).toBe(t('cells.check'));
-    expect(check.getAttribute('aria-label')).toBe(t('cells.check'));
+    expect(check.title).toBe(t('cells.refreshConnection'));
+    expect(check.getAttribute('aria-label')).toBe(t('cells.refreshConnection'));
     check.click();
     expect(check.disabled).toBe(true);
     await vi.waitFor(() => expect(f.sidebar.textContent).toContain(t('cells.status.online')));
@@ -1227,4 +1228,63 @@ it('lists actual Cells nodes in the sidebar and opens only the selected node ove
     expect(f.sidebar.querySelector('[data-item-id="/cells/manage"]')).toBeNull();
     await f.workbench.openResource('/cells/manage');
     await vi.waitFor(()=>expect(f.main.querySelector('[data-cells-title]')?.textContent).toBe(t('cells.new')));
+});
+
+it('displays each Cell bound users in Toolbox and supports enable, disable, and refresh connection', async () => {
+    let enabled = true;
+    let status: 'online' | 'offline' | 'unknown' = 'online';
+    const listeners = new Set<() => void>();
+    const checkConnection = vi.fn(async () => {
+        if (!enabled) throw Object.assign(new Error('Cells connection is disabled'), {code: 'CELLS_CONNECTION_DISABLED'});
+        status = 'online';
+    });
+    const setConnectionEnabled = vi.fn(async (_id: string, next: boolean) => {
+        enabled = next;
+        status = next ? 'online' : 'offline';
+        for (const listener of listeners) listener();
+    });
+    const cells = {
+        connections: () => [
+            {id: 'cell-alice', name: 'Alice VMM', endpoint: 'http://10.0.0.2:18787', serverId: 'vm-alice', enabled, credentialRef: 'secret-1'},
+            {id: 'cell-shared', name: 'Team Cell', endpoint: 'http://10.0.0.3:18787', serverId: 'vm-team', enabled: true, credentialRef: 'secret-2'},
+        ],
+        connectionStatus: (id: string) => id === 'cell-alice' ? status : 'online',
+        checkConnection,
+        setConnectionEnabled,
+        nodeOverview: vi.fn(async (id: string) => ({connectionId: id, sampledAt: Date.now(), mounts: [], statistics: {state: 'unsupported' as const}})),
+        onChange: (listener: () => void) => { listeners.add(listener); return () => listeners.delete(listener); },
+    } as unknown as import('@nestos/app-contracts/services').ProjectRemoteMountPort;
+    const userPermissions = {
+        overview: vi.fn(async () => ({
+            account: {id: 'admin', home: '/home/admin', canConfigureCellsMounts: true},
+            nodes: [
+                {serverId: 'vm-alice', revision: 1, mode: 'individual' as const, users: [{userId: 'alice', connectionId: 'cell-alice', principalId: 'alice', authorizationRevision: 'a'.repeat(64)}]},
+                {serverId: 'vm-team', revision: 1, mode: 'shared' as const, users: [
+                    {userId: 'bob', connectionId: 'cell-shared', principalId: 'svc', authorizationRevision: 'b'.repeat(64)},
+                    {userId: 'carol', connectionId: 'cell-shared', principalId: 'svc', authorizationRevision: 'b'.repeat(64)},
+                ]},
+            ],
+        })),
+        replace: vi.fn(),
+    } as unknown as import('@nestos/app-contracts').CellsIdentityManagement;
+    const f = await setup(undefined, undefined, undefined, false, cells, false, userPermissions);
+    f.workbench.setFilter('cells');
+    await vi.waitFor(() => expect(f.sidebar.textContent).toContain(t('cells.userSummary', {users: 'alice'})));
+    expect(f.sidebar.textContent).toContain(t('cells.sharedUserSummary', {users: 'bob, carol'}));
+
+    // Disable Alice VMM from the Cell details page and verify sidebar reflects disabled state
+    await f.workbench.openResource('/cells/cell-alice');
+    await vi.waitFor(() => expect(f.main.querySelector('[data-cells-bound-user="alice"]')).not.toBeNull());
+    const toggleBtn = f.main.querySelector<HTMLButtonElement>('[data-cells-action="toggle-enabled"]')!;
+    expect(toggleBtn.textContent).toBe(t('cells.disable'));
+    toggleBtn.click();
+    await vi.waitFor(() => expect(setConnectionEnabled).toHaveBeenCalledWith('cell-alice', false, expect.anything()));
+    await f.inventory.refresh();
+    await vi.waitFor(() => expect(f.main.querySelector('[data-cells-state]')?.textContent).toBe(t('cells.status.disabled')));
+    expect(f.main.querySelector<HTMLButtonElement>('[data-cells-action="check"]')!.disabled).toBe(true);
+
+    // Re-enable connection
+    f.main.querySelector<HTMLButtonElement>('[data-cells-action="toggle-enabled"]')!.click();
+    await vi.waitFor(() => expect(setConnectionEnabled).toHaveBeenCalledWith('cell-alice', true, expect.anything()));
+    expect(f.main.querySelector('[data-cells-state]')?.textContent).toBe(t('cells.status.online'));
 });

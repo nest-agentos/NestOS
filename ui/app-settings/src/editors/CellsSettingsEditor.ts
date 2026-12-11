@@ -4,6 +4,7 @@ import type {EditorOptions} from '@nestos/ui-common-adapter';
 import type {CellsAuthorizationRefresh,CellsNodeOverview,ProjectRemoteMountPort} from '@nestos/app-contracts/services';
 import {createModuleLogger, escapeHTML, randomUUID, t} from '@nestos/common';
 import {overview} from './cells-overview';
+import {CellsNodeUsersPanel, type CellsUsersPort} from './cells-users';
 
 const log=createModuleLogger('cells-settings');
 type Auth='bearer'|'basic'|'anonymous';
@@ -13,6 +14,7 @@ interface Navigation {
     mount?(id:string):Promise<void>;
     saved?(id:string):Promise<void>; removed?():Promise<void>;
     project?(mount:Mount,action:ProjectAction):Promise<void>;
+    users?:CellsUsersPort;
 }
 
 /** One selected node; navigation owns the node list and credentials stay in its service. */
@@ -28,6 +30,7 @@ export class CellsSettingsEditor extends BaseSettingsEditor<ProjectRemoteMountPo
     private refresh?:AbortController;
     private mounts:Mount[]=[];
     private authorization?:CellsAuthorizationRefresh;
+    private usersPanel?:CellsNodeUsersPanel;
     constructor(container:HTMLElement,service:ProjectRemoteMountPort|undefined,options:EditorOptions,private readonly navigation:Navigation={}) {
         super(container,service,options);
         const path=editorResourceId(options);
@@ -35,6 +38,7 @@ export class CellsSettingsEditor extends BaseSettingsEditor<ProjectRemoteMountPo
     }
     async render():Promise<void> {
         this.refresh?.abort();this.refresh=undefined;
+        this.usersPanel?.destroy();this.usersPanel=undefined;
         this.clearListeners();
         const node=this.selected?this.service?.connections().find(n=>n.id===this.selected):undefined;
         this.originalAuth=node?.anonymous?'anonymous':node?.username?'basic':'bearer';
@@ -42,17 +46,21 @@ export class CellsSettingsEditor extends BaseSettingsEditor<ProjectRemoteMountPo
             <header class="cells-node__header"><div><h2 data-cells-title>${escapeHTML(node?.name??t('cells.new'))}</h2>
             <p class="cells-node__endpoint">${escapeHTML(node?.endpoint??t('cells.description'))}</p></div>
             ${this.selected?'<span class="cells-node__status" data-cells-state></span>':''}</header>
-            ${this.selected?this.toolbar()+'<section data-cells-authorization aria-live="polite"></section><section data-cells-overview aria-live="polite"></section>':''}
+            ${this.selected?this.toolbar()+'<div data-cells-users-host></div><section data-cells-authorization aria-live="polite"></section><section data-cells-overview aria-live="polite"></section>':''}
             <details class="cells-node__configuration" ${this.selected?'':'open'}><summary>${escapeHTML(t('cells.connection'))}</summary>${this.formTemplate()}</details>
             <p class="cells-node__feedback" data-cells-status role="status" aria-live="polite"></p></div>`;
+        if(this.selected){this.usersPanel=new CellsNodeUsersPanel(this.container.querySelector('[data-cells-users-host]')!,this.navigation.users);}
         this.fill(node);this.originalFingerprint=this.fingerprint();this.bind();this.updateStatus();this.saveButton();
         if(!this.service||this.selected&&!node){this.message(t(this.service?'cells.missing':'cells.unavailable'),true);this.disable(true);return;}
-        if(this.selected)await this.refreshOverview();
+        if(this.selected)await Promise.all([this.refreshOverview(),this.usersPanel?.load(node)]);
     }
     private toolbar():string {
-        const mount=this.service?.connections().find(node=>node.id===this.selected)?.protocol==='webdav'&&this.navigation.mount
+        const node=this.service?.connections().find(item=>item.id===this.selected);
+        const mount=node?.protocol==='webdav'&&this.navigation.mount
             ? `<button type="button" class="settings-btn" data-cells-action="mount">${escapeHTML(t('webdav.mount'))}</button>`:'';
-        return `<div class="cells-node__toolbar">${mount}${['check','refresh','remove'].map(action=>`<button type="button" class="settings-btn settings-btn--secondary" data-cells-action="${action}">${escapeHTML(t(`cells.${action}` as Parameters<typeof t>[0]))}</button>`).join('')}</div>`;
+        const toggle=this.service?.setConnectionEnabled
+            ? `<button type="button" class="settings-btn settings-btn--secondary" data-cells-action="toggle-enabled">${escapeHTML(t(node?.enabled===false?'cells.enable':'cells.disable'))}</button>`:'';
+        return `<div class="cells-node__toolbar">${toggle}${mount}${['check','refresh','remove'].map(action=>`<button type="button" class="settings-btn settings-btn--secondary" data-cells-action="${action}">${escapeHTML(t(`cells.${action}` as Parameters<typeof t>[0]))}</button>`).join('')}</div>`;
     }
     private field(key:'name'|'endpoint'|'username'|'password',type='text'):string {
         return `<label class="cells-node__field" data-cells-field="${key}"><span>${escapeHTML(t(`cells.${key}`))}</span><input name="${key}" type="${type}" autocomplete="${key==='password'?'new-password':'off'}" ${key==='name'||key==='endpoint'?'required':''}></label>`;
@@ -92,21 +100,36 @@ export class CellsSettingsEditor extends BaseSettingsEditor<ProjectRemoteMountPo
             if(action==='authorization')void this.run('authorization',()=>this.confirmAuthorization());
             if(action==='refresh-bindings')void this.run('refresh-bindings',()=>this.refreshOutdatedBindings());
             if(action==='configure'){this.container.querySelector<HTMLDetailsElement>('.cells-node__configuration')!.open=true;this.control('endpoint').focus();}
-            if(action==='refresh')void this.refreshOverview();
+            if(action==='toggle-enabled')void this.run('toggle-enabled',()=>this.toggleEnabled());
+            if(action==='refresh')void Promise.all([this.refreshOverview(),this.usersPanel?.load(this.currentNode())]);
             if(action==='mount')void this.run('project',async()=>{await this.navigation.mount?.(this.selected!);await this.refreshOverview();});
             if(action==='check')void this.run('check',async()=>{await this.service!.checkConnection(this.selected!);await this.refreshOverview();});
             if(action==='remove'&&confirm(t('cells.removeConfirm')))void this.run('remove',async()=>{
                 await this.service!.removeConnection(this.selected!);this.dirty=false;await this.navigation.removed?.();});
         });
     }
+    private currentNode(){return this.selected?this.service?.connections().find(n=>n.id===this.selected):undefined;}
+    private async toggleEnabled():Promise<void> {
+        const node=this.currentNode();
+        if(!this.selected||!node||!this.service?.setConnectionEnabled)return;
+        const next=node.enabled===false;
+        await this.service.setConnectionEnabled(this.selected,next,{timeoutMs:5000});
+        await this.refreshOverview();
+        if(!this.closed)this.message(t(next?'cells.enabled':'cells.disabled'));
+    }
     protected override onServiceChange():void {this.updateStatus();}
     private updateStatus():void {
-        const state=this.selected?this.service?.connectionStatus(this.selected)??'unknown':'unknown';
-        const node=this.selected?this.service?.connections().find(n=>n.id===this.selected):undefined;
+        const node=this.currentNode();
+        const disabled=node?.enabled===false;
+        const state=disabled?'disabled':(this.selected?this.service?.connectionStatus(this.selected)??'unknown':'unknown');
         if(node&&!this.dirty){this.container.querySelector('[data-cells-title]')!.textContent=node.name;this.container.querySelector('.cells-node__endpoint')!.textContent=node.endpoint;}
         const badge=this.container.querySelector<HTMLElement>('[data-cells-state]');
         if(badge){badge.dataset.state=state;badge.textContent=t(`cells.status.${state}`);}
-        if(this.selected&&!this.service?.connections().some(n=>n.id===this.selected)){this.disable(true);this.message(t('cells.missing'),true);}
+        const toggle=this.container.querySelector<HTMLButtonElement>('[data-cells-action="toggle-enabled"]');
+        if(toggle){toggle.textContent=t(disabled?'cells.enable':'cells.disable');}
+        const check=this.container.querySelector<HTMLButtonElement>('[data-cells-action="check"]');
+        if(check&&!this.busy){check.disabled=disabled;}
+        if(this.selected&&!node){this.disable(true);this.message(t('cells.missing'),true);}
     }
     private async refreshOverview():Promise<void> {
         if(!this.selected||!this.service||this.closed)return;
@@ -203,10 +226,10 @@ export class CellsSettingsEditor extends BaseSettingsEditor<ProjectRemoteMountPo
         if(navigate&&this.navigation.saved){if(created){this.selected=undefined;this.form().reset();this.originalAuth='bearer';this.authFields();}await this.navigation.saved(id);}
         else if(!this.closed)await this.refreshOverview();
     }
-    private async run(action:'save'|'test'|'check'|'remove'|'project'|'authorization'|'refresh-bindings',work:()=>Promise<void>):Promise<void> {
+    private async run(action:'save'|'test'|'check'|'remove'|'project'|'authorization'|'refresh-bindings'|'toggle-enabled',work:()=>Promise<void>):Promise<void> {
         if(this.busy)return;this.busy=true;this.disable(true);
         const operationId=randomUUID(),started=performance.now();
-        try{await work();if(!this.closed&&action!=='project'&&action!=='refresh-bindings')this.message(t(action==='authorization'?'cells.authorization.updated':action==='test'?'cells.tested':action==='check'?'cells.checked':'cells.saved'));log.info('cells.action.completed',{operationId,operation:action,stage:'complete',result:'success',durationMs:Math.round(performance.now()-started)});}
+        try{await work();if(!this.closed&&!['project','refresh-bindings','toggle-enabled'].includes(action))this.message(t(action==='authorization'?'cells.authorization.updated':action==='test'?'cells.tested':action==='check'?'cells.checked':'cells.saved'));log.info('cells.action.completed',{operationId,operation:action,stage:'complete',result:'success',durationMs:Math.round(performance.now()-started)});}
         catch(error){if(!this.closed)this.message(authorizationError(error)??(error instanceof Error?(error.message.includes('CELLS_TEST_REQUIRED')?t('cells.testRequired'):error.message):t('cells.failed')),true);log.warn('cells.action.failed',{operationId,operation:action,stage:'complete',result:'failure',code:safeErrorCode(error,'CELLS_ACTION_FAILED'),durationMs:Math.round(performance.now()-started)});}
         finally{this.busy=false;if(!this.closed){this.disable(false);this.authFields();this.updateStatus();this.saveButton();}}
     }
@@ -224,5 +247,5 @@ export class CellsSettingsEditor extends BaseSettingsEditor<ProjectRemoteMountPo
     override isDirty():boolean{return this.dirty;}
     override setDirty(value:boolean):void{this.dirty=value;}
     override async flushPendingSave():Promise<void>{if(this.dirty)throw new Error(t('cells.unsaved'));}
-    override async destroy():Promise<void>{this.closed=true;this.refresh?.abort();this.refresh=undefined;await super.destroy();}
+    override async destroy():Promise<void>{this.closed=true;this.refresh?.abort();this.refresh=undefined;this.usersPanel?.destroy();this.usersPanel=undefined;await super.destroy();}
 }

@@ -3,9 +3,6 @@ import {afterEach, expect, it, vi} from 'vitest';
 import {WorkbenchSidebar} from '../src/workbench/sidebar';
 import {WorkbenchTabs} from '../src/workbench/tabs';
 import {readWorkbenchSnapshot, type WorkbenchSnapshot} from '../src/workbench/state';
-import {ManagedCellsDrawer} from '../src/projects/managed-cells-drawer';
-import {t} from '@nestos/common';
-import type {CellsProjectAssignment, CellsProjectChange, ManagedCellsScope} from '@nestos/app-contracts/user-permissions';
 
 const cleanup: Array<() => void | Promise<void>> = [];
 afterEach(async () => {for (const close of cleanup.splice(0).reverse()) await close(); document.body.replaceChildren(); vi.unstubAllGlobals(); vi.restoreAllMocks();});
@@ -70,51 +67,12 @@ it.each([undefined, () => {throw new Error('Unavailable in this WebView');}])('c
     f.sidebar.selectView('agents'); expect(f.sidebar.activeView).toBe('agents');
 });
 
-it('manages other users’ Cells assignments from a sidebar view without switching resources', async () => {
-    const f = setup(), onResource = vi.fn();
-    f.resource.onchange = onResource;
-    const scope = {userId: 'alice', serverId: 'node', serverName: 'Remote'};
-    let project: CellsProjectAssignment | undefined = {id: 'private', name: '<private project>', access: 'ro', serverProjectId: 'native'};
-    const scopes = vi.fn(async () => [scope]), projects = vi.fn(async () => project ? [project] : []);
-    const change = vi.fn(async (command: CellsProjectChange) => {
-        if (project) project = command.access === 'none' ? undefined : {...project, access: command.access};
-        return {userId: command.userId, projectId: command.projectId, access: command.access};
-    });
-    const drawer = new ManagedCellsDrawer({scopes, projects, change});
-    cleanup.push(() => drawer.destroy());
-    f.sidebar.addDrawer('managed-cells', 'User Cells', drawer.element, collapsed => drawer.setActive(!collapsed));
-    expect(scopes).not.toHaveBeenCalled();
-    f.sidebar.selectView('managed-cells');
-    await vi.waitFor(() => expect(drawer.element.querySelector('strong')?.textContent).toBe('<private project>'));
-    expect(drawer.element.querySelector('a')).toBeNull();
-    expect(projects).toHaveBeenCalledWith(scope, expect.any(AbortSignal));
-    const access = drawer.element.querySelector<HTMLSelectElement>('form select')!;
-    access.value = 'rw'; access.dispatchEvent(new Event('change'));
-    drawer.element.querySelector<HTMLButtonElement>('button[type="submit"]')!.click();
-    await vi.waitFor(() => expect(drawer.element.querySelector('form select')).not.toBe(access));
-    await vi.waitFor(() => expect(drawer.element.querySelector<HTMLSelectElement>('form select')?.value).toBe('rw'));
-    expect(change).toHaveBeenCalledWith({userId: 'alice', projectId: 'private', serverId: 'node', serverProjectId: 'native', access: 'rw'});
-    const revoke = drawer.element.querySelector<HTMLButtonElement>('form button[type="button"]')!;
-    vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
-    revoke.click(); expect(change).toHaveBeenCalledTimes(1);
-    revoke.click();
-    await vi.waitFor(() => expect(drawer.element.textContent).toContain(t('workbench.managedCells.empty')));
-    expect(change).toHaveBeenLastCalledWith({userId: 'alice', projectId: 'private', access: 'none'});
-    expect(onResource).not.toHaveBeenCalled();
-});
-
-it('discards assignment snapshots that finish after the Cells sidebar is hidden', async () => {
-    let finish!: (value: []) => void;
-    const projects = vi.fn((_scope: ManagedCellsScope, _signal?: AbortSignal) => new Promise<[]>(resolve => {finish = resolve;}));
-    const drawer = new ManagedCellsDrawer({scopes: async () => [{userId: 'alice', serverId: 'node', serverName: 'Remote'}],
-        projects, change: vi.fn()});
-    cleanup.push(() => drawer.destroy());
-    drawer.setActive(true);
-    await vi.waitFor(() => expect(projects).toHaveBeenCalledOnce());
-    const signal = projects.mock.lastCall?.[1];
-    drawer.setActive(false);
-    expect(signal?.aborted).toBe(true);
-    finish([]);
-    await Promise.resolve();
-    expect(drawer.element.textContent).not.toContain(t('workbench.managedCells.empty'));
+it('mounts project context in the sidebar header alongside only core workbench tabs', () => {
+    const f = setup(), context = document.createElement('div');
+    context.textContent = 'My Long Project Name';
+    f.sidebar.mountContext(context);
+    const header = f.host.querySelector<HTMLElement>('.vfs-sidebar__header--context')!;
+    expect(header).not.toBeNull();
+    expect(header.querySelector('.vfs-sidebar__context')?.textContent).toBe('My Long Project Name');
+    expect([...f.host.querySelectorAll<HTMLElement>('[role="tab"]')].map(tab => tab.dataset.sidebarView)).toEqual(['navigation', 'agents']);
 });

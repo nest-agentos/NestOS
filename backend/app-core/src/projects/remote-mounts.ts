@@ -161,7 +161,12 @@ export class ProjectRemoteMountService {
                     this.setStatus(mount.mountId, 'offline');
                     continue;
                 }
-                if (!mount.connectionId || known.has(mount.connectionId)) continue;
+                if (!mount.connectionId || known.has(mount.connectionId)) {
+                    if (mount.connectionId && connections.find(c => c.id === mount.connectionId)?.enabled === false) {
+                        this.setStatus(mount.mountId, 'offline');
+                    }
+                    continue;
+                }
                 this.loadWarnings.push(`MISSING_CONNECTION:${projectId}:${mount.connectionId}`);
                 this.setStatus(mount.mountId, 'offline');
                 const failure = this.recordFailure(new RemoteConnectionUnavailableError(this.connectionDiagnostic(mount.connectionId), [projectId]),
@@ -171,6 +176,7 @@ export class ProjectRemoteMountService {
             }
         }
         for (const connection of connections) {
+            if (connection.enabled === false) this.connectionStates.set(connection.id, 'offline');
             if (this.isUnmanagedCells(connection)) continue;
             const password = this.catalogStore.password(connection.id);
             if (password) this.provider.setCredential(connection.credentialRef, password);
@@ -273,7 +279,9 @@ export class ProjectRemoteMountService {
         const projects = await this.projectSummaries?.() ?? [];
         const mounts = (await Promise.all(projects.map(project => this.overviewMounts(id,project)))).flat();
         let statistics: import('@nestos/app-contracts/services').CellsNodeOverview['statistics'] = {state:'unsupported'};
-        if (connection.protocol !== 'webdav' && this.provider.nodeStatus) {
+        if (connection.enabled === false) {
+            statistics = {state:'unavailable', code:'CELLS_CONNECTION_DISABLED'};
+        } else if (connection.protocol !== 'webdav' && this.provider.nodeStatus) {
             try { statistics = {state:'available',value:await this.provider.nodeStatus(connection, options)}; }
             catch (error) {
                 checkOperation(options);
@@ -329,8 +337,16 @@ export class ProjectRemoteMountService {
             throw error;
         }
     }
+    private assertConnectionEnabled(connection: RemoteFileSystemConfig, operation: string): void {
+        if (connection.enabled !== false) return;
+        const code = 'CELLS_CONNECTION_DISABLED';
+        remoteLog.warn('cells.connection.disabled', {operationId: randomUUID(), operation, connectionId: connection.id,
+            stage: 'authorize', result: 'failure', code, durationMs: 0});
+        throw Object.assign(new FSError('EACCES', 'Cells connection is disabled'), {code, remoteCode: code});
+    }
     private workspaceConnection(id: string): RemoteFileSystemConfig {
         const started = performance.now(), connection = this.connection(id);
+        this.assertConnectionEnabled(connection, 'cells.connection.workspace');
         if (connection.protocol !== 'webdav' && !this.serverAllowed(connection.serverId))
             this.denyAssignedVmm('cells.connection.workspace', {connectionId: id}, started);
         return connection;
@@ -338,6 +354,7 @@ export class ProjectRemoteMountService {
     async verifyCellsIdentity(id: string, serverId: string): Promise<{principalId: string; authorizationRevision: string}> {
         this.assertCellsConfiguration('cells.identity.verify');
         const saved = this.connection(id);
+        this.assertConnectionEnabled(saved, 'cells.identity.verify');
         if (saved.protocol === 'webdav' || saved.anonymous || saved.serverId !== serverId || !saved.authorization)
             throw new FSError('EACCES', 'A verified Cells connection for this server is required');
         const actual = await this.discoverAuthorization(saved, {timeoutMs: 5000});
@@ -347,6 +364,7 @@ export class ProjectRemoteMountService {
     }
     managedConnection(id: string, serverId: string, principalId: string, authorizationRevision: string) {
         const connection = this.connection(id);
+        this.assertConnectionEnabled(connection, 'cells.connection.managed');
         if (connection.serverId !== serverId || connection.authorization?.principalId !== principalId
             || connection.authorization.revision !== authorizationRevision || connection.authorization.anonymous || connection.protocol === 'webdav')
             throw new FSError('EACCES', 'Cells mapping no longer matches the registered connection');
@@ -398,7 +416,7 @@ export class ProjectRemoteMountService {
     }
     async checkConnection(id: string, options?: OperationOptions): Promise<void> {
         let connection: RemoteFileSystemConfig;
-        try { checkOperation(options); connection = this.connection(id); }
+        try { checkOperation(options); connection = this.connection(id); this.assertConnectionEnabled(connection, 'cells.connection.check'); }
         catch (error) { if (options?.signal?.aborted) return; this.setConnectionStatus(id, 'offline'); throw error; }
         const projects = this.connectionProjects(id), previous = this.connectionStatus(id);
         this.setConnectionStatus(id, 'checking');
@@ -566,7 +584,7 @@ export class ProjectRemoteMountService {
             if (id && !existing && !attached.length) throw new FSError('ENOENT', 'Cells connection not found');
             if (attached.length && existing && (existing.endpoint !== value.endpoint || (existing.protocol??'cells') !== (value.protocol??'cells'))) throw new FSError('EBUSY', 'Referenced endpoint cannot change');
             for (const projectId of affected) await this.beforeChange(projectId);
-            let next: RemoteFileSystemConfig = { ...(unchanged?existing:{}), ...value, id: id ?? randomUUID(), credentialRef: existing?.credentialRef ?? randomUUID() };
+            let next: RemoteFileSystemConfig = { ...(unchanged?existing:{}), ...(existing?.enabled === false ? {enabled: false} : {}), ...value, id: id ?? randomUUID(), credentialRef: existing?.credentialRef ?? randomUUID() };
             const restore = password ? this.provider.setCredential(next.credentialRef, password) : undefined;
             try {
                 if (attached.length && !existing && !this.provider.discover) throw new FSError('ECAPABILITY', 'Cells discovery is required to recover a referenced connection');
@@ -597,6 +615,42 @@ export class ProjectRemoteMountService {
             && mount.authorization?.anonymous === next.authorization!.anonymous
             && mount.authorization?.revision === next.authorization!.revision);
         if (!valid) throw new FSError('EBUSY', 'Missing Cells connection must retain the bound server identity and authorization');
+    }
+    async setConnectionEnabled(id: string, enabled: boolean, options?: OperationOptions): Promise<void> {
+        const started = performance.now(), operationId = randomUUID();
+        const changed = await this.serial(async () => {
+            checkOperation(options);
+            const existing = this.catalog.connections?.find(item => item.id === id) ?? this.connection(id);
+            if (!this.catalog.connections?.some(item => item.id === id)) throw new FSError('ECAPABILITY', 'Managed Cells connection cannot be toggled directly');
+            if (existing.protocol !== 'webdav') this.assertCellsConfiguration('cells.connection.toggle');
+            if ((existing.enabled !== false) === enabled) return false;
+            const affected = this.connectionProjects(id);
+            if (!enabled) for (const projectId of affected) await this.beforeChange(projectId);
+            const updated: RemoteFileSystemConfig = enabled
+                ? (({enabled: _ignored, ...rest}) => rest)(existing)
+                : {...existing, enabled: false};
+            await this.persist({...this.catalog, connections: this.catalog.connections.map(item => item.id === id ? updated : item)});
+            await this.applyConnectionEnabledState(id, enabled, affected);
+            return true;
+        });
+        if (changed && enabled && !this.closed && !options?.signal?.aborted) {
+            await this.checkConnection(id, {timeoutMs: 3000, ...options}).catch(() => {});
+        }
+        remoteLog.info('cells.connection.toggled', {operationId, operation: 'cells.connection.toggle', connectionId: id,
+            enabled, changed, stage: 'commit', result: 'success', durationMs: Math.round(performance.now() - started)});
+    }
+    private async applyConnectionEnabledState(id: string, enabled: boolean, affected: readonly string[]): Promise<void> {
+        this.setConnectionStatus(id, enabled ? 'unknown' : 'offline');
+        for (const projectId of affected) {
+            for (const mount of this.list(projectId).filter(item => item.connectionId === id)) {
+                if (!enabled) {
+                    await this.releaseSource(mount.mountId);
+                    this.setStatus(mount.mountId, 'offline');
+                }
+            }
+            await this.changed(projectId);
+        }
+        for (const listener of this.listeners) listener({kind: 'configuration'});
     }
     removeConnection(id: string): Promise<void> {
         return this.serial(async () => {
@@ -769,6 +823,10 @@ export class ProjectRemoteMountService {
     }
     private async authorizeMount(mount: ProjectRemoteMount): Promise<void> {
         this.assertMountServer(mount);
+        if (!mount.managed && mount.connectionId) {
+            const saved = this.catalog.connections?.find(item => item.id === mount.connectionId);
+            if (saved) this.assertConnectionEnabled(saved, 'cells.mount.open');
+        }
         if (!mount.managed) return;
         const projectId = this.mountProject(mount.mountId);
         if (!this.managedCellsAccess || mount.managed !== 'active' || this.closed || !projectId

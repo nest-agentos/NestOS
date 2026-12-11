@@ -8,6 +8,15 @@ import { type ToolMeta } from '@nestos/tools/contracts';
 import { type ToolDefinition } from '@nestos/llm-context';
 
 export interface ToolboxTool { id: string; name: string; description: string; source: string; serverId?: string; enabled: boolean; sideEffect?: ToolMeta['sideEffect']; parameters?: unknown }
+export interface ToolboxCellEntry {
+    id: string;
+    name: string;
+    endpoint: string;
+    status: string;
+    enabled?: boolean;
+    principal?: string;
+    serverId?: string;
+}
 import type { RemoteHarnessAgent } from '../projects/remote-agent-catalog';
 interface Catalog { listTools(): ToolMeta[]; getToolDefinitions(): ToolDefinition[] }
 const log = createModuleLogger('toolbox-catalog');
@@ -24,7 +33,7 @@ export class ToolboxInventory {
     defaultConnectionId?: string;
     modelDefaults: import('@nestos/kernel-adapters/contracts').ModelDefaults = {};
     readonly tools = new Map<string, ToolboxTool>();
-    constructor(private readonly servers: () => Promise<MCPServer[]>, private readonly catalog: Catalog, private readonly models?: IConnectionService, private readonly prompts?: () => Promise<SystemPromptDefinition[]>, private readonly harnesses?: () => Promise<RemoteHarnessAgent[]>, private readonly projectHealth?: (id: string) => Promise<{total: number; offline: number; unknown: number; degraded: number}>, private readonly cells?: () => Array<{id:string;name:string;endpoint:string;status:string}>) {}
+    constructor(private readonly servers: () => Promise<MCPServer[]>, private readonly catalog: Catalog, private readonly models?: IConnectionService, private readonly prompts?: () => Promise<SystemPromptDefinition[]>, private readonly harnesses?: () => Promise<RemoteHarnessAgent[]>, private readonly projectHealth?: (id: string) => Promise<{total: number; offline: number; unknown: number; degraded: number}>, private readonly cells?: () => ToolboxCellEntry[]) {}
     async init(): Promise<void> {
         try {
             for (const kind of ['remoteAgents', 'cells', 'mcp', 'tools', 'providers', 'connections', 'prompts'] as const) this.owners[kind] = await createFileSystemSource({
@@ -36,7 +45,14 @@ export class ToolboxInventory {
 
     async refresh(): Promise<void> {
         await this.replace('cells', [{id: 'manage', name: t('cells.new'), description: t('cells.description'), source: '', icon: ENTITY_ICONS.model},
-            ...(this.cells?.() ?? []).map(node => ({id:node.id,name:node.name,description:node.endpoint,source:node.status,icon:ENTITY_ICONS.model}))]);
+            ...(this.cells?.() ?? []).map(node => ({
+                id: node.id, name: node.name, description: node.endpoint,
+                source: node.enabled === false ? 'disabled' : node.status,
+                icon: ENTITY_ICONS.model,
+                cellsEnabled: node.enabled !== false,
+                cellsPrincipal: node.principal,
+                cellsServerId: node.serverId,
+            }))]);
         const servers = await this.servers();
         const harnesses = await this.harnesses?.() ?? [];
         this.remoteAgents.clear();
@@ -105,7 +121,7 @@ export class ToolboxInventory {
                 serverId: server.id, enabled: server.status === 'connected', parameters: item.inputSchema });
         }
     }
-    private async replace(kind: 'remoteAgents' | 'cells' | 'mcp' | 'tools' | 'providers' | 'connections' | 'prompts', entries: Array<{ id: string; name: string; description: string; source: string; icon: string; status?: MCPServer['status']; connectionState?: MCPConnectionState; projectHealth?: {total: number; offline: number; unknown: number; degraded: number} }>): Promise<void> {
+    private async replace(kind: 'remoteAgents' | 'cells' | 'mcp' | 'tools' | 'providers' | 'connections' | 'prompts', entries: Array<{ id: string; name: string; description: string; source: string; icon: string; status?: MCPServer['status']; connectionState?: MCPConnectionState; projectHealth?: {total: number; offline: number; unknown: number; degraded: number}; cellsEnabled?: boolean; cellsPrincipal?: string; cellsServerId?: string }>): Promise<void> {
         const backend = this.backends[kind], paths = new Set(entries.map(item => '/' + encodeURIComponent(item.id) + (kind === 'remoteAgents' ? '.agent' : '')));
         for (const old of await backend.list('/')) if (!paths.has(old.path)) { await backend.delete(old.path); this.contents.delete(kind + ':' + old.path); }
         for (const item of entries) {
@@ -115,6 +131,11 @@ export class ToolboxInventory {
             await backend.write(path, new TextEncoder().encode(content));
             await backend.updateMetadata(path, { title: item.name, description: item.description, source: item.source,
                 icon: item.icon, ...(kind === 'remoteAgents' ? {remoteHarnessAgent: true} : {}),
+                ...(kind === 'cells' && item.id !== 'manage' ? {
+                    cellsEnabled: item.cellsEnabled !== false,
+                    ...(item.cellsPrincipal ? {cellsPrincipal: item.cellsPrincipal} : {}),
+                    ...(item.cellsServerId ? {cellsServerId: item.cellsServerId} : {}),
+                } : {}),
                 ...(kind === 'mcp' ? {mcpStatus: item.status, mcpConnectionState: item.connectionState, mcpProjectHealth: item.projectHealth} : {}), _readOnly: true, _showAll: true });
             this.contents.set(key, content);
         }
