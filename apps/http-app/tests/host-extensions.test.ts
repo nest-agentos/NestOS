@@ -21,7 +21,7 @@ const input = Buffer.from(JSON.stringify({
                 if (method === 'POST') {
                     const {requestId} = JSON.parse(body);
                     await context.audit.append(requestId, {ip, userId: users[0], projectId: 'demo',
-                        operation: 'read', stage: 'execution', result: 'success', code: 'OK', durationMs: 2, requestId});
+                        operation: 'tools/list', stage: 'execution', result: 'success', code: 'OK', durationMs: 2, requestId});
                 }
                 return {status: 200, body: await context.audit.recent({})};
             },
@@ -54,7 +54,7 @@ test('loads the approved module in process, restores it without a browser, and s
         const requestId = randomUUID(), body = Buffer.from(JSON.stringify({requestId}));
         await expect(host.invoke(id, 'POST', '/', body, '127.0.0.1', deny)).rejects.toMatchObject({code: 'ADMIN_REQUIRED'});
         const reply = await host.invoke(id, 'POST', '/', body, '127.0.0.1', authorize);
-        expect(reply.body).toMatchObject({water: 1, groups: [{ip:'127.0.0.1', recent: [{requestId, userId:'admin'}]}]});
+        expect(reply.body).toMatchObject({water: 1, groups: [{ip:'127.0.0.1', recent: [{requestId, userId:'admin', operation:'tools/list'}]}]});
         expect((await lstat(join(host.storage.directory(id), 'audit', 'files', 'audit.seq'))).isFile()).toBe(true);
         const restarted = await reopen();
         await vi.waitFor(async () => expect(await restarted.list()).toMatchObject([{state:'enabled', ready:true}]));

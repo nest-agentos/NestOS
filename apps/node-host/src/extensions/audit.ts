@@ -9,9 +9,10 @@ import {ExtensionError} from './bundle';
 
 const retention = 4000, lifetime = 14 * 86_400_000;
 const tag = z.string().regex(/^[A-Za-z0-9_.-]{0,96}$/);
+const operation = z.string().regex(/^[A-Za-z0-9_./-]{1,96}$/);
 const ip = z.string().max(64).refine(value => value === 'unknown' || isIP(value) > 0);
 const counter = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
-const event = z.strictObject({ip, userId: tag, projectId: tag, operation: tag.min(1), stage: tag.min(1),
+const event = z.strictObject({ip, userId: tag, projectId: tag, operation, stage: tag.min(1),
     result: z.enum(['accepted', 'success', 'error', 'unknown', 'aborted']), code: tag.min(1), durationMs: counter, requestId: z.uuid()});
 const query = z.strictObject({ip: ip.optional(), projectId: tag.optional(), result: event.shape.result.optional(),
     from: counter.optional(), to: counter.optional(), before: counter.optional(), water: counter.optional()});
