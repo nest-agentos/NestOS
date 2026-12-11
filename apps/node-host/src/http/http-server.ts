@@ -20,8 +20,10 @@ import {APPBUS_PAGES} from '@nestos/app-transport/http';
 import type {UserPermissionsApi} from './user-permissions-api';
 import {passwordConnection, type PasswordSessions} from './password-sessions';
 import {passwordLoginPage, redirect} from './password-login-page';
+import {isCodeMcpSettings, type CodeMcpHost} from '../codemcp/host';
 
 export interface HttpServerOptions {
+    codeMcp?: Pick<CodeMcpHost, 'manage'>;
     multiUser?: boolean;
     accountManagement?: boolean;
     passwords?: PasswordSessions;
@@ -105,7 +107,7 @@ async function serve(request: IncomingMessage, response: ServerResponse, options
     }
     const channel = channelRoute(pathname);
     const appBus = isAppBusRoute(pathname);
-    const route = channel ? '/api/channel' : appBus ? pathname : isUserPermissionsRoute(pathname) ? pathname : ['/api/identity', '/api/vfs', '/api/health', '/api/application', '/api/application/events', '/api/application/files', NATIVE_SESSION_RECOVERY_ENDPOINT, '/api/tool-connections/callback', '/api/tool-connections/result'].includes(pathname) ? pathname : pathname.startsWith('/api/') ? '/api/unknown' : '/ui';
+    const route = channel ? '/api/channel' : appBus ? pathname : isUserPermissionsRoute(pathname) || isCodeMcpSettings(pathname) ? pathname : ['/api/identity', '/api/vfs', '/api/health', '/api/application', '/api/application/events', '/api/application/files', NATIVE_SESSION_RECOVERY_ENDPOINT, '/api/tool-connections/callback', '/api/tool-connections/result'].includes(pathname) ? pathname : pathname.startsWith('/api/') ? '/api/unknown' : '/ui';
     const userId = auth.userId;
     const authorize = async () => {
         const current = await requestIdentity(request, options);
@@ -121,6 +123,12 @@ async function serve(request: IncomingMessage, response: ServerResponse, options
     }
     const audit = userId && options.userAudit ? options.userAudit(userId) : options.audit;
     auditRequest(audit, request, response, route);
+    if (isCodeMcpSettings(pathname)) {
+        validateOrigin(request);
+        if (auth.sessionId || (userId ?? 'admin') !== 'admin') throw new FSError('EACCES', 'Administrator certificate required');
+        if (!options.codeMcp) return json(response, 404, {code: 'CODEMCP_DISABLED'});
+        return options.codeMcp.manage(request, response, userId ?? 'admin', authorize);
+    }
     if (pathname === '/api/tool-connections/callback' || pathname === '/api/tool-connections/result') {
         if (request.method !== 'GET') throw new FSError('EINVAL', 'Authorization callbacks require GET');
         if (!options.application) throw new FSError('ECAPABILITY', 'Application hosting is disabled');

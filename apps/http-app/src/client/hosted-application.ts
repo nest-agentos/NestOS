@@ -9,6 +9,7 @@ import {stylesReady} from './styles-ready';
 import {prepareRecoveryRoute, ViewRecovery} from './view-recovery';
 import {TerminalView} from './terminal-view';
 import {markEditorReady} from './startup-timing';
+import {codeMcpAdmin} from './codemcp';
 
 export async function startApplicationClient(onProgress: (message: string) => void, onShellReady?: () => void,
     connection: ApplicationConnection = connectApplication()): Promise<AppHandle> {
@@ -87,7 +88,7 @@ export async function startApplicationClient(onProgress: (message: string) => vo
 
 const independentSettings = new Set(['user-permissions', 'user-accounts', 'user-modules', 'model-budgets', 'personal-models']);
 function usesIndependentSettings(connection: ApplicationConnection, slug: string, resource?: string): boolean {
-    return slug === 'settings' && (resource === 'channel' || resource === 'terminal'
+    return slug === 'settings' && (resource === 'channel' || resource === 'terminal' || resource === 'codemcp' || resource === 'audit'
         || !!resource && independentSettings.has(resource) && !!connection.cellsIdentities?.());
 }
 
@@ -121,6 +122,7 @@ async function mount(connection: ApplicationConnection, onProgress?: (message: s
             return typeof value === 'function' ? value.bind(target) : value;
         }});
         const app = await initApp({services, backend: applicationBackend, applicationEventSource, fileTemplates, workspaces: WORKSPACES, initialView, initialRead, initialNotesNavigation, recovery,
+            codeMcp: connection.verifiedUser() === 'admin' ? codeMcpAdmin() : undefined,
             ui: createBrowserUI(flowLibrary), channelSettingsPath: '/api/channel', userPermissions: connection.cellsIdentities?.(), defaultSlug: 'start', startPage: true, onProgress, onShellReady,
             onEditorReady: markEditorReady, beforeViewNavigation, routeAliases: ROUTE_ALIASES, startRemoteEvents:connection.startDeferredEvents,
             prepareCatalogs: deferredCatalogs ? connection.prepareCatalogs : undefined});

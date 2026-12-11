@@ -135,6 +135,7 @@ export interface BootWorkspaceParts {
 
 export interface AppOptions {
     channelSettingsPath?: string;
+    codeMcp?: import('@nestos/app-contracts').CodeMcpAdmin;
     userPermissions?: import('@nestos/app-contracts').CellsIdentityManagement;
     studyGeneration?: StudyCreationOptions;
     recovery?: import('./workbench/recovery').AppRecoveryState;

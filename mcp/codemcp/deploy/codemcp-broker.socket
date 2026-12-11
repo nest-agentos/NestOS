@@ -1,0 +1,13 @@
+[Unit]
+Description=Private NestOS connection to cell-cmcp
+
+[Socket]
+ListenStream=/run/nestos-codemcp/gateway.sock
+DirectoryMode=0755
+SocketMode=0660
+SocketUser=root
+SocketGroup=nestos-codemcp
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target
