@@ -84,10 +84,6 @@ pub(crate) fn render(source: &str, url: &Url) -> Result<(Option<String>, String)
 
 pub(crate) fn parse(source: &str) -> Html {
     let mut document = Html::parse_document(source);
-    let ids: HashMap<_, _> = document
-        .select(&selector("[id]"))
-        .filter_map(|node| Some((node.attr("id")?.to_owned(), node.id())))
-        .collect();
     let chunks: Vec<_> = document
         .select(&selector("script"))
         .flat_map(|script| {
@@ -95,6 +91,13 @@ pub(crate) fn parse(source: &str) -> Html {
             streamed_pairs(&value)
         })
         .take(1024)
+        .collect();
+    if chunks.is_empty() {
+        return document;
+    }
+    let ids: HashMap<_, _> = document
+        .select(&selector("[id]"))
+        .filter_map(|node| Some((node.attr("id")?.to_owned(), node.id())))
         .collect();
     for (chunk, anchor) in chunks {
         if let (Some(source), Some(target)) = (ids.get(&chunk), ids.get(&anchor)) {

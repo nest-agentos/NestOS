@@ -76,7 +76,7 @@ async function verifyLive(client, counts) {
     const short = await fetchPage(client, returnedUrl);
     assert.equal(short.title, 'Example Domain');
     const before = counts.methods.length;
-    const rfc = await fetchPage(client, rfcUrl);
+    const rfc = await fetchPage({call: client.call}, rfcUrl);
     assert.match(rfc.text, /HTTP Caching/i);
     assert.ok(counts.methods.length - before > 1);
     return {rfcCharacters: [...rfc.text].length,
@@ -93,7 +93,9 @@ async function verifyLargeTable(client, counts) {
         assert.ok(rows.some(row => row.includes(`.${domain}`) && target.test(row)),
             `IANA table is missing .${domain} or its registry link`);
     }
-    return {rows: rows.length, bytes: Buffer.byteLength(page.text), fetchCalls: counts.methods.length - before};
+    const fetchCalls = counts.methods.length - before;
+    assert.ok(fetchCalls < Math.ceil([...page.text].length / 40_000), 'Large page capability did not reduce fetch calls');
+    return {rows: rows.length, bytes: Buffer.byteLength(page.text), fetchCalls};
 }
 
 async function verifyReddit(client) {

@@ -21,14 +21,18 @@ use crate::{
 };
 
 const PAGE_CHARS: usize = 40_000;
+pub(crate) const MAX_PAGE_CHARS: usize = 120_000;
 const MAX_DOCUMENT_BYTES: usize = 2 * 1024 * 1024;
 const CACHE_PAGES: usize = 8;
 const CACHE_TTL: Duration = Duration::from_secs(120);
 
 #[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct Args {
     url: String,
     offset: Option<usize>,
+    #[schemars(range(min = 1, max = 120_000))]
+    max_characters: Option<usize>,
 }
 
 type CachedPage = (Url, Instant, Arc<Document>);
@@ -36,6 +40,71 @@ type CachedPage = (Url, Instant, Arc<Document>);
 struct Document {
     header: String,
     body: String,
+    characters: usize,
+    page_starts: Vec<usize>,
+}
+
+impl Document {
+    fn new(header: String, body: String) -> Self {
+        let mut page_starts = Vec::new();
+        let characters = if body.is_ascii() {
+            body.len()
+        } else {
+            let mut characters = 0;
+            for (index, _) in body.char_indices() {
+                if characters % PAGE_CHARS == 0 {
+                    page_starts.push(index);
+                }
+                characters += 1;
+            }
+            characters
+        };
+        Self {
+            header,
+            body,
+            characters,
+            page_starts,
+        }
+    }
+
+    fn byte_index(&self, offset: usize) -> usize {
+        if offset == self.characters {
+            return self.body.len();
+        }
+        if self.page_starts.is_empty() {
+            return offset;
+        }
+        let base = self.page_starts[offset / PAGE_CHARS];
+        let within_page = self.body[base..]
+            .char_indices()
+            .nth(offset % PAGE_CHARS)
+            .expect("character offset within indexed document")
+            .0;
+        base + within_page
+    }
+
+    fn page(&self, offset: usize, max_characters: usize) -> Result<String, Failure> {
+        let total = self.characters;
+        if offset >= total {
+            return Err(Failure::new("FETCH_OFFSET_OUT_OF_RANGE"));
+        }
+        let end = total.min(offset + max_characters);
+        let chunk = &self.body[self.byte_index(offset)..self.byte_index(end)];
+        let header = if offset == 0 {
+            self.header.as_str()
+        } else {
+            ""
+        };
+        let mut part = String::with_capacity(header.len() + chunk.len());
+        part.push_str(header);
+        part.push_str(chunk);
+        if end < total {
+            part.push_str(&format!(
+                "\n[Characters {offset}-{end} of {total}. Use offset={end} to continue]"
+            ));
+        }
+        Ok(part)
+    }
 }
 
 #[derive(Clone, Default)]
@@ -67,6 +136,10 @@ pub(crate) async fn run(
     cache: &PageCache,
     args: Args,
 ) -> Result<String, Failure> {
+    let max_characters = args.max_characters.unwrap_or(PAGE_CHARS);
+    if !(1..=MAX_PAGE_CHARS).contains(&max_characters) {
+        return Err(Failure::new("FETCH_PAGE_SIZE_INVALID"));
+    }
     let mut url = network::public_url(&args.url)?;
     url.set_fragment(None);
     let is_reddit = reddit::supports(&url);
@@ -78,17 +151,12 @@ pub(crate) async fn run(
             .ok_or_else(|| Failure::new("FETCH_CONTINUATION_EXPIRED"))?
     } else {
         let text = Arc::new(fetch(client, url.clone(), is_reddit).await?);
-        if text.body.chars().count() > PAGE_CHARS {
+        if text.characters > max_characters {
             cache.insert(url, text.clone());
         }
         text
     };
-    let part = page(&document.body, offset)?;
-    Ok(if offset == 0 {
-        format!("{}{part}", document.header)
-    } else {
-        part
-    })
+    document.page(offset, max_characters)
 }
 
 async fn fetch(client: &Client, url: Url, is_reddit: bool) -> Result<Document, Failure> {
@@ -152,10 +220,7 @@ fn render(
         return Err(Failure::new("FETCH_DOCUMENT_TOO_LARGE"));
     }
     let heading = title.map_or_else(String::new, |title| format!("# {title}\n"));
-    Ok(Document {
-        header: format!("{heading}{url}\n\n"),
-        body,
-    })
+    Ok(Document::new(format!("{heading}{url}\n\n"), body))
 }
 
 fn title(document: &Html) -> Option<String> {
@@ -284,21 +349,6 @@ fn html(source: &str) -> Result<(Option<String>, String), Failure> {
     Ok((title(&document), readable.unwrap_or(whole)))
 }
 
-fn page(text: &str, offset: usize) -> Result<String, Failure> {
-    let total = text.chars().count();
-    if offset >= total {
-        return Err(Failure::new("FETCH_OFFSET_OUT_OF_RANGE"));
-    }
-    let end = total.min(offset + PAGE_CHARS);
-    let mut part: String = text.chars().skip(offset).take(end - offset).collect();
-    if end < total {
-        part.push_str(&format!(
-            "\n[Characters {offset}-{end} of {total}. Use offset={end} to continue]"
-        ));
-    }
-    Ok(part)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -337,13 +387,39 @@ mod tests {
     #[test]
     fn pagination_uses_unicode_points_without_changing_text() {
         let text = format!("{}尾页", "🦀".repeat(PAGE_CHARS));
-        let first = page(&text, 0).unwrap();
+        let document = Document::new("header\n\n".into(), text.clone());
+        let first = document.page(0, PAGE_CHARS).unwrap();
         let (first, marker) = first.rsplit_once('\n').unwrap();
         assert_eq!(
             marker,
             "[Characters 0-40000 of 40002. Use offset=40000 to continue]"
         );
-        assert_eq!(format!("{first}{}", page(&text, PAGE_CHARS).unwrap()), text);
-        assert!(page(&text, PAGE_CHARS + 2).is_err());
+        let first = first.strip_prefix("header\n\n").unwrap();
+        assert_eq!(
+            format!("{first}{}", document.page(PAGE_CHARS, PAGE_CHARS).unwrap()),
+            text
+        );
+        assert_eq!(document.page(39_999, 3).unwrap(), "🦀尾页");
+        assert!(document.page(PAGE_CHARS + 2, PAGE_CHARS).is_err());
+    }
+
+    #[test]
+    fn larger_pages_keep_the_same_ascii_bytes() {
+        let text = "x".repeat(120_001);
+        let document = Document::new("header\n\n".into(), text.clone());
+        let first = document.page(0, MAX_PAGE_CHARS).unwrap();
+        let (first, marker) = first.rsplit_once('\n').unwrap();
+        assert_eq!(
+            marker,
+            "[Characters 0-120000 of 120001. Use offset=120000 to continue]"
+        );
+        let first = first.strip_prefix("header\n\n").unwrap();
+        assert_eq!(
+            format!(
+                "{first}{}",
+                document.page(MAX_PAGE_CHARS, MAX_PAGE_CHARS).unwrap()
+            ),
+            text
+        );
     }
 }

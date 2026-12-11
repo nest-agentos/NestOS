@@ -2,6 +2,7 @@ import {randomUUID} from 'node:crypto';
 
 const PROTOCOL = '2025-11-25';
 const FETCH_BYTE_LIMIT = 480 * 1024;
+const FETCH_LARGE_PAGE_CHARS = 120_000;
 // A 480 KiB ASCII document can span 13 replies of 40,000 characters each.
 const FETCH_PAGE_LIMIT = 13;
 export const failure = code => Object.assign(new Error(code), {code});
@@ -9,10 +10,14 @@ export const failure = code => Object.assign(new Error(code), {code});
 export function sharpSearchClient(signal, transport = fetch) {
     const endpoint = process.env.NESTOS_SP_SEARCH_MCP_URL || 'http://127.0.0.1:18881/mcp';
     const request = (method, params, notification = false) => exchange(transport, endpoint, signal, method, params, notification);
+    let maxFetchCharacters;
     return {
+        get maxFetchCharacters() {return maxFetchCharacters;},
         async connect() {
             const result = await request('initialize', {protocolVersion: PROTOCOL, capabilities: {}, clientInfo: {name: 'nestos-reddit-collection', version: '1'}});
             if (result?.protocolVersion !== PROTOCOL || !result.capabilities?.tools) throw failure('REDDIT_MCP_PROTOCOL_INVALID');
+            const advertised = result.capabilities.experimental?.['sp-searchc.fetch']?.maxCharacters;
+            maxFetchCharacters = Number.isSafeInteger(advertised) && advertised > 40_000 ? Math.min(advertised, FETCH_LARGE_PAGE_CHARS) : undefined;
             await request('notifications/initialized', undefined, true);
         },
         async call(name, args) {
@@ -61,9 +66,9 @@ function splitPage(text) {
     if (!continuation) return {text};
     const next = Number(continuation[3]);
     const start = Number(continuation[1]);
-    if (next !== Number(continuation[2]) || next <= start) throw failure('REDDIT_MCP_PAGE_INVALID');
+    if (!Number.isSafeInteger(next) || next !== Number(continuation[2]) || next <= start) throw failure('REDDIT_MCP_PAGE_INVALID');
     const part = text.slice(0, continuation.index);
-    return {text: removeLegacySeparator(part, start, next), next};
+    return {text: removeLegacySeparator(part, start, next), start, next};
 }
 
 function removeLegacySeparator(part, start, end) {
@@ -76,13 +81,14 @@ function removeLegacySeparator(part, start, end) {
 const PAGE_HEADER = /^(?:# ([^\n]*)\n)?(https?:\/\/[^\n]+)\n\n/i;
 
 export async function fetchPage(client, url) {
+    const args = client.maxFetchCharacters ? {url, maxCharacters: client.maxFetchCharacters} : {url};
     let text = '', offset = 0;
     for (let part = 0; part < FETCH_PAGE_LIMIT; part++) {
-        const page = splitPage(await client.call('fetch', offset ? {url, offset} : {url}));
+        const page = splitPage(await client.call('fetch', offset ? {...args, offset} : args));
         text += page.text;
         if (Buffer.byteLength(text) > FETCH_BYTE_LIMIT) throw failure('REDDIT_POST_TOO_LARGE');
         if (page.next === undefined) return extractPage(text);
-        if (page.next <= offset) throw failure('REDDIT_MCP_PAGE_INVALID');
+        if (page.start !== offset) throw failure('REDDIT_MCP_PAGE_INVALID');
         offset = page.next;
     }
     throw failure('REDDIT_POST_TOO_LARGE');

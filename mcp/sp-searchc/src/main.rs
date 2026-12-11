@@ -89,9 +89,16 @@ impl SearchService {
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for SearchService {
     fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().build()).with_server_info(
-            Implementation::new(env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION")),
-        )
+        let page =
+            serde_json::Map::from_iter([("maxCharacters".into(), fetch::MAX_PAGE_CHARS.into())]);
+        let capabilities = ServerCapabilities::builder()
+            .enable_tools()
+            .enable_experimental_with([("sp-searchc.fetch".into(), page)].into())
+            .build();
+        ServerConfig::new(capabilities).with_server_info(Implementation::new(
+            env!("CARGO_PKG_NAME"),
+            env!("CARGO_PKG_VERSION"),
+        ))
     }
 }
 

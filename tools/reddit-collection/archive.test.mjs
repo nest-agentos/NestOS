@@ -4,7 +4,7 @@ import {collectReddit, redditListing, redditPost} from './archive.mjs';
 import {articleUrl, collectWeb} from './web-archive.mjs';
 import {redditContent} from './reddit-content.mjs';
 import {expandRedditReplies} from './reddit-replies.mjs';
-import {fetchPage} from './sharp-search.mjs';
+import {fetchPage, sharpSearchClient} from './sharp-search.mjs';
 
 test('follows nested public Reddit replies, keeping each comment once', async () => {
     const path = '/r/example/comments/abc/comment/';
@@ -102,6 +102,35 @@ test('reads all pages of an archive within its byte budget', async () => {
     assert.equal((await fetch(text)).text, text);
     assert.equal(calls, 12);
     await assert.rejects(fetch('a'.repeat(500_000)), {code: 'REDDIT_POST_TOO_LARGE'});
+});
+
+test('requests larger pages only when the server advertises support', async () => {
+    const url = 'https://example.org/article';
+    for (const advertised of [undefined, 120_000]) {
+        const requests = [];
+        const client = sharpSearchClient(undefined, async (_endpoint, {body}) => {
+            const {id, method, params} = JSON.parse(body);
+            requests.push({method, params});
+            if (method === 'notifications/initialized') return new Response(null, {status: 202});
+            const experimental = advertised && {'sp-searchc.fetch': {maxCharacters: advertised}};
+            const result = method === 'initialize' ? {protocolVersion: '2025-11-25', capabilities: {tools: {}, experimental}} :
+                {content: [{type: 'text', text: `${url}\n\nContent`}]};
+            return Response.json({jsonrpc: '2.0', id, result});
+        });
+        await client.connect();
+        assert.equal((await fetchPage(client, url)).text, 'Content');
+        assert.deepEqual(requests.map(x => x.method), ['initialize', 'notifications/initialized', 'tools/call']);
+        assert.deepEqual(requests.at(-1).params.arguments, advertised ? {url, maxCharacters: advertised} : {url});
+    }
+});
+
+test('rejects a continuation that skips content', async () => {
+    const url = 'https://example.org/article';
+    const client = {async call(_tool, {offset}) {
+        return offset ? 'c\n[Characters 2-3 of 5. Use offset=3 to continue]' :
+            `${url}\n\na\n[Characters 0-1 of 5. Use offset=1 to continue]`;
+    }};
+    await assert.rejects(fetchPage(client, url), {code: 'REDDIT_MCP_PAGE_INVALID'});
 });
 
 test('archives discussion without sponsored blocks or per-request search IDs', () => {
