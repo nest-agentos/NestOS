@@ -28,43 +28,28 @@ function linkTarget(link: string): {id: string; values: NonNullable<TwinCollecti
     return {id: 'web.collect', values: {site, mode: 'links', urls: [url.href], limit: 1, replaceExisting: true}};
 }
 
-type Submission = {operationId: string; runId: string};
-async function submit(twin: NonNullable<Twin>, url: string, operationId: string): Promise<Submission> {
+async function submit(twin: NonNullable<Twin>, url: string, operationId: string): Promise<string> {
     const item = linkTarget(url);
     const target = (await twin.collectionTools()).find(tool => tool.target.id === item.id)?.target;
     if (!target) throw failure('MAIL_DOWNLOAD_TOOL_UNAVAILABLE', true);
     if (!twin.collectOnce) throw failure('MAIL_DOWNLOAD_UNAVAILABLE', true);
     const collection = {target, destination: 'emails' as const, values: item.values};
-    return {operationId, runId: await twin.collectOnce({operationId, name: t('mail.downloadMail'), collection})};
-}
-
-async function receipt(twin: NonNullable<Twin>, runId: string) {
-    if (!twin.readView) throw failure('MAIL_DOWNLOAD_UNAVAILABLE', true);
-    try {await twin.waitScanRun(runId);} catch { /* Read the stored outcome even when the wait reports failure. */ }
-    const view = await twin.readView({page: 'runs', runId});
-    const run = view.scans.runs.find(row => row.id === runId)?.data;
-    if (run?.state === 'succeeded' && run.collectionProgress?.batchCount !== undefined)
-        return {written: run.collectionProgress.batchCount};
-    if (!run || run.state === 'queued' || run.state === 'running') throw failure('MAIL_DOWNLOAD_OUTCOME_PENDING');
-    const detail = run.errorDetail?.match(/\b(?:REDDIT|WEB|ARCHIVE|MAIL)_[A-Z0-9_]+\b/)?.[0];
-    throw failure(detail || run.error || 'MAIL_DOWNLOAD_FAILED', true);
+    return twin.collectOnce({operationId, name: t('mail.downloadMail'), collection});
 }
 
 export function mailDownloader(getTwin: () => Twin | Promise<Twin>): Download {
-    let last: Submission | undefined;
     return async (url, operationId) => {
         const started = performance.now();
         try {
             const twin = await getTwin();
-            if (!twin?.collectOnce || !twin.readView) throw failure('MAIL_DOWNLOAD_UNAVAILABLE', true);
-            if (last?.operationId !== operationId) last = await submit(twin, url, operationId);
-            const result = await receipt(twin, last.runId);
-            log.info('mail.download', {operationId, stage: 'archive', result: 'success', written: result.written,
+            if (!twin?.collectOnce) throw failure('MAIL_DOWNLOAD_UNAVAILABLE', true);
+            const runId = await submit(twin, url, operationId);
+            log.info('mail.download', {operationId, runId, stage: 'queue', result: 'success',
                 durationMs: Math.round(performance.now() - started)});
-            return result;
+            return {state: 'queued', runId};
         } catch (error) {
-            const code = error instanceof Error && /^[A-Z][A-Z0-9_]+$/.test(error.message) ? error.message : 'MAIL_DOWNLOAD_FAILED';
-            log.warn('mail.download', {operationId, stage: 'archive', result: 'failure', code,
+            const code = error instanceof Error && /^[A-Z][A-Z0-9_]+$/.test(error.message) ? error.message : 'MAIL_DOWNLOAD_QUEUE_FAILED';
+            log.warn('mail.download', {operationId, stage: 'queue', result: 'failure', code,
                 durationMs: Math.round(performance.now() - started)});
             throw error;
         }

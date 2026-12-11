@@ -40,6 +40,7 @@ export async function mountHttpMail(options: Options, resource?: string) {
     const module = createMailModule({client: mailStartupClient(async () => options.client, inbox, preview, detail && code ? {id: detail, code} : undefined),
         sidebar, editor, selected, onContentSelection: options.onContentSelection,
         downloadFromUrl: mailDownloader(async () => (await options.actions()).services.digitalTwin),
+        openDownloadRun: id => {void options.navigate(httpPageHash('twin', id ? '/runs/' + encodeURIComponent(id) : '/sources/runs'));},
         scanners: async () => options.navigate('#/twin/%2Fsources'),
         mountTitleBar: (container, parts) => mountContentTitleBar(container, parts, () => () => {}).destroy});
     const mail = module.mail;

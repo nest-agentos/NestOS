@@ -94,20 +94,22 @@ async function savePost(post, client, vfs, signal, refresh, replaceExisting = fa
     const content = redditContent(page);
     if (!content) throw failure('REDDIT_POST_BODY_UNAVAILABLE');
     if (replaceExisting && existing && hasArchivedDiscussion(existing) && !content.hasDiscussion) throw failure('REDDIT_DISCUSSION_UNAVAILABLE');
-    if (replaceExisting) await appendReplies(content, page, post, client, signal);
+    const replyCode = replaceExisting ? await appendReplies(content, page, post, client, signal, existing === undefined) : undefined;
     const subject = headers.subject || content.title;
     const date = headers.date ?? (post.createdAt === undefined ? undefined : new Date(post.createdAt).toISOString());
     signal?.throwIfAborted();
     const email = archiveEmail({...post, site: 'reddit.com'}, {...content, title: subject}, 'r/' + post.community, 'Reddit', date, [REDDIT_FORMAT]);
     const written = refresh ? await vfs.publishMailRefresh(path, refresh.operationId, email) === 'published'
         : await writeArchive(vfs, path, email, replaceExisting ? {content: existing} : undefined);
-    return written && (content.hasDiscussion ? 'with-discussion' : 'without-discussion');
+    return written && {hasDiscussion: content.hasDiscussion, replyCode};
 }
 
-async function appendReplies(content, page, post, client, signal) {
-    const replies = await expandRedditReplies(page, post, client, signal);
+async function appendReplies(content, page, post, client, signal, allowPartial) {
+    const replies = await expandRedditReplies(page, post, client, signal, allowPartial);
     if (replies.text) content.text += '\n\n### 展开的回复\n\n' + replies.text;
+    if (replies.code) content.text += '\n\n> 部分折叠回复不可用。已保存可读取的评论。';
     if (Buffer.byteLength(content.text) > 480 * 1024) throw failure('REDDIT_POST_TOO_LARGE');
+    return replies.code;
 }
 
 async function fetchRefresh(queue, client, {vfs, signal}) {
@@ -237,8 +239,9 @@ function reportCoverage(context, started, saved, refresh, discovered) {
     const written = saved.written + refresh.written, withDiscussion = saved.withDiscussion + refresh.withDiscussion;
     const processed = discovered + refresh.queue.length;
     const coverage = {written, skipped: processed - written, withDiscussion, withoutDiscussion: written - withDiscussion};
+    if (saved.replyCode) report(context, 'replies', 'partial', started, {code: saved.replyCode, count: saved.partialReplies});
     report(context, 'archive', 'success', started, coverage);
-    return {...coverage, collection: {version: 1, complete: true, processed, batchCount: written}};
+    return {...coverage, ...(saved.partialReplies ? {partialReplies: saved.partialReplies} : {}), collection: {version: 1, complete: true, processed, batchCount: written}};
 }
 
 function errorCode(error, signal) {
@@ -249,14 +252,17 @@ function errorCode(error, signal) {
 
 async function saveBatch(posts, save, signal) {
     let written = 0, withDiscussion = 0;
-    let failed;
+    let failed, partialReplies = 0, replyCode;
     for (let index = 0; index < posts.length; index += 4) {
         signal?.throwIfAborted();
         const results = await Promise.allSettled(posts.slice(index, index + 4).map(save));
         const saved = results.flatMap(result => result.status === 'fulfilled' && result.value ? [result.value] : []);
         written += saved.length;
-        withDiscussion += saved.filter(result => result === 'with-discussion').length;
+        withDiscussion += saved.filter(result => result.hasDiscussion).length;
+        const partial = saved.filter(result => result.replyCode);
+        partialReplies += partial.length;
+        replyCode ??= partial[0]?.replyCode;
         failed ??= results.find(result => result.status === 'rejected');
     }
-    return {written, withDiscussion, failed};
+    return {written, withDiscussion, partialReplies, replyCode, failed};
 }

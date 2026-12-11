@@ -8,8 +8,8 @@ import type { ProjectTarget, ProjectService, ProjectSearch } from './projects';
 import type { SessionFilesService } from './files';
 import type { ApplicationKernelPort } from './local';
 
-export interface SessionDeletionReceipt {operationId: string; state: 'accepted'}
-export type SessionDeletionAcceptance = {sessionId: string} & (SessionDeletionReceipt | {state: 'rejected'; code: string});
+import type {SessionDeletionAcceptance, SessionDeletionReceipt} from '@nestos/llm-session/contracts';
+export type {SessionDeletionAcceptance, SessionDeletionReceipt} from '@nestos/llm-session/contracts';
 
 export interface SessionLifecycleService {
     closeSession(sessionId: string): Promise<void>;

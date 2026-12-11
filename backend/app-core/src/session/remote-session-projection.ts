@@ -1,6 +1,7 @@
 import type {BrowserReadContext} from './browser-read-context';
 import { ACTION_ICONS, ENTITY_ICONS, harnessPresentation, harnessSessionDisplayTitle, t } from '@nestos/common';
 import { FSError, type FSNode } from '@nestos/vfs-core';
+import {archivedSessionDeletionKey} from '@nestos/llm-session';
 import type { SessionFolder } from '@nestos/llm-session/contracts';
 import type { HarnessClient, HarnessSession, HarnessProfile } from '@nestos/cells-driver';
 import { harnessArchiveAllowed } from '@nestos/cells-driver';
@@ -11,7 +12,7 @@ import type { ProjectRemoteMount } from '../projects/remote-mounts';
 import type { ConversationSource } from '../projects/conversation-page';
 import {nativeSessionDeletion} from './native-session-delete-policy';
 type Target = Extract<BrowserTarget, {kind: 'remote'}>;
-interface TimelineOptions {includeControls?: boolean; signal?: AbortSignal; archived?: boolean}
+interface TimelineOptions {includeControls?: boolean; signal?: AbortSignal; archived?: boolean; hidden?: ReadonlySet<string>}
 
 /** Only a complete project root binding can expose native conversation profiles. */
 export function remoteSessionRootPath(project: SessionFolder, mounts: readonly ProjectRemoteMount[]): string | undefined {
@@ -20,7 +21,8 @@ export function remoteSessionRootPath(project: SessionFolder, mounts: readonly P
 }
 
 export class RemoteSessionProjection {
-    constructor(private readonly projects?: ProjectService, private readonly reads?: Pick<BrowserReadContext, 'project' | 'loadFavorites'>) {}
+    constructor(private readonly projects?: ProjectService, private readonly reads?: Pick<BrowserReadContext, 'project' | 'loadFavorites'>,
+        private readonly pendingDeletion?: (projectId: string) => Promise<ReadonlySet<string>>) {}
     private node(path: string, title: string, directory: boolean, times?: Pick<HarnessSession, 'createdAt' | 'updatedAt'>): FSNode {
         const index = path.lastIndexOf('/');
         const base = {path, name: path.slice(index + 1), parentPath: path.slice(0, index), createdAt: times?.createdAt ?? 0, modifiedAt: times?.updatedAt ?? 0,
@@ -66,12 +68,14 @@ export class RemoteSessionProjection {
         try {
             signal?.throwIfAborted();
             client = await remote.projectHarness(project.project.id, request);
-            const profiles = (await client.profiles(request)).profiles.filter(profile => profile.projectRuntime && (!filterProfile || profile.id === filterProfile || profile.aliases?.includes(filterProfile)));
+            const [available, hidden] = await Promise.all([client.profiles(request),
+                options.archived ? this.pendingDeletion?.(project.project.id) : undefined]);
+            const profiles = available.profiles.filter(profile => profile.projectRuntime && (!filterProfile || profile.id === filterProfile || profile.aliases?.includes(filterProfile)));
             if (includeControls && root.serverId) await (this.reads?.loadFavorites(project.project.id) ?? this.projects!.favorites.list(project.project.id));
             const active = client;
             const sources = profiles.filter(profile => profile.capabilities.history)
                 .map(profile => ({id: 'remote:' + profile.id,
-                    read: (cursor?: string) => this.timelinePage(active, project, root, profile, cursor, {limit, ...options})}));
+                    read: (cursor?: string) => this.timelinePage(active, project, root, profile, cursor, {...options, limit: hidden?.size ? 100 : limit, hidden})}));
             return {sources, close: () => active.close()};
         } catch (error) {
             await client?.close(); reportRemoteFailure(error, {stage: 'session-list', projectId: project.project.id});
@@ -80,10 +84,11 @@ export class RemoteSessionProjection {
     }
     private async timelinePage(client: HarnessClient, project: SessionFolder & {project: {id: string}},
         root: ProjectRemoteMount, profile: HarnessProfile, cursor: string | undefined,
-        {limit, includeControls = true, signal, archived = false}: TimelineOptions & {limit: number}) {
+        {limit, includeControls = true, signal, archived = false, hidden}: TimelineOptions & {limit: number}) {
         try {
             const page = await client.list(profile.id, {cursor, limit, ...(archived ? {archived: true} : {})}, {timeoutMs: 3000, signal});
-            return {nodes: page.sessions.map(session => this.sourced(this.sessionNode(remoteSessionPath(project.path, profile.id, session.id, archived), session,
+            const visible = page.sessions.filter(session => !hidden?.has(archivedSessionDeletionKey(profile.id, session.id)));
+            return {nodes: visible.map(session => this.sourced(this.sessionNode(remoteSessionPath(project.path, profile.id, session.id, archived), session,
                 includeControls && this.favorite(project.project.id, root, profile.id, session.id),
                 includeControls ? this.management(profile, root, session, archived) : undefined), profile)), nextCursor: page.nextCursor ?? undefined};
         } catch (error) {reportRemoteFailure(error, {stage: 'session-list', projectId: project.project.id, profileId: profile.id}); throw error;}
@@ -99,12 +104,16 @@ export class RemoteSessionProjection {
             if (!target.profileId) return profiles.map(p => this.node(remoteSessionPath(target.folder, p.id), p.kind === p.id ? p.id : `${p.kind} · ${p.id}`, true));
             const profile = profiles.find(p => p.id === target.profileId || p.aliases?.includes(target.profileId!));
             if (!profile) throw new FSError('ENOENT', 'Remote profile unavailable');
-            const page = profile.capabilities.history ? await client.list(profile.id, {cursor: target.cursor, ...(target.archived ? {archived: true} : {})}, {timeoutMs: 3000}) : {sessions: [], nextCursor: null};
+            const [page, hidden] = await Promise.all([
+                profile.capabilities.history ? client.list(profile.id, {cursor: target.cursor, ...(target.archived ? {archived: true} : {})}, {timeoutMs: 3000}) : {sessions: [], nextCursor: null},
+                target.archived ? this.pendingDeletion?.(project.project.id) : undefined,
+            ]);
+            const visible = page.sessions.filter(session => !hidden?.has(archivedSessionDeletionKey(profile.id, session.id)));
             const root = remote.list(project.project.id).find(m => m.at === '/')!;
             if (root.serverId) await (this.reads?.loadFavorites(project.project.id) ?? this.projects?.favorites?.list(project.project.id));
             return [ ...(profile.capabilities.create && (profile.projectCapabilities?.sessionControl ?? root.access === 'rw') && !target.cursor && !target.archived ? [this.node(path + '/@new', t('harness.create'), false)] : []),
                 ...(profile.capabilities.history && !target.cursor && !target.archived ? [this.node(path + '/@archived', t('harness.archivedSessions'), true)] : []),
-                ...page.sessions.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0) || a.id.localeCompare(b.id))
+                ...visible.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0) || a.id.localeCompare(b.id))
                     .map(s => this.sourced(this.sessionNode(path + '/' + encodeURIComponent(s.id), s, [profile.id, ...(profile.aliases ?? [])].some(id => this.favorite(project.project.id, root, id, s.id)),
                         this.management(profile, root, s, target.archived)), profile)),
                 ...(page.nextCursor ? [this.node(path + '/@page:' + encodeURIComponent(page.nextCursor), t('harness.more'), true)] : []) ];

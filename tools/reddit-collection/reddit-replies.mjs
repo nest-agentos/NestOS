@@ -8,6 +8,7 @@ const timestamp = /^(?:\d+\s*(?:[smhdwy]|seconds?|minutes?|hours?|days?|weeks?|m
 const permalink = /^\/r\/([a-z0-9_]+)\/comments\/([a-z0-9]+)\/comment\/([a-z0-9]+)\/?$/i;
 const host = 'https://www.reddit.com';
 const maxBranches = 48;
+const unavailableReply = /^(?:REDDIT_REPLY_BRANCH_UNAVAILABLE|REDDIT_POST_BLOCKED|REDDIT_POST_BODY_UNAVAILABLE|REDDIT_UPSTREAM_HTTP_(?:401|403|404|429))$/;
 
 function replyLink(value, post) {
     let url;
@@ -75,19 +76,38 @@ function mergeBranch(state, branch) {
     state.unlinked ||= branch.unlinked;
 }
 
-export async function expandRedditReplies(page, post, client, signal) {
+async function mergeReplies(state, batch, client, post, signal, allowPartial) {
+    const results = await Promise.allSettled(batch.map(target => readBranch(client, post, target, signal)));
+    for (const result of results) {
+        if (result.status === 'fulfilled') mergeBranch(state, result.value);
+        else {
+            signal?.throwIfAborted();
+            if (!allowPartial || !unavailableReply.test(result.reason?.code ?? '')) throw result.reason;
+            state.unavailable++;
+            state.code ??= result.reason.code;
+        }
+    }
+}
+
+export async function expandRedditReplies(page, post, client, signal, allowPartial = false) {
     const root = scan(page, post);
-    const state = {comments: new Set(root.comments.keys()), pending: root.branches, visited: new Set(), extra: [], unlinked: root.unlinked};
+    const state = {comments: new Set(root.comments.keys()), pending: root.branches, visited: new Set(), extra: [], unlinked: root.unlinked, unavailable: 0, code: undefined};
     while (state.pending.size) {
         signal?.throwIfAborted();
         const batch = [...state.pending.values()].slice(0, 4);
-        if (state.visited.size + batch.length > maxBranches) throw failure('REDDIT_REPLY_BRANCH_LIMIT');
+        if (state.visited.size + batch.length > maxBranches) {
+            if (!allowPartial) throw failure('REDDIT_REPLY_BRANCH_LIMIT');
+            state.unavailable += state.pending.size;
+            state.code ??= 'REDDIT_REPLY_BRANCH_LIMIT';
+            break;
+        }
         for (const {id} of batch) {
             state.pending.delete(id);
             state.visited.add(id);
         }
-        for (const branch of await Promise.all(batch.map(target => readBranch(client, post, target, signal)))) mergeBranch(state, branch);
+        await mergeReplies(state, batch, client, post, signal, allowPartial);
     }
-    if (state.unlinked) throw failure('REDDIT_REPLY_CONTINUATION_UNAVAILABLE');
-    return {text: state.extra.join('\n\n'), branches: state.visited.size, added: state.extra.length};
+    if (state.unlinked && !allowPartial) throw failure('REDDIT_REPLY_CONTINUATION_UNAVAILABLE');
+    const code = state.code ?? (state.unlinked ? 'REDDIT_REPLY_CONTINUATION_UNAVAILABLE' : undefined);
+    return {text: state.extra.join('\n\n'), branches: state.visited.size, added: state.extra.length, code};
 }

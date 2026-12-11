@@ -76,3 +76,5 @@ export { inferFlowConnectionRequirements } from './contracts/flow-connection-pol
 export type { FlowConnectionSelection, FlowConnectionSnapshot } from './contracts/flow-connection-snapshot';
 
 export {promptHarnessFlow} from './contracts/prompt-harness-flow';
+
+export type { SessionDeletionAcceptance, SessionDeletionReceipt } from './contracts/session-deletion';

@@ -4,7 +4,7 @@ import type {ConversationManifest, ISessionRepository} from '@nestos/llm-session
 import type {SuperadminPort} from '@nestos/app-contracts/superadmin';
 import type {SessionLifecycleService} from '@nestos/app-contracts/services';
 import {isSuperadminSessionFolder} from './session-context';
-import {deletionBatchIds, rejectedDeletion, reportDeletionFailure, requestSessionDeletions, type DeletionDiagnosticSink} from '../session/session-deletion-worker';
+import {deletionBatchIds, rejectedDeletion, reportDeletionFailure, requestSessionDeletions, type DeletionDiagnosticSink} from '@nestos/llm-session';
 
 export function isManagementFolder(folder?: string | null): boolean {
     if (typeof folder !== 'string') return false;
@@ -32,7 +32,7 @@ export function protectManagementLifecycle(lifecycle: SessionLifecycleService, r
     return {
         ...(request ? {requestSessionDeletion: request, requestSessionDeletions: (ids: readonly string[]) =>
             lifecycle.requestSessionDeletions ? requestProjectDeletions(ids, repository, lifecycle.requestSessionDeletions.bind(lifecycle), record)
-                : requestSessionDeletions(ids, request, record)} : {}),
+                : requestSessionDeletions(ids, request, randomUUID, record)} : {}),
         closeSession: async id => {
             if (isManagementFolder((await findSession(repository, id))?.folder)) {
                 await management.openSession(id);

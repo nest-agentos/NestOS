@@ -1,6 +1,6 @@
 import { FSError } from '@nestos/vfs-core';
 import { KernelError, KernelErrorCode } from '@nestos/durable-kernel';
-import type { ISessionRepository } from '@nestos/llm-session';
+import type { ISessionRepository } from '../persistence/types';
 
 export interface SessionLifecycleDependencies { repository: ISessionRepository; kernel: import('@nestos/durable-kernel/contracts').KernelViewPort }
 export interface SessionLifecycleOptions {

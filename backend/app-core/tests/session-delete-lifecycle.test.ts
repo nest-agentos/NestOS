@@ -2,8 +2,9 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { createVFS, FSError, MemoryBackend } from '@nestos/vfs-core';
 import { Kernel } from '@nestos/durable-kernel';
 import { SessionDirectoryStorageResolver, SessionRepository, sessionDirectoryStorage } from '@nestos/llm-session';
-import { SessionLifecycleService } from '../src/session/session-lifecycle';
-import { SessionDeletionWorker } from '../src/session/session-deletion-worker';
+import { SessionLifecycleService } from '@nestos/llm-session';
+import { SessionDeletionWorker } from '@nestos/llm-session';
+import { randomUUID } from 'node:crypto';
 import { DiagnosticJournal } from '../src/diagnostics/journal';
 
 let cleanup: Array<() => Promise<void>> = [];
@@ -99,7 +100,7 @@ it('persists acceptance before waiting on a running Effect and reuses the same d
     const f = await setup(), id = await f.repository.createSession('Running');
     const child = await f.repository.createSession('Child', null, id);
     const effect = await withInFlightEffect(f, id);
-    const worker = new SessionDeletionWorker(f.repository, f.lifecycle);
+    const worker = new SessionDeletionWorker(f.repository, f.lifecycle, {operationId: randomUUID});
     cleanup.push(() => worker.close());
     const fullRead = vi.spyOn(f.repository, 'list');
     const receipt = await worker.request(id);
@@ -121,7 +122,7 @@ it('persists acceptance before waiting on a running Effect and reuses the same d
 it('retains a failed cleanup and retries with the original operation identity', async () => {
     const f = await setup(), id = await f.repository.createSession('Retry');
     const close = vi.spyOn(f.kernel, 'closeSession').mockRejectedValueOnce(new Error('Failed to stop'));
-    const worker = new SessionDeletionWorker(f.repository, f.lifecycle);
+    const worker = new SessionDeletionWorker(f.repository, f.lifecycle, {operationId: randomUUID});
     cleanup.push(() => worker.close());
     const receipt = await worker.request(id);
     await vi.waitFor(async () => expect(await f.repository.pendingSessionDeletions()).toEqual([
@@ -136,7 +137,7 @@ it('retains a failed cleanup and retries with the original operation identity', 
 
 it('retries finalization with the original receipt after the Session files are gone', async () => {
     const f = await setup(), id = await f.repository.createSession('Finalize retry');
-    const worker = new SessionDeletionWorker(f.repository, f.lifecycle, folder => expect(folder).toBeNull());
+    const worker = new SessionDeletionWorker(f.repository, f.lifecycle, {operationId: randomUUID, authorize: folder => expect(folder).toBeNull()});
     cleanup.push(() => worker.close());
     const path = '/var/lib/sessions/folders.seq';
     const finalize = vi.fn(async () => {});
@@ -165,9 +166,11 @@ it('publishes one committed batch with stable per-session receipts and leaves de
     f.repository.setStructuralWriteGuard(async ids => {
         if (ids.includes('leased')) throw new FSError('EBUSY', 'private lease detail');
     });
-    const worker = new SessionDeletionWorker(f.repository, f.lifecycle, scope => {
-        if (scope === folder) throw new FSError('EACCES', 'private authorization detail');
-    }, event => diagnostics.record(event));
+    const worker = new SessionDeletionWorker(f.repository, f.lifecycle, {
+        operationId: randomUUID,
+        authorize: scope => {if (scope === folder) throw new FSError('EACCES', 'private authorization detail');},
+        record: event => diagnostics.record({module: 'application', ...event}),
+    });
     cleanup.push(() => worker.close());
     const notify = vi.fn();
     f.repository.subscribe(notify);

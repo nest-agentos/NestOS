@@ -376,3 +376,10 @@ export {reconcileIndependentCallExecution,type CallReconciliationDiagnostic} fro
 export {inspectIndependentCallExecution,createIndependentCallExecutionReader,type IndependentCallExecutionReader,type IndependentCallExecutionPorts,type IndependentCallExecutionObservation} from './session/independent-call-observation';
 
 export {createSessionActivityReader,sessionExecutionPhase,type SessionExecutionPhase,type SessionActivitySummary,type SessionActivityReader} from './session/activity-reader';
+
+export { SessionLifecycleService } from './session/session-lifecycle';
+export type { SessionLifecycleDependencies, SessionLifecycleOptions } from './session/session-lifecycle';
+export { ArchivedSessionDeletion, archivedSessionDeletionKey } from './session/archived-session-deletion';
+export type { ArchivedSessionDeletionWork } from './session/archived-session-deletion';
+export { SessionDeletionWorker, deletionBatchIds, rejectedDeletion, reportDeletionFailure, requestSessionDeletions } from './session/session-deletion-worker';
+export type { DeletionDiagnosticSink } from './session/session-deletion-worker';

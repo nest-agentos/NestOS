@@ -8,7 +8,7 @@ import {nestOSVFSPresentation} from '../browser/vfs-presentation';
 import {NavigationFilters} from '../workbench/navigation-filters';
 const log = createModuleLogger('mail');
 export {MailWorkbench} from '@nestos/mail/ui';
-interface Options {downloadFromUrl?: import('@nestos/mail/ui').MailUIOptions['downloadFromUrl']; client: MailClient; sidebar: HTMLElement; editor: HTMLElement; selected(path: string): void; scanners(): Promise<void>; onContentSelection?: import('@nestos/mail/ui').MailUIOptions['onContentSelection']; mountTitleBar?: import('@nestos/mail/ui').MailUIOptions['mountTitleBar']}
+interface Options {openDownloadRun?: import('@nestos/mail/ui').MailUIOptions['openDownloadRun']; downloadFromUrl?: import('@nestos/mail/ui').MailUIOptions['downloadFromUrl']; client: MailClient; sidebar: HTMLElement; editor: HTMLElement; selected(path: string): void; scanners(): Promise<void>; onContentSelection?: import('@nestos/mail/ui').MailUIOptions['onContentSelection']; mountTitleBar?: import('@nestos/mail/ui').MailUIOptions['mountTitleBar']}
 
 /** The first list has already been read. Acquire the mail view only for later operations. */
 export function mailStartupClient(open: () => Promise<MailClient>, first?: MailPage, preview?: MailThreadPage,

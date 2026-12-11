@@ -133,6 +133,8 @@ export interface ApplicationBackend {
     manageRemoteSession(folder: string, profileId: string, sessionId: string, command: NativeSessionCommand, options?: OperationOptions): Promise<HarnessConversationSnapshot>;
     manageRemoteSessions?(items: import('./projects').NativeSessionBatchTarget[], kind: 'archive' | 'unarchive' | 'delete',
         operationId: string, options?: OperationOptions): Promise<import('./projects').NativeSessionBatchResult[]>;
+    requestArchivedNativeDeletion?(items: import('./projects').NativeSessionBatchTarget[], operationId: string):
+        Promise<{operationId: string; state: 'accepted'}>;
     unmountProject(projectId: string): Promise<void>;
     conversationBranches(folder: string, profileId: string, sessionId: string, options?: OperationOptions): Promise<HarnessSession[]>;
     taskDetails(sessionId: string, taskId: string): Promise<TaskDetail>;

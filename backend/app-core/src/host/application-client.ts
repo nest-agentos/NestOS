@@ -36,7 +36,7 @@ import { PrivilegedCommandService } from '../kernel/privileged-command-service';
 import {configuredToolCatalog} from '../kernel/tool-commands';
 import { createSessionSkillControls } from '@nestos/kernel-adapters';
 import { ProjectSessions } from '../projects/project-sessions';
-import { SessionLifecycleService } from '../session/session-lifecycle';
+import { SessionLifecycleService } from '@nestos/llm-session';
 import { WorkbenchArchiveExporter } from '../projects/workbench-archive';
 import { WorkbenchArchiveImporter } from '../projects/workbench-import';
 import { exportSessionBundle } from '../session/session-bundle';
@@ -78,6 +78,7 @@ export function createApplicationClient(services: LocalApplicationServices, opti
     const backend = bindApplicationBackend(services, options, scope);
     const { managedAgentVisibility: _visibility, acquireConversation: _acquireConversation, roomExecution: _roomExecution, roomBackend:_roomBackend, roomChainService: _roomChainService, roomWorkflows: _roomWorkflows, editorSwapStore: _editorSwapStore, diagnostics: _diagnostics, events: _events, serviceControl: _serviceControl, kanbanHarnessDefaults: _kanbanHarnessDefaults, dreamHarnessDefaults: _dreamHarnessDefaults, ...publicServices } = services;
     delete publicServices.sessionLifecycle;
+    delete publicServices.archivedNativeDeletion;
     return { services: { ...publicServices, agentService: withConfigurationImport(services.agentService),
         llmDriver: withConfigurationImport(services.llmDriver), flowEngine: { engine: services.flowEngine.engine }, kernel: { kernel: services.kernel.kernel,
             toolCatalog: {...services.kernel.toolCatalog, describeTools: async () => configuredToolCatalog(services.kernel.toolCatalog, await services.agentService.getMCPServers())} } },
@@ -164,9 +165,9 @@ export function bindApplicationBackend(services: LocalApplicationServices, optio
                 if (settings?.managementProject && !scopeProject) throw new FSError('EACCES', 'Management project unavailable');
                 const repository = management ? protectManagementRepository(services.sessionRepository, management, true) : protectManagementRepository(services.sessionRepository, services.superadmin, 'all');
                 const view = await prepareWorkbenchView({ ...settings, repository, scopeProject,
-                    lifecycle: protectManagementLifecycle(lifecycle(), repository, services.superadmin, services.diagnostics?.record?.bind(services.diagnostics)),
+                    lifecycle: protectManagementLifecycle(lifecycle(), repository, services.superadmin, event => services.diagnostics?.record?.({module: 'application', ...event})),
                     files: services.sessionFiles, kernel: kernel.kernel, projects, listProjectRooms,
-                    recordProjectFileChange: services.recordProjectFileChange },
+                    recordProjectFileChange: services.recordProjectFileChange, archivedNativeDeletion: services.archivedNativeDeletion },
                     !!options.preload, settings?.initialNavigation !== false,
                     settings?.initialSessionId ? () => prepareInitialSession(services, settings.initialSessionId!, settings.initialSessionScope) : undefined);
                 const browser = await owned.own(view.browser);
@@ -254,6 +255,7 @@ export function bindApplicationBackend(services: LocalApplicationServices, optio
             manageRemoteSession(projects, folder, profile, session, command, options, services.sessionArchiveFiles),
         manageRemoteSessions: (items, kind, operationId, options) =>
             manageRemoteSessions(projects, items, kind, operationId, options, services.sessionArchiveFiles),
+        requestArchivedNativeDeletion: services.archivedNativeDeletion?.request.bind(services.archivedNativeDeletion),
         unmountProject: id => unmountRemoteProject(projects, lifecycle(), id),
         conversationBranches: (folder, profile, session, settings) => conversationFamily(services, folder, profile, session, settings),
         taskDetails: async (session, task) => {await canReadSession(session); return taskDetails(kernel.kernel, session, task);},

@@ -31,8 +31,8 @@ export { createSessionBrowser, taskSummary, taskKeyEvent } from './session/sessi
 export { remoteSessionPath, folderBrowserPath, folderPathFromBrowserPath, resolveBrowserTarget, browserTargetFolder } from './session/browser-routes';
 export type { BrowserTarget } from './session/browser-routes';
 export type { SessionBrowserDependencies } from './session/session-browser';
-export { SessionLifecycleService } from './session/session-lifecycle';
-export type { SessionLifecycleDependencies, SessionLifecycleOptions } from './session/session-lifecycle';
+export { SessionLifecycleService } from '@nestos/llm-session';
+export type { SessionLifecycleDependencies, SessionLifecycleOptions } from '@nestos/llm-session';
 export { exportSessionBundle, importSessionBundle, isSessionBundle, parseSessionBundle,
     SESSION_BUNDLE_FORMAT, SESSION_BUNDLE_VERSION } from './session/session-bundle';
 export type { SessionBundle, SessionBundleManifest, SessionAttachmentBundle, SessionExport } from './session/session-bundle';

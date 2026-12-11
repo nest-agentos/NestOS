@@ -139,8 +139,9 @@ import {createHarnessCleanupContextReader, createHarnessContextCleanup} from '..
 import { FSError } from '@nestos/vfs-core';
 import { ModelConfigurationCommands } from '../configuration/model-commands';
 import { resumeSessionDeletions } from './resume-session-deletions';
-import { SessionLifecycleService } from '../session/session-lifecycle';
-import { SessionDeletionWorker } from '../session/session-deletion-worker';
+import { SessionLifecycleService } from '@nestos/llm-session';
+import {createArchivedNativeDeletion} from '../session/archived-native-deletion-target';
+import { SessionDeletionWorker } from '@nestos/llm-session';
 import type { IStorageBackend, MountOptions } from '@nestos/vfs-core';
 import type { LLMDeviceDriver, CodexAppServerTransport } from '@nestos/kernel-adapters/llm/core';
 import { t, traceBoot, createModuleLogger, randomUUID } from '@nestos/common';
@@ -196,6 +197,7 @@ export interface ApplicationKernelPlatform {
 }
 
 export interface ApplicationRuntime {
+    archivedNativeDeletion?: ReturnType<typeof createArchivedNativeDeletion>;
     sessionArchiveFiles?: import('@nestos/app-contracts/services').SessionArchiveFiles;
     roomExecution?: Pick<RoomExecution, 'admit'>;
     roomBackend?: import('@nestos/app-contracts/services').LocalApplicationServices['roomBackend'];
@@ -528,7 +530,11 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
             maxConcurrent: 20,
             sessionWithoutFiles: isRoomExecutionSession,
             fileContextForSession: async id => {
-                const collection = await (await executionTwin(id))?.collectionFiles(id, mailCollection(vfs));
+                const collection = await (await executionTwin(id))?.collectionFiles(id, mailCollection(vfs, async operationId => {
+                    await runtimeServicesRef?.events?.journal.append('mail-download:' + operationId, {type: 'mail.archive.changed', operationId})
+                        .catch(error => diagnostics.record({module: 'application', operationId, operation: 'mail.download',
+                            stage: 'notify', result: 'failure', level: 'warn', code: error instanceof FSError ? error.code : 'MAIL_DOWNLOAD_NOTIFY_FAILED'}));
+                }));
                 if (collection) return collection;
                 const project = await projects.forFolder((await sessionRepository.getManifest(id)).folder);
                 const started = performance.now(), projectId = project?.project.id;
@@ -646,8 +652,10 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
             }
         });
         const sessionLifecycleService = new SessionLifecycleService({repository: sessionRepository, kernel: kernelCore});
-        const sessionDeletions = new SessionDeletionWorker(sessionRepository, sessionLifecycleService, assertProjectSessionFolder,
-            event => diagnostics.record(event));
+        const sessionDeletions = new SessionDeletionWorker(sessionRepository, sessionLifecycleService, {
+            operationId: randomUUID, authorize: assertProjectSessionFolder, logger: createModuleLogger('session-deletion'),
+            record: event => diagnostics.record({module: 'application', ...event}),
+        });
         const requestDeletion = (id: string) => sessionDeletions.request(id);
         const sessionLifecycle = Object.assign(sessionLifecycleService, {requestSessionDeletion: requestDeletion,
             requestSessionDeletions: (ids: readonly string[]) => sessionDeletions.requestBatch(ids)});
@@ -857,6 +865,9 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
 
         const runCatalog = new RunCatalog(sessionRepository, kernel.kernel);
         const events = await UserEventService.open(systemFS);
+        const archivedNativeDeletion = remoteConnections && createArchivedNativeDeletion(systemFS, projects,
+            (id, event) => events.journal.append(id, event));
+        cleanupFns.push(async () => {await archivedNativeDeletion?.close();});
         projects.setFileChangeSink(async fact => {await events.journal.append('project-file-browser:' + fact.operationId, fact);});
         superadmin = new SuperadminService({
             swarm: roomWorkflows && new SuperadminSwarmActions({agentService, projects, vfs}, roomWorkflows, requireWorkflowWrite, options.superadminHost?.actorId ?? 'admin'),
@@ -1093,6 +1104,7 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
             kernelCore.beginObservationDrain();
             const requests = [
                 stop('sessionDeletions.close', () => sessionDeletions.close()),
+                stop('archivedNativeDeletion.close', () => archivedNativeDeletion?.close()),
                 stop('draftRecovery.close', draftRecovery),
                 stop('sessionRecovery.close', () => sessionRecovery.close()),
                 stop('startup.close', () => startup.close()),
@@ -1162,6 +1174,7 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
             },
             onSuccess: () => reportKanbanHealth(events), onError: async error => {diagnostics.record({module: 'application', operation: 'kanban.monitor', stage: 'scan', result: 'failure', level: 'warn', code: kanbanFailureCode(error)}); await reportKanbanHealth(events,error);}});
             roomArchives?.start();
+            archivedNativeDeletion?.start();
             recovery.startBackground();
             await superadmin?.start().catch(() => {});
             if (options.digitalTwinAutoStart !== false) for (const twin of twinServices) {
@@ -1171,7 +1184,7 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
         const startBackground = () => startup.activate();
         if (policy.workers !== 'after-ready') startBackground();
         diagnostics.record({module: 'application', operation: 'application.runtime', stage: 'ready', result: 'success', level: 'info'});
-        const runtime: ApplicationRuntime = { sessionArchiveFiles: options.sessionArchiveFiles, roomExecution, roomChainService, roomWorkflows, authorizeWorkflowWrite:authorizeWorkflow, sessionRecovery, events, diagnostics, serviceControl:options.serviceControl,vfs, llmDriver, agentService, managedAgents, configuration, sessionRepository, sessionLifecycle, flowEngine, sessionFiles, directoryMounts, projects, executionConnections, toolConnections: options.toolConnections,
+        const runtime: ApplicationRuntime = { archivedNativeDeletion, sessionArchiveFiles: options.sessionArchiveFiles, roomExecution, roomChainService, roomWorkflows, authorizeWorkflowWrite:authorizeWorkflow, sessionRecovery, events, diagnostics, serviceControl:options.serviceControl,vfs, llmDriver, agentService, managedAgents, configuration, sessionRepository, sessionLifecycle, flowEngine, sessionFiles, directoryMounts, projects, executionConnections, toolConnections: options.toolConnections,
             flowInstallations: installations, toolPackages: installations.toolPackages, kernel, sessionManager, commandBus, independentCalls, runCatalog, quiesce, dispose, startBackground, prepareSession: async id => {
                 await initializeProjects(); return !await sessionRepository.isSessionDeletionPending(id) && recovery.acquireLater(id);
             },

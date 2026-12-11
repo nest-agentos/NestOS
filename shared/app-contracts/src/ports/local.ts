@@ -22,6 +22,10 @@ export interface LocalApplicationServices {
     roomBackend?: Pick<import('./application-client').ApplicationBackend,
         'listRooms'|'roomTargets'|'roomMentions'|'previewRoomReferences'|'readRoom'|'changeRoom'>;
     sessionArchiveFiles?: import('./session-archive').SessionArchiveFiles;
+    archivedNativeDeletion?: {
+        request: NonNullable<import('./application-client').ApplicationBackend['requestArchivedNativeDeletion']>;
+        pending(projectId: string): Promise<ReadonlySet<string>>;
+    };
     recordProjectFileChange?(projectId: string, path: string, action: 'renamed' | 'deleted', nextPath?: string): Promise<void>;
     roomExecution?: {admit(scope: import('./rooms').RoomScope): Promise<void>};
     roomChainService?: {

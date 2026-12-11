@@ -4,7 +4,7 @@ import type { Kernel } from '@nestos/durable-kernel';
 import type { SessionRepository } from '@nestos/llm-session';
 import type { ConnectionMeta, LLMProvider } from '@nestos/driver-llm/contracts';
 import { sha256HexSync } from '@nestos/llm-context';
-import { SessionLifecycleService } from '../session/session-lifecycle';
+import { SessionLifecycleService } from '@nestos/llm-session';
 import { DigitalTwinService, type TwinWorkspaceBinding } from './service';
 import { NestosTwinSourceReader } from './source-reader';
 import { KernelTwinExtractor } from './extraction';

@@ -1,6 +1,6 @@
 import type { SessionOpenView, WorkbenchView } from '@nestos/app-contracts/services';
 import { createSessionBrowser, type SessionBrowserDependencies } from '../session/session-browser';
-import { SessionLifecycleService } from '../session/session-lifecycle';
+import { SessionLifecycleService } from '@nestos/llm-session';
 import { ProjectSearch } from '../projects/project-search';
 
 /** Prepare independent observations together, releasing both if either preparation fails. */

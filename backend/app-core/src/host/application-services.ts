@@ -28,7 +28,8 @@ export function bindLocalApplicationServices(runtime: ApplicationRuntime): Local
     };
     return { managedAgentVisibility, roomWorkflows,roomBackend:runtime.roomBackend, sessionArchiveFiles: runtime.sessionArchiveFiles, roomExecution: runtime.roomExecution, roomChainService: runtime.roomChainService, events: runtime.events, diagnostics: runtime.diagnostics, serviceControl:runtime.serviceControl,editorSwapStore: runtime.editorSwapStore, vfs, llmDriver, agentService, configuration, sessionRepository, flowEngine, sessionFiles, flowInstallations, toolPackages,
         directoryMounts, projects, projectSync, digitalTwin, dream, superadmin, kanban, kanbanHarnessDefaults, dreamHarnessDefaults, kernel, sessionManager, commandBus,
-        sessionLifecycle: runtime.sessionLifecycle, recordProjectFileChange: (...args) => projects.recordBrowserFileChange(...args),
+        sessionLifecycle: runtime.sessionLifecycle, archivedNativeDeletion: runtime.archivedNativeDeletion,
+        recordProjectFileChange: (...args) => projects.recordBrowserFileChange(...args),
         acquireConversation: id => runtime.openConversation(id),
         prepareSession: async id => {
             const conversation = await runtime.openConversation(id);

@@ -23,7 +23,7 @@ import type { SessionFilesService } from '@nestos/app-contracts/services';
 import { exportSessionBundle, importSessionBundle, isSessionBundle } from './session-bundle';
 import type { ProjectRemoteMount } from '../projects/remote-mounts';
 import type { ProjectService } from '@nestos/app-contracts/services';
-import { SessionLifecycleService } from './session-lifecycle';
+import { SessionLifecycleService } from '@nestos/llm-session';
 import {readRemoteSessionTitles} from './remote-session-titles';
 
 /**
@@ -75,13 +75,14 @@ export interface SessionBrowserDependencies {
     lifecycle?: import('@nestos/app-contracts/services').SessionLifecycleService;
     /** Optional host presentation policy. Raw project/Session file APIs are unaffected. */
     filterDisplayedFiles?(fs: IFileSystem, nodes: FSNode[], signal?: AbortSignal): Promise<FSNode[]>;
+    archivedNativeDeletion?: import('@nestos/app-contracts/services').LocalApplicationServices['archivedNativeDeletion'];
     recordProjectFileChange?: import('@nestos/app-contracts/services').LocalApplicationServices['recordProjectFileChange'];
 }
 interface FileDirectoryOptions extends OperationOptions { fs?: IFileSystem; node?: FSNode; limit?: number }
 class BrowserBackend implements IStorageBackend {
     private agentFilter?: string;
     setSessionFilter(agentId?: string): void { this.agentFilter = agentId; this.invalidateNavigation(); }
-    private get remoteSessions() { return new RemoteSessionProjection(this.deps.projects, this.queryContext); }
+    private get remoteSessions() { return new RemoteSessionProjection(this.deps.projects, this.queryContext, this.deps.archivedNativeDeletion?.pending); }
     readonly name = 'session-browser';
     private readonly lifecycle: import('@nestos/app-contracts/services').SessionLifecycleService;
     private snapshot?: Promise<[SessionFolder[], import('@nestos/llm-session').SessionSummary[]]>;

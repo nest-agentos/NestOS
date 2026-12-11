@@ -3,7 +3,7 @@ import { MemoryBackend } from '@nestos/vfs-core';
 import { createApplicationRuntime, type ApplicationRuntime } from '../src/runtime/create-application-runtime';
 import { WorkbenchArchiveExporter, parseWorkbenchArchive } from '../src/projects/workbench-archive';
 import { WorkbenchArchiveImporter } from '../src/projects/workbench-import';
-import { SessionLifecycleService } from '../src/session/session-lifecycle';
+import { SessionLifecycleService } from '@nestos/llm-session';
 import type { ProjectTarget } from '../src/projects/targets';
 
 let runtime: ApplicationRuntime;

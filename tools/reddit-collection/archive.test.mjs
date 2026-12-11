@@ -248,3 +248,27 @@ test('replaces a web archive at its canonical path and keeps its original subjec
     assert.equal((await collectWeb({...args, replaceExisting: true}, context, client)).written, 1);
     assert.ok(files.get(path).endsWith('Updated body'));
 });
+
+test('archives available comments when both fetch backends return a post-only branch page', async () => {
+    const url = 'https://www.reddit.com/r/devops/comments/1yhu6us/what_separates_a_junior_engineer_that_uses_al/';
+    const branch = '/r/devops/comments/1yhu6us/comment/19txm5vroccp0/';
+    const files = new Map(), path = 'reddit/1yhu6us.email';
+    const vfs = {
+        async readFile(key) {if (files.has(key)) return files.get(key); throw Object.assign(new Error(), {code: 'ENOENT'});},
+        async writeFile(key, content) {files.set(key, content);},
+    };
+    const client = {async connect() {}, async call(_name, {url}) {
+        const body = url.includes('/comment/') ? '# Post with no branch comments\n\nPost text' :
+            '# Post\n\nPost text\n\n## Comments Section\n\n[User](/user/user/)\n\nA visible comment.\n\n[More replies](' + branch + ')';
+        return url + '\n\n' + body;
+    }};
+    const args = {mode: 'links', urls: [url], limit: 1, replaceExisting: true};
+    const result = await collectReddit(args, {operationId: 'first-download', vfs}, client);
+    assert.equal(result.written, 1);
+    assert.equal(result.partialReplies, 1);
+    const content = files.get(path);
+    assert.match(content, /A visible comment/);
+    assert.match(content, /部分折叠回复不可用/);
+    await assert.rejects(collectReddit(args, {operationId: 'redownload', vfs}, client), {code: 'REDDIT_REPLY_BRANCH_UNAVAILABLE'});
+    assert.equal(files.get(path), content);
+});

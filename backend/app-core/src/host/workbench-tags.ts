@@ -238,7 +238,7 @@ async function projectSources(result: ProjectSources, groups: string[], reader: 
         const unfiltered = idle && !wantArchived && !context.tokens.length && !selection.userTags.length && !selection.untagged;
         result.sources.push(...groups.map(folder => unfiltered && repository.listChildSummaries && !isManagementFolder(folder)
             ? localRootSource(repository, project, folder) : localSource(repository, project, folder)));
-        const timeline = await new RemoteSessionProjection(services.projects).timeline(project, undefined, batchSize, {includeControls: false, archived: wantArchived});
+        const timeline = await new RemoteSessionProjection(services.projects, undefined, services.archivedNativeDeletion?.pending).timeline(project, undefined, batchSize, {includeControls: false, archived: wantArchived});
         result.close = () => timeline.close();
         result.sources.push(...timeline.sources.map(source => remoteSource(project, source, wantArchived)));
     }

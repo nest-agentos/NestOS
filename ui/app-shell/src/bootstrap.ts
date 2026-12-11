@@ -425,6 +425,7 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
                 onContentSelection: options.ui.prepareChatSubmission ? createContentSelectionChat(services, backend, options.ui.prepareChatSubmission, handleNavigationRequest) : undefined,
                 sidebar: sidebarEl, editor: editorEl, selected: path => selectionHistory(elementId, path, 'push'),
                 downloadFromUrl: services.digitalTwin ? mailDownloader(() => services.digitalTwin) : undefined,
+                openDownloadRun: id => {void handleNavigationRequest({target: 'twin', resourceId: id ? '/runs/' + encodeURIComponent(id) : '/sources/runs'});},
                 scanners: () => handleNavigationRequest({target: 'twin', resourceId: '/sources'})});
             own(module.dispose); await module.workbench.start(); managerCache.set(elementId, module.workbench);
             if (visibleWorkspaceId !== elementId || document.hidden) module.workbench.setVisible?.(false);

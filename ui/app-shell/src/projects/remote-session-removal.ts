@@ -9,7 +9,7 @@ type ApplyBatch = (items: readonly RemoteRemovalItem[], command: BatchCommand, o
 type Target = Extract<BrowserTarget, {kind: 'remote'}>;
 export interface RemoteRemovalItem {
     id: string; target: Target;
-    capability?: {delete?: boolean; archive?: boolean; archiveDisabled?: boolean};
+    capability?: {delete?: boolean; archive?: boolean; archiveDisabled?: boolean; unarchive?: boolean};
 }
 const log = createModuleLogger('remote-session-removal');
 function removalErrorCode(error: unknown): string {

@@ -85,7 +85,7 @@ export class HttpViewClient {
         if (this.peer.remoteQuery(call)) return this.queries.query(call);
         if (this.peer.remoteBinding(call)) return this.bindings.query(call);
         const request = this.post({kind: 'call', call});
-        if (call.method === 'manageRemoteSession' || call.method === 'manageRemoteSessions')
+        if (call.method === 'manageRemoteSession' || call.method === 'manageRemoteSessions' || call.method === 'requestArchivedNativeDeletion')
             return request.then(reply => this.nativeManagementReceipt(reply, call.method));
         return request.then(async reply => {
             if (!reply.updates?.length) return reply;

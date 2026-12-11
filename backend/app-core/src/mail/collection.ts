@@ -9,7 +9,7 @@ export interface MailCollection {
     publishRefresh(path: string, operationId: string, content: string, write: () => Promise<void>): Promise<'published' | 'obsolete'>;
 }
 
-export function mailCollection(vfs: FileSystemsPort): MailCollection {
+export function mailCollection(vfs: FileSystemsPort, downloaded?: (operationId: string) => Promise<void>): MailCollection {
     return {
         suppressed: async path => path.endsWith('.email') && (await mailLifecycle(vfs)).suppressed(path),
         async pendingRefresh(directory, limit) {
@@ -21,7 +21,11 @@ export function mailCollection(vfs: FileSystemsPort): MailCollection {
         },
         async publish(path, write, options) {
             if (isMailSourceMarker(path)) throw new FSError('EACCES', 'Mail source identity is managed by the archive');
-            if (path.endsWith('.email')) return (await mailLifecycle(vfs)).publish(path, write, options);
+            if (path.endsWith('.email')) {
+                const result = await (await mailLifecycle(vfs)).publish(path, write, options);
+                if (result === 'published' && options?.restoreOperationId) await downloaded?.(options.restoreOperationId);
+                return result;
+            }
             await write();
             return 'published';
         },

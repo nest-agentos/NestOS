@@ -1,4 +1,4 @@
-import {MOBILE_NAVIGATION_QUERY} from '@nestos/ui-common';
+import {MOBILE_NAVIGATION_QUERY, Toast} from '@nestos/ui-common';
 import {ACTION_ICONS, harnessSessionDisplayTitle} from '@nestos/common';
 import {mountSessionRunCards} from '../rooms/workflow-session';
 import {sessionRoomChainPath,roomChainPath, roomPath, roomRoute, sessionMonitorLimit, type RoomRoute} from '@nestos/app-contracts';
@@ -17,7 +17,8 @@ import {conversationLifetime} from './conversation-lifetime';
 import {beginNavigationTiming} from '../navigation/navigation-timing';
 import {parseProjectAction, type ProjectActionRoute} from './project-action-route';
 import type {ChatEditorFactory as EditorFactory, ChatEditorOptions as EditorOptions} from '@nestos/llm-ui-adapter/contracts';
-import {canArchiveRemoteSessions, canRemoveRemoteSessions, confirmRemoteArchive, confirmRemoteRemoval, remoteRemovalItems, remoteSessionActionCapabilities} from './remote-session-removal';
+import {canArchiveRemoteSessions, canRemoveRemoteSessions, confirmRemoteArchive, confirmRemoteRemoval, remoteRemovalItems, remoteRemovalTarget, remoteSessionActionCapabilities} from './remote-session-removal';
+import {archivedSessionMenu, nativeBatchTargets, sessionSelectionBarActions} from './archived-session-actions';
 import { PROJECT_ACTION_ICONS } from '@nestos/common';
 import {projectFileSource, type ConversationOpenTrace, type WorkspaceOpenOptions} from '@nestos/app-contracts';
 import {showProjectSettings} from './project-settings';
@@ -629,7 +630,7 @@ export class SessionWorkbench implements WorkspaceController {
             transferItems: async (mode, ids, destination) => {
                 try {
                     if (ids.every(id => this.isTransferFile(id))) await this.browser!.transferItems(mode, ids, destination ?? '/');
-                    else if (mode === 'move') await this.navigationFiles!.driver.move(ids, destination);
+                    else if (mode === 'move') await this.navigationFiles!.driver.move(ids.map(conversationResourcePath), destination);
                     else throw new Error('Only files and file directories can be copied');
                 } finally {
                     const tabs = this.tabs.values();
@@ -660,9 +661,18 @@ export class SessionWorkbench implements WorkspaceController {
             fileCreation: { label: '会话', title: formatDefaultFileTitle(), resolveParent: sessionCreationParent },
             contextMenu: {
                 mapItem: item => projectItems([item])[0] ?? item,
+                selectionBarActions: sessionSelectionBarActions,
                 bulkItems: (items, defaults) => {
                     const bulkTags = this.bulkTagMenuItems(items);
                     if (items.some(item => !item.id.startsWith('/'))) return bulkTags;
+                    const archived = archivedSessionMenu(items, defaults, {
+                        writableLocal: path => !this.inRoot(path) || Boolean(this.management?.canOperate),
+                        restore: selection => this.restoreArchivedSessions(selection),
+                        deleteLocal: Boolean(this.lifecycle.requestSessionDeletion && this.lifecycle.requestSessionDeletions),
+                        deleteRemote: Boolean(this.backend.requestArchivedNativeDeletion),
+                        remove: selection => this.deleteArchivedSessions(selection),
+                    });
+                    if (archived) return archived;
                     const stripVfsTags = (list: MenuItem<VFSNodeUI>[]) =>
                         list.filter(entry => !('id' in entry) || entry.id !== 'bulk-edit-tags');
                     const remote = remoteRemovalItems(items);
@@ -1194,6 +1204,10 @@ export class SessionWorkbench implements WorkspaceController {
     }
     invalidateFromEvents(event?: ApplicationEventFact): void {
         if (this.closed) return;
+        if (event?.nativeDeletion) {
+            this.onNativeDeletionResult(event);
+            return;
+        }
         if (event?.type === 'project.file.changed' && event.projectFile) {
             for (const listener of this.projectFileListeners) listener(event);
             if (event.projectFile.action !== 'updated') this.scheduleRefresh('events:project-file');
@@ -2644,6 +2658,69 @@ export class SessionWorkbench implements WorkspaceController {
         await this.sidebarUI?.refresh();
         await Promise.all(this.tabs.values().map(tab => refreshDirectoryList(tab.panel)));
     }
+    private onNativeDeletionResult(event: ApplicationEventFact): void {
+        const target = event.resourceId && remoteRemovalTarget(event.resourceId);
+        if (!target) return;
+        if (event.nativeDeletion?.code) {
+            this.report(Object.assign(new Error(t('project.archivedDeletionFailed', {code: event.nativeDeletion.code})),
+                {code: event.nativeDeletion.code}));
+        } else {
+            void this.closeManagedSessionTabs(target, 'delete', event.nativeDeletion?.deletedSessionIds).catch(error => this.report(error));
+        }
+        this.scheduleRefresh('native-session-deletion');
+    }
+    private async restoreArchivedSessions({local, remote}: {local: string[]; remote: NonNullable<ReturnType<typeof remoteRemovalItems>>}): Promise<void> {
+        const operationId = randomUUID(), started = performance.now();
+        try {
+            if (local.length && await this.archiveTagEntries(local.map(path => ({kind: 'session', path})), false) === false)
+                throw new FSError('ECAPABILITY', t('harness.removalUnavailable'));
+            if (remote.length) await this.restoreRemoteArchives(remote, operationId);
+            sidebarLog.info('session.archive.restore', {operationId, stage: 'restore', result: 'success', durationMs: Math.round(performance.now() - started)});
+        } catch (error) {
+            const code = (error as {code?: unknown})?.code;
+            sidebarLog.warn('session.archive.restore', {operationId, stage: 'restore', result: 'failure',
+                code: typeof code === 'string' && /^[A-Z][A-Z0-9_]{0,79}$/.test(code) ? code : 'SESSION_ARCHIVE_RESTORE_FAILED', durationMs: Math.round(performance.now() - started)});
+            throw error;
+        } finally {await this.refreshAfterRemoteBatch().catch(error => this.report(error));}
+    }
+    private async restoreRemoteArchives(items: NonNullable<ReturnType<typeof remoteRemovalItems>>, operationId: string): Promise<void> {
+        const options = {signal: this.dialogs.signal, timeoutMs: 30_000};
+        if (!this.backend.manageRemoteSessions) {
+            for (const {folder, profileId, sessionId} of nativeBatchTargets(items))
+                await this.backend.manageRemoteSession(folder, profileId, sessionId, {kind: 'unarchive'}, options);
+            return;
+        }
+        const rows = await this.backend.manageRemoteSessions(nativeBatchTargets(items), 'unarchive', operationId, options);
+        const uncertain = rows.filter(row => row.outcome === 'unknown');
+        if (uncertain.length) throw new Error(t('harness.batchUnknown', {count: String(uncertain.length)}));
+        const rejected = rows.filter(row => row.outcome !== 'committed');
+        if (rejected.length) {
+            const code = rejected[0].code ?? 'EIO';
+            throw Object.assign(new Error(t('harness.batchRejected', {count: String(rejected.length), code})), {code});
+        }
+    }
+    private async deleteArchivedSessions({local, remote}: {local: string[]; remote: NonNullable<ReturnType<typeof remoteRemovalItems>>}): Promise<void> {
+        if (!remote.length) {await this.confirmRemoveSessions(local); return;}
+        const targets = this.localDeletionTargets(local);
+        if (targets.size) await this.includeSessionDescendants(targets);
+        const detail = document.createElement('p');
+        detail.textContent = t('project.archivedDeletionConfirm');
+        const operationId = randomUUID();
+        let accepted = false;
+        await showNameDialog(t('harness.delete'), '', this.dialogs.signal, async () => {
+            if (!accepted) {
+                await this.backend.requestArchivedNativeDeletion!(nativeBatchTargets(remote), operationId);
+                accepted = true;
+                Toast.show(t('project.archivedDeletionQueued'), 'success');
+                await this.refreshAfterRemoteBatch().catch(error => this.report(error));
+            }
+            const ordinary = [...targets.keys()].filter(id => !targets.get(id));
+            const managed = [...targets.keys()].filter(id => targets.get(id));
+            if (managed.length) {
+                if (!await this.removeManagementSessions(managed, false, ordinary)) throw new FSError('EIO', t('project.deletionRejected'));
+            } else if (ordinary.length) await this.removeSessions(ordinary);
+        }, detail, {hideName: true, confirmLabel: t('harness.delete')});
+    }
     private async applyRemoteBatch(items: readonly NonNullable<ReturnType<typeof remoteRemovalItems>>[number][],
         command: {kind: 'delete' | 'archive'}, operationId: string) {
         const rows = await this.backend.manageRemoteSessions!(items.map(({id, target}) => ({
@@ -2678,11 +2755,14 @@ export class SessionWorkbench implements WorkspaceController {
         }
     }
     private removeSession(id: string): Promise<void> {return this.removeSessions([id]);}
-    private async confirmRemoveSessions(paths: readonly string[], refreshFromTagDrawer = false, promptSingleton = true): Promise<void | false> {
-        const targets = new Map(paths.flatMap(path => {
+    private localDeletionTargets(paths: readonly string[]): Map<string, boolean> {
+        return new Map(paths.flatMap(path => {
             const target = resolveBrowserTarget(path);
             return target.kind === 'session' ? [[target.sessionId, this.inRoot(path)] as const] : [];
         }));
+    }
+    private async confirmRemoveSessions(paths: readonly string[], refreshFromTagDrawer = false, promptSingleton = true): Promise<void | false> {
+        const targets = this.localDeletionTargets(paths);
         if (!targets.size) return false;
         const selected = targets.size;
         await this.includeSessionDescendants(targets);
