@@ -15,6 +15,7 @@ test('follows nested public Reddit replies, keeping each comment once', async ()
     const requested = [];
     const client = {async call(_name, {url}) {
         const id = /comment\/([^/]+)/.exec(url)[1];
+        assert.equal(new URL(url).search, '?force-legacy-sct=1');
         requested.push(id);
         const text = id === 'parent' ? comment('parent') + comment('child') + more('parent') + more('child') :
             comment('child') + comment('grandchild');
@@ -29,6 +30,37 @@ test('follows nested public Reddit replies, keeping each comment once', async ()
     await assert.rejects(expandRedditReplies(page(comment('parent') + more('other', path.replace('abc', 'another'))), post, client),
         {code: 'REDDIT_REPLY_CONTINUATION_UNAVAILABLE'});
     assert.deepEqual(requested, ['parent', 'child']);
+});
+
+test('falls back to the canonical thread when the legacy page omits the requested comment', async () => {
+    const path = '/r/example/comments/abc/comment/';
+    const heading = '## Comments Section\n\n';
+    const comment = id => `[${id}](/user/${id}/)\n\n[1h ago](${path}${id}/)\n\nBody ${id}\n\n`;
+    const root = {text: `${heading}${comment('parent')}[More replies](${path}parent/)`};
+    const urls = [];
+    const client = {async call(_name, {url}) {
+        urls.push(url);
+        const comments = new URL(url).search ? comment('unrelated') : comment('parent') + comment('child');
+        return `${url}\n\n${heading}${comments}`;
+    }};
+    const result = await expandRedditReplies(root, {community: 'example', id: 'abc'}, client);
+    assert.deepEqual(urls, [
+        `https://www.reddit.com${path}parent/?force-legacy-sct=1`,
+        `https://www.reddit.com${path}parent/`,
+    ]);
+    assert.equal(result.added, 1);
+    assert.match(result.text, /Body child/);
+    assert.doesNotMatch(result.text, /Body unrelated/);
+});
+
+test('reports an exhausted branch fetch without discarding other available comments', async () => {
+    const post = {community: 'example', id: 'abc'};
+    const root = {text: '## Comments Section\n\n[More replies](/r/example/comments/abc/comment/unavailable/)'};
+    const client = {async call() {throw Object.assign(new Error(), {code: 'REDDIT_FETCH_FAILED'});}};
+    const result = await expandRedditReplies(root, post, client, undefined, true);
+    assert.equal(result.code, 'REDDIT_FETCH_FAILED');
+    assert.equal(result.branches, 1);
+    await assert.rejects(expandRedditReplies(root, post, client), {code: 'REDDIT_FETCH_FAILED'});
 });
 
 test('joins both page formats without dropping a real content newline', async () => {

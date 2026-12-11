@@ -8,7 +8,7 @@ const timestamp = /^(?:\d+\s*(?:[smhdwy]|seconds?|minutes?|hours?|days?|weeks?|m
 const permalink = /^\/r\/([a-z0-9_]+)\/comments\/([a-z0-9]+)\/comment\/([a-z0-9]+)\/?$/i;
 const host = 'https://www.reddit.com';
 const maxBranches = 48;
-const unavailableReply = /^(?:REDDIT_REPLY_BRANCH_UNAVAILABLE|REDDIT_POST_BLOCKED|REDDIT_POST_BODY_UNAVAILABLE|REDDIT_UPSTREAM_HTTP_(?:401|403|404|429))$/;
+const unavailableReply = /^(?:REDDIT_REPLY_BRANCH_UNAVAILABLE|REDDIT_FETCH_FAILED|REDDIT_POST_BLOCKED|REDDIT_POST_BODY_UNAVAILABLE|REDDIT_UPSTREAM_HTTP_(?:401|403|404|429))$/;
 
 function replyLink(value, post) {
     let url;
@@ -16,7 +16,7 @@ function replyLink(value, post) {
     if (url.origin !== host || url.username || url.password) return;
     const path = permalink.exec(url.pathname.toLowerCase());
     if (path?.[1] !== post.community || path[2] !== post.id) return;
-    return {id: path[3], url: host + url.pathname + '?force-legacy-sct=1'};
+    return {id: path[3], url: host + url.pathname};
 }
 
 function scan(page, post) {
@@ -53,12 +53,12 @@ async function loadBranch(client, post, branch) {
     const page = await fetchPage(client, branch.url);
     if (isRedditGate(page.text) || replyLink(page.url, post)?.id !== branch.id) throw failure('REDDIT_REPLY_BRANCH_UNAVAILABLE');
     const result = scan(page, post);
-    if (!result.comments.size) throw failure('REDDIT_REPLY_BRANCH_UNAVAILABLE');
+    if (!result.comments.has(branch.id)) throw failure('REDDIT_REPLY_BRANCH_UNAVAILABLE');
     return result;
 }
 
 async function readBranch(client, post, branch, signal) {
-    try {return await loadBranch(client, post, branch);}
+    try {return await loadBranch(client, post, {...branch, url: branch.url + '?force-legacy-sct=1'});}
     catch (error) {
         signal?.throwIfAborted();
         if (error.code === 'REDDIT_UPSTREAM_HTTP_429') throw error;
