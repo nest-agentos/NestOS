@@ -63,6 +63,20 @@ test('reports an exhausted branch fetch without discarding other available comme
     await assert.rejects(expandRedditReplies(root, post, client), {code: 'REDDIT_FETCH_FAILED'});
 });
 
+test('stops reply requests when Reddit rate limits a branch', async () => {
+    const post = {community: 'example', id: 'abc', url: 'https://www.reddit.com/r/example/comments/abc/title/'};
+    const root = {text: '## Comments Section\n\n[More replies](/r/example/comments/abc/comment/limited/)'};
+    let calls = 0;
+    const client = {async call() {
+        calls++;
+        throw Object.assign(new Error(), {code: 'REDDIT_UPSTREAM_HTTP_429'});
+    }};
+    const result = await expandRedditReplies(root, post, client, undefined, true);
+    assert.equal(calls, 1);
+    assert.equal(result.code, 'REDDIT_UPSTREAM_HTTP_429');
+    assert.equal(result.recent, '');
+});
+
 test('joins both page formats without dropping a real content newline', async () => {
     const url = 'https://example.org/page';
     for (const separator of ['\n', '\n\n']) {
@@ -72,6 +86,22 @@ test('joins both page formats without dropping a real content newline', async ()
         }};
         assert.equal((await fetchPage(client, url)).text, '🦀\nending');
     }
+});
+
+test('reads all pages of an archive within its byte budget', async () => {
+    const url = 'https://example.org/large-table';
+    let calls = 0;
+    const fetch = text => fetchPage({async call(_tool, {offset = 0}) {
+        calls++;
+        const end = Math.min(offset + 40_000, text.length);
+        const page = text.slice(offset, end);
+        const rest = end < text.length ? `\n[Characters ${offset}-${end} of ${text.length}. Use offset=${end} to continue]` : '';
+        return (offset ? '' : `${url}\n\n`) + page + rest;
+    }}, url);
+    const text = 'row\n'.repeat(110_000) + 'last row';
+    assert.equal((await fetch(text)).text, text);
+    assert.equal(calls, 12);
+    await assert.rejects(fetch('a'.repeat(500_000)), {code: 'REDDIT_POST_TOO_LARGE'});
 });
 
 test('archives discussion without sponsored blocks or per-request search IDs', () => {
@@ -281,7 +311,7 @@ test('replaces a web archive at its canonical path and keeps its original subjec
     assert.ok(files.get(path).endsWith('Updated body'));
 });
 
-test('archives available comments when both fetch backends return a post-only branch page', async () => {
+test('supplements an incomplete first archive without overwriting an existing one', async () => {
     const url = 'https://www.reddit.com/r/devops/comments/1yhu6us/what_separates_a_junior_engineer_that_uses_al/';
     const branch = '/r/devops/comments/1yhu6us/comment/19txm5vroccp0/';
     const files = new Map(), path = 'reddit/1yhu6us.email';
@@ -289,9 +319,14 @@ test('archives available comments when both fetch backends return a post-only br
         async readFile(key) {if (files.has(key)) return files.get(key); throw Object.assign(new Error(), {code: 'ENOENT'});},
         async writeFile(key, content) {files.set(key, content);},
     };
+    const visible = '[User](/user/user/)\n\n[1h ago](/r/devops/comments/1yhu6us/comment/visible/)\n\nA visible comment.\n\n';
+    const recent = '[Second](/user/second/)\n\n[Comment](/r/devops/comments/1yhu6us/comment/recent/)\n\nA newer comment.';
+    const requests = [];
     const client = {async connect() {}, async call(_name, {url}) {
+        requests.push(url);
         const body = url.includes('/comment/') ? '# Post with no branch comments\n\nPost text' :
-            '# Post\n\nPost text\n\n## Comments Section\n\n[User](/user/user/)\n\nA visible comment.\n\n[More replies](' + branch + ')';
+            '# Post\n\nPost text\n\n## Comments Section\n\n' + visible +
+                (url.endsWith('?sort=new') ? recent : '[More replies](' + branch + ')');
         return url + '\n\n' + body;
     }};
     const args = {mode: 'links', urls: [url], limit: 1, replaceExisting: true};
@@ -299,8 +334,10 @@ test('archives available comments when both fetch backends return a post-only br
     assert.equal(result.written, 1);
     assert.equal(result.partialReplies, 1);
     const content = files.get(path);
-    assert.match(content, /A visible comment/);
+    assert.equal(content.match(/A visible comment/g)?.length, 1);
+    assert.match(content, /按最新排序补采[\s\S]+A newer comment/);
     assert.match(content, /部分折叠回复不可用/);
     await assert.rejects(collectReddit(args, {operationId: 'redownload', vfs}, client), {code: 'REDDIT_REPLY_BRANCH_UNAVAILABLE'});
     assert.equal(files.get(path), content);
+    assert.equal(requests.filter(url => url.endsWith('?sort=new')).length, 1);
 });

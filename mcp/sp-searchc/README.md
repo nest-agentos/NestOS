@@ -63,15 +63,24 @@ Rust 候选已在该 VM 验证普通网页可读。对于上游验证页，列�
 
 生产 `0.1.0` 上，评论 `19txm5vroccp0` 的标准链接能解析 23 个评论 ID，固定加 `force-legacy-sct=1` 后为零。采集 Tool 在旧版讨论页缺少目标评论时用标准链接补采。该样本补采后与原流程均新增 11 个唯一 ID，仍有未展开的回复。生产切换还需在计划使用的出口上通过真实列表、正文、折叠回复和邮件归档对照。
 
+首次手动下载遇到无法展开的回复时，采集 Tool 还会尝试同帖的最新排序，并按评论 ID 补入漏掉的评论。用该帖已记录的评论 ID 和测试正文回放，归档覆盖从 35 个唯一 ID 增至 52 个，部分保存标记仍在。遇到 429 停止补采。重新下载已有邮件时沿用原有覆盖检查。
+
 当前验收账户没有配置 Reddit Data API 连接。现有采集包使用该连接读取列表，真实正文、回复及邮件归档还需要涵盖相应用途的获批入口。Reddit 已于 2026-10-31 停止接收新的公开 Data API 准入申请，既有应用按官方时间表迁移至开发者平台。通过 Data API 归档须同步清理 Reddit 侧已删除的内容。 [SP Search 采集配置](../sp-search/README.md#定时采集) · [Reddit API 迁移时间表](https://support.reddithelp.com/hc/en-us/articles/54353370049684-Changelog-October-8-2026) · [Reddit Data API 说明](https://support.reddithelp.com/hc/en-us/articles/16160319875092-Reddit-Data-API-Wiki)
 
-在 NestOS 根目录运行以下命令。常规 MCP 验收使用本地 SearXNG 样本。`--reddit` 单独验证 Reddit 列表、筛选、正文和评论。`--live` 另检查普通网页和正文续页。上游失败会使真实验收返回失败。
+### 普通网页归档对照
+
+2026-12-11 在同一台 `sp-search` VM 对照 IANA 示例域名、IANA 根域名表、RFC 9111 纯文本和 HTML、Python 内置类型文档。候选进程冷启动，VM 为 1 vCPU，起始负载为 0.01。两版均写入五封普通网页邮件。IANA 示例域名和 RFC 纯文本的邮件正文逐字节一致，另外三封存在 Markdown 表示差异。
+
+IANA 根域名表原先耗尽七次续页额度。Rust 压缩 Markdown 表格的对齐空格后仍保留更多链接，归档用 11 次 `fetch` 和 13 次 MCP HTTP 请求（含握手），本轮耗时 620 ms。两版均有 1,605 行 Markdown 表格，包含 `.aaa` 和 `.zw`。采集客户端允许最多 13 页，总正文仍限制为 480 KiB。
+
+在 NestOS 根目录运行以下命令。常规 MCP 验收使用本地 SearXNG 样本。`--web` 检查普通网页、长文本续页和 IANA 大表格，`--reddit` 检查 Reddit 列表、筛选、正文和评论。`--live` 运行两组真实验收，上游失败会使对应验收返回失败。
 
 ```sh
 cargo test --locked --manifest-path mcp/sp-searchc/Cargo.toml
 cargo clippy --locked --manifest-path mcp/sp-searchc/Cargo.toml --all-targets -- -D warnings
 cargo build --locked --release --manifest-path mcp/sp-searchc/Cargo.toml
 node tools/temporary-process/node/cli.mjs run --scope sp-searchc-verify -- node mcp/sp-searchc/verify.mjs
+node tools/temporary-process/node/cli.mjs run --scope sp-searchc-verify-web -- node mcp/sp-searchc/verify.mjs --web
 node tools/temporary-process/node/cli.mjs run --scope sp-searchc-verify-live -- node mcp/sp-searchc/verify.mjs --live
 ```
 

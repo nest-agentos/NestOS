@@ -10,11 +10,13 @@ import {fetchPage, sharpSearchClient} from '../../tools/reddit-collection/sharp-
 
 const returnedUrl = 'https://example.com/';
 const rfcUrl = 'https://www.rfc-editor.org/rfc/rfc9111.txt';
+const tableUrl = 'https://www.iana.org/domains/root/db';
 const redditUrl = 'https://www.reddit.com/r/LocalLLaMA/comments/1uc3wg9/local_llm_inference_optimization_the_complete/?sort=top';
 const replyId = '19txm5vroccp0';
 const replyUrl = `https://www.reddit.com/r/devops/comments/1yhu6us/comment/${replyId}/`;
 const args = process.argv.slice(2);
 const live = args.includes('--live');
+const liveWeb = live || args.includes('--web');
 const liveReddit = live || args.includes('--reddit');
 const binary = args.find(arg => !arg.startsWith('--')) ??
     fileURLToPath(new URL('target/release/sp-searchc', import.meta.url));
@@ -79,6 +81,19 @@ async function verifyLive(client, counts) {
     assert.ok(counts.methods.length - before > 1);
     return {rfcCharacters: [...rfc.text].length,
         rfcFetchCalls: counts.methods.length - before, httpRequests: counts.methods.length};
+}
+
+async function verifyLargeTable(client, counts) {
+    const before = counts.methods.length;
+    const page = await fetchPage(client, tableUrl);
+    const rows = page.text.split('\n').filter(line => line.startsWith('|'));
+    assert.ok(rows.length > 1_000, 'IANA table has too few rows');
+    for (const domain of ['aaa', 'zw']) {
+        const target = new RegExp(`/domains/root/db/${domain}(?:\\.html)?(?=[)"'\\s])`);
+        assert.ok(rows.some(row => row.includes(`.${domain}`) && target.test(row)),
+            `IANA table is missing .${domain} or its registry link`);
+    }
+    return {rows: rows.length, bytes: Buffer.byteLength(page.text), fetchCalls: counts.methods.length - before};
 }
 
 async function verifyReddit(client) {
@@ -158,9 +173,10 @@ try {
     const warm = performance.now();
     await client.call('search', {query: 'fixture query', limit: 2});
     console.log(JSON.stringify({case: 'warm-search', elapsedMs: Math.round(performance.now() - warm), rpcRequests: 1, httpRequests: 1}));
-    const publicPassed = !live || await reportCheck('public-pages', () => verifyLive(client, counts));
+    const publicPassed = !liveWeb || await reportCheck('public-pages', () => verifyLive(client, counts));
+    const tablePassed = !liveWeb || await reportCheck('large-table', () => verifyLargeTable(client, counts));
     const redditPassed = !liveReddit || await verifyReddit(client);
-    assert.ok(publicPassed && redditPassed, 'Live verification failed');
+    assert.ok(publicPassed && tablePassed && redditPassed, 'Live verification failed');
 } finally {
     child.kill('SIGTERM');
     server.close();

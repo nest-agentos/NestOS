@@ -200,6 +200,39 @@ fn list_item(handlers: &dyn Handlers, element: &Element) -> Option<HandlerResult
     Some(format!("\n- {}", content.trim()).into())
 }
 
+fn compact_table(handlers: &dyn Handlers, element: &Element) -> Option<HandlerResult> {
+    let mut table = handlers.fallback(element)?;
+    if !table.markdown_translated {
+        return Some(table);
+    }
+    let mut content = String::new();
+    for line in table.content.split_inclusive('\n') {
+        if line.starts_with('|') {
+            compact_row(line, &mut content);
+        } else {
+            content.push_str(line);
+        }
+    }
+    table.content = content;
+    Some(table)
+}
+
+fn compact_row(line: &str, output: &mut String) {
+    let mut start = 0;
+    for (index, _) in line.match_indices('|') {
+        if line[..index].ends_with('\\') {
+            continue;
+        }
+        if start != 0 {
+            output.push_str(line[start..index].trim_end_matches(' '));
+            output.push(' ');
+        }
+        output.push('|');
+        start = index + 1;
+    }
+    output.push_str(&line[start..]);
+}
+
 pub(crate) fn markdown_converter() -> HtmlToMarkdown {
     HtmlToMarkdown::builder()
         .options(Options {
@@ -214,6 +247,7 @@ pub(crate) fn markdown_converter() -> HtmlToMarkdown {
         .add_handler(vec!["code"], inline_code)
         .add_handler(vec!["ol"], ordered_list)
         .add_handler(vec!["li"], list_item)
+        .add_handler(vec!["table"], compact_table)
         .build()
 }
 
@@ -282,6 +316,22 @@ mod tests {
             "{result}"
         );
         assert!(!result.contains("导航"));
+    }
+
+    #[test]
+    fn compacts_wide_tables_without_changing_cell_content() {
+        let source = format!(
+            "<table><tr><th>Domain</th><th>Registry</th></tr>{}<tr><td>wide</td><td>{}</td></tr></table>",
+            "<tr><td><a href='/domain'>Example</a></td><td>A | B</td></tr>".repeat(100),
+            "a".repeat(500)
+        );
+        let (_, text) = html(&source).unwrap();
+        assert_eq!(
+            text.matches("| [Example](/domain) | A \\| B |").count(),
+            100
+        );
+        assert!(text.contains(&"a".repeat(500)));
+        assert!(text.len() < 5_000, "Table has {} bytes", text.len());
     }
 
     #[test]

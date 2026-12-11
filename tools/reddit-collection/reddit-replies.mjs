@@ -8,6 +8,7 @@ const timestamp = /^(?:\d+\s*(?:[smhdwy]|seconds?|minutes?|hours?|days?|weeks?|m
 const permalink = /^\/r\/([a-z0-9_]+)\/comments\/([a-z0-9]+)\/comment\/([a-z0-9]+)\/?$/i;
 const host = 'https://www.reddit.com';
 const maxBranches = 48;
+const rateLimit = 'REDDIT_UPSTREAM_HTTP_429';
 const unavailableReply = /^(?:REDDIT_REPLY_BRANCH_UNAVAILABLE|REDDIT_FETCH_FAILED|REDDIT_POST_BLOCKED|REDDIT_POST_BODY_UNAVAILABLE|REDDIT_UPSTREAM_HTTP_(?:401|403|404|429))$/;
 
 function replyLink(value, post) {
@@ -61,19 +62,23 @@ async function readBranch(client, post, branch, signal) {
     try {return await loadBranch(client, post, {...branch, url: branch.url + '?force-legacy-sct=1'});}
     catch (error) {
         signal?.throwIfAborted();
-        if (error.code === 'REDDIT_UPSTREAM_HTTP_429') throw error;
+        if (error.code === rateLimit) throw error;
         return loadBranch(client, post, branch);
     }
 }
 
 function mergeBranch(state, branch) {
-    const unseen = [...branch.comments].filter(([id]) => !state.comments.has(id));
+    const unseen = newComments(branch.comments, state.comments);
     for (const [id, lines] of unseen) {
         state.comments.add(id);
         state.extra.push(lines.join('\n').trim());
     }
     for (const [id, target] of branch.branches) if (!state.visited.has(id)) state.pending.set(id, target);
     state.unlinked ||= branch.unlinked;
+}
+
+function newComments(comments, seen) {
+    return [...comments].filter(([id]) => !seen.has(id));
 }
 
 async function mergeReplies(state, batch, client, post, signal, allowPartial) {
@@ -84,15 +89,32 @@ async function mergeReplies(state, batch, client, post, signal, allowPartial) {
             signal?.throwIfAborted();
             if (!allowPartial || !unavailableReply.test(result.reason?.code ?? '')) throw result.reason;
             state.unavailable++;
-            state.code ??= result.reason.code;
+            if (result.reason.code === rateLimit) state.code = rateLimit;
+            else state.code ??= result.reason.code;
         }
+    }
+}
+
+async function readRecentComments(client, post, seen, signal) {
+    if (!post.url) return '';
+    const url = new URL(post.url);
+    url.searchParams.set('sort', 'new');
+    try {
+        const page = await fetchPage(client, url.href);
+        const returned = new URL(page.url);
+        if (returned.origin !== url.origin || returned.pathname !== url.pathname || isRedditGate(page.text)) return '';
+        return newComments(scan(page, post).comments, seen).map(([, lines]) => lines.join('\n').trim()).join('\n\n');
+    } catch (error) {
+        signal?.throwIfAborted();
+        if (!error.code?.startsWith('REDDIT_')) throw error;
+        return '';
     }
 }
 
 export async function expandRedditReplies(page, post, client, signal, allowPartial = false) {
     const root = scan(page, post);
     const state = {comments: new Set(root.comments.keys()), pending: root.branches, visited: new Set(), extra: [], unlinked: root.unlinked, unavailable: 0, code: undefined};
-    while (state.pending.size) {
+    while (state.pending.size && state.code !== rateLimit) {
         signal?.throwIfAborted();
         const batch = [...state.pending.values()].slice(0, 4);
         if (state.visited.size + batch.length > maxBranches) {
@@ -109,5 +131,6 @@ export async function expandRedditReplies(page, post, client, signal, allowParti
     }
     if (state.unlinked && !allowPartial) throw failure('REDDIT_REPLY_CONTINUATION_UNAVAILABLE');
     const code = state.code ?? (state.unlinked ? 'REDDIT_REPLY_CONTINUATION_UNAVAILABLE' : undefined);
-    return {text: state.extra.join('\n\n'), branches: state.visited.size, added: state.extra.length, code};
+    const recent = allowPartial && code && code !== rateLimit ? await readRecentComments(client, post, state.comments, signal) : '';
+    return {text: state.extra.join('\n\n'), recent, branches: state.visited.size, added: state.extra.length, code};
 }

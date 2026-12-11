@@ -107,8 +107,12 @@ async function savePost(post, client, vfs, signal, refresh, replaceExisting = fa
 async function appendReplies(content, page, post, client, signal, allowPartial) {
     const replies = await expandRedditReplies(page, post, client, signal, allowPartial);
     if (replies.text) content.text += '\n\n### 展开的回复\n\n' + replies.text;
-    if (replies.code) content.text += '\n\n> 部分折叠回复不可用。已保存可读取的评论。';
-    if (Buffer.byteLength(content.text) > 480 * 1024) throw failure('REDDIT_POST_TOO_LARGE');
+    const notice = replies.code ? '\n\n> 部分折叠回复不可用。已保存可读取的评论。' : '';
+    const recent = replies.recent ? '\n\n### 按最新排序补采\n\n' + replies.recent : '';
+    const size = Buffer.byteLength(content.text + notice);
+    if (size > 480 * 1024) throw failure('REDDIT_POST_TOO_LARGE');
+    if (size + Buffer.byteLength(recent) <= 480 * 1024) content.text += recent;
+    content.text += notice;
     return replies.code;
 }
 

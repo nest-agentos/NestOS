@@ -1,6 +1,9 @@
 import {randomUUID} from 'node:crypto';
 
 const PROTOCOL = '2025-11-25';
+const FETCH_BYTE_LIMIT = 480 * 1024;
+// A 480 KiB ASCII document can span 13 replies of 40,000 characters each.
+const FETCH_PAGE_LIMIT = 13;
 export const failure = code => Object.assign(new Error(code), {code});
 
 export function sharpSearchClient(signal, transport = fetch) {
@@ -74,10 +77,10 @@ const PAGE_HEADER = /^(?:# ([^\n]*)\n)?(https?:\/\/[^\n]+)\n\n/i;
 
 export async function fetchPage(client, url) {
     let text = '', offset = 0;
-    for (let part = 0; part < 7; part++) {
+    for (let part = 0; part < FETCH_PAGE_LIMIT; part++) {
         const page = splitPage(await client.call('fetch', offset ? {url, offset} : {url}));
         text += page.text;
-        if (Buffer.byteLength(text) > 480 * 1024) throw failure('REDDIT_POST_TOO_LARGE');
+        if (Buffer.byteLength(text) > FETCH_BYTE_LIMIT) throw failure('REDDIT_POST_TOO_LARGE');
         if (page.next === undefined) return extractPage(text);
         if (page.next <= offset) throw failure('REDDIT_MCP_PAGE_INVALID');
         offset = page.next;
