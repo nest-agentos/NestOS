@@ -10,7 +10,7 @@
 
 「CodeMCP」显示专用 `cell-cmcp` 受管单元的状态，用稳定操作 ID 发起启动、停止和重启。宿主只调用固定的 systemd 工作负载。服务端先保存准入，再等待 systemd 作业和状态复验写入终态回执。宿主重启或等待超时后保留待核对状态，查询原操作无需重新派发。
 
-配置下发与版本回执、旧协议兼容、SSE 与协议级取消、Git 写入和代理 IP 属于待实施范围。专用工作树已支持带版本条件的新建、整文件替换、唯一文本替换、单文件补丁和删除。为独立克隆显式启用 Git 检查后，编辑凭据可查看经过过滤的状态、指定文件的差异和提交 ID。构建、验证和运行命令见 [NestOS 项目 MCP 化](codemcp-project-tasks.md)。安装步骤、证书配置与可运行验收见 [CodeMCP 部署说明](nestos-codemcp-deploy.md)。
+配置下发与版本回执、独立 GET SSE 与续流、协议级取消、Git 写入和代理 IP 属于待实施范围。专用工作树已支持带版本条件的新建、整文件替换、唯一文本替换、单文件补丁和删除。为独立克隆显式启用 Git 检查后，编辑凭据可查看经过过滤的状态、指定文件的差异和提交 ID。构建、验证和运行命令见 [NestOS 项目 MCP 化](codemcp-project-tasks.md)。安装步骤、证书配置与可运行验收见 [CodeMCP 部署说明](nestos-codemcp-deploy.md)。
 
 ## 架构决策
 
@@ -65,7 +65,7 @@ CodeMCP 业务留在独立服务及其宿主适配层。NestOS 内部的 Session
 
 ## MCP 转发与回执
 
-协议首版基线为 `2025-11-25`、`2025-06-18` 和原稿要求的 `2025-03-26`，逐个版本通过 SDK/客户端契约测试后才声明支持。Rust 负责版本协商、JSON-RPC 和会话，宿主保留协商后的版本信息与会话携带规则。首版使用有状态 Streamable HTTP，支持 `POST` JSON 或 SSE、`DELETE` 关闭已授权的会话。独立 `GET` SSE 与 `Last-Event-ID` 续流按能力交付，首版未提供独立 SSE 时返回 `405`。独立 stdio 适配可作为后续客户端实验。 [Rust MCP SDK](https://github.com/modelcontextprotocol/rust-sdk) · [2025-11-25 传输](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports) · [2025-06-18 传输](https://modelcontextprotocol.io/specification/2025-06-18/basic/transports) · [2025-03-26 传输](https://modelcontextprotocol.io/specification/2025-03-26/basic/transports)
+现网通过 `2025-11-25`、`2025-06-18`、`2025-03-26` 客户端契约验收。Rust 负责版本协商、JSON-RPC 和会话，宿主转发会话和版本头。Streamable HTTP 支持 `POST` JSON 或 SSE 终态事件，以及 `DELETE` 关闭已授权的会话。`2025-03-26` 支持限额批次及旧工具结果格式。当前 `GET` 返回 `405`，独立 SSE 和 `Last-Event-ID` 续流按能力交付。独立 stdio 适配可作为后续客户端实验。 [Rust MCP SDK](https://github.com/modelcontextprotocol/rust-sdk) · [2025-11-25 传输](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports) · [2025-06-18 传输](https://modelcontextprotocol.io/specification/2025-06-18/basic/transports) · [2025-03-26 传输](https://modelcontextprotocol.io/specification/2025-03-26/basic/transports)
 
 1. 网关验证 Host、Origin、来源 IP、凭据和项目权限，限制请求体、并发、队列与速率。认证通过后只解析 MCP 审计和准入所需的有界字段，保留原有 JSON-RPC ID 和工具参数的协议语义。
 2. 网关固定服务目的端、主体、项目和授权快照，保存审计准入记录，再经 mTLS 转发。Rust 将会话绑定到主体、凭据 ID、项目、binding/grant revision 与进程 epoch。普通调用、取消与会话关闭都检查同一绑定。服务重启后用 `404` 告知已授权的客户端重新初始化。
