@@ -5,6 +5,7 @@ import type { WorkspaceController, WorkspaceCreation, WorkspaceOpenOptions } fro
 /** Route recovery is a shell capability; ordinary resource operations remain strict. */
 export type WorkspaceHandle = WorkspaceController & Partial<WorkspaceCreation> & RecoveryParticipant & {
     projectIdForResource?(resource: string): string | undefined;
+    resourceRoute?(resource: string): string | undefined;
     invalidateFromEvents?(event?:ApplicationEventFact): void;
     restoreResource?(id: string, options?: WorkspaceOpenOptions): Promise<void>;
     /** Read the first available sidebar target from the current projection. */
@@ -37,6 +38,7 @@ export function createWorkspaceModule(controller: WorkspaceHandle, dispose: () =
         openResource: (id, options) => options ? controller.openResource(id, options) : controller.openResource(id),
         getActiveResourceId: () => controller.getActiveResourceId(),
         ...(controller.projectIdForResource ? { projectIdForResource: resource => controller.projectIdForResource!(resource) } : {}),
+        ...(controller.resourceRoute ? {resourceRoute: resource => controller.resourceRoute!(resource)} : {}),
         ...(controller.restoreResource ? { restoreResource: (id: string, options?: WorkspaceOpenOptions) => options ? controller.restoreResource!(id, options) : controller.restoreResource!(id) } : {}),
         ...(controller.firstSidebarResource ? {firstSidebarResource: () => controller.firstSidebarResource!()} : {}),
         ...(controller.openInitialResource ? {openInitialResource: id => controller.openInitialResource!(id)} : {}),

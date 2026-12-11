@@ -1,4 +1,4 @@
-import {workbenchHash} from '@nestos/app-contracts/routing';
+import {workbenchHash, workspaceHash} from '@nestos/app-contracts/routing';
 import {folderBrowserPath,folderPathFromBrowserPath,remoteSessionPath} from '@nestos/app-contracts';
 import type {ProjectService} from '@nestos/app-contracts/services';
 import type {KanbanExternalReference,KanbanRecordResource} from '@nestos/kanban/contracts';
@@ -18,7 +18,7 @@ function dreamSourceLink(reference: KanbanExternalReference) {
         if (!Array.isArray(value) || value.length !== 2 || !value.every(id => typeof id === 'string' && id.length)) return;
         const decision = reference.system === 'nestos-dream-source-decision';
         const path = kanbanEntityPath(value[0], value[1], decision ? 'decision' : 'task');
-        return {href: `${location.href.split('#')[0]}#/kanban/${encodeURIComponent(path)}`,
+        return {href: location.href.split('#')[0] + workspaceHash('kanban', path),
             label: t(decision ? 'dream.sourceDecision' : 'dream.sourceTask')};
     } catch {return;}
 }

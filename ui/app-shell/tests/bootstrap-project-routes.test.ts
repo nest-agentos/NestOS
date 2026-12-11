@@ -200,13 +200,29 @@ describe('saved project routes at bootstrap', () => {
     });
 });
 
-it.each(['chat', 'workbench'])('opens legacy and canonical workspace links through the Workbench route: %s', async slug => {
-    const f = await fixture(); history.replaceState(null, '', '#/' + slug + '/%2F');
+it.each(['#/chat/%2F', '#/workbench/%2F', '#/workbench', '#/workbench/'])('opens the Workbench root from %s', async hash => {
+    const f = await fixture(); history.replaceState(null, '', hash);
     const app = await f.start({workspaces: [{...workspace, slug: 'workbench', title: 'Workbench'}], defaultSlug: 'workbench'});
     try {
         expect(document.querySelector('.workbench-directory')).not.toBeNull();
-        expect(parseWorkspaceHash(location.hash, 'workbench')).toEqual({slug: 'workbench', resource: '/'});
+        expect(location.hash).toBe('#/workbench');
+        expect(parseWorkspaceHash(location.hash, 'workbench').resource).toBeUndefined();
         await app.navigate('chat'); expect(parseWorkspaceHash(location.hash, 'workbench').slug).toBe('workbench');
+    } finally {await app.destroy(); await f.dispose();}
+});
+
+it.each(['legacy-path', 'legacy-tab', 'readable'])('keeps the project draft address after opening %s links', async entry => {
+    const f = await fixture(), project = (await f.projects.current())!;
+    const resource = folderBrowserPath(project.path) + '/@new';
+    const hash = workbenchHash(resource);
+    const original = entry === 'readable' ? hash
+        : '#/workbench/' + encodeURIComponent(entry === 'legacy-tab' ? `draft:${project.project.id}` : resource);
+    history.replaceState(null, '', original);
+    const app = await f.start({workspaces: [{...workspace, slug: 'workbench'}], defaultSlug: 'workbench'});
+    try {
+        expect(defaultEditorFactory).toHaveBeenCalledOnce();
+        expect(location.hash).toBe(hash);
+        expect(history.state.resourceId).toBe(resource);
     } finally {await app.destroy(); await f.dispose();}
 });
 
@@ -237,6 +253,9 @@ it.each([
     ['/folder:cx1/@files/doc/design/codemcp.md', '#/workbench/cx1/vfs/doc/design/codemcp.md'],
     [folderBrowserPath('/含 空格/x1') + '/@files/doc/a?b#c%2F.md', '#/workbench/%E5%90%AB%20%E7%A9%BA%E6%A0%BC%2Fx1/vfs/doc/a%3Fb%23c%252F.md'],
     [projectDreamResource('cx1'), '#/workbench/cx1/dream'],
+    [folderBrowserPath('/个人') + '/@new', '#/workbench/%E4%B8%AA%E4%BA%BA/draft'],
+    ['@agent/dev-id', '#/workbench/agent/settings/dev-id'],
+    ['@agent/a%2Fb%25', '#/workbench/agent/settings/a%2Fb%25'],
 ])('round-trips readable workbench links for %s', (resource, url) => {
     expect(workbenchHash(resource)).toBe(url);
     expect(parseWorkspaceHash(url, 'start').resource).toBe(resource);

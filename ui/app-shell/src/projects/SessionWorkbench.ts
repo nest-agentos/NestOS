@@ -263,6 +263,7 @@ interface RetainedEditor {
     previewCleanup?: () => void; renameCleanup?: () => void;
     active: string | null; branch?: string; cancel?: () => void; lease?: EditorLease;
     skills?: { sessionId: string; path: string };
+    draftPath?: string;
     draft?: {id: string; projectId: string; remote?: import('@nestos/llm-ui-adapter/contracts').ConversationControls};
 }
 
@@ -2989,14 +2990,17 @@ export class SessionWorkbench implements WorkspaceController {
     }
     private remapProjectRoutes(from: string, to: string, title: string): void {
         ++this.fileNavigationRevision;
+        const previousDraftPath = this.active && this.resourceRoute(this.active);
         for (const tab of this.tabs.values()) {
             const next = remapProjectPath(tab.id, from, to);
             if (next !== tab.id) this.tabs.rename(tab.id, next, tab.id === from ? title : tab.title);
             if (tab.value?.active) tab.value.active = remapProjectPath(tab.value.active, from, to);
+            if (tab.value?.draftPath) tab.value.draftPath = remapProjectPath(tab.value.draftPath, from, to);
         }
         if (this.active) {
             const next = remapProjectPath(this.active, from, to);
             if (next !== this.active) { this.active = next; this.onSelect(this.getActiveResourceId() ?? '', 'replace'); }
+            else if (previousDraftPath !== this.resourceRoute(this.active)) this.onSelect(this.getActiveResourceId() ?? '', 'replace');
         }
     }
 
@@ -4082,7 +4086,10 @@ export class SessionWorkbench implements WorkspaceController {
             tab.conversationId = composer.id; tab.panel.dataset.conversationId = composer.id;
             mount.dataset.conversationId = composer.id;
             this.retainEditor(this.viewLoads.detach(load));
-            if (tab.value && composer.id) tab.value.draft = {id: composer.id, projectId: project.project.id};
+            if (tab.value) {
+                tab.value.draftPath = draftPath;
+                if (composer.id) tab.value.draft = {id: composer.id, projectId: project.project.id};
+            }
             await this.selectPath(draftPath); this.onSelect(draftPath, 'replace');
         });
         this.tail = work.catch(() => {}); await work;
@@ -4116,6 +4123,9 @@ export class SessionWorkbench implements WorkspaceController {
     projectIdForResource(resource: string): string | undefined {
         try { return this.tabs.get(initialSessionId(resource) ?? parseSessionRoute(resource).path)?.projectId; }
         catch { return undefined; }
+    }
+    resourceRoute(resource: string): string | undefined {
+        return this.tabs.get(resource)?.value?.draftPath;
     }
     getActiveResourceId(): string | null {
         return this.active && this.activeBranch !== undefined ? sessionRoute(this.active, this.activeBranch) : this.active;

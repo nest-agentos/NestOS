@@ -8,6 +8,7 @@ const projectIdPattern = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
 const sessionIdPattern = /^[a-zA-Z0-9_-]+$/;
 const harnessPrefix = '@workbench-harness/';
 const dreamPrefix = '@dream/';
+const agentPrefix = '@agent/';
 const roomIdPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 
 export const projectDreamResource = (projectId: string): string => dreamPrefix + encodeURIComponent(projectId);
@@ -16,7 +17,9 @@ export const projectIdFromDreamResource = (id: string): string => decodeURICompo
 
 export function workbenchHash(resource?: string | null, projectId?: string): string {
     const prefix = '#/workbench';
-    if (!resource) return prefix;
+    if (!resource || resource === '/') return prefix;
+    const agent = resource.startsWith(agentPrefix) && resource.slice(agentPrefix.length);
+    if (agent && agentSegment(agent)) return `${prefix}/agent/settings/${agent}`;
     if (resource === folderBrowserPath(SUPERADMIN_PROJECT_PATH)) return prefix + '/root';
     const rootPage = /^@root\/(resources|schedules|archive)$/.exec(resource);
     if (rootPage) return prefix + '/root/' + rootPage[1];
@@ -53,6 +56,7 @@ function publicBrowserAddress(resource: string, projectId?: string): string | un
         const route = parseSessionRoute(resource);
         const target = resolveBrowserTarget(route.path);
         if (target.kind === 'project-files') return projectVfsAddress(target.folder, target.path);
+        if (target.kind === 'project-draft') return `${encodeURIComponent(target.folder.slice(1))}/draft`;
         const project = projectId && projectIdPattern.test(projectId) ? projectId + '/' : '';
         if (target.kind === 'session')
             return `${project || '~/'}session/${target.sessionId}${route.branch ? '?branch=' + encodeURIComponent(route.branch) : ''}`;
@@ -73,11 +77,23 @@ function validPathSegment(segment: string): boolean {
 
 function projectVfsResource(project: string, parts: string[]): string | undefined {
     try {
-        const folder = decodeURIComponent(project);
+        const folder = projectFolderResource(project);
         const segments = (parts.at(-1) === '' ? parts.slice(0, -1) : parts).map(decodeURIComponent);
-        if (!folder.split('/').every(validPathSegment) || !segments.every(validPathSegment)) return;
-        return folderBrowserPath('/' + folder) + '/@files' + (segments.length ? '/' + segments.join('/') : '');
+        if (!folder || !segments.every(validPathSegment)) return;
+        return folder + '/@files' + (segments.length ? '/' + segments.join('/') : '');
     } catch { /* The resource loader reports malformed addresses. */ }
+}
+
+function projectFolderResource(project: string): string | undefined {
+    try {
+        const folder = decodeURIComponent(project);
+        if (folder.split('/').every(validPathSegment)) return folderBrowserPath('/' + folder);
+    } catch { /* The resource loader reports malformed addresses. */ }
+}
+
+function agentSegment(segment: string): boolean {
+    try {return !!segment && encodeURIComponent(decodeURIComponent(segment)) === segment;}
+    catch {return false;}
 }
 
 function harnessAddress(project: string, profile: string, id: string, archived = false): string {
@@ -87,8 +103,14 @@ function harnessAddress(project: string, profile: string, id: string, archived =
 export function workbenchUrlResource(path: string): string | undefined {
     const [address, query] = path.split(/\?(.*)/s);
     const parts = address.split('/');
-    const [projectId, kind] = parts;
+    const [projectId, kind, id] = parts;
     if (kind === 'vfs' && query === undefined) return projectVfsResource(projectId, parts.slice(2));
+    if (kind === 'draft' && query === undefined && parts.length === 2) {
+        const folder = projectFolderResource(projectId);
+        if (folder) return folder + '/@new';
+    }
+    if (projectId === 'agent' && kind === 'settings' && query === undefined && parts.length === 3 && agentSegment(id))
+        return agentPrefix + id;
     if (kind === 'dream' && query === undefined && parts.length === 2) {
         const project = projectId !== '~' && nativeIdentity(projectId);
         return project ? projectDreamResource(project) : undefined;

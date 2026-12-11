@@ -190,7 +190,7 @@ it('shows stable references, copies references and links, and opens work by its 
     await vi.waitFor(()=>expect(f.editor.querySelector('[data-panel] h3')?.textContent).toContain('Referenced work'));
     await click(f.editor,'[data-panel] .kanban__menu > summary');
     await click(f.editor,'[data-panel] [data-action=copy-reference]');expect(writeText).toHaveBeenLastCalledWith('KBC-1-1');
-    await click(f.editor,'[data-panel] [data-action=copy-link]');expect(writeText).toHaveBeenLastCalledWith(expect.stringContaining('#/kanban/%2Fboard%2Fnumbered%2Fwork'));
+    await click(f.editor,'[data-panel] [data-action=copy-link]');expect(writeText).toHaveBeenLastCalledWith(expect.stringContaining('#/kanban/board/numbered/work'));
     writeText.mockRejectedValueOnce(new Error('Denied'));
     await click(f.editor,'[data-panel] [data-action=copy-reference]');expect(f.editor.querySelector('[data-panel-error]')?.textContent).toContain('COPY_FAILED');
     expect(f.workbench.getActiveResourceId()).toBe('/board/numbered/work');

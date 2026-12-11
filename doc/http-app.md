@@ -480,6 +480,8 @@ C4Component
 
 项目文件和目录使用 `#/workbench/<项目目录名>/vfs/<项目内相对路径>`，例如 `#/workbench/cx1/vfs/doc/design/codemcp.md`。`/vfs` 也可以直达项目文件根。项目目录名占一个 URL 段，项目内的每级目录和文件名单独进行 URL 编码。此前整体编码的项目文件链接仍可访问，打开后地址栏会显示新格式。
 
+工作台根目录使用 `#/workbench`，项目草稿使用 `#/workbench/<项目目录名>/draft`，智能体配置使用 `#/workbench/agent/settings/<智能体 ID>`。笔记、私密文件、看板和工具箱链接保留路径分隔符，例如 `#/kanban/board/development/@decision` 和 `#/toolbox/cells/<节点 ID>`。邮件使用 `#/emails/threads/<来源目录>/<主题>`，最后一段是用于归档归组的主题。已有的整体编码链接照常解析，页面打开后更新地址栏。
+
 能力解码允许服务端增加客户端尚未注册的方法：忽略新增方法并记录一次 `RPC_METHOD_UNSUPPORTED`，不会授予调用权限；非法能力声明仍拒绝。必须更新客户端才能恢复的 `ECAPABILITY` 错误显示重新加载入口。仅分类为只读的查询批次在 `HTTP_CONNECTION_LOST` 后重试一次；命令、绑定和初始化不自动重放，命令响应丢失继续按结果未知处理。
 
 客户端诊断携带安全方法名、批次大小及尝试次数，不记录参数。`rpc.decode` 诊断包含能力种类与方法名，回执缺少能力描述符时另记录 `RPC_CAPABILITY_REFERENCE_UNKNOWN`、HTTP 请求 ID 和耗时。TLS 连接分配 `connectionId`，与请求审计关联；握手失败和请求到达前断开分别记录，包含阶段、错误码与耗时。没有对应 `request.received` 时，不能将浏览器 fetch 失败直接归因为 Cells 或业务读取失败。

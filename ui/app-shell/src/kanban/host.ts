@@ -1,5 +1,6 @@
 import {ACTION_ICONS, CHAT_ICONS, PROJECT_ACTION_ICONS, KANBAN_TYPE_ICONS, t, createModuleLogger} from '@nestos/common';
 import type {KanbanPresentation, KanbanUIOptions} from '@nestos/kanban-ui';
+import {workspaceHash} from '@nestos/app-contracts/routing';
 const log = createModuleLogger('kanban');
 export const kanbanPresentation: KanbanPresentation = {
     typeIcons: KANBAN_TYPE_ICONS,
@@ -18,7 +19,7 @@ export const kanbanPresentation: KanbanPresentation = {
         'waiting-dependency': ACTION_ICONS.clock, 'waiting-verification': ACTION_ICONS.clock, paused: ACTION_ICONS.pause, queued: ACTION_ICONS.clock,
         'waiting-start': ACTION_ICONS.clock, preparing: ACTION_ICONS.refreshView, analyzing: ACTION_ICONS.refreshView,
         review: ACTION_ICONS.markRead, pausing: ACTION_ICONS.pause, resuming: ACTION_ICONS.run, cancelling: ACTION_ICONS.close},
-    referenceUrl: path => `${location.href.split('#')[0]}#/kanban/${encodeURIComponent(path)}`,
+    referenceUrl: path => location.href.split('#')[0] + workspaceHash('kanban', path),
     log: event => {if (event.result === 'failure') log.warn('kanban.ui', event); else log.debug('kanban.ui', event);},
 };
 /** Product deployment guidance is supplied to the portable view through a semantic port. */

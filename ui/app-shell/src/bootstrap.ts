@@ -1,5 +1,5 @@
 import {SUPERADMIN_PROJECT_ID, SUPERADMIN_PROJECT_PATH} from '@nestos/app-contracts/superadmin';
-import {remoteSessionPath, workbenchHash, workbenchHarnessTarget, workbenchSessionProject} from '@nestos/app-contracts/routing';
+import {remoteSessionPath, workbenchHarnessTarget, workbenchSessionProject, workspaceHash} from '@nestos/app-contracts/routing';
 import {ClientWorkbenchState} from './persistence/client-workbench-state';
 import {LOOP_BOARD_PATH} from '@nestos/kanban-ui';
 import {renderEntertainmentNavigation} from '@nestos/entertainment-ui';
@@ -769,14 +769,15 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
     const updateHistory = (wsId: string, resourceId: string | null, mode: 'push' | 'replace', mobileView?: string): void => {
         if (closed) return;
         const slug = reverseRouteMap[wsId] ?? wsId;
-        const path = resourceId && slug === 'entertainment' && isGameResource(resourceId) ? resourceId : resourceId && encodeURIComponent(resourceId);
         const manager = managerCache.get(wsId);
+        const routeResource = resourceId && (manager?.resourceRoute?.(resourceId) ?? resourceId);
         const projectId = slug === 'workbench' && resourceId
             ? manager?.projectIdForResource?.(resourceId) ?? workbenchSessionProject(location.hash, resourceId) : undefined;
-        const hash = slug === 'workbench' ? workbenchHash(resourceId, projectId) : path ? `#/${slug}/${path}` : `#/${slug}`;
+        const hash = slug === 'entertainment' && routeResource && isGameResource(routeResource)
+            ? `#/${slug}/${routeResource}` : workspaceHash(slug, routeResource, projectId);
         const view = mobileView ?? (mode === 'replace' && visibleWorkspaceId === wsId
             ? document.getElementById(wsId)?.querySelector<HTMLElement>('.mm-layout')?.dataset.mobileView : resourceId ? 'detail' : 'list');
-        writePageHistory(wsId, resourceId, hash, mode, view);
+        writePageHistory(wsId, routeResource, hash, mode, view);
     };
 
     let replayingHistory: symbol | undefined;
@@ -874,7 +875,10 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
             const navigation = {operationId:completeNavigation.operationId, source:openSource??(historyReplay?'history-restore' as const:'navigation' as const)};
             const mgr = wsConfig ? await loadWorkspace(wsConfig, resourceId, navigation) : undefined;
             if (closed || revision !== navigationRevision) return;
-            if (mgr && revision === 1 && !initialMobile) resourceId = initialWorkspaceResource(mgr, resourceId);
+            if (mgr && !initialMobile) {
+                if (!resourceId && sourceSlug === 'workbench') resourceId = '/';
+                if (revision === 1) resourceId = initialWorkspaceResource(mgr, resourceId);
+            }
             if (mgr && resourceId) {
                 stage = 'resource';
                 const wasAlreadyOpen = mgr.getActiveResourceId() === resourceId;

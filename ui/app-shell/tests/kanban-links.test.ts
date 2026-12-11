@@ -21,7 +21,7 @@ it('links Dream decision evidence to the source task or decision on its own boar
     for (const kind of ['task', 'decision']) {
         const link = await resolve({system: 'nestos-dream-source-' + kind, id});
         const path = kind === 'task' ? '/board/source-board/original' : '/board/source-board/@record/original';
-        expect(link?.href).toContain('#/kanban/' + encodeURIComponent(path));
+        expect(link?.href).toContain('#/kanban' + path);
     }
     expect(await resolve({system: 'nestos-dream-source-decision', id: 'invalid'})).toBeUndefined();
     expect(get).not.toHaveBeenCalled();

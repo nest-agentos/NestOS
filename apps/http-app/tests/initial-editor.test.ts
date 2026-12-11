@@ -19,10 +19,17 @@ it('prepares the same file bootstrap for readable and legacy project file URLs',
     expect(view).toEqual(initialView('#/workbench/' + encodeURIComponent(file)));
 });
 it('includes draft preferences in the resource bootstrap and defers the event stream', () => {
-    const path = '/folder:x1/@new', view = initialView('#/workbench/' + encodeURIComponent(path));
+    const path = '/folder:x1/@new', view = initialView('#/workbench/x1/draft');
     expect(view.deferEvents).toBe(true);
     expect(view.request?.resourceId).toBe(path);
     expect(view.request?.documents).toEqual(INITIAL_CHAT_DOCUMENTS);
+    expect(view).toEqual(initialView('#/workbench/' + encodeURIComponent(path)));
+});
+it('loads readable email threads with the same stored identity as old links', () => {
+    const thread = '/threads/' + encodeURIComponent(JSON.stringify(['/reddit', 'title: a/b?']));
+    const view = initialView('#/emails/threads/reddit/title%3A%20a%2Fb%3F');
+    expect(view.initialRead?.inboxThreadId).toBe(thread);
+    expect(view).toEqual(initialView('#/emails/' + encodeURIComponent(thread)));
 });
 it('defers native catalogs and the hidden sidebar on a compact deep link', () => {
     vi.stubGlobal('matchMedia', vi.fn(() => ({matches: true})));
@@ -35,6 +42,8 @@ it('defers native catalogs and the hidden sidebar on a compact deep link', () =>
 it('retains flow preloading and skips chat on the workspace landing page', () => {
     expect(initialView('#/flows').editor).toBe('flows');
     expect(initialView('#/workbench').editor).toBeUndefined();
+    expect(initialView('#/workbench').request?.workbench.initialNavigation).toBe(true);
+    expect(initialView('#/workbench')).toEqual(initialView('#/workbench/%2F'));
 });
 it('prepares settings presentation only for routes that stay in settings', () => {
     const documents = (route: string) => initialView(route).initialRead?.documents;
@@ -45,7 +54,8 @@ it('prepares settings presentation only for routes that stay in settings', () =>
     expect(documents('#/flows')).not.toContain('settings-workspace.workbench');
 });
 it('declares only route-required startup reads and includes decision query conditions',()=>{
- const decision=initialView('#/kanban/'+encodeURIComponent('/board/development/@decision'));
+ const decision=initialView('#/kanban/board/development/@decision');
+ expect(decision).toEqual(initialView('#/kanban/'+encodeURIComponent('/board/development/@decision')));
  expect(decision.initialRead).toEqual(expect.objectContaining({documents:['theme','locale','nestos_assistant_menu_v1','reading-background'],eventBaseline:true,decision:{boardId:'development',query:expect.objectContaining({sort:'priority',sections:['page','catalog','projects'],attentionOnly:false,archived:false})}}));
  expect(initialView('#/flows').initialRead?.decision).toBeUndefined();expect(initialView('#/workbench').initialRead).toBeUndefined();
 });
