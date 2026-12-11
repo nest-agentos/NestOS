@@ -1,6 +1,6 @@
 use std::{
     collections::VecDeque,
-    sync::{Arc, Mutex},
+    sync::{Arc, LazyLock, Mutex},
     time::{Duration, Instant},
 };
 
@@ -10,6 +10,7 @@ use htmd::{
     element_handler::{Element, HandlerResult, Handlers},
     options::{BulletListMarker, Options},
 };
+use regex::Regex;
 use reqwest::{
     Client, Method, StatusCode, Url,
     header::{CONTENT_TYPE, COOKIE, SET_COOKIE, USER_AGENT},
@@ -308,7 +309,15 @@ async fn fetch(client: &Client, url: Url, is_reddit: bool) -> Result<Document, F
     if !is_reddit {
         return fetch_public(client, url).await;
     }
-    let (page, shown) = load_page(client, url, LoadCodes::fetch(true), None, None).await?;
+    let (page, shown) = load_page(
+        client,
+        url,
+        LoadCodes::fetch(true),
+        None,
+        None,
+        &mut Vec::new(),
+    )
+    .await?;
     let (title, body) = if page.html() {
         reddit::render(&page.source, &page.url)?
     } else {
@@ -360,6 +369,7 @@ async fn fetch_once(client: &Client, url: &Url, agent: &str, deadline: Instant) 
         LoadCodes::fetch(false),
         Some(deadline),
         Some(agent),
+        &mut Vec::new(),
     )
     .await
     {
@@ -427,14 +437,20 @@ fn links(source: &str) -> usize {
 }
 
 /// Load a page, following the navigation a bot check triggers, and remember the requested URL.
+///
+/// `jar` carries cookies between requests: it seeds the first request and receives the session
+/// cookies afterwards, so a later request (for example a listing's next page) keeps the challenge
+/// session. Callers that want a fresh session pass an empty vector.
 pub(crate) async fn load_page(
     client: &Client,
     url: Url,
     codes: LoadCodes,
     deadline: Option<Instant>,
     agent: Option<&str>,
+    jar: &mut Vec<(String, String)>,
 ) -> Result<(Loaded, Option<Url>), Failure> {
     let mut attempt = Attempt::new(url);
+    attempt.cookies = jar.clone();
     let mut shown: Option<Url> = None;
     for round in 0..=CHALLENGE_ROUNDS {
         let page = load(client, &attempt, &codes, deadline, agent).await?;
@@ -458,6 +474,7 @@ pub(crate) async fn load_page(
                 ),
             }
         }
+        *jar = attempt.cookies;
         return Ok((page, shown));
     }
     unreachable!("the final challenge round returns the page")
@@ -684,8 +701,49 @@ pub(crate) fn markdown_converter() -> HtmlToMarkdown {
         .add_handler(vec!["ol"], ordered_list)
         .add_handler(vec!["li"], list_item)
         .add_handler(vec!["table"], compact_table)
+        .add_handler(vec!["img"], decorative_image)
         .build()
 }
+
+/// Drop images that only decorate a page (empty alt, icon sprites); keep images with real alt text.
+fn decorative_image(handlers: &dyn Handlers, element: &Element) -> Option<HandlerResult> {
+    let alt = element
+        .node
+        .attr("alt")
+        .map(|value| value.to_string())
+        .unwrap_or_default();
+    if alt.trim().is_empty() {
+        return None;
+    }
+    handlers.fallback(element)
+}
+
+/// Remove heading/paragraph self-anchors (`[text](#x)`) and Word conversion markers (`¶`), like `fetch.py`.
+fn strip_anchors(markdown: String) -> String {
+    let mut output = String::with_capacity(markdown.len());
+    for (index, line) in markdown.split('\n').enumerate() {
+        if index > 0 {
+            output.push('\n');
+        }
+        let line = if line
+            .chars()
+            .all(|character| character == '¶' || character.is_whitespace())
+        {
+            String::new()
+        } else {
+            let line = SELF_LINK.replace_all(line, "$1");
+            ESCAPED_IMAGE.replace_all(&line, "").into_owned()
+        };
+        let line = line.replace('¶', "");
+        output.push_str(line.trim_end());
+    }
+    output
+}
+
+static SELF_LINK: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\[([^\]]*)\]\(#[^)]*\)").unwrap());
+static ESCAPED_IMAGE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"!\\\[[^\]]*\\\]\([^)]*\)\s*").unwrap());
 
 fn main_content(document: &Html) -> Option<scraper::ElementRef<'_>> {
     let select = |tag| Selector::parse(tag).expect("valid content selector");
@@ -720,7 +778,7 @@ fn html(source: &str) -> Result<(Option<String>, String), Failure> {
         .map(render)
         .transpose()?
         .filter(|main| main.chars().count() > whole.chars().count() / 2);
-    Ok((title(&document), readable.unwrap_or(whole)))
+    Ok((title(&document), strip_anchors(readable.unwrap_or(whole))))
 }
 
 #[cfg(test)]
@@ -938,6 +996,35 @@ mod tests {
         assert!(text.contains("Chunk body"), "{text}");
     }
 
+    #[test]
+    fn drops_decorative_images_but_keeps_meaningful_ones() {
+        let source = r#"<main>
+            <p><img src="/static/icons/circle.svg" alt=""> Status:
+            ![](/static/icons/domain-generic.svg) Active</p>
+            <p><img src="/plots/throughput.png" alt="Throughput chart"></p>
+        </main>"#;
+        let (_, text) = html(source).unwrap();
+        assert!(!text.contains("/static/icons/"), "{text}");
+        assert!(text.contains("Active"), "{text}");
+        assert!(
+            text.contains("[Throughput chart](/plots/throughput.png)"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn strips_self_anchors_and_pilcrows() {
+        let source = r##"<main>
+            <h2><a href="#abstract">Abstract</a></h2>
+            <p>Body text.<a href="#section-abstract-1">¶</a></p>
+        </main>"##;
+        let (_, text) = html(source).unwrap();
+        assert!(text.contains("## Abstract"), "{text}");
+        assert!(!text.contains("(#abstract)"), "{text}");
+        assert!(!text.contains('¶'), "{text}");
+        assert!(text.contains("Body text."), "{text}");
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn retries_with_another_agent_after_a_refusal() {
@@ -979,5 +1066,52 @@ mod tests {
             document.body
         );
         assert_eq!(server.await.unwrap(), [false, true]);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn keeps_session_cookies_between_loads_sharing_a_jar() {
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let mut cookies = Vec::new();
+            for page in ["/first", "/second"] {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let request = request_line(&mut socket).await;
+                let cookie = request
+                    .lines()
+                    .find(|line| line.to_ascii_lowercase().starts_with("cookie:"))
+                    .map(|line| line[7..].trim().to_owned())
+                    .unwrap_or_default();
+                cookies.push(cookie);
+                let set_cookie = if page == "/first" {
+                    "set-cookie: sid=abc; Path=/\r\n"
+                } else {
+                    ""
+                };
+                let body = "<html><body><main><p>Body.</p></main></body></html>";
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: text/html; charset=utf-8\r\ncontent-length: {}\r\n{set_cookie}connection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                use tokio::io::AsyncWriteExt;
+                socket.write_all(response.as_bytes()).await.unwrap();
+            }
+            cookies
+        });
+        let client = Client::builder().no_proxy().build().unwrap();
+        let mut jar = Vec::new();
+        let first = Url::parse(&format!("http://{address}/first")).unwrap();
+        load_page(&client, first, LoadCodes::filter(), None, None, &mut jar)
+            .await
+            .unwrap();
+        let second = Url::parse(&format!("http://{address}/second")).unwrap();
+        load_page(&client, second, LoadCodes::filter(), None, None, &mut jar)
+            .await
+            .unwrap();
+        // The second request carries the first page's Set-Cookie.
+        assert_eq!(server.await.unwrap(), ["", "sid=abc"]);
     }
 }

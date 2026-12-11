@@ -178,6 +178,7 @@ async fn page(
     args: &Args,
     url: &Url,
     deadline: Instant,
+    jar: &mut Vec<(String, String)>,
 ) -> Result<Listing, Failure> {
     let (page, _) = fetch::load_page(
         client,
@@ -185,6 +186,7 @@ async fn page(
         LoadCodes::filter(),
         Some(deadline),
         None,
+        jar,
     )
     .await?;
     parse_listing(page.source.as_bytes(), url, args)
@@ -196,6 +198,8 @@ async fn scan(client: &Client, args: &Args, window: Window) -> Result<Scan, Fail
         Url::parse(&format!("https://www.reddit.com/r/{}/new/", args.community)).unwrap();
     let mut seen_cursors = HashSet::new();
     let mut seen_posts = HashSet::new();
+    // Cookies persist across pages, so each listing page keeps the challenge session.
+    let mut jar: Vec<(String, String)> = Vec::new();
     let mut result = Scan::default();
     let mut ordered = true;
     let mut previous = u64::MAX;
@@ -205,7 +209,8 @@ async fn scan(client: &Client, args: &Args, window: Window) -> Result<Scan, Fail
             break;
         }
         let remaining = SCAN_BUDGET.saturating_sub(started.elapsed());
-        let listing = match page(client, args, &cursor, Instant::now() + remaining).await {
+        let listing = match page(client, args, &cursor, Instant::now() + remaining, &mut jar).await
+        {
             Ok(listing) => listing,
             Err(error) if result.pages > 0 => {
                 result.incomplete_reason = Some(error.code);
