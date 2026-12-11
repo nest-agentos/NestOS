@@ -157,7 +157,7 @@ it('creates project Sessions from the selected project and edits its files in th
         await vi.waitFor(() => {
             expect(selector.value).toBe(projectPath);
             expect(navigation.querySelector<HTMLButtonElement>('[data-action=project-up]')?.hidden).toBe(false);
-            expect(navigation.querySelector<HTMLButtonElement>('.workbench-project-resource-actions .workbench-project-navigation__create')?.hidden).toBe(false);
+            expect(navigation.querySelector<HTMLButtonElement>('.workbench-project-resource-actions .workbench-project-navigation__create')?.hidden).toBe(true);
             expect(header.querySelector(':scope > [data-project-action=settings]')).toBeNull();
             expect(header.querySelector('details [data-project-action=settings]')).not.toBeNull();
         });

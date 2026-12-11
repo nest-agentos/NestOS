@@ -35,8 +35,23 @@ it('shows ten root files directly and opens complete file and favorite directori
         const filesPath = path + '/@files', favoritesPath = path + '/@favorites';
         const rows = () => sidebar.querySelectorAll(`[data-item-id^="${filesPath}/"][data-item-type="file"]`);
         const activeRows = () => [...main.querySelectorAll<HTMLElement>('.workbench-tabs__panel:not([hidden]) tbody tr[data-resource-id]')];
+        const action = (id: string) => sidebar.querySelector<HTMLButtonElement>(`[data-project-action="${id}"]`)!;
+        const sessionCreate = sidebar.querySelector<HTMLButtonElement>('.workbench-project-navigation__create')!;
+        expect(action('toggle-archive').hidden).toBe(false);
         sidebar.querySelector<HTMLButtonElement>('[data-project-scope=files]')!.click();
         await vi.waitFor(() => expect(rows()).toHaveLength(10));
+        expect(action('toggle-archive').hidden).toBe(true);
+        expect(action('session-status').hidden).toBe(true);
+        expect(sessionCreate.hidden).toBe(true);
+        for (const id of ['create-file', 'create-directory', 'upload-file']) {
+            expect(action(id).hidden).toBe(false);
+            expect(action(id).disabled).toBe(false);
+        }
+        sidebar.querySelector<HTMLButtonElement>('[data-project-scope=sessions]')!.click();
+        expect(action('toggle-archive').hidden).toBe(false);
+        expect(sessionCreate.hidden).toBe(false);
+        expect(action('upload-file').hidden).toBe(true);
+        sidebar.querySelector<HTMLButtonElement>('[data-project-scope=files]')!.click();
         expect(sidebar.querySelector(`[data-item-id="${filesPath}"]`)).toBeNull();
         expect(workbench.getActiveResourceId()).toBe(path);
         const more = sidebar.querySelector<HTMLButtonElement>('[data-project-action=more-files]')!;

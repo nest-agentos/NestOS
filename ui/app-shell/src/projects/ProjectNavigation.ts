@@ -38,6 +38,7 @@ interface Actions {
     syncIndicator?(projectId: string): ProjectSyncIndicator | undefined;
     syncStatus?(projectId: string): Promise<void>;
     createProject(path?: string | null): Promise<unknown>; createSession(path?: string): Promise<unknown>;
+    fileActions?: {create(path: string, type: 'file' | 'directory'): Promise<void>; upload(path: string): void};
     createChild(id: string): Promise<unknown>; importItems(context: VFSToolbarContext): Promise<void>; exportItems(context: VFSToolbarContext): Promise<void>;
     report(error: unknown): void; retryDeletions(): Promise<void>;
     contentChanged(visible: boolean, family: boolean): void;
@@ -59,6 +60,7 @@ export class ProjectNavigation {
     private readonly up = document.createElement('button');
     private readonly create = document.createElement('button');
     private readonly rooms = document.createElement('button');
+    private readonly fileButtons: HTMLButtonElement[] = [];
     private readonly archive = document.createElement('button');
     private readonly sessionFilters = document.createElement('div');
     private readonly sessionStatus = document.createElement('select');
@@ -108,6 +110,7 @@ export class ProjectNavigation {
             label: project => this.projectLabel(project),
         });
         this.scopeFilter = new ProjectScopeFilter(scope => {
+            this.updateCreation();
             this.actions.workflows?.show(scope==='swarms'?this.project?.project.id:undefined);
             this.ui()?.refreshList();
             if (scope === 'files') void this.loadFiles();
@@ -156,6 +159,7 @@ export class ProjectNavigation {
         this.rooms.setAttribute('aria-label', t('room.new'));
         this.resourceActions.className = 'workbench-project-resource-actions';
         this.resourceActions.append(this.up, this.create, this.rooms);
+        this.buildFileActions();
         this.searchControls.className = 'workbench-project-search-controls';
         this.button(this.moreFiles, '… ' + t('project.moreFiles'), async () => {
             const path = this.filesRoot();
@@ -204,6 +208,30 @@ export class ProjectNavigation {
         this.deletionStatus.hidden = true;
         this.context.append(this.selector.element, this.switcher.trigger, this.deletionStatus);
         this.header.append(this.toolbarContainer);
+    }
+    private buildFileActions(): void {
+        const actions = this.actions.fileActions;
+        if (!actions) return;
+        const entries = [
+            {id: 'create-file', label: t('workbench.action.newFile'), title: t('project.createFile'),
+                run: (path: string) => actions.create(path, 'file')},
+            {id: 'create-directory', label: t('workbench.action.newDirectory'), title: t('project.createFolder'),
+                run: (path: string) => actions.create(path, 'directory')},
+            {id: 'upload-file', label: t('workbench.action.upload'), title: t('project.uploadFile'),
+                run: (path: string) => actions.upload(path)},
+        ];
+        for (const entry of entries) {
+            const button = document.createElement('button');
+            this.button(button, entry.label, async () => {
+                const path = this.writableFilesRoot();
+                if (path && this.scopeFilter.value === 'files') await entry.run(path);
+            });
+            button.dataset.projectAction = entry.id;
+            button.title = entry.title;
+            button.setAttribute('aria-label', entry.title);
+            this.fileButtons.push(button);
+            this.resourceActions.append(button);
+        }
     }
     private buildSessionFilters(): void {
         this.sessionFilters.className = 'workbench-project-session-filters';
@@ -422,10 +450,16 @@ export class ProjectNavigation {
     }
     private updateCreation(): void {
         const project = this.project;
+        const files = !!project && this.scopeFilter.value === 'files';
         for (const [button, entry] of this.extraButtons) button.hidden = !entry.visible(project);
-        this.create.hidden = !project;
+        this.create.hidden = !project || files;
         this.resourceActions.hidden = !project;
-        this.rooms.hidden = !this.actions.rooms || !this.actions.navigate;
+        this.rooms.hidden = files || !this.actions.rooms || !this.actions.navigate;
+        const writable = files && !!this.writableFilesRoot();
+        for (const button of this.fileButtons) {
+            button.hidden = !files;
+            button.disabled = !writable;
+        }
         this.updateSessionFilters();
         const reason = project ? sessionCreationReason(this.projects, project.project.id) : undefined;
         this.create.disabled = !!reason || this.actions.canCreateSession?.(project) === false;
@@ -438,7 +472,7 @@ export class ProjectNavigation {
             this.statusProjectId = id;
             this.sessionStatus.value = '';
         }
-        this.archive.hidden = !id || !this.actions.navigate || this.scopeFilter.value === 'swarms';
+        this.archive.hidden = !id || !this.actions.navigate || this.scopeFilter.value !== 'sessions';
         this.sessionStatus.hidden = !id || this.scopeFilter.value !== 'sessions';
         this.sessionFilters.hidden = this.archive.hidden && this.sessionStatus.hidden;
         const archived = this.showsArchive();
@@ -459,6 +493,13 @@ export class ProjectNavigation {
     }
     private filesRoot(): string | undefined {
         return this.project && `${folderBrowserPath(this.project.path)}/@files`;
+    }
+    private writableFilesRoot(): string | undefined {
+        const id = this.project?.project.id;
+        if (!id || this.projects.remoteMounts?.projectOffline(id)) return;
+        const path = this.filesRoot();
+        const root = path ? this.ui()?.getNode(path) : undefined;
+        if (root && !root.metadata.custom._disabled && !root.metadata.custom._readOnly) return path;
     }
     showsFilesRoot(path: string): boolean {
         return this.scopeFilter.value === 'files' && this.filesRoot() === path;

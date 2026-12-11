@@ -2900,6 +2900,7 @@ export class SessionWorkbench implements WorkspaceController {
                 return this.openResource(path, {fromSidebar: true});
             },
             createSession: path => this.openProjectComposer(path), createChild: id => this.createChild(id),
+            fileActions: {create: (path, type) => this.createDirectoryEntry(path, type), upload: path => this.uploadProjectFiles(path)},
             retryDeletions: () => this.retrySessionDeletions(),
             contentChanged: () => {}, importItems: context => this.importSelection(context), exportItems: context => this.exportSelection(context),
             createProject: path => this.createProject(path), report: error => this.report(error),
