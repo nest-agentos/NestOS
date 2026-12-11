@@ -8,7 +8,7 @@ it('creates a named draft session, links it before completion, reuses its identi
  await api.generation!.generate(request);await api.generation!.generate({...request,operationId:'second',previousDraft:'Old'});
  expect(createSessionDraft).toHaveBeenCalledWith({sessionId:'draft',title:'Anki 创建：背概念',inputText:''});
  expect(generateText.mock.calls.map(([request])=>request.sessionId)).toEqual(['draft','draft']);
- expect(onExecution).toHaveBeenCalledWith(expect.objectContaining({url:'#/chat/draft%3Fbranch%3Dmain'}));
+ expect(onExecution).toHaveBeenCalledWith(expect.objectContaining({url:'#/workbench/~/session/draft?branch=main'}));
  expect(onExecution.mock.invocationCallOrder[0]).toBeLessThan(generateText.mock.invocationCallOrder[0]);
  await api.documentSaved({operationId:'draft',title:'Final.md',content:'--answer--'});
  expect(updateManifest).toHaveBeenCalledWith('draft',{title:'Anki 创建：Final.md'});

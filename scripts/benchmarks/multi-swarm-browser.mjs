@@ -6,7 +6,7 @@ import {parseArgs} from 'node:util';
 const {values:options}=parseArgs({options:{origin:{type:'string'},connection:{type:'string'},model:{type:'string'},
     journal:{type:'string'},start:{type:'boolean',default:false}}});
 if(!options.origin || !options.connection || !options.model || !options.journal) throw Error('Supply --origin, --connection, --model and --journal.');
-const {origin}=new URL(options.origin), list=origin+'/#/workbench/root/rooms/chains';
+const {origin}=new URL(options.origin), list=origin+'/#/workbench/root/swarm/chains';
 const cert=JSON.parse(await readFile('nestos.json')).http.certDir.replace(/^~(?=\/)/,homedir());
 const {chromium}=await import(process.env.NESTOS_PLAYWRIGHT_MODULE ?? 'playwright-core');
 await mkdir(options.journal,{recursive:true,mode:0o700});

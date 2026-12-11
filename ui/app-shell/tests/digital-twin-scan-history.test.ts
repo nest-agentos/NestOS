@@ -66,6 +66,6 @@ it('keeps recent logs expanded after refresh and opens the selected run from the
         await vi.waitFor(() => expect(editor.querySelector('[data-scan-run]')?.getAttribute('data-scan-run')).toBe(id));
         expect(editor.textContent).toContain('本批归档 0 项');
         expect(collectionSessionExists).toHaveBeenCalledWith('twin-collection-' + id);
-        expect(editor.querySelector('a[href^="#/workbench/"]')?.getAttribute('href')).toBe(`#/workbench/~/sessions/twin-collection-${id}?branch=main`);
+        expect(editor.querySelector('a[href^="#/workbench/"]')?.getAttribute('href')).toBe(`#/workbench/~/session/twin-collection-${id}?branch=main`);
     } finally {await workbench.destroy(); await service.dispose(); await manager.dispose(); document.body.replaceChildren();}
 });

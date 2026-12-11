@@ -894,7 +894,7 @@ describe('SuperadminService core workflows & security boundaries', () => {
         const parameters = {operationId:'manual-remote-test', target:{kind:'project', scope:'cells:srv-1', id:'x1'} as const, profileId:'dsh', prompt:'Inspect project'};
         const run1 = await f.service.dispatcher.dispatchSession(parameters);
         expect(run1.stage).toBe('accepted');
-        expect(run1.targetSessionUrl).toBe('#/workbench/x1/harness/dsh/sessions/native-sess-1');
+        expect(run1.targetSessionUrl).toBe('#/workbench/x1/session/harness/dsh/native-sess-1');
         expect((await f.service.dispatcher.dispatchSession(parameters)).runId).toBe(run1.runId);
 
         f.setNativeState({status:'idle'});
@@ -1111,7 +1111,7 @@ it('hands an approved request off to a real Kanban decision Session with the sam
     const confirm = () => service.confirmAction({requestId: proposal.requestId, expectedDigest: proposal.digest});
     const receipt = await confirm();
     expect(receipt).toMatchObject({status: 'succeeded', items: [{targetSessionId: 'native-decision',
-        targetSessionUrl: '#/workbench/x1/harness/codex/sessions/native-decision'}]});
+        targetSessionUrl: '#/workbench/x1/session/harness/codex/native-decision'}]});
     expect(await confirm()).toEqual(receipt);
     expect(startRecordConversation).toHaveBeenCalledExactlyOnceWith(id, {operationId: proposal.operationId, resources: [reference],
         primaryResource: reference, initialContext: 'Tag groups\n\nDiscuss the grouping options', moduleIds: ['software-development']});
@@ -1256,7 +1256,7 @@ it('lists local and Cells activity in one host-clock window and anchors continua
         expect(first).toMatchObject({countExact: true, totalCount: 2, scanned: 4,
             timeWindow: {fromUtc: '2026-12-02T01:00:00.000Z', toUtc: '2026-12-03T01:00:00.000Z'},
             items: [{title: 'Cells activity', project: 'cell-node:x1', activityAt: '2026-12-03T00:30:00.000Z', source: 'cells'}]});
-        expect(first.items[0].url).toBe('#/workbench/x1/harness/dsh/sessions/native-recent');
+        expect(first.items[0].url).toBe('#/workbench/x1/session/harness/dsh/native-recent');
         expect(first.items[0]).not.toHaveProperty('metadata');
         expect(first.items[0].ref).toMatchObject({kind: 'session', scope: 'cells:srv-1', id: 'native-recent', parentId: 'x1'});
         vi.setSystemTime(now + 25 * hour);
@@ -1315,7 +1315,7 @@ it('reads only bounded visible text from an owned conversation and keeps missing
     const raw = await read.invoke({sessionId: target.sessionId, limit: 1}, context);
     expect(raw).not.toContain('PRIVATE_TOOL_OUTPUT');
     expect(raw).not.toContain('Earlier request');
-    expect(JSON.parse(raw)).toMatchObject({url: `#/workbench/root/sessions/${target.sessionId}`, hasMore: true, scanned: 1,
+    expect(JSON.parse(raw)).toMatchObject({url: `#/workbench/root/session/${target.sessionId}`, hasMore: true, scanned: 1,
         rounds: [{request: 'What was implemented?', response: 'Added a feature.'}]});
     const ref = {kind: 'session', scope: 'superadmin', id: target.sessionId};
     expect(JSON.parse(await inspect.invoke({ref}, context))).toMatchObject({summary: {ref: {...ref, scope: 'user:admin'}}});

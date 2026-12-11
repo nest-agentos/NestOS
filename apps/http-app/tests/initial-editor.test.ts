@@ -11,6 +11,13 @@ it.each(['s1?branch=main', 'draft:66fc56b1-76c5-4067-9876-52259d99795c', '/folde
     'preloads chat for conversation route %s', resource => {
         expect(initialView('#/workbench/' + encodeURIComponent(resource)).editor).toBe('chat');
     });
+it('prepares the same file bootstrap for readable and legacy project file URLs', () => {
+    const file = '/folder:cx1/@files/doc/design/codemcp.md';
+    const view = initialView('#/workbench/cx1/vfs/doc/design/codemcp.md');
+    expect(view.editor).toBeUndefined();
+    expect(view.request).toMatchObject({resourceId: file, workbench: {initialNavigation: false}});
+    expect(view).toEqual(initialView('#/workbench/' + encodeURIComponent(file)));
+});
 it('includes draft preferences in the resource bootstrap and defers the event stream', () => {
     const path = '/folder:x1/@new', view = initialView('#/workbench/' + encodeURIComponent(path));
     expect(view.deferEvents).toBe(true);
@@ -56,17 +63,22 @@ it('omits sidebar catalog data when opening a task from a compact viewport',()=>
 
 it('keeps the project-qualified session, room and native addresses on their own startup paths', () => {
     const roomId = '390d4633-f53b-42c0-b7ac-3e671ff190fe';
-    const local = initialView('#/workbench/x1/sessions/' + roomId + '?branch=main');
+    const local = initialView('#/workbench/x1/session/' + roomId + '?branch=main');
     expect(local.editor).toBe('chat');
     expect(local.request).toMatchObject({branch: 'main', workbench: {initialSessionId: roomId}});
-    const room = initialView('#/workbench/x1/rooms/' + roomId);
+    const room = initialView('#/workbench/x1/swarm/' + roomId);
     expect(room.editor).toBeUndefined();
     expect(room.request?.workbench.initialSessionId).toBeUndefined();
-    const native = initialView('#/workbench/x1/harness/codex/archived-sessions/s1');
+    const native = initialView('#/workbench/x1/session/harness/codex/archive/s1');
     expect(native.editor).toBe('native');
     expect(native.request).toMatchObject({
         resourceId: '@workbench-harness/x1/codex/archived-sessions/s1', initialPage: {composer: false},
     });
+    expect(native).toEqual(initialView('#/workbench/x1/harness/codex/archived-sessions/s1'));
+    const dream = initialView('#/workbench/x1/dream');
+    expect(dream.editor).toBeUndefined();
+    expect(dream.request).toMatchObject({workbench: {initialNavigation: false}});
+    expect(dream).toEqual(initialView('#/workbench/%40dream%2Fx1'));
 });
 
 it.each([false, true])('opens a management conversation before reading the sidebar (mobile=%s)', mobile => {

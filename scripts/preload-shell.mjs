@@ -36,11 +36,20 @@ function staticAssets(bundle, roots) {
 }
 
 function preloadSelectedRoute(routes, fallback, defaultSlug, native, root) {
+    function isNativeAddress(slug, segments, resource) {
+        if (slug === 'workbench') {
+            const address = segments.join('/');
+            if (segments[1] === 'vfs') return false;
+            if (/^[\w-]+\/session\/harness\/[^/?]+\/(?:archive\/)?[^/?]+$/.test(address)) return true;
+            if (/^[\w-]+\/harness\/[^/?]+\/(?:archived-)?sessions\/[^/?]+$/.test(address)) return true;
+        }
+        return /(?:^|\/)@harness\/[^/]+\/(?:@archived\/)?[^/@]+$/.test(resource);
+    }
     const [slug = defaultSlug, ...segments] = location.hash.replace(/^#\/?/, '').split('/').filter(Boolean);
     let resource = '';
     try { resource = decodeURIComponent(segments.join('/')); } catch { /* The route loader reports malformed addresses. */ }
     const workbench = ['workbench', 'chat', 'projects', 'home'].includes(slug);
-    const nativeDetail = workbench && /(?:^|\/)@harness\/[^/]+\/(?:@archived\/)?[^/@]+$/.test(resource);
+    const nativeDetail = workbench && isNativeAddress(slug, segments, resource);
     const selected = nativeDetail ? native : workbench && resource === '/' ? root : Object.hasOwn(routes, slug) ? routes[slug] : fallback;
     const links = document.createDocumentFragment();
     for (const [path, kind] of selected) {

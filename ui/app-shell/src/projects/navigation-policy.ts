@@ -4,6 +4,7 @@ import {navigationTimeDetails} from '@nestos/vfs-ui';
 import {nestOSVFSPresentation} from '../browser/vfs-presentation';
 import { resolveBrowserTarget, roomRoute, WORKSPACE_PATH } from '@nestos/app-contracts';
 import { SUPERADMIN_PROJECT_ID } from '@nestos/app-contracts/superadmin';
+import {isProjectDreamResource, projectDreamResource} from '@nestos/app-contracts/routing';
 import type { VFSNodeUI } from '@nestos/vfs-ui';
 import {groupSiblingSessions} from './session-grouping';
 
@@ -16,10 +17,7 @@ export function navigationSelectionPath(path:string,projectRoot:string|undefined
     return projectRoot??'/';
 }
 
-const dreamPrefix = '@dream/';
-export const projectDreamResource = (projectId: string): string => dreamPrefix + encodeURIComponent(projectId);
-export const isProjectDreamResource = (id: string): boolean => id.startsWith(dreamPrefix);
-export const projectIdFromDreamResource = (id: string): string => decodeURIComponent(id.slice(dreamPrefix.length));
+export {isProjectDreamResource, projectDreamResource, projectIdFromDreamResource} from '@nestos/app-contracts/routing';
 
 /** Fixed project entries keep their order independently of user sort direction. */
 export function navigationPriority(path: string): number {

@@ -1,4 +1,4 @@
-import {workbenchHash, workbenchSessionProject} from '@nestos/app-contracts/routing';
+import {projectDreamResource, workbenchHash, workbenchSessionProject} from '@nestos/app-contracts/routing';
 import { initTestApp } from './helpers/application';
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -64,6 +64,21 @@ beforeEach(() => {
 afterEach(() => { document.body.replaceChildren(); delete document.body.dataset.appStarting; history.replaceState(null, '', '/'); vi.unstubAllGlobals(); vi.clearAllMocks(); });
 
 describe('saved project routes at bootstrap', () => {
+    it.each([false, true])('opens a project file and shows its readable URL (legacy=%s)', async legacy => {
+        const f = await fixture(), project = (await f.projects.current())!;
+        await f.root.driver.createFile({parentPath: project.project.directory, name: documentName, content: 'original study notes'});
+        const resource = folderBrowserPath(project.path) + '/@files/' + documentName;
+        const address = `#/workbench/${encodeURIComponent(project.path.slice(1))}/vfs/${encodeURIComponent(documentName)}`;
+        history.replaceState(null, '', legacy ? '#/workbench/' + encodeURIComponent(resource) : address);
+        const historyLength = history.length;
+        const app = await f.start({workspaces: [{...workspace, slug: 'workbench'}], defaultSlug: 'workbench'});
+        try {
+            expect(defaultEditorFactory).toHaveBeenCalledOnce();
+            expect(location.hash).toBe(address);
+            expect(history.length).toBe(historyLength);
+        } finally {await app.destroy(); await f.dispose();}
+    });
+
     it('keeps the workbench running when a saved file refers only to a stale project cache', async () => {
         const f = await fixture();
         await f.repository.createFolder('/Legacy parent', { id: 'legacy-parent', directory: '/home/admin' });
@@ -198,14 +213,32 @@ it.each(['chat', 'workbench'])('opens legacy and canonical workspace links throu
 it('serializes typed workbench URLs without changing internal resource identities', () => {
     const room = '@room/x1/390d4633-f53b-42c0-b7ac-3e671ff190fe';
     const roomHash = workbenchHash(room);
-    expect(roomHash).toBe('#/workbench/x1/rooms/390d4633-f53b-42c0-b7ac-3e671ff190fe');
+    expect(roomHash).toBe('#/workbench/x1/swarm/390d4633-f53b-42c0-b7ac-3e671ff190fe');
     expect(parseWorkspaceHash(roomHash, 'start').resource).toBe(room);
+    expect(parseWorkspaceHash(roomHash.replace('/swarm/', '/rooms/'), 'start').resource).toBe(room);
+    expect(parseWorkspaceHash(workbenchHash(room + '/branch-1'), 'start').resource).toBe(room + '/branch-1');
     const sessionHash = workbenchHash('/folder:Project/s1?branch=try%2Fagain%26review', 'x1');
-    expect(sessionHash).toBe('#/workbench/x1/sessions/s1?branch=try%2Fagain%26review');
+    expect(sessionHash).toBe('#/workbench/x1/session/s1?branch=try%2Fagain%26review');
     expect(parseWorkspaceHash(sessionHash, 'start').resource).toBe('/s1?branch=try%2Fagain%26review');
+    const legacySession = sessionHash.replace('/session/', '/sessions/');
+    expect(parseWorkspaceHash(legacySession, 'start')).toEqual(parseWorkspaceHash(sessionHash, 'start'));
     expect(workbenchSessionProject(sessionHash, '/s1?branch=main')).toBe('x1');
+    expect(workbenchSessionProject(legacySession, '/s1?branch=main')).toBe('x1');
     expect(workbenchSessionProject(sessionHash, '/another?branch=main')).toBeUndefined();
     const nativeHash = workbenchHash('/folder:Project/@harness/codex/@archived/id%3F%23', 'x1');
-    expect(nativeHash).toBe('#/workbench/x1/harness/codex/archived-sessions/id%3F%23');
+    expect(nativeHash).toBe('#/workbench/x1/session/harness/codex/archive/id%3F%23');
     expect(workbenchHash(parseWorkspaceHash(nativeHash, 'start').resource)).toBe(nativeHash);
+    const legacyNative = '#/workbench/x1/harness/codex/archived-sessions/id%3F%23';
+    expect(parseWorkspaceHash(legacyNative, 'start')).toEqual(parseWorkspaceHash(nativeHash, 'start'));
+});
+
+it.each([
+    ['/folder:cx1/@files', '#/workbench/cx1/vfs'],
+    ['/folder:cx1/@files/doc/design/codemcp.md', '#/workbench/cx1/vfs/doc/design/codemcp.md'],
+    [folderBrowserPath('/含 空格/x1') + '/@files/doc/a?b#c%2F.md', '#/workbench/%E5%90%AB%20%E7%A9%BA%E6%A0%BC%2Fx1/vfs/doc/a%3Fb%23c%252F.md'],
+    [projectDreamResource('cx1'), '#/workbench/cx1/dream'],
+])('round-trips readable workbench links for %s', (resource, url) => {
+    expect(workbenchHash(resource)).toBe(url);
+    expect(parseWorkspaceHash(url, 'start').resource).toBe(resource);
+    expect(parseWorkspaceHash('#/workbench/' + encodeURIComponent(resource), 'start').resource).toBe(resource);
 });

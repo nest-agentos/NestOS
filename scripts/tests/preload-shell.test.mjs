@@ -67,6 +67,9 @@ test('preloads the conversation module only for existing native conversation lin
     assert.equal(conversation('/folder:x1/@harness/codex/@archived/native').length, 1);
     assert.equal(conversation('/folder:x1/@harness/codex').length, 0);
     assert.equal(conversation('/folder:x1/@harness/codex/@new').length, 0);
+    assert.ok(preloaded('#/workbench/x1/session/harness/codex/native').some(([href]) => href === './editor.js'));
+    assert.ok(preloaded('#/workbench/x1/harness/codex/archived-sessions/native').some(([href]) => href === './editor.js'));
+    assert.ok(!preloaded('#/workbench/x1/vfs/%40harness/codex/notes.md').some(([href]) => href === './editor.js'));
     assert.equal(preloaded('#/workbench/%zz').some(([href]) => href === './editor.js'), false);
 });
 

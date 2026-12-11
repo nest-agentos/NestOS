@@ -196,7 +196,7 @@ Gate 0 已放行。Node 宿主按账号和项目延迟打开 SQLite WAL 与本�
 | P1-2.2 运行监控 | 分支链接可直接打开。运行面板显示阶段、错误码、总预算和预留额，接入批准、暂停、人工插话、取消、凭据恢复与重试。可见时刷新，网络恢复后重新读取，编辑中的成员草稿保留。 |
 | 后续交付 | P1-1.1 总管会话消息、轮次、附件的选择，以及会话卡片回填与解绑仍待接入。P1-2.3 历史分叉和分支对比、P1-2.4 完整端到端回归仍待交付。 |
 
-入口为总管会话更多菜单中的“多蜂群编排”，也可直接打开 `#/workbench/root/rooms/chains`。每次提交带稳定操作 ID，预览不创建运行。新增的原始输入在项目本地 CAS 保存全文，模型按需读取证据。[集成验收](../../apps/node-host/tests/room-workflow-gate.test.ts)、[存储回归](../../apps/node-host/tests/room-workflow-store.test.ts)和[界面交互回归](../../ui/app-shell/tests/room-chain-ui.test.ts)分别覆盖确认与重放、引用与失效，以及重连期间的输入保留。
+入口为总管会话更多菜单中的“多蜂群编排”，也可直接打开 `#/workbench/root/swarm/chains`。每次提交带稳定操作 ID，预览不创建运行。新增的原始输入在项目本地 CAS 保存全文，模型按需读取证据。[集成验收](../../apps/node-host/tests/room-workflow-gate.test.ts)、[存储回归](../../apps/node-host/tests/room-workflow-store.test.ts)和[界面交互回归](../../ui/app-shell/tests/room-chain-ui.test.ts)分别覆盖确认与重放、引用与失效，以及重连期间的输入保留。
 
 **部署实测。** P0 提交 `4a78d44b`，P1 工作台提交 `f8a70a8f`，项目列表合并读取提交 `da5afacf`。使用客户端证书访问 `192.168.31.10:2000`，健康接口返回 HTTP 200、`ready: true` 和运行版本 `20261207T131140-da5afacf`。Chrome 新上下文直接打开总管项目列表，同一上下文刷新作为热读。页面中有 0 条运行，正常宿主后台服务开启，验收未发起模型调用。
 

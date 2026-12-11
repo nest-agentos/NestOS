@@ -1,4 +1,5 @@
 import {sessionRoute} from '@nestos/app-contracts';
+import {workbenchHash} from '@nestos/app-contracts/routing';
 import {t, createModuleLogger} from '@nestos/common';
 import type {ISessionRepository} from '@nestos/llm-session';
 import type {ApplicationBackend} from '@nestos/app-contracts/services';
@@ -13,7 +14,7 @@ export function studyGeneration(backend: ApplicationBackend, repository: Pick<IS
         await repository.updateManifest(draft.operationId, {title: t('editor.studySessionTitle') + draft.title}); generated.delete(draft.operationId);
     }, generation: {
         resume: request => generationOutcome(async () => {
-            request.onExecution?.({label: t('editor.studyRecoveringResult'), url: '#/chat/' + encodeURIComponent(sessionRoute(request.draftId, 'main'))});
+            request.onExecution?.({label: t('editor.studyRecoveringResult'), url: workbenchHash(sessionRoute(request.draftId, 'main'))});
             const content = await recoverGenerationResult(backend, request.draftId, request.operationId, request.signal); generated.add(request.draftId); return content;
         }),
         cancel: request => backend.cancelTextGeneration(request.operationId),
@@ -41,9 +42,10 @@ function createGenerator(backend: ApplicationBackend, generated: Set<string>): S
         const title = t('editor.studySessionTitle') + (request.title || request.promptName || t('editor.studyCreate'));
         await backend.createSessionDraft({sessionId: draftId, title, inputText: ''});
         generated.add(draftId); request.signal.throwIfAborted();
-        request.onExecution?.({label: t('editor.studySessionView') + ' · ' + title, url: '#/chat/' + encodeURIComponent(sessionRoute(draftId, 'main'))});
+        const url = workbenchHash(sessionRoute(draftId, 'main'));
+        request.onExecution?.({label: t('editor.studySessionView') + ' · ' + title, url});
         const result = await sessionGenerationResult(backend, {sessionId: draftId, operationId, prompt, source, previousDraft, connectionId: targetId, modelId}, request.signal, () => {
-            request.onExecution?.({label: t('editor.studyRecoveringResult'), url: '#/chat/' + encodeURIComponent(sessionRoute(draftId, 'main'))});
+            request.onExecution?.({label: t('editor.studyRecoveringResult'), url});
         });
         checkOutputNotice(backend, request);
         request.signal.throwIfAborted(); return result;
@@ -52,7 +54,7 @@ function createGenerator(backend: ApplicationBackend, generated: Set<string>): S
 function checkOutputNotice(backend: ApplicationBackend, request: Parameters<StudyGeneration['generate']>[0]): void {
     const {draftId, operationId} = request;
     void backend.sessionResponse?.(draftId, {operationId, branch: 'main'}).then(response => {
-        if (!request.signal.aborted && response?.finishReason === 'length') request.onExecution?.({label: t('editor.studyOutputLimited'), url: '#/chat/' + encodeURIComponent(sessionRoute(draftId, 'main'))});
+        if (!request.signal.aborted && response?.finishReason === 'length') request.onExecution?.({label: t('editor.studyOutputLimited'), url: workbenchHash(sessionRoute(draftId, 'main'))});
     }).catch(() => {
         createModuleLogger('study-generation').warn('text.history', {operationId, stage: 'read-finish-reason', result: 'failure', code: 'TEXT_HISTORY_UNAVAILABLE'});
         return undefined;

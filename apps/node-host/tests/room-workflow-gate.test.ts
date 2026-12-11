@@ -1164,7 +1164,7 @@ it('repreviews a management swarm in the chosen project before approval', async 
         expect((await api.listRuns(scope(projectId))).runs).toHaveLength(0);
         const receipt = await manager.confirmAction({requestId, expectedDigest: pending.digest});
         expect(receipt).toMatchObject({status: 'succeeded', items: [{runId: pending.operationId, target: {id: projectId},
-            resultUrl: expect.stringContaining(`/workbench/${projectId}/rooms/`)}]});
+            resultUrl: expect.stringContaining(`/workbench/${projectId}/swarm/`)}]});
         const run = {runId: pending.operationId, branchId: pending.operationId};
         expect((await api.readBranch({...scope(projectId), ...run})).plan.nodes).toHaveLength(1);
         expect((await api.listRuns(scope('root'))).runs).toHaveLength(0);

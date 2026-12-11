@@ -476,7 +476,9 @@ C4Component
 
 直达超级管理会话时，`openView` 在同一次 bootstrap 中并行准备授权会话、管理概览与界面文档，并按依赖激活目标、准备编辑器读模型。手机视口先返回目标会话和待确认事项，侧栏可见后读取完整会话列表。首屏复用已准备的数据和文件租约。观察仍以已有基线补读；SSE 发送缓冲超过限制时断开慢连接并保留有界日志，游标仍有效时复用同一视图续读。日志记录匿名视图标记、流中断原因和有界字节计数。
 
-工作台分享地址按项目和资源类型生成，例如 `#/workbench/x1/sessions/<sessionId>`、`#/workbench/x1/rooms/<roomId>` 和 `#/workbench/x1/harness/<profileId>/sessions/<nativeSessionId>`。归档的原生会话使用 `archived-sessions`，本地会话分支使用 `?branch=<branch>`。缺少项目归属信息的链接使用 `#/workbench/~/sessions/<sessionId>`，打开后按宿主给出的真实归属生成地址。原生会话在首屏应用用例中按项目 ID 解析授权项目，继续复用原有准备和观察握手。
+工作台分享地址按项目和模块生成，例如 `#/workbench/x1/session/<sessionId>`、`#/workbench/x1/swarm/<runId>` 和 `#/workbench/x1/dream`。原生会话使用 `#/workbench/x1/session/harness/<profileId>/<nativeSessionId>`，归档时在会话 ID 前加 `/archive`。本地会话分支使用 `?branch=<branch>`。缺少项目归属信息的会话链接使用 `#/workbench/~/session/<sessionId>`，打开后按宿主给出的真实归属生成地址。旧的 `sessions`、`rooms` 和 `harness` 链接仍可访问。原生会话在首屏应用用例中按项目 ID 解析授权项目，继续复用原有准备和观察握手。
+
+项目文件和目录使用 `#/workbench/<项目目录名>/vfs/<项目内相对路径>`，例如 `#/workbench/cx1/vfs/doc/design/codemcp.md`。`/vfs` 也可以直达项目文件根。项目目录名占一个 URL 段，项目内的每级目录和文件名单独进行 URL 编码。此前整体编码的项目文件链接仍可访问，打开后地址栏会显示新格式。
 
 能力解码允许服务端增加客户端尚未注册的方法：忽略新增方法并记录一次 `RPC_METHOD_UNSUPPORTED`，不会授予调用权限；非法能力声明仍拒绝。必须更新客户端才能恢复的 `ECAPABILITY` 错误显示重新加载入口。仅分类为只读的查询批次在 `HTTP_CONNECTION_LOST` 后重试一次；命令、绑定和初始化不自动重放，命令响应丢失继续按结果未知处理。
 

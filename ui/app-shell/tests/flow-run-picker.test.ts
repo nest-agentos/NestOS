@@ -22,7 +22,7 @@ it('renders linked sessions, semantic creation times and escaped input/output pr
     expect(document.querySelector('.dag-run-list__previews')?.textContent).toContain(run.inputPreview!.text);
     expect(document.querySelector('.dag-run-list__previews')?.textContent).toContain('摘要已截断');
     const link = document.querySelector<HTMLAnchorElement>('[data-run-session]')!;
-    expect(link.getAttribute('href')).toBe('#/chat/session%2F%3Ctag%3E');
+    expect(link.getAttribute('href')).toBe('#/workbench/session%2F%3Ctag%3E');
     link.dispatchEvent(new MouseEvent('click', {bubbles: true, ctrlKey: true}));
     expect(document.querySelector('dialog')).not.toBeNull();
     link.click(); expect(document.querySelector('dialog')).toBeNull(); expect(select).not.toHaveBeenCalled();

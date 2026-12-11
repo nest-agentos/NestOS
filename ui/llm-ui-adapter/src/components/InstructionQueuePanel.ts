@@ -2,6 +2,7 @@ import {instructionQueueLabels} from './instruction-queue-labels';
 import {createModuleLogger, CHAT_ICONS, getLocale, t} from '@nestos/common';
 import {InstructionQueueView, type InstructionQueueSnapshot, type InstructionQueueEdit as ViewEdit} from '@nestos/llm-ui';
 import {SessionCommand, type ICommandBus, type SessionInstructionQueue} from '@nestos/llm-session/contracts';
+import {workbenchHash} from '@nestos/app-contracts/routing';
 
 const log = createModuleLogger('session-instruction-queue');
 
@@ -19,7 +20,7 @@ export class InstructionQueuePanel {
             edit: edit => this.execute('edit', () => commands.execute<Projection>(SessionCommand.EditInstructionQueue, this.edit(edit)), project),
             read: () => this.execute('read', () => commands.execute<Projection>(SessionCommand.GetInstructionQueue), project),
             labels: instructionQueueLabels(), attentionAfterMs: 30 * 60 * 1000, executionControl: true,
-            sessionHref: `#/workbench/${encodeURIComponent(sessionId)}`,
+            sessionHref: workbenchHash(sessionId),
         });
         if (initial?.sessionId === sessionId) this.update(initial);
         else void this.execute('read', () => commands.execute<Projection>(SessionCommand.GetInstructionQueue), project)

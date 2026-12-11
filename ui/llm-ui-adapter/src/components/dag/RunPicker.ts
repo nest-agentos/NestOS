@@ -1,5 +1,6 @@
 import {formatDateTime} from '@nestos/ui-common';
 import {createModuleLogger, escapeHTML, getLocale, randomUUID, t} from '@nestos/common';
+import {workbenchHash} from '@nestos/app-contracts/routing';
 import type {ICommandBus} from '@nestos/llm-session/contracts';
 import {FlowCommand, type FlowRunPreview, type FlowRunSummary} from '@nestos/llm-flow/contracts';
 import {runStatus, runTitle} from '../../flows/run-presentation';
@@ -50,7 +51,7 @@ function runCard(run: FlowRunSummary, index: number): string {
         <header class="dag-run-list__header"><h3><button type="button" class="dag-run-list__title" data-run-index="${index}" title="${escapeHTML(t('flow.runs.viewDetails'))}">${escapeHTML(runTitle(run))}</button></h3>
             <span class="dag-run-list__status" data-status="${escapeHTML(run.status)}">${escapeHTML(runStatus(run.status))}</span></header>
         <div class="dag-run-list__meta"><span>${escapeHTML(t('flow.runs.createdAt'))} <time${valid ? ` datetime="${date.toISOString()}"` : ''}>${escapeHTML(time)}</time></span>
-            <a data-run-session href="#/chat/${encodeURIComponent(run.sessionId)}">${escapeHTML(t('flow.runs.openSession'))} · #${escapeHTML(run.sessionId.slice(-8))}</a></div>
+            <a data-run-session href="${escapeHTML(workbenchHash(run.sessionId))}">${escapeHTML(t('flow.runs.openSession'))} · #${escapeHTML(run.sessionId.slice(-8))}</a></div>
         <dl class="dag-run-list__previews">${preview(t('flow.runs.input'), run.inputPreview, t('flow.runs.noInput'))}${preview(t('flow.runs.output'), run.outputPreview, t('flow.runs.noOutput'))}</dl>
         <p class="dag-run-list__error" data-run-error role="alert"></p></article>`;
 }
