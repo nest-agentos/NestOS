@@ -18,6 +18,7 @@ import {getLogger, randomUUID} from '@nestos/common';
 import type {UserModulePolicy} from '@nestos/app-contracts/user-permissions';
 import {managedCellsFixture} from './managed-cells-fixture';
 import {authenticatedFetch, listen, close} from './tls-fixture';
+import {cellsIdentities} from '../src/client/user-permissions';
 import {resolveHttpDirectories} from '@nestos/node-host/runtime';
 import {createHttpServer} from '@nestos/node-host/http';
 import type {SshVmmTarget} from '../../node-host/src/terminal/ssh-store';
@@ -290,6 +291,7 @@ it('enforces separate Cells project grants for two users sharing a Cells account
         expect((await writeCellsAccess('/projects', aliceGrant, alice.fetcher)).status).toBe(403);
         for (const grant of [aliceGrant, bobGrant]) expect((await writeCellsAccess('/projects', grant)).status).toBe(200);
         await assertAssignedCellsProjects(aliceGrant, bobGrant);
+        await assertCellsSidebarIsolation(cells.requests);
         const [a, b] = await Promise.all([view(alice.fetcher, 'managed-cells-alice'), bob.start()]);
         const [aliceFiles, bobFiles] = await measured.read(() => openManagedPair(a, b), () => cells.requests.length);
         await assertManagedPair(a, b, aliceFiles, bobFiles, cells);
@@ -309,6 +311,21 @@ it('enforces separate Cells project grants for two users sharing a Cells account
         await cells.close();
     }
 }, 20_000);
+
+async function assertCellsSidebarIsolation(cellsRequests: readonly unknown[]) {
+    const before = cellsRequests.length;
+    const fetchAdmin: typeof fetch = (url, init) => admin.fetcher(new URL(String(url), origin()), init);
+    const sidebar = cellsIdentities(fetchAdmin, false, true).managedProjects!;
+    const scopes = await sidebar.scopes();
+    const aliceScope = scopes.find(scope => scope.userId === 'alice' && scope.serverId === 'managed-node')!;
+    expect(aliceScope).toEqual({userId: 'alice', serverId: 'managed-node', serverName: 'Managed node'});
+    expect(await sidebar.projects(aliceScope)).toEqual([{id: 'assigned-alice', name: 'alice-native', serverProjectId: 'alice-native', access: 'ro'}]);
+    expect(cellsRequests).toHaveLength(before);
+    expect(cellsIdentities(alice.fetcher).managedProjects).toBeUndefined();
+    const adminWorkbench = await view(admin.fetcher, 'managed-cells-admin-sidebar');
+    expect((await adminWorkbench.services.projects.list()).map(project => project.project.id)).not.toContain('assigned-alice');
+    await expect(adminWorkbench.services.projects.openFiles('/alice-native')).rejects.toMatchObject({code: 'ENOENT'});
+}
 
 async function assertLocalCellsUnmount(a: Awaited<ReturnType<typeof view>>, b: Awaited<ReturnType<typeof view>>,
     aliceGrant: object, cells: Awaited<ReturnType<typeof managedCellsFixture>>) {

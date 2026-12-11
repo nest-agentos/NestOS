@@ -66,7 +66,7 @@ export function connectApplication(terminalUser?: string, demandEvents = false) 
         if (!terminalOnly) {
             if(report&&!deferEvents)tracing.setReporter(report);
             performance.mark('nestos:data-ready');
-            if (permissionsAvailable && !accountManagement && verifiedUser && !hint && preparedVmmUser !== verifiedUser) {
+            if (permissionsAvailable && verifiedUser && verifiedUser !== 'admin' && !hint && preparedVmmUser !== verifiedUser) {
                 preparedVmmUser = verifiedUser;
                 void cellsIdentities(fetchAuthenticated).ownProjects?.prepare(randomUUID()).catch(() => {});
             }
@@ -85,7 +85,9 @@ export function connectApplication(terminalUser?: string, demandEvents = false) 
             void ready.then(() => live!.startEvents()).catch(() => {});
     };
     const prepareCatalogs = () => ready.then(root => root.deferredCatalogs ? live!.prepareCatalogs() : undefined);
-    return {ready, verifiedUser: () => verifiedUser, cellsIdentities: () => permissionsAvailable ? cellsIdentities(fetchAuthenticated, accountManagement) : undefined, editor: route.editor, startDeferredEvents, prepareWorkspaceEvents, prepareCatalogs, subscribeStatus: (listener: (state: ConnectionState) => void) => status.subscribe(listener),
+    return {ready, verifiedUser: () => verifiedUser,
+        cellsIdentities: () => permissionsAvailable ? cellsIdentities(fetchAuthenticated, accountManagement, verifiedUser === 'admin') : undefined,
+        editor: route.editor, startDeferredEvents, prepareWorkspaceEvents, prepareCatalogs, subscribeStatus: (listener: (state: ConnectionState) => void) => status.subscribe(listener),
         close: () => closing ??= (async () => {
             listeners.abort(); status.close();
             await Promise.allSettled([applicationBus.bus.close(), live ? live.close() : preparing.then(prepared => prepared.close(), () => {})]);

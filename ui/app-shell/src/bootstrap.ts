@@ -568,6 +568,7 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
                 uiState.port(scope), windowState.port(scope),
             ]));
             const module = createProjectModule({ services, backend, opening, management, ownCellsProjects:options.userPermissions?.ownProjects, createFactory: controls => createChatFactory(controls), initialResource, deferNavigation: !!initialResource, projectSyncSetup: options.projectSyncSetup, projectSyncDirectory: options.projectSyncDirectory, sidebar: sidebarEl, container: editorEl,
+                managedCellsProjects: options.userPermissions?.managedProjects,
                 onUnavailableResource:services.kanban?unavailableConversationCleanup(services.kanban):undefined,
                 createLoopFromSession:services.kanban?.startRecordConversation?async source=>{
                     await handleNavigationRequest({target:'kanban',resourceId:LOOP_BOARD_PATH},true);

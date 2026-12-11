@@ -29,6 +29,7 @@ import {projectAssistantShortcut} from './project-assistant-shortcut';
 import {navigateWorkspaceBack} from '../navigation/page-history';
 import { SessionTaskView } from './SessionTaskView';
 import { AgentDrawer } from './agent-drawer';
+import { ManagedCellsDrawer } from './managed-cells-drawer';
 import { ResourceTagStore, resourceTagKey } from './resource-tags';
 import { openBulkResourceTagEditor, openResourceTagEditor } from './tag-editor-dialog';
 import { TagDrawer, type TagProjectAction } from './TagDrawer';
@@ -189,6 +190,7 @@ function compareSessionEntries(a: VFSNodeUI, b: VFSNodeUI): number | undefined {
 
 export interface SessionWorkbenchOptions {
     ownCellsProjects?: import('@nestos/app-contracts/user-permissions').OwnCellsProjects;
+    managedCellsProjects?: import('@nestos/app-contracts/user-permissions').ManagedCellsSidebarPort;
     management?: ManagementPanels;
     opening?: import('@nestos/app-contracts/services').ConversationWorkbenchView;
     sources?: WorkbenchSources;
@@ -279,6 +281,7 @@ export class SessionWorkbench implements WorkspaceController {
     private readonly resourceTags: ResourceTagStore;
     private readonly tagDrawer?: TagDrawer;
     private readonly agentDrawer?: AgentDrawer;
+    private readonly managedCellsDrawer?: ManagedCellsDrawer;
     private agentProjectId?: string;
     private readonly agentProjects: AgentProjectPreferences;
     private monitorStateStore?: import('./session-monitor-state').SessionMonitorStateStore;
@@ -518,6 +521,10 @@ export class SessionWorkbench implements WorkspaceController {
             this.sidebarLayout.addDrawer('agents', t('toolbox.agents'), this.agentDrawer.element,
                 collapsed => this.agentDrawer?.setExpanded(!collapsed));
             if (this.initialResource?.startsWith('@agent/')) this.sidebarLayout.selectView('agents');
+        }
+        if (options.managedCellsProjects) {
+            this.managedCellsDrawer = new ManagedCellsDrawer(options.managedCellsProjects);
+            this.sidebarLayout.addDrawer('managed-cells', t('workbench.managedCells.tab'), this.managedCellsDrawer.element);
         }
         this.sidebarLayout.setViewChanged(kind => this.syncSidebarView(kind));
     }
@@ -940,6 +947,7 @@ export class SessionWorkbench implements WorkspaceController {
     }
     private async syncNavigationVisibility(): Promise<void> {
         const visible = this.resourceNavigationVisible && this.visible;
+        this.syncManagedCellsVisibility();
         this.syncFavoritesVisibility();
         this.sidebarUI?.setVisible?.(visible);
         this.remoteStatus?.setNavigationVisible(visible);
@@ -1367,6 +1375,7 @@ export class SessionWorkbench implements WorkspaceController {
     async setVisible(visible: boolean): Promise<void> {
         if (this.visible === visible || this.closed) return;
         this.visible = visible;
+        this.syncManagedCellsVisibility();
         this.syncFavoritesVisibility();
         if (this.active) this.roomPages.get(this.active)?.setVisible(visible);
         this.tagDrawer?.setVisible(visible && this.navigationVisible);
@@ -1397,6 +1406,9 @@ export class SessionWorkbench implements WorkspaceController {
             else if (!pending) await this.editor?.activate?.();
             if (this.viewRefresh.dirty) void this.viewRefresh.flush().catch(error => this.report(error));
         }
+    }
+    private syncManagedCellsVisibility(): void {
+        this.managedCellsDrawer?.setActive(this.visible && this.navigationVisible && this.sidebarLayout.activeView === 'managed-cells');
     }
     private finishReads(cleanup: Promise<void>): void {
         const tracked = cleanup.catch(error => this.report(error));
@@ -4190,7 +4202,8 @@ export class SessionWorkbench implements WorkspaceController {
         this.projectNavigation?.destroy(); this.searchPanel?.destroy(); this.navigationFilters.destroy();
         this.sidebarUI?.cancelPendingSelection?.(); this.dialogs.abort(); this.subscriptions.dispose();
         const steps: Array<() => void | Promise<unknown>> = [
-            () => this.tagDrawer?.destroy(), () => this.agentDrawer?.destroy(), () => this.agentCatalog.close(), () => this.remoteStatus?.destroy(),
+            () => this.tagDrawer?.destroy(), () => this.agentDrawer?.destroy(), () => this.managedCellsDrawer?.destroy(),
+            () => this.agentCatalog.close(), () => this.remoteStatus?.destroy(),
             () => Promise.all([this.tail, this.viewRefresh.close(), this.navigationTask?.catch(() => {})]),
             () => this.fileNavigation, () => Promise.all(this.readCleanup), () => this.initialSession?.dispose(),
             () => {this.initialSession = undefined; this.sidebarLayout.save(this.tabs.snapshot());},

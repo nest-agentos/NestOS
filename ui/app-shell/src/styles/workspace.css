@@ -581,6 +581,16 @@
 
 /* Page actions remain discoverable without relying on hover or native control styling. */
 .workbench-project-navigation__create { white-space: nowrap; }
+.workbench-managed-cells { min-height: 0; overflow: auto; padding: 8px; display: grid; align-content: start; gap: 8px; }
+.workbench-managed-cells__toolbar, .workbench-managed-cells form { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.workbench-managed-cells__toolbar select { flex: 1; min-width: 0; }
+.workbench-managed-cells ul { list-style: none; padding: 0; margin: 0; }
+.workbench-managed-cells li { padding: 8px 0; border-top: 1px solid var(--mm-border-color, #e5e7eb); overflow-wrap: anywhere; }
+.workbench-managed-cells form { margin-top: 4px; }
+.workbench-managed-cells :is(button, select) { min-height: 36px; color: inherit; background: var(--mm-bg-color, #fff); border: 1px solid var(--mm-border-color, #e5e7eb); border-radius: 6px; padding: 4px 8px; font: inherit; }
+.workbench-managed-cells :is(button, select):disabled { opacity: .55; }
+.workbench-managed-cells [role="status"]:empty { display: none; }
+@media (pointer: coarse) { .workbench-managed-cells :is(button, select) { min-height: 44px; } }
 .workbench-project-navigation__menu[hidden] { display: none; }
 .project-search__controls select:focus-visible { outline: 2px solid var(--primary-color, #6366f1); outline-offset: 1px; }
 .project-search { border-color: var(--mm-border-color, #e5e7eb); }

@@ -49,10 +49,21 @@ export interface CellsProjectReceipt extends CellsProjectTarget {
     name?: string;
     access: CellsProjectChange['access'];
 }
+export interface ManagedCellsScope {
+    userId: string;
+    serverId: string;
+    serverName: string;
+}
+export interface ManagedCellsSidebarPort {
+    scopes(signal?: AbortSignal): Promise<ManagedCellsScope[]>;
+    projects(scope: ManagedCellsScope, signal?: AbortSignal): Promise<CellsProjectAssignment[]>;
+    change(command: CellsProjectChange): Promise<CellsProjectReceipt>;
+}
 export interface CellsIdentityManagement {
     accounts?: UserAccountsManagement;
     vmms?: UserVmmManagement;
     ownProjects?: OwnCellsProjects;
+    managedProjects?: ManagedCellsSidebarPort;
     personalModels?: PersonalModelsManagement;
     modules?: UserModulesManagement;
     modelBudgets?: ModelBudgetsManagement;
