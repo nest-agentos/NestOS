@@ -38,8 +38,8 @@ async function scope(run: (host: HostExtensions, reopen: () => Promise<HostExten
     try {await run(host, reopen);}
     finally {await host.close(); await rm(root, {recursive: true, force: true});}
 }
-async function approve(host: HostExtensions, managed = false) {
-    await writePrivateJSON(join(host.storage.root, 'approved', id + '.json'), {sha256: sha256(input), managed});
+async function approve(host: HostExtensions, managed = false, bytes = input) {
+    await writePrivateJSON(join(host.storage.root, 'approved', id + '.json'), {sha256: sha256(bytes), managed});
 }
 
 test('loads the approved module in process, restores it without a browser, and stores audit events in a private SeqFile', async () => {
@@ -63,6 +63,24 @@ test('loads the approved module in process, restores it without a browser, and s
         const restarted = await reopen();
         await vi.waitFor(async () => expect(await restarted.list()).toMatchObject([{state:'enabled', ready:true}]));
         expect(await restarted.invoke(id, 'GET', '/', Buffer.alloc(0), '127.0.0.1', authorize)).toEqual(reply);
+    });
+});
+
+test('imports another version only while disabled and preserves the SeqFile', async () => {
+    await scope(async host => {
+        await approve(host);
+        await host.install(randomUUID(), input, authorize);
+        await host.control(randomUUID(), id, 'enable', authorize);
+        const requestId = randomUUID();
+        const before = await host.invoke(id, 'POST', '/', Buffer.from(JSON.stringify({requestId})), '127.0.0.1', authorize);
+        const upgrade = Buffer.from(JSON.stringify({...JSON.parse(input.toString()), version:'2.0.0'}));
+        await approve(host, false, upgrade);
+        expect(await host.install(randomUUID(), upgrade, authorize)).toMatchObject({code:'EXTENSION_DISABLE_BEFORE_UPDATE'});
+        await host.control(randomUUID(), id, 'disable', authorize);
+        expect(await host.install(randomUUID(), upgrade, authorize)).toMatchObject({result:'succeeded'});
+        expect(await host.list()).toMatchObject([{version:'2.0.0', state:'disabled', ready:false}]);
+        await host.control(randomUUID(), id, 'enable', authorize);
+        expect(await host.invoke(id, 'GET', '/', Buffer.alloc(0), '127.0.0.1', authorize)).toEqual(before);
     });
 });
 

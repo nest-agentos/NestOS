@@ -6,7 +6,7 @@ import {bundleLimit, extensionId, ExtensionError, readBundle, sha256, type Exten
 import type {HostExtensionReceipt, HostExtensionView} from '@nestos/app-contracts';
 
 export interface ExtensionEntry {
-    id: string; sha256: string; state: HostExtensionView['state']; managed: boolean;
+    id: string; sha256: string; state: HostExtensionView['state']; managed: boolean; versioned?: boolean;
 }
 interface Approval {sha256: string; managed?: boolean}
 export interface OperationRecord {fingerprint: string; receipt: HostExtensionReceipt}
@@ -32,7 +32,8 @@ export class ExtensionStorage {
     }
     async installed(entry: ExtensionEntry) {
         const directory = this.directory(entry.id);
-        const bytes = await readFile(join(directory, 'bundle.json'));
+        const payload = entry.versioned ? join(directory, 'versions', entry.sha256) : directory;
+        const bytes = await readFile(join(payload, 'bundle.json'));
         const bundle = readBundle(bytes);
         if (sha256(bytes) !== entry.sha256 || bundle.id !== entry.id)
             throw new ExtensionError(409, 'EXTENSION_CONTENT_CHANGED');
@@ -50,6 +51,21 @@ export class ExtensionStorage {
             await syncDirectory(join(this.root, 'installed'));
         } finally {await rm(stage, {recursive:true, force:true});}
         return entry;
+    }
+    async replace(entry: ExtensionEntry, bundle: ExtensionBundle, bytes: Buffer, digest: string, operationId: string) {
+        const installed = this.directory(entry.id), versions = join(installed, 'versions');
+        const stage = join(versions, '.stage-' + operationId), destination = join(versions, digest);
+        await mkdir(versions, {recursive: true, mode: 0o700});
+        await rm(stage, {recursive: true, force: true});
+        await mkdir(stage, {mode: 0o700});
+        try {
+            await this.writeBundle(stage, bundle, bytes);
+            await syncDirectory(stage);
+            await rm(destination, {recursive: true, force: true});
+            await rename(stage, destination);
+            await syncDirectory(versions);
+            await writePrivateJSON(join(installed, 'entry.json'), {...entry, sha256: digest, versioned: true});
+        } finally {await rm(stage, {recursive: true, force: true});}
     }
     async prepareState(entry: ExtensionEntry) {
         const prepared = join(this.root, 'prepared', entry.id), target = join(this.directory(entry.id), 'state');

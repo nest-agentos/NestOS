@@ -57,10 +57,12 @@ export class HostExtensions {
             const approval = await this.storage.approval(bundle.id, digest);
             const existing = await this.storage.entry(bundle.id);
             if (existing?.state === 'removing') throw new ExtensionError(409, 'EXTENSION_REMOVE_PENDING');
-            if (existing && existing.sha256 !== digest) throw new ExtensionError(409, 'EXTENSION_VERSION_ALREADY_INSTALLED');
-            if (existing) return;
+            if (existing?.sha256 === digest) return;
+            if (existing?.state === 'enabled') throw new ExtensionError(409, 'EXTENSION_DISABLE_BEFORE_UPDATE');
+            if (existing && existing.managed !== Boolean(approval.managed)) throw new ExtensionError(409, 'EXTENSION_RESOURCE_SCOPE_CHANGED');
             if (approval.managed) await this.resources(bundle.id, 'check');
             if (!await authorize()) throw new ExtensionError(403, 'ADMIN_REQUIRED');
+            if (existing) return this.storage.replace(existing, bundle, bytes, digest, operationId);
             await this.storage.install(bundle, bytes, digest, approval, operationId);
         });
     }
