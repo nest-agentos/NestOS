@@ -38,6 +38,7 @@ export default defineConfig({
         dedupe: ['@codemirror/state', '@codemirror/view'],
     },
     // Isolated releases retain previous hashed assets after compilation.
-    build: { target: 'esnext', emptyOutDir: false },
+    // Keep cyclic CommonJS imports deterministic when cached transforms finish out of order.
+    build: { target: 'esnext', emptyOutDir: false, commonjsOptions: {strictRequires: true} },
     optimizeDeps: { exclude: workspaceExcludes() },
 });

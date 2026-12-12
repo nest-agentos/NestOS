@@ -516,7 +516,15 @@ pnpm httpd:activate <版本ID>   # 下次启动使用此版本
 
 隔离环境安装依赖及 deploy 均优先复用本地 pnpm 缓存，缺失的安装包或 registry 元数据允许联网补齐，不要求开发环境事先缓存全部依赖。安装先以 `--offline` 复用 store，store 缺少包或 registry 元数据时自动以 `--prefer-offline` 重试，并记录 `stage=install result=store-miss packages=<缺失包>` 与 `result=store-warmed`；锁文件不一致、registry 拒绝等其他安装错误按 `HTTP_BUILD_INSTALL_FAILED` 直接失败，不触发联网重试。完全离线且 store 缺包时错误信息保留 pnpm 给出的缺失包，可在仓库根执行 `pnpm install --prefer-offline --frozen-lockfile` 预热 store 后重试。
 
-构建缓存位于忽略目录 `release/httpd/.build-cache/`。源码、库快照、运行时及构建环境均未变化时，校验并复用完整 release；源码有变化时复用依赖安装环境，按 Vite/tsup 实际输入分别判断是否重新编译 UI 和服务端。新增文件、配置、锁文件、库快照、Node/ABI、pnpm 或原生模块变化会使对应缓存失效。输出损坏会重新编译，构建锁防止并发改写隔离环境；每步日志包含 operationId、缓存命中原因及耗时。变更构建仍重新 deploy 生产依赖，发布副本与缓存互相独立。清除 `.build-cache/` 后下次重建即可，不影响已有 release；清理时应确保没有构建进程。 原生依赖在隔离安装目录内按当前 Node/ABI、平台、架构及锁定包版本准备：安装仍跳过全部生命周期脚本，随后检查 SQLite、PTY 和图像原生绑定，仅对不可加载的白名单依赖执行 rebuild 并再次验证。缓存命中也执行绑定检查；发布只复制该安装的原生输出，不读取源码 node_modules 或旧 release。源码依赖应由 pnpm install 管理，禁止链接到可清理的 HTTP 构建缓存。开发宿主启动前复用同一原生依赖检查与修复流程。
+构建缓存位于忽略目录 `release/httpd/.build-cache/`。源码、库快照、运行时及构建环境均未变化时，校验并复用完整 release；源码有变化时复用依赖安装环境，按 Vite/tsup 实际输入分别判断是否重新编译 UI 和服务端。新增文件、配置、锁文件、库快照、Node/ABI、pnpm 或原生模块变化会使对应缓存失效。输出损坏会重新编译，构建锁防止并发改写隔离环境；每步日志包含 operationId、缓存命中原因及耗时。变更构建按下面的规则复用编译结果及生产依赖，发布副本与缓存互相独立。清除 `.build-cache/` 后下次重建即可，不影响已有 release；清理时应确保没有构建进程。 原生依赖在隔离安装目录内按当前 Node/ABI、平台、架构及锁定包版本准备：安装仍跳过全部生命周期脚本，随后检查 SQLite、PTY 和图像原生绑定，仅对不可加载的白名单依赖执行 rebuild 并再次验证。缓存命中也执行绑定检查；发布只复制该安装的原生输出，不读取源码 node_modules 或旧 release。源码依赖应由 pnpm install 管理，禁止链接到可清理的 HTTP 构建缓存。开发宿主启动前复用同一原生依赖检查与修复流程。
+
+#### 模块缓存与发布验证
+
+直接运行 `pnpm httpd:build`。只改一个现有前端 TypeScript 文件时，服务端输入未变可整包复用。UI 整包未命中时，Vite 仍解析依赖、执行边界检查并重新链接。编译缓存按模块路径、编译上下文及实际输入内容复用 TypeScript 转换和 JS 代码块的 esbuild 结果。CommonJS 循环依赖采用首次加载时执行的方式，避免并行转换的顺序影响打包结果。虚拟模块、样式处理及服务端 tsup 不走此模块缓存。服务端源码改变仍按服务端产物重建。
+
+- `stage=ui.compiler` 对应 JSON 日志中的 `modules` 和 `chunks` 分别报告复用、编译、损坏及写入失败数量。配置、工具链、输入路径清单或库快照变化会使相应上下文失效。文件校验失败单独重编。
+- `deploy.dependencies` 在依赖环境、文件清单和其他固定输入一致时，校验并解包生产依赖归档，在独立发布目录中替换已变化的工作区源码副本。归档不引用上一版运行目录。无法核对 pnpm 布局、归档损坏或缺少 tar 时回退到 `pnpm deploy`。每次均从当前隔离安装复制原生运行时并执行加载检查。
+- `pnpm httpd:build --no-cache --no-activate` 可对相同源码执行不读取或写入上述 HTTP 缓存的对照构建。比较 release 清单中的 `uiAssets`、服务端文件校验和及去除版本标记的 HTML。旧版本兼容资源按保留策略另计。独立库快照仍按原流程准备。
 
 源码变化检查只覆盖 HTTP 的有效构建输入：backend/ui/shared 生产文件、Web/HTTP/Node 宿主、提供生产模块的 tools 工作区包及依赖清单、锁文件和构建脚本。`tests`/`__tests__`、`*.test.*`/`*.spec.*`、测试配置、文档及 Tauri/CLI 的实现不触发此检查；其他应用的 package.json 仍参与依赖安装校验。库源码先制成不可变快照，独立检查生产与打包输入，测试变动不触发库重建。生产文件在捕获后变化仍报 `HTTP_BUILD_SOURCE_CHANGED`，需要等待本次编辑完成后重试，不能因此取消制品一致性保护。
 
@@ -563,7 +571,7 @@ NESTOS_HTTPD_RELEASE_ROOT=<主检出>/release/httpd pnpm httpd  # 启动主检�
 git -c protocol.file.allow=always submodule update --init -- libraries/<目录>
 ```
 
-即使全部命中，源码变化仍会重新 deploy 一份生产依赖（每份约 0.4 GiB），因为发布副本与缓存互相独立；只在需要验证 deploy、原生运行时、校验和与版本 ID 时才构建 release，其余情况用 `pnpm httpd:dev`。release 目录不会自动淘汰：`release/httpd/` 下每个版本约 0.4 GiB，`current.json` 只指向一份，回滚不需要的旧版本应手工清理。
+每份新 release 仍拥有独立的生产依赖（约 0.4 GiB），共享缓存另保存一份生产依赖归档。只在需要验证 deploy、原生运行时、校验和与版本 ID 时才构建 release，其余情况用 `pnpm httpd:dev`。release 目录不会自动淘汰：`release/httpd/` 下每个版本约 0.4 GiB，`current.json` 只指向一份，回滚不需要的旧版本应手工清理。
 
 release 保存在 `release/httpd/<版本ID>/`，包括固定的服务端、UI 与运行依赖副本，启动校验服务端/UI 校验和及 Node 主版本。依赖打包在临时源码副本执行，不修改开发工作区的 node_modules；构建中源码发生变化则拒绝激活。保留旧版本可回滚，正在运行的进程继续使用原版本和对应静态资源。第一次从旧 tsx 启动方式迁移时，需要先结束原实例再启动 release；不能让两个宿主同时使用真实数据。后续版本切换在下次启动生效。
 

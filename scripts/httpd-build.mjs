@@ -1,3 +1,4 @@
+import {deployProduction} from './httpd-production-cache.mjs';
 import {ensureNativeRuntime} from './httpd-native-runtime.mjs';
 import {isHttpBuildSource} from './build-source-policy.mjs';
 import path from 'node:path';
@@ -157,10 +158,13 @@ function assertDependencies(directory, snapshot, visited = new Set()) {
 }
 async function deployment(context, source, staging) {
     await context.stage('deploy', async () => {
-        await runAsync('pnpm', ['--config.package-import-method=copy', '--config.prefer-offline=true', '--ignore-scripts', '--filter', '@nestos/http-app', 'deploy', '--prod', '--legacy', staging], source, context.env);
-        freezeWorkspaceDependencies(staging); copyNativeRuntimes(path.join(source, 'apps/http-app'), staging);
+        await deployProduction(context, source, staging, async () => {
+            await runAsync('pnpm', ['--config.package-import-method=copy', '--config.prefer-offline=true', '--ignore-scripts', '--filter', '@nestos/http-app', 'deploy', '--prod', '--legacy', staging], source, context.env);
+            freezeWorkspaceDependencies(staging);
+            for (const entry of readdirSync(staging)) if (!['package.json', 'node_modules'].includes(entry)) rmSync(path.join(staging, entry), {recursive: true, force: true});
+        });
+        copyNativeRuntimes(path.join(source, 'apps/http-app'), staging);
         await runAsync(process.execPath, [path.join(context.root, 'scripts/check-node-native-runtime.mjs'), staging], staging);
-        for (const entry of readdirSync(staging)) if (!['package.json', 'node_modules'].includes(entry)) rmSync(path.join(staging, entry), {recursive: true, force: true});
     });
 }
 async function compile(context, source, output, kind) {
@@ -174,7 +178,10 @@ async function compile(context, source, output, kind) {
         const app = path.join(source, 'apps/http-app'), graph = path.join(source, '.httpd-ui-inputs.json');
         let files;
         if (kind === 'ui') {
-            await runAsync('pnpm', ['exec', 'vite', 'build', '--outDir', output, '--emptyOutDir'], app, {...env, NESTOS_HTTPD_BUILD_GRAPH: graph});
+            const compiler = {directory: path.join(cacheDirectory, 'ui-compiler'), context: common, operationId};
+            await runAsync('pnpm', ['exec', 'vite', 'build', '--outDir', output, '--emptyOutDir'], app, {
+                ...env, NESTOS_HTTPD_BUILD_GRAPH: graph, NESTOS_HTTPD_COMPILER_CACHE: cache ? JSON.stringify(compiler) : '',
+            });
             files = readJSON(graph); rmSync(graph);
         } else {
             await runAsync('pnpm', ['exec', 'tsup', 'src/server/main.ts', 'src/server/tool-worker.ts', '--format', 'esm', '--platform', 'node', '--out-dir', output, '--splitting', '--clean', '--metafile'], app, env);
