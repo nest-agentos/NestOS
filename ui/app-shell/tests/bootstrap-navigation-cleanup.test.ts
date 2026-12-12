@@ -32,6 +32,7 @@ vi.mock('@nestos/kernel-adapters', () => ({
 }));
 
 vi.mock('@nestos/app-settings', () => ({
+    harnessSettingsSections: vi.fn(() => ({})),
     createSettingsNavigation: vi.fn(() => ({})),
     createSettingsFactory: vi.fn(() => vi.fn(async () => ({ destroy: vi.fn(async () => {}) }))),
     SkillsEngine: class { dispose() {} },

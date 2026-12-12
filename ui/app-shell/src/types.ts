@@ -228,7 +228,7 @@ export interface WorkbenchConfig {
     onBeforeNavigate?(): void;
     beforeResourceNavigation?(path: string): Promise<boolean> | undefined;
     onSidebarToggle?: (collapsed: boolean) => void;
-    workbenchState?: import('./workbench/state').WorkbenchStatePort;
+    workbenchState?: import('@nestos/workbench').WorkbenchStatePort;
     windows?: import('./workbench/windows').WorkbenchWindowBinding;
     uiOptions?: Partial<Omit<VFSUIOptions, 'defaultEditorFactory'>>;
     /** Host-owned sidebar snapshot storage; omitted means the workspace restores nothing. */

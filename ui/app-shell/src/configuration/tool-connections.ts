@@ -1,6 +1,6 @@
 import {createModuleLogger, escapeAttr, escapeHTML, randomUUID, t, type LocaleKey} from '@nestos/common';
 import type {ToolConnections, ToolConnectionType, ToolConnectionView, ToolPackageGuide} from '@nestos/app-contracts/services';
-import {readUtf8File} from '../files/read-text-file';
+import {readUtf8File} from '@nestos/ui-common-adapter';
 import {guideContent} from '../toolbox/package-guide';
 import {applicationSettings, authorizationFields} from './tool-oauth-settings';
 import {connectionStatus, connectionVerification} from './connection-verification';

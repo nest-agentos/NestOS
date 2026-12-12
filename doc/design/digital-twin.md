@@ -98,7 +98,7 @@ session:harness/codex/temporary-*
 
 ## 实体画像与局部关联
 
-[graph.ts](../../backend/app-core/src/digital-twin/graph.ts) 从有效记忆派生人物、组织、项目、事件及目标节点。图节点与边都引用记忆 ID；记忆保留来源与原文证据，因此争议、来源失效或遗忘会立即反映到图中，不另外保存一份可能残留的图正文。
+[graph.ts](../../backend/digital-twin/src/graph.ts) 从有效记忆派生人物、组织、项目、事件及目标节点。图节点与边都引用记忆 ID；记忆保留来源与原文证据，因此争议、来源失效或遗忘会立即反映到图中，不另外保存一份可能残留的图正文。
 
 模型可输出可选 `relation: {predicate, target, targetKind}`，其中目标类型为人物、组织或项目，必须有原文支持。主体与项目、事件的共同背景用“相关背景”边表达，不推断负责、参与或因果关系。项目名明确匹配所在项目 ID/名称时采用其稳定 ID；其他项目标签仍存在名称歧义，尚无通用项目身份消歧。
 
@@ -123,40 +123,46 @@ session:harness/codex/temporary-*
 | processing.seq | 提交/遗忘/清理的操作回执 |
 | indexes.seq | 固定分页索引与族索引 |
 
-实际记录族的文件归属以 [SeqTwinStore](../../backend/app-core/src/digital-twin/seq-twin-store.ts) 为准。当前 schema 1/layout 8；已知 layout 2/3/4/5/6/7 事务升级元数据并保留身份、记忆和遗忘状态，阻断旧客户端忽略规则授权。未知布局保持拒绝，不清空重建。
+实际记录族的文件归属以 [SeqTwinStore](../../backend/digital-twin/src/seq-twin-store.ts) 为准。当前 schema 1/layout 8；已知 layout 2/3/4/5/6/7 事务升级元数据并保留身份、记忆和遗忘状态，阻断旧客户端忽略规则授权。未知布局保持拒绝，不清空重建。
 
 旧指定来源计划与 CLI 命令保留兼容，旧计划保持原范围；新默认规则仅覆盖邮件。旧版本未经用户修改的 `Default` 全范围规则一次性收窄为邮件，用户自定义或修改过的规则保留。界面编辑旧计划后转换为自动规则。新规则通过 `rules` 标识，持久 sourceIds 为空，每次运行从自动来源索引解析其范围。
 
 ## 实现与边界
 
+`backend/digital-twin` 和 `ui/digital-twin-ui` 是独立的应用工作区包。后端通过 [createNativeDigitalTwin](../../backend/app-core/src/digital-twin/native-service.ts) 注入授权来源和 Kernel，采集文件与邮件通过 [应用适配器](../../backend/app-core/src/digital-twin/service.ts) 接入。前端通过 [createTwinWindows](../../ui/app-shell/src/digital-twin/index.ts) 接入窗口、快捷项和工具箱，服务契约仍在 [app-contracts](../../shared/app-contracts/src/ports/digital-twin.ts)。关闭窗口释放观察，不取消已提交的后台扫描。
+
 | 模块 | 职责 |
 | --- | --- |
-| [scan-rules.ts](../../backend/app-core/src/digital-twin/scan-rules.ts) | 类型前缀、glob、规则验证与匹配 |
-| [project-catalog.ts](../../backend/app-core/src/digital-twin/project-catalog.ts) | 项目文档和原生会话发现、完整范围标记 |
-| [harness-reader.ts](../../backend/app-core/src/digital-twin/harness-reader.ts) | harness 分页发现与可见历史读取 |
-| [source-reader.ts](../../backend/app-core/src/digital-twin/source-reader.ts) | 公开服务读取文档/会话，正文 hash 和元数据探测 |
-| [source-index.ts](../../backend/app-core/src/digital-twin/source-index.ts) | 自动来源索引、并集/全局排除、完整性与删除核对 |
-| [scans.ts](../../backend/app-core/src/digital-twin/scans.ts) | 规则与运行编排，复用现有队列/宿主租约 |
-| [service.ts](../../backend/app-core/src/digital-twin/service.ts) | 宿主用例、全局配置与默认知识使用 |
-| [graph-view.ts](../../ui/app-shell/src/digital-twin/graph-view.ts) | 对象详情、局部关系图、身份合并与证据导航 |
-| [scan-view.ts](../../ui/app-shell/src/digital-twin/scan-view.ts) | 规则表单、匹配预览、运行状态与来源明细 |
+| [scan-rules.ts](../../backend/digital-twin/src/scan-rules.ts) | 类型前缀、glob、规则验证与匹配 |
+| [project-catalog.ts](../../backend/digital-twin/src/project-catalog.ts) | 项目文档和原生会话发现、完整范围标记 |
+| [harness-reader.ts](../../backend/digital-twin/src/harness-reader.ts) | harness 分页发现与可见历史读取 |
+| [source-reader.ts](../../backend/digital-twin/src/source-reader.ts) | 公开服务读取文档/会话，正文 hash 和元数据探测 |
+| [source-index.ts](../../backend/digital-twin/src/source-index.ts) | 自动来源索引、并集/全局排除、完整性与删除核对 |
+| [scans.ts](../../backend/digital-twin/src/scans.ts) | 规则与运行编排，复用现有队列/宿主租约 |
+| [service.ts](../../backend/digital-twin/src/service.ts) | 宿主用例、全局配置与默认知识使用 |
+| [graph-view.ts](../../ui/digital-twin-ui/src/graph-view.ts) | 对象详情、局部关系图、身份合并与证据导航 |
+| [scan-view.ts](../../ui/digital-twin-ui/src/scan-view.ts) | 规则表单、匹配预览、运行状态与来源明细 |
 
 公开新入口为 `saveScanRule`、`previewScanRule`；启停、删除与立即扫描沿用 `setScanPlanEnabled/removeScanPlan/runScanPlan`。reader 的 `discover/probe` 是平台无关端口；数据库 driver 不含分身业务。
 
-自动读取受支持的文本文档；PDF、Office、图片等尚未接入正文解析。每来源最大 1 MiB，原生当前分支最大 2000 轮；harness 分页有游标循环与字节上界。最多 10000 来源、50 规则、100 待结束运行、500 当前记忆，运行/检查点及其他记录族各有 10000 上界；页面来源明细展示前 200 条，不限制后台处理这 200 条之外的来源。
+自动读取受支持的文本文档；PDF、Office、图片等尚未接入正文解析。每来源最大 1 MiB，原生当前分支最大 2000 轮；harness 分页有游标循环与字节上界。最多 10000 来源、50 规则、100 待结束运行、500 当前记忆，运行/检查点及其他记录族各有 10000 上界；来源明细按筛选结果分页，每页 20 条，后台处理范围由规则决定。
 
 本地原生 Chat/Agent 默认可使用相关有效知识，无需逐会话、Agent 或模型授权。提取模型与消费模型可不同。检索与发送前仅校验相关知识的来源，不重新扫描全部资料；发送前仍校验知识版本、来源状态、全局忽略及使用总开关，并保留使用回执。旧 grant 记录不再限制使用，CLI grant 命令和会话授权表单已移除。目标只关联既有执行，不自动启动行动。扫描宿主租约的获取、续租与释放在事务内按当前 revision 比较并替换，保留栅栏代数。租约更新只存当前状态，不追加历史版本或独立操作回执。扫描心跳延迟且未被其他宿主接管时，按原 owner/fence 以 CAS 续租，提交前可补续租；已释放或被接管的租约不可复活，旧宿主结果仍拒绝。共享 profile 的租约依赖事务和可比较时钟；真实跨时钟、多端同步、外部备份恢复和完整进程崩溃矩阵不在本次验收内。
 
 提取输入单块上限为 32,768 个 UTF-16 字符（不是 token），检查点仍保存原文偏移。优先在完整会话轮次结束处分块，超长轮次退到消息边界；普通文档优先段落、标题及完整 Markdown 代码围栏边界。单个片段超过上限才硬切，避免拆开 Unicode 代理对。新任务不再添加任意 256 字符重叠，旧在途任务保留原偏移与重叠恢复行为。来源序列化和 hash 不变，不因此重置已完成扫描；这不等同于轮次增量读取。预算仍按实际分块 UTF-8 字节数加关注点、用户身份及 8192 输出额度保守预留，32K 字符不保证适配所有模型上下文或剩余预算。
 
+直接提取使用持久任务绑定的 `twin-analysis-` 会话。运行时不为这种会话打开普通项目文件或进程，先按任务记录确定所属空间，再复核任务状态、模型连接与来源授权。无法匹配任务时拒绝执行并返回 `TWIN_ANALYSIS_PERMISSION_DENIED`。发布扫描器和媒体授权仍按各自的绑定核验。
+
+周期扫描以发现开始时的规则修订为准。入队和跳过都要匹配本轮修订。发现期间新增或变更的规则保留到期状态，下一轮重新发现，避免按空来源推迟执行。
+
 ## 验证
 
-- [规则与自动发现](../../backend/app-core/tests/digital-twin-rules.test.ts)：Memory/IndexedDB 的发现、周期新增、修改、删除、替换、规则并集、全局排除、预览无写入、离线不删和迟到结果；实际项目目录/原生会话；harness 分页与非公开内容过滤。
-- [来源菜单与移除](../../backend/app-core/tests/digital-twin-selection.test.ts)：邮件默认、首次立即扫描、类型覆盖、本地/远程会话、身份提示词、移除后重新加入和迟到结果；[对话框](../../ui/app-shell/tests/digital-twin-source-menu.test.ts) 验证证据展示、删除与路由映射。
-- [实体关系](../../backend/app-core/tests/digital-twin-graph.test.ts)：有效证据投影、关系结构校验、身份合并持久化与遗忘后的图清理。
-- [既有扫描](../../backend/app-core/tests/digital-twin-scans.test.ts)：队列、租约、预算、重开、取消和旧布局迁移。
-- [存储](../../backend/app-core/tests/digital-twin-store.test.ts)：跨文件事务、条件版本、分页和可恢复遗忘。
-- [页面](../../ui/app-shell/tests/digital-twin.test.ts)：新规则表单、预览、草稿恢复、多个规则、Kernel 引用，以及初始化失败重试。
+- [规则与自动发现](../../backend/digital-twin/tests/digital-twin-rules.test.ts) 覆盖 Memory/IndexedDB 的发现、周期新增、修改、删除、替换、规则并集、全局排除、预览无写入、离线不删和迟到结果。[并发入队](../../backend/digital-twin/tests/digital-twin-enqueue.test.ts) 验证规则修订匹配。实际项目目录和原生会话见[宿主集成测试](../../backend/app-core/tests/digital-twin-runtime.test.ts)。
+- [来源菜单与移除](../../backend/digital-twin/tests/digital-twin-selection.test.ts)：邮件默认、首次立即扫描、类型覆盖、本地/远程会话、身份提示词、移除后重新加入和迟到结果；[对话框](../../ui/app-shell/tests/digital-twin-source-menu.test.ts) 验证证据展示、删除与路由映射。
+- [实体关系](../../backend/digital-twin/tests/digital-twin-graph.test.ts)：有效证据投影、关系结构校验、身份合并持久化与遗忘后的图清理。
+- [既有扫描](../../backend/digital-twin/tests/digital-twin-scans.test.ts)：队列、租约、预算、重开、取消和旧布局迁移。
+- [存储](../../backend/digital-twin/tests/digital-twin-store.test.ts)：跨文件事务、条件版本、分页和可恢复遗忘。
+- [页面](../../ui/digital-twin-ui/tests/digital-twin.test.ts)：新规则表单、预览、草稿恢复、多个规则、Kernel 引用，以及初始化失败重试。
 - [SQLite/CLI](../../apps/cli/tests/digital-twin-sqlite.test.ts)：规则持久化重开、真实文件变化与删除、CLI 后台退出。
 - [真实 Kernel 链](../../backend/app-core/tests/digital-twin-runtime.test.ts)：提取、默认知识使用和日志脱敏，外部模型使用模拟 HTTP。
 
@@ -165,6 +171,17 @@ session:harness/codex/temporary-*
 本轮单用户规则与关联视图验证（2026-10-10）：app-core 全量 62 文件 / 414 项通过；规则与图专项 21 项、页面专项 4 项通过；全仓类型、架构、文档、样式检查及 Web 生产构建通过。app-shell 全量 600 项通过、30 项跳过，`session-terminal-node.test.ts` 的 failed 状态用例失败；用 HEAD 原始 app-core 源码隔离复现同一断言，属于本轮之前已有问题。本轮没有执行真实模型或原生桌面端到端验收。
 
 本文是当前规则驱动设计；已被取代的显式来源方案从文档树移除，历史版本可从 Git 查阅。
+
+### 2026-12-12 协调层拆分验证
+
+Chrome 156.0.8078.47 无头模式，NestOS v5.3，改动前取 `0fb4ff68` 工作树，改动后取 `c56f64e4` 工作树。用全新浏览器配置交替运行各三次，表中为中位毫秒数。实际工作台和分身服务使用内存 VFS，预置 45 个文件来源，列表首屏 20 行，模型目录为空，无后台扫描。预载脚本后从点击计至可操作控件出现，逻辑调用包含订阅，进程内调用的 HTTP 请求数均为 0。此场景不计入整站下载和 HTTP 启动耗时。
+
+| 操作 | 拆分前 ms | 拆分后 ms | 两版逻辑调用 |
+| --- | ---: | ---: | ---: |
+| 冷开总览 | 38.1 | 38.6 | 3 |
+| 首开来源 | 33.6 | 31.9 | 7 |
+| 切回总览 | 2.4 | 2.9 | 0 |
+| 切回来源 | 5.4 | 6.3 | 0 |
 
 ## 扫描器与共享工作区演进
 

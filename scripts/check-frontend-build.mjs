@@ -8,10 +8,10 @@ import state from './local-library-state.mjs';
 import { sourceExports, workspacePackages } from './workspace-packages.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
-const names = ['app-shell', 'app-settings', 'llm-ui', 'llm-ui-adapter', 'mdx-adapter', 'ui-common', 'ui-common-adapter', 'vfs-ui', 'mdxeditor'];
+const names = ['app-shell', 'app-settings', 'digital-twin-ui', 'kanban-ui', 'llm-ui', 'llm-ui-adapter', 'mdx-adapter', 'ui-common', 'ui-common-adapter', 'vfs-ui', 'mdxeditor'];
 const snapshot = state.readSelection(root);
 function entry(name, subpath = '') {
-    const library = ['vfs-ui', 'mdxeditor', 'llm-ui', 'kanban', 'mail', 'ui-common'].includes(name);
+    const library = ['vfs-ui', 'mdxeditor', 'llm-ui', 'kanban-ui', 'mail', 'ui-common'].includes(name);
     if (library && snapshot) {
         const specifier = `@nestos/${name}`;
         const consumer = workspacePackages(root).find(pkg => pkg.group !== 'libraries' && pkg.dependencies?.[specifier]);
@@ -33,7 +33,7 @@ await build({
         write: false,
         target: 'esnext',
         minify: false,
-        lib: { entry: Object.fromEntries([...names.map(name => [name, entry(name)]), ['kanban', entry('kanban', '/ui')], ['mail', entry('mail', '/ui')]]), formats: ['es'] },
+        lib: { entry: Object.fromEntries([...names.map(name => [name, entry(name)]), ['mail', entry('mail', '/ui')]]), formats: ['es'] },
     },
 });
 process.stdout.write('All frontend public roots build without backend implementations.\n');

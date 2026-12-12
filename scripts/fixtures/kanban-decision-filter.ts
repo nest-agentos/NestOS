@@ -44,11 +44,15 @@ async function run() {
  const measure=async(operation:string,action:()=>Promise<unknown>|void,ready:()=>boolean)=>{calls=[];const started=performance.now();try{await action();await wait(ready);}catch(error){throw Error(operation+':'+(error instanceof Error?error.message:'UNKNOWN'));}const row={operation,durationMs:Math.round((performance.now()-started)*100)/100,logicalApiCalls:calls.length,httpRequests:0,methods:[...calls]};metrics.push(row);if(row.durationMs>=5000||row.logicalApiCalls>=30)throw Error('PERFORMANCE_LIMIT:'+operation);};
  await measure('cold.open-decision-list',()=>view.start(),()=>['#all-decisions','#decision-modules','#batch-verification'].includes(location.hash)?!!editor.querySelector('.kanban__decision-table')&&!editor.hasAttribute('aria-busy'):visible(editor,'[data-record-resource]'));
  if(location.hash==='#batch-verification'){
-    await measure('warm.open-batch-verification',()=>view.openResource('/board/board/@verification/batch-one'),
-        ()=>!!editor.querySelector('[data-action=batch-verification-task]')&&!!editor.querySelector('details[open]'));
+    await measure('warm.open-batch-verification',()=>view.openResource('/board/board/@verification'),
+        ()=>!!editor.querySelector('[data-action=batch-verification-task]')&&!!editor.querySelector('[data-verification-project-task]'));
     const projectTask=editor.querySelector('[data-verification-project-task=verify-project-fixture]');
     if(!projectTask?.textContent?.includes('项目 B')||!projectTask.textContent.includes('等待部署')||!projectTask.textContent.includes('1 项待验收'))
         throw Error('PROJECT_VERIFICATION_TASK_MISSING');
+    const report=editor.querySelector<HTMLAnchorElement>('[data-action=batch-verification-open][data-verification-path="/board/board/@verification/batch-one"]');
+    if(!report||calls.filter(method=>method==='batchVerification').length!==1)throw Error('BATCH_HISTORY_LINK_MISSING');
+    await measure('warm.open-batch-report',()=>report.click(),
+        ()=>!!editor.querySelector('[data-verification-report] details[open]')&&!editor.hasAttribute('aria-busy'));
     if(calls.filter(method=>method==='batchVerification').length!==1||!editor.querySelector('details[open]')?.textContent?.includes('Checked'))throw Error('BATCH_HISTORY_RECEIPT_MISSING');
     publish({result:'passed',environment:'Google Chrome headless; in-process KanbanClient; no HTTP transport',dataset:{boards:1,decisions:100,pending:1,batches:1,backgroundLoad:'none'},metrics});
     return;

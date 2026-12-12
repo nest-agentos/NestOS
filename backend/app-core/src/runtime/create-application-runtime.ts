@@ -62,13 +62,13 @@ import {UserEventService} from '../events/service';
 import {attachRuntimeEvents} from '../events/runtime-events';
 import {DiagnosticJournal} from '../diagnostics/journal';
 import {seedStudyFiles} from '../presets/study-files';
-import {PublishedScannerCollector} from '../digital-twin/scanner-collector';
+import {
+    bindTwinWorkspaces, isCollectionExecutionSession, isTwinAnalysisSession, PublishedScannerCollector, PublishedScannerExecutor,
+    resolveTwinExecution, type TwinWorkspaceBinding,
+} from '@nestos/digital-twin';
 import {SuperadminSwarmActions} from '../superadmin/swarm-actions';
-import {isCollectionExecutionSession} from '../digital-twin/collection-session';
 import {FlowLibraryCommand,roomPath} from '@nestos/app-contracts';
 import {recoverFlowSchedulers} from './flow-scheduler-recovery';
-import {bindTwinWorkspaces} from '../digital-twin/workspaces';
-import {PublishedScannerExecutor} from '../digital-twin/scanner-executor';
 import {listDreamGitRepositories, readDreamGitHistory} from '../dream/git-history';
 import {DreamHost} from '../dream/host';
 import {DreamScheduleManager} from '../dream/schedule-manager';
@@ -164,7 +164,7 @@ import { recoverSessionsWithLeases } from './session-recovery';
 import { createConversationSystem } from './conversation-system';
 import { createInfrastructure } from './infrastructure';
 import { syncSkillsToKernel } from '../kernel/sync-skills';
-import { DigitalTwinService, type TwinWorkspaceBinding } from '../digital-twin/service';
+import type { DigitalTwinService } from '../digital-twin/service';
 import { createNativeDigitalTwin } from '../digital-twin/native-service';
 import {sessionChannelSkillSource} from '../projects/session-channel-skills';
 
@@ -482,10 +482,9 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
         const twinServices: DigitalTwinService[] = [];
         const executionTwin = async (sessionId: string) => {
             const dream = await dreamHost?.forSession(sessionId);
-            if (dream) return dream;
-            for (const twin of twinServices) if (await twin.ownsExecution(sessionId)) return twin;
-            return digitalTwin;
+            return dream ?? resolveTwinExecution(twinServices, sessionId);
         };
+        const sessionWithoutFiles = (id: string) => isRoomExecutionSession(id) || isTwinAnalysisSession(id);
         const kernel: HeadlessKernelRuntime = await traceBoot('createKernelRuntime', () => createKernelRuntime({
             authorizeProgram: options.moduleAuthorization ? kind => {
                 if (kind.startsWith('flow.')) options.moduleAuthorization?.('flows.execute');
@@ -529,7 +528,7 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
             authorizeMedia: async (request, context) => (await executionTwin(context.sessionId))?.authorizeMedia(request, context),
             storageResolver: new SessionDirectoryStorageResolver(systemFS),
             maxConcurrent: 20,
-            sessionWithoutFiles: isRoomExecutionSession,
+            sessionWithoutFiles,
             fileContextForSession: async id => {
                 const collection = await (await executionTwin(id))?.collectionFiles(id, mailCollection(vfs, notifyMailDownload));
                 if (collection) return collection;
@@ -550,7 +549,7 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
                     () => directoryMounts.processMounts(id));
                 return variables ? withProjectEnvironment(context,variables) : context;
             },
-            configureSession: (id, scope) => isRoomExecutionSession(id) ? undefined : options.kernelPlatform?.configureSession?.(id, scope),
+            configureSession: (id, scope) => sessionWithoutFiles(id) ? undefined : options.kernelPlatform?.configureSession?.(id, scope),
             additionalTools: options.kernelPlatform?.additionalTools,
             scopeForEffect: options.kernelPlatform?.scopeForEffect,
             fileContextForScope: options.kernelPlatform?.fileContextForScope || options.projectExecutionProvider || options.remoteSourceProvider?.process ? async (id, scopeId) => {
@@ -629,8 +628,10 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
                 await initializeProjects();
                 await skillsReady;
                 if (isRoomExecutionSession(id)) return;
-                if (!id.startsWith('twin-analysis-') && !id.startsWith('dream-schedule-')) await measureCallbacks(observed, 'adoptSession', () => projects.adoptSession(id, folder => sessionRepository.reconcileFolder(id, folder, ensureLeases), isSuperadminSessionFolder));
-                if (!id.startsWith('twin-analysis-') && !id.startsWith('dream-schedule-')) await measureCallbacks(observed, 'platformBeforeRecovery', async () => options.kernelPlatform?.beforeSessionRecovery?.(id));
+                if (!isTwinAnalysisSession(id) && !id.startsWith('dream-schedule-')) {
+                    await measureCallbacks(observed, 'adoptSession', () => projects.adoptSession(id, folder => sessionRepository.reconcileFolder(id, folder, ensureLeases), isSuperadminSessionFolder));
+                    await measureCallbacks(observed, 'platformBeforeRecovery', async () => options.kernelPlatform?.beforeSessionRecovery?.(id));
+                }
                 await measureCallbacks(observed, 'contextGcObserve', async () => { await kernel.contextGc?.observeSession(id); });
             }, excluded, 'deferred')).catch(async error => {
                 kernelCore.dispose();

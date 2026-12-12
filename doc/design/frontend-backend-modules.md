@@ -8,11 +8,11 @@
 
 | 归属 | 目录 | 入口规则 |
 |---|---|---|
-| 前端 | ui/app-shell、app-settings、llm-ui-adapter、mdx-adapter、ui-common-adapter 的 src | 不导入后端实现，不创建执行 Runtime |
+| 前端 | ui/app-shell、app-settings、digital-twin-ui、llm-ui-adapter、mdx-adapter、ui-common-adapter 的 src | 不导入后端实现，不创建执行 Runtime |
 | 前端独立库 | libraries/vfs-ui、libraries/mdxeditor、libraries/llm-ui、libraries/ui-common | 保留通用展示、编辑和注入端口 |
 | 后端应用 | backend/app-core/src/host、configuration、settings、projects、session、runtime 等 | 不加载 UI、CSS 或 DOM 组件 |
 | 独立持久执行内核 | libraries/durable-kernel | 仅依赖 vfs-core，运行与纯契约入口分开 |
-| 后端领域与能力 | backend/ 下的 llm-context、llm-session、llm-flow、llm-tasks、kernel-adapters、tools、sanbox、sync-adapters | 领域契约与实现入口分开 |
+| 后端领域与能力 | backend/ 下的 digital-twin、kanban-development、git-delivery、llm-context、llm-session、llm-flow、llm-tasks、kernel-adapters、tools、sanbox、sync-adapters | 领域契约与实现入口分开 |
 | 后端独立库 | device-tty、driver-llm、cells-driver、vfs-sync、vfsdriver-* 的实现 | 存储、网络和执行能力由宿主选择 |
 | 共享应用契约 | shared/app-contracts/src | 应用 DTO、事件、设置端口、身份与纯变换；无执行或存储实现 |
 | 所属领域契约 | 各包公开 contracts 入口及目录 | 类型、命令标识与纯校验；不转发执行类的运行时值 |
@@ -29,6 +29,19 @@
 Kanban 是混合入口独立库：ui/ 属于前端，contracts/ 与 utils/ 属于共享，其余实现属于后端。安装制品中的匿名 chunk 按随包 sourcemap 的原始源码路径判定；全部来自共享目录才视为共享。缺失、损坏或越出包源码目录的映射按后端处理；混合前后端的 chunk 在双方构建中均拒绝。不能按 hash 文件名放行。前端公开入口构建在制品模式下读取已安装的 kanban/ui，HTTP release 构建验证真实快照依赖图。
 
 ## app-shell 与 app-core
+
+应用协调层负责选择端口、传递当前授权、关联跨模块结果和释放资源。领域模块经公开入口接入，UI 只消费共享服务契约。以下工作区均随应用源码构建。
+
+| 功能 | 规则和呈现归属 | 协调层保留 |
+| --- | --- | --- |
+| 数字分身 | [领域服务](../../backend/digital-twin/src/index.ts) 与[工作台](../../ui/digital-twin-ui/src/index.ts) | app-core 绑定授权空间、采集文件与邮件，app-shell 绑定窗口和工具箱 |
+| 软件交付批量验证 | [开发插件](../../backend/kanban-development/src/software-batch-verification.ts) 和 Git 交付端口 | app-core 读取授权项目、部署、会话与通知端口 |
+| 看板与梦境模型默认值 | [设置模块](../../ui/app-settings/src/factories/harness-sections.ts) | app-shell 传递服务，设置模块按页签延迟创建表单 |
+| 工作台列表和窗口 | [vfs-ui](vfs-ui-boundary-review.md) 拥有行结构、勾选控件与范围计算，workbench 和 workbench-ui 提供窗口状态及控件 | app-shell 传递条目数据、可选范围与业务动作 |
+
+分身的两端直接消费应用服务契约，后端还依赖执行栈，因此使用随 NestOS 构建的私有工作区。可跨项目使用的列表机制在现有 vfs-ui 维护。新增功能按职责选择入口，跨模块装配保留在协调层，避免在这里再建仅转发导出的文件。
+
+2026-12-12 看板设置实测使用 Chrome 156.0.8078.47 和 v5.3 的 `c56f64e4` 工作树。两块看板、三个执行器字段，真实领域服务和 SeqFile 存储，进程内调用，无后台作业。冷开看板 101.4 ms，热开菜单设置 39.8 ms，保存 14 ms，热开侧栏设置 9.3 ms，每步 2 次逻辑调用、0 次 HTTP。验收命令为 `pnpm test:kanban-settings-browser`。
 
 app-shell 接收 `ApplicationClient` 的 `services: ApplicationServices` 与 `backend: ApplicationBackend`。前端接口显式声明，不从 Runtime 或后端构造接口派生；UI 不传 repository、kernel、LLM service 或服务工厂。`AppHandle.services` 不提供 Runtime 的 dispose、openConversation、RunCatalog；宿主拥有运行时生命周期。
 

@@ -1,4 +1,4 @@
-import {KanbanBoardSettings} from './board-settings';
+import {KanbanBoardSettings} from '@nestos/app-settings/board-settings';
 import {ACTION_ICONS, CHAT_ICONS, createModuleLogger, randomUUID, t} from '@nestos/common';
 import type {KanbanBoardSummary, KanbanClient, KanbanCommand} from '@nestos/kanban/contracts';
 

@@ -1,5 +1,7 @@
 # @nestos/app-core
 
+看板批量验证通过 `presets/kanban-batch-verification.ts` 装配宿主授权的项目与部署查询、验证执行、会话及通知端口。待办登记、合并回执补读、批次策略、修复与豁免归 `@nestos/kanban-development`。Git 祖先关系由 `@nestos/git-delivery/runtime` 核对，无法检查时保留未知。
+
 Kanban 的实际执行者按 WorkItem ↔ Session 关联，执行绑定通过 nestos-execution-session 外部引用与核心状态同事务保存；Dispatch 记录尝试身份，自动适配使用真实 executionSessionId。queryActivity/executionSession 只投影 Session 状态与活动，不向看板暴露内部 Task；普通 participants 不触发执行标记。Session 状态取授权来源的冷摘要，lastActivityAt 不能使用读取、心跳或 manifest.updatedAt 补齐；过期/不可达不计活跃。源端授权和只读核对留在应用集成层。
 
 Kanban 通用规则、契约与 SeqFile 存储位于独立库 `@nestos/kanban`（仅依赖 vfs-core）。本包 kanban/ 仅承担授权 Session 来源读取、远程客户端绑定、正式发布 Agent/Flow 调用、Kernel 回执核对和 UserEventService 投影。扫描状态机、远程事务编码、执行日志与恢复及活动投影归独立库；应用仅提供端口，不改写 reducer、不代转出库 API。资源声明保留在 resources，安装与适配代码位于 presets，借助库 installKanbanContent 安装。独立执行桥先保存冻结请求及 submitting 标记再调用执行入口，重启只核对原身份；unknown 不重派。Runtime 关停先停止准入和监听、排空事务与观察，再关闭 VFS；恢复错误通过现有 global event/notify 去重报告。个人看板显式启用 AI 协作后复用正式发布调用分析与执行，默认关闭；项目接线仍使用 configureKanban，见 [协调设计](../../doc/design/kanban-coordination.md)。
@@ -125,8 +127,7 @@ pnpm --filter @nestos/app-core typecheck
 
 - 项目收藏位于 `projects/favorites/`：contracts 定义存储/变更端口，policy 无 I/O，store 封装 SeqFile 事务，service 串行化同项目读写，lifecycle 适配 VFS 提交事件；UI 跳转展示策略留在 app-shell。
 
-- `digital-twin/` 提供 DigitalTwinService：来源、Kernel 提取、审核、默认知识检索、发送前校验、目标与遗忘；SeqTwinStore 以固定索引页和版本链实现原子存储/清理，只用公开 VFS 契约，不访问数据库内部。native-service 负责运行时装配，UI 在 app-shell。普通 Memory 工具不读写分身资源。支持规模、布局版本和适配器局限见 [数字分身设计](../../doc/design/digital-twin.md)。
-- 扫描计划与运行在 `digital-twin/scan-*` 和 `scans.ts`；SeqFile CAS 保存队列、检查点和宿主 fence，Kernel 负责实际提取任务。默认串行、在线 15 秒检查；自动触发是间隔/变化轮询。Runtime 退出先关闭扫描，CLI 一次性管理用 `digitalTwinAutoStart=false`，`twin watch` 显式开启；不把界面页面生命周期当作后台服务生命周期。
+- `digital-twin/` 保留宿主装配、采集文件授权与邮件接入、日志脱敏。领域服务、来源、扫描、知识与存储由 [@nestos/digital-twin](../digital-twin/AGENTS.md) 维护。保留现有 DigitalTwinService 构造入口和 collectionFiles 绑定。Runtime 退出先关闭扫描，CLI 一次性管理用 `digitalTwinAutoStart=false`，`twin watch` 显式开启。
 
 - `browser-routes.ts` 是路由语义唯一来源；显式的 Session manifest `folder: null` 表示根目录，不回退到陈旧路由前缀。远程 provider 的实例方法必须保留 receiver，不能取出后无绑定调用。
 
@@ -145,12 +146,6 @@ NestOS Agent 默认执行策略位于 `src/resources/agents/direct-agent.json`�
 - `projects/sync` 封装项目同步策略与绑定生命周期，`ApplicationRuntimeOptions.sync` 注入宿主 provider/coordinator 后开放 `runtime.projectSync`；默认不创建连接。文件机制归 `vfs-sync`，具体 HTTP 与 IndexedDB 不进入本包。
 
 - `projects/project-directory-recovery.ts` 恢复有数据的工作台直属旧目录：条件补建 info.seq、沿用旧项目身份与会话归属；不移动正文，读取故障或根重叠不能当作不存在。
-
-- 分身扫描规则通过 `scan-rules` / `source-index` 维护自动来源；`project-catalog` / `harness-reader` 复用项目与会话公开接口。文件的到期检查核对正文 hash，失败范围不推断删除。新规则全局模型/预算，明确主体信息自动生效；layout 8 原子迁移 2/3/4/5/6/7，旧指定来源计划保留兼容。
-
-- 扫描 `focus` 随 run/scope 固化并参与检查点身份；无关注点的旧检查点保持兼容。规则停用或删除保留知识快照，`retained` 不代表继续读取源文件；全局排除仍使其失效。`graph.ts` 从可用记忆派生图，人物合并通过 entity 映射与版本检查点完成，不能按同名自动合并。
-
-- 数字分身仅自动加入邮件；普通工作区目录由 `workspace-catalog` 补充发现，菜单显式规则按来源身份匹配、最具体范围决定类型。`selection` / `identity` 封装类型与用户身份；移除来源清理派生知识但保留禁用定位记录，禁止永久墓碑阻止显式重新加入。
 
 启动扫描：项目身份目录最多 4 路并发，initializeSources 复用身份扫描并仅在目录变更后重读；Session 租约通过 acquireMany 在同一事务批量观察并提交，保持单写者与 fencing token。并发核对失败先排空在途工作再清理租约，Kernel 批量恢复必须等待全部核对成功。回归见 session-recovery、session-lease、map-concurrent、projects 与 http-app 的 storage 测试。
 
@@ -222,14 +217,6 @@ RemoteConversationStore 的 load/save/submitted 在同实例串行，避免延�
 原生队列的 enqueue/editInstructionQueue 经显式 RPC 暴露，与原发送 tail 独立；ConversationView 在队首派发回执悬挂时继续观察，持久化由 RemoteConversationStore 校验队列修订。ConversationRegistry 由项目宿主持有，跨视图复用同一控制器并在存在可派发队列或未确认回执时保留观察；宿主关闭才统一释放。
 
 configuration/agent-publications 只解析 Agent 发布所需的 Flow 修订、公开范围和默认实参；不创建 Task、不获取 Connection、不持有队列。runtime 只接线；发布事务与原操作回执由 Session 配置服务管理。
-
-数字分身的月度 token 额度按 UTC 自然月独立于累计预算检查；metering 与 job/累计预留在同一 SeqFile 事务提交。结算回原预留月份，未知用量保留 pending，不将估算 token 表示为供应商费用。旧账不回填、不重置。
-
-数字分身 `scanner-executor` 复用发布 Agent / Flow 的独立调用和 Kernel 回执；工具与 MCP 通过 Flow 接入。`scanner-input` 保存空间内文本快照，工作区文件仍经过来源授权；`scanner-authority` 绑定子 Session、发送前复验与逐 attempt 额度。`workspaces` 只提供宿主授权的独立空间句柄，读写权限在后端强制；runtime 按真实执行绑定路由到所属空间，不以界面选择作为全局授权状态。当前文本扫描不接入 harness、媒体、动态委派及嵌套独立调用，范围见扫描器设计文档。
-
-- 数字分身可在每次扫描前执行单独冻结的采集 Flow，仅允许静态 Tool/Transform/Return，禁止模型、嵌套调用和来源变化触发；先保存工作区来源再重新发现，来源与知识继续用原 hash/证据机制。maxOutputTokens 同规则/运行/job 冻结并在发送前强制上限，layout 8 阻断旧客户端忽略新约束。
-
-扫描器以触发方式、动作、结果接纳组合规则；collection 可直接绑定固定版本 Tool，复用 kernel-adapters.tool 与 tool.call，不创建包装 Flow。collect 模式不要求模型或来源范围，也不参与知识规则匹配。triggerScanPlan 的 eventId 回执与入队原子提交；重复事件返回原运行，运行中新增事件合并到后续队列，event 不参与定时调度。Tool 能力获取前后复验空间、规则和目录签名；MCP 未进入直接采集目录时不在 UI 冒充可用。
 
 笔记 `vfs/cloze-lifecycle.ts` 在 Runtime 生命周期监听 notes nav 自身的缓存文件视图（VFS 事件按 view 隔离），维护统一 `/.nestos/cloze-srs.seq` 的文档路径 key；未打开的文件同样跟随重命名/移动，删除目录按路径边界清理。记录迁移在 SeqFile 事务中执行，空状态不创建存储；跨 nav 迁移不在支持范围内。
 

@@ -1,5 +1,5 @@
 import type {DreamSource, SourceBatch, SourcePort} from '@nestos/dream';
-import type {TwinSourceReader} from '../digital-twin/domain';
+import type {TwinSourceReader} from '@nestos/digital-twin';
 import type {ProjectRemoteMountService} from '../projects/remote-mounts';
 import {dreamRemoteSourcePort, type DreamRemoteSource} from './remote-source';
 

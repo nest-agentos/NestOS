@@ -1,7 +1,7 @@
 import {createModuleLogger, sha256HexSync} from '@nestos/common';
 import type {DreamSource, SourceAuthority, SourcePort} from '@nestos/dream';
-import type {NestosTwinSourceReader} from '../digital-twin/source-reader';
-import {TWIN_MANAGED_SOURCE_MAX_BYTES} from '../digital-twin/chunking';
+import {TWIN_MANAGED_SOURCE_MAX_BYTES, type NestosTwinSourceReader} from '@nestos/digital-twin';
+import {isDreamSessionName} from './session-name';
 
 export interface DreamSessionSource {id: string; projectId: string; connectionId: string; sessionId: string; title?: string; profileId?: string; maxRounds: number; since?: number}
 const log = createModuleLogger('dream-session-source');
@@ -20,8 +20,8 @@ export function sessionSourcePort(selected: DreamSessionSource, reader: Pick<Nes
             check(source); if (!Number.isSafeInteger(limit) || limit < 1) throw new Error('DREAM_SOURCE_LIMIT');
             const result = frozen.sessionId === '*'
                 ? (frozen.profileId
-                    ? await reader.readHarnessProfileWindow!(frozen.projectId, frozen.profileId, frozen.maxRounds, frozen.since, source.cursor)
-                    : await reader.readLocalProjectSessionsWindow!(frozen.projectId, frozen.maxRounds, frozen.since, source.cursor))
+                    ? await reader.readHarnessProfileWindow!(frozen.projectId, frozen.profileId, frozen.maxRounds, frozen.since, source.cursor, isDreamSessionName)
+                    : await reader.readLocalProjectSessionsWindow!(frozen.projectId, frozen.maxRounds, frozen.since, source.cursor, id => id.startsWith('dream-schedule-')))
                 : (frozen.profileId
                     ? await reader.readHarnessWindow(frozen.projectId, frozen.profileId, frozen.sessionId, frozen.maxRounds, source.cursor)
                     : await reader.readSessionWindow(frozen.sessionId, frozen.maxRounds));

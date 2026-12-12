@@ -1,13 +1,12 @@
 import {ACTION_ICONS, ENTITY_ICONS, FILE_BROWSER_ICONS, createModuleLogger, fileTypeIcon, randomUUID, t} from '@nestos/common';
 import {PagedListViewport, TagChipBar, TriStateSelectButton, type TagChipItem} from '@nestos/ui-common';
-import {createNavigationRow, formatDisplayLabel, navigationTimeDetails} from '@nestos/vfs-ui';
-import {SegmentedControl} from '@nestos/workbench-ui';
+import {createNavigationRow, createSelectionLead, formatDisplayLabel, navigationTimeDetails, visibleSelectionRange} from '@nestos/vfs-ui';
+import {decorateButton, SegmentedControl} from '@nestos/workbench-ui';
 import {archiveButton} from '../workbench/archive-button';
 import type {ProjectFolder, RecentProjectSession, RoomSummary, WorkbenchTagPage, WorkbenchTagQuery, WorkbenchTagRow} from '@nestos/app-contracts/services';
-import {roomRoute} from '@nestos/app-contracts';
+import {roomRoute, tagAttention} from '@nestos/app-contracts';
 import {workbenchTimestamp} from '../workbench/directory-presentation';
 import {nestOSVFSPresentation} from '../browser/vfs-presentation';
-import {decorateButton} from '../workbench/controls';
 import {showNameDialog} from '../files/project-dialog';
 import {compactParentPath, displayRelativePath} from './path-display';
 import type {ResourceTagMeta, ResourceTagStore} from './resource-tags';
@@ -19,7 +18,6 @@ import {
     TAG_ID_ALL_PROJECTS,
     TAG_ID_UNTAGGED,
     activeTagIds,
-    attentionFromPhase,
     buildTagChips,
     buildTaggedEntries,
     filterTaggedEntries,
@@ -452,11 +450,8 @@ export class TagDrawer {
 
     private toggleRowSelection(entry: TaggedWorkbenchEntry, shiftKey: boolean): void {
         if (shiftKey && this.lastSelectedKey) {
-            const keys = this.visibleEntries.map(item => item.key);
-            const from = keys.indexOf(this.lastSelectedKey), to = keys.indexOf(entry.key);
-            if (from >= 0 && to >= 0) {
-                for (let i = Math.min(from, to); i <= Math.max(from, to); i++) this.selectedKeys.add(keys[i]!);
-            }
+            const keys = this.selectableEntries().map(item => item.key);
+            for (const key of visibleSelectionRange(keys, this.lastSelectedKey, entry.key)) this.selectedKeys.add(key);
         } else if (this.selectedKeys.has(entry.key)) {
             this.selectedKeys.delete(entry.key);
         } else {
@@ -814,11 +809,11 @@ export class TagDrawer {
     }
 
     private pagedRow(row: WorkbenchTagRow): TaggedWorkbenchEntry {
-        const local = this.options.localStatus?.(row.path);
+        const local = this.options.localStatus?.(row.path), phaseAttention = tagAttention(row.phase);
         return {...row, children: row.children?.map(child => this.pagedRow(child)),
             userTags: row.tags, systemTagId: projectTagId(row.projectId), systemTagLabel: '#' + row.projectName,
-            attention: local?.attention ?? attentionFromPhase(row.phase),
-            statusText: local?.statusText ?? (row.phase && attentionFromPhase(row.phase) !== 'idle' ? monitorPhaseLabel(row.phase) : undefined)};
+            attention: local?.attention ?? phaseAttention,
+            statusText: local?.statusText ?? (row.phase && phaseAttention !== 'idle' ? monitorPhaseLabel(row.phase) : undefined)};
     }
 
     private renderPaged(): void {
@@ -982,11 +977,15 @@ export class TagDrawer {
         const navigation = entry.kind === 'session' || entry.kind === 'swarm';
         const row = navigation ? this.createConversationRow(entry, main, disclosure, selected, roomBranch) : document.createElement('div');
         row.classList.add('workbench-tag-row');
+        row.classList.toggle('workbench-tag-row--conversation', navigation);
         row.classList.toggle('is-selected', selected);
         row.dataset.kind = entry.kind;
         row.dataset.attention = entry.attention;
         if (!navigation) {
-            main.append(this.createTopLine(entry, selected, roomBranch), this.createMetaLine(entry));
+            const icon = entry.kind === 'dream' ? ACTION_ICONS.calendarView
+                : fileTypeIcon(entry.relativePath ?? entry.path, entry.kind === 'directory');
+            if (!roomBranch) row.append(this.createLeadCheckbox(entry, icon, selected));
+            main.append(this.createTopLine(entry), this.createMetaLine(entry));
             row.append(main);
         }
         if (!roomBranch) row.append(this.createRowActions(entry));
@@ -994,29 +993,10 @@ export class TagDrawer {
     }
 
     private createLeadCheckbox(entry: TaggedWorkbenchEntry, iconHtml: string, selected: boolean): HTMLElement {
-        const lead = document.createElement('span');
-        lead.className = 'workbench-tag-row__lead';
-        const icon = document.createElement('span');
-        icon.className = 'workbench-tag-row__lead-icon';
-        icon.setAttribute('aria-hidden', 'true');
-        icon.innerHTML = iconHtml;
-        const check = document.createElement('input');
-        check.type = 'checkbox';
-        check.className = 'workbench-tag-row__check';
-        check.checked = selected;
-        check.setAttribute('aria-label', entry.title);
-        check.addEventListener('click', event => {
-            event.stopPropagation();
-            this.toggleRowSelection(entry, event.shiftKey);
-        });
-        lead.addEventListener('click', event => {
-            event.stopPropagation();
-            if (event.target !== check) {
-                event.preventDefault();
-                this.toggleRowSelection(entry, event.shiftKey);
-            }
-        });
-        lead.append(icon, check);
+        const lead = createSelectionLead({iconHTML: iconHtml, label: entry.title, selected,
+            selectionMode: this.selectionMode || this.selectedKeys.size > 0,
+            toggle: event => this.toggleRowSelection(entry, event.shiftKey)});
+        lead.classList.add('workbench-tag-row__lead');
         return lead;
     }
 
@@ -1066,17 +1046,15 @@ export class TagDrawer {
         const kind = entry.attention === 'attention' ? 'blocked' : entry.attention === 'idle' ? undefined : entry.attention;
         const iconHtml = entry.kind === 'swarm' ? ACTION_ICONS.room : ENTITY_ICONS.chat;
         const {row, content, details: metadata} = createNavigationRow(title, {
-            icon: iconHtml,
+            icon: iconHtml, selected, leading: roomBranch ? undefined : this.createLeadCheckbox(entry, iconHtml, selected),
             details, modifiedAt: entry.activityAt, locale: nestOSVFSPresentation.locale,
             status: {kind, tooltip: entry.statusText}, disclosure,
         });
-        if (!roomBranch) content.querySelector('.vfs-node-item__icon')?.replaceWith(this.createLeadCheckbox(entry, iconHtml, selected));
-        content.classList.toggle('is-selected', selected);
         if (entry.statusText && !kind) title.title += '\n' + entry.statusText;
         const tags = this.createMetaLine(entry, false);
         if (tags.childElementCount) metadata.append(tags);
         content.addEventListener('click', event => {
-            if (event.target instanceof Element && !event.target.closest('button, input, .workbench-tag-row__lead'))
+            if (event.target instanceof Element && !event.target.closest('button, input'))
                 this.activateRow(entry, roomBranch, event);
         });
         return row;
@@ -1103,22 +1081,9 @@ export class TagDrawer {
         return edit;
     }
 
-    private createTopLine(entry: TaggedWorkbenchEntry, selected = false, roomBranch = false): HTMLElement {
+    private createTopLine(entry: TaggedWorkbenchEntry): HTMLElement {
         const top = document.createElement('div');
         top.className = 'workbench-tag-row__top';
-        const iconHtml = entry.kind === 'swarm' ? ACTION_ICONS.room
-            : entry.kind === 'dream' ? ACTION_ICONS.calendarView
-            : entry.kind === 'file' || entry.kind === 'directory' ? fileTypeIcon(entry.relativePath ?? entry.path, entry.kind === 'directory')
-            : ENTITY_ICONS.chat;
-        if (!roomBranch) {
-            top.append(this.createLeadCheckbox(entry, iconHtml, selected));
-        } else {
-            const icon = document.createElement('span');
-            icon.className = 'workbench-tag-row__icon';
-            icon.setAttribute('aria-hidden', 'true');
-            icon.innerHTML = iconHtml;
-            top.append(icon);
-        }
         const title = document.createElement('span');
         title.className = 'workbench-tag-row__title';
         title.textContent = formatDisplayLabel(entry.title);

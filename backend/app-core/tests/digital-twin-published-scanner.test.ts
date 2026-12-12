@@ -1,11 +1,9 @@
-import {SeqTwinStore} from '../src/digital-twin/seq-twin-store';
-import {TwinRecords} from '../src/digital-twin/records';
-import {KernelTwinExtractor} from '../src/digital-twin/extraction';
+import {KernelTwinExtractor, SeqTwinStore, type TwinAnalysisJob} from '@nestos/digital-twin';
 import {buildTool, TaskListTool, type Tool} from '@nestos/tools';
 import {afterEach, expect, it, vi} from 'vitest';
 import {MemoryBackend} from '@nestos/vfs-core';
 import {FlowLibraryCommand} from '@nestos/app-contracts';
-import {t} from '@nestos/common';
+import {randomUUID, t} from '@nestos/common';
 import type {FlowDraft} from '@nestos/llm-flow/contracts';
 import {createApplicationRuntime} from '../src/runtime/create-application-runtime';
 const cleanup: Array<() => Promise<void>> = [];
@@ -95,6 +93,20 @@ async function setup(withOrganization = false, additionalTools: Tool[] = []) {
     await twin.configure({connectionId: 'default'}, (await twin.getSettings()).revision);
     return {runtime, twin, requests, backend};
 }
+it('rejects unbound extraction sessions before any model request', async () => {
+    const {runtime, requests} = await setup();
+    const extractor = new KernelTwinExtractor(runtime.kernel.kernel);
+    const job = {sessionId: 'twin-analysis-' + randomUUID(), connectionId: 'default', reservedTokens: 1000} as TwinAnalysisJob;
+    try {
+        await expect(extractor.run(job, text, async () => {})).rejects.toMatchObject({
+            detail: expect.stringContaining('TWIN_ANALYSIS_PERMISSION_DENIED'),
+        });
+        expect(requests).not.toHaveBeenCalled();
+    } finally {
+        await extractor.cleanup(job);
+    }
+});
+
 it('runs a published Flow from a text snapshot and accepts its supported result only after review', async () => {
     const {runtime, twin, requests} = await setup();
     const flow: FlowDraft = {id: 'scan-fixture' as never, name: 'Scan fixture', draftVersion: 1, updatedAt: 0, layout: {},
@@ -332,9 +344,11 @@ it.each(['prepared', 'submitted', 'result-ready'] as const)('reopens the full ru
         const stopping = runtime.quiesce(); release(); await stopping;
         const before = (await twin.snapshot()).jobs[0];
         if (phase === 'submitted') {
-            const records = new TwinRecords(await SeqTwinStore.open(await runtime.vfs.openFileSystem('/'), 'personal', 'admin'));
-            const run = (await records.get<Record<string, unknown>>('scan-run', id))!;
-            await records.save('scan-run', id, {...run.data, state: 'running', owner: 'previous-host'}, run.revision);
+            const store = await SeqTwinStore.open(await runtime.vfs.openFileSystem('/'), 'personal', 'admin');
+            const run = (await store.read({family: 'scan-run', id}))!;
+            await store.commit({operationId: randomUUID(), expectedForgetEpoch: (await store.inspect()).forgetEpoch,
+                writes: [{family: 'scan-run', id, expectedRevision: run.revision,
+                    payload: {...run.payload, state: 'running', owner: 'previous-host'}}]});
         }
         expect(requests).toHaveBeenCalledTimes(phase === 'result-ready' ? 1 : 0);
         await runtime.dispose();

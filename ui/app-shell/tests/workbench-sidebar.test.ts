@@ -2,7 +2,7 @@
 import {afterEach, expect, it, vi} from 'vitest';
 import {WorkbenchSidebar} from '../src/workbench/sidebar';
 import {WorkbenchTabs} from '../src/workbench/tabs';
-import {readWorkbenchSnapshot, type WorkbenchSnapshot} from '../src/workbench/state';
+import {readWorkbenchSnapshot, type WorkbenchSnapshot} from '@nestos/workbench';
 
 const cleanup: Array<() => void | Promise<void>> = [];
 afterEach(async () => {for (const close of cleanup.splice(0).reverse()) await close(); document.body.replaceChildren(); vi.unstubAllGlobals(); vi.restoreAllMocks();});

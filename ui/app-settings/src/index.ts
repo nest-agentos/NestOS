@@ -5,6 +5,7 @@ import './styles/styles.css';
 import { SettingsEngine } from './engine/SettingsEngine';
 
 export * from './types/types';
+export {harnessSettingsSections} from './factories/harness-sections';
 export { createSettingsFactory, type LLMUIEditors, type SettingsFactoryOptions } from './factories/settingsFactory';
 
 /** Settings navigation is local presentation and does not load settings data. */

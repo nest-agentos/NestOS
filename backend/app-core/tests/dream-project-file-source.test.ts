@@ -1,7 +1,7 @@
 import {expect, it} from 'vitest';
 import {createVFS, MemoryBackend} from '@nestos/vfs-core';
 import {scanSources} from '@nestos/dream';
-import {NestosTwinSourceReader} from '../src/digital-twin/source-reader';
+import {NestosTwinSourceReader} from '@nestos/digital-twin';
 import {dreamProjectFileReader} from '../src/dream/project-file-source';
 import {dreamRemoteSourcePort} from '../src/dream/remote-source';
 import {DreamEvidenceStore} from '../src/dream/evidence-store';

@@ -37,6 +37,7 @@
     "@nestos/llm-ui-adapter": "workspace:*",
     "@nestos/mail": "workspace:*",
     "@nestos/kanban-ui": "workspace:*",
+    "@nestos/digital-twin-ui": "workspace:*",
     "@nestos/dream-ui": "workspace:*",
     "@nestos/entertainment-ui": "workspace:*",
     "@nestos/cchess": "workspace:*",

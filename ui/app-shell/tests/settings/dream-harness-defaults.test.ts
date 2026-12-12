@@ -1,9 +1,8 @@
 // @vitest-environment jsdom
 import {afterEach, expect, it, vi} from 'vitest';
-import {createSettingsFactory, type SettingsFactoryOptions} from '@nestos/app-settings';
+import {createSettingsFactory, harnessSettingsSections, type SettingsFactoryOptions} from '@nestos/app-settings';
 import {t} from '@nestos/common';
 import type {DreamService, ProjectService} from '@nestos/app-contracts/services';
-import {mountDreamHarnessSettings} from '../../src/dream/model-defaults-section';
 import {DreamPage} from '../../src/dream/page';
 
 afterEach(() => {vi.restoreAllMocks(); document.body.replaceChildren();});
@@ -21,19 +20,18 @@ it('adds Dream tab under Settings -> Models & Services and saves observe + conso
         saveDreamHarnessDefaults: vi.fn(async req => ({revision: req.revision + 1, harness: req.harness ?? undefined})),
     };
     class Editor {async init(host: HTMLElement) {host.textContent = 'Models';} async destroy() {}}
-    const dreamSection = vi.fn(async (host: HTMLElement) => mountDreamHarnessSettings(host, port));
     const kanbanSection = vi.fn(async () => ({destroy() {}}));
     const factory = createSettingsFactory({
         llmUiEditors: {ModelDefaultsEditor: Editor},
         modelDefaultsSection: kanbanSection,
-        dreamDefaultsSection: dreamSection,
+        ...harnessSettingsSections(port),
     } as unknown as SettingsFactoryOptions);
 
     const host = document.createElement('div');
     const editor = await factory(host, {target: {kind: 'configuration', id: 'model-defaults'}} as never);
     const tabs = host.querySelectorAll<HTMLButtonElement>('[role=tab]');
     expect([...tabs].map(tab => tab.textContent)).toEqual([t('modelDefaults.modelsTab'), t('modelDefaults.kanbanTab'), t('modelDefaults.dreamTab')]);
-    expect(dreamSection).not.toHaveBeenCalled();
+    expect(port.readDreamHarnessDefaults).not.toHaveBeenCalled();
 
     tabs[2].click();
     await vi.waitFor(() => expect(host.querySelector<HTMLSelectElement>('select[name=dream-harness-observe-profile]')?.value).toBe('codex'));

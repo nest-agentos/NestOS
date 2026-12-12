@@ -31,7 +31,7 @@ interface Options {
     uiPreferences?: ToolboxPreferencesPort;
     executorUsage?: import('@nestos/ui-common-adapter').EditorOptions['executorUsage'];
     agentsInWorkbench?: boolean;
-    workbenchState?: import('../workbench/state').WorkbenchStatePort;
+    workbenchState?: import('@nestos/workbench').WorkbenchStatePort;
     windows?: import('../workbench/windows').WorkbenchWindowBinding;
 }
 /** The toolbox owns its projection lifetime and editor wiring as one module. */

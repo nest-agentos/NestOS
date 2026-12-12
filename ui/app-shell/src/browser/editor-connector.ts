@@ -17,8 +17,8 @@ import { LatestViewLoad, type ViewLoad } from '../lifecycle/view-load';
 import { WorkbenchTabs, type WorkbenchTab } from '../workbench/tabs';
 import { WorkbenchSidebar } from '../workbench/sidebar';
 import { createDirectoryView, refreshDirectoryList, relocateDirectoryList } from '../workbench/directory-list';
-import type { WorkbenchStatePort } from '../workbench/state';
-import { fileWindowLabel } from '../workbench/window-identity';
+import type { WorkbenchStatePort } from '@nestos/workbench';
+import { fileWindowLabel } from '@nestos/workbench';
 import { fileDirectoryBreadcrumbs } from '../workbench/directory-breadcrumbs';
 
 export interface ConnectOptions<Node extends VFSNodeUI = VFSNodeUI> {

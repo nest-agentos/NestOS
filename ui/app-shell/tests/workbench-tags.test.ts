@@ -521,6 +521,27 @@ describe('ResourceTagStore and tag workbench index', () => {
         drawer.destroy();
     });
 
+    it('extends a tag selection in visible order without opening any row', async () => {
+        const open = vi.fn(async () => {});
+        const drawer = new TagDrawer({
+            store: new ResourceTagStore(createMemoryBackend()), projects: async () => [makeProject('p1', 'Core')],
+            recentSessions: async () => [1, 2, 3, 4].map(i => ({
+                path: folderBrowserPath('/p1') + '/s' + i, title: 'Chat ' + i, projectId: 'p1', activityAt: i, phase: 'idle' as const,
+            })),
+            showDream: false, open, report: vi.fn(),
+        });
+        drawer.setVisible(true);
+        drawer.setExpanded(true);
+        const inputs = () => drawer.element.querySelectorAll<HTMLInputElement>('.workbench-tag-row input[type=checkbox]');
+        await vi.waitFor(() => expect(inputs()).toHaveLength(4));
+        inputs()[3]!.click();
+        inputs()[0]!.click();
+        inputs()[2]!.dispatchEvent(new MouseEvent('click', {bubbles: true, shiftKey: true}));
+        expect([...inputs()].map(input => input.checked)).toEqual([true, true, true, true]);
+        expect(open).not.toHaveBeenCalled();
+        drawer.destroy();
+    });
+
     it('shows archive and tag actions on multi-swarm workflow roots in TagDrawer and WorkflowFamilyList', async () => {
         const store = new ResourceTagStore(createMemoryBackend());
         const runId = '11111111-1111-4111-8111-111111111111';
@@ -636,6 +657,9 @@ describe('ResourceTagStore and tag workbench index', () => {
         });
         await vi.waitFor(() => expect(fileTab().hidden).toBe(false));
         expect(drawer.element.querySelector('.workbench-tag-row__title')?.textContent).toBe('release.md');
+        const checkbox = drawer.element.querySelector<HTMLInputElement>('.workbench-tag-row input[type=checkbox]')!;
+        expect(checkbox.getAttribute('aria-label')).toBe('release.md');
+        expect(checkbox.closest('button')).toBeNull();
 
         // Removing the last tag removes the file from Tags tab and hides the Files scope again
         await store.setTags(ref.key, [], {

@@ -1,12 +1,12 @@
 import type {ProjectFolder, RecentProjectSession, RoomSummary} from '@nestos/app-contracts/services';
-import {roomPath} from '@nestos/app-contracts';
+import {roomPath, tagAttention} from '@nestos/app-contracts';
 import {t} from '@nestos/common';
 import type {TagChipItem, TagChipStatus} from '@nestos/ui-common';
 import {projectDreamResource} from './navigation-policy';
 import {resourceTagKey, type ResourceTagStore, type TaggedResourceKind} from './resource-tags';
-import {monitorPhaseGroup, monitorPhaseLabel} from './session-monitor-status';
+import {monitorPhaseLabel} from './session-monitor-status';
 
-export type AttentionLevel = 'attention' | 'failed' | 'running' | 'idle';
+export type AttentionLevel = ReturnType<typeof tagAttention>;
 export type TagKindFilter = 'all' | 'session' | 'swarm' | 'dream' | 'file';
 
 export interface TaggedWorkbenchEntry {
@@ -48,15 +48,6 @@ export const userTagId = (tag: string): string => `tag:${tag.toLowerCase()}`;
 
 const ATTENTION_RANK: Record<AttentionLevel, number> = {attention: 0, failed: 1, running: 2, idle: 3};
 
-export function attentionFromPhase(phase?: RecentProjectSession['phase']): AttentionLevel {
-    if (!phase) return 'idle';
-    const group = monitorPhaseGroup(phase);
-    if (group === 'attention') return 'attention';
-    if (group === 'failed') return 'failed';
-    if (group === 'running') return 'running';
-    return 'idle';
-}
-
 export function buildTaggedEntries(input: {
     projects: readonly ProjectFolder[];
     sessions: readonly RecentProjectSession[];
@@ -72,7 +63,7 @@ export function buildTaggedEntries(input: {
         const projectName = projectMap.get(session.projectId);
         if (!ref || !projectName) continue;
         const local = input.localStatus?.(session.path);
-        const phaseAttention = attentionFromPhase(session.phase);
+        const phaseAttention = tagAttention(session.phase);
         const attention = local?.attention && ATTENTION_RANK[local.attention] < ATTENTION_RANK[phaseAttention]
             ? local.attention : phaseAttention;
         const statusText = local?.statusText ?? (session.phase && phaseAttention !== 'idle' ? monitorPhaseLabel(session.phase) : undefined);

@@ -4,7 +4,7 @@ import {FlowLibraryCommand} from '@nestos/app-contracts';
 import {sha256HexSync} from '@nestos/common';
 import type {FlowDraft} from '@nestos/llm-flow/contracts';
 import {createApplicationRuntime} from '../src/runtime/create-application-runtime';
-import {NestosTwinSourceReader} from '../src/digital-twin/source-reader';
+import {NestosTwinSourceReader} from '@nestos/digital-twin';
 import {dreamProjectFilePort} from '../src/dream/project-file-source';
 import {DreamEvidenceStore} from '../src/dream/evidence-store';
 import {runDreamTwinFileScan} from '../src/dream/twin-scan';

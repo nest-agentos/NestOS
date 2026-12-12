@@ -89,3 +89,30 @@ it('persists the real provider rejection with timestamps through the Web kernel 
         expect(info.runs[0].data.errorDetail).toContain('Unsupported response_format');
     } finally { await runtime.dispose(); }
 });
+
+it('enumerates and reads actual project directories and native sessions through their existing services', async () => {
+    const runtime = await createApplicationRuntime({ backend: new MemoryBackend(), ownerKind: 'web', digitalTwinAutoStart: false });
+    try {
+        const project = await runtime.projects.personal(), source = await runtime.projects.openFiles(project.path);
+        await source.fs.driver.createFile({ parentPath: '/docs', name: 'note.md', content: 'Personal project fact', recursive: true });
+        await source.fs.driver.createFile({ parentPath: '/node_modules', name: 'hidden.md', content: 'Dependency', recursive: true });
+        await source.fs.driver.createFile({ parentPath: '/docs', name: 'binary.png', content: 'Binary', recursive: true });
+        const id = await runtime.sessionRepository.createSession('Project conversation', project.path + '/@sessions');
+        const { RoundLog } = await import('@nestos/llm-session');
+        await new RoundLog(runtime.sessionRepository, id).append('main', { id: 'r', kind: 'chat', historyParentIds: [], origin: 'user', status: 'completed', createdAt: 1,
+            input: [{ role: 'user', content: 'Native project fact' }], output: [{ role: 'assistant', content: 'Visible suggestion' }] });
+        const { NestosTwinSourceReader } = await import('@nestos/digital-twin');
+        const fs = await runtime.vfs.openFileSystem('/'), reader = new NestosTwinSourceReader(fs, runtime.sessionRepository, runtime.projects);
+        const catalog = await reader.discover();
+        const document = catalog.resources.find(resource => resource.path === 'docs/note.md')!;
+        expect(document.projectId).toBe(project.project.id); expect(catalog.resources.some(resource => resource.path?.includes('node_modules'))).toBe(false);
+        expect(catalog.resources.some(resource => resource.path?.endsWith('.png'))).toBe(false);
+        expect(catalog.resources.find(resource => resource.target === id)!.projectId).toBe(project.project.id);
+        expect((await reader.read(document)).text).toBe('Personal project fact');
+        const version = await reader.probe(document); await source.fs.driver.writeContent('/docs/note.md', 'Changed fact');
+        expect(await reader.probe(document)).not.toBe(version);
+        expect((await reader.read(document)).text).toBe('Changed fact');
+        expect((await reader.read(catalog.resources.find(resource => resource.target === id)!)).text).toContain('Native project fact');
+        await source.dispose();
+    } finally { await runtime.dispose(); }
+});

@@ -9,9 +9,11 @@ import { WORKSPACE_GROUPS } from './workspace-packages.mjs';
 
 const application = new Set(['@nestos/app-core', '@nestos/app-shell', '@nestos/app-settings']);
 const coreDependencies = new Set(['app-contracts', 'common', 'llm-context', 'vfs-core', 'durable-kernel', 'kernel-adapters',
-    'llm-flow', 'llm-session', 'llm-tasks', 'tools', 'driver-llm', 'vfs-sync', 'cells-driver', 'kanban', 'kanban-development', 'mail', 'git-delivery', 'dream', 'superadmin'].map(name => '@nestos/' + name));
+    'llm-flow', 'llm-session', 'llm-tasks', 'tools', 'driver-llm', 'vfs-sync', 'cells-driver', 'kanban', 'kanban-development', 'mail', 'git-delivery', 'digital-twin', 'dream', 'superadmin'].map(name => '@nestos/' + name));
 // Portable codecs are allowed explicitly; native I/O still requires host ports.
 coreDependencies.add('js-yaml');
+const portableBackends = new Set(['@nestos/app-core', '@nestos/digital-twin']);
+const applicationViews = new Set(['@nestos/app-shell', '@nestos/digital-twin-ui']);
 const browserGlobals = new Set(['window', 'document', 'localStorage', 'sessionStorage', 'navigator',
     'Window', 'Document', 'Element', 'Node', 'MutationObserver', 'ResizeObserver']);
 
@@ -24,7 +26,11 @@ export function dependencyError(source, target) {
     if (source === '@nestos/usermanagement-ui') return 'usermanagement-ui must receive all host capabilities through its view ports';
     if (source === '@nestos/dream' && target.startsWith('@nestos/') && target !== '@nestos/vfs-core') return 'dream must receive host capabilities through its own ports';
     if (['@nestos/durable-kernel','@nestos/kernel-adapters','@nestos/llm-tasks','@nestos/llm-flow','@nestos/llm-session'].includes(source)
-        && ['@nestos/kanban','@nestos/kanban-ui','@nestos/git-delivery','@nestos/superadmin'].includes(target)) return 'execution mechanisms must not depend on application domain policy';
+        && ['@nestos/kanban','@nestos/kanban-ui','@nestos/git-delivery','@nestos/superadmin','@nestos/digital-twin','@nestos/digital-twin-ui'].includes(target)) return 'execution mechanisms must not depend on application domain policy';
+    if (target === '@nestos/digital-twin' && source !== '@nestos/app-core')
+        return 'digital-twin is assembled by app-core; consume the shared service contract';
+    if (target === '@nestos/digital-twin-ui' && source !== '@nestos/app-shell')
+        return 'digital-twin-ui is assembled by app-shell';
     if (source === '@nestos/git-delivery' && !['@nestos/common','@nestos/vfs-core','@nestos/tools'].includes(target)) return 'git-delivery owns Git rules and receives execution through ports; it must not depend on application or execution runtimes';
     if (source === '@nestos/superadmin' && target !== '@nestos/vfs-core') return 'superadmin only depends on VFS; application capabilities require host ports';
     if (source === '@nestos/device-tty' && target.startsWith('@nestos/')) return 'device-tty must use owned contracts and must not depend on application packages';
@@ -51,7 +57,7 @@ export function dependencyError(source, target) {
     if (source === '@nestos/project-verification' && !['@nestos/common','@nestos/app-contracts'].includes(target)) return 'project verification receives the runner through public host ports';
     if (source === '@nestos/kanban' && target !== '@nestos/vfs-core') return 'kanban may only depend on vfs-core; execution and application policy require host ports';
     if (source === '@nestos/kanban-ui' && !['@nestos/kanban','@nestos/ui-common','@nestos/mdxeditor'].includes(target)) return 'kanban-ui may only depend on Kanban contracts, ui-common and mdxeditor';
-    if (source === '@nestos/app-core' && !coreDependencies.has(target)) return 'app-core may only depend on its platform-neutral capabilities';
+    if (portableBackends.has(source) && !coreDependencies.has(target)) return 'backend may only depend on its platform-neutral capabilities';
     if (source !== '@nestos/app-shell' && application.has(target)) return 'capability packages must not depend on application packages';
 }
 
@@ -112,12 +118,12 @@ export function importError(source, file, specifier, packages) {
         return 'UI must receive Flow template catalogs from the host';
     if (source.name === '@nestos/llm-ui-adapter' && specifier === '@nestos/llm-session')
         return 'chat UI must use session contracts and injected views; runtime instances belong to the host';
-    if (source.name === '@nestos/app-core' && (specifier.startsWith('node:') || builtinModules.includes(specifier))) return 'app-core must receive native capabilities through injected ports';
+    if (portableBackends.has(source.name) && (specifier.startsWith('node:') || builtinModules.includes(specifier))) return 'backend must receive native capabilities through injected ports';
     if (specifier.startsWith('.')) {
         const target = ownerOf(resolve(file, '..', specifier), packages);
         return target && target !== source ? 'cross-package relative imports bypass public exports' : undefined;
     }
-    if (['@nestos/app-core', '@nestos/driver-llm', '@nestos/llm-context'].includes(source.name) &&
+    if ((portableBackends.has(source.name) || ['@nestos/driver-llm', '@nestos/llm-context'].includes(source.name)) &&
         !specifier.startsWith('node:') && !builtinModules.includes(specifier)) {
         const name = specifier.split('/').slice(0, specifier.startsWith('@') ? 2 : 1).join('/');
         const error = dependencyError(source.name, name);
@@ -140,22 +146,36 @@ function moduleSpecifier(node) {
     if (ts.isExternalModuleReference(node)) return node.expression;
 }
 
-function browserReference(node) {
+// Resolve local bindings only when a file actually uses a browser global's name.
+function localSymbols(ast) {
+    const options = {noLib: true, noResolve: true, target: ts.ScriptTarget.Latest};
+    const host = ts.createCompilerHost(options);
+    host.getSourceFile = name => name === ast.fileName ? ast : undefined;
+    return ts.createProgram([ast.fileName], options, host).getTypeChecker();
+}
+
+function browserReference(node, symbols) {
     if (!ts.isIdentifier(node)) return false;
     if (!browserGlobals.has(node.text) && !/^HTML\w*Element$/.test(node.text)) return false;
     const parent = node.parent;
-    if (ts.isPropertyAssignment(parent) && parent.name === node) return false;
+    if ((ts.isPropertyAssignment(parent) || ts.isPropertySignature(parent)) && parent.name === node) return false;
     if (ts.isPropertyAccessExpression(parent) && parent.name === node) return parent.expression.getText() === 'globalThis';
-    return true;
+    if (node.text !== 'window' && node.text !== 'document') return true;
+    const checker = symbols();
+    const symbol = ts.isShorthandPropertyAssignment(parent)
+        ? checker.getShorthandAssignmentValueSymbol(parent) : checker.getSymbolAtLocation(node);
+    return !symbol?.declarations?.some(item => ts.isParameter(item) || ts.isBindingElement(item) || ts.isVariableDeclaration(item));
 }
 
 export function sourceErrors(source, file, text, packages) {
     const ast = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
+    let checker;
+    const symbols = () => checker ??= localSymbols(ast);
     const errors = [];
     const report = (node, message) => errors.push(`${file}:${ast.getLineAndCharacterOfPosition(node.getStart()).line + 1}: ${message}`);
     const visit = node => {
-        if (source.name === '@nestos/app-shell' && ts.isStringLiteralLike(node) && /(?:\.|^)vfs-[\w-]+/.test(node.text))
-            report(node, 'app-shell must use public VFS options/events instead of internal DOM classes');
+        if (applicationViews.has(source.name) && ts.isStringLiteralLike(node) && /(?:\.|^)vfs-[\w-]+/.test(node.text))
+            report(node, 'UI must use public VFS options/events instead of internal DOM classes');
         if (source.name === '@nestos/llm-ui-adapter' && ts.isStringLiteralLike(node) && node.text === 'app_create_params')
             report(node, 'UI must receive initial input through instance options, not ambient host storage');
         const specifier = moduleSpecifier(node);
@@ -170,12 +190,12 @@ export function sourceErrors(source, file, text, packages) {
         if (['@nestos/kernel-adapters', '@nestos/llm-session', '@nestos/llm-ui-adapter'].includes(source.name) &&
             ts.isIdentifier(node) && node.text === 'DEFAULT_HARNESS_TOOL_IDS')
             report(node, 'NestOS default tool grants belong to the host; capabilities receive injected policy');
-        if (source.name === '@nestos/app-shell' && ts.isIdentifier(node) && ['LocalBackendPort', 'LocalApplicationServices', 'IVFSManager', 'SessionFilesService', 'DirectoryMountService'].includes(node.text))
+        if (applicationViews.has(source.name) && ts.isIdentifier(node) && ['LocalBackendPort', 'LocalApplicationServices', 'IVFSManager', 'SessionFilesService', 'DirectoryMountService'].includes(node.text))
             report(node, 'UI must consume ApplicationClient ports, not backend construction contracts');
-        if (['@nestos/app-core', '@nestos/workbench'].includes(source.name) && browserReference(node))
+        if ((portableBackends.has(source.name) || source.name === '@nestos/workbench') && browserReference(node, symbols))
             report(node, `${source.name.slice(8)} must not reference DOM or browser storage`);
-        if (source.name === '@nestos/app-core' && file === resolve(source.dir, 'src/index.ts') &&
-            ts.isExportDeclaration(node) && !node.exportClause) report(node, 'app-core public exports must be explicit');
+        if (portableBackends.has(source.name) && file === resolve(source.dir, 'src/index.ts') &&
+            ts.isExportDeclaration(node) && !node.exportClause) report(node, 'backend public exports must be explicit');
         ts.forEachChild(node, visit);
     };
     visit(ast);
@@ -183,9 +203,9 @@ export function sourceErrors(source, file, text, packages) {
 }
 
 export function vfsStyleErrors(source, file, text) {
-    if (source.name !== '@nestos/app-shell') return [];
+    if (!applicationViews.has(source.name)) return [];
     return text.split('\n').flatMap((line, index) => /\.vfs-[\w-]+/.test(line)
-        ? [`${file}:${index + 1}: app-shell must style its own layout or public VFS CSS variables, not internal component selectors`] : []);
+        ? [`${file}:${index + 1}: UI must style its own layout or public VFS CSS variables, not internal component selectors`] : []);
 }
 
 async function filesIn(dir) {

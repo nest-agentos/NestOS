@@ -5,6 +5,15 @@ import type {WorktreeRepository} from './worktree-modules';
 export interface RuntimeDeliverySource {directory:string;channelId:string;repositories:WorktreeRepository[]}
 const log=createModuleLogger('kanban-runtime-acceptance');
 interface Provenance {serviceId:string;version:string;sourceCommit:string;dependencies?:Record<string,{current:string;previous:string}>}
+
+/** Distinguish negative ancestry evidence from a failed inspection. */
+export async function runtimeIncludesCommit(process: RemoteProcessHandle, source: string, deployed: string): Promise<boolean | undefined> {
+    const commit = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
+    if (!commit.test(source) || !commit.test(deployed)) return;
+    const {code} = await gitWorkspace(process, '.', ['merge-base', '--is-ancestor', source, deployed], true);
+    if (code === 0 || code === 1) return code === 0;
+}
+
 /** Skipped functional verification still needs trusted, unchanged delivery provenance. */
 export async function proveCompatibleGitDelivery(process:RemoteProcessHandle,record:RuntimeDeliverySource,proof:Provenance,previousVersion:string) {
     if(!/^[a-f0-9]{40,64}$/.test(proof.sourceCommit))return;

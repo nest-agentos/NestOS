@@ -12,6 +12,7 @@
       "import": "./src/index.ts",
       "default": "./src/index.ts"
     },
+    "./board-settings": "./src/editors/harness/board-settings.ts",
     "./style.css": "./src/styles/styles.css"
   },
   "publishConfig": {
@@ -58,6 +59,8 @@
   "dependencies": {
     "@nestos/app-contracts": "workspace:*",
     "@nestos/ui-common": "workspace:*",
+    "@nestos/kanban": "workspace:*",
+    "@nestos/kanban-ui": "workspace:*",
     "@nestos/llm-ui": "workspace:*",
     "@nestos/terminal-ui": "workspace:*",
     "@nestos/usermanagement-ui": "workspace:*"

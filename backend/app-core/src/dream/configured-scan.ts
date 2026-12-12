@@ -1,7 +1,7 @@
 import {sameAuthority} from '@nestos/dream';
 import {createModuleLogger} from '@nestos/common';
 import type {Kernel} from '@nestos/durable-kernel';
-import type {TwinSourceReader} from '../digital-twin/domain';
+import type {TwinSourceReader} from '@nestos/digital-twin';
 import type {ProjectRemoteMountService} from '../projects/remote-mounts';
 import type {DreamConfigStore} from './config-store';
 import type {DreamEvidenceStore} from './evidence-store';

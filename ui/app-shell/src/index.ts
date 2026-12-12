@@ -1,7 +1,7 @@
 export type { DirectorySourceProvider } from '@nestos/app-contracts/services';
 export { workspaceRoot } from '@nestos/app-contracts';
 import './styles/workspace.css';
-import './styles/digital-twin.css';
+import '@nestos/digital-twin-ui/style.css';
 import '@nestos/kanban-ui/style.css';
 import './styles/kanban-theme.css';
 import './styles/calendar.css';

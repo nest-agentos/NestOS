@@ -10,7 +10,8 @@ const suites = {
     budget: ['node', ['--test', 'scripts/tests/performance-budget.test.mjs']],
     core: ['pnpm', ['--filter', '@nestos/app-core', 'exec', 'vitest', 'run', '--fileParallelism=false',
         'tests/host/session-view.test.ts', 'tests/host/session-performance.test.ts', 'tests/session-browser.test.ts',
-        'tests/digital-twin-view.test.ts', 'tests/assistant-session-projection.test.ts', 'tests/kanban-session-source.test.ts', 'tests/kanban-session-resource.test.ts', 'tests/session-resource.test.ts', 'tests/recovery-index-performance.test.ts']],
+        'tests/assistant-session-projection.test.ts', 'tests/kanban-session-source.test.ts', 'tests/kanban-session-resource.test.ts', 'tests/session-resource.test.ts', 'tests/recovery-index-performance.test.ts']],
+    twin: ['pnpm', ['--filter', '@nestos/digital-twin', 'exec', 'vitest', 'run', 'tests/digital-twin-view.test.ts']],
     transport: ['pnpm', ['--filter', '@nestos/http-app', 'exec', 'vitest', 'run', '--fileParallelism=false', 'tests/view-performance.test.ts', 'tests/json-compression.test.ts']],
     ui: ['pnpm', ['--filter', '@nestos/app-shell', 'exec', 'vitest', 'run', '--fileParallelism=false',
         'tests/digital-twin-view.test.ts', 'tests/kanban-catalog.test.ts', 'tests/lazy-settings-editors.test.ts',
@@ -25,7 +26,9 @@ function summarizeChecks(output) {
 async function main() {
     const selection = process.argv.slice(2);
     if (selection.some(name => !Object.hasOwn(suites, name))) throw new Error('PERFORMANCE_SUITE_INVALID');
-    const names = selection.length ? [...new Set(['budget', ...selection])] : Object.keys(suites);
+    const requested = new Set(['budget', ...selection]);
+    if (requested.has('core')) requested.add('twin');
+    const names = selection.length ? [...requested] : Object.keys(suites);
     const scopeId = 'performance-' + randomUUID();
     console.log(JSON.stringify({operation: 'performance.regression', stage: 'start', scopeId, directory}));
     await withTemporaryScope({scopeId, directory, log: event => console.log(JSON.stringify(event))}, async scope => {

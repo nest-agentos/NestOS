@@ -1,4 +1,4 @@
-import { type WorkbenchStatePort } from '../workbench/state';
+import { type WorkbenchStatePort } from '@nestos/workbench';
 /**
  * @file app-shell/persistence/vfs-ui-state-store.ts
  * @desc Host storage for browser UI snapshots (`etc:/ui/<scope>.ui.json`).

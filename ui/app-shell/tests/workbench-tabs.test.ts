@@ -5,7 +5,7 @@ import { WorkbenchWindows, type WorkbenchWindowBinding } from '../src/workbench/
 import { WindowMaximizationState } from '../src/workbench/window-maximization';
 import { WorkbenchSidebar } from '../src/workbench/sidebar';
 import { createDirectoryList, refreshDirectoryList, refreshDirectorySelection } from '../src/workbench/directory-list';
-import { readWorkbenchSnapshot, type WorkbenchSnapshot } from '../src/workbench/state';
+import { readWorkbenchSnapshot, type WorkbenchSnapshot } from '@nestos/workbench';
 import { connectEditorLifecycle } from '../src/browser/editor-connector';
 import { LatestViewLoad } from '../src/lifecycle/view-load';
 import {compactNavigation} from '../src/workbench/compact-navigation';

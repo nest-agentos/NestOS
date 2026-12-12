@@ -2,7 +2,7 @@ import {ACTION_ICONS, FILE_BROWSER_ICONS, FILE_ICONS, t} from '@nestos/common';
 import type {ProjectFolder} from '@nestos/app-contracts/services';
 import {folderBrowserPath} from '@nestos/app-contracts';
 import {SUPERADMIN_PROJECT_ID} from '@nestos/app-contracts/superadmin';
-import {decorateButton} from '../workbench/controls';
+import {decorateButton} from '@nestos/workbench-ui';
 
 const PINS_KEY = 'nestos:project-switcher:pins';
 const RECENT_KEY = 'nestos:project-switcher:recent';

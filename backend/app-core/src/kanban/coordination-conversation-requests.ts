@@ -8,7 +8,7 @@ import {channelDigest,type ChannelRequest} from '../run/channel-protocol';
 import {requireUserConfirmation} from './decision-conversation-confirmation';
 import {coordinationProposal} from './coordination-proposal';
 import {requireValue} from './validation';
-import {authorizeBatchRepair,batchRepairIdentity,settleBatchRepair} from './batch-verification';
+import {authorizeBatchRepair,batchRepairIdentity,settleBatchRepair} from '@nestos/kanban-development';
 import {coordinationScope} from './coordination-roots';
 import type {DecisionConversationOptions,DecisionConversation} from './decision-conversation-ports';
 interface Proposal {id:string;itemId:string;definition:Definition;digest:string}

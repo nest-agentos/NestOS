@@ -29,6 +29,7 @@ export type {ModalOptions} from './components/UIComponents';
 
 // ── Browser utilities ──
 export { copyText } from './utils/clipboard';
+export { readUtf8File } from './utils/read-text-file';
 export { setTimePresentation } from './utils/time-presentation';
 
 export { SettingsAutoSave, SettingsValidationError, requestSettingsSave } from './components/SettingsAutoSave';

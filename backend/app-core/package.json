@@ -57,7 +57,8 @@
     "@nestos/mail": "workspace:*",
     "@nestos/superadmin": "workspace:*",
     "@nestos/git-delivery": "workspace:*",
-    "@nestos/kanban-development": "workspace:*"
+    "@nestos/kanban-development": "workspace:*",
+    "@nestos/digital-twin": "workspace:*"
   },
   "devDependencies": {
     "@nestos/vfsdriver-indexeddb": "workspace:*",

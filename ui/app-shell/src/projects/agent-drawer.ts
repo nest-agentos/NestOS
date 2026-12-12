@@ -8,7 +8,7 @@ import { lazyResource } from '../lifecycle/lazy-resource';
 import { showNameDialog } from '../files/project-dialog';
 import { nestOSVFSPresentation } from '../browser/vfs-presentation';
 import { DrawerActions } from '../toolbox/DrawerActions';
-import { decorateButton } from '../workbench/controls';
+import { decorateButton } from '@nestos/workbench-ui';
 
 interface AgentEntry { id: string; name: string; description?: string; source?: string; path?: string; remote?: boolean; group?: string }
 interface Options {

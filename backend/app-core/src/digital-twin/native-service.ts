@@ -5,9 +5,8 @@ import type { SessionRepository } from '@nestos/llm-session';
 import type { ConnectionMeta, LLMProvider } from '@nestos/driver-llm/contracts';
 import { sha256HexSync } from '@nestos/llm-context';
 import { SessionLifecycleService } from '@nestos/llm-session';
-import { DigitalTwinService, type TwinWorkspaceBinding } from './service';
-import { NestosTwinSourceReader } from './source-reader';
-import { KernelTwinExtractor } from './extraction';
+import { DigitalTwinService } from './service';
+import { KernelTwinExtractor, NestosTwinSourceReader, type TwinWorkspaceBinding } from '@nestos/digital-twin';
 
 interface Models { getConnection(id: string): Promise<ConnectionMeta | undefined>; getProvider(id: string): LLMProvider | undefined; getDefaultConnection?(): Promise<ConnectionMeta | null>; }
 /** The model destination binding excludes mutable accounting and all credentials. */

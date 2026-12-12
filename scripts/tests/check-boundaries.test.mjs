@@ -15,9 +15,25 @@ test('Kanban consumes Session observations and execution mechanisms reject busin
         assert.match(inspect(core,text,file)[0],/Session execution observations/);
     assert.equal(inspect(core,"import type {IndependentCallExecutionReader} from '@nestos/llm-session'",file).length,0);
     for(const source of ['durable-kernel','kernel-adapters','llm-session','llm-flow','llm-tasks'])
-        for(const target of ['kanban','kanban-ui','git-delivery','superadmin'])
+        for(const target of ['kanban','kanban-ui','git-delivery','superadmin','digital-twin','digital-twin-ui'])
             assert.match(dependencyError('@nestos/'+source,'@nestos/'+target),/execution mechanisms/);
     assert.equal(dependencyError('@nestos/kanban','@nestos/vfs-core'),undefined);
+});
+
+test('digital twin uses separate application adapters and shared contracts', () => {
+    const domain = pkg('digital-twin'), view = pkg('digital-twin-ui');
+    assert.equal(dependencyError(core.name, domain.name), undefined);
+    assert.equal(dependencyError(shell.name, view.name), undefined);
+    for (const source of [domain, view]) {
+        assert.equal(dependencyError(source.name, '@nestos/app-contracts'), undefined);
+        for (const target of [core, shell]) assert.ok(dependencyError(source.name, target.name));
+    }
+    assert.ok(dependencyError(view.name, domain.name));
+    assert.ok(dependencyError(domain.name, view.name));
+    assert.ok(dependencyError(shell.name, domain.name));
+    assert.match(inspect(domain, 'window.location')[0], /DOM/);
+    assert.match(inspect(domain, "import 'node:fs'")[0], /native/);
+    assert.match(inspect(view, "root.querySelector('.vfs-node-item')")[0], /public VFS/);
 });
 
 test('frontend shell cannot import runtime roots or host factories even as a type shortcut', () => {
@@ -86,6 +102,14 @@ test('keeps native and browser capabilities outside app-core while allowing port
     for (const expression of ["import 'node:fs'", "import 'fs'", "import 'react'", "import '@tauri-apps/api/core'", 'window.location', 'globalThis.document',
         'localStorage.getItem("key")', 'let element: HTMLElement']) assert.equal(inspect(core, expression).length, 1, expression);
     assert.equal(inspect(core, 'new AbortController(); new URL("https://example.com"); const value = "window"; // document\n').length, 0);
+});
+
+test('local window and document bindings do not mask browser access in other scopes', () => {
+    const local = 'interface Pin {window: string} function pin(window: string) { const document = {window}; return document.window; }';
+    assert.deepEqual(inspect(core, local), []);
+    assert.deepEqual(inspect(core, 'entries.map(([key, window]) => ({...window, key}))'), []);
+    for (const text of ['window.location', 'document.title', 'globalThis.window', 'const value = {document}'])
+        assert.equal(inspect(core, local + text).length, 1, text);
 });
 
 test('public core exports are explicit and comments do not create false dependencies', () => {

@@ -1,7 +1,6 @@
 // @vitest-environment jsdom
 import {expect,it,vi} from 'vitest';
-import {createSettingsFactory,type SettingsFactoryOptions} from '@nestos/app-settings';
-import {mountKanbanHarnessSettings} from '../../src/kanban/model-defaults-section';
+import {createSettingsFactory,harnessSettingsSections,type SettingsFactoryOptions} from '@nestos/app-settings';
 
 const choices=[{value:'',label:'Auto'},{value:'codex',label:'Codex'},{value:'agy',label:'Antigravity'}];
 const catalog={fields:['decision','coordination','execution'].map(role=>({name:'harness-'+role,label:role,choices}))};
@@ -19,18 +18,18 @@ async function fixture(){
         saveKanbanHarnessDefaults:vi.fn(async(request)=>({...request,revision:3})).mockRejectedValueOnce(Object.assign(new Error('Unknown receipt'),{code:'ETIMEDOUT',outcome:'unknown'})),
     };
     class Editor {async init(host:HTMLElement){host.textContent='Models';} async destroy(){}}
-    const section=vi.fn(async(host:HTMLElement)=>mountKanbanHarnessSettings(host,service as never,global));
-    const factory=createSettingsFactory({llmUiEditors:{ModelDefaultsEditor:Editor},modelDefaultsSection:section} as unknown as SettingsFactoryOptions);
+    const factory=createSettingsFactory({llmUiEditors:{ModelDefaultsEditor:Editor},...harnessSettingsSections(global,service as never)} as unknown as SettingsFactoryOptions);
     const host=document.createElement('div');
     const editor=await factory(host,{target:{kind:'configuration',id:'model-defaults'}} as never);
     const tabs=host.querySelectorAll<HTMLButtonElement>('[role=tab]');
     const field=(role:string)=>host.querySelector<HTMLSelectElement>('select[name=setting-harness-'+role+']')!;
-    return {host,editor,tabs,field,service,global,section};
+    return {host,editor,tabs,field,service,global};
 }
 
 it('loads the Kanban tab on demand and retries one global save with all three roles',async()=>{
     const f=await fixture();
-    expect(f.section).not.toHaveBeenCalled();
+    expect(f.global.readKanbanHarnessDefaults).not.toHaveBeenCalled();
+    expect(f.service.catalog).not.toHaveBeenCalled();
     expect(f.tabs[0].getAttribute('aria-selected')).toBe('true');
     f.tabs[1].click();
     await vi.waitFor(()=>expect(f.field('decision')?.value).toBe('agy'));

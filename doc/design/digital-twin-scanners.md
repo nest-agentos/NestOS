@@ -29,7 +29,7 @@
 
 全局事件的会话摘要由 Runtime 持有：订阅后建立初始状态，再按 Kernel / repository 的具体会话变化更新。重复首页读取不重新遍历每个会话的执行状态；无具体身份的仓储结构变化使摘要失效，在下次读取时重建。待审批、待输入等可操作事件全部保留，普通完成结果最多返回最近 100 条。投影失败报告来源不可用，仅重试失败的来源；Runtime 销毁注销订阅并排空在途更新。
 
-分页与规模验证见 `backend/app-core/tests/digital-twin-view.test.ts`、`assistant-session-projection.test.ts` 和 `ui/app-shell/tests/digital-twin-view.test.ts`；真实浏览器数据见[首页性能记录](performance-regression.md#数字分身首页分页验收)。
+分页与规模验证见 `backend/digital-twin/tests/digital-twin-view.test.ts`、`assistant-session-projection.test.ts` 和 `ui/app-shell/tests/digital-twin-view.test.ts`；真实浏览器数据见[首页性能记录](performance-regression.md#数字分身首页分页验收)。
 
 ## 应用事件与恢复
 
@@ -99,9 +99,9 @@ Node 应用宿主提供 `ToolConnections`：外部包声明连接字段，界面
 ## 验证与范围
 
 - [发布扫描器集成](../../backend/app-core/tests/digital-twin-published-scanner.test.ts)：真实运行 Agent / Flow、文本与文件、证据拒绝、文件变更、组织结果隔离和运行中取消。
-- [模型请求额度](../../backend/app-core/tests/digital-twin-scanner-authority.test.ts)：attempt 幂等和发送前额度拒绝。
-- [空间授权](../../backend/app-core/tests/digital-twin-workspace.test.ts)：存储隔离、归属校验、撤权和只读写入拒绝。
-- [界面空间切换](../../ui/app-shell/tests/digital-twin-workspaces.test.ts) 与 [真实 RPC](../../ui/app-shell/tests/digital-twin-scanner-transport.test.ts)：空间句柄和执行器目录可传输，选择不改变其他客户端。
+- [模型请求额度](../../backend/digital-twin/tests/digital-twin-scanner-authority.test.ts)：attempt 幂等和发送前额度拒绝。
+- [空间授权](../../backend/digital-twin/tests/digital-twin-workspace.test.ts)：存储隔离、归属校验、撤权和只读写入拒绝。
+- [界面空间切换](../../ui/digital-twin-ui/tests/digital-twin-workspaces.test.ts) 与 [真实 RPC](../../ui/app-shell/tests/digital-twin-scanner-transport.test.ts)：空间句柄和执行器目录可传输，选择不改变其他客户端。
 
 外部副作用行动自动执行、完整事件编排、匿名 Webhook、任意 URL 抓取、金额计费和完整组织后台暂不增加。当前闭环是配置扫描器、授权运行、检查证据、接纳知识和查看用量。
 

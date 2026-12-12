@@ -5,8 +5,8 @@ pnpm monorepo：前端包位于 `ui/`，后端包位于 `backend/`，共享应�
 
 | 目录 | 模块 |
 |---|---|
-| `ui/` | app-shell、app-settings、llm-ui-adapter、mdx-adapter、ui-common-adapter |
-| `backend/` | app-core、superadmin、kanban-development、git-delivery、llm-context、llm-session、llm-flow、llm-tasks、kernel-adapters、tools、sanbox、sync-adapters |
+| `ui/` | app-shell、app-settings、digital-twin-ui、llm-ui-adapter、mdx-adapter、ui-common-adapter |
+| `backend/` | app-core、digital-twin、superadmin、kanban-development、git-delivery、llm-context、llm-session、llm-flow、llm-tasks、kernel-adapters、tools、sanbox、sync-adapters |
 | `shared/` | app-contracts、common、app-transport |
 | `libraries/` | driver-llm、cells-driver、vfs-core、vfs-sync、vfsdriver-indexeddb、vfsdriver-local、vfs-ui、mdxeditor、llm-ui、image-parser、durable-kernel、device-tty、kanban、kanban-ui、dream-ui、mail、ui-common、terminal-ui 等 |
 | [mcp/codemcp](../mcp/codemcp/README.md) | CodeMCP Git 子模块，包含 Rust 服务、NestOS 宿主扩展、管理页和部署助手 |
@@ -52,20 +52,22 @@ llm-session ──▶ llm-flow ──▶ llm-tasks ──▶ durable-kernel ─�
 | `@nestos/mdxeditor` | 独立 CodeMirror 6 编辑器（[独立仓库](https://github.com/nest-agentos/mdxeditor)，源码工作区接入），不依赖其他内部包；宿主通过公共附件、存储、导航和保存接口注入能力。 |
 | `@nestos/mdx-adapter` | NestOS 编辑器适配：VFS/namespace/Session 校验、文件格式、插件元数据、笔记挖空复习状态的共享 seqfile（路径作用域、评分时按卡写入）、附件管理 UI、文件聊天引用及会话打印。 |
 | `@nestos/ui-common-adapter` | 通用编辑器宿主契约、应用设置基类与保存/恢复基础设施；导航、弹窗和浏览器工具由独立 ui-common 提供。 |
-| `@nestos/app-settings` | 设置 UI 与导航投影：SettingsEngine；技能文件系统、持久化、标签和维护用例归 app-core，Web 快照归宿主。 |
+| `@nestos/app-settings` | 设置 UI 与导航投影、看板和梦境的模型默认值表单、看板设置编辑器。技能文件系统、持久化、标签和维护用例归 app-core，Web 快照归宿主。 |
 | `@nestos/kanban` | 独立协调库，仅依赖 vfs-core：责任、计划 DAG、产物引用、派发意图、验收、SeqFile 原子事件与回执、条件事务存储、来源扫描、执行恢复；DOM 界面独立为 kanban-ui；Session/Flow/Kernel/notify 接入归 app-core，呈现和导航接线归 app-shell。 |
 | `@nestos/kanban-ui` | 独立 DOM 看板界面，仅消费 kanban/contracts、ui-common 和 mdxeditor（只读 Markdown 渲染）；宿主注入本地/远程客户端、文案、图标、窗口与导航。 |
 | `@nestos/entertainment-ui` | 娱乐工作区配置和导航呈现，由宿主注入文案、图标并接入标准 VFS 工作台。 |
 | `@nestos/cchess` | 独立中国象棋插件，提供规则、Worker 引擎、棋盘和推演，AI 参谋通过宿主模型端口工作。 |
 | `@nestos/app-contracts` | 共享应用 DTO、事件、设置端口、身份与纯变换；不加载后端执行或 UI 实现。 |
 | `@nestos/app-transport` | 平台中立的 HTTP/SSE 与能力 RPC，应用描述/selector 注入机制，不加载 Node 或 UI。 |
-| `@nestos/kanban-development` | 软件开发操作插件：构建、部署、验收、合并分析、合并及清理；向 Kanban 注册插件，接收已授权的 Session/Git/部署端口，不依赖 app-core 或 Kernel。 |
+| `@nestos/kanban-development` | 软件开发操作插件：构建、部署、批量验证与修复、合并分析、合并及清理；向 Kanban 注册插件，接收已授权的 Session/Git/部署端口，不依赖 app-core 或 Kernel。 |
 | `@nestos/git-delivery` | Git 交付领域：工作树、源与批次快照、提交来源、合并与 gitlink 核验、归档及清理回执；仅消费进程/日志/VFS 端口，不依赖 app-core 或执行运行时。 |
 | `@nestos/superadmin` | 总管内部插件契约与注册、活动时间窗口、基于授权 VFS 的笔记活动投影；由应用宿主接入资源与权限。 |
 | `@nestos/dream` | 位于 `libraries/dream` 的独立库。主入口提供零运行时依赖的有界扫描、授权复验和证据校验；`/vfs` 依赖 vfs-core 的 SeqFile 事务，原子保存证据、游标和回执。项目来源、配置、调度和看板接入由 app-core 装配，项目工作台提供「梦境」入口。 |
 | `@nestos/dream-ui` | 位于 `libraries/dream-ui` 的独立 DOM 界面，包含梦境配置、运行历史、发现与记忆处理。app-shell 注入服务、文案、导航和操作 ID。 |
 | `@nestos/vmmmanager` | 位于 [libraries/vmmmanager](../libraries/vmmmanager/README.md) 的独立 Node 库，封装受管 VMM 的宿主控制与登录准备，账号和项目授权由 NestOS 注入。 |
 | `@nestos/usermanagement-ui` | 位于 `libraries/usermanagement-ui` 的独立 DOM 多用户管理界面，将账号与证书、模块与工具权限、模型权限与额度、个人模型连接、Cells 权限与认证日志整合为统一工作台；零内部包依赖，由 app-settings 注入服务、文案、日志与 ID 生成器。 |
+| `@nestos/digital-twin` | 数字分身领域服务、来源发现、扫描与执行核对、知识和 SeqFile 存储。由 app-core 绑定授权空间、模型、邮件和文件端口。 |
+| `@nestos/digital-twin-ui` | 数字分身工作台、来源对话框、扫描器表单与样式。由 app-shell 注入快捷项、工具箱和导航能力。 |
 | `@nestos/app-core` | 无 UI 应用核心：NestOS profile、RunDefinition、共享 Session 文件/目录服务，以及统一装配 `createApplicationRuntime`（VFS/LLM/Session/Flow）与 headless `createKernelRuntime`（durable-kernel + kernel-adapters + Flow programs）。Web/Tauri/CLI 共用。 |
 | `@nestos/app-shell` | Web/Tauri UI shell：`initApp()`（宿主注入 services/localBackend，不创建 Runtime）、workspace 策略、路由、Workbench/编辑器装配；通过 shared/app-contracts 的独立服务接口与宿主注入端口调用后端。 |
 
@@ -94,7 +96,7 @@ VFS `IPlugin` 可以提供变更提示，但不能替代跨窗口扫描、恢复
 
 主题已读状态由 mail 库在同一 SeqFile 的独立 `read/` 元数据项持久化；MailClient.confirmThreadRead 是显式 RPC 写命令。阅读器仅在当前代次正文成功挂载后确认成员/版本快照，侧栏保留选中态并更新已读文字和字重；新邮件使快照不匹配，恢复未读。确认与索引更新通过事务修订检查隔离，过期确认不能覆盖新快照；查询仅补读当前页状态元数据，不重读原始正文。旧归档缺少状态时默认未读，状态保存失败显示具体安全错误码。
 
-数字分身的领域服务与 SeqFile 布局归 app-core 的 `digital-twin/`，五页工作台归 app-shell 的 `digital-twin/`。kernel-adapters 仅注入通用发送前钩子，vfsdrivers 的 IndexedDB/SQLite schema 不加入分身表或业务字段；固定槽分页与版本链由 SeqTwinStore 管理。见[数字分身实施边界](design/digital-twin.md#实现与边界)。
+数字分身前后端通过 `@nestos/app-contracts/services` 的服务契约连接。kernel-adapters 仅注入通用发送前钩子，vfsdrivers 的 IndexedDB/SQLite schema 不加入分身表或业务字段；固定槽分页与版本链由 SeqTwinStore 管理。见[数字分身实施边界](design/digital-twin.md#实现与边界)。
 
 `tools/image-tools` 是参与 pnpm 工作区的通用外部 Tool 包；核心工厂与 Node 引擎位于该包，Canvas 装配在 Web 宿主，Tauri 复用公开宿主入口。Rust `tools/anki-cli` 与 Node `tools/googlecli` 均为独立 Git 子模块，未加入 pnpm 包工作区；各自的提交先推送到外部仓库，再由主仓库记录子模块提交。
 

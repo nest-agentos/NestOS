@@ -2,7 +2,7 @@ import {FILE_BROWSER_ICONS, FILE_ICONS, createModuleLogger, fileTypeIcon, random
 import {folderBrowserPath, parentBrowserPath} from '@nestos/app-contracts';
 import type {ProjectFolder} from '@nestos/app-contracts/services';
 import type {FSNode} from '@nestos/vfs-core';
-import {decorateButton} from '../workbench/controls';
+import {decorateButton} from '@nestos/workbench-ui';
 import {displayRelativePath} from './path-display';
 import {resourceTagKey, type ResourceTagStore} from './resource-tags';
 import {openResourceTagEditor} from './tag-editor-dialog';

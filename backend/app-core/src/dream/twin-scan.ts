@@ -4,9 +4,7 @@ import type {DigitalTwinService} from '../digital-twin/service';
 import type {DreamEvidenceStore, DreamFinding} from './evidence-store';
 import type {Kernel, TaskCallResult} from '@nestos/durable-kernel';
 import type {DreamProjectFilePort} from './project-file-source';
-import {TWIN_CHUNK_CHARACTERS, TWIN_MANAGED_SOURCE_MAX_BYTES} from '../digital-twin/chunking';
-import {scannerOutput} from '../digital-twin/scanner-executor';
-import {parseCandidates} from '../digital-twin/extraction';
+import {parseCandidates, scannerOutput, TWIN_CHUNK_CHARACTERS, TWIN_MANAGED_SOURCE_MAX_BYTES} from '@nestos/digital-twin';
 
 export type DreamTwinScanner = Pick<DigitalTwinService, 'dreamScanEvidence' | 'triggerScanPlan' | 'waitScanRun'>
     & Partial<Pick<DigitalTwinService, 'ensureBoundScanner' | 'saveDreamScannerSnapshot'>>;

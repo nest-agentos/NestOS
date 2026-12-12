@@ -4,7 +4,7 @@ import type {IndependentCallService, SessionRepository} from '@nestos/llm-sessio
 import type {IndependentCallInput} from '@nestos/llm-session/contracts';
 import type {Kernel, TaskCallResult} from '@nestos/durable-kernel';
 import type {TargetRef, DagRunSpec} from '@nestos/llm-flow/contracts';
-import {scannerOutput} from '../digital-twin/scanner-executor';
+import {scannerOutput} from '@nestos/digital-twin';
 import type {ConsolidationModel, ProposalDraft} from './consolidation';
 import {buildConsolidationPrompt, parseConsolidationProposals} from '@nestos/dream';
 

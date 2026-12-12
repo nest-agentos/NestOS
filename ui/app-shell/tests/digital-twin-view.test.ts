@@ -2,8 +2,9 @@
 import {afterEach, expect, it, vi} from 'vitest';
 import {createVFS, MemoryBackend} from '@nestos/vfs-core';
 import {DigitalTwinService} from '@nestos/app-core';
-import {TwinWorkbench} from '../src/digital-twin';
-import {createPageWindows} from '../src/workspaces/page-windows';
+import {createTwinWindows} from '../src/digital-twin';
+import {ASSISTANT_ADD_EVENT} from '../src/navigation/assistant-actions';
+import {cleanupGroup} from '../src/lifecycle/cleanup-group';
 const cleanup: Array<() => Promise<void>> = [];
 afterEach(async () => {for (const close of cleanup.splice(0).reverse()) await close(); document.body.replaceChildren(); vi.restoreAllMocks();});
 async function fixture() {
@@ -14,14 +15,22 @@ async function fixture() {
     const read = vi.spyOn(service, 'readView'), full = vi.spyOn(service, 'snapshot'), connections = vi.fn(async () => []);
     const targets = vi.spyOn(service, 'scannerTargets'), tools = vi.spyOn(service, 'collectionTools');
     const sidebar = document.createElement('aside'), editor = document.createElement('main'); document.body.append(sidebar, editor);
-    const pages = createPageWindows({sidebar, editor, title: 'Twin', initialResource: '/overview', initializeAtResource: true, selected() {},
-        create: host => new TwinWorkbench({...host, service, connections})}); cleanup.push(() => pages.dispose());
-    return {pages, editor, read, full, connections, targets, tools};
+    const unsubscribe = vi.fn(), dispose = vi.fn(), onChange = vi.fn(() => unsubscribe);
+    const list = vi.fn(async () => [{id: 'fixture', version: '1.1.0', status: 'registered', activationId: 'upgrade',
+        runningVersions: [{version: '1.0.0', count: 2}], tools: [{id: 'fixture.collect', version: '1'}]}]);
+    const toolboxView = vi.fn(async () => ({resources: {toolPackages: {list, onChange}}, dispose}));
+    const lifetime = cleanupGroup(() => false);
+    const ports = {agentService: {getConnections: connections}, projects: {list: async () => []}, digitalTwin: service};
+    const pages = createTwinWindows({sidebar, editor, initialResource: '/overview', selected() {}},
+        ports as unknown as Parameters<typeof createTwinWindows>[1], {toolboxView} as unknown as Parameters<typeof createTwinWindows>[2], lifetime.own);
+    lifetime.own(pages.dispose);
+    cleanup.push(lifetime.close);
+    return {pages, editor, read, full, connections, targets, tools, service, toolboxView, onChange, dispose, unsubscribe, lifetime};
 }
 it('loads a deep page once and avoids scanner configuration/history on overview', async () => {
     const f = await fixture(); await f.pages.workbench.start();
     expect(f.read).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({page: 'overview'}));
-    expect(f.full).not.toHaveBeenCalled(); expect(f.connections).not.toHaveBeenCalled(); expect(f.targets).not.toHaveBeenCalled(); expect(f.tools).not.toHaveBeenCalled();
+    expect(f.toolboxView).not.toHaveBeenCalled(); expect(f.full).not.toHaveBeenCalled(); expect(f.connections).not.toHaveBeenCalled(); expect(f.targets).not.toHaveBeenCalled(); expect(f.tools).not.toHaveBeenCalled();
     await f.pages.workbench.openResource('/overview'); expect(f.read).toHaveBeenCalledOnce();
     expect(f.editor.querySelector('.twin [data-form=scanPlan]')).toBeNull();
 });
@@ -40,4 +49,28 @@ it('reads the next source page and searches beyond the loaded page without chang
     expect(active().querySelector<HTMLButtonElement>('[data-server-page] [data-view-page=next]')!.disabled).toBe(true);
     expect(active().querySelector<HTMLInputElement>('[data-server-page] [data-scan-filter=query]')!.value).toBe('Target 44');
     expect(f.full).not.toHaveBeenCalled();
+});
+
+it('shares one lazy package subscription across scanner tabs and routes shortcuts to the selected workspace', async () => {
+    const f = await fixture();
+    f.tools.mockResolvedValue([{target: {kind: 'tool', id: 'fixture.collect', version: '1', digest: 'd'},
+        name: 'Collector', description: '', source: 'plugin', parameters: {}}]);
+    await f.service.configure({connectionId: 'model'}, (await f.service.getSettings()).revision);
+    const scannerId = await f.service.saveScanRule(null, null, {name: 'Rule', include: ['project:Alpha'], exclude: [], intervalMinutes: 30, enabled: true});
+    await f.pages.workbench.start();
+    await f.pages.workbench.openResource('/sources/sources');
+    await f.pages.workbench.openResource('/sources/plans');
+    expect(f.toolboxView).toHaveBeenCalledOnce();
+    expect(f.onChange).toHaveBeenCalledOnce();
+    const active = f.editor.querySelector<HTMLElement>('.workbench-tabs__panel:not([hidden])')!;
+    expect(active.textContent).toContain('2 个执行');
+    const shortcut = vi.fn();
+    document.addEventListener(ASSISTANT_ADD_EVENT, shortcut);
+    try {
+        active.querySelector<HTMLButtonElement>('[data-action=addShortcut]')!.click();
+        expect(shortcut.mock.calls[0][0].detail).toMatchObject({title: 'Rule', target: {kind: 'scanner', workspaceId: 'personal', scannerId}});
+    } finally {document.removeEventListener(ASSISTANT_ADD_EVENT, shortcut);}
+    await f.lifetime.close();
+    expect(f.unsubscribe).toHaveBeenCalledOnce();
+    expect(f.dispose).toHaveBeenCalledOnce();
 });

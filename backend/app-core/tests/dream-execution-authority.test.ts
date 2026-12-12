@@ -5,7 +5,7 @@ import {authorizeDreamExecution} from '../src/dream/execution-authority';
 import {DreamExecutionRegistry} from '../src/dream/execution-registry';
 import {resolveDreamExecution} from '../src/dream/execution-route';
 import {bindDreamExecution, bindDreamExecutionFromRun} from '../src/dream/execution-bind';
-import type {TwinAnalysisJob} from '../src/digital-twin/domain';
+import type {TwinAnalysisJob} from '@nestos/digital-twin';
 
 it('requires the original owner, source identity and configuration on session recovery', async () => {
     const {manager} = await createVFS({rootBackend: new MemoryBackend()});

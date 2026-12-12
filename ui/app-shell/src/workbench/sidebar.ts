@@ -1,7 +1,7 @@
 import {t} from '@nestos/common';
 import {Sidebar, type WindowManagementOptions} from '@nestos/vfs-ui';
 import {nestOSVFSPresentation} from '../browser/vfs-presentation';
-import type {WorkbenchSnapshot, WorkbenchStatePort} from './state';
+import type {WorkbenchSnapshot, WorkbenchStatePort} from '@nestos/workbench';
 
 /** Persist shell preferences while delegating all sidebar controls to vfs-ui. */
 export class WorkbenchSidebar {

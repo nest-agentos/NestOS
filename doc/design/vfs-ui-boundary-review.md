@@ -6,6 +6,8 @@
 
 ## 实施决定
 
+2026-12-12 统一导航行。文件列表和标签抽屉共用图标、复选框及焦点样式。自定义行通过 `createSelectionLead` 注册一次选择回调，`createNavigationRow` 的 `leading` 接收交互控件，`selected` 控制行高亮。控件与打开资源的按钮平级，点击复选框不会同时打开资源。`visibleSelectionRange` 只在可见顺序内计算闭区间。普通列表用范围替换选择，标签抽屉追加到原集合。宿主决定哪些资源可选、何时打开会话以及批量操作的授权。侧栏布局只调整宿主自己的节点或公开 CSS 变量。
+
 2026-10-02 按独立发布要求进一步收敛：vfs-ui 仅依赖 vfs-core，移除 common、ui-common 和 immer。公开消费方契约归本包所有，与既有宿主接口结构兼容；基础展示有包内默认实现，宿主通过 presentation 注入翻译、图标和跟踪。NestOS 适配放在 app-shell；包内构建配置可脱离仓库脚本。状态更新显式复制受影响路径，保留历史快照和未变分支，动作通知顺序不变。
 
 已实施：编辑器装配移到 app-shell，设置文件浏览器通过注入接入；移除重复 Options、文件类型接口及旧 Coordinator；宿主用语义方法替代 store.dispatch；新增 BrowserSource/BrowserNode/BrowserAction 与简明入口；源 ID 和 ResourceRef 分离，抽屉显式标识 group；统一动作执行边界并堵住底栏、行内删除和拖拽绕过菜单策略的路径；保留异步 Promise；版本化持久化和快照去重；作用域内 CSS reset；业务状态转为通用 presentation。

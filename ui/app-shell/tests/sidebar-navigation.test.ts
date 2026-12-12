@@ -10,7 +10,7 @@ import {observeNavigationVisibility} from '../src/navigation/navigation-visibili
 import {FlowCommand, createFlowRevision} from '@nestos/llm-flow';
 import {RoundLog, sessionDirectoryStorage} from '@nestos/llm-session';
 import type {VFSUIShell} from '@nestos/vfs-ui';
-import type {WorkbenchSnapshot} from '../src/workbench/state';
+import type {WorkbenchSnapshot} from '@nestos/workbench';
 
 const cleanup: Array<() => void | Promise<unknown>> = [];
 afterEach(async () => {for (const close of cleanup.splice(0).reverse()) await close(); document.body.replaceChildren(); vi.unstubAllGlobals(); vi.restoreAllMocks();});

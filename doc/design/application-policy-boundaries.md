@@ -11,9 +11,14 @@
 | app-shell/toolbox | 分类、抽屉展示、资源编辑器装配及模块生命周期 | createToolboxModule |
 | app-shell/configuration | 删除影响展示与用户选择 | ConfigurationDeletionDialog |
 | app-shell/browser | 文件编辑器连接、保存、媒体预览 | connectEditorLifecycle |
-| vfs-ui | 列表/双列、选择、排序、异步动作执行 | BrowserSource、BrowserAction、VFSUIShell |
+| digital-twin、digital-twin-ui | 来源发现、知识与扫描执行，工作台呈现和表单 | DigitalTwinService、TwinWorkbench |
+| kanban-development、git-delivery | 软件批次核验、修复与升级，Git 交付依据 | createSoftwareBatchVerification、runtime |
+| app-settings | 看板与梦境模型、服务设置及延迟读取 | harnessSettingsSections、board-settings |
+| vfs-ui | 列表/双列、行控件、可见范围选择、排序、异步动作执行 | BrowserSource、BrowserAction、createNavigationRow、createSelectionLead |
 
-公共库与 immer 继续复用。按业务能力归组内部文件，不新增包或第二套资源渲染器。
+优先复用已有领域包和公共组件。只有具备独立规则、生命周期和测试边界的业务才单独拆包。业务包依赖公开契约和已有能力，由应用协调层注入跨领域端口。见[协调层分工](frontend-backend-modules.md#app-shell-与-app-core)。
+
+仍需关注项目、群组和工具箱。项目归属与会话恢复需要共用授权和目录租约，群组的执行需要绑定真实会话，工具箱的配置变更需要同步引用。拆分这些流程时需先明确各自的读写端口和回执。UI 侧的 `SessionWorkbench` 仍管理草稿、路由和编辑器的生命周期，`TagDrawer` 仍负责标签查询与批量操作。窗口和选择机制可复用，领域规则应随对应功能维护。
 
 ## 外部业务扩展与通用机制
 
@@ -197,5 +202,7 @@ app-core 的 task-recovery-results 不再遍历任务或决定状态推进，只
 
 
 ### Kanban 操作插件与执行观察
+
+批量验证由 `@nestos/kanban-development` 的 `createSoftwareBatchVerification` 处理合并回执登记、历史补读、部署证明核对、项目任务投影和修复升级。Git 祖先关系由 `@nestos/git-delivery/runtime` 核验。app-core 负责授权空间、部署描述、会话绑定与通知接线，保留原操作身份和恢复记录。
 
 看板操作通过 `operationPlugins` 注册，软件开发规则及操作服务归独立 `@nestos/kanban-development`。kanban 只保存插件路由、版本绑定及通用协调事实；其他插件可定义自己的动作。Session 统一观察调用与执行树、核对不确定 effect；app-core/kanban 通过观察端口消费事实，不直接依赖 Kernel。具体契约和兼容边界见 [操作插件](kanban-operation-plugins.md)。

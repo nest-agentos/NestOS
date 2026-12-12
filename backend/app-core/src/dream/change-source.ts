@@ -2,7 +2,7 @@ import {createModuleLogger, sha256HexSync} from '@nestos/common';
 import type {FSNode, IFileSystem} from '@nestos/vfs-core';
 import type {ProjectService} from '@nestos/app-contracts/services';
 import type {DreamSource, SourceAuthority, SourcePort} from '@nestos/dream';
-import {documentPath, nodeVersion} from '../digital-twin/project-catalog';
+import {documentPath, nodeVersion} from '@nestos/digital-twin';
 
 export interface ChangeScope {directory: string; exclude: string[]; maxEntries: number; commits?: true; extensions?: string[]; since?: number}
 export interface ChangeSnapshot {text: string; hash: string; scanned: number; directories: number; cursor?: string | null; hasMore?: boolean}

@@ -10,8 +10,7 @@ import type {DreamHarnessSelection, DreamHarnessStage} from '@nestos/app-contrac
 import {DreamHarnessConsolidationModel, extractJsonBlock, formatDreamSessionName, resolveDreamHarness, runDreamHarnessPrompt, type DreamScanTrigger} from './harness-runner';
 import type {ProjectRemoteMountService} from '../projects/remote-mounts';
 import {createNativeDigitalTwin} from '../digital-twin/native-service';
-import {PublishedScannerExecutor} from '../digital-twin/scanner-executor';
-import {NestosTwinSourceReader} from '../digital-twin/source-reader';
+import {NestosTwinSourceReader, PublishedScannerExecutor} from '@nestos/digital-twin';
 import type {DigitalTwinService} from '../digital-twin/service';
 import {DreamConfigStore, validateDreamConfig, type DreamConfig, type DreamConfigRecord, type DreamDecisionSourceConfig, type DreamTaskSourceConfig,
     type DreamKanbanBoardSourceConfig, type DreamSessionSourceConfig, type DreamChangeSourceConfig} from './config-store';

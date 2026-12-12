@@ -1,4 +1,4 @@
-import type {TwinAnalysisJob} from '../digital-twin/domain';
+import type {TwinAnalysisJob} from '@nestos/digital-twin';
 import type {DigitalTwinService} from '../digital-twin/service';
 import type {ProjectRemoteMountService} from '../projects/remote-mounts';
 import type {DreamConfigStore} from './config-store';

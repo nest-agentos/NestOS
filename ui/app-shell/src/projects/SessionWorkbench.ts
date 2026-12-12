@@ -7,7 +7,7 @@ import type {RoomSummary,RoomView,RoomWorkflowOperatorPort} from '@nestos/app-co
 import type {PageOptions as RoomPageOptions,RoomBackend,RoomPage} from '../rooms/page';
 import {WorkflowFamilyList} from '../rooms/workflow-family';
 import {roomDirectoryEntries} from '../rooms/sidebar';
-import { fileWindowLabel } from '../workbench/window-identity';
+import { fileWindowLabel } from '@nestos/workbench';
 import {resolveSystemPath, systemLineOffset} from './system-path';
 import type {KanbanDecisionSourceSession} from '@nestos/kanban/contracts';
 import type {SessionSubmission} from '@nestos/llm-flow/contracts';
@@ -69,7 +69,7 @@ import { directoryBulkActions } from '../workbench/vfs-actions';
 import { ENTITY_ICONS, FILE_BROWSER_ICONS, FILE_ICONS, harnessPresentation } from '@nestos/common';
 import type {BrowserAction} from '@nestos/vfs-ui';
 import { directoryObservation } from '../workbench/directory-watch';
-import type { WorkbenchStatePort } from '../workbench/state';
+import type { WorkbenchStatePort } from '@nestos/workbench';
 import { directoryFavoriteAction, projectFavoriteAction } from './project-favorites';
 import { FavoritesDrawer } from './FavoritesDrawer';
 import { directoryBreadcrumbs, directoryEntryName } from './directory-label';
@@ -605,6 +605,7 @@ export class SessionWorkbench implements WorkspaceController {
         if (view.directory) this.directorySeeds.seed([{...view.directory, path: '/', revision: this.navigationFiles.revision}]);
         const tree = document.createElement('div'); tree.className = 'project-workbench__tree';
         if (this.projects) {
+            tree.classList.add('project-workbench__tree--projects');
             this.searchPanel = new ProjectSearchPanel(view.search!, (row, query) => this.openSearchMatch(row, query), folder => this.openResource(remoteSessionPath(folder)), {
                 changed: () => this.navigationFilters.update(this.searchPanel?.filterChips() ?? []),
             });

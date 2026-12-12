@@ -661,6 +661,9 @@ importers:
       '@nestos/common':
         specifier: workspace:*
         version: link:../../shared/common
+      '@nestos/digital-twin':
+        specifier: workspace:*
+        version: link:../digital-twin
       '@nestos/dream':
         specifier: workspace:*
         version: link:../../libraries/dream
@@ -722,6 +725,58 @@ importers:
       '@types/js-yaml':
         specifier: ^4.0.9
         version: 4.0.9
+      '@types/node':
+        specifier: ^20.19.25
+        version: 20.19.43
+      fake-indexeddb:
+        specifier: ^6.0.0
+        version: 6.2.5
+      typescript:
+        specifier: ^5.9.3
+        version: 5.9.3
+      vitest:
+        specifier: ^3.2.4
+        version: 3.2.4(@types/debug@4.1.13)(@types/node@20.19.43)(jiti@1.21.7)(jsdom@27.4.0)(tsx@4.20.6)(yaml@2.8.2)
+
+  backend/digital-twin:
+    dependencies:
+      '@nestos/app-contracts':
+        specifier: workspace:*
+        version: link:../../shared/app-contracts
+      '@nestos/cells-driver':
+        specifier: workspace:*
+        version: link:../../libraries/cells-driver
+      '@nestos/common':
+        specifier: workspace:*
+        version: link:../../shared/common
+      '@nestos/durable-kernel':
+        specifier: workspace:*
+        version: link:../../libraries/durable-kernel
+      '@nestos/kernel-adapters':
+        specifier: workspace:*
+        version: link:../kernel-adapters
+      '@nestos/llm-context':
+        specifier: workspace:*
+        version: link:../llm-context
+      '@nestos/llm-flow':
+        specifier: workspace:*
+        version: link:../llm-flow
+      '@nestos/llm-session':
+        specifier: workspace:*
+        version: link:../llm-session
+      '@nestos/llm-tasks':
+        specifier: workspace:*
+        version: link:../llm-tasks
+      '@nestos/tools':
+        specifier: workspace:*
+        version: link:../tools
+      '@nestos/vfs-core':
+        specifier: workspace:*
+        version: link:../../libraries/vfs-core
+    devDependencies:
+      '@nestos/vfsdriver-indexeddb':
+        specifier: workspace:*
+        version: link:../../libraries/vfsdriver-indexeddb
       '@types/node':
         specifier: ^20.19.25
         version: 20.19.43
@@ -1751,6 +1806,12 @@ importers:
       '@nestos/app-contracts':
         specifier: workspace:*
         version: link:../../shared/app-contracts
+      '@nestos/kanban':
+        specifier: workspace:*
+        version: link:../../libraries/kanban
+      '@nestos/kanban-ui':
+        specifier: workspace:*
+        version: link:../../libraries/kanban-ui
       '@nestos/llm-ui':
         specifier: workspace:*
         version: link:../../libraries/llm-ui
@@ -1818,6 +1879,9 @@ importers:
       '@nestos/cchess':
         specifier: workspace:*
         version: link:../../libraries/cchess
+      '@nestos/digital-twin-ui':
+        specifier: workspace:*
+        version: link:../digital-twin-ui
       '@nestos/dream-ui':
         specifier: workspace:*
         version: link:../../libraries/dream-ui
@@ -1936,6 +2000,49 @@ importers:
       tsx:
         specifier: ^4.20.6
         version: 4.20.6
+      typescript:
+        specifier: ^5.9.3
+        version: 5.9.3
+      vitest:
+        specifier: ^3.2.4
+        version: 3.2.4(@types/debug@4.1.13)(@types/node@20.19.43)(jiti@1.21.7)(jsdom@27.4.0)(tsx@4.20.6)(yaml@2.8.2)
+
+  ui/digital-twin-ui:
+    dependencies:
+      '@nestos/app-contracts':
+        specifier: workspace:*
+        version: link:../../shared/app-contracts
+      '@nestos/common':
+        specifier: workspace:*
+        version: link:../../shared/common
+      '@nestos/llm-ui':
+        specifier: workspace:*
+        version: link:../../libraries/llm-ui
+      '@nestos/ui-common':
+        specifier: workspace:*
+        version: link:../../libraries/ui-common
+      '@nestos/ui-common-adapter':
+        specifier: workspace:*
+        version: link:../ui-common-adapter
+      '@nestos/vfs-core':
+        specifier: workspace:*
+        version: link:../../libraries/vfs-core
+      '@nestos/vfs-ui':
+        specifier: workspace:*
+        version: link:../../libraries/vfs-ui
+    devDependencies:
+      '@nestos/digital-twin':
+        specifier: workspace:*
+        version: link:../../backend/digital-twin
+      '@nestos/llm-context':
+        specifier: workspace:*
+        version: link:../../backend/llm-context
+      '@types/node':
+        specifier: ^20.19.25
+        version: 20.19.43
+      jsdom:
+        specifier: ^27.4.0
+        version: 27.4.0
       typescript:
         specifier: ^5.9.3
         version: 5.9.3

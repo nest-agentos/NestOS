@@ -1,19 +1,15 @@
 export { NestosInitialFiles } from './presets/initial-files';
-export { TWIN_SELECTION_TYPES, selectionKinds } from './digital-twin/selection';
-export type { TwinSelectionTarget, TwinSelectionType } from './digital-twin/selection';
-export type { TwinScanRuleInput, TwinScanRules } from './digital-twin/scan-rules';
 export { SessionFilesService } from './vfs/session-files';
-export { SeqTwinStore } from './digital-twin/seq-twin-store';
 export { DigitalTwinService } from './digital-twin/service';
-export type { DigitalTwinDependencies } from './digital-twin/service';
-export type { TwinScanPlanInput, TwinScanPlan, TwinScanRun, TwinScanState } from './digital-twin/scan-domain';
-export { TWIN_KINDS } from './digital-twin/domain';
-export type { TwinMemoryKind, TwinMemoryData, TwinSourceSpec, TwinSourceData, TwinGrantData, TwinSettings,
-    TwinSourceReader, TwinSourceContent, TwinDiscoveredSource, TwinSourceCatalog, TwinAnalysisJob, TwinCandidate } from './digital-twin/domain';
-export type { TwinDataRecord } from './digital-twin/records';
-export type { TwinUseRecord } from './digital-twin/context';
-export type { TwinStore, TwinIdentity, TwinRecordFamily, TwinRecordRef, TwinRecord,
-    TwinRecordWrite, TwinCommit, TwinCommitReceipt, TwinForget, TwinCleanup } from './digital-twin/contracts';
+export { TWIN_SELECTION_TYPES, selectionKinds, TWIN_KINDS, SeqTwinStore } from '@nestos/digital-twin';
+export type {
+    DigitalTwinDependencies, TwinSelectionTarget, TwinSelectionType, TwinScanRuleInput, TwinScanRules,
+    TwinScanPlanInput, TwinScanPlan, TwinScanRun, TwinScanState, TwinScanScope, TwinMemoryKind, TwinMemoryData,
+    TwinSourceSpec, TwinSourceData, TwinGrantData, TwinSettings, TwinSourceReader, TwinSourceContent,
+    TwinDiscoveredSource, TwinSourceCatalog, TwinAnalysisJob, TwinCandidate, TwinDataRecord, TwinUseRecord,
+    TwinStore, TwinIdentity, TwinRecordFamily, TwinRecordRef, TwinRecord, TwinRecordWrite, TwinCommit,
+    TwinCommitReceipt, TwinForget, TwinCleanup, TwinGraph, TwinGraphNode, TwinGraphEdge,
+} from '@nestos/digital-twin';
 export type { SessionMountRecord, FilesRecord } from './vfs/session-files';
 export { DirectoryMountService } from './vfs/directory-mounts';
 export type { DirectorySourceProvider } from './vfs/directory-mounts';
@@ -146,13 +142,10 @@ export type { NativeSessionCommand } from './session/remote-session-management';
 
 export { createNativeDigitalTwin } from './digital-twin/native-service';
 
-export type { TwinGraph, TwinGraphNode, TwinGraphEdge } from './digital-twin/graph';
-
 export type { ApplicationStartupMode } from './runtime/startup-policy';
 
 export { SettingsService } from './settings/SettingsService';
 export { LabelStore } from './settings/LabelStore';
-export type { TwinScanScope } from './digital-twin/scan-domain';
 
 export {stageInputAssets} from './runtime/input-assets';
 

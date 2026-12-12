@@ -8,6 +8,8 @@ Kanban 负责插件路由、原操作的插件版本绑定、通用步骤推进�
 
 插件入口与其他插件的接入方法见 [操作插件](../../doc/design/kanban-operation-plugins.md)。
 
+`createSoftwareBatchVerification` 接收已授权的合并上下文、部署证明、Git 祖先关系、验证执行与通知端口。插件从已结算的合并回执登记待办，复用原批次身份恢复核对。批次和项目任务投影、豁免、自动修复额度及其回执归本包。宿主负责会话绑定校验、项目授权及调用接线。详见[批量验证](../../doc/design/kanban-session-coordination.md#批量验证)。
+
 ```sh
 pnpm --filter @nestos/kanban-development typecheck
 pnpm --filter @nestos/kanban-development test

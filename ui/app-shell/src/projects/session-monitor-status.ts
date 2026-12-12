@@ -1,23 +1,9 @@
+import {tagAttention} from '@nestos/app-contracts';
 import type {SessionMonitorActivity, SessionMonitorPage, SessionMonitorPhase} from '@nestos/app-contracts/services';
 import {HARNESS_STATE_ICONS, t} from '@nestos/common';
 
 export type MonitorCardPhase = SessionMonitorPhase | 'loading' | 'error';
 export type MonitorFilterGroup = 'attention' | 'running' | 'failed' | 'completed' | 'idle';
-
-const PHASE_GROUPS: Record<MonitorCardPhase, MonitorFilterGroup> = {
-    'waiting-approval': 'attention',
-    'waiting-input': 'attention',
-    blocked: 'attention',
-    waiting: 'attention',
-    running: 'running',
-    failed: 'failed',
-    error: 'failed',
-    completed: 'completed',
-    paused: 'idle',
-    cancelled: 'idle',
-    idle: 'idle',
-    loading: 'idle',
-};
 
 const PHASE_PRIORITY: Record<MonitorCardPhase, number> = {
     'waiting-approval': 0,
@@ -35,7 +21,10 @@ const PHASE_PRIORITY: Record<MonitorCardPhase, number> = {
 };
 
 export function monitorPhaseGroup(phase: MonitorCardPhase): MonitorFilterGroup {
-    return PHASE_GROUPS[phase] ?? 'idle';
+    if (phase === 'completed') return 'completed';
+    if (phase === 'loading') return 'idle';
+    if (phase === 'error') return 'failed';
+    return tagAttention(phase);
 }
 
 export function monitorPhasePriority(phase: MonitorCardPhase): number {
@@ -48,14 +37,12 @@ export function isAttentionPhase(phase: MonitorCardPhase): boolean {
 }
 
 export function isActiveMonitorPhase(phase?: SessionMonitorPhase): boolean {
-    if (!phase) return false;
-    const group = monitorPhaseGroup(phase);
-    return group === 'attention' || group === 'running' || group === 'failed';
+    return tagAttention(phase) !== 'idle';
 }
 
 export function monitorPhaseGlyph(phase: MonitorCardPhase): string {
     if (phase === 'running' || phase === 'loading') return '';
-    if (phase === 'waiting-approval' || phase === 'waiting-input' || phase === 'blocked' || phase === 'waiting')
+    if (monitorPhaseGroup(phase) === 'attention')
         return HARNESS_STATE_ICONS['waiting-approval'];
     if (phase === 'failed' || phase === 'error') return HARNESS_STATE_ICONS.failed;
     if (phase === 'completed') return HARNESS_STATE_ICONS.completed;

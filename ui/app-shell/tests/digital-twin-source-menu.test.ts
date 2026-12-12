@@ -5,8 +5,7 @@ import { DigitalTwinService, folderBrowserPath, remoteSessionPath, type ProjectS
 import type { VFSNodeUI } from '@nestos/vfs-ui';
 import { sha256HexSync } from '@nestos/llm-context';
 import { t } from '@nestos/common';
-import { showTwinSource } from '../src/digital-twin/source-dialog';
-import { projectTwinTarget } from '../src/digital-twin/source-menu';
+import { projectTwinTarget, twinSourceMenu } from '../src/digital-twin/source-menu';
 
 it('shows extracted information and removes it while keeping the raw source', async () => {
     const old = Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype, 'showModal');
@@ -21,7 +20,9 @@ it('shows extracted information and removes it while keeping the raw source', as
             cleanup: async () => {}, cancel: async () => {} }, deleteSession: vi.fn() });
     const abort = new AbortController();
     try {
-        showTwinSource(service, source, vi.fn(), abort.signal);
+        const [action] = twinSourceMenu(service, async () => source, vi.fn(), abort.signal);
+        if (action.type === 'separator') throw new Error('Expected the source action');
+        await action.onClick?.({} as VFSNodeUI);
         const dialog = document.querySelector('dialog')!;
         await vi.waitFor(() => expect(dialog.textContent).toContain(t('twin.selectionAbsent')));
         expect(dialog.querySelector('img')).toBeNull();

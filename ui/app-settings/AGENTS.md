@@ -9,6 +9,7 @@
 ```
 src/
 ├── index.ts           ← createSettingsNavigation() + 导出
+├── editors/harness/   ← 看板与梦境模型默认值、看板设置表单
 ├── editors/           ← 8 个设置编辑器（本包自有）+ system-fs/ storage/ log/ 子模块
 │   ├── SystemFSExploreEditor.ts  ← 跨模块只读 VFS 浏览（调试页，经 system-fs/ 组装视图）
 │   ├── Storage/Tag/Contact / Recovery/Log/About
@@ -26,6 +27,7 @@ src/
 - `SystemFSExploreEditor` 的 MDX 文件编辑器按需导入；设置模块初始化与 VFS 列表显示不加载正文编辑器代码。
 - `LLMUIEditors` 注入 6 个编辑器（来自 `@nestos/llm-ui/settings`）：ModelDefaults / Provider / Connection / MCP / Cost / SystemPrompt；Skill / Agent 编辑器由 llm-ui 的 skills/agent 工作区直接使用，不经过本包
 - `model-defaults` 页注入 ModelDefaultsEditor，作为「模型与服务」入口；即使 Provider/Connection 导航移至工具箱，此页仍保留。工具箱快捷入口导航至同一页，不创建第二套默认值存储。
+- `harnessSettingsSections` 根据注入的读写端口启用可选页签。首次激活时加载对应表单。看板侧栏通过 `@nestos/app-settings/board-settings` 使用同一编辑器，重试保留提交身份和版本。
 - `AppearanceSettingsEditor` 写入 `/ui/theme.json`，通过 `app:theme-change` 事件广播
 
 运行: `pnpm --filter @nestos/app-settings build`（`dev` 为 watch 模式）

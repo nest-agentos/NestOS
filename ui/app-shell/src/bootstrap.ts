@@ -8,7 +8,6 @@ import {openTaskDiscussion} from './kanban/task-discussion';
 import {KanbanWindowWorkbench} from './kanban/windows';
 import {folderBrowserPath, parseSessionRoute, resolveBrowserTarget} from '@nestos/app-contracts';
 import {mountContentTitleBar} from './workbench/content-titlebar';
-import {lazyScannerPackages} from './digital-twin/lazy-packages';
 import {ACTION_ICONS, randomUUID, READING_BACKGROUND_DOCUMENT} from '@nestos/common';
 import {studyDraftStore} from './persistence/study-draft-store';
 import {showFlowDependencies} from './configuration/flow-dependencies-dialog';
@@ -39,6 +38,7 @@ import { lazyResource } from './lifecycle/lazy-resource';
 import { installStartPage, START_PAGE_ID, START_PAGE_SLUG } from './navigation/start-page';
 import { workspaceStatus } from './navigation/workspace-status';
 import {applyInterfaceLanguage, saveInterfaceLanguage} from './configuration/interface-language';
+import {harnessSettingsSections} from '@nestos/app-settings';
 import { createSettingsAccess } from './configuration/settings-access';
 import { twinSourceMenu } from './digital-twin/source-menu';
 import { DEFAULT_HARNESS_TOOL_IDS } from '@nestos/app-contracts';
@@ -219,18 +219,7 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
         cellsManagement: options.cellsManagement,
         userPermissions: options.userPermissions,
         saveLanguage: locale => saveInterfaceLanguage(backend, locale),
-        modelDefaultsSection: services.kanban?.boardSettings && backend.readKanbanHarnessDefaults && backend.saveKanbanHarnessDefaults ? async container =>
-            (await import('./kanban/model-defaults-section')).mountKanbanHarnessSettings(container, services.kanban!, {
-                readKanbanHarnessDefaults: () => backend.readKanbanHarnessDefaults!(),
-                readKanbanHarnessModels: backend.readKanbanHarnessModels?.bind(backend),
-                saveKanbanHarnessDefaults: request => backend.saveKanbanHarnessDefaults!(request),
-            }) : undefined,
-        dreamDefaultsSection: backend.readDreamHarnessDefaults && backend.saveDreamHarnessDefaults ? async container =>
-            (await import('./dream/model-defaults-section')).mountDreamHarnessSettings(container, {
-                readDreamHarnessDefaults: () => backend.readDreamHarnessDefaults!(),
-                readDreamHarnessModels: backend.readDreamHarnessModels?.bind(backend),
-                saveDreamHarnessDefaults: request => backend.saveDreamHarnessDefaults!(request),
-            }) : undefined,
+        ...harnessSettingsSections(backend, services.kanban),
         ocr,
         agentService, connectionService: llmDriver, llmUiEditors: options.ui.llmUiEditors,
         excludedPages: [
@@ -481,18 +470,9 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
         }
 
         if (strategyType === 'twin') {
-            const {TwinWorkbench} = await import('./digital-twin');
-            if (!services.digitalTwin) throw new Error('Digital twin is unavailable in this services');
-            const service = services.digitalTwin;
-            let pendingToolbox: ReturnType<typeof backend.toolboxView> | undefined;
-            const toolbox = () => pendingToolbox ??= backend.toolboxView().then(value => {own(() => value.dispose()); return value;})
-                .catch(error => {pendingToolbox = undefined; throw error;});
-            const module = createPageWindows({sidebar: sidebarEl, editor: editorEl, title: translate('twin.title'), windows: windowBinding, initialResource, initializeAtResource: true,
-                selected: path => selectionHistory(elementId, path, 'push'), create: host => new TwinWorkbench({...host, service, showNavigationTitle: false,
-                packages: lazyScannerPackages(async () => (await toolbox()).resources.toolPackages, own),
-                projects: async () => (await services.projects.list()).map(project => ({id: project.project.id, name: project.name})),
-                connections: async () => (await agentService.getConnections()).filter(connection => connection.enabled)
-                    .map(connection => ({ id: connection.id, name: connection.name }))})});
+            const {createTwinWindows} = await import('./digital-twin');
+            const module = createTwinWindows({sidebar: sidebarEl, editor: editorEl, windows: windowBinding, initialResource,
+                selected: path => selectionHistory(elementId, path, 'push')}, services, backend, own);
             own(module.dispose); await module.workbench.start(); managerCache.set(elementId, module.workbench);
             if (visibleWorkspaceId !== elementId || document.hidden) await module.workbench.setVisible?.(false);
             else options.onWorkspaceReady?.({ editor: editorEl });

@@ -13,7 +13,7 @@ import { browserTargetFolder, folderBrowserPath, projectConversationsPath, resol
 import type { ProjectFolder, ProjectNavigationView, ProjectService } from '@nestos/app-contracts/services';
 import { ScopeSelector } from '@nestos/vfs-ui';
 import type { VFSActionDefinition, VFSActionContext, VFSToolbarContext, VFSColumnsOptions, VFSNodeUI, VFSUIShell } from '@nestos/vfs-ui';
-import { decorateButton } from '../workbench/controls';
+import { decorateButton } from '@nestos/workbench-ui';
 import { showProjectDefaultSettings } from './project-default-settings';
 import { ProjectQuickSwitcher, type ProjectSelection } from './project-switcher';
 import { ProjectScopeFilter } from './project-scope-filter';
@@ -176,6 +176,7 @@ export class ProjectNavigation {
         this.button(this.retry, '', () => this.actions.retryDeletions()); this.retry.hidden = true;
         this.retry.dataset.projectAction = 'retry-deletion';
         this.buildMenu();
+        this.selector.element.classList.add('workbench-project-context__scope');
         this.selector.element.oncontextmenu = event => { if (this.project) { event.preventDefault(); this.showMenu(event); } };
         this.toolbarContainer.className = 'workbench-project-navigation__transfer';
         this.toolbarContainer.append(this.menu);

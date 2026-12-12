@@ -258,7 +258,7 @@ HarnessExecutionProvider.reconcile 返回 ConnectionReconcileResult；Effect 桥
 
 `DigitalTwinService.snapshot(progress?)` 只读取已保存的知识与任务状态，不触发来源校验或清理；可选回调用于诊断读取阶段，`diagnostics()` 返回初始化位置。后台扫描持有租约后恢复清理并校验来源，完成后通知视图读取新状态。
 
-`DigitalTwinService` 位于 `app-core/src/digital-twin/service.ts`，公开 `snapshot/addSource/analyze/review/retrieve/forget/forgetScope/linkExecution/selectionInfo/selectSource/removeSelection` 等宿主管理方法；`selectSource` 保存显式范围和分析类型后立即请求后台扫描，`selectionInfo` 返回来源状态/知识/任务，`removeSelection` 停用并清理来源提取结果且保留原文；配置支持提取模型与用户姓名/别名，snapshot.prompt 返回基础提取提示词。owner 和来源/消费权限不由模型参数提供。`TwinStore` 位于 `app-core/src/digital-twin/contracts.ts`，公开版本条件提交、固定页枚举、原子失效与可恢复清理，仍由 VFS 的同后端 SeqFile 事务承载。
+`DigitalTwinService` 的领域实现位于 `backend/digital-twin/src/service.ts`，app-core 保留与邮件和文件授权相关的宿主适配，继续公开 `snapshot/addSource/analyze/review/retrieve/forget/forgetScope/linkExecution/selectionInfo/selectSource/removeSelection` 等宿主管理方法；`selectSource` 保存显式范围和分析类型后立即请求后台扫描，`selectionInfo` 返回来源状态/知识/任务，`removeSelection` 停用并清理来源提取结果且保留原文；配置支持提取模型与用户姓名/别名，snapshot.prompt 返回基础提取提示词。owner 和来源/消费权限不由模型参数提供。`TwinStore` 位于 `backend/digital-twin/src/contracts.ts`，公开版本条件提交、固定页枚举、原子失效与可恢复清理，仍由 VFS 的同后端 SeqFile 事务承载。
 
 `KernelAdapterDiagnostics.authorizeLlm(request, context)` 位于 `kernel-adapters/src/ports/diagnostics.ts`：宿主可异步拒绝发送，或设置通用请求诊断 `_label`；LLM 适配器在持久请求事件前和实际发送前调用，发送参数在第二次校验后生成。底层不导入分身领域类型。该钩子是发送时授权校验，不能撤回已经发送的网络请求，也不代表跨网络/数据库的原子事务。
 

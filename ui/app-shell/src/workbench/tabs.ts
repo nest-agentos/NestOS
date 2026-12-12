@@ -1,8 +1,7 @@
-import {TabBarViewport} from './tab-bar-viewport';
 import { ACTION_ICONS, FILE_ICONS, FILE_BROWSER_ICONS, fileTypeIcon, t } from '@nestos/common';
-import { decorateButton, decorateResourceButton } from './controls';
+import { decorateButton, decorateResourceButton, TabBarViewport } from '@nestos/workbench-ui';
 import type { IEditor } from '@nestos/ui-common-adapter';
-import type { WorkbenchSnapshot } from './state';
+import type { WorkbenchSnapshot } from '@nestos/workbench';
 import {navigateWorkspaceBack} from '../navigation/page-history';
 import {revealWorkspaceNavigation} from '../navigation/window-navigation';
 import {createModuleLogger, randomUUID} from '@nestos/common';

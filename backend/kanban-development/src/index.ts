@@ -20,3 +20,5 @@ export {parseSoftwareExecutionPermissions,softwareExecutionPermission,type Softw
 export {workspacePrerequisitesFile,workspacePrerequisites,prerequisiteProbe} from './workspace-prerequisites';
 export {kanbanWorkSkillContribution,kanbanWorkSkillProvider,type KanbanWorkSkillSource} from './skill-contribution';
 export {verifySoftwareBatch} from './batch-acceptance';
+export {createSoftwareBatchVerification} from './software-batch-verification';
+export {authorizeBatchRepair, batchRepairIdentity, settleBatchRepair, type BatchVerificationWork} from './batch-verification';

@@ -8,7 +8,7 @@ import { ConfigurationDeletionDialog } from '../configuration/delete-dialog';
 import type { ModelConfigurationCommands } from '@nestos/app-contracts/services';
 import { connectEditorLifecycle } from '../browser/editor-connector';
 import type { VirtualView } from '../browser/editor-connector';
-import type { TwinWorkbench, TwinWorkbenchOptions } from '../digital-twin';
+import type { TwinWorkbench, TwinWorkbenchOptions } from '@nestos/digital-twin-ui';
 import { DrawerActions } from './DrawerActions';
 import { DRAWER_KINDS, drawerKind, ungroupedId, type Drawer } from '@nestos/app-contracts';
 import { resourceDrawers } from './resource-drawers';
@@ -52,7 +52,7 @@ interface Options {
     executorUsage?: import('@nestos/ui-common-adapter').EditorOptions['executorUsage'];
     agentsInWorkbench?: boolean;
     scheduledTasks?: Pick<TwinWorkbenchOptions, 'service' | 'projects'>;
-    workbenchState?: import('../workbench/state').WorkbenchStatePort;
+    workbenchState?: import('@nestos/workbench').WorkbenchStatePort;
     windows?: import('../workbench/windows').WorkbenchWindowBinding;
 }
 export interface ToolboxPreferences { filter: ToolboxFilter; queries: Partial<Record<ToolboxFilter, string>> }
@@ -212,9 +212,9 @@ export class ToolboxWorkbench implements WorkspaceController {
     private scheduledTasksView(options: NonNullable<Options['scheduledTasks']>): VirtualView {
         return {id: SCHEDULED_TASKS_PATH, title: t('toolbox.scheduledTasks'), icon: ACTION_ICONS.calendarView, preview: false,
             mount: async (editor, signal) => {
-                const {TwinWorkbench} = await import('../digital-twin');
+                const {createTwinWorkbench} = await import('../digital-twin');
                 signal.throwIfAborted();
-                const workbench = new TwinWorkbench({...options, editor, scheduledTasks: true, connections: async () => [], selected: () => {}});
+                const workbench = createTwinWorkbench({...options, editor, scheduledTasks: true, connections: async () => [], selected: () => {}});
                 this.scheduledTasks = workbench;
                 let disposal: Promise<void> | undefined;
                 const dispose = () => {

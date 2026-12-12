@@ -1,5 +1,5 @@
 import {createModuleLogger, randomUUID} from '@nestos/common';
-import {readWorkbenchSnapshot, type WorkbenchStatePort} from '../workbench/state';
+import {readWorkbenchSnapshot, type WorkbenchStatePort} from '@nestos/workbench';
 
 const prefix = 'nestos.workbench.client.v1:';
 const retentionMs = 3 * 24 * 60 * 60 * 1000;
