@@ -11,7 +11,7 @@ import { reconcileDispatchChildren } from './structured/reconcile';
 import { assertNodeOutputs } from './port-contract';
 import {flowTaskHeld} from './control-tree';
 
-type Pending = { key: string; handle: TaskHandle };
+import {PendingObserver, type Pending} from './pending-observer';
 type Exit = Awaited<ReturnType<TaskHandle['wait']>>;
 interface SchedulerPorts {
     session: SessionHandle;
@@ -48,6 +48,12 @@ export class FlowScheduler {
     constructor(private readonly state: SchedulerPorts) {}
 
     async run(): Promise<'completed' | 'detached'> {
+        const observer = new PendingObserver(this.state.session, this.state.run.root);
+        try { return await this.schedule(observer); }
+        finally { await observer.close(); }
+    }
+
+    private async schedule(observer: PendingObserver): Promise<'completed' | 'detached'> {
         while (true) {
             const permission = await this.permission();
             if (permission === 'detached') return 'detached';
@@ -56,14 +62,14 @@ export class FlowScheduler {
             await this.dispatch();
             const pending = this.pending();
             if (!pending.length) {
-        if (this.state.readyNodes().length) continue;
-        return 'completed';
+                if (this.state.readyNodes().length) continue;
+                return 'completed';
             }
-            const settled = await Promise.race(pending.map(task => this.wait(task)));
+            const settled = await observer.next(pending);
             if (this.state.isDisposed()) return 'detached';
             if ('interaction' in settled) {
-        await this.state.saveCheckpoint();
-        this.state.publish(this.state.run);
+                await this.state.saveCheckpoint();
+                this.state.publish(this.state.run);
             } else if ('exit' in settled) await this.settle(settled, pending);
         }
     }
@@ -109,15 +115,6 @@ export class FlowScheduler {
         return [...instances].flatMap(([nodeId, handles]) => detachedNodes.has(nodeId) ? [] :
             handles.map((handle, index) => ({ key: instanceKey(nodeId, index + 1), handle }))
                 .filter(({ key }) => !completed.has(key)));
-    }
-
-    private async wait({ key, handle }: Pending): Promise<{ key: string; exit: Exit } | { key: string; interaction: true } | { key: string; tick: true }> {
-        try { return { key, exit: await handle.wait({ timeoutMs: 100 }) }; }
-        catch {
-            const snapshot = await handle.status();
-            return Object.values(snapshot.task.interactions ?? {}).some(record => record.status === 'pending')
-                ? { key, interaction: true } : { key, tick: true };
-        }
     }
 
     private async settle(settled: { key: string; exit: Exit }, pending: Pending[]): Promise<void> {

@@ -1213,9 +1213,12 @@ describe('DurableFlowExecutor', () => {
 
     it('runs repeated compacted model exchanges as distinct durable Effects', async () => {
         const requests: any[][] = [];
+        let release!: () => void;
+        const gate = new Promise<void>(resolve => { release = resolve; });
         model.execute = async (raw: any) => {
             requests.push(raw.request.messages);
             const iteration = requests.length;
+            if (iteration === 2) await gate;
             return { choices: [{ index: 0, finish_reason: iteration < 5 ? 'tool_calls' : 'stop',
                 message: iteration < 5 ? { role: 'assistant', content: null,
                     tool_calls: [{ id: `inspect-${iteration}`, type: 'function', function: { name: 'inspect', arguments: '{}' } }] }
@@ -1231,6 +1234,24 @@ describe('DurableFlowExecutor', () => {
             messages: [{ role: 'system', content: 'Preserve this policy' }, { role: 'user', content: 'Inspect repeatedly' }],
         });
         const execution = await executor(kernel).submit('session-one', flow);
+        await vi.waitFor(() => expect(requests).toHaveLength(2));
+        const taskId = execution.nodes.get('agent')!.id;
+        let earlyVersion: number;
+        try {
+            const history = await (await (await kernel.openSession('session-one')).attachTask(taskId)).history();
+            const early = history.find(task => Object.keys(task.effects).length >= 2 && Object.keys(task.effects).length < 5)!;
+            let page = await readFlowTaskTranscript(kernel, 'session-one', execution.root.id, taskId, { version: early.version, limit: 1 });
+            const collected = [...page.effects];
+            while (page.nextOffset !== undefined) {
+                page = await readFlowTaskTranscript(kernel, 'session-one', execution.root.id, taskId,
+                    { version: page.version, offset: page.nextOffset, limit: 1 });
+                collected.push(...page.effects);
+            }
+            expect(collected.map(effect => effect.effectId)).toEqual(Object.keys(early.effects).sort());
+            expect(JSON.stringify(collected)).not.toContain('finished after five distinct requests');
+            expect(page.version).toBe(early.version);
+            earlyVersion = early.version;
+        } finally { release(); }
         expect((await execution.root.wait({ timeoutMs: 3_000 })).status).toBe('succeeded');
         expect(requests.map(messages => messages.length)).toEqual([2, 4, 4, 4, 4]);
         expect(requests.every(messages => messages[0].content === 'Preserve this policy')).toBe(true);
@@ -1251,19 +1272,8 @@ describe('DurableFlowExecutor', () => {
         expect(transcript.effects.filter((effect: any) => effect.request.kind === 'llm.chat')).toHaveLength(5);
         expect(JSON.stringify(transcript.effects)).toContain('inspect-1');
         expect(JSON.stringify(transcript.effects)).toContain('finished after five distinct requests');
-        const taskId = execution.nodes.get('agent')!.id;
-        const history = await (await (await kernel.openSession('session-one')).attachTask(taskId)).history();
-        const early = history.find(task => Object.keys(task.effects).length >= 2 && Object.keys(task.effects).length < 5)!;
-        let page = await readFlowTaskTranscript(kernel, 'session-one', execution.root.id, taskId, { version: early.version, limit: 1 });
-        const collected = [...page.effects];
-        while (page.nextOffset !== undefined) {
-            page = await readFlowTaskTranscript(kernel, 'session-one', execution.root.id, taskId,
-                { version: page.version, offset: page.nextOffset, limit: 1 });
-            collected.push(...page.effects);
-        }
-        expect(collected.map(effect => effect.effectId)).toEqual(Object.keys(early.effects).sort());
-        expect(JSON.stringify(collected)).not.toContain('finished after five distinct requests');
-        expect(page.version).toBe(early.version);
+        await expect(readFlowTaskTranscript(kernel, 'session-one', execution.root.id, taskId, {version: earlyVersion}))
+            .rejects.toThrow('Transcript version unavailable');
         await expect(readFlowTaskTranscript(kernel, 'session-one', execution.root.id, taskId, { offset: 1 }))
             .rejects.toThrow('Invalid transcript page');
     });
