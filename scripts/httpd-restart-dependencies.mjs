@@ -3,8 +3,6 @@ import {lifecycleLog} from './httpd-process.mjs';
 
 const unit = 'firecracker-server.service';
 const localCellsUnit = 'nestos-cells-local.service';
-const server = '/usr/local/bin/firecracker-server';
-const vmId = 'cell-x1';
 
 function failure(code) {
     return Object.assign(new Error(code), {code});
@@ -12,10 +10,10 @@ function failure(code) {
 
 function runCommand(command, args, privileged = false) {
     if (privileged && process.getuid() !== 0) {
-        args = ['--', command, ...args];
+        args = ['-n', '--', command, ...args];
         command = 'sudo';
     }
-    const result = spawnSync(command, args, {encoding: 'utf8', stdio: ['inherit', 'pipe', 'pipe']});
+    const result = spawnSync(command, args, {timeout: args.includes('--no-block') || args.includes(unit) ? 2000 : undefined, encoding: 'utf8', stdio: ['inherit', 'pipe', 'pipe']});
     if (result.error) throw result.error;
     if (result.status === 0) return result.stdout;
     const sudoError = /^sudo: (?:a (?:password|terminal) is required|.*is not (?:allowed|in the sudoers file))/m.test(result.stderr);
@@ -57,31 +55,21 @@ export function prepareRestartLocalCells(operationId, run = runCommand) {
     });
 }
 
-function vmStatus(output) {
-    let inventory;
-    try {inventory = JSON.parse(output);} catch {throw failure('INVALID_VM_INVENTORY');}
-    if (!Array.isArray(inventory?.vms)) throw failure('INVALID_VM_INVENTORY');
-    const vm = inventory.vms.find(row => row?.id === vmId);
-    if (!vm) return {code: 'VM_NOT_FOUND'};
-    if (!['stopped', 'vmm-running', 'starting', 'stopping'].includes(vm.state)) throw failure('INVALID_VM_STATE');
-    return {code: `VM_${vm.state.replaceAll('-', '_').toUpperCase()}`, value: vm};
-}
-
-export function prepareRestartFirecracker(operationId, run = runCommand) {
-    const serviceHint = `Inspect systemctl status ${unit} and journalctl -u ${unit}.`;
-    const status = step(operationId, 'firecracker.server.status', serviceHint, () =>
-        serverStatus(run('systemctl', ['show', '--property=LoadState,ActiveState', unit])));
-    if (!status) return;
-    if (status !== 'active') step(operationId, 'firecracker.server.start', serviceHint, () => {
-        run('systemctl', ['start', unit], true);
-        return {code: 'UNIT_STARTED'};
-    });
-    const vm = step(operationId, 'firecracker.vm.status', 'Try ./tools/fc-server/vmm.sh list --all.', () =>
-        vmStatus(run(server, ['list', '--all', '--json'], true)));
-    if (vm?.state !== 'stopped') return;
-    const args = vm.service ? ['service', 'start', vmId] : ['start', vmId];
-    step(operationId, 'firecracker.vm.start', `Try ./tools/fc-server/vmm.sh ${args.join(' ')}.`, () => {
-        run(server, args, true);
-        return {code: 'VM_STARTED'};
-    });
+export function prepareManagedHost(operationId, run = runCommand) {
+    const hint = 'Check firecracker-server.service in Cells management.';
+    try {
+        const needed = step(operationId, 'firecracker.server.status', hint, () => {
+            const output = run('systemctl', ['show', '--property=LoadState,ActiveState,UnitFileState', unit]);
+            const status = serverStatus(output);
+            if (!['inactive', 'failed'].includes(status.value)) return {code: status.code};
+            if (!/^UnitFileState=enabled(?:-runtime)?$/m.test(output)) return {code:'UNIT_AUTOSTART_DISABLED'};
+            return {code:status.code, value:true};
+        });
+        if (needed) step(operationId, 'firecracker.server.start', hint, () => {
+            run('systemctl', ['--no-block', 'start', unit], true);
+            return {code:'UNIT_START_QUEUED'};
+        });
+    } catch {
+        // The admin UI must remain available for diagnosis and recovery.
+    }
 }

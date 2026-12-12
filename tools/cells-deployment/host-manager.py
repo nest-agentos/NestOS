@@ -23,8 +23,10 @@ STORE = Path('/var/lib/nestos-firecracker/cells-manager')
 UNIT = 'nestos-cells-operation-'
 KEY = re.compile(r'[a-z0-9][a-z0-9_.-]{0,63}')
 UUID = re.compile(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}')
-ERROR = re.compile(r'(?:DIRECTORY|RESOURCE|INVALID_RESOURCE|REMOUNT|SERVICE_UPDATE|SERVICE_PACKAGE|SERVICE_SOURCE)_[A-Z_]+')
-ACTIONS = {'enable', 'disable', 'start', 'stop', 'upgrade', 'resources', 'layout'}
+ERROR = re.compile(r'(?:MANAGEMENT_CONNECTION|DIRECTORY|RESOURCE|INVALID_RESOURCE|REMOUNT|SERVICE_UPDATE|SERVICE_PACKAGE|SERVICE_SOURCE)_[A-Z_]+')
+HOST = 'firecracker-server'
+NETWORK = 'nestos-firecracker-network.service'
+ACTIONS = {'start-host', 'enable', 'disable', 'start', 'stop', 'upgrade', 'resources', 'layout'}
 
 
 class Rejected(Exception):
@@ -103,9 +105,46 @@ def read_cell(vm, machine, rule, config):
         return {'id':vm, 'code':'CELLS_STATUS_UNAVAILABLE'}
 
 
+def offline_host(rules):
+    state = command(SYSTEMCTL, 'show', '--value', '-p', 'ActiveState', HOST+'.service').strip()
+    network = command(SYSTEMCTL, 'show', '--value', '-p', 'ActiveState', NETWORK).strip()
+    code = 'CELLS_NETWORK_FAILED' if network == 'failed' else 'CELLS_HOST_OFFLINE'
+    view = {'id':HOST, 'code':code, 'targets':sorted(rules)}
+    if rules and state in ('inactive', 'failed'):
+        view['revision'] = fingerprint([view, state, network])
+    else:
+        view['code'] = 'CELLS_HOST_UNREACHABLE'
+    return view
+
+
+def start_host(request):
+    rules, _ = policy()
+    require(request['id'] == HOST and rules, 'CELLS_TARGET_NOT_AUTHORIZED')
+    view = offline_host(rules)
+    require(view.get('revision') == request['revision'], 'CELLS_REVISION_CONFLICT')
+    try:
+        command(SYSTEMCTL, 'start', HOST+'.service', deadline=120)
+    except Rejected:
+        raise Rejected(offline_host(rules)['code'])
+    for _ in range(20):
+        try:
+            require(isinstance(json.loads(command(FC, 'list', '--all', '--json'))['vms'], list), 'CELLS_EFFECT_UNCONFIRMED')
+            return
+        except Rejected as error:
+            if str(error) != 'MANAGEMENT_CONNECTION_FAILED':
+                raise
+            time.sleep(0.5)
+    raise Rejected('CELLS_EFFECT_UNCONFIRMED')
+
+
 def inventory(selected=None):
     rules, config = policy()
-    vmms = json.loads(command(FC, 'list', '--all', '--json'))['vms']
+    try:
+        vmms = json.loads(command(FC, 'list', '--all', '--json'))['vms']
+    except Rejected as error:
+        if selected or str(error) != 'MANAGEMENT_CONNECTION_FAILED':
+            raise
+        return [offline_host(rules)]
     positions = {row['id']:row for row in vmms if row.get('service')}
     if selected:
         require(selected in rules and selected in positions, 'CELLS_TARGET_NOT_AUTHORIZED')
@@ -219,7 +258,7 @@ def submit(request):
     vm, action = request['id'], request['action']
     require(KEY.fullmatch(vm) and action in ACTIONS, 'CELLS_COMMAND_INVALID')
     rules, _ = policy()
-    require(vm in rules, 'CELLS_TARGET_NOT_AUTHORIZED')
+    require((vm == HOST and rules) if action == 'start-host' else vm in rules, 'CELLS_TARGET_NOT_AUTHORIZED')
     with lock('submit-'+vm), lock('operation-'+path.stem):
         if path.exists():
             require(json.loads(path.read_text())['input'] == request, 'CELLS_OPERATION_ID_CONFLICT')
@@ -253,6 +292,10 @@ def worker(identifier):
 def execute(record):
     request = record['input']
     try:
+        if request['action'] == 'start-host':
+            start_host(request)
+            record.update(state='succeeded',code='OK')
+            return
         before = inventory(record['id'])
         command(*plan(request, before), deadline=620)
         if request['action'] == 'upgrade' and before['state'] == 'stopped':

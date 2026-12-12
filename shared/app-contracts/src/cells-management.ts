@@ -1,5 +1,5 @@
 export const CELLS_MANAGEMENT_ENDPOINT = '/api/user-permissions/cells-management';
-export type CellAction = 'enable' | 'disable' | 'start' | 'stop' | 'upgrade' | 'resources' | 'layout';
+export type CellAction = 'start-host' | 'enable' | 'disable' | 'start' | 'stop' | 'upgrade' | 'resources' | 'layout';
 export interface CellExport {hostPath: string; guestPath: string; readOnly: boolean}
 export interface ManagedCell {
     id: string; revision: string; service: string; profile: string;
@@ -8,9 +8,9 @@ export interface ManagedCell {
     directories: string[]; exports: CellExport[]; layouts: Record<string, CellExport[]>;
     upgrades: string[]; configurable: boolean; lastOperation?: CellReceipt;
 }
-export type ManagedCellRow = ManagedCell | {id: string; code: string};
+export type ManagedCellRow = ManagedCell | {id: string; code: string; targets?: string[]; revision?: string};
 export type CellCommand = {id: string; operationId: string; revision: string} & (
-    {action: 'enable' | 'disable' | 'start' | 'stop'} |
+    {action: 'start-host' | 'enable' | 'disable' | 'start' | 'stop'} |
     {action: 'layout'; layout: string} | {action: 'upgrade'; upgrade: string} |
     {action: 'resources'; vcpus: number; memoryMiB: number});
 export interface CellReceipt {

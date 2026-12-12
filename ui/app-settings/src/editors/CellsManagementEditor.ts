@@ -4,6 +4,7 @@ import {CellsNodeUsersPanel, type CellsUsersPort} from './cells-users';
 import type {ProjectRemoteMountPort, RemoteFileSystemConfig} from '@nestos/app-contracts/services';
 import {BaseSettingsEditor, type EditorOptions} from '@nestos/ui-common-adapter';
 
+type Target = Pick<ManagedCell, 'id' | 'revision'>;
 type Change = CellCommand extends infer Command ? Command extends CellCommand ? Omit<Command, 'id' | 'operationId' | 'revision'> : never : never;
 const log = createModuleLogger('cells-management');
 const pending = (receipt: CellReceipt) => ['queued','running'].includes(receipt.state);
@@ -41,6 +42,7 @@ export class CellsManagementEditor extends BaseSettingsEditor<CellsManagement> {
     }
 
     private async refresh() {
+        if (!this.waiting && !this.command) this.status.textContent = '';
         this.refreshButton.disabled = true;
         const started = Date.now(), operationId = randomUUID();
         const signal = this.lifetime.signal;
@@ -67,7 +69,14 @@ export class CellsManagementEditor extends BaseSettingsEditor<CellsManagement> {
         const section = element('section'); section.className = 'cells-management__row';
         const title = element('h3', row.id);
         if ('code' in row) {
-            section.append(title, element('p', row.code));
+            if (!row.targets) section.append(title, element('p', row.code));
+            else {
+                const {id, revision} = row;
+                section.append(element('h3', t('cellsManagement.host')), element('p', hostMessage(row.code)),
+                    element('p', row.targets.join(' · ')));
+                if (revision) section.append(button(t('cellsManagement.startHost'),
+                    () => this.change({id, revision}, {action:'start-host'})));
+            }
             return section;
         }
         const heading = element('header'); heading.className = 'cells-management__header';
@@ -217,7 +226,7 @@ export class CellsManagementEditor extends BaseSettingsEditor<CellsManagement> {
         } catch (error) {if (!signal.aborted) host.textContent = code(error);}
     }
 
-    private change(row: ManagedCell, input: Change) {
+    private change(row: Target, input: Change) {
         if (this.waiting || this.command) return;
         const message = confirmChange(row, input);
         if (message && !window.confirm(message)) return;
@@ -250,7 +259,7 @@ export class CellsManagementEditor extends BaseSettingsEditor<CellsManagement> {
 
     private async finish(receipt: CellReceipt) {
         this.command = undefined;
-        this.status.textContent = [receipt.id, receipt.state === 'succeeded' ? t('cellsManagement.completed') : receipt.code].join(' · ');
+        this.status.textContent = [receipt.id, receipt.state === 'succeeded' ? t('cellsManagement.completed') : hostMessage(receipt.code)].join(' · ');
         this.status.title = receipt.operationId;
         await this.refresh();
     }
@@ -309,11 +318,19 @@ function code(error: unknown) {
     return /^[A-Z_]{3,80}$/.test(message) ? message : 'CELLS_MANAGEMENT_FAILED';
 }
 
-function confirmChange(row: ManagedCell, change: Change) {
+function confirmChange(row: Target, change: Change) {
     const id = row.id;
+    if (change.action === 'start-host') return t('cellsManagement.confirmHost');
     if (change.action === 'stop') return t('cellsManagement.confirmStop', {id});
     if (change.action === 'layout') return t('cellsManagement.confirmLayout', {id, layout:change.layout});
     if (change.action === 'upgrade') return t('cellsManagement.confirmUpgrade', {id, version:change.upgrade});
     if (change.action === 'resources') return t('cellsManagement.confirmResources', {id, cpu:change.vcpus, memory:change.memoryMiB});
     return undefined;
+}
+
+function hostMessage(code: string) {
+    if (code === 'CELLS_NETWORK_FAILED') return t('cellsManagement.networkFailed');
+    if (code === 'CELLS_HOST_OFFLINE') return t('cellsManagement.offline');
+    if (code === 'CELLS_HOST_UNREACHABLE') return t('cellsManagement.unreachable');
+    return code;
 }

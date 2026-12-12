@@ -12,6 +12,7 @@ const id = z.string().regex(/^[a-z0-9][a-z0-9_.-]{0,63}$/);
 const operationId = z.string().uuid();
 const base = z.object({id, operationId, revision: z.string().regex(/^[a-f0-9]{64}$/)});
 const commands = z.discriminatedUnion('action', [
+    base.extend({action: z.literal('start-host'), id: z.literal('firecracker-server')}).strict(),
     base.extend({action: z.enum(['enable','disable','start','stop'])}).strict(),
     base.extend({action: z.literal('upgrade'), upgrade: id}).strict(),
     base.extend({action: z.literal('layout'), layout: id}).strict(),

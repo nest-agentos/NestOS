@@ -100,10 +100,10 @@ function prepareLifecycleLog(command, args) {
 const [command = 'start', ...args] = process.argv.slice(2), commandStarted = Date.now(), operationId = randomUUID();
 try {
     prepareLifecycleLog(command, args);
-    if (command === 'restart' && process.platform === 'linux' && existsSync('/run/systemd/system')) {
-        const {prepareRestartFirecracker, prepareRestartLocalCells} = await import('./httpd-restart-dependencies.mjs');
-        prepareRestartLocalCells(operationId);
-        prepareRestartFirecracker(operationId);
+    if (['start','restart','deploy-start'].includes(command) && !args.includes('--dev') && process.platform === 'linux' && existsSync('/run/systemd/system')) {
+        const {prepareManagedHost, prepareRestartLocalCells} = await import('./httpd-restart-dependencies.mjs');
+        if (command === 'restart') prepareRestartLocalCells(operationId);
+        prepareManagedHost(operationId);
     }
     if (command === 'deploy' && args.includes('--help')) console.log('Usage: ./httpd.sh [--no-cache]\nBuild, start or switch the HTTP service, and verify its version and health.');
     else if (command === 'deploy') await (await import('./httpd-deploy.mjs')).deployHttpd(root, releases, args, build);
