@@ -1075,7 +1075,14 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
         const expectedHash = location.hash;
         const {slug, resource} = parseWorkspaceHash(location.hash, resolvedDefault);
         const replay = Symbol(), operationId = randomUUID(), started = performance.now(); replayingHistory = replay;
-        void performNavigation(state?.workspaceId ?? resolveTarget(slug, resource), state?.resourceId ?? resource, state ? undefined : slug, replay)
+        const target = state?.workspaceId ?? resolveTarget(slug, resource);
+        // A list entry may retain the URL of the editor behind it.
+        const showList = state?.mobileView === 'list' && window.matchMedia?.(MOBILE_NAVIGATION_QUERY)?.matches;
+        if (showList) {
+            const layout = document.getElementById(target)?.querySelector<HTMLElement>('.mm-layout');
+            if (layout) layout.dataset.mobileView = 'list';
+        }
+        void performNavigation(target, showList ? undefined : state?.resourceId ?? resource, state ? undefined : slug, replay)
             .then(async () => {
                 if (closed || replayingHistory !== replay || location.hash !== expectedHash) return;
                 if (state?.mobileView === 'list') await managerCache.get(state.workspaceId)?.restoreNavigationScope?.(state.navigationScope ?? '/');

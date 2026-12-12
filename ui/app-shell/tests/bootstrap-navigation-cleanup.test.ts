@@ -457,6 +457,23 @@ it('releases replay mode after the newest Back navigation even when an older pag
     } finally {finish(); await app.destroy();}
 });
 
+it('shows the mobile sidebar immediately without reopening its retained resource during Back', async () => {
+    navigationDOM();
+    vi.stubGlobal('matchMedia', vi.fn(() => ({matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn()})));
+    const app = await initTestApp({services: makeRuntime(), workspaces: [{...workspace, type: 'chat', workspaceName: 'chat', slug: 'chat'}], ui: testUI()});
+    const layout = document.querySelector<HTMLElement>('.mm-layout')!;
+    try {
+        layout.dataset.mobileView = 'detail';
+        const state = {workspaceId: workspace.elementId, mobileView: 'list', resourceId: 'prior', navigationScope: '/folder', nestosPage: 1};
+        history.replaceState(state, '', '#/chat/prior');
+        window.dispatchEvent(new PopStateEvent('popstate', {state}));
+        expect(layout.dataset.mobileView).toBe('list');
+        await vi.waitFor(() => expect(lifecycle.restoreScope).toHaveBeenCalledWith('/folder'));
+        expect(lifecycle.open).not.toHaveBeenCalled();
+        expect(layout.dataset.mobileView).toBe('list');
+    } finally {await app.destroy(); vi.unstubAllGlobals();}
+});
+
 it('returns from a directly opened file to the original sidebar scope and forwards back to the file', async () => {
     lifecycle.restoreScope.mockImplementation(async scope => {lifecycle.scope = scope;});
     navigationDOM();
