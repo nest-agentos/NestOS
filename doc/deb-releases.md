@@ -10,7 +10,9 @@
 
 ## 构建与打包
 
-在同一份已提交的代码上准备三个制品。为同一批制品选择同一个递增的 Debian 版本。
+在已提交的代码上运行 `pnpm deb:all`，三个包会使用同一个版本号。单包命令是 `pnpm deb:nestos`（生成 `nestos-httpd`）、`pnpm deb:cells` 和 `pnpm deb:vmm`。默认版本由项目版本和 UTC 构建时间组成，可用 `pnpm deb:all --version=0.5.3+20261212.0625` 指定。命令只构建和打包。
+
+已有制品时也可以单独打包。
 
 ```bash
 pnpm httpd:build --no-activate
