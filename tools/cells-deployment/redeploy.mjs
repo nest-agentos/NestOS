@@ -18,18 +18,23 @@ export function targetsFor(target = 'all') {
 }
 
 export function parseRedeployArgs(args) {
-    let target, configOnly = false;
+    let target, version, configOnly = false;
     for (const arg of args) {
         if (arg === '--config-only') {
             if (configOnly) throw fail('CELLS_REDEPLOY_ARGUMENTS_INVALID');
             configOnly = true;
+        } else if (arg.startsWith('--artifact=')) {
+            const id = arg.slice('--artifact='.length);
+            if (version || !validId(id)) throw fail('CELLS_REDEPLOY_ARGUMENTS_INVALID');
+            version = id;
         } else if (arg.startsWith('-') || target !== undefined) {
             throw fail('CELLS_REDEPLOY_ARGUMENTS_INVALID');
         } else {
             target = arg;
         }
     }
-    return {targets: targetsFor(target), configOnly};
+    if (configOnly && version) throw fail('CELLS_REDEPLOY_ARGUMENTS_INVALID');
+    return {targets: targetsFor(target), configOnly, ...(version ? {version} : {})};
 }
 
 function cellsSourceDirty(root, cells, git) {
@@ -270,12 +275,12 @@ export async function redeploy(root, targets, operations, options = {}) {
             ? {target, state: 'failed', code} : {target, state: 'skipped', code: 'PREFLIGHT_INCOMPLETE'});
         return report;
     }
-    const artifact = configOnly ? undefined : await resolved.build(root);
-    if (artifact) report.version = artifact.value.id;
+    const built = await deploymentArtifact(root, resolved, options);
+    if (built) report.version = built.value.id;
     const validator = configOnly
         ? (provided.validateConfig ?? ((_binary, bytes, control) => control.validateConfiguration(bytes)))
         : resolved.validateConfig;
-    const invalid = await checkConfigurations(plans, artifact?.binary, validator, operationId, configOnly);
+    const invalid = await checkConfigurations(plans, built?.binary, validator, operationId, configOnly);
     if (invalid) {
         report.targets = plans.map(row => row.target === invalid.target
             ? {target: row.target, state: 'failed', code: invalid.code}
@@ -286,10 +291,15 @@ export async function redeploy(root, targets, operations, options = {}) {
         const previous = report.targets.at(-1);
         const result = previous && !finishedTarget(previous)
             ? {state: 'skipped', code: 'EARLIER_TARGET_INCOMPLETE'}
-            : configOnly ? await deployConfigOnly(plan, operationId) : await deploy(plan, artifact, operationId);
+            : configOnly ? await deployConfigOnly(plan, operationId) : await deploy(plan, built, operationId);
         report.targets.push({target: plan.target, ...result});
     }
     return report;
+}
+
+function deploymentArtifact(root, resolved, options) {
+    if (options.configOnly === true) return undefined;
+    return options.version ? artifact(root, options.version) : resolved.build(root);
 }
 
 async function checkConfigurations(plans, binary, validate, operationId, requireConfig = false) {

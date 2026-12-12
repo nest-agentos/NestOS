@@ -7,8 +7,8 @@ const root=fileURLToPath(new URL('../..',import.meta.url));
 try{
  const [verb, ...rest] = process.argv.slice(2);
  if (verb === 'redeploy') {
-  const {targets, configOnly} = parseRedeployArgs(rest);
-  const report = await redeploy(root, await includeRegisteredTargets(targets), undefined, {configOnly});
+  const {targets, configOnly, version} = parseRedeployArgs(rest);
+  const report = await redeploy(root, await includeRegisteredTargets(targets), undefined, {configOnly, version});
   console.log(JSON.stringify(report));
   if (!report.targets.every(finishedTarget)) process.exitCode = 1;
  } else if (verb === 'redeploy-status') {
