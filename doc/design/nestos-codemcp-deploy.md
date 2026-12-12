@@ -26,7 +26,7 @@ guest 创建无登录 `codemcp` 服务账号。以该账号可读、项目内用
 
 ## NestOS 配置
 
-在独立仓库运行 `pnpm --dir nestos install --frozen-lockfile` 和 `pnpm --dir nestos build /path/to/codemcp`，获取 `nestos/dist/codemcp.extension.json` 和 SHA-256。按[宿主扩展运维步骤](host-extensions.md#导入与移除)安装清理计划、审批包。把配置和专用证书放入 `authDir/host-extensions/prepared/codemcp`，目录模式为 0700，私钥及 `host.json` 为 0600。配置中的密钥路径指向导入后的 `authDir/host-extensions/installed/codemcp/state`。普通管理页面继续使用 NestOS 主 HTTPS 入口。
+在 NestOS 根目录执行 `git submodule update --init mcp/codemcp` 后进入 [CodeMCP 子模块](../../mcp/codemcp/README.md)。在该目录运行 `pnpm --dir nestos install --frozen-lockfile` 和 `pnpm --dir nestos build /path/to/codemcp`，获取 `nestos/dist/codemcp.extension.json` 和 SHA-256。按[宿主扩展运维步骤](host-extensions.md#导入与移除)安装清理计划、审批包。把配置和专用证书放入 `authDir/host-extensions/prepared/codemcp`，目录模式为 0700，私钥及 `host.json` 为 0600。配置中的密钥路径指向导入后的 `authDir/host-extensions/installed/codemcp/state`。普通管理页面继续使用 NestOS 主 HTTPS 入口。
 ```json
 {
   "host": "127.0.0.1",
@@ -72,11 +72,15 @@ CA 文件保存在扩展私有状态目录，模式为 0600。登记每跳的精
 
 完成 Firecracker 受管服务绑定后，在宿主配置中将 `manageVmm` 设为 `true`，并由系统管理员安装 [Polkit 规则](https://github.com/nest-agentos/codemcp/blob/main/deploy/50-nestos-codemcp.rules)。规则限定专用宿主服务组和一个工作负载的启动、停止和重启。页面显示的是 VMM 监督单元状态；MCP 入口是否可用由该项目的实际请求判定。 [systemctl 手册](https://www.freedesktop.org/software/systemd/man/latest/systemctl.html) · [systemd D-Bus 授权](https://www.freedesktop.org/software/systemd/man/latest/org.freedesktop.systemd1.html)
 
+### VMM 运行时升级
+
+0.4.0 支持检查并应用宿主已准备的 VMM 包，需另外安装并授权[升级助手](../../mcp/codemcp/nestos/README.md#宿主运行时升级)。升级影响整台宿主机，需要在没有活动工作负载的维护窗口执行。
+
 ### VMM 目录布局
 
 在 Firecracker profile 登记带明确子目录读写模式的布局。root 安装 CodeMCP 仓库的 [布局助手](https://github.com/nest-agentos/codemcp/blob/main/deploy/nestos-codemcp-layout) 到 `/usr/local/libexec/nestos-codemcp-layout`，在 `/etc/nestos/host-extensions/codemcp/layouts.json` 填写允许的布局 ID JSON 数组，并安装 [受限 sudoers 配置](https://github.com/nest-agentos/codemcp/blob/main/deploy/nestos-codemcp-layout.sudoers)，仅授权实际运行 NestOS httpd 的账号。
 
-在扩展私有 `host.json` 声明 `vmmLayouts`，例如 `{"view-x1":["x1"],"view-pair":["x1","nkvm"]}`。各成员引用 `sources` 和 `sourceLayouts` 中已登记的相应来源。guest 启动器只注册实际挂载的来源。网页先选布局并确认，再等待原操作回执，随后可绑定新出现的来源。运行时布局变更只重启 `cell-cmcp`。生产原地替换 Firecracker 二进制时，旧守护进程如仍按原路径启动 VirtioFS，需要先安排更新守护进程。
+在扩展私有 `host.json` 声明 `vmmLayouts`，例如 `{"view-x1":["x1"],"view-pair":["x1","nkvm"]}`。各成员引用 `sources` 和 `sourceLayouts` 中已登记的相应来源。guest 启动器只注册实际挂载的来源。网页勾选直通路径并确认，服务端核对批准的布局。收到切换回执后，可对已挂载的子目录分别开放或停用 MCP。运行时布局变更只重启 `cell-cmcp`。生产原地替换 Firecracker 二进制时，旧守护进程如仍按原路径启动 VirtioFS，需要先安排更新守护进程。
 
 从「设置 → 扩展 → CodeMCP → 审计」查看按 IP 分组的近期操作，支持按项目、结果和时间过滤。SeqFile 审计查询覆盖最多 4,000 条最近事件中的 14 天，一次操作可能出现准入和执行两条记录，VMM 操作使用同一操作 ID 关联。
 

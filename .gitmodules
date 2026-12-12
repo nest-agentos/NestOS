@@ -135,3 +135,7 @@
 [submodule "mcp/bridge"]
 	path = mcp/bridge
 	url = https://github.com/Manimaran-tech/bridge.git
+[submodule "mcp/codemcp"]
+	path = mcp/codemcp
+	url = https://github.com/nest-agentos/codemcp.git
+	branch = main
