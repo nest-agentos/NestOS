@@ -1,0 +1,698 @@
+{
+  "date": "2026-12-13",
+  "timezone": "Asia/Shanghai",
+  "units": "ms",
+  "viewport": [1280, 900],
+  "method": "Three independent browser runs for page medians. Full suite measured separately. Local run 0 opens the source, runs 1 to 3 reuse it. Operating system caches retained.",
+  "pages": [
+    {
+      "id": "c7fe5e94-431f-4086-b01c-0467a1b00edb",
+      "outcome": "succeeded",
+      "operation": "vfs-ui.benchmark",
+      "version": "ed7f71f9",
+      "core": "6c3d182",
+      "library": "3e7f405",
+      "browser": "156.0.8078.47",
+      "bundleHash": "723ca6ee51739648",
+      "load": [6.79, 6.76, 3.9],
+      "size": 100000,
+      "burst": 500,
+      "results": [
+        {
+          "scenario": "pages",
+          "size": 100000,
+          "http": 0,
+          "metrics": [
+            {"operation": "pages.cold", "ms": 73.4, "elements": 1243, "calls": 1, "reads": {"readDirectoryWindow": 1, "listPage": 1, "pageRows": 101, "uiNodes": 100}},
+            {"operation": "pages.next", "ms": 71.3, "elements": 1243, "calls": 1, "reads": {"readDirectoryWindow": 1, "listPage": 1, "pageRows": 101, "uiNodes": 100}},
+            {"operation": "pages.back", "ms": 66.5, "elements": 1243, "calls": 1, "reads": {"readDirectoryWindow": 1, "listPage": 1, "pageRows": 101, "uiNodes": 100}},
+            {"operation": "pages.search", "ms": 166.4, "elements": 48, "calls": 1, "reads": {"readDirectoryWindow": 1, "listPage": 1, "pageRows": 1, "uiNodes": 1}},
+            {"operation": "pages.clear", "ms": 67.2, "elements": 1243, "calls": 1, "reads": {"readDirectoryWindow": 1, "listPage": 1, "pageRows": 101, "uiNodes": 100}},
+            {
+              "operation": "pages.ascending",
+              "ms": 316,
+              "elements": 2244,
+              "calls": 1,
+              "reads": {"getChildrenPage": 1, "listEntries": 1, "listEntriesRows": 100000, "statMany": 1, "statManyRows": 100, "uiNodes": 100}
+            },
+            {
+              "operation": "pages.descending",
+              "ms": 266.6,
+              "elements": 2244,
+              "calls": 1,
+              "reads": {"getChildrenPage": 1, "listEntries": 1, "listEntriesRows": 100000, "statMany": 1, "statManyRows": 100, "uiNodes": 100}
+            },
+            {
+              "operation": "pages.last",
+              "ms": 283,
+              "elements": 2244,
+              "calls": 1,
+              "reads": {"getChildrenPage": 1, "listEntries": 1, "listEntriesRows": 100000, "statMany": 1, "statManyRows": 100, "uiNodes": 100}
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "0fdbda84-331e-45a8-8cac-4141fb891473",
+      "outcome": "succeeded",
+      "operation": "vfs-ui.benchmark",
+      "version": "ed7f71f9",
+      "core": "6c3d182",
+      "library": "3e7f405",
+      "browser": "156.0.8078.47",
+      "bundleHash": "723ca6ee51739648",
+      "load": [6.33, 6.67, 3.88],
+      "size": 100000,
+      "burst": 500,
+      "results": [
+        {
+          "scenario": "pages",
+          "size": 100000,
+          "http": 0,
+          "metrics": [
+            {"operation": "pages.cold", "ms": 68.9, "elements": 1243, "calls": 1, "reads": {"readDirectoryWindow": 1, "listPage": 1, "pageRows": 101, "uiNodes": 100}},
+            {"operation": "pages.next", "ms": 75.2, "elements": 1243, "calls": 1, "reads": {"readDirectoryWindow": 1, "listPage": 1, "pageRows": 101, "uiNodes": 100}},
+            {"operation": "pages.back", "ms": 67, "elements": 1243, "calls": 1, "reads": {"readDirectoryWindow": 1, "listPage": 1, "pageRows": 101, "uiNodes": 100}},
+            {"operation": "pages.search", "ms": 165.9, "elements": 48, "calls": 1, "reads": {"readDirectoryWindow": 1, "listPage": 1, "pageRows": 1, "uiNodes": 1}},
+            {"operation": "pages.clear", "ms": 67.2, "elements": 1243, "calls": 1, "reads": {"readDirectoryWindow": 1, "listPage": 1, "pageRows": 101, "uiNodes": 100}},
+            {
+              "operation": "pages.ascending",
+              "ms": 316,
+              "elements": 2244,
+              "calls": 1,
+              "reads": {"getChildrenPage": 1, "listEntries": 1, "listEntriesRows": 100000, "statMany": 1, "statManyRows": 100, "uiNodes": 100}
+            },
+            {
+              "operation": "pages.descending",
+              "ms": 299.8,
+              "elements": 2244,
+              "calls": 1,
+              "reads": {"getChildrenPage": 1, "listEntries": 1, "listEntriesRows": 100000, "statMany": 1, "statManyRows": 100, "uiNodes": 100}
+            },
+            {
+              "operation": "pages.last",
+              "ms": 283.3,
+              "elements": 2244,
+              "calls": 1,
+              "reads": {"getChildrenPage": 1, "listEntries": 1, "listEntriesRows": 100000, "statMany": 1, "statManyRows": 100, "uiNodes": 100}
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "669219c4-361d-45dc-8e92-31a02d549c97",
+      "outcome": "succeeded",
+      "operation": "vfs-ui.benchmark",
+      "version": "ed7f71f9",
+      "core": "6c3d182",
+      "library": "3e7f405",
+      "browser": "156.0.8078.47",
+      "bundleHash": "723ca6ee51739648",
+      "load": [6.33, 6.67, 3.88],
+      "size": 100000,
+      "burst": 500,
+      "results": [
+        {
+          "scenario": "pages",
+          "size": 100000,
+          "http": 0,
+          "metrics": [
+            {"operation": "pages.cold", "ms": 71.1, "elements": 1243, "calls": 1, "reads": {"readDirectoryWindow": 1, "listPage": 1, "pageRows": 101, "uiNodes": 100}},
+            {"operation": "pages.next", "ms": 63, "elements": 1243, "calls": 1, "reads": {"readDirectoryWindow": 1, "listPage": 1, "pageRows": 101, "uiNodes": 100}},
+            {"operation": "pages.back", "ms": 66.6, "elements": 1243, "calls": 1, "reads": {"readDirectoryWindow": 1, "listPage": 1, "pageRows": 101, "uiNodes": 100}},
+            {"operation": "pages.search", "ms": 165.9, "elements": 48, "calls": 1, "reads": {"readDirectoryWindow": 1, "listPage": 1, "pageRows": 1, "uiNodes": 1}},
+            {"operation": "pages.clear", "ms": 67, "elements": 1243, "calls": 1, "reads": {"readDirectoryWindow": 1, "listPage": 1, "pageRows": 101, "uiNodes": 100}},
+            {
+              "operation": "pages.ascending",
+              "ms": 350,
+              "elements": 2244,
+              "calls": 1,
+              "reads": {"getChildrenPage": 1, "listEntries": 1, "listEntriesRows": 100000, "statMany": 1, "statManyRows": 100, "uiNodes": 100}
+            },
+            {
+              "operation": "pages.descending",
+              "ms": 282.8,
+              "elements": 2244,
+              "calls": 1,
+              "reads": {"getChildrenPage": 1, "listEntries": 1, "listEntriesRows": 100000, "statMany": 1, "statManyRows": 100, "uiNodes": 100}
+            },
+            {
+              "operation": "pages.last",
+              "ms": 266.5,
+              "elements": 2244,
+              "calls": 1,
+              "reads": {"getChildrenPage": 1, "listEntries": 1, "listEntriesRows": 100000, "statMany": 1, "statManyRows": 100, "uiNodes": 100}
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "fullSuite": {
+    "id": "b954585e-551b-4461-b108-06bcf397e1ca",
+    "outcome": "succeeded",
+    "operation": "vfs-ui.benchmark",
+    "version": "ed7f71f9",
+    "core": "6c3d182",
+    "library": "3e7f405",
+    "browser": "156.0.8078.47",
+    "bundleHash": "723ca6ee51739648",
+    "load": [6.22, 6.64, 3.89],
+    "size": 100000,
+    "burst": 500,
+    "results": [
+      {
+        "scenario": "navigation",
+        "size": 100000,
+        "http": 0,
+        "metrics": [
+          {"operation": "navigation.cold", "ms": 390, "elements": 3423, "calls": 2},
+          {"operation": "navigation.reveal", "ms": 131, "elements": 3423, "calls": 1},
+          {"operation": "navigation.search", "ms": 33, "elements": 42, "calls": 0},
+          {"operation": "navigation.clear", "ms": 116.5, "elements": 3423, "calls": 0},
+          {"operation": "navigation.bulk", "ms": 133.2, "elements": 3429, "calls": 0},
+          {"operation": "navigation.burst", "ms": 333.3, "elements": 3429, "calls": 1}
+        ]
+      },
+      {
+        "scenario": "directory",
+        "size": 100000,
+        "http": 0,
+        "metrics": [
+          {"operation": "directory.cold", "ms": 161.4, "elements": 2347, "calls": 0},
+          {"operation": "directory.check", "ms": 35.1, "elements": 2347, "calls": 0},
+          {"operation": "directory.all", "ms": 33.1, "elements": 2347, "calls": 0},
+          {"operation": "directory.sort", "ms": 118.6, "elements": 2347, "calls": 0},
+          {"operation": "directory.search", "ms": 47.6, "elements": 52, "calls": 0},
+          {"operation": "directory.clear", "ms": 116.9, "elements": 2347, "calls": 0},
+          {"operation": "directory.lastPage", "ms": 49.7, "elements": 2347, "calls": 0}
+        ]
+      },
+      {
+        "scenario": "deep",
+        "size": 100000,
+        "http": 0,
+        "metrics": [
+          {"operation": "navigation.cold", "ms": 15.8, "elements": 32, "calls": 2},
+          {"operation": "navigation.reveal", "ms": 592.5, "elements": 3603, "calls": 25},
+          {"operation": "navigation.search", "ms": 96.6, "elements": 222, "calls": 0},
+          {"operation": "navigation.clear", "ms": 136.2, "elements": 3603, "calls": 0},
+          {"operation": "navigation.bulk", "ms": 133.5, "elements": 3633, "calls": 0},
+          {"operation": "navigation.burst", "ms": 366.6, "elements": 3633, "calls": 1}
+        ]
+      },
+      {
+        "scenario": "wide",
+        "size": 100000,
+        "http": 0,
+        "metrics": [{"operation": "wide.cold", "ms": 345.9, "elements": 2722, "calls": 2}, {"operation": "wide.refresh", "ms": 321.7, "elements": 2722, "calls": 1}]
+      },
+      {"scenario": "stress", "size": 100000, "http": 0, "metrics": [{"operation": "stress.max", "ms": 578.1, "p50": 466.1, "p95": 525.3, "rounds": 20, "calls": 1, "elements": 3441}]},
+      {
+        "scenario": "engine",
+        "size": 100000,
+        "http": 0,
+        "metrics": [
+          {"operation": "engine.cold", "ms": 720.9, "elements": 4044, "calls": 3, "reads": {"getChildren": 1, "list": 1, "listRows": 100000, "uiNodes": 100000, "getNodeType": 1}},
+          {"operation": "engine.changed", "ms": 198.5, "elements": 4044, "calls": 2, "reads": {"getNodes": 1, "statMany": 1, "statManyRows": 500, "uiNodes": 500, "getNodeType": 1}, "producerWrites": 500},
+          {
+            "operation": "engine.distributed",
+            "ms": 166.1,
+            "elements": 4044,
+            "calls": 2,
+            "reads": {"getNodes": 1, "statMany": 1, "statManyRows": 500, "uiNodes": 500, "getNodeType": 1},
+            "producerWrites": 500
+          }
+        ]
+      },
+      {
+        "scenario": "pages",
+        "size": 100000,
+        "http": 0,
+        "metrics": [
+          {"operation": "pages.cold", "ms": 74.5, "elements": 1243, "calls": 1, "reads": {"readDirectoryWindow": 1, "listPage": 1, "pageRows": 101, "uiNodes": 100}},
+          {"operation": "pages.next", "ms": 70.3, "elements": 1243, "calls": 1, "reads": {"readDirectoryWindow": 1, "listPage": 1, "pageRows": 101, "uiNodes": 100}},
+          {"operation": "pages.back", "ms": 66.6, "elements": 1243, "calls": 1, "reads": {"readDirectoryWindow": 1, "listPage": 1, "pageRows": 101, "uiNodes": 100}},
+          {"operation": "pages.search", "ms": 166.3, "elements": 48, "calls": 1, "reads": {"readDirectoryWindow": 1, "listPage": 1, "pageRows": 1, "uiNodes": 1}},
+          {"operation": "pages.clear", "ms": 66.7, "elements": 1243, "calls": 1, "reads": {"readDirectoryWindow": 1, "listPage": 1, "pageRows": 101, "uiNodes": 100}},
+          {
+            "operation": "pages.ascending",
+            "ms": 349.9,
+            "elements": 2244,
+            "calls": 1,
+            "reads": {"getChildrenPage": 1, "listEntries": 1, "listEntriesRows": 100000, "statMany": 1, "statManyRows": 100, "uiNodes": 100}
+          },
+          {
+            "operation": "pages.descending",
+            "ms": 283.1,
+            "elements": 2244,
+            "calls": 1,
+            "reads": {"getChildrenPage": 1, "listEntries": 1, "listEntriesRows": 100000, "statMany": 1, "statManyRows": 100, "uiNodes": 100}
+          },
+          {
+            "operation": "pages.last",
+            "ms": 299.9,
+            "elements": 2244,
+            "calls": 1,
+            "reads": {"getChildrenPage": 1, "listEntries": 1, "listEntriesRows": 100000, "statMany": 1, "statManyRows": 100, "uiNodes": 100}
+          }
+        ]
+      }
+    ]
+  },
+  "local": {
+    "id": "60eeef92-be43-4600-98b8-4369a9ac7b77",
+    "outcome": "succeeded",
+    "operation": "vfs-local.benchmark",
+    "time": "2026-12-12T16:23:24.676Z",
+    "version": "ed7f71f9",
+    "node": "v26.12.1",
+    "driver": "e964c10",
+    "core": "6c3d182",
+    "rows": 100000,
+    "page": 100,
+    "cpus": 16,
+    "load": [5.32, 6.4, 3.87],
+    "state": "fresh source, OS cache not dropped",
+    "results": [
+      {"creationMs": 3916.32},
+      {
+        "run": 0,
+        "stage": "first",
+        "elapsedMs": 12.565,
+        "api": 1,
+        "http": 0,
+        "returned": 100,
+        "hasMore": true,
+        "names": 101,
+        "childStats": 101,
+        "otherStats": 3,
+        "fullLists": 0,
+        "bodyAccesses": 0,
+        "sidecar": {"getMetaExtMany": 2, "getRecordFields": 2, "readTransaction": 1},
+        "load": [5.14, 6.35, 3.87]
+      },
+      {
+        "run": 0,
+        "stage": "second",
+        "elapsedMs": 5.444,
+        "api": 1,
+        "http": 0,
+        "returned": 100,
+        "hasMore": true,
+        "names": 201,
+        "childStats": 101,
+        "otherStats": 3,
+        "fullLists": 0,
+        "bodyAccesses": 0,
+        "sidecar": {"getMetaExtMany": 2, "getRecordFields": 2, "readTransaction": 1},
+        "load": [5.14, 6.35, 3.87]
+      },
+      {
+        "run": 0,
+        "stage": "last",
+        "elapsedMs": 140.971,
+        "api": 1,
+        "http": 0,
+        "returned": 1,
+        "hasMore": false,
+        "names": 100000,
+        "childStats": 1,
+        "otherStats": 3,
+        "fullLists": 0,
+        "bodyAccesses": 0,
+        "sidecar": {"getMetaExtMany": 1, "getRecordFields": 2, "readTransaction": 1},
+        "load": [5.14, 6.35, 3.87]
+      },
+      {
+        "run": 1,
+        "stage": "first",
+        "elapsedMs": 5.226,
+        "api": 1,
+        "http": 0,
+        "returned": 100,
+        "hasMore": true,
+        "names": 101,
+        "childStats": 101,
+        "otherStats": 3,
+        "fullLists": 0,
+        "bodyAccesses": 0,
+        "sidecar": {"getMetaExtMany": 2, "getRecordFields": 2, "readTransaction": 1},
+        "load": [5.14, 6.35, 3.87]
+      },
+      {
+        "run": 1,
+        "stage": "second",
+        "elapsedMs": 5.039,
+        "api": 1,
+        "http": 0,
+        "returned": 100,
+        "hasMore": true,
+        "names": 201,
+        "childStats": 101,
+        "otherStats": 3,
+        "fullLists": 0,
+        "bodyAccesses": 0,
+        "sidecar": {"getMetaExtMany": 2, "getRecordFields": 2, "readTransaction": 1},
+        "load": [5.14, 6.35, 3.87]
+      },
+      {
+        "run": 1,
+        "stage": "last",
+        "elapsedMs": 140.768,
+        "api": 1,
+        "http": 0,
+        "returned": 1,
+        "hasMore": false,
+        "names": 100000,
+        "childStats": 1,
+        "otherStats": 3,
+        "fullLists": 0,
+        "bodyAccesses": 0,
+        "sidecar": {"getMetaExtMany": 1, "getRecordFields": 2, "readTransaction": 1},
+        "load": [5.14, 6.35, 3.87]
+      },
+      {
+        "run": 2,
+        "stage": "first",
+        "elapsedMs": 5.75,
+        "api": 1,
+        "http": 0,
+        "returned": 100,
+        "hasMore": true,
+        "names": 101,
+        "childStats": 101,
+        "otherStats": 3,
+        "fullLists": 0,
+        "bodyAccesses": 0,
+        "sidecar": {"getMetaExtMany": 2, "getRecordFields": 2, "readTransaction": 1},
+        "load": [5.14, 6.35, 3.87]
+      },
+      {
+        "run": 2,
+        "stage": "second",
+        "elapsedMs": 5.777,
+        "api": 1,
+        "http": 0,
+        "returned": 100,
+        "hasMore": true,
+        "names": 201,
+        "childStats": 101,
+        "otherStats": 3,
+        "fullLists": 0,
+        "bodyAccesses": 0,
+        "sidecar": {"getMetaExtMany": 2, "getRecordFields": 2, "readTransaction": 1},
+        "load": [5.14, 6.35, 3.87]
+      },
+      {
+        "run": 2,
+        "stage": "last",
+        "elapsedMs": 139.932,
+        "api": 1,
+        "http": 0,
+        "returned": 1,
+        "hasMore": false,
+        "names": 100000,
+        "childStats": 1,
+        "otherStats": 3,
+        "fullLists": 0,
+        "bodyAccesses": 0,
+        "sidecar": {"getMetaExtMany": 1, "getRecordFields": 2, "readTransaction": 1},
+        "load": [5.14, 6.35, 3.87]
+      },
+      {
+        "run": 3,
+        "stage": "first",
+        "elapsedMs": 3.673,
+        "api": 1,
+        "http": 0,
+        "returned": 100,
+        "hasMore": true,
+        "names": 101,
+        "childStats": 101,
+        "otherStats": 3,
+        "fullLists": 0,
+        "bodyAccesses": 0,
+        "sidecar": {"getMetaExtMany": 2, "getRecordFields": 2, "readTransaction": 1},
+        "load": [5.14, 6.35, 3.87]
+      },
+      {
+        "run": 3,
+        "stage": "second",
+        "elapsedMs": 3.293,
+        "api": 1,
+        "http": 0,
+        "returned": 100,
+        "hasMore": true,
+        "names": 201,
+        "childStats": 101,
+        "otherStats": 3,
+        "fullLists": 0,
+        "bodyAccesses": 0,
+        "sidecar": {"getMetaExtMany": 2, "getRecordFields": 2, "readTransaction": 1},
+        "load": [5.14, 6.35, 3.87]
+      },
+      {
+        "run": 3,
+        "stage": "last",
+        "elapsedMs": 130.685,
+        "api": 1,
+        "http": 0,
+        "returned": 1,
+        "hasMore": false,
+        "names": 100000,
+        "childStats": 1,
+        "otherStats": 3,
+        "fullLists": 0,
+        "bodyAccesses": 0,
+        "sidecar": {"getMetaExtMany": 1, "getRecordFields": 2, "readTransaction": 1},
+        "load": [5.14, 6.35, 3.87]
+      },
+      {
+        "stage": "concurrent",
+        "api": 32,
+        "http": 0,
+        "first": 16,
+        "second": 15,
+        "last": 1,
+        "p50Ms": 181.918,
+        "p95Ms": 232.033,
+        "maxMs": 238.083,
+        "names": 104631,
+        "childStats": 3132,
+        "otherStats": 65,
+        "fullLists": 0,
+        "bodyAccesses": 0,
+        "sidecar": {"getMetaExtMany": 63, "getRecordFields": 64, "readTransaction": 32},
+        "load": [5.14, 6.35, 3.87]
+      },
+      {
+        "stage": "ignored",
+        "elapsedMs": 304.215,
+        "api": 1,
+        "http": 0,
+        "returned": 1,
+        "hasMore": false,
+        "names": 100102,
+        "childStats": 102,
+        "otherStats": 10,
+        "fullLists": 0,
+        "bodyAccesses": 0,
+        "ruleAccesses": 1,
+        "sidecar": {"getMetaExt": 1, "getMetaExtMany": 3, "getRecordFields": 8, "listRecordFields": 1, "readTransaction": 4},
+        "load": [5.14, 6.35, 3.87]
+      },
+      {"removed": true}
+    ]
+  },
+  "indexedDB": {
+    "id": "1df50fe8-ac9a-4262-a7b8-0845714864b9",
+    "outcome": "succeeded",
+    "operation": "vfs-indexeddb.benchmark",
+    "version": "ed7f71f9",
+    "core": "6c3d182",
+    "driver": "c7e7fd8",
+    "browser": "156.0.8078.47",
+    "load": [4.8, 6.26, 3.85],
+    "bundleHash": "bd72b0d11cdce1df",
+    "firstRead": "reopened connection after seeding, browser and OS caches retained",
+    "results": [
+      {
+        "scenario": "large",
+        "count": 128,
+        "bytes": 524288,
+        "limit": 32,
+        "inlineLimit": 32,
+        "http": 0,
+        "metrics": {
+          "window": {"points": false, "transactions": 2, "childKeys": 33, "primaryKeys": 0, "rows": 33, "bytes": 17301504, "unrelated": 0, "returned": 32, "calls": 1, "firstMs": 42.9, "warmMs": [49.7, 39.4, 39.4]},
+          "nextWindow": {"points": false, "transactions": 2, "childKeys": 34, "primaryKeys": 0, "rows": 33, "bytes": 17301504, "unrelated": 0, "returned": 32, "calls": 1, "firstMs": 48, "warmMs": [39.9, 39.8, 40.2]},
+          "search": {"points": false, "transactions": 2, "childKeys": 128, "primaryKeys": 0, "rows": 1, "bytes": 524288, "unrelated": 0, "returned": 1, "calls": 1, "firstMs": 5, "warmMs": [3.9, 3.6, 3.8]},
+          "full": {
+            "points": false,
+            "transactions": 2,
+            "childKeys": 128,
+            "primaryKeys": 0,
+            "rows": 128,
+            "bytes": 67108864,
+            "unrelated": 0,
+            "returned": 128,
+            "calls": 1,
+            "firstMs": 161.2,
+            "warmMs": [148.2, 160.2, 165.3]
+          },
+          "page": {
+            "points": false,
+            "transactions": 2,
+            "childKeys": 128,
+            "primaryKeys": 0,
+            "rows": 128,
+            "bytes": 67108864,
+            "unrelated": 0,
+            "returned": 32,
+            "calls": 1,
+            "firstMs": 172.5,
+            "warmMs": [155.3, 167.1, 158.5]
+          },
+          "entries": {
+            "points": false,
+            "transactions": 1,
+            "childKeys": 128,
+            "primaryKeys": 0,
+            "rows": 128,
+            "bytes": 67108864,
+            "unrelated": 0,
+            "returned": 128,
+            "calls": 1,
+            "firstMs": 150.6,
+            "warmMs": [165.1, 155.2, 152.7]
+          },
+          "statMany": {"points": true, "transactions": 1, "childKeys": 0, "primaryKeys": 0, "rows": 32, "bytes": 16777216, "unrelated": 0, "returned": 64, "calls": 1, "firstMs": 37, "warmMs": [36.2, 54, 36.9]},
+          "individual": {"points": true, "transactions": 32, "childKeys": 0, "primaryKeys": 0, "rows": 32, "bytes": 16777216, "unrelated": 0, "returned": 32, "calls": 32, "firstMs": 34.9, "warmMs": [35.6, 35.5, 35.3]}
+        }
+      },
+      {
+        "scenario": "mixed",
+        "count": 384,
+        "bytes": 131072,
+        "limit": 100,
+        "inlineLimit": 300,
+        "http": 0,
+        "metrics": {
+          "window": {
+            "points": false,
+            "transactions": 2,
+            "childKeys": 101,
+            "primaryKeys": 0,
+            "rows": 101,
+            "bytes": 13238272,
+            "unrelated": 0,
+            "returned": 100,
+            "calls": 1,
+            "firstMs": 29.5,
+            "warmMs": [27.4, 40.1, 34.2]
+          },
+          "nextWindow": {
+            "points": false,
+            "transactions": 2,
+            "childKeys": 102,
+            "primaryKeys": 0,
+            "rows": 101,
+            "bytes": 13238272,
+            "unrelated": 0,
+            "returned": 100,
+            "calls": 1,
+            "firstMs": 27.1,
+            "warmMs": [27.3, 27.9, 27.3]
+          },
+          "search": {"points": false, "transactions": 2, "childKeys": 384, "primaryKeys": 0, "rows": 1, "bytes": 131072, "unrelated": 0, "returned": 1, "calls": 1, "firstMs": 6.5, "warmMs": [5.3, 5.9, 5.1]},
+          "full": {
+            "points": false,
+            "transactions": 2,
+            "childKeys": 384,
+            "primaryKeys": 0,
+            "rows": 384,
+            "bytes": 50331648,
+            "unrelated": 0,
+            "returned": 384,
+            "calls": 1,
+            "firstMs": 124.5,
+            "warmMs": [103.2, 126.7, 100.8]
+          },
+          "page": {
+            "points": false,
+            "transactions": 2,
+            "childKeys": 384,
+            "primaryKeys": 0,
+            "rows": 384,
+            "bytes": 50331648,
+            "unrelated": 0,
+            "returned": 100,
+            "calls": 1,
+            "firstMs": 136,
+            "warmMs": [104, 127.5, 99.1]
+          },
+          "entries": {
+            "points": false,
+            "transactions": 1,
+            "childKeys": 384,
+            "primaryKeys": 0,
+            "rows": 384,
+            "bytes": 50331648,
+            "unrelated": 0,
+            "returned": 384,
+            "calls": 1,
+            "firstMs": 123.8,
+            "warmMs": [98.4, 123.8, 102.2]
+          },
+          "statMany": {"points": true, "transactions": 1, "childKeys": 0, "primaryKeys": 0, "rows": 100, "bytes": 13107200, "unrelated": 0, "returned": 200, "calls": 1, "firstMs": 27.2, "warmMs": [27.7, 27.7, 50.6]},
+          "individual": {"points": true, "transactions": 100, "childKeys": 0, "primaryKeys": 0, "rows": 100, "bytes": 13107200, "unrelated": 0, "returned": 100, "calls": 100, "firstMs": 24.7, "warmMs": [25.1, 25, 25]}
+        }
+      },
+      {
+        "scenario": "wide",
+        "count": 4096,
+        "bytes": 64,
+        "limit": 100,
+        "inlineLimit": 300,
+        "http": 0,
+        "metrics": {
+          "window": {"points": false, "transactions": 2, "childKeys": 101, "primaryKeys": 0, "rows": 101, "bytes": 6464, "unrelated": 0, "returned": 100, "calls": 1, "firstMs": 12.3, "warmMs": [9.4, 10.5, 9.8]},
+          "nextWindow": {"points": false, "transactions": 2, "childKeys": 102, "primaryKeys": 0, "rows": 101, "bytes": 6464, "unrelated": 0, "returned": 100, "calls": 1, "firstMs": 11.9, "warmMs": [12.1, 12.2, 11.1]},
+          "search": {"points": false, "transactions": 2, "childKeys": 4096, "primaryKeys": 0, "rows": 1, "bytes": 64, "unrelated": 0, "returned": 1, "calls": 1, "firstMs": 45.5, "warmMs": [43.4, 42.4, 43.3]},
+          "full": {
+            "points": false,
+            "transactions": 2,
+            "childKeys": 0,
+            "primaryKeys": 4088,
+            "rows": 4096,
+            "bytes": 262144,
+            "unrelated": 0,
+            "returned": 4096,
+            "calls": 1,
+            "firstMs": 65.1,
+            "warmMs": [61.8, 63.1, 62.8]
+          },
+          "page": {"points": false, "transactions": 2, "childKeys": 0, "primaryKeys": 4088, "rows": 4096, "bytes": 262144, "unrelated": 0, "returned": 100, "calls": 1, "firstMs": 71.3, "warmMs": [61, 63.2, 65.6]},
+          "entries": {
+            "points": false,
+            "transactions": 1,
+            "childKeys": 0,
+            "primaryKeys": 4088,
+            "rows": 4096,
+            "bytes": 262144,
+            "unrelated": 0,
+            "returned": 4096,
+            "calls": 1,
+            "firstMs": 57.6,
+            "warmMs": [54.4, 61.3, 57.1]
+          },
+          "statMany": {"points": true, "transactions": 1, "childKeys": 0, "primaryKeys": 0, "rows": 100, "bytes": 6400, "unrelated": 0, "returned": 200, "calls": 1, "firstMs": 9.3, "warmMs": [8.9, 9.4, 9.1]},
+          "individual": {"points": true, "transactions": 100, "childKeys": 0, "primaryKeys": 0, "rows": 100, "bytes": 6400, "unrelated": 0, "returned": 100, "calls": 100, "firstMs": 10.2, "warmMs": [10.3, 10.7, 10.4]}
+        }
+      }
+    ]
+  }
+}
