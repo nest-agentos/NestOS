@@ -90,3 +90,23 @@
 }
 .cells-management__state[data-state="ready"] { color: light-dark(#1b673a, #81c99a); }
 .cells-management form ul { flex: 1 1 100%; margin-block: .25rem; }
+
+.cells-management [hidden] { display: none !important; }
+.cells-management__directories { margin-block: .8rem; overflow-wrap: anywhere; }
+.cells-management__directories h4 { margin: 0 0 .55rem; }
+.cells-management__mapping {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: .5rem 1rem;
+    border-top: 1px solid var(--color-border, #8885);
+    padding-block: .65rem;
+    font-size: .9rem;
+    line-height: 1.55;
+}
+.cells-management__mapping > div { max-width: 100%; }
+.cells-management__directories select { max-width: 100%; min-height: 2.2rem; font: inherit; }
+.cells-management__directories .cells-management__controls { margin-block: .25rem 0; }
+.cells-management__directories :is(p, details) { font-size: .86rem; }
+.cells-management__preview:not(:empty) { padding: .65rem; background: #8881; white-space: pre-line; }

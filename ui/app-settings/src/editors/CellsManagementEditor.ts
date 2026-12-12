@@ -1,10 +1,11 @@
 import {createModuleLogger, randomUUID, t} from '@nestos/common';
 import type {CellCommand, CellReceipt, CellsManagement, ManagedCell, ManagedCellRow} from '@nestos/app-contracts';
+import {cellDirectories, directoryChanges} from './CellDirectories';
 import {CellsNodeUsersPanel, type CellsUsersPort} from './cells-users';
 import type {ProjectRemoteMountPort, RemoteFileSystemConfig} from '@nestos/app-contracts/services';
 import {BaseSettingsEditor, type EditorOptions} from '@nestos/ui-common-adapter';
 
-type Target = Pick<ManagedCell, 'id' | 'revision'>;
+type Target = ManagedCell | Pick<ManagedCell, 'id' | 'revision'>;
 type Change = CellCommand extends infer Command ? Command extends CellCommand ? Omit<Command, 'id' | 'operationId' | 'revision'> : never : never;
 const log = createModuleLogger('cells-management');
 const pending = (receipt: CellReceipt) => ['queued','running'].includes(receipt.state);
@@ -83,13 +84,14 @@ export class CellsManagementEditor extends BaseSettingsEditor<CellsManagement> {
         const meta = element('div');
         const state = element('span', stateLabel(row.state)); state.className = 'cells-management__state';
         state.dataset.state = row.state;
+        if (row.enabled && row.state !== 'ready' && row.state !== 'failed') state.dataset.starting = 'true';
         const titleRow = element('div'); titleRow.className = 'cells-management__title';
         titleRow.append(title, state);
         const resources = [row.vcpus === null ? null : row.vcpus + ' vCPU', row.memoryMiB === null ? null : row.memoryMiB + ' MiB'];
         const autostart = t(row.enabled ? 'cellsManagement.autostartOn' : 'cellsManagement.autostartOff');
         meta.append(titleRow, element('p', resources.filter(Boolean).join(' · ') || '—'), element('p', autostart));
         heading.append(meta, this.lifecycle(row));
-        section.append(heading, this.directoryPanel(row));
+        section.append(heading, cellDirectories(row, layout => this.change(row, {action:'layout', layout})));
         if (row.configurable) section.append(this.settings(row));
         if (row.lastOperation) section.append(this.receiptPanel(row.lastOperation));
         return section;
@@ -103,17 +105,6 @@ export class CellsManagementEditor extends BaseSettingsEditor<CellsManagement> {
         powerButton.className = 'settings-btn';
         actions.append(powerButton, button(t(`cellsManagement.${autostart}`), () => this.change(row, {action:autostart})));
         return actions;
-    }
-
-    private directoryPanel(row: ManagedCell) {
-        const names = row.exports.map(entry => entry.guestPath.split('/').filter(Boolean).at(-1) ?? entry.guestPath);
-        const label = [t('cellsManagement.directories'), ...names].join(' · ');
-        const panel = disclosure(label, row.id + ':directories');
-        const layouts = Object.keys(row.layouts);
-        if (row.configurable && layouts.some(key => !row.directories.includes(key)) && row.directories.length === 1)
-            panel.append(this.layoutForm(row, layouts));
-        else panel.append(exportList(row.exports));
-        return panel;
     }
 
     private settings(row: ManagedCell) {
@@ -135,25 +126,6 @@ export class CellsManagementEditor extends BaseSettingsEditor<CellsManagement> {
                 () => this.change(row, {action:'upgrade',upgrade:upgrade.value})).node);
         }
         return panel;
-    }
-
-    private layoutForm(row: ManagedCell, layouts: string[]) {
-        const current = row.directories[0];
-        const available = [...new Set([current, ...layouts])];
-        const control = choices(available, current);
-        for (const option of control.options) {
-            const names = row.layouts[option.value]?.map(entry => entry.guestPath.split('/').at(-1)).filter(Boolean);
-            if (names?.length) option.textContent = names.join(' + ') + ' (' + option.value + ')';
-        }
-        const preview = exportList(row.layouts[current] ?? row.exports);
-        const layout = form(t('cellsManagement.applyLayout'), [label(t('cellsManagement.layout'), control), preview],
-            () => this.change(row, {action:'layout', layout:control.value}));
-        layout.submit.disabled = true;
-        control.onchange = () => {
-            preview.replaceChildren(...Array.from(exportList(row.layouts[control.value] ?? row.exports).childNodes));
-            layout.submit.disabled = control.value === current;
-        };
-        return layout.node;
     }
 
     private receiptPanel(receipt: CellReceipt) {
@@ -241,11 +213,11 @@ export class CellsManagementEditor extends BaseSettingsEditor<CellsManagement> {
         this.rows.inert = true;
         this.status.textContent = command.id + ' · ' + t('cellsManagement.waiting');
         try {
-            let receipt = submit ? await this.service.change(command, signal) : await this.service.receipt(command.operationId, signal);
+            let receipt = submit ? await this.service.change(command, signal) : await this.readReceipt(command, signal);
             while (pending(receipt) && !signal.aborted) {
                 await new Promise(resolve => setTimeout(resolve, 1000));
                 if (signal.aborted) return;
-                receipt = await this.service.receipt(command.operationId, signal);
+                receipt = await this.readReceipt(command, signal);
             }
             if (!signal.aborted) await this.finish(receipt);
         } catch (error) {
@@ -257,11 +229,36 @@ export class CellsManagementEditor extends BaseSettingsEditor<CellsManagement> {
         } finally {this.waiting = false; this.rows.inert = false;}
     }
 
+    private async readReceipt(command: CellCommand, signal: AbortSignal): Promise<CellReceipt> {
+        const started = Date.now();
+        for (let attempt = 0; ; attempt++) {
+            try {
+                return await this.service.receipt(command.operationId, signal);
+            } catch (error) {
+                if (signal.aborted || attempt >= 2 || !(error instanceof TypeError)) throw error;
+                log.warn('cells.receiptInterrupted', {operationId:command.operationId, operation:'cells.' + command.action,
+                    stage:'receipt', result:'retry', code:'CELLS_RECEIPT_NETWORK_ERROR', durationMs:Date.now()-started});
+                await new Promise(resolve => setTimeout(resolve, 1000));
+                if (signal.aborted) throw error;
+            }
+        }
+    }
+
     private async finish(receipt: CellReceipt) {
         this.command = undefined;
         this.status.textContent = [receipt.id, receipt.state === 'succeeded' ? t('cellsManagement.completed') : hostMessage(receipt.code)].join(' · ');
         this.status.title = receipt.operationId;
         await this.refresh();
+        if (receipt.action === 'start-host' && receipt.state === 'succeeded') void this.refreshStartingCells();
+    }
+
+    private async refreshStartingCells() {
+        for (let attempt = 0; attempt < 5; attempt++) {
+            await new Promise(resolve => setTimeout(resolve, 2000));
+            if (this.lifetime.signal.aborted || this.command || this.refreshButton.disabled) return;
+            if (!this.rows.querySelector('[data-starting]') || this.rows.contains(document.activeElement)) return;
+            await this.refresh();
+        }
     }
 }
 
@@ -307,12 +304,6 @@ function form(text: string, fields: HTMLElement[], apply: () => void) {
     return {node, submit};
 }
 function access(readOnly: boolean) {return t(readOnly ? 'cellsManagement.readOnly' : 'cellsManagement.readWrite');}
-function exportList(rows: ManagedCell['exports']) {
-    const list = element('ul'); list.setAttribute('aria-label', t('cellsManagement.exports'));
-    for (const row of rows) list.append(element('li', [row.hostPath + ' → ' + row.guestPath, access(row.readOnly)].join(' · ')));
-    if (!rows.length) list.append(element('li', t('cellsManagement.noExports')));
-    return list;
-}
 function code(error: unknown) {
     const message = error instanceof Error ? error.message : '';
     return /^[A-Z_]{3,80}$/.test(message) ? message : 'CELLS_MANAGEMENT_FAILED';
@@ -322,7 +313,8 @@ function confirmChange(row: Target, change: Change) {
     const id = row.id;
     if (change.action === 'start-host') return t('cellsManagement.confirmHost');
     if (change.action === 'stop') return t('cellsManagement.confirmStop', {id});
-    if (change.action === 'layout') return t('cellsManagement.confirmLayout', {id, layout:change.layout});
+    if (change.action === 'layout' && 'layouts' in row)
+        return t('cellsManagement.confirmLayout', {id, layout:directoryChanges(row, change.layout)});
     if (change.action === 'upgrade') return t('cellsManagement.confirmUpgrade', {id, version:change.upgrade});
     if (change.action === 'resources') return t('cellsManagement.confirmResources', {id, cpu:change.vcpus, memory:change.memoryMiB});
     return undefined;
