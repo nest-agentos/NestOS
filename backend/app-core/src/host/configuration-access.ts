@@ -23,16 +23,22 @@ function publicUrl(value: string): string {
 }
 const privateConfigurationRoots = new Set(['llm', 'fs']);
 
+export function filterConfigurationEntries<T extends {path: string}>(entries: readonly T[]): T[] {
+    return entries.filter(entry => !containsConfigurationPath(entry.path));
+}
+
 /** Use application services to access credential-bearing configuration. */
 export function privateConfigurationFiles(fs: IFileSystem): IFileSystem {
     const protect = <T extends object>(api: T): T => new Proxy(api, {get(target, key) {
+        // Keep restricted reads on filtered paths and avoid exposing totals for private entries.
+        if (key === 'getChildrenPage' || key === 'getNodes') return undefined;
         const value = Reflect.get(target, key, target);
         if (typeof value !== 'function') return value;
         return (...args: unknown[]) => {
             if (containsConfigurationPath(args)) throw new FSError('EACCES', 'Shared configuration documents require administrator access');
             if (['transaction', 'walkTree', 'search'].includes(String(key))) throw new FSError('EACCES', 'Shared configuration traversal requires administrator access');
             const result = value.apply(target, args);
-            return key === 'getChildren' ? Promise.resolve(result).then(nodes => nodes.filter((node: {name: string; path?: string}) => !containsConfigurationPath(node.path))) : result;
+            return key === 'getChildren' ? Promise.resolve(result).then(filterConfigurationEntries) : result;
         };
     }});
     const driver = protect(fs.driver), meta = new Proxy(fs.meta, {get(target, key) {

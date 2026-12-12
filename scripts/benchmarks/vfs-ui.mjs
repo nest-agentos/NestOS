@@ -11,7 +11,7 @@ const {values} = parseArgs({options: {
     scenario: {type: 'string', default: 'all'},
 }});
 const size = Number(values.size);
-const scenarios = ['navigation', 'directory', 'deep', 'wide', 'stress', 'engine'];
+const scenarios = ['navigation', 'directory', 'deep', 'wide', 'stress', 'engine', 'pages'];
 if (!Number.isSafeInteger(size) || size < 500 || !['all', ...scenarios].includes(values.scenario)) throw Error('INVALID_WORKLOAD');
 const root = resolve(process.env.NESTOS_VFS_UI_SOURCE ?? 'libraries/vfs-ui');
 const bundle = await build({
@@ -47,7 +47,7 @@ async function trial(scenario) {
 
 try {
     const revision = cwd => execFileSync('git', ['rev-parse', '--short', 'HEAD'], {cwd, encoding: 'utf8'}).trim();
-    console.log(JSON.stringify({operation: 'vfs-ui.benchmark', version: revision('.'), library: process.env.NESTOS_VFS_UI_SOURCE ? 'external' : revision(root),
+    console.log(JSON.stringify({operation: 'vfs-ui.benchmark', version: revision('.'), core: revision('libraries/vfs-core'), library: process.env.NESTOS_VFS_UI_SOURCE ? 'external' : revision(root),
         browser: chrome.version(), bundleHash, load: loadavg(), size, burst: 500}));
     for (const scenario of values.scenario === 'all' ? scenarios : [values.scenario]) await trial(scenario);
 } finally {

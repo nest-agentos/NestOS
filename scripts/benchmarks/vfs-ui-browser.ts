@@ -1,11 +1,13 @@
 import {createFileSystemSource, MemoryBackend, type IFileSystem} from '@nestos/vfs-core';
-import {createDirectoryView, createVFSBrowser, createVFSUI, type BrowserNode, type BrowserSource} from '@nestos/vfs-ui';
+import {createDirectoryView, prepareFileDirectory, createVFSBrowser, createVFSUI, type BrowserNode, type BrowserSource} from '@nestos/vfs-ui';
 
-type Metric = {operation: string; ms: number; elements: number; calls: number; producerWrites?: number};
+type Metric = {operation: string; ms: number; elements: number; calls: number; producerWrites?: number; reads?: Record<string, number>};
 const host = document.querySelector('main')!;
 const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
 const metrics: Metric[] = [];
 let calls = 0;
+let reads: Record<string, number> = {};
+function record(key: string, count = 1) { reads[key] = (reads[key] ?? 0) + count; }
 
 function check(condition: unknown, code: string): asserts condition {
     if (!condition) throw Error(code);
@@ -13,13 +15,14 @@ function check(condition: unknown, code: string): asserts condition {
 
 // Include a layout and a paint opportunity. Seed data is prepared outside the timed operations.
 async function measure(operation: string, action: () => unknown) {
+    reads = {};
     const previous = calls, started = performance.now();
     await action();
     await frame();
     void host.offsetHeight;
     await frame();
     const ms = Math.round((performance.now() - started) * 10) / 10;
-    metrics.push({operation, ms, elements: host.getElementsByTagName('*').length, calls: calls - previous});
+    metrics.push({operation, ms, elements: host.getElementsByTagName('*').length, calls: calls - previous, ...(Object.keys(reads).length && {reads})});
 }
 
 const id = (n: number) => 'item-' + String(n).padStart(7, '0');
@@ -163,19 +166,44 @@ function instrument(fs: IFileSystem): IFileSystem {
             if (typeof value !== 'function') return value;
             return (...args: unknown[]) => {
                 calls++;
-                return Reflect.apply(value, target, args);
+                const result = Reflect.apply(value, target, args);
+                if (!['getChildren', 'getChildrenPage', 'getNodes', 'getNode', 'getNodeType', 'readContent'].includes(String(property))) return result;
+                record(String(property));
+                return Promise.resolve(result).then(data => {
+                    if (Array.isArray(data)) record('uiNodes', data.length);
+                    if (property === 'getChildrenPage') record('uiNodes', data.nodes.length);
+                    return data;
+                });
             };
         },
     });
     return Object.create(fs, {driver: {value: driver}});
 }
 
-async function engine(size: number) {
+function trackStorage(backend: MemoryBackend) {
+    return new Proxy(backend, {get(target, property) {
+        const value = Reflect.get(target, property);
+        if (typeof value !== 'function') return value;
+        if (!['list', 'listEntries', 'statMany', 'read'].includes(String(property))) return value.bind(target);
+        return async (...args: unknown[]) => {
+            const result = await Reflect.apply(value, target, args);
+            record(String(property));
+            if (Array.isArray(result)) record(String(property) + 'Rows', result.length);
+            return result;
+        };
+    }});
+}
+
+async function dataset(size: number) {
     const backend = new MemoryBackend();
     await backend.init();
     const bytes = new Uint8Array(0);
     for (let i = 0; i < size; i++) await backend.write('/' + id(i), bytes);
-    const owner = await createFileSystemSource({backend, viewId: 'benchmark'});
+    return createFileSystemSource({backend: trackStorage(backend), viewId: 'benchmark'});
+}
+
+async function engine(size: number) {
+    const owner = await dataset(size);
     const ui = createVFSUI({sessionListContainer: host, autoSelectFirst: false, persistence: false,
         sort: {by: 'title'}}, instrument(owner.fs));
     try {
@@ -201,8 +229,46 @@ async function writeBatch(ui: ReturnType<typeof createVFSUI>, fs: IFileSystem, p
         }
     });
     metrics.at(-1)!.producerWrites = 500;
+    check(reads.getNodes === 1 && reads.uiNodes === 500 && reads.statManyRows === 500, 'BATCH_READ_AMPLIFICATION');
+    check(!reads.list && !reads.listEntries && !reads.read, 'UNEXPECTED_DIRECTORY_OR_CONTENT_READ');
     for (let i = 0; i < 500; i++) check(ui.getNode(path(i))?.metadata.title === label(i), 'ENGINE_STALE_NODE');
     if (prefix === 'Changed') check(mounted(path(0))?.textContent?.includes(label(0)), 'ENGINE_STALE_ROW');
+}
+
+async function pageAction(operation: string, action: () => unknown, expected: string) {
+    const first = () => host.querySelector('tbody tr')?.getAttribute('data-resource-id');
+    await measure('pages.' + operation, async () => {
+        await action();
+        const deadline = performance.now() + 10000;
+        while (first() !== '/' + expected) {
+            check(performance.now() < deadline, 'PAGE_TIMEOUT_' + operation);
+            await frame();
+        }
+    });
+    const rows = host.querySelectorAll('tbody tr').length;
+    check(rows <= 100 && reads.uiNodes === rows && reads.statManyRows === rows, 'PAGE_READ_AMPLIFICATION');
+    check(reads.getChildrenPage === 1 && reads.listEntries === 1 && !reads.list && !reads.read, 'UNEXPECTED_PAGE_IO');
+}
+
+async function pages(size: number) {
+    const owner = await dataset(size), fs = instrument(owner.fs);
+    const lifetime = new AbortController();
+    let view: ReturnType<typeof createDirectoryView> | undefined;
+    try {
+        await pageAction('cold', async () => {
+            const data = await prepareFileDirectory(fs, '/', {signal: lifetime.signal});
+            view = createDirectoryView({title: 'Files', path: '/', ...data, open() {}});
+            host.append(view.element);
+        }, id(0));
+        await pageAction('last', () => turn(true), id(Math.floor((size - 1) / 100) * 100));
+        await pageAction('descending', () => host.querySelector<HTMLButtonElement>('th[data-column=name] button')!.click(), id(size - 1));
+        const search = host.querySelector<HTMLInputElement>('input[type=search]')!;
+        const filter = (value: string) => {search.value = value; search.dispatchEvent(new Event('input'));};
+        await pageAction('search', () => filter(id(17)), id(17));
+        await pageAction('clear', () => filter(''), id(size - 1));
+    } finally {
+        lifetime.abort(); view?.destroy(); await owner.dispose();
+    }
 }
 
 export async function run(scenario: string, size: number) {
@@ -210,6 +276,7 @@ export async function run(scenario: string, size: number) {
     host.replaceChildren();
     if (scenario === 'stress') return stress(size);
     if (scenario === 'directory') await directory(size);
+    else if (scenario === 'pages') await pages(size);
     else if (scenario === 'engine') await engine(size);
     else if (scenario === 'wide') await wide(size);
     else await navigation(size, scenario === 'deep' ? 12 : 0);

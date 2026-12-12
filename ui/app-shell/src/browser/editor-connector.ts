@@ -1,13 +1,13 @@
 import {navigateWorkspaceBack} from '../navigation/page-history';
 import {createRecoverableFileEditor} from './file-recovery';
 import { showNameDialog } from '../files/project-dialog';
-import { createModuleLogger, t, FILE_BROWSER_ICONS, FILE_ICONS, randomUUID, type FileTextEncoding, type NavigationRequest } from '@nestos/common';
+import { createModuleLogger, getLocale, t, FILE_BROWSER_ICONS, FILE_ICONS, randomUUID, type FileTextEncoding, type NavigationRequest } from '@nestos/common';
 import { directoryBulkActions } from '../workbench/vfs-actions';
 import type { EditorFactory, IEditor, EditorHostContext } from '@nestos/ui-common-adapter';
 import type { IFileSystem, FileSystemContext, FSNode } from '@nestos/vfs-core';
 import { FSError, guessMimeType } from '@nestos/vfs-core';
 import {
-    allowsRowAction, describeErrorReason, directoryObservation, fileDirectoryBreadcrumbs, filterGitignoredFiles,
+    allowsRowAction, describeErrorReason, directoryObservation, fileDirectoryBreadcrumbs, prepareFileDirectory,
     mapFileResource, observeFileChanges, refreshDirectoryList, relocateDirectoryList, replacePathPrefix,
     type VFSUIShell, type VFSNodeUI,
 } from '@nestos/vfs-ui';
@@ -176,10 +176,6 @@ export function connectEditorLifecycle(vfs: VFSUIShell, engine: IFileSystem, con
             vfs.updateNodeMetadata(view.node.id, { custom: { ...view.node.metadata.custom, taskCount: stats } });
         }));
     }
-    async function directoryEntries(path: string, signal: AbortSignal) {
-        const nodes = await filterGitignoredFiles(engine, await engine.driver.getChildren(path, {signal}), signal);
-        return nodes.map(node => ({ id: node.path, name: node.name, type: node.type, icon: vfs.getResourceIcon(node), created: node.createdAt, modified: node.modifiedAt, size: node.type === 'file' ? node.size : undefined }));
-    }
     const lifetime = new AbortController();
     const filesBeingOpened = new Set<string>();
     async function createEntry(path: string, type: 'file' | 'directory'): Promise<void> {
@@ -214,12 +210,17 @@ export function connectEditorLifecycle(vfs: VFSUIShell, engine: IFileSystem, con
     }
     async function directory(tab: WorkbenchTab<OpenView>, item: VFSNodeUI, load: ViewLoad): Promise<void> {
         tabs.setIcon(tab.id, item.icon ?? FILE_ICONS.folder);
-        const entries = await directoryEntries(item.id, load.signal); load.check();
-        const readOnly = !allowsRowAction('create-in-folder-session', extra.readOnly === true, item) || (await engine.capabilitiesAt(item.id)).readonly; load.check();
+        const canCreate = allowsRowAction('create-in-folder-session', extra.readOnly === true, item);
+        const [directory, caps] = await Promise.all([
+            prepareFileDirectory(engine, item.id, {signal: load.signal, locale: getLocale(), icon: node => vfs.getResourceIcon(node)}),
+            canCreate ? engine.capabilitiesAt(item.id) : undefined,
+        ]);
+        load.check();
+        const readOnly = !caps || caps.readonly;
         const view = createDirectoryView({ title: item.metadata.title, path: item.id,
             breadcrumbs: fileDirectoryBreadcrumbs(item.id, t('project.files')),
             openDirectory: id => { void (id === '/' ? openDirectory(id).then(() => vfs.setSelection([])) : openResource(id)).catch(report); },
-            entries,
+            ...directory,
             contextMenu: (event, id) => { void vfs.showItemMenu(event, id).catch(report); },
             selection: vfs.selectionPort(),
             observation: directoryObservation(engine, () => visible && !closed && tabs.current === tab, report),
@@ -232,10 +233,7 @@ export function connectEditorLifecycle(vfs: VFSUIShell, engine: IFileSystem, con
                 const parent = item.id.slice(0, item.id.lastIndexOf('/')) || '/';
                 void (parent === '/' ? openDirectory(parent) : openResource(parent)).catch(report);
             },
-            refresh: async (path, signal) => {
-                try {return await directoryEntries(path, signal);}
-                catch (error) {if (!signal.aborted) report(error); throw error;}
-            }});
+        });
         tab.panel.replaceChildren(view.element);
         tab.subscriptions.push(view.destroy);
     }

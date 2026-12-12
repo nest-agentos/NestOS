@@ -1,5 +1,5 @@
 import {workspaceRoot} from '@nestos/app-contracts';
-import {privateConfigurationFiles} from './configuration-access';
+import {filterConfigurationEntries, privateConfigurationFiles} from './configuration-access';
 import {authorizeManagementSessionRead, protectManagementRepository} from '../superadmin/session-access';
 import { FSError, normalizeVirtualPath, type IFileSystem } from '@nestos/vfs-core';
 import type { ApplicationClient, FileSystemsPort } from '@nestos/app-contracts/services';
@@ -15,7 +15,9 @@ export function restrictApplicationFiles(client: ApplicationClient, roots: reado
         navigationView: async options => {
             const root = resolveRoot(options.root);
             const view = await client.backend.navigationView({...options, root});
-            return { ...view, files: { ...view.files, fs: exposeFiles(view.files.fs, root, configurationReadonly) } };
+            const directory = configurationReadonly && root === '/etc'
+                ? {...view.directory, nodes: filterConfigurationEntries(view.directory.nodes)} : view.directory;
+            return { ...view, directory, files: { ...view.files, fs: exposeFiles(view.files.fs, root, configurationReadonly) } };
         },
         warmNavigation: async targets => {
             if (!Array.isArray(targets) || targets.length > 2) throw new FSError('EINVAL', 'Too many navigation roots');
@@ -97,7 +99,8 @@ function protectFiles(fs: IFileSystem, root: string): IFileSystem {
     guardedFiles.set(fs, view); return view;
 }
 function protectOperations<T extends object>(operations: T, root: string): T {
-    const reads = new Set(['getNode', 'getNodeType', 'getChildren', 'readContent', 'exists', 'walkTree', 'search', 'getStats', 'readlink', 'on', 'onAny',
+    const reads = new Set(['getNode', 'getNodes', 'getNodeType', 'getChildren', 'getChildrenPage', 'readContent',
+        'exists', 'walkTree', 'search', 'getStats', 'readlink', 'on', 'onAny',
         'getAsset', 'getAssetDirPath', 'listAssets', 'hasAssetDir', 'getAllTags', 'listTagEntries', 'walkByTag',
         'getEntry', 'getEntries', 'getEntriesMany', 'hasEntry', 'walkEntries', 'queryEntries', 'walkIncoming', 'walkOutgoing', 'hasRef', 'watch']);
     return new Proxy(operations, { get(target, key) {

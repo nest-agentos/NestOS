@@ -63,6 +63,7 @@
     "test:kanban-browser": "node scripts/verify-kanban-decision-filter.mjs",
     "test:performance": "node scripts/test-performance.mjs",
     "benchmark:vfs-ui": "node tools/temporary-process/node/cli.mjs run --timeout-ms 300000 -- node scripts/benchmarks/vfs-ui.mjs",
+    "benchmark:vfs-indexeddb": "node tools/temporary-process/node/cli.mjs run --timeout-ms 300000 -- node scripts/benchmarks/vfs-indexeddb.mjs",
     "performance:session": "node tools/temporary-process/node/cli.mjs run --timeout-ms 180000 -- pnpm --filter @nestos/cli exec tsx scripts/profile-session-switch.ts --gate",
     "test:native-queue-browser": "node scripts/verify-kanban-decision-filter.mjs queue-recovery",
     "test:kanban-cancel-browser": "node scripts/verify-kanban-decision-filter.mjs operation-cancel",

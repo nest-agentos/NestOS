@@ -1028,3 +1028,30 @@ it('returns a successful connection deletion after retiring its seeded lookups',
     expect(await root.backend.readUiDocuments(['unrelated.ui'])).toEqual({'unrelated.ui': undefined});
     expect(JSON.stringify(auditEvents)).not.toContain('PRIVATE_DELETE_CREDENTIAL');
 });
+
+it('sends one query for a node batch or a sorted authorized directory page', async () => {
+    const queries: string[][] = [];
+    const fetcher: typeof fetch = async (input, init) => {
+        if (typeof init?.body === 'string') {
+            const envelope = JSON.parse(init.body);
+            if (envelope.kind === 'queries') queries.push(envelope.calls.map((call: {method: string}) => call.method));
+        }
+        return auth.fetcher(input, init);
+    };
+    const peer = new HttpViewClient('directory-reader', server.origin + '/api/application', fetcher);
+    clients.push(peer);
+    const root = await peer.start({deferEvents: true});
+    const {driver} = await root.services.vfs.openFileSystem('/home/admin/notes');
+    const files = Array.from({length: 500}, (_, i) => '/page-' + (i + 2));
+    for (let start = 0; start < files.length; start += 32) {
+        await Promise.all(files.slice(start, start + 32).map(path => backend.write('/home/admin/notes' + path, new Uint8Array(16))));
+    }
+    queries.length = 0;
+    const batch = await driver.getNodes!(['/page-10', '/missing', '/../etc', '/page-10', ...files]);
+    expect(batch.slice(0, 4)).toMatchObject([{node: {name: 'page-10'}}, {node: null}, {error: {code: 'EINVAL'}}, {node: {name: 'page-10'}}]);
+    expect(batch.slice(4).map(item => item.node?.path)).toEqual(files);
+    expect(batch[2]).toEqual({error: {code: 'EINVAL'}});
+    const page = await driver.getChildrenPage!('/', {limit: 1, query: 'page-', hideGitignored: true});
+    expect(page).toMatchObject({total: 500, offset: 0, nextCursor: '1', nodes: [{name: 'page-2'}]});
+    expect(queries).toEqual([['getNodes'], ['getChildrenPage']]);
+});

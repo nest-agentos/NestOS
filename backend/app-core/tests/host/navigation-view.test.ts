@@ -57,13 +57,57 @@ it('invalidates cached roots on mutation and expiration and never retains a fail
 });
 it('checks permitted roots before cached navigation reads and prewarming', async () => {
     const f = await fixture();
-    const allowed = restrictApplicationFiles({ services: { vfs: f.manager } as never, backend: f.backend }, ['/home/admin/notes', '/etc']);
+    const allowed = restrictApplicationFiles({ services: { vfs: f.manager, sessionManager: {} } as never, backend: f.backend }, ['/home/admin/notes', '/etc']);
     await expect(allowed.backend.navigationView({ root: '/var/lib/kernel', scope: 'notes' })).rejects.toMatchObject({ code: 'EACCES' });
     await expect(allowed.backend.warmNavigation(['/home/admin/notes', '/var/lib/kernel'])).rejects.toMatchObject({ code: 'EACCES' });
     await expect(allowed.backend.warmNavigation(Array(3).fill('/home/admin/notes'))).rejects.toMatchObject({ code: 'EINVAL' });
     const etc = await allowed.backend.navigationView({ root: '/etc', scope: 'settings' });
+    await expect(etc.files.fs.driver.getNodes!(['/', '/absent'])).resolves.toMatchObject([{node: {path: '/'}}, {node: null}]);
+    await expect(etc.files.fs.driver.getChildrenPage!('/', {limit: 1})).resolves.toMatchObject({offset: 0});
     await expect(Promise.resolve().then(() => etc.files.fs.driver.createFile({ parentPath: '/', name: 'secret' }))).rejects.toMatchObject({ code: 'EACCES' });
 });
+
+async function configurationFixture() {
+    const {manager, backend} = await fixture();
+    const etc = await manager.openFileSystem('/etc');
+    for (const name of ['llm', 'fs', 'ui']) {
+        if (!await etc.driver.exists('/' + name)) await etc.driver.createDirectory({parentPath: '/', name});
+    }
+    const client = {services: {vfs: manager, sessionManager: {}} as never, backend};
+    return {backend, restricted: restrictApplicationFiles(client, ['/etc'], true), ordinary: restrictApplicationFiles(client, ['/etc'])};
+}
+
+it('keeps restricted configuration clients on filtered reads without private batch results or page totals', async () => {
+    const {restricted} = await configurationFixture();
+    const {driver} = await restricted.services.vfs.openFileSystem('/etc');
+    expect(driver.getNodes).toBeUndefined();
+    expect(driver.getChildrenPage).toBeUndefined();
+    expect(await driver.getNode('/ui')).toMatchObject({path: '/ui'});
+    const paths = (await driver.getChildren('/')).map(node => node.path);
+    expect(paths).toContain('/ui');
+    for (const path of ['/llm', '/fs']) {
+        expect(paths).not.toContain(path);
+        await expect(Promise.resolve().then(() => driver.getNode(path))).rejects.toMatchObject({code: 'EACCES'});
+    }
+});
+
+it('filters a shared configuration snapshot per caller without changing the source or ordinary views', async () => {
+    const {backend, ordinary, restricted} = await configurationFixture();
+    const options = {root: '/etc', scope: 'settings'};
+    const original = await backend.navigationView(options);
+    vi.spyOn(backend, 'navigationView').mockResolvedValue(original);
+    const paths = () => original.directory.nodes.map(node => node.path);
+    const unfiltered = paths();
+    expect(unfiltered).toEqual(expect.arrayContaining(['/llm', '/fs', '/ui']));
+    for (const client of [ordinary, restricted, ordinary, restricted]) {
+        const {directory, files} = await client.backend.navigationView(options);
+        const expected = client === restricted ? unfiltered.filter(path => !['/llm', '/fs'].includes(path)) : unfiltered;
+        expect(directory.nodes.map(node => node.path)).toEqual(expected);
+        expect((await files.fs.driver.getChildren('/')).map(node => node.path)).toEqual(expected);
+        expect(paths()).toEqual(unfiltered);
+    }
+});
+
 it('marks a snapshot stale when a content event races the directory read', async () => {
     const f = await fixture(), original = f.fs.driver.getChildren.bind(f.fs.driver);
     let finish!: () => void;
