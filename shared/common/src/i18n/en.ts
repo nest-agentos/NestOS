@@ -2370,6 +2370,7 @@ export const en: LocaleStrings = {
     'terminal.transportInterrupted': "The browser lost its connection to the server. Reconnect the terminal.",
     'terminal.inputUnconfirmed': "Input delivery was not confirmed. Reconnect and check terminal output before sending it again.",
     'terminal.exited': "Bash exited with code",
+    'terminal.dictationLoadFailed': "Failed to load dictation. Reopen the input bar to retry.",
     'terminal.failed': "Terminal operation failed",
     'terminal.inputLimit': "Input is too large. Paste smaller sections.",
     'terminal.truncated': "Output overflow: older unread output was discarded.",

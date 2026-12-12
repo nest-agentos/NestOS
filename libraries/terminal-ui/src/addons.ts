@@ -1,4 +1,4 @@
-import type {TouchMomentum} from './touch-momentum';
+import {reducedMotion, type TouchMomentum} from './touch-momentum';
 import type {Terminal} from '@xterm/xterm';
 
 const URL_PATTERN = /https?:\/\/[^\s<>'"()[\]{}]+/g;
@@ -63,20 +63,30 @@ export async function readClipboardText(): Promise<string | null> {
     return null;
 }
 
-/** xterm 5 skips composed insertText after keydown when the browser omits keypress. */
+const WIDE_PUNCTUATION = /^[\uFF01-\uFF0F\uFF1A-\uFF20\uFF3B-\uFF40\uFF5B-\uFF5E、。〈〉《》「」『』【】〔〕“”‘’…—￥·]+$/u;
+
+/** IMEs can commit punctuation after xterm's keyCode 229 textarea check has run. */
 export function bindTextInputFallback(terminal: Terminal): void {
     const field = terminal.textarea;
     if (!field) return;
-    let pending = false;
+    let pending = false, composing = false;
     const reset = () => { pending = false; };
     field.addEventListener('keydown', event => {
         pending = !event.defaultPrevented && !event.isComposing && event.keyCode !== 229
-            && (event.key.length === 1 || event.key === 'Unidentified');
+            && (event.key.length === 1 || event.key === 'Unidentified' || event.key === 'Process');
     });
     field.addEventListener('keypress', reset);
     field.addEventListener('keyup', reset);
-    field.addEventListener('compositionstart', reset);
-    field.addEventListener('blur', reset);
+    field.addEventListener('compositionstart', () => { composing = true; reset(); });
+    field.addEventListener('compositionend', () => { composing = false; reset(); });
+    field.addEventListener('blur', () => { composing = false; reset(); });
+    field.addEventListener('beforeinput', event => {
+        if (composing || event.isComposing || event.defaultPrevented || !event.cancelable) return;
+        if (event.inputType !== 'insertText' || !event.data || !WIDE_PUNCTUATION.test(event.data)) return;
+        event.preventDefault();
+        reset();
+        terminal.input(event.data, true);
+    });
     field.addEventListener('input', event => {
         const input = event as InputEvent;
         const missed = pending && input.composed && !input.isComposing && input.inputType === 'insertText';
@@ -154,7 +164,8 @@ export function writeStoredValue(key: string, value: string): void {
 const TOUCH_SCROLL_MULTIPLIER = 2;
 const TOUCH_WHEEL_LIMIT = 8;
 
-type TouchGesture = {x: number; y: number; axis?: 'x' | 'y'; switched?: boolean; rowHeight?: number};
+type TouchGesture = {x: number; y: number; origin: number; started: number; last: number; point: Touch;
+    forwarded: number; flick?: number; direction?: number; axis?: 'x' | 'y'; switched?: boolean; rowHeight?: number};
 type TouchScroll = (lines: number, forward: (lines: number) => void) => boolean;
 
 /** Keep the non-passive listener off the browser's native history scroller. */
@@ -166,7 +177,8 @@ export function bindTmuxTouchScroll(screen: HTMLElement, current: () => Terminal
     screen.addEventListener('touchstart', event => {
         const touch = event.touches.length === 1 ? event.touches[0] : undefined;
         const live = current()?.element;
-        gesture = touch && live?.contains(event.target as Node) ? {x: touch.clientX, y: touch.clientY} : undefined;
+        gesture = touch && live?.contains(event.target as Node) ? {x: touch.clientX, y: touch.clientY, origin: touch.clientY,
+            point: touch, started: event.timeStamp, last: event.timeStamp, forwarded: 0} : undefined;
         momentum?.start();
     }, passive);
     screen.addEventListener('touchmove', event => {
@@ -175,10 +187,17 @@ export function bindTmuxTouchScroll(screen: HTMLElement, current: () => Terminal
         if (!touch || !terminal?.element || !gesture) { gesture = undefined; return; }
         if (event.cancelable) event.preventDefault();
         event.stopPropagation();
+        const delta = gesture.point.clientY - touch.clientY;
+        if (Math.abs(delta) >= 3) gesture.direction = Math.sign(delta);
+        gesture.last = event.timeStamp;
+        gesture.point = touch;
         resolveGesture(gesture, touch, switchWindow);
         if (gesture.axis === 'y') dragPane(gesture, terminal, touch, signal, scroll, momentum);
     }, {capture: true, passive: false, signal});
-    screen.addEventListener('touchend', () => { if (gesture?.axis === 'y') momentum?.release(); gesture = undefined; }, passive);
+    screen.addEventListener('touchend', event => {
+        if (gesture?.axis === 'y') finishDrag(gesture, event.timeStamp, current(), momentum);
+        gesture = undefined;
+    }, passive);
     screen.addEventListener('touchcancel', () => { gesture = undefined; momentum?.stop(); }, passive);
     return () => { momentum?.stop(); abort.abort(); };
 }
@@ -192,6 +211,28 @@ function resolveGesture(gesture: TouchGesture, touch: Touch, switchWindow: (step
     }
 }
 
+function finishDrag(gesture: TouchGesture, now: number, terminal?: Terminal, momentum?: TouchMomentum): void {
+    const distance = gesture.origin - gesture.point.clientY;
+    const elapsed = now - gesture.started;
+    const long = Math.abs(distance) >= Math.max(64, (terminal?.element?.clientHeight ?? 0) * 0.15);
+    const fast = elapsed <= 300 && now - gesture.last <= 90 && Math.abs(distance) >= elapsed * 0.65;
+    gesture.flick = long && fast && gesture.direction === Math.sign(distance) && !reducedMotion() ? gesture.direction : 0;
+    momentum?.release(gesture.flick);
+    if (gesture.forwarded && terminal) completeWheelFlick(gesture, terminal);
+}
+
+function tracksWheel(terminal: Terminal): boolean {
+    const tracking = terminal.modes?.mouseTrackingMode;
+    return tracking === 'vt200' || tracking === 'drag' || tracking === 'any';
+}
+
+function completeWheelFlick(gesture: TouchGesture, terminal: Terminal): void {
+    if (!gesture.flick || !terminal.element || !tracksWheel(terminal)) return;
+    if (Math.sign(gesture.forwarded) !== gesture.flick) return;
+    const extra = Math.min(64, Math.ceil(terminal.rows * 0.8)) - Math.abs(gesture.forwarded);
+    if (extra > 0) forwardTerminalWheel(terminal.element, gesture.point, gesture.flick * extra, extra);
+}
+
 function dragPane(gesture: TouchGesture, terminal: Terminal, touch: Touch, signal: AbortSignal,
     scroll?: TouchScroll, momentum?: TouchMomentum): void {
     const element = terminal.element!;
@@ -199,18 +240,22 @@ function dragPane(gesture: TouchGesture, terminal: Terminal, touch: Touch, signa
     const distance = gesture.y - touch.clientY;
     const rows = distance / gesture.rowHeight;
     const forward = (pending: number) => {
-        if (!signal.aborted) forwardTerminalWheel(element, touch, Math.trunc(pending), TOUCH_WHEEL_LIMIT);
+        if (signal.aborted) return;
+        const steps = Math.sign(pending) * Math.min(TOUCH_WHEEL_LIMIT, Math.trunc(Math.abs(pending)));
+        forwardTerminalWheel(element, touch, steps, TOUCH_WHEEL_LIMIT);
+        gesture.forwarded += steps;
+        if (gesture.flick) completeWheelFlick(gesture, terminal);
     };
-    const lines = momentum?.visible ? rows : Math.trunc(rows);
-    if (lines && scroll?.(lines * TOUCH_SCROLL_MULTIPLIER, forward)) {
+    const precision = tracksWheel(terminal) ? TOUCH_SCROLL_MULTIPLIER : 1;
+    const lines = momentum?.visible ? rows : Math.trunc(rows * precision) / precision;
+    if (momentum?.visible || (lines && scroll?.(lines * TOUCH_SCROLL_MULTIPLIER, forward))) {
         gesture.y -= lines * gesture.rowHeight;
         momentum?.move(lines * gesture.rowHeight * TOUCH_SCROLL_MULTIPLIER);
         return;
     }
-    const consumed = Math.sign(rows) * Math.min(TOUCH_WHEEL_LIMIT / TOUCH_SCROLL_MULTIPLIER, Math.trunc(Math.abs(rows)));
-    if (!consumed) return;
-    forward(consumed * TOUCH_SCROLL_MULTIPLIER);
-    gesture.y -= consumed * gesture.rowHeight;
+    if (!lines) return;
+    forward(lines * TOUCH_SCROLL_MULTIPLIER);
+    gesture.y -= lines * gesture.rowHeight;
 }
 
 export function bindTerminalFocus(screen: HTMLElement, current: () => Terminal | undefined): () => void {

@@ -131,6 +131,23 @@ it('only supplies missing composed text when keypress is absent outside IME comp
     expect(input).toHaveBeenCalledExactlyOnceWith(';', true);
 });
 
+it('commits wide punctuation exactly once without consuming composition or paste', async () => {
+    const {bindTextInputFallback} = await import('../../../libraries/terminal-ui/src/addons');
+    const textarea = document.createElement('textarea'), input = vi.fn();
+    bindTextInputFallback({textarea, input} as any);
+    const before = (data: string, inputType = 'insertText', cancelable = true) =>
+        textarea.dispatchEvent(new InputEvent('beforeinput', {data, inputType, cancelable, composed: true}));
+    textarea.dispatchEvent(new KeyboardEvent('keydown', {key: 'Process', keyCode: 229}));
+    for (const text of ['，', '。', '！', '？', '“”', '……', '：', '；', '（）']) expect(before(text)).toBe(false);
+    textarea.dispatchEvent(new Event('compositionstart'));
+    expect(before('，')).toBe(true);
+    textarea.dispatchEvent(new Event('compositionend'));
+    expect(before('。', 'insertFromPaste')).toBe(true);
+    expect(before('！', 'insertText', false)).toBe(true);
+    expect(before('中文')).toBe(true);
+    expect(input.mock.calls.map(([data]) => data).join('')).toBe('，。！？“”……：；（）');
+});
+
 it('batches keys behind an outstanding write without crossing explicit submissions', async () => {
     const widget = new TerminalWidget(document.createElement('div'), undefined, key => key) as any;
     let release!: () => void;

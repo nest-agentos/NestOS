@@ -4,6 +4,8 @@ import {TerminalSettingsEditor} from '../../app-settings/src/editors/TerminalSet
 import {t} from '@nestos/common';
 import {WorkbenchTabs} from '../src/workbench/tabs';
 import {bindTmuxTouchScroll} from '../../../libraries/terminal-ui/src/addons';
+import {TerminalInput} from '../../../libraries/terminal-ui/src/input';
+import {TouchMomentum} from '../../../libraries/terminal-ui/src/touch-momentum';
 import {TmuxHistory} from '../../../libraries/terminal-ui/src/tmux-history';
 
 const state = vi.hoisted(() => ({data: undefined as undefined | ((data: string) => void), write: vi.fn(), dispose: vi.fn(), focus: vi.fn(),
@@ -44,6 +46,49 @@ it('explains unavailable server capability without offering an executable termin
     expect(container.textContent).toContain(t('terminal.unavailable'));
     expect(container.querySelector<HTMLButtonElement>('[data-terminal=open]')!.disabled).toBe(true);
 });
+function delayedDictation() {
+    const root = document.createElement('div'), error = vi.fn();
+    const control = {button: document.createElement('button'), feedback: document.createElement('p'), reset: vi.fn(), destroy: vi.fn()};
+    let resolve!: (value: typeof control) => void;
+    const pending = new Promise<typeof control>(done => {resolve = done;});
+    const create = vi.fn(() => pending);
+    const input = new TerminalInput(root, key => key, async () => {}, async () => [], error, create);
+    return {root, control, input, create, error, finish: async () => {resolve(control); await pending;}};
+}
+it('shares a pending dictation load and keeps a late microphone disabled while collapsed', async () => {
+    const {input, control, create, finish} = delayedDictation();
+    expect(create).not.toHaveBeenCalled();
+    for (const visible of [true, false, true, false]) input.setDictationVisible(visible);
+    await finish();
+    expect(control.button.disabled).toBe(true);
+    input.setDictationVisible(true);
+    expect(control.button.disabled).toBe(false);
+    expect(create).toHaveBeenCalledOnce();
+    input.destroy();
+});
+it('disposes a late microphone after terminal destruction', async () => {
+    const {input, control, finish} = delayedDictation();
+    input.setDictationVisible(true);
+    input.destroy();
+    await finish();
+    expect(control.destroy).toHaveBeenCalledOnce();
+    expect(control.button.parentNode).toBeNull();
+});
+it('keeps the draft and retries a failed dictation load on reopen', async () => {
+    const {input, create, error, finish, control, root} = delayedDictation();
+    create.mockRejectedValueOnce(new Error('offline'));
+    input.field.value = 'draft';
+    input.setDictationVisible(true);
+    await vi.waitFor(() => expect(root.querySelector('[role=status]')?.textContent).toBe('offline'));
+    expect(error).not.toHaveBeenCalled();
+    input.setDictationVisible(false);
+    expect(root.querySelector('[role=status]')).toBeNull();
+    input.setDictationVisible(true);
+    await finish();
+    expect(root.contains(control.button)).toBe(true);
+    expect(input.field.value).toBe('draft');
+    input.destroy();
+});
 it('dictates into the terminal draft and stops listening when the input bar closes', async () => {
     let recognition!: Recognition;
     class Recognition extends EventTarget {
@@ -62,10 +107,13 @@ it('dictates into the terminal draft and stops listening when the input bar clos
     await editor.render();
     const toggle = container.querySelector<HTMLButtonElement>('[data-terminal=toggle-composer]')!;
     const form = container.querySelector<HTMLFormElement>('.terminal-widget__input')!;
-    const mic = form.querySelector<HTMLButtonElement>('[data-chat-action=dictation]')!, draft = form.querySelector('textarea')!;
-    expect(mic.querySelector('svg')).not.toBeNull();
-    expect(mic.disabled).toBe(true);
+    const draft = form.querySelector('textarea')!;
+    const findMic = () => form.querySelector<HTMLButtonElement>('[data-chat-action=dictation]');
+    expect(findMic()).toBeNull();
     toggle.click();
+    const mic = await vi.waitFor(() => {expect(findMic()).not.toBeNull(); return findMic()!;});
+    expect(mic.querySelector('svg')).not.toBeNull();
+    expect(mic.disabled).toBe(false);
     draft.value = 'echo';
     mic.click();
     recognition.final('hello');
@@ -171,6 +219,52 @@ it('uses the visible row height and preserves fast tmux swipe distance', () => {
         }
         expect(scroll.mock.calls.map(([lines]) => lines)).toEqual([-10, -2]);
     } finally { release(); }
+});
+function swipeProgram(duration: number, mode: string, pause = 0) {
+    const element = document.createElement('div'), wheel = vi.fn();
+    Object.defineProperty(element, 'clientHeight', {value: 640});
+    element.addEventListener('wheel', wheel);
+    const terminal = {element, rows: 40, modes: {mouseTrackingMode: mode}};
+    const release = bindTmuxTouchScroll(element, () => terminal as never, vi.fn(), () => false);
+    for (const [type, y, time] of [['touchstart', 100, 0], ['touchmove', 260, duration], ['touchend', 260, duration + pause]] as const) {
+        const event = new Event(type, {bubbles: true, cancelable: true});
+        Object.defineProperty(event, 'timeStamp', {value: time});
+        Object.defineProperty(event, 'touches', {value: type === 'touchend' ? [] : [{clientX: 100, clientY: y}]});
+        element.dispatchEvent(event);
+    }
+    release();
+    return wheel.mock.calls.map(([event]) => event.deltaY);
+}
+it('tops up a short fast swipe only for mouse-tracking applications', () => {
+    expect(swipeProgram(150, 'any')).toEqual(Array(32).fill(-1));
+    expect(swipeProgram(500, 'any')).toHaveLength(8);
+    expect(swipeProgram(150, 'any', 130)).toHaveLength(8);
+    expect(swipeProgram(150, 'none')).toHaveLength(8);
+    vi.stubGlobal('matchMedia', () => ({matches: true}));
+    expect(swipeProgram(150, 'drag')).toHaveLength(8);
+});
+it('combines moves per frame and continues a long flick smoothly for most of a viewport', () => {
+    const output = document.createElement('pre'), momentum = new TouchMomentum(output);
+    Object.defineProperty(output, 'clientHeight', {value: 1000});
+    output.scrollTop = 2000;
+    const frames: FrameRequestCallback[] = [];
+    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => frames.push(callback));
+    momentum.start();
+    momentum.move(-4); momentum.move(-6);
+    expect(frames).toHaveLength(1);
+    expect(output.scrollTop).toBe(2000);
+    frames.shift()!(performance.now());
+    expect(output.scrollTop).toBe(1990);
+    momentum.release(-1);
+    let now = performance.now();
+    for (let i = 0; frames.length && i < 100; i++) {
+        const prior = output.scrollTop;
+        frames.shift()!(now += 16);
+        expect(prior - output.scrollTop).toBeGreaterThan(0);
+        expect(prior - output.scrollTop).toBeLessThan(100);
+    }
+    expect(output.scrollTop).toBeCloseTo(1190, -1);
+    expect(frames).toHaveLength(0);
 });
 it('sends the first tmux scroll immediately and coalesces movement during a slow request', async () => {
     vi.useFakeTimers({toFake: ['setTimeout', 'clearTimeout', 'performance']});

@@ -2371,6 +2371,7 @@ export const zhCN = {
     'terminal.transportInterrupted': "浏览器与服务器的连接中断，请重连终端。",
     'terminal.inputUnconfirmed': "发送结果未确认。重连后请先核对终端输出，再决定是否重发。",
     'terminal.exited': "Bash 已退出，退出码",
+    'terminal.dictationLoadFailed': "听写组件加载失败，请重新打开输入栏重试。",
     'terminal.failed': "终端操作失败",
     'terminal.inputLimit': "输入过长，请分段粘贴。",
     'terminal.truncated': "输出过多，已丢弃较早的未读取内容。",

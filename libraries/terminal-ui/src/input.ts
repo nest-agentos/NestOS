@@ -3,12 +3,15 @@ export interface InputHistory {
     saveInput(input: string): Promise<void>;
 }
 
-export type TerminalDictationFactory = (textarea: HTMLTextAreaElement, updateText: (text: string) => void) => {
+type DictationControl = {
     readonly button: HTMLButtonElement;
     readonly feedback: HTMLElement;
     reset(): void;
     destroy(): void;
 };
+
+export type TerminalDictationFactory = (textarea: HTMLTextAreaElement, updateText: (text: string) => void) =>
+    DictationControl | Promise<DictationControl>;
 
 export class TerminalInput {
     readonly field = document.createElement('textarea');
@@ -17,14 +20,18 @@ export class TerminalInput {
     private readonly remember = document.createElement('button');
     private readonly submit = document.createElement('button');
     private readonly lookup = document.createElement('button');
-    private dictation?: ReturnType<TerminalDictationFactory>;
+    private dictation?: DictationControl;
+    private loadFeedback?: HTMLElement;
+    private visible = false;
+    private loading = false;
+    private destroyed = false;
     private recent: string[] = [];
     private sending = false;
 
     constructor(root: HTMLElement, private readonly t: (key: string) => string,
         private readonly send: (input: string, remember: boolean) => Promise<void>,
         private readonly load: () => Promise<string[]>, private readonly error: (error: unknown) => void,
-        createDictation?: TerminalDictationFactory, rememberIcon?: string) {
+        private readonly createDictation?: TerminalDictationFactory, rememberIcon?: string) {
         this.field.maxLength = 16384;
         this.field.rows = 1;
         this.field.setAttribute('aria-label', t('terminal.input'));
@@ -47,15 +54,30 @@ export class TerminalInput {
         this.history.className = 'terminal-widget__history';
         this.form.append(this.field, this.submit, this.lookup, this.remember);
         root.replaceChildren(this.form, this.history);
-        if (createDictation) this.mountDictation(createDictation);
         this.bind();
     }
 
-    private mountDictation(create: TerminalDictationFactory): void {
-        const control = this.dictation = create(this.field, text => {
-            this.field.value = text;
-            this.field.dispatchEvent(new Event('input', {bubbles: true}));
-        });
+    private async loadDictation(create: TerminalDictationFactory): Promise<void> {
+        this.loading = true;
+        try {
+            const control = await create(this.field, text => {
+                this.field.value = text;
+                this.field.dispatchEvent(new Event('input', {bubbles: true}));
+            });
+            if (this.destroyed) return control.destroy();
+            this.mountDictation(control);
+        } catch (error) {
+            if (this.destroyed || !this.visible) return;
+            const feedback = this.loadFeedback = document.createElement('p');
+            feedback.className = 'terminal-widget__dictation-feedback';
+            feedback.setAttribute('role', 'status');
+            feedback.textContent = error instanceof Error ? error.message : this.t('terminal.failed');
+            this.form.after(feedback);
+        } finally { this.loading = false; }
+    }
+
+    private mountDictation(control: DictationControl): void {
+        this.dictation = control;
         control.button.classList.add('terminal-widget__input-mic');
         control.feedback.className = 'terminal-widget__dictation-feedback';
         const controls = document.createElement('div');
@@ -63,7 +85,7 @@ export class TerminalInput {
         this.submit.replaceWith(controls);
         controls.append(control.button, this.submit);
         this.form.after(control.feedback);
-        this.setDictationVisible(false);
+        control.button.disabled = !this.visible;
     }
 
     private bind(): void {
@@ -93,13 +115,19 @@ export class TerminalInput {
     setActive(active: boolean): void { this.submit.disabled = !active; }
 
     setDictationVisible(visible: boolean): void {
+        if (this.destroyed || this.visible === visible) return;
+        this.visible = visible;
+        this.loadFeedback?.remove();
+        this.loadFeedback = undefined;
+        if (visible && !this.dictation && !this.loading && this.createDictation)
+            void this.loadDictation(this.createDictation);
         const control = this.dictation;
         if (!control || control.button.disabled === !visible) return;
         if (!visible) control.reset();
         control.button.disabled = !visible;
     }
 
-    destroy(): void { this.dictation?.destroy(); }
+    destroy(): void { this.destroyed = true; this.dictation?.destroy(); }
 
     resize(): void {
         const field = this.field;
