@@ -1,11 +1,42 @@
 // @vitest-environment jsdom
 import {afterEach, expect, it, vi} from 'vitest';
 import {WorkbenchTabs} from '../src/workbench/tabs';
+import {setupMobileWorkspaceView} from '../src/navigation/mobile-workspace-view';
 import {WorkbenchWindows} from '../src/workbench/windows';
 import {mountApplicationNavigation} from '../src/navigation/window-navigation';
 import {t, getLogger} from '@nestos/common';
 
 afterEach(() => {document.body.replaceChildren(); vi.restoreAllMocks(); vi.unstubAllGlobals();});
+it('returns to the mobile list after closing all resources and ignores legacy empty slots', async () => {
+    vi.stubGlobal('matchMedia', () => Object.assign(new EventTarget(), {matches: true}));
+    HTMLDialogElement.prototype.showModal ??= function () {this.open = true;};
+    HTMLDialogElement.prototype.close ??= function () {this.open = false;};
+    const registry = new WorkbenchWindows(), layout = document.createElement('div');
+    const host = document.createElement('main'), sidebar = document.createElement('aside');
+    layout.append(sidebar, host); document.body.append(layout);
+    const tabs = new WorkbenchTabs(host, {
+        defaultWindow: {id: 'workbench', title: 'Workbench', placeholder: false},
+        activate: async id => {tabs.activate(id);}, dispose: async () => {}, empty() {}, error: vi.fn(),
+    }, [{id: 'workbench', title: 'Workbench', pinned: true}], {registry, id: 'chat', isActive: () => true, navigate: async () => {}});
+    const stop = setupMobileWorkspaceView(layout, sidebar, host);
+    try {
+        sidebar.append(tabs.opened);
+        expect(registry.items()).toHaveLength(0);
+        await tabs.open('first', 'First', false); await tabs.open('second', 'Second', false);
+        expect(layout.dataset.mobileView).toBe('detail');
+        tabs.windowManagement.open?.(sidebar);
+        expect(document.querySelector('dialog[open]')).not.toBeNull();
+        registry.selectAll(true); await registry.closeSelected();
+        expect(document.querySelector('dialog[open]')).toBeNull();
+        expect(layout.dataset.mobileView).toBe('list');
+        expect(registry.items()).toHaveLength(0); expect(tabs.snapshot()).toEqual([]);
+        expect(tabs.opened.textContent).toContain(t('workbench.empty'));
+        await tabs.open('third', 'Third', false);
+        expect(registry.items().map(item => item.id)).toEqual(['third']);
+        expect(layout.dataset.mobileView).toBe('detail');
+    } finally {stop(); await tabs.destroy();}
+});
+
 function fixture() {
     const registry = new WorkbenchWindows(); let active = 'chat';
     const source = (id: string) => {

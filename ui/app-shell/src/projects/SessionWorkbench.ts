@@ -458,10 +458,9 @@ export class SessionWorkbench implements WorkspaceController {
         this.tabs = new WorkbenchTabs(this.container, {
             toggleSidebar: () => this.toggleSidebar(),
             navigation: t('project.workspace'),
-            defaultWindow: {id: 'workbench', title: t('project.workspace')},
+            defaultWindow: {id: 'workbench', title: t('project.workspace'), placeholder: false},
             retention: tab => this.retentionGroup(tab),
             canEvict: tab => this.roomPages.get(tab.id)?.canAutoClose() !== false,
-            showEmpty: () => this.leaveForEmptyWindow(),
             describe: tab => isProjectDreamResource(tab.id) ? this.describeDream(tab.id) : this.describeOpenTab(tab.id),
             canGoUp: tab => tab.id !== '/' && !tab.id.startsWith('@agent/'),
             parent: tab => this.openParentDirectory(tab.id),
@@ -4211,13 +4210,6 @@ export class SessionWorkbench implements WorkspaceController {
     private async flushEditor(): Promise<void> {
         await this.editor?.flushPendingSave?.();
         if (this.editor?.isDirty?.() && !this.editor.flushPendingSave) throw new Error(t('workbench.pending'));
-    }
-    private async leaveForEmptyWindow(): Promise<void> {
-        this.onBeforeNavigate?.();
-        ++this.openIntent;
-        this.cancelViewLoad();
-        await this.tail;
-        await this.leaveEditor();
     }
     private async leaveEditor(saved = false): Promise<void> {
         if (this.tabs.current?.value) {
