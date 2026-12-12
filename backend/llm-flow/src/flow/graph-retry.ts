@@ -93,17 +93,15 @@ export function downstreamNodes(
 ): string[] {
     if (!nodes.some(node => String(node.id) === sourceNodeId)) throw new Error(`Unknown node: ${sourceNodeId}`);
     const known = new Set(nodes.map(node => String(node.id)));
+    const outgoing = new Map<string, string[]>();
+    for (const edge of edges) {
+        const targets = outgoing.get(edge.from) ?? [];
+        targets.push(edge.to);
+        outgoing.set(edge.from, targets);
+    }
     const seen = new Set<string>([sourceNodeId]);
-    const queue = [sourceNodeId];
-    while (queue.length) {
-        const current = queue.shift()!;
-        for (const edge of edges) {
-            if (edge.from !== current) continue;
-            const target = String(edge.to);
-            if (!known.has(target) || seen.has(target)) continue;
-            seen.add(target);
-            queue.push(target);
-        }
+    for (const id of seen) {
+        for (const target of outgoing.get(id) ?? []) if (known.has(target)) seen.add(target);
     }
     seen.delete(sourceNodeId);
     return [...seen].sort();
@@ -111,15 +109,21 @@ export function downstreamNodes(
 
 async function appendIntent(session: SessionHandle, rootId: string, intent: FlowGraphRetryIntent): Promise<void> {
     const key = graphRetryKey(rootId);
-    for (let attempt = 0; attempt < 5; attempt++) {
+    const onFailure = retryProgress();
+    while (true) {
         const saved = await session.getShared(key);
         const current = decodeGraphRetryIntents(saved?.value);
-        if (current.some(entry => entry.requestId === intent.requestId)) return;
+        const existing = current.find(entry => entry.requestId === intent.requestId);
+        if (existing) {
+            if (existing.sourceTaskId !== intent.sourceTaskId || existing.retryTaskId !== intent.retryTaskId)
+                throw Object.assign(new Error('Flow graph retry identity conflict'), {code: 'FLOW_RETRY_IDENTITY_CONFLICT'});
+            return;
+        }
         try {
             await session.setShared(key, [...current, intent] as unknown as JsonValue,
                 { expectedVersion: saved?.version ?? null });
             return;
-        } catch (error) { if (attempt === 4) throw error; }
+        } catch (error) { onFailure(error, saved?.version ?? 0); }
     }
 }
 
@@ -132,31 +136,44 @@ export async function consumeGraphRetryIntents(
 ): Promise<number> {
     const key = graphRetryKey(rootId);
     const reconciled = new Set<string>();
-    for (let attempt = 0; attempt < 5; attempt++) {
+    const onFailure = retryProgress();
+    while (true) {
         const saved = await session.getShared(key);
         const intents = decodeGraphRetryIntents(saved?.value);
         const pending = intents.filter(intent => !intent.applied);
         if (!pending.length) return reconciled.size;
+        const previous = reconciled.size;
         for (const intent of pending) {
             if (reconciled.has(intent.requestId)) continue;
             await apply(intent);
             reconciled.add(intent.requestId);
         }
         // Commit reconciled graph state and receipts before acknowledging the queue.
-        await persist?.();
+        if (reconciled.size !== previous) await persist?.();
         try {
             await session.setShared(key, intents.map(intent => intent.applied ? intent : { ...intent, applied: true }) as unknown as JsonValue,
                 { expectedVersion: saved?.version ?? null });
             return reconciled.size;
-        } catch (error) { if (attempt === 4) throw error; }
+        } catch (error) { onFailure(error, saved?.version ?? 0); }
     }
-    return reconciled.size;
+}
+
+/** Contention that advances the CAS version is progress. Bound retries when storage stalls. */
+function retryProgress() {
+    let version = -1, stalls = 0;
+    return (error: unknown, current: number) => {
+        const code = (error as {code?: unknown})?.code;
+        if (code && code !== 'CONFLICT') throw error;
+        if (current > version) stalls = 0;
+        version = current;
+        if (++stalls >= 5) throw error;
+    };
 }
 
 /** Refuse corrupt queues before applying or acknowledging any intent. */
 export function decodeGraphRetryIntents(value: unknown): FlowGraphRetryIntent[] {
     if (value === undefined) return [];
-    if (!Array.isArray(value) || !value.every(isRetryIntent)) throw new TypeError('Invalid Flow graph retry queue');
+    if (!Array.isArray(value) || !value.every(isRetryIntent) || new Set(value.map(item => item.requestId)).size !== value.length) throw new TypeError('Invalid Flow graph retry queue');
     return value;
 }
 function isRetryIntent(value: unknown): value is FlowGraphRetryIntent {

@@ -90,10 +90,12 @@ function nextBatch(state: DispatchState): Step {
 function spawnAvailable(state: DispatchState): Step {
     const settled = Object.keys(state.received).length + Object.keys(state.failures).length;
     const capacity = (state.maxConcurrency ?? state.selected.length) - state.spawned.length + settled;
-    const additions = state.selected.filter(key => !state.spawned.includes(key)).slice(0, capacity);
+    const spawned = new Set(state.spawned);
+    const additions = state.selected.filter(key => !spawned.has(key)).slice(0, capacity);
+    const branches = new Map(state.branches.map(branch => [branch.key, branch]));
     const group = additions.length > 1 ? `${state.invocationNamespace}:${state.round}:${state.spawned.length}` : undefined;
     const actions: KernelAction[] = additions.map(key => {
-        const spec = createInvocation(state, state.branches.find(branch => branch.key === key)!);
+        const spec = createInvocation(state, branches.get(key)!);
         if (group) spec.labels = { ...spec.labels, flowHistoryGroup: group };
         return { type: 'spawn', spawnKey: invocationKey(state, key), spec };
     });

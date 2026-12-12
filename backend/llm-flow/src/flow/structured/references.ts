@@ -3,7 +3,7 @@ import { prepareFlowParameters } from '../parameters';
 import { flowTemplateReferences, renderFlowTemplate, renderFlowText, type FlowTemplateContext } from '../../contracts';
 import type { DagNodeDefinition, DagEdgeDefinition, DagRunSpec, JsonValue } from '../../contracts';
 import { extractNodeOutput } from '@nestos/llm-tasks';
-import { findCycles } from '../graph';
+import { edgeIndex, findCycles } from '../graph';
 import { object } from './value';
 
 type Graph = { variables?: import('../../contracts').FlowVariables; nodes: DagNodeDefinition[]; edges: Array<Omit<DagEdgeDefinition, 'input' | 'output'> & { input?: string; output?: string }> };
@@ -17,32 +17,60 @@ export function compileReferenceGraph<T extends Graph>(source: T): T {
         if (config.param && config.fields) throw new Error('Input declares both param and fields');
         if (config.param) { config.fields = config.param; delete config.param; node.config = config; }
     }
-    for (const scope of new Set(graph.nodes.map(node => nodeScope(node.id)))) inputProducers(graph.nodes, scope);
-    const oldBackEdges = findCycles(source.nodes, source.edges as DagEdgeDefinition[]).backEdges;
-    for (const node of graph.nodes) for (const ref of flowTemplateReferences([flowReferenceSource(node.config), node.inputs, node.assign, ...(nodeUsesVariables(node, graph.variables ?? {}) ? Object.values(graph.variables ?? {}).map(value => value.initial) : [])])) {
-        const id = ref.root === 'nodes' ? ref.path[0] : ref.root === 'param' ? inputProducers(graph.nodes, nodeScope(node.id)).get(ref.path[0]) : undefined;
-        if (!id || id === node.id && ref.root === 'param') continue;
-        if (!graph.nodes.some(item => item.id === id) || id === node.id) throw new Error(`Invalid reference producer: ${id}`);
-        if (ref.root === 'nodes' && nodeScope(id) !== nodeScope(node.id) && !graph.edges.some(edge => edge.from === id && edge.to === node.id)) throw new Error('Cross-scope references require explicit ports');
-        if (ref.root === 'nodes' && (ref.path[1] !== 'outputs' || !ref.path[2])) throw new Error('Node references require nodes.id.outputs.port');
-        if (!graph.edges.some(edge => edge.from === id && edge.to === node.id)) graph.edges.push({
-            id: `reference:${id}:${node.id}`, from: id, to: node.id, kind: 'control', dependencyOnly: true,
-        });
+    const producers = new Map<string, Map<string, string>>();
+    for (const node of graph.nodes) {
+        if (node.plugin !== 'builtin.input') continue;
+        const scope = nodeScope(node.id), inputs = producers.get(scope) ?? new Map<string, string>();
+        registerInputs(node, inputs);
+        producers.set(scope, inputs);
     }
-    const cycles = findCycles(graph.nodes, graph.edges as DagEdgeDefinition[]).backEdges;
-    if ([...cycles].some(id => !oldBackEdges.has(id))) throw new Error('Flow references introduce a dependency cycle');
+    addReferences(graph, producers);
+    if (source.edges.length !== graph.edges.length) {
+        const previous = findCycles(source.nodes, source.edges).backEdges;
+        for (const id of findCycles(graph.nodes, graph.edges).backEdges)
+            if (!previous.has(id)) throw new Error('Flow references introduce a dependency cycle');
+    }
     validateVariableGraph(graph as DagRunSpec);
     return { ...graph, templateVersion: 1 };
 }
 
-export function inputProducers(nodes: DagNodeDefinition[], scope = ''): Map<string, string> {
-    const producers = new Map<string, string>();
-    for (const node of nodes.filter(node => node.plugin === 'builtin.input' && nodeScope(node.id) === scope)) {
-        for (const key of Object.keys(object(object(node.config).fields ?? object(node.config).param))) {
-            if (producers.has(key)) throw new Error(`Multiple input producers for param.${key}`);
-            producers.set(key, node.id);
+function addReferences(graph: Graph, producers: Map<string, Map<string, string>>): void {
+    const nodes = new Set(graph.nodes.map(node => node.id)), incoming = edgeIndex(graph.edges, 'to');
+    const initial = Object.values(graph.variables ?? {}).map(value => value.initial);
+    for (const node of graph.nodes) {
+        const sources = [flowReferenceSource(node.config), node.inputs, node.assign];
+        if (nodeUsesVariables(node, graph.variables ?? {})) sources.push(initial);
+        const refs = flowTemplateReferences(sources);
+        if (!refs.length) continue;
+        const scope = nodeScope(node.id), existing = new Set(incoming.get(node.id)?.map(edge => edge.from));
+        for (const ref of refs) {
+            const id = ref.root === 'nodes' ? ref.path[0] : ref.root === 'param' ? producers.get(scope)?.get(ref.path[0]) : undefined;
+            if (!id || id === node.id && ref.root === 'param') continue;
+            validateReference(nodes, node.id, id, ref, existing.has(id));
+            if (existing.has(id)) continue;
+            existing.add(id);
+            graph.edges.push({id: `reference:${id}:${node.id}`, from: id, to: node.id, kind: 'control', dependencyOnly: true});
         }
     }
+}
+
+function validateReference(nodes: Set<string>, target: string, id: string, ref: ReturnType<typeof flowTemplateReferences>[number], connected: boolean): void {
+    if (!nodes.has(id) || id === target) throw new Error(`Invalid reference producer: ${id}`);
+    if (ref.root !== 'nodes') return;
+    if (nodeScope(id) !== nodeScope(target) && !connected) throw new Error('Cross-scope references require explicit ports');
+    if (ref.path[1] !== 'outputs' || !ref.path[2]) throw new Error('Node references require nodes.id.outputs.port');
+}
+
+function registerInputs(node: DagNodeDefinition, producers: Map<string, string>): void {
+    for (const key of Object.keys(object(object(node.config).fields ?? object(node.config).param))) {
+        if (producers.has(key)) throw new Error(`Multiple input producers for param.${key}`);
+        producers.set(key, node.id);
+    }
+}
+
+export function inputProducers(nodes: DagNodeDefinition[], scope = ''): Map<string, string> {
+    const producers = new Map<string, string>();
+    for (const node of nodes) if (node.plugin === 'builtin.input' && nodeScope(node.id) === scope) registerInputs(node, producers);
     return producers;
 }
 

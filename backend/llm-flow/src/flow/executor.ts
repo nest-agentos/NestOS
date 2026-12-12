@@ -244,15 +244,7 @@ export class DurableFlowExecutor {
                 detachedNodes, appliedPatches, appliedGraphRetries, completionOrder, dispatchOrder, variableStore, nodeGenerations, edgeState } = collections;
             let consumedTokens = saved?.consumedTokens ?? 0;
             const callInputs: Record<string, unknown> = {};
-            const refreshCallInputs = async () => {
-                for (const scope of Object.values(spec.parameterScopes ?? {})) {
-                    if (!scope.source) continue;
-                    const handle = instances.get(scope.source)?.at(-1);
-                    const task = handle ? (await handle.status()).task : undefined;
-                    if (task?.status === 'succeeded') callInputs[scope.source] = task.output;
-                    else delete callInputs[scope.source];
-                }
-            };
+            const refreshCallInputs = callInputReader(spec, instances, callInputs);
             if (saved) {
                 for (const [id, value] of saved.nodeDefaults) nodeDefaults.set(id, value);
                 for (const [id, value] of saved.nodeConnections) nodeConnections.set(id, value);
@@ -263,7 +255,7 @@ export class DurableFlowExecutor {
             });
             const checkpointWriter = new SchedulerCheckpointWriter();
             const saveCheckpoint = async (): Promise<void> => {
-                variableStore.prune(new Set([...instances.values()].flat().map(handle => handle.id)));
+                variableStore.pruneInstances(instances);
                 if (published && lease) await checkpointWriter.save(session, published.root.id, lease.epoch, checkpointSnapshot());
             };
 
@@ -275,21 +267,23 @@ export class DurableFlowExecutor {
             const doneAt = (nodeId: string, iteration: number): boolean =>
                 completed.has(instanceKey(nodeId, iteration));
             // 环上的节点共享同一个迭代上限（任一环上节点声明即可），非环节点单次执行。
-            const loopMaxIterations = (): number => {
+            const loopMaxIterations = (() => {
                 let maximum = 0;
-                for (const id of loopNodes) {
-                    const config = nodes.find(n => n.id === id)?.config;
+                for (const node of nodes) {
+                    if (!loopNodes.has(node.id)) continue;
+                    const config = node.config;
                     if (isRecord(config) && typeof config.maxIterations === 'number' && config.maxIterations > 0) {
                         maximum = Math.max(maximum, config.maxIterations);
                     }
                 }
                 return maximum || MAX_LOOP_ITERATIONS;
-            };
+            })();
             const maxIterations = (node: DagNodeDefinition): number => {
-                const resolved = resolveFlowParameters(node.config, scopedParameters(spec, node.id, parameters ?? {}, callInputs));
-                const config = isRecord(resolved) ? resolved : {};
-                if (typeof config.maxIterations === 'number' && config.maxIterations > 0) return config.maxIterations;
-                return loopNodes.has(node.id) ? loopMaxIterations() : 1;
+                const raw = record(node.config).maxIterations;
+                const limit = typeof raw === 'string' ? resolveFlowParameters(raw,
+                    scopedParameters(spec, node.id, parameters ?? {}, callInputs)) : raw;
+                if (typeof limit === 'number' && limit > 0) return limit;
+                return loopNodes.has(node.id) ? loopMaxIterations : 1;
             };
 
             const readyNodes = () => readyFlowNodes({ spec, nodes, edges, callInputs, instances, skipped, skipRecords,
@@ -319,7 +313,8 @@ export class DurableFlowExecutor {
             const preparation = { sessionId, spec, nodes, edges, instances, skipped, detachedNodes, backEdges, loopNodes,
                 edgeState, plugins, parameters, callInputs, variableStore, nodeConnections, sessionContext, maxConcurrency, latestDone,
                 toleratedFailureNodes: () => toleratedFailureNodes() };
-            const submitNode = async (source: DagNodeDefinition, historyGroup?: string): Promise<void> => {
+            const programs = new WeakMap<TaskHandle, string>();
+            const submitNode = async (source: DagNodeDefinition, historyGroup?: string, grouped?: boolean): Promise<void> => {
                 if (!await dispatchGate.wait()) return;
                 const run = published!;
                 const { node, iteration, task, dependencies, parameters: localParameters, context } = await prepareNodeTask(preparation, source);
@@ -330,18 +325,20 @@ export class DurableFlowExecutor {
                 const requestId = flowNodeRequestId(run.root.id, node.id, iteration, nodeGenerations.get(node.id));
                 const taskSpec = await taskFactory.create(node, task, dependencies, localParameters, requestId, invocation);
                 if (controlTreeVersion === 1) taskSpec.parent = run.root.id;
-                if (memberGroup(nodes, node.id)) taskSpec.deferStart = true;
+                const reserved = grouped ?? !!memberGroup(nodes, node.id);
+                if (reserved) taskSpec.deferStart = true;
                 if (historyGroup) taskSpec.labels = { ...taskSpec.labels, flowHistoryGroup: historyGroup };
                 const handle = await dispatchGate.submit(taskSpec);
                 if (!handle) return;
+                programs.set(handle, task.programKind);
                 variableStore.remember(handle.id, node, context);
                 if (!instances.has(node.id)) instances.set(node.id, []);
                 instances.get(node.id)!.push(handle);
                 run.nodes.set(node.id, handle);
                 run.iterations.set(node.id, iteration);
                 run.taskIds.add(handle.id);
-                await session.setShared(`flow.run.${run.root.id}.members`, jsonValue(runMembers(instances, nodes, detachedNodes)));
-                if (!memberGroup(nodes, node.id)) await bindFlowTaskCapabilities(session, handle, task.programKind, node.capabilities ?? [], node.budget);
+                await session.setShared(`flow.run.${run.root.id}.members`, jsonValue(runMembers(instances, nodes, detachedNodes)), {history: 'latest'});
+                if (!reserved) await bindFlowTaskCapabilities(session, handle, task.programKind, node.capabilities ?? [], node.budget);
                 await saveCheckpoint();
             };
 
@@ -481,13 +478,13 @@ export class DurableFlowExecutor {
                 nodeGenerations, appliedGraphRetries, nodeDefaults, nodeConnections, edgeState, routeEdgeIds, variables: variableStore,
                 refund: output => { consumedTokens = Math.max(0, consumedTokens - outputTokens(output)); },
                 persist: async () => {
-                    await session.setShared(`flow.run.${published!.root.id}.members`, jsonValue(runMembers(instances, nodes, detachedNodes)));
+                    await session.setShared(`flow.run.${published!.root.id}.members`, jsonValue(runMembers(instances, nodes, detachedNodes)), {history: 'latest'});
                     await saveCheckpoint();
                 },
             });
             await graphRetries.consume();
             const scheduler = new FlowScheduler({
-                session, run: published, lease, nodes, instances, completed, detachedNodes,
+                session, run: published, lease, nodes, instances, programs, completed, detachedNodes,
                 nodeGenerations, completionOrder, delegationGroupByChild, maxConcurrency,
                 variableStore, plugins, delegation, enforceDeadlines, refreshCallInputs,
                 readyNodes, reportSkips, submitNode, compensateChain, applyEffects, saveCheckpoint, publish,
@@ -621,6 +618,25 @@ export function upstreamOf(edges: DagEdgeDefinition[], nodeId: string): string[]
 
 function jsonValue(value: unknown): JsonValue {
     return JSON.parse(JSON.stringify(value ?? null)) as JsonValue;
+}
+
+/** Successful Task outputs are immutable. Retries and new iterations have different handles. */
+function callInputReader(spec: DagRunSpec, instances: Map<string, TaskHandle[]>, outputs: Record<string, unknown>) {
+    const sources = [...new Set(Object.values(spec.parameterScopes ?? {}).flatMap(scope => scope.source ? [scope.source] : []))];
+    const completed = new WeakMap<TaskHandle, unknown>();
+    const refresh = async (id: string) => {
+        const handle = instances.get(id)?.at(-1);
+        if (!handle) { delete outputs[id]; return; }
+        if (!completed.has(handle)) {
+            const {task} = await handle.status();
+            if (task.status !== 'succeeded') { delete outputs[id]; return; }
+            completed.set(handle, task.output);
+        }
+        Object.defineProperty(outputs, id, {value: completed.get(handle), writable: true, enumerable: true, configurable: true});
+    };
+    return async () => {
+        for (let i = 0; i < sources.length; i += 16) await Promise.all(sources.slice(i, i + 16).map(refresh));
+    };
 }
 
 function record(value: unknown): Record<string, CommonJsonValue> {

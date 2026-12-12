@@ -4,7 +4,7 @@ import type { DagPluginCatalog, FlowRevision, FlowConnection, JsonValue, FlowEdg
 import { DELEGATION_LIMITS, flowInputDeclarationIssues, flowToolDependencyIssues, collectFlowToolDependencies } from '../contracts';
 import { simpleHash } from '@nestos/llm-context';
 import { callableExposure } from '../contracts/callable-exposure';
-import { findCycles } from './graph';
+import { edgeIndex, findCycles } from './graph';
 import { validateDispatch } from './structured/validation';
 import { compileReferenceGraph } from './structured/references';
 import { compileDispatchGraph } from './structured/graph';
@@ -67,7 +67,7 @@ export function validateFlowRevision(
         catch (error) { return [{ code: 'invalid-port-schema', message: String(error) }]; }
     }
     const nodes = validateNodes(flow.nodes, plugins, issues);
-    validateDelegationTargets(flow, issues);
+    validateDelegationTargets(flow, nodes, issues);
     validateCompensations(flow.nodes, nodes, issues);
     validateEdges(flow.edges, nodes, plugins, issues);
     validateAcyclic(flow.nodes, flow.edges, issues);
@@ -77,13 +77,23 @@ export function validateFlowRevision(
     validateConnections(flow.connections, flow.defaultConnection, issues);
     validateConnectionReferences(flow, issues);
     validateRunPolicy(flow, issues);
-    for (const parameter of flow.parameters ?? []) {
-        if (parameter.onMissing === 'interact' && !flow.nodes.some(node => node.plugin === 'builtin.input'
-            && isRecord(node.config) && isRecord(node.config.fields) && Object.hasOwn(node.config.fields, parameter.name))) {
+    validateCollectors(flow, issues);
+    return deduplicate(issues);
+}
+
+function validateCollectors(flow: FlowRevision, issues: ValidationIssue[]): void {
+    const interactive = flow.parameters?.filter(parameter => parameter.onMissing === 'interact');
+    if (!interactive?.length) return;
+    const fields = new Set<string>();
+    for (const node of flow.nodes) {
+        if (node.plugin !== 'builtin.input' || !isRecord(node.config) || !isRecord(node.config.fields)) continue;
+        for (const key of Object.keys(node.config.fields)) fields.add(key);
+    }
+    for (const parameter of interactive) {
+        if (!fields.has(parameter.name)) {
             issues.push({ code: 'missing-input-collector', message: `Interactive parameter requires an input node: ${parameter.name}` });
         }
     }
-    return deduplicate(issues);
 }
 
 function validateCompensations(
@@ -111,7 +121,7 @@ function validateRunPolicy(flow: FlowRevision, issues: ValidationIssue[]): void 
 }
 
 function validateConnectionReferences(flow: FlowRevision, issues: ValidationIssue[]): void {
-    const slots = new Set((flow.connections ?? []).map(connection => connection.name));
+    const slots = new Map((flow.connections ?? []).map(connection => [connection.name, connection]));
     const value = flow.defaults?.connectionId;
     if (typeof value === 'string' && value && !slots.has(value)) {
         issues.push({ code: 'unknown-connection-slot', message: `Flow defaults references unknown connection slot: ${value}` });
@@ -122,7 +132,7 @@ function validateConnectionReferences(flow: FlowRevision, issues: ValidationIssu
         if (name !== undefined && (typeof name !== 'string' || !slots.has(name)))
             add(issues, 'unknown-connection-slot', `Node ${node.id} references unknown connection slot: ${String(name)}`, node.id);
         const slotName = name ?? node.config.connectionId;
-        const slot = flow.connections?.find(slot => slot.name === slotName);
+        const slot = typeof slotName === 'string' ? slots.get(slotName) : undefined;
         const declared = isRecord(node.config.connectionRequirements) ? node.config.connectionRequirements.operation : undefined;
         const operation = declared ?? (node.plugin === 'builtin.agent' ? 'chat' : node.plugin === 'builtin.media' ? node.config.operation : undefined);
         if (slot?.requirements && operation && slot.requirements.operation !== operation)
@@ -236,14 +246,16 @@ function validateDelegation(node: FlowNodeDefinition, issues: ValidationIssue[])
     }
 }
 
-function validateDelegationTargets(flow: FlowRevision, issues: ValidationIssue[]): void {
+function validateDelegationTargets(flow: FlowRevision, nodes: Map<string, FlowNodeDefinition>, issues: ValidationIssue[]): void {
+    let outgoing: Map<string, FlowEdgeDefinition[]> | undefined;
     for (const node of flow.nodes) {
         const config = isRecord(node.config) ? node.config : {};
         const delegation = isRecord(config.delegation) ? config.delegation : {};
         const result = isRecord(delegation.result) ? delegation.result : {};
         if (result.targetNodeId === undefined) continue;
-        if (typeof result.targetNodeId !== 'string' || !flow.nodes.some(target => target.id === result.targetNodeId)
-            || !flow.edges.some(edge => edge.from === node.id && edge.to === result.targetNodeId)) {
+        outgoing ??= edgeIndex(flow.edges, 'from');
+        if (typeof result.targetNodeId !== 'string' || !nodes.has(result.targetNodeId)
+            || !outgoing.get(node.id)?.some(edge => edge.to === result.targetNodeId)) {
             add(issues, 'invalid-delegation-target', `${node.id}: delegation result target must be a direct successor`, String(node.id));
         }
     }

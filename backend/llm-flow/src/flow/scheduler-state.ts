@@ -9,9 +9,9 @@ import { FlowVariableStore } from './variables';
 /** Reconstruct collections from durable data; never select new host policy on resume. */
 export function createSchedulerCollections(spec: DagRunSpec, saved: SchedulerCheckpoint | undefined,
     routeEdgeIds: Set<string>, workspaceDirectory?: string) {
-    const nodes = saved ? saved.startedAt === 0 ? saved.nodes.map(node => withDispatchWorkspace(node, workspaceDirectory)) : saved.nodes
+    const nodes = saved ? saved.startedAt === 0 ? saved.nodes.map(node => withDispatchWorkspace(node, workspaceDirectory)) : [...saved.nodes]
         : spec.nodes.map(node => withDispatchWorkspace(node, workspaceDirectory));
-    const edges = saved?.edges ?? [...spec.edges];
+    const edges = [...(saved?.edges ?? spec.edges)];
     return {
         nodes, edges,
         delegationDepth: new Map(saved?.delegationDepth ?? nodes.map(node => [String(node.id), 0] as [string, number])),
@@ -22,8 +22,8 @@ export function createSchedulerCollections(spec: DagRunSpec, saved: SchedulerChe
         detachedNodes: new Set<string>(saved?.detachedNodes),
         appliedPatches: new Map<string, string>(saved?.appliedPatches),
         appliedGraphRetries: new Set<string>(saved?.appliedGraphRetries),
-        completionOrder: saved?.completionOrder ?? [],
-        dispatchOrder: saved?.dispatchOrder ?? [],
+        completionOrder: [...(saved?.completionOrder ?? [])],
+        dispatchOrder: [...(saved?.dispatchOrder ?? [])],
         nodeGenerations: new Map<string, number>(saved?.nodeGenerations ?? []),
         edgeState: new Map<string, EdgeState>(saved?.edgeState
             ?? edges.map(edge => [edge.id, routeEdgeIds.has(edge.id) ? 'pending' : 'active'])),
@@ -55,9 +55,31 @@ export function snapshotSchedulerCollections(state: SchedulerCollections, instan
 export async function attachSchedulerInstances(session: Pick<SessionHandle, 'attachTask'>,
     saved: SchedulerCheckpoint | undefined, instances: Map<string, TaskHandle[]>): Promise<void> {
     if (!saved) return;
+    // Batch across nodes and iterations. Do not expose a partially restored scheduler on failure.
+    const staged = new Map<string, TaskHandle[]>();
+    let batch: Promise<void>[] = [];
     for (const [id, taskIds] of saved.instances) {
-        instances.set(id, await Promise.all(taskIds.map(taskId => session.attachTask(taskId))));
+        const handles: TaskHandle[] = [];
+        staged.set(id, handles);
+        for (const [index, taskId] of taskIds.entries()) {
+            batch.push(session.attachTask(taskId).then(handle => {
+                if (handle.id !== taskId) throw new TypeError('Invalid Flow scheduler checkpoint: task identity');
+                handles[index] = handle;
+            }));
+            if (batch.length === 32) {
+                await finishBatch(batch);
+                batch = [];
+            }
+        }
     }
+    if (batch.length) await finishBatch(batch);
+    for (const [id, handles] of staged) instances.set(id, handles);
+}
+
+async function finishBatch(batch: Promise<void>[]): Promise<void> {
+    const results = await Promise.allSettled(batch);
+    const error = results.find(result => result.status === 'rejected');
+    if (error?.status === 'rejected') throw error.reason;
 }
 
 function restoreDelegationGroups(saved: SchedulerCheckpoint | undefined): Map<string, DelegationGroup> {

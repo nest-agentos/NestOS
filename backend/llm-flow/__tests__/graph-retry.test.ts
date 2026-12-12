@@ -105,3 +105,35 @@ it('rejects a corrupt queue without mutating or acknowledging it', async () => {
     await expect(consumeGraphRetryIntents(session as never, 'root', apply)).rejects.toThrow('Invalid Flow graph retry queue');
     expect(apply).not.toHaveBeenCalled(); expect(session.setShared).not.toHaveBeenCalled();
 });
+
+it('keeps reconciling as long as competing owners advance the version and never acknowledges duplicates', async () => {
+    let version = 1;
+    const queue = [retryIntent('r1')];
+    const apply = vi.fn(), persist = vi.fn();
+    const session = {
+        getShared: async () => ({value: structuredClone(queue), version}),
+        setShared: async () => {
+            if (version === 32) return;
+            queue.push(retryIntent('r' + ++version));
+            throw Object.assign(new Error('CAS'), {code: 'CONFLICT'});
+        },
+    };
+    expect(await consumeGraphRetryIntents(session as never, 'root', apply, persist)).toBe(32);
+    expect(apply).toHaveBeenCalledTimes(32);
+    queue.push(retryIntent('r1'));
+    await expect(consumeGraphRetryIntents(session as never, 'root', apply, persist)).rejects.toThrow('Invalid Flow graph retry queue');
+    expect(apply).toHaveBeenCalledTimes(32);
+});
+
+it('does not republish a checkpoint or retry a fenced write while confirming an applied retry', async () => {
+    const apply = vi.fn(), persist = vi.fn();
+    const failure = Object.assign(new Error('Fenced'), {code: 'STALE_SHARED_LEASE'});
+    const session = {
+        getShared: async () => ({value: [retryIntent('r')], version: 1}),
+        setShared: vi.fn().mockRejectedValueOnce(Object.assign(new Error('CAS'), {code: 'CONFLICT'})).mockRejectedValue(failure),
+    };
+    await expect(consumeGraphRetryIntents(session as never, 'root', apply, persist)).rejects.toBe(failure);
+    expect(apply).toHaveBeenCalledOnce();
+    expect(persist).toHaveBeenCalledOnce();
+    expect(session.setShared).toHaveBeenCalledTimes(2);
+});

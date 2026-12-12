@@ -42,10 +42,10 @@ function appendTaskDescendants(sessionId: string, tasks: readonly TaskRecord[], 
     }
 }
 
-export async function readInvocationFrame(session: Pick<SessionHandle, 'getShared' | 'listTasks'>, root: TaskRecord,
+export async function readInvocationFrame(session: Pick<SessionHandle, 'getShared' | 'getSharedMany' | 'listTasks'>, root: TaskRecord,
     previous: ReadonlySet<string>) {
     const tasks = await session.listTasks();
-    const members = await readFlowRunMembers({getShared: session.getShared.bind(session), listTasks: async () => tasks}, root);
+    const members = await readFlowRunMembers({getShared: session.getShared.bind(session), getSharedMany: session.getSharedMany?.bind(session), listTasks: async () => tasks}, root);
     const history = invocationTaskHistory(root, tasks, new Set([...previous, ...members.map(member => member.taskId)]));
     return {members, latest: latestFlowMembers(members), history};
 }

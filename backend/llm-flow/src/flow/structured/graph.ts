@@ -1,3 +1,4 @@
+import { edgeIndex } from '../graph';
 import { remapFlowNodeReferences } from '../../contracts';
 import type { DagNodeDefinition, DagEdgeDefinition, DispatchBranch, DispatchConfig, SerializableExpression } from '../../contracts';
 import { compileCondition, conditionOperand } from './condition';
@@ -6,6 +7,7 @@ import { validateDispatch } from './validation';
 
 type GraphEdge = Omit<DagEdgeDefinition, 'input' | 'output'> & { input?: string; output?: string };
 type Graph = { nodes: DagNodeDefinition[]; edges: GraphEdge[] };
+interface GraphIndex { nodes: Map<string, DagNodeDefinition>; incoming: Map<string, GraphEdge[]>; outgoing: Map<string, GraphEdge[]> }
 interface Scope { route: DagNodeDefinition; checks: DagNodeDefinition[]; aggregate: DagNodeDefinition; judge: DagNodeDefinition; revise?: DagNodeDefinition; }
 export const isSplitRoute = (node: DagNodeDefinition) => node.plugin === 'builtin.route' && node.pluginVersion === '3.0.0';
 
@@ -16,8 +18,10 @@ export function compileDispatchGraph<T extends Graph>(graph: T): T {
         if (graph.nodes.some(isScopeOperator)) throw new Error('Unconnected dispatch scope node');
         return graph;
     }
-    if (new Set(graph.nodes.map(node => node.id)).size !== graph.nodes.length) throw new Error('Duplicate split graph node id');
-    const scopes = routes.map(route => readScope(graph, route));
+    const index: GraphIndex = {nodes: new Map(graph.nodes.map(node => [node.id, node])),
+        incoming: edgeIndex(graph.edges, 'to'), outgoing: edgeIndex(graph.edges, 'from')};
+    if (index.nodes.size !== graph.nodes.length) throw new Error('Duplicate split graph node id');
+    const scopes = routes.map(route => readScope(index, route));
     const owners = new Map<string, Scope>();
     for (const scope of scopes) for (const node of [scope.route, ...scope.checks, scope.aggregate, scope.judge, ...(scope.revise ? [scope.revise] : [])]) {
         if (owners.has(node.id)) throw new Error(`Node belongs to multiple dispatch scopes: ${node.id}`);
@@ -40,9 +44,9 @@ function isScopeOperator(node: DagNodeDefinition): boolean {
         || (node.plugin === 'builtin.aggregate' && node.pluginVersion === '2.0.0');
 }
 
-function targets(graph: Graph, id: string): DagNodeDefinition[] {
-    return graph.edges.filter(edge => edge.from === id).map(edge => {
-        const target = graph.nodes.find(node => node.id === edge.to);
+function targets(graph: GraphIndex, id: string): DagNodeDefinition[] {
+    return (graph.outgoing.get(id) ?? []).map(edge => {
+        const target = graph.nodes.get(edge.to);
         if (!target) throw new Error(`Missing graph node: ${edge.to}`);
         return target;
     });
@@ -53,40 +57,39 @@ function single(nodes: DagNodeDefinition[], plugin: string, version: string): Da
     }
     return nodes[0];
 }
-function readScope(graph: Graph, route: DagNodeDefinition): Scope {
+function readScope(graph: GraphIndex, route: DagNodeDefinition): Scope {
     const checks = targets(graph, route.id);
     if (!checks.length || checks.some(node => node.plugin !== 'builtin.check' || node.pluginVersion !== '1.0.0')
         || new Set(checks.map(node => node.id)).size !== checks.length) throw new Error('Route must connect to distinct check nodes');
     const aggregate = single(checks.flatMap(node => targets(graph, node.id)), 'builtin.aggregate', '2.0.0');
     const judge = single(targets(graph, aggregate.id), 'builtin.judge', '1.0.0');
-    const repeats = graph.edges.filter(edge => edge.from === judge.id && edge.output === 'repeat');
+    const repeats = (graph.outgoing.get(judge.id) ?? []).filter(edge => edge.output === 'repeat');
     if (repeats.length !== 1) throw new Error('Judge requires one repeat edge');
     const revise = repeats[0].to === route.id ? undefined : single(targets(graph, judge.id).filter(node => node.id === repeats[0].to), 'builtin.revise', '1.0.0');
     const scope = { route, checks, aggregate, judge, revise };
     validateWiring(graph, scope);
     return scope;
 }
-function validateWiring(graph: Graph, scope: Scope): void {
+function validateWiring(graph: GraphIndex, scope: Scope): void {
     const { route, checks, aggregate, judge, revise } = scope;
     const ids = new Set([route, ...checks, aggregate, judge, ...(revise ? [revise] : [])].map(node => node.id));
     for (const check of checks) assertIncoming(graph, check.id, [route.id]);
     assertIncoming(graph, aggregate.id, checks.map(node => node.id));
     assertIncoming(graph, judge.id, [aggregate.id]);
-    const feedback = graph.edges.filter(edge => edge.from === judge.id && edge.to === (revise?.id ?? route.id));
+    const feedback = (graph.outgoing.get(judge.id) ?? []).filter(edge => edge.to === (revise?.id ?? route.id));
     if (feedback.length !== 1 || feedback[0].kind !== 'control' || feedback[0].output !== 'repeat') throw new Error('Judge requires one repeat control edge to its route or revision node');
-    const revisionEdges = revise ? graph.edges.filter(edge => edge.from === revise.id) : [];
+    const revisionEdges = revise ? graph.outgoing.get(revise.id) ?? [] : [];
     if (revise) {
         assertIncoming(graph, revise.id, [judge.id]);
         if (revisionEdges.length !== 1 || revisionEdges[0].to !== route.id) throw new Error('Revision must return inputs to its route');
     }
     for (const node of [aggregate, judge]) validateOperator(node);
-    for (const edge of graph.edges) {
+    for (const id of ids) for (const edge of graph.outgoing.get(id) ?? []) {
         if (ids.has(edge.from) && ids.has(edge.to) && edge !== feedback[0]) {
             if (edge.kind === 'control' || edge.output !== 'result' || edge.input !== 'input') throw new Error('Scope data edges require result → input');
         }
         if (ids.has(edge.from) && ids.has(edge.to) && edge.onFailure && edge.onFailure !== 'fail') throw new Error('Scope edges require fail propagation');
         if (ids.has(edge.from) && !ids.has(edge.to) && edge.from !== judge.id) throw new Error('Only judge can expose a dispatch scope result');
-        if (!ids.has(edge.from) && ids.has(edge.to) && edge.to !== route.id) throw new Error('Dispatch scope inputs must enter through route');
         if (edge.from === judge.id && edge.to !== (revise?.id ?? route.id) && edge.output && edge.output !== 'result') throw new Error('Judge output must use result or repeat');
     }
 }
@@ -96,9 +99,9 @@ function validateOperator(node: DagNodeDefinition): void {
         throw new Error(`Configure task execution on route or check nodes: ${node.id}`);
     }
 }
-function assertIncoming(graph: Graph, id: string, expected: string[]): void {
-    const edges = graph.edges.filter(edge => edge.to === id);
-    if (edges.length !== expected.length || edges.some(edge => !expected.includes(edge.from))) throw new Error(`Invalid incoming edges: ${id}`);
+function assertIncoming(graph: GraphIndex, id: string, expected: string[]): void {
+    const edges = graph.incoming.get(id) ?? [], sources = new Set(expected);
+    if (edges.length !== expected.length || edges.some(edge => !sources.delete(edge.from))) throw new Error(`Invalid incoming edges: ${id}`);
 }
 function compileScope(scope: Scope): DagNodeDefinition {
     const route = object(scope.route.config), judge = object(scope.judge.config), aggregate = object(scope.aggregate.config);

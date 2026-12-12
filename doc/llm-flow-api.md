@@ -241,6 +241,10 @@ flowRevisionDigest(flow: Omit<FlowRevision, 'digest'>): string; // 修订摘要�
 
 ## 执行器内部责任边界
 
+普通节点在提交时登记实际程序类型。恢复和图重试后，从持久记录重新确认未知类型。就绪计算按本次图建立依赖索引，沿受影响的下游传递跳过状态。Join 和结构化分派控制节点不占工作名额。all 汇合消费有序批量回执，其他策略保留逐条提前结束判定。
+
+成员共享记录 `flow.run.<root>.members` 仅保留当前快照。调度检查点仍保留各版本，写入者在同一时点捕获图与运行状态，按调用顺序发布。恢复分批重挂，整批成功后才对调度器可见。详见[编排压力验证](design/llm-flow-performance.md)。
+
 `GraphMutationRuntime` 消费单次运行的显式图状态，按顺序处理 patch、边激活/禁用与 join 取消。patch 保留原幂等指纹、图容量、端口、派发和变量校验；整批宿主身份绑定完成后才发布节点与边。`bindNode` 只接收节点和所属作用域默认身份，不能覆盖节点声明的能力及委派策略。它是包内组件，不新增 npm 包或公共根导出。
 
 ```mermaid
@@ -338,6 +342,8 @@ backend/llm-flow/src/
 **约定**：只编排 DAG，不持有 Round/Branch/SessionRepository 语义；不依赖 `llm-session`、UI、DOM 或具体设备；`FlowDefinitionStore` 只依赖最小 `FlowStore` 接口（由 `llm-session` 的 `FlowEngine` 适配），每个 Flow 是一个 `.flow` 文件（可变草稿），修订以 asset 形式存放在该文件下（`revision-<n>.json` / `latest.json`）。flows 模块与应用装配路径见 `llm-session-api.md` 的 VFS 路径设定。
 
 ## 持久任务 Transcript
+
+`maxBytes` 以最终 JSON 的 UTF-8 编码计量，包含 interactions、截断标记和 bytes 字段。若连必要页头也容纳不下，读取返回 `FLOW_TRANSCRIPT_BUDGET_TOO_SMALL`。
 
 `FlowCommand.RunTranscript`（`dag.run.transcript`）接受 `{ sessionId, taskId, targetTaskId }`，taskId 是 Run 根聚合任务 ID。返回 `FlowTaskTranscript`，包含任务 input/output、status/version、完整持久 Effect 交换与 interaction 记录；也可直接调用 `readFlowTaskTranscript(kernel, sessionId, runTaskId, taskId)`。以根任务 input.runTasks 验证归属，无需原 DagCommandService 句柄，拒绝其他 Run 的任务。runTasks 包含全部循环实例、未汇总及 detached 节点。支持可选 `query: { version?, offset?, limit?, maxBytes? }`：默认每页 100 条 Effect、最多 500 条，返回 totalEffects 与可选 nextOffset；`maxBytes`（≥64）限制本页 JSON 编码后的 UTF-8 字节数，超出时按固定顺序裁剪——先丢弃尾部 Effect 并前移 nextOffset，再缩短 input/output 与 Effect 负载，最后只保留首个 Effect 或退化为仅头部——结果带 `bytes` 与 `truncated: true`。后续页携带首屏 version 固定历史快照；未提供 version 的非零 offset 拒绝。这是结构化记录；DagWorkbench 的任务记录对话框按交换分段展示并支持 JSON 和 UTF-8 纯文本文件导出，加载更多会合并同一版本的交换，首屏加载后即可按固定版本独立读取全部分页导出。底层仍整任务读取，输入/输出/interaction 不分页，但整页受 `maxBytes` 字节预算约束。CLI 提供 `nestos export <run-id> [--out file.json] [--max-bytes N]`：以 control 模式读取 transcript（默认 256 KiB/节点）并连同 manifest 写入真实文件，已在 LocalFS 上通过集成测试。纯文本导出包含快照身份与 version，以及完整输入、交换、交互和输出。
 

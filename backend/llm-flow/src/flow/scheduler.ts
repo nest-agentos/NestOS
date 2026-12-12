@@ -6,7 +6,7 @@ import type { DelegationController } from './delegation-controller';
 import type { FlowVariableStore } from './variables';
 import { isSchedulerOwnershipLost } from './scheduler-lease';
 import { instanceKey, parseInstanceKey } from './node-instance';
-import { memberGroup, startReservedWorkers } from './control/scheduling';
+import { memberGroups, startReservedWorkers } from './control/scheduling';
 import { reconcileDispatchChildren } from './structured/reconcile';
 import { assertNodeOutputs } from './port-contract';
 import {flowTaskHeld} from './control-tree';
@@ -19,6 +19,7 @@ interface SchedulerPorts {
     lease?: SchedulerLease;
     nodes: DagNodeDefinition[];
     instances: Map<string, TaskHandle[]>;
+    programs: WeakMap<TaskHandle, string>;
     completed: Set<string>;
     detachedNodes: Set<string>;
     nodeGenerations: Map<string, number>;
@@ -34,7 +35,7 @@ interface SchedulerPorts {
     readyNodes(): DagNodeDefinition[];
     /** Report skip decisions that became durable since the previous dispatch pass. */
     reportSkips?(): Promise<void>;
-    submitNode(node: DagNodeDefinition, historyGroup?: string): Promise<void>;
+    submitNode(node: DagNodeDefinition, historyGroup?: string, grouped?: boolean): Promise<void>;
     accountTokens(output: unknown): Promise<void>;
     emitHook(event: HarnessHookEvent, payload: Record<string, unknown>): Promise<void>;
     compensateChain(key: string): Promise<void>;
@@ -45,6 +46,7 @@ interface SchedulerPorts {
 
 /** Schedule live instances through explicit ports; the executor owns durable assembly. */
 export class FlowScheduler {
+    private readonly attached = new Map<string, TaskHandle>();
     constructor(private readonly state: SchedulerPorts) {}
 
     async run(): Promise<'completed' | 'detached'> {
@@ -90,24 +92,59 @@ export class FlowScheduler {
         return 'run';
     }
 
+    private async reconcile(): Promise<number | undefined> {
+        const {session, instances, programs, run, maxConcurrency} = this.state;
+        const owners: TaskHandle[] = [];
+        let check = false;
+        for (const handles of instances.values()) for (const handle of handles) {
+            owners.push(handle);
+            const kind = programs.get(handle);
+            if (!kind || kind === 'flow.dispatch') check = true;
+        }
+        if (!check) return;
+        // Recovered and manually retried instances must be classified by durable program kind.
+        const records = await session.listTasks();
+        const kinds = new Map(records.map(task => [task.id, task.program.kind]));
+        for (const handle of owners) {
+            const kind = kinds.get(handle.id);
+            if (kind) programs.set(handle, kind);
+        }
+        return reconcileDispatchChildren(session, owners, task => {
+            run.taskIds.add(task.id);
+            (run.childTasks ??= new Map()).set(task.id, task);
+        }, maxConcurrency, records, this.attached);
+    }
+
     private async dispatch(): Promise<void> {
         const state = this.state;
-        const scopedActive = await reconcileDispatchChildren(state.session, [...state.instances.values()].flat(), task => {
-            state.run.taskIds.add(task.id);
-            (state.run.childTasks ??= new Map()).set(task.id, task);
-        }, state.maxConcurrency);
-        const groupedActive = await startReservedWorkers(state.session, state.nodes, state.instances, state.maxConcurrency, state.detachedNodes);
-        const activeCount = groupedActive ?? scopedActive ?? [...state.instances.entries()].reduce((count, [nodeId, handles]) =>
-            count + (state.detachedNodes.has(nodeId) ? 0 : handles.filter((_, index) =>
-                !state.completed.has(instanceKey(nodeId, index + 1))).length), 0);
-        const capacity = Math.max(0, state.maxConcurrency - activeCount);
+        const scoped = await this.reconcile();
+        const grouped = await startReservedWorkers(state.session, state.nodes, state.instances, state.maxConcurrency, state.detachedNodes);
+        const capacity = Math.max(0, state.maxConcurrency - (grouped ?? scoped ?? this.activeCount()));
         await state.refreshCallInputs();
         const candidates = state.readyNodes();
         await state.reportSkips?.();
-        const reserved = candidates.filter(node => memberGroup(state.nodes, node.id) || node.plugin === 'builtin.join');
-        const ready = [...reserved, ...candidates.filter(node => !reserved.includes(node)).slice(0, capacity)];
+        const groups = memberGroups(state.nodes);
+        const reserved: DagNodeDefinition[] = [], ordinary: DagNodeDefinition[] = [];
+        for (const node of candidates) {
+            if (groups.has(node.id) || node.plugin === 'builtin.join') reserved.push(node);
+            else if (ordinary.length < capacity) ordinary.push(node);
+        }
+        const ready = reserved.concat(ordinary);
         const historyGroup = ready.length > 1 ? `${state.run.root.id}:${ready.map(node => `${node.id}#${state.instances.get(node.id)?.length ?? 0}@${state.nodeGenerations.get(node.id) ?? 0}`).join(',')}` : undefined;
-        for (const node of ready) await state.submitNode(node, historyGroup);
+        for (const node of ready) await state.submitNode(node, historyGroup, groups.has(node.id));
+    }
+
+    private activeCount(): number {
+        const {instances, detachedNodes, completed} = this.state;
+        let active = 0;
+        for (const [nodeId, handles] of instances) {
+            if (detachedNodes.has(nodeId)) continue;
+            for (const [i, handle] of handles.entries()) {
+                if (this.state.programs.get(handle) === 'flow.join') continue;
+                if (!completed.has(instanceKey(nodeId, i + 1))) active++;
+            }
+        }
+        return active;
     }
 
     private pending(): Pending[] {
@@ -118,23 +155,23 @@ export class FlowScheduler {
     }
 
     private async settle(settled: { key: string; exit: Exit }, pending: Pending[]): Promise<void> {
-        const state = this.state;
+        const state = this.state, {nodeId} = parseInstanceKey(settled.key);
+        const taskId = pending.find(item => item.key === settled.key)!.handle.id;
         state.completed.add(settled.key);
-        state.completionOrder.push(parseInstanceKey(settled.key).nodeId);
+        state.completionOrder.push(nodeId);
         if (settled.exit.status === 'succeeded') {
-            const settledNode = state.nodes.find(candidate => candidate.id === parseInstanceKey(settled.key).nodeId);
+            const settledNode = state.nodes.find(candidate => candidate.id === nodeId);
             // Validate the producer contract even when consumers accept a wider schema.
             if (settledNode) {
-                state.variableStore.prune(new Set([...state.instances.values()].flat().map(handle => handle.id)));
+                state.variableStore.pruneInstances(state.instances);
                 assertNodeOutputs(settledNode, state.plugins, settled.exit.output);
-                state.variableStore.commit(settledNode, pending.find(item => item.key === settled.key)!.handle.id, settled.exit.output);
+                state.variableStore.commit(settledNode, taskId, settled.exit.output);
             }
         }
         await state.accountTokens(settled.exit.output);
         await state.delegation.settle(settled.key, settled.exit.status === 'succeeded');
         await state.emitHook(settled.exit.status === 'failed' ? 'task.failed' : 'task.completed', {
-            nodeId: parseInstanceKey(settled.key).nodeId,
-            taskId: pending.find(item => item.key === settled.key)?.handle.id,
+            nodeId, taskId,
             status: settled.exit.status,
         });
         await this.notifyDelegatedChild(settled);
@@ -142,7 +179,7 @@ export class FlowScheduler {
             await state.compensateChain(settled.key);
             await state.delegation.fail(settled.key, settled.exit.error?.message);
         }
-        await state.applyEffects(settled.exit.output, parseInstanceKey(settled.key).nodeId);
+        await state.applyEffects(settled.exit.output, nodeId);
         await state.delegation.apply(settled.key, settled.exit.output);
         await state.saveCheckpoint();
     }

@@ -1,3 +1,4 @@
+import { componentOrder, edgeIndex } from './graph';
 import { flowTemplateReferences, renderFlowTemplate, type FlowTemplateContext } from '../contracts';
 import type { DagNodeDefinition, DagRunSpec, FlowVariables, JsonValue } from '../contracts';
 import { extractNodeOutput } from '@nestos/llm-tasks';
@@ -47,6 +48,12 @@ export class FlowVariableStore {
         const source = this.state.snapshots[sourceTaskId];
         if (source) this.state.snapshots[retryTaskId] ??= structuredClone(source);
     }
+    pruneInstances(instances: ReadonlyMap<string, readonly {id: string}[]>): void {
+        if (!this.state.commits.length && !Object.keys(this.state.snapshots).length) return;
+        const active = new Set<string>();
+        for (const handles of instances.values()) for (const handle of handles) active.add(handle.id);
+        this.prune(active);
+    }
     prune(active: Set<string>): void {
         this.state.commits = this.state.commits.filter(entry => active.has(entry.taskId));
         for (const taskId of Object.keys(this.state.snapshots)) if (!active.has(taskId)) delete this.state.snapshots[taskId];
@@ -66,6 +73,7 @@ export class FlowVariableStore {
         else delete this.state.snapshots[taskId];
     }
     commit(node: DagNodeDefinition, taskId: string, output: unknown): void {
+        if (!node.assign && !(node.plugin === 'builtin.route' && node.pluginVersion === '2.0.0')) return;
         if (this.state.commits.some(entry => entry.taskId === taskId)) return;
         const definitions = variableDefinitions(this.spec, node.id), context = this.state.snapshots[taskId] ?? {};
         const raw = extractNodeOutput(output, 'result');
@@ -110,20 +118,64 @@ function retainReference(target: unknown, source: unknown, path: string[]): unkn
 /** Shared variables require explicit ordering; disjoint parallel writes remain legal. */
 export function validateVariableGraph(spec: DagRunSpec): void {
     for (const definitions of [spec.variables ?? {}, ...Object.values(spec.variableScopes ?? {})]) validateDeclarations(definitions);
-    const access = spec.nodes.map(node => nodeAccess(node, variableDefinitions(spec, node.id)));
-    const reaches = (from: string, to: string, seen = new Set<string>()): boolean => {
-        if (from === to) return true;
-        if (seen.has(from)) return false;
-        seen.add(from);
-        return spec.edges.some(edge => edge.from === from && reaches(edge.to, to, seen));
-    };
-    for (let i = 0; i < access.length; i++) for (let j = i + 1; j < access.length; j++) {
-        const a = access[i], b = access[j];
-        if (variableScope(spec, a.id) !== variableScope(spec, b.id)) continue;
-        const conflict = [...a.write].some(key => b.read.has(key) || b.write.has(key)) || [...b.write].some(key => a.read.has(key));
-        if (conflict && !reaches(a.id, b.id) && !reaches(b.id, a.id)) throw new Error(`Unordered Flow variable access: ${a.id}, ${b.id}; add an explicit dependency`);
+    const groups = new Map<string, Access[]>();
+    for (const node of spec.nodes) {
+        const scope = variableScope(spec, node.id);
+        const {read, write} = nodeAccess(node, scope ? spec.variableScopes![scope] : spec.variables ?? {});
+        for (const key of new Set([...read, ...write])) {
+            const name = JSON.stringify([scope, key]), members = groups.get(name) ?? [];
+            members.push({id: node.id, writer: write.has(key)});
+            groups.set(name, members);
+        }
+    }
+    const shared = [...groups.values()].filter(group => group.length > 1 && group.some(node => node.writer));
+    if (!shared.length) return;
+    const order = componentOrder(spec.nodes, spec.edges);
+    const outgoing = edgeIndex(spec.edges, 'from'), incoming = edgeIndex(spec.edges, 'to');
+    for (const group of shared) {
+        const byComponent = new Map<number, Access>();
+        for (const access of group) {
+            const component = order.get(access.id)!;
+            if (access.writer || !byComponent.has(component)) byComponent.set(component, access);
+        }
+        const accesses = [...byComponent.values()].sort((a, b) => order.get(b.id)! - order.get(a.id)!);
+        checkOrder(accesses, outgoing, order, 'to');
+        checkOrder(accesses.reverse(), incoming, order, 'from');
     }
 }
+
+interface Access { id: string; writer: boolean }
+
+/** In topological order every access must be reachable from the nearest prior writer.
+ * Reverse traversal checks the next writer. Other writers follow by transitivity. */
+function checkOrder(group: Access[], edges: Map<string, DagRunSpec['edges']>, order: Map<string, number>, key: 'to' | 'from'): void {
+    let start = group.findIndex(access => access.writer);
+    while (start >= 0 && start + 1 < group.length) {
+        let end = start + 1;
+        while (end + 1 < group.length && !group[end].writer) end++;
+        const source = group[start].id;
+        const visited = reachable(source, group[end].id, edges, order, key);
+        for (let i = start + 1; i <= end; ++i) {
+            const target = group[i].id;
+            if (!visited.has(target)) throw new Error(`Unordered Flow variable access: ${source}, ${target}; add an explicit dependency`);
+        }
+        start = end;
+    }
+}
+
+function reachable(source: string, last: string, edges: Map<string, DagRunSpec['edges']>, order: Map<string, number>, key: 'to' | 'from'): Set<string> {
+    const bound = order.get(last)!, seen = new Set([source]), pending = [source];
+    while (pending.length) {
+        for (const edge of edges.get(pending.pop()!) ?? []) {
+            const id = edge[key], position = order.get(id)!;
+            if (seen.has(id) || (key === 'to' ? position < bound : position > bound)) continue;
+            seen.add(id);
+            pending.push(id);
+        }
+    }
+    return seen;
+}
+
 function validateDeclarations(definitions: FlowVariables): void {
     for (const [key, value] of Object.entries(definitions)) {
         if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key) || ['__proto__', 'prototype', 'constructor'].includes(key)) throw new Error(`Invalid Flow variable name: ${key}`);

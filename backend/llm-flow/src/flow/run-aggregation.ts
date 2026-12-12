@@ -60,7 +60,7 @@ export class FlowRunAggregation {
         const dependencies = this.dependencies(request.toleratedFailures);
         const input = this.input(request, checkpoint, dependencies);
         if (root) {
-            await this.session.setShared(`flow.run.${root.id}.members`, jsonValue(input.runTasks));
+            await this.session.setShared(`flow.run.${root.id}.members`, jsonValue(input.runTasks), {history: 'latest'});
             await this.session.setShared(`flow.run.${root.id}.metadata`, input.run);
             await this.session.signal(root.id, { type: 'flow.schedule.completed', payload: jsonValue(input) });
             return root;
@@ -114,21 +114,24 @@ export class FlowRunAggregation {
 }
 
 export function runMembers(instances: Map<string, TaskHandle[]>, nodes: DagNodeDefinition[], detached: Set<string>) {
+    const budgets = new Map(nodes.map(node => [node.id, node.budget]));
     return [...instances].flatMap(([nodeId, handles]) => handles.map((handle, index) => ({
         nodeId, taskId: handle.id, iteration: index + 1, detached: detached.has(nodeId),
-        budget: jsonValue(nodes.find(node => node.id === nodeId)?.budget ?? {}),
+        budget: jsonValue(budgets.get(nodeId) ?? {}),
     })));
 }
 
 function orderDelegationResults<T extends { nodeId: string }>(values: T[], groups: Map<string, DelegationGroup>, completionOrder: string[]): T[] {
     const result = [...values];
+    const indices = new Map(values.map((value, index) => [value.nodeId, index]));
     const rank = new Map(completionOrder.map((nodeId, index) => [nodeId, index]));
     for (const group of groups.values()) {
         if (group.resultOrder !== 'completion') continue;
-        const positions = result.map((value, index) => group.children.has(value.nodeId) ? index : -1).filter(index => index >= 0);
+        const positions = [...group.children].map(id => indices.get(id)).filter((index): index is number => index !== undefined)
+            .sort((a, b) => a - b);
         const ordered = positions.map(index => result[index])
             .sort((left, right) => (rank.get(left.nodeId) ?? Number.MAX_SAFE_INTEGER) - (rank.get(right.nodeId) ?? Number.MAX_SAFE_INTEGER));
-        positions.forEach((position, index) => { result[position] = ordered[index]; });
+        positions.forEach((position, index) => { result[position] = ordered[index]; indices.set(ordered[index].nodeId, position); });
     }
     return result;
 }

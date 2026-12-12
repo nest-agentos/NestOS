@@ -8,25 +8,41 @@ const frozenFields = new Set(['controlTreeVersion', 'invocationIdentityVersion',
 const checkpointKey = (rootTaskId: string) => `flow.run.${rootTaskId}.scheduler`;
 type Reader = Pick<SessionHandle, 'getShared'>;
 
+type Writer = Pick<SessionHandle, 'setShared'>;
+type Save = { session: Writer; prefix: string; key: string; frozen: string; state: string };
+
 /** Keep every immutable graph revision reachable from its historical checkpoint. */
 export class SchedulerCheckpointWriter {
     private sequence = 0;
-    private previous?: { json: string; key: string };
+    private tail = Promise.resolve();
+    private queuedGraph?: string;
+    private previous?: { session: Writer; json: string; prefix: string; key: string };
 
-    /** The caller supplies a lease-fenced Session; publish the pointer only after its graph exists. */
-    async save(session: Pick<SessionHandle, 'setShared'>, rootTaskId: string, epoch: number,
-        checkpoint: SchedulerCheckpoint): Promise<void> {
+    /** Capture the graph and mutable receipts in the same turn, before any storage await. */
+    async save(session: Writer, rootTaskId: string, epoch: number, checkpoint: SchedulerCheckpoint): Promise<void> {
         if (!Number.isSafeInteger(epoch) || epoch < 1) throw new Error('Invalid Flow checkpoint writer epoch');
-        const entries = Object.entries(checkpoint);
-        const frozen = JSON.stringify(Object.fromEntries(entries.filter(([key]) => frozenFields.has(key))));
-        const key = checkpointKey(rootTaskId);
-        if (this.previous?.json !== frozen) {
-            const reference = `${key}.frozen.${epoch}.${++this.sequence}`;
-            await session.setShared(reference, { version: 1, value: JSON.parse(frozen) }, { expectedVersion: null });
-            this.previous = { json: frozen, key: reference };
+        const graph: Record<string, unknown> = {}, state: Record<string, unknown> = {};
+        for (const [name, value] of Object.entries(checkpoint)) {
+            (frozenFields.has(name) ? graph : state)[name] = value;
         }
-        const state = Object.fromEntries(entries.filter(([name]) => !frozenFields.has(name)));
-        const value = JSON.parse(JSON.stringify({ version: 2, frozenKey: this.previous!.key, state })) as JsonValue;
+        // Reuse the serialized graph while concurrent saves are waiting for the writer.
+        const key = checkpointKey(rootTaskId), frozen = JSON.stringify(graph);
+        if (this.queuedGraph !== frozen) this.queuedGraph = frozen;
+        const request = { session, key, prefix: `${key}.frozen.${epoch}.`,
+            frozen: this.queuedGraph, state: JSON.stringify(state) };
+        const pending = this.tail.then(() => this.publish(request));
+        this.tail = pending.catch(() => {});
+        return pending;
+    }
+
+    /** Fenced publication must preserve save order and must never reuse a different Run's graph. */
+    private async publish({session, prefix, key, frozen, state}: Save): Promise<void> {
+        if (this.previous?.session !== session || this.previous.prefix !== prefix || this.previous.json !== frozen) {
+            const reference = prefix + ++this.sequence;
+            await session.setShared(reference, { version: 1, value: JSON.parse(frozen) }, { expectedVersion: null });
+            this.previous = { session, json: frozen, prefix, key: reference };
+        }
+        const value: JsonValue = { version: 2, frozenKey: this.previous.key, state: JSON.parse(state) };
         await session.setShared(key, value);
     }
 }

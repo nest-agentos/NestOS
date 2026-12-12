@@ -57,7 +57,7 @@ export async function prepareNodeTask(state: NodeTaskPreparationState, node: Dag
         if (task.status === 'succeeded') validateDataEdgeValue(edge, node, state.plugins, task.output);
         outputs[edge.from] = task.output;
     }
-    state.variableStore.prune(new Set([...state.instances.values()].flat().map(handle => handle.id)));
+    state.variableStore.pruneInstances(state.instances);
     const context = state.variableStore.snapshot(node, invocationReferenceContext(state.nodes, outputs, parameters, iteration, node.id, state.spec.input));
     if (state.spec.templateVersion === 1) node = resolveExecutionNode(node, context);
     if (node.plugin === 'builtin.route' && node.pluginVersion === '2.0.0' && context.vars) {
@@ -68,9 +68,14 @@ export async function prepareNodeTask(state: NodeTaskPreparationState, node: Dag
 }
 
 async function readUpstreams(handles: TaskHandle[]) {
-    const reads = new Map<string, ReturnType<TaskHandle['status']>>();
-    for (const handle of handles) if (!reads.has(handle.id)) reads.set(handle.id, handle.status());
-    return Promise.all(handles.map(async handle => (await reads.get(handle.id)!).task));
+    const unique = [...new Map(handles.map(handle => [handle.id, handle])).values()];
+    const tasks = new Map<string, Awaited<ReturnType<TaskHandle['status']>>['task']>();
+    for (let i = 0; i < unique.length; i += 32) {
+        await Promise.all(unique.slice(i, i + 32).map(async handle => {
+            tasks.set(handle.id, (await handle.status()).task);
+        }));
+    }
+    return handles.map(handle => tasks.get(handle.id)!);
 }
 
 async function createPluginTask(state: NodeTaskPreparationState, node: DagNodeDefinition, iteration: number,
