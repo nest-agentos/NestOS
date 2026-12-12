@@ -56,6 +56,7 @@ export const en: LocaleStrings = {
     "cellsManagement.layout": "Choose directory permissions",
     "cellsManagement.upgrade": "Approved upgrade version",
     "cellsManagement.applyUpgrade": "Upgrade",
+    "cellsManagement.connectionCount": "{count} connections",
     "cellsManagement.connections": "Cells connections and project access",
     "cellsManagement.noConnections": "No Cells connections are configured.",
     "cellsManagement.connectionDetails": "Connection and access settings",

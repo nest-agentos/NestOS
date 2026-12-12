@@ -140,31 +140,48 @@ export class CellsManagementEditor extends BaseSettingsEditor<CellsManagement> {
         group.append(element('h3', t('cellsManagement.connections')));
         const nodes = this.remote?.connections().filter(node => (node.protocol ?? 'cells') === 'cells') ?? [];
         if (!nodes.length) group.append(element('p', t('cellsManagement.noConnections')));
-        for (const node of nodes) group.append(this.connection(node));
+        const groups = new Map<string, RemoteFileSystemConfig[]>();
+        for (const node of nodes) {
+            const key = node.serverId ? 'server:' + node.serverId : 'connection:' + node.id;
+            const members = groups.get(key) ?? [];
+            members.push(node);
+            groups.set(key, members);
+        }
+        for (const members of groups.values()) group.append(this.connectionGroup(members));
         return group;
     }
 
-    private connection(node: RemoteFileSystemConfig) {
-        const details = element('details');
-        const overview = element('div'), permissions = element('div');
-        const link = element('a', t('cellsManagement.connectionDetails'));
-        link.href = '#/toolbox/cells/' + encodeURIComponent(node.id);
-        const current = this.remote?.connections().find(value => value.id === node.id);
-        const summary = element('summary', node.name);
-        const toggle = button(t(current?.enabled === false ? 'cells.enable' : 'cells.disable'),
-            () => void this.toggleConnection(node.id, toggle, overview));
-        details.append(summary, link);
-        if (this.remote?.setConnectionEnabled) details.append(toggle);
-        details.append(overview, permissions);
+    private connectionGroup(nodes: RemoteFileSystemConfig[]) {
+        const details = element('details'), permissions = element('div');
+        const first = nodes[0];
+        const title = nodes.length === 1 ? first.name : (first.serverId ?? first.name) + ' · ' +
+            t('cellsManagement.connectionCount', {count:nodes.length});
+        details.className = 'cells-management__connections';
+        details.append(element('summary', title));
+        const connections = nodes.map(node => this.connection(node, details));
+        details.append(permissions);
         let panel: CellsNodeUsersPanel | undefined;
         details.ontoggle = () => {
             if (panel) {panel.destroy(); this.panels.delete(panel); panel = undefined;}
             if (!details.open || this.lifetime.signal.aborted) return;
             panel = new CellsNodeUsersPanel(permissions, this.users);
             this.panels.add(panel);
-            void Promise.all([this.loadProjects(node.id, overview), panel.load(node)]);
+            void Promise.all([panel.load(first, nodes), ...connections.map(load => load())]);
         };
         return details;
+    }
+
+    private connection(node: RemoteFileSystemConfig, details: HTMLElement) {
+        const overview = element('div'), actions = element('div');
+        actions.className = 'cells-management__controls';
+        const link = element('a', t('cellsManagement.connectionDetails'));
+        link.href = '#/toolbox/cells/' + encodeURIComponent(node.id);
+        const toggle = button(t(node.enabled === false ? 'cells.enable' : 'cells.disable'),
+            () => void this.toggleConnection(node.id, toggle, overview));
+        actions.append(element('strong', node.name), link);
+        if (this.remote?.setConnectionEnabled) actions.append(toggle);
+        details.append(actions, overview);
+        return () => this.loadProjects(node.id, overview);
     }
 
     private async toggleConnection(id: string, control: HTMLButtonElement, overview: HTMLElement) {
@@ -194,7 +211,7 @@ export class CellsManagementEditor extends BaseSettingsEditor<CellsManagement> {
             if (signal.aborted) return;
             const list = element('ul');
             for (const row of info.mounts) list.append(element('li', [row.projectName, row.root, access(row.access === 'ro')].join(' · ')));
-            host.replaceChildren(info.mounts.length ? list : element('p', t('cellsManagement.noProjects')));
+            host.replaceChildren(...(info.mounts.length ? [list] : []));
         } catch (error) {if (!signal.aborted) host.textContent = code(error);}
     }
 

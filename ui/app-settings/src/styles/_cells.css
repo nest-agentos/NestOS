@@ -110,3 +110,6 @@
 .cells-management__directories .cells-management__controls { margin-block: .25rem 0; }
 .cells-management__directories :is(p, details) { font-size: .86rem; }
 .cells-management__preview:not(:empty) { padding: .65rem; background: #8881; white-space: pre-line; }
+.cells-management__connections { border-block-start: 1px solid var(--color-border, #8885); padding-block: .45rem; }
+.cells-management__connections .cells-management__controls { align-items: center; gap: .6rem 1rem; }
+.cells-node__users { overflow-wrap: anywhere; }

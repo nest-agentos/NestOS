@@ -15,7 +15,7 @@ export type CellsUsersPort = Pick<CellsIdentityManagement, 'overview' | 'managed
 interface ResolvedNodeUsers {
     mode?: CellsIdentityNode['mode'];
     serverId?: string;
-    users: Array<{userId: string; principalId: string}>;
+    users: Array<{userId: string; principalId: string; connectionName?: string}>;
 }
 
 /** Displays users bound to a Cell node and manages their assigned projects on that node. */
@@ -48,7 +48,7 @@ export class CellsNodeUsersPanel {
         container.append(this.section);
     }
 
-    async load(node: RemoteFileSystemConfig | undefined): Promise<void> {
+    async load(node: RemoteFileSystemConfig | undefined, group?: RemoteFileSystemConfig[]): Promise<void> {
         this.readAbort?.abort();
         this.node = node;
         this.resultEl.textContent = '';
@@ -60,7 +60,7 @@ export class CellsNodeUsersPanel {
         try {
             const overview = await traced('overview', () => this.port!.overview(signal));
             if (signal.aborted || this.closed) return;
-            this.resolved = resolveUsersForNode(node, overview);
+            this.resolved = group && node.serverId ? resolveGroup(node.serverId, group, overview) : resolveUsersForNode(node, overview);
             this.renderIdentitySummary(node);
             await this.loadSelectedUserProjects(signal);
         } catch (error) {
@@ -109,7 +109,7 @@ export class CellsNodeUsersPanel {
             return;
         }
         const modeText = mode ? t(`userPermissions.${mode}`) : '';
-        const badges = users.map(u => `<span class="cells-node__user-pill" data-cells-bound-user="${escapeHTML(u.userId)}"><strong>${escapeHTML(u.userId)}</strong>${u.principalId !== u.userId ? ` → ${escapeHTML(u.principalId)}` : ''}</span>`).join(' ');
+        const badges = users.map(u => `<span class="cells-node__user-pill" data-cells-bound-user="${escapeHTML(u.userId)}"><strong>${escapeHTML(u.userId)}</strong>${u.principalId !== u.userId ? ` → ${escapeHTML(u.principalId)}` : ''}${u.connectionName ? ' · ' + escapeHTML(u.connectionName) : ''}</span>`).join(' ');
         this.summaryEl.innerHTML = `<div class="cells-node__user-list">${modeText ? `<span class="cells-node__hint">${escapeHTML(modeText)}:</span> ` : ''}${badges}</div>`;
         this.syncUserSelector();
     }
@@ -154,6 +154,7 @@ export class CellsNodeUsersPanel {
 
     private createProjectRow(userId: string, serverId: string, project: CellsProjectAssignment): HTMLLIElement {
         const row = document.createElement('li'), name = document.createElement('strong');
+        row.append(document.createTextNode(t('userPermissions.registeredProject')));
         name.textContent = project.name;
         if (project.name !== project.id) name.title = project.id;
         const form = document.createElement('form');
@@ -201,6 +202,15 @@ export class CellsNodeUsersPanel {
     }
 }
 
+function resolveGroup(serverId: string, connections: RemoteFileSystemConfig[], overview: CellsIdentityOverview): ResolvedNodeUsers {
+    const server = overview.nodes.find(node => node.serverId === serverId);
+    const users = (server?.users ?? []).map(({userId, principalId, connectionId}) => ({
+        userId, principalId,
+        connectionName: connections.length > 1 ? connections.find(c => c.id === connectionId)?.name : undefined,
+    }));
+    return {serverId, mode:server?.mode, users};
+}
+
 export function resolveUsersForNode(node: Pick<RemoteFileSystemConfig, 'id' | 'serverId'>, overview?: CellsIdentityOverview): ResolvedNodeUsers {
     if (!overview) return {users: []};
     for (const entry of overview.nodes) {
@@ -209,7 +219,7 @@ export function resolveUsersForNode(node: Pick<RemoteFileSystemConfig, 'id' | 's
     }
     if (node.serverId) {
         const byServer = overview.nodes.find(entry => entry.serverId === node.serverId);
-        if (byServer) return {mode: byServer.mode, serverId: byServer.serverId, users: byServer.users.map(u => ({userId: u.userId, principalId: u.principalId}))};
+        if (byServer) return {mode: byServer.mode, serverId: byServer.serverId, users: byServer.users.filter(u => !u.connectionId).map(u => ({userId: u.userId, principalId: u.principalId}))};
     }
     return {serverId: node.serverId, users: []};
 }

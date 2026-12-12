@@ -57,6 +57,7 @@ export const zhCN = {
     "cellsManagement.layout": "选择目录权限组合",
     "cellsManagement.upgrade": "批准的升级版本",
     "cellsManagement.applyUpgrade": "升级",
+    "cellsManagement.connectionCount": "{count} 条连接",
     "cellsManagement.connections": "Cells 连接与项目权限",
     "cellsManagement.noConnections": "没有配置 Cells 连接。",
     "cellsManagement.connectionDetails": "连接与权限设置",
