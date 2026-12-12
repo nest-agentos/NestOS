@@ -71,6 +71,12 @@ export class AppBusApi {
       eventSource: this.eventHub,
       maxBodyBytes: MAX_BODY_BYTES,
       maxConcurrentRequestsPerUser: 64,
+      logger: {log: ({event, requestId, operationId, outcome, reason, durationMs}) => {
+        if (!event.startsWith('bus.command.')) return;
+        this.audit?.write({event: 'appbus.command', operation: 'command', stage: event.slice('bus.command.'.length),
+          userId: this.userId, requestId, durationMs, result: outcome, code: reason,
+          operationId: operationId && /^[a-zA-Z0-9_.:-]{1,128}$/.test(operationId) ? operationId : undefined});
+      }},
     });
     this.registerHandlers();
     const mail = () => this.mailPromise ??= this.getBackend().then(backend => backend.mailView())
@@ -248,6 +254,11 @@ export class AppBusApi {
       return;
     }
 
+    if (request.method === 'GET' && url.pathname === APPBUS_API_PREFIX + '/bus/event-batch') {
+      const runtime = await this.runtime;
+      if (!responseOpen(response)) return;
+      this.stopApplicationEvents ??= runtime.events.onChange(() => this.scheduleApplicationHint());
+    }
     const projectFile = projectFileBusRoute(request.method, url);
     let workbench: ReturnType<typeof workbenchBusRoute>;
     try {workbench = workbenchBusRoute(request.method, url) ?? mailBusRoute(request.method, url);}
@@ -361,6 +372,7 @@ export class AppBusApi {
       after,
       streamEpoch: url.searchParams.get('epoch') ?? undefined,
       scopes,
+      signalReady: url.searchParams.get('ready') === '1',
       heartbeatIntervalMs: 15_000,
     });
     this.activeStreams.add(session);

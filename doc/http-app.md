@@ -168,7 +168,11 @@ HTTP 宿主为同一认证用户提供 AppBus 资源接口和 View RPC。工作�
 | 账号事件 | `GET /api/v1/bus/events` 接收 SSE，`GET /api/v1/bus/application-events` 按日志代际和游标补读持久事件 |
 | 其他工作台资源 | 邮件、讨论组、通知、助手概览等由宿主按认证身份分发 |
 
+SSE 客户端请求 `ready=1` 时，宿主在历史补读完成后发送 ready 帧。客户端按顺序应用前面的事件后进入 Live。首次直接使用 `GET /api/v1/bus/event-batch` 也会登记应用变更观察，轮询和 SSE 共享同一用户的观察源。最后一个本地订阅关闭时，客户端停止连接和轮询。
+
 工作台分别保存自己的事件游标，断线后补读缺口，超出保留窗口时按领域恢复快照。只读查询按契约中的重试策略执行，写命令的结果不明时按原 operationId 核对回执。宿主按用户保存持久操作回执，连接断开后仍可核对原操作。
+
+2026-12-13 在 NestOS `cda50582` 与 AppBus `8c41414` 工作树上使用隔离 HTTPS 宿主、Chrome 156.0.8078.47 和 Node 26.12.1 验证。两个项目、100 条决策，宿主已启动，后台有类型检查，一分钟系统负载 4.37。新浏览器上下文冷打开看板决策页到首屏 20 条可见、状态菜单展开并确认应用按钮可点击，耗时 720 ms，同页热刷新 334 ms。各 1 次应用逻辑调用、40 个浏览器 HTTP 请求（含静态资源和 SSE）。刷新取消的是旧页面 SSE，新旧连接均收到 HTTP 200。该样本未测量底层物理存储扫描量。
 
 完整签名见 [应用契约](../shared/app-contracts/src/ports/)、[AppBus 契约](../shared/app-transport/src/http/appbus-contract.ts) 和 [AppBus 宿主入口](../apps/node-host/src/http/appbus-api.ts)。SDK 的客户端、服务端与恢复机制见 [AppBus 库](../libraries/appbus/README.md)，事件语义见 [每用户事件日志](design/user-event-journal.md)。
 

@@ -238,3 +238,20 @@ it('publishes activity hints without terminal Kernel facts and skips UI-only rep
  repositoryChanged({kind:'ui-state'});kernelChanged({sessionId:'awaiting-approval',reason:'structure'});kernelChanged({sessionId:'awaiting-approval',reason:'structure'});await projection.flush();
  const page=await service.readEvents(baseline);expect(page.events.map(row=>row.value)).toEqual([{type:'session.activity.changed',resourceId:'awaiting-approval'}]);
 });
+
+it('observes application changes when the first connection only uses event batches', async () => {
+    const {runtime, origin, certificates} = await hostedEventsFixture();
+    const auth = await authenticatedFetch(certificates);
+    cleanup.push(async () => auth.close());
+    const poll = async () => {
+        const response = await auth.fetcher(origin + '/api/v1/bus/event-batch?scopes=application');
+        expect(response.status).toBe(200);
+        return (await response.json() as {events: Array<{type: string}>}).events;
+    };
+    const initial = await poll();
+    await runtime.events.journal.append('poll-only', {type: 'file.changed'});
+    await vi.waitFor(async () => {
+        const events = await poll();
+        expect(events.slice(initial.length)).toContainEqual(expect.objectContaining({type: 'application.changed'}));
+    });
+});
