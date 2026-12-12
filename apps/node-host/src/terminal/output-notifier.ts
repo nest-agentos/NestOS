@@ -13,7 +13,9 @@ export class TerminalOutputNotifier {
     private sending = false;
     private lastFlush = -Infinity;
 
-    constructor(private readonly operationId: string) {}
+    private burst = 0;
+
+    constructor(private readonly operationId: string, private readonly tmux = false) {}
 
     async subscribe(listener: Listener): Promise<() => void> {
         if (this.listeners.size >= 8) throw new FSError('EBUSY', 'Terminal output has too many observers');
@@ -58,8 +60,9 @@ export class TerminalOutputNotifier {
 
     private schedule(): void {
         if (this.sending || this.timer || !this.pending || !this.listeners.size) return;
-        // Deliver isolated echoes promptly while limiting sustained output to one update per frame.
-        const delay = Math.max(0, 16 - (performance.now() - this.lastFlush));
+        // Keep isolated echoes immediate. Batch sustained redraws to conserve the event journal.
+        const interval = this.tmux && this.burst >= 8 ? 64 : 16;
+        const delay = Math.max(0, interval - (performance.now() - this.lastFlush));
         this.timer = setTimeout(() => void this.flush(), delay);
     }
 
@@ -69,7 +72,9 @@ export class TerminalOutputNotifier {
         this.pending = undefined;
         if (!update) return;
         this.sending = true;
-        this.lastFlush = performance.now();
+        const now = performance.now();
+        this.burst = now - this.lastFlush < 100 ? this.burst + 1 : 1;
+        this.lastFlush = now;
         const started = Date.now();
         try {
             const results = await Promise.allSettled([...this.listeners].map(async listener =>

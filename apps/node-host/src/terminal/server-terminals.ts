@@ -126,7 +126,7 @@ class LiveTerminal implements ServerTerminal {
     private closing?: Promise<void>;
     constructor(readonly id: string, private readonly pty: IPty, private readonly release: () => void,
         readonly inputHistory?: TerminalInputHistory, tmux?: string) {
-        this.output = new TerminalOutputNotifier(id);
+        this.output = new TerminalOutputNotifier(id, !!tmux);
         if (tmux) this.tmux = tmuxWindows(tmux, (args, maxBytes) => {
             this.requireLive();
             return runLocalTmux(args, this.lifetime.signal, maxBytes);
@@ -147,8 +147,9 @@ class LiveTerminal implements ServerTerminal {
         return this.output.subscribe(listener);
     }
     async readOutput(cursor: number) {
-        const page = this.buffer.read(cursor);
-        return {...page, exited: this.exited && page.cursor === this.buffer.cursor, exitCode: this.exitCode};
+        const page = this.buffer.read(cursor, this.tmux ? 'retained' : 'page');
+        const hasMore = page.cursor < this.buffer.cursor;
+        return {...page, hasMore, exited: this.exited && page.cursor === this.buffer.cursor, exitCode: this.exitCode};
     }
     async sendInput(data: string): Promise<void> {
         this.requireLive();

@@ -6,7 +6,7 @@ import {CAPTURE_LIMIT, captureRowLimit, describePane, parsePaneState, type TmuxC
 import {readPaneHistory} from './tmux-pane-history';
 
 const logger = createModuleLogger('tmux-windows');
-const format = '#{window_id} #{window_index} #{window_active} #{window_name}';
+const format = '#{window_id} #{window_index} #{window_active} #{alternate_on}#{mouse_any_flag}#{pane_in_mode} #{window_name}';
 const HISTORY_ROWS = 3000;
 const IN_COPY_MODE = '#{==:#{pane_mode},copy-mode}';
 const CAN_ENTER_HISTORY = '#{&&:#{==:#{pane_mode},},#{>:#{history_size},0}}';
@@ -52,8 +52,9 @@ async function scrollHistory(session: string, lines: number, run: (args: string[
 }
 
 function parseWindow(line: string): TmuxWindow[] {
-    const match = /^(@[0-9]+) ([0-9]+) ([01]) (.*)$/.exec(line);
-    return match ? [{id: match[1]!, index: Number(match[2]), active: match[3] === '1', name: match[4]!}] : [];
+    const match = /^(@[0-9]+) ([0-9]+) ([01]) ([01]*) (.*)$/.exec(line);
+    return match ? [{id: match[1]!, index: Number(match[2]), active: match[3] === '1', name: match[5]!,
+        ...(match[4] === '110' ? {applicationWheel: true} : {})}] : [];
 }
 
 async function operation<T>(operation: string, action: () => Promise<T>,

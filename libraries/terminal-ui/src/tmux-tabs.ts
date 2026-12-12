@@ -1,6 +1,6 @@
 import {isTransportInterrupted} from './transport-error';
 
-export interface TmuxWindow { id: string; index: number; name: string; active: boolean }
+export interface TmuxWindow { id: string; index: number; name: string; active: boolean; applicationWheel?: boolean }
 export interface TmuxPaneSnapshot {text: string; top: number; truncated: boolean}
 export interface TmuxPaneHistoryPage extends TmuxPaneSnapshot {before?: string; alternateScreen?: 'application'}
 export interface TmuxPort {
@@ -16,6 +16,8 @@ export class TmuxTabs {
     private visible = false;
     private busy = false;
     private readInterrupted = false;
+    private wheelGeneration = 0;
+    private wheelEnabled = false;
     private selected?: string;
     private pending?: string;
     private selection?: {result: Promise<boolean>; finish: (ok: boolean) => void};
@@ -41,6 +43,7 @@ export class TmuxTabs {
     setVisible(visible: boolean): void {
         if (this.visible === visible) return;
         this.visible = visible;
+        this.invalidateWheel();
         clearTimeout(this.timer);
         if (!visible) { this.pending = undefined; this.observer?.disconnect(); }
         if (visible) { this.observer?.observe(this.root); this.syncOverflow(); void this.refresh(); }
@@ -52,10 +55,15 @@ export class TmuxTabs {
         if (current !== -1 && next) this.requestSelection(next.value);
     }
 
+    get applicationWheel(): boolean {return this.visible && !this.selection && this.wheelEnabled;}
+
+    invalidateWheel(): void {this.wheelEnabled = false; this.wheelGeneration++;}
+
     waitForSelection(): Promise<boolean> | undefined {return this.selection?.result;}
 
     private requestSelection(id: string): void {
         if (!this.visible) return;
+        this.invalidateWheel();
         if (!this.selection) {
             let finish!: (ok: boolean) => void;
             const result = new Promise<boolean>(resolve => {finish = resolve;});
@@ -92,9 +100,13 @@ export class TmuxTabs {
     private async refreshWindows(): Promise<void> {
         const started = performance.now();
         try {
-            this.render(await this.service.listWindows());
+            const generation = this.wheelGeneration;
+            const windows = await this.service.listWindows();
+            if (generation === this.wheelGeneration) this.wheelEnabled = !!windows.find(window => window.active)?.applicationWheel;
+            this.render(windows);
             this.readInterrupted = false;
         } catch (error) {
+            this.invalidateWheel();
             if (!isTransportInterrupted(error)) throw error;
             if (this.readInterrupted || !this.visible) return;
             this.readInterrupted = true;

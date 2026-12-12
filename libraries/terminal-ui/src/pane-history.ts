@@ -54,6 +54,8 @@ export class TerminalPaneHistory {
         anchor.before(button);
     }
 
+    get active(): boolean {return !!this.request;}
+
     scroll(lines: number, fontSize: number, forward?: (lines: number) => void): boolean {
         if (this.request) {
             if (this.request.page?.alternateScreen) return false;

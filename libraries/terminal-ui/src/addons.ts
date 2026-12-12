@@ -221,7 +221,7 @@ function finishDrag(gesture: TouchGesture, now: number, terminal?: Terminal, mom
     if (gesture.forwarded && terminal) completeWheelFlick(gesture, terminal);
 }
 
-function tracksWheel(terminal: Terminal): boolean {
+export function tracksWheel(terminal: Terminal): boolean {
     const tracking = terminal.modes?.mouseTrackingMode;
     return tracking === 'vt200' || tracking === 'drag' || tracking === 'any';
 }

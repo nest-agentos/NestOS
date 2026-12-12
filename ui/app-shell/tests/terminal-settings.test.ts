@@ -397,6 +397,34 @@ it('loads older tmux output once near the top and preserves the current reading 
     expect(output.scrollTop).toBe(50);
     expect(readPaneHistory).toHaveBeenCalledTimes(2);
 });
+it('forwards the first drag directly when the active pane and xterm both track the mouse', async () => {
+    const readPaneHistory = vi.fn(async () => ({text: '', top: 0, truncated: false}));
+    const listWindows = vi.fn(async () => [{id: '@1', index: 1, name: 'app', active: true, applicationWheel: true}]);
+    const session = {tmux: {readPaneHistory, listWindows},
+        readOutput: vi.fn(async () => ({output: '', cursor: 0, truncated: false, exited: false, exitCode: null})),
+        sendInput: vi.fn(async () => {}), resizeTerminal: vi.fn(async () => {}), dispose: vi.fn(async () => {})};
+    const {editor, container} = fixture({openTerminal: vi.fn(async () => session)});
+    await editor.render();
+    await vi.waitFor(() => expect(listWindows).toHaveBeenCalled());
+    const live = container.querySelector<HTMLElement>('.terminal-widget__screen > div')!;
+    const wheel = vi.fn();
+    live.addEventListener('wheel', wheel);
+    const touch = (type: string, clientY: number) => {
+        const event = new Event(type, {bubbles: true, cancelable: true});
+        Object.defineProperty(event, 'touches', {value: [{clientX: 50, clientY}]});
+        live.dispatchEvent(event);
+    };
+    const modes = state.modes as {mouseTrackingMode?: string};
+    modes.mouseTrackingMode = 'vt200';
+    try {
+        touch('touchstart', 100); touch('touchmove', 155); touch('touchend', 155);
+        expect(wheel).toHaveBeenCalled();
+        expect(readPaneHistory).not.toHaveBeenCalled();
+        state.data?.('x');
+        touch('touchstart', 100); touch('touchmove', 155);
+        await vi.waitFor(() => expect(readPaneHistory).toHaveBeenCalledOnce());
+    } finally {delete modes.mouseTrackingMode;}
+});
 it('leaves full-screen history and vertical touch gestures with the running application', async () => {
     const readPaneHistory = vi.fn(async () => ({text: '', top: 0, truncated: false, alternateScreen: 'application'}));
     const session = {tmux: {readPaneHistory, listWindows: vi.fn(async () => [])},
@@ -629,6 +657,42 @@ it('disposes a terminal that finishes opening after the editor was destroyed', a
     await editor.destroy(); editors.splice(editors.indexOf(editor), 1);
     const dispose = vi.fn(async () => {}); resolve({dispose} as never); await rendering;
     expect(dispose).toHaveBeenCalledOnce();
+});
+it('uses only the new suffix of in-flight notifications and reads across gaps', async () => {
+    let notify!: (cursor: number, ended: boolean, start?: number, chunk?: string) => void;
+    let finish!: (value: unknown) => void;
+    const readOutput = vi.fn().mockImplementationOnce(() => new Promise(resolve => {finish = resolve;}))
+        .mockResolvedValue({output: 'gh', cursor: 8, hasMore: false});
+    const session = {tmux: {listWindows: vi.fn(async () => [])}, readOutput,
+        onOutput: async (listener: typeof notify) => {notify = listener; return () => {};},
+        sendInput: vi.fn(async () => {}), resizeTerminal: vi.fn(async () => {}), dispose: vi.fn(async () => {})};
+    const {editor} = fixture({openTerminal: vi.fn(async () => session)});
+    await editor.render();
+    await vi.waitFor(() => expect(readOutput).toHaveBeenCalledOnce());
+    notify(4, false, 2, 'cd');
+    notify(6, false, 4, 'ef');
+    finish({output: 'abc', cursor: 3, hasMore: false});
+    await vi.waitFor(() => expect(state.write.mock.calls).toEqual([['abc'], ['def']]));
+    notify(8, false, 7, 'h');
+    await vi.waitFor(() => expect(state.write).toHaveBeenLastCalledWith('gh'));
+    expect(readOutput.mock.calls).toEqual([[0], [6]]);
+});
+it('stops after a complete tmux backlog and still reads new scroll output immediately', async () => {
+    let notify!: (cursor: number, ended: boolean) => void;
+    const output = 'x'.repeat(262144);
+    const readOutput = vi.fn().mockResolvedValueOnce({output, cursor: output.length, hasMore: false})
+        .mockResolvedValue({output: 'scroll', cursor: output.length + 6, hasMore: false});
+    const session = {tmux: {listWindows: vi.fn(async () => [])}, readOutput,
+        onOutput: async (listener: typeof notify) => {notify = listener; return () => {};},
+        sendInput: vi.fn(async () => {}), resizeTerminal: vi.fn(async () => {}), dispose: vi.fn(async () => {})};
+    const {editor} = fixture({openTerminal: vi.fn(async () => session)});
+    await editor.render();
+    await vi.waitFor(() => expect(state.write).toHaveBeenCalled());
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect(readOutput).toHaveBeenCalledOnce();
+    notify(output.length + 6, false);
+    await vi.waitFor(() => expect(state.write).toHaveBeenLastCalledWith('scroll'));
+    expect(readOutput.mock.calls).toEqual([[0], [output.length]]);
 });
 it('recovers a temporary output read failure on the existing terminal without reopening it', async () => {
     const page = {output: 'read after interruption', cursor: 22, truncated: false, exited: false, exitCode: null};

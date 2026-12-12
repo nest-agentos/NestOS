@@ -5,13 +5,13 @@ export interface ServerTerminal {
     readonly inputHistory?: TerminalInputHistory;
     /** Wake the terminal view when its output cursor advances (optionally inlining small chunks to avoid extra RTTs). */
     onOutput?(listener: (cursor: number, ended: boolean, startOffset?: number, chunk?: string) => void): Promise<() => void>;
-    readOutput(cursor: number): Promise<{output: string; cursor: number; truncated: boolean; exited: boolean; exitCode: number | null}>;
+    readOutput(cursor: number): Promise<{output: string; cursor: number; truncated: boolean; hasMore?: boolean; exited: boolean; exitCode: number | null}>;
     sendInput(data: string): Promise<void>;
     resizeTerminal(cols: number, rows: number): Promise<void>;
     dispose(): Promise<void>;
 }
 
-export interface TmuxWindow { id: string; index: number; name: string; active: boolean }
+export interface TmuxWindow { id: string; index: number; name: string; active: boolean; applicationWheel?: boolean }
 export interface TmuxPaneSnapshot {text: string; top: number; truncated: boolean}
 export interface TmuxPaneHistoryPage extends TmuxPaneSnapshot {
     before?: string;

@@ -8,13 +8,15 @@ import {TerminalSearch} from './search';
 import {TerminalCopyOutput} from './copy-output';
 import {TerminalPaneHistory, TOUCH_HISTORY_ROWS} from './pane-history';
 import {isTransportInterrupted} from './transport-error';
-import {bindTextInputFallback, attachSmartCopyPasteKeys, bindContextCopyPaste, bindTerminalFocus, bindTmuxTouchScroll, forwardTerminalWheel, readClipboardText, readStoredNumber, registerWebLinks, writeStoredValue} from './addons';
+import {bindTextInputFallback, attachSmartCopyPasteKeys, bindContextCopyPaste, bindTerminalFocus, bindTmuxTouchScroll, forwardTerminalWheel, tracksWheel, readClipboardText, readStoredNumber, registerWebLinks, writeStoredValue} from './addons';
+
+type OutputHint = {cursor: number; ended: boolean; chunk?: string};
 
 export interface TerminalSession {
     readonly tmux?: TmuxPort;
     readonly inputHistory?: InputHistory;
     onOutput?(listener: (cursor: number, ended: boolean, startOffset?: number, chunk?: string) => void): Promise<() => void>;
-    readOutput(cursor: number): Promise<{output:string;cursor:number;truncated:boolean;exited:boolean;exitCode:number|null}>;
+    readOutput(cursor: number): Promise<{output:string;cursor:number;truncated:boolean;hasMore?:boolean;exited:boolean;exitCode:number|null}>;
     sendInput(data:string): Promise<void>;
     resizeTerminal(cols:number, rows:number): Promise<void>;
     dispose(): Promise<void>;
@@ -90,7 +92,7 @@ export class TerminalWidget {
     private reading?: TerminalSession;
     private outputWatch?: {stop?: () => void};
     private outputWatchFailed?: TerminalSession;
-    private outputHint?: {cursor: number; ended: boolean};
+    private outputHint?: OutputHint;
     private outputRecovery?: {attempts: number; started: number; operationId?: string};
     private resizePending = false;
     private initialResize = true;
@@ -372,6 +374,8 @@ export class TerminalWidget {
     }
 
     private scrollPaneHistory(lines: number, forward?: (lines: number) => void): boolean {
+        if (forward && !this.paneHistory?.active && this.tmuxTabs?.applicationWheel
+            && this.terminal && tracksWheel(this.terminal)) return false;
         if (this.paneHistory) return this.paneHistory.scroll(lines, this.fontSize, forward);
         this.tmuxHistory?.scroll(lines);
         return !!this.tmuxHistory;
@@ -469,7 +473,7 @@ export class TerminalWidget {
                 this.schedulePoll(10000);
                 return;
             }
-            this.wakeOutput({cursor, ended});
+            this.wakeOutput({cursor, ended, chunk: this.pendingChunk(cursor, startOffset, chunk)});
         }).then(stop => {
             if (this.outputWatch !== watch) { stop(); return; }
             watch.stop = stop;
@@ -495,7 +499,13 @@ export class TerminalWidget {
         this.resizeTimer = undefined;
         watch?.stop?.();
     }
-    private wakeOutput(hint = {cursor: this.cursor, ended: true}): void {
+    private pendingChunk(cursor: number, start?: number, chunk?: string): string | undefined {
+        if (start === undefined || !chunk || start + chunk.length !== cursor) return;
+        const previous = this.outputHint;
+        const prefix = previous?.cursor === start ? previous.chunk ?? '' : '';
+        return (prefix + chunk).slice(-32768);
+    }
+    private wakeOutput(hint: OutputHint = {cursor: this.cursor, ended: true}): void {
         if (hint.cursor <= this.cursor && !hint.ended) return;
         this.outputHint = hint;
         clearTimeout(this.timer);
@@ -770,7 +780,7 @@ export class TerminalWidget {
     private enqueueInput(data: string, mouse = false): void {
         const session = this.session;
         if (!this.active || !session || !data) return;
-        if (!mouse) this.paneHistory?.hide();
+        if (!mouse) { this.tmuxTabs?.invalidateWheel(); this.paneHistory?.hide(); }
         if ((this.pendingInput?.data.length ?? 0) + data.length > 65536) {
             this.fail(new Error(this.translate('terminal.inputLimit')));
             return;
@@ -816,7 +826,7 @@ export class TerminalWidget {
             }
             if (this.isVisible()) {
                 if (this.resizePending) this.resize();
-                this.scheduleOutputRead(page.output.length);
+                this.scheduleOutputRead(page.hasMore ?? page.output.length >= 32768);
             }
         } catch (error) {
             if (this.session !== session || !this.active || this.closed) return;
@@ -825,9 +835,19 @@ export class TerminalWidget {
         }
         finally { if (this.reading === session) this.reading = undefined; }
     }
-    private scheduleOutputRead(length: number): void {
+    private applyPendingChunk(hint: OutputHint): void {
+        // The RPC response may already include a prefix of these notifications.
+        const missing = hint.cursor - this.cursor;
+        if (!hint.chunk || hint.ended || !this.terminal || missing <= 0 || missing > hint.chunk.length) return;
+        this.terminal.write(hint.chunk.slice(-missing));
+        this.cursor = hint.cursor;
+        this.reportFirstOutput();
+    }
+    private scheduleOutputRead(more: boolean): void {
         const hint = this.outputHint;
-        const hasMore = length >= 32768 || !!hint && (hint.cursor > this.cursor || hint.ended);
+        this.outputHint = undefined;
+        if (!more && hint) this.applyPendingChunk(hint);
+        const hasMore = more || !!hint && (hint.cursor > this.cursor || hint.ended);
         const delay = hasMore ? 0 : this.outputWatch?.stop ? 10000 : 150;
         this.schedulePoll(delay);
     }

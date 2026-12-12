@@ -16,11 +16,12 @@ export class SshTerminal implements ServerTerminal {
     private disposed = false;
     private exitCode: number | null = null;
     private failure?: Category;
-    private readonly output = new TerminalOutputNotifier(this.id);
+    private readonly output: TerminalOutputNotifier;
 
     constructor(private readonly channel: ClientChannel, private readonly disconnect: () => void,
         private readonly release: () => void, private readonly log: LogExit,
         readonly inputHistory?: TerminalInputHistory, readonly tmux?: TmuxWindows, private readonly authorize?: () => void) {
+        this.output = new TerminalOutputNotifier(this.id, !!tmux);
         const started = Date.now();
         channel.setEncoding('utf8');
         channel.on('data', (chunk: string) => this.append(chunk));
@@ -51,9 +52,10 @@ export class SshTerminal implements ServerTerminal {
     async readOutput(cursor: number) {
         this.authorize?.();
         if (this.disposed) throw new SshError('SSH_DISCONNECTED');
-        const page = this.buffer.read(cursor);
+        const page = this.buffer.read(cursor, this.tmux ? 'retained' : 'page');
         if (this.ended && this.failure && cursor === this.buffer.cursor) throw new SshError(this.failure);
-        return {...page, exited: this.ended && !this.failure && page.cursor === this.buffer.cursor, exitCode: this.exitCode};
+        const hasMore = Boolean(this.ended && this.failure) || page.cursor < this.buffer.cursor;
+        return {...page, hasMore, exited: this.ended && !this.failure && page.cursor === this.buffer.cursor, exitCode: this.exitCode};
     }
     async sendInput(data: string): Promise<void> {
         if (typeof data !== 'string' || Buffer.byteLength(data) > 16384) throw new FSError('EINVAL', 'Terminal input exceeds 16 KiB');

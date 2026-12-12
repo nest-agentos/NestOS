@@ -148,6 +148,34 @@ describe('server Bash terminal', () => {
     });
 });
 
+it('coalesces sustained tmux redraws without delaying an isolated echo', async () => {
+    const {TerminalOutputNotifier} = await import('../../node-host/src/terminal/output-notifier');
+    vi.useFakeTimers({toFake: ['setTimeout', 'clearTimeout', 'performance']});
+    const notifier = new TerminalOutputNotifier('test', true), wake = vi.fn();
+    try {
+        await notifier.subscribe(wake);
+        for (let i = 0; i < 24; i++) {
+            notifier.changed(i + 1, false, i, 'x');
+            await vi.advanceTimersByTimeAsync(16);
+        }
+        await vi.advanceTimersByTimeAsync(150);
+        expect(wake.mock.calls.length).toBeLessThanOrEqual(13);
+        expect(wake.mock.calls.map(call => call[3]).join('')).toBe('x'.repeat(24));
+        notifier.changed(25, false, 24, 'y');
+        await vi.advanceTimersByTimeAsync(1);
+        expect(wake).toHaveBeenLastCalledWith(25, false, 24, 'y');
+    } finally {notifier.clear(); vi.useRealTimers();}
+});
+
+it('identifies only mouse-enabled alternate panes outside copy mode for direct scrolling', async () => {
+    const tmux = tmuxWindows('$4', async () => '@1 1 1 110 full screen\n@2 2 0 111 copy\n@3 3 0 010 shell\n@4 4 0 100 editor\n');
+    const windows = await tmux.listWindows();
+    expect(windows.filter(window => window.applicationWheel)).toEqual([
+        {id: '@1', index: 1, active: true, applicationWheel: true, name: 'full screen'},
+    ]);
+    expect(windows).toHaveLength(4);
+});
+
 it('leaves history to the full-screen app and invalidates old tmux cursors', async () => {
     let alternate = 0;
     const firstPage = Array.from({length: 600}, (_, index) => 'retained-' + index).join('\n') + '\n';
@@ -276,6 +304,7 @@ it('keeps exact cursor ranges across page boundaries, overflow and oversized wri
         for (const cursor of [0, oldest, Math.max(0, text.length - 32769), text.length]) {
             const start = Math.max(cursor, oldest);
             const output = text.slice(start, start + 32768);
+            expect(buffer.read(cursor, 'retained')).toEqual({output: text.slice(start), cursor: text.length, truncated: cursor < oldest});
             expect(buffer.read(cursor)).toEqual({output, cursor: start + output.length, truncated: cursor < oldest});
         }
     }

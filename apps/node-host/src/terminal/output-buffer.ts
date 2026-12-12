@@ -33,14 +33,15 @@ export class TerminalOutputBuffer {
         }
     }
 
-    read(cursor: number) {
+    read(cursor: number, range: 'page' | 'retained' = 'page') {
         if (!Number.isSafeInteger(cursor) || cursor < 0 || cursor > this.end)
             throw new FSError('EINVAL', 'Invalid terminal output cursor');
         const start = Math.max(cursor, this.end - LIMIT);
         const relative = start - this.base;
         const index = Math.floor(relative / PAGE);
         const first = this.pages[index]?.slice(relative % PAGE) ?? '';
-        const output = first + (this.pages[index + 1] ?? '').slice(0, PAGE - first.length);
+        const output = range === 'retained' ? first + this.pages.slice(index + 1).join('')
+            : first + (this.pages[index + 1] ?? '').slice(0, PAGE - first.length);
         return {output, cursor: start + output.length, truncated: start > cursor};
     }
 }
