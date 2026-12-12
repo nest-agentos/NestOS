@@ -13,6 +13,8 @@ import type { DreamService, SessionBrowserPort } from '@nestos/app-contracts/ser
 import { t } from '@nestos/common';
 import type { EditorOptions } from '@nestos/ui-common-adapter';
 
+const navigationState = {load: () => ({version: 1 as const, sidebarView: 'navigation'}), save() {}};
+
 function actions() {
     return { createProject: vi.fn(), createSession: vi.fn(), createChild: vi.fn(), importItems: vi.fn(),
         exportItems: vi.fn(), report: vi.fn(), retryDeletions: vi.fn(), contentChanged: vi.fn() };
@@ -60,7 +62,7 @@ it.each(['fresh', 'stale', 'event', 'project'])('prepares the visible Session si
     const id = await repository.createSession('Visible session', folder);
     const sidebar = document.createElement('aside'), main = document.createElement('main'); document.body.append(sidebar, main);
     const factory = async () => ({destroy() {}}) as never;
-    const workbench = createTestWorkbench({sidebar, container: main, repository, files, projects, directoryMounts: mounts,
+    const workbench = createTestWorkbench({workbenchState: navigationState, sidebar, container: main, repository, files, projects, directoryMounts: mounts,
         kernel: {onChanged: () => () => {}, async *listSessions() {}} as never, factory, fileFactory: factory,
         hostContext: undefined, onSelect() {}, deferNavigation: true});
     try {
@@ -87,7 +89,7 @@ it('keeps all-project sidebar sessions after refresh and shares project rows wit
     await projects.sessions.create('Collapsed conversation', await projects.sessionFolder(hidden));
     const path = folderBrowserPath(project.path), sidebar = document.createElement('aside'), main = document.createElement('main');
     document.body.append(sidebar, main);
-    const workbench = createTestWorkbench({ sidebar, container: main, repository, files, projects, directoryMounts: mounts,
+    const workbench = createTestWorkbench({workbenchState: navigationState, sidebar, container: main, repository, files, projects, directoryMounts: mounts,
         kernel: { onChanged: () => () => {}, async *listSessions() {} } as never, factory: async () => ({ destroy() {} }) as never, onSelect() {} });
     try {
         await workbench.start();
@@ -120,9 +122,13 @@ it('refreshes both sidebar views after a saved title without a repository notifi
     document.body.append(sidebar, main);
     const factory = vi.fn(async (_host: HTMLElement, _options: EditorOptions) => ({commands: {}, destroy() {}}));
     const notifications = vi.spyOn(repository, 'subscribe').mockReturnValue(() => {});
-    const readWorkbenchTags = vi.fn(async () => ({rows: [{key: sessionId, kind: 'session' as const, path: sessionId, tags: [], activityAt: 1,
-        projectId: project.project.id, projectName: project.name, title: (await repository.getManifest(sessionId)).title}], failures: []}));
-    const workbench = createTestWorkbench({sidebar, container: main, repository, files, projects, directoryMounts: mounts,
+    const readWorkbenchTags = vi.fn(async () => {
+        const manifest = await repository.getManifest(sessionId);
+        const sessionPath = folderBrowserPath(manifest.folder) + '/' + sessionId;
+        return {rows: [{key: 'session:' + sessionId, kind: 'session' as const, path: sessionPath, tags: [], activityAt: manifest.updatedAt,
+            projectId: project.project.id, projectName: project.name, title: manifest.title}], failures: []};
+    });
+    const workbench = createTestWorkbench({workbenchState: navigationState, sidebar, container: main, repository, files, projects, directoryMounts: mounts,
         kernel: {onChanged: () => () => {}, async *listSessions() {}} as never, factory: factory as never, onSelect() {}}, {readWorkbenchTags});
     try {
         await workbench.start(); await workbench.openResource(path); await workbench.openResource(sessionId);
@@ -269,7 +275,7 @@ it('opens project files before blocked navigation and discards stale navigation 
     const kernel = { onChanged: () => () => {}, async *listSessions() {} };
     const sync = vi.spyOn(ProjectNavigation.prototype, 'sync');
     let blocked: ReturnType<typeof holdProjectNavigation> | undefined;
-    const workbench = createTestWorkbench({  sidebar: sidebar, container: main, repository: repository, files: files,
+    const workbench = createTestWorkbench({workbenchState: navigationState, sidebar, container: main, repository, files,
         factory: factory as never, onSelect: () => {}, hostContext: undefined, kernel: kernel as never,
         fileFactory: factory as never, directoryMounts: mounts, projects: projects, uiPersistence: { load: () => restored, save() {} } });
     try {
@@ -372,7 +378,7 @@ it('renders directory entries before blocked sidebar navigation and ignores its 
     await source.fs.driver.createFile({parentPath: '/docs', name: 'ready.md', content: 'Ready'}); await source.dispose();
     const sidebar = document.createElement('div'), main = document.createElement('div'); document.body.append(sidebar, main);
     const kernel = {onChanged: () => () => {}, async *listSessions() {}};
-    const workbench = createTestWorkbench({ sidebar, container: main, repository, files, projects, directoryMounts: mounts,
+    const workbench = createTestWorkbench({workbenchState: navigationState, sidebar, container: main, repository, files, projects, directoryMounts: mounts,
         kernel: kernel as never, factory: async () => ({destroy() {}}) as never, onSelect() {}});
     let blocked: ReturnType<typeof holdProjectNavigation> | undefined;
     try {
@@ -406,7 +412,7 @@ it('keeps project selection separate from entry and exposes creation only in its
     const { projects, mounts, files } = await projectServices(root, repository); await projects.ensureStartup();
     const project = (await projects.current())!, path = folderBrowserPath(project.path);
     const sidebar = document.createElement('div'), main = document.createElement('div'); document.body.append(sidebar, main);
-    const workbench = createTestWorkbench({ sidebar, container: main, repository, files, projects, directoryMounts: mounts,
+    const workbench = createTestWorkbench({workbenchState: navigationState, sidebar, container: main, repository, files, projects, directoryMounts: mounts,
         kernel: { onChanged: () => () => {}, async *listSessions() {} } as never,
         factory: async () => ({ destroy() {} }) as never, onSelect() {} });
     try {
@@ -484,7 +490,7 @@ it('restores the original project scope without opening a parent directory or re
         mount.textContent = 'Retained file'; return {destroy, flushPendingSave: async () => {}, on: () => () => {}};
     });
     const before = vi.fn();
-    const workbench = createTestWorkbench({sidebar, container: main, repository, files, projects, directoryMounts: mounts,
+    const workbench = createTestWorkbench({workbenchState: navigationState, sidebar, container: main, repository, files, projects, directoryMounts: mounts,
         kernel: {onChanged: () => () => {}, async *listSessions() {}} as never, fileFactory: factory as never,
         factory: factory as never, onSelect() {}, onBeforeNavigate: before});
     try {
@@ -511,7 +517,8 @@ it('selects the known project for an absent native row without probing native ro
     const {projects,mounts,files}=await projectServices(root,repository);await projects.ensureStartup();
     const project=await projects.create('Native target'),projectRoot=folderBrowserPath(project.path);
     const sidebar=document.createElement('aside'),main=document.createElement('main');document.body.append(sidebar,main);
-    const workbench=createTestWorkbench({sidebar,container:main,repository,files,projects,directoryMounts:mounts,kernel:{onChanged:()=>()=>{},async *listSessions(){}} as never,factory:async()=>({destroy(){}}) as never,onSelect(){}});
+    const workbench = createTestWorkbench({workbenchState: navigationState, sidebar, container: main, repository, files, projects, directoryMounts: mounts,
+        kernel:{onChanged:()=>()=>{},async *listSessions(){}} as never,factory:async()=>({destroy(){}}) as never,onSelect(){}});
     try{
         await workbench.start();await workbench.setNavigationVisible(true);
         const internal=workbench as unknown as {sidebarUI:import('@nestos/vfs-ui').VFSUIShell;navigationFiles:IFileSystem;selectPath(path:string):Promise<void>;fileNavigation:Promise<void>};
@@ -532,7 +539,8 @@ it('updates connection health without reloading directories and still reloads on
     const remote={list:()=>[],projectOffline:()=>false,degraded:()=>false,diagnostics:new Map(),loadWarnings:[],connections:()=>[],onChange:(listener:(change?:{kind:'status'|'configuration'})=>void)=>{listeners.add(listener);return()=>{listeners.delete(listener);};}};
     Object.assign(projects,{remoteMounts:remote});
     const sidebar=document.createElement('aside'),main=document.createElement('main');document.body.append(sidebar,main);
-    const workbench=createTestWorkbench({sidebar,container:main,repository,files,projects,directoryMounts:mounts,kernel:{onChanged:()=>()=>{},async *listSessions(){}} as never,factory:async()=>({destroy(){}}) as never,onSelect(){}});
+    const workbench = createTestWorkbench({workbenchState: navigationState, sidebar, container: main, repository, files, projects, directoryMounts: mounts,
+        kernel:{onChanged:()=>()=>{},async *listSessions(){}} as never,factory:async()=>({destroy(){}}) as never,onSelect(){}});
     try{
         await workbench.start();await workbench.setNavigationVisible(true);await new Promise(resolve=>setTimeout(resolve,150));
         const internal=workbench as unknown as {sidebarUI:import('@nestos/vfs-ui').VFSUIShell;browser:{invalidateNavigation():Promise<void>}};

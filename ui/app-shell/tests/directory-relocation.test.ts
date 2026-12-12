@@ -2,7 +2,7 @@
 import {afterEach, expect, it, vi} from 'vitest';
 import {createVFS, MemoryBackend, FSError} from '@nestos/vfs-core';
 import {Workbench} from '../src/core/Workbench';
-import {createDirectoryList} from '../src/workbench/directory-list';
+import {createDirectoryView} from '../src/workbench/directory-list';
 import {refreshDirectoryList, relocateDirectoryList} from '@nestos/vfs-ui';
 
 afterEach(() => {document.body.replaceChildren(); vi.restoreAllMocks();});
@@ -10,7 +10,7 @@ it('discards an old in-flight missing-directory error after relocation and reads
     let reject!: (error: Error) => void;
     const old = new Promise<never>((_, fail) => {reject = fail;});
     const refresh = vi.fn().mockReturnValueOnce(old).mockResolvedValue([{id:'/new/a.md',name:'a.md',type:'file'}]);
-    const panel = document.createElement('div'), list = createDirectoryList({title:'old',path:'/old',entries:[],open(){},refresh});
+    const panel = document.createElement('div'), list = createDirectoryView({title:'old',path:'/old',entries:[],open(){},refresh}).element;
     panel.append(list); document.body.append(panel);
     const pending = refreshDirectoryList(panel);
     relocateDirectoryList(panel,'/new','new',[{id:'/new',label:'new'}]);

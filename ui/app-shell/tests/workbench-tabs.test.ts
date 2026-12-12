@@ -4,14 +4,13 @@ import { WorkbenchTabs } from '../src/workbench/tabs';
 import { WorkbenchWindows, type WorkbenchWindowBinding } from '../src/workbench/windows';
 import { WindowMaximizationState } from '../src/workbench/window-maximization';
 import { WorkbenchSidebar } from '../src/workbench/sidebar';
-import {createDirectoryList} from '../src/workbench/directory-list';
-import {refreshDirectoryList, refreshDirectorySelection} from '@nestos/vfs-ui';
+import {createDirectoryView} from '../src/workbench/directory-list';
+import {createDirectoryBreadcrumbs, refreshDirectoryList, refreshDirectorySelection} from '@nestos/vfs-ui';
 import { readWorkbenchSnapshot, type WorkbenchSnapshot } from '@nestos/workbench';
 import { connectEditorLifecycle } from '../src/browser/editor-connector';
 import { LatestViewLoad } from '../src/lifecycle/view-load';
 import {compactNavigation} from '../src/workbench/compact-navigation';
 import { Workbench } from '../src/core/Workbench';
-import { createDirectoryBreadcrumbs } from '../src/workbench/directory-breadcrumbs';
 import { FILE_ICONS } from '@nestos/common';
 import {formatDateTime} from '@nestos/ui-common';
 import { createVFS, MemoryBackend, FSError } from '@nestos/vfs-core';
@@ -79,8 +78,8 @@ it('shows project context once when a restored conversation title already includ
 
 it('clears a removed directory view, disables creation and recovers without hiding IO failures', async () => {
     const refresh = vi.fn(async () => [{ id: '/docs/a.md', name: 'a.md', type: 'file' }]);
-    const list = createDirectoryList({ title: 'Docs', path: '/docs', entries: await refresh(), open() {}, refresh,
-        actions: [{ label: 'Create', run() {} }] });
+    const list = createDirectoryView({ title: 'Docs', path: '/docs', entries: await refresh(), open() {}, refresh,
+        actions: [{ label: 'Create', run() {} }] }).element;
     refresh.mockRejectedValueOnce(new FSError('EIO', 'wrapped', undefined, undefined, new FSError('ENOENT', 'gone')));
     await refreshDirectoryList(list);
     expect(list.querySelector('[data-resource-id]')).toBeNull();
@@ -98,7 +97,7 @@ it('shares selection with its owner across select-all, sidebar changes and list 
     const options = { title: 'Docs', path: '/docs', entries: [
         { id: '/docs/a.md', name: 'a.md', type: 'file' }, { id: '/docs/b.md', name: 'b.md', type: 'file' },
     ], open() {}, select: (next: string[]) => { ids = next; }, selectedIds: () => ids };
-    const list = createDirectoryList(options);
+    const list = createDirectoryView(options).element;
     document.body.append(list);
     const checked = () => [...list.querySelectorAll<HTMLInputElement>('[data-selection-id]')].filter(c => c.checked).map(c => c.dataset.selectionId);
     expect(checked()).toEqual(['/docs/a.md']);
@@ -106,7 +105,7 @@ it('shares selection with its owner across select-all, sidebar changes and list 
     expect(ids).toEqual(['/docs/a.md', '/docs/b.md']); expect(checked()).toEqual(ids);
     ids = ['/docs/b.md', '/other/file']; refreshDirectorySelection(list);
     expect(checked()).toEqual(['/docs/b.md']); expect(ids).toContain('/other/file');
-    const restored = createDirectoryList(options);
+    const restored = createDirectoryView(options).element;
     expect(restored.querySelector<HTMLInputElement>('[data-selection-id="/docs/b.md"]')!.checked).toBe(true);
 });
 
@@ -474,10 +473,10 @@ it('restores sidebar width while ignoring obsolete collapsed sections', () => {
 });
 it('filters full filenames and preserves its query across a metadata refresh', async () => {
     const open = vi.fn(), name = '完整文件名称'.repeat(30) + '隐藏尾部.md';
-    const list = createDirectoryList({ title: 'Docs', path: '/docs', entries: [
+    const list = createDirectoryView({ title: 'Docs', path: '/docs', entries: [
         { id: '/docs/long.md', name, type: 'file', created: 1, modified: 2 },
         { id: '/docs/other.md', name: 'other.md', type: 'file' },
-    ], open, refresh: async () => [{ id: '/docs/long.md', name, type: 'file', modified: 3 }] });
+    ], open, refresh: async () => [{ id: '/docs/long.md', name, type: 'file', modified: 3 }] }).element;
     const label = list.querySelector<HTMLButtonElement>('[data-resource-id="/docs/long.md"] .workbench-directory__name')!;
     expect(Array.from(label.lastElementChild!.textContent!).length).toBe(40);
     expect(label.lastElementChild!.textContent).toMatch(/…$/);
@@ -489,10 +488,10 @@ it('filters full filenames and preserves its query across a metadata refresh', a
 });
 it('selects filtered directory rows, preserves checks across sorting and gates bulk mutations', async () => {
     const select = vi.fn(), move = vi.fn(async () => {}), remove = vi.fn(async () => {});
-    const list = createDirectoryList({ title: 'Docs', path: '/docs', entries: [
+    const list = createDirectoryView({ title: 'Docs', path: '/docs', entries: [
         { id: '/docs/a.md', name: 'a.md', type: 'file' }, { id: '/docs/b.md', name: 'b.md', type: 'file' },
     ], open() {}, select, bulkActions: [{ id: 'move', label: '移动', allows: () => true, run: move },
-        { id: 'delete', label: '删除', allows: () => false, run: remove }] }); document.body.append(list);
+        { id: 'delete', label: '删除', allows: () => false, run: remove }] }).element; document.body.append(list);
     const search = list.querySelector<HTMLInputElement>('input[type="search"]')!; search.value = 'a.md'; search.dispatchEvent(new Event('input'));
     list.querySelector<HTMLInputElement>('thead input')!.click();
     expect(select).toHaveBeenLastCalledWith(['/docs/a.md']);
@@ -632,12 +631,12 @@ it('moves a pinned open file through the shared picker and saves to its new path
 });
 
 it('shows readable file sizes before modified time and keeps unknown directory sizes empty', () => {
-    const list = createDirectoryList({ title: 'Docs', path: '/', open() {}, entries: [
+    const list = createDirectoryView({ title: 'Docs', path: '/', open() {}, entries: [
         { id: '/folder', name: 'folder', type: 'directory' },
         { id: '/empty.txt', name: 'empty.txt', type: 'file', size: 0 },
         { id: '/note.md', name: 'note.md', type: 'file', size: 1536, created: 1700000000000, modified: 1700000100000, description: '说明' },
         { id: '/image.png', name: 'image.png', type: 'file', size: 2097152 },
-    ] });
+    ] }).element;
     expect([...list.querySelectorAll('th')].map(cell => (cell as HTMLElement).dataset.column)).toEqual(['name', 'size', 'modified', 'type', 'created']);
     expect(list.querySelector('details')).toBeNull();
     expect(list.querySelector('[data-resource-id="/note.md"]')?.children).toHaveLength(5);

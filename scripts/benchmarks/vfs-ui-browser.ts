@@ -1,6 +1,7 @@
-import {createDirectoryView, createVFSBrowser, type BrowserNode, type BrowserSource} from '@nestos/vfs-ui';
+import {createFileSystemSource, MemoryBackend, type IFileSystem} from '@nestos/vfs-core';
+import {createDirectoryView, createVFSBrowser, createVFSUI, type BrowserNode, type BrowserSource} from '@nestos/vfs-ui';
 
-type Metric = {operation: string; ms: number; elements: number; calls: number};
+type Metric = {operation: string; ms: number; elements: number; calls: number; producerWrites?: number};
 const host = document.querySelector('main')!;
 const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
 const metrics: Metric[] = [];
@@ -10,7 +11,7 @@ function check(condition: unknown, code: string): asserts condition {
     if (!condition) throw Error(code);
 }
 
-// Include a layout and a paint opportunity. Data generation and HTTP are measured separately.
+// Include a layout and a paint opportunity. Seed data is prepared outside the timed operations.
 async function measure(operation: string, action: () => unknown) {
     const previous = calls, started = performance.now();
     await action();
@@ -40,7 +41,8 @@ function source(size: number, depth: number, wide = false) {
     return {port, subscribed: () => !!notify, burst(round = 0) {
         for (let i = 0; i < 500; i++) {
             const row = {...files[i]!, label: 'Changed ' + i + ' r' + round};
-            index.set(row.id, files[i] = row);
+            files[i] = row;
+            index.set(row.id, row);
             notify?.();
         }
     }};
@@ -124,7 +126,7 @@ async function stress(size: number) {
     const ui = createVFSBrowser({container: host, source: data.port, selection: true, sort: {by: 'title'},
         actions: ['pin', 'archive', 'export', 'move'].map(key => ({
             id: key, label: key, placements: ['inline', 'selection'],
-            state: ({selection, target}) => ({visible: true, enabled: !!target || selection.length > 0}), run() {},
+            state: ({selection, target}) => ({visible: true, enabled: !!target || selection.length > 0}), async run() {},
         }))});
     try {
         await ui.start();
@@ -143,9 +145,64 @@ async function stress(size: number) {
         }
     } finally {ui.destroy();}
     check(!data.subscribed(), 'OBSERVER_LEAK');
+    return summarizeRounds();
+}
+
+function summarizeRounds() {
     const sorted = metrics.map(row => row.ms).sort((a, b) => a - b);
-    return [{operation: 'stress.max', ms: sorted.at(-1), p50: sorted[9], p95: sorted[18], rounds: metrics.length,
+    const percentile = (fraction: number) => sorted[Math.ceil(sorted.length * fraction) - 1];
+    return [{operation: 'stress.max', ms: sorted.at(-1), p50: percentile(0.5), p95: percentile(0.95), rounds: metrics.length,
         calls: Math.max(...metrics.map(row => row.calls)), elements: Math.max(...metrics.map(row => row.elements))}];
+}
+
+// Count browser-side subscriptions and reads at the driver boundary, excluding the fixture producer.
+function instrument(fs: IFileSystem): IFileSystem {
+    const driver = new Proxy(fs.driver, {
+        get(target, property) {
+            const value = Reflect.get(target, property);
+            if (typeof value !== 'function') return value;
+            return (...args: unknown[]) => {
+                calls++;
+                return Reflect.apply(value, target, args);
+            };
+        },
+    });
+    return Object.create(fs, {driver: {value: driver}});
+}
+
+async function engine(size: number) {
+    const backend = new MemoryBackend();
+    await backend.init();
+    const bytes = new Uint8Array(0);
+    for (let i = 0; i < size; i++) await backend.write('/' + id(i), bytes);
+    const owner = await createFileSystemSource({backend, viewId: 'benchmark'});
+    const ui = createVFSUI({sessionListContainer: host, autoSelectFirst: false, persistence: false,
+        sort: {by: 'title'}}, instrument(owner.fs));
+    try {
+        await measure('engine.cold', () => ui.start());
+        check(mounted('/' + id(0)), 'ENGINE_NOT_READY');
+        await writeBatch(ui, owner.fs, 'Changed', i => i);
+        await writeBatch(ui, owner.fs, 'Distributed', i => Math.floor(i * size / 500));
+    } finally {
+        ui.destroy();
+        await owner.dispose();
+    }
+}
+
+async function writeBatch(ui: ReturnType<typeof createVFSUI>, fs: IFileSystem, prefix: string, offset: (i: number) => number) {
+    const path = (i: number) => '/' + id(offset(i));
+    const label = (i: number) => prefix + ' ' + i;
+    await measure('engine.' + prefix.toLowerCase(), async () => {
+        for (let i = 0; i < 500; i++) await fs.driver.updateMetadata(path(i), {title: label(i)});
+        const deadline = performance.now() + 10000;
+        while (ui.getNode(path(499))?.metadata.title !== label(499)) {
+            check(performance.now() < deadline, 'ENGINE_BATCH_TIMEOUT');
+            await frame();
+        }
+    });
+    metrics.at(-1)!.producerWrites = 500;
+    for (let i = 0; i < 500; i++) check(ui.getNode(path(i))?.metadata.title === label(i), 'ENGINE_STALE_NODE');
+    if (prefix === 'Changed') check(mounted(path(0))?.textContent?.includes(label(0)), 'ENGINE_STALE_ROW');
 }
 
 export async function run(scenario: string, size: number) {
@@ -153,6 +210,7 @@ export async function run(scenario: string, size: number) {
     host.replaceChildren();
     if (scenario === 'stress') return stress(size);
     if (scenario === 'directory') await directory(size);
+    else if (scenario === 'engine') await engine(size);
     else if (scenario === 'wide') await wide(size);
     else await navigation(size, scenario === 'deep' ? 12 : 0);
     return metrics;

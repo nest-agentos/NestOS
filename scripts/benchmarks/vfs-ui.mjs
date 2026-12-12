@@ -1,6 +1,7 @@
 import {build} from 'esbuild';
 import {execFileSync} from 'node:child_process';
 import {loadavg} from 'node:os';
+import {createHash} from 'node:crypto';
 import {resolve} from 'node:path';
 import {parseArgs} from 'node:util';
 import {chromium} from 'playwright-core';
@@ -10,7 +11,7 @@ const {values} = parseArgs({options: {
     scenario: {type: 'string', default: 'all'},
 }});
 const size = Number(values.size);
-const scenarios = ['navigation', 'directory', 'deep', 'wide', 'stress'];
+const scenarios = ['navigation', 'directory', 'deep', 'wide', 'stress', 'engine'];
 if (!Number.isSafeInteger(size) || size < 500 || !['all', ...scenarios].includes(values.scenario)) throw Error('INVALID_WORKLOAD');
 const root = resolve(process.env.NESTOS_VFS_UI_SOURCE ?? 'libraries/vfs-ui');
 const bundle = await build({
@@ -19,6 +20,7 @@ const bundle = await build({
     bundle: true, write: false, format: 'iife', globalName: 'benchmark', outdir: 'dist', platform: 'browser',
 });
 const text = ext => bundle.outputFiles.find(file => file.path.endsWith(ext)).text;
+const bundleHash = createHash('sha256').update(text('.js')).update(text('.css')).digest('hex').slice(0, 16);
 const chrome = await chromium.launch({
     executablePath: process.env.NESTOS_CHROMIUM_EXECUTABLE ?? '/usr/bin/google-chrome',
     headless: true, args: ['--disable-dev-shm-usage'],
@@ -45,8 +47,8 @@ async function trial(scenario) {
 
 try {
     const revision = cwd => execFileSync('git', ['rev-parse', '--short', 'HEAD'], {cwd, encoding: 'utf8'}).trim();
-    console.log(JSON.stringify({operation: 'vfs-ui.benchmark', version: revision('.'), library: revision(root),
-        browser: chrome.version(), load: loadavg(), size, burst: 500}));
+    console.log(JSON.stringify({operation: 'vfs-ui.benchmark', version: revision('.'), library: process.env.NESTOS_VFS_UI_SOURCE ? 'external' : revision(root),
+        browser: chrome.version(), bundleHash, load: loadavg(), size, burst: 500}));
     for (const scenario of values.scenario === 'all' ? scenarios : [values.scenario]) await trial(scenario);
 } finally {
     await chrome.close();

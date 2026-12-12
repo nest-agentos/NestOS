@@ -3,16 +3,16 @@ import { afterEach, expect, it, vi } from 'vitest';
 import type { ProjectService, ProjectSearchResult } from '@nestos/app-contracts/services';
 import { folderBrowserPath, projectConversationsPath } from '@nestos/app-contracts';
 import { createProjectDirectorySearch } from '../src/projects/project-directory-search';
-import {createDirectoryList} from '../src/workbench/directory-list';
+import {createDirectoryView} from '../src/workbench/directory-list';
 import {refreshDirectoryList} from '@nestos/vfs-ui';
 const project = {path: '/P', name: 'P', project: {id: 'p'}};
 const projects = {forFolder: async () => project} as unknown as ProjectService;
 afterEach(() => { vi.useRealTimers(); document.body.replaceChildren(); });
 it('uses literal AND for loaded directory rows without sending backend requests', () => {
-    const panel = createDirectoryList({path: '/P', title: 'P', open() {}, entries: [
+    const panel = createDirectoryView({path: '/P', title: 'P', open() {}, entries: [
         {id: 'both', name: 'Alpha-a.*.md', description: '中文 Beta', type: 'file'},
         {id: 'one', name: 'Alpha-only.md', type: 'file'},
-    ]}); document.body.append(panel);
+    ]}).element; document.body.append(panel);
     const input = panel.querySelector<HTMLInputElement>('input[type=search]')!;
     input.value = 'BETA　a.* alpha'; input.dispatchEvent(new Event('input'));
     expect(panel.querySelector('tbody')!.textContent).toContain('Alpha-a.*.md');
@@ -34,7 +34,7 @@ it('uses source file-name search beyond loaded rows, preserves scope and restore
     const path = folderBrowserPath('/P') + '/@files/nested';
     const controller = (await createProjectDirectorySearch(path, projects, {search}, open))!;
     const refresh = vi.fn(async () => [{id: 'visible', name: 'visible.md', type: 'file'}]);
-    const panel = createDirectoryList({path, title: 'nested', entries: [{id: 'visible', name: 'visible.md', type: 'file'}], open: vi.fn(), refresh, search: controller}); document.body.append(panel);
+    const panel = createDirectoryView({path, title: 'nested', entries: [{id: 'visible', name: 'visible.md', type: 'file'}], open: vi.fn(), refresh, search: controller}).element; document.body.append(panel);
     const input = panel.querySelector<HTMLInputElement>('input[type=search]')!;
     input.value = 'old'; input.dispatchEvent(new Event('input')); await vi.advanceTimersByTimeAsync(300);
     expect(search).toHaveBeenCalledWith('/P', {query: 'old', scope: 'file-name', directory: 'nested'}, expect.anything());
@@ -65,8 +65,8 @@ it('keeps query, scope and clear in order and exits focused search while abortin
     vi.useFakeTimers(); let signal: AbortSignal | undefined;
     const search = vi.fn(async (_folder, _query, options) => { signal = options.signal; return new Promise<ProjectSearchResult>(() => {}); });
     const controller = (await createProjectDirectorySearch(projectConversationsPath('/P'), projects, {search}, vi.fn()))!;
-    const panel = createDirectoryList({path: '/P', title: 'P', entries: [{id: 'visible', name: 'Visible', type: 'session'}], open() {},
-        actions: [{label: 'Create', icon: '<svg></svg>', run() {}}], search: controller}); document.body.append(panel);
+    const panel = createDirectoryView({path: '/P', title: 'P', entries: [{id: 'visible', name: 'Visible', type: 'session'}], open() {},
+        actions: [{label: 'Create', icon: '<svg></svg>', run() {}}], search: controller}).element; document.body.append(panel);
     const group = panel.querySelector<HTMLElement>('.workbench-directory__search')!, toolbar = group.parentElement!;
     const input = group.querySelector<HTMLInputElement>('input[type=search]')!, scope = group.querySelector('select')!, clear = group.querySelector<HTMLButtonElement>('[data-action="clear-search"]')!;
     expect(input.compareDocumentPosition(scope) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
@@ -86,8 +86,8 @@ it('keeps query, scope and clear in order and exits focused search while abortin
 });
 
 it('offers the same search and cancel slot for a local directory filter', () => {
-    const panel = createDirectoryList({title: 'All projects', path: '/', entries: [
-        {id: 'one', name: 'First', type: 'directory'}, {id: 'two', name: 'Second', type: 'directory'}], open() {}, menu() {}});
+    const panel = createDirectoryView({title: 'All projects', path: '/', entries: [
+        {id: 'one', name: 'First', type: 'directory'}, {id: 'two', name: 'Second', type: 'directory'}], open() {}, menu() {}}).element;
     document.body.append(panel);
     const input = panel.querySelector<HTMLInputElement>('input[type="search"]')!, toggle = panel.querySelector<HTMLButtonElement>('[data-action="toggle-search"]')!;
     expect(toggle.getAttribute('aria-label')).toBe('筛选当前目录'); toggle.click(); expect(document.activeElement).toBe(input);

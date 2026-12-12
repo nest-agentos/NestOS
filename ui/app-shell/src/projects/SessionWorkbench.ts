@@ -63,10 +63,10 @@ import { createNestOSVFSUI as createVFSUI } from '../browser/vfs-presentation';
 import { WorkbenchTabs, type WorkbenchTab } from '../workbench/tabs';
 import { WorkbenchSidebar } from '../workbench/sidebar';
 import { createDirectoryView } from '../workbench/directory-list';
-import { createDirectoryBreadcrumbs } from '../workbench/directory-breadcrumbs';
+import {directoryPresentation} from '../workbench/directory-presentation';
 import { directoryBulkActions } from '../workbench/vfs-actions';
 import { ENTITY_ICONS, FILE_BROWSER_ICONS, FILE_ICONS, harnessPresentation } from '@nestos/common';
-import {directoryObservation, observeFileChanges, presentationPersistence, refreshDirectoryList, type BrowserAction, type DirectoryEntry, type DirectoryListOptions} from '@nestos/vfs-ui';
+import {createDirectoryBreadcrumbs, directoryObservation, observeFileChanges, presentationPersistence, refreshDirectoryList, type BrowserAction, type DirectoryEntry, type DirectoryListOptions} from '@nestos/vfs-ui';
 import type { WorkbenchStatePort } from '@nestos/workbench';
 import { directoryFavoriteAction, projectFavoriteAction } from './project-favorites';
 import { FavoritesDrawer } from './FavoritesDrawer';
@@ -2182,7 +2182,7 @@ export class SessionWorkbench implements WorkspaceController {
             owner.subscriptions.push(() => this.conversationDirectories.delete(owner.panel));
         }
         if (scopes) owner.subscriptions.push(() => scopes.destroy());
-        this.tabs.setNavigationLabel(owner.id, createDirectoryBreadcrumbs(breadcrumbs, openDirectory));
+        this.tabs.setNavigationLabel(owner.id, createDirectoryBreadcrumbs(breadcrumbs, openDirectory, directoryPresentation()));
         heading.remove(); panel.append(roomError, list);if(workflowList) panel.append(workflowList.element); this.tabs.title(owner.id, list.querySelector('h2')!.textContent!);
         this.tabs.setIcon(owner.id, this.sidebarUI?.getNode(path)?.icon ?? FILE_ICONS.folder);
         if (!this.closed) this.tabs.content.replaceChildren(panel);

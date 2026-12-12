@@ -166,7 +166,7 @@ C4Component
 
 最大化状态按当前账号和浏览器标签页保存在 `sessionStorage`，并随断线视图恢复检查点保留。刷新或重建视图时，仅当启动路由打开同一窗口时恢复最大化，不额外打开资源或发起服务端请求。
 
-项目、笔记、私密、娱乐和普通文件工作区的完整目录内容页共用 `vfs-ui.createDirectoryList`，表格、工具栏、多选、面包屑与列宽调整的 DOM/CSS 归独立库。app-shell 的 workbench/directory-list 仅适配翻译、图标、业务类型、诊断和选择订阅；项目聚合读取、权限、路由、收藏及搜索服务由宿主注入。创建时间作为末列，支持排序，缺失或无效值显示“—”。
+项目、笔记、私密、娱乐和普通文件工作区的完整目录内容页共用 `vfs-ui.createDirectoryView`，表格、工具栏、分页、多选、面包屑、文件变更订阅与列宽调整归独立库。app-shell 的 workbench/directory-list 适配翻译、图标、业务类型和诊断。项目聚合读取、权限、路由、收藏及搜索服务由宿主注入。创建时间作为末列，支持排序，缺失或无效值显示“—”。
 
 娱乐工作区通过 `#/entertainment` 打开，根目录为 `/home/admin/entertainment`。独立库 `@nestos/entertainment-ui` 提供工作区配置和导航呈现，app-shell 注入翻译与图标。Web、HTTP 和 Tauri 共用标准文件工作台，首次访问通过现有 VFS 目录视图准备根目录。HTTP 将该根加入应用工作区授权表，Tauri 使用默认文件系统后端。
 
