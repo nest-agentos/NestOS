@@ -2,11 +2,14 @@ import {
   createAppBusClient,
   type AppBusClientOptions,
 } from '@nestos/appbus/client';
-import { BusError, createUuidV4, type Operation } from '@nestos/appbus/core';
-import type { ApplicationBackend, ApplicationEvents, ApplicationServices, ClientDiagnostic, DocumentChatFile, DocumentChatFileChange, ProjectFileAccess } from '@nestos/app-contracts/services';
-import { APPBUS_API_PREFIX, APPBUS_EVENT_RESOURCE, APPBUS_KANBAN_DECISION_QUERY, APPBUS_KANBAN_RESOURCE, APPBUS_MAIL_RESOURCE, APPBUS_NOTIFICATION_RESOURCE, NESTOS_APPBUS_CONTRACT, type NestosAppBusContract } from './appbus-contract';
-import {APPBUS_PAGES} from './page-startup';
-import {projectFileRequest} from './project-file-routes';
+import { BusError, createUuidV4 } from '@nestos/appbus/core';
+import type { ApplicationClient, ApplicationBackend, ApplicationEvents, ApplicationServices, ClientDiagnostic, DocumentChatFile, DocumentChatFileChange, ProjectFileAccess } from '@nestos/app-contracts/services';
+import {APPBUS_API_PREFIX, NESTOS_APPBUS_CONTRACT, type NestosAppBusContract} from './appbus-contract';
+import {kanbanModule} from './contracts/kanban';
+import {mailModule} from './contracts/mail';
+import {projectFilesModule} from './contracts/projectFiles';
+import {roomWorkflowsModule} from './contracts/roomWorkflows';
+import {appRoutes} from './appbus-routes';
 
 export type NestosAppBusClient = ReturnType<typeof createAppBusClient<NestosAppBusContract>>;
 
@@ -27,7 +30,8 @@ export function createNestosAppBusClient(options: CreateNestosAppBusOptions): Ne
     contract: NESTOS_APPBUS_CONTRACT,
     baseUrl,
     apiPrefix: APPBUS_API_PREFIX,
-    fetchImpl: resourceFetch(options.fetcher, baseUrl),
+    fetchImpl: options.fetcher,
+    routes: appRoutes,
     durableIdempotencyReady: false,
     isVisible: options.isVisible,
     onEventStateChange: options.onEventStateChange,
@@ -35,86 +39,16 @@ export function createNestosAppBusClient(options: CreateNestosAppBusOptions): Ne
   });
 }
 
-/** Bind file queries and commands to the resource while retaining AppBus request semantics. */
-function resourceFetch(fetcher: typeof fetch, baseUrl: string): typeof fetch {
-  const origin = baseUrl.replace(/\/+$/, '');
-  return (input, init) => {
-    if (typeof init?.body !== 'string' || typeof input !== 'string') return fetcher(input, init);
-    const resource = appResource(input.slice(origin.length), init.body);
-    if (resource) {
-      const method = resource.method ?? 'GET';
-      return method === 'GET' ? getResource(fetcher, origin + resource.path, init)
-        : fetcher(origin + resource.path, {...init, method});
-    }
-    return fetcher(input, init);
-  };
-}
-
-function getResource(fetcher: typeof fetch, url: string | URL, init: RequestInit) {
-  const headers = new Headers(init.headers);
-  headers.delete('content-type');
-  return fetcher(url, {...init, headers, method: 'GET', body: undefined, cache: 'no-store'});
-}
-
-function appResource(route: string, body: string): {path: string; method?: 'POST' | 'PUT'} | undefined {
-  const operation = route.slice((APPBUS_API_PREFIX + '/bus/').length);
-  const projectFile = projectFileRequest(operation, body);
-  if (projectFile) return projectFile;
-  if (operation === 'query/pages.open') {
-    const {page, read} = JSON.parse(body);
-    return {path: APPBUS_PAGES + '/' + encodeURIComponent(page) + '?' + new URLSearchParams({read: JSON.stringify(read)})};
-  }
-  if (operation === 'query/applicationEvents.baseline') return {path: APPBUS_EVENT_RESOURCE + '/baseline'};
-  if (operation === 'query/notifications.summary') return {path: APPBUS_NOTIFICATION_RESOURCE + '/summary'};
-  if (operation === 'query/notifications.list') {
-    const {limit} = JSON.parse(body);
-    return {path: APPBUS_NOTIFICATION_RESOURCE + (limit === undefined ? '' : '?limit=' + encodeURIComponent(limit))};
-  }
-  if (operation === 'command/notifications.setRead') return {path: APPBUS_NOTIFICATION_RESOURCE + '/read-status', method: 'PUT'};
-  if (operation === 'query/assistant.overview') return {path: APPBUS_API_PREFIX + '/bus/assistant/overview'};
-  if (operation === 'query/applicationEvents.read') {
-    const {after, limit, includeNotifications} = JSON.parse(body);
-    const q = new URLSearchParams();
-    if (after) {q.set('streamId', after.streamId); q.set('sequence', String(after.sequence));}
-    if (limit !== undefined) q.set('limit', String(limit));
-    if (includeNotifications) q.set('notifications', 'true');
-    return {path: APPBUS_EVENT_RESOURCE + '?' + q};
-  }
-  if (operation === 'query/kanban.taskSnapshot') {
-    const {boardId, itemId, options} = JSON.parse(body);
-    const q = options?.includeSidebar === undefined ? '' : '?includeSidebar=' + options.includeSidebar;
-    return {path: APPBUS_KANBAN_RESOURCE + '/' + encodeURIComponent(boardId) + '/tasks/' + encodeURIComponent(itemId) + q};
-  }
-  if (operation === 'query/kanban.decisionSnapshot') return {path: APPBUS_KANBAN_DECISION_QUERY, method: 'POST'};
-  if (operation === 'command/kanban.execute') return {path: APPBUS_KANBAN_RESOURCE + '/operations', method: 'POST'};
-  if (operation === 'query/mail.list' || operation === 'query/mail.thread') {
-    const path = operation === 'query/mail.list' ? APPBUS_MAIL_RESOURCE : APPBUS_MAIL_RESOURCE + '/threads';
-    return {path: path + '?' + new URLSearchParams({read: body})};
-  }
-  if (operation === 'query/mail.sourceConfigs') return {path: APPBUS_MAIL_RESOURCE + '/source-configs'};
-  if (operation === 'command/mail.markRead') return {path: APPBUS_MAIL_RESOURCE + '/read-status', method: 'PUT'};
-  if (operation === 'command/mail.setThreadsRead') return {path: APPBUS_MAIL_RESOURCE + '/read-status/batch', method: 'PUT'};
-  if (operation === 'command/mail.setThreadsArchived') return {path: APPBUS_MAIL_RESOURCE + '/archive', method: 'PUT'};
-  if (operation === 'command/mail.setThreadsPinned') return {path: APPBUS_MAIL_RESOURCE + '/pin', method: 'PUT'};
-  if (operation === 'command/mail.moveThreads') return {path: APPBUS_MAIL_RESOURCE + '/folder-assignment', method: 'PUT'};
-  if (operation === 'command/mail.createFolder') return {path: APPBUS_MAIL_RESOURCE + '/folders', method: 'POST'};
-  if (operation === 'command/mail.deleteFolder') return {path: APPBUS_MAIL_RESOURCE + '/folders/delete', method: 'POST'};
-  if (operation === 'command/mail.deleteThreads') return {path: APPBUS_MAIL_RESOURCE + '/delete', method: 'POST'};
-  if (operation === 'command/mail.saveSourceConfig') return {path: APPBUS_MAIL_RESOURCE + '/source-configs', method: 'PUT'};
-  if (operation === 'command/mail.deleteSourceConfig') return {path: APPBUS_MAIL_RESOURCE + '/source-configs/delete', method: 'POST'};
-  if (operation === 'command/mail.requestMessageRefresh') return {path: APPBUS_MAIL_RESOURCE + '/message-refresh', method: 'POST'};
-  if (operation === 'command/mail.refresh') return {path: APPBUS_MAIL_RESOURCE + '/refresh', method: 'POST'};
-}
-
 export function appBusApplicationEvents(bus: NestosAppBusClient,
     onConnected: (listener: () => void) => () => void = () => () => {}): ApplicationEvents {
+  const reads = bus.readScope();
   return {
     ...appBusEventFeed(bus, onConnected),
     listNotifications: limit => bus.request('notifications.list', {limit}),
-    notificationSummary: () => bus.request('notifications.summary', {}),
+    notificationSummary: () => reads.request('notifications.summary', {}, {share: 'inflight'}),
     async setNotificationRead(eventId, read) {
       const operationId = createUuidV4();
-      try {unwrapCommandResult(await bus.command('notifications.setRead', {eventId, read}, {operationId}), 'notifications.setRead');}
+      try {await bus.execute('notifications.setRead', {eventId, read}, {operationId});}
       catch (error) {throw mapDomainError(error, operationId);}
     },
   };
@@ -134,23 +68,25 @@ export function appBusEventFeed(bus: NestosAppBusClient, onConnected: (listener:
     },
     onChange(listener) {
       const stop = onConnected(listener);
-      const sub = bus.subscribe('application.changed', listener, {scopes: ['application'], onResync: listener});
-      return () => {sub.close(); stop();};
+      const sub = bus.subscribe('application.changed', listener, {scopes: ['application'], onResync: listener,
+        onReady: listener, onReconnect: listener});
+      return Object.assign(() => {sub.close(); stop();}, {ready: sub.ready});
     },
   };
 }
 
 export function overlayAppBusKanban(kanban: NonNullable<ApplicationServices['kanban']>, bus: NestosAppBusClient) {
+  const api = bus.bind(kanbanModule);
   return new Proxy(kanban, {get(target, key) {
     if (key === 'taskSnapshot')
       return (boardId: string, itemId: string, options?: Parameters<NonNullable<typeof target.taskSnapshot>>[2]) =>
-        bus.request('kanban.taskSnapshot', {boardId, itemId, options}).catch(error => {throw mapDomainError(error);});
+        api.taskSnapshot({boardId, itemId, options}).catch(error => {throw mapDomainError(error);});
     if (key === 'decisionSnapshot')
       return (boardId: string, query?: Parameters<NonNullable<typeof target.decisionSnapshot>>[1]) =>
-        bus.request('kanban.decisionSnapshot', {boardId, query}).catch(error => {throw mapDomainError(error);});
+        api.decisionSnapshot({boardId, query}).catch(error => {throw mapDomainError(error);});
     if (key === 'execute') return async (boardId: string, request: Parameters<typeof target.execute>[1]) => {
       try {
-        return unwrapCommandResult(await bus.command('kanban.execute', {boardId, request}, {operationId: request.operationId}), 'kanban.execute');
+        return await api.execute({boardId, request});
       } catch (error) {
         throw mapDomainError(error, request.operationId);
       }
@@ -161,37 +97,38 @@ export function overlayAppBusKanban(kanban: NonNullable<ApplicationServices['kan
 }
 
 function mapDomainError(error: unknown, operationId?: string): unknown {
-  if (error instanceof BusError && typeof error.details?.domainCode === 'string')
-    return Object.assign(new Error(error.message, {cause: error}), {code: error.details.domainCode,
-      outcome: error.outcome, operationId, requestId: error.requestId});
+  if (error instanceof BusError && error.domainCode)
+    return Object.assign(new Error(error.message, {cause: error}), {code: error.domainCode,
+      outcome: error.outcome, operationId: error.operationId ?? operationId, requestId: error.requestId});
   return error;
 }
 
 export function appBusMailClient(bus: NestosAppBusClient): Awaited<ReturnType<ApplicationBackend['mailView']>> {
-  async function run<T>(key: string, submit: (operationId: string) => Promise<Operation<T>>, explicitId?: string): Promise<T> {
-    const operationId = explicitId || createUuidV4();
-    try {return unwrapCommandResult(await submit(operationId), key);}
+  const scope = bus.scope();
+  const mail = bus.bind(mailModule, scope);
+  async function run<T>(pending: Promise<T>, operationId?: string) {
+    try {return await pending;}
     catch (error) {throw mapDomainError(error, operationId);}
   }
   return {
-    queryMail: query => bus.request('mail.list', query ?? {}).catch(error => {throw mapDomainError(error);}),
-    readThread: query => bus.request('mail.thread', query).catch(error => {throw mapDomainError(error);}),
-    confirmThreadRead: async input => {await run('mail.markRead', operationId => bus.command('mail.markRead', input, {operationId}));},
-    setThreadsRead: ({operationId, ...input}) => run('mail.setThreadsRead', id => bus.command('mail.setThreadsRead', input, {operationId: id}), operationId),
-    setThreadsArchived: ({operationId, ...input}) => run('mail.setThreadsArchived', id => bus.command('mail.setThreadsArchived', input, {operationId: id}), operationId),
-    setThreadsPinned: ({operationId, ...input}) => run('mail.setThreadsPinned', id => bus.command('mail.setThreadsPinned', input, {operationId: id}), operationId),
-    moveThreadsToFolder: ({operationId, ...input}) => run('mail.moveThreads', id => bus.command('mail.moveThreads', input, {operationId: id}), operationId),
-    createFolder: ({operationId, ...input}) => run('mail.createFolder', id => bus.command('mail.createFolder', input, {operationId: id}), operationId),
-    deleteFolder: async ({operationId, ...input}) => {await run('mail.deleteFolder', id => bus.command('mail.deleteFolder', input, {operationId: id}), operationId);},
-    deleteThreads: ({operationId, ...input}) => run('mail.deleteThreads', id => bus.command('mail.deleteThreads', input, {operationId: id}), operationId),
-    listSourceConfigs: () => bus.request('mail.sourceConfigs', {}).catch(error => {throw mapDomainError(error);}),
-    saveSourceConfig: ({operationId, ...input}) => run('mail.saveSourceConfig', id => bus.command('mail.saveSourceConfig', input, {operationId: id}), operationId),
-    deleteSourceConfig: async ({operationId, ...input}) => {await run('mail.deleteSourceConfig', id => bus.command('mail.deleteSourceConfig', input, {operationId: id}), operationId);},
+    queryMail: query => mail.list(query ?? {}).catch(error => {throw mapDomainError(error);}),
+    readThread: query => mail.thread(query).catch(error => {throw mapDomainError(error);}),
+    confirmThreadRead: async input => {await run(mail.markRead(input));},
+    setThreadsRead: ({operationId, ...input}) => run(mail.setThreadsRead(input, {operationId}), operationId),
+    setThreadsArchived: ({operationId, ...input}) => run(mail.setThreadsArchived(input, {operationId}), operationId),
+    setThreadsPinned: ({operationId, ...input}) => run(mail.setThreadsPinned(input, {operationId}), operationId),
+    moveThreadsToFolder: ({operationId, ...input}) => run(mail.moveThreads(input, {operationId}), operationId),
+    createFolder: ({operationId, ...input}) => run(mail.createFolder(input, {operationId}), operationId),
+    deleteFolder: async ({operationId, ...input}) => {await run(mail.deleteFolder(input, {operationId}), operationId);},
+    deleteThreads: ({operationId, ...input}) => run(mail.deleteThreads(input, {operationId}), operationId),
+    listSourceConfigs: () => mail.sourceConfigs({}).catch(error => {throw mapDomainError(error);}),
+    saveSourceConfig: ({operationId, ...input}) => run(mail.saveSourceConfig(input, {operationId}), operationId),
+    deleteSourceConfig: async ({operationId, ...input}) => {await run(mail.deleteSourceConfig(input, {operationId}), operationId);},
     async requestMessageRefresh({operationId, ...input}) {
-      await run('mail.requestMessageRefresh', id => bus.command('mail.requestMessageRefresh', input, {operationId: id}), operationId);
+      await run(mail.requestMessageRefresh(input, {operationId}), operationId);
     },
-    refreshMail: async () => {await run('mail.refresh', operationId => bus.command('mail.refresh', {}, {operationId}));},
-    dispose: async () => {},
+    refreshMail: async () => {await run(mail.refresh({}));},
+    dispose: async () => scope.close(),
   };
 }
 
@@ -199,23 +136,9 @@ export function appBusUiDocuments(bus: NestosAppBusClient): Pick<ApplicationBack
   return {
     readUiDocuments: names => bus.request('uiDocuments.read', {names}),
     async writeUiDocuments(documents) {
-      const op = await bus.command('uiDocuments.write', {documents}, {operationId: createUuidV4()});
-      unwrapCommandResult(op, 'uiDocuments.write');
+      await bus.execute('uiDocuments.write', {documents}, {operationId: createUuidV4()});
     },
   };
-}
-
-function unwrapCommandResult<T>(op: Operation<T>, operationName: string): T {
-  if (op.status === 'succeeded') {
-    return op.result as T;
-  }
-  if (op.status === 'unknown' || op.status === 'accepted' || op.status === 'running') {
-    throw Object.assign(
-      new Error(op.error?.message ?? `${operationName} outcome is unknown`),
-      { code: op.error?.code ?? 'CONNECTION_LOST', outcome: 'unknown', operationId: op.operationId },
-    );
-  }
-  throw op.error ?? new BusError({ code: 'INTERNAL_ERROR', message: `${operationName} failed (${op.status})` });
 }
 
 function restoreRoomFailure(error: unknown): never {
@@ -235,15 +158,6 @@ async function reconcileRoomChange(bus: NestosAppBusClient, scope: Pick<Paramete
   return restoreRoomFailure(error);
 }
 
-function encodeFileBytes(value: ArrayBuffer): string {
-  const bytes = new Uint8Array(value);
-  const parts: string[] = [];
-  for (let offset = 0; offset < bytes.length; offset += 24576) {
-    parts.push(btoa(String.fromCharCode(...bytes.subarray(offset, offset + 24576))));
-  }
-  return parts.join('');
-}
-
 function restoreFileError(error: unknown, operationId?: string): never {
   const failure = error as Partial<BusError> | undefined;
   const code = failure?.details?.fsCode;
@@ -256,8 +170,7 @@ function projectDocumentChat(path: string, bus: NestosAppBusClient, events: Appl
   const observers = new Set<() => void>();
   async function change(action: DocumentChatFileChange) {
     try {
-      const operation = await bus.command('projectDocumentChat.change', {path, change: action}, {operationId: createUuidV4()});
-      return unwrapCommandResult(operation, 'Document chat action')!;
+      return (await bus.execute('projectDocumentChat.change', {path, change: action}))!;
     } catch (error) {restoreFileError(error);}
   }
   return {
@@ -277,36 +190,37 @@ function projectDocumentChat(path: string, bus: NestosAppBusClient, events: Appl
 }
 
 export function appBusProjectFiles(bus: NestosAppBusClient): ProjectFileAccess {
-  async function command<T>(submit: (operationId: string) => Promise<Operation<T>>, operationId = createUuidV4()) {
-    try {return unwrapCommandResult(await submit(operationId), 'Project file operation');}
+  const files = bus.bind(projectFilesModule);
+  async function command<T>(pending: Promise<T>, operationId?: string) {
+    try {return await pending;}
     catch (error) {restoreFileError(error, operationId);}
   }
   const deleteAssets: ProjectFileAccess['deleteAssets'] = async (path, names, id) => {
-    await command(operationId => bus.command('projectFiles.deleteAssets', {path, names}, {operationId}), id);
+    await command(files.deleteAssets({path, names}, {operationId: id}), id);
   };
   return {
-    read: (path, signal, options) => bus.request('projectFiles.read', {path, includeEntries: options?.includeEntries, includeReadingPosition: options?.includeReadingPosition}, {signal}).catch(restoreFileError),
-    stat: (path, signal) => bus.request('projectFiles.stat', {path}, {signal}).catch(restoreFileError),
+    read: (path, signal, options) => files.read({path, includeEntries: options?.includeEntries, includeReadingPosition: options?.includeReadingPosition}, {signal}).catch(restoreFileError),
+    stat: (path, signal) => files.stat({path}, {signal}).catch(restoreFileError),
     readBytes: (path, {offset, length, signal} = {}) =>
-      bus.request('projectFiles.readBytes', {path, offset, length}, {signal}).then(value => value.data).catch(restoreFileError),
+      files.readBytes({path, offset, length}, {signal}).then(value => value.data).catch(restoreFileError),
     write: (path, content, ifRevision, id, encoding) =>
-      command(operationId => bus.command('projectFiles.write', {path, content, ifRevision, encoding}, {operationId}), id),
+      command(files.write({path, content, ifRevision, encoding}, {operationId: id}), id),
     async saveReadingPosition(path, line, id) {
-      await command(operationId => bus.command('projectFiles.saveReadingPosition', {path, line}, {operationId}), id);
+      await command(files.saveReadingPosition({path, line}, {operationId: id}), id);
     },
     rename: (path, title, id) =>
-      command(operationId => bus.command('projectFiles.rename', {path, title}, {operationId}), id),
-    async delete(path, id) {await command(operationId => bus.command('projectFiles.delete', {path}, {operationId}), id);},
-    listAssets: (path, signal) => bus.request('projectFiles.listAssets', {path}, {signal}).catch(restoreFileError),
+      command(files.rename({path, title}, {operationId: id}), id),
+    async delete(path, id) {await command(files.delete({path}, {operationId: id}), id);},
+    listAssets: (path, signal) => files.listAssets({path}, {signal}).catch(restoreFileError),
     readAsset: (path, name, signal) =>
-      bus.request('projectFiles.readAsset', {path, name}, {signal}).then(value => value?.data ?? null).catch(restoreFileError),
+      files.readAsset({path, name}, {signal}).then(value => value?.data ?? null).catch(restoreFileError),
     writeAsset: (path, name, content, id) =>
-      command(operationId => bus.command('projectFiles.writeAsset', {path, name, data: encodeFileBytes(content)}, {operationId}), id),
+      command(files.writeAsset({path, name, data: content}, {operationId: id}), id),
     deleteAssets,
     deleteAsset: (path, name, id) => deleteAssets(path, [name], id),
     pruneUnusedAssets: (path, id) =>
-      command(operationId => bus.command('projectFiles.pruneUnusedAssets', {path}, {operationId}), id).then(value => value.count),
-    readImage: (path, reference, signal) => bus.request('projectFiles.readImage', {path, reference}, {signal})
+      command(files.pruneUnusedAssets({path}, {operationId: id}), id).then(value => value.count),
+    readImage: (path, reference, signal) => files.readImage({path, reference}, {signal})
       .catch(restoreFileError),
   };
 }
@@ -320,11 +234,12 @@ export function overlayAppBusBackend(
   bus: NestosAppBusClient,
   events = appBusApplicationEvents(bus),
 ): ApplicationBackend {
+  const files = bus.bind(projectFilesModule);
   const overrides: Partial<ApplicationBackend> = {
     events,
     projectFiles: appBusProjectFiles(bus),
     projectDocumentChat: path => projectDocumentChat(path, bus, events),
-    resolveProjectSystemPath: (projectId, path, operationId) => bus.request('projectFiles.resolveSystemPath', {projectId, path, operationId})
+    resolveProjectSystemPath: (projectId, path, operationId) => files.resolveSystemPath({projectId, path, operationId})
       .catch(error => {
         const pathCode = error instanceof BusError && error.details?.pathCode;
         if (typeof pathCode === 'string') throw Object.assign(new Error(error.message, {cause: error}), {code: pathCode});
@@ -333,62 +248,40 @@ export function overlayAppBusBackend(
     assistantOverview: () => bus.request('assistant.overview', {}),
     mailView: async () => appBusMailClient(bus),
     readProjectTags: projectIds => bus.request('tags.read', projectIds ? {projectIds} : {}),
-    mutateProjectTags: mutation => bus.command('tags.mutate', {mutation}, {operationId: createUuidV4()})
-      .then(op => unwrapCommandResult(op, 'tags.mutate')),
+    mutateProjectTags: mutation => bus.execute('tags.mutate', {mutation}, {operationId: createUuidV4()}),
     ...(backend.swarmsAvailable !== false && {
       listRooms: projectId => bus.request('rooms.list', {projectId}).catch(restoreRoomFailure),
       roomTargets: projectId => bus.request('rooms.targets', {projectId}).catch(restoreRoomFailure),
       roomMentions: request => bus.request('rooms.mentions', request).catch(restoreRoomFailure),
       previewRoomReferences: request => bus.request('rooms.previewReferences', request).catch(restoreRoomFailure),
       readRoom: request => bus.request('rooms.read', request).catch(restoreRoomFailure),
-      roomWorkflows: {
-        inspectSession: request => bus.request('roomWorkflows.inspectSession', request),
-        previewRevision: request => bus.request('roomWorkflows.previewRevision', request),
-        previewAppend: request => bus.request('roomWorkflows.previewAppend', request),
-        readSnapshot: request => bus.request('roomWorkflows.readSnapshot', request),
-        readSource: request => bus.request('roomWorkflows.readSource', request),
-        listRuns: request => bus.request('roomWorkflows.listRuns', request),
-        preview: request => bus.request('roomWorkflows.preview', request),
-        readBranch: request => bus.request('roomWorkflows.readBranch', request),
-        readEntries: request => bus.request('roomWorkflows.readEntries', request),
-        fetchBlobLines: request => bus.request('roomWorkflows.fetchBlobLines', request),
-        listAudit: request => bus.request('roomWorkflows.listAudit', request),
-        readAudit: request => bus.request('roomWorkflows.readAudit', request),
-        change: request => bus.command('roomWorkflows.change', request, {operationId: request.operationId})
-          .then(op => unwrapCommandResult(op, 'roomWorkflows.change')),
-      },
+      roomWorkflows: bus.bind(roomWorkflowsModule),
       roomChains: request => bus.request('roomChains.read', request).catch(restoreRoomFailure),
-      changeRoomChain: request => bus.command('roomChains.change', request, {operationId: request.operationId})
-        .then(op => unwrapCommandResult(op, 'roomChains.change')).catch(restoreRoomFailure),
+      changeRoomChain: request => bus.execute('roomChains.change', request, {operationId: request.operationId}).catch(restoreRoomFailure),
       changeRoom: request => {
         const operationId = request.operationId ?? createUuidV4();
-        return bus.command('rooms.change', {...request, operationId}, {operationId})
-          .then(op => unwrapCommandResult(op, 'rooms.change'))
+        return bus.execute('rooms.change', {...request, operationId}, {operationId})
           .catch(error => reconcileRoomChange(bus, {projectId: request.projectId, roomId: request.roomId, operationId}, error));
       },
     }),
     discussionGroups: request => bus.request('discussionGroups.read', request).catch(restoreRoomFailure),
-    changeDiscussionGroup: request => bus.command('discussionGroups.change', request, {operationId: request.operationId})
-      .then(op => unwrapCommandResult(op, 'discussionGroups.change')).catch(restoreRoomFailure),
+    changeDiscussionGroup: request => bus.execute('discussionGroups.change', request, {operationId: request.operationId}).catch(restoreRoomFailure),
     writeUiDocuments: appBusUiDocuments(bus).writeUiDocuments,
     setPinnedWindow: backend.setPinnedWindow
       ? async (change) => {
-          const op = await bus.command('pinnedWindows.set', change, { operationId: createUuidV4() });
-          unwrapCommandResult(op, 'pinnedWindows.set');
+          await bus.execute('pinnedWindows.set', change, { operationId: createUuidV4() });
         }
       : undefined,
     saveAgentProjectScope: async (id, scope) => {
-      const op = await bus.command(
+      await bus.execute(
         'agentProjectScopes.save',
         { id, scope },
         { operationId: createUuidV4() },
       );
-      unwrapCommandResult(op, 'agentProjectScopes.save');
     },
     writeGameSave: backend.writeGameSave
       ? async (request) => {
-          const op = await bus.command('gameSaves.write', request, { operationId: createUuidV4() });
-          unwrapCommandResult(op, 'gameSaves.write');
+          await bus.execute('gameSaves.write', request, { operationId: createUuidV4() });
         }
       : undefined,
     reportClientDiagnostic: backend.reportClientDiagnostic
@@ -408,4 +301,13 @@ export function overlayAppBusBackend(
       return typeof value === 'function' ? value.bind(target) : value;
     },
   });
+}
+
+export function attachAppBus<T extends ApplicationClient>(root: T, bus: NestosAppBusClient, mode: 'workbench' | 'events') {
+  const events = appBusApplicationEvents(bus);
+  const kanban = root.services.kanban;
+  const backend = mode === 'workbench' ? overlayAppBusBackend(root.backend,bus,events)
+    : new Proxy(root.backend, {get: (target,key) => key === 'events' ? events : Reflect.get(target,key)});
+  return {...root, backend, applicationEventSource: events,
+    services: kanban ? {...root.services, kanban: overlayAppBusKanban(kanban,bus)} : root.services};
 }

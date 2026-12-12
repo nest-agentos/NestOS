@@ -525,7 +525,14 @@ describe('AppBus mTLS protection and stateless API migration', () => {
       await expect(files.readAsset(route, '../binary')).rejects.toMatchObject({code: 'EINVAL'});
 
       expect(await files.listAssets(route)).toEqual([]);
-      expect(await files.writeAsset(route, 'picture.png', Uint8Array.of(5, 6).buffer)).toEqual({name: 'picture.png'});
+      const operationId = 'asset-binary-compatibility';
+      expect(await files.writeAsset(route, 'picture.png', Uint8Array.of(5, 6).buffer, operationId)).toEqual({name: 'picture.png'});
+      const legacy = {path: route, name: 'picture.png', data: 'BQY='};
+      expect(await bus.execute('projectFiles.writeAsset', legacy, {operationId})).toEqual({name: 'picture.png'});
+      await expect(files.writeAsset(route, 'picture.png', Uint8Array.of(7).buffer, operationId))
+        .rejects.toMatchObject({code: 'IDEMPOTENCY_MISMATCH'});
+      const batch = await bus.batch([{key: 'notifications.summary', input: {}}, {key: 'applicationEvents.baseline', input: {}}]);
+      expect(batch.map(item => item.status)).toEqual(['fulfilled','fulfilled']);
       expect(await files.listAssets(route)).toMatchObject([{name: 'picture.png', size: 2}]);
       expect(new Uint8Array((await files.readAsset(route, 'picture.png'))!)).toEqual(Uint8Array.of(5, 6));
       const target = root + '/renamed.md';

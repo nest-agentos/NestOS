@@ -8,9 +8,9 @@ import {markEditorReady} from './startup-timing';
 
 type Page = {slug: string; resource?: string};
 
-export function openDirectPage(route: Page, result: Promise<StartupReadResult>, {bus: appBus, onConnected}: BrowserAppBus,
+export function openDirectPage(route: Page, result: Promise<StartupReadResult>, {bus: appBus}: BrowserAppBus,
     signal: AbortSignal, preloadThread: boolean, verifiedUser: () => string | undefined, onReady: () => void) {
-    const events = appBusApplicationEvents(appBus, onConnected);
+    const events = appBusApplicationEvents(appBus);
     const actions = pageActions(verifiedUser, signal);
     let unmount: (() => Promise<void>) | undefined;
     signal.addEventListener('abort', () => {void Promise.allSettled([unmount?.(), actions.close()]);}, {once: true});

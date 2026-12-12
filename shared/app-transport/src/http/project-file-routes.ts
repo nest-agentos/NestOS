@@ -17,15 +17,3 @@ export const PROJECT_FILE_ROUTES = {
     'command/projectFiles.deleteAssets': {method: 'POST', suffix: '/attachments/delete'},
     'command/projectFiles.pruneUnusedAssets': {method: 'POST', suffix: '/attachments/prune'},
 } as const;
-
-export function projectFileRequest(operation: string, body: string): {path: string; method?: 'POST' | 'PUT'} | undefined {
-    const route = PROJECT_FILE_ROUTES[operation as keyof typeof PROJECT_FILE_ROUTES];
-    if (!route) return;
-    const path = APPBUS_PROJECT_FILES + route.suffix;
-    if (route.method !== 'GET') return {path, method: route.method};
-    const params = new URLSearchParams();
-    for (const [key, value] of Object.entries(JSON.parse(body))) {
-        if (value !== undefined) params.set(key, String(value));
-    }
-    return {path: path + '?' + params};
-}

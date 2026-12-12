@@ -1,5 +1,5 @@
 import {BusError} from '@nestos/appbus/core';
-import type {AppBusServerRouter} from '@nestos/appbus/server';
+import {afterCommit, type AppBusServerRouter} from '@nestos/appbus/server';
 import type {ApplicationRuntime} from '@nestos/app-core';
 import {bindLocalApplicationServices, DocumentChatFileView} from '@nestos/app-core/host';
 import {workspacePath} from '@nestos/app-contracts';
@@ -15,8 +15,8 @@ export function registerProjectDocumentBus(router: AppBusServerRouter<NestosAppB
     router.registerCommand('projectDocumentChat.change', async ({path, change}, ctx) => {
         const result = await withDocument(runtime, path, 'change', ctx.requestId, audit, file => changeDocument(file, change), ctx.operationId);
         const started = performance.now();
-        await (await runtime).events.journal.append('project-document:' + ctx.operationId,
-            {type: 'project.document.changed', resourceId: path, operationId: ctx.operationId}).catch(() =>
+        await afterCommit(async () => (await runtime).events.journal.append('project-document:' + ctx.operationId,
+            {type: 'project.document.changed', resourceId: path, operationId: ctx.operationId}), () =>
                 audit?.write({event: 'appbus.project.document', operation: 'projectDocumentChat.change', stage: 'journal',
                     requestId: ctx.requestId, operationId: ctx.operationId, result: 'failure', code: 'DOCUMENT_EVENT_APPEND_FAILED',
                     durationMs: performance.now() - started}));

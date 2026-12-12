@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from './message-types';
 import {writeText} from './message-types';
 import {
+  afterCommit,
   AppBusServerRouter,
   EventStreamSession,
   InMemoryEventHub,
@@ -13,15 +14,15 @@ import { BusError } from '@nestos/appbus/core';
 import type { ApplicationRuntime } from '@nestos/app-core';
 import { bindApplicationBackend, bindLocalApplicationServices, ViewScope } from '@nestos/app-core/host';
 import type { ApplicationBackend } from '@nestos/app-contracts/services';
-import { APPBUS_API_PREFIX, NESTOS_APPBUS_CONTRACT } from '@nestos/app-transport/http';
+import { appRoutes, APPBUS_API_PREFIX, NESTOS_APPBUS_CONTRACT } from '@nestos/app-transport/http';
 import { MAX_BODY_BYTES } from '@nestos/app-transport/rpc';
 import type { AuditPort } from '../logging/audit-log';
 import { compressedJson, readBytes } from './http-response';
 import { responseOpen, startViewHeartbeat } from './view-heartbeat';
-import {registerWorkbenchBus, workbenchBusRoute} from './appbus-workbench';
-import {mailBusRoute, registerMailBus, type AppBusMailClient} from './appbus-mail';
-import {projectFileBinaryResponse, projectFileBusRoute, registerProjectFileBus} from './appbus-project-files';
-import {checkWorkflowAdmission, registerRoomWorkflowBus,workflowReceiptAuthorizer} from './appbus-room-workflows';
+import {registerWorkbenchBus} from './appbus-workbench';
+import {registerMailBus, type AppBusMailClient} from './appbus-mail';
+import {projectFileBinaryResponse, projectRequestHash, registerProjectFileBus} from './appbus-project-files';
+import {authorizeWorkflowResource, registerRoomWorkflowBus} from './appbus-room-workflows';
 import {registerProjectDocumentBus} from './appbus-project-document';
 
 export function isAppBusRoute(pathname: string): boolean {
@@ -39,7 +40,7 @@ function roomFailure(error: unknown): never {
     : ['ROOM_CONFLICT', 'ROOM_BUSY', 'ROOM_UNVERIFIED', 'ROOM_REFERENCE_CHANGED', 'ROOM_GROUP_CONFLICT',
       'ROOM_CHAIN_CONFIRMATION_CHANGED', 'ROOM_CHAIN_GROUP_CHANGED', 'ROOM_CHAIN_NOT_WAITING', 'ROOM_CHAIN_MANAGED'].includes(roomCode) ? 'CONFLICT'
     : ['ROOM_EXECUTION_UNAVAILABLE', 'ROOM_FAILED', 'ROOM_GROUP_UNAVAILABLE'].includes(roomCode) ? 'UNAVAILABLE' : 'INVALID_ARGUMENT';
-  throw new BusError({code, message: roomCode, details: {roomCode}});
+  throw new BusError({code, message: roomCode, details: {roomCode, domainCode: roomCode}});
 }
 
 /**
@@ -67,7 +68,8 @@ export class AppBusApi {
       contract: NESTOS_APPBUS_CONTRACT,
       apiPrefix: APPBUS_API_PREFIX,
       operationStore,
-      authorizer:workflowReceiptAuthorizer(runtime,operationStore),
+      authorizeResource: access => authorizeWorkflowResource(runtime, access),
+      requestHash: projectRequestHash,
       eventSource: this.eventHub,
       maxBodyBytes: MAX_BODY_BYTES,
       maxConcurrentRequestsPerUser: 64,
@@ -90,8 +92,9 @@ export class AppBusApi {
 
   private publishMailRead(operationId: string): void {
     const started = performance.now();
-    void this.runtime.then(runtime => runtime.events.journal.append('mail-read:' + operationId, {type: 'mail.read.changed', operationId}))
-      .catch(() => this.audit?.write({event: 'appbus.mail', operation: 'mail.markRead', stage: 'notification',
+    void afterCommit(async () => (await this.runtime).events.journal.append('mail-read:' + operationId, {type: 'mail.read.changed', operationId}),
+      () => this.audit?.write({event: 'appbus.mail', operation: 'mail.markRead', stage: 'notification',
+        operationId: /^[a-zA-Z0-9_.:-]{1,128}$/.test(operationId) ? operationId : undefined,
         result: 'failure', code: 'MAIL_NOTIFICATION_FAILED', durationMs: performance.now() - started}));
   }
 
@@ -141,14 +144,12 @@ export class AppBusApi {
       if (!backend.roomChains) throw new BusError({code: 'UNAVAILABLE', message: 'Room workflows unavailable'});
       return backend.roomChains(req).catch(roomFailure);
     });
-    this.router.registerCommand('roomChains.change', async (req, ctx) => {
-      if (req.operationId !== ctx.operationId) throw new BusError({code: 'INVALID_ARGUMENT', message: 'Room workflow operation ID does not match its receipt'});
+    this.router.registerCommand('roomChains.change', async req => {
       const backend = await this.getBackend();
       if (!backend.changeRoomChain) throw new BusError({code: 'UNAVAILABLE', message: 'Room workflows unavailable'});
       return backend.changeRoomChain(req).catch(roomFailure);
     });
-    this.router.registerCommand('rooms.change', async (req, ctx) => {
-      if (req.operationId !== ctx.operationId) throw new BusError({code: 'INVALID_ARGUMENT', message: 'Room operation ID does not match its receipt'});
+    this.router.registerCommand('rooms.change', async req => {
       const backend = await this.getBackend();
       if (!backend.changeRoom) throw new BusError({ code: 'UNAVAILABLE', message: 'Rooms service unavailable' });
       return {...await backend.changeRoom(req).catch(roomFailure),projectId:req.projectId};
@@ -163,8 +164,7 @@ export class AppBusApi {
       if (!backend.discussionGroups) throw new BusError({code: 'UNAVAILABLE', message: 'Discussion groups unavailable'});
       return backend.discussionGroups(req).catch(roomFailure);
     });
-    this.router.registerCommand('discussionGroups.change', async (req, ctx) => {
-      if (req.operationId !== ctx.operationId) throw new BusError({code: 'INVALID_ARGUMENT', message: 'Discussion group operation ID does not match its receipt'});
+    this.router.registerCommand('discussionGroups.change', async req => {
       const backend = await this.getBackend();
       if (!backend.changeDiscussionGroup) throw new BusError({code: 'UNAVAILABLE', message: 'Discussion groups unavailable'});
       return backend.changeDiscussionGroup(req).catch(roomFailure);
@@ -259,78 +259,86 @@ export class AppBusApi {
       if (!responseOpen(response)) return;
       this.stopApplicationEvents ??= runtime.events.onChange(() => this.scheduleApplicationHint());
     }
-    const projectFile = projectFileBusRoute(request.method, url);
-    let workbench: ReturnType<typeof workbenchBusRoute>;
-    try {workbench = workbenchBusRoute(request.method, url) ?? mailBusRoute(request.method, url);}
+    const decoded = await this.decodeResource(request,response,url);
+    if (!decoded) return;
+    await this.dispatchResource(request,response,url,auth,decoded);
+  }
+
+  private async decodeResource(request: IncomingMessage, response: ServerResponse, url: URL) {
+    let route: ReturnType<typeof appRoutes.match>;
+    try {route = appRoutes.match(request.method,url);}
     catch {
       const error = new BusError({code: 'INVALID_ARGUMENT', message: 'Malformed resource URL'});
       await compressedJson(response, error.httpStatus, error.toWire());
-      return;
+      return undefined;
     }
 
     let rawBodyBytes = 0;
-    if (workbench && request.method === 'GET') response.setHeader('Cache-Control', 'no-store');
-    let body: unknown = projectFile?.body ?? workbench?.body;
+    if (route && request.method === 'GET') response.setHeader('Cache-Control', 'no-store');
+    let body: unknown = route?.body;
     if (request.method !== 'GET' && request.method !== 'HEAD') {
       const bytes = await readBytes(request);
       rawBodyBytes = bytes.byteLength;
-      if (rawBodyBytes > 0) {
+      if (route?.binary && request.headers['content-type']?.split(';')[0] === 'application/octet-stream') {
+        body = route.binary(bytes);
+      } else if (rawBodyBytes > 0) {
         try {
           body = JSON.parse(bytes.toString('utf8'));
         } catch {
           const err = new BusError({ code: 'INVALID_ARGUMENT', message: 'Malformed JSON body' });
           await compressedJson(response, err.httpStatus, err.toWire());
-          return;
+          return undefined;
         }
       }
     }
 
-    try {
-      if (request.method === 'POST') await checkWorkflowAdmission(this.runtime,url,body);
-    } catch (error) {
-      if (!(error instanceof BusError)) throw error;
-      await compressedJson(response,error.httpStatus,error.toWire());
-      return;
-    }
+    return {route, body, rawBodyBytes};
+  }
+
+  private requestHeaders(request: IncomingMessage, response: ServerResponse) {
     const headers: Record<string, string | undefined> = {};
     for (const [k, v] of Object.entries(request.headers)) {
       headers[k.toLowerCase()] = Array.isArray(v) ? v[0] : v;
     }
     headers['x-request-id'] = String(response.getHeader('X-Request-ID') ?? '') || undefined;
-    const query: Record<string, string | undefined> = {};
-    for (const [k, v] of url.searchParams.entries()) {
-      query[k] = v;
-    }
+    return headers;
+  }
 
+  private async dispatchResource(request: IncomingMessage, response: ServerResponse, url: URL, auth: AuthContext,
+    {route, body, rawBodyBytes}: NonNullable<Awaited<ReturnType<AppBusApi['decodeResource']>>>) {
+    const headers = this.requestHeaders(request,response);
+    const query = Object.fromEntries(url.searchParams);
     const started = performance.now();
-    const readAbort = projectFile && request.method === 'GET' ? new AbortController() : undefined;
+    const readAbort = route && request.method === 'GET' ? new AbortController() : undefined;
     if (readAbort) response.once('close', () => readAbort.abort());
     const res = await this.router.handle({
-      method: workbench || projectFile ? 'POST' : request.method ?? 'GET',
-      path: projectFile?.path ?? workbench?.path ?? url.pathname,
+      method: route ? 'POST' : request.method ?? 'GET',
+      path: route ? APPBUS_API_PREFIX + '/bus/' + route.key : url.pathname,
       query,
       headers,
       body,
-      rawBodyBytes,
+      rawBodyBytes: request.method === 'GET' ? undefined : rawBodyBytes,
       auth,
       signal: readAbort?.signal,
     });
-    if (workbench) {
-      const reply = res.body as {status?: string; error?: {code?: string; outcome?: string}};
-      const operationId = headers['idempotency-key'];
-      this.audit?.write({event: 'appbus.workbench', operation: workbench.path.split('/').at(-1),
+    this.auditDispatch(route, res, headers['idempotency-key'], started);
+    for (const [k, v] of Object.entries(res.headers)) {
+      if (k.toLowerCase() !== 'content-type') response.setHeader(k, v);
+    }
+    if (route?.binaryResponse && projectFileBinaryResponse(response, res.status, res.body)) return;
+    await compressedJson(response, res.status, res.body);
+  }
+
+  private auditDispatch(route: ReturnType<typeof appRoutes.match>, res: Awaited<ReturnType<typeof this.router.handle>>,
+    operationId: string | undefined, started: number) {
+    if (route && !route.key.includes('/projectFiles.')) {
+      const reply = (res.body ?? {}) as {status?: string; error?: {code?: string; outcome?: string}};
+      this.audit?.write({event: 'appbus.workbench', operation: route.key.split('/').at(-1),
         stage: 'dispatch', result: reply.error?.outcome ?? reply.status ?? (res.status < 400 ? 'success' : 'failure'),
         code: reply.error?.code, requestId: res.headers['x-request-id'], durationMs: performance.now() - started,
         operationId: operationId && /^[a-zA-Z0-9_.:-]{1,128}$/.test(operationId) ? operationId : undefined});
     }
 
-    for (const [k, v] of Object.entries(res.headers)) {
-      if (k.toLowerCase() !== 'content-type') {
-        response.setHeader(k, v);
-      }
-    }
-    if (projectFile && projectFileBinaryResponse(response, res.status, res.body)) return;
-    await compressedJson(response, res.status, res.body);
   }
 
   private async handleEventStream(

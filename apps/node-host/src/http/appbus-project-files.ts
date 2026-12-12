@@ -1,10 +1,10 @@
 import {BusError, type RequestContext} from '@nestos/appbus/core';
 import type {ServerResponse} from './message-types';
-import type {AppBusServerRouter} from '@nestos/appbus/server';
+import {afterCommit, canonicalJson, computeRequestHash, hashChunks, KeyedExecutor, type AppBusServerRouter} from '@nestos/appbus/server';
 import {projectFileReadingPositions, type ApplicationRuntime} from '@nestos/app-core';
 import {DOCUMENT_CHAT_META_KEY, folderBrowserPath, projectRelativePath, resolveBrowserTarget, workspacePath} from '@nestos/app-contracts';
 import type {ProjectFileRead, ProjectFileStat} from '@nestos/app-contracts/services';
-import {APPBUS_API_PREFIX, APPBUS_PROJECT_FILES, PROJECT_FILE_ROUTES, type NestosAppBusContract} from '@nestos/app-transport/http';
+import type {NestosAppBusContract} from '@nestos/app-transport/http';
 import {MAX_BODY_BYTES} from '@nestos/app-transport/rpc';
 import {buildRenamedFilename, decodeFileText, encodeFileText, isFileTextEncoding, mayContainLegacyText, type FileTextEncoding} from '@nestos/common';
 import {checkOperation, createMDXFile, FSError, guessMimeType, pathUtils, type FSNode, type IFileSystem} from '@nestos/vfs-core';
@@ -13,27 +13,6 @@ import {recordResponseQueued, type AuditPort} from '../logging/audit-log';
 const projectPathPattern = /^\/folder:[^/]+(?:\/folder:[^/]+)*\/@files(?:\/|$)/;
 const textLimit = MAX_BODY_BYTES - 64 * 1024;
 const assetUploadLimit = Math.floor(textLimit * 3 / 4);
-const routes = new Map(Object.entries(PROJECT_FILE_ROUTES).map(([operation, route]) =>
-    [route.method + ' ' + APPBUS_PROJECT_FILES + route.suffix, APPBUS_API_PREFIX + '/bus/' + operation]));
-
-export function projectFileBusRoute(method: string | undefined, url: URL): {path: string; body?: unknown} | undefined {
-    const path = routes.get(method + ' ' + url.pathname);
-    if (!path) return;
-    if (method !== 'GET') return {path};
-    const params = url.searchParams;
-    return {path, body: {
-        path: params.get('path'), name: params.get('name'), reference: params.get('reference'),
-        offset: rangeValue(params.get('offset')),
-        length: rangeValue(params.get('length')),
-        includeEntries: params.get('includeEntries') === 'true' ? true : undefined,
-        includeReadingPosition: params.get('includeReadingPosition') === 'true' ? true : undefined,
-    }};
-}
-
-function rangeValue(value: string | null): number | undefined {
-    return value === null ? undefined : /^[0-9]+$/.test(value) ? Number(value) : NaN;
-}
-
 export function projectFileBinaryResponse(response: ServerResponse, status: number, value: unknown): boolean {
     if (status !== 200 || !value || typeof value !== 'object' || !('data' in value) || !(value.data instanceof ArrayBuffer)) return false;
     if (response.destroyed) return true;
@@ -61,7 +40,7 @@ export function projectFileTarget(rawPath: string): ProjectFileTarget | undefine
         if (rawPath !== canonicalPath && rawPath !== canonicalPath + '/') throw new Error();
         return {folder: target.folder, path, canonicalPath};
     } catch {
-        throw new BusError({code: 'INVALID_ARGUMENT', message: 'Invalid project file path', details: {fsCode: 'EINVAL'}});
+        throw new BusError({code: 'INVALID_ARGUMENT', message: 'Invalid project file path', details: {fsCode: 'EINVAL', domainCode: 'EINVAL'}});
     }
 }
 
@@ -141,7 +120,7 @@ function boundedBytes(data: ArrayBuffer | Uint8Array | string): ArrayBuffer {
     const bytes = typeof data === 'string' ? new TextEncoder().encode(data).buffer
         : data instanceof ArrayBuffer ? data : new Uint8Array(data).buffer;
     if (bytes.byteLength > MAX_BODY_BYTES) throw new BusError({code: 'INVALID_ARGUMENT', httpStatus: 413,
-        message: 'File payload is too large; use a smaller range', details: {fsCode: 'EFBIG'}});
+        message: 'File payload is too large; use a smaller range', details: {fsCode: 'EFBIG', domainCode: 'EFBIG'}});
     return bytes;
 }
 
@@ -158,7 +137,7 @@ async function readBytes(scope: ProjectFileScope, offset?: number, length?: numb
     const remaining = typeof node.size === 'number' ? Math.max(0, node.size - (offset ?? 0)) : undefined;
     if (remaining === 0 || length === 0) return {data: new ArrayBuffer(0)};
     if (range.length === undefined && remaining !== undefined && remaining > MAX_BODY_BYTES) throw new BusError({code: 'INVALID_ARGUMENT', httpStatus: 413,
-        message: 'File payload is too large; use a smaller range', details: {fsCode: 'EFBIG'}});
+        message: 'File payload is too large; use a smaller range', details: {fsCode: 'EFBIG', domainCode: 'EFBIG'}});
     if (length !== undefined && remaining !== undefined) range.length = Math.min(length, remaining);
     const data = await scope.fs.driver.readContent(scope.path, {encoding: 'binary', ...range, signal: scope.signal});
     return {data: boundedBytes(data)};
@@ -220,12 +199,34 @@ async function readAsset(scope: ProjectFileScope, input: string) {
     }
 }
 
-async function writeAsset(scope: ProjectFileScope, input: string, data: string) {
-    const name = attachmentName(input);
+// Stream the historical canonical base64 representation into FNV without materializing a JSON body.
+function* assetFingerprint(method: string, scope: string, data: Buffer, path: string, name: string) {
+    yield method + '\0' + scope + '\0{"data":"';
+    for (let i = 0; i < data.length; i += 49152) yield data.toString('base64', i, i + 49152);
+    yield '","name":' + canonicalJson(name) + ',"path":' + canonicalJson(path) + '}';
+}
+
+export function projectRequestHash(method: string, scope: string, payload: unknown) {
+    const input = payload as {data?: unknown; path: string; name: string};
+    if (method === 'projectFiles.writeAsset' && Buffer.isBuffer(input.data)) {
+        if (input.data.length > assetUploadLimit) throw new BusError({code: 'INVALID_ARGUMENT', message: 'Attachment too large'});
+        return hashChunks(assetFingerprint(method, scope, input.data, input.path, input.name));
+    }
+    return computeRequestHash(method,scope,payload);
+}
+
+function attachmentBytes(data: string | ArrayBuffer | Uint8Array) {
+    if (Buffer.isBuffer(data) && data.length <= assetUploadLimit) return data;
     if (typeof data !== 'string' || data.length > Math.ceil(assetUploadLimit / 3) * 4 || !/^[A-Za-z0-9+/]*={0,2}$/.test(data))
         throw new FSError('EINVAL', 'Invalid attachment body');
     const bytes = Buffer.from(data, 'base64');
-    if (bytes.toString('base64') !== data) throw new FSError('EINVAL', 'Invalid attachment encoding');
+    if (bytes.length > assetUploadLimit || bytes.toString('base64') !== data) throw new FSError('EINVAL', 'Invalid attachment encoding');
+    return bytes;
+}
+
+async function writeAsset(scope: ProjectFileScope, input: string, data: string | ArrayBuffer | Uint8Array) {
+    const name = attachmentName(input);
+    const bytes = attachmentBytes(data);
     await requireFile(scope, true);
     const entry = await scope.fs.meta.assets.putAsset(scope.path, name, bytes);
     return {name: entry.name};
@@ -297,7 +298,7 @@ export function fileFailure(error: unknown, requestId: string): BusError {
                 ? 'INVALID_ARGUMENT' : 'INTERNAL_ERROR';
     return new BusError({code, requestId, message: fsCode ? `File operation failed (${fsCode})` : 'File operation failed',
         outcome: failure.outcome === 'unknown' || failure.outcome === 'partial' || failure.outcome === 'committed' ? 'unknown' : 'failed',
-        details: fsCode ? {fsCode} : undefined});
+        details: fsCode ? {fsCode, domainCode: fsCode} : undefined});
 }
 
 type ProjectFileRouter = AppBusServerRouter<NestosAppBusContract>;
@@ -308,7 +309,7 @@ export function registerProjectFileBus(router: ProjectFileRouter, runtime: Promi
 }
 
 class ProjectFileBus {
-    private readonly writes = new Map<string, Promise<unknown>>();
+    private readonly writes = new KeyedExecutor<string>();
 
     constructor(private readonly runtime: Promise<ApplicationRuntime>, private readonly audit?: AuditPort) {}
 
@@ -403,15 +404,11 @@ class ProjectFileBus {
         run: (scope: ProjectFileScope) => Promise<T>, next?: (result: T) => string): Promise<T> {
         return this.run(name, path, ctx, async scope => {
             const key = scope.projectId + '\0' + scope.path;
-            const previous = this.writes.get(key) ?? Promise.resolve();
-            const pending = previous.catch(() => {}).then(async () => {
+            return this.writes.run(key, async () => {
                 const result = await run(scope);
                 await this.publish(scope, ctx, action, next?.(result));
                 return result;
             });
-            this.writes.set(key, pending);
-            try {return await pending;}
-            finally {if (this.writes.get(key) === pending) this.writes.delete(key);}
         });
     }
 
@@ -421,24 +418,23 @@ class ProjectFileBus {
             if (nextPath === canonicalPath) {action = 'updated'; nextPath = undefined;}
             else {
                 const destination = projectFileTarget(nextPath)!;
-                await this.notify('favorites', runtime.projects.favorites.moveFiles(projectId, [
+                await this.notify('favorites', () => runtime.projects.favorites.moveFiles(projectId, [
                     {oldPath: workspacePath(path), newPath: workspacePath(destination.path)},
                 ]), ctx, action, start);
             }
         }
         if (action === 'deleted') await this.notify('favorites',
-            runtime.projects.favorites.deleteFiles(projectId, [workspacePath(path)]), ctx, action, start);
-        await this.notify('journal', runtime.events.journal.append('project-file:' + operationId, {
+            () => runtime.projects.favorites.deleteFiles(projectId, [workspacePath(path)]), ctx, action, start);
+        await this.notify('journal', () => runtime.events.journal.append('project-file:' + operationId, {
             type: 'project.file.changed', resourceId: canonicalPath, operationId, projectFile: {projectId, action, nextPath},
         }), ctx, action, start);
     }
 
-    private async notify(stage: string, pending: Promise<unknown>, {requestId, operationId}: RequestContext, action: string, start: number) {
-        try {await pending;}
-        catch (error) {
+    private async notify(stage: string, pending: () => Promise<unknown>, {requestId, operationId}: RequestContext, action: string, start: number) {
+        await afterCommit(pending, error => {
             const failure = fileFailure(error, requestId);
             this.audit?.write({event: 'appbus.project.file', operation: 'project.file.' + action, stage, requestId, operationId,
                 result: 'failure', code: String(failure.details?.fsCode ?? failure.code), durationMs: performance.now() - start});
-        }
+        });
     }
 }

@@ -166,13 +166,18 @@ HTTP 宿主为同一认证用户提供 AppBus 资源接口和 View RPC。工作�
 | 项目文件 | `/api/v1/bus/project-files` 下的文件详情、字节范围、资产和写入资源，正文保存使用来源支持的 revision 条件 |
 | 看板 | `GET /api/v1/bus/kanban/<boardId>/tasks/<itemId>` 读取任务，`POST /api/v1/bus/kanban/decisions/query` 筛选和分页，`POST /api/v1/bus/kanban/operations` 执行命令 |
 | 账号事件 | `GET /api/v1/bus/events` 接收 SSE，`GET /api/v1/bus/application-events` 按日志代际和游标补读持久事件 |
+| 独立小查询 | `POST /api/v1/bus/query-batch` 只接纳已声明的通知摘要、事件基线。每批最多 16 项和 64 KiB，每项独立授权、校验、计量 |
 | 其他工作台资源 | 邮件、讨论组、通知、助手概览等由宿主按认证身份分发 |
+
+客户端与宿主共用 [资源路由](../shared/app-transport/src/http/appbus-routes.ts)。`PUT /api/v1/bus/project-files/attachment` 用 path 和 name 查询参数定位附件，正文使用 application/octet-stream。宿主继续接受旧版 JSON，按原规范化 base64 指纹核对操作，保留上传上限。房间和工作流命令在登记操作前检查项目权限，重复提交和读取回执仍检查当前权限。浏览器与远程 CLI 共用 attachAppBus，CLI 仅覆盖事件与看板。
 
 SSE 客户端请求 `ready=1` 时，宿主在历史补读完成后发送 ready 帧。客户端按顺序应用前面的事件后进入 Live。首次直接使用 `GET /api/v1/bus/event-batch` 也会登记应用变更观察，轮询和 SSE 共享同一用户的观察源。最后一个本地订阅关闭时，客户端停止连接和轮询。
 
 工作台分别保存自己的事件游标，断线后补读缺口，超出保留窗口时按领域恢复快照。只读查询按契约中的重试策略执行，写命令的结果不明时按原 operationId 核对回执。宿主按用户保存持久操作回执，连接断开后仍可核对原操作。
 
 2026-12-13 在 NestOS `cda50582` 与 AppBus `8c41414` 工作树上使用隔离 HTTPS 宿主、Chrome 156.0.8078.47 和 Node 26.12.1 验证。两个项目、100 条决策，宿主已启动，后台有类型检查，一分钟系统负载 4.37。新浏览器上下文冷打开看板决策页到首屏 20 条可见、状态菜单展开并确认应用按钮可点击，耗时 720 ms，同页热刷新 334 ms。各 1 次应用逻辑调用、40 个浏览器 HTTP 请求（含静态资源和 SSE）。刷新取消的是旧页面 SSE，新旧连接均收到 HTTP 200。该样本未测量底层物理存储扫描量。
+
+2026-12-13 在 NestOS `51546b2d` 与 AppBus `1539c40` 的工作树修改上沿用上述浏览器和数据规模复测。后台同时运行类型检查和 HTTP 测试，一分钟系统负载 4.56。首屏 20 行可见并确认筛选操作可用，冷打开 770 ms、热刷新 416 ms。最终复测时并行运行 CLI 与性能回归，一分钟系统负载 4.11，冷打开 556 ms、热刷新 333 ms。两轮均为 1 次逻辑 API 调用和 40 个 HTTP 请求。首屏已持有基线时，登记期间收到的提示沿用 350 ms 合并窗口。没有采集底层物理扫描量。
 
 完整签名见 [应用契约](../shared/app-contracts/src/ports/)、[AppBus 契约](../shared/app-transport/src/http/appbus-contract.ts) 和 [AppBus 宿主入口](../apps/node-host/src/http/appbus-api.ts)。SDK 的客户端、服务端与恢复机制见 [AppBus 库](../libraries/appbus/README.md)，事件语义见 [每用户事件日志](design/user-event-journal.md)。
 
