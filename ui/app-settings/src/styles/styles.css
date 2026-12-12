@@ -100,6 +100,51 @@
 .settings-terminal .settings-terminal__window-actions .workbench-window-list { display: inline-flex; }
 .settings-terminal > .ui-content-titlebar > .ui-content-titlebar__actions { flex: none; }
 
+.settings-terminal--docked > .ui-content-titlebar,
+.settings-terminal--docked > .settings-terminal__header {
+    display: none;
+}
+.settings-terminal--docked .terminal-widget {
+    container-type: size;
+}
+.settings-terminal--docked .terminal-widget__keys > .terminal-widget__more > summary {
+    position: relative;
+    min-block-size: 0;
+    block-size: var(--terminal-control-height);
+}
+.settings-terminal--docked .terminal-widget__keys > .terminal-widget__more > summary::after {
+    content: "";
+    position: absolute;
+    inset: 4px 4px auto auto;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--color-warning, #d97706);
+}
+.settings-terminal--docked .terminal-widget__more:has([data-state="connected"]) > summary::after {
+    background: var(--color-success, #16a34a);
+}
+.settings-terminal--docked .terminal-widget__more:has([data-state="expired"], [data-state="error"], [data-state="closed"]) > summary::after {
+    background: var(--color-danger, #dc2626);
+}
+.settings-terminal--docked .terminal-widget__keys .terminal-widget__menu {
+    inset-block: auto calc(100% + 4px);
+    inline-size: min(350px, 94vw);
+    max-block-size: 65vh;
+    max-block-size: min(70dvh, 100cqh - 58px);
+    box-sizing: border-box;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    white-space: normal;
+}
+.settings-terminal__navigation {
+    display: flex;
+    align-items: center;
+    border-block-end: 1px solid var(--mm-border-color, #d1d5db);
+}
+.settings-terminal__navigation :is(select, button) { min-block-size: 36px; }
+.settings-terminal--docked .terminal-widget__menu-item { min-block-size: 36px; }
+
 .settings-ssh__form {
     flex: none;
     min-inline-size: 0;

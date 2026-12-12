@@ -24,6 +24,7 @@ export interface TerminalToolbarHost {
     readonly statusSlot: HTMLElement;
     readonly actionsSlot: HTMLElement;
     readonly menuSlot?: HTMLElement;
+    readonly dockControls?: (bar: HTMLElement) => () => void;
     readonly hostResizesViewport?: boolean;
     readonly keypadIcon?: string;
     readonly keyboardIcon?: string;
@@ -42,13 +43,15 @@ export interface TerminalWidgetOptions {
 export type {CommandStore, SavedCommand} from './commands';
 export type {TerminalDictationFactory} from './input';
 const arrows: Record<string, string> = {up: 'A', down: 'B', right: 'C', left: 'D'};
-const keyGrid = [
-    ['keyboard', ''], ['interrupt', '^C'], ['jump-bottom', '⤓'],
-    ['up', '↑'], ['down', '↓'], ['left', '←'], ['right', '→'],
-    ['tab', 'Tab'], ['escape', 'Esc'], ['backspace', '⌫'], ['enter', '↵'],
-    ['copy', ''], ['paste', ''], ['ctrl', 'Ctrl'], ['alt', 'Alt'],
+const keyboardKey = ['keyboard', ''] as const;
+const keyPages = [
+    [['escape', 'Esc'], ['tab', 'Tab'], ['ctrl', 'Ctrl'], ['left', '←'], ['up', '↑'], ['down', '↓'], ['right', '→']],
+    [['jump-bottom', '⤓'], ['interrupt', '^C'], ['alt', 'Alt'], ['backspace', '⌫'], ['enter', '↵'], ['copy', ''], ['paste', '']],
+    [['slash', '/'], ['dash', '-'], ['pipe', '|'], ['tilde', '~'], ['underscore', '_'], ['colon', ':'], ['equals', '=']],
 ] as const;
-const keyCodes: Record<string, string> = {backspace: '\x7f', enter: '\r', escape: '\x1b', tab: '\t'};
+type KeyButton = typeof keyboardKey | typeof keyPages[number][number];
+const keyCodes: Record<string, string> = {backspace: '\x7f', enter: '\r', escape: '\x1b', tab: '\t',
+    slash: '/', dash: '-', pipe: '|', tilde: '~', underscore: '_', colon: ':', equals: '='};
 const FONT_SIZE_KEY = 'nestos.terminal.fontSize';
 const MIN_FONT_SIZE = 10;
 const MAX_FONT_SIZE = 20;
@@ -103,6 +106,7 @@ export class TerminalWidget {
     private ctrl = false;
     private alt = false;
     private keysOpen = false;
+    private releaseDock?: () => void;
     private composerOpen = false;
     private fullscreen = false;
     private fontSize = readStoredNumber(FONT_SIZE_KEY, DEFAULT_FONT_SIZE, MIN_FONT_SIZE, MAX_FONT_SIZE);
@@ -205,8 +209,16 @@ export class TerminalWidget {
     }
 
     private bindKeyboardButton(): void {
-        const button = this.container.querySelector<HTMLButtonElement>('[data-terminal="keyboard"]')!;
-        button.onpointerdown = event => {if (this.focusedInput()) event.preventDefault();};
+        const keys = this.container.querySelector<HTMLElement>('.terminal-widget__keys')!;
+        const preserveFocus = (event: PointerEvent) => {
+            if (this.focusedInput() && (event.target as Element).closest('button[data-terminal]')) event.preventDefault();
+        };
+        keys.onpointerdown = preserveFocus;
+        this.actionsEl!.onpointerdown = preserveFocus;
+        const track = keys.querySelector<HTMLElement>('.terminal-widget__key-track')!;
+        track.onscroll = () => {
+            if (track.clientWidth) track.dataset.page = String(Math.round(track.scrollLeft / track.clientWidth));
+        };
         this.container.addEventListener('focusin', this.updateKeyboardButton);
         this.container.addEventListener('focusout', this.handleInputBlur);
     }
@@ -250,7 +262,20 @@ export class TerminalWidget {
         </details>`;
     }
 
+    private syncKeyBar(): void {
+        const bar = this.container.querySelector<HTMLElement>('.terminal-widget__keys');
+        if (!bar) return;
+        bar.dataset.collapsed = String(!this.keysOpen);
+        if (this.keysOpen && this.visible && !this.closed && !this.fullscreen) {
+            this.releaseDock ??= this.options?.toolbarHost?.dockControls?.(bar);
+        } else {
+            this.releaseDock?.();
+            this.releaseDock = undefined;
+        }
+    }
+
     private syncToolbarMount(): void {
+        this.syncKeyBar();
         if (!this.toolbarEl || !this.statusEl || !this.windowsEl || !this.actionsEl || !this.menuEl || !this.menuControls) return;
         const host = this.options?.toolbarHost;
         if (host && this.visible && !this.fullscreen && !this.closed) {
@@ -345,7 +370,7 @@ export class TerminalWidget {
         else if (action === 'toggle-composer') this.toggleDrawer('composer');
         else if (action === 'ctrl' || action === 'alt') {
             this[action] = !this[action]; this.updateModifiers(); this.focusForDesktop();
-        } else if (Object.hasOwn(keyCodes, action)) this.sendKey(keyCodes[action]!);
+        } else if (Object.hasOwn(keyCodes, action)) this.sendBarKey(keyCodes[action]!);
         else if (Object.hasOwn(arrows, action)) this.sendArrow(arrows[action]!);
     }
 
@@ -394,7 +419,10 @@ export class TerminalWidget {
     private toggleDrawer(kind: 'keys' | 'composer'): void {
         if (kind === 'keys') {
             this.keysOpen = !this.keysOpen;
-            this.container.querySelector<HTMLElement>('.terminal-widget__keys')?.setAttribute('data-collapsed', String(!this.keysOpen));
+            if (!this.keysOpen) this.resetModifiers();
+            this.syncKeyBar();
+            const track = this.container.querySelector<HTMLElement>('.terminal-widget__key-track');
+            if (this.keysOpen && track) track.scrollLeft = 0;
             for (const root of this.controlRoots()) {
                 root.querySelectorAll('[data-terminal="toggle-keys"]').forEach(button => button.setAttribute('aria-expanded', String(this.keysOpen)));
             }
@@ -495,17 +523,19 @@ export class TerminalWidget {
     }
 
     private renderKeys(): string {
-        const button = ([key, glyph]: typeof keyGrid[number]) => {
+        const button = ([key, glyph]: KeyButton) => {
             const translation = key === 'copy' ? 'terminal.copyOutput' : key === 'keyboard' ? 'terminal.showKeyboard'
                 : key === 'jump-bottom' ? 'terminal.jumpBottom'
                 : key === 'paste' || key === 'interrupt' ? 'terminal.' + key : 'terminal.key.' + key;
-            const label = escapeHTML(this.translate(translation));
+            const label = escapeHTML(keyCodes[key] === glyph ? glyph : this.translate(translation));
             const pressed = key === 'alt' || key === 'ctrl' ? 'aria-pressed="false"' : '';
             const icon = key === 'keyboard' ? this.options?.toolbarHost?.keyboardIcon : key === 'copy' ? this.options?.toolbarHost?.copyIcon : undefined;
             return `<button class="terminal-widget__button" type="button" data-terminal="${key}" disabled aria-label="${label}" title="${label}" ${pressed}>${icon || glyph || label}</button>`;
         };
         return `<div class="terminal-widget__keys" role="group" aria-label="${escapeHTML(this.translate('terminal.keys'))}" data-collapsed="${!this.keysOpen}">
-            ${keyGrid.map(button).join('')}</div>`;
+            ${button(keyboardKey)}<div class="terminal-widget__key-track" data-page="0">
+                ${keyPages.map(page => `<div class="terminal-widget__key-page">${page.map(button).join('')}</div>`).join('')}
+            </div></div>`;
     }
     private updateModifiers(): void {
         for (const key of ['ctrl', 'alt'] as const) {
@@ -519,6 +549,17 @@ export class TerminalWidget {
     private resetModifiers(): void {
         this.ctrl = this.alt = false;
         this.updateModifiers();
+    }
+    private sendBarKey(data: string): void {
+        const field = this.input?.field;
+        if (field && this.composerOpen && this.focusedInput() === field && /^[ -~]$/.test(data)) {
+            if (field.value.length >= field.maxLength && field.selectionStart === field.selectionEnd) return;
+            this.resetModifiers();
+            field.setRangeText(data, field.selectionStart, field.selectionEnd, 'end');
+            field.dispatchEvent(new Event('input', {bubbles: true}));
+            return;
+        }
+        this.sendKey(data);
     }
     private sendKey(data: string): void {
         this.enqueueInput(this.keyInput(data)); this.focusForDesktop();
@@ -941,7 +982,7 @@ export class TerminalWidget {
     async destroy(): Promise<void> {
         this.closed = true; this.container.onclick = null;
         this.input?.destroy();
-        if (this.actionsEl) this.actionsEl.onclick = null;
+        if (this.actionsEl) { this.actionsEl.onclick = null; this.actionsEl.onpointerdown = null; }
         if (this.menuControls) this.menuControls.onclick = null;
         if (this.statusEl) this.statusEl.onclick = null;
         this.syncToolbarMount();

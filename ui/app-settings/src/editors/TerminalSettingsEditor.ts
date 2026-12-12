@@ -1,3 +1,4 @@
+import {MOBILE_NAVIGATION_QUERY, retainTitleBarNodes} from '@nestos/ui-common';
 import {RemoteTerminalSettings} from './remote-terminal-settings';
 import {LocalTerminalSettings} from './local-terminal-settings';
 import {createTerminalDictation} from './terminal-dictation';
@@ -45,6 +46,7 @@ export class TerminalSettingsEditor extends BaseSettingsEditor<ServerTerminals |
     constructor(private readonly root: HTMLElement, service: ServerTerminals | undefined, options: EditorOptions, remote?: RemoteTerminals) {
         super(root, service, options);
         this.toolbarHost = {statusSlot: this.statusSlot, actionsSlot: this.actionsSlot, menuSlot: this.menuSlot,
+            dockControls: bar => this.dockControls(bar),
             keypadIcon: ACTION_ICONS.keypad, hostResizesViewport: !!options.mountTitleBar,
             keyboardIcon: ACTION_ICONS.keyboard, copyIcon: CHAT_ICONS.copy,
             searchIcon: CHAT_ICONS.search, reconnectIcon: FILE_BROWSER_ICONS.refresh, infoIcon: ACTION_ICONS.info,
@@ -90,6 +92,43 @@ export class TerminalSettingsEditor extends BaseSettingsEditor<ServerTerminals |
         this.menu.append(summary, this.menuBody);
     }
 
+    private dockControls(bar: HTMLElement): () => void {
+        const media = window.matchMedia?.(MOBILE_NAVIGATION_QUERY + ', (pointer: coarse) and (max-height: 520px)');
+        let restore: (() => void) | undefined;
+        const update = () => {
+            if (media?.matches) restore ??= this.moveControls(bar);
+            else { restore?.(); restore = undefined; }
+        };
+        update();
+        media?.addEventListener?.('change', update);
+        return () => { media?.removeEventListener?.('change', update); restore?.(); };
+    }
+
+    private moveControls(bar: HTMLElement): () => void {
+        const back = this.body.querySelector<HTMLElement>(':scope > .ui-content-titlebar > .workbench-content-back');
+        const navigation = document.createElement('div');
+        navigation.className = 'settings-terminal__navigation';
+        const nodes = back ? [back, this.lead] : [this.lead];
+        const restore = retainTitleBarNodes([...nodes, this.actionsSlot, this.menu]);
+        this.menu.open = false;
+        navigation.append(...nodes);
+        navigation.onclick = event => {
+            if ((event.target as Element).closest('button')) this.menu.open = false;
+        };
+        navigation.onchange = () => { this.menu.open = false; };
+        this.menuBody.prepend(navigation);
+        bar.append(this.actionsSlot, this.menu);
+        this.body.classList.add('settings-terminal--docked');
+        bar.dataset.docked = 'true';
+        return () => {
+            this.menu.open = false;
+            this.body.classList.remove('settings-terminal--docked');
+            delete bar.dataset.docked;
+            restore();
+            navigation.remove();
+        };
+    }
+
     private mountFallbackHeader(): void {
         const header = document.createElement('div');
         header.className = 'settings-terminal__header';
@@ -117,11 +156,14 @@ export class TerminalSettingsEditor extends BaseSettingsEditor<ServerTerminals |
         this.menuSlot.replaceChildren();
         this.menu.open = false;
         for (const [position, item] of this.panels.entries()) {
-            const selected = position === index;
-            item.root.hidden = !selected;
-            item.panel.setVisible(selected);
+            if (position === index) continue;
+            item.root.hidden = true;
+            item.panel.setVisible(false);
         }
+        // Return shared controls before another panel takes ownership.
         const item = this.panels[index]!;
+        item.root.hidden = false;
+        item.panel.setVisible(true);
         if (!item.mounted) { item.mounted = true; await item.panel.render(); }
     }
 
@@ -136,8 +178,7 @@ export class TerminalSettingsEditor extends BaseSettingsEditor<ServerTerminals |
 
     async destroy(): Promise<void> {
         this.closed = true;
-        this.releaseTitleBar?.();
         try { await Promise.all(this.panels.map(item => item.panel.destroy())); }
-        finally { await super.destroy(); }
+        finally { this.releaseTitleBar?.(); await super.destroy(); }
     }
 }

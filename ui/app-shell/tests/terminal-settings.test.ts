@@ -806,7 +806,9 @@ it('collapses secondary keys and composer drawers by default and toggles them on
     expect(keys.dataset.collapsed).toBe('true');
     expect(composer.dataset.collapsed).toBe('true');
     expect([...keys.querySelectorAll<HTMLButtonElement>('button')].map(button => button.dataset.terminal)).toEqual([
-        'keyboard', 'interrupt', 'jump-bottom', 'up', 'down', 'left', 'right', 'tab', 'escape', 'backspace', 'enter', 'copy', 'paste', 'ctrl', 'alt',
+        'keyboard', 'escape', 'tab', 'ctrl', 'left', 'up', 'down', 'right',
+        'jump-bottom', 'interrupt', 'alt', 'backspace', 'enter', 'copy', 'paste',
+        'slash', 'dash', 'pipe', 'tilde', 'underscore', 'colon', 'equals',
     ]);
     expect(keys.querySelector('[data-terminal=keyboard] svg')).not.toBeNull();
     expect(keys.querySelector('[data-terminal=copy] svg')).not.toBeNull();
@@ -825,6 +827,52 @@ it('collapses secondary keys and composer drawers by default and toggles them on
     toggleKeys.click();
     expect(keys.dataset.collapsed).toBe('true');
 });
+it('docks the same navigation and menu on mobile and restores them on resize and collapse', async () => {
+    const media = Object.assign(new EventTarget(), {matches: true});
+    vi.stubGlobal('matchMedia', () => media);
+    const {editor, container} = fixture();
+    await editor.render();
+    const header = container.querySelector('.settings-terminal__header')!;
+    const toggle = header.querySelector<HTMLButtonElement>('[data-terminal=toggle-keys]')!;
+    const menu = header.querySelector<HTMLDetailsElement>('details:not([hidden])')!;
+    const mode = header.querySelector('select')!;
+    const bar = container.querySelector('.terminal-widget__keys')!;
+    toggle.click();
+    expect(bar.contains(toggle)).toBe(true);
+    expect(menu.contains(mode)).toBe(true);
+    expect(bar.contains(menu)).toBe(true);
+    media.matches = false;
+    media.dispatchEvent(new Event('change'));
+    expect(header.contains(menu) && header.contains(toggle) && header.contains(mode)).toBe(true);
+    media.matches = true;
+    media.dispatchEvent(new Event('change'));
+    expect(bar.contains(menu)).toBe(true);
+    toggle.click();
+    expect(header.contains(menu) && header.contains(toggle) && header.contains(mode)).toBe(true);
+    media.dispatchEvent(new Event('change'));
+    expect(bar.contains(menu)).toBe(false);
+});
+
+it('keeps symbol keys in the focused draft and sends them directly from the terminal', async () => {
+    const sendInput = vi.fn(async (_data: string) => {});
+    const session = {id: 'symbols', readOutput: vi.fn(async () => ({output: '', cursor: 0, truncated: false, exited: false, exitCode: null})),
+        sendInput, resizeTerminal: vi.fn(async () => {}), dispose: vi.fn(async () => {})};
+    const {editor, container} = fixture({openTerminal: vi.fn(async () => session)});
+    await editor.render();
+    const tap = (name: string) => container.querySelector<HTMLButtonElement>(`[data-terminal="${name}"]`)!.click();
+    tap('toggle-keys');
+    tap('toggle-composer');
+    const field = container.querySelector<HTMLTextAreaElement>('.terminal-widget__input textarea')!;
+    field.value = 'a b';
+    field.setSelectionRange(1, 2);
+    tap('pipe');
+    expect(field.value).toBe('a|b');
+    expect(sendInput).not.toHaveBeenCalled();
+    tap('toggle-composer');
+    for (const name of ['slash', 'dash', 'pipe', 'tilde', 'underscore', 'colon', 'equals']) tap(name);
+    await vi.waitFor(() => expect(sendInput).toHaveBeenCalledExactlyOnceWith('/-|~_:='));
+});
+
 it('auto-selects saved SSH connection and keeps its config form collapsed until requested', async () => {
     const connection = {id: 'srv-1', name: 'Prod', host: '10.0.0.1', port: 22, username: 'ops', credentialId: 'cred-1', target: 'main'};
     const session = {id: 'ssh-1', readOutput: vi.fn(async () => ({output: '', cursor: 0, truncated: false, exited: false, exitCode: null})),
