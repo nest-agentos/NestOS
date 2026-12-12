@@ -150,6 +150,9 @@ export interface ClientDiagnostic {
     scroll?: {
         gestures: number; steps: number; dropped: number; batches: number; maxBatch: number;
         queueMs: number; rpcMs: number; frameMs: number;
+        starts?: number; moves?: number; vertical?: number; cancelled?: number; forwarded?: number;
+        untracked?: number; local?: number; pointerMoves?: number; detached?: number; eventMs?: number; historyMs?: number;
+        frames?: number; outputs?: number; truncated?: number; bottom?: number; pending?: number; received?: number;
     };
     http?: {
         browserSessionId: string; traceId: string; spanId: string; occurredAt: number;

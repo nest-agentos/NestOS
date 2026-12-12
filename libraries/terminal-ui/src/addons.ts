@@ -1,3 +1,5 @@
+import {TouchWheel} from './touch-wheel';
+import type {ScrollDiagnostics} from './scroll-diagnostics';
 import {TOUCH_WHEEL_LIMIT} from './input-batch';
 import {reducedMotion, type TouchMomentum} from './touch-momentum';
 import type {Terminal} from '@xterm/xterm';
@@ -164,47 +166,100 @@ export function writeStoredValue(key: string, value: string): void {
 
 const TOUCH_SCROLL_MULTIPLIER = 2;
 
-type TouchGesture = {id: number; x: number; y: number; origin: number; started: number; last: number; point: Touch;
-    direction?: number; axis?: 'x' | 'y'; switched?: boolean; rowHeight?: number};
-type TouchWheel = (gesture: number, steps: number, emit: () => void) => void;
+type TouchGesture = {id: number; x: number; y: number; origin: number; started: number; last: number; lastY: number;
+    direction?: number; axis?: 'x' | 'y'; switched?: boolean; rowHeight?: number; cancelled?: boolean; ended?: boolean; wheel?: TouchWheel};
 type TouchScroll = (lines: number, forward: (lines: number) => void) => boolean;
+type TouchBinding = {screen: HTMLElement; current: () => Terminal | undefined; switchWindow: (step: -1 | 1) => void;
+    scroll?: TouchScroll; momentum?: TouchMomentum; diagnostics?: ScrollDiagnostics; signal: AbortSignal};
 
 /** Keep the non-passive listener off the browser's native history scroller. */
 export function bindTmuxTouchScroll(screen: HTMLElement, current: () => Terminal | undefined,
-    switchWindow: (step: -1 | 1) => void, scroll?: TouchScroll, momentum?: TouchMomentum, wheel?: TouchWheel): () => void {
+    switchWindow: (step: -1 | 1) => void, scroll?: TouchScroll, momentum?: TouchMomentum, diagnostics?: ScrollDiagnostics) {
     const abort = new AbortController(), signal = abort.signal;
+    const binding = {screen, current, switchWindow, scroll, momentum, diagnostics, signal};
     let sequence = 0;
+    let end: (() => void) | undefined;
     let gesture: TouchGesture | undefined;
-    const passive = {capture: true, passive: true, signal};
     screen.addEventListener('touchstart', event => {
+        end?.();
         const touch = event.touches.length === 1 ? event.touches[0] : undefined;
+        const target = event.target as Node;
         const live = current()?.element;
-        gesture = touch && live?.contains(event.target as Node) ? {id: ++sequence, x: touch.clientX, y: touch.clientY, origin: touch.clientY,
-            point: touch, started: event.timeStamp, last: event.timeStamp} : undefined;
+        if (!touch || !live?.contains(target)) return;
         momentum?.start();
-    }, passive);
-    screen.addEventListener('touchmove', event => {
-        const touch = event.touches.length === 1 ? event.touches[0] : undefined;
-        const terminal = current();
-        if (!touch || !terminal?.element || !gesture) { gesture = undefined; return; }
-        if (event.cancelable) event.preventDefault();
-        event.stopPropagation();
-        resolveGesture(gesture, touch, event.timeStamp, switchWindow);
-        if (gesture.axis === 'y') dragPane(gesture, terminal, touch, signal, scroll, momentum, wheel);
-    }, {capture: true, passive: false, signal});
-    screen.addEventListener('touchend', event => {
-        if (gesture?.axis === 'y') finishDrag(gesture, event.timeStamp, current(), momentum);
-        gesture = undefined;
-    }, passive);
-    screen.addEventListener('touchcancel', () => { gesture = undefined; momentum?.stop(); }, passive);
-    return () => { momentum?.stop(); abort.abort(); };
+        diagnostics?.touch('starts', event.timeStamp);
+        gesture = {id: ++sequence, x: touch.clientX, y: touch.clientY, origin: touch.clientY,
+            lastY: touch.clientY, started: event.timeStamp, last: event.timeStamp};
+        end = followTouch(binding, gesture, target);
+    }, {capture: true, passive: true, signal});
+    const cancel = () => { end?.(); momentum?.stop(); };
+    return Object.assign(() => { cancel(); abort.abort(); }, {cancel, flush: () => gesture?.wheel?.flush()});
+}
+
+// Browsers keep dispatching touch events to the original text span after xterm replaces it.
+function followTouch(binding: TouchBinding, gesture: TouchGesture, target: Node): () => void {
+    const {screen, diagnostics, momentum, current} = binding;
+    const abort = new AbortController(), signal = abort.signal;
+    const finish = (event?: TouchEvent) => {
+        if (signal.aborted) return;
+        abort.abort();
+        if (event?.type === 'touchend') {
+            gesture.ended = true;
+            gesture.wheel?.flush();
+            if (gesture.axis === 'y') finishDrag(gesture, event.timeStamp, current(), momentum);
+        } else {
+            gesture.cancelled = true;
+            gesture.wheel?.cancel();
+            momentum?.stop();
+            if (event) diagnostics?.touch('cancelled', event.timeStamp);
+        }
+    };
+    const move = (event: TouchEvent) => moveTouch(binding, gesture, event);
+    screen.addEventListener('pointermove', event => {
+        if (event.pointerType !== 'touch' || gesture.axis === 'x') return;
+        const y = Math.abs(event.clientY - gesture.origin);
+        if (y >= 20 && y > Math.abs(event.clientX - gesture.x)) diagnostics?.count('pointerMoves');
+    }, {capture: true, passive: true, signal});
+    listenTouch(screen, target, signal, 'touchmove', move);
+    listenTouch(screen, target, signal, 'touchend', finish);
+    listenTouch(screen, target, signal, 'touchcancel', finish);
+    return finish;
+}
+
+function listenTouch(screen: HTMLElement, target: Node, signal: AbortSignal, type: 'touchmove' | 'touchend' | 'touchcancel',
+    handle: (event: TouchEvent) => void): void {
+    const options = {capture: true, passive: type !== 'touchmove', signal};
+    screen.addEventListener(type, handle, options);
+    if (screen === target) return;
+    target.addEventListener(type, event => {
+        if (!screen.contains(target)) handle(event as TouchEvent);
+    }, options);
+}
+
+function moveTouch(binding: TouchBinding, gesture: TouchGesture, event: TouchEvent): void {
+    const touch = event.touches.length === 1 ? event.touches[0] : undefined;
+    const terminal = binding.current();
+    if (!touch || !terminal?.element || gesture.cancelled) return;
+    if (event.cancelable) event.preventDefault();
+    event.stopPropagation();
+    const diagnostics = binding.diagnostics;
+    diagnostics?.touch('moves', event.timeStamp, !binding.screen.contains(event.target as Node));
+    const resolved = gesture.axis;
+    resolveGesture(gesture, touch, event.timeStamp, binding.switchWindow);
+    if (gesture.axis !== 'y') return;
+    if (!resolved) {
+        diagnostics?.count('vertical');
+        const rect = terminal.element.getBoundingClientRect();
+        if (rect.height && gesture.origin >= rect.top + 0.8 * rect.height) diagnostics?.count('bottom');
+    }
+    dragPane(gesture, terminal, touch, binding);
 }
 
 function resolveGesture(gesture: TouchGesture, touch: Touch, time: number, switchWindow: (step: -1 | 1) => void): void {
-    const delta = gesture.point.clientY - touch.clientY;
+    const delta = gesture.lastY - touch.clientY;
     if (Math.abs(delta) >= 3) gesture.direction = Math.sign(delta);
     gesture.last = time;
-    gesture.point = touch;
+    gesture.lastY = touch.clientY;
     const x = gesture.x - touch.clientX, y = gesture.y - touch.clientY;
     if (!gesture.axis && Math.max(Math.abs(x), Math.abs(y)) >= 12) gesture.axis = Math.abs(x) > Math.abs(y) ? 'x' : 'y';
     if (gesture.axis === 'x' && !gesture.switched && Math.abs(x) >= 48) {
@@ -214,7 +269,7 @@ function resolveGesture(gesture: TouchGesture, touch: Touch, time: number, switc
 }
 
 function finishDrag(gesture: TouchGesture, now: number, terminal?: Terminal, momentum?: TouchMomentum): void {
-    const distance = gesture.origin - gesture.point.clientY;
+    const distance = gesture.origin - gesture.lastY;
     const elapsed = now - gesture.started;
     const long = Math.abs(distance) >= Math.max(64, (terminal?.element?.clientHeight ?? 0) * 0.15);
     const fast = elapsed <= 300 && now - gesture.last <= 90 && Math.abs(distance) >= elapsed * 0.65;
@@ -226,29 +281,41 @@ export function tracksWheel(terminal: Terminal): boolean {
     return tracking === 'vt200' || tracking === 'drag' || tracking === 'any';
 }
 
-function dragPane(gesture: TouchGesture, terminal: Terminal, touch: Touch, signal: AbortSignal,
-    scroll?: TouchScroll, momentum?: TouchMomentum, wheel?: TouchWheel): void {
-    const element = terminal.element!;
-    gesture.rowHeight ??= element.clientHeight / terminal.rows || 24;
-    const distance = gesture.y - touch.clientY;
-    const rows = distance / gesture.rowHeight;
-    const forward = (pending: number) => {
-        if (signal.aborted) return;
-        const steps = Math.sign(pending) * Math.min(TOUCH_WHEEL_LIMIT, Math.trunc(Math.abs(pending)));
-        const emit = () => forwardTerminalWheel(element, touch, steps, TOUCH_WHEEL_LIMIT);
-        if (wheel && tracksWheel(terminal)) wheel(gesture.id, steps, emit);
-        else emit();
-    };
+function dragPane(gesture: TouchGesture, terminal: Terminal, touch: Touch, binding: TouchBinding): void {
+    const {scroll, momentum, diagnostics} = binding;
+    gesture.rowHeight ??= terminal.element!.clientHeight / terminal.rows || 24;
+    const rows = (gesture.y - touch.clientY) / gesture.rowHeight;
     const precision = tracksWheel(terminal) ? TOUCH_SCROLL_MULTIPLIER : 1;
     const lines = momentum?.visible ? rows : Math.trunc(rows * precision) / precision;
-    if (momentum?.visible || (lines && scroll?.(lines * TOUCH_SCROLL_MULTIPLIER, forward))) {
-        gesture.y -= lines * gesture.rowHeight;
-        momentum?.move(lines * gesture.rowHeight * TOUCH_SCROLL_MULTIPLIER);
+    if (!lines) return;
+    const forward = (pending: number) => forwardDrag(gesture, terminal, pending, binding);
+    gesture.y -= lines * gesture.rowHeight;
+    const steps = lines * TOUCH_SCROLL_MULTIPLIER;
+    if (momentum?.visible || scroll?.(steps, forward)) {
+        diagnostics?.count('local');
+        momentum?.move(steps * gesture.rowHeight);
         return;
     }
-    if (!lines) return;
-    forward(lines * TOUCH_SCROLL_MULTIPLIER);
-    gesture.y -= lines * gesture.rowHeight;
+    forward(steps);
+}
+
+function forwardDrag(gesture: TouchGesture, terminal: Terminal, pending: number, binding: TouchBinding): void {
+    if (!terminal.element || binding.signal.aborted || gesture.cancelled) return;
+    const element = terminal.element;
+    const anchor = {clientX: gesture.x, clientY: gesture.origin};
+    if (!tracksWheel(terminal)) {
+        binding.diagnostics?.count('untracked');
+        forwardTerminalWheel(element, anchor, pending, TOUCH_WHEEL_LIMIT);
+        return;
+    }
+    gesture.wheel ??= new TouchWheel(terminal.rows, element.clientHeight, steps => {
+        if (binding.current() !== terminal || !tracksWheel(terminal) || gesture.cancelled) return;
+        const emit = () => forwardTerminalWheel(element, anchor, steps, Math.abs(steps));
+        if (binding.diagnostics) binding.diagnostics.dispatch(gesture.id, steps, emit);
+        else emit();
+    });
+    gesture.wheel.move(pending, Math.abs(gesture.origin - gesture.lastY), gesture.last - gesture.started);
+    if (gesture.ended) gesture.wheel.flush();
 }
 
 export function bindTerminalFocus(screen: HTMLElement, current: () => Terminal | undefined): () => void {

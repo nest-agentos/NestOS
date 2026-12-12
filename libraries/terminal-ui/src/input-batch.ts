@@ -1,12 +1,12 @@
 export const TOUCH_WHEEL_LIMIT = 8;
-export type WheelStep = {direction: number; gesture: number};
+export type WheelStep = {direction: number; gesture: number; limit?: number};
 
 /** Reduce only the unsent tail of a touch drag. Other input is an ordering boundary. */
 export class InputBatch {
     data = '';
     steps = 0;
     queuedAt = 0;
-    private tail?: {start: number; count: number; direction: number};
+    private tail?: {start: number; count: number; direction: number; gesture: number; limit: number};
 
     append(data: string, wheel?: WheelStep): number {
         if (!wheel) {
@@ -14,9 +14,12 @@ export class InputBatch {
             this.data += data;
             return 0;
         }
-        const dropped = this.tail && this.tail.direction !== wheel.direction ? this.discardTail() : 0;
-        this.tail ??= {start: this.data.length, count: 0, direction: wheel.direction};
-        if (this.tail.count >= TOUCH_WHEEL_LIMIT) return 1;
+        const {gesture, direction} = wheel;
+        const limit = Math.max(TOUCH_WHEEL_LIMIT, Math.min(64, wheel.limit ?? 0));
+        const dropped = this.tail && (this.tail.direction !== direction || this.tail.gesture !== gesture)
+            ? this.discardTail() : 0;
+        this.tail ??= {start: this.data.length, count: 0, direction, gesture, limit};
+        if (this.tail.count >= this.tail.limit) return 1;
         if (!this.steps) this.queuedAt = performance.now();
         this.steps++;
         this.tail.count++;

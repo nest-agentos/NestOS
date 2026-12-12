@@ -7,6 +7,7 @@ import {bindTmuxTouchScroll} from '../../../libraries/terminal-ui/src/addons';
 import {TerminalInput} from '../../../libraries/terminal-ui/src/input';
 import {InputBatch} from '../../../libraries/terminal-ui/src/input-batch';
 import {ScrollDiagnostics} from '../../../libraries/terminal-ui/src/scroll-diagnostics';
+import {TouchWheel} from '../../../libraries/terminal-ui/src/touch-wheel';
 import {TouchMomentum} from '../../../libraries/terminal-ui/src/touch-momentum';
 import {TmuxHistory} from '../../../libraries/terminal-ui/src/tmux-history';
 
@@ -238,12 +239,68 @@ function swipeProgram(duration: number, mode: string, pause = 0) {
     return wheel.mock.calls.map(([event]) => event.deltaY);
 }
 it('never sends an extra burst of wheel events when a swipe ends', () => {
-    expect(swipeProgram(150, 'any')).toEqual(Array(8).fill(-1));
+    expect(swipeProgram(150, 'any')).toEqual(Array(32).fill(-1));
     expect(swipeProgram(500, 'any')).toHaveLength(8);
-    expect(swipeProgram(150, 'any', 130)).toHaveLength(8);
+    expect(swipeProgram(150, 'any', 130)).toHaveLength(32);
     expect(swipeProgram(150, 'none')).toHaveLength(8);
     vi.stubGlobal('matchMedia', () => ({matches: true}));
     expect(swipeProgram(150, 'drag')).toHaveLength(8);
+});
+it('continues a touch on a detached xterm span, using the start position and only one page burst', () => {
+    const element = document.createElement('div'), span = element.appendChild(document.createElement('span'));
+    Object.defineProperty(element, 'clientHeight', {value: 640});
+    element.getBoundingClientRect = () => ({top: 0, left: 0, right: 400, bottom: 640, height: 640} as DOMRect);
+    const terminal = {element, rows: 40, modes: {mouseTrackingMode: 'any'}};
+    const wheel = vi.fn(), release = bindTmuxTouchScroll(element, () => terminal as never, vi.fn(), () => false);
+    element.addEventListener('wheel', wheel);
+    const touch = (type: string, y: number, timeStamp: number) => {
+        const event = new Event(type, {bubbles: true, cancelable: true});
+        Object.defineProperty(event, 'timeStamp', {value: timeStamp});
+        Object.defineProperty(event, 'touches', {value: [{clientX: 100, clientY: y}]});
+        span.dispatchEvent(event);
+    };
+    try {
+        touch('touchstart', 360, 0);
+        touch('touchmove', 384, 24);
+        element.replaceChildren();
+        touch('touchmove', 440, 80);
+        expect(wheel).not.toHaveBeenCalled();
+        touch('touchmove', 530, 155);
+        expect(wheel).toHaveBeenCalledTimes(32);
+        touch('touchmove', 585, 180); touch('touchend', 585, 190);
+        touch('touchmove', 330, 200);
+        expect(wheel.mock.calls.map(([e]) => e.clientY)).toEqual(Array(32).fill(360));
+    } finally { release(); }
+});
+it('cancels a pending flick, flushes after a pause and lets a reversed drag take effect immediately', async () => {
+    vi.useFakeTimers();
+    const emit = vi.fn();
+    try {
+        const cancelled = new TouchWheel(40, 640, emit);
+        cancelled.move(-2, 18, 20);
+        cancelled.cancel();
+        await vi.advanceTimersByTimeAsync(100);
+        expect(emit).not.toHaveBeenCalled();
+        const slow = new TouchWheel(40, 640, emit);
+        slow.move(-2, 18, 20);
+        await vi.advanceTimersByTimeAsync(85);
+        slow.move(-4, 50, 140);
+        const fast = new TouchWheel(40, 640, emit);
+        fast.move(3, 25, 35); fast.move(20, 185, 210);
+        fast.move(4, 220, 230); fast.move(-2, 200, 260); fast.flush();
+        expect(emit.mock.calls).toEqual([[-2], [-4], [32], [-2]]);
+    } finally { vi.useRealTimers(); }
+});
+it('retains at most one unsent page during consecutive long flicks', () => {
+    const batch = new InputBatch();
+    for (let gesture = 1; gesture <= 12; gesture++) {
+        for (let i = 0; i < 35; i++) batch.append(String.fromCharCode(64 + gesture), {gesture, direction: -1, limit: 35});
+    }
+    expect(batch.data).toBe('L'.repeat(35));
+    expect(batch.steps).toBe(35);
+    batch.append('key');
+    batch.append('d', {gesture: 13, direction: 1});
+    expect(batch.data).toBe('L'.repeat(35) + 'keyd');
 });
 it('bounds unsent touch events and replaces only the trailing direction across keyboard input', () => {
     const batch = new InputBatch(), up = {gesture: 1, direction: -1}, down = {gesture: 2, direction: 1};
@@ -275,11 +332,37 @@ it('reports a bounded slow wheel summary with separate queue, RPC and render tim
         await vi.advanceTimersByTimeAsync(810);
         expect(report).toHaveBeenCalledExactlyOnceWith({operation: 'terminal.scroll', operationId: 'test-id',
             result: 'failure', stage: 'queue', code: 'TERMINAL_SCROLL_QUEUE_SLOW', durationMs: 450,
-            scroll: {gestures: 12, steps: 96, dropped: 88, batches: 1, maxBatch: 8, queueMs: 450, rpcMs: 60, frameMs: 45}});
+            scroll: expect.objectContaining({gestures: 12, steps: 96, dropped: 88, batches: 1, maxBatch: 8,
+                forwarded: 96, received: 1, pending: 0, frames: 1, queueMs: 450, rpcMs: 60, frameMs: 45})});
         diag.record(13, 0);
         diag.begin(batch)!(true);
         expect(report).toHaveBeenCalledOnce();
     } finally {diag.reset(); vi.useRealTimers();}
+});
+it.each(['touch', 'wheel', 'queue', 'rpc', 'history', 'output'])('identifies a stalled %s even without a send receipt', async stage => {
+    vi.useFakeTimers({toFake: ['performance', 'setTimeout', 'clearTimeout']});
+    const report = vi.fn(), diag = new ScrollDiagnostics(() => 'test-id', report);
+    const batch = new InputBatch();
+    try {
+        diag.touch('starts', 0);
+        diag.count('pointerMoves');
+        if (stage !== 'touch') {
+            diag.touch('moves', 0, true);
+            diag.count('vertical');
+        }
+        if (stage === 'queue' || stage === 'rpc') {
+            diag.dispatch(1, 1, () => diag.record(1, batch.append('private', diag.wheel)));
+            if (stage === 'rpc') diag.begin(batch);
+        } else if (stage === 'history') diag.history();
+        else if (stage === 'wheel') diag.dispatch(1, 3, () => {});
+        else if (stage === 'output') diag.output(true);
+        await vi.advanceTimersByTimeAsync(810);
+        expect(report).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({stage, scroll: expect.objectContaining({
+            starts: 1, pointerMoves: 1, detached: Number(stage !== 'touch'), received: 0,
+            pending: Number(['queue', 'rpc', 'history'].includes(stage)),
+        })}));
+        expect(JSON.stringify(report.mock.calls)).not.toContain('private');
+    } finally { diag.reset(); vi.useRealTimers(); }
 });
 it('keeps the latest direction during delayed sends and preserves interleaved keystrokes', async () => {
     let finish!: () => void;

@@ -1,5 +1,7 @@
 import {afterEach, describe, expect, it, vi} from 'vitest';
 import {NodeServerTerminals} from '../../node-host/src/terminal/server-terminals';
+import {TerminalOutputBuffer} from '../../node-host/src/terminal/output-buffer';
+import {TerminalOutputNotifier} from '../../node-host/src/terminal/output-notifier';
 import {tmuxWindows} from '../../node-host/src/terminal/tmux-windows';
 import type {ServerTerminal} from '@nestos/app-contracts/services';
 import {RpcPeer, installViewProjections} from '@nestos/app-transport/application';
@@ -149,7 +151,6 @@ describe('server Bash terminal', () => {
 });
 
 it('coalesces sustained tmux redraws without delaying an isolated echo', async () => {
-    const {TerminalOutputNotifier} = await import('../../node-host/src/terminal/output-notifier');
     vi.useFakeTimers({toFake: ['setTimeout', 'clearTimeout', 'performance']});
     const notifier = new TerminalOutputNotifier('test', true), wake = vi.fn();
     try {
@@ -164,6 +165,52 @@ it('coalesces sustained tmux redraws without delaying an isolated echo', async (
         notifier.changed(25, false, 24, 'y');
         await vi.advanceTimersByTimeAsync(1);
         expect(wake).toHaveBeenLastCalledWith(25, false, 24, 'y');
+    } finally {notifier.clear(); vi.useRealTimers();}
+});
+
+it('bounds escaped tmux output on the event stream and preserves every retained byte across cursor-only hints', async () => {
+    vi.useFakeTimers({toFake: ['setTimeout', 'clearTimeout', 'performance']});
+    const report = vi.spyOn(console, 'info').mockImplementation(() => {});
+    const notifier = new TerminalOutputNotifier('test', true), buffer = new TerminalOutputBuffer();
+    const redraw = '\x1b[1m界'.repeat(1024);
+    let received = '', bytes = 0;
+    const wake = vi.fn((_cursor: number, _ended: boolean, start?: number, chunk?: string) => {
+        if (chunk !== undefined) bytes += Buffer.byteLength(JSON.stringify(chunk));
+        received += chunk !== undefined && start === received.length ? chunk : buffer.read(received.length, 'retained').output;
+    });
+    try {
+        await notifier.subscribe(wake);
+        for (let i = 0; i < 60; i++) {
+            const offset = buffer.cursor;
+            buffer.append(redraw);
+            notifier.changed(buffer.cursor, false, offset, redraw);
+            await vi.advanceTimersByTimeAsync(64);
+        }
+        await vi.advanceTimersByTimeAsync(200);
+        expect(received).toBe(redraw.repeat(60));
+        expect(bytes).toBeLessThanOrEqual((64 + 4 * 32) * 1024);
+        expect(wake.mock.calls.some(call => call[2] === undefined && call[3] === undefined)).toBe(true);
+        expect(report).toHaveBeenCalledExactlyOnceWith('[TerminalOutput]', expect.objectContaining({code: 'TERMINAL_OUTPUT_CURSOR_ONLY'}));
+        expect(JSON.stringify(report.mock.calls)).not.toContain('界');
+        expect(wake.mock.calls.length).toBeLessThanOrEqual(36);
+        notifier.changed(buffer.cursor + 1, false, buffer.cursor, 'x');
+        await vi.advanceTimersByTimeAsync(1);
+        expect(wake).toHaveBeenLastCalledWith(buffer.cursor + 1, false, buffer.cursor, 'x');
+    } finally {report.mockRestore(); notifier.clear(); vi.useRealTimers();}
+});
+
+it('leaves regular terminal echoes inline regardless of the tmux budget', async () => {
+    vi.useFakeTimers({toFake: ['setTimeout', 'clearTimeout', 'performance']});
+    const notifier = new TerminalOutputNotifier('test'), wake = vi.fn();
+    const chunk = '字'.repeat(8192);
+    try {
+        await notifier.subscribe(wake);
+        for (let i = 0; i < 8; i++) {
+            notifier.changed((i + 1) * chunk.length, false, i * chunk.length, chunk);
+            await vi.advanceTimersByTimeAsync(16);
+        }
+        expect(wake).toHaveBeenCalledTimes(8);
+        expect(wake.mock.calls.every(call => call[3] === chunk)).toBe(true);
     } finally {notifier.clear(); vi.useRealTimers();}
 });
 

@@ -1,8 +1,11 @@
-import {createModuleLogger} from '@nestos/common';
+import {createModuleLogger, diagnosticContext} from '@nestos/common';
 import {FSError} from '@nestos/vfs-core';
 
 const log = createModuleLogger('terminal-output');
 const MAX_INLINE_CHUNK_CHARS = 8192;
+const TMUX_INLINE_BURST = 64 * 1024;
+const TMUX_INLINE_BYTES_PER_SECOND = 32 * 1024;
+const TMUX_CURSOR_INTERVAL_MS = 128;
 type Listener = (cursor: number, ended: boolean, startOffset?: number, chunk?: string) => void;
 
 /** Coalesce PTY writes and inline small chunks directly into the wake-up to eliminate extra readOutput RTTs. */
@@ -12,8 +15,9 @@ export class TerminalOutputNotifier {
     private pending?: {cursor: number; ended: boolean; startOffset?: number; chunk?: string; inlineValid: boolean};
     private sending = false;
     private lastFlush = -Infinity;
-
     private burst = 0;
+    private inlineBudget = TMUX_INLINE_BURST;
+    private lastBudgetLog = -Infinity;
 
     constructor(private readonly operationId: string, private readonly tmux = false) {}
 
@@ -61,9 +65,28 @@ export class TerminalOutputNotifier {
     private schedule(): void {
         if (this.sending || this.timer || !this.pending || !this.listeners.size) return;
         // Keep isolated echoes immediate. Batch sustained redraws to conserve the event journal.
-        const interval = this.tmux && this.burst >= 8 ? 64 : 16;
+        const normal = this.tmux && this.burst >= 8 ? 64 : 16;
+        const interval = this.inlineBudget === 0 ? TMUX_CURSOR_INTERVAL_MS : normal;
         const delay = Math.max(0, interval - (performance.now() - this.lastFlush));
         this.timer = setTimeout(() => void this.flush(), delay);
+    }
+
+    private reserveInline(now: number, chunk?: string): boolean {
+        if (!this.tmux) return true;
+        const refill = (now - this.lastFlush) * TMUX_INLINE_BYTES_PER_SECOND / 1000;
+        const available = Math.min(TMUX_INLINE_BURST, this.inlineBudget + refill);
+        // Count escaped control sequences and UTF-8, and charge oversized redraws at least one full chunk.
+        const bytes = chunk === undefined ? MAX_INLINE_CHUNK_CHARS : Buffer.byteLength(JSON.stringify(chunk));
+        this.inlineBudget = Math.max(0, available - bytes);
+        if (bytes <= available) return true;
+        if (now - this.lastBudgetLog >= 15000) {
+            this.lastBudgetLog = now;
+            console.info('[TerminalOutput]', {...diagnosticContext(), operation: 'terminal.output.notify',
+                operationId: this.operationId, stage: 'coalesce', result: 'success',
+                code: 'TERMINAL_OUTPUT_CURSOR_ONLY', durationMs: Math.round(performance.now() - now),
+                intervalMs: TMUX_CURSOR_INTERVAL_MS, budgetBytes: Math.floor(available)});
+        }
+        return false;
     }
 
     private async flush(): Promise<void> {
@@ -73,6 +96,11 @@ export class TerminalOutputNotifier {
         if (!update) return;
         this.sending = true;
         const now = performance.now();
+        // Cursor-only hints use the existing retained output read and allow compressed responses.
+        if ((!update.ended || update.chunk !== undefined) && !this.reserveInline(now, update.chunk)) {
+            update.startOffset = undefined;
+            update.chunk = undefined;
+        }
         this.burst = now - this.lastFlush < 100 ? this.burst + 1 : 1;
         this.lastFlush = now;
         const started = Date.now();
@@ -93,6 +121,9 @@ export class TerminalOutputNotifier {
         clearTimeout(this.timer);
         this.timer = undefined;
         this.pending = undefined;
+        this.lastFlush = -Infinity;
+        this.burst = 0;
+        this.inlineBudget = TMUX_INLINE_BURST;
         this.listeners.clear();
     }
 }

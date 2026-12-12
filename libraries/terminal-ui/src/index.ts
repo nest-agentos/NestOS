@@ -126,7 +126,7 @@ export class TerminalWidget {
     private fullscreen = false;
     private fontSize = readStoredNumber(FONT_SIZE_KEY, DEFAULT_FONT_SIZE, MIN_FONT_SIZE, MAX_FONT_SIZE);
     private releaseContextMenu?: () => void;
-    private releaseTouchScroll?: () => void;
+    private releaseTouchScroll?: ReturnType<typeof bindTmuxTouchScroll>;
     private releaseScreenFocus?: () => void;
     private releaseViewport?: () => void;
     private toolbarEl?: HTMLElement;
@@ -482,7 +482,7 @@ export class TerminalWidget {
                 this.finishOutputRecovery();
                 this.cursor = cursor;
                 if (chunk && this.terminal) this.terminal.write(chunk);
-                if (chunk) this.reportFirstOutput();
+                if (chunk) { this.scrollDiagnostics?.output(); this.reportFirstOutput(); }
                 this.schedulePoll(10000);
                 return;
             }
@@ -680,6 +680,7 @@ export class TerminalWidget {
         this.visibilityFrame = requestAnimationFrame(() => { this.visibilityFrame = undefined; this.updateVisibility(); });
     };
     private clearTouchWheel(): void {
+        this.releaseTouchScroll?.cancel();
         this.pendingInput?.discardTail();
         this.scrollDiagnostics?.reset();
     }
@@ -688,7 +689,7 @@ export class TerminalWidget {
         terminal.onRender?.(diagnostics.rendered);
         this.releaseTouchScroll = bindTmuxTouchScroll(element, () => this.active ? this.terminal : undefined,
             step => this.tmuxTabs?.switchWindow(step), (lines, forward) => this.scrollPaneHistory(lines, forward),
-            this.paneHistory?.momentum, diagnostics.dispatch);
+            this.paneHistory?.momentum, diagnostics);
     }
     private mountTmux(session: TerminalSession, screen: HTMLElement): void {
         screen.classList.toggle('terminal-widget__screen--tmux', !!session.tmux);
@@ -714,10 +715,13 @@ export class TerminalWidget {
         };
     }
     private async readPaneHistory(session: TerminalSession, before?: string): Promise<TmuxPaneHistoryPage> {
-        await this.waitForTmuxSession(session);
-        const tmux = session.tmux!;
-        return tmux.readPaneHistory ? (before === undefined ? tmux.readPaneHistory() : tmux.readPaneHistory(before))
-            : tmux.capturePane!(TOUCH_HISTORY_ROWS);
+        const finish = this.scrollDiagnostics?.history();
+        try {
+            await this.waitForTmuxSession(session);
+            const tmux = session.tmux!;
+            if (!tmux.readPaneHistory) return await tmux.capturePane!(TOUCH_HISTORY_ROWS);
+            return await (before === undefined ? tmux.readPaneHistory() : tmux.readPaneHistory(before));
+        } finally { finish?.(); }
     }
     private async waitForTmuxSession(session: TerminalSession): Promise<void> {
         const selected = await this.tmuxTabs?.waitForSelection();
@@ -757,6 +761,7 @@ export class TerminalWidget {
         if (!bracketed && /[\n\t]/.test(value)) throw this.inputError('terminal.multilineUnavailable', 'TERMINAL_MULTILINE_UNAVAILABLE');
         const data = bracketed ? '\x1b[200~' + value + '\x1b[201~' : value;
         if (new TextEncoder().encode(data).length + 1 > 16384) throw this.inputError('terminal.inputInvalid', 'TERMINAL_INPUT_INVALID');
+        this.releaseTouchScroll?.flush();
         this.tmuxTabs?.invalidateWheel();
         this.paneHistory?.hide();
         this.pendingInput = undefined; // Keep explicit submissions between raw input batches.
@@ -803,7 +808,7 @@ export class TerminalWidget {
     private enqueueInput(data: string, report = false): void {
         const session = this.session;
         if (!this.active || !session || !data) return;
-        if (!report) { this.tmuxTabs?.invalidateWheel(); this.paneHistory?.hide(); }
+        if (!report) { this.releaseTouchScroll?.flush(); this.tmuxTabs?.invalidateWheel(); this.paneHistory?.hide(); }
         if ((this.pendingInput?.data.length ?? 0) + data.length > 65536) {
             this.fail(new Error(this.translate('terminal.inputLimit')));
             return;
@@ -849,6 +854,7 @@ export class TerminalWidget {
             if (this.session !== session || !this.active || this.closed) return;
             this.finishOutputRecovery();
             this.cursor = page.cursor;
+            if (page.output || page.truncated) this.scrollDiagnostics?.output(page.truncated);
             if (page.truncated) {
                 this.terminal?.reset();
                 this.updateConnectionInfo(this.translate('terminal.truncated'), true);
@@ -876,6 +882,7 @@ export class TerminalWidget {
         // The RPC response may already include a prefix of these notifications.
         const missing = hint.cursor - this.cursor;
         if (!hint.chunk || hint.ended || !this.terminal || missing <= 0 || missing > hint.chunk.length) return;
+        this.scrollDiagnostics?.output();
         this.terminal.write(hint.chunk.slice(-missing));
         this.cursor = hint.cursor;
         this.reportFirstOutput();
