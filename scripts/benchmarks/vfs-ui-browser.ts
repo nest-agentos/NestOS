@@ -1,4 +1,4 @@
-import {createFileSystemSource, MemoryBackend, type IFileSystem} from '@nestos/vfs-core';
+import {createFileSystemSource, MemoryBackend, type DirectoryPageResult, type IFileSystem} from '@nestos/vfs-core';
 import {createDirectoryView, prepareFileDirectory, createVFSBrowser, createVFSUI, type BrowserNode, type BrowserSource} from '@nestos/vfs-ui';
 
 type Metric = {operation: string; ms: number; elements: number; calls: number; producerWrites?: number; reads?: Record<string, number>};
@@ -171,7 +171,7 @@ function instrument(fs: IFileSystem): IFileSystem {
                 record(String(property));
                 return Promise.resolve(result).then(data => {
                     if (Array.isArray(data)) record('uiNodes', data.length);
-                    if (property === 'getChildrenPage') record('uiNodes', data.nodes.length);
+                    if (property === 'getChildrenPage') record('uiNodes', (data as DirectoryPageResult).nodes.length);
                     return data;
                 });
             };

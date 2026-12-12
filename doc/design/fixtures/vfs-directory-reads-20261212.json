@@ -1,0 +1,143 @@
+{
+  "date": "2026-12-12",
+  "viewport": [1280, 900],
+  "units": "ms",
+  "source": "scripts/benchmarks/vfs-ui-browser.ts",
+  "method": "New page per scenario. Cold excludes fixture seeding and bundle loading. Warm includes layout and two animation frames. Calls count UI reads and subscriptions. Writes are separate. Each array follows run order. Identical read counts are stored once.",
+  "samples": [
+    {
+      "id": "c64a8c6b-5dca-4e82-800e-78031e8ecb17",
+      "outcome": "succeeded",
+      "operation": "vfs-ui.benchmark",
+      "version": "7a10116b",
+      "core": "9338ffd",
+      "library": "a3bf1d8",
+      "browser": "156.0.8078.47",
+      "bundleHash": "6c0de6a9b7017c95",
+      "load": [2.9, 4.79, 4.82],
+      "size": 100000,
+      "burst": 500
+    },
+    {
+      "id": "cf0fc7c7-ac40-4eb0-8607-a8ceebb6661f",
+      "outcome": "succeeded",
+      "operation": "vfs-ui.benchmark",
+      "version": "7a10116b",
+      "core": "9338ffd",
+      "library": "a3bf1d8",
+      "browser": "156.0.8078.47",
+      "bundleHash": "6c0de6a9b7017c95",
+      "load": [2.5, 4.58, 4.75],
+      "size": 100000,
+      "burst": 500
+    },
+    {
+      "id": "900773e8-61b8-49c8-95d6-10d0a607c49b",
+      "outcome": "succeeded",
+      "operation": "vfs-ui.benchmark",
+      "version": "7a10116b",
+      "core": "9338ffd",
+      "library": "a3bf1d8",
+      "browser": "156.0.8078.47",
+      "bundleHash": "6c0de6a9b7017c95",
+      "load": [2.55, 4.46, 4.7],
+      "size": 100000,
+      "burst": 500
+    }
+  ],
+  "columns": ["scenario", "operation", "ms", "calls", "http", "elements", "reads", "other"],
+  "rows": [
+    ["navigation", "navigation.cold", [392.2, 395.6, 381.3], [2, 2, 2], [0, 0, 0], [3423, 3423, 3423], {}, {}],
+    ["navigation", "navigation.reveal", [122.1, 116.5, 125.4], [1, 1, 1], [0, 0, 0], [3423, 3423, 3423], {}, {}],
+    ["navigation", "navigation.search", [33, 32.8, 32.8], [0, 0, 0], [0, 0, 0], [42, 42, 42], {}, {}],
+    ["navigation", "navigation.clear", [117.2, 116.7, 116.5], [0, 0, 0], [0, 0, 0], [3423, 3423, 3423], {}, {}],
+    ["navigation", "navigation.bulk", [115.5, 117.3, 116.6], [0, 0, 0], [0, 0, 0], [3429, 3429, 3429], {}, {}],
+    ["navigation", "navigation.burst", [333.7, 315.9, 332.9], [1, 1, 1], [0, 0, 0], [3429, 3429, 3429], {}, {}],
+    ["directory", "directory.cold", [157.9, 157.9, 154.4], [0, 0, 0], [0, 0, 0], [2347, 2347, 2347], {}, {}],
+    ["directory", "directory.check", [34, 31.9, 35.7], [0, 0, 0], [0, 0, 0], [2347, 2347, 2347], {}, {}],
+    ["directory", "directory.all", [32.6, 32.9, 33.4], [0, 0, 0], [0, 0, 0], [2347, 2347, 2347], {}, {}],
+    ["directory", "directory.sort", [116.5, 118.1, 117.9], [0, 0, 0], [0, 0, 0], [2347, 2347, 2347], {}, {}],
+    ["directory", "directory.search", [49.9, 48.5, 48.1], [0, 0, 0], [0, 0, 0], [52, 52, 52], {}, {}],
+    ["directory", "directory.clear", [116.6, 116.5, 117], [0, 0, 0], [0, 0, 0], [2347, 2347, 2347], {}, {}],
+    ["directory", "directory.lastPage", [50.1, 50.3, 49.4], [0, 0, 0], [0, 0, 0], [2347, 2347, 2347], {}, {}],
+    ["deep", "navigation.cold", [17.3, 17.1, 16.9], [2, 2, 2], [0, 0, 0], [32, 32, 32], {}, {}],
+    ["deep", "navigation.reveal", [557.9, 557.3, 568], [25, 25, 25], [0, 0, 0], [3603, 3603, 3603], {}, {}],
+    ["deep", "navigation.search", [57.9, 48.5, 49.4], [0, 0, 0], [0, 0, 0], [222, 222, 222], {}, {}],
+    ["deep", "navigation.clear", [126.3, 151.2, 149.8], [0, 0, 0], [0, 0, 0], [3603, 3603, 3603], {}, {}],
+    ["deep", "navigation.bulk", [132.4, 131.2, 116.2], [0, 0, 0], [0, 0, 0], [3633, 3633, 3633], {}, {}],
+    ["deep", "navigation.burst", [349.4, 366.4, 349.8], [1, 1, 1], [0, 0, 0], [3633, 3633, 3633], {}, {}],
+    ["wide", "wide.cold", [271.4, 282.7, 282.9], [2, 2, 2], [0, 0, 0], [2722, 2722, 2722], {}, {}],
+    ["wide", "wide.refresh", [286.6, 295.3, 287.1], [1, 1, 1], [0, 0, 0], [2722, 2722, 2722], {}, {}],
+    ["stress", "stress.max", [541, 551.2, 547], [1, 1, 1], [0, 0, 0], [3441, 3441, 3441], {}, {"p50": [464.3, 461.2, 466.1], "p95": [486.7, 509.3, 512.5], "rounds": [20, 20, 20]}],
+    ["engine", "engine.cold", [659.1, 697.1, 681.1], [3, 3, 3], [0, 0, 0], [4044, 4044, 4044], {"getChildren": 1, "list": 1, "listRows": 100000, "uiNodes": 100000, "getNodeType": 1}, {}],
+    ["engine", "engine.changed", [187.1, 192, 187], [2, 2, 2], [0, 0, 0], [4044, 4044, 4044], {"getNodes": 1, "statMany": 1, "statManyRows": 500, "uiNodes": 500, "getNodeType": 1}, {"producerWrites": [500, 500, 500]}],
+    ["engine", "engine.distributed", [165.6, 166.1, 165.9], [2, 2, 2], [0, 0, 0], [4044, 4044, 4044], {"getNodes": 1, "statMany": 1, "statManyRows": 500, "uiNodes": 500, "getNodeType": 1}, {"producerWrites": [500, 500, 500]}],
+    ["pages", "pages.cold", [312.6, 321.9, 331.3], [1, 1, 1], [0, 0, 0], [2244, 2244, 2244], {"getChildrenPage": 1, "listEntries": 1, "listEntriesRows": 100000, "statMany": 1, "statManyRows": 100, "uiNodes": 100}, {}],
+    ["pages", "pages.last", [278.2, 297.6, 290], [1, 1, 1], [0, 0, 0], [2244, 2244, 2244], {"getChildrenPage": 1, "listEntries": 1, "listEntriesRows": 100000, "statMany": 1, "statManyRows": 100, "uiNodes": 100}, {}],
+    ["pages", "pages.descending", [249.6, 266.5, 266.5], [1, 1, 1], [0, 0, 0], [2244, 2244, 2244], {"getChildrenPage": 1, "listEntries": 1, "listEntriesRows": 100000, "statMany": 1, "statManyRows": 100, "uiNodes": 100}, {}],
+    ["pages", "pages.search", [307.3, 282.7, 316.4], [1, 1, 1], [0, 0, 0], [48, 48, 48], {"getChildrenPage": 1, "listEntries": 1, "listEntriesRows": 100000, "statMany": 1, "statManyRows": 1, "uiNodes": 1}, {}],
+    ["pages", "pages.clear", [275.9, 267.1, 283.4], [1, 1, 1], [0, 0, 0], [2244, 2244, 2244], {"getChildrenPage": 1, "listEntries": 1, "listEntriesRows": 100000, "statMany": 1, "statManyRows": 100, "uiNodes": 100}, {}]
+  ],
+  "indexeddb": {
+    "source": "scripts/benchmarks/vfs-indexeddb.mjs",
+    "sample": {
+      "id": "f473b06e-1583-493d-9e5b-b5788ce4bcac",
+      "outcome": "succeeded",
+      "operation": "vfs-indexeddb.benchmark",
+      "version": "7a10116b",
+      "core": "9338ffd",
+      "driver": "5225cfc",
+      "browser": "156.0.8078.47",
+      "load": [2.55, 4.33, 4.66],
+      "bundleHash": "a77f3110db4301bf",
+      "firstRead": "reopened connection after seeding, browser and OS caches retained"
+    },
+    "scenarios": [
+      {
+        "scenario": "large",
+        "count": 128,
+        "bytes": 524288,
+        "limit": 32,
+        "inlineLimit": 32,
+        "http": 0,
+        "metrics": {
+          "full": {"points": false, "transactions": 2, "rows": 128, "bytes": 67108864, "unrelated": 0, "returned": 128, "calls": 1, "firstMs": 169.1, "warmMs": [163.4, 165.7, 159.4]},
+          "page": {"points": false, "transactions": 2, "rows": 128, "bytes": 67108864, "unrelated": 0, "returned": 32, "calls": 1, "firstMs": 167, "warmMs": [154.3, 157.2, 158.1]},
+          "entries": {"points": false, "transactions": 1, "rows": 128, "bytes": 67108864, "unrelated": 0, "returned": 128, "calls": 1, "firstMs": 156.5, "warmMs": [156.3, 154.8, 182.9]},
+          "statMany": {"points": true, "transactions": 1, "rows": 32, "bytes": 16777216, "unrelated": 0, "returned": 64, "calls": 1, "firstMs": 38, "warmMs": [36.3, 36.7, 37.1]},
+          "individual": {"points": true, "transactions": 32, "rows": 32, "bytes": 16777216, "unrelated": 0, "returned": 32, "calls": 32, "firstMs": 34.7, "warmMs": [35.1, 35.3, 35]}
+        }
+      },
+      {
+        "scenario": "mixed",
+        "count": 384,
+        "bytes": 131072,
+        "limit": 100,
+        "inlineLimit": 300,
+        "http": 0,
+        "metrics": {
+          "full": {"points": false, "transactions": 2, "rows": 384, "bytes": 50331648, "unrelated": 0, "returned": 384, "calls": 1, "firstMs": 127.9, "warmMs": [108, 133.6, 102.6]},
+          "page": {"points": false, "transactions": 2, "rows": 384, "bytes": 50331648, "unrelated": 0, "returned": 100, "calls": 1, "firstMs": 138.7, "warmMs": [100.8, 123.7, 104.5]},
+          "entries": {"points": false, "transactions": 1, "rows": 384, "bytes": 50331648, "unrelated": 0, "returned": 384, "calls": 1, "firstMs": 125.4, "warmMs": [99.2, 125.8, 101.2]},
+          "statMany": {"points": true, "transactions": 1, "rows": 100, "bytes": 13107200, "unrelated": 0, "returned": 200, "calls": 1, "firstMs": 27.9, "warmMs": [27.9, 28, 27]},
+          "individual": {"points": true, "transactions": 100, "rows": 100, "bytes": 13107200, "unrelated": 0, "returned": 100, "calls": 100, "firstMs": 28.4, "warmMs": [28.1, 28.6, 28.2]}
+        }
+      },
+      {
+        "scenario": "wide",
+        "count": 4096,
+        "bytes": 64,
+        "limit": 100,
+        "inlineLimit": 300,
+        "http": 0,
+        "metrics": {
+          "full": {"points": false, "transactions": 2, "rows": 4096, "bytes": 262144, "unrelated": 0, "returned": 4096, "calls": 1, "firstMs": 68.9, "warmMs": [60.1, 65.2, 57.6]},
+          "page": {"points": false, "transactions": 2, "rows": 4096, "bytes": 262144, "unrelated": 0, "returned": 100, "calls": 1, "firstMs": 67.9, "warmMs": [66.1, 63.3, 65.8]},
+          "entries": {"points": false, "transactions": 1, "rows": 4096, "bytes": 262144, "unrelated": 0, "returned": 4096, "calls": 1, "firstMs": 62.5, "warmMs": [58.3, 58.6, 56.8]},
+          "statMany": {"points": true, "transactions": 1, "rows": 100, "bytes": 6400, "unrelated": 0, "returned": 200, "calls": 1, "firstMs": 14.8, "warmMs": [13.5, 11.7, 9.1]},
+          "individual": {"points": true, "transactions": 100, "rows": 100, "bytes": 6400, "unrelated": 0, "returned": 100, "calls": 100, "firstMs": 12.2, "warmMs": [11.4, 11.4, 11.6]}
+        }
+      }
+    ]
+  }
+}
