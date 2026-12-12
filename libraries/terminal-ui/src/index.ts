@@ -12,6 +12,13 @@ import {bindTextInputFallback, attachSmartCopyPasteKeys, bindContextCopyPaste, b
 
 type OutputHint = {cursor: number; ended: boolean; chunk?: string};
 
+/** xterm emits mouse, focus, device and color reports through the same channel as keystrokes. */
+function isTerminalReport(data: string): boolean {
+    return /^\x1b\[(?:<|M)/.test(data)
+        || /^\x1b\[(?:[IO]|[?>][0-9;]+c)$/.test(data)
+        || /^\x1b\](?:1[012]|4;\d+);rgb:[\da-f]{4}\/[\da-f]{4}\/[\da-f]{4}\x1b\\$/i.test(data);
+}
+
 export interface TerminalSession {
     readonly tmux?: TmuxPort;
     readonly inputHistory?: InputHistory;
@@ -634,7 +641,10 @@ export class TerminalWidget {
         bindTextInputFallback(terminal);
         attachSmartCopyPasteKeys(terminal, () => void this.pasteFromClipboard());
         this.active = true;
-        terminal.onData(data => this.enqueueInput(this.ctrl || this.alt ? this.keyInput(data) : data, /^\x1b\[(?:<|M)/.test(data)));
+        terminal.onData(data => {
+            if (isTerminalReport(data)) this.enqueueInput(data, true);
+            else this.enqueueInput(this.ctrl || this.alt ? this.keyInput(data) : data);
+        });
         this.observer = new ResizeObserver(this.scheduleVisibilityUpdate); this.observer.observe(screen);
         this.mountTmux(session, screen);
         if (session.tmux && terminal.element) this.bindLiveTouch(terminal.element);
@@ -735,6 +745,7 @@ export class TerminalWidget {
         if (!bracketed && /[\n\t]/.test(value)) throw this.inputError('terminal.multilineUnavailable', 'TERMINAL_MULTILINE_UNAVAILABLE');
         const data = bracketed ? '\x1b[200~' + value + '\x1b[201~' : value;
         if (new TextEncoder().encode(data).length + 1 > 16384) throw this.inputError('terminal.inputInvalid', 'TERMINAL_INPUT_INVALID');
+        this.tmuxTabs?.invalidateWheel();
         this.paneHistory?.hide();
         this.pendingInput = undefined; // Keep explicit submissions between raw input batches.
         const sending = this.inputTail.then(() => this.writeSubmission(session, data, bracketed));
@@ -777,10 +788,10 @@ export class TerminalWidget {
         const saved = results.flatMap(result => result.status === 'fulfilled' ? result.value ?? [] : []);
         return this.recent = [...new Set([...this.recent, ...saved])].slice(0, 30);
     }
-    private enqueueInput(data: string, mouse = false): void {
+    private enqueueInput(data: string, report = false): void {
         const session = this.session;
         if (!this.active || !session || !data) return;
-        if (!mouse) { this.tmuxTabs?.invalidateWheel(); this.paneHistory?.hide(); }
+        if (!report) { this.tmuxTabs?.invalidateWheel(); this.paneHistory?.hide(); }
         if ((this.pendingInput?.data.length ?? 0) + data.length > 65536) {
             this.fail(new Error(this.translate('terminal.inputLimit')));
             return;

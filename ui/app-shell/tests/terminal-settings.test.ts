@@ -417,6 +417,9 @@ it('forwards the first drag directly when the active pane and xterm both track t
     const modes = state.modes as {mouseTrackingMode?: string};
     modes.mouseTrackingMode = 'vt200';
     try {
+        const reports = ['\x1b[?1;2c', '\x1b[>0;276;0c', '\x1b]10;rgb:eeee/dddd/cccc\x1b\\', '\x1b[I', '\x1b[O'];
+        reports.forEach(report => state.data?.(report));
+        await vi.waitFor(() => expect(session.sendInput).toHaveBeenCalledWith(reports.join('')));
         touch('touchstart', 100); touch('touchmove', 155); touch('touchend', 155);
         expect(wheel).toHaveBeenCalled();
         expect(readPaneHistory).not.toHaveBeenCalled();
