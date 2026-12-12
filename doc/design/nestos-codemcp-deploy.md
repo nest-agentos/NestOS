@@ -95,3 +95,9 @@ CA 文件保存在扩展私有状态目录，模式为 0600。登记每跳的精
 ## 公网地址与默认关闭
 
 从 0.5.1 起，新建部署默认关闭项目访问。管理员在「设置 → 扩展 → CodeMCP → 网络与安全」维护公网 IP 或 HTTPS 地址，留空恢复 host.json 的 authority。代理转发须保留公网 Host，监听地址仍由部署方配置。详见[反向代理与启用条件](../../mcp/codemcp/nestos/README.md#051-公网反向代理与启用条件)。仅启用 NestOS 管理扩展不会打开项目访问。
+
+## WireGuard 公网入口
+
+0.5.2 支持[项目授权与公网连接测试](../../mcp/codemcp/nestos/README.md#052-项目授权与公网连接测试)。使用现有双端 WireGuard 路由。公网机的 nestos-codemcp-wg.socket 仅绑定公网 IPv4 的 TCP 2443，防火墙仅在公网网卡放行此目标端口。对应 service 通过 systemd-socket-proxyd 转至宿主隧道地址的 2443。宿主同名 socket 绑定 WireGuard 设备及其地址，仅允许公网机的隧道源地址，service 再转至 127.0.0.1:2443。宿主 socket 随 multi-user.target 启动并等待对应 wg-quick 服务。无需为此开放管理端口或更改 WireGuard 密钥。
+
+TLS 在宿主终止。只将部署 CA 的公开证书提供给受信客户端，并为此连接指定该 CA。更换公网 IP 时同时更新公网监听、防火墙、服务端证书 SAN、probeOrigin 和管理页地址。两层 TCP 转发使应用看到回环地址，按 IP 的审计和限流会合并，请结合账号与项目核查记录。下线时先关闭项目服务，撤销公网防火墙规则，再在两端停用 socket 并停止同名 service。
