@@ -359,10 +359,8 @@ export class PromptHistoryService extends FileBackedService {
      * 复用 FileBackedService 的 VFS 写入能力
      */
     private async writeYaml(path: string, yamlContent: string): Promise<void> {
-        const existingId = await this.engine.driver.resolvePath(path);
-
-        if (existingId) {
-            await this.engine.driver.writeContent(existingId, yamlContent);
+        if (await this.fileExists(path)) {
+            await this.engine.driver.writeContent(path, yamlContent);
         } else {
             const lastSlash = path.lastIndexOf('/');
             const parentPath = lastSlash > 0 ? path.slice(0, lastSlash) : null;

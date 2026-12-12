@@ -15,7 +15,7 @@ function setup() {
     const call = vi.spyOn(MCPServerConnection.prototype,'callTool').mockResolvedValue({structuredContent:{version:1}});
     const plugin:MCPConfigurationExtension = {key:'test/personal',matches:(_server,value)=>value.tools.some(tool=>tool.name==='personal_capabilities'),
         discover:vi.fn(async context=>((await context.callTool('personal_capabilities',{})) as {structuredContent:unknown}).structuredContent)};
-    const helpers = {engineUpsert:vi.fn(),getFileSystem:()=>({driver:{resolvePath:async()=>undefined}})};
+    const helpers = {engineUpsert:vi.fn(),getFileSystem:()=>({driver:{exists:async()=>false}})};
     const manager = new MCPManager(helpers as never,{createDeviceNode:vi.fn(),removeDeviceNode:vi.fn()} as never,()=>{}, {extensions:[plugin]});
     const server:MCPServer = {id:'personal',name:'Personal',transport:'http',endpoint:'https://personal.test/mcp',apiKey:'one'};
     return {manager,server,connect,discover,call,plugin,helpers};

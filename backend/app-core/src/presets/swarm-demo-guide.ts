@@ -43,6 +43,6 @@ async function updateGuide(notes: IFileSystem): Promise<boolean> {
     if (!additions.length) return false;
     const suffix = '\n\n' + additions.join('\n\n') + '\n';
     if (revision) await notes.driver.writeContent(swarmGuidePath, existing + suffix, {ifRevision: revision});
-    else await notes.driver.appendContent(swarmGuidePath, suffix);
+    else await notes.driver.writeContent(swarmGuidePath, suffix, {mode: 'append'});
     return true;
 }

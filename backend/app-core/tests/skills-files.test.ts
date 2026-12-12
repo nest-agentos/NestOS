@@ -48,3 +48,10 @@ it('reports write and identity cleanup failures instead of emitting a successful
     await expect(engine.driver.writeContent('/original', 'id: renamed')).rejects.toBe(failure);
     expect(deleted).not.toHaveBeenCalled();
 });
+
+it('rejects append without replacing an existing skill', async () => {
+    const {engine, service} = fixture();
+    await expect(engine.driver.writeContent('/original', 'name: Changed', {mode: 'append'}))
+        .rejects.toMatchObject({code: 'ECAPABILITY'});
+    expect(service.saveSkill).not.toHaveBeenCalled();
+});

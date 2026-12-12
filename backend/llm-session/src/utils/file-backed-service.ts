@@ -107,10 +107,7 @@ export abstract class FileBackedService {
      * 删除文件（路径不存在时静默跳过）
      */
     protected async deleteFile(path: string): Promise<void> {
-        const nodeId = await this.engine.driver.resolvePath(path);
-        if (nodeId) {
-            await this.engine.driver.delete([nodeId]);
-        }
+        if (await this.fileExists(path)) await this.engine.driver.delete([path]);
     }
 
     /**

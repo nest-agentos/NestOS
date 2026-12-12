@@ -295,7 +295,9 @@ it('keeps staged image references valid across the authenticated command transpo
 it('uses one authenticated application transport for user files and backend commands', async () => {
     const root = await client('reader'), fs = await root.services.vfs.openFileSystem('/home/admin/notes');
     const file = await fs.driver.createFile({ name: 'http.md', parentPath: '/' }); await fs.driver.writeContent(file.path, '# HTTP');
-    expect(await fs.driver.readContent(file.path, { encoding: 'utf-8' })).toBe('# HTTP');
+    expect(await fs.driver.exists(file.path)).toBe(true);
+    await fs.driver.writeContent(file.path, ' append', { mode: 'append' });
+    expect(await fs.driver.readContent(file.path, { encoding: 'utf-8' })).toBe('# HTTP append');
     expect(await root.services.digitalTwin!.snapshot()).toHaveProperty('settings');
     expect(root.flowLibrary.length).toBeGreaterThan(0);
     expect((await auth.fetcher(server.origin + '/api/vfs', { method: 'POST', body: '{}' })).status).toBe(403);

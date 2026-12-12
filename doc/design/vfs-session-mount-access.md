@@ -236,7 +236,7 @@ NestOS 的目标更明确：未配置默认来源的 Session 不附加用户目�
 
 ## 2026-09-14：只读挂载与源权限验收补充
 
-新增回归覆盖 appendContent、createFile、直接 SeqFile setEntry 均返回 EROFS，且源内容、源记录和目录保持不变。多挂载 Session 视图的 SeqFile transaction 因缺少该能力返回 ECAPABILITY，事务回调未执行；这是事务能力边界，不是已进入事务后的只读检查。
+回归覆盖 `writeContent(path, data, {mode: 'append'})`、`createFile`、直接 SeqFile `setEntry` 和指定只读挂载路径的 `transaction(fn, '/demo/state.seq')`。这些操作均返回 `EROFS`，事务回调未执行，源内容、记录和目录保持不变。
 
 来源本身只读时，申请 rw 挂载在配置阶段返回 EROFS，files 记录仍为空；随后申请 ro 能读取，不能写入。以上是既有实现的验收补充，最初测试对事务错误码与授权拒绝阶段的假设已按实际契约修正，未把测试假设错误记为生产缺陷。当前 app-core 全套 98 项与类型检查通过；将随挂载权限验收批次合入，P2-04 的真实窗口和平台故障矩阵保持开放。
 

@@ -1,4 +1,4 @@
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { ensureProviderPricing, resolvePricingEntry, type ModelPricingConfig } from '../../src/contracts';
 import { estimateUsageCost, type MeteredUsage } from '../../src/llm-management/contracts/usage-pricing';
 const config: ModelPricingConfig = {model_pricing: [
@@ -45,6 +45,26 @@ it('adds injected provider defaults to old saved pricing without replacing custo
         expect(resolvePricingEntry(loaded, 'q', 'unknown')?.entry.price[0]).toBe(2);
         expect(loaded.model_pricing.some(entry => entry.id === 'preset-p')).toBe(false);
     } finally { await manager.dispose(); }
+});
+
+it('reads saved pricing directly and never seeds over a denied or concurrently created file', async () => {
+    const { loadPricingConfig } = await import('../../src/llm-management/constants/pricing');
+    const driver = {
+        exists: vi.fn(async () => true),
+        readContent: vi.fn(async () => JSON.stringify(config)),
+        createFile: vi.fn(), writeContent: vi.fn(),
+    };
+    const fs = { driver } as never;
+    expect(await loadPricingConfig(fs)).toEqual(config);
+    expect(driver.exists).not.toHaveBeenCalled();
+    driver.readContent.mockRejectedValueOnce({ code: 'EACCES' });
+    expect(await loadPricingConfig(fs)).toEqual({ model_pricing: [] });
+    expect(driver.exists).not.toHaveBeenCalled();
+    driver.readContent.mockRejectedValueOnce({ code: 'ENOENT' });
+    expect(await loadPricingConfig(fs)).toEqual({ model_pricing: [] });
+    expect(driver.exists).toHaveBeenCalledWith('/llm/pricing.json');
+    expect(driver.writeContent).not.toHaveBeenCalled();
+    expect(driver.createFile).not.toHaveBeenCalled();
 });
 
 it('gives custom providers an editable default from the configured global template and preserves identity on repeated reads', () => {

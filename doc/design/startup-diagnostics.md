@@ -135,7 +135,7 @@ CLI 使用 `uncaughtExceptionMonitor` 记录致命异常，不安装吞错的异
 
 改后 149 次事务按同一隔离实验的启动标记拆分：LLM 驱动初始化 71 次，设备节点创建 12 次，对话系统初始化 50 次，其余 VFS、核心服务和默认 Flow 阶段合计 16 次。这不是 149 次写配置，也不代表读取了 142 个不同对象。
 
-剩余冗余包括：`DirectoryDriver.exists/resolvePath` 仍通过完整 stat 读取元数据；普通文件 `readContent` 先在 DirectoryDriver 解析节点，再在 engine 层 stat；`getChildren({ fields: 'entry' })` 仍先加载完整节点，再投影为轻量条目。LocalFS 完整 stat 经过事务与 journal 恢复检查，逐条调用会放大 SQLite 和桌面 IPC 开销；目录枚举中的元数据读取则不逐条经过此事务包装，因此元数据次数与事务次数不一一对应。后续应减少不需要完整节点的调用、合并相关读取的事务边界，不能直接删除跨进程 journal 恢复检查。
+本次历史测量中，存在性检查、普通文件读取和轻量目录枚举仍涉及额外的元数据读取。后续优化与当前接口见 [VFS 读取性能审查](vfs-read-performance-review.md)。LocalFS 完整 stat 经过事务与 journal 恢复检查，逐条调用会放大 SQLite 和桌面 IPC 开销；目录枚举中的元数据读取则不逐条经过此事务包装，因此元数据次数与事务次数不一一对应。后续应减少不需要完整节点的调用、合并相关读取的事务边界，不能直接删除跨进程 journal 恢复检查。
 
 该实验是调用量比较，不是 Tauri 总启动时间对比。剩余待细分项：设备节点创建反复验证父目录；Agent 配置目录加载；Kernel 恢复、Flow workspace intent 核对、Flow invocation 恢复对持久 Task 的读取；初始工作区恢复展开目录/选中文件；本地额外挂载逐个打开。会话恢复和 intent 核对承担崩溃恢复职责，不能简单跳过。内置 Provider/Connection/Agent/Flow 的默认值已有版本/安装记录判断，暖启动没有反复重写配置。
 

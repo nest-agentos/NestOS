@@ -1,4 +1,5 @@
 import type { IFileSystem } from '@nestos/vfs-core';
+import { readConfigText } from '../config-text';
 import { isModelOperation, type ModelDefaults } from '../contracts/model-defaults';
 
 const SETTINGS_PATH = '/llm/.connection-settings.json';
@@ -8,10 +9,9 @@ export class ModelDefaultStore {
     constructor(private readonly fs: IFileSystem) {}
 
     async read(): Promise<{ defaults: ModelDefaults; legacy?: string }> {
-        const path = await this.fs.driver.resolvePath(SETTINGS_PATH);
-        if (!path) return { defaults: {} };
-        const raw = await this.fs.driver.readContent(path, { representation: 'bytes' });
-        const data: unknown = JSON.parse(typeof raw === 'string' ? raw : new TextDecoder().decode(raw as ArrayBuffer));
+        const text = await readConfigText(this.fs, SETTINGS_PATH);
+        if (text === null) return { defaults: {} };
+        const data: unknown = JSON.parse(text);
         if (!data || typeof data !== 'object' || Array.isArray(data)) throw invalidDocument('Invalid model defaults document');
         const record = data as Record<string, unknown>;
         if (record.version === undefined && record.defaults === undefined) {
@@ -29,8 +29,7 @@ export class ModelDefaultStore {
 
     async write(defaults: ModelDefaults): Promise<void> {
         const content = JSON.stringify({ version: 1, defaults }, null, 2);
-        const path = await this.fs.driver.resolvePath(SETTINGS_PATH);
-        if (path) await this.fs.driver.writeContent(path, content);
+        if (await this.fs.driver.exists(SETTINGS_PATH)) await this.fs.driver.writeContent(SETTINGS_PATH, content);
         else await this.fs.driver.createFile({ name: '.connection-settings.json', parentPath: '/llm', content, recursive: true });
     }
 }

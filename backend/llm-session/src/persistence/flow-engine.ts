@@ -28,8 +28,8 @@ export class FlowEngine extends FileBackedService implements FlowStore {
     }
 
     async findFile(name: string): Promise<FlowFileRef | null> {
-        const nodeId = await this.engine.driver.resolvePath(`${FLOW_ROOT}${name}`);
-        return nodeId ? { nodeId, name } : null;
+        const path = `${FLOW_ROOT}${name}`;
+        return await this.fileExists(path) ? { nodeId: path, name } : null;
     }
 
     async createFile(name: string, content: string): Promise<FlowFileRef> {

@@ -32,14 +32,14 @@ describe('canonical Skill storage', () => {
             ['/llm/.skills/old.json', '{"id":"old"}'],
             ['/llm/.skills/alternate.yml', 'id: alternate'],
         ]);
-        const resolvePath = vi.fn(async (path: string) => path === '/llm/.skills' || files.has(path) ? path : null);
+        const exists = vi.fn(async (path: string) => path === '/llm/.skills' || files.has(path));
         const readContent = vi.fn(async (path: string) => files.get(path)!);
         const createFile = vi.fn(async (options: { name: string; parentPath: string; content: string | ArrayBuffer }) => {
             const content = typeof options.content === 'string' ? options.content : new TextDecoder().decode(options.content);
             files.set(`${options.parentPath === '/' ? '' : options.parentPath}/${options.name}`, content);
         });
         const fs = { driver: {
-            resolvePath, readContent, createFile,
+            exists, readContent, createFile,
             getChildren: async () => [...files.keys()].map(path => ({ path, name: path.split('/').pop(), type: 'file' })),
             writeContent: async (path: string, content: string) => { files.set(path, content); },
             delete: async (paths: string[]) => { paths.forEach(path => files.delete(path)); },
@@ -102,7 +102,7 @@ describe('canonical Skill storage', () => {
             await manager.reload();
             expect(manager.getSkills()).toEqual([]);
             expect(files.get('/llm/.skills/review.json')).toBe('{"id":"legacy-review"}');
-            expect(resolvePath.mock.calls.every(call => !call[0].endsWith('.json'))).toBe(true);
+            expect(exists.mock.calls.every(call => !call[0].endsWith('.json'))).toBe(true);
             // JSON remains a native format for the other configuration collections.
             expect(await helpers.loadJsonFilesFromDir('/llm/.skills')).toHaveLength(files.size - 1);
         } finally {

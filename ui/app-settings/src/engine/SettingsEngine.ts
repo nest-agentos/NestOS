@@ -17,6 +17,7 @@ import type {
     FileSystemStats,
     FileContent,
     ReadOptions,
+    WriteOptions,
     ListOptions,
     FSSearchQuery,
     FSEventType,
@@ -204,11 +205,6 @@ class SettingsDriver implements IFSDriver {
         return id;
     }
 
-    async resolvePath(_path: string): Promise<string | null> {
-        const page = resolveSettingsPage(_path);
-        return page && this.resolveConfig(page) ? page : null;
-    }
-
     async exists(id: string): Promise<boolean> {
         return !!this.resolveConfig(id);
     }
@@ -233,11 +229,11 @@ class SettingsDriver implements IFSDriver {
     }
 
     // ── Write (no-op or throw) ────────────────────────
-    async writeContent(): Promise<void> {
+    async writeContent(_id: string, _content: FileContent, options?: WriteOptions): Promise<void> {
+        if (options?.mode === 'append') throw new FSCapabilityError('append');
         console.warn('Direct write to SettingsEngine ignored. Use SettingsService.');
     }
     async updateMetadata(): Promise<void> { /* no-op */ }
-    async appendContent(): Promise<void> { throw new Error('not supported'); }
 
     async createFile(): Promise<FSNode> {
         throw new Error('Cannot create new settings pages.');

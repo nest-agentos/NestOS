@@ -191,8 +191,8 @@ export class ProviderManager {
 
     private async deleteProviderFromDisk(id: string, systemFS?: IFileSystem): Promise<void> {
         const fs = systemFS ?? this.engine;
-        const nodeId = await fs.driver.resolvePath(`${PROVIDERS_DIR}/${id}.json`);
-        if (nodeId) await fs.driver.delete([nodeId]);
+        const path = `${PROVIDERS_DIR}/${id}.json`;
+        if (await fs.driver.exists(path)) await fs.driver.delete([path]);
     }
 
     private stripProviderApiKey(provider: LLMProvider): LLMProvider & { hasApiKey: boolean } {

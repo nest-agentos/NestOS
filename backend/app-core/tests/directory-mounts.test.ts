@@ -119,12 +119,12 @@ it.each(['append', 'create-file', 'seq-write', 'seq-transaction'] as const)('kee
     const view = (await f.acquire(f.a)).fs;
     const transaction = vi.fn(async (tx: import('@nestos/vfs-core').ISeqFileTransaction) => tx.setEntry('/demo/state.seq', 'state', 'changed'));
     const attempt = () => {
-        if (operation === 'append') return view.driver.appendContent('/demo/a.md', 'changed');
+        if (operation === 'append') return view.driver.writeContent('/demo/a.md', 'changed', {mode: 'append'});
         if (operation === 'create-file') return view.driver.createFile({ parentPath: '/demo', name: 'new.md', content: 'changed' });
         if (operation === 'seq-write') return view.meta.seq!.setEntry('/demo/state.seq', 'state', 'changed');
-        return view.meta.seq!.transaction!(transaction);
+        return view.meta.seq!.transaction!(transaction, '/demo/state.seq');
     };
-    await expect(attempt()).rejects.toMatchObject({ code: operation === 'seq-transaction' ? 'ECAPABILITY' : 'EROFS' });
+    await expect(attempt()).rejects.toMatchObject({ code: 'EROFS' });
     if (operation === 'seq-transaction') expect(transaction).not.toHaveBeenCalled();
     expect(await f.root.driver.readContent(`${source}/a.md`, { encoding: 'utf-8' })).toBe('allowed');
     expect(await f.root.driver.exists(`${source}/new.md`)).toBe(false);

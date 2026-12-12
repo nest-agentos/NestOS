@@ -296,8 +296,8 @@ export class ConnectionManager {
 
     private async deleteFromDisk(id: string, systemFS?: IFileSystem): Promise<void> {
         const fs = systemFS ?? this.helpers.getFileSystem();
-        const nodeId = await fs.driver.resolvePath(`${CONNECTIONS_DIR}/${id}.json`);
-        if (nodeId) await fs.driver.delete([nodeId]);
+        const path = `${CONNECTIONS_DIR}/${id}.json`;
+        if (await fs.driver.exists(path)) await fs.driver.delete([path]);
     }
 
     private findConn(id: string): LLMConnection | undefined {

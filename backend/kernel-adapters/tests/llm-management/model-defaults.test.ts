@@ -6,8 +6,12 @@ function fixture(document?: unknown) {
     let stored = document === undefined ? undefined : JSON.stringify(document);
     const write = vi.fn(async (_path: string, content: string) => { stored = content; });
     const fs = { driver: {
-        resolvePath: vi.fn(async (path: string) => path.endsWith('.connection-settings.json') && stored !== undefined ? path : null),
-        readContent: vi.fn(async () => stored), writeContent: write,
+        exists: vi.fn(async (path: string) => path.endsWith('.connection-settings.json') && stored !== undefined),
+        readContent: vi.fn(async () => {
+            if (stored === undefined) throw Object.assign(new Error('Settings missing'), { code: 'ENOENT' });
+            return stored;
+        }),
+        writeContent: write,
         createFile: vi.fn(async ({ content }: { content: string }) => { await write('settings', content); }), delete: vi.fn(),
     } };
     const provider: LLMProvider = { id: 'p', name: 'Provider', implementation: 'openai-compatible', apiKey: 'secret-value', media: {
@@ -33,6 +37,18 @@ it('serializes independent purpose changes, reloads them and keeps the legacy AP
     await f.manager.setDefaultConnection(null); await f.manager.loadSettings();
     expect(f.document()).toEqual({ version: 1, defaults: { 'image.generate': 'image', 'speech.synthesize': 'speech' } });
     const copy = f.manager.getModelDefaults(); delete copy['image.generate']; expect(f.manager.getModelDefaults()['image.generate']).toBe('image');
+});
+
+it('reads defaults once and treats only missing settings as empty', async () => {
+    const f = fixture();
+    await f.manager.loadSettings();
+    expect(f.manager.getModelDefaults()).toEqual({});
+    expect(f.fs.driver.readContent).toHaveBeenCalledTimes(1);
+    expect(f.fs.driver.exists).not.toHaveBeenCalled();
+    const denied = Object.assign(new Error('Access denied'), { code: 'EACCES' });
+    f.fs.driver.readContent.mockRejectedValueOnce(denied);
+    await expect(f.manager.loadSettings()).rejects.toMatchObject({ message: 'Access denied' });
+    expect(f.write).not.toHaveBeenCalled();
 });
 
 it.each(['chat', 'image', 'missing'])('migrates only a compatible legacy chat default: %s', async id => {

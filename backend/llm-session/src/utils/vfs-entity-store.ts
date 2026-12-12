@@ -44,24 +44,15 @@ export class VFSEntityStore<T extends Identifiable> {
         const filename = `${entity.id}.json`;
         const content = JSON.stringify(entity, null, 2);
         const fullPath = `${this.config.dir}/${filename}`;
-        const metadata = {
-            icon: this.config.icon,
-            title: entity.name,
-            type: this.config.typeName
-        };
+        const metadata = { icon: this.config.icon, title: entity.name, type: this.config.typeName };
 
         await this.service.ensureDirectory(this.config.dir);
-        const nodeId = await this.engine.driver.resolvePath(fullPath);
-
-        if (nodeId) {
-            await this.engine.driver.writeContent(nodeId, content);
-            await this.engine.driver.updateMetadata(nodeId, metadata);
+        if (await this.engine.driver.exists(fullPath)) {
+            await this.engine.driver.writeContent(fullPath, content);
+            await this.engine.driver.updateMetadata(fullPath, metadata);
         } else {
             await this.engine.driver.createFile({
-                name: filename,
-                parentPath: this.config.dir,
-                content,
-                metadata,
+                name: filename, parentPath: this.config.dir, content, metadata,
             });
         }
 
@@ -82,10 +73,8 @@ export class VFSEntityStore<T extends Identifiable> {
      */
     async delete(id: string, cache: T[]): Promise<T[]> {
         const fullPath = `${this.config.dir}/${id}.json`;
-        const nodeId = await this.engine.driver.resolvePath(fullPath);
-
-        if (nodeId) {
-            await this.engine.driver.delete([nodeId]);
+        if (await this.engine.driver.exists(fullPath)) {
+            await this.engine.driver.delete([fullPath]);
             this.host.logger.debug(`${this.config.typeName} file deleted`, { id });
         }
 

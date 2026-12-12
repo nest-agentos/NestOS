@@ -13,7 +13,7 @@ function setup(options: MCPConnectionOptions = {}) {
     const server: MCPServer = { id: 'one', name: 'One', transport: 'http', endpoint: 'https://old.invalid' };
     let saved = [server];
     const helpers = { engineUpsert: vi.fn(async () => {}), loadJsonFilesFromDir: async () => saved,
-        getFileSystem: () => ({ driver: { resolvePath: async () => undefined } }) };
+        getFileSystem: () => ({ driver: { exists: async () => false } }) };
     const manager = new MCPManager(helpers as never, { createDeviceNode: async () => {}, removeDeviceNode: async () => {} } as never, () => {}, options);
     manager.setServers(saved);
     return { manager, connect, disconnect, server, helpers, reload: (next: MCPServer[]) => { saved = next; } };

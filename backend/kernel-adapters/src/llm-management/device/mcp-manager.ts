@@ -277,8 +277,8 @@ export class MCPManager {
 
     private async deleteMCPFromDisk(id: string, systemFS?: IFileSystem): Promise<void> {
         const fs = systemFS ?? this.helpers.getFileSystem();
-        const nodeId = await fs.driver.resolvePath(`${MCP_DIR}/${id}.json`);
-        if (nodeId) await fs.driver.delete([nodeId]);
+        const path = `${MCP_DIR}/${id}.json`;
+        if (await fs.driver.exists(path)) await fs.driver.delete([path]);
     }
 
     /** Convert MCPServer (common) → MCPServerConfig (local transport layer) */

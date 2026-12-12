@@ -150,8 +150,8 @@ export class SkillManager {
 
     private async deleteSkillFromDisk(id: string, systemFS?: IFileSystem): Promise<void> {
         const fs = systemFS ?? this.helpers.getFileSystem();
-        const nodeId = await fs.driver.resolvePath(`${SKILLS_DIR}/${id}.yaml`);
-        if (nodeId) await fs.driver.delete([nodeId]);
+        const path = `${SKILLS_DIR}/${id}.yaml`;
+        if (await fs.driver.exists(path)) await fs.driver.delete([path]);
     }
 
     private async invokeHttpSkill(skill: LLMSkill, args: Record<string, unknown>): Promise<unknown> {

@@ -22,6 +22,7 @@ import type {
     FileSystemStats,
     FileContent,
     ReadOptions,
+    WriteOptions,
     ListOptions,
     FSSearchQuery,
     CreateFileOptions,
@@ -229,15 +230,6 @@ class SkillsDriver implements IFSDriver {
         return toSkillId(id);
     }
 
-    async resolvePath(_path: string): Promise<string | null> {
-        if (_path === "/") return "/";
-        const skills = await this.service.getSkills();
-        for (const s of skills) {
-            if (_path === `/${s.id}` || _path === s.id) return `/${s.id}`;
-        }
-        return null;
-    }
-
     async exists(id: string): Promise<boolean> {
         if (id === "/") return true;
         const skills = await this.service.getSkills();
@@ -269,7 +261,8 @@ class SkillsDriver implements IFSDriver {
 
     // ── Write ────────────────────────────────────────
 
-    async writeContent(id: string, content: FileContent): Promise<void> {
+    async writeContent(id: string, content: FileContent, options?: WriteOptions): Promise<void> {
+        if (options?.mode === 'append') throw new FSCapabilityError('append');
         id = toSkillId(id);
         const incoming = parseSkillContent(content);
         const skills = await this.service.getSkills() as LLMSkill[];
@@ -322,8 +315,6 @@ class SkillsDriver implements IFSDriver {
             reason: 'metadata',
         });
     }
-
-    async appendContent(): Promise<void> { throw new Error('not supported'); }
 
     async createFile(options: CreateFileOptions): Promise<FSNode> {
         const skill = newSkill(options);

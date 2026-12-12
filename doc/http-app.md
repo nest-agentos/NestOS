@@ -174,7 +174,7 @@ HTTP 宿主为同一认证用户提供 AppBus 资源接口和 View RPC。工作�
 
 ### View RPC
 
-`POST /api/application` 使用当前 `RPC_VERSION`（20）与 `clientId`。请求种类包括 `bootstrap`、`bootstrap-data`、`bootstrap-catalogs`、`queries`、`bindings`、`call`、`reply`、`close`、`updates-read` 和 `updates-sync`。bootstrap 可以同时打开初始资源、登记观察并复用纯数据快照。call 只能调用本视图已导出的公开能力，句柄在视图边界内使用。协议定义及宿主请求分发见 [RPC 协议](../shared/app-transport/src/rpc/protocol.ts) 与 [View API](../apps/node-host/src/http/view-api.ts)。
+`POST /api/application` 使用当前 `RPC_VERSION`（22）与 `clientId`。请求种类包括 `bootstrap`、`bootstrap-data`、`bootstrap-catalogs`、`queries`、`bindings`、`call`、`reply`、`close`、`updates-read` 和 `updates-sync`。bootstrap 可以同时打开初始资源、登记观察并复用纯数据快照。call 只能调用本视图已导出的公开能力，句柄在视图边界内使用。协议定义及宿主请求分发见 [RPC 协议](../shared/app-transport/src/rpc/protocol.ts) 与 [View API](../apps/node-host/src/http/view-api.ts)。
 
 queries 合并同一微任务中独立的只读查询，bindings 合并订阅注册，每批最多 32 项、每个合批器最多 2 批在途，等待与在途调用合计最多 1024 项；服务端先检查整批方法类别再执行。共享只读命令策略使 GetSnapshot、GetSessions 和 Flow 读取进入查询批次，不触发全域失效。业务写入独立确认，不混入查询或订阅批次；后续命令先等待此前发起的订阅注册确认，避免快速执行漏事件，独立只读查询仍可并行；失败与结果未知的命令不自动重放。
 

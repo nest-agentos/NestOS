@@ -21,7 +21,7 @@ VFS 协议与事件总线在 `@nestos/vfs-core`（`src/interfaces/` + `src/event
 | 存储 | `IStorageBackend` |
 | 系统管理 | `IVFSManager` |
 | 文件系统视图 | `IFileSystem` |
-| 驱动 | `IFileSystemDriver`（= `IFSDriver`）、`IFSMetaDriver` |
+| 驱动 | `IFSDriver`、`IFSMetaDriver` |
 | 文件 | `IFile`、`AssetObj` |
 
 ## 命令

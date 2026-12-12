@@ -4,6 +4,7 @@
 
 import type { IFileSystem } from '@nestos/vfs-core';
 import type { LLMModel } from '@nestos/driver-llm/contracts';
+import { readConfigText } from '../config-text';
 import { lookupPricingEntry, extractPrices, type ModelPricingConfig, type ModelPricingEntry } from '../contracts/pricing';
 
 export const PRICING_FILE_PATH = '/llm/pricing.json';
@@ -17,15 +18,11 @@ export async function loadPricingConfig(engine: IFileSystem, defaults: ModelPric
     const defaultConfig = structuredClone(defaults);
 
     try {
-        const exists = await engine.driver.exists(PRICING_FILE_PATH);
-        if (!exists) {
-            await writePricingConfig(engine, defaultConfig);
+        const text = await readConfigText(engine, PRICING_FILE_PATH, 'auto');
+        if (text === null) {
+            if (!(await engine.driver.exists(PRICING_FILE_PATH))) await createPricingConfig(engine, JSON.stringify(defaultConfig, null, 2));
             return defaultConfig;
         }
-        const nodeId = await engine.driver.resolvePath(PRICING_FILE_PATH);
-        if (!nodeId) return defaultConfig;
-        const raw = await engine.driver.readContent(nodeId);
-        const text = typeof raw === 'string' ? raw : new TextDecoder().decode(raw as ArrayBuffer);
         const config = JSON.parse(text) as ModelPricingConfig;
         const supplied = new Set(config.model_pricing.flatMap(entry => entry.fallbackFor ?? []));
         const ids = new Set(config.model_pricing.map(entry => entry.id));
@@ -44,18 +41,16 @@ export async function writePricingConfig(
     config: ModelPricingConfig,
 ): Promise<void> {
     const content = JSON.stringify(config, null, 2);
-    const exists = await engine.driver.exists(PRICING_FILE_PATH);
-    if (exists) {
-        const nodeId = await engine.driver.resolvePath(PRICING_FILE_PATH);
-        if (nodeId) await engine.driver.writeContent(nodeId, content);
-    } else {
-        // Ensure /llm directory exists
-        if (!(await engine.driver.exists('/llm'))) {
-            await engine.driver.createDirectory({ name: 'llm', parentPath: null });
-        }
-        const node = await engine.driver.createFile({ name: 'pricing.json', parentPath: '/llm' });
-        await engine.driver.writeContent(node.path, content);
+    if (await engine.driver.exists(PRICING_FILE_PATH)) await engine.driver.writeContent(PRICING_FILE_PATH, content);
+    else await createPricingConfig(engine, content);
+}
+
+async function createPricingConfig(engine: IFileSystem, content: string): Promise<void> {
+    if (!(await engine.driver.exists('/llm'))) {
+        await engine.driver.createDirectory({ name: 'llm', parentPath: null });
     }
+    const node = await engine.driver.createFile({ name: 'pricing.json', parentPath: '/llm' });
+    await engine.driver.writeContent(node.path, content);
 }
 
 /**

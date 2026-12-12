@@ -84,7 +84,7 @@ async function append(fs: IFileSystem) {
     const initial = 'x'.repeat(256 * 1024);
     await fs.driver.createFile({name: 'log', parentPath: '/', content: initial});
     const ids = Array.from({length: concurrency}, (_, i) => String(i).padStart(2, '0'));
-    const results = await Promise.allSettled(ids.map(id => fs.driver.appendContent('/log', id + '\n')));
+    const results = await Promise.allSettled(ids.map(id => fs.driver.writeContent('/log', id + '\n', {mode: 'append'})));
     const content = await fs.driver.readContent('/log', {encoding: 'utf-8', representation: 'bytes'});
     const committed = new Set(content.slice(initial.length).trimEnd().split('\n'));
     const accepted = results.filter(r => r.status === 'fulfilled').length;
@@ -111,7 +111,7 @@ async function largePatch(root: string, fs: IFileSystem, ops: CountedFs) {
     const timer = setInterval(sample, 1);
     try {
         const start = performance.now();
-        await fs.driver.appendContent('/large', 'last');
+        await fs.driver.writeContent('/large', 'last', {mode: 'append'});
         const appendMs = Math.round(performance.now() - start);
         sample();
         const text = (offset: number) => fs.driver.readContent('/large', {representation: 'bytes', encoding: 'utf-8', offset, length: 5});
@@ -130,7 +130,7 @@ async function patchSet(root: string, fs: IFileSystem, ops: CountedFs) {
     }));
     ops.peakStages = 0;
     const start = performance.now();
-    const writes = await Promise.allSettled(names.map(name => fs.driver.appendContent('/' + name, name)));
+    const writes = await Promise.allSettled(names.map(name => fs.driver.writeContent('/' + name, name, {mode: 'append'})));
     const appendMs = Math.round(performance.now() - start);
     if (writes.some(result => result.status === 'rejected')) throw new Error('APPEND_GROUP');
     const tails = await Promise.all(names.map(name => fs.driver.readContent('/' + name,
@@ -194,7 +194,7 @@ async function contention(root: string, first: IFileSystem, ops: CountedFs) {
             if (++arrivals === 2) gate.resolve();
             return gate.promise;
         };
-        const writes = await Promise.allSettled([first, second].map((fs, i) => fs.driver.appendContent('/shared', String(i))));
+        const writes = await Promise.allSettled([first, second].map((fs, i) => fs.driver.writeContent('/shared', String(i), {mode: 'append'})));
         const winner = writes.findIndex(result => result.status === 'fulfilled');
         const failure = writes[1 - winner];
         const actual = await readFile(join(root, 'data', 'bench', 'shared'), 'utf8');

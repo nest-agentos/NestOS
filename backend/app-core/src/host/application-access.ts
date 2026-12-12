@@ -97,8 +97,8 @@ function protectFiles(fs: IFileSystem, root: string): IFileSystem {
     guardedFiles.set(fs, view); return view;
 }
 function protectOperations<T extends object>(operations: T, root: string): T {
-    const reads = new Set(['getNode', 'getNodeType', 'getChildren', 'readContent', 'resolvePath', 'exists', 'walkTree', 'search', 'getStats', 'readlink', 'on', 'onAny',
-        'getAsset', 'getAssetDirPath', 'listAssets', 'hasAssetDir', 'validateAssetDir', 'getAllTags', 'listTagEntries', 'walkByTag', 'walkTags', 'countTags',
+    const reads = new Set(['getNode', 'getNodeType', 'getChildren', 'readContent', 'exists', 'walkTree', 'search', 'getStats', 'readlink', 'on', 'onAny',
+        'getAsset', 'getAssetDirPath', 'listAssets', 'hasAssetDir', 'getAllTags', 'listTagEntries', 'walkByTag',
         'getEntry', 'getEntries', 'getEntriesMany', 'hasEntry', 'walkEntries', 'queryEntries', 'walkIncoming', 'walkOutgoing', 'hasRef', 'watch']);
     return new Proxy(operations, { get(target, key) {
         const value = Reflect.get(target, key, target);

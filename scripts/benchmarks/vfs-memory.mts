@@ -62,10 +62,24 @@ async function seedDirs(backend: MemoryBackend) {
     }
 }
 
+async function sampleAssets(fs: IFileSystem) {
+    manager.resetIOStats();
+    const handle = fs.openFile('/note.md');
+    try {
+        for (let i = 0; i < assetReads; i++) {
+            const bytes = await handle.asset(String(i * 61)).read();
+            if (!bytes || new Uint8Array(bytes)[0] !== i * 61 % 256) throw new FSError('EIO', 'Unexpected attachment');
+        }
+        if (manager.ioStats.list) throw new FSError('EIO', 'Unexpected directory scan');
+        return manager.ioStats.read;
+    } finally { await handle.close?.(); }
+}
+
+const assets = 4096, assetReads = 64;
 const backend = new MemoryBackend();
 const {manager} = await createVFS({rootBackend: backend});
 try {
-    console.log(JSON.stringify({operationId, stage: 'start', node: process.version, fields, concurrency, dirs, children}));
+    console.log(JSON.stringify({operationId, stage: 'start', node: process.version, fields, concurrency, dirs, children, assets, assetReads}));
     const fs = await manager.openFileSystem('/bench');
     const seq = fs.meta.seq!;
     await fs.driver.createFile({parentPath: '/', name: 'big.seq', type: 'seqfile'});
@@ -77,4 +91,8 @@ try {
     await measure('entryPages', () => entryPages(seq), pages * limit);
     await seedDirs(backend);
     await measure('list', () => list(fs), dirs * children);
+    await fs.driver.createFile({parentPath: '/', name: 'note.md'});
+    await fs.meta.assets.ensureAssetDir('/note.md');
+    for (let i = 0; i < assets; i++) await backend.write('/bench/_note.md/' + i, new Uint8Array([i]));
+    for (const pass of ['first', 'repeat']) await measure('assets-' + pass, () => sampleAssets(fs), assetReads);
 } finally { await manager.dispose(); }

@@ -51,9 +51,9 @@ interface FileSystemContextOwner {
 
 [IFSDriver](https://github.com/nest-agentos/vfs-core/blob/main/src/interfaces/services/fs-driver.ts) 提供：
 
-- 读取：getNode、getChildren、readContent、resolvePath、exists、search，可选 walkTree/getStats。
+- 读取使用 getNode、getChildren、readContent、exists、search，可选 getNodeType、walkTree、getStats。只检查存在性时用 exists，只需类型时优先用 getNodeType。
 - `getChildren({ fields: 'entry' })` 经可选后端 listEntries 获取轻量条目，不强制读取扩展元数据；后端未实现时回退完整列表并裁剪。`readContent` 的 representation 为 auto（兼容记录投影优先）、bytes（物理内容）、records（仅记录投影）。普通配置读取显式选择 bytes；底层读取失败传播错误，不能伪装为空文件。见 [读取性能与架构审查](vfs-read-performance-review.md)。
-- 修改：createFile/createDirectory、writeContent/appendContent、rename/move/delete、updateMetadata，可选 copy。
+- 修改使用 createFile/createDirectory、writeContent、rename/move/delete、updateMetadata，可选 copy。追加使用 `writeContent(path, data, {mode: 'append'})`。
 - 链接及事务：symlink/readlink/hardlink、transaction 方法存在，但可因当前能力不支持而拒绝。
 - 事件：on、可选 onAny，取消订阅函数由调用方持有。
 
@@ -184,7 +184,7 @@ await seq.transaction(async tx => {
 
 [IFSMetaDriver](https://github.com/nest-agentos/vfs-core/blob/main/src/interfaces/services/fs-meta-driver.ts) 聚合 assets/tags、可选 seq/refs/watcher。空附件/标签返回空值；能力不支持、越权、来源失效不能被包装成“没有数据”。
 
-普通文档伴生目录为 `_report.md/`，首次 putAsset 按需创建；rename/move 默认跟随，delete 按 assetDirStrategy 处理。内部状态通过 metadata 标记，不能把所有下划线目录都当作任意可访问的附件。`IFile` 只有 read/write、readRaw/writeRaw、rename/copy/move/delete 以及 `asset()`/`listAssets()`/`hasAssetDir()`；putAsset/getAsset/getAssetDirPath/ensureAssetDir/listAssets/deleteAsset/removeAssetDir 属于 `IFSMetaDriver.assets`（`capabilities/asset-ops.ts`），不在文件句柄上。
+普通文档伴生目录为 `_report.md/`，首次 putAsset 按需创建；rename/move 默认跟随，delete 按 assetDirStrategy 处理。内部状态通过 metadata 标记，不能把所有下划线目录都当作任意可访问的附件。`IFile` 用 `path` 和 `getNode()` 提供路径和节点信息，主内容使用 `read(options)` 和 `write(data, options)`。已知附件名时用 `file.asset(name)`，在当前视图检查类型和授权后直接访问。枚举用 `file.listAssets()` 读取轻量目录项。按宿主路径管理附件目录使用 `IFSMetaDriver.assets`。同次标签查询对同一来源只取一次索引，各挂载别名分别检查授权和遮蔽。
 
 Session 上传使用该 Session 的 `attachments/`，Round/history 存在业务记录中。普通文档 IMDXFile 附件模型继续使用，但不再存在 ChatFileHandle 或 `.chat` 文件身份。
 
