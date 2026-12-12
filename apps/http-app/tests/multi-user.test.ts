@@ -866,7 +866,7 @@ it('reopens both user runtimes after moving the complete home directory', async 
     usersDirectory = moved;
     host = await startHost({root: path.join(temp, 'server'), sidecar: path.join(temp, 'unused-meta'), authDir: path.join(temp, 'unused-auth'),
         usersDir: moved, staticDir: path.join(temp, 'ui'), auditFile: path.join(temp, 'audit.jsonl'), certificates: await loadCertificates(path.join(temp, 'certs')),
-        port: 0, host: '127.0.0.1', backlog: 32});
+        sshVmmTargets, port: 0, host: '127.0.0.1', backlog: 32});
     const a = await view(admin.fetcher, 'moved-admin'), b = await view(alice.fetcher, 'moved-alice');
     const read = async (root: typeof a) => (await root.services.vfs.openFileSystem('/home/admin/notes')).driver.readContent('/private.txt', {encoding: 'utf-8'});
     expect(await read(a)).toBe('admin-private-content'); expect(await read(b)).toBe('alice-private-content');

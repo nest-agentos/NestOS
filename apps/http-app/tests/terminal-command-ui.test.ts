@@ -116,3 +116,48 @@ describe('terminal command controls', () => {
         panel.destroy();
     });
 });
+
+it('only supplies missing composed text when keypress is absent outside IME composition', async () => {
+    const {bindTextInputFallback} = await import('../../../libraries/terminal-ui/src/addons');
+    const textarea = document.createElement('textarea'), input = vi.fn();
+    bindTextInputFallback({textarea, input} as any);
+    const key = (type: string) => textarea.dispatchEvent(new KeyboardEvent(type, {key: ';'}));
+    const insert = () => textarea.dispatchEvent(new InputEvent('input', {composed: true, inputType: 'insertText', data: ';'}));
+    key('keydown'); key('keypress'); insert();
+    key('keydown'); textarea.dispatchEvent(new Event('compositionstart')); insert();
+    key('keydown'); key('keyup'); insert();
+    expect(input).not.toHaveBeenCalled();
+    key('keydown'); insert();
+    expect(input).toHaveBeenCalledExactlyOnceWith(';', true);
+});
+
+it('batches keys behind an outstanding write without crossing explicit submissions', async () => {
+    const widget = new TerminalWidget(document.createElement('div'), undefined, key => key) as any;
+    let release!: () => void;
+    const sendInput = vi.fn(async (_data: string) => {}).mockImplementationOnce(() => new Promise<void>(resolve => { release = resolve; }));
+    widget.session = {sendInput};
+    widget.active = true;
+    widget.enqueueInput('a');
+    await Promise.resolve();
+    for (const key of '!@#$%^&*()') { widget.enqueueInput(key); await Promise.resolve(); }
+    const submitted = widget.submitInput('b', false);
+    widget.enqueueInput('中'.repeat(5460) + '🚀');
+    expect(sendInput).toHaveBeenCalledExactlyOnceWith('a');
+    release();
+    await submitted;
+    await widget.inputTail;
+    expect(sendInput.mock.calls.flat()).toEqual(['a', '!@#$%^&*()', 'b\r', '中'.repeat(5460), '🚀']);
+});
+
+it('drops queued typing after a failed raw write', async () => {
+    const widget = new TerminalWidget(document.createElement('div'), undefined, key => key) as any;
+    const sendInput = vi.fn().mockRejectedValue(new Error('Disconnected'));
+    widget.session = {sendInput};
+    widget.active = true;
+    widget.enqueueInput('a');
+    await Promise.resolve();
+    widget.enqueueInput('b');
+    await widget.inputTail;
+    expect(sendInput).toHaveBeenCalledExactlyOnceWith('a');
+    expect(widget.active).toBe(false);
+});

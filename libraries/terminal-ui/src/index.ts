@@ -8,7 +8,7 @@ import {TerminalSearch} from './search';
 import {TerminalCopyOutput} from './copy-output';
 import {TerminalPaneHistory, TOUCH_HISTORY_ROWS} from './pane-history';
 import {isTransportInterrupted} from './transport-error';
-import {attachSmartCopyPasteKeys, bindContextCopyPaste, bindTerminalFocus, bindTmuxTouchScroll, forwardTerminalWheel, readClipboardText, readStoredNumber, registerWebLinks, writeStoredValue} from './addons';
+import {bindTextInputFallback, attachSmartCopyPasteKeys, bindContextCopyPaste, bindTerminalFocus, bindTmuxTouchScroll, forwardTerminalWheel, readClipboardText, readStoredNumber, registerWebLinks, writeStoredValue} from './addons';
 
 export interface TerminalSession {
     readonly tmux?: TmuxPort;
@@ -53,6 +53,7 @@ const FONT_SIZE_KEY = 'nestos.terminal.fontSize';
 const MIN_FONT_SIZE = 10;
 const MAX_FONT_SIZE = 20;
 const DEFAULT_FONT_SIZE = 13;
+const INPUT_CHUNK_UNITS = Math.floor(16384 / 3);
 const AUTO_RECONNECT_COOLDOWN_MS = 15_000;
 type OpenMode = 'initial' | 'manual' | 'automatic';
 
@@ -73,8 +74,7 @@ export class TerminalWidget {
     private observer?: ResizeObserver;
     private timer?: ReturnType<typeof setTimeout>;
     private resizeTimer?: ReturnType<typeof setTimeout>;
-    private inputFlush?: object;
-    private pendingInput = '';
+    private pendingInput?: {data: string};
     private inputTail = Promise.resolve();
     private cursor = 0;
     private closed = false;
@@ -89,6 +89,7 @@ export class TerminalWidget {
     private outputHint?: {cursor: number; ended: boolean};
     private outputRecovery?: {attempts: number; started: number; operationId?: string};
     private resizePending = false;
+    private initialResize = true;
     private firstOutput?: {operationId?: string; started: number};
     private tmuxTabs?: TmuxTabs;
     private tmuxHistory?: TmuxHistory;
@@ -194,8 +195,6 @@ export class TerminalWidget {
         const screen = this.container.querySelector<HTMLElement>('.terminal-widget__screen')!;
         this.releaseScreenFocus = bindTerminalFocus(screen, () => this.active ? this.terminal : undefined);
         this.releaseContextMenu = bindContextCopyPaste(screen, () => this.terminal, () => void this.pasteFromClipboard());
-        this.releaseTouchScroll = bindTmuxTouchScroll(screen, () => this.active && this.session?.tmux ? this.terminal : undefined,
-            step => this.tmuxTabs?.switchWindow(step), (lines, forward) => this.scrollPaneHistory(lines, forward));
         screen.addEventListener('wheel', this.handleWheel, {capture: true, passive: false});
         this.container.addEventListener('keydown', this.handleKeydown);
         document.addEventListener('visibilitychange', this.updateVisibility);
@@ -466,6 +465,7 @@ export class TerminalWidget {
         this.outputHint = undefined;
         clearTimeout(this.timer);
         this.timer = undefined;
+        if (this.resizeTimer && this.active) this.resizePending = true;
         clearTimeout(this.resizeTimer);
         this.resizeTimer = undefined;
         watch?.stop?.();
@@ -571,7 +571,7 @@ export class TerminalWidget {
         finally { this.opening = false; this.buttons(this.active); }
     }
     private mountSession(session: TerminalSession, TerminalConstructor: typeof Terminal, FitConstructor: typeof FitAddon): void {
-        this.session = session; this.cursor = 0;
+        this.session = session; this.cursor = 0; this.initialResize = true;
         this.terminal?.dispose();
         const terminal = this.terminal = new TerminalConstructor({
             cursorBlink: true, scrollback: 3000, fontSize: this.fontSize, lineHeight: 1.2, allowProposedApi: false,
@@ -583,11 +583,13 @@ export class TerminalWidget {
         terminal.textarea?.setAttribute('data-recovery-ignore', '');
         this.attachGpuRenderer(terminal);
         registerWebLinks(terminal);
+        bindTextInputFallback(terminal);
         attachSmartCopyPasteKeys(terminal, () => void this.pasteFromClipboard());
         this.active = true;
         terminal.onData(data => this.enqueueInput(this.ctrl || this.alt ? this.keyInput(data) : data, /^\x1b\[(?:<|M)/.test(data)));
         this.observer = new ResizeObserver(this.scheduleVisibilityUpdate); this.observer.observe(screen);
         this.mountTmux(session, screen);
+        if (session.tmux && terminal.element) this.bindLiveTouch(terminal.element);
         this.status(this.translate('terminal.connected'), 'connected');
         this.buttons(true); this.updateVisibility();
         const focused = document.activeElement;
@@ -613,6 +615,11 @@ export class TerminalWidget {
         if (this.visibilityFrame !== undefined) return;
         this.visibilityFrame = requestAnimationFrame(() => { this.visibilityFrame = undefined; this.updateVisibility(); });
     };
+    private bindLiveTouch(element: HTMLElement): void {
+        this.releaseTouchScroll = bindTmuxTouchScroll(element, () => this.active ? this.terminal : undefined,
+            step => this.tmuxTabs?.switchWindow(step), (lines, forward) => this.scrollPaneHistory(lines, forward),
+            this.paneHistory?.momentum);
+    }
     private mountTmux(session: TerminalSession, screen: HTMLElement): void {
         screen.classList.toggle('terminal-widget__screen--tmux', !!session.tmux);
         const tmux = session.tmux;
@@ -668,8 +675,9 @@ export class TerminalWidget {
                 else this.fail(error);
             });
         };
-        if (retry) sendResize();
-        else this.resizeTimer = setTimeout(sendResize, 180);
+        if (retry || this.initialResize) sendResize();
+        else this.resizeTimer = setTimeout(sendResize, 80);
+        this.initialResize = false;
     }
     private async submitInput(value: string, remember: boolean): Promise<void> {
         if (/[\x00-\x08\x0b-\x1f\x7f]/.test(value)) throw this.inputError('terminal.inputInvalid', 'TERMINAL_INPUT_INVALID');
@@ -680,7 +688,7 @@ export class TerminalWidget {
         const data = bracketed ? '\x1b[200~' + value + '\x1b[201~' : value;
         if (new TextEncoder().encode(data).length + 1 > 16384) throw this.inputError('terminal.inputInvalid', 'TERMINAL_INPUT_INVALID');
         this.paneHistory?.hide();
-        this.flushInput();
+        this.pendingInput = undefined; // Keep explicit submissions between raw input batches.
         const sending = this.inputTail.then(() => this.writeSubmission(session, data, bracketed));
         this.inputTail = sending.catch(error => { if (this.session === session && this.active) this.fail(error); });
         await sending;
@@ -722,26 +730,29 @@ export class TerminalWidget {
         return this.recent = [...new Set([...this.recent, ...saved])].slice(0, 30);
     }
     private enqueueInput(data: string, mouse = false): void {
-        if (!this.active) return;
+        const session = this.session;
+        if (!this.active || !session || !data) return;
         if (!mouse) this.paneHistory?.hide();
-        this.pendingInput += data;
-        if (this.pendingInput.length > 65536) { this.pendingInput = ''; this.fail(new Error(this.translate('terminal.inputLimit'))); return; }
-        if (this.inputFlush) return;
-        const flush = this.inputFlush = {};
-        queueMicrotask(() => { if (this.inputFlush === flush) this.flushInput(); });
-    }
-    private flushInput(): void {
-        this.inputFlush = undefined;
-        const data = this.pendingInput, session = this.session; this.pendingInput = '';
-        if (!data || !session || !this.active) return;
+        if ((this.pendingInput?.data.length ?? 0) + data.length > 65536) {
+            this.fail(new Error(this.translate('terminal.inputLimit')));
+            return;
+        }
+        if (this.pendingInput) { this.pendingInput.data += data; return; }
+        const batch = this.pendingInput = {data};
         this.inputTail = this.inputTail.then(async () => {
-            let start = 0;
-            while (start < data.length && this.active && this.session === session) {
-                let end = Math.min(start + 2048, data.length);
-                if (end < data.length && /[\uD800-\uDBFF]/.test(data[end - 1]!)) end--;
-                await session.sendInput(data.slice(start, end)); start = end;
-            }
+            if (this.pendingInput === batch) this.pendingInput = undefined;
+            await this.writeBatch(session, batch.data);
         }).catch(error => { if (this.session === session && this.active) this.fail(error); });
+    }
+    private async writeBatch(session: TerminalSession, data: string): Promise<void> {
+        let start = 0;
+        while (start < data.length && this.active && this.session === session) {
+            // At most three UTF-8 bytes per UTF-16 unit, with surrogate pairs kept together.
+            let end = Math.min(start + INPUT_CHUNK_UNITS, data.length);
+            if (end < data.length && /[\uD800-\uDBFF]/.test(data[end - 1]!)) end--;
+            await session.sendInput(data.slice(start, end));
+            start = end;
+        }
     }
     private async poll(): Promise<void> {
         const session = this.session;
@@ -914,12 +925,13 @@ export class TerminalWidget {
         this.firstOutput = undefined; this.outputWatchFailed = undefined;
         this.outputRecovery = undefined; this.resizePending = false;
         this.copyOutput?.hide();
+        this.releaseTouchScroll?.(); this.releaseTouchScroll = undefined;
         this.paneHistory?.destroy(); this.paneHistory = undefined;
         this.tmuxHistory?.destroy(); this.tmuxHistory = undefined;
         this.tmuxTabs?.setVisible(false); this.tmuxTabs = undefined;
         this.windowsEl?.replaceChildren();
         this.resetModifiers();
-        this.pendingInput = ''; this.inputFlush = undefined; this.observer?.disconnect(); if (this.visibilityFrame !== undefined) cancelAnimationFrame(this.visibilityFrame); this.visibilityFrame = undefined;
+        this.pendingInput = undefined; this.observer?.disconnect(); if (this.visibilityFrame !== undefined) cancelAnimationFrame(this.visibilityFrame); this.visibilityFrame = undefined;
         const session = this.session;
         await this.inputTail;
         await session?.dispose();
@@ -938,7 +950,6 @@ export class TerminalWidget {
         this.container.removeEventListener('focusout', this.handleInputBlur);
         this.container.querySelector<HTMLElement>('.terminal-widget__screen')?.removeEventListener('wheel', this.handleWheel, true);
         this.releaseContextMenu?.();
-        this.releaseTouchScroll?.();
         this.releaseScreenFocus?.();
         this.releaseViewport?.();
         this.copyOutput?.destroy();

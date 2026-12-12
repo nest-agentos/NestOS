@@ -1,3 +1,4 @@
+import type {TouchMomentum} from './touch-momentum';
 import type {Terminal} from '@xterm/xterm';
 
 const URL_PATTERN = /https?:\/\/[^\s<>'"()[\]{}]+/g;
@@ -60,6 +61,28 @@ export async function readClipboardText(): Promise<string | null> {
         if (navigator.clipboard?.readText) return await navigator.clipboard.readText();
     } catch { /* permission denied or insecure context */ }
     return null;
+}
+
+/** xterm 5 skips composed insertText after keydown when the browser omits keypress. */
+export function bindTextInputFallback(terminal: Terminal): void {
+    const field = terminal.textarea;
+    if (!field) return;
+    let pending = false;
+    const reset = () => { pending = false; };
+    field.addEventListener('keydown', event => {
+        pending = !event.defaultPrevented && !event.isComposing && event.keyCode !== 229
+            && (event.key.length === 1 || event.key === 'Unidentified');
+    });
+    field.addEventListener('keypress', reset);
+    field.addEventListener('keyup', reset);
+    field.addEventListener('compositionstart', reset);
+    field.addEventListener('blur', reset);
+    field.addEventListener('input', event => {
+        const input = event as InputEvent;
+        const missed = pending && input.composed && !input.isComposing && input.inputType === 'insertText';
+        reset();
+        if (missed && input.data) terminal.input(input.data, true);
+    });
 }
 
 export function attachSmartCopyPasteKeys(terminal: Terminal, onPaste: () => void): void {
@@ -131,44 +154,63 @@ export function writeStoredValue(key: string, value: string): void {
 const TOUCH_SCROLL_MULTIPLIER = 2;
 const TOUCH_WHEEL_LIMIT = 8;
 
-/** Route one-finger tmux gestures to pane history or window selection. */
+type TouchGesture = {x: number; y: number; axis?: 'x' | 'y'; switched?: boolean; rowHeight?: number};
+type TouchScroll = (lines: number, forward: (lines: number) => void) => boolean;
+
+/** Keep the non-passive listener off the browser's native history scroller. */
 export function bindTmuxTouchScroll(screen: HTMLElement, current: () => Terminal | undefined,
-    switchWindow: (step: -1 | 1) => void, scroll?: (lines: number, forward: (lines: number) => void) => boolean): () => void {
+    switchWindow: (step: -1 | 1) => void, scroll?: TouchScroll, momentum?: TouchMomentum): () => void {
     const abort = new AbortController(), signal = abort.signal;
-    let gesture: {x: number; y: number; axis?: 'x' | 'y'; switched?: boolean; rowHeight?: number} | undefined;
+    let gesture: TouchGesture | undefined;
+    const passive = {capture: true, passive: true, signal};
     screen.addEventListener('touchstart', event => {
         const touch = event.touches.length === 1 ? event.touches[0] : undefined;
         const live = current()?.element;
         gesture = touch && live?.contains(event.target as Node) ? {x: touch.clientX, y: touch.clientY} : undefined;
-    }, {capture: true, passive: true, signal});
+        momentum?.start();
+    }, passive);
     screen.addEventListener('touchmove', event => {
         const touch = event.touches.length === 1 ? event.touches[0] : undefined;
         const terminal = current();
         if (!touch || !terminal?.element || !gesture) { gesture = undefined; return; }
         if (event.cancelable) event.preventDefault();
         event.stopPropagation();
-        const x = gesture.x - touch.clientX, y = gesture.y - touch.clientY;
-        if (!gesture.axis && Math.max(Math.abs(x), Math.abs(y)) >= 12) gesture.axis = Math.abs(x) > Math.abs(y) ? 'x' : 'y';
-        if (gesture.axis === 'x' && !gesture.switched && Math.abs(x) >= 48) {
-            gesture.switched = true;
-            switchWindow(x > 0 ? 1 : -1);
-        }
-        if (gesture.axis === 'y') {
-            gesture.rowHeight ??= terminal.element.clientHeight / terminal.rows || 24;
-            const lines = Math.trunc(y / gesture.rowHeight);
-            if (!lines) return;
-            const element = terminal.element;
-            const forward = (pending: number) => {
-                if (!signal.aborted && current()?.element === element)
-                    forwardTerminalWheel(element, touch, pending, TOUCH_WHEEL_LIMIT);
-            };
-            const handled = scroll?.(lines * TOUCH_SCROLL_MULTIPLIER, forward);
-            const consumed = handled ? lines : Math.sign(lines) * Math.min(TOUCH_WHEEL_LIMIT / TOUCH_SCROLL_MULTIPLIER, Math.abs(lines));
-            if (!handled) forward(consumed * TOUCH_SCROLL_MULTIPLIER);
-            gesture.y -= consumed * gesture.rowHeight;
-        }
+        resolveGesture(gesture, touch, switchWindow);
+        if (gesture.axis === 'y') dragPane(gesture, terminal, touch, signal, scroll, momentum);
     }, {capture: true, passive: false, signal});
-    return () => abort.abort();
+    screen.addEventListener('touchend', () => { if (gesture?.axis === 'y') momentum?.release(); gesture = undefined; }, passive);
+    screen.addEventListener('touchcancel', () => { gesture = undefined; momentum?.stop(); }, passive);
+    return () => { momentum?.stop(); abort.abort(); };
+}
+
+function resolveGesture(gesture: TouchGesture, touch: Touch, switchWindow: (step: -1 | 1) => void): void {
+    const x = gesture.x - touch.clientX, y = gesture.y - touch.clientY;
+    if (!gesture.axis && Math.max(Math.abs(x), Math.abs(y)) >= 12) gesture.axis = Math.abs(x) > Math.abs(y) ? 'x' : 'y';
+    if (gesture.axis === 'x' && !gesture.switched && Math.abs(x) >= 48) {
+        gesture.switched = true;
+        switchWindow(x > 0 ? 1 : -1);
+    }
+}
+
+function dragPane(gesture: TouchGesture, terminal: Terminal, touch: Touch, signal: AbortSignal,
+    scroll?: TouchScroll, momentum?: TouchMomentum): void {
+    const element = terminal.element!;
+    gesture.rowHeight ??= element.clientHeight / terminal.rows || 24;
+    const distance = gesture.y - touch.clientY;
+    const rows = distance / gesture.rowHeight;
+    const forward = (pending: number) => {
+        if (!signal.aborted) forwardTerminalWheel(element, touch, Math.trunc(pending), TOUCH_WHEEL_LIMIT);
+    };
+    const lines = momentum?.visible ? rows : Math.trunc(rows);
+    if (lines && scroll?.(lines * TOUCH_SCROLL_MULTIPLIER, forward)) {
+        gesture.y -= lines * gesture.rowHeight;
+        momentum?.move(lines * gesture.rowHeight * TOUCH_SCROLL_MULTIPLIER);
+        return;
+    }
+    const consumed = Math.sign(rows) * Math.min(TOUCH_WHEEL_LIMIT / TOUCH_SCROLL_MULTIPLIER, Math.trunc(Math.abs(rows)));
+    if (!consumed) return;
+    forward(consumed * TOUCH_SCROLL_MULTIPLIER);
+    gesture.y -= consumed * gesture.rowHeight;
 }
 
 export function bindTerminalFocus(screen: HTMLElement, current: () => Terminal | undefined): () => void {

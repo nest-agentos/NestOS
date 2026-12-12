@@ -245,6 +245,33 @@ it('loads one bounded tmux snapshot and lets the browser scroll it even without 
     expect(capturePane).toHaveBeenCalledTimes(1);
     expect(scrollHistory).not.toHaveBeenCalled();
 });
+it('continues a flick after the first tmux snapshot arrives and stops on a new touch', async () => {
+    let finish!: (value: unknown) => void;
+    const readPaneHistory = vi.fn(() => new Promise(resolve => {finish = resolve;}));
+    const session = {tmux: {readPaneHistory, listWindows: vi.fn(async () => [])},
+        readOutput: vi.fn(async () => ({output: '', cursor: 0, truncated: false, exited: false, exitCode: null})),
+        sendInput: vi.fn(), resizeTerminal: vi.fn(), dispose: vi.fn(async () => {})};
+    const {editor, container} = fixture({openTerminal: vi.fn(async () => session)});
+    await editor.render();
+    const live = container.querySelector<HTMLElement>('.terminal-widget__screen > div')!;
+    const output = container.querySelector<HTMLElement>('.terminal-widget__pane-history pre')!;
+    const touch = (type: string, clientY: number) => live.dispatchEvent(Object.assign(new Event(type, {bubbles: true}),
+        {touches: [{clientX: 100, clientY}]}));
+    touch('touchstart', 100); touch('touchmove', 160); touch('touchend', 160);
+    await vi.waitFor(() => expect(readPaneHistory).toHaveBeenCalledOnce());
+    const frame = vi.fn(), cancel = vi.fn();
+    vi.stubGlobal('requestAnimationFrame', frame.mockReturnValue(42));
+    vi.stubGlobal('cancelAnimationFrame', cancel);
+    finish({text: 'history', top: 200, truncated: false});
+    await vi.waitFor(() => expect(frame).toHaveBeenCalledOnce());
+    const start = output.scrollTop;
+    frame.mock.calls[0]![0](performance.now() + 16);
+    expect(output.scrollTop).toBeLessThan(start);
+    output.dispatchEvent(new Event('touchstart'));
+    expect(cancel).toHaveBeenCalledWith(42);
+    expect(session.sendInput).not.toHaveBeenCalled();
+    expect(readPaneHistory).toHaveBeenCalledOnce();
+});
 it('loads older tmux output once near the top and preserves the current reading position', async () => {
     let finish!: (page: {text: string; top: number; truncated: boolean}) => void;
     const readPaneHistory = vi.fn()

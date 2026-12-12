@@ -262,3 +262,22 @@ it('rejects a symlink in private terminal storage without exposing its target', 
         await expect(host.listCommands()).rejects.toMatchObject({code:'EIO'});
     } finally {await host.dispose();await rm(directory,{recursive:true,force:true});}
 });
+
+it('keeps exact cursor ranges across page boundaries, overflow and oversized writes', async () => {
+    const {TerminalOutputBuffer} = await import('../../node-host/src/terminal/output-buffer');
+    const buffer = new TerminalOutputBuffer();
+    let text = '';
+    for (const size of [0, 1, 32767, 4, 260001, 65536, 300003, 23, 32768]) {
+        const chunk = 'abc中文!'.repeat(Math.ceil(size / 6)).slice(0, size);
+        buffer.append(chunk);
+        text += chunk;
+        expect(buffer.cursor).toBe(text.length);
+        const oldest = Math.max(0, text.length - 262144);
+        for (const cursor of [0, oldest, Math.max(0, text.length - 32769), text.length]) {
+            const start = Math.max(cursor, oldest);
+            const output = text.slice(start, start + 32768);
+            expect(buffer.read(cursor)).toEqual({output, cursor: start + output.length, truncated: cursor < oldest});
+        }
+    }
+    expect(() => buffer.read(buffer.cursor + 1)).toThrow();
+});

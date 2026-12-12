@@ -10,10 +10,10 @@ import {LocalTmuxError, localTmuxSessions, runLocalTmux, tmuxEnvironment, tmuxSo
 import {tmuxWindows} from './tmux-windows';
 import {USER_VMM_HELPER, userVmmAvailable} from '@nestos/vmmmanager';
 import {vmmUserId} from '../http/user-vmm-api';
+import {TerminalOutputBuffer} from './output-buffer';
 import {TerminalOutputNotifier} from './output-notifier';
 
 const logger = createModuleLogger('server-terminal');
-const BUFFER_LIMIT = 256 * 1024;
 
 /** No command, output, environment value or native error text enters diagnostics. */
 export class NodeServerTerminals implements ServerTerminals {
@@ -115,8 +115,7 @@ class LiveTerminal implements ServerTerminal {
     readonly tmux?: TmuxWindows;
     private readonly lifetime = new AbortController();
     private readonly output: TerminalOutputNotifier;
-    private buffer = '';
-    private offset = 0;
+    private readonly buffer = new TerminalOutputBuffer();
     private exited = false;
     private exitCode: number | null = null;
     private disposed = false;
@@ -134,28 +133,22 @@ class LiveTerminal implements ServerTerminal {
         });
         this.subscriptions = [pty.onData(data => this.append(data)), pty.onExit(event => {
             this.exited = true; this.exitCode = event.exitCode; this.stopped();
-            this.output.changed(this.offset + this.buffer.length, true);
+            this.output.changed(this.buffer.cursor, true);
             logger.info('Server terminal exited', {operation: 'exit', operationId: id, stage: 'process', result: event.exitCode === 0 ? 'success' : 'failure', exitCode: event.exitCode, durationMs: Date.now() - this.started});
         })];
     }
     private append(data: string): void {
-        const startOffset = this.offset + this.buffer.length;
-        this.buffer += data;
-        this.output.changed(startOffset + data.length, false, startOffset, data);
-        if (this.buffer.length <= BUFFER_LIMIT) return;
-        const removed = this.buffer.length - BUFFER_LIMIT;
-        this.buffer = this.buffer.slice(removed); this.offset += removed;
+        const startOffset = this.buffer.cursor;
+        this.buffer.append(data);
+        this.output.changed(this.buffer.cursor, false, startOffset, data);
     }
     async onOutput(listener: (cursor: number, ended: boolean, startOffset?: number, chunk?: string) => void): Promise<() => void> {
         if (this.disposed) throw new FSError('EIO', 'Server terminal has exited; open a new terminal');
         return this.output.subscribe(listener);
     }
     async readOutput(cursor: number) {
-        if (!Number.isSafeInteger(cursor) || cursor < 0 || cursor > this.offset + this.buffer.length)
-            throw new FSError('EINVAL', 'Invalid terminal output cursor');
-        const start = Math.max(cursor, this.offset), output = this.buffer.slice(start - this.offset, start - this.offset + 32768);
-        return {output, cursor: start + output.length, truncated: cursor < this.offset,
-            exited: this.exited && start + output.length === this.offset + this.buffer.length, exitCode: this.exitCode};
+        const page = this.buffer.read(cursor);
+        return {...page, exited: this.exited && page.cursor === this.buffer.cursor, exitCode: this.exitCode};
     }
     async sendInput(data: string): Promise<void> {
         this.requireLive();

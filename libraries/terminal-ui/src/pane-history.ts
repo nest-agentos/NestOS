@@ -1,3 +1,4 @@
+import {TouchMomentum} from './touch-momentum';
 import type {TmuxPaneHistoryPage, TmuxPaneSnapshot} from './tmux-tabs';
 
 export const TOUCH_HISTORY_ROWS = 600;
@@ -10,6 +11,7 @@ export class TerminalPaneHistory {
     private readonly root = document.createElement('div');
     private readonly status = document.createElement('span');
     private readonly output = document.createElement('pre');
+    readonly momentum = new TouchMomentum(this.output);
     private readonly older = document.createElement('button');
     private readonly latest = document.createElement('button');
     private request?: HistoryView;
@@ -28,9 +30,12 @@ export class TerminalPaneHistory {
         this.status.setAttribute('role', 'status');
         this.output.className = 'terminal-widget__copy-output';
         this.output.tabIndex = 0;
+        this.output.hidden = true;
         this.output.setAttribute('aria-label', t('terminal.tmuxHistory'));
+        this.output.addEventListener('touchstart', () => this.momentum.stop(), {passive: true});
+        this.output.addEventListener('wheel', () => this.momentum.stop(), {passive: true});
         this.output.addEventListener('scroll', () => {
-            if (!this.request?.paused && this.output.scrollTop <= this.output.clientHeight) void this.loadOlder();
+            if (!this.request?.paused && this.output.scrollTop <= this.output.clientHeight * 2) void this.loadOlder();
         }, {passive: true});
         this.root.append(this.status, this.output);
         screen.append(this.root);
@@ -135,6 +140,8 @@ export class TerminalPaneHistory {
         this.output.hidden = program;
         this.screen.classList.toggle('terminal-widget__screen--history', !program);
         this.output.scrollTop = latest ? this.output.scrollHeight : Math.max(0, page.top + request.lines) * this.lineHeight;
+        if (program || latest) this.momentum.stop();
+        else this.momentum.resume();
         this.latest.hidden = program;
         this.updateOlderControl(page);
     }
@@ -168,11 +175,13 @@ export class TerminalPaneHistory {
 
     hide(): boolean {
         if (!this.request) return false;
+        this.momentum.stop();
         this.request = undefined;
         this.root.hidden = true;
         this.older.hidden = true;
         this.latest.hidden = true;
         this.screen.classList.remove('terminal-widget__screen--history');
+        this.output.hidden = true;
         this.output.textContent = '';
         return true;
     }

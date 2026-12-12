@@ -11,6 +11,7 @@ export class TerminalOutputNotifier {
     private timer?: ReturnType<typeof setTimeout>;
     private pending?: {cursor: number; ended: boolean; startOffset?: number; chunk?: string; inlineValid: boolean};
     private sending = false;
+    private lastFlush = -Infinity;
 
     constructor(private readonly operationId: string) {}
 
@@ -57,7 +58,9 @@ export class TerminalOutputNotifier {
 
     private schedule(): void {
         if (this.sending || this.timer || !this.pending || !this.listeners.size) return;
-        this.timer = setTimeout(() => void this.flush(), 16);
+        // Deliver isolated echoes promptly while limiting sustained output to one update per frame.
+        const delay = Math.max(0, 16 - (performance.now() - this.lastFlush));
+        this.timer = setTimeout(() => void this.flush(), delay);
     }
 
     private async flush(): Promise<void> {
@@ -66,6 +69,7 @@ export class TerminalOutputNotifier {
         this.pending = undefined;
         if (!update) return;
         this.sending = true;
+        this.lastFlush = performance.now();
         const started = Date.now();
         try {
             const results = await Promise.allSettled([...this.listeners].map(async listener =>
