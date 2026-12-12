@@ -189,17 +189,21 @@ describe('DurableFlowExecutor', () => {
         await runToEnd(original); await first.waitIdle();
         const initial = structuredClone((await original.root.status()).task.input) as any;
         delete initial.initialScheduler.contextProgramVersion;
-        const agent = new DurableAgentProgram(); agent.manifest.version = '2';
-        const chat = new DurableChatProgram(); chat.manifest.version = '2';
-        kernel.registerProgram(agent); kernel.registerProgram(chat);
+        kernel.registerProgram(new DurableAgentProgram('2'));
+        kernel.registerProgram(new DurableChatProgram('2'));
+        const prepare = vi.fn(async () => ({ cursor: { contextId: 'test', revision: 1 }, writes: [], explanation: {} }));
+        kernel.registerEffect({ kind: 'context.prepare', version: '1', execute: prepare });
+        kernel.registerEffect({ ...llmEffect(), version: '2' });
         const session = await kernel.openSession('session-one');
         const root = await session.submit({ program: { kind: 'flow.aggregate', version: '1' }, input: initial, labels: { kind: 'flow-root' } });
         const restored = await first.resume('session-one', root.id);
         expect((await runToEnd(restored)).status).toBe('succeeded'); await first.waitIdle();
         expect((await restored.nodes.get('agent')!.status()).task.program.version).toBe('1');
+        expect(prepare).not.toHaveBeenCalled();
         const fresh = await first.submit('session-one', agentFlow());
         expect((await runToEnd(fresh)).status).toBe('succeeded'); await first.waitIdle();
         expect((await fresh.nodes.get('agent')!.status()).task.program.version).toBe('2');
+        expect(prepare).toHaveBeenCalledTimes(2);
         expect(((await fresh.root.status()).task.input as any).initialScheduler.contextProgramVersion).toBe('2');
     });
 

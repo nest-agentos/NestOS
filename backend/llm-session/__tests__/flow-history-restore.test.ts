@@ -17,7 +17,7 @@ function fixture() {
     const taskEventPage = vi.fn(async (_session: string, _task: string, query: { afterIndex: number }) => query.afterIndex === 0
         ? { items: [{ type: 'agent.event', payload: { type: 'stream:thinking', delta: 'Thinking so far' } }], nextAfterIndex: 1, throughIndex: 2 }
         : { items: [{ type: 'agent.event', payload: { type: 'stream:content', delta: 'Partial answer' } }], throughIndex: 2 });
-    const kernel = { listSessionTasks: async () => tasks, openSession: async () => ({ getShared: async () => undefined }), taskEventPage } as unknown as Kernel;
+    const kernel = { inspectSession: async () => ({ listTasks: async () => tasks, getShared: async () => undefined }), taskEventPage } as unknown as Kernel;
     return { round, kernel, taskEventPage };
 }
 
@@ -42,4 +42,22 @@ it('preserves a completed persisted transcript without requiring Task journals',
     round.status = 'completed';
     round.result = { assistantBlocks: [], toolResults: [], flowInteractions: [{ id: 'saved', taskId: 'check', role: 'assistant', name: 'Check', status: 'success', content: 'Saved', createdAt: 1 }] };
     expect(await restoreFlowHistory({} as Kernel, round)).toBe(round);
+});
+
+it('pins the run member journal, discards stale fragments on retention gaps and stops reading terminal tasks', async () => {
+    const {FlowEventPages} = await import('../src/persistence/flow-events');
+    const pages = new FlowEventPages();
+    const delta = (value: string) => ({type: 'agent.event', payload: {type: 'stream:content', delta: value}});
+    const taskEventPage = vi.fn().mockResolvedValueOnce({items: [delta('stale')], throughIndex: 2, nextAfterIndex: 1})
+        .mockResolvedValueOnce({items: [{type: 'task.waiting'}], throughIndex: 2})
+        .mockResolvedValueOnce({items: [delta('retained')], throughIndex: 7, firstAvailableIndex: 7});
+    const kernel = {taskEventPage} as unknown as Kernel;
+    await pages.sync(kernel, 's', [{id: 'a', status: 'waiting'} as never]);
+    expect(taskEventPage.mock.calls[1][2]).toMatchObject({afterIndex: 1, throughIndex: 2});
+    expect(pages.get('a')).toEqual([delta('stale')]);
+    await pages.sync(kernel, 's', [{id: 'a', status: 'succeeded'} as never]);
+    expect(taskEventPage.mock.calls[2][2]).toMatchObject({afterIndex: 2});
+    expect(pages.get('a')).toEqual([delta('retained')]);
+    await pages.sync(kernel, 's', [{id: 'a', status: 'succeeded'} as never]);
+    expect(taskEventPage).toHaveBeenCalledTimes(3);
 });

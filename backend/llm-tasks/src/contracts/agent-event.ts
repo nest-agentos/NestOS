@@ -1,14 +1,7 @@
 import type { AgentEventStreamThinking, AgentEventStreamContent, AgentEventCitations, AgentEventLlmRequest } from '@nestos/driver-llm/contracts';
 export type { AgentEventStreamThinking, AgentEventStreamContent, AgentEventCitations, AgentEventLlmRequest } from '@nestos/driver-llm/contracts';
-// Canonical AgentEvent schema — single event vocabulary for the entire LLM subsystem.
-//
-// Replaces 5 event vocabularies + 3 translation layers (~91 events) with ~22 events.
-//
-// Design rules:
-//   - lifecycle / log-mutation events are authoritative (written to Log)
-//   - streaming events are transient (never written to Log, overwritten by authoritative fall)
-//   - tool events follow queued→running→success/error lifecycle
-//   - await_signal is the ONLY pause mechanism (unifies HITL / plan-confirm / request_input)
+// Kernel task exits are authoritative. Session projections own finished/error.
+// Stream checkpoints remain replayable for clients recovering from a disconnect.
 
 import type { TokenUsage } from '@nestos/driver-llm/contracts';
 
@@ -45,6 +38,8 @@ export interface AgentEventError {
 // ─── Tool lifecycle ──────────────────────────────────────────────────
 
 export interface ToolCallInfo {
+    /** Stable within a Task, including across exchanges that reuse Provider call IDs. */
+    invocationId?: string;
     toolId: string;
     name: string;
     input?: Record<string, unknown>;

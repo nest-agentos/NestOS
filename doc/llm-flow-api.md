@@ -104,6 +104,10 @@ restore 校验目录归属与存在性，finish 对「工作区已被上一宿�
 
 ## Flow Programs
 
+普通节点按上游 Task 身份登记唯一的调度依赖，同一上游的多条边共用一次状态读取。边的端口、身份与是否注入输出保留在程序输入中。同一上游的 `onFailure` 冲突时按 `fail`、`skip`、`continue` 的优先级选择，未指定时采用 `fail`。Join 的数据边继续由 Join 自身的等待策略管理。
+
+Value、Human、Input、Dispatch 和根 Aggregate 的依赖阶段支持按批处理退出回执。每批最多 64 条，重复回执不会再次注入结果。对同一输入键的多个绑定，按回执到达顺序和该回执内的绑定声明顺序收集值。数组值完整保留为一项。控制边只参与等待。恢复后只等待尚未处理的上游任务。
+
 三个内置 Program 注册为 `flow.value@1` / `flow.human@1` / `flow.aggregate@1`（kind 为 `flow.value` / `flow.human` / `flow.aggregate`，version `1`）。它们是 **Program kind**，不是 Flow 节点类型；Flow 节点类型（plugin id）为 `builtin.transform` / `builtin.reduce` / `builtin.route` / `builtin.spawn` / `builtin.flow` / `builtin.human` / `builtin.agent`，其中前四种映射到 `flow.value@1`，`builtin.human` 映射到 `flow.human@1`，`builtin.agent` 映射到 `llm.agent@1`，`builtin.flow` 是 composite，在执行前展开子 Flow 而不产生 Program；`flow.aggregate@1` 由执行器创建 Run 根任务时使用。
 
 | Program | manifest | 输入 | 输出 |

@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import type { TaskInputEvent } from '@nestos/durable-kernel';
-import { applyDependencyMessages, dependencyOutput, llmEffect, type DurableDependencyBinding } from './program-helpers';
+import { applyDependencyMessages } from './program-helpers';
+import { llmEffect } from '../model/exchange';
+import type { DurableDependencyBinding } from './types';
 import { collectDependency } from './dependency-collector';
 
-describe('dependencyOutput', () => {
+describe('dependency output collection', () => {
     it('extracts message.content from an agent envelope instead of the whole output', () => {
         const event = exited({
             message: { role: 'assistant', content: 'analysis text' },
@@ -15,11 +17,11 @@ describe('dependencyOutput', () => {
             { taskId: 'upstream', input: 'analysis', output: 'result' },
         ];
 
-        expect(dependencyOutput(event, bindings)).toEqual({
-            taskId: 'upstream',
-            key: 'analysis',
-            value: 'analysis text',
-        });
+        const outputs = {};
+        const resolved: string[] = [];
+        expect(collectDependency(bindings, outputs, resolved, event)).toBe(true);
+        expect(resolved).toEqual(['upstream']);
+        expect(outputs).toEqual({ analysis: 'analysis text' });
     });
 
     it('prefers the declared output artifact content for flow.value envelopes', () => {
@@ -30,26 +32,27 @@ describe('dependencyOutput', () => {
             { taskId: 'upstream', input: 'input', output: 'result' },
         ];
 
-        expect(dependencyOutput(event, bindings)).toEqual({
-            taskId: 'upstream',
-            key: 'input',
-            value: 'reduced',
-        });
+        const outputs = {};
+        expect(collectDependency(bindings, outputs, [], event)).toBe(true);
+        expect(outputs).toEqual({ input: 'reduced' });
     });
 
     it('falls back to the raw output when it has no message or matching artifact', () => {
         const event = exited('plain-text');
         const bindings: DurableDependencyBinding[] = [{ taskId: 'upstream', input: 'input' }];
 
-        expect(dependencyOutput(event, bindings)).toEqual({
-            taskId: 'upstream',
-            key: 'input',
-            value: 'plain-text',
-        });
+        const outputs = {};
+        expect(collectDependency(bindings, outputs, [], event)).toBe(true);
+        expect(outputs).toEqual({ input: 'plain-text' });
     });
 
-    it('returns undefined for non task-exited events', () => {
-        expect(dependencyOutput({ type: 'started' }, [])).toBeUndefined();
+    it('keeps dependencies pending for unrelated events', () => {
+        const outputs = {};
+        const resolved: string[] = [];
+        const bindings = [{ taskId: 'upstream', input: 'input' }];
+        expect(collectDependency(bindings, outputs, resolved, { type: 'started' })).toBe(false);
+        expect(resolved).toEqual([]);
+        expect(outputs).toEqual({});
     });
 });
 

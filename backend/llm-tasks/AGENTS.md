@@ -7,10 +7,15 @@
 ```text
 src/
 ├── index.ts                        统一导出
+├── events/                         轮次与工具事件
+├── execution/                      依赖、上下文与模型阶段
+├── model/                          模型请求、响应和用量
+├── output/                         本地校验、修复和诊断
+├── tools/                          授权、交互、工具批次和结果归并
 └── durable/
     ├── types.ts                    Program 状态 / 输入 / 输出类型
     ├── task-spec.ts                llm.agent / llm.chat 的 TaskInput 装配
-    ├── program-helpers.ts          Program 共享辅助（事件、用量、失败处理）
+    ├── program-helpers.ts          能力信号、依赖输出提取与消息注入
     ├── dependency-collector.ts     依赖收集状态机（等待 task-exited → 就绪）
     ├── chat-program.ts             DurableChatProgram
     ├── agent-program.ts            DurableAgentProgram（工具调用 / 审批）
@@ -37,7 +42,7 @@ pnpm --filter @nestos/llm-tasks test        # vitest run（等价于 test:run）
 pnpm --filter @nestos/llm-tasks test:watch  # 监听模式
 ```
 
-ContextTaskProgram 为 Agent/Chat v2 bridge，负责把 context 写集转换为 Kernel actions；预算、Notes 与检索策略全部归独立 context 包。
+Agent/Chat v2 通过 execution/context.ts 把 context 写集转换为 Kernel actions；预算、Notes 与检索策略全部归独立 context 包。
 
 执行策略：llmRetry.retries 是附加尝试次数（默认 3），没有固定业务上限，只校验可安全表示的总尝试次数。toolTimeoutMs 默认 300000，可由宿主覆盖；buildLlmTaskInput 验证并快照策略，Agent 每轮工具 Effect 使用持久输入中的值。
 

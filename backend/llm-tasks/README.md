@@ -1,26 +1,17 @@
 # @nestos/llm-tasks
 
-基于 `@nestos/durable-kernel` 的可持久、可恢复 LLM Task Program。
+Chat、Agent 和 Plan 的可恢复执行程序。任务调度、等待、重试与持久化由 `@nestos/durable-kernel` 提供，模型和工具通过 Effect 执行。上下文装配、消息适配及大型内容引用由 `@nestos/llm-context` 管理。
 
-该包只负责一项 LLM 工作如何向前运行，提供：
+```ts
+import { DurableAgentProgram, DurableChatProgram, DurablePlanProgram } from '@nestos/llm-tasks';
 
-- `DurableChatProgram`
-- `DurableAgentProgram`
-- `ContextAssembler`
-- Provider 消息适配
-
-Program 只产生 Kernel `Effect`、`Interaction` 与领域事件。LLM、Tool 等能力由
-`@nestos/kernel-adapters` 注册，平台实现由 `apps/*` 注入。本包不负责 Session、DAG
-调度、Conversation 状态、UI 或平台装配。
-
-```typescript
-import { DurableChatProgram } from '@nestos/llm-tasks';
-
-kernel.registerProgram(new DurableChatProgram());
+kernel.registerProgram(new DurableChatProgram('2'));
+kernel.registerProgram(new DurableAgentProgram('2'));
+kernel.registerProgram(new DurablePlanProgram());
 ```
 
-当前 API 见 [Kernel API](../../doc/kernel-api.md)，目标与完成边界见 [Durable 协议](../../doc/design/durable-harness-protocol.md) 和 [证据映射](../../doc/design/durable-harness-evidence.md)。
+v2 需要宿主注册 `context.prepare@1`、`llm.chat@2` 及相应的 `tool.call@2`。直接构造时默认版本为 1。Flow 的注册器可以同时安装两个版本，已有 Run 按持久版本恢复。
 
-公共契约入口 `@nestos/llm-tasks/contracts` 提供执行事件、节点配置与执行默认值，不会初始化运行时。新代码从所属模块导入；原 llm-common 和 common 的 LLM 兼容入口均已删除。本包实现已移除 common/llm-common 依赖。
+宿主通过 `buildChatInput`、`buildAgentInput`、`buildPlanInput` 构造输入。Agent 默认串行执行工具。仅宿主明确声明的独立只读调用可以并行，仍须具有访问授权。公共事件类型及执行策略可从 `@nestos/llm-tasks/contracts` 单独导入。
 
-迁移：ContextAssembler、ProviderMessageAdapter 和相关类型直接从 @nestos/llm-context 导入；本包已删除它们的根转发及内部兼容文件。
+详见 [Tasks API](../../doc/llm-tasks-api.md)、[Context API](../../doc/context-api.md) 和 [Kernel API](../../doc/kernel-api.md)。

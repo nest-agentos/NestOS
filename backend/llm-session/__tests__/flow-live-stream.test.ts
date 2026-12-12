@@ -39,7 +39,13 @@ it('projects content while the model stream is still waiting for more data', asy
         expect(emitSession.mock.calls.some(([, event]) => event.type === 'message:updated' && event.payload.field === 'output')).toBe(false);
         expect(finalize).not.toHaveBeenCalled();
         const requestUpdate = emitSession.mock.calls.find(([, event]) => event.payload?.metaInfo?.requests);
-        expect(requestUpdate?.[1].payload.metaInfo.requests[0]).toMatchObject({ connectionId: 'default', request: { messages: expect.arrayContaining([{ role: 'user', content: 'go' }]) } });
+        const summary = requestUpdate?.[1].payload.metaInfo.requests[0];
+        expect(summary).toMatchObject({connectionId: 'default', request: {summary: true, messageCount: 1, toolCount: 0}});
+        expect(summary.request).not.toHaveProperty('messages');
+        const source = (await kernel.listSessionTasks('s')).find(task => task.program.kind === 'llm.agent')!;
+        expect(source.effects[summary.effectId].request.request).toMatchObject({
+            request: {messages: expect.arrayContaining([{role: 'user', content: 'go'}])},
+        });
         releaseThinking();
         await vi.waitFor(() => expect(emitSession.mock.calls.some(([, event]) => event.type === 'message:updated' && event.payload.delta === 'FIRST')).toBe(true), { timeout: 3000 });
         expect(finalize).not.toHaveBeenCalled();

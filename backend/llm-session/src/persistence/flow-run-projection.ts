@@ -6,8 +6,9 @@ import { type AgentEvent } from '@nestos/llm-tasks/contracts';
 import { type FlowInteraction, type Round } from '../contracts';
 import type { EventEnvelope, Kernel, TaskRecord } from '@nestos/durable-kernel';
 import type { ISessionRepository } from './types';
+import { FlowEventPages } from './flow-events';
 import { RoundLog } from './round-log';
-import { flowActor, flowTaskStatus, flowToolInteraction, flowRequestId, record } from '../session/flow-identity';
+import { flowActor, flowTaskStatus, flowToolInteraction, flowRequestId, isToolLifecycle, record } from '../session/flow-identity';
 
 export interface FlowRunProjectionOptions {
     sessionId: string;
@@ -20,23 +21,23 @@ export interface FlowRunProjectionOptions {
 /** Idempotent host projection. Durable Task records remain the execution authority. */
 export class FlowRunProjection {
     private signature = '';
-    private sessionId = '';
-    private cursor = 0;
-    private events = new Map<string, EventEnvelope[]>();
+    private run = '';
+    private events = new FlowEventPages();
     constructor(private repository: ISessionRepository, private kernel: Kernel) {}
 
     async sync(options: FlowRunProjectionOptions, tasks?: TaskRecord[]): Promise<void> {
-        if (this.sessionId !== options.sessionId) {
-            this.sessionId = options.sessionId; this.cursor = 0; this.signature = ''; this.events.clear();
+        const run = JSON.stringify([options.sessionId, options.rootTaskId]);
+        if (this.run !== run) {
+            this.run = run; this.signature = ''; this.events = new FlowEventPages();
         }
-        const all = tasks ?? await this.kernel.listSessionTasks(options.sessionId);
+        const session = await this.kernel.inspectSession(options.sessionId);
+        const all = tasks ?? await session.listTasks();
         const root = all.find(task => task.id === options.rootTaskId);
         if (!root) return;
-        await this.readEvents(options.sessionId);
-        const session = await this.kernel.inspectSession(options.sessionId);
-        const identities = await readFlowRunMembers(session, root);
+        const identities = await readFlowRunMembers({...session, listTasks: async () => all}, root);
         const members = runTasks(root, all, identities.map(item => item.taskId));
-        const signature = JSON.stringify([this.cursor, members.map(task => [task.id, task.version])]);
+        await this.events.sync(this.kernel, options.sessionId, members.filter(task => task.id !== root.id));
+        const signature = JSON.stringify(members.map(task => [task.id, task.version, this.events.cursor(task.id)]));
         if (signature === this.signature) return;
         const log = new RoundLog(this.repository, options.sessionId), roundId = `flow-${root.id}`;
         let round = await log.readRound(roundId);
@@ -50,18 +51,6 @@ export class FlowRunProjection {
         }
         await this.update(log, round, root, members, options);
         this.signature = signature;
-    }
-
-    private async readEvents(sessionId: string): Promise<void> {
-        const events = await this.kernel.eventList(sessionId, this.cursor);
-        for (const event of events) {
-            this.cursor = event.sequence;
-            if (!event.taskId || !['agent.event', 'flow.logic.completed', 'effect.retry.scheduled'].includes(event.type)) continue;
-            const type = (event.payload as AgentEvent).type;
-            if (event.type === 'agent.event' && type !== 'stream:content' && type !== 'stream:thinking' && type !== 'llm:request' && !type.startsWith('tool:')) continue;
-            const entries = this.events.get(event.taskId) ?? [];
-            entries.push(event); this.events.set(event.taskId, entries);
-        }
     }
 
     private async update(log: RoundLog, round: Round, root: TaskRecord, tasks: TaskRecord[], options: FlowRunProjectionOptions): Promise<void> {
@@ -153,25 +142,44 @@ function partialContent(task: TaskRecord, events: EventEnvelope[]): string {
 }
 
 function toolInteractions(task: TaskRecord, events: EventEnvelope[]): FlowInteraction[] {
-    const messages = record(task.state).messages ?? [];
-    const entries: FlowInteraction[] = messages.flatMap((message: any) => (message.tool_calls ?? []).map((call: any) => {
-        const entry = flowToolInteraction(task, call.function?.name ?? call.name ?? 'tool', call.id);
-        const response = messages.find((item: any) => item.role === 'tool' && item.tool_call_id === call.id);
-        entry.input = call.function?.arguments;
-        entry.content = response ? outputText(response.content) : '';
-        entry.status = response ? 'success' : ['failed', 'aborted'].includes(flowTaskStatus(task)) ? flowTaskStatus(task) : 'running';
-        return entry;
-    }));
+    const byId = new Map<string, FlowInteraction>();
+    const projected = new Set<string>();
     for (const envelope of events) {
         const event = envelope.payload as AgentEvent;
-        if (event.type !== 'tool:running' && event.type !== 'tool:queued' && event.type !== 'tool:success' && event.type !== 'tool:error') continue;
-        let entry = entries.find(item => item.actor?.toolCallId === event.call.toolId);
-        if (!entry) { entry = flowToolInteraction(task, event.call.name, event.call.toolId); entries.push(entry); }
-        entry.input = event.call.input; entry.createdAt = envelope.occurredAt;
+        if (!isToolLifecycle(event)) continue;
+        const id = event.call.invocationId ?? event.call.toolId;
+        const entry = byId.get(id) ?? flowToolInteraction(task, event.call.name, id);
+        byId.set(id, entry);
+        projected.add(event.call.toolId);
+        entry.input ??= event.call.input;
+        entry.createdAt = envelope.occurredAt;
         if (event.type === 'tool:success') { entry.status = 'success'; entry.content = event.call.result; }
         else if (event.type === 'tool:error') { entry.status = 'failed'; entry.error = event.call.error; entry.content = event.call.error; }
     }
-    for (const entry of entries) if (entry.status === 'running' && ['failed', 'aborted'].includes(flowTaskStatus(task))) entry.status = flowTaskStatus(task);
+    const entries = [...byId.values(), ...unprojectedTools(task, projected)];
+    const status = flowTaskStatus(task);
+    for (const entry of entries) if (entry.status === 'running' && ['failed', 'aborted'].includes(status)) entry.status = status;
+    return entries;
+}
+
+/** Older histories may have only the provider messages, without invocation events. */
+function unprojectedTools(task: TaskRecord, projected: Set<string>): FlowInteraction[] {
+    const state = record(task.state);
+    const messages = state.messages ?? record(state.inner).messages ?? [];
+    const entries: FlowInteraction[] = [];
+    const pending = new Map<string, FlowInteraction>();
+    for (const message of messages) {
+        for (const call of message.tool_calls ?? []) {
+            if (projected.has(call.id)) continue;
+            const entry = flowToolInteraction(task, call.function?.name ?? call.name ?? 'tool', call.id);
+            entry.input = call.function?.arguments;
+            pending.set(call.id, entry);
+            entries.push(entry);
+        }
+        if (message.role !== 'tool') continue;
+        const target = pending.get(message.tool_call_id);
+        if (target) {target.content = outputText(message.content); target.status = 'success';}
+    }
     return entries;
 }
 

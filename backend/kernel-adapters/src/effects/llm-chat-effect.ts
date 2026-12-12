@@ -12,6 +12,7 @@ import type { ILLMService } from '@nestos/driver-llm/contracts';
 import type { EffectAdapter, EffectExecutionContext, EffectReconcileResult } from '@nestos/durable-kernel';
 import { resolveCapability, type CapabilitySource } from '../ports/capabilities';
 import { InFlightEffects } from './in-flight';
+import { StreamCheckpoints, type StreamEmitter } from './stream-checkpoints';
 import type { KernelAdapterDiagnostics } from '../ports/diagnostics';
 
 
@@ -64,7 +65,9 @@ export class LlmChatEffectAdapter implements EffectAdapter<LlmChatEffectRequest,
         try {
             await this.authorize?.(request, context);
             await assertFrozenConnection(service, request);
-            await emit({ type: 'llm:request', effectId: context.effectId, connectionId: request.connectionId, request: request.request });
+            const {model, stream, messages, tools} = request.request;
+            await emit({ type: 'llm:request', effectId: context.effectId, connectionId: request.connectionId,
+                request: {summary: true, model, stream: stream !== false, messageCount: messages.length, toolCount: tools?.length ?? 0} });
             await this.authorize?.(request, context);
             await assertFrozenConnection(service, request);
             context.abortSignal.throwIfAborted();
@@ -118,14 +121,13 @@ export async function assertFrozenConnection(service: ILLMService, request: LlmC
 
 // ─── Streaming helpers ─────────────────────────────────────────────────────────
 
-/** 流式事件批量窗口（ms）。合并 LLM 高频 chunk 为低频事件写入，缓解事件日志 O(n²) 轮询。 */
-const STREAM_BATCH_MS = 40;
-
-function makeEmitter(context: EffectExecutionContext, controller: AbortController): (event: LlmCommunicationEvent) => Promise<void> {
-    const emit = context.emit;
-    return async (event: LlmCommunicationEvent): Promise<void> => {
-        try { await emit?.({ type: 'agent.event', payload: event }); }
-        catch (error) { controller.abort(error); throw error; }
+function makeEmitter(context: EffectExecutionContext, controller: AbortController): StreamEmitter {
+    return async event => {
+        const events = (Array.isArray(event) ? event : [event]).map(payload => ({type: 'agent.event', payload}));
+        try {
+            if (context.emitBatch && (events.length > 1 || !context.emit)) await context.emitBatch(events);
+            else for (const item of events) await context.emit?.(item);
+        } catch (error) { controller.abort(error); throw error; }
     };
 }
 
@@ -167,20 +169,20 @@ async function streamChat(
     service: ILLMService,
     connectionId: string,
     params: ChatCompletionParams,
-    emit: (event: LlmCommunicationEvent) => Promise<void>,
+    emit: StreamEmitter,
 ): Promise<ChatCompletionResponse> {
-    const batcher = new DeltaBatcher(emit);
+    const batcher = new StreamCheckpoints(emit);
     const aggregator = new ResponseAggregator();
     try {
         for await (const chunk of service.chatStream(connectionId, params)) {
             const delta = chunk.choices?.[0]?.delta;
             if (delta?.thinking) {
                 aggregator.appendThinking(delta.thinking);
-                batcher.push('stream:thinking', delta.thinking);
+                await batcher.push('stream:thinking', delta.thinking);
             }
             if (delta?.content) {
                 aggregator.appendContent(delta.content);
-                batcher.push('stream:content', delta.content);
+                await batcher.push('stream:content', delta.content);
             }
             if (delta?.tool_calls) aggregator.appendToolCalls(delta.tool_calls);
             aggregator.observe(chunk);
@@ -194,67 +196,6 @@ async function streamChat(
         await batcher.flush();
         throw error;
     }
-}
-
-class DeltaBatcher {
-    private pending: Array<{ type: 'stream:thinking' | 'stream:content'; delta: string }> = [];
-    private timer: ReturnType<typeof setTimeout> | null = null;
-    /** 串行化 flush：并发 flush 会让增量 emit 交错、下游顺序错乱（内容被"洗牌"）。 */
-    private chain: Promise<void> = Promise.resolve();
-    private failure?: { error: unknown };
-
-    constructor(private readonly emit: (event: LlmCommunicationEvent) => Promise<void>) {}
-
-    push(type: 'stream:thinking' | 'stream:content', delta: string): void {
-        if (this.failure) throw this.failure.error;
-        this.pending.push({ type, delta });
-        if (this.timer) return;
-        this.timer = setTimeout(() => {
-            this.timer = null;
-            void this.flush().catch(() => { /* The stored failure is propagated by push/flush. */ });
-        }, STREAM_BATCH_MS);
-    }
-
-    private throwIfFailed(): void { if (this.failure) throw this.failure.error; }
-
-    async flush(): Promise<void> {
-        if (this.timer) {
-            clearTimeout(this.timer);
-            this.timer = null;
-        }
-        if (this.failure) { this.pending = []; throw this.failure.error; }
-        const batch = mergeConsecutive(this.pending);
-        this.pending = [];
-        if (batch.length === 0) { await this.chain; this.throwIfFailed(); return; }
-        // 每个批次串到前一批之后，保证 emit 顺序与增量到达顺序一致。
-        const next = this.chain.then(async () => {
-            if (this.failure) throw this.failure.error;
-            for (const item of batch) {
-                await this.emit({ type: item.type, delta: item.delta });
-            }
-        });
-        this.chain = next.catch(error => { this.failure ??= { error }; });
-        return next;
-    }
-}
-
-/**
- * Collapse runs of same-type deltas into one delta.
- *
- * Every provider chunk would otherwise become its own journal event (hundreds per
- * response), bloating task storage and the transcript view. Only *consecutive*
- * same-type deltas are merged, so thinking/content interleaving stays ordered.
- */
-function mergeConsecutive(
-    batch: Array<{ type: 'stream:thinking' | 'stream:content'; delta: string }>,
-): Array<{ type: 'stream:thinking' | 'stream:content'; delta: string }> {
-    const merged: Array<{ type: 'stream:thinking' | 'stream:content'; delta: string }> = [];
-    for (const item of batch) {
-        const last = merged[merged.length - 1];
-        if (last && last.type === item.type) last.delta += item.delta;
-        else merged.push({ ...item });
-    }
-    return merged;
 }
 
 class ResponseAggregator {

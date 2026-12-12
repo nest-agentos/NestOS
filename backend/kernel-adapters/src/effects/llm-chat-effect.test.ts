@@ -156,12 +156,32 @@ describe('LlmChatEffectAdapter streaming', () => {
         }, context(emit));
 
         const emitted = emit.mock.calls.map(([event]) => (event as { payload: unknown }).payload);
-        expect(emitted[0]).toMatchObject({ type: 'llm:request', connectionId: 'conn', request: { messages: [] } });
+        expect(emitted[0]).toMatchObject({ type: 'llm:request', connectionId: 'conn',
+            request: { summary: true, stream: true, messageCount: 0, toolCount: 0 } });
         expect(emitted.slice(1)).toEqual([
             { type: 'stream:thinking', delta: 'a' },
             { type: 'stream:content', delta: 'b' },
             { type: 'stream:thinking', delta: 'c' },
             { type: 'stream:content', delta: 'd' },
+        ]);
+    });
+
+    it('stores only request metadata and checks in mixed deltas as one ordered batch', async () => {
+        const emit = vi.fn(), emitBatch = vi.fn();
+        const service = streamService(async function* (_connection, params) {
+            expect(params.messages[0].content).toBe('private');
+            yield {choices: [{index: 0, delta: {thinking: 'a', content: 'b'}, finish_reason: 'stop'}]};
+        });
+        await new LlmChatEffectAdapter(service).execute({resourceHandleId: 'llm-handle', connectionId: 'conn',
+            request: {messages: [{role: 'user', content: 'private'}], tools: [{type: 'function', function: {name: 'private'}}]}},
+        {...context(emit), emitBatch});
+        expect(emit).toHaveBeenCalledOnce();
+        expect(emit.mock.calls[0][0].payload).toMatchObject({effectId: 'effect-a',
+            request: {summary: true, messageCount: 1, toolCount: 1}});
+        expect(JSON.stringify(emit.mock.calls)).not.toContain('private');
+        expect(emitBatch).toHaveBeenCalledWith([
+            {type: 'agent.event', payload: {type: 'stream:thinking', delta: 'a'}},
+            {type: 'agent.event', payload: {type: 'stream:content', delta: 'b'}},
         ]);
     });
 

@@ -54,6 +54,8 @@ export interface DurableAgentInput extends DurableProgramInput {
     approval?: 'none' | 'external' | 'all';
     sessionToolPermissions?: boolean;
     tools?: ToolDefinition[];
+    /** Only explicitly independent reads may overlap. This grants no tool access. */
+    parallelReadTools?: { toolIds: string[]; maxConcurrent: number };
     /** Explicit capability IDs; dynamically loaded definitions must belong to this set. */
     allowedToolIds?: string[];
     externalToolIds?: string[];
@@ -67,17 +69,20 @@ export interface DurableCapabilitySignal {
 }
 
 export interface DurableChatOutput {
+    outputs?: { result: { content: JsonValue; type: 'json' } };
     message: ChatMessage;
     usage: TokenUsage;
     finishReason?: string | null;
 }
 
 export interface DurableAgentOutput extends DurableChatOutput {
-    outputs?: { result: { content: import('@nestos/durable-kernel').JsonValue; type: 'json' } };
     exchanges: number;
 }
 
 export interface DurableAgentState {
+    context?: import('../execution/context').ContextStep;
+    modelEffectId?: string;
+    toolBatch?: import('../tools/types').ToolBatch;
     /** Successful Skill-load snapshots, independent of prunable tool messages. */
     skillContexts?: Array<NonNullable<import('@nestos/tools/contracts').ToolInvokeResult['skillContext']>>;
     input: DurableAgentInput;
@@ -87,6 +92,8 @@ export interface DurableAgentState {
     messages: ChatMessage[];
     dependencyOutputs: Record<string, JsonValue>;
     resolvedDependencyIds: string[];
+    dependencyIndex?: import('./dependency-collector').DependencyIndex;
+    drainingExits?: boolean;
     capabilities?: DurableCapabilitySignal;
     usage: TokenUsage;
     exchanges: number;

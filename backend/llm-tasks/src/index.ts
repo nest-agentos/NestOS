@@ -1,9 +1,9 @@
 export { DurableChatProgram } from './durable/chat-program';
-export { ContextTaskProgram } from './durable/context-program';
 export { DurableAgentProgram } from './durable/agent-program';
 export { DurablePlanProgram } from './durable/plan-program';
 export { extractNodeOutput } from './durable/program-helpers';
-export { buildLlmTaskInput, type LlmTaskInputOptions } from './durable/task-spec';
+export { buildAgentInput, buildChatInput, buildPlanInput, buildLlmTaskInput,
+    type ChatTaskInputOptions, type PlanTaskInputOptions, type LlmTaskInputOptions } from './durable/task-spec';
 export { buildSkillContexts, type SkillContext } from './durable/skill-contexts';
 export {
     collectDependency,

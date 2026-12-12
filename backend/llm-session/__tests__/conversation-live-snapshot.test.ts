@@ -1,5 +1,6 @@
 import {expect, it, vi} from 'vitest';
-import {ConversationRunCoordinator} from '../src/session/conversation-run-coordinator';
+import {ConversationRunCoordinator, failedToolResult} from '../src/session/conversation-run-coordinator';
+import {toolCallsFromResult} from '../src/persistence/projection';
 import {SessionState} from '../src/session/session-state';
 import type {ExecutionNode} from '../src/contracts';
 
@@ -28,4 +29,29 @@ it('publishes authoritative stream and tool snapshots before notifying observers
     expect(observations.find(item => item.type === 'tool:running')!.root.children[0].status).toBe('running');
     expect(observations.find(item => item.type === 'tool:success')!.root.children[0]).toMatchObject({status: 'success', data: {output: 'Result'}});
     expect(observations.find(item => item.type === 'tool:error')!.root.children[1]).toMatchObject({status: 'failed', data: {error: 'Denied'}});
+});
+
+it('keeps reused provider call IDs separate in progress, execution trees and restored rounds', async () => {
+    const state = new SessionState('s');
+    const root: ExecutionNode = {id: 'root', executorType: 'agent', executorId: 'a', name: 'Agent',
+        status: 'running', startTime: 0, data: {}, children: []};
+    state.addPendingAssistantMessage({id: 'root', role: 'assistant', timestamp: 0, executionRoot: root});
+    const emitSession = vi.fn();
+    const coordinator = new ConversationRunCoordinator({eventBus: {emitSession}} as never) as any;
+    const calls: never[] = [];
+    const events = [1, 2].flatMap(round => {
+        const call = {toolId: 'same', name: 'Read', invocationId: `tool-${round}-same`};
+        return [{type: 'tool:running', call: {...call, input: {round}}}, {type: 'tool:progress', call: {...call, progress: {message: '...'}}},
+            {type: 'tool:success', call: {...call, result: String(round)}}];
+    });
+    const handle = {async *events() {for (const payload of events) yield {type: 'agent.event', taskId: 't', payload};}};
+    await coordinator.consumeEvents(handle, {state, rootNodeId: 'root', task: {sessionId: 's'}}, {output: false}, calls);
+    const nodes = state.getSessions()[0].executionRoot!.children;
+    expect(nodes).toMatchObject([{data: {input: {round: 1}, output: '1'}}, {data: {input: {round: 2}, output: '2'}}]);
+    const saved = toolCallsFromResult(failedToolResult(calls));
+    expect(saved.map(item => item.toolId)).toEqual(nodes!.map(node => node.id));
+    expect(saved.map(item => item.result)).toEqual(['1', '2']);
+    const updates = emitSession.mock.calls.filter(([,event]) => event.type === 'tool:progress').map(([,event]) => event.call);
+    expect(updates).toMatchObject([{toolId: 'same', invocationId: nodes![0].id, input: {round: 1}},
+        {toolId: 'same', invocationId: nodes![1].id, input: {round: 2}}]);
 });

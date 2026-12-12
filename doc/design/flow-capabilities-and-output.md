@@ -110,7 +110,7 @@ Task.events 使用按 Task 索引的分页事件尾部，避免每个节点反�
 
 `FlowHistory` 将 `stream:thinking` 投影为 `message:updated(field: thought)`，即时更新节点思考区域；`stream:content` 继续更新正文。并行节点按 Task 隔离，思考内容保存为 `RoundResult.flowInteractions[].thinking`，历史恢复映射为 `ExecutionNode.data.thought`，不进入节点返回值或模型 history。CLI 的 `FlowRunProjection` 同样读取 thinking 事件，无事件时从 Task 的 assistant messages / output.message 回退恢复；失败或取消前的部分思考也保留。
 
-思考区域直接更新文本，不经正文 MDx 编辑器。临时 StreamTrace 诊断日志已移除，req 面板和请求持久化保留。
+思考区域直接更新文本，不经正文 MDx 编辑器。CLI 的增量投影与历史恢复使用只读 Session 和同一份 Task 列表，按本次运行的成员查询 Task 事件页。单页最多 100 条，每批并行读取最多 8 个成员。每次查询固定首个页面的上限，再次同步跳过已完整读取的终态成员。保留水位越过游标时，丢弃缺口前的片段，从保留区间和任务结果重新构建投影。
 
 
 ### History 分组与刷新恢复
@@ -127,7 +127,7 @@ Session 路由未指定 branch 时使用 manifest.currentBranch；显式 branch 
 
 ### 节点请求调试
 
-每个 Flow 节点 thinking 上方提供默认折叠的 `req`。`llm.chat` 适配器调用模型服务前写入 `llm:request` 事件，携带 Effect ID、connectionId、模型服务请求参数（messages、tools、生成参数等）。它是应用交给模型服务的请求，不是 Provider 最终 HTTP body；不包含连接密钥、HTTP headers 或 AbortSignal。同一 Task 的多次 Effect 调用分别保存，历史投影保存于 `FlowInteraction.requests`，实时更新通过 message:updated.metaInfo 传递。req 以纯文本 JSON 展示，正文中的 HTML 不执行；没有记录的历史节点明确显示“尚无模型请求记录”，不从模板伪造请求。
+每个 Flow 节点 thinking 上方提供默认折叠的 `req`。`llm.chat` 适配器调用模型服务前写入 `llm:request` 事件，携带 Effect ID、connectionId 及标记为 `summary: true` 的请求摘要。新记录展示模型、流式开关、消息数和工具数，省去消息正文与工具定义的重复持久化。可在授权范围内按 Task ID 与 effectId 核对 Task 的 Effect 请求，v2 请求中的 cursor 指向 Context 快照。旧的完整快照仍可展示。同一 Task 的多次 Effect 调用分别保存，历史投影保存于 `FlowInteraction.requests`，实时更新通过 message:updated.metaInfo 传递。req 以纯文本 JSON 展示，正文中的 HTML 不执行。没有记录的历史节点明确显示“尚无模型请求记录”。
 
 `FlowInteraction.parallelGroup` 持久化并行批次标识，实时与历史恢复共用窗口分组规则。DAG 调度器只给同批多个就绪节点设置分组；route spawn 只给同批多个子任务设置分组，运行级并发上限也约束 route 的派发批次。分组描述调度上的并行批次，不代表网络请求在同一毫秒开始。
 

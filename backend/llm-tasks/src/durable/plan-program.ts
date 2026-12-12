@@ -5,10 +5,11 @@ import {
     type SerializableError,
     type TaskInputEvent,
 } from '@nestos/durable-kernel';
-import { assistantMessage, capabilitySignal, llmEffect, response } from './program-helpers';
+import { capabilitySignal, emit, roundEvent, responseEvents } from './program-helpers';
+import { assistantMessage, llmEffect, response } from '../model/exchange';
 import type { DurableCapabilitySignal, DurableProgramInput } from './types';
 
-export interface DurablePlanInput extends Omit<DurableProgramInput, 'messages'> {
+export interface DurablePlanInput extends Omit<DurableProgramInput, 'messages' | 'responseTools' | 'outputValidation' | 'dependencyBindings' | 'includeDependencyOutputs' | 'contextCompaction'> {
     goal: string;
 }
 
@@ -33,7 +34,7 @@ export class DurablePlanProgram implements DurableTaskProgram<PlanState, Durable
     init(input: DurablePlanInput): Decision<PlanState, DurablePlanOutput> {
         validate(input);
         return {
-            state: { input: structuredClone(input), phase: 'capability' },
+            state: { input, phase: 'capability' },
             next: { type: 'wait', on: { type: 'signal', id: 'capabilities' } },
         };
     }
@@ -57,7 +58,7 @@ function createPlan(
     const input: DurableProgramInput = { ...state.input, messages: planMessages(state.input.goal) };
     return {
         state: { ...state, capabilities, phase: 'llm' },
-        actions: [llmEffect(input, input.messages, capabilities.llmHandleId)],
+        actions: [emit(roundEvent('round:start', input)), llmEffect(input, input.messages, capabilities.llmHandleId)],
         next: { type: 'wait', on: { type: 'effect', id: LLM_EFFECT_ID } },
     };
 }
@@ -66,15 +67,18 @@ function requestApproval(
     state: Readonly<PlanState>,
     event: TaskInputEvent,
 ): Decision<PlanState, DurablePlanOutput> {
+    if (!('effectId' in event) || event.effectId !== LLM_EFFECT_ID) return unexpected(state, event);
+    const actions = responseEvents(state.input);
     if (event.type === 'effect-failed') {
-        return { state: { ...state }, next: { type: 'fail', error: event.error } };
+        return { state: { ...state }, actions, next: { type: 'fail', error: event.error } };
     }
     if (event.type !== 'effect-completed') return unexpected(state, event);
-    const plan = String(assistantMessage(response(event)).content ?? '').trim();
-    if (!plan) return failed(state, 'Planner returned an empty plan');
+    const value = response(event);
+    const plan = value && String(assistantMessage(value).content ?? '').trim();
+    if (!plan) return { ...failed(state, 'Planner returned an empty plan'), actions };
     return {
         state: { ...state, plan, phase: 'approval' },
-        actions: [{
+        actions: [...actions, {
             type: 'request-interaction',
             interaction: {
                 id: APPROVAL_ID,
@@ -91,7 +95,7 @@ function finishApproval(
     state: Readonly<PlanState>,
     event: TaskInputEvent,
 ): Decision<PlanState, DurablePlanOutput> {
-    if (event.type !== 'interaction-resolved') return unexpected(state, event);
+    if (event.type !== 'interaction-resolved' || event.interactionId !== APPROVAL_ID) return unexpected(state, event);
     return {
         state: { ...state },
         next: {

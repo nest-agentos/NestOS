@@ -1020,6 +1020,12 @@ importers:
         specifier: workspace:*
         version: link:../tools
     devDependencies:
+      '@nestos/vfs-core':
+        specifier: workspace:*
+        version: link:../../libraries/vfs-core
+      '@nestos/vfsdriver-local':
+        specifier: workspace:*
+        version: link:../../libraries/vfsdriver-local
       '@types/node':
         specifier: ^20.19.25
         version: 20.19.43

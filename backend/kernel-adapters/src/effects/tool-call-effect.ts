@@ -112,7 +112,7 @@ export class ToolCallEffectAdapter implements EffectAdapter<ToolCallEffectReques
         const onProgress: import('@nestos/tools/contracts').ToolInvokeRequest['onProgress'] = request.callId ? async progress => {
             context.abortSignal.throwIfAborted();
             await context.emit?.({ type: 'agent.event', payload: { type: 'tool:progress', call: {
-                toolId: request.callId!, name: request.toolId, input: request.args,
+                toolId: request.callId!, invocationId: context.effectId, name: request.toolId,
                 progress: { message: progress.message.slice(0, 2048), output: progress.output?.slice(0, 8192) },
             } } });
         } : undefined;

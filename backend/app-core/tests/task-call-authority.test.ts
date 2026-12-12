@@ -154,6 +154,8 @@ it('reconciles the original owned call after application restart and the previou
     const recoveredAt = Date.now() + 31_000; vi.spyOn(Date, 'now').mockImplementation(() => recoveredAt);
     const restored = await createApplicationRuntime({backend, ownerKind: 'tauri', digitalTwinAutoStart: false, kernelPlatform: programs});
     releases.push(() => restored.dispose()); const next = restored.kernel.kernel;
+    // The host starts recovery workers only after it signals readiness.
+    restored.startBackground?.();
     await vi.waitFor(async () => {
         const effect = (await next.task(source, call.id)).effects.call;
         expect(effect.status).toBe('leased'); expect(effect.currentAttempt?.workerId).toBeTruthy();

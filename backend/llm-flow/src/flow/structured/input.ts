@@ -1,6 +1,6 @@
 import type { FlowInputConfig, FlowInputField, JsonValue } from '../../contracts';
 import type { Decision, DurableTaskProgram, TaskInputEvent } from '@nestos/durable-kernel';
-import { collectDependency, dependenciesReady, dependencyWait } from '@nestos/llm-tasks';
+import { collectDependency, dependencyWait } from '@nestos/llm-tasks';
 import type { FlowDependencyBinding } from '../programs';
 import { assertKey, object, outcome } from './value';
 import { validFlowImages, validImageConstraints } from '../../contracts/flow-images';
@@ -72,19 +72,25 @@ export class FlowInputProgram implements DurableTaskProgram<InputState, InputPro
         return advanceInput(state);
     }
 
+    reduceExits(current: Readonly<InputState>, events: readonly Extract<TaskInputEvent, { type: 'task-exited' }>[]) {
+        if (current.phase === 'dependencies') return advanceInput(structuredClone(current), events);
+    }
+
     reduce(current: Readonly<InputState>, event: TaskInputEvent): Decision<InputState, unknown> {
         const state = structuredClone(current);
-        if (state.phase === 'dependencies') collectDependency(state.dependencies, state.dependencyOutputs, state.resolvedDependencyIds, event, 'result');
-        else if (event.type === 'interaction-resolved' && event.interactionId === `input-${state.sequence}`) {
+        if (state.phase === 'dependencies') return advanceInput(state, [event]);
+        if (event.type === 'interaction-resolved' && event.interactionId === `input-${state.sequence}`) {
             mergeInput(state.fields, state.values, event.value, state.requested);
         } else return askInput(state, false);
         return advanceInput(state);
     }
 }
 
-function advanceInput(state: InputState): Decision<InputState, unknown> {
+function advanceInput(state: InputState, events: readonly TaskInputEvent[] = []): Decision<InputState, unknown> {
     if (state.phase === 'dependencies') {
-        if (!dependenciesReady(state.dependencies, state.resolvedDependencyIds)) return { state, next: dependencyWait(state.dependencies) };
+        if (!collectDependency(state.dependencies, state.dependencyOutputs, state.resolvedDependencyIds, events, 'result')) {
+            return { state, next: dependencyWait(state.dependencies, state.resolvedDependencyIds) };
+        }
         for (const [key, value] of Object.entries(state.dependencyOutputs)) {
             if (key === 'input') mergeInput(state.fields, state.values, value, Object.keys(state.fields));
             else if (state.fields[key]) state.values[key] = value;

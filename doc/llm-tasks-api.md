@@ -1,302 +1,88 @@
-# @nestos/llm-tasks — API 参考
+# @nestos/llm-tasks 执行接口
 
-> 平台无关的 LLM Durable Program 层：把"一项 LLM 工作如何向前运行"表达为 Kernel `DurableTaskProgram`（init/reduce 状态机）。提供 `llm.chat` / `llm.agent` / `llm.plan` 三个程序、上下文组装与 Provider 消息适配。所有 API 从 `@nestos/llm-tasks` 根导出。
+本包定义可恢复的 LLM 执行步骤。宿主解析配置、授权并绑定能力，Flow 编排依赖，Kernel 原子提交状态、输入消费、等待和动作。模型、工具与上下文读写经 Effect 执行。模型适配和消息装配由 [llm-context](context-api.md) 提供。
 
-**依赖方向**：包依赖为 `@nestos/durable-kernel`、`@nestos/llm-context`、`@nestos/driver-llm` 和 `@nestos/tools`；消息与上下文类型直接来自 llm-context，通信类型直接来自 driver-llm/contracts，Prompt/Tool 契约来自 tools/contracts。不依赖 `llm-session`、`llm-flow`、UI、DOM 或具体设备；所有外部能力（LLM/Tool）经 Kernel Effect 使用。
+## 入口与版本
 
-## 目录
+从 `@nestos/llm-tasks` 导入 Program 与输入构造器。只使用事件、节点配置、工具权限、策略类型及执行默认值时，可从 `@nestos/llm-tasks/contracts` 导入，不加载执行程序。
 
-- [入口：Program 清单](#入口program-清单)
-- [程序输入：DurableProgramInput / DurableAgentInput](#程序输入)
-- [核心类：ContextAssembler](#contextassembler)
-- [核心类：ProviderMessageAdapter](#providermessageadapter)
-- [程序模型：DurableChatProgram / DurableAgentProgram / DurablePlanProgram](#程序模型)
-- [依赖收集：collectDependency / dependenciesReady / dependencyWait](#依赖收集)
-- [辅助函数：program-helpers](#辅助函数)
-- [Task 输入构建：buildLlmTaskInput](#task-输入构建)
-- [源码结构：文件与路径](#源码结构文件与路径)
-
----
-
-## 入口：Program 清单
-
-三个 Durable Program 通过 `manifest = { kind, version }` 注册进 Kernel，由 `llm-flow` 的 `registerDurablePrograms()` 统一注册（`llm-session` 的 `initializeConversationSystem()` 会调用它）：
-
-| Program | manifest | 职责 |
-|---|---|---|
-| `DurableChatProgram` | `llm.chat@1` | 单轮 LLM 对话（可带依赖绑定） |
-| `DurableAgentProgram` | `llm.agent@1` | 多轮 Agent 循环（工具 + 预算 + 审批） |
-| `DurablePlanProgram` | `llm.plan@1` | 结构化计划生成 → 审批交互 → 输出 `DurablePlanOutput` |
+| 程序 | 构造器 | 输入构造器 | 结果 |
+| --- | --- | --- | --- |
+| llm.chat | `DurableChatProgram` | `buildChatInput` | message、usage、finishReason，声明 schema 时可有 outputs.result |
+| llm.agent | `DurableAgentProgram` | `buildAgentInput` | Chat 结果及 exchanges |
+| llm.plan | `DurablePlanProgram` | `buildPlanInput` | plan、approved |
 
 ```ts
-import { DurableChatProgram, DurableAgentProgram, DurablePlanProgram } from '@nestos/llm-tasks';
-kernel.registerProgram(new DurableChatProgram());
-kernel.registerProgram(new DurableAgentProgram());
-kernel.registerProgram(new DurablePlanProgram());
+import { DurableAgentProgram, buildAgentInput } from '@nestos/llm-tasks';
+
+const program = new DurableAgentProgram('2');
+kernel.registerProgram(program);
+const input = buildAgentInput({
+    sessionId, roundId, connectionId, messages,
+    tools, allowedToolIds, externalToolIds,
+    parallelReadTools: { toolIds: ['list', 'read'], maxConcurrent: 2 },
+});
+const task = await session.submit({ program: program.manifest, input, deferStart: true });
 ```
 
----
+宿主在启动前通过 Kernel 的 `bindCapabilities` 绑定已授权的句柄。程序等候 `capabilities` 信号中的 `llmHandleId` 和可选 `toolHandleId`。示例只提交延迟启动的任务，不授予权限。
+
+Agent 和 Chat 默认构造版本为 1，使用 `llm.chat@1` 和内存工作消息。传入 `'2'` 时原生执行上下文准备、模型调用与最终归档，宿主需注册 `context.prepare@1`、`llm.chat@2` 及可用的 `tool.call@2`。Plan 使用版本 1。[Flow 注册器](../backend/llm-flow/src/flow/register-programs.ts) 可以同时注册两个版本。已存在的 Run 按保存的版本恢复。
+
+原 `ContextTaskProgram` 包装器已移除。新程序可在恢复时读取此前的嵌套状态，包括等待中的准备请求、模型操作 ID 和归档决定。新写入的状态使用扁平结构，部署时需统一升级同一存储的执行者，旧执行者无法读取新状态。
 
 ## 程序输入
 
-### DurableProgramInput
+完整字段见 [输入与结果类型](../backend/llm-tasks/src/durable/types.ts) 和 [输入构造器](../backend/llm-tasks/src/durable/task-spec.ts)。
 
-所有 LLM 程序的公共输入：
-
-```ts
-interface DurableProgramInput {
-    sessionId: string;
-    roundId: string;
-    messages: ChatMessage[];
-    connectionId: string;
-    model?: string;
-    temperature?: number;
-    maxTokens?: number;
-    timeoutMs?: number;
-    llmRetry?: { retries?: number; backoffMs?: number };
-    thinking?: boolean;
-    reasoningEffort?: 'low' | 'medium' | 'high' | 'xhigh';
-    stream?: boolean;                 // stream !== false → 流式（默认）；false → 非流式回退
-    webSearch?: boolean;              // 走底层内置 server-side search
-    responseFormat?: ResponseFormat;
-    outputValidation?: OutputValidationPolicy;
-    contextCompaction?: ContextCompactionPolicy;
-    dependencyBindings?: DurableDependencyBinding[];
-    includeDependencyOutputs?: boolean; // false → 仍调度依赖但不把其输出拼进 messages
-}
-```
-
-### DurableAgentInput extends DurableProgramInput
-
-```ts
-interface DurableAgentInput extends DurableProgramInput {
-    maxExchanges?: number;            // Agent 循环最大轮次
-    toolTimeoutMs?: number;           // 每个工具 Effect 的超时
-    workingDirectory?: string;
-    approval?: 'none' | 'external' | 'all';
-    tools?: ToolDefinition[];
-    allowedToolIds?: string[];        // 显式能力 ID 白名单（动态加载的 definition 必须属于该集合）
-    skillContexts?: SkillContext[];   // 初始化选中的 Skill 快照；与运行时 load_skill 结果同形，逐轮重注入关键规则
-    externalToolIds?: string[];
-    subtaskTool?: string;             // 调用即声明子任务 payload 的工具名（该节点随即完成）
-}
-```
-
-### DurablePlanInput
-
-`DurablePlanInput extends Omit<DurableProgramInput, 'messages'>`，额外必填 `goal: string`（计划目标；messages 由程序内部按 goal 生成）。
-
-### DurableDependencyBinding
-
-```ts
-interface DurableDependencyBinding {
-    taskId: string;                   // 依赖的 Task
-    input: string;                    // 依赖输出注入 messages 时使用的键名（必填）
-    output?: string;                  // 从依赖输出中提取的字段路径（可选）
-    edgeId?: string;                  // 上游边标识（DAG 场景）
-    injectOutput?: boolean;           // false → 只登记依赖关系，不注入输出
-}
-```
-
-### DurableCapabilitySignal
-
-程序在 `capabilities` 阶段声明需要的资源句柄：
-
-```ts
-interface DurableCapabilitySignal {
-    llmHandleId: string;
-    toolHandleId?: string;
-}
-```
-
-### 输出
-
-- `DurableChatOutput` — `{ message: ChatMessage; usage: TokenUsage; finishReason?: string | null }`
-- `DurableAgentOutput extends DurableChatOutput` — Agent 最终消息 + usage + `exchanges`
-- `DurablePlanOutput` — `{ plan: string; approved: boolean }`（计划文本 + 审批结果）
-
----
-
-## ContextAssembler
-
-此入口为兼容转发，实现归 `@nestos/llm-context`。新代码消费 `IContextAssembler`/`createContextAssembler`；v2 Agent/Chat 使用 `ContextTaskProgram` 经 Effect 接入持久窗口，见 [Context API](context-api.md)。
-
-构建 LLM 调用的上下文（system + history + 压缩摘要 + 记忆）。
-
-```ts
-class ContextAssembler {
-    constructor(deps: ContextAssemblerDeps);
-    assemble(
-        plan: ContextPlan,
-        taskRunId: string,
-        agent: { id: string; version: string },
-        systemPrompt?: string[],
-        skillsPrompt?: string,
-        options?: { persist?: boolean; projectInstructions?: string; skillInstructions?: string; skillIndex?: string },
-    ): Promise<AssemblyResult>;
-}
-```
-
-**`ContextAssemblerDeps`**：`log`（兼容参数，装配不依赖其实现）、`profileStore.getProfile(profileId, revision?)`、`snapshotStore?`（`save(snapshot)`）、`readRound(roundId)`（返回 `{ input, output, historyParentIds, defaultContextMode?, _deleted? } | null`）、`loadArtifact?(artifactId)`、`retrieveMemory?(plan, agent)`、`providerAdapter?`、`provider?`（`ProviderKind`）。
-
-**`AssemblyResult`**：`{ snapshot: ContextSnapshot; messages: ChatMessage[] }` —— 持久化的上下文快照 + 归一化后的消息序列。
-
-**`RetrievedMemoryEntry`**：`{ entryId: string; namespaceId: string; content: string; contentHash: string }` —— 单条记忆片段（LLM 上下文注入用）。
-
-**关键语义（ContextPlan → ContextSnapshot）**：
-
-- **本次用户输入必留**：`plan.pendingUserMessage` 由调用方恒提供，作为最后一个 ContextBlock 追加且不参与预算裁剪——预算再紧也不会丢掉正在问的问题。
-- **去重在裁剪之后**：`pendingRoundId` 指向该提示所属 Round；只有当该 Round 经上下文规则（include/exclude/summary）与预算裁剪后**仍在上下文中**且已携带同内容 user 消息时，才丢弃追加的副本。被排除、被摘要或被裁掉的 Round 一律保留副本。
-- **裁剪顺序**：先丢 `skill-index` 发现元数据，再按顺序丢非 system 块；system 策略块与 pending 块不丢。
-- 每轮排除/摘要由 branch profile 的 `rules` 与 Round 自身 `defaultContextMode` 决定。
-
----
-
-## ProviderMessageAdapter
-
-Provider 无关的消息归一化（发往 LLM 前按 provider 规则校验/清理消息）。
-
-```ts
-class ProviderMessageAdapter {
-    validate(messages: ChatMessage[], options?: AdapterOptions): ChatMessage[];
-}
-```
-
-- `ProviderKind = 'anthropic' | 'openai' | 'generic'`（无 Gemini 分支）
-- `AdapterOptions`：`{ provider?: ProviderKind }`（默认 `'generic'`）
-- 校验规则：删除空 assistant 消息、校验 tool_call 分组配对；`anthropic` 追加"末条必须是 user/tool"与"禁止连续 user"两条硬规则，`openai` 仅通用校验
-- `ProviderMessageError`：格式校验失败抛错（`code` 标识具体规则）
-
----
-
-## 程序模型
-
-三个类均实现 Kernel `DurableTaskProgram<S, I, O>` 契约（`init` / `reduce` 返回 `Decision`）。
-
-### DurableChatProgram（`llm.chat@1`）
-
-状态机：`collecting`（等依赖）→ `llm`（调 LLM）→ complete。
-
-```ts
-class DurableChatProgram implements DurableTaskProgram<ChatState, DurableProgramInput, DurableChatOutput> {
-    readonly manifest = { kind: 'llm.chat', version: '1' };
-    init(input: DurableProgramInput): Decision<ChatState, DurableChatOutput>;
-    reduce(state, event): Decision<ChatState, DurableChatOutput>;
-}
-```
-
-`ChatState`：`{ input, phase: 'collecting'|'llm', dependencyOutputs, resolvedDependencyIds, capabilities? }`
-
-### DurableAgentProgram（`llm.agent@1`）
-
-多轮 Agent 循环：每轮 LLM → 解析 tool_calls → 授权执行 → 回馈，直到无工具调用或 `maxExchanges` 耗尽。
-
-### DurablePlanProgram（`llm.plan@1`）
-
-状态机：`capability`（等 `capabilities` 信号）→ `llm`（按 `goal` 生成计划）→ `approval`（`approve:plan` 审批交互）→ complete，输出 `DurablePlanOutput`（`{ plan, approved }`）。
-
----
+- Chat 和 Agent 接收 sessionId、roundId、messages，Plan 用非空 goal 生成消息。构造器默认 connectionId 为 default。connectionSnapshot 在构造时复制，宿主授权与冻结连接仍由适配器核对。
+- `llmRetry.retries` 是附加尝试数，默认 3，允许 0，要求总尝试数为安全整数。backoffMs 默认 1000。模型和工具超时默认 300000 ms。Provider 单次调用由 Kernel 统一管理重试。
+- `responseFormat` 传给模型。Agent 和 Chat 的最终文本按本地 `outputValidation.schema` 或 Provider 的 JSON Schema 校验，本地 schema 优先。支持类型、枚举、数值范围、字符串码点长度和模式、对象属性、必填字段、额外属性及数组元素等子集。Chat 可使用 `responseTools` 返回函数调用，调用方负责分派。
+- `onInvalid` 支持 fail、continue 和 repair。continue 保留原文和诊断。声明 schema 且 JSON 解析成功时也保留解析值，Flow 仍需独立校验输出端口。repair 默认最多追加 3 次，显式 retries 优先，修复请求占用交换预算。Agent 默认 maxExchanges 为 50。错误诊断仅含类别、约束路径、长度、用量、策略及关联信息。
+- `buildLlmTaskInput` 是 `buildAgentInput` 的别名。memoryPolicy 在提交时校验并复制 namespace、scope、检索和保留策略。未提供策略时不生成记忆权限。参数校验不能替代授权。
+- `buildSkillContexts` 按宿主目录和选择生成初始 Skill 快照。动态载入后按 skillId 替换，逐轮注入关键规则。工具定义按名称合并，节点原定义优先，动态授权受 allowedToolIds 限制。
 
 ## 依赖收集
 
-支持 DAG 依赖的 chat/agent 程序前置阶段：
+调度关系按上游 taskId 去重，数据关系保留每条 `DurableDependencyBinding` 的 input、output、edgeId 和 injectOutput。Flow 对同一上游合并失败策略，详见 [Flow API](llm-flow-api.md)。
 
-```ts
-// 把一个 task-exited 事件原地收集进 outputs / resolvedIds
-collectDependency(
-    bindings: DurableDependencyBinding[],
-    outputs: Record<string, JsonValue>,
-    resolvedIds: string[],
-    event: TaskInputEvent,
-    defaultOutput?: string,
-): void;
+- `collectDependency(bindings, outputs, resolvedIds, eventOrBatch, defaultOutput?)` 原地更新输出和已处理任务 ID，返回是否就绪。单个 Task 退出可贡献多个输出，同一回执不会被重复使用。相同输入键按接收顺序汇合，单个数组值保持其边界。
+- `dependenciesReady(bindings, resolvedIds)` 检查所有不同的上游任务。`dependencyWait(bindings, resolvedIds?)` 只等待未处理任务。
+- `extractNodeOutput(value, output?)` 优先取指定的 outputs[name].content，再取 message.content 或原始输出。injectOutput 为 false 的绑定只影响就绪判定。includeDependencyOutputs 为 false 时不向模型注入上游正文。
+- Agent、Chat 和 Flow 的相关程序实现 `reduceExits`，每次消费最多 64 条连续退出回执，遇到信号或其他事件即停止。等待全部满足后，按批消费已经入队的回执。就绪时释放依赖索引、原消息和中间输出。大依赖集的聚合正文仍受模型上下文预算限制。
 
-// 所有 binding 的 taskId 都已收集即就绪
-dependenciesReady(bindings: Array<{ taskId: string }>, resolvedIds: string[]): boolean;
+## 工具执行与交互
 
-// 构建「等待所有依赖 task-exited」的 Decision.next
-dependencyWait(bindings: Array<{ taskId: string }>): {
-    type: 'wait';
-    on: { type: 'all'; waits: Array<{ type: 'task'; id: string }> };
-};
-```
+所有调用先验证 ID、名称、参数对象及可用的工具 schema。解析失败时整批不执行，按原调用 ID 返回错误供模型纠正，受交换预算限制。空 ID、重复 ID 和不合法的混合委派请求失败。委派只接受单独的子任务声明。人工输入在原批次位置等待，回答后继续后续调用。
 
----
+默认串行。宿主通过 `parallelReadTools` 明确哪些读取彼此独立，maxConcurrent 为正安全整数。该策略不增加权限。外部工具、审批、Session 权限核对、Skill 载入和上下文控制仍按顺序执行。并行窗口仅包含连续且满足条件的读取。结果按完成顺序持久化，交给模型时按原顺序排列。发生不可恢复错误时由 Kernel 接管其他在途 Effect 的取消和清理。
 
-## 辅助函数
+同一轮内模型调用 ID 必须唯一，跨轮可复用。模型消息及工具调用中的原始 ID 保持不变。内部工具身份为 `tool-<exchange>-<callId>`，交互使用 `human:<exchange>:<callId>` 或 `approval:<exchange>:<callId>`。响应必须匹配当前等待身份。Session 投影还区分所属任务。Plan 使用任务内固定的 `approve:plan`。
 
-`program-helpers.ts` 提供的纯函数（供程序内部使用，部分对外导出）：
+## 事件与恢复
 
-| 函数 | 用途 |
-|---|---|
-| `dependencyOutput(event, bindings?, defaultOutput?)` | 由 `task-exited` 事件解析 `{ taskId, key, value }` |
-| `extractNodeOutput(value, output?)` | 从依赖 Task 输出提取字段（`output` 为路径；唯一从根导出的 helper） |
-| `mergeDependencyOutput(outputs, key, value)` | 合并多个依赖输出（同键转数组） |
-| `llmEffect(input, messages, handleId, tools?, effectId?)` / `toolEffect(roundId, exchange, call, handleId, cwd?)` | 构造 LLM / Tool EffectRequest |
-| `toolEffectId(exchange, call)` | 构造 Tool Effect 的稳定 ID |
-| `capabilitySignal(event)` | 从输入事件解析 `DurableCapabilitySignal` |
-| `response(event)` | 从 LLM Effect 完成事件取 `ChatCompletionResponse` |
-| `responseEvents(input, round?)` | 构造流式响应后的 KernelAction 序列（只含 `round:end`） |
-| `emit(event)` | 构造 `agent.event` KernelAction |
-| `assistantMessage(value)` / `toolCalls(value)` / `toolName(call)` / `toolArguments(call)` | 响应解析助手 |
-| `roundEvent(type, input, round?)` | Round 业务事件构造 |
-| `addUsage(left, right?)` | TokenUsage 累加 |
-| `applyDependencyMessages(input, outputs)` | 把依赖输出拼成追加的 user 消息（`includeDependencyOutputs === false` 时跳过） |
+| 权威来源 | 记录 |
+| --- | --- |
+| Kernel | Task 的退出、Effect 结算、交互与恢复责任 |
+| Agent、Chat、Plan | 每次模型交换的 round:start 和 round:end |
+| Agent | tool:running 与对应的 tool:success / tool:error，附 invocationId |
+| 输出校验 | llm.output.invalid，最终失败时与 Task 退出共同提交 |
+| 模型适配器 | llm:request 摘要、流式检查点、引用 |
+| Session | 面向用户的 finished / error 和历史投影 |
 
-**常量**：`CAPABILITY_SIGNAL = 'capabilities'`。
+成功完成不再重复发送模型正文或 Agent 级 finished。失败决定仅允许明确标注 onFailure 的事件随最终失败提交，重试不提交本次决定的动作。Kernel 的持久化事件与 Session 展示事件有不同的作用域，见 [事件流](event-flows.md)。
 
----
+v2 将增量工作消息交给 context.prepare，随后在同一决定中提交上下文写集和引用 cursor 的模型 Effect。任务成功前等待最终归档。大工具输出通过 Context 的内容引用访问。程序热状态只需当前工作集，Kernel 的原始输入、Effect 记录、回执以及历史仍占空间。历史回收遵循 [Kernel 保留策略](../libraries/durable-kernel/docs/retention.md)。禁止在引用仍有效时删除内容。
 
-## Task 输入构建
+## 实现索引
 
-```ts
-buildLlmTaskInput(options: LlmTaskInputOptions): DurableAgentInput;
-```
+| 模块 | 责任 |
+| --- | --- |
+| [durable](../backend/llm-tasks/src/durable/) | 程序入口、输入、依赖绑定 |
+| [execution](../backend/llm-tasks/src/execution/) | 状态恢复、上下文与模型阶段 |
+| [model](../backend/llm-tasks/src/model/) | 模型请求、响应与用量 |
+| [tools](../backend/llm-tasks/src/tools/) | 参数、审批、交互、并行批次与结果 |
+| [output](../backend/llm-tasks/src/output/) | 结构化输出校验和修复 |
+| [events](../backend/llm-tasks/src/events/) | 轮次与工具事件 |
 
-**`LlmTaskInputOptions`**：`{ sessionId, roundId, messages, connectionId?（默认 'default'）, model?, temperature?, maxTokens?, timeoutMs?, llmRetry?, toolTimeoutMs?, thinking?, reasoningEffort?, webSearch?, stream?, responseFormat?, outputValidation?, contextCompaction?, maxExchanges?, workingDirectory?, approval?（默认 'external'）, tools?, allowedToolIds?, externalToolIds?, skillContexts?, subtaskTool?, dependencyBindings?, includeDependencyOutputs? }` —— 将上层会话数据组装为 `DurableAgentInput`。
-
----
-
-## 源码结构：文件与路径
-
-`@nestos/llm-tasks` 的公共 API 全部从 `backend/llm-tasks/src/index.ts` 根导出。包内按 **core / durable** 两层组织：
-
-```
-backend/llm-tasks/src/
-├── index.ts                      根导出（唯一公共入口）
-├── core/                         上下文组装 + Provider 适配（无状态）
-│   ├── context-assembler.ts      ContextAssembler + ContextAssemblerDeps/AssemblyResult/RetrievedMemoryEntry
-│   └── provider-message-adapter.ts  ProviderMessageAdapter + ProviderKind/AdapterOptions/ProviderMessageError
-└── durable/                      Durable Program 实现（状态机）
-    ├── types.ts                  DurableProgramInput/DurableAgentInput/DurableCapabilitySignal/
-    │                             DurableChatOutput/DurableAgentOutput/DurableAgentState/DurableDependencyBinding
-    ├── chat-program.ts           DurableChatProgram（llm.chat@1）
-    ├── agent-program.ts          DurableAgentProgram（llm.agent@1）
-    ├── plan-program.ts           DurablePlanProgram + DurablePlanInput/DurablePlanOutput（llm.plan@1）
-    ├── program-helpers.ts        dependencyOutput/extractNodeOutput/llmEffect/toolEffect/response/emit 等纯函数
-    ├── context-compaction.ts     validateContextCompaction()/compactMessages()（内部使用，未从根导出）
-    ├── task-spec.ts              buildLlmTaskInput + LlmTaskInputOptions
-    ├── dependency-collector.ts   collectDependency/dependenciesReady/dependencyWait
-    └── *.test.ts                 单测（不导出）
-```
-
-**注册位置**：`llm.chat@1` / `llm.agent@1` / `llm.plan@1` 由 `llm-flow` 的 `registerDurablePrograms()` 与 Flow 系程序一起注册（`backend/llm-flow/src/flow/register-programs.ts`），本包自身不做注册。
-
-**约定**：本包不持有 Session/Flow/Scheduler/CommandBus/通用 Middleware；新运行模式实现 `DurableTaskProgram` 并放入 `durable/`；所有等待必须返回 Kernel `WaitSpec`，State 必须可持久化（JSON 可序列化）。
-
-任务记忆授权快照：`DurableAgentInput.memoryPolicy` 保存宿主在提交时解析的策略。`buildLlmTaskInput` 深复制策略及嵌套 scope/retention；未提供时不生成该字段。直接会话已将解析后的 Agent memoryPolicy 写入 Task input。共享 app-core 已装配 memory_list/write/remove，TaskMemoryService 在 tool.call 执行时以 Kernel 身份读取该持久策略并检查工具白名单；普通 ToolService 直接调用拒绝。Flow builtin.agent 已接线；会话 binder 仅使用节点引用 Agent 的策略，不继承父会话权限。输入构造器校验 namespace、scope 数组及条数/时间限制，非法策略在提交前拒绝。底层 Flow 配置属于可信宿主输入，类型校验不替代来源授权。
-
-### 初始 Skill 激活
-
-buildSkillContexts(skills, catalog, allowedToolIds, selectedIds) 返回 SkillContext[]。buildLlmTaskInput 接受 skillContexts；DurableAgentProgram 初始化时复制到持久状态，逐轮关键规则与工具合并沿用动态 load_skill 路径。有效工具仍受 allowedToolIds 限制，external 标记来自宿主目录；原节点工具定义优先，初始快照不扩展工具授权。
-
-
-LLM 请求失败策略：`DurableProgramInput.llmRetry?: { retries?: number; backoffMs?: number }`，
-默认 retries=3、backoffMs=1000，retries 范围 0..3（额外重试，不含首次）。共享 llmEffect
-生成持久 Effect retry，Agent / Chat / Plan 使用同一策略；可重试错误由适配器分类，总等待受 timeoutMs 限制。
-
-结构化输出的 `outputValidation.onInvalid: repair` 默认额外修复 3 次，显式 retries 优先；
-修复计入 maxExchanges。本地 schema 支持字符串 `minLength` / `maxLength`（Unicode 码点数）与 `pattern`，空字符串或空白字段违反声明时进入同一有界修复流程。
-无效响应生成 `llm.output.invalid` 持久事件，包含错误类别、校验路径、finishReason、响应长度、实际修复策略和预算，不记录模型正文，详见 [Flow 能力与输出](./design/flow-capabilities-and-output.md)。
-
-llmRetry.retries 表示附加尝试次数，默认 3，backoffMs 默认 1000；宿主可覆盖，机制只校验数值边界，禁止溢出总尝试次数。toolTimeoutMs 是正的安全整数，默认 300000。buildLlmTaskInput 验证并复制策略，工具 Effect 从持久 Agent 输入读取，恢复后不会重新读取宿主当前配置。
+[依赖性能与复测方法](design/llm-tasks-performance.md)

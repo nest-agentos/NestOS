@@ -1,85 +1,53 @@
-// @file: llm-runtime/src/durable/task-spec.ts
-// LLM TaskSpec 构造：统一 llm.agent / llm.chat 的 input 装配。
-// 消除 llm-conversation（directTaskSpec）与 builtin-plugins（agentTask）两处重复的
-// compact({ sessionId/roundId/messages/model/... }) 模板。
-
 import { resolveLlmRetryPolicy, resolveToolTimeoutMs } from '../contracts';
-import type { ChatMessage, ToolDefinition } from '@nestos/llm-context';
-import type {
-    DurableAgentInput,
-    DurableDependencyBinding,
-    DurableProgramInput,
-} from './types';
+import type { DurableAgentInput, DurableProgramInput } from './types';
+import type { DurablePlanInput } from './plan-program';
+import { validateReadPolicy } from '../tools/calls';
 
-export interface LlmTaskInputOptions {
-    sessionId: string;
-    roundId: string;
-    messages: ChatMessage[];
-    connectionSnapshot?: unknown;
-    connectionId?: string;
-    model?: string;
-    temperature?: number;
-    maxTokens?: number;
-    timeoutMs?: number;
-    llmRetry?: DurableProgramInput['llmRetry'];
-    thinking?: boolean;
-    reasoningEffort?: DurableProgramInput['reasoningEffort'];
-    webSearch?: boolean;
-    stream?: boolean;
-    responseFormat?: DurableProgramInput['responseFormat'];
-    outputValidation?: DurableProgramInput['outputValidation'];
-    contextCompaction?: DurableProgramInput['contextCompaction'];
-    maxExchanges?: number;
-    toolTimeoutMs?: number;
-    workingDirectory?: string;
-    approval?: DurableAgentInput['approval'];
-    sessionToolPermissions?: boolean;
-    tools?: ToolDefinition[];
-    allowedToolIds?: string[];
-    externalToolIds?: string[];
-    /** Initial Skill activation snapshots; the host resolves them before submission. */
-    skillContexts?: DurableAgentInput['skillContexts'];
-    memoryPolicy?: DurableAgentInput['memoryPolicy'];
-    subtaskTool?: string;
-    dependencyBindings?: DurableDependencyBinding[];
-    includeDependencyOutputs?: boolean;
+type Options<T> = Omit<T, 'connectionId'> & { connectionId?: string };
+export type LlmTaskInputOptions = Options<DurableAgentInput>;
+export type ChatTaskInputOptions = Options<DurableProgramInput>;
+export type PlanTaskInputOptions = Options<DurablePlanInput>;
+
+// Inputs become persistent records. Project only fields owned by each program.
+function modelOptions(input: ChatTaskInputOptions | PlanTaskInputOptions) {
+    const { sessionId, roundId, connectionId, llmRetry, connectionSnapshot, model, temperature, maxTokens,
+        timeoutMs, thinking, reasoningEffort, webSearch, stream, responseFormat } = input;
+    return { sessionId, roundId, connectionId: connectionId ?? 'default', model, temperature, maxTokens,
+        timeoutMs, thinking, reasoningEffort, webSearch, stream, responseFormat,
+        connectionSnapshot: connectionSnapshot === undefined ? undefined : structuredClone(connectionSnapshot),
+        llmRetry: llmRetry === undefined ? undefined : resolveLlmRetryPolicy(llmRetry) };
 }
 
-/** 装配 llm.agent / llm.chat 的 program input（去掉 undefined 字段，补 connectionId/approval 默认）。 */
-export function buildLlmTaskInput(options: LlmTaskInputOptions): DurableAgentInput {
+function chatOptions(options: ChatTaskInputOptions) {
+    const { messages, responseTools, outputValidation, contextCompaction, dependencyBindings, includeDependencyOutputs } = options;
+    return { ...modelOptions(options), messages, responseTools, outputValidation, contextCompaction,
+        dependencyBindings, includeDependencyOutputs };
+}
+
+export function buildChatInput(options: ChatTaskInputOptions): DurableProgramInput {
+    return omitUndefined(chatOptions(options));
+}
+
+export function buildPlanInput(options: PlanTaskInputOptions): DurablePlanInput {
+    return omitUndefined({ ...modelOptions(options), goal: options.goal });
+}
+
+export function buildAgentInput(options: LlmTaskInputOptions): DurableAgentInput {
+    const { parallelReadTools, approval, toolTimeoutMs, maxExchanges, workingDirectory,
+        sessionToolPermissions, tools, skillContexts, subtaskTool } = options;
+    validateReadPolicy(parallelReadTools);
     return omitUndefined({
-        sessionId: options.sessionId,
-        roundId: options.roundId,
-        messages: options.messages,
-        connectionSnapshot: options.connectionSnapshot === undefined ? undefined : structuredClone(options.connectionSnapshot),
-        connectionId: options.connectionId ?? 'default',
-        model: options.model,
-        temperature: options.temperature,
-        maxTokens: options.maxTokens,
-        timeoutMs: options.timeoutMs,
-        llmRetry: options.llmRetry === undefined ? undefined : resolveLlmRetryPolicy(options.llmRetry),
-        thinking: options.thinking,
-        reasoningEffort: options.reasoningEffort,
-        webSearch: options.webSearch,
-        stream: options.stream,
-        responseFormat: options.responseFormat,
-        outputValidation: options.outputValidation,
-        contextCompaction: options.contextCompaction,
-        maxExchanges: options.maxExchanges,
-        toolTimeoutMs: options.toolTimeoutMs === undefined ? undefined : resolveToolTimeoutMs(options.toolTimeoutMs),
-        workingDirectory: options.workingDirectory,
-        approval: options.approval ?? 'external',
-        sessionToolPermissions: options.sessionToolPermissions,
-        tools: options.tools,
-        allowedToolIds: options.allowedToolIds,
-        externalToolIds: options.externalToolIds,
-        skillContexts: options.skillContexts,
+        ...chatOptions(options), approval: approval ?? 'external', maxExchanges, workingDirectory,
+        sessionToolPermissions, tools, skillContexts, subtaskTool,
+        parallelReadTools: parallelReadTools && structuredClone(parallelReadTools),
+        allowedToolIds: options.allowedToolIds?.slice(),
+        externalToolIds: options.externalToolIds?.slice(),
+        toolTimeoutMs: toolTimeoutMs === undefined ? undefined : resolveToolTimeoutMs(toolTimeoutMs),
         memoryPolicy: freezeMemoryPolicy(options.memoryPolicy),
-        subtaskTool: options.subtaskTool,
-        dependencyBindings: options.dependencyBindings,
-        includeDependencyOutputs: options.includeDependencyOutputs,
     });
 }
+
+export { buildAgentInput as buildLlmTaskInput };
 
 function freezeMemoryPolicy(policy: DurableAgentInput['memoryPolicy']): DurableAgentInput['memoryPolicy'] {
     if (policy === undefined) return undefined;
@@ -88,14 +56,18 @@ function freezeMemoryPolicy(policy: DurableAgentInput['memoryPolicy']): DurableA
         || ![policy.readScopes, policy.writeScopes].every(scopes => Array.isArray(scopes) && scopes.every(validName))) {
         throw new Error('Invalid task memory policy');
     }
+    validateMemoryLimits(policy);
+    return structuredClone(policy);
+}
+
+function validateMemoryLimits(policy: NonNullable<DurableAgentInput['memoryPolicy']>) {
     const limit = policy.retrievalLimit, cap = policy.retention?.maxEntriesPerScope, before = policy.retention?.before;
     if ((limit !== undefined && (!Number.isSafeInteger(limit) || limit < 0))
         || (cap !== undefined && (!Number.isSafeInteger(cap) || cap < 1))
         || (before !== undefined && (!Number.isFinite(before) || before < 0))) throw new Error('Invalid task memory policy limits');
-    return structuredClone(policy);
 }
 
-function omitUndefined<T extends Record<string, unknown>>(value: T): T {
+function omitUndefined<T extends object>(value: T): T {
     return Object.fromEntries(
         Object.entries(value).filter(([, item]) => item !== undefined),
     ) as T;

@@ -79,13 +79,12 @@
 |---|---|
 | `DurableProgramInput` | `sessionId/roundId/messages/connectionId/model/temperature/…` |
 | `DurableAgentInput` | + `maxExchanges/workingDirectory/approval/tools/externalToolIds` |
-| `DurableAgentOutput` / `DurableChatOutput` | `{ message, usage, finishReason, exchanges }` |
+| `DurableAgentOutput` / `DurableChatOutput` | `{ message, usage, finishReason, outputs? }`，Agent 另有 `exchanges` |
 | `DurableDependencyBinding` | `taskId/input/output?`（跨节点数据边） |
-| `buildLlmTaskInput` | 统一装配 llm.agent/chat 的 input |
+| `buildAgentInput` / `buildChatInput` / `buildPlanInput` | 按程序装配输入，`buildLlmTaskInput` 是 Agent 构造器别名 |
 | `extractNodeOutput` | `outputs[name].content → message.content → raw` 统一提取 |
 | `collectDependency/dependenciesReady/dependencyWait` | 依赖收集状态机 |
-| `ContextTaskProgram` | v2 执行 bridge：Context 写集、Task 状态与下一 Effect 联合提交 |
-| `ContextAssembler` / `ProviderMessageAdapter` | 兼容转发至 `@nestos/llm-context` |
+| Agent / Chat v2 | Context 写集、Task 状态与下一 Effect 联合提交 |
 
 ## 上下文（@nestos/llm-context）
 

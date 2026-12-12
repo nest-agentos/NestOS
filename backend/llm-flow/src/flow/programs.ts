@@ -5,22 +5,21 @@ import type {
     JsonValue,
     TaskInputEvent,
 } from '@nestos/durable-kernel';
-import {
-    collectDependency,
-    dependenciesReady,
-    dependencyWait,
-} from '@nestos/llm-tasks';
+import { collectDependency, dependencyWait } from '@nestos/llm-tasks';
 import { aggregateOutcome, reduceOutcome, routeOutcome, spawnOutcome, transformOutcome } from './operations';
 import { FlowReducerRegistry, projectSummary } from './structured/join';
 import type { FlowJoinConfig } from '../contracts';
 import type { ResultSlot } from './structured/types';
 import { returnOutcome } from './function-outputs';
 
+type Exit = Extract<TaskInputEvent, { type: 'task-exited' }>;
+
 export interface FlowDependencyBinding {
     taskId: string;
     input: string;
     output?: string;
     edgeId?: string;
+    injectOutput?: boolean;
 }
 
 export interface FlowValueInput {
@@ -49,12 +48,19 @@ export class FlowValueProgram implements DurableTaskProgram<FlowValueState, Flow
     }
 
     reduce(state: Readonly<FlowValueState>, event: TaskInputEvent): Decision<FlowValueState, DagNodeOutcome> {
-        const next = clone(state) as FlowValueState;
-        collectDependency(next.dependencies, next.dependencyOutputs, next.resolvedDependencyIds, event, 'result');
-        return dependenciesReady(next.dependencies, next.resolvedDependencyIds)
-            ? completeValue(next, this.reducers)
-            : { state: next, next: dependencyWait(unresolved(next.dependencies, next.resolvedDependencyIds)) };
+        return this.reduceExits(state, [event]);
     }
+
+    reduceExits(state: Readonly<FlowValueState>, events: readonly TaskInputEvent[]): Decision<FlowValueState, DagNodeOutcome> {
+        const next = copyReceipts(state);
+        return collectDependency(next.dependencies, next.dependencyOutputs, next.resolvedDependencyIds, events, 'result')
+            ? completeValue(next, this.reducers)
+            : { state: next, next: dependencyWait(next.dependencies, next.resolvedDependencyIds) };
+    }
+}
+
+function copyReceipts<S extends Pick<FlowValueState, 'resolvedDependencyIds' | 'dependencyOutputs'>>(state: S) {
+    return { ...state, resolvedDependencyIds: [...state.resolvedDependencyIds], dependencyOutputs: { ...state.dependencyOutputs } };
 }
 
 export interface FlowHumanInput {
@@ -83,15 +89,8 @@ export class FlowHumanProgram implements DurableTaskProgram<FlowHumanState, Flow
     }
 
     reduce(state: Readonly<FlowHumanState>, event: TaskInputEvent): Decision<FlowHumanState, DagNodeOutcome> {
-        const next = clone(state) as FlowHumanState;
-        if (next.phase === 'dependencies') {
-            collectDependency(next.dependencies, next.dependencyOutputs, next.resolvedDependencyIds, event, 'result');
-            if (!dependenciesReady(next.dependencies, next.resolvedDependencyIds)) {
-                return { state: next, next: dependencyWait(unresolved(next.dependencies, next.resolvedDependencyIds)) };
-            }
-            next.phase = 'interaction';
-            return requestHuman(next);
-        }
+        if (state.phase === 'dependencies') return this.collect(state, [event]);
+        const next = state;
         if (event.type === 'task-exited' && next.resolvedDependencyIds.includes(event.taskId)) {
             return { state: next, next: { type: 'wait', on: { type: 'interaction', id: next.requestId } } };
         }
@@ -100,6 +99,18 @@ export class FlowHumanProgram implements DurableTaskProgram<FlowHumanState, Flow
             state: next,
             next: { type: 'complete', output: artifactOutcome('response', event.value) },
         };
+    }
+
+    reduceExits(state: Readonly<FlowHumanState>, events: readonly Exit[]) {
+        if (state.phase === 'dependencies') return this.collect(state, events);
+    }
+
+    private collect(state: Readonly<FlowHumanState>, events: readonly TaskInputEvent[]): Decision<FlowHumanState, DagNodeOutcome> {
+        const next = copyReceipts(state);
+        if (!collectDependency(next.dependencies, next.dependencyOutputs, next.resolvedDependencyIds, events, 'result')) {
+            return { state: next, next: dependencyWait(next.dependencies, next.resolvedDependencyIds) };
+        }
+        return requestHuman({ ...next, phase: 'interaction' });
     }
 }
 
@@ -142,24 +153,31 @@ export class FlowAggregateProgram implements DurableTaskProgram<FlowAggregateSta
             next.skipped = (event.signal.payload as unknown as FlowAggregateInput).skipped;
             next.awaitingSchedule = false;
         }
-        if (event.type === 'task-exited') {
-            const dependency = next.dependencies.find(item => item.taskId === event.taskId);
-            if (dependency) {
-                if (event.exit.status === 'failed' && dependency.tolerated !== true) {
-                    const reason = event.exit.error?.message ?? `${event.taskId} exited with failed`;
-                    return { state: next, next: { type: 'fail', error: { ...event.exit.error, message: `Flow node ${dependency.nodeId} failed: ${reason}` } } };
-                }
-                if (!next.resolved.includes(dependency.taskId)) next.resolved.push(dependency.taskId);
-                if (dependency.collectOutput !== false) next.outputs[dependency.nodeId] = jsonValue(event.exit.output);
-                if (event.exit.status === 'failed') {
-                    next.failures[dependency.nodeId] = jsonValue(event.exit.error?.message ?? event.exit.status);
-                }
-            }
-        }
-        const ready = next.dependencies.every(item => next.resolved.includes(item.taskId));
-        if (!ready) return { state: next, next: dependencyWait(unresolved(next.dependencies, next.resolved)) };
-        return { state: next, next: { type: 'complete', output: aggregateOutput(next) } };
+        return aggregateReceipts(next, event.type === 'task-exited' ? [event] : []);
     }
+
+    reduceExits(state: Readonly<FlowAggregateState>, events: readonly Exit[]) {
+        if (!state.awaitingSchedule) return aggregateReceipts(aggregateState(state), events);
+    }
+}
+
+function aggregateReceipts(state: FlowAggregateState, events: readonly Exit[]): Decision<FlowAggregateState, JsonValue> {
+    const pending = new Map(state.dependencies.map(item => [item.taskId, item]));
+    for (const id of state.resolved) pending.delete(id);
+    for (const { taskId, exit } of events) {
+        const dependency = pending.get(taskId);
+        if (!dependency) continue;
+        if (exit.status === 'failed' && !dependency.tolerated) {
+            const reason = exit.error?.message ?? `${taskId} exited with failed`;
+            return { state, next: { type: 'fail', error: { ...exit.error, message: `Flow node ${dependency.nodeId} failed: ${reason}` } } };
+        }
+        pending.delete(taskId);
+        state.resolved.push(taskId);
+        if (dependency.collectOutput !== false) state.outputs[dependency.nodeId] = jsonValue(exit.output);
+        if (exit.status === 'failed') state.failures[dependency.nodeId] = exit.error?.message ?? exit.status;
+    }
+    if (pending.size) return { state, next: dependencyWait([...pending.values()]) };
+    return { state, next: { type: 'complete', output: aggregateOutput(state) } };
 }
 
 /** Skipped nodes are part of the Run result: callers must read why work never ran. */
@@ -170,23 +188,20 @@ function aggregateOutput(state: FlowAggregateState): Record<string, JsonValue> {
     return output;
 }
 
-function unresolved<T extends { taskId: string }>(dependencies: T[], resolved: string[]): T[] {
-    const receipts = new Set(resolved);
-    return dependencies.filter(item => !receipts.has(item.taskId));
-}
-
 function aggregateState(value: FlowAggregateInput & Partial<FlowAggregateState>): FlowAggregateState {
     // Keep recovery metadata in immutable Task input, not in every reducer commit.
     // Explicit projection also shrinks legacy states without changing their receipts.
     const dependencies = value.dependencies ?? [];
     const outputs = value.outputs ?? {};
-    return clone({
+    const projected = {
         ...(value.variables !== undefined ? { variables: value.variables } : {}),
         ...(value.awaitingSchedule !== undefined ? { awaitingSchedule: value.awaitingSchedule } : {}),
         ...(value.skipped !== undefined ? { skipped: value.skipped } : {}),
         dependencies, outputs, failures: value.failures ?? {},
         resolved: value.resolved ?? dependencies.filter(item => item.nodeId in outputs).map(item => item.taskId),
-    });
+    };
+    if (!value.resolved) return clone(projected);
+    return { ...projected, outputs: { ...outputs }, failures: { ...projected.failures }, resolved: [...value.resolved] };
 }
 
 function completeValue(state: FlowValueState, reducers: FlowReducerRegistry): Decision<FlowValueState, DagNodeOutcome> {

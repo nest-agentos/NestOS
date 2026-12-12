@@ -89,6 +89,8 @@
     "@nestos/driver-llm": "workspace:*"
   },
   "devDependencies": {
+    "@nestos/vfs-core": "workspace:*",
+    "@nestos/vfsdriver-local": "workspace:*",
     "@types/node": "^20.19.25",
     "@vitest/coverage-v8": "^4.1.12",
     "rimraf": "^6.1.3",

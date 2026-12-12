@@ -1,46 +1,112 @@
-// @file: llm-runtime/src/durable/dependency-collector.ts
-// 依赖收集状态机：等待依赖 → 收集 task-exited → 判就绪。
-// 供 flow 的 FlowValue/FlowHuman 与 durable 的 agent/chat Program 复用，
-// 消除「collectDependency / dependenciesReady / dependencyWait」模板重复。
-
 import type { JsonValue, TaskInputEvent } from '@nestos/durable-kernel';
-import { dependencyOutput, mergeDependencyOutput } from './program-helpers';
+import { extractNodeOutput } from './program-helpers';
 import type { DurableDependencyBinding } from './types';
 
-/** 把一个 task-exited 事件收集进 dependencyOutputs / resolvedDependencyIds（原地更新）。 */
+type Binding = Pick<DurableDependencyBinding, 'taskId'>;
+
+export interface DependencyIndex {
+    byTask: Record<string, number | number[]>;
+    count: number;
+}
+
+/** Stable positions only. Persisting this index never duplicates output payloads. */
+export function compileDependencies(bindings: readonly Binding[]): DependencyIndex {
+    const byTask: DependencyIndex['byTask'] = Object.create(null);
+    let count = 0;
+    for (const [index, binding] of bindings.entries()) {
+        const entry = byTask[binding.taskId];
+        if (entry === undefined) {
+            byTask[binding.taskId] = index;
+            count++;
+        } else if (typeof entry === 'number') byTask[binding.taskId] = [entry, index];
+        else entry.push(index);
+    }
+    return { byTask, count };
+}
+
+/** Consume each exit once, applying all data bindings even when a control edge comes first. */
 export function collectDependency(
-    bindings: DurableDependencyBinding[],
+    bindings: readonly DurableDependencyBinding[],
     outputs: Record<string, JsonValue>,
     resolvedIds: string[],
-    event: TaskInputEvent,
+    event: TaskInputEvent | readonly TaskInputEvent[],
     defaultOutput?: string,
-): void {
-    if (event.type !== 'task-exited') return;
-    const binding = bindings.find(item => item.taskId === event.taskId);
-    if (!binding || resolvedIds.includes(binding.taskId)) return;
-    resolvedIds.push(binding.taskId);
-    if (binding.injectOutput === false) return;
-    const dependency = dependencyOutput(event, bindings, defaultOutput);
-    if (dependency) {
-        mergeDependencyOutput(outputs, dependency.key, dependency.value);
+    index = compileDependencies(bindings),
+): boolean {
+    const events = 'type' in event ? [event] : event;
+    const seen = events.length > 1 ? new Set(resolvedIds) : undefined;
+    const before = resolvedIds.length;
+    const additions = new Map<string, JsonValue[]>();
+    for (const item of events) {
+        if (item.type !== 'task-exited' || !Object.hasOwn(index.byTask, item.taskId)) continue;
+        if (seen ? seen.has(item.taskId) : resolvedIds.includes(item.taskId)) continue;
+        seen?.add(item.taskId);
+        resolvedIds.push(item.taskId);
+        collectOutputs(additions, bindings, index.byTask[item.taskId], item.exit.output, defaultOutput);
+    }
+    mergeOutputs(bindings, index, outputs, additions, resolvedIds, before);
+    return resolvedIds.length >= index.count && dependenciesReady(bindings, resolvedIds);
+}
+
+const positions = (entry: number | number[]) => typeof entry === 'number' ? [entry] : Array.isArray(entry) ? entry : [];
+
+function collectOutputs(additions: Map<string, JsonValue[]>, bindings: readonly DurableDependencyBinding[],
+    entry: number | number[], output: unknown, defaultOutput?: string) {
+    for (const i of positions(entry)) {
+        const binding = bindings[i];
+        if (binding.injectOutput === false) continue;
+        const value = extractNodeOutput(output, binding.output ?? defaultOutput);
+        const values = additions.get(binding.input);
+        if (values) values.push(value);
+        else additions.set(binding.input, [value]);
     }
 }
 
-/** 所有 binding 的 taskId 都已收集即就绪。 */
-export function dependenciesReady(
-    bindings: Array<{ taskId: string }>,
-    resolvedIds: string[],
-): boolean {
-    return bindings.every(item => resolvedIds.includes(item.taskId));
+/** Distinguish a single array-valued output from an existing aggregation across batch boundaries. */
+function mergeOutputs(bindings: readonly DurableDependencyBinding[], index: DependencyIndex, outputs: Record<string, JsonValue>,
+    additions: Map<string, JsonValue[]>, ids: string[], before: number) {
+    if (!additions.size) return;
+    const counts = priorCounts(bindings, index, outputs, additions, ids, before);
+    for (const [key, values] of additions) appendOutputs(outputs, key, values, counts.get(key) ?? 0);
 }
 
-/** 构建「等待所有依赖 task-exited」的 WaitSpec。 */
-export function dependencyWait(bindings: Array<{ taskId: string }>): {
-    type: 'wait';
-    on: { type: 'all'; waits: Array<{ type: 'task'; id: string }> };
-} {
-    return {
-        type: 'wait',
-        on: { type: 'all', waits: bindings.map(item => ({ type: 'task', id: item.taskId })) },
-    };
+function priorCounts(bindings: readonly DurableDependencyBinding[], index: DependencyIndex, outputs: Record<string, JsonValue>,
+    additions: Map<string, JsonValue[]>, ids: string[], before: number) {
+    const counts = new Map<string, number>();
+    for (const key of additions.keys()) if (Array.isArray(outputs[key])) counts.set(key, 0);
+    let pending = counts.size;
+    for (let i = 0; pending && i < before; i++) {
+        for (const position of positions(index.byTask[ids[i]])) {
+            const binding = bindings[position], count = counts.get(binding.input);
+            if (binding.injectOutput === false || count === undefined || count >= 2) continue;
+            counts.set(binding.input, count + 1);
+            if (count === 1) pending--;
+        }
+    }
+    return counts;
+}
+
+function appendOutputs(outputs: Record<string, JsonValue>, key: string, values: JsonValue[], prior: number) {
+    const current = Object.hasOwn(outputs, key) ? outputs[key] : undefined;
+    const combined = current === undefined ? values : [...(prior > 1 && Array.isArray(current) ? current : [current]), ...values];
+    Object.defineProperty(outputs, key, {
+        value: combined.length === 1 ? combined[0] : combined, enumerable: true, writable: true, configurable: true,
+    });
+}
+
+export function dependenciesReady(bindings: readonly Binding[], resolvedIds: readonly string[]): boolean {
+    const resolved = new Set(resolvedIds);
+    return bindings.every(item => resolved.has(item.taskId));
+}
+
+/** Wait only for distinct upstream tasks whose exit has not been applied yet. */
+export function dependencyWait(bindings: readonly Binding[], resolvedIds: readonly string[] = []) {
+    const seen = new Set(resolvedIds);
+    const waits: Array<{ type: 'task'; id: string }> = [];
+    for (const { taskId } of bindings) {
+        if (seen.has(taskId)) continue;
+        seen.add(taskId);
+        waits.push({ type: 'task', id: taskId });
+    }
+    return { type: 'wait' as const, on: { type: 'all' as const, waits } };
 }

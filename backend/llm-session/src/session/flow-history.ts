@@ -1,6 +1,6 @@
 import { createSessionHost, type SessionHost } from '../utils/host-ports';
 import { flowLogicInteraction } from './flow-logic-history';
-import { flowActor, flowToolInteraction, flowToolId, flowRequestId } from './flow-identity';
+import { flowActor, flowToolInteraction, flowToolId, flowRequestId, isToolLifecycle, type ToolLifecycle } from './flow-identity';
 import { formatFlowOutput } from '@nestos/llm-flow/contracts';
 import { type AgentEvent } from '@nestos/llm-tasks/contracts';
 import { type FlowInteraction } from '../contracts';
@@ -12,7 +12,8 @@ import { flowInteractionNode } from '../persistence/projection';
 /** History presentation is independent of the model's history inclusion policy. */
 export class FlowHistory {
     readonly interactions: FlowInteraction[] = [];
-    private attempts = new Map<string, { content: string; thinking: string }>();
+    private attempts = new Map<string, { effectId: string; content: string; thinking: string }>();
+    private tools = new Map<string, FlowInteraction>();
     constructor(private execution: ConversationExecution, private bus: SessionEventBus, private host: SessionHost = createSessionHost()) {}
 
     async consume(handle: TaskHandle): Promise<void> {
@@ -24,14 +25,18 @@ export class FlowHistory {
             if (entry) this.event(entry, envelope);
             const logic = flowLogicInteraction(task, envelope, this.host.translate);
             if (logic && !this.interactions.some(item => item.id === logic.id)) this.append(task, logic);
-            if (envelope.type === 'agent.event' && String((envelope.payload as AgentEvent).type).startsWith('tool:')) {
-                this.tool((await handle.status()).task, envelope.payload as AgentEvent);
+            if (envelope.type === 'agent.event') {
+                const event = envelope.payload as AgentEvent;
+                if (isToolLifecycle(event)) await this.tool(handle, event);
             }
             if (envelope.type === 'task.interaction.requested') this.request((await handle.status()).task, envelope);
             if (envelope.type === 'task.interaction.resolved') await this.response(handle, envelope);
         }
         const final = (await handle.status()).task;
-        if (entry) this.finish(entry, final);
+        if (entry) {
+            this.attempts.delete(entry.id);
+            this.finish(entry, final);
+        }
         if (input && final.output !== undefined && !this.interactions.some(item => item.taskId === task.id && item.role === 'user')) {
             this.finish(this.append(task), final);
         }
@@ -58,7 +63,8 @@ export class FlowHistory {
         if (envelope.type === 'effect.retry.scheduled') {
             const retry = envelope.payload as { effectId: string };
             if (!retry.effectId.startsWith('llm-')) return;
-            const baseline = this.attempts.get(`${entry.id}:${retry.effectId}`) ?? { content: '', thinking: '' };
+            const baseline = this.attempts.get(entry.id);
+            if (baseline?.effectId !== retry.effectId) return;
             entry.content = baseline.content; entry.thinking = baseline.thinking;
             this.execution.state.updateNodeOutput(entry.id, entry.content);
             this.execution.state.updateNodeThought(entry.id, entry.thinking);
@@ -83,8 +89,9 @@ export class FlowHistory {
     }
 
     private requestSnapshot(entry: FlowInteraction, event: Extract<AgentEvent, { type: 'llm:request' }>): void {
-        const key = `${entry.id}:${event.effectId}`;
-        if (!this.attempts.has(key)) this.attempts.set(key, { content: entry.content, thinking: entry.thinking ?? '' });
+        if (this.attempts.get(entry.id)?.effectId !== event.effectId) {
+            this.attempts.set(entry.id, {effectId: event.effectId, content: entry.content, thinking: entry.thinking ?? ''});
+        }
         const { type: _type, ...request } = event;
         const requests = entry.requests ??= [];
         const index = requests.findIndex(item => item.effectId === request.effectId);
@@ -94,11 +101,16 @@ export class FlowHistory {
         this.bus.emitSession(this.execution.task.sessionId, { type: 'message:updated', payload: { messageId: entry.id, metaInfo } });
     }
 
-    private tool(task: TaskRecord, event: AgentEvent): void {
-        if (event.type !== 'tool:queued' && event.type !== 'tool:running' && event.type !== 'tool:success' && event.type !== 'tool:error') return;
-        const id = flowToolId(task.id, event.call.toolId);
-        const entry = this.interactions.find(item => item.id === id)
-            ?? this.append(task, { ...flowToolInteraction(task, event.call.name, event.call.toolId), input: event.call.input });
+    private async tool(handle: TaskHandle, event: ToolLifecycle): Promise<void> {
+        const invocation = event.call.invocationId ?? event.call.toolId;
+        const id = flowToolId(handle.id, invocation);
+        let entry = this.tools.get(id);
+        if (!entry) {
+            const task = (await handle.status()).task;
+            entry = this.append(task, { ...flowToolInteraction(task, event.call.name, invocation), input: event.call.input });
+            this.tools.set(id, entry);
+        }
+        entry.input ??= event.call.input;
         if (event.type === 'tool:success') { entry.status = 'success'; this.replace(entry, event.call.result); }
         else if (event.type === 'tool:error') { entry.status = 'failed'; entry.error = event.call.error; this.replace(entry, event.call.error); }
         else entry.status = 'running';

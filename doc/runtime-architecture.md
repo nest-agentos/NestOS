@@ -423,7 +423,7 @@ C4Component
 | driver-llm | LLMDriver、Provider、ChatCompletionParams/Response/Chunk、ILLMService；发布零运行依赖 | 网络、日志、连接和模型、重试决策 |
 | llm-context | IContextService.prepare/request、IContextEngine、内容/记录/GC 端口；零运行依赖 | 预算、摘要、检索、计量及保留策略 |
 | durable-kernel | DurableTaskProgram.init/reduce → Decision；EffectAdapter.execute/cancel/reconcile；SessionHandle/TaskHandle/EventEnvelope | 注册哪些 Program/Effect、并发、重试与资源配置 |
-| llm-tasks | Chat/Agent/Plan Program、buildLlmTaskInput、执行事件契约、ContextTaskProgram | 已解析提示、工具授权、maxExchanges、llmRetry、toolTimeoutMs |
+| llm-tasks | Chat/Agent/Plan Program、buildLlmTaskInput、执行事件契约、原生 v2 上下文阶段 | 已解析提示、工具授权、maxExchanges、llmRetry、toolTimeoutMs |
 | llm-flow | submitRun、CompiledRunDefinition、RunExecution、DurableFlowExecutor、FlowStore、插件契约 | 图定义、节点配置、路由条件、预算、隔离工作区 |
 | llm-session | initializeConversationSystem、SessionManager、SessionRepository、Round/Branch、ICommandBus | Agent 解析、默认授权、DirectAgentPolicy、写租约、宿主日志/翻译 |
 | kernel-adapters | Effect 与平台适配；模型配置、MCP、Skill 和费用管理；显式 core/config/presets 入口 | 模型目录、自动连接、MCP 传输、外部能力、平台策略 |
@@ -632,7 +632,7 @@ Session 回归补迁了 pending-user 测试中遗漏的 ContextAssembler 导入�
 - [宿主装配](../backend/app-core/src/runtime/create-application-runtime.ts)、[内核装配](../backend/app-core/src/runtime/create-kernel-runtime.ts)。
 - [Session 实例装配](../backend/llm-session/src/index.ts)、[会话运行协调](../backend/llm-session/src/session/conversation-run-coordinator.ts)。
 - [统一提交](../backend/llm-flow/src/run-submission.ts)、[Flow 执行器](../backend/llm-flow/src/flow/executor.ts)。
-- [Program/Effect 契约](../libraries/durable-kernel/src/domain/types.ts)、[Context v2 bridge](../backend/llm-tasks/src/durable/context-program.ts)、[LLM Effect 构造与重试](../backend/llm-tasks/src/durable/program-helpers.ts)。
+- [Program/Effect 契约](../libraries/durable-kernel/src/domain/types.ts)、[Context v2 阶段](../backend/llm-tasks/src/execution/context.ts)、[LLM Effect 构造与重试](../backend/llm-tasks/src/model/exchange.ts)。
 - [Context 端口](../backend/llm-context/src/domain/durable.ts)、[通信驱动](https://github.com/nest-agentos/driver-llm/blob/main/src/core/driver.ts)、[Provider 注册表](https://github.com/nest-agentos/driver-llm/blob/main/src/providers/registry.ts)。
 - [UI 实例端口](../backend/llm-session/src/contracts/session-view.ts)、[任务挂接](../ui/llm-ui-adapter/src/shell/RunAttachmentController.ts)。
 

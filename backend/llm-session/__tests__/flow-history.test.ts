@@ -67,6 +67,27 @@ it('retains failed tool identity and separates identical call IDs across tasks',
     expect(first.id).not.toContain(':');
 });
 
+it('projects a reused tool call ID once per invocation even when legacy messages also exist', async () => {
+    const {projectTaskInteractions} = await import('../src/persistence/flow-run-projection');
+    const task = {id: 'a', program: {kind: 'llm.agent'}, status: 'succeeded', createdAt: 1,
+        state: {messages: [{role: 'assistant', tool_calls: [{id: 'same', function: {name: 'Read'}}]}]}};
+    const events = [1, 2].flatMap(round => {
+        const call = {toolId: 'same', invocationId: `tool-${round}-same`, name: 'Read'};
+        return [{type: 'agent.event', payload: {type: 'tool:running', call: {...call, input: {round}}}},
+            {type: 'agent.event', payload: {type: 'tool:success', call: {...call, result: String(round)}}}];
+    });
+    const status = vi.fn(async () => ({task}));
+    const state = {appendChildNode: vi.fn(), updateNodeOutput: vi.fn(), updateNodeStatus: vi.fn()};
+    const history = new FlowHistory({task: {sessionId: 's'}, rootNodeId: 'root', state} as never, {emitSession() {}} as never);
+    await history.consume({id: task.id, status, async *events() {yield* events;}} as never);
+    expect(status).toHaveBeenCalledTimes(4);
+    const live = history.interactions.filter(item => item.actor?.kind === 'tool');
+    const restored = projectTaskInteractions(task as never, events as never).filter(item => item.actor?.kind === 'tool');
+    expect(live).toMatchObject([{input: {round: 1}, content: '1'}, {input: {round: 2}, content: '2'}]);
+    expect(restored.map(entry => entry.id)).toEqual(live.map(entry => entry.id));
+    expect(restored).toMatchObject([{input: {round: 1}, content: '1'}, {input: {round: 2}, content: '2'}]);
+});
+
 it('restores thinking from durable events or assistant messages without mixing it into output', async () => {
     const { projectTaskInteractions } = await import('../src/persistence/flow-run-projection');
     const task = { id: 'a', program: { kind: 'llm.agent' }, status: 'failed', createdAt: 1, interactions: {},

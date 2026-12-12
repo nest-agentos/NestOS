@@ -8,10 +8,10 @@ describe('DurablePlanProgram', () => {
         const planning = program.reduce(initial.state, capability());
         const reviewing = program.reduce(planning.state, llmResponse('1. Inspect\n2. Implement'));
 
-        expect(planning.actions?.[0]).toMatchObject({
+        expect(planning.actions?.find(action => action.type === 'effect')).toMatchObject({
             type: 'effect', effect: { kind: 'llm.chat', grants: [{ handleId: 'llm-handle' }] },
         });
-        expect(reviewing.actions?.[0]).toMatchObject({
+        expect(reviewing.actions?.find(action => action.type === 'request-interaction')).toMatchObject({
             type: 'request-interaction',
             interaction: { id: 'approve:plan', payload: { plan: '1. Inspect\n2. Implement' } },
         });

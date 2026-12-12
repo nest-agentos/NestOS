@@ -30,12 +30,12 @@ export function isFailedRoundStatus(status: Round['status']): boolean {
 /** Rebuild the flat tool-call list from a persisted RoundResult. */
 export function toolCallsFromResult(result: RoundResult | undefined): ToolCallProjection[] {
     if (!result) return [];
-    const toolResults = result.toolResults ?? [];
+    const toolResults = new Map((result.toolResults ?? []).map(item => [item.toolUseId, item]));
     return (result.assistantBlocks ?? [])
         .filter(block => block.type === 'tool_use')
         .map(block => {
             const id = String(block.toolUseId ?? block.id ?? '');
-            const match = toolResults.find(item => item.toolUseId === id);
+            const match = toolResults.get(id);
             return {
                 toolId: id,
                 name: String(block.name ?? ''),

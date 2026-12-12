@@ -440,11 +440,11 @@ export class HistoryView implements IHistoryPresenter {
             // ── Claude Code Agent Loop 事件 ───────────────────────────────
             case 'tool:queued':
                 // 工具节点由 execution tree（message:appended）创建，此处仅更新状态。
-                this.stream.updateStatus(event.payload.call.toolId, 'queued');
+                this.stream.updateStatus(toolNodeId(event.payload.call), 'queued');
                 break;
 
             case 'tool:input': {
-                const toolEl = this.renderer.getNode(event.payload.call.toolId);
+                const toolEl = this.renderer.getNode(toolNodeId(event.payload.call));
                 if (toolEl) {
                     const inputPre = toolEl.querySelector('.llm-ui-node__input pre') as HTMLElement;
                     if (inputPre) {
@@ -455,19 +455,19 @@ export class HistoryView implements IHistoryPresenter {
             }
 
             case 'tool:running':
-                this.stream.updateStatus(event.payload.call.toolId, 'running');
+                this.stream.updateStatus(toolNodeId(event.payload.call), 'running');
                 break;
 
             case 'tool:progress':
-                this.stream.updateToolProgress(event.payload.call.toolId, event.payload.call.progress);
+                this.stream.updateToolProgress(toolNodeId(event.payload.call), event.payload.call.progress);
                 break;
 
             case 'tool:success':
-                this.stream.updateStatus(event.payload.call.toolId, 'success', event.payload.call.result);
+                this.stream.updateStatus(toolNodeId(event.payload.call), 'success', event.payload.call.result);
                 break;
 
             case 'tool:error':
-                this.stream.updateStatus(event.payload.call.toolId, 'failed', event.payload.call.error);
+                this.stream.updateStatus(toolNodeId(event.payload.call), 'failed', event.payload.call.error);
                 break;
 
             // Tool invocation nodes are created by the execution tree projection.
@@ -649,4 +649,8 @@ export class HistoryView implements IHistoryPresenter {
         this.container.innerHTML = '';
         await Promise.all(disposals);
     }
+}
+
+function toolNodeId(call: {toolId: string; invocationId?: string}): string {
+    return call.invocationId ?? call.toolId;
 }

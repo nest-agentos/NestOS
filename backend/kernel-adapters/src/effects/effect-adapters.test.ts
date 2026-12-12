@@ -48,8 +48,9 @@ describe('KernelAdapters Effect adapters', () => {
         await adapter.execute({ callId: 'call-123', resourceHandleId: 'tool-handle', toolId: 'Grep', args: { pattern: 'mdx' } }, { ...context('tool'), emit });
         const event = (emit.mock.calls as unknown[][])[0][0] as any;
         expect(event).toMatchObject({ type: 'agent.event', payload: { type: 'tool:progress', call: {
-            toolId: 'call-123', name: 'Grep', input: { pattern: 'mdx' },
+            toolId: 'call-123', invocationId: 'effect-a', name: 'Grep',
         } } });
+        expect(event.payload.call).not.toHaveProperty('input');
         expect(event.payload.call.progress.message).toHaveLength(2048);
         expect(event.payload.call.progress.output).toHaveLength(8192);
     });

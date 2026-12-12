@@ -36,7 +36,7 @@ Agent/Chat v2 → context.prepare@1 → 发布 history + request snapshot
 
 新 head 未提交时只能看到旧版本；旧请求重试读取原 snapshot，不重新装配。`operationId` 来自真实 Effect ID，同一 ID 不允许不同输入。Durable prepare 只接收 JSON 数据，File/Blob/ArrayBuffer 等活动附件须先由宿主转为可持久引用，不能静默存成空对象。相同已提交操作返回原引用，避免重复追加。最终助手答案通过 archive-only prepare 归档，不再触发模型请求。
 
-`ContextTaskProgram` 包装 v1 状态机为 v2，保留审批键和工具调用身份。执行中只保留当前工具批次、cursor 与待提交信息，不再在每轮状态保存完整 messages。原始 Task input、历史快照和 Effect 元数据仍存在；不保证整个 TaskRecord 常量空间。
+Agent 和 Chat 原生支持 v2 上下文阶段，恢复时可读取先前的嵌套检查点，保留审批键和工具调用身份。执行中只保留当前工具批次、cursor 与待提交信息，不再在每轮状态保存完整 messages。原始 Task input、历史快照和 Effect 元数据仍存在；不保证整个 TaskRecord 常量空间。
 
 `createKernelRuntime` 默认注册 v1/v2；新建直接 Chat 和 Flow 的 Agent/Chat 在支持时选择 v2，已持久化 v1 Task 仍由 v1 恢复。Flow 在 scheduler checkpoint 固定 contextProgramVersion；旧 checkpoint 缺少此字段时继续使用 v1。自装 Kernel 可通过 `registerDurablePrograms(kernel, undefined, true)` 注册 v2，同时必须注册三个 Context Effect。宿主可用 `CreateKernelRuntimeOptions.contextService` 替换默认端口。
 

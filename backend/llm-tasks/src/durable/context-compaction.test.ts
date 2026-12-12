@@ -17,7 +17,7 @@ describe('durable context compaction', () => {
         const loading = program.reduce(started.state, { type: 'effect-completed', effectId: 'llm-exchange-1',
             result: { choices: [{ message: { role: 'assistant', content: null,
                 tool_calls: [{ ...call('load'), function: { name: 'load_skill', arguments: '{}' } }] }, finish_reason: 'tool_calls' }] } });
-        const loaded = program.reduce(loading.state, { type: 'effect-completed', effectId: 'tool-load', result: {
+        const loaded = program.reduce(loading.state, { type: 'effect-completed', effectId: 'tool-1-load', result: {
             toolId: 'load_skill', success: true, output: 'loaded', durationMs: 1,
             skillContext: { skillId: 'review', compactInstructions: '', tools: [
                 { toolId: 'publish', definition: { name: 'publish' }, external: true },
@@ -37,8 +37,11 @@ describe('durable context compaction', () => {
         expect(publish.next).toEqual({ type: 'wait', on: { type: 'interaction', id: 'approval:2:publish-call' } });
         const legacy = JSON.parse(JSON.stringify(loaded.state));
         delete legacy.input.allowedToolIds;
-        legacy.phase = 'human';
-        const resumed = program.reduce(legacy, { type: 'interaction-resolved', interactionId: 'human', value: 'continue' });
+        const question = program.reduce(legacy, { type: 'effect-completed', effectId: 'llm-exchange-2',
+            result: { choices: [{ message: { role: 'assistant', content: null, tool_calls: [
+                { ...call('human'), function: { name: 'AskUserQuestion', arguments: '{}' } },
+            ] }, finish_reason: 'tool_calls' }] } });
+        const resumed = program.reduce(question.state, { type: 'interaction-resolved', interactionId: 'human:2:human', value: 'continue' });
         const legacyEffect = resumed.actions?.find(action => action.type === 'effect');
         if (legacyEffect?.type !== 'effect') throw new Error('LLM effect missing');
         expect(legacyEffect.effect.request).toMatchObject({ request: { tools: [{ name: 'load_skill' }] } });
@@ -85,7 +88,7 @@ describe('durable context compaction', () => {
         expect(loadEffect.effect.request).toMatchObject({ toolId: 'load_skill' });
 
         const loaded = program.reduce(JSON.parse(JSON.stringify(loading.state)), {
-            type: 'effect-completed', effectId: 'tool-load', result: {
+            type: 'effect-completed', effectId: 'tool-1-load', result: {
                 toolId: 'load_skill', success: true, output: 'loaded', durationMs: 1,
                 skillContext: { skillId: 'review', compactInstructions: '', tools: [
                     { toolId: 'publish', definition: { name: 'publish' }, external: true },
@@ -133,14 +136,14 @@ describe('durable context compaction', () => {
                 { ...call('same'), function: { name: 'publish', arguments: '{}' } },
             ] }, finish_reason: 'tool_calls' }] } });
         expect(duplicate.next).toEqual({ type: 'fail', error: { message: 'Duplicate tool call id: same', code: 'INVALID_TOOL_CALLS' } });
-        expect(duplicate.actions ?? []).toEqual([]);
+        expect(duplicate.actions).toMatchObject([{ type: 'emit', onFailure: true, payload: { type: 'round:end' } }]);
 
         const empty = program.reduce(started.state, { type: 'effect-completed', effectId: 'llm-exchange-1',
             result: { choices: [{ message: { role: 'assistant', content: null, tool_calls: [
                 { ...call(''), function: { name: 'read', arguments: '{}' } },
             ] }, finish_reason: 'tool_calls' }] } });
         expect(empty.next).toEqual({ type: 'fail', error: { message: 'Tool call id is required', code: 'INVALID_TOOL_CALLS' } });
-        expect(empty.actions ?? []).toEqual([]);
+        expect(empty.actions).toMatchObject([{ type: 'emit', onFailure: true, payload: { type: 'round:end' } }]);
     });
 
     it('does not inherit approval for a later exchange that reuses the same call id', () => {
@@ -188,7 +191,7 @@ describe('durable context compaction', () => {
                 { ...call('publish-call'), function: { name: 'publish', arguments: '{}' } },
             ] }, finish_reason: 'tool_calls' }] } });
         const loaded = program.reduce(loading.state, {
-            type: 'effect-completed', effectId: 'tool-load', result: {
+            type: 'effect-completed', effectId: 'tool-1-load', result: {
                 toolId: 'load_skill', success: true, output: 'loaded', durationMs: 1,
                 skillContext: { skillId: 'review', compactInstructions: '', tools: [
                     { toolId: 'publish', definition: { name: 'publish' }, external: true },
@@ -244,7 +247,7 @@ describe('durable context compaction', () => {
                 }] },
             });
             next = program.reduce(JSON.parse(JSON.stringify(pending.state)), {
-                type: 'effect-completed', effectId: `tool-call-${index}`, result: {
+                type: 'effect-completed', effectId: `tool-${index + 1}-call-${index}`, result: {
                     toolId: 'inspect', success: true, output: index === 0 ? 'Full skill body' : 'Other output', durationMs: 1,
                     ...(index === 0 ? { skillContext: { skillId: 'review', compactInstructions: 'Keep access checks.' } } : {}),
                 },
@@ -313,7 +316,7 @@ describe('durable context compaction', () => {
                     message: { role: 'assistant', content: null, tool_calls: [call(`call-${index}`)] }, finish_reason: 'tool_calls',
                 }] },
             });
-            const event = { type: 'effect-completed' as const, effectId: `tool-call-${index}`,
+            const event = { type: 'effect-completed' as const, effectId: `tool-${index + 1}-call-${index}`,
                 result: { toolId: 'inspect', success: true, output: `result-${index}`, durationMs: 1 } };
             next = program.reduce(JSON.parse(JSON.stringify(pending.state)), event);
             expect(program.reduce(JSON.parse(JSON.stringify(pending.state)), event)).toEqual(next);

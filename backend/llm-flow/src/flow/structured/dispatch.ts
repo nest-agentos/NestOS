@@ -2,7 +2,7 @@ import { flowTemplateReferences, renderFlowText } from '../../contracts';
 import { assignmentUpdates } from '../variables';
 import type { JsonValue } from '../../contracts';
 import type { Decision, DurableTaskProgram, KernelAction, TaskInputEvent } from '@nestos/durable-kernel';
-import { collectDependency, dependenciesReady, dependencyWait } from '@nestos/llm-tasks';
+import { collectDependency, dependencyWait } from '@nestos/llm-tasks';
 import { evaluate } from '../operations';
 import { flowSchemaIssue } from '../schema-registry';
 import { invalidFields, mergeInput } from './input';
@@ -34,12 +34,13 @@ export class FlowDispatchProgram implements DurableTaskProgram<DispatchState, Di
         return collectInputs(state);
     }
 
+    reduceExits(current: Readonly<DispatchState>, events: readonly Extract<TaskInputEvent, { type: 'task-exited' }>[]) {
+        if (current.phase === 'dependencies') return collectInputs(structuredClone(current), events);
+    }
+
     reduce(current: Readonly<DispatchState>, event: TaskInputEvent): Step {
         const state = structuredClone(current) as DispatchState;
-        if (state.phase === 'dependencies') {
-            collectDependency(state.dependencies, state.dependencyOutputs, state.resolvedDependencyIds, event, 'result');
-            return collectInputs(state);
-        }
+        if (state.phase === 'dependencies') return collectInputs(state, [event]);
         if (state.phase === 'revision') return revise(state, event);
         if (state.phase === 'revision-task') return receiveRevision(state, event);
         receive(state, event);
@@ -57,8 +58,10 @@ export class FlowDispatchProgram implements DurableTaskProgram<DispatchState, Di
     }
 }
 
-function collectInputs(state: DispatchState): Step {
-    if (!dependenciesReady(state.dependencies, state.resolvedDependencyIds)) return { state, next: dependencyWait(state.dependencies) };
+function collectInputs(state: DispatchState, events: readonly TaskInputEvent[] = []): Step {
+    if (!collectDependency(state.dependencies, state.dependencyOutputs, state.resolvedDependencyIds, events, 'result')) {
+        return { state, next: dependencyWait(state.dependencies, state.resolvedDependencyIds) };
+    }
     state.values = { ...state.values, ...object(state.dependencyOutputs.input) } as Record<string, JsonValue>;
     for (const [key, value] of Object.entries(state.dependencyOutputs)) if (key !== 'input') state.values[key] = value;
     state.phase = 'dispatch';

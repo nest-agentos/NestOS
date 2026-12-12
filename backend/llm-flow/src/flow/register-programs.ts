@@ -1,5 +1,5 @@
 import type { Kernel, DurableTaskProgram } from '@nestos/durable-kernel';
-import { ContextTaskProgram, DurableAgentProgram, DurableChatProgram, DurablePlanProgram } from '@nestos/llm-tasks';
+import { DurableAgentProgram, DurableChatProgram, DurablePlanProgram } from '@nestos/llm-tasks';
 import { FlowAggregateProgram, FlowHumanProgram, FlowValueProgram } from './programs';
 import { FlowInputProgram } from './structured/input';
 import type { FlowReducerRegistry } from './structured/join';
@@ -19,7 +19,7 @@ export function registerDurablePrograms(kernel: Pick<Kernel, 'programs' | 'regis
         new FlowDispatchProgram(reducers),
         new FlowJoinProgram(),
     ];
-    if (context) programs.push(new ContextTaskProgram(new DurableAgentProgram()), new ContextTaskProgram(new DurableChatProgram()));
+    if (context) programs.push(new DurableAgentProgram('2'), new DurableChatProgram('2'));
     for (const program of programs) {
         if (!kernel.programs.has(program.manifest.kind, program.manifest.version)) {
             kernel.registerProgram(program);

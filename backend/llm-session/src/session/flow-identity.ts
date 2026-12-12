@@ -1,5 +1,12 @@
 import type { FlowActor, FlowInteraction } from '../contracts';
 import type { TaskRecord } from '@nestos/durable-kernel';
+import type { AgentEvent } from '@nestos/llm-tasks/contracts';
+
+export type ToolLifecycle = Extract<AgentEvent, {type: 'tool:running' | 'tool:queued' | 'tool:success' | 'tool:error'}>;
+
+export function isToolLifecycle(event: AgentEvent): event is ToolLifecycle {
+    return event.type === 'tool:running' || event.type === 'tool:queued' || event.type === 'tool:success' || event.type === 'tool:error';
+}
 
 export function record(value: unknown): Record<string, any> {
     return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, any> : {};

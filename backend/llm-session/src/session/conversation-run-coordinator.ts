@@ -5,6 +5,7 @@ import {callInputProjection} from './call-input-projection';
 import { skillContextResolver, type DirectConversationPorts } from './direct-conversation';
 import { createSessionHost, type SessionHost, type SessionHostPorts } from '../utils/host-ports';
 import { FlowHistory } from './flow-history';
+import { flowToolId } from './flow-identity';
 import { snapshotDirectAgentPolicy, type DirectAgentPolicy, type ResolvedDirectAgentPolicy } from '../contracts/direct-agent-policy';
 import { formatFlowOutput } from '@nestos/llm-flow/contracts';
 import type { AgentEvent, ToolCallInfo } from '@nestos/llm-tasks/contracts';
@@ -298,7 +299,7 @@ export class ConversationRunCoordinator {
         streamedOutput: { output: boolean; history?: FlowHistory },
         toolCalls: CapturedToolCall[],
     ): void {
-        const event = getAgentEvent(envelope);
+        const event = getAgentEvent(envelope, toolCalls);
         if (!event || event.type === 'finished' || event.type === 'error') return;
         const sessionId = execution.task.sessionId;
         const rootNodeId = execution.rootNodeId;
@@ -355,9 +356,9 @@ export class ConversationRunCoordinator {
         } else if (event.type === 'tool:success' || event.type === 'tool:error') {
             recordToolResult(toolCalls, event.call);
             this.ensureToolNode(execution, event.call, event.type === 'tool:success' ? 'success' : 'failed');
-            if (event.type === 'tool:success') execution.state.updateNodeOutput(event.call.toolId, event.call.result ?? '');
-            else execution.state.updateNodeError(event.call.toolId, event.call.error);
-            execution.state.updateNodeStatus(event.call.toolId, event.type === 'tool:success' ? 'success' : 'failed');
+            const id = invocationKey(event.call);
+            if (event.type === 'tool:success') execution.state.updateNodeOutput(id, event.call.result ?? '');
+            else execution.state.updateNodeError(id, event.call.error);
         }
     }
 
@@ -366,9 +367,10 @@ export class ConversationRunCoordinator {
         call: ToolCallInfo,
         status: NodeStatus,
     ): void {
-        if (execution.state.hasNode(call.toolId)) {execution.state.updateNodeStatus(call.toolId, status); return;}
+        const id = invocationKey(call);
+        if (execution.state.hasNode(id)) {execution.state.updateNodeStatus(id, status); return;}
         const node: ExecutionNode = {
-            id: call.toolId,
+            id,
             parentId: execution.rootNodeId,
             executorType: 'tool',
             executorId: call.name,
@@ -461,12 +463,13 @@ function conversationRound(
     };
 }
 
-interface CapturedToolCall {
-    toolId: string;
-    name: string;
-    input?: Record<string, unknown>;
+interface CapturedToolCall extends ToolCallInfo {
     result?: string;
     isError?: boolean;
+}
+
+function invocationKey(call: ToolCallInfo): string {
+    return call.invocationId ?? call.toolId;
 }
 
 /**
@@ -479,10 +482,10 @@ export function failedToolResult(toolCalls: CapturedToolCall[], error?: string):
     if (!toolCalls.length) return undefined;
     return {
         assistantBlocks: toolCalls.map(call => ({
-            type: 'tool_use' as const, toolUseId: call.toolId, name: call.name, input: call.input,
+            type: 'tool_use' as const, toolUseId: invocationKey(call), name: call.name, input: call.input,
         })),
         toolResults: toolCalls.map(call => ({
-            toolUseId: call.toolId,
+            toolUseId: invocationKey(call),
             content: call.result ?? error ?? '',
             isError: call.isError ?? call.result === undefined,
         })),
@@ -503,13 +506,14 @@ export function unsettledToolErrors(
         .filter(call => call.result === undefined)
         .map(call => ({
             type: 'tool:error' as const,
-            call: { toolId: call.toolId, name: call.name, input: call.input, error },
+            call: { toolId: call.toolId, name: call.name, input: call.input, error,
+                ...(call.invocationId ? {invocationId: call.invocationId} : {}) },
         }));
 }
 
 function captureToolCall(list: CapturedToolCall[], call: ToolCallInfo): void {
-    if (list.some(item => item.toolId === call.toolId)) return;
-    list.push({ toolId: call.toolId, name: call.name, input: call.input });
+    if (list.some(item => invocationKey(item) === invocationKey(call))) return;
+    list.push({...call});
 }
 
 function recordToolResult(
@@ -518,9 +522,9 @@ function recordToolResult(
 ): void {
     const isError = typeof call.error === 'string';
     const content = isError ? call.error : (call.result ?? '');
-    const item = list.find(entry => entry.toolId === call.toolId);
+    const item = list.find(entry => invocationKey(entry) === invocationKey(call));
     if (!item) {
-        list.push({ toolId: call.toolId, name: call.name, input: call.input, result: content, isError });
+        list.push({ ...call, result: content, isError });
         return;
     }
     item.result = content;
@@ -534,13 +538,13 @@ function roundResult(output: ChatProgramOutput, toolCalls: CapturedToolCall[]): 
             { type: 'text' as const, content: output.message.content },
             ...toolCalls.map(call => ({
                 type: 'tool_use' as const,
-                toolUseId: call.toolId,
+                toolUseId: invocationKey(call),
                 name: call.name,
                 input: call.input,
             })),
         ],
         toolResults: toolCalls.map(call => ({
-            toolUseId: call.toolId,
+            toolUseId: invocationKey(call),
             content: call.result ?? '',
             isError: call.isError ?? false,
         })),
@@ -579,8 +583,15 @@ function projectOutput(
     });
 }
 
-function getAgentEvent(envelope: EventEnvelope): AgentEvent | undefined {
-    if (envelope.type === 'agent.event') return envelope.payload as AgentEvent;
+function getAgentEvent(envelope: EventEnvelope, calls: CapturedToolCall[]): AgentEvent | undefined {
+    if (envelope.type === 'agent.event') {
+        const event = envelope.payload as AgentEvent;
+        if (!('call' in event) || !event.call.invocationId) return event;
+        const invocationId = envelope.taskId ? flowToolId(envelope.taskId, event.call.invocationId) : event.call.invocationId;
+        const call = {...event.call, invocationId};
+        if (event.type === 'tool:progress') call.input ??= calls.find(item => invocationKey(item) === invocationId)?.input;
+        return {...event, call} as AgentEvent;
+    }
     if (envelope.type !== 'task.interaction.requested') return undefined;
     const request = record(envelope.payload);
     return {

@@ -40,18 +40,31 @@ LLM 流式与程序进度经 `agent.event` 透传（`KernelAction.emit` 或 effe
 
 | 事件 | 来源 | 用途 |
 |---|---|---|
-| `stream:content` / `stream:thinking` | `LlmChatEffectAdapter`（SSE chunk） | 流式正文/思考渲染 |
+| `llm:request` | `LlmChatEffectAdapter` | 请求摘要，按 Task 与 Effect 身份关联权威记录 |
+| `stream:content` / `stream:thinking` | `LlmChatEffectAdapter` | 合并后的流式正文与思考检查点 |
 | `round:start` / `round:end` | `DurableAgentProgram` | 轮次边界 |
 | `tool:running` / `tool:success` / `tool:error` | `DurableAgentProgram` | 工具生命周期（开始、结果、失败） |
 | `tool:progress` | `ToolCallEffectAdapter`（工具进度回调） | 有界活动/匹配快照，携带真实 callId，最终结果到达后停止展示 |
-| `finished` | `DurableAgentProgram`（含 usage） | 任务完成、token 统计 |
+| `finished` | `ConversationRunCoordinator`（含 usage） | 根据已提交的执行结果发布会话完成事件 |
 | `citations` | `LlmChatEffectAdapter`（终态 chunk） | 联网搜索引用（一次性，投影为 `message:citations`） |
 
 ```
-LlmChatEffectAdapter.execute（流式逐块）
-  → context.emit({ type:'agent.event', payload: { type:'stream:content', delta } })
-    → store.appendEvent(sessionId, taskId)
+LlmChatEffectAdapter.execute
+  → StreamCheckpoints → context.emit / context.emitBatch
+    → store.appendEvents
       → TaskHandle.events() → UI / CLI
+```
+
+适配器仅合并相邻同类增量，首批最多等待 40 ms，后续最多等待 250 ms。单批至多 16,384 个 UTF-16 码元和 32 段，到达上限或流结束即写入。一个请求至多有一批在途写入，慢存储会暂停继续消费增量。混合批次通过同一个 Effect claim 在一个事务中按序提交，保留每段独立 sequence。写入失败会中止模型流。该机制仍然保存检查点，恢复可重放已提交内容，进程崩溃可能丢失最后一个未提交批次。
+
+最终失败的 Decision 可通过 `emit.onFailure: true` 原子提交已发生的轮次结束、工具结算与输出校验诊断。重试不会提交这些动作。执行终态以 Kernel 的任务回执为准。
+
+工具的 `call.toolId` 保留模型调用 ID，Kernel 事件的 `call.invocationId` 对应本次工具调用的 Effect 身份。Session 投影将 Task 身份一起编码为节点的 invocationId，历史与进度视图优先用它定位，旧记录缺失时才用 toolId。工具参数仅随启动或启动前的拒绝保存，进度投影从已有调用补全参数。
+
+可在仓库根目录用以下命令复测[流式合并器](../backend/kernel-adapters/scripts/benchmark-stream-checkpoints.ts)。脚本每流产生 1,024 个 20 字符增量，每 128 次让步一次，模拟每笔写入等待 1 ms，核对完整内容、批次上限及在途写入。Node 26.12.1、`kernel-adapters@0.5.1` 工作区版，系统一分钟平均负载 4.92。单流冷测 16.94 ms，随后 1,000 并发流将 1,024,000 个增量合并为 3,000 批，耗时 437.35 ms，结束 RSS 222 MiB。该样本未连接模型或数据库，批次数随调度时机变化。
+
+```sh
+node tools/temporary-process/node/cli.mjs run --scope stream-load -- pnpm exec tsx backend/kernel-adapters/scripts/benchmark-stream-checkpoints.ts
 ```
 
 ## 3. Interaction（HITL）链路

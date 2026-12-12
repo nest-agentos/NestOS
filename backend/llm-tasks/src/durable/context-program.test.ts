@@ -1,6 +1,5 @@
 import { expect, it } from 'vitest';
 import type { EffectRequest, KernelAction, TaskInputEvent } from '@nestos/durable-kernel';
-import { ContextTaskProgram } from './context-program';
 import { DurableAgentProgram } from './agent-program';
 
 function effect(actions: KernelAction[] = []): EffectRequest {
@@ -12,7 +11,7 @@ const cursor = { contextId: 't', revision: 1, generation: 0,
     snapshot: { id: 'sha', sha256: 'sha', bytes: 100, mediaType: 'application/json' } };
 
 it('keeps v2 context tools available after restore without granting unrelated tools', async () => {
-    const program = new ContextTaskProgram(new DurableAgentProgram());
+    const program = new DurableAgentProgram('2');
     const initial = await program.init({ sessionId: 's', roundId: 'r', connectionId: 'c', approval: 'none',
         allowedToolIds: ['Read'], messages: [{ role: 'user', content: 'goal' }] });
     const preparation = await program.reduce(initial.state, capability);
@@ -29,7 +28,7 @@ it('keeps v2 context tools available after restore without granting unrelated to
 });
 
 it('commits the context head and frozen LLM request in one decision without repeated working history', async () => {
-    const program = new ContextTaskProgram(new DurableAgentProgram());
+    const program = new DurableAgentProgram('2');
     const connectionSnapshot = { providerId: 'p', modelId: 'frozen', protocol: 'openai-chat' };
     const initial = await program.init({ sessionId: 's', roundId: 'r', connectionId: 'c', connectionSnapshot, messages: [{ role: 'user', content: 'goal' }] });
     const prepared = await program.reduce(initial.state, capability);
@@ -50,7 +49,7 @@ it('commits the context head and frozen LLM request in one decision without repe
 });
 
 it('keeps partial tool batches until complete and ignores checkpoint fields from ordinary tools', async () => {
-    const program = new ContextTaskProgram(new DurableAgentProgram());
+    const program = new DurableAgentProgram('2');
     const initial = await program.init({ sessionId: 's', roundId: 'r', connectionId: 'c', approval: 'none', messages: [{ role: 'user', content: 'goal' }] });
     const preparation = await program.reduce(initial.state, capability);
     const llm = await program.reduce(preparation.state, { type: 'effect-completed', effectId: effect(preparation.actions).id,

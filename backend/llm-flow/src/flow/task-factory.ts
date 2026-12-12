@@ -31,9 +31,7 @@ export class FlowTaskFactory {
             program: { kind: task.programKind, version: task.programVersion === '1' && ['llm.agent', 'llm.chat'].includes(task.programKind)
                 ? this.options.contextProgramVersion : task.programVersion },
             input: JSON.parse(JSON.stringify(input ?? null)) as JsonValue,
-            dependsOn: dependencies.filter(binding => task.programKind !== 'flow.join' || binding.injectOutput === false).map(binding => ({
-                task: binding.taskId, ...(binding.onFailure ? { onFailure: binding.onFailure } : {}),
-            })),
+            dependsOn: schedulingDependencies(task.programKind, dependencies),
             retry: node.retry,
             priority: node.priority ?? task.priority,
             labels: {...nodeLabels(node), ...invocationLabels(invocation)},
@@ -98,6 +96,20 @@ export class FlowTaskFactory {
             },
         });
     }
+}
+
+/** Each upstream is a single scheduling barrier. All ports remain in the program input. */
+function schedulingDependencies(kind: string, bindings: DagTaskDependencyBinding[]) {
+    const priority = { fail: 2, skip: 1, continue: 0 };
+    const unique = new Map<string, DagTaskDependencyBinding>();
+    for (const binding of bindings) {
+        if (kind === 'flow.join' && binding.injectOutput !== false) continue;
+        const prior = unique.get(binding.taskId);
+        if (!prior || priority[binding.onFailure ?? 'fail'] > priority[prior.onFailure ?? 'fail']) {
+            unique.set(binding.taskId, binding);
+        }
+    }
+    return [...unique.values()].map(({ taskId, onFailure }) => ({ task: taskId, ...(onFailure ? { onFailure } : {}) }));
 }
 
 function nodeLabels(node: DagNodeDefinition): Record<string, string> {

@@ -43,10 +43,10 @@ export interface PreparedNodeTask {
 export async function prepareNodeTask(state: NodeTaskPreparationState, node: DagNodeDefinition): Promise<PreparedNodeTask> {
     const iteration = (state.instances.get(node.id)?.length ?? 0) + 1;
     const incoming = incomingDependencies(state, node, iteration);
-    const upstream = (edge: DagEdgeDefinition) => upstreamHandle(state, node, edge, iteration);
-    const dependencies = incoming.map(edge => ({ taskId: upstream(edge).id, nodeId: edge.from,
+    const handles = incoming.map(edge => upstreamHandle(state, node, edge, iteration));
+    const dependencies = incoming.map((edge, index) => ({ taskId: handles[index].id, nodeId: edge.from,
         input: edge.input, output: edge.output, edgeId: edge.id, onFailure: edge.onFailure, injectOutput: edge.kind !== 'control' }));
-    const snapshots = await Promise.all(incoming.map(async edge => (await upstream(edge).status()).task));
+    const snapshots = await readUpstreams(handles);
     if (incoming.some((edge, index) => blocksDependency(node, edge, snapshots[index].status))) {
         return blockedNodeTask(node, iteration, dependencies);
     }
@@ -65,6 +65,12 @@ export async function prepareNodeTask(state: NodeTaskPreparationState, node: Dag
     }
     const task = await createPluginTask(state, node, iteration, dependencies);
     return { node, iteration, task, dependencies, parameters, context };
+}
+
+async function readUpstreams(handles: TaskHandle[]) {
+    const reads = new Map<string, ReturnType<TaskHandle['status']>>();
+    for (const handle of handles) if (!reads.has(handle.id)) reads.set(handle.id, handle.status());
+    return Promise.all(handles.map(async handle => (await reads.get(handle.id)!).task));
 }
 
 async function createPluginTask(state: NodeTaskPreparationState, node: DagNodeDefinition, iteration: number,

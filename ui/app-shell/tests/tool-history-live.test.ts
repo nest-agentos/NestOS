@@ -6,7 +6,7 @@ import { NodeRenderer } from '../../llm-ui-adapter/src/components/history/NodeRe
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); document.body.replaceChildren(); });
 
-it('shows the invocation and running state before results, then renders multiline output safely', () => {
+it.each([false, true])('shows the invocation before results and renders output safely (scoped ID %s)', scoped => {
     vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
     vi.spyOn(SessionRenderer.prototype as any, 'mountNodeEditor').mockImplementation(() => {});
     const host = document.createElement('div'); document.body.append(host); host.scrollTo = vi.fn();
@@ -14,7 +14,7 @@ it('shows the invocation and running state before results, then renders multilin
     const root = { id: 'root', executorId: 'default', executorType: 'agent', name: 'Assistant', status: 'running', startTime: 1, data: {}, children: [] };
     const tool = { ...root, id: 'grep', parentId: 'root', executorId: 'Grep', executorType: 'tool', name: 'Grep',
         data: { input: { pattern: '<mdx>' }, output: '' } };
-    const call = { toolId: 'grep', name: 'Grep', input: tool.data.input };
+    const call = { toolId: scoped ? 'provider-id' : 'grep', ...(scoped ? {invocationId: 'grep'} : {}), name: 'Grep', input: tool.data.input };
     try {
         view.processEvent({ type: 'message:appended', payload: { isExecutionRoot: true,
             sessionGroup: { id: 'round', role: 'assistant', executionRoot: root } } } as never);
