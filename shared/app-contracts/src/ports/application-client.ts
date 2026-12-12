@@ -147,6 +147,10 @@ export interface ClientDiagnostic {
     operation: string; operationId: string; sessionId?: string; stage: string;
     code: string; result: 'retrying' | 'failure'; durationMs: number;
     remoteCode?: string; requestId?: string;
+    scroll?: {
+        gestures: number; steps: number; dropped: number; batches: number; maxBatch: number;
+        queueMs: number; rpcMs: number; frameMs: number;
+    };
     http?: {
         browserSessionId: string; traceId: string; spanId: string; occurredAt: number;
         method: 'GET' | 'POST' | 'OTHER'; route: '/api/application' | '/api/application/events' | '/api/application/files' | '/api/health' | '/api/identity' | '/resource';

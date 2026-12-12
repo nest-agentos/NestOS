@@ -12,6 +12,13 @@ it('receives client diagnostic metadata through RPC and rejects content fields',
   await remote.reportClientDiagnostic(value);
   expect(warn).toHaveBeenCalledWith('[ClientDiagnostic]',expect.objectContaining({...value,source:'client'}));warn.mockClear();
   await expect(remote.reportClientDiagnostic({...value,prompt:'private prompt'})).rejects.toMatchObject({code:'CLIENT_DIAGNOSTIC_INVALID'});
+  const scroll = {gestures: 12, steps: 96, dropped: 64, batches: 4, maxBatch: 8, queueMs: 410, rpcMs: 450, frameMs: 60};
+  const slow = {operation: 'terminal.scroll', operationId: 'slow-wheel', stage: 'rpc', code: 'TERMINAL_SCROLL_RPC_SLOW',
+      result: 'failure', durationMs: 450, scroll};
+  await remote.reportClientDiagnostic(slow);
+  expect(warn).toHaveBeenCalledWith('[ClientDiagnostic]', expect.objectContaining({...slow, source: 'client'}));
+  await expect(remote.reportClientDiagnostic({...slow, scroll: {...scroll, data: 'private prompt'}}))
+      .rejects.toMatchObject({code: 'CLIENT_DIAGNOSTIC_INVALID'});
   expect(JSON.stringify(warn.mock.calls)).not.toContain('private prompt');
  }finally{await client.close();await server.close();await f.close();}
 },20000);

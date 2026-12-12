@@ -23,7 +23,9 @@ export function createSettingsAccess(backend: ApplicationBackend, workspaces: ()
     } : undefined;
     let navigation: ReturnType<typeof createSettingsNavigation> | undefined, editor: EditorFactory | undefined;
     const factory: EditorFactory = async (element, config) => {
-        editor ??= createSettingsFactory({ ...options, discussionGroups, serverTerminals: backend.serverTerminals, remoteTerminals: backend.remoteTerminals, diagnostics: backend.diagnostics, mediaProbeExamples: options.mediaProbeExamples ?? mediaProbeExamples, settingsService: service.get, initialFiles: {
+        editor ??= createSettingsFactory({ ...options, discussionGroups, serverTerminals: backend.serverTerminals, remoteTerminals: backend.remoteTerminals,
+            reportClientDiagnostic: backend.reportClientDiagnostic?.bind(backend), diagnostics: backend.diagnostics,
+            mediaProbeExamples: options.mediaProbeExamples ?? mediaProbeExamples, settingsService: service.get, initialFiles: {
             list: async () => (await initial.get()).list(), restore: async ids => (await initial.get()).restore(ids),
             prepareDependencies: async ids => (await initial.get()).prepareDependencies(ids),
         } });

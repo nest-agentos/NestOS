@@ -57,6 +57,8 @@ export class TerminalPaneHistory {
     get active(): boolean {return !!this.request;}
 
     scroll(lines: number, fontSize: number, forward?: (lines: number) => void): boolean {
+        // A failed first read owns no page. A new gesture must use its own offset and callback.
+        if (this.request && !this.request.loading && !this.request.page) this.hide();
         if (this.request) {
             if (this.request.page?.alternateScreen) return false;
             if (this.request.page) this.output.scrollTop += lines * this.lineHeight;

@@ -5,6 +5,8 @@ import {t} from '@nestos/common';
 import {WorkbenchTabs} from '../src/workbench/tabs';
 import {bindTmuxTouchScroll} from '../../../libraries/terminal-ui/src/addons';
 import {TerminalInput} from '../../../libraries/terminal-ui/src/input';
+import {InputBatch} from '../../../libraries/terminal-ui/src/input-batch';
+import {ScrollDiagnostics} from '../../../libraries/terminal-ui/src/scroll-diagnostics';
 import {TouchMomentum} from '../../../libraries/terminal-ui/src/touch-momentum';
 import {TmuxHistory} from '../../../libraries/terminal-ui/src/tmux-history';
 
@@ -235,13 +237,92 @@ function swipeProgram(duration: number, mode: string, pause = 0) {
     release();
     return wheel.mock.calls.map(([event]) => event.deltaY);
 }
-it('tops up a short fast swipe only for mouse-tracking applications', () => {
-    expect(swipeProgram(150, 'any')).toEqual(Array(32).fill(-1));
+it('never sends an extra burst of wheel events when a swipe ends', () => {
+    expect(swipeProgram(150, 'any')).toEqual(Array(8).fill(-1));
     expect(swipeProgram(500, 'any')).toHaveLength(8);
     expect(swipeProgram(150, 'any', 130)).toHaveLength(8);
     expect(swipeProgram(150, 'none')).toHaveLength(8);
     vi.stubGlobal('matchMedia', () => ({matches: true}));
     expect(swipeProgram(150, 'drag')).toHaveLength(8);
+});
+it('bounds unsent touch events and replaces only the trailing direction across keyboard input', () => {
+    const batch = new InputBatch(), up = {gesture: 1, direction: -1}, down = {gesture: 2, direction: 1};
+    batch.append('key');
+    for (let i = 0; i < 24; i++) batch.append('u', up);
+    expect(batch.data).toBe('key' + 'u'.repeat(8));
+    batch.append('\r');
+    batch.append('u', up);
+    expect(batch.append('d', down)).toBe(1);
+    batch.append('d', down);
+    expect(batch.data).toBe('key' + 'u'.repeat(8) + '\rdd');
+    expect(batch.discardTail()).toBe(2);
+    expect(batch.data).toBe('key' + 'u'.repeat(8) + '\r');
+});
+it('reports a bounded slow wheel summary with separate queue, RPC and render timings', async () => {
+    vi.useFakeTimers({toFake: ['performance', 'setTimeout', 'clearTimeout']});
+    const report = vi.fn(), diag = new ScrollDiagnostics(() => 'test-id', report);
+    const batch = new InputBatch();
+    try {
+        for (let id = 1; id <= 12; id++) diag.dispatch(id, -8, () => {
+            for (let i = 0; i < 8; i++) diag.record(id, batch.append('private', diag.wheel));
+        });
+        await vi.advanceTimersByTimeAsync(450);
+        const done = diag.begin(batch)!;
+        await vi.advanceTimersByTimeAsync(45);
+        diag.rendered();
+        await vi.advanceTimersByTimeAsync(15);
+        done();
+        await vi.advanceTimersByTimeAsync(810);
+        expect(report).toHaveBeenCalledExactlyOnceWith({operation: 'terminal.scroll', operationId: 'test-id',
+            result: 'failure', stage: 'queue', code: 'TERMINAL_SCROLL_QUEUE_SLOW', durationMs: 450,
+            scroll: {gestures: 12, steps: 96, dropped: 88, batches: 1, maxBatch: 8, queueMs: 450, rpcMs: 60, frameMs: 45}});
+        diag.record(13, 0);
+        diag.begin(batch)!(true);
+        expect(report).toHaveBeenCalledOnce();
+    } finally {diag.reset(); vi.useRealTimers();}
+});
+it('keeps the latest direction during delayed sends and preserves interleaved keystrokes', async () => {
+    let finish!: () => void;
+    const sendInput = vi.fn().mockImplementationOnce(() => new Promise<void>(resolve => {finish = resolve;}));
+    const session = {tmux: {listWindows: vi.fn(async () => [])}, sendInput,
+        readOutput: vi.fn(async () => ({output: '', cursor: 0, truncated: false, exited: false, exitCode: null})),
+        resizeTerminal: vi.fn(), dispose: vi.fn(async () => {})};
+    const {editor, container} = fixture({openTerminal: vi.fn(async () => session)});
+    await editor.render();
+    const live = container.querySelector<HTMLElement>('.terminal-widget__screen > div')!;
+    const modes = state.modes as {mouseTrackingMode?: string};
+    modes.mouseTrackingMode = 'drag';
+    const up = '\x1b[<64;1;1M', down = '\x1b[<65;1;1M';
+    live.addEventListener('wheel', e => state.data?.(e.deltaY < 0 ? up : down));
+    const touch = (type: string, clientY: number) => live.dispatchEvent(Object.assign(new Event(type, {bubbles: true}),
+        {touches: [{clientX: 100, clientY}]}));
+    const swipe = (y: number) => {touch('touchstart', 220); touch('touchmove', y); touch('touchend', y);};
+    try {
+        swipe(100);
+        await vi.waitFor(() => expect(sendInput).toHaveBeenCalledExactlyOnceWith(down.repeat(8)));
+        state.data?.('x');
+        for (let i = 0; i < 12; i++) swipe(100);
+        swipe(340);
+        state.data?.('\r');
+        finish();
+        await vi.waitFor(() => expect(sendInput.mock.calls).toEqual([[down.repeat(8)], ['x' + up.repeat(8) + '\r']]));
+    } finally {delete modes.mouseTrackingMode; finish?.();}
+});
+it('keeps fast wheel summaries local and cancels pending diagnostics on hide', async () => {
+    vi.useFakeTimers({toFake: ['performance', 'setTimeout', 'clearTimeout']});
+    const report = vi.fn(), diag = new ScrollDiagnostics(() => 'test-id', report);
+    const batch = new InputBatch();
+    try {
+        diag.record(1, batch.append('wheel', {gesture: 1, direction: 1}));
+        diag.begin(batch)!();
+        await vi.advanceTimersByTimeAsync(850);
+        diag.record(2, 0);
+        const done = diag.begin(batch)!;
+        diag.reset();
+        done(true);
+        await vi.advanceTimersByTimeAsync(850);
+        expect(report).not.toHaveBeenCalled();
+    } finally {diag.reset(); vi.useRealTimers();}
 });
 it('combines moves per frame and continues a long flick smoothly for most of a viewport', () => {
     const output = document.createElement('pre'), momentum = new TouchMomentum(output);
@@ -338,6 +419,26 @@ it('loads one bounded tmux snapshot and lets the browser scroll it even without 
     expect(output.textContent).toBe('');
     expect(capturePane).toHaveBeenCalledTimes(1);
     expect(scrollHistory).not.toHaveBeenCalled();
+});
+it('starts a fresh scroll after an initial history failure without replaying the failed gesture', async () => {
+    const readPaneHistory = vi.fn().mockRejectedValueOnce(new Error('Offline'))
+        .mockResolvedValue({text: '', top: 0, truncated: false, alternateScreen: 'application'});
+    const session = {tmux: {readPaneHistory, listWindows: vi.fn(async () => [])},
+        readOutput: vi.fn(async () => ({output: '', cursor: 0, truncated: false, exited: false, exitCode: null})),
+        sendInput: vi.fn(), resizeTerminal: vi.fn(), dispose: vi.fn(async () => {})};
+    const {editor, container} = fixture({openTerminal: vi.fn(async () => session)});
+    await editor.render();
+    const live = container.querySelector<HTMLElement>('.terminal-widget__screen > div')!;
+    const wheel = vi.fn();
+    live.addEventListener('wheel', wheel);
+    const touch = (type: string, clientY: number) => live.dispatchEvent(Object.assign(new Event(type, {bubbles: true}),
+        {touches: [{clientX: 100, clientY}]}));
+    touch('touchstart', 100); touch('touchmove', 200); touch('touchend', 200);
+    await vi.waitFor(() => expect(container.querySelector('.terminal-widget__pane-history-notice')?.textContent).toBe('Offline'));
+    expect(wheel).not.toHaveBeenCalled();
+    touch('touchstart', 100); touch('touchmove', 130); touch('touchend', 130);
+    await vi.waitFor(() => expect(wheel).toHaveBeenCalledTimes(2));
+    expect(readPaneHistory).toHaveBeenCalledTimes(2);
 });
 it('continues a flick after the first tmux snapshot arrives and stops on a new touch', async () => {
     let finish!: (value: unknown) => void;

@@ -6,16 +6,40 @@ const label = /^[a-z][a-z0-9.-]{0,63}$/;
 const code = /^[A-Z][A-Z0-9_]{0,79}$/;
 const tokens = {operation: label, operationId: identity, sessionId: identity, stage: label, code, remoteCode: code, requestId: identity};
 const required = new Set(['operation', 'operationId', 'stage', 'code']);
-const allowed = new Set([...Object.keys(tokens), 'result', 'durationMs', 'http']);
+const allowed = new Set([...Object.keys(tokens), 'result', 'durationMs', 'http', 'scroll']);
+const scrollLimits: NonNullable<ClientDiagnostic['scroll']> = {
+    gestures: 1_000_000, steps: 1_000_000, dropped: 1_000_000, batches: 1_000_000, maxBatch: 1_000_000,
+    queueMs: 86_400_000, rpcMs: 86_400_000, frameMs: 86_400_000,
+};
 
 /** Rebuild an allowlisted record before it reaches the host runtime log. */
 export function reportClientDiagnostic(value: ClientDiagnostic): void {
     const record = value as unknown as Record<string, unknown>;
     if (!record || typeof record !== 'object' || Object.keys(record).some(key => !allowed.has(key)) || !validTokens(record) || !validOutcome(record) || !validHttp(value.http))
-        throw Object.assign(new Error('Invalid client diagnostic metadata'), {code: 'CLIENT_DIAGNOSTIC_INVALID'});
+        throw invalidDiagnostic();
+    const scroll = scrollMetadata(value.operation, value.scroll);
     console.warn('[ClientDiagnostic]', {...diagnosticContext(), source: 'client', operation: value.operation, operationId: value.operationId,
         sessionId: value.sessionId, stage: value.stage, code: value.code, result: value.result, durationMs: value.durationMs,
-        remoteCode: value.remoteCode, requestId: value.requestId, ...(value.http ? {http: {...value.http}} : {})});
+        remoteCode: value.remoteCode, requestId: value.requestId, ...(value.http ? {http: {...value.http}} : {}), ...(scroll ? {scroll} : {})});
+}
+function invalidDiagnostic(): Error {
+    return Object.assign(new Error('Invalid client diagnostic metadata'), {code: 'CLIENT_DIAGNOSTIC_INVALID'});
+}
+function scrollMetadata(operation: string, value: ClientDiagnostic['scroll']): ClientDiagnostic['scroll'] {
+    if (value === undefined) return;
+    if (operation !== 'terminal.scroll' || !value || typeof value !== 'object' || Array.isArray(value)) throw invalidDiagnostic();
+    const fields = Object.keys(scrollLimits) as (keyof typeof scrollLimits)[];
+    if (Reflect.ownKeys(value).length !== fields.length) throw invalidDiagnostic();
+    const result = {...scrollLimits};
+    for (const key of fields) {
+        const metric = Object.getOwnPropertyDescriptor(value, key)?.value;
+        if (!validMetric(metric, scrollLimits[key])) throw invalidDiagnostic();
+        result[key] = metric;
+    }
+    return result;
+}
+function validMetric(value: unknown, limit: number): value is number {
+    return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= limit;
 }
 function validHttp(value: ClientDiagnostic['http']): boolean {
     if (value === undefined) return true;

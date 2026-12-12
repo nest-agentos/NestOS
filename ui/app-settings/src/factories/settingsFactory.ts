@@ -43,6 +43,7 @@ export interface SettingsFactoryOptions {
     cells?: import('@nestos/app-contracts/services').ProjectRemoteMountPort;
     remoteTerminals?: import('@nestos/app-contracts/services').RemoteTerminals;
     serverTerminals?: import('@nestos/app-contracts/services').ServerTerminals;
+    reportClientDiagnostic?: import('@nestos/app-contracts/services').ApplicationBackend['reportClientDiagnostic'];
     diagnostics?: import('@nestos/app-contracts/services').ApplicationDiagnostics;
     mediaProbeExamples?: MediaProbeExamples;
     ocr?: import('@nestos/app-contracts/services').OcrControls;
@@ -59,6 +60,7 @@ export interface SettingsFactoryOptions {
     requestDelete?: import('@nestos/ui-common-adapter').EditorHostContext['requestDelete'];
 }
 export const createSettingsFactory = ({ settingsService, agentService, connectionService, llmUiEditors,
+    reportClientDiagnostic,
     connectBrowser, restoreFlows, initialFiles, discussionGroups, requestDelete, ocr, mediaProbeExamples, diagnostics, serverTerminals, remoteTerminals, cells, cellsManagement, hostExtensions, channelSettingsPath, userPermissions, saveLanguage, modelDefaultsSection, dreamDefaultsSection }: SettingsFactoryOptions): EditorFactory => {
     const settings = () => typeof settingsService === 'function' ? settingsService() : settingsService;
     return async (container: HTMLElement, options: EditorOptions) => {
@@ -105,7 +107,7 @@ export const createSettingsFactory = ({ settingsService, agentService, connectio
             }
             case 'terminal': {
                 const {TerminalSettingsEditor} = await import('../editors/TerminalSettingsEditor');
-                editor = new TerminalSettingsEditor(container, serverTerminals, options, remoteTerminals);
+                editor = new TerminalSettingsEditor(container, serverTerminals, options, remoteTerminals, reportClientDiagnostic);
                 break;
             }
             case 'model-defaults': {
